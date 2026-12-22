@@ -1,0 +1,7 @@
+kind: Changed
+body: >-
+    The daemon retries a failed root architect claim itself and logs one it cannot recover.
+    An architect's notice of its root's death carries the failure fields.
+time: 2026-12-22T17:57:03Z
+custom:
+    Issue: INFRA-9487

@@ -117,7 +117,7 @@ func TestTheBootListingAndTheTickReReadWriteTheClaim(t *testing.T) {
 		if _, err := mirror.Apply(context.Background(), tx, intake.DispatchClaim{Key: "LEGION-901", Seq: 9, ClaimedBy: "session:other"}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := mirror.Apply(context.Background(), tx, intake.ReconcileTick{Observed: []intake.IssueStatus{
+		if _, err := mirror.Apply(context.Background(), tx, intake.ControllerTick{Observed: []intake.IssueStatus{
 			{Key: "LEGION-900", Project: testProject, Status: "todo", Seq: 8, ClaimKnown: true},
 			{Key: "LEGION-901", Project: testProject, Status: "todo", Seq: 7, ClaimKnown: true},
 		}}); err != nil {

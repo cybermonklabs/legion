@@ -388,7 +388,13 @@ func (f *failingSlotsStore) Slots(ctx context.Context, tx pgx.Tx) ([]record.Slot
 	return f.Store.Slots(ctx, tx)
 }
 
-func TestATriageRootQueuesNoNoticeWhileItsKeyIsHeld(t *testing.T) {
+// The held check at Apply's unrecorded branch used to run before the triage wake, so a labeled
+// triage root created while the daemon was down — held because Reconcile's boot listing now covers
+// every status — never woke the controller: its replayed issue.created (seq at or behind the held
+// summary) returned before the wake branch ever ran. The held check now gates only the todo
+// record-and-admit path below it; the triage wake runs on every observation of an unrecorded root,
+// held or not.
+func TestATriageRootIsWokenEvenWhileItsKeyIsHeld(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -401,7 +407,9 @@ func TestATriageRootQueuesNoNoticeWhileItsKeyIsHeld(t *testing.T) {
 	}
 
 	apply(t, pool, admission, "triage-created", intake.DispatchIssue{Key: "LEGION-TRIAGE", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created", Status: "triage", Title: "triage root", Rank: "A", HandedOver: true}, engineStub{})
-	assertEffects(t, pool, nil)
+	assertEffects(t, pool, []effect{
+		{kind: record.OutboxKindControllerNotice, issue: "LEGION-TRIAGE", payload: record.ControllerNotice{Kind: record.TriageNotice}},
+	})
 	if got := maybeIssue(t, pool, "LEGION-TRIAGE"); got != nil {
 		t.Fatalf("triage root recorded while held = %#v, want none: a triage root is never a todo candidate", got)
 	}

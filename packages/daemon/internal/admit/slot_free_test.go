@@ -13,8 +13,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestAReleasedSlotQueuesNoNotice(t *testing.T) {
+// A slot the waiting line does not refill stays free until a person hands Legion an issue; the
+// controller names it in its summary and report. Admission wakes a registered controller once per
+// fact, on the controller's role topic alone (the daemon's outbox publishes it there once the
+// registered controller session holds the role live), naming the first root whose slot it
+// released, whether the tree finished or a human took the root out of the workflow, live or found
+// at boot. A slot the waiting line refilled wakes nobody
+// (TestApplyFactReleasesSlotWhenEngineCompletesPhaseAndPromotesHead pins that), and with no
+// controller registered nobody is woken (the slot wakes' rule, controller_wake_test.go).
+func TestAReleasedSlotNoWaitingRootTakesWakesTheController(t *testing.T) {
 	t.Parallel()
+	slotFree := func(issue string) []effect {
+		return []effect{{kind: record.OutboxKindControllerNotice, issue: issue, payload: record.ControllerNotice{Kind: record.SlotFreeNotice}}}
+	}
 	t.Run("a finished tree", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -23,7 +34,7 @@ func TestAReleasedSlotQueuesNoNotice(t *testing.T) {
 
 		apply(t, pool, admission, "phase-done", intake.DispatchIssue{Key: "LEGION-750", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "active", Rank: "A", HandedOver: handed}, engineStub{store: record.NewStore(), done: "LEGION-750"})
 		assertSlots(t, pool, nil)
-		assertControllerNotices(t, pool, nil)
+		assertControllerNotices(t, pool, slotFree("LEGION-750"))
 	})
 	t.Run("two roots a human parked, in one fact", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -38,7 +49,7 @@ func TestAReleasedSlotQueuesNoNotice(t *testing.T) {
 
 		apply(t, pool, admission, "park-first", intake.DispatchIssue{Key: "LEGION-FIRST", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "LEGION-FIRST", Rank: "A", HandedOver: handed}, engineStub{})
 		assertSlots(t, pool, []record.Slot{{Issue: "LEGION-KEPT", Index: 2, AdmittedAt: fixedNow}})
-		assertControllerNotices(t, pool, nil)
+		assertControllerNotices(t, pool, slotFree("LEGION-FIRST"))
 	})
 	t.Run("a boot that finds a parked root", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -48,8 +59,22 @@ func TestAReleasedSlotQueuesNoNotice(t *testing.T) {
 
 		reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{{Key: "LEGION-750", ResolvedRepo: "acme/widgets", Title: "LEGION-750", Status: "icebox", Rank: "A", LastSeq: 2, HandedOver: true}}, 1, 1, true)
 		assertSlots(t, pool, nil)
-		assertControllerNotices(t, pool, nil)
+		assertControllerNotices(t, pool, slotFree("LEGION-750"))
 	})
+}
+
+// A fact that releases no slot wakes nobody, even while a slot has stood free all along: the
+// controller learned of the free slot at the release that emptied it, and a wake on every fact
+// would be a wake on every Dispatch event of the project.
+func TestAFreeSlotWakesTheControllerOnlyAtTheReleaseThatLeftItFree(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	seedSlotted(t, pool, "LEGION-ACTIVE", "A")
+
+	apply(t, pool, admission, "rename", intake.DispatchIssue{Key: "LEGION-ACTIVE", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "renamed", Rank: "A", HandedOver: handed}, engineStub{})
+	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-ACTIVE", Index: 0, AdmittedAt: fixedNow}})
+	assertControllerNotices(t, pool, nil)
 }
 
 // assertControllerNotices compares the controller notices in the outbox, oldest first, with want;
@@ -59,6 +84,11 @@ func assertControllerNotices(t *testing.T, pool *pgxpool.Pool, want []effect) {
 	var got []effect
 	for _, row := range effects(t, pool) {
 		if row.kind == record.OutboxKindControllerNotice {
+			// The tick's slots reading is TestTickNoticeCarriesTheSlotsLine's to hold.
+			if notice, isNotice := row.payload.(record.ControllerNotice); isNotice {
+				notice.Slots = nil
+				row.payload = notice
+			}
 			got = append(got, row)
 		}
 	}

@@ -23,7 +23,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A root's architect does not own its planner's phase, so its failure must not hold that phase.
+// A tree's architect is who every notice of its tree reaches that no child's own architect takes,
+// so its own claim failing — its launches or prompts ran out — would reach nobody unless the daemon
+// says so: the failure is a worker-died notice naming the architect and the phase the root is in,
+// written for the architect that owns the issue and for the controller. Nothing is held: a phase
+// is its worker's, and the root's planner here keeps its phase.
 func TestATreeArchitectsFailedClaimIsNoticedAndHoldsNoPhase(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -42,8 +46,8 @@ func TestATreeArchitectsFailedClaimIsNoticedAndHoldsNoPhase(t *testing.T) {
 		t.Fatalf("root phase = %s held from %v, want planning and not held", gotPhase, heldFrom)
 	}
 	died := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Planning}
-	if got, want := noticeRows(t, pool), []record.OutboxPayload{died}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("notice rows = %+v, want %+v for the architect alone", got, want)
+	if got, want := noticeRows(t, pool), []record.OutboxPayload{died, record.ControllerNotice(died)}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("notice rows = %+v, want %+v, to the issue and then to the controller", got, want)
 	}
 }
 
@@ -147,7 +151,7 @@ func TestAnEscalationIsRecordedOnTheHoldForAControllerThatStartsLater(t *testing
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Planning}, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Held)
-	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "architect", "escalate", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision, To: intake.EscalationOperator}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "architect", "escalate", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision, To: intake.EscalationPerson}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("escalate: %v", err)
 	}
 	if got, reason := projectedHold(t, pool, "LEGION-208"); got != phase.Held || reason != "escalated" {
@@ -185,7 +189,7 @@ func TestAnEscalationCarriesTheArchitectsReason(t *testing.T) {
 			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
 				Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Testing}, Generation: 1, Status: "testing", Rank: "U"}, phase.Held)
 			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "architect", "escalate",
-				intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision, To: intake.EscalationOperator, Reason: tc.reason},
+				intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision, To: intake.EscalationPerson, Reason: tc.reason},
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("escalate: %v", err)
 			}
@@ -213,7 +217,7 @@ func TestAClosedRootEndsItsHoldAndItsEscalation(t *testing.T) {
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Planning}, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Held)
-	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "architect", "escalate", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision, To: intake.EscalationOperator}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "architect", "escalate", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision, To: intake.EscalationPerson}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("escalate: %v", err)
 	}
 	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "dispatch", "root-backlog", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
@@ -240,7 +244,7 @@ func TestAnEscalatedChildOfAClosedTreeKeepsItsHoldButShowsNoEscalation(t *testin
 	root, from := "LEGION-208", phase.Implementing
 	seedAt(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child", Phase: phase.Held, Hold: &record.Hold{From: from}, Generation: 1, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}, phase.Held)
-	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "architect", "escalate", intake.RetryOrEscalate{Issue: "LEGION-209", Decision: intake.EscalateDecision, To: intake.EscalationOperator}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, countedFixturePool(pool), "architect", "escalate", intake.RetryOrEscalate{Issue: "LEGION-209", Decision: intake.EscalateDecision, To: intake.EscalationParent}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("escalate the child: %v", err)
 	}
 	if got, reason := projectedHold(t, pool, "LEGION-209"); got != phase.Held || reason != "escalated" {
@@ -261,7 +265,12 @@ func TestAnEscalatedChildOfAClosedTreeKeepsItsHoldButShowsNoEscalation(t *testin
 	}
 }
 
-// A lingering tree holds its members where they stood, but the daemon still queues its root architect's own failure notice.
+// A lingering tree holds its members where they stood (TestNoFactMovesAMemberOfALingeringTree), so a
+// phase worker's failed claim there holds nothing and tells neither the architect nor the
+// controller. The tree architect's own failed claim holds no phase either, and is still told to the
+// issue's topic, lingering or not. It is not told to the controller: a lingering root is done, and
+// the controller's skill does nothing for a failed architect whose root is done, since the tree is
+// parked or closed already (#4065).
 func TestALingeringTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -836,7 +845,10 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 	}{
 		{
 			name: "the tree's architect while its root stands at admitted", key: root, at: phase.Admitted,
-			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Admitted}},
+			want: []record.OutboxPayload{
+				record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Admitted},
+				record.ControllerNotice(record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Admitted}),
+			},
 		},
 		{
 			name: "a child's sub-architect while the child is in accepting", key: "LEGION-209", at: phase.Accepting, child: true,

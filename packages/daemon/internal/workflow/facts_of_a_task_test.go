@@ -122,7 +122,7 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			fact:  given(intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision, Task: "b", Reason: "try b again"}),
 			state: record.TaskRunning, place: stepPlace(2)},
 		{name: "an escalation", at: phase.Testing, a: aTesting, b: bHeld,
-			fact:  given(intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision, To: intake.EscalationOperator, Task: "b", Reason: "b keeps failing"}),
+			fact:  given(intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision, To: intake.EscalationPerson, Task: "b", Reason: "b keeps failing"}),
 			state: record.TaskHeld, place: stepPlace(2)},
 		{name: "a failed claim", at: phase.Implementing, a: aTesting, b: bImplementing,
 			prepare: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) {

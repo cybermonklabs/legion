@@ -205,7 +205,7 @@ func (r *idleWakeRig) holdIssue(issue idleRigIssue) {
 		r.t.Fatalf("%s stands in %q after its implementer's failure (%v), want held", issue.key, held, err)
 	}
 	result, err = intake.ApplyFact(context.Background(), r.pool, "api", "controller-rig-escalated-"+issue.key,
-		intake.RetryOrEscalate{Issue: issue.key, Decision: intake.EscalateDecision, To: intake.EscalationOperator, Reason: "the controller rig's architect hands the hold on"}, engine)
+		intake.RetryOrEscalate{Issue: issue.key, Decision: intake.EscalateDecision, To: intake.EscalationPerson, Reason: "the controller rig's architect hands the hold on"}, engine)
 	if err != nil || result.Refusal != nil {
 		r.t.Fatalf("escalate the hold of %s = %+v, %v; want the escalation applied", issue.key, result.Refusal, err)
 	}

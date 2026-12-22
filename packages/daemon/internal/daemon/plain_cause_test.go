@@ -20,15 +20,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A failed claim must keep the runtime's cause in each recipient's structured notice.
+// toldNotice is one notice row a failure wrote: its outbox kind, the notice's own kind, the
+// failure it carries and its reason. inReason, on a wanted row, says the row carries no failure
+// record and names the death in its reason instead.
 type toldNotice struct {
 	outbox, kind string
 	failure      *record.NoticeFailure
 	reason       string
+	inReason     bool
 }
 
-// The machine exhausts its launch budget on actual runtime observations so the test sees
-// the cause from supervision, not a hand-written failure fact.
+// When a role's deaths for memory fail its claim, whoever is told of the failure reads what killed
+// it in plain words, with the number it passed, before the runtime's own detail
+// (dispatch://INFRA-1117 R9): for a phase worker, the hold its architect gets and the worker-died
+// beside it (a hold its architect has not escalated is the architect's alone); for the tree's own
+// architect, which nobody inside the tree is left to read, the worker-died the controller gets. Each carries the claim's record of
+// its last death as failure.death, and the row to the tree architect's own role, which carries no
+// failure record, names the same words in its reason (workflow's deathReason). The deaths are real
+// ones: a `roles` container the kubelet ended OOMKilled under a 19Gi limit ends the role's open turn
+// twice, against a launch failure limit of two, and the daemon's own hook carries the failure to
+// the workflow, which writes the notices.
 func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) {
 	t.Parallel()
 	const detail = "pod legion-legion-legion-208 (uid uid-pod-1) Failed: container roles terminated (OOMKilled, exit code 137)"
@@ -44,7 +55,8 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 			{outbox: string(record.OutboxKindNotice), kind: "worker-died"},
 		}},
 		{name: "the tree's own architect", role: claim.RoleArchitect, want: []toldNotice{
-			{outbox: string(record.OutboxKindNotice), kind: "worker-died"},
+			{outbox: string(record.OutboxKindNotice), kind: "worker-died", inReason: true},
+			{outbox: string(record.OutboxKindControllerNotice), kind: "worker-died"},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -106,11 +118,15 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 					t.Errorf("notice %d is a %s %s, want a %s %s", i, got.outbox, got.kind, want.outbox, want.kind)
 					continue
 				}
+				if want.inReason {
+					if got.failure != nil || !strings.Contains(got.reason, death) {
+						t.Errorf("the %s %s carries the failure %+v and the reason %q, want no failure record and %q in the reason",
+							got.outbox, got.kind, got.failure, got.reason, death)
+					}
+					continue
+				}
 				if got.failure == nil || got.failure.Death != death {
 					t.Errorf("the %s %s carries the failure %+v, want failure.death %q", got.outbox, got.kind, got.failure, death)
-				}
-				if strings.Contains(got.reason, death) {
-					t.Errorf("the %s %s repeats the structured death in its reason %q", got.outbox, got.kind, got.reason)
 				}
 			}
 		})

@@ -237,7 +237,7 @@ func (w *setBackWorld) tick(id string) (string, []record.StatusWrite) {
 	var logged bytes.Buffer
 	engine := workflow.New(w.rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()},
 		slog.New(slog.NewTextHandler(&logged, nil)), workflowtest.Core)
-	if _, err := intake.ApplyFact(context.Background(), w.rig.pool, "controller", id, intake.ReconcileTick{}, engine); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), w.rig.pool, "controller", id, intake.ControllerTick{}, engine); err != nil {
 		w.t.Fatalf("apply the controller tick %s: %v", id, err)
 	}
 	var line string

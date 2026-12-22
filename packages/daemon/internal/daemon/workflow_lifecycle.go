@@ -68,13 +68,12 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	// with no newer replacement (intake.ConsumerSpec.WatchedWorkflows, watchedRunReplaced).
 	spec := intake.ConsumerSpec{
 		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
-		ControllerReports: true,
-		WatchedWorkflows:  cfg.Projects[cfg.Project].WatchedWorkflows, Alerts: w.alerts,
+		WatchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows, Alerts: w.alerts,
 		WatchedRunReplaced: w.watchedRunReplaced, AckWait: cfg.WorkerRPCTimeout,
 		NakDelay: time.Second, Logger: w.log, Clock: daemonIntakeClock{now: w.clockNow}, KeptSweepTicks: w.keptSweepTicks,
 		ReviewPermission:  w.reviewerCanWrite,
-		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
-		WakeOutbox: w.wakeOutbox, DispatchGivenUp: w.wakeIssueReconcile, DispatchGap: w.wakeIssueRelist,
+		PrepareRepository: w.prepareRepository,
+		WakeOutbox:        w.wakeOutbox, DispatchGivenUp: w.wakeIssueReconcile, DispatchGap: w.wakeIssueRelist,
 		RankWatch: w.admission.RankWatch,
 		Names:     cfg.ConsumerNames,
 		Connect: func(_ context.Context, name string) (*nats.Conn, error) {
@@ -201,9 +200,6 @@ func (h droppingHandlers) SettleFact(ctx context.Context, tx pgx.Tx) error {
 // be applied, returns its error so serve stops the daemon: a daemon that answers its API while it
 // reads no events or has lost a held or worker-died fact looks healthy and does nothing.
 func (w *workflowRuntime) run(ctx context.Context) error {
-	if err := w.outbox.settleHeldControllerTodos(pg.Worker(ctx, pg.ClassSupervise)); err != nil {
-		return fmt.Errorf("settle old held controller todo rows: %w", err)
-	}
 	group, running := errgroup.WithContext(ctx)
 	// Every loop below runs beside the others for the life of the process, so each takes a hold
 	// mark of its own for the pool (pg.Worker): on one shared mark the first loop
@@ -241,7 +237,7 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
-		w.tickReconcile(pg.Worker(running, pg.ClassSupervise))
+		w.tickController(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
 	group.Go(func() error {

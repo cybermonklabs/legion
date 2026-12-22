@@ -854,7 +854,7 @@ func TestAnAgentsCallOnAPlanOfTwoSinksIsRefusedUpFront(t *testing.T) {
 			return intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "go on", By: read.by, Generation: root.Generation}
 		}},
 		{"retry_or_escalate: an escalation", architectFirst, func(root record.Issue, read callRead) intake.Fact {
-			return intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision, To: intake.EscalationOperator, Reason: "the plan looks wrong", By: read.by,
+			return intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision, To: intake.EscalationPerson, Reason: "the plan looks wrong", By: read.by,
 				Generation: root.Generation}
 		}},
 		{"retry_or_escalate: a retry naming a running task", architectFirst, func(root record.Issue, read callRead) intake.Fact {

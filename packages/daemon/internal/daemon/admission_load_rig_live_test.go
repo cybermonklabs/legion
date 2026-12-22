@@ -154,7 +154,7 @@ const loadPoolConns = 32
 
 // loadControllerWake is the controller's wake interval, INFRA's: controller_wake_interval_seconds'
 // default (config/keytable.go), which INFRA's rendered legion.yaml leaves unset. The daemon's
-// first tick comes a minute after its runtime starts (daemon's firstReconcileTick), and the next
+// first tick comes a minute after its runtime starts (daemon's firstControllerTick), and the next
 // an hour after that, so a run sees one tick a boot (loadRig.awaitFirstTick).
 const loadControllerWake = time.Hour
 

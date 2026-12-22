@@ -16,13 +16,12 @@ import (
 
 // A delivered Dispatch fact applies as Dispatch stores the event of its envelope's id, decoded as a
 // delivered event is, with its stored type, actor, sequence and payload, and none of the delivered
-// payload's, recorded under that id. The preparers take the stored fact, after the one read, and
-// the stored type decides which preparer runs: the consumer picks each by the fact's concrete
-// type. The rig's PrepareRepository hands the issue on with PreparedAgainst set to a repository
-// neither the envelope nor the stored event holds, so the fact applied is shown to be the one the
-// preparer handed on. Not stored, nothing is prepared. A stored event that decodes to no fact is
-// acknowledged with nothing prepared, applied or recorded; one that does not decode is a failed
-// handling, naked, with its open failure, and read again when it comes again.
+// payload's, recorded under that id. Only a stored issue fact goes to repository preparation,
+// after the one read. The rig sets PreparedAgainst to a repository neither the envelope nor
+// the stored event holds, so the applied issue fact must come from the preparer. A stored review
+// applies unchanged after read-back. An event that decodes to no fact is acknowledged with
+// nothing prepared, applied or recorded; one that does not decode is nacked, with an open
+// failure, and read again on the next delivery.
 func TestADispatchEnvelopeAppliesTheEventDispatchStoresUnderItsID(t *testing.T) {
 	t.Parallel()
 	const marker = "acme/prepared-against"
@@ -76,15 +75,16 @@ func TestADispatchEnvelopeAppliesTheEventDispatchStoresUnderItsID(t *testing.T) 
 			d := r.deliver(r.message(pair.subject, envelope, 10, readBackStored))
 
 			asked := pair.asked()
-			want := []feedStep{{read: &asked}, {preparer: preparerOf(t, stored), fact: stored}}
-			if got := r.feed.log(); !reflect.DeepEqual(got, want) {
-				t.Errorf("the handling's reads and preparations = %v, want %v: one read, then the preparer of the stored event's type, handed the stored fact",
-					got, want)
-			}
+			want := []feedStep{{read: &asked}}
 			applied := stored
 			if issue, ok := stored.(DispatchIssue); ok {
-				issue.PreparedAgainst = marker
-				applied = issue
+				want = append(want, feedStep{repository: &issue})
+				prepared := issue
+				prepared.PreparedAgainst = marker
+				applied = prepared
+			}
+			if got := r.feed.log(); !reflect.DeepEqual(got, want) {
+				t.Errorf("read-back and repository preparation = %v, want %v", got, want)
 			}
 			r.requireApplied(t, applied)
 			if row.actor != nil {
@@ -147,20 +147,6 @@ func TestADispatchEnvelopeAppliesTheEventDispatchStoresUnderItsID(t *testing.T) 
 		r.requireNothingHandled(t)
 		r.requireNotProcessed(t)
 	})
-}
-
-// preparerOf is the preparer the consumer hands fact to: PrepareRepository an issue fact,
-// PrepareArtifact a review's.
-func preparerOf(t *testing.T, fact Fact) string {
-	t.Helper()
-	switch fact.(type) {
-	case DispatchIssue:
-		return "PrepareRepository"
-	case DispatchArtifact:
-		return "PrepareArtifact"
-	}
-	t.Fatalf("%T has no preparer", fact)
-	return ""
 }
 
 // A Dispatch fact whose event Dispatch does not store yet is recorded nowhere and applies nothing,

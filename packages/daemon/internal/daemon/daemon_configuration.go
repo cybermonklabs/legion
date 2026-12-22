@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"google.golang.org/api/option"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -43,8 +42,6 @@ type overrides struct {
 	// runtime builds the runtime over the worker stream in place of the configured one; nil is the
 	// configured runtime.
 	runtime runtimeFactory
-	// alertClientOptions lets a live proof use a loopback Pub/Sub endpoint without cloud credentials.
-	alertClientOptions []option.ClientOption
 	// clock is the machines' time; nil is the wall clock.
 	clock supervise.Clock
 	// noWakeJitter, when true, builds the wake limiter with no jitter (wakepace.New with nil), so
@@ -82,9 +79,12 @@ type overrides struct {
 	// stopBudget.
 	stopBudget time.Duration
 	// controllerFirstWake is how soon after the workflow runtime starts it applies its first
-	// reconciliation tick. Zero uses firstReconcileTick.
+	// controller tick (workflowRuntime.controllerFirstWake); zero is firstControllerTick.
 	controllerFirstWake time.Duration
-	// controllerTicks replaces both production timers with test-controlled reconciliation ticks.
+	// controllerTicks, when not nil, is the moments the workflow runtime applies a controller tick
+	// at, in place of its first wake and its interval's ticker (workflowRuntime.tickController): a
+	// whole-daemon test sends one to run one real tick when it chooses, and none runs otherwise.
+	// nil, in production, is the timers.
 	controllerTicks <-chan time.Time
 	// keptSweepTicks, when not nil, is the moments the intake's deletion pass of kept facts runs at
 	// (intake.ConsumerSpec.KeptSweepTicks), one pass per moment and none else, in place of its

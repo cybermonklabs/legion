@@ -427,8 +427,14 @@ func TestAChildsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T)
 	}
 }
 
-// Nothing else starts the root's architect while it owns the open acceptance, so each failure must
-// queue a restart unless one is already waiting.
+// A root's own architect is the owner of the root's acceptance, as a child's own architect is of
+// the child's, and nothing else starts it while the root waits in accepting. So each failure of its
+// claim while the root stands at its own acceptance:owner queues, in the fact's one transaction,
+// the plain start of that same claim and one worker-died, with its copy to the controller, whose
+// reason says the daemon starts it again now. The fourth failure does the same as the first.
+//
+// The control: claimFailed's tree-architect branch with its restart deleted, so it only queues the
+// worker-died, queues no start.
 func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -446,14 +452,18 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 		if len(died) != 1 || !strings.Contains(died[0].Reason, "the daemon starts it again now") {
 			t.Fatalf("failure %d told the worker-died notices %+v, want one that says the daemon starts it again now", n, died)
 		}
-		if controller := issueOutboxOf(t, pool, root.Key, string(record.OutboxKindControllerNotice)); len(controller) != 0 {
-			t.Fatalf("failure %d queued controller notices %+v, want none", n, controller)
+		var controller int
+		if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'controller_notice'
+			and payload->>'kind' = 'worker-died'`, root.Key).Scan(&controller); err != nil || controller != 1 {
+			t.Fatalf("failure %d told the controller %d worker-died notices (%v), want one", n, controller, err)
 		}
-		execSQL(t, pool, `delete from outbox where issue = $1 and kind in ('supervise', 'notice')`, root.Key)
+		execSQL(t, pool, `delete from outbox where issue = $1 and kind in ('supervise', 'notice', 'controller_notice')`, root.Key)
 	}
 	if got := issueAt(t, pool, root.Key); got != phase.Accepting {
 		t.Fatalf("%s stands at %s after four failures of its architect, want accepting", root.Key, got)
 	}
+	// A failure while the start the one before it queued still waits queues no second start, and
+	// its notice to the controller says the start is queued.
 	for n := 5; n <= 6; n++ {
 		applyOwned(t, pool, engine, "root-owner-failed:"+string(rune('0'+n)),
 			intake.ClaimFailed{Issue: root.Key, Role: claim.RoleArchitect, Reason: "the launch failed", Cause: supervise.CauseDied})
@@ -466,15 +476,12 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 	if len(died) != 2 || !strings.Contains(died[1].Reason, want) {
 		t.Fatalf("the failure with its start queued told %+v, want a second worker-died that says %q", died, want)
 	}
-	if controller := issueOutboxOf(t, pool, root.Key, string(record.OutboxKindControllerNotice)); len(controller) != 0 {
-		t.Fatalf("failures during a queued restart queued controller notices %+v, want none", controller)
-	}
 	if strings.Contains(died[1].Reason, "ask whether to park") {
-		t.Fatalf("worker-died asks the architect to make the park decision: %q", died[1].Reason)
+		t.Fatalf("worker-died still asks the controller to make the park decision: %q", died[1].Reason)
 	}
 }
 
-func TestARootAcceptanceAskWaitsForAnAcceptedRestartToExhaustItsBudget(t *testing.T) {
+func TestARootAcceptanceExhaustingItsRestartBudgetDoesNotAsk(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := migratedPool(t)
@@ -572,8 +579,7 @@ func TestARootAcceptanceAskWaitsForAnAcceptedRestartToExhaustItsBudget(t *testin
 	applyOwned(t, pool, engine, "stale-terminal-failure", first)
 	assertAsks(0)
 	applyOwned(t, pool, engine, "exhausted-accepted-restart", second)
-	assertAsks(1)
-	execSQL(t, pool, `delete from outbox where kind = 'person_ask'`)
+	assertAsks(0)
 	applyOwned(t, pool, engine, "exhausted-another-accepted-restart", fail(retry(readClaim())))
 	assertAsks(0)
 	if at := issueAt(t, pool, root.Key); at != phase.Accepting {

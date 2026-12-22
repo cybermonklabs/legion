@@ -428,7 +428,6 @@ func TestEveryStatusRowKindHasAConstructorThatSetsIt(t *testing.T) {
 	built := map[StatusRowKind]StatusWrite{
 		OrdinaryStatusRow:       OrdinaryStatusWrite("testing", "in_progress", ""),
 		PersonHandoverStatusRow: PersonHandoverStatusWrite("todo", "triage"),
-		ParkedResumeStatusRow:   ParkedResumeStatusWrite("backlog", 7, ""),
 		ReassertStatusRow:       ReassertStatusWrite("in_progress", "done", 7),
 		HandOverStatusRow:       HandOverStatusWrite("todo", "in_progress", "LEGION-200", 3),
 		CloseStatusRow:          CloseStatusWrite("done", "in_progress", "merged", 7),
@@ -449,6 +448,21 @@ func TestEveryStatusRowKindHasAConstructorThatSetsIt(t *testing.T) {
 		if err := validateOutboxPayload("LEGION-208", write); err != nil {
 			t.Fatalf("the write the constructor of %q built was refused: %v", kind, err)
 		}
+	}
+}
+
+func TestAPersonHandoverOnlyQueuesATriageStatusWrite(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"triage", "backlog", "icebox", "in_progress", ""} {
+		_, err := NewOutboxRow("LEGION-208", PersonHandoverStatusWrite("todo", status), time.Now())
+		if (err == nil) != (status == "triage") {
+			t.Errorf("person-handover observed %q: %v; want a row only for triage", status, err)
+		}
+	}
+	old := OutboxRow{Kind: OutboxKindDispatchStatus, Issue: "LEGION-208",
+		Payload: []byte(`{"kind":"person-handover","status":"todo","observedStatus":"backlog"}`)}
+	if got, err := DecodeOutboxPayload(old); err != nil || got != PersonHandoverStatusWrite("todo", "backlog") {
+		t.Fatalf("decode of an older row = %+v, %v; want its recorded backlog handover", got, err)
 	}
 }
 
@@ -535,8 +549,8 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
-		OutboxKindCorePoint, OutboxKindGatewayClass, OutboxKindOperatorNotice)
-	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneOperatorNotice, LaneRecord, LaneRoleMessage, LaneState}
+		OutboxKindCorePoint, OutboxKindGatewayClass)
+	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
 		t.Errorf("OutboxLanes() = %v, want the lanes %v in name order", got, oracle)
 	}
@@ -619,7 +633,6 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindCheckLook:        "every row",
 		OutboxKindCheckBound:       "every row",
 		OutboxKindControllerNotice: "",
-		OutboxKindOperatorNotice:   "",
 		OutboxKindDispatchStatus:   "",
 		OutboxKindDispatchMessage:  "",
 		OutboxKindPersonAsk:        "",
@@ -776,7 +789,7 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		// the daemon writes neither kind any more, to anyone.
 		{name: "an unslotted notice to the controller", payload: ControllerNotice{Kind: "unslotted", Reason: "LEGION-208 was in_progress"}, reason: "unknown controller notice kind"},
 		{name: "an awaiting-person notice to the controller", payload: ControllerNotice{Kind: "awaiting-person", Reason: "LEGION-208 waits on a person"}, reason: "unknown controller notice kind"},
-		{name: "an architect-stalled notice with no reason", payload: Notice{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect}, reason: "requires a reason"},
+		{name: "an architect-stalled notice for an architect", payload: Notice{Kind: ArchitectStalledNotice}, reason: "unknown notice kind"},
 		{name: "a memory-guard-kill notice for an architect", payload: Notice{Kind: MemoryGuardKillNotice, Role: claim.RoleController}, reason: "unknown notice kind"},
 		{name: "an architect-stalled notice naming no arm", payload: ControllerNotice{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect}, reason: "carries the reason that names its arm"},
 		{name: "an actor on a phase-finished notice", payload: Notice{Kind: "phase-finished", Actor: "user:a"}, reason: "only a spec decision's does"},
@@ -1926,9 +1939,6 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: CoreObligationOwnerNotice, Claim: "legion-legion-legion-208-architect",
 			Reason:     "Obligation step LEGION-208/default/2/implementer/1 episode 1 remains open after its work point.",
 			Obligation: &ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1}},
-		{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect, Phase: phase.Admitted, Reason: "The root has no registered design gate."},
-		{Kind: CoreObligationConfigNotice, Reason: "The checker role is missing from `roles`.",
-			Obligation: &ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/checker/1", Episode: 1}},
 		{Kind: "worker-died", Role: claim.RoleImplementer, Phase: phase.Implementing, Failure: &NoticeFailure{
 			Cause: "launch_refused", Detail: "the pod did not start",
 			LaunchFailures: FailureBudget{Count: 3, Limit: 3}, Deaths: FailureBudget{Count: 1, Limit: 3},
@@ -2618,8 +2628,6 @@ func TestCoreObligationNoticesKeepTheirExplicitDestination(t *testing.T) {
 		{"alert without its obligation", OutboxKindControllerNotice, `{"kind":"core-obligation-alert","reason":"open at its alert point"}`, false},
 		{"alert with an owner", OutboxKindControllerNotice, `{"kind":"core-obligation-alert","claim":"legion-legion-legion-208-architect","obligation":{"kind":"step","subject":"LEGION-209/a","episode":7}}`, false},
 		{"alert as an architect's notice", OutboxKindNotice, `{"kind":"core-obligation-alert","obligation":{"kind":"step","subject":"LEGION-209/a","episode":7}}`, false},
-		{"configuration refusal to owner", OutboxKindNotice, `{"kind":"core-obligation-config","reason":"checker is missing","obligation":{"kind":"step","subject":"LEGION-209/a","episode":7}}`, true},
-		{"configuration refusal without obligation", OutboxKindNotice, `{"kind":"core-obligation-config","reason":"checker is missing"}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := DecodeOutboxPayload(OutboxRow{Issue: "LEGION-209", Kind: tc.kind, Payload: json.RawMessage(tc.body)})

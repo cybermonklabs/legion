@@ -19,7 +19,7 @@ import (
 )
 
 // A request kept on a child in verifying (workflow's KeepRequest) starts the child's next change at
-// the reconciliation tick once the root no longer lingers, whether or not the tree runs: of the tree,
+// the controller's tick once the root no longer lingers, whether or not the tree runs: of the tree,
 // the judge's start of a change asks only whether its root lingers (workflow's startChangeIfDue).
 // The change then runs no phase worker before admission gives it a slot: it stands at admitted, and
 // its first phase starts only from the waiting line (record.Waiting's LineFirstPhase), which offers
@@ -98,12 +98,12 @@ func ksTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) (live, linge
 	return live, lingers
 }
 
-// ksTick is the reconciliation tick through the daemon's whole chain (Handlers): the workflow's
+// ksTick is the controller's tick through the daemon's whole chain (Handlers): the workflow's
 // status repair, whose judge of each issue in verifying (workflow's judgeEachOnChecks) reaches
 // startChangeIfDue, and then admission's pass, which promotes from the waiting line.
 func ksTick(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string) {
 	t.Helper()
-	if _, err := applyRankedFact(t, context.Background(), pool, "controller", id, intake.ReconcileTick{},
+	if _, err := applyRankedFact(t, context.Background(), pool, "controller", id, intake.ControllerTick{},
 		Handlers(record.NewStore(), testProject, admission.engine, admission)...); err != nil {
 		t.Fatalf("ApplyFact %s: %v", id, err)
 	}
@@ -196,7 +196,7 @@ func ksStartedNoAgent(t *testing.T, pool *pgxpool.Pool, admission *Admission, ma
 	}
 }
 
-// The reconciliation tick starts a kept request's change on a child in verifying while the child's
+// The controller's tick starts a kept request's change on a child in verifying while the child's
 // tree is not live and its root does not linger; no agent starts on that tree while it is not
 // live, and the child's phase worker starts only on the child's slot. After the person takes the
 // label off the root that waits for its slot, the blockers close and free both slots; nothing up to

@@ -29,7 +29,6 @@ const (
 	OutboxKindPersonAsk        OutboxKind = "person_ask"
 	OutboxKindNotice           OutboxKind = "notice"
 	OutboxKindControllerNotice OutboxKind = "controller_notice"
-	OutboxKindOperatorNotice   OutboxKind = "operator_notice"
 	OutboxKindSupervise        OutboxKind = "supervise"
 	OutboxKindGateSeed         OutboxKind = "gate_seed"
 	OutboxKindLingerClose      OutboxKind = "linger_close"
@@ -155,7 +154,7 @@ const (
 	OutboxKindGatewayClass OutboxKind = "gateway_class"
 )
 
-// OutboxLane is which executor runs a kind. The outbox runs ten lanes side by side, nine per
+// OutboxLane is which executor runs a kind. The outbox runs nine lanes side by side, eight per
 // issue and one per project (LaneState). The lifecycle lane runs the rows that start, stop and
 // tidy the issue's roles and their resources, one at a time in the order they were queued: each
 // assumes the state its predecessor leaves (a start after the branch it waits for, a workspace
@@ -239,16 +238,15 @@ const (
 type OutboxLane string
 
 const (
-	LaneLifecycle      OutboxLane = "lifecycle"
-	LaneBoard          OutboxLane = "board"
-	LaneRoleMessage    OutboxLane = "role_message"
-	LaneClaim          OutboxLane = "claim"
-	LaneDocuments      OutboxLane = "documents"
-	LaneRecord         OutboxLane = "record"
-	LaneState          OutboxLane = "state"
-	LaneCorePoint      OutboxLane = "core_point"
-	LaneGatewayClass   OutboxLane = "gateway_class"
-	LaneOperatorNotice OutboxLane = "operator_notice"
+	LaneLifecycle    OutboxLane = "lifecycle"
+	LaneBoard        OutboxLane = "board"
+	LaneRoleMessage  OutboxLane = "role_message"
+	LaneClaim        OutboxLane = "claim"
+	LaneDocuments    OutboxLane = "documents"
+	LaneRecord       OutboxLane = "record"
+	LaneState        OutboxLane = "state"
+	LaneCorePoint    OutboxLane = "core_point"
+	LaneGatewayClass OutboxLane = "gateway_class"
 )
 
 // laneKinds is each lane's kinds in the order LaneKinds lists them. Every OutboxKind is in exactly
@@ -256,16 +254,15 @@ const (
 // basis's and a re-parented root's — each read Dispatch and apply what they read as a fact, and
 // run on the lifecycle lane together.
 var laneKinds = map[OutboxLane][]OutboxKind{
-	LaneLifecycle:      {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
-	LaneBoard:          {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
-	LaneRoleMessage:    {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
-	LaneClaim:          {OutboxKindClaimRelease},
-	LaneDocuments:      {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
-	LaneRecord:         {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord, OutboxKindPersonAsk},
-	LaneState:          {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
-	LaneCorePoint:      {OutboxKindCorePoint},
-	LaneGatewayClass:   {OutboxKindGatewayClass},
-	LaneOperatorNotice: {OutboxKindOperatorNotice},
+	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
+	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
+	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
+	LaneClaim:        {OutboxKindClaimRelease},
+	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
+	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord, OutboxKindPersonAsk},
+	LaneState:        {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
+	LaneCorePoint:    {OutboxKindCorePoint},
+	LaneGatewayClass: {OutboxKindGatewayClass},
 }
 
 // LaneOf is the lane that runs kind.
@@ -290,14 +287,22 @@ func OutboxLanes() []OutboxLane {
 	return slices.Sorted(maps.Keys(laneKinds))
 }
 
-// roleWaitKinds lists the kinds that end if the listener refuses the role message itself.
+// roleWaitKinds is the one list of the kinds whose row publishes a message to one role's Envoy
+// topic (WaitsForRole).
 var roleWaitKinds = []OutboxKind{
 	OutboxKindNotice, OutboxKindControllerNotice, OutboxKindMergeQueueRemoval, OutboxKindMergeForward,
 	OutboxKindHookPrompt, OutboxKindPhaseEnded, OutboxKindCapPrompt, OutboxKindRoleMessage, OutboxKindUpdateAsk,
 }
 
-// WaitsForRole reports whether the listener's refusal of a role message itself ends the row.
-// An operator notice is excluded: an undelivered fault must stay visible in its own queue.
+// WaitsForRole is whether a row of kind publishes a message to one role's Envoy topic: an
+// architect's notice, a controller's notice, the merger's message that its pull request left the
+// merge queue, a merge forward's message, a hook's words, the end of a phase, a review cap's
+// prompt, a role message (a merge-conflict notice among them) and an update round's ask. Every
+// other kind publishes to no role and answers false. internal/daemon's settle reads it to end, at
+// that run, a row whose message the listener refused for the message itself (messageRefused,
+// permanentRefusal, finishRefused). internal/daemon's TestEveryOutboxKindIsClassifiedForTheRoleWait
+// names every kind the lanes run with its answer, so a kind added to a lane fails it until
+// somebody decides which it is.
 func (k OutboxKind) WaitsForRole() bool {
 	return slices.Contains(roleWaitKinds, k)
 }
@@ -726,9 +731,10 @@ var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested", "r
 // kind, and the one list of what a controller notice may be: a ControllerNotice of a kind no row
 // classes is refused when its row is built or decoded (validateOutboxPayload).
 //
-// The table still decodes retired wakes so that the outbox can settle older rows.
-// A current wake includes a person's decision on a parked tree, a stopped tree, the intake's
-// give-ups, a disk no architect will hear of (the daemon's tellControllerOfKeptPod), or a pod no path can read,
+// A wake is a kind the controller's job acts on: admission and the tick, a person's decision on
+// a parked tree, the operator's pause and resume, a stopped tree or root architect, the intake's
+// give-ups, a tree root architect whose claim failed (`worker-died`, workflow's claimFailed), a
+// disk no architect will hear of (the daemon's tellControllerOfKeptPod), a pod no path can read,
 // whose notice gives the controller its steps for that pod (WorkspaceNoReaderNotice, the
 // daemon's noReaderControllerSteps), an update round held past its bound, whose holds the
 // controller lifts or names to the operator
@@ -827,6 +833,9 @@ func NewOutboxRow(issue string, payload OutboxPayload, nextAt time.Time) (Outbox
 	if err := validateOutboxPayload(issue, payload); err != nil {
 		return OutboxRow{}, err
 	}
+	if write, ok := payload.(StatusWrite); ok && write.Kind == PersonHandoverStatusRow && write.ObservedStatus != "triage" {
+		return OutboxRow{}, fmt.Errorf("a person's handover requires the issue to be in triage")
+	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		return OutboxRow{}, fmt.Errorf("encode outbox payload: %w", err)
@@ -880,12 +889,6 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindControllerNotice:
 		value := ControllerNotice{}
-		if err := decoder.Decode(&value); err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
-		}
-		payload = value
-	case OutboxKindOperatorNotice:
-		value := OperatorNotice{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

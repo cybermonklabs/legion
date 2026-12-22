@@ -278,9 +278,10 @@ func statusIn(stands phase.Phase) string {
 // cap, and under before-p0, record.MainRule with that choice alone changed (beforeP0Rule): admit's
 // capLets, in the promotion and in lineCanMove, which lets a P0 entry through under the P0 bound
 // and no other through but under the cap; promoteHolds, whose count of the holders leaves a P0
-// holder out of the cap's and whose line of each start and refusal names it; and lineCanMove,
-// whose count of the holders is the promotion's. Intake, admission and the engine carry the
-// priority to the record without reading a slot rule.
+// holder out of the cap's and whose line of each start and refusal names it; lineCanMove, whose
+// count of the holders is the promotion's; and slotFree, which counts neither a P0 holder nor a P0
+// candidate against the cap. The intake's decode, admit's record of each observation and the
+// engine's write of a fact carry the priority to the record and read no rule. No row.
 func slotRuleReaders() []slotRuleReader {
 	var rows []slotRuleReader
 	for _, stands := range phase.All {
@@ -720,6 +721,31 @@ func slotRuleReaders() []slotRuleReader {
 				"logged with the holders, the cap and the bound; under a rule that starts none there, a holder fills the cap and no " +
 				"root starts",
 		},
+		slotRuleReader{
+			// The read of a free slot the controller is woken by: a P0 holder and a P0 root in the
+			// line at a cap of one.
+			reader:  "admit's slotFree: a P0 holder and a P0 candidate take none of the cap's slots",
+			changes: []string{"StartsNow"},
+			rule:    beforeP0Rule(),
+			outcome: func(t *testing.T, rule record.SlotRule) string {
+				t.Helper()
+				pool := migratedPool(t)
+				const holder, urgent = "ACME-245", "ACME-246"
+				acmeRoot(t, pool, holder, phase.Implementing, "in_progress", "a", nil, nil)
+				takeSlot(t, pool, holder)
+				acmeQueuedRoot(t, pool, urgent, "b")
+				admission := prioritizedAdmission(t, 1, rule, map[string]record.Priority{holder: record.P0, urgent: record.P0})
+				if slotFreeNow(t, pool, admission) {
+					return "a slot of the cap stands free"
+				}
+				return "no slot of the cap stands free"
+			},
+			main:    "a slot of the cap stands free",
+			changed: "no slot of the cap stands free",
+			why: "under main, which starts a P0 outside the cap, neither the P0 holder nor the P0 root in the line counts against " +
+				"the cap, so its one slot stands free; under a rule that starts none there, the holder fills the cap of one and the " +
+				"root in the line would take a slot",
+		},
 	)
 	return append(rows, signalRuleReaders()...)
 }
@@ -757,11 +783,11 @@ func applyThrough(t *testing.T, pool *pgxpool.Pool, admission *Admission, source
 	settleOwedPasses(t, pool, admission)
 }
 
-// tickThrough is one reconciliation tick through the daemon's own chain of handlers, which is one
+// tickThrough is one controller tick through the daemon's own chain of handlers, which is one
 // admission pass.
 func tickThrough(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string) {
 	t.Helper()
-	applyThrough(t, pool, admission, "controller", id, intake.ReconcileTick{})
+	applyThrough(t, pool, admission, "controller", id, intake.ControllerTick{})
 }
 
 // acmeRoot records key as the root of a running tree of its own, standing in stands with the

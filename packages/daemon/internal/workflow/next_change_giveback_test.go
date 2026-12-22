@@ -75,7 +75,7 @@ func TestADefectAVersionGivesBackJoinsTheOpenChange(t *testing.T) {
 	}
 	told := len(noticesOfKind(t, rig.pool, waitRoot, "next-change"))
 
-	rig.fact(intake.ReconcileTick{})
+	rig.fact(intake.ControllerTick{})
 
 	if row := defect("after the tick"); row.carriedBy != changeGeneration || row.merged || row.withdrawn {
 		t.Fatalf("defect %d after the tick = %+v, want it joined to the open change: carried by generation %d, open", id, row, changeGeneration)

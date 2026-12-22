@@ -66,7 +66,7 @@ func dropPendingSeeds(t *testing.T, pool *pgxpool.Pool, issue string) {
 // LEGION-100's recorded status shown, and nothing else for LEGION-100.
 func repairedOnce(t *testing.T, pool *pgxpool.Pool, engine *Engine, shown string) {
 	t.Helper()
-	applyRefusingNothing(t, pool, engine, intake.ReconcileTick{})
+	applyRefusingNothing(t, pool, engine, intake.ControllerTick{})
 	if got, want := ancestorStatusWrites(t, pool), []statusRow{{basisAncestor, "needs_review", shown}}; !slices.Equal(got, want) {
 		t.Fatalf("status writes of %s after the tick = %+v, want %+v", basisAncestor, got, want)
 	}
@@ -132,7 +132,7 @@ func TestTheStatusRepairWaitsForTheSeedOfAStepWaitingOnAnAncestorShownInRetro(t 
 		ancestorAccepting(t, pool, "retro")
 		engine, logged := logging(t)
 
-		applyRefusingNothing(t, pool, engine, intake.ReconcileTick{})
+		applyRefusingNothing(t, pool, engine, intake.ControllerTick{})
 		if got := ancestorStatusWrites(t, pool); len(got) != 0 {
 			t.Fatalf("status writes of %s after the tick = %+v, want none while the seed of %s's waiting step is queued", basisAncestor, got, gatedRoot)
 		}
@@ -141,7 +141,7 @@ func TestTheStatusRepairWaitsForTheSeedOfAStepWaitingOnAnAncestorShownInRetro(t 
 		apply("seed-retro", seedRead(requestOpen(), intake.AncestorRead{Status: "retro", HandedOver: true}))
 		ended(t, pool, retroAct)
 		logged.Reset()
-		applyRefusingNothing(t, pool, engine, intake.ReconcileTick{})
+		applyRefusingNothing(t, pool, engine, intake.ControllerTick{})
 		if got, want := ancestorStatusWrites(t, pool), []statusRow{{basisAncestor, "needs_review", "retro"}}; !slices.Equal(got, want) {
 			t.Fatalf("status writes of %s after the tick that follows the end = %+v, want %+v", basisAncestor, got, want)
 		}

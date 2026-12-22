@@ -10,13 +10,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -48,41 +45,6 @@ func podWaitDeclinedRoundWords(issue, pod string, waiters []podWaiter, hold work
 		"Then the daemon opens the update round of the pod. The round asks each role to push, and replaces the pod only if its read finds no such work. "+
 		"You can also ask for an update round of the pod now. You are told this once.",
 		lead, found, ends)
-}
-
-func declinedRoundFault(issue, pod string, operator record.ControllerNotice, waiter podWaiter, decline pods.IdleDecline, now time.Time) record.OperatorFault {
-	declinedAt := decline.At.UTC().Format(time.RFC3339Nano)
-	operator.Role = waiter.role
-	lead := podWaitLead(issue, pod, []podWaiter{waiter})
-	var outcome, retry, action string
-	switch declinedHold(decline) {
-	case workflow.IdleHoldUnownedWorkspaceNoReader:
-		outcome = "No path in the pod could read its workspace."
-		action = "Restore the workspace reader. Check the pod-release records before you ask for consent. " +
-			"Record consent only after a person confirms the release of this pod. " + noReaderRules
-	case workflow.IdleHoldUnownedWorkspaceUnread:
-		outcome = "The last read of its workspace failed."
-		retry = "The daemon can open another round an hour after the failed read. A role start, a turn, or a pod change can end the wait sooner."
-		action = "Restore the workspace reader if the next daemon read still fails. Do not treat a failed read as a clean workspace."
-	default:
-		outcome = "The last successful read found work that no branch or tag on origin holds."
-		retry = "The wait ends when a role starts or runs a turn or the pod goes."
-		action = "Preserve the work before you request another update round. " + noReaderCarryWork
-	}
-	operator.Reason = fmt.Sprintf("%s The waiting claim uses slot %s. The decline recorded at %s blocks update round %s. The daemon keeps the pod. %s",
-		lead, waiter.slot, declinedAt, supervise.PodRound(pod), outcome)
-	if retry != "" {
-		operator.Reason += " " + retry
-	}
-	operator.Reason += " " + action
-	if decline.Work && decline.Reason == pods.DeclineWorkspaceNoReader {
-		operator.Reason += " No path could read the workspace on the later check. Do not request release consent while known unpushed work remains."
-	}
-	return record.OperatorFault{
-		Kind: "update-workspace-declined", Issue: issue,
-		Dedupe:   "update-workspace-declined/" + issue + "/" + pod + "/" + decline.Reason + "/" + declinedAt + "/" + string(waiter.role) + "/" + string(waiter.slot),
-		Evidence: operator, OpenedAt: now,
-	}
 }
 
 // podWaitLead is how a pod-wait-held notice opens (tellWaitOnce): who waits on pod, the pod of

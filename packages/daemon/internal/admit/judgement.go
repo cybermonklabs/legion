@@ -83,8 +83,12 @@ func (a *operation) judge(ctx context.Context, tx pgx.Tx, read passRead) (*passJ
 // answer is recorded as the pass's last judgement, so a second caller at the pass's end gets the
 // same judgement.
 //
-// Publication does not change the judgement: of all outbox rows, only the starts the project
-// owes (record.Store.OwedStarts) are inputs.
+// The rows a pass writes after this — the block's own row and its state event, a controller
+// notice — are no input of any judgement: the block's table is not among the tables a judgement
+// reads, and the only outbox rows a judgement reads are the starts the project owes
+// (record.Store.OwedStarts), which no such write is. That is why the pass's end judges once and
+// hands the one judgement to each of its readers (endPass) rather than asking this again after
+// each write.
 func (a *operation) finalJudgement(ctx context.Context, tx pgx.Tx) (*passJudgement, error) {
 	stands, err := a.lastStands(ctx, tx)
 	if err != nil {

@@ -15,8 +15,8 @@ case $# in
 esac
 if [ "$#" -ne 0 ]; then
   case "$control" in
-    no-role|post-delete|ordinary-route) ;;
-    *) say 'Usage: controller-feeds.sh [--control no-role|post-delete|ordinary-route]' >&2; exit 2 ;;
+    creation|close|own-level|inherited-level|title|rank|joining|leaving|deletion|unclaimed-role|unresponsive-holder|deletion-audience-after|copy-twice|no-name|no-change|ordinary-route) ;;
+    *) say 'Usage: controller-feeds.sh [--control NAME]. See scripts/e2e/docs/controller-feeds.md for control names.' >&2; exit 2 ;;
   esac
 fi
 
@@ -40,7 +40,7 @@ if [ -z "$control" ]; then
 fi
 
 if [ -n "${LIVE_RIG_PREBUILT:-}" ]; then
-  say 'A negative control must build Dispatch from its changed source, not a prebuilt bundle.' >&2
+  say 'A negative control must build from its changed source, not a prebuilt bundle.' >&2
   exit 2
 fi
 if [ -z "$evidence_dir" ]; then
@@ -59,6 +59,7 @@ python3 "$root/scripts/e2e/controller-feeds/mutate.py" "$kit/source" "$control" 
 (cd "$kit/source" && bun install --frozen-lockfile) >"$evidence_dir/install.log" 2>&1
 
 status=0
+# The pipe drains the rig's transcript writer before the checks read its file.
 (
   root=$kit/source
   export LEGION_E2E_REPO_ROOT="$root"
@@ -66,17 +67,29 @@ status=0
   # shellcheck source-path=SCRIPTDIR source=lib/live-rig.sh
   . "$root/scripts/e2e/lib/live-rig.sh"
   live_rig_proof "controller feeds $control" "controller-feeds-$control" '^TestControllerFeedsLive$' "$evidence_dir" pass standin
-) || status=$?
+) | cat || status=${PIPESTATUS[0]}
 case $control in
-  no-role) marker='feed delivery: .* controller received no card or turn for dispatch-' ;;
-  post-delete) marker='feed audience: FEEDA has 5 copies, want 6:' ;;
+  creation) marker='feed delivery: FEEDA creation copy dispatch-[0-9]+ reached no controller input' ;;
+  deletion|deletion-audience-after) marker='feed deletion: FEEDA has 0 copies for priority retired-priority, want one' ;;
+  copy-twice) marker='feed publication: FEEDA controller inbox contains 2 copies of dispatch-[0-9]+, want one: .*Publish the integration report.*was created' ;;
+  no-name) marker='feed content: FEEDA copy 1 is missing "FEEDA-[0-9]+":' ;;
+  no-change) marker='feed content: FEEDA copy 1 is missing "created":' ;;
   ordinary-route) marker='ordinary issue route: FEEDA also carried feed ' ;;
+  *) marker="feed audience: FEEDA $control copy missing after [0-9]+: no rows in result set" ;;
 esac
-if [ "$status" -eq 0 ] || ! grep -Eq "$marker" "$evidence_dir/proof.log"; then
+if [ "$status" -ne 1 ] ||
+  ! grep -q '^   the driver exited 1$' "$evidence_dir/transcript.log" ||
+  ! grep -q '^ok teardown (' "$evidence_dir/transcript.log" ||
+  ! grep -q '^--- FAIL: TestControllerFeedsLive (' "$evidence_dir/proof.log" ||
+  ! grep -E "$marker" "$evidence_dir/proof.log"; then
   say "FAIL negative control $control: missing expected failure (evidence: $evidence_dir)" >&2
   exit 1
 fi
-if [ "$control" = post-delete ] && ! grep -q 'feed audience: FEEDB has 2 copies, want 3:' "$evidence_dir/proof.log"; then
+if [ "$control" = deletion ] && ! grep -q 'FEEDB: 4 controller feed messages started one turn each' "$evidence_dir/proof.log"; then
+  say "FAIL negative control $control: the other project did not receive all of its copies (evidence: $evidence_dir)" >&2
+  exit 1
+fi
+if [ "$control" = deletion-audience-after ] && ! grep -q 'feed deletion: FEEDB has 0 copies for priority retired-priority, want one' "$evidence_dir/proof.log"; then
   say "FAIL negative control $control: missing the second project's deleted-priority failure (evidence: $evidence_dir)" >&2
   exit 1
 fi

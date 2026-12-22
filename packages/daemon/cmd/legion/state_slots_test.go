@@ -34,7 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// slotsProject is the project used by the CLI's capacity fixtures.
+// slotsProject is the Dispatch project of TestTheSlotsLineTheJSONAndTheTickAgree's daemon.
 const slotsProject = "ACME"
 
 // slotsStateSource is the state route's source for that test's daemon: the daemon's own
@@ -122,8 +122,15 @@ func slotsLineMinute(at *time.Time) string {
 	return at.UTC().Format("2006-01-02T15:04Z")
 }
 
-// The tick applies through admission's production handlers. The operator's CLI then reads the
-// resulting capacity, both as text and as JSON, through the real state route.
+// The slots reading is the same through every surface that reads it: one project's records, a tick
+// applied to them through the daemon's own handler chain (intake.ApplyFact over admit.Handlers),
+// and then the state the daemon's own projection reads of the same records, served by the real
+// state route. The text line `legion state` prints, the `admission.slots` of `legion state
+// --json` and the `slots` of the tick notice the tick queued give the same number and the same
+// oldest time for each of the five states, for both readings of started work without a slot, and
+// for the holders below the first issue that waits for one, and the same number of P0 holders,
+// which is also the `admission.p0Holders` of the state; and the JSON gives the numbers worked out
+// by hand from the records below.
 //
 // The records, at 2026-11-16T09:00Z under a cap of four, six slots held, four of them counted by
 // the cap: ACME-1 at work, its implementer in a turn for fifty minutes; ACME-2 held from
@@ -136,7 +143,7 @@ func slotsLineMinute(at *time.Time) string {
 // link has finished, so it is in both readings and is the first issue that waits for a slot; and
 // ACME-5, a root waiting for its tree to be opened. ACME-6 ranks below ACME-1 and above the
 // other three holders the cap counts, and below the two P0 holders, which the line places first.
-func TestTheSlotsLineAndTheJSONAgreeAfterReconciliation(t *testing.T) {
+func TestTheSlotsLineTheJSONAndTheTickAgree(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := testpg.CloneStore(t, "legion_cmd_slots")
@@ -290,14 +297,22 @@ func TestTheSlotsLineAndTheJSONAgreeAfterReconciliation(t *testing.T) {
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: slotsProject, Steps: steps, Clock: func() time.Time { return now }}, quiet, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, slotCap, slotsProject, quiet)
 	admission.UseClock(func() time.Time { return now })
-	if _, err := intake.ApplyFact(ctx, st.Pool(), "controller", "tick-slots", intake.ReconcileTick{},
+	if _, err := intake.ApplyFact(ctx, st.Pool(), "controller", "tick-slots", intake.ControllerTick{},
 		admit.Handlers(record.NewStore(), slotsProject, engine, admission)...); err != nil {
 		t.Fatalf("apply the tick: %v", err)
 	}
-	var controllerRows int
-	if err := st.Pool().QueryRow(ctx, `select count(*) from outbox where kind = $1 and project = $2`,
-		string(record.OutboxKindControllerNotice), slotsProject).Scan(&controllerRows); err != nil || controllerRows != 0 {
-		t.Fatalf("controller notices after reconciliation = %d, %v; want none", controllerRows, err)
+	var row record.OutboxRow
+	if err := st.Pool().QueryRow(ctx, `select id, kind, issue, payload from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3`,
+		string(record.OutboxKindControllerNotice), slotsProject, string(record.TickNotice)).Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
+		t.Fatalf("read the tick notice: %v", err)
+	}
+	decoded, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		t.Fatalf("the tick notice does not pass the validator: %v", err)
+	}
+	notice, ok := decoded.(record.ControllerNotice)
+	if !ok {
+		t.Fatalf("the tick notice decoded to %T", decoded)
 	}
 
 	// The state, through the real route, as `legion state` and `legion state --json` read it, with
@@ -330,10 +345,13 @@ func TestTheSlotsLineAndTheJSONAgreeAfterReconciliation(t *testing.T) {
 	}
 
 	// Each surface carries the reading.
-	jsonReading := served.Admission.Slots
+	jsonReading, tickReading := served.Admission.Slots, notice.Slots
 	lines := stateLines(text, "slots: ")
 	if jsonReading == nil {
 		t.Errorf("legion state --json carries no admission.slots")
+	}
+	if tickReading == nil {
+		t.Errorf("the tick notice carries no slots: %s", row.Payload)
 	}
 	if served.Admission.P0Holders == nil {
 		t.Errorf("legion state --json carries no admission.p0Holders")
@@ -359,8 +377,16 @@ func TestTheSlotsLineAndTheJSONAgreeAfterReconciliation(t *testing.T) {
 	if got, wanted := slotsReadingJSON(t, *jsonReading, false), slotsReadingJSON(t, want, false); got != wanted {
 		t.Errorf("legion state --json's admission.slots = %s, want %s", got, wanted)
 	}
-	if got := *served.Admission.P0Holders; got != jsonReading.P0 {
-		t.Errorf("admission.p0Holders = %d and admission.slots.p0 = %d, want one count", got, jsonReading.P0)
+	// The tick notice gives the same reading, its line included.
+	if got, stated := slotsReadingJSON(t, *tickReading, true), slotsReadingJSON(t, *jsonReading, true); got != stated {
+		t.Errorf("the tick notice's slots = %s and legion state --json's admission.slots = %s: one reading of one state", got, stated)
+	}
+	// The P0 holders are one count wherever they are read: the reading's `p0` in the JSON and in
+	// the tick notice, and the state's own `admission.p0Holders`, which counts them with the same
+	// rule (record.SlotHolders.Add) over the same records.
+	if got := *served.Admission.P0Holders; got != jsonReading.P0 || tickReading.P0 != jsonReading.P0 {
+		t.Errorf("the P0 holders are admission.p0Holders %d, the tick notice's slots.p0 %d and legion state --json's admission.slots.p0 %d: one count",
+			got, tickReading.P0, jsonReading.P0)
 	}
 
 	// The text is the JSON's line, printed as the first line after the admission count line, and

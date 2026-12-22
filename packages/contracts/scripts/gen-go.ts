@@ -216,7 +216,6 @@ import {
   LEGION_PLAN_RATING_LEAST,
   LEGION_PLAN_RATING_MOST,
   LEGION_PLAN_REASON_MAX,
-  operatorToken,
 } from "../src/legion-roles";
 import {
   agentSubject,
@@ -324,10 +323,6 @@ const [legionNoticeTopicPrefix, controllerNoticeSuffix] = splitAtSentinels(
 );
 const controllerRoleToken = goConcat(
   splitAtSentinels(controllerToken(projectSentinel), projectSentinel),
-  ["project"]
-);
-const operatorRoleToken = goConcat(
-  splitAtSentinels(operatorToken(projectSentinel), projectSentinel),
   ["project"]
 );
 // The warning interpolates a topic and a session id, reading neither, so any text that appears
@@ -466,10 +461,6 @@ const ControllerNoticeSuffix = ${JSON.stringify(controllerNoticeSuffix)}
 
 func ControllerRoleToken(project string) string {
 	return ${controllerRoleToken}
-}
-
-func OperatorRoleToken(project string) string {
-	return ${operatorRoleToken}
 }
 
 // MessageNotSentPrefix opens the error of the 503 POST /v1/messages/send and POST

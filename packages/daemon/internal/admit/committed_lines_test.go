@@ -76,7 +76,7 @@ func committedLines() []committedLine {
 				seedLifecycle(t, pool, returning)
 				seedMirror(t, pool, returning, "in_progress")
 				oweStart(t, pool, returning, returning, phase.Implementing)
-				return "controller", intake.ReconcileTick{}, []intake.Handler{engineStub{}, admission}
+				return "controller", intake.ControllerTick{}, []intake.Handler{engineStub{}, admission}
 			},
 			wrote: func(t *testing.T, pool *pgxpool.Pool) bool { return holdsSlot(t, pool, "LEGION-32") }},
 		{name: "a slot given back to an issue whose wait ended", line: `msg="admission gives a slot back to an issue whose wait ended"`,

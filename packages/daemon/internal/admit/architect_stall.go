@@ -19,19 +19,18 @@ import (
 )
 
 type architectStall struct {
-	root                    record.Issue
-	arm                     record.ArchitectStallArm
-	why                     string
-	at                      time.Time
-	token                   claim.Token
-	entry                   record.PhaseEntry
-	run                     record.RoleRun
-	admittedAt              time.Time
-	slotIndex               int
-	pause                   stallFloor
-	recheck                 bool
-	startQueued             bool
-	acceptanceRestartFailed bool
+	root        record.Issue
+	arm         record.ArchitectStallArm
+	why         string
+	at          time.Time
+	token       claim.Token
+	entry       record.PhaseEntry
+	run         record.RoleRun
+	admittedAt  time.Time
+	slotIndex   int
+	pause       stallFloor
+	recheck     bool
+	startQueued bool
 }
 
 // mark is the stall as the mark that keeps its arm to one wake keys it (record.ArchitectStall).
@@ -109,8 +108,6 @@ func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotRea
 					root: root, arm: arm.arm, why: arm.why, at: now, token: held.token, entry: row, run: run,
 					admittedAt: held.admittedAt, slotIndex: held.slotIndex, pause: floor, startQueued: sent[root.Key],
 					recheck: arm.arm == record.ArchitectClaimUnreachable && relaunch == workflow.RelaunchNone && canRecheckArchitect(root, run, facts),
-					acceptanceRestartFailed: arm.arm == record.ArchitectClaimUnreachable && root.Phase == phase.Accepting &&
-						relaunch == workflow.RelaunchFailing && canRecheckArchitect(root, run, facts),
 				})
 			}
 		}
@@ -295,11 +292,7 @@ const (
 )
 
 func (s architectStall) actionKey() string {
-	return architectStallKey(s.root, s.arm)
-}
-
-func architectStallKey(root record.Issue, arm record.ArchitectStallArm) string {
-	return fmt.Sprintf("architect-stall:%s:%s:%d:%s", root.Key, root.Tree, root.TreeRun(), arm)
+	return fmt.Sprintf("architect-stall:%s:%s:%d:%s", s.root.Key, s.root.Tree, s.root.TreeRun(), s.arm)
 }
 
 func stallActionKeys(stalls []architectStall) []string {
@@ -318,57 +311,6 @@ func canRecheckArchitect(root record.Issue, run record.RoleRun, facts record.Lin
 		return false
 	}
 	return true
-}
-
-// RootArchitectRecoveryPending shares the stall sweep's eligibility and one-recheck fence.
-// Keep failure evidence ahead of the recovery's catch-up, but not behind a failed start forever.
-func RootArchitectRecoveryPending(ctx context.Context, tx pgx.Tx, records record.Store, root record.Issue, token claim.Token,
-	project string, steps []record.DesignStep, now time.Time,
-) (bool, error) {
-	run, err := records.RoleRun(ctx, tx, token, root, claim.RoleArchitect)
-	if err != nil || run.Claim == nil {
-		return false, err
-	}
-	if run.Claim.State != supervise.StateFailed {
-		return !record.ClaimEnded(run.Claim.State), nil
-	}
-	roots := []record.Issue{root}
-	lifecycles, err := record.ReadLifecycles(ctx, tx, records, project, roots)
-	if err != nil {
-		return false, err
-	}
-	gates, err := record.ReadTreeGates(ctx, tx, records, roots, steps)
-	if err != nil || !canRecheckArchitect(root, run, record.LineFacts{Lifecycles: lifecycles, Gates: gates}) {
-		return false, err
-	}
-	pause, found, err := store.OpenOrLastPauseTx(ctx, tx, root.Project)
-	if err != nil {
-		return false, err
-	}
-	if found && !pause.Ended() {
-		return true, nil
-	}
-	switch workflow.ArchitectRelaunchOf(run, root, pause.EndedAt, now) {
-	case workflow.RelaunchNext:
-		return true, nil
-	case workflow.RelaunchNone:
-		if root.ReleasedForWaitAt == nil && !record.MainRule.InSlotlessPhase(root) {
-			// A root that needs a slot is outside the sweep until it takes one.
-			var slotted bool
-			if err := tx.QueryRow(ctx, `select exists (select 1 from slots where issue = $1)`, root.Key).Scan(&slotted); err != nil || !slotted {
-				return false, err
-			}
-		}
-		key := architectStallKey(root, record.ArchitectClaimUnreachable)
-		spent, err := records.Processed(ctx, tx, architectStallRecheckSource, key)
-		if err != nil || spent {
-			return false, err
-		}
-		terminal, err := records.Processed(ctx, tx, architectStallActionSource, key)
-		return !terminal, err
-	default:
-		return false, nil
-	}
 }
 
 // The controller mark cannot stand in for an action mark: it is only written if a controller
@@ -425,25 +367,12 @@ func (a *Admission) wakeStalledArchitects(ctx context.Context, tx pgx.Tx, stalls
 	for j, i := range remaining {
 		stall := stalls[i]
 		key := keys[i]
-		var noticeRow *int64
 		if len(told) != 0 && told[j] {
-			id, err := a.queueLegacyArchitectStall(ctx, tx, stall)
-			if err != nil {
-				return err
-			}
-			noticeRow = &id
-		}
-		if stall.acceptanceRestartFailed {
-			if err := workflow.EnqueueAcceptanceParkAsk(ctx, a.store, tx, stall.root, stall.at); err != nil {
+			if err := a.queueLegacyArchitectStall(ctx, tx, stall); err != nil {
 				return err
 			}
 		}
 		if acted[key] {
-			if noticeRow != nil && stall.arm != record.ArchitectSlowBeforeGate {
-				if err := a.store.LinkOperatorFaultNotice(ctx, tx, key, *noticeRow); err != nil {
-					return err
-				}
-			}
 			continue
 		}
 		fresh, err := a.store.MarkProcessed(ctx, tx, architectStallActionSource, key)
@@ -453,22 +382,18 @@ func (a *Admission) wakeStalledArchitects(ctx context.Context, tx pgx.Tx, stalls
 		if !fresh {
 			continue
 		}
-		if err := a.actOnArchitectStall(ctx, tx, stall, key, noticeRow); err != nil {
+		if err := a.actOnArchitectStall(ctx, tx, stall); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (a *Admission) queueLegacyArchitectStall(ctx context.Context, tx pgx.Tx, stall architectStall) (int64, error) {
+func (a *Admission) queueLegacyArchitectStall(ctx context.Context, tx pgx.Tx, stall architectStall) error {
 	reason := stall.arm.Words() + ": " + stall.why
-	row, err := record.NewOutboxRow(stall.root.Key, record.ControllerNotice{
+	err := a.enqueue(ctx, tx, stall.root.Key, record.ControllerNotice{
 		Kind: record.ArchitectStalledNotice, Role: claim.RoleArchitect, Reason: reason,
 	}, stall.at)
-	if err != nil {
-		return 0, err
-	}
-	id, err := a.store.EnqueueID(ctx, tx, row)
 	if err == nil {
 		pg.OnCommit(ctx, func() {
 			a.log.Warn("admission: the controller was told a root's architect has stalled",
@@ -476,21 +401,25 @@ func (a *Admission) queueLegacyArchitectStall(ctx context.Context, tx pgx.Tx, st
 				"generation", stall.root.TreeRun(), "reason", reason)
 		})
 	}
-	return id, err
+	return err
 }
 
-func (a *Admission) actOnArchitectStall(ctx context.Context, tx pgx.Tx, stall architectStall, key string, noticeRow *int64) error {
-	notice := record.Notice{Kind: record.ArchitectStalledNotice, Role: claim.RoleArchitect, Phase: stall.root.Phase}
+func (a *Admission) actOnArchitectStall(ctx context.Context, tx pgx.Tx, stall architectStall) error {
 	if stall.arm == record.ArchitectSlowBeforeGate {
-		notice.Reason = fmt.Sprintf("The root entered slot %d at %s. It has no registered design gate. "+
+		reason := fmt.Sprintf("The root entered slot %d at %s. It has no registered design gate. "+
 			"Check the gate through the existing phase entry. %s", stall.slotIndex, stallTime(stall.admittedAt), stall.evidence())
-		return a.enqueue(ctx, tx, stall.root.Key, notice, stall.at)
+		return a.enqueue(ctx, tx, stall.root.Key, record.Notice{
+			Kind: record.ArchitectStalledNotice, Role: claim.RoleArchitect, Phase: stall.root.Phase, Reason: reason,
+		}, stall.at)
 	}
 	kind := "architect-took-nothing"
+	var evidence string
+	var launch uint64
 	if stall.arm == record.ArchitectClaimUnreachable {
 		kind = "architect-unreachable"
-		notice.Reason = "The root architect is unreachable. " + stall.evidence()
+		evidence = "The root architect is unreachable. " + stall.evidence()
 		if c := stall.run.Claim; c != nil {
+			launch = c.Launch
 			startRow := c.LastStartRow
 			for _, q := range stall.run.Queued {
 				if launch := q.Request.RecheckFailedLaunch; launch != nil && *launch == c.Launch && q.Attempts > 0 {
@@ -502,37 +431,38 @@ func (a *Admission) actOnArchitectStall(ctx context.Context, tx pgx.Tx, stall ar
 				return err
 			}
 			if cause != nil && *cause != "" {
-				notice.Reason += fmt.Sprintf(" Failure cause: %q.", *cause)
+				evidence += fmt.Sprintf(" Failure cause: %q.", *cause)
 			}
 			if failure != nil && *failure != "" {
-				notice.Reason += fmt.Sprintf(" Claim failure: %q.", storetext.FarSideError(*failure))
+				evidence += fmt.Sprintf(" Claim failure: %q.", storetext.FarSideError(*failure))
 			}
 			if startError != nil && *startError != "" {
-				notice.Reason += fmt.Sprintf(" Start row %d reported %q.", startRow, storetext.FarSideError(*startError))
+				evidence += fmt.Sprintf(" Start row %d reported %q.", startRow, storetext.FarSideError(*startError))
 			}
 		}
 	} else {
-		notice.Reason = "The architect has not confirmed the pending task. Do not send a second task. " + stall.evidence()
+		evidence = "The architect has not confirmed the pending task. Do not send a second task. " + stall.evidence()
+		launch = stall.run.Claim.Launch
 		at, request, sendError, err := record.ArchitectStallReceipt(ctx, tx, stall.token, stall.run.Claim.Pending.ID)
 		if err != nil {
 			return err
 		}
 		if at != nil {
-			notice.Reason += fmt.Sprintf(" Delivery receipt: %s.", stallTime(*at))
+			evidence += fmt.Sprintf(" Delivery receipt: %s.", stallTime(*at))
 			if request != nil && *request != "" {
-				notice.Reason += fmt.Sprintf(" Send request: %q.", *request)
+				evidence += fmt.Sprintf(" Send request: %q.", *request)
 			}
 		}
 		if sendError != nil && *sendError != "" {
-			notice.Reason += fmt.Sprintf(" Last send error: %q.", storetext.FarSideError(*sendError))
+			evidence += fmt.Sprintf(" Last send error: %q.", storetext.FarSideError(*sendError))
 		}
 	}
-	notice.Claim = stall.token
-	_, err := a.store.RecordOperatorFault(ctx, tx, record.OperatorFault{
-		Kind: kind, Issue: stall.root.Key, Dedupe: key, Evidence: record.ControllerNotice(notice),
-		NoticeRow: noticeRow, OpenedAt: stall.at,
-	}, true)
-	return err
+	pg.OnCommit(ctx, func() {
+		a.log.Error("admission: the daemon cannot recover a root architect",
+			"issue", stall.root.Key, "tree", stall.root.Tree, "generation", stall.root.TreeRun(),
+			"arm", kind, "claim", stall.token, "launch", launch, "evidence", evidence)
+	})
+	return nil
 }
 
 func (s architectStall) evidence() string {

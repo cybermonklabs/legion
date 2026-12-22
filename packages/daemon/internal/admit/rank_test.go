@@ -84,7 +84,7 @@ func TestRankBootPromotesByTheStoredDecisionAndReadsAgain(t *testing.T) {
 	old.Bands[0].Starting = []string{rankSecond, rankFirst}
 	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &old})
 	assertSlots(t, pool, []record.Slot{{Issue: rankFirst, Index: 0, AdmittedAt: fixedNow}})
-	rankFact(t, pool, a, "next-pass", intake.ReconcileTick{})
+	rankFact(t, pool, a, "next-pass", intake.ControllerTick{})
 	if got := rankAsk(t, a); !slices.Equal(got.Starting, []string{rankSecond}) || !slices.Equal(got.Holding, []string{rankFirst}) || !slices.Equal(got.Waiting, []string{rankSecond}) {
 		t.Fatalf("ask after grant = %+v, want %s starting and waiting and %s holding", got, rankSecond, rankFirst)
 	}
@@ -99,7 +99,7 @@ func TestAPassAsksForRankAfterReturningASlot(t *testing.T) {
 	seedFixtureRank(t, pool, a)
 	seeded := readTestRank(t, pool, a)
 
-	applyUnsettled(t, pool, "rank-test", "return-slot", intake.ReconcileTick{}, a)
+	applyUnsettled(t, pool, "rank-test", "return-slot", intake.ControllerTick{}, a)
 	assertSlots(t, pool, []record.Slot{{Issue: rankFirst, Index: 0, AdmittedAt: fixedNow}})
 	ask := rankAsk(t, a)
 	if !slices.Equal(ask.Holding, []string{rankFirst}) || len(ask.Returned) != 0 {
@@ -313,7 +313,7 @@ func TestAnUnchangedAnswerAsksNoFurtherReadForReturnedWorkInTwoBands(t *testing.
 				t.Fatalf("the boot's answer asked again: %+v", further)
 			}
 			seedWaiting(t, pool, joiner, "B")
-			applyUnsettled(t, pool, "controller", "join", intake.ReconcileTick{}, engineStub{}, a)
+			applyUnsettled(t, pool, "controller", "join", intake.ControllerTick{}, engineStub{}, a)
 			settleOwedPasses(t, pool, a)
 			ask, further := rankAsk(t, a), 0
 			for range 6 {
@@ -385,7 +385,7 @@ func TestRankKeepsStaleAnswersAndRefusesMalformedOnesUnderTheFactLock(t *testing
 			rankFact(t, pool, a, "new-link", intake.ForeignIssue{Key: outsider, Seq: 2, Status: "todo", Blockers: []string{rankFirst}})
 		}},
 		{name: "controller has no sequence", reason: "no comparable sequence", kept: true, starts: true, change: func(t *testing.T, pool *pgxpool.Pool, a *Admission) {
-			rankFact(t, pool, a, "observed", intake.ReconcileTick{Observed: []intake.IssueStatus{{Key: rankFirst, Status: "todo"}}})
+			rankFact(t, pool, a, "observed", intake.ControllerTick{Observed: []intake.IssueStatus{{Key: rankFirst, Status: "todo"}}})
 		}},
 		{name: "worker returns", reason: record.RankReasonLineChanged, kept: true, starts: true, change: func(t *testing.T, pool *pgxpool.Pool, a *Admission) {
 			rankFact(t, pool, a, "return", pwRouted(t, pool, intake.BackwardMove{Issue: returning, Requester: claim.RoleArchitect,
@@ -530,7 +530,7 @@ func rankRuleHolders(t *testing.T, revisions bool) {
 				if extra, asked := a.TakeRankAsk(); asked {
 					t.Fatalf("the pass of an answer that covers the holders asked %+v, want nothing", extra)
 				}
-				rankFact(t, pool, a, "next-pass", intake.ReconcileTick{})
+				rankFact(t, pool, a, "next-pass", intake.ControllerTick{})
 				if retry := rankAsk(t, a); retry.ID <= ask.ID || !slices.Equal(retry.Holding, []string{rankFirst, low}) {
 					t.Fatalf("retry = %+v after answer to %+v, want %s and %s holding", retry, ask, rankFirst, low)
 				}
@@ -722,7 +722,7 @@ func TestRankNewWaitingIssueDoesNotReportAStallFromAnOldDecision(t *testing.T) {
 
 	now = now.Add(2 * period)
 	seedWaiting(t, pool, rankFirst, "B")
-	rankFact(t, pool, a, "line-changed", intake.ReconcileTick{})
+	rankFact(t, pool, a, "line-changed", intake.ControllerTick{})
 	if got := stalledRoots(t, pool); len(got) != 0 {
 		t.Fatalf("the first pass after the line changed reported stalls %v, want none", got)
 	}

@@ -90,8 +90,10 @@ func workflowAdmission(records record.Store, engine *workflow.Engine, cfg config
 	// has stopped at: the loader gives six hours to a file that names no key, so the pass
 	// always runs under a number somebody chose.
 	admission.UseStalledTreeNotice(cfg.StalledTreeNotice)
-	// A silent phase worker must not suppress a tree-stall notice.
-	admission.UseWorkerSilence(cfg.WorkerSilence)
+	// The bounds `worker_silence_minutes` and `worker_background_hours` set are what the tick's
+	// silent list is read against (admit's UseWorkerSilence, config.Config.WorkerSilence and
+	// config.Config.WorkerBackground).
+	admission.UseWorkerSilence(cfg.WorkerSilence, cfg.WorkerBackground)
 	// legion.yaml's P0 bound is the bound every pass admits under while no value set while the
 	// daemon runs stands (admit's UseP0Bound, config.Config.AdmissionP0Bound).
 	admission.UseP0Bound(cfg.AdmissionP0Bound)

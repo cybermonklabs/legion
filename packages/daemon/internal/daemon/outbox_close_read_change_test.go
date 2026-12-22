@@ -141,7 +141,7 @@ func TestAWithdrawnHeldChangeEndsAtTheReadItsRecoveryQueued(t *testing.T) {
 		name string
 		fact intake.Fact
 	}{
-		{name: "tick", fact: intake.ReconcileTick{}},
+		{name: "tick", fact: intake.ControllerTick{}},
 		{name: "boot", fact: intake.DaemonBooted{Boot: 1}},
 	} {
 		t.Run(entry.name, func(t *testing.T) {

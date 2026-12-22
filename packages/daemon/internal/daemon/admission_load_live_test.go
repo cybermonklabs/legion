@@ -55,7 +55,7 @@ var (
 var loadListedFacts = []string{
 	fmt.Sprintf("%T", intake.P0BoundChanged{}), loadDispatchFact, fmt.Sprintf("%T", intake.ProjectUpdated{}),
 	fmt.Sprintf("%T", intake.DaemonBooted{}), fmt.Sprintf("%T", intake.RankDecisionRead{}),
-	fmt.Sprintf("%T", intake.DispatchConsumerPosition{}), fmt.Sprintf("%T", intake.ReconcileTick{}),
+	fmt.Sprintf("%T", intake.DispatchConsumerPosition{}), fmt.Sprintf("%T", intake.ControllerTick{}),
 }
 
 // loadSettle is how long each step of c-same-decisions settles, on both arms alike: at least the
@@ -114,7 +114,7 @@ type loadRun struct {
 }
 
 // loadTick is one controller tick the daemon applied: its processed event
-// (reconcile-tick:<project>:<boot>:<ns>, daemon's applyReconcileTick) and the start of the
+// (controller-tick:<project>:<boot>:<ns>, daemon's applyControllerTick) and the start of the
 // transaction that applied it.
 type loadTick struct {
 	EventID string    `json:"eventId"`
@@ -172,7 +172,7 @@ func (r *loadRig) settleBoot() {
 }
 
 // awaitFirstTick waits up to 5 minutes for the last boot's first controller tick, which the daemon
-// applies a minute after its runtime starts (firstReconcileTick), and answers it. It fails the
+// applies a minute after its runtime starts (firstControllerTick), and answers it. It fails the
 // run where none applies.
 func (r *loadRig) awaitFirstTick() loadTick {
 	var tick loadTick
@@ -195,7 +195,7 @@ func (r *loadRig) awaitFirstTick() loadTick {
 // controller's source whose id is a tick's, each with its transaction's start.
 func (r *loadRig) ticks() []loadTick {
 	rows, err := r.pool.Query(r.t.Context(), `select event_id, processed_at from processed_events
-		where source = 'controller' and event_id like 'reconcile-tick:%' order by processed_at`)
+		where source = 'controller' and event_id like 'controller-tick:%' order by processed_at`)
 	if err != nil {
 		r.t.Fatalf("read the controller ticks: %v", err)
 	}

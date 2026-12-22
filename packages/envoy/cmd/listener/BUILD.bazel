@@ -560,7 +560,6 @@ go_test(
         "not_sent_answer_test.go",
         "oidc_discovery_process_test.go",
         "old_plugin_registration_test.go",
-        "operator_role_scope_test.go",
         "other_sender_repeat_test.go",
         "parallel_rule_test.go",
         "plain_role_handoff_reads_test.go",

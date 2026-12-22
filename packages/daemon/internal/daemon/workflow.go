@@ -14,8 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/githubrate"
-	"google.golang.org/api/option"
-
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -229,12 +227,15 @@ type workflowRuntime struct {
 	// holdPollInterval is pollHoldRelease's ticker period; zero means the production default. A
 	// test shortens it to bound how long a release takes to observe.
 	holdPollInterval time.Duration
-	// controllerWake is the reconciliation period (controller_wake_interval_seconds).
+	// controllerWake is tickController's period (`controller_wake_interval_seconds`); zero, in a
+	// test that builds the runtime by hand, means the configuration's default hour.
 	controllerWake time.Duration
-	// controllerFirstWake and controllerTicks replace the production timers in tests.
-	controllerFirstWake   time.Duration
-	controllerTicks       <-chan time.Time
-	reconcileCapabilities func()
+	// controllerFirstWake replaces firstControllerTick in a test; zero is the production delay.
+	controllerFirstWake time.Duration
+	// controllerTicks is overrides.controllerTicks: when not nil, tickController applies a tick at
+	// each moment it delivers and at no other, in place of both its timers. nil, in production, is
+	// the timers.
+	controllerTicks <-chan time.Time
 	// keptSweepTicks is overrides.keptSweepTicks, the intake consumers' KeptSweepTicks (connect):
 	// when not nil, the deletion pass of kept facts runs once per moment it delivers. nil, in
 	// production, is the pass's ticker.
@@ -569,7 +570,7 @@ type workflowRuntime struct {
 //
 // coreLimits are the limits the workflow core's composed step runs under (overrides.coreLimits):
 // the zero value, in production, is coredaemon.DefaultLimits.
-func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, coreLimits coredaemon.Limits, alertClientOptions ...option.ClientOption) (opened *workflowRuntime, _ error) {
+func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, coreLimits coredaemon.Limits) (opened *workflowRuntime, _ error) {
 	if cfg.DispatchURL == "" {
 		return nil, nil
 	}
@@ -643,7 +644,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.roleFiles = newRepositoryRoles(tokens, repos, githubAPI, w.defaultBranches, cfg.Project, client.ProjectDefaultRepo, clock, log)
 	// The alert route is made before any GitHub call, so a deployment whose alert topic names no
 	// topic stops here, before the boot spends anything.
-	alerts, err := alertRouteFromEnvironment(ctx, log, cfg.Project, alertClientOptions...)
+	alerts, err := alertRouteFromEnvironment(ctx, log, cfg.Project)
 	if err != nil {
 		return nil, err
 	}
@@ -746,7 +747,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	// the mirror row itself: the engine returns early on an event whose sequence or status it has
 	// already seen (Engine.dispatchIssue), which is exactly the blocked-by-only edit the mirror
 	// exists for, and admission runs second in any case.
-	w.handlers, w.reviewAppLogin = append(handlers, controllerNoticeDeadLetters{project: cfg.Project, log: log}), reviewAppLogin
+	w.handlers, w.reviewAppLogin = handlers, reviewAppLogin
 	w.gatedSteps = cfg.Gates.Steps()
 	// The boot records itself, with the reset after an earlier release's boot and the run's boot
 	// event, before its first write of a record and before any fact (recordBoot). A step after it

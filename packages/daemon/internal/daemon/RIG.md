@@ -171,7 +171,7 @@ func TestTheClaimIsReadyOnTheRigLive(t *testing.T) {
 `startRig` calls `fixtureenv.Live(t)` first, then starts NATS, the listener and its front, the daemon's store, and scratch Dispatch where requested. It prepares the `legion` binary, the Oh My Pi profile with its model, the relay and the runtime. The proof starts the daemon after it prepares the fixture.
 The role retry proof sets `rigOptions.headListener`; its build must name the checkout's commit and `vcs.modified=false`.
 `seed` records issues as the daemon holds them at its boot: each a root in its phase, holding its tree's admission slot with its lifecycle open, its worker's claim mid-launch, and the task the phase's start left pending on the claim, which the pane the boot launches again is sent once it reports ready.
-A proof can change `r.cfg` before `boot`. The smoke sets `ControllerLaunch` to `config.ControllerLaunchDaemon` so the daemon launches the controller, and `ControllerWakeInterval` to 30 seconds so the proof can observe a reconciliation pass.
+A proof sets what else its daemon boots with on `r.cfg` before `boot`, as the smoke sets `r.cfg.ControllerLaunch` to `config.ControllerLaunchDaemon` and `r.cfg.ControllerWakeInterval` to 30 seconds, so the daemon launches the project's controller through the rig's runtime.
 `boot` starts the daemon on the top-level test, so a daemon a step restarts outlives that step, and a boot that fails, with a daemon that exits before it serves or does not answer `/healthz`, fails the test that is running at the assertion `daemon-boot`: inside a step, that step alone (`startDaemonLoggingFor`).
 `step(name, body)` runs one step as a subtest of its own, between its `== name` and `ok name (<s>s)` lines, and a step that fails does not stop the next.
 A step that fails prints `FAIL name at <assertion> (<s>s)`, naming the assertion `fails` gave, or `FAIL name at none of its named assertions (a wait or a read of its own) (<s>s)` where a read of the rig's, the runtime's, the daemon's or the nats-server's failed it (`step` in `rig_live_test.go` prints that text).
@@ -195,7 +195,6 @@ The reads a step makes:
 `TestControllerInboundLive` runs each scenario registered in `controllerInboundScenarios` as its own subtest. Register a scenario from its own `controller_inbound_live_s<N>_test.go` file.
 `startControllerInboundRig(t, script, project, nil)` boots one project. Pass its result as the fourth argument to boot another project on the same listener, Dispatch and NATS.
 Each project has its own daemon, store and role processes. The helper waits for both role bindings and reads the daemon's published revision from Dispatch.
-To choose the root's initial phase or set daemon options before boot, use `prepareControllerInboundRig`, then `r.bootControllerInbound(...)` to start the daemon and check the bindings.
 
 - `r.person` and `r.agent(session)` make real Dispatch requests with a browser cookie and a broker credential bound to the session, respectively.
 - `r.observe(token)` binds to the transcript of the session that holds the claim. `snapshot(t)` reads all inputs. `await(t, match)` waits for a matching input.

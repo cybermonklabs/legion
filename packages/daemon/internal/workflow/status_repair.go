@@ -16,7 +16,7 @@ import (
 // daemon lost — a row dropped, a crash between the phase change and the write, a write Dispatch
 // refused for good — leaves the board showing one thing while the issue works another, and nothing
 // else puts it back: the next write comes with the next phase change, which can be days away. The
-// boot runs this, and so does the reconciliation tick (statusRepairTick), so a lost write is put back
+// boot runs this, and so does the controller tick (statusRepairTick), so a lost write is put back
 // without a restart. issues are the project's own: the tick's LiveIssues names the project, and
 // the boot's read is the daemon's store, which holds no record of another project
 // (internal/daemon's projectRecords).

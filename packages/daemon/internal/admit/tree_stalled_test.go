@@ -1247,11 +1247,11 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 	// is that worker, with its last step two hours before the movement the clock measures
 	// from. silence is the `worker_silence_minutes` admission registers, zero if it registers none.
 	const deadMerging = "LEGION-820"
-	silentWorkerProject := func(t *testing.T, silence time.Duration) (*pgxpool.Pool, *Admission) {
+	silentWorkerProject := func(t *testing.T, silence, background time.Duration) (*pgxpool.Pool, *Admission) {
 		t.Helper()
 		silentPool, silentAdmission := deadlockedProject(t, supervise.StateIdle, false)
 		if silence > 0 {
-			silentAdmission.UseWorkerSilence(silence)
+			silentAdmission.UseWorkerSilence(silence, background)
 		}
 		merging := seedQuietRoot(t, silentPool, deadMerging, "C", phase.Merging)
 		merger := putWorkerClaim(t, silentPool, deadMerging, deadMerging, claim.RoleMerger, merging.Generation,
@@ -1271,7 +1271,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 	// by design, and the tree of the silent merger, which nothing of it keeps at work.
 	t.Run("silent-worker-deadlocked", func(t *testing.T) {
 		shipped := deployment(t, "")
-		silentPool, silentAdmission := silentWorkerProject(t, shipped.WorkerSilence)
+		silentPool, silentAdmission := silentWorkerProject(t, shipped.WorkerSilence, shipped.WorkerBackground)
 
 		tick(t, silentPool, silentAdmission, "silent-worker-deadlocked")
 
@@ -1287,7 +1287,7 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 	// state says. Its tree is at work and is not named, and the project's line moves, so the two
 	// trees that wait by design are silenced, exactly as before R6.
 	t.Run("silent-worker-bound-zero", func(t *testing.T) {
-		offPool, offAdmission := silentWorkerProject(t, 0)
+		offPool, offAdmission := silentWorkerProject(t, 0, 0)
 
 		tick(t, offPool, offAdmission, "silent-worker-bound-zero")
 
@@ -1364,14 +1364,14 @@ func TestAWorkingTreeIsNeverReportedStalled(t *testing.T) {
 	// alone: nine hours, past the eight, and seven and a half, inside it.
 	t.Run("silent phase worker", func(t *testing.T) {
 		silentPool := migratedPool(t)
-		cfg := deployment(t, "worker_silence_minutes: 480\n")
+		cfg := deployment(t, "worker_silence_minutes: 480\nworker_background_hours: 12\n")
 		if cfg.WorkerSilence != 8*time.Hour || cfg.StalledTreeNotice != 6*time.Hour {
 			t.Fatalf("the deployment gives a silence bound of %s and a quiet bound of %s, want eight hours and six",
 				cfg.WorkerSilence, cfg.StalledTreeNotice)
 		}
 		silentAdmission := quiet(t, 2)
 		silentAdmission.UseStalledTreeNotice(cfg.StalledTreeNotice)
-		silentAdmission.UseWorkerSilence(cfg.WorkerSilence)
+		silentAdmission.UseWorkerSilence(cfg.WorkerSilence, cfg.WorkerBackground)
 		registerController(t, silentPool)
 
 		// A tree whose only claim is its implementer, up between turns in ready with no task,

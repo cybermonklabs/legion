@@ -374,7 +374,7 @@ func TestTheControllerReadsANoticeBackByItsKeyAndNotByAnotherTimeOfItsRow(t *tes
 	t.Parallel()
 	clock := time.Now().UTC()
 	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return clock })
-	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-1", record.ControllerNotice{Kind: record.TreeStalledNotice, Reason: "the tree has not moved"}, clock))
+	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION", record.ControllerNotice{Kind: record.TickNotice, Reason: "Review the next admission batch"}, clock))
 	id := noticeRowID(t, runner.pool)
 	at := rowCreatedAt(t, runner.pool, id).UnixMicro()
 	if err := runner.RunOnce(t.Context()); err != nil {

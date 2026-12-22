@@ -37,7 +37,7 @@ func recordOfReview(t *testing.T, fact Fact) reviewRecord {
 		t.Fatalf("decoded %#v, want a review fact", fact)
 	}
 	return reviewRecord{Kind: review.ReviewKind, CarriesVersion: review.CarriesVersion, CarryKnown: review.CarryKnown,
-		OpensGate: review.OpensGate(), Carry: review.Carry()}
+		OpensGate: review.OpensGate(), Carry: review.CarriesVersion != nil}
 }
 
 // withPayloadKey is event, a Dispatch event as its feed answers it, with key of its payload set to

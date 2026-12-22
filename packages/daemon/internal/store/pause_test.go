@@ -67,6 +67,21 @@ func pauseStopRow(pause Pause, stop PauseStopClaim) (PauseRow, error) {
 	return PauseRow{Issue: row.Issue, Kind: string(row.Kind), Payload: row.Payload}, nil
 }
 
+// pauseNoticeRow is the controller's notice of a pause or a resume, encoded as the daemon encodes it.
+func pauseNoticeRow(kind record.NoticeKind) func(Pause) (PauseRow, error) {
+	return func(p Pause) (PauseRow, error) {
+		account := &record.ProjectPause{ID: p.ID, By: record.PauseActor{Kind: string(p.By.Kind), Session: p.By.Session}, At: p.Since, Reason: p.Reason}
+		if kind == record.ProjectResumedNotice {
+			account = &record.ProjectPause{ID: p.ID, By: record.PauseActor{Kind: string(p.EndedBy.Kind), Session: p.EndedBy.Session}, At: p.EndedAt}
+		}
+		row, err := record.NewOutboxRow(p.Project, record.ControllerNotice{Kind: kind, Pause: account}, p.Since)
+		if err != nil {
+			return PauseRow{}, err
+		}
+		return PauseRow{Issue: row.Issue, Kind: string(row.Kind), Payload: row.Payload}, nil
+	}
+}
+
 // pauseLegion pauses project LEGION as the operator, through the store's own transaction.
 func pauseLegion(t *testing.T, st *Store, at time.Time) (Pause, []PauseStopClaim) {
 	t.Helper()
@@ -78,7 +93,7 @@ func pauseLegion(t *testing.T, st *Store, at time.Time) (Pause, []PauseStopClaim
 func pauseProject(t *testing.T, st *Store, project string, at time.Time) (Pause, []PauseStopClaim) {
 	t.Helper()
 	pause, stops, err := st.Pause(context.Background(), PauseRequest{Project: project, By: PauseActor{Kind: PauseByOperator},
-		Reason: "the model provider is down", At: at, StopRow: pauseStopRow})
+		Reason: "the model provider is down", At: at, StopRow: pauseStopRow, Notice: pauseNoticeRow(record.ProjectPausedNotice)})
 	if err != nil {
 		t.Fatalf("pause %s: %v", project, err)
 	}
@@ -126,8 +141,11 @@ func holdPod(st *Store, pause Pause, issue string, at time.Time) (bool, error) {
 	return opened, err
 }
 
-// A stop request must commit with both its pause record and its outbox row so the daemon
-// can finish the stop after a restart.
+// The pause's transaction writes one stop row and one pause_stop outbox row for each live claim
+// of the project, and for none of the rest: not a claim already released, failed or retired, not
+// the controller's, and not another project's on the same database. The operator's pause queues
+// the controller's notice under the project's key. A second pause is refused with the pause that
+// stands and writes nothing.
 func TestAPauseStopsEveryLiveRoleButTheControllerAndRefusesASecond(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -179,8 +197,9 @@ func TestAPauseStopsEveryLiveRoleButTheControllerAndRefusesASecond(t *testing.T)
 			t.Fatalf("stop row %d = %s %+v, want the pause_stop of %s's %s for pause %d", i, row.Issue, request, stops[i].Issue, stops[i].Role, pause.ID)
 		}
 	}
-	if got := pauseCount(t, st, `select count(*) from outbox where kind = 'controller_notice'`); got != 0 {
-		t.Fatalf("controller notices = %d after pause, want none", got)
+	if got := pauseCount(t, st, `select count(*) from outbox where kind = 'controller_notice' and issue = 'LEGION'
+		and payload->>'kind' = 'project-paused' and (payload->'pause'->>'id')::bigint = $1`, pause.ID); got != 1 {
+		t.Fatalf("project-paused notices = %d, want the operator's pause to tell the controller once", got)
 	}
 	if got := pauseCount(t, st, `select count(*) from outbox where issue like 'INFRA-%'`); got != 0 {
 		t.Fatalf("rows of another project = %d, want none: its claims are not this project's", got)
@@ -201,9 +220,8 @@ func TestAPauseStopsEveryLiveRoleButTheControllerAndRefusesASecond(t *testing.T)
 	}
 
 	read, found, err := st.OpenPause(ctx, "LEGION")
-	if err != nil || !found || read.ID != pause.ID || read.By != (PauseActor{Kind: PauseByOperator}) ||
-		read.Reason != "the model provider is down" || !read.Since.Equal(pausedAt) || read.Ended() {
-		t.Fatalf("OpenPause = %+v, %t, %v; want open pause %d with the operator's audit", read, found, err, pause.ID)
+	if err != nil || !found || read.ID != pause.ID || read.Reason != pause.Reason {
+		t.Fatalf("OpenPause = %+v, %t, %v; want pause %d", read, found, err, pause.ID)
 	}
 	if _, found, err := st.LastEndedPause(ctx, "LEGION"); err != nil || found {
 		t.Fatalf("LastEndedPause while the pause stands = %t, %v; want none", found, err)
@@ -213,8 +231,12 @@ func TestAPauseStopsEveryLiveRoleButTheControllerAndRefusesASecond(t *testing.T)
 	}
 }
 
-// A leased stop can finish after resume, so resume must keep its outbox row and record
-// the eventual outcome even after cancelling outstanding stops.
+// The resume ends the pause with who ended it, deletes the pause_stop rows no lane is running,
+// cancels the stops still open, starts the clock of the project's open resumes at its moment
+// (never moving one backwards, and touching no closed or turned resume nor another project's),
+// hands the rows the pause held to its reader before the pause ends, and tells the controller. A
+// resume of a project that is not paused is refused. A stop that ends after the resume is still
+// recorded as stopped.
 func TestAResumeEndsThePauseAndWhatItStillWaitedOn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -237,7 +259,7 @@ func TestAResumeEndsThePauseAndWhatItStillWaitedOn(t *testing.T) {
 		where kind = 'supervise' and issue = $1`, tester.Issue, pausedAt.Add(time.Hour)); err != nil {
 		t.Fatalf("lease the tester's stop row: %v", err)
 	}
-	// Resume marks the held architect notice, but not the controller row left by an older daemon.
+	// A notice for the architect is held by the pause; a controller notice is not.
 	held, err := record.NewOutboxRow("LEGION-208", record.Notice{Kind: "child-closed", Role: claim.RoleArchitect, Reason: "LEGION-210 is done"}, pausedAt)
 	if err != nil {
 		t.Fatal(err)
@@ -289,7 +311,7 @@ func TestAResumeEndsThePauseAndWhatItStillWaitedOn(t *testing.T) {
 			heldRows, err = records.MarkPauseHeldRows(ctx, tx, "LEGION", held.ID, resumedAt)
 			return err
 		},
-	})
+		Notice: pauseNoticeRow(record.ProjectResumedNotice)})
 	if err != nil {
 		t.Fatalf("resume LEGION: %v", err)
 	}
@@ -340,10 +362,9 @@ func TestAResumeEndsThePauseAndWhatItStillWaitedOn(t *testing.T) {
 			t.Fatalf("the clock of %s = %s, want %s", tc.name, got, tc.want)
 		}
 	}
-	var controllerKinds []string
-	if err := st.Pool().QueryRow(ctx, `select array_agg(payload->>'kind') from outbox where kind = 'controller_notice'`).Scan(&controllerKinds); err != nil ||
-		!slices.Equal(controllerKinds, []string{"tick"}) {
-		t.Fatalf("controller notices after resume = %v (%v), want only the seeded tick", controllerKinds, err)
+	if got := pauseCount(t, st, `select count(*) from outbox where kind = 'controller_notice' and issue = 'LEGION'
+		and payload->>'kind' = 'project-resumed' and (payload->'pause'->>'id')::bigint = $1`, pause.ID); got != 1 {
+		t.Fatalf("project-resumed notices = %d, want the operator's resume to tell the controller once", got)
 	}
 
 	if _, err := st.Resume(ctx, ResumeRequest{Project: "LEGION", By: operator, At: resumedAt}); !errors.As(err, &notPaused) {
@@ -353,9 +374,8 @@ func TestAResumeEndsThePauseAndWhatItStillWaitedOn(t *testing.T) {
 		t.Fatalf("OpenPause after the resume = %t, %v; want none", found, err)
 	}
 	last, found, err := st.LastEndedPause(ctx, "LEGION")
-	if err != nil || !found || last.ID != pause.ID || last.By != pause.By || last.Reason != pause.Reason ||
-		!last.Since.Equal(pause.Since) || last.EndedBy != operator || !last.EndedAt.Equal(resumedAt) {
-		t.Fatalf("LastEndedPause = %+v, %t, %v; want pause %d and both acts in its audit", last, found, err, pause.ID)
+	if err != nil || !found || last.ID != pause.ID || !last.EndedAt.Equal(resumedAt) {
+		t.Fatalf("LastEndedPause = %+v, %t, %v; want pause %d", last, found, err, pause.ID)
 	}
 
 	// The tester's stop ends after the resume: its stop row, which the resume cancelled, ends

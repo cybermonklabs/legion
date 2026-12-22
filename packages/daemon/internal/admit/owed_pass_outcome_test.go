@@ -108,10 +108,10 @@ func (r *outcomeRig) owe(t *testing.T, pool store.TxPool, seq int64) {
 		Seq: seq, Type: "issue.updated", Status: "todo", Title: fmt.Sprintf("renamed %d", seq), Rank: "A", HandedOver: handed}, engineStub{}, r.admission)
 }
 
-// tick applies the reconciliation tick, a listed fact that runs its own pass, on the faulted pool, as
+// tick applies the controller tick, a listed fact that runs its own pass, on the faulted pool, as
 // these tests apply it.
 func (r *outcomeRig) tick(id string, handlers ...intake.Handler) <-chan error {
-	return applying(r.faulted, "controller", id, intake.ReconcileTick{}, append(handlers, engineStub{}, r.admission)...)
+	return applying(r.faulted, "controller", id, intake.ControllerTick{}, append(handlers, engineStub{}, r.admission)...)
 }
 
 // applying applies fact on pool on a goroutine of its own, so the test can meet its fault or its
@@ -205,7 +205,7 @@ func TestAnOwedPassAfterAListedPassWhoseOutcomeIsUnknownRunsNoPassInsideItsRest(
 		t.Fatalf("the owed pass after the tick = %v, want nil", err)
 	}
 
-	bound := PassReport{Fact: "intake.ReconcileTick", Began: second(1), Ended: second(2)}
+	bound := PassReport{Fact: "intake.ControllerTick", Began: second(1), Ended: second(2)}
 	r.wantPasses(t, "after the owed pass that followed the tick whose outcome was unknown", bound)
 	r.wantLines(t, "after the owed pass that followed the tick whose outcome was unknown")
 	r.wantCounts(t, "after the owed pass that followed the tick whose outcome was unknown", 1, 0)
@@ -222,7 +222,7 @@ func TestAnOwedPassAfterAListedPassWhoseOutcomeIsUnknownRunsNoPassInsideItsRest(
 	r.waitPasses(t, "the tick's report once the store says it committed", 3)
 	r.waitLines(t, "the tick's pass line once the store says it committed", 2)
 	r.wantPasses(t, "once the tick's report came", bound, owedPass,
-		PassReport{Fact: "intake.ReconcileTick", Began: second(1), Ended: second(5), Paid: 1})
+		PassReport{Fact: "intake.ControllerTick", Began: second(1), Ended: second(5), Paid: 1})
 	r.wantCounts(t, "once the tick's report came", 2, 2)
 	if _, _, last := r.admission.OwedPasses(); last != owedPass {
 		t.Fatalf("once the tick's report came, the last pass is %+v, want the newer owed pass %+v", last, owedPass)
@@ -231,7 +231,7 @@ func TestAnOwedPassAfterAListedPassWhoseOutcomeIsUnknownRunsNoPassInsideItsRest(
 	r.owe(t, r.direct, 4)
 	r.clock.Set(second(10))
 	applyOwedPass(t, r.direct, r.admission, second(5))
-	r.wantLines(t, "after the owed pass that followed the tick's report", "intake.OwedPass paid=2", "intake.ReconcileTick paid=1",
+	r.wantLines(t, "after the owed pass that followed the tick's report", "intake.OwedPass paid=2", "intake.ControllerTick paid=1",
 		"intake.OwedPass paid=3")
 	r.wantCounts(t, "after the owed pass that followed the tick's report", 3, 3)
 }
@@ -503,7 +503,7 @@ func TestAnOwedPassBehindAPassStillCommittingTakesTheLockAsTheEndOfThatPass(t *t
 			if n := gate.rows(t); n != committed {
 				t.Fatalf("commit_gate holds %d rows once the tick's transaction ended, want %d", n, committed)
 			}
-			bound := PassReport{Fact: "intake.ReconcileTick", Began: second(1), Ended: second(3)}
+			bound := PassReport{Fact: "intake.ControllerTick", Began: second(1), Ended: second(3)}
 			r.wantPasses(t, "after the owed pass that took the lock as the tick's transaction ended", bound)
 			r.wantLines(t, "after the owed pass that took the lock as the tick's transaction ended")
 			r.wantCounts(t, "after the owed pass that took the lock as the tick's transaction ended", 1, 0)
@@ -520,9 +520,9 @@ func TestAnOwedPassBehindAPassStillCommittingTakesTheLockAsTheEndOfThatPass(t *t
 			}
 			r.waitPasses(t, "the tick's report once the store says it committed", 2)
 			r.waitLines(t, "the tick's pass line once the store says it committed", 1)
-			tickPass := PassReport{Fact: "intake.ReconcileTick", Began: second(1), Ended: second(3), Paid: 1}
+			tickPass := PassReport{Fact: "intake.ControllerTick", Began: second(1), Ended: second(3), Paid: 1}
 			r.wantPasses(t, "once the tick's report came", bound, tickPass)
-			r.wantLines(t, "once the tick's report came", "intake.ReconcileTick paid=1")
+			r.wantLines(t, "once the tick's report came", "intake.ControllerTick paid=1")
 			r.wantCounts(t, "once the tick's report came", 1, 1)
 			if _, _, last := r.admission.OwedPasses(); last != tickPass {
 				t.Fatalf("once the tick's report came, the last pass is %+v, want the tick's own report %+v", last, tickPass)
@@ -560,7 +560,7 @@ func TestAJoinedPassIsRestedFromOnlyWhereItsSavepointKeptIt(t *testing.T) {
 				if row.fails {
 					handlers = append(handlers, failingHandler{})
 				}
-				_, err := intake.ApplyFact(ctx, r.faulted, "controller", "joined-tick", intake.ReconcileTick{}, handlers...)
+				_, err := intake.ApplyFact(ctx, r.faulted, "controller", "joined-tick", intake.ControllerTick{}, handlers...)
 				if row.fails {
 					if err == nil {
 						return errors.New("the joined fact applied, want its handler's error")
@@ -583,7 +583,7 @@ func TestAJoinedPassIsRestedFromOnlyWhereItsSavepointKeptIt(t *testing.T) {
 				r.wantCounts(t, "after the owed pass that followed a joined fact rolled back to its savepoint", 1, 1)
 				return
 			}
-			bound := PassReport{Fact: "intake.ReconcileTick", Began: second(1), Ended: second(2)}
+			bound := PassReport{Fact: "intake.ControllerTick", Began: second(1), Ended: second(2)}
 			r.wantPasses(t, "after the owed pass that followed the joined tick", bound)
 			r.wantLines(t, "after the owed pass that followed the joined tick")
 			r.wantCounts(t, "after the owed pass that followed the joined tick", 1, 0)
@@ -591,7 +591,7 @@ func TestAJoinedPassIsRestedFromOnlyWhereItsSavepointKeptIt(t *testing.T) {
 			r.fault.Refuse(false)
 			r.waitPasses(t, "the joined tick's report once the store says its outer transaction committed", 2)
 			r.wantPasses(t, "once the joined tick's report came", bound,
-				PassReport{Fact: "intake.ReconcileTick", Began: second(1), Ended: second(2), Paid: 1})
+				PassReport{Fact: "intake.ControllerTick", Began: second(1), Ended: second(2), Paid: 1})
 			r.wantCounts(t, "once the joined tick's report came", 1, 1)
 		})
 	}

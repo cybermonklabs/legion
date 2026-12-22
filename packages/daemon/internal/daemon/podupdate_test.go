@@ -2178,8 +2178,9 @@ func TestPodUpdateIgnoresARetiredClaimsLeftoverRound(t *testing.T) {
 
 // An operator suspends the only worker of an open round. No claim of the issue records a pod then
 // — a suspension lets the process go — and that is no evidence that the pod went: the round waits
-// where it stands and asks the operator to resolve the suspension. Treating the unrecorded pod
-// as gone would write a false data-loss message and end a round no worker had answered.
+// where it stands, the issue is told nothing, and the claim an operator holds goes on blocking the
+// round until the operator acts. Reading an empty pod as "the pod went" would write a false
+// data-loss message on the issue and end a round no worker had answered.
 func TestPodUpdateWaitsWhileNoClaimRecordsThePod(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
@@ -2199,10 +2200,8 @@ func TestPodUpdateWaitsWhileNoClaimRecordsThePod(t *testing.T) {
 	rig.clock.advance(podUpdateGrace)
 	rig.tick()
 
-	messages := rig.messages()
-	if len(messages) != 1 || !strings.Contains(messages[0], "No claim of this issue records a process in a pod") ||
-		!strings.Contains(messages[0], "operator grant") || strings.Contains(messages[0], "The pod that ran this issue's roles is gone") {
-		t.Fatalf("issue messages = %q, want exactly the operator suspension action and no pod-loss report", messages)
+	if messages := rig.messages(); len(messages) != 0 {
+		t.Fatalf("the issue was written on %d times while no claim recorded a pod: %q", len(messages), messages)
 	}
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("ReplacePod called %d times with no pod recorded", len(calls))
@@ -2578,8 +2577,8 @@ func TestPodUpdateTellsTheControllerWhenNoClaimRecordsThePod(t *testing.T) {
 		t.Errorf("the notice says %q, want it to name the operator's suspension of the implementer", notices[0].Reason)
 	}
 	wantNoRefusedNotice(t, rig)
-	if messages := rig.messages(); len(messages) != 1 || !strings.Contains(messages[0], "operator grant") {
-		t.Fatalf("the issue was written %q, want one operator fault naming the resume authority", messages)
+	if messages := rig.messages(); len(messages) != 0 {
+		t.Fatalf("the issue was written on %d times: %q. The operator reads this round through the notice", len(messages), messages)
 	}
 
 	rig.clockAt(podUpdateBound.Add(time.Hour))

@@ -67,49 +67,6 @@ func TestApplyFactAdmitsRootAndQueuesWhenFull(t *testing.T) {
 	})
 }
 
-func TestAQueuedParkedTreeStartsOnce(t *testing.T) {
-	t.Parallel()
-	const active, queued = "LEGION-208", "LEGION-209"
-	pool := migratedPool(t)
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	admission := newAdmission(t, 1, logger)
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, logger, workflowtest.Core)
-	seedSlotted(t, pool, active, "A")
-	until := fixedNow.Add(time.Hour)
-	putIssue(t, pool, record.Issue{Key: queued, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: testProject, Tree: queued, Title: queued, Phase: phase.Done, Generation: 1,
-		Status: "backlog", DispatchStatus: "backlog", Rank: "B", HandedOver: true, LastDispatchSeq: 1, LingerUntil: &until})
-	confirmNeverMerged(t, pool, queued)
-	apply(t, pool, admission, "return-to-queue", intake.DispatchIssue{Key: queued, ResolvedRepo: "acme/widgets",
-		Seq: 2, Type: "issue.updated", Status: "todo", Title: queued, Rank: "B", HandedOver: true, PersonActor: "alice"}, engine)
-	answer := intake.DispatchAskClosed{Key: queued, Ask: "question", Kind: record.AskQuestion,
-		State: "answered", Actor: dispatch.Actor{Kind: "user", ID: "alice"}, Mark: record.EventMark{Seq: 3, At: fixedNow}}
-	if _, err := applyRankedFact(t, t.Context(), pool, "dispatch", "answer", answer, engine, admission); err != nil {
-		t.Fatal(err)
-	}
-	assertWaiting(t, pool, []string{queued})
-	if kept := issue(t, pool, queued); kept.Status != "todo" {
-		t.Fatalf("queued root moved to %s before the slot was free", kept.Status)
-	}
-	apply(t, pool, admission, "slot-freed", intake.DispatchIssue{Key: active, ResolvedRepo: "acme/widgets",
-		Seq: 4, Type: "issue.updated", Status: "backlog", Title: active, Rank: "A", HandedOver: true}, engine)
-	if _, err := applyRankedFact(t, t.Context(), pool, "dispatch", "replayed-answer", answer, engine, admission); err != nil {
-		t.Fatal(err)
-	}
-	assertSlots(t, pool, []record.Slot{{Issue: queued, Index: 0, AdmittedAt: fixedNow}})
-	var starts, named, asks int
-	if err := pool.QueryRow(t.Context(), `select
-		count(*) filter (where kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = 'architect'),
-		count(*) filter (where kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = 'architect' and payload->>'task' like $2),
-		count(*) filter (where kind = 'person_ask') from outbox where issue = $1`, queued, "%dispatch://LEGION-209/ask/question%").Scan(&starts, &named, &asks); err != nil {
-		t.Fatal(err)
-	}
-	if starts != 1 || named != 1 || asks != 0 {
-		t.Fatalf("queued root starts=%d, naming the original decision=%d, resume asks=%d; want one start that names it and no ask", starts, named, asks)
-	}
-}
-
 func TestApplyFactPromotesWaitingRootsInRankOrder(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

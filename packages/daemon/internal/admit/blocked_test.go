@@ -227,20 +227,24 @@ func TestTheCloseOfABlockerLegionKeepsNoRecordOfAdmitsTheRoot(t *testing.T) {
 // Every exit admission takes for an issue it keeps no record of is still a look at what Legion
 // could now start: a move out of todo, a todo nobody handed to Legion, and a stale replay of a key
 // Reconcile holds. Each finds a root whose blocker is already done in the mirror and admits it,
-// and each still records nothing of the issue it observed.
+// and each still records nothing of the issue it observed. The not-handed exit judges its wake
+// after that promotion: with one slot the admitted root takes it and the controller is not woken
+// for a slot that is no longer free; with two the slot still free after it wakes the controller.
 func TestEveryFactOfAnIssueLegionKeepsNoRecordOfIsALook(t *testing.T) {
 	t.Parallel()
 	const root, blocker, observed = "LEGION-ROOT", "LEGION-BLOCKER", "LEGION-OUTSIDE"
+	todoNotice := []effect{{kind: record.OutboxKindControllerNotice, issue: observed, payload: record.ControllerNotice{Kind: record.TodoNotice}}}
 	for _, tc := range []struct {
-		name string
-		cap  int
-		hold bool
-		fact intake.DispatchIssue
+		name    string
+		cap     int
+		hold    bool
+		fact    intake.DispatchIssue
+		notices []effect
 	}{
 		{name: "a move out of todo", cap: 1, fact: intake.DispatchIssue{Key: observed, ResolvedRepo: "acme/widgets",
 			Seq: 2, Type: "issue.updated", Status: "backlog", Title: observed, Rank: "M"}},
 		{name: "a todo nobody handed to Legion, its slot taken", cap: 1, fact: unlabelledTodo(observed)},
-		{name: "a todo nobody handed to Legion, a slot still free", cap: 2, fact: unlabelledTodo(observed)},
+		{name: "a todo nobody handed to Legion, a slot still free", cap: 2, fact: unlabelledTodo(observed), notices: todoNotice},
 		{name: "a stale replay of a held key", cap: 1, hold: true, fact: intake.DispatchIssue{Key: observed, ResolvedRepo: "acme/widgets",
 			Seq: 3, Type: "issue.updated", Status: "todo", Title: observed, Rank: "M", HandedOver: handed}},
 	} {
@@ -268,7 +272,7 @@ func TestEveryFactOfAnIssueLegionKeepsNoRecordOfIsALook(t *testing.T) {
 			if got := maybeIssue(t, pool, observed); got != nil {
 				t.Fatalf("%s was recorded = %#v, want no record of it", observed, got)
 			}
-			assertControllerNotices(t, pool, nil)
+			assertControllerNotices(t, pool, tc.notices)
 		})
 	}
 }
@@ -317,6 +321,9 @@ func TestAChildOfABlockedRootIsRecordedUnderItAndNotAsARootOfItsOwn(t *testing.T
 	assertWaiting(t, pool, []string{"LEGION-ROOT"})
 }
 
+// A blocked root takes no slot, so the slot stands free: the controller is woken about it and may
+// hand Legion work that can actually run, rather than the slot being held for a root nothing will
+// promote until an issue outside Legion closes.
 func TestASlotIsFreeWhenEveryRootInTheQueueIsBlocked(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -331,8 +338,8 @@ func TestASlotIsFreeWhenEveryRootInTheQueueIsBlocked(t *testing.T) {
 		Title: "active", Rank: "A", HandedOver: handed}, engineStub{store: record.NewStore(), done: "LEGION-ACTIVE"})
 
 	assertSlots(t, pool, nil)
-	assertWaiting(t, pool, []string{"LEGION-WAITING"})
-	assertControllerNotices(t, pool, nil)
+	assertControllerNotices(t, pool, []effect{{kind: record.OutboxKindControllerNotice, issue: "LEGION-ACTIVE",
+		payload: record.ControllerNotice{Kind: record.SlotFreeNotice}}})
 }
 
 // Work already under way is never stopped: a blocker put on the issue of a tree that already runs
@@ -403,7 +410,7 @@ func TestACandidateThatCarriesARunIsAdmittedWhateverItsLinksSay(t *testing.T) {
 		seed      func(*testing.T, *pgxpool.Pool, phase.Phase)
 		arrive    func(*testing.T, *pgxpool.Pool, *Admission)
 	}{
-		{name: "a reconciliation tick promoting a candidate already recorded mid-phase", candidate: recorded, seed: seedRecorded,
+		{name: "a controller tick promoting a candidate already recorded mid-phase", candidate: recorded, seed: seedRecorded,
 			arrive: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) { tick(t, pool, admission, "tick") }},
 		{name: "a hand-over's own Dispatch event", candidate: child, seed: seedHandedOver,
 			arrive: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
@@ -660,9 +667,17 @@ func TestAChildThatRanLabelledAsAnOrphanRootIsCheckedUnlessItCarriesItsRun(t *te
 			}
 			assertSlots(t, pool, nil)
 			assertWaiting(t, pool, []string{child})
-			if want, got := []record.BlockedIssue{{Issue: child, BlockedBy: []string{blocker}}}, blockedNow(t, pool, admission); !reflect.DeepEqual(got, want) {
-				t.Fatalf("blocked = %#v, want %#v", got, want)
-			}
+			inTx(t, pool, func(tx pgx.Tx) {
+				read, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) {
+					return (&operation{Admission: admission}).finalJudgement(context.Background(), tx)
+				})
+				if err != nil {
+					t.Fatalf("read what is blocked: %v", err)
+				}
+				if want := []record.BlockedIssue{{Issue: child, BlockedBy: []string{blocker}}}; !reflect.DeepEqual(read.blocked, want) {
+					t.Fatalf("blocked = %#v, want %#v", read.blocked, want)
+				}
+			})
 
 			applyMirrored(t, pool, admission, "blocker-done", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets",
 				Seq: 5, Type: "issue.updated", Status: "done", Title: blocker, Rank: "Z"}, engineStub{})
@@ -672,8 +687,10 @@ func TestAChildThatRanLabelledAsAnOrphanRootIsCheckedUnlessItCarriesItsRun(t *te
 	}
 }
 
-// A tree Legion took back is exempt from its blocker both in the blocked list and at promotion.
-// With every slot taken the returning root keeps its place in
+// What promotion exempts is never reported as waiting: the tick notice and the state's `blocked`
+// are the deciders' own rule read rather than made (blockers.Blocked, blockers.Exempt), so a tree
+// Legion took back is named in neither while a blocker of it stands unfinished. The mark is
+// durable for exactly this moment: with every slot taken the returning root keeps its place in
 // the waiting line, and the pass that judges it when a slot frees has nothing of its run left to
 // read but the mark its record keeps — and admits it, its blocker still unfinished.
 func TestATreeTakenBackIsNeitherHeldNorReportedBlockedOnALaterPass(t *testing.T) {
@@ -698,13 +715,12 @@ func TestATreeTakenBackIsNeitherHeldNorReportedBlockedOnALaterPass(t *testing.T)
 		Blockers: []string{blocker}}, engineStub{})
 	tick(t, pool, admission, "tick-1")
 
-	// It waits for capacity, not for its blocker.
+	// It waits for capacity, not for its blocker, and the tick names nothing blocked.
 	assertSlots(t, pool, []record.Slot{{Issue: running, Index: 0, AdmittedAt: fixedNow}})
 	assertWaiting(t, pool, []string{root})
-	if got := blockedNow(t, pool, admission); len(got) != 0 {
-		t.Fatalf("admission.blocked = %+v, want the returning root left out", got)
-	}
-	assertControllerNotices(t, pool, nil)
+	assertControllerNotices(t, pool, []effect{
+		{kind: record.OutboxKindControllerNotice, issue: testProject, payload: record.ControllerNotice{Kind: record.TickNotice}},
+	})
 
 	done := issue(t, pool, running)
 	done.Phase = phase.Done
@@ -759,7 +775,7 @@ func TestATreeThatRanAndCameBackIsAdmittedOnTheMarkItsRunEarned(t *testing.T) {
 }
 
 // No issue is both unstarted and unreported. Every issue Legion is waiting to start that its links
-// hold is named in `admission.blocked`, and
+// hold is named in `admission.blocked` (the tick notice and the state read the same judgement), and
 // one nothing holds any longer is started. A slotted root at phase.Admitted whose design gate has
 // never opened is its architect writing the design, the whole of that tree's work, so its links
 // hold it at nothing: `blocked` does not name it and it keeps its row. Once that gate opens its
@@ -790,9 +806,17 @@ func TestNoIssueIsBothUnstartedAndUnreported(t *testing.T) {
 	held := []record.BlockedIssue{{Issue: child, BlockedBy: []string{blocker}}, {Issue: waiting, BlockedBy: []string{blocker}}}
 	assertBlocked := func(when string, want []record.BlockedIssue) {
 		t.Helper()
-		if got := blockedNow(t, pool, admission); !reflect.DeepEqual(got, want) {
-			t.Fatalf("blocked %s = %#v, want %#v", when, got, want)
-		}
+		inTx(t, pool, func(tx pgx.Tx) {
+			read, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) {
+				return (&operation{Admission: admission}).finalJudgement(context.Background(), tx)
+			})
+			if err != nil {
+				t.Fatalf("read what is blocked %s: %v", when, err)
+			}
+			if !reflect.DeepEqual(read.blocked, want) {
+				t.Fatalf("blocked %s = %#v, want %#v", when, read.blocked, want)
+			}
+		})
 	}
 
 	assertBlocked("before the gate opens", held)
@@ -829,8 +853,12 @@ func (s *countingStore) DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []
 	return s.Store.DispatchIssuesOf(ctx, tx, keys)
 }
 
-// Promotion and the tick's slots log share one mirror read if promotion writes nothing that
-// changes the waiting line.
+// Promotion judges every candidate from one read of the project's mirror, however many candidates
+// the waiting line holds: the rows are read before the loop, not inside it. The tick the test
+// drives judges the line once and no more — promotion's own pass, whose judgement the tick's wake
+// reads at the pass's end (Admission.tickRead, finalJudgement) since the pass wrote nothing a
+// judgement reads after it — whether or not a controller is registered to be told, so it reads
+// the mirror once and never once for each candidate, which three blocked roots would show.
 func TestPromotionReadsTheMirrorOnceWhateverTheNumberOfBlockedRoots(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -847,7 +875,7 @@ func TestPromotionReadsTheMirrorOnceWhateverTheNumberOfBlockedRoots(t *testing.T
 	tick(t, pool, admission, "read-rank")
 	store.mirrorReads = 0
 
-	if _, err := applyRankedFact(t, context.Background(), pool, "controller", "tick", intake.ReconcileTick{}, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "controller", "tick", intake.ControllerTick{}, admission); err != nil {
 		t.Fatalf("ApplyFact tick: %v", err)
 	}
 

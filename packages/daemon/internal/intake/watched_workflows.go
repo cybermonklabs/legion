@@ -219,13 +219,14 @@ func (r WatchedRun) alert(project, note string) alertline.Alert {
 	return alertline.Alert{Project: project, Kind: WorkflowRunFailed, Issue: project, Detail: detail, URL: runURL, Key: key, Text: text}
 }
 
-// Each qualifying run has its own evidence even if it shares an alert with other runs.
+// watchedRunAlert is the alert run is, as the alert of its workflow it shares (watchedFolds.fold),
+// and whether it alerts at all (watchedRunNote).
 func watchedRunAlert(ctx context.Context, spec ConsumerSpec, run WatchedRun) (alertline.Alert, bool) {
 	note, alerts := watchedRunNote(ctx, spec, run)
 	if !alerts {
 		return alertline.Alert{}, false
 	}
-	return run.alert(spec.Project, note), true
+	return spec.watched.folds.fold(run, run.alert(spec.Project, note), spec.Clock.Now), true
 }
 
 // watchedRunNote is the note of run's alert, and whether it alerts at all. A cancelled run is quiet

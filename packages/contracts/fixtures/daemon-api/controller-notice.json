@@ -1,10 +1,10 @@
 {
-  "issue": "LEGION-1",
+  "issue": "LEGION",
   "notice": {
     "key": "legion-outbox:1:1796011200000000",
-    "kind": "tree-stalled",
+    "kind": "tick",
     "class": "wake",
     "origin": "daemon",
-    "reason": "the tree has not moved"
+    "reason": "Review the next admission batch"
   }
 }

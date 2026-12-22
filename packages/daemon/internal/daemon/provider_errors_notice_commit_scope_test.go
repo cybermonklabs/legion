@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"reflect"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -94,69 +93,6 @@ func TestAProviderErrorsNoticeWakesItsLaneOnlyOnceItsRowCommits(t *testing.T) {
 	}
 }
 
-func TestARootArchitectsProviderErrorsAreOneFaultPerRun(t *testing.T) {
-	t.Parallel()
-	const reason = "6 turns in a row on example-model ended in HTTP 503. The daemon keeps the task and tries again."
-	for _, registered := range []bool{false, true} {
-		name := "unregistered"
-		if registered {
-			name = "registered"
-		}
-		t.Run(name, func(t *testing.T) {
-			pool := isolatedOutboxPool(t)
-			ctx := t.Context()
-			records := record.NewStore()
-			noticeTree(t, pool, records, false)
-			if registered {
-				registerProjectController(t, pool, "LEGION")
-			}
-			log := quietLogger()
-			projected := projectRecords{Store: records, project: "LEGION", log: log}
-			engine := workflow.New(projected, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
-			w := &workflowRuntime{pool: pool, records: projected, admission: admit.New(projected, engine, 1, "LEGION", log), log: log}
-			c := supervise.Claim{Token: mustClaimToken(t, "LEGION-1", claim.RoleArchitect), Project: "legion",
-				Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect, Generation: 4, ProviderErrorRun: 6}
-			w.providerErrorRunReached(c, reason)
-			c.Generation++
-			w.providerErrorRunReached(c, reason)
-			testwait.Eventually(t, "the provider-errors fault to commit", func() bool {
-				var count int
-				if err := pool.QueryRow(ctx, `select count(*) from operator_faults where issue = $1 and kind = 'provider-errors'`, c.Issue).Scan(&count); err != nil {
-					t.Error(err)
-				}
-				return count == 1
-			})
-			var noticeRow *int64
-			var evidence record.ControllerNotice
-			if err := pool.QueryRow(ctx, `select notice_row, evidence from operator_faults where issue = $1 and kind = 'provider-errors'`, c.Issue).Scan(&noticeRow, &evidence); err != nil {
-				t.Fatal(err)
-			}
-			if evidence.Claim != c.Token || !strings.Contains(evidence.Reason, "example-model") || !strings.Contains(evidence.Reason, "503") {
-				t.Fatalf("fault evidence = %+v, want the root claim and its provider failure", evidence)
-			}
-			var architect, controller, posts int
-			if err := pool.QueryRow(ctx, `select count(*) filter (where kind = 'notice' and payload->>'kind' = 'provider-errors'),
-				count(*) filter (where id = $2 and kind = 'controller_notice' and payload->>'kind' = 'provider-errors'),
-				count(*) filter (where kind = $3) from outbox where issue = $1`, c.Issue, noticeRow, record.OutboxKindDispatchMessage).Scan(&architect, &controller, &posts); err != nil {
-				t.Fatal(err)
-			}
-			if architect != 0 || posts != 1 || registered != (controller == 1) || registered != (noticeRow != nil) {
-				t.Fatalf("architect/controller/posts = %d/%d/%d, fault notice row %v; registered=%t", architect, controller, posts, noticeRow, registered)
-			}
-			c.ProviderErrorEpoch++
-			w.providerErrorRunReached(c, "6 turns in a new run ended in HTTP 429")
-			testwait.Eventually(t, "the same claim's second provider-error run to record a separate fault", func() bool {
-				var count, second int
-				if err := pool.QueryRow(ctx, `select count(*), count(*) filter (where evidence->>'reason' like '%HTTP 429%')
-					from operator_faults where issue = $1 and kind = 'provider-errors'`, c.Issue).Scan(&count, &second); err != nil {
-					t.Fatal(err)
-				}
-				return count == 2 && second == 1
-			})
-		})
-	}
-}
-
 // A run of provider errors of a phase worker reaches the issue's architect on its own role topic,
 // as every notice of the issue does (deliverNotice), and the project's controller on the
 // controller's role topic, once the registered controller session holds it live, each as
@@ -227,7 +163,7 @@ func TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController(t *testi
 			}
 			publisher := &holderPublisher{}
 			publisher.holds(legionController, "ses-controller")
-			runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, dispatch: &tickDispatch{}}
+			runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("run the notices: %v", err)
 			}

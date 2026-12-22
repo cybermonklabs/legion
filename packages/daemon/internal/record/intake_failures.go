@@ -524,18 +524,14 @@ func (s *Postgres) countGiveUp(ctx context.Context, tx pgx.Tx, project string, f
 	return given[0], nil
 }
 
-// countGiveUps records every failure for the operator. Only the legacy notice depends on
-// controller registration, so a controller that registers later starts from the state.
+// countGiveUps counts each of failures, project's records given up in this transaction, in the
+// project's notice where a controller is registered, and keeps that notice's id on each record and
+// in failures. The statement that gave each up wrote its updated_at, at now, already. With no
+// controller registered it writes nothing, and the records keep no notice for good: a controller
+// that registers later reads them in the state.
 func (s *Postgres) countGiveUps(ctx context.Context, tx pgx.Tx, project string, failures []IntakeFailure, now time.Time) error {
 	if len(failures) == 0 {
 		return nil
-	}
-	for _, failure := range failures {
-		named := NoticeGiveUp{ID: failure.ID, Consumer: failure.Consumer, Subject: failure.Subject,
-			StreamSeq: failure.StreamSeq, LastError: failure.LastError}
-		if err := s.CountIntakeGiveUpFault(ctx, tx, project, named, now); err != nil {
-			return err
-		}
 	}
 	session, err := s.ControllerSession(ctx, tx, project)
 	if err != nil || session == "" {

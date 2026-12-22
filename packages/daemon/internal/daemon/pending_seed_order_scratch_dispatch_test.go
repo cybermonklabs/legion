@@ -318,7 +318,7 @@ func TestAPersonsRetroOnAWaitingParentEndsTheWaitBeforeTheStatusRepairsTick(t *t
 	held := &outboxHold{}
 	r, run := retroWorld(t, held, []string{"Weir gauge logger", "River flow survey"})
 	r.retroOnAWaitingParent(held, run)
-	r.applyAsTheDaemon("controller", "tick-"+run.parent.Key, intake.ReconcileTick{})
+	r.applyAsTheDaemon("controller", "tick-"+run.parent.Key, intake.ControllerTick{})
 	r.seedRanAfterStatusWrite(held, run)
 	t.Logf("the person's retro of %s, awaiting its children, ended the wait of %s before the status repair's tick wrote over it", run.parent.Key, run.root.Key)
 }

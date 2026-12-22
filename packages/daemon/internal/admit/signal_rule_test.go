@@ -52,7 +52,7 @@ func signalAdmission(t *testing.T, cap int, rule record.SlotRule, priorities map
 
 // aPass is one kind of admission pass, applied through the daemon's own chain of handlers: the pass
 // of an event (the resume's fact, which promotes as every fact but the tick does), of a signal's
-// deadline (intake.SignalDeadline) and of the reconciliation tick.
+// deadline (intake.SignalDeadline) and of the controller's tick.
 type aPass struct {
 	name  string
 	apply func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
@@ -131,7 +131,8 @@ func signalRuleReaders() []slotRuleReader {
 
 // The handler chain applies an intake.SignalDeadline and runs the admission pass of it and nothing
 // else: the mirror writes no row of Dispatch's copy and the engine moves no issue, and the pass
-// promotes the waiting root into a free slot without a controller notice.
+// promotes as at any event, so the waiting root takes the free slot, with no tick notice queued
+// although a controller is registered.
 func TestASignalDeadlineFactRunsOnlyThePass(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -159,7 +160,9 @@ func TestASignalDeadlineFactRunsOnlyThePass(t *testing.T) {
 	if got := count(`select count(*) from dispatch_issues`); got != mirrored {
 		t.Errorf("the mirror holds %d rows of Dispatch's issues after the deadline, want the %d it held: it writes none for the fact", got, mirrored)
 	}
-	assertControllerNotices(t, pool, nil)
+	if ticks := count(`select count(*) from outbox where kind = 'controller_notice' and payload->>'kind' = 'tick'`); ticks != 0 {
+		t.Errorf("tick notices after the deadline's pass = %d, want none: it is no controller tick", ticks)
+	}
 }
 
 // A signal that goes over its limit takes no slot back from a holder at any kind of pass, whether the

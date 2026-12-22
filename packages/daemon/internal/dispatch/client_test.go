@@ -207,48 +207,6 @@ func TestListChildrenAsksForTheParentInEveryProject(t *testing.T) {
 	}
 }
 
-// ParkedLabelled asks Dispatch's listing for the project's issues that carry the legion label in
-// backlog or icebox, filtered by Dispatch, and reads each row with its primary document: the
-// fields a person's approval decides by, read with no issue's detail.
-func TestParkedLabelledReadsTheListingOfParkedLabelledIssues(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
-			t.Fatalf("request = %s %s, want GET /api/v1/issues", r.Method, r.URL.Path)
-		}
-		query := r.URL.Query()
-		if got := query.Get("project"); got != "LEGION" {
-			t.Fatalf("project query = %q, want LEGION", got)
-		}
-		if got := query["label"]; !reflect.DeepEqual(got, []string{LegionLabel}) {
-			t.Fatalf("label query = %q, want [%s]", got, LegionLabel)
-		}
-		if got := query["status"]; !reflect.DeepEqual(got, []string{"backlog", "icebox"}) {
-			t.Fatalf("status query = %q, want [backlog icebox]", got)
-		}
-		assertBearer(t, r)
-		writeJSON(t, w, []map[string]any{
-			{"key": "LEGION-4", "title": "Parked root", "status": "icebox", "rank": "a", "labels": []string{"Legion"}, "primary_artifact_id": "artifact-4", "last_seq": 12},
-			{"key": "LEGION-5", "title": "Parked child", "status": "backlog", "rank": "b", "parent": "LEGION-4", "labels": []string{"legion"}, "primary_artifact_id": ""},
-		})
-	}))
-	defer server.Close()
-
-	issues, err := New(server.URL, BearerTransport(dispatchToken, nil)).ParkedLabelled(context.Background(), "LEGION")
-	if err != nil {
-		t.Fatalf("read the parked labelled issues: %v", err)
-	}
-	if len(issues) != 2 {
-		t.Fatalf("parked labelled issues = %#v, want the two Dispatch listed", issues)
-	}
-	root, child := issues[0].Issue(), issues[1].Issue()
-	if root.Key != "LEGION-4" || root.Status != "icebox" || root.Parent != nil || !root.HandedOver || root.PrimaryArtifactID != "artifact-4" || root.LastSeq != 12 {
-		t.Fatalf("first issue = %#v, want LEGION-4 in icebox with no parent, handed over, its spec artifact-4, at sequence 12", root)
-	}
-	if child.Key != "LEGION-5" || child.Status != "backlog" || child.Parent == nil || *child.Parent != "LEGION-4" || !child.HandedOver || child.PrimaryArtifactID != "" {
-		t.Fatalf("second issue = %#v, want LEGION-5 in backlog under LEGION-4, handed over, with no spec", child)
-	}
-}
-
 // release_children reads a child from the project's listing when Dispatch's detail read of it
 // fails, as the summary made an Issue (api's cachedIssueReader), and the copy of Dispatch's issues
 // takes that Issue as a reading of all five values: the Issue keeps the labels the listing showed,
@@ -256,9 +214,9 @@ func TestParkedLabelledReadsTheListingOfParkedLabelledIssues(t *testing.T) {
 func TestASummaryAsAnIssueKeepsItsLabels(t *testing.T) {
 	parent := "LEGION-1"
 	summary := IssueSummary{Key: "LEGION-2", Title: "child", Status: "todo", Parent: &parent, Rank: "b", Labels: []string{"frontend", "Legion"},
-		HandedOver: true, PrimaryArtifactID: "artifact-2", LastSeq: 7, ResolvedRepo: "acme/widgets", BlockedBy: []string{"LEGION-3"}, ClaimedBy: "session:architect"}
+		HandedOver: true, LastSeq: 7, ResolvedRepo: "acme/widgets", BlockedBy: []string{"LEGION-3"}, ClaimedBy: "session:architect"}
 	want := Issue{Key: "LEGION-2", Title: "child", Status: "todo", Parent: &parent, Rank: "b", Labels: []string{"frontend", "Legion"},
-		HandedOver: true, PrimaryArtifactID: "artifact-2", LastSeq: 7, ResolvedRepo: "acme/widgets", BlockedBy: []string{"LEGION-3"}, Claim: &Claim{Kind: "session", ID: "architect"}}
+		HandedOver: true, LastSeq: 7, ResolvedRepo: "acme/widgets", BlockedBy: []string{"LEGION-3"}, Claim: &Claim{Kind: "session", ID: "architect"}}
 	if got := summary.Issue(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the summary as an Issue = %#v, want %#v", got, want)
 	}
@@ -693,47 +651,38 @@ func TestHandOverOfALabelledIssueWritesTheStatusAtItsSequence(t *testing.T) {
 // (expected_sequence), and answers the issue as Dispatch's PATCH leaves it: the issue's fields at
 // the top level, beside Dispatch's write advice, at the sequence of the event the write made.
 func TestSetStatusAtSendsDaemonActorAndAnswersTheWrittenIssue(t *testing.T) {
-	updated := time.Now().UTC().Truncate(time.Microsecond)
-	for _, tc := range []struct {
-		status   string
-		parkedAt time.Time
-	}{{"testing", time.Time{}}, {"backlog", updated}} {
-		t.Run(tc.status, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodPatch || r.URL.Path != "/api/v1/issues/LEGION-4" {
-					t.Fatalf("request = %s %s, want PATCH /api/v1/issues/LEGION-4", r.Method, r.URL.Path)
-				}
-				assertBearer(t, r)
-				var body struct {
-					Status           string `json:"status"`
-					ExpectedSequence int64  `json:"expected_sequence"`
-					Actor            struct {
-						Kind string `json:"kind"`
-						ID   string `json:"id"`
-					} `json:"actor"`
-				}
-				decodeJSON(t, r, &body)
-				if body.Status != tc.status || body.ExpectedSequence != 11 || body.Actor.Kind != "session" || body.Actor.ID != "legion-daemon:LEGION" {
-					t.Fatalf("status request = %#v, want %s at expected_sequence 11 from legion-daemon:LEGION", body, tc.status)
-				}
-				writeJSON(t, w, map[string]any{
-					"key": "LEGION-4", "title": "Widget", "status": tc.status, "parent": "LEGION-1", "rank": "B", "labels": []string{"Legion"},
-					"last_seq": 12, "resolved_repo": "acme/widgets", "blocked_by": []string{"LEGION-2"}, "claim": nil,
-					"advice": map[string]any{"suggestions": []any{}}, "updated_at": updated,
-				})
-			}))
-			defer server.Close()
-
-			written, err := New(server.URL, BearerTransport(dispatchToken, nil)).SetStatusAt(context.Background(), Issue{Key: "LEGION-4", Status: "todo", LastSeq: 11}, tc.status)
-			if err != nil {
-				t.Fatalf("set status: %v", err)
-			}
-			if written.Key != "LEGION-4" || written.Status != tc.status || written.LastSeq != 12 || written.Parent == nil || *written.Parent != "LEGION-1" ||
-				!written.HandedOver || written.ResolvedRepo != "acme/widgets" || len(written.BlockedBy) != 1 || written.Claim != nil || written.ClaimUnread ||
-				!written.ParkedAt.Equal(tc.parkedAt) {
-				t.Fatalf("written issue = %#v, want LEGION-4 as the PATCH answered it, at sequence 12 and park time %v", written, tc.parkedAt)
-			}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPatch || r.URL.Path != "/api/v1/issues/LEGION-4" {
+			t.Fatalf("request = %s %s, want PATCH /api/v1/issues/LEGION-4", r.Method, r.URL.Path)
+		}
+		assertBearer(t, r)
+		var body struct {
+			Status           string `json:"status"`
+			ExpectedSequence int64  `json:"expected_sequence"`
+			Actor            struct {
+				Kind string `json:"kind"`
+				ID   string `json:"id"`
+			} `json:"actor"`
+		}
+		decodeJSON(t, r, &body)
+		if body.Status != "testing" || body.ExpectedSequence != 11 || body.Actor.Kind != "session" || body.Actor.ID != "legion-daemon:LEGION" {
+			t.Fatalf("status request = %#v, want testing at expected_sequence 11 from legion-daemon:LEGION", body)
+		}
+		writeJSON(t, w, map[string]any{
+			"key": "LEGION-4", "title": "Widget", "status": "testing", "parent": "LEGION-1", "rank": "B", "labels": []string{"Legion"},
+			"last_seq": 12, "resolved_repo": "acme/widgets", "blocked_by": []string{"LEGION-2"}, "claim": nil,
+			"advice": map[string]any{"suggestions": []any{}},
 		})
+	}))
+	defer server.Close()
+
+	written, err := New(server.URL, BearerTransport(dispatchToken, nil)).SetStatusAt(context.Background(), Issue{Key: "LEGION-4", Status: "todo", LastSeq: 11}, "testing")
+	if err != nil {
+		t.Fatalf("set status: %v", err)
+	}
+	if written.Key != "LEGION-4" || written.Status != "testing" || written.LastSeq != 12 || written.Parent == nil || *written.Parent != "LEGION-1" ||
+		!written.HandedOver || written.ResolvedRepo != "acme/widgets" || len(written.BlockedBy) != 1 || written.Claim != nil || written.ClaimUnread {
+		t.Fatalf("written issue = %#v, want LEGION-4 as the PATCH answered it, at sequence 12", written)
 	}
 }
 

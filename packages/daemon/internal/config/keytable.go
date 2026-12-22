@@ -448,7 +448,7 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "controller_wake_interval_seconds", RequiredBy: "no",
-			Description: "How often the daemon rechecks blockers and children, promotes waiting work, and repairs Dispatch statuses.",
+			Description: "How often the daemon wakes the project's controller, which is also the period of its status repair, so raising it to quiet the controller slows that repair with it.",
 			Positive:    &positiveKey{Value: 3600, Duration: func(c *Config) *time.Duration { return &c.ControllerWakeInterval }},
 		},
 		{

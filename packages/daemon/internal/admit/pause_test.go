@@ -54,7 +54,9 @@ func slottedKeys(t *testing.T, pool *pgxpool.Pool) []string {
 // (decision 11 of dispatch://INFRA-3759): the tick's pass, the entry sweep and a live fact's pass
 // each return at their top while an open pause names the project, so a root waiting in todo with
 // a slot free keeps waiting, and a worker behind the entry its run stands on is sent nothing.
-// Once the pause ends, the same tick promotes the root and sends the entry's work.
+// The tick still wakes the controller. Once the pause ends, the same tick promotes the root and
+// sends the entry's work: that is what tells the pause's gate from a fixture that would have
+// promoted nothing anyway.
 func TestAPausedProjectPromotesNothingUntilItsPauseEnds(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -81,7 +83,7 @@ func TestAPausedProjectPromotesNothingUntilItsPauseEnds(t *testing.T) {
 			t.Fatalf("start rows of %s while paused = %+v, want none: a paused project sends no owed entry", c.key, starts)
 		}
 	}
-	assertControllerNotices(t, pool, nil)
+	tickNoticeOf(t, pool, testProject)
 
 	endTestPause(t, pool, pause, fixedNow)
 	tick(t, pool, admission, "resumed-tick")
@@ -91,7 +93,11 @@ func TestAPausedProjectPromotesNothingUntilItsPauseEnds(t *testing.T) {
 	assertConverged(t, pool, behind)
 }
 
-func TestTheResumesPassPromotesWithoutAControllerNotice(t *testing.T) {
+// The resume's one admission pass is a fact of its own (intake.ProjectResumed, decision 22 of
+// dispatch://INFRA-3759): the pass rule (Admission.Apply) runs the pass on it whatever it wrote,
+// so the root the pause kept waiting takes the free slot at once. It is no controller tick: the
+// controller is registered, and no tick notice is queued.
+func TestTheResumesPassPromotesAndQueuesNoTickNotice(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedWaiting(t, pool, "LEGION-NEXT", "B")
@@ -113,7 +119,14 @@ func TestTheResumesPassPromotesWithoutAControllerNotice(t *testing.T) {
 	if got := slottedKeys(t, pool); !slices.Equal(got, []string{"LEGION-NEXT"}) {
 		t.Fatalf("slots after the resume's pass = %v, want LEGION-NEXT: the pass promotes", got)
 	}
-	assertControllerNotices(t, pool, nil)
+	var ticks int
+	if err := pool.QueryRow(context.Background(), `select count(*) from outbox
+		where kind = 'controller_notice' and payload->>'kind' = 'tick'`).Scan(&ticks); err != nil {
+		t.Fatalf("read the tick notices: %v", err)
+	}
+	if ticks != 0 {
+		t.Fatalf("tick notices after the resume's pass = %d, want none: the resume wakes nobody by itself", ticks)
+	}
 }
 
 // The architect-stalled arms count no time a pause held the project (decision 14 and departure 2

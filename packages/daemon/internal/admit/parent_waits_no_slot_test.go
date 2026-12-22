@@ -1208,7 +1208,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		pnChildMerged(t, pool, spChild, spParent, 51)
 		before, _, _ := admission.OwedPasses()
 
-		applyUnsettled(t, pool, "controller", "tick-returns", intake.ReconcileTick{}, admission.engine, admission)
+		applyUnsettled(t, pool, "controller", "tick-returns", intake.ControllerTick{}, admission.engine, admission)
 		if back := issue(t, pool, spParent); back.Phase != phase.Testing || back.ChildrenWait != nil || holdsSlot(t, pool, spParent) {
 			t.Fatalf("the parent after the tick = phase %s, held start %+v, holding a slot %t; want testing, holding none yet",
 				back.Phase, back.ChildrenWait, holdsSlot(t, pool, spParent))
@@ -1225,7 +1225,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 
 		settled, _, _ := admission.OwedPasses()
-		applyUnsettled(t, pool, "controller", "tick-after", intake.ReconcileTick{}, admission.engine, admission)
+		applyUnsettled(t, pool, "controller", "tick-after", intake.ControllerTick{}, admission.engine, admission)
 		if owed, paid, _ := admission.OwedPasses(); owed != settled || paid != settled {
 			t.Fatalf("after the next tick, owed %d and paid %d; want both %d: the parent holds its slot, and nothing new waits for one", owed, paid, settled)
 		}

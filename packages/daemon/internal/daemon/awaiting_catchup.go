@@ -521,17 +521,9 @@ func (w *workflowRuntime) catchUpWindow(ctx context.Context, root catchUpRoot, f
 		if fact == nil {
 			continue
 		}
-		// A fact of an event the live path applies with no preparation is applied as its live
-		// delivery would be, so its transaction marks the event's Dispatch id as well
-		// (intake.WithDispatchMark), and that delivery, when it comes, is a duplicate with no
-		// read-back. A fact the live path prepares is never marked: the catch-up applies every fact
-		// unprepared, so its application is not the live one, and the live delivery must still take
-		// its read and its preparation. A person's approval is such a fact
-		// (DispatchArtifact.PersonApproval: its preparation reads the parked listing, so its live
-		// delivery can queue a handover the catch-up cannot), and so is an issue fact
-		// (PrepareRepository), which the catch-up does not apply today; a fact that gains a live
-		// preparation later joins them here (preparedLive). The decoder answers a fact only for an
-		// event whose id is 1 or more (intake.DecodeDispatchEvent), and header read that same id.
+		// Reviews and other facts that need no live preparation also mark their Dispatch id,
+		// so later live delivery skips read-back. Issue facts need repository and status
+		// preparation and must not receive that mark from an unprepared catch-up.
 		apply := ctx
 		if !preparedLive(fact) {
 			apply = intake.WithDispatchMark(ctx, event.dispatchID)
@@ -577,15 +569,8 @@ func (w *workflowRuntime) applyCatchUp(ctx context.Context, eventID string, fact
 	return nil
 }
 
-// preparedLive says whether the live Dispatch consumer prepares fact before it applies it (the
-// daemon's PrepareRepository and PrepareArtifact): every issue fact, and a person's approval,
-// the one review fact whose preparation reads anything (prepareArtifact).
+// preparedLive reports which facts need PrepareRepository before the live consumer applies them.
 func preparedLive(fact intake.Fact) bool {
-	switch fact := fact.(type) {
-	case intake.DispatchIssue:
-		return true
-	case intake.DispatchArtifact:
-		return fact.PersonApproval()
-	}
-	return false
+	_, issue := fact.(intake.DispatchIssue)
+	return issue
 }

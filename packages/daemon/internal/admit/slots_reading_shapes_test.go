@@ -1,10 +1,8 @@
 package admit
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"log/slog"
 	"testing"
 	"time"
 
@@ -82,18 +80,19 @@ func TestTheSlotsReadingNamesAWaitingParentAndARootWaitingOnAPerson(t *testing.T
 		seedGate(t, pool, record.DesignGate{Issue: "ACME-6", ArtifactID: "spec-ACME-6", LatestVersion: 1})
 		takeSlotAt(t, pool, "ACME-6", gateSince.Add(-time.Hour))
 
-		var logged bytes.Buffer
-		tickThrough(t, pool, ruledAdmission(t, 5, rule, slog.New(slog.NewJSONHandler(&logged, nil))), "tick")
+		tickThrough(t, pool, ruledAdmission(t, 5, rule, silent()), "tick")
 
-		reading := loggedSlotsReading(t, &logged)
-		assertControllerNotices(t, pool, nil)
+		notice, payload := tickNoticeOf(t, pool, acmeProject)
+		if notice.Slots == nil {
+			t.Fatalf("the tick notice carries no slots reading: %s", payload)
+		}
 		oldestTurn := turnStarts["ACME-2"]
 		working, person := record.StateCount{Count: 2, Oldest: &oldestTurn}, record.StateCount{Count: 2, Oldest: &askSince}
 		waitingParent := record.StateCount{Count: 1, Oldest: &fixedNow}
 		want := record.SlotsReading{InUse: 4, Cap: 5, Working: working, Person: person, StartedWithoutSlot: waitingParent}
 		want.Line = record.SlotsLine(want)
-		if got, wanted := slotsReadingSaid(t, reading), slotsReadingSaid(t, want); got != wanted {
-			t.Fatalf("the tick logged slots = %s, want %s", got, wanted)
+		if got, wanted := slotsReadingSaid(t, *notice.Slots), slotsReadingSaid(t, want); got != wanted {
+			t.Fatalf("the tick notice's slots = %s, want %s", got, wanted)
 		}
 	})
 }

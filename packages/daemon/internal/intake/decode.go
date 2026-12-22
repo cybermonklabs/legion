@@ -122,16 +122,15 @@ type checksRefusal struct {
 var errIssueNameInNeitherForm = errors.New("issue event named in neither form of an issue's name")
 
 type envoyEnvelope struct {
-	EventID         string `json:"event_id"`
-	Source          string `json:"source"`
-	SourceEventID   string `json:"source_event_id"`
-	SourceDedupeKey string `json:"source_dedupe_key"`
-	Topic           string `json:"topic"`
-	DedupeKey       string `json:"dedupe_key"`
-	IssuedAt        int64  `json:"issued_at"`
-	PayloadSummary  string `json:"payload_summary"`
-	Payload         string `json:"payload"`
-	TraceID         string `json:"trace_id"`
+	EventID        string `json:"event_id"`
+	Source         string `json:"source"`
+	SourceEventID  string `json:"source_event_id"`
+	Topic          string `json:"topic"`
+	DedupeKey      string `json:"dedupe_key"`
+	IssuedAt       int64  `json:"issued_at"`
+	PayloadSummary string `json:"payload_summary"`
+	Payload        string `json:"payload"`
+	TraceID        string `json:"trace_id"`
 }
 
 // decodeMessage checks the envelope, then decodes the subject's payload. An issue event of
@@ -158,8 +157,7 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		return decodedMessage{}, fmt.Errorf("decode Envoy envelope: %w", err)
 	}
-	report := strings.HasSuffix(subject, ".reports") && subject == controllerReportSubject(project)
-	if err := envelope.valid(!report); err != nil {
+	if err := envelope.valid(); err != nil {
 		return decodedMessage{}, err
 	}
 
@@ -177,17 +175,6 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 			return decodedMessage{}, fmt.Errorf("the listener wake subject has envelope source %q", envelope.Source)
 		}
 		fact, err = decodeListenerWake(envelope.EventID, project, envelope.Payload)
-	case report:
-		if envelope.Source != "envoy" {
-			return decodedMessage{}, fmt.Errorf("the listener report subject has envelope source %q", envelope.Source)
-		}
-		role := claim.ControllerToken(strings.ToLower(project))
-		sequence, deadLetter := strings.CutPrefix(envelope.DedupeKey, "envoy.dead-letter."+string(role)+".")
-		if seq, err := strconv.ParseUint(sequence, 10, 64); deadLetter && err == nil && seq != 0 {
-			if _, _, valid := record.ParseOutboxKey(envelope.SourceDedupeKey); valid {
-				fact = ControllerNoticeDeadLetter{Key: envelope.SourceDedupeKey}
-			}
-		}
 	case strings.HasPrefix(subject, subjectforms.IssueTopicPrefix):
 		if envelope.Source != "dispatch" {
 			return decodedMessage{}, fmt.Errorf("Dispatch subject has envelope source %q", envelope.Source)
@@ -225,13 +212,7 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 	if _, rank := fact.(ProjectUpdated); rank {
 		eventID = rankEventID(project, eventID)
 	}
-	source := envelope.Source
-	if report {
-		// Reports must not share the processed mark namespace of the original delivery.
-		source = "envoy-controller-report"
-		eventID = project + ":" + eventID + ":" + envelope.SourceDedupeKey
-	}
-	return decodedMessage{Source: source, EventID: eventID, EnvelopeID: envelope.EventID, Fact: fact, Unread: unread, LegacyName: legacy, Refused: refused,
+	return decodedMessage{Source: envelope.Source, EventID: eventID, EnvelopeID: envelope.EventID, Fact: fact, Unread: unread, LegacyName: legacy, Refused: refused,
 		ForeignHead: foreign, IssueKey: issueKey, ProjectKey: projectKey, ClaimedSeq: claimedSeq}, nil
 }
 
@@ -247,7 +228,7 @@ func rankEventID(project, eventID string) string {
 	return "rank:" + project + ":" + eventID
 }
 
-func (e envoyEnvelope) valid(jsonPayload bool) error {
+func (e envoyEnvelope) valid() error {
 	switch {
 	case strings.TrimSpace(e.EventID) == "":
 		return fmt.Errorf("Envoy envelope has no event_id")
@@ -265,7 +246,7 @@ func (e envoyEnvelope) valid(jsonPayload bool) error {
 		return fmt.Errorf("Envoy envelope has no payload_summary")
 	case strings.TrimSpace(e.TraceID) == "":
 		return fmt.Errorf("Envoy envelope has no trace_id")
-	case jsonPayload && !json.Valid([]byte(e.Payload)):
+	case !json.Valid([]byte(e.Payload)):
 		return fmt.Errorf("Envoy envelope payload is not JSON")
 	}
 	return nil
@@ -294,16 +275,12 @@ func (e envoyEnvelope) factID() string {
 }
 
 // legionWakeSubject is the one subject the Envoy listener reports a wake of a released pod on,
-// and a filter of the wake durable (OpenConsumers). It is a leaf under
+// and the whole of the wake durable's filter (OpenConsumers). It is a new leaf under
 // notifications.legion.>, which the stream already carries, so it needs no stream change and no
 // new grant. Every daemon consumes it: the listener does not know which daemon owns a session.
 // A role report names its project in its token, so a daemon decodes another project's role
 // report to no fact (decodeListenerWake) and acknowledges it with no transaction.
 const legionWakeSubject = "notifications.legion.wake"
-
-func controllerReportSubject(project string) string {
-	return "notifications.legion." + project + ".reports"
-}
 
 // decodeListenerWake decodes one wake report of the Envoy listener (ListenerWake). Its wire shape
 // is `{"kind":..., "role":..., "session":..., "topic":..., "at":<epoch milliseconds>}`, the
@@ -505,7 +482,7 @@ func decodeWatchedForeignIssue(key, daemon string, legacy bool, data []byte, wat
 		return decoded
 	}
 	decoded.EnvelopeID = envelope.EventID
-	if envelope.valid(true) != nil || envelope.Source != "dispatch" {
+	if envelope.valid() != nil || envelope.Source != "dispatch" {
 		return decoded
 	}
 	event, err := decodeForeignIssueEvent(key, []byte(envelope.Payload), watch)
@@ -739,17 +716,12 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if issue.WriteID != "" {
 			writeSeq = event.Seq
 		}
-		moved := statusChanged(event.Type, issue.Changed)
-		var parkedAt time.Time
-		if daemonActor && moved && dispatch.Parked(issue.Status) {
-			parkedAt = event.CreatedAt.UTC()
-		}
 		return DispatchIssue{Key: event.IssueKey, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
-			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: moved, ParkedAt: parkedAt}, nil
+			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed)}, nil
 	}
 	switch event.Type {
 	case "artifact.approved", "artifact.changes_requested":
@@ -889,11 +861,6 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		}
 		closed := DispatchAskClosed{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), State: strings.TrimPrefix(event.Type, "ask."),
 			Actor: dispatch.Actor(event.Actor), Mark: event.mark()}
-		if event.Type == "ask.answered" && record.DaemonPersonAsk(ask.ID) && closed.Actor.Person() && closed.Actor.ID != "" &&
-			ask.Answer != nil && len(ask.Answer.Selected) == 1 &&
-			(ask.Answer.Act == nil || ask.Answer.Act.Session == "") {
-			closed.SelectedOption = ask.Answer.Selected[0]
-		}
 		// A person's decline is the one resolution the daemon acts on: it resumes the root's
 		// architect with Dispatch's own words and the person's note (workflow's resumeTask), so
 		// both travel as data from Dispatch rather than as a copy of four sentences here. Any
@@ -1292,12 +1259,6 @@ type askPayload struct {
 		Version          *int   `json:"version"`
 		RequestedVersion *int   `json:"requested_version"`
 	} `json:"approval"`
-	Answer *struct {
-		Selected []string `json:"selected"`
-		Act      *struct {
-			Session string `json:"session"`
-		} `json:"act"`
-	} `json:"answer"`
 	Resolution *struct {
 		Kind          string `json:"kind"`
 		Reason        string `json:"reason"`

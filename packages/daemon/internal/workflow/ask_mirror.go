@@ -254,7 +254,7 @@ func (e *Engine) dispatchAskClosed(ctx context.Context, tx pgx.Tx, fact intake.D
 	if err := e.readBasisOnCue(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.closeAsk(ctx, tx, fact); err != nil || !record.RelaysAskAnswer(fact.Kind) {
+	if err := e.closeAsk(ctx, tx, fact); err != nil || record.DaemonPersonAsk(fact.Ask) || !record.RelaysAskAnswer(fact.Kind) {
 		return intake.Result{}, err
 	}
 	row, err := e.store.RootAsk(ctx, tx, fact.Key, fact.Ask)
@@ -265,19 +265,8 @@ func (e *Engine) dispatchAskClosed(ctx context.Context, tx pgx.Tx, fact intake.D
 	if fact.State == "answered" {
 		decision = record.DecisionAskAnswered
 	}
-	parked := record.ParkedDecision{Issue: fact.Key, Ref: itemRef(fact.Key, "ask", fact.Ask),
-		Decision: decision, Actor: fact.Actor.Name(), At: e.decidedAt(fact.Mark), Seq: fact.Mark.Seq}
-	if record.DaemonPersonAsk(fact.Ask) {
-		if row == nil || row.Open || row.Seq != fact.Mark.Seq {
-			return intake.Result{}, nil
-		}
-		root, err := e.recordedRoot(ctx, tx, fact.Key)
-		if err != nil || root == nil {
-			return intake.Result{}, err
-		}
-		return intake.Result{}, ApplyParkedDecision(ctx, tx, e.store, *root, parked, fact.SelectedOption, e.cfg.Steps, e.now())
-	}
-	return intake.Result{}, e.relayParkedDecision(ctx, tx, fact.Key, fact.Ask, parked)
+	return intake.Result{}, e.relayParkedDecision(ctx, tx, fact.Key, fact.Ask, record.ParkedDecision{Ref: itemRef(fact.Key, "ask", fact.Ask),
+		Decision: decision, Actor: fact.Actor.Name(), At: e.decidedAt(fact.Mark)})
 }
 
 // decidedAt is the time a person's decision at mark is kept at among the decisions of its ref
@@ -366,7 +355,7 @@ func (e *Engine) dispatchAskReply(ctx context.Context, tx pgx.Tx, fact intake.Di
 		ref = itemRef(fact.Key, "comment", fact.Comment)
 	}
 	return intake.Result{}, e.relayParkedDecision(ctx, tx, fact.Key, fact.Ask, record.ParkedDecision{Ref: ref, Decision: record.DecisionAskReply,
-		Actor: fact.Actor.Name(), At: e.decidedAt(fact.Mark), Seq: fact.Mark.Seq})
+		Actor: fact.Actor.Name(), At: e.decidedAt(fact.Mark)})
 }
 
 // replyToAsk applies a reply on an ask of the root, or Dispatch's hand-back of an approval

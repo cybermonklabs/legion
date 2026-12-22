@@ -46,7 +46,7 @@ func TestTheStatusRepairTakesAChildWhoseRecordNeverLeftTodo(t *testing.T) {
 	client := &outboxDispatch{issue: dispatch.Issue{Key: stranded.Key, Status: "todo"}, statusApplied: true}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
-	if _, err := intake.ApplyFact(ctx, pool, "controller", "tick", intake.ReconcileTick{}, engine); err != nil {
+	if _, err := intake.ApplyFact(ctx, pool, "controller", "tick", intake.ControllerTick{}, engine); err != nil {
 		t.Fatalf("apply the tick: %v", err)
 	}
 	if got := outboxRows(t, pool); got != 1 {
@@ -66,7 +66,7 @@ func TestTheStatusRepairTakesAChildWhoseRecordNeverLeftTodo(t *testing.T) {
 	// until Dispatch's event of that write arrives, so the next turn queues the row again and the
 	// outbox writes nothing more — the cost TestTheStatusRepairKeepsQueuingARowTheOutboxWillNotWrite
 	// records, which the repair of a stranded child pays once, not a second write over a person.
-	if _, err := intake.ApplyFact(ctx, pool, "controller", "tick-2", intake.ReconcileTick{}, engine); err != nil {
+	if _, err := intake.ApplyFact(ctx, pool, "controller", "tick-2", intake.ControllerTick{}, engine); err != nil {
 		t.Fatalf("apply the second tick: %v", err)
 	}
 	if err := runner.RunOnce(ctx); err != nil {
@@ -111,7 +111,7 @@ func TestTheStatusRepairKeepsQueuingARowTheOutboxWillNotWrite(t *testing.T) {
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 	for _, turn := range []string{"tick-1", "tick-2"} {
-		if _, err := intake.ApplyFact(ctx, pool, "controller", turn, intake.ReconcileTick{}, engine); err != nil {
+		if _, err := intake.ApplyFact(ctx, pool, "controller", turn, intake.ControllerTick{}, engine); err != nil {
 			t.Fatalf("apply %s: %v", turn, err)
 		}
 		if got := outboxRows(t, pool); got != 1 {
@@ -149,7 +149,7 @@ func TestTheStatusRepairWritesNothingOverAStatusTheDaemonNeverSaw(t *testing.T) 
 	client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "testing"}}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
-	if _, err := intake.ApplyFact(ctx, pool, "controller", "tick", intake.ReconcileTick{}, engine); err != nil {
+	if _, err := intake.ApplyFact(ctx, pool, "controller", "tick", intake.ControllerTick{}, engine); err != nil {
 		t.Fatalf("apply the tick: %v", err)
 	}
 	if got := outboxRows(t, pool); got != 1 {
@@ -185,7 +185,7 @@ func TestNoOutboxFinishWritesTheRecordsDispatchStatus(t *testing.T) {
 	client := &outboxDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "todo"}}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
-	if _, err := intake.ApplyFact(ctx, pool, "controller", "tick", intake.ReconcileTick{}, engine); err != nil {
+	if _, err := intake.ApplyFact(ctx, pool, "controller", "tick", intake.ControllerTick{}, engine); err != nil {
 		t.Fatalf("apply the tick: %v", err)
 	}
 	if err := runner.RunOnce(ctx); err != nil {

@@ -98,14 +98,14 @@ func (failingHandler) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result
 	return intake.Result{}, errors.New("the fact fails after the admission pass ran in its transaction")
 }
 
-// tickRolledBack applies a reconciliation tick through the daemon's own chain of handlers with
+// tickRolledBack applies one controller tick through the daemon's own chain of handlers with
 // failingHandler behind admission, so the pass runs and its fact rolls back, and fails t where
 // the fact applied.
 func tickRolledBack(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	seedFixtureRank(t, pool, admission)
 	chain := append(Handlers(record.NewStore(), acmeProject, admission.engine, admission), failingHandler{})
-	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "controller", "the pass", intake.ReconcileTick{}, chain...); err == nil {
+	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "controller", "the pass", intake.ControllerTick{}, chain...); err == nil {
 		t.Fatalf("the fact applied, want it to fail and roll back after the pass")
 	}
 }
@@ -332,7 +332,8 @@ func TestAPassThatStopsAStartedParentTakesItsSlotBackForTheChildrenWait(t *testi
 // A tree whose own root is admitted again while its project is paused gives back every slot of
 // its generation before (releaseTreeSlots), and that release writes the record line of a pass
 // that took slots back: each slot with the re-admission's own reason, the slots left in use after
-// it, and nothing given out, since a paused project promotes nothing.
+// it, and nothing given out, since a paused project promotes nothing. The release still raises no
+// slot-free wake: the project is paused, and its resume tells the controller of the capacity.
 func TestAReadmissionDuringAPauseRecordsTheSlotsItTakesBack(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -373,7 +374,11 @@ func TestAReadmissionDuringAPauseRecordsTheSlotsItTakesBack(t *testing.T) {
 		t.Fatalf("the record line = %+v, want the slots of %v taken back, none given out, the %d slots left in use and the cap of 1",
 			got[0], tree, len(slots(t, pool)))
 	}
-	assertControllerNotices(t, pool, nil)
+	for _, row := range effects(t, pool) {
+		if notice, isNotice := row.payload.(record.ControllerNotice); isNotice && notice.Kind == record.SlotFreeNotice {
+			t.Fatalf("the re-admission during the pause queued a slot-free wake %#v, want none while the project is paused", row)
+		}
+	}
 	endTestPause(t, pool, pause, fixedNow)
 }
 

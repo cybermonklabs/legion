@@ -276,7 +276,7 @@ func TestRankReadSurvivesUnrelatedIssueObservations(t *testing.T) {
 				case "controller":
 					summary := dispatch.IssueSummary{Key: rankFirst, LastSeq: 2, RankRevision: revision,
 						Title: "new title", Status: "todo", Rank: "A", HandedOver: true, ResolvedRepo: "acme/widgets"}
-					applyUnsettled(t, pool, "rank-test", "controller", intake.ReconcileTick{
+					applyUnsettled(t, pool, "rank-test", "controller", intake.ControllerTick{
 						Observed: []intake.IssueStatus{blockers.Observed(testProject, summary)},
 					}, a)
 				}

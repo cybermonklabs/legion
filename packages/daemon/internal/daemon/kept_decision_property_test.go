@@ -3547,7 +3547,7 @@ func (r *keptRun) passHeldHours() bool {
 func (r *keptRun) unblockAndPromote() {
 	r.mirror(keptBlocker, "done", 2)
 	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", fmt.Sprintf("quiesce-tick:%s", keptRoot),
-		intake.ReconcileTick{}, r.engine, r.admission); err != nil {
+		intake.ControllerTick{}, r.engine, r.admission); err != nil {
 		r.fatalf("promote the roots the line held out: %v", err)
 	}
 	if err := r.readRank(); err != nil {

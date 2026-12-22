@@ -167,7 +167,12 @@ func TestAControllerNoticeWhoseHolderLapsesBeforeThePublishWaits(t *testing.T) {
 	}
 }
 
-func TestATreeStalledNoticeAndAnEscalationGoToTheControllersRoleTopic(t *testing.T) {
+// R2 (e): every kind of controller notice goes to the controller's role topic, a project's tick
+// (keyed by the Dispatch project alone) and a stopped tree's notice among them, each under its
+// own row's key.
+//
+// The control is the code before this change: there both go to the controller topic.
+func TestATickAndATreeStalledNoticeGoToTheControllersRoleTopic(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -179,7 +184,7 @@ func TestATreeStalledNoticeAndAnEscalationGoToTheControllersRoleTopic(t *testing
 	clock := time.Now().UTC()
 	var keys []string
 	for _, row := range []record.OutboxRow{
-		mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: record.ArchitectEscalationNotice, Reason: "the architect requests a decision"}, clock),
+		mustOutboxRow(t, "LEGION", record.ControllerNotice{Kind: record.TickNotice}, clock),
 		mustOutboxRow(t, "LEGION-1", record.ControllerNotice{Kind: record.TreeStalledNotice, Reason: "the tree of LEGION-1 has not moved"}, clock),
 	} {
 		enqueueOutbox(t, pool, records, row)
@@ -204,7 +209,7 @@ func TestATreeStalledNoticeAndAnEscalationGoToTheControllersRoleTopic(t *testing
 		published = append(published, issue+" "+p.DedupeKey)
 	}
 	slices.Sort(messages)
-	if want := []string{"architect-escalation on LEGION-2", "tree-stalled on LEGION-1"}; !slices.Equal(messages, want) {
+	if want := []string{"tick on LEGION", "tree-stalled on LEGION-1"}; !slices.Equal(messages, want) {
 		t.Fatalf("published %v, want %v on %s", messages, want, controllerRoleTopic)
 	}
 	slices.Sort(published)

@@ -881,7 +881,7 @@ func TestTheAdmissionEventCarriesTheBlockTheStateServes(t *testing.T) {
 				r.waiting(t, first, "A")
 				r.mirror(t, first, "todo")
 			},
-			change: func(t *testing.T, r *admissionStateRig) { r.apply(t, "controller", "tick", intake.ReconcileTick{}) },
+			change: func(t *testing.T, r *admissionStateRig) { r.apply(t, "controller", "tick", intake.ControllerTick{}) },
 		},
 		{
 			name: "a Dispatch rank moved",

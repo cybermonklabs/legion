@@ -123,7 +123,13 @@ type Notice struct {
 	ResendOf int64 `json:"resend_of,omitempty"`
 	// CatchUp is a catch-up notice's account of the tree, and absent from every other kind.
 	CatchUp *CatchUp `json:"catch_up,omitempty"`
-	// Retained for decoding a queued or published tick from an older daemon.
+	// OpenCapabilities names every open row of the deployment's capability report
+	// (capabilities.Deployment.Open) when the daemon reports them: a deployment row with no
+	// decision, or a live row a live session's check failed. Only a tick controller
+	// notice carries it (admit.Admission.ReportCapabilities), and a tick with no open row carries
+	// none. The controller reads each row's detail in `legion state`, and on a deployment row alone
+	// the legion.yaml line that records a decision; a gap is the operator's to close or decide, a
+	// live row's the session's environment to fix, and neither is the controller's.
 	OpenCapabilities []string `json:"openCapabilities,omitempty"`
 	// Question is an agent-question notice's account of the question the answer loop passed on,
 	// and absent from every other kind; the notice's Role is the agent's and its Reason why the
@@ -132,11 +138,41 @@ type Notice struct {
 	// AgentDecision is an agent-decision notice's account of the person's decision the answer loop
 	// passed on, and absent from every other kind; the notice's Role is the agent's.
 	AgentDecision *AgentDecision `json:"agent_decision,omitempty"`
-	// Retained with Held, Silent and Slots for the old tick payload.
+	// Blocked is every issue Legion waits on a Dispatch issue nobody has finished for,
+	// one it has still to start or one it started that gave its admission slot back for the wait,
+	// with what each still waits on. Only a tick controller notice carries it, as OpenCapabilities
+	// does. A tick with nothing blocked carries none.
 	Blocked []BlockedIssue `json:"blocked,omitempty"`
-	// Held uses the same shape as admission.held in legion state.
+	// Held is every issue of the project the daemon's own record holds in the workflow that
+	// stands in neither the active set nor the waiting line, with the one word for why,
+	// in the shape the state carries them (api.Admission.Held, an alias of this row).
+	// Only a tick controller notice carries it, as OpenCapabilities and
+	// Blocked are: the tick is the turn that posts the day's report, so the controller reads
+	// there what nothing starts beside what waits on a Dispatch issue. A tick with nothing held
+	// carries none.
 	Held []HeldIssue `json:"held,omitempty"`
+	// Silent is every issue of the project whose phase worker is one nothing will prompt
+	// (workflow.SilentPhaseWorker), and every one whose worker's own session has reported
+	// background work running for longer than its bound, which the daemon never prompts
+	// (workflow.BackgroundStalledWorker, SilentIssue.BackgroundSince), as admission derives the
+	// list (admit.Admission.silentWorkers). Only a tick controller notice carries it, as Blocked
+	// does: the tick is the turn that posts the day's report, and a tick with nothing silent
+	// carries none. The architect that owns the issue is told of each of these by a `worker-silent`
+	// or `worker-background-stalled` notice of its own, judged by the same rules, with the two
+	// differences admit.Admission.silentWorkers sets out: a handler also refuses a fact whose run
+	// is not the issue's current generation, a term the tick does not weigh, since it reads the
+	// worker's claim by its token alone and that claim carries no serving run; and the sweep that
+	// writes those notices runs once a minute, so a tick can name a worker up to a minute before
+	// its architect is told. The controller is the second reader, because the notice can reach
+	// nobody: a child's architect that does not hold its role is passed over for the one above
+	// it, but a notice whose walk ends at a tree root whose architect claim failed, retired or is
+	// gone ends undelivered. The controller holds `fresh_session` and reads the whole project.
 	Silent []SilentIssue `json:"silent,omitempty"`
+	// Slots is the project's slots reading at the tick (SlotsReading): what the slots in use are
+	// spent on, the started work that waits without a slot and the holders that rank below the
+	// first issue that waits for one, with the sentence `legion state` prints for it. Only a tick
+	// controller notice carries it, as Silent is carried: the tick is the turn that posts the
+	// day's report, and the reading is read there from the same function the state reads it from.
 	Slots *SlotsReading `json:"slots,omitempty"`
 	// Actor is who made the spec decision a design-approved, design-changes-requested or
 	// carried-gate-opened notice reports, or the decision a parked-decision notice relays: the
@@ -233,15 +269,15 @@ func (s NoticeStep) StepPlace() StepPlace {
 // in intake_failures, which a replay or a discard names, the consumer that delivered it and its
 // subject.
 type NoticeGiveUp struct {
-	ID        int64  `json:"id"`
-	Consumer  string `json:"consumer"`
-	Subject   string `json:"subject"`
-	StreamSeq uint64 `json:"streamSeq,omitempty"`
-	LastError string `json:"lastError,omitempty"`
+	ID       int64  `json:"id"`
+	Consumer string `json:"consumer"`
+	Subject  string `json:"subject"`
 }
 
-// ProjectPause is the audit payload in a legacy pause or resume notice. The durable pause
-// record in legion state does not depend on this payload.
+// ProjectPause is what the controller is told when the operator pauses or resumes its project:
+// who acted, when, and why. A project-paused notice names the pause the act began
+// and the reason it was given; a project-resumed notice names the pause
+// the act ended, which is its why, and carries no reason of its own.
 type ProjectPause struct {
 	// ID is the pause: the one begun, or the one ended (store's Pause, its id).
 	ID int64 `json:"id"`

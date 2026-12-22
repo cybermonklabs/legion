@@ -160,36 +160,23 @@ func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
 		}
 	})
 
-	t.Run("a silent checker does not keep the tree at work", func(t *testing.T) {
+	t.Run("the silent list names the checker", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 2)
+		admission.UseWorkerSilence(silenceBound, backgroundBound)
+		registerController(t, pool)
 		const key = "LEGION-720"
 		runAtCheckerStep(t, pool, key, 1)
 		working := seedQuietRoot(t, pool, key, "A", phase.Step)
-		token := putWorkerClaim(t, pool, key, key, checker, working.Generation, supervise.StateReady, "")
-		steppedAt(t, pool, token, fixedNow.Add(-2*time.Hour))
+		silentStep := fixedNow.Add(-2 * time.Hour)
+		steppedAt(t, pool, putWorkerClaim(t, pool, key, key, checker, working.Generation, supervise.StateReady, ""), silentStep)
 
-		inTx(t, pool, func(tx pgx.Tx) {
-			ctx := t.Context()
-			read, err := admission.readPass(ctx, tx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, claims, err := admission.quietTrees(ctx, tx, read.issues, fixedNow)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, bound := range []time.Duration{0, silenceBound} {
-				admission.UseWorkerSilence(bound)
-				trees, err := admission.workingTrees(ctx, tx, read.issues, read.facts, claims, fixedNow)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, working := trees[key]; working != (bound == 0) {
-					t.Fatalf("the tree with only a silent checker is at work %t under bound %s", working, bound)
-				}
-			}
-		})
+		tick(t, pool, admission, "tick-1")
+
+		silent := tickNotice(t, pool).Silent
+		if len(silent) != 1 || silent[0].Issue != key || silent[0].Role != checker || !silent[0].LastStep.Equal(silentStep) {
+			t.Fatalf("the tick names %#v as silent, want %s's checker, last stepped at %s: the role that runs the issue's step", silent, key, silentStep)
+		}
 	})
 
 	t.Run("the entry repair sends the checker its entry's work", func(t *testing.T) {

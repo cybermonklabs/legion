@@ -582,7 +582,7 @@ func TestTheSweepRetiresOnlyIdentitiesTheRecordPassedWhoseRowIsGone(t *testing.T
 		fact    intake.Fact
 	}{
 		{trigger: "boot", fact: intake.DaemonBooted{Boot: 1}},
-		{trigger: "tick", fact: intake.ReconcileTick{}},
+		{trigger: "tick", fact: intake.ControllerTick{}},
 	} {
 		t.Run(tc.trigger, func(t *testing.T) {
 			t.Parallel()

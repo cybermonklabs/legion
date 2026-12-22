@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1040,7 +1041,10 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 				"row", row.ID, "issue", row.Issue, "write", refusal.Write, "refusal", refusal.Kind, "told", first, "error", kept)
 		}
 	case record.ControllerNotice:
-		// A retry cannot deliver an alert while the route has no topic.
+		// Nobody is told: the one failure that ends this row is an alert whose route has no topic
+		// (permanentRefusal, alertline.ErrNoTopic), which reaches no
+		// person and never the controller. The route wrote the alert line, with the whole text,
+		// and its own line at ERROR; this line says the row ended undelivered.
 		told = func() {
 			r.log.Error("outbox alert finished undelivered: the daemon's alert route has no topic, and the controller is told no alert",
 				"row", row.ID, "issue", row.Issue, "kind", value.Kind, "variable", alertline.TopicVariable, "error", kept)
@@ -1535,8 +1539,6 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.notice(ctx, row, value)
 	case record.ControllerNotice:
 		return r.controllerNotice(ctx, row, value)
-	case record.OperatorNotice:
-		return r.operatorNotice(ctx, row, value)
 	case record.CoreOutage:
 		return r.coreOutage(ctx, value)
 	case record.CorePoint:
@@ -2123,8 +2125,6 @@ func ruleFor(kind record.StatusRowKind) (statusRowRule, error) {
 		return ordinaryRule{}, nil
 	case record.PersonHandoverStatusRow:
 		return personHandoverRule{}, nil
-	case record.ParkedResumeStatusRow:
-		return parkedResumeRule{}, nil
 	case record.ReassertStatusRow:
 		return reassertRule{}, nil
 	case record.HandOverStatusRow:
@@ -2609,9 +2609,11 @@ func (r *outbox) openPersonAsk(ctx context.Context, issue string, ask record.Per
 	if !ok {
 		return errors.New("person ask executor has no Dispatch ask client")
 	}
+	// The episode identifies the decision even if a requeued row has a new ID.
+	key := fmt.Sprintf("legion-person-ask-%x", sha256.Sum256([]byte(issue+"\x00"+ask.Episode)))
 	_, err := writer.OpenAsk(ctx, issue, dispatch.AskWrite{
 		Question: ask.Question, Options: ask.Options, Urgency: ask.Urgency,
-	}, ask.RequestKey(issue))
+	}, key)
 	if dispatch.VerdictOf(err) == dispatch.Committed {
 		return nil
 	}
@@ -3353,9 +3355,6 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err != nil {
 		return err
 	}
-	if finished, err := r.rootArchitectDeathDisposition(ctx, row, payload, architect, held); err != nil || finished {
-		return err
-	}
 	if stoppedWithTree(tree.root.Lingers(), held) {
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
@@ -4079,9 +4078,48 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 	return err == nil, err
 }
 
-// controllerNotice publishes a notice that still belongs to the controller on its role topic.
-// Retired board notices settle without publishing. The daemon state holds the board facts, and
-// the root architect's own notice carries its failure.
+// controllerNotice publishes a controller notice row (record.ControllerNotice) to the role topic
+// of the daemon's own project's controller (notify.RoleTopicPrefix and claim.ControllerToken), and
+// to nothing else: the Notice it is, under the row's own key. Every kind goes there, and the
+// daemon writes only the kinds named here (#4065): a root in triage handed to Legion (`triage`,
+// admission); the slot wakes admission sends through wakeController, `slot-free` and `todo`, on
+// which the controller runs its prioritization pass and its deployment's intake, and `tick`, its
+// periodic wake (admit.Admission.wakeController and its callers say when; the tick alone carries
+// `openCapabilities`, the deployment capabilities with no decision,
+// admit.Admission.ReportCapabilities); a tree of the project that has stopped (`tree-stalled`,
+// admit's tellStalledTrees, once for each stall); a root whose own architect is not taking the
+// work the daemon states it is owed (`architect-stalled`, admit's wakeStalledArchitects, once for
+// each arm and run of its tree); a person's decision on a tree Legion is not running
+// (`parked-decision`, the outbox's parkDecision and workflow's relayParkedDecision); a hold the
+// tree's architect escalated (`held` with reason `escalated`, workflow's retryOrEscalate); a tree
+// architect's own failed claim while its root is not done (`worker-died`, workflow's claimFailed),
+// and the stall of that architect whose replacement failed its claim over a stop the runtime did
+// not confirm (`worker-stalled`, the daemon's enqueueStallNotice), both because every other
+// notice of the tree reaches that architect; a notice of an issue pod's disk whose owning
+// architect will not hold its role again (`workspace-kept` and `workspace-taken`, the outbox's
+// tellControllerOfKeptPod); an issue whose pod an update round cannot replace (`update-stalled`,
+// the daemon's reconcilePodUpdates); a start the session store could not answer
+// (`session-store-fault`, workflow's sessionStoreFault); a claim whose turns keep ending in a
+// provider error (`provider-errors`, supervise's tellOfProviderErrors), which the issue's
+// architect is told as well, unless the run is the tree root's architect's own, and a child's own
+// architect's run is told to the architect above that child; a claim write the store refused for
+// good (`claim-write-refused`, workflow's claimWriteRefused), once for each claim, generation,
+// SQLSTATE and constraint, which reaches the architects a `provider-errors` notice reaches; a fail
+// recorded on an issue that this release closed on its checks (`closed-check-failed`, workflow's
+// tellClosedCheckFailed), which the controller routes as it routes any defect; a closed issue
+// whose request for new
+// work waits because the merge read found no merge (`merge-unread`, workflow's tellMergeUnread),
+// sent once when the read ends with no answer and then once each UTC day while the request waits
+// (workflow's tellEachMergeUnread); one of
+// the controller's own programs its pod's memory guard ended (`memory-guard-kill`, workflow's
+// controllerMemoryGuardKill, once for each kill); the messages the intake gave up, counted in one
+// notice that waits a minute for
+// the give-ups after its first (`intake-gave-up`, record's Postgres.GiveUpIntakeMessage), which
+// the controller replays or discards (its replay_give_up and discard_give_up); and the operator's
+// pause and resume of the project (`project-paused` and `project-resumed`, record.ProjectPause,
+// queued in the store's Pause and Resume), of which the controller's own pause or resume tells it
+// nothing. A free slot alone is no reason for the controller to take an issue: work reaches Legion
+// only when a person hands it over.
 //
 // A relay of a person's changes request (record.ChangesRequest) is asked first whether its
 // publish is still owed (stillOwed): the relay asked when it wrote the row (parkDecision), but the
@@ -4101,8 +4139,8 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // is the controller role's live holder at the listener (controllerHolds), and without keep. Until
 // then the row waits on its backoff, with no time bound, and a row that waited is published once
 // the registered controller session holds the controller's role live, whatever its age. The rules
-// that decide whether a controller row is written while no controller is registered stay with
-// its writer.
+// that decide whether a controller row is written at all while no controller is registered stay
+// with their writers (admit's wakeController, the pause's notice).
 //
 // The listener resolves the role at the publish itself (sendToRole,
 // packages/envoy/cmd/listener/confirmed.go): it stores the notice on the live holder's own agent
@@ -4135,43 +4173,29 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // for the daemon's project (store.RetainControllerNotice), since the row is gone once the publish
 // finishes it; a record that fails leaves the row to its retry, publishing nothing.
 //
-// Alerts keep their own delivery route. The operator fault must commit first so a failed
-// publish or an installation with no alert topic does not erase its evidence.
+// A notice of an alert kind (record.ClassAlert) goes to the daemon's alert route: published there,
+// keyed by its row, so the deployment's alert sink posts it once, and never to the controller, nor
+// recorded for its read-back. A publish the topic refuses is the row's failure, and the row is tried
+// again on its backoff rather than finished with the alert lost. A route with no topic reaches no
+// person: the route writes the alert line and a line at ERROR, and answers alertline.ErrNoTopic,
+// which finishes the row refused (permanentRefusal, finishRefused), logged at ERROR, never told to
+// the controller.
+//
+// The topic the daemon published controller notices to before dispatch://INFRA-1585,
+// notifications.legion.<project>.controller, is still readable at the listener for the daemons of
+// other projects at earlier releases; this daemon publishes nothing there.
 //
 // A controller notice of a pod that no path can read (record.WorkspaceNoReaderNotice) writes its
 // delivery on the controller's half of the store's record of that read once the listener takes it
 // (noReaderNoticeEnded); while it waits, it writes nothing.
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
-	if handled, err := convertRetiredNotice(ctx, nil, row.Issue, payload, &row.ID); handled || err != nil {
-		return err
-	}
 	class, _ := record.ControllerNoticeClass(payload.Kind)
 	if class == record.ClassAlert {
-		// The creation time distinguishes rows that reuse an ID after a restore.
+		// The key names the row's created_at as well as its id, for the reason
+		// record.OutboxPublishKey gives: the alert sink posts one line for each key and UTC day,
+		// and a store made afresh, restored or cloned counts its row ids on from a number the old
+		// store already used.
 		key := "outbox/" + strconv.FormatInt(row.ID, 10) + "/" + strconv.FormatInt(row.CreatedAt.UnixMicro(), 10)
-		switch payload.Kind {
-		case record.ClaimWriteRefusedNotice, "session-store-fault", stallBackstopNotice, record.StallStoppedNotice:
-			var leased bool
-			err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-				var err error
-				leased, err = r.records.OutboxLeased(ctx, tx, row.ID, row.LeaseToken)
-				if err != nil || !leased {
-					return err
-				}
-				// The producer already posts the session-store refusal on its issue.
-				_, err = r.records.RecordOperatorFault(ctx, tx, record.OperatorFault{
-					Kind: string(payload.Kind), Issue: row.Issue, Dedupe: "alert/" + key,
-					NoticeRow: &row.ID, Evidence: payload, OpenedAt: r.now().UTC(),
-				}, payload.Kind != "session-store-fault")
-				return err
-			})
-			if err != nil {
-				return fmt.Errorf("record the %s fault for %s: %w", payload.Kind, row.Issue, err)
-			}
-			if !leased {
-				return nil
-			}
-		}
 		alert := alertline.Alert{Project: r.dispatchProject, Kind: string(payload.Kind), Issue: row.Issue,
 			Role: string(payload.Role), Key: key, Text: alertText(record.Notice(payload))}
 		if err := r.alerts.Deliver(ctx, alert); err != nil {
@@ -7818,11 +7842,11 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 	if !told {
 		notice, err := r.podlessWaitNotice(ctx, issue.Key, role, pod, made)
 		if err == nil && notice != nil {
-			err = r.enqueuePodWaitFault(ctx, row, *notice, pod, made)
+			err = r.enqueueNotice(ctx, issue.Key, notice.Kind, *notice)
 			told = err == nil
 		}
 		if err != nil {
-			r.log.Warn("outbox start waits: could not record the pod wait and its notice",
+			r.log.Warn("outbox start waits: could not tell the controller of a start that waits for its pod; its next try asks again",
 				"row", row.ID, "issue", issue.Key, "role", role, "slot", slot, "pod", pod, "made", made, "error", err)
 		}
 	}
@@ -7854,14 +7878,23 @@ func podMade(lack runtime.PodLack, slot claim.Agent, role claim.Role) string {
 	return "before the deployment defined " + string(role)
 }
 
-type podWaitIncident struct {
-	record.ControllerNotice
-	decline pods.IdleDecline
-	hold    workflow.IdleHold
-}
-
-// The update round owns waits it can end. For the rest, use the same decline rule as idle release.
-func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim.Role, pod, made string) (*podWaitIncident, error) {
+// podlessWaitNotice is what the controller is told of the wait of a start of role on pod, issue's
+// pod, and nil where nothing is told. The issue's claims are read as the walk groups them
+// (podUpdateGroups), with the hold a project's pause has on the pod (store.Store.PausePodHoldOf),
+// and whether that hold holds the pod is read by the walk's own rule (podHolds.held, through
+// podHolds.lacked): a hold that stands over a pod that nothing needs any more (the store's
+// unusedPausePod), or that only roles the pod was built without still need (store's
+// PausePodHold.RolesOnly), holds nothing, for the walk, the unowned release and here alike. Where
+// the walk owns the pod (walkOwnsPod answers other than walkOwnsNoPod) nothing
+// is told, since the walk decides the wait. Where the walk does not own the pod, no round can
+// open: under no idle release the wait is told as one nothing ends until an operator acts
+// (podWaitWithNoReleaseWords); with the release on, the decline on record is read by the rule the
+// idle release of a pod no claim holds reads it by, over the facts that release reads
+// (podlessDeclineHold), and where it holds the pod against that release the wait is told with what
+// the decline found and what ends it (podWaitDeclinedWords); otherwise that release
+// (releaseUnownedPod, which takes a pod under an unused hold too) ends the wait, and nothing is
+// told.
+func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim.Role, pod, made string) (*record.ControllerNotice, error) {
 	claims, err := r.supervisor.IssueClaims(ctx, issue)
 	if err != nil {
 		return nil, fmt.Errorf("read the claims of %s for the wait of its %s: %w", issue, role, err)
@@ -7880,9 +7913,7 @@ func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim
 		return nil, nil
 	}
 	if !r.idleReleases {
-		return &podWaitIncident{ControllerNotice: record.ControllerNotice{
-			Kind: record.PodWaitHeldNotice, Role: role, Reason: podWaitWithNoReleaseWords(issue, pod, role, made),
-		}}, nil
+		return &record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: podWaitWithNoReleaseWords(issue, pod, role, made)}, nil
 	}
 	declined, err := r.supervisor.store.IdleDeclineOf(ctx, r.project, issue)
 	if err != nil {
@@ -7892,58 +7923,7 @@ func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim
 	if held == workflow.IdleHoldNone {
 		return nil, nil
 	}
-	return &podWaitIncident{
-		ControllerNotice: record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: podWaitDeclinedWords(issue, pod, role, made, held)},
-		decline:          declined, hold: held,
-	}, nil
-}
-
-func (r *outbox) enqueuePodWaitFault(ctx context.Context, start record.OutboxRow, wait podWaitIncident, pod, made string) error {
-	now := r.now().UTC()
-	notice, err := record.NewOutboxRow(start.Issue, wait.ControllerNotice, now)
-	if err != nil {
-		return err
-	}
-	evidence := wait.ControllerNotice
-	kind := "idle-release-disabled"
-	if wait.hold == workflow.IdleHoldNone {
-		evidence.Reason = fmt.Sprintf("%s of %s cannot start. The daemon keeps pod %s, which it built %s. "+
-			"Idle release is disabled (idle_minutes: 0). The disk can contain unpushed work. "+
-			"Check the disk before you authorize a release or change the idle release setting.", wait.Role, start.Issue, pod, made)
-	} else {
-		kind = "idle-release-declined"
-		finding := "The last workspace check failed. Restore the workspace reader before you authorize a release."
-		switch wait.hold {
-		case workflow.IdleHoldUnownedWorkspaceNoReader:
-			finding = "The workspace has no reader. Restore a reader or use the authorized pod release procedure."
-		case workflow.IdleHoldUnownedUnpushedWork:
-			finding = "A workspace check found work that no branch or tag on origin holds. Ask the architect to preserve that work before release."
-		}
-		evidence.Reason = fmt.Sprintf("%s of %s cannot start. The daemon keeps pod %s, which it built %s. %s "+
-			"The daemon recorded the decline at %s. Its last check was at %s (%s).",
-			wait.Role, start.Issue, pod, made, finding, wait.decline.At.UTC().Format(time.RFC3339Nano),
-			wait.decline.CheckedAt.UTC().Format(time.RFC3339Nano), wait.decline.Reason)
-	}
-	dedupe := "pod-wait/" + record.OutboxPublishKey(start.ID, start.CreatedAt)
-	var opened bool
-	err = store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		opened, err = r.records.RecordOperatorFault(ctx, tx, record.OperatorFault{
-			Kind: kind, Issue: start.Issue, Dedupe: dedupe, Evidence: evidence, OpenedAt: now,
-		}, true)
-		if err != nil || !opened {
-			return err
-		}
-		id, err := r.records.EnqueueID(ctx, tx, notice)
-		if err != nil {
-			return err
-		}
-		return r.records.LinkOperatorFaultNotice(ctx, tx, dedupe, id)
-	})
-	if err == nil && opened {
-		r.wake(start.Issue, notice.Kind)
-	}
-	return err
+	return &record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: podWaitDeclinedWords(issue, pod, role, made, held)}, nil
 }
 
 // podlessDeclineHold is the hold that declined, the decline on record of issue's pod, puts on pod

@@ -24,7 +24,7 @@ const slotTakenLine = "admission: slot taken"
 // admission pass over the whole waiting line.
 func heldRuntimeTick(t *testing.T, w *workflowRuntime, eventID string) {
 	t.Helper()
-	if _, err := intake.ApplyFact(context.Background(), w.pool, "controller", eventID, intake.ReconcileTick{}, w.handlers...); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), w.pool, "controller", eventID, intake.ControllerTick{}, w.handlers...); err != nil {
 		t.Fatalf("apply the tick %s: %v", eventID, err)
 	}
 }

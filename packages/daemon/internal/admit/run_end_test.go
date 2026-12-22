@@ -86,7 +86,7 @@ func appliedFactKinds(t *testing.T) []string {
 		"../workflow/engine.go": `
 			BackwardMove BasePush BasisChangesRead CatchUpApplied CheckBound CheckLookEnded CheckReport
 			CheckWakeDue ClaimFailed ClaimLaunched ClaimReady ClaimWriteRefused CloseChecksRead CloseRoot
-			ConflictConfirmDone ControllerMemoryGuardKill ReconcileTick CutoverMergerRepair DaemonBooted
+			ConflictConfirmDone ControllerMemoryGuardKill ControllerTick CutoverMergerRepair DaemonBooted
 			DefectReport DefectWithdrawal DispatchApprovalMoved DispatchArtifact DispatchAskClosed
 			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchCheckState DispatchIssue
 			DispatchResultChanged
@@ -100,7 +100,7 @@ func appliedFactKinds(t *testing.T) []string {
 			SessionStoreFault SignOff TaskJoined TaskStopped VolumeNearFull WaitDeclared WaitDue WaitNews
 			WorkerBackgroundStalled WorkerSilent`,
 		"admit.go": `
-			ChildAdoption ReconcileTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
+			ChildAdoption ControllerTick DispatchConsumerPosition DispatchIssue EntrySweep Handover
 			LingerDeadline MergeRead OwedPass P0BoundChanged SignalDeadline TaskConfirmed`,
 	}
 	for file, baseline := range baselines {
@@ -418,13 +418,13 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		"DispatchCheckState": {{name: "a check's state of a child that stands in testing keeps its step", arrange: none,
 			source: "dispatch", fact: intake.DispatchCheckState{Key: heldTesting, Mark: record.EventMark{Seq: 4, At: fixedNow}, Repo: "acme/widgets",
 				Head: "3333333333333333333333333333333333333333", Checks: []string{"k1"}, Check: "k1", State: "no", Reason: "fail"}, keeps: heldTesting}},
-		"ReconcileTick": {
-			{name: "applied to the running tree", arrange: none, fact: intake.ReconcileTick{}},
+		"ControllerTick": {
+			{name: "applied to the running tree", arrange: none, fact: intake.ControllerTick{}},
 			// A Dispatch child opened under a member in the middle of its phase holds it: the pass
 			// moves it to awaiting_children, which runs no step (dispatch://INFRA-3320 R9).
 			{name: "an open child stops a member in the middle of its phase", arrange: func(t *testing.T, pool *pgxpool.Pool, _ *Admission, _ intake.Handler) {
 				spMirror(t, pool, "LEGION-777", "todo", planning, 1)
-			}, source: "controller", fact: intake.ReconcileTick{}, leaves: planning},
+			}, source: "controller", fact: intake.ControllerTick{}, leaves: planning},
 		},
 	}
 	kinds := appliedFactKinds(t)
@@ -500,7 +500,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 	}
 	t.Run("a way out neither the workflow nor admission knows", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
-		if _, err := applyRankedFact(t, context.Background(), pool, "controller", "the-unknown-way-out", intake.ReconcileTick{}, engine, admission, wayOut{}); err != nil {
+		if _, err := applyRankedFact(t, context.Background(), pool, "controller", "the-unknown-way-out", intake.ControllerTick{}, engine, admission, wayOut{}); err != nil {
 			t.Fatalf("apply the unknown way out: %v", err)
 		}
 		if got := issue(t, pool, planning); got.Phase != phase.Done {
@@ -526,7 +526,7 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.RestartPhase{}, intake.SignOff{}, intake.DaemonBooted{}, intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{},
 		intake.CheckReport{}, intake.CheckLookEnded{}, intake.CheckWakeDue{}, intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{},
 		intake.ListenerWake{}, intake.PodBackstopDue{}, intake.WorkerSilent{}, intake.WorkerBackgroundStalled{},
-		intake.ReconcileTick{}, intake.SignalDeadline{}, intake.ChildAdoption{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{},
+		intake.ControllerTick{}, intake.SignalDeadline{}, intake.ChildAdoption{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{},
 		intake.LingerDeadline{}, intake.OwedPass{},
 		// A role's agent taking its task: admission owes a pass for it and moves no phase.
 		intake.TaskConfirmed{},

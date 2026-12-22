@@ -629,7 +629,7 @@ func TestClearedGenerationPublishesTheEmptySetPerIssue(t *testing.T) {
 		r.seedMember(ungated, queued, queued, phase.Done, "backlog", "D", 2)
 		r.wantPublished("the seeded records", r.published())
 
-		r.apply("tick", intake.ReconcileTick{})
+		r.apply("tick", intake.ControllerTick{})
 		if got := readIssue(t, r.pool, queued); got == nil || got.Tree != live {
 			t.Fatalf("%s = %+v after the tick, want it a member of the tree of %s: the adoption this row is about never happened", queued, got, live)
 		}

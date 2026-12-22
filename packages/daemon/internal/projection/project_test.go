@@ -188,14 +188,6 @@ func (s projectionStore) ProjectionPullRequests(_ context.Context, _ pgx.Tx, iss
 func (projectionStore) OpenIntakeGiveUps(context.Context, pgx.Tx, string, int) (record.IntakeGiveUps, error) {
 	return record.IntakeGiveUps{}, nil
 }
-func (projectionStore) OperatorFaults(context.Context, pgx.Tx, string, int) ([]record.OperatorFault, error) {
-	return nil, nil
-}
-
-func (projectionStore) PendingOperatorNotices(context.Context, pgx.Tx, string) (int, error) {
-	return 0, nil
-}
-
 func (s projectionStore) OpenProductionChecks(context.Context, pgx.Tx) ([]record.ProductionCheck, error) {
 	return s.checks, nil
 }

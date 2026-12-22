@@ -810,24 +810,6 @@ func TestTheSixthProviderErrorTurnInARowHandsTheRunOnOnce(t *testing.T) {
 	}
 }
 
-func TestAProviderErrorRunKeepsItsIdentityAfterTheCountWriteRollsBack(t *testing.T) {
-	t.Parallel()
-	seed := queuedClaim()
-	seed.ProviderErrorRun = providerErrorRunTold - 1
-	seed.ProviderErrorEpoch = 3
-	var seen []int64
-	for range 2 {
-		// Both machines start from the record left by the last successful write.
-		h := workingClaimOf(t, seed, func(d *Deps) {
-			d.ProviderErrorRunReached = func(c Claim, _ string) { seen = append(seen, c.ProviderErrorEpoch) }
-		})
-		h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
-	}
-	if !slices.Equal(seen, []int64{3, 3}) {
-		t.Fatalf("read the same run twice: episode identities %v, want [3 3]", seen)
-	}
-}
-
 // A claim whose retry restarts no phase keeps the task the ladder kept: that retry relaunches
 // this same claim and sends what the claim kept (table.go's retry), and nothing else ever gives
 // the task again, because the outbox row that gave it is recorded on the claim

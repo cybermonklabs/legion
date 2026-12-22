@@ -26,9 +26,8 @@ import (
 // document's artifact.created, which is no fact. Each decodes whole, from the event log and from
 // an Envoy envelope, and decodes to the same fact with carried_from_version on its payload (the
 // approved version on the carried approval, null on every other event) and a member no release
-// names. The carried approval is told from a person's own act by its decoded CarriesVersion,
-// never its reason's words or carried_from_version: it stays the person's review in name,
-// queues no handover (PersonApproval false), and the person's own approval does.
+// names. CarriesVersion alone identifies a carry; neither the reason nor carried_from_version
+// does. The person's original approval and Dispatch's carry of it both open the gate.
 func TestBaselineReviewEventsAcceptCarryProvenance(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "approval-readers", "events.json"))
@@ -51,14 +50,14 @@ func TestBaselineReviewEventsAcceptCarryProvenance(t *testing.T) {
 	cases := []struct {
 		scenario, eventType string
 		want                Fact
-		carried, person     bool
+		carried, opens      bool
 	}{
 		{"own_approved", "artifact.approved", DispatchArtifact{Key: key, ArtifactID: "00000000-0000-4000-8000-000000000002",
 			Kind: DispatchArtifactApproved, Version: 1, Actor: alice, Mark: mark(1, 3),
 			ReviewKind: new("person"), CarryKnown: true}, false, true},
 		{"carried_approved", "artifact.approved", DispatchArtifact{Key: key, ArtifactID: "00000000-0000-4000-8000-000000000004",
 			Kind: DispatchArtifactApproved, Version: 3, Reason: carriedReason, Actor: alice, Mark: mark(3, 8),
-			ReviewKind: new("person"), CarriesVersion: new(1), CarryKnown: true}, true, false},
+			ReviewKind: new("person"), CarriesVersion: new(1), CarryKnown: true}, true, true},
 		{"plan_review_approved", "artifact.approved", DispatchArtifact{Key: key, ArtifactID: "00000000-0000-4000-8000-000000000006",
 			Kind: DispatchArtifactApproved, Version: 1, Actor: session, Mark: mark(5, 11),
 			ReviewKind: new("plan_review"), CarryKnown: true}, false, false},
@@ -104,10 +103,10 @@ func TestBaselineReviewEventsAcceptCarryProvenance(t *testing.T) {
 					t.Fatalf("%s: fact from the envelope on %s = %#v (legacy name %t, unread %v), %v; want %#v",
 						name, subject, delivered.Fact, delivered.LegacyName, delivered.Unread, err, tc.want)
 				}
-				if review, ok := fact.(DispatchArtifact); ok && tc.want.(DispatchArtifact).Kind != DispatchArtifactVersion {
-					if review.Carry() != tc.carried || review.PersonApproval() != tc.person {
-						t.Fatalf("%s: Carry = %t and PersonApproval = %t, want %t and %t",
-							name, review.Carry(), review.PersonApproval(), tc.carried, tc.person)
+				if artifact, ok := fact.(DispatchArtifact); ok {
+					if carry := artifact.CarriesVersion != nil; carry != tc.carried || artifact.OpensGate() != tc.opens {
+						t.Fatalf("%s: carry = %t and OpensGate = %t, want %t and %t",
+							name, carry, artifact.OpensGate(), tc.carried, tc.opens)
 					}
 				}
 			}

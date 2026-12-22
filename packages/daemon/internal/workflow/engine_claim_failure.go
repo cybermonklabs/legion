@@ -27,13 +27,26 @@ import (
 // which names the phase the issue stands in beside the task's (issuePhase).
 const phaseHeldLine = "workflow: a phase is held"
 
-// claimFailed holds only the task whose running step lost its worker. A sibling task can
-// still run, so its issue need not be held. The hold is for the owning architect to retry
-// or escalate.
+// claimFailed holds the task of the step whose phase worker's claim failed — a budget ran out — and
+// tells the architect of the hold and of the worker-died that comes with it. The controller is told
+// neither: the hold is the architect's to retry or escalate, and only the escalation reaches the
+// controller (retryOrEscalate). The hold is of the task whose step the failed claim runs
+// (scopeOfRole, holdTask: for a plan of several tasks the task whose step the claim's agent runs,
+// so the failure of one task's agent holds that task), and the issue stands where its tasks put it
+// (putScope): an issue whose plan holds several tasks is held only where no other task runs, and
+// the held notice names the task and its step (heldSummary); an issue of one task is held with its
+// task, and its notice names
+// none. The tree's architect failing holds nothing, since a phase is its
+// worker's; it is told as a worker-died of the architect, lingering or not, and while the root is
+// not done the controller hears it from a row of its own, because every notice of the tree that no
+// child's own architect takes reaches that architect and nobody inside the tree is left to act on
+// its own. A root that is done is parked, lingers or is closed, and the controller does nothing for
+// it, so that copy is not written (#4065). That is why the architect's branch comes before the
+// lingering tree's guard. The row sent to the architect's own role finishes undelivered once its
+// claim has failed (the daemon's notice executor).
 //
-// The root's architect works no worker phase, so its failure holds nothing. Its own notice is
-// queued even for a lingering root, before the lingering-tree guard. An open acceptance still
-// needs that architect to complete it, so the same transaction applies its restart rules.
+// Both copies of a root architect's failure keep the same evidence, so the architect can
+// understand it after recovery without depending on the controller.
 //
 // A child's own architect works no phase but its child's acceptance (accepting), where no worker
 // runs: the daemon starts it with the child's first phase (StartFirstPhase). Its claim failing
@@ -80,14 +93,19 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		failure := noticeFailure(fact)
 		died := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase,
 			Failure: failure, Reason: deathReason(fact, failure != nil)}
-		if issue.Phase != phase.Done {
-			restart, err := e.restartFailedOwner(ctx, tx, *issue, &fact)
-			if err != nil {
-				return intake.Result{}, err
-			}
-			died.Reason = strings.TrimPrefix(died.Reason+rootRestartSentence(*issue, restart), " ")
+		if issue.Phase == phase.Done {
+			return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
 		}
-		return intake.Result{}, e.queueRootArchitectDeath(ctx, tx, *issue, died)
+		restart, err := e.restartFailedOwner(ctx, tx, *issue)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		restarted := rootRestartSentence(*issue, restart)
+		died.Reason = strings.TrimPrefix(died.Reason+restarted, " ")
+		if err := e.notice(ctx, tx, issue.Key, died); err != nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(died))
 	}
 	if fact.Role == claim.RoleArchitect {
 		if !record.InWorkflow(*issue) {
@@ -97,7 +115,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			return intake.Result{}, err
 		}
 		failed := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: noticeFailure(fact)}
-		restart, err := e.restartFailedOwner(ctx, tx, *issue, nil)
+		restart, err := e.restartFailedOwner(ctx, tx, *issue)
 		switch {
 		case err != nil:
 			return intake.Result{}, err
@@ -251,32 +269,6 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	}
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: from,
 		Failure: failure, Reason: deathReason(fact, failure != nil)})
-}
-
-func (e *Engine) queueRootArchitectDeath(ctx context.Context, tx pgx.Tx, root record.Issue, notice record.Notice) error {
-	row, err := record.NewOutboxRow(root.Key, notice, e.now())
-	if err != nil {
-		return err
-	}
-	row.ID, err = e.store.EnqueueID(ctx, tx, row)
-	if err != nil {
-		return err
-	}
-	if err := tx.QueryRow(ctx, `select created_at from outbox where id = $1`, row.ID).Scan(&row.CreatedAt); err != nil {
-		return fmt.Errorf("read queued root architect death notice %d: %w", row.ID, err)
-	}
-	_, err = e.store.MarkProcessed(ctx, tx, RootArchitectDeathReceipt(row, notice), RootArchitectDeathRun(root))
-	return err
-}
-
-// RootArchitectDeathReceipt identifies the original row even on a delivery copy.
-func RootArchitectDeathReceipt(row record.OutboxRow, notice record.Notice) string {
-	return "root-architect-death:" + notice.PublishKey(row)
-}
-
-// RootArchitectDeathRun includes the project and tree so another root cannot use the receipt.
-func RootArchitectDeathRun(root record.Issue) string {
-	return fmt.Sprintf("%s:%s:%d", root.Project, root.Key, root.TreeRun())
 }
 
 // chargedCheck is the open production check whose look the failure of fact's claim charges

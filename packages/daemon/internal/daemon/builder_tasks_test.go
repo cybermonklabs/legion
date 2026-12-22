@@ -409,7 +409,7 @@ func theArchitectsStartNamesNoPhase(r *builderRig) {
 		Status: "todo", Rank: "A", HandedOver: true, LastDispatchSeq: 5})
 	r.apply("ask-answered", intake.DispatchAskClosed{Key: builderWaitingRoot, Ask: ask, Kind: record.AskQuestion, State: "answered",
 		Actor: alice, Mark: record.EventMark{Seq: 11}})
-	r.apply("tick", intake.ReconcileTick{})
+	r.apply("tick", intake.ControllerTick{})
 	r.run()
 	r.boot(builderWaitingRoot, claim.RoleArchitect)
 
@@ -451,7 +451,7 @@ func aReadmissionSendsThePhaseOwnerAlone(r *builderRig) {
 		Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true})
 	// The owner's start waits for the child's own admission slot (workflow.StartOrOwe), which the
 	// pass after the one that wrote it grants, as the controller's next tick does.
-	r.apply("tick-after-the-readmission", intake.ReconcileTick{})
+	r.apply("tick-after-the-readmission", intake.ControllerTick{})
 	r.run()
 	r.boot(builderMember, claim.RoleImplementer)
 	for _, role := range others {

@@ -736,13 +736,9 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		}
 	})
 
-	// A person's approval of a parked root's spec: a closed root whose work merged, parked in
-	// backlog while it lingers, so its tree is not live, with its spec revised past the version a
-	// person approved. The person's approval of the newer version is their handover of the root
-	// (workflow's personHandover), which queues the root's todo. That write's echo, the daemon's own
-	// todo naming no actor, reaches admission's door, which starts the root's next change carrying a
-	// person's request that names no person, with the design the approval left.
-	t.Run("a person's approval of a parked root's spec", func(t *testing.T) {
+	// The person's approval records the newer design, but the person's later todo starts the next
+	// change of the merged root. It keeps the new approval and records who requested the change.
+	t.Run("a person's todo after approval of a backlog root's spec", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
 		root := mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "backlog", 1)
@@ -753,29 +749,26 @@ func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
 		seedLifecycle(t, pool, mnwRoot)
 		treeRun := issue(t, pool, mnwRoot).TreeRun()
 
-		view := &dispatch.Issue{Key: mnwRoot, Project: testProject, Title: mnwRoot, Status: "backlog", Labels: []string{dispatch.LegionLabel},
-			HandedOver: true, PrimaryArtifactID: "spec-" + mnwRoot}
 		applyFact(t, pool, admission, "mnw-approval", intake.DispatchArtifact{Key: mnwRoot, ArtifactID: "spec-" + mnwRoot,
-			Kind: intake.DispatchArtifactApproved, Version: 4, Mark: record.EventMark{Seq: mnwSeq + 1, At: fixedNow}, Actor: alice, Issue: view})
-		want := []record.StatusWrite{record.PersonHandoverStatusWrite("todo", "backlog")}
-		if writes := statusWritesOf(t, pool, mnwRoot); !reflect.DeepEqual(writes, want) {
-			t.Fatalf("the status writes of %s after the approval = %#v, want the person's handover %#v", mnwRoot, writes, want)
+			Kind: intake.DispatchArtifactApproved, Version: 4, Mark: record.EventMark{Seq: mnwSeq + 1, At: fixedNow}, Actor: alice})
+		if writes := statusWritesOf(t, pool, mnwRoot); len(writes) != 0 {
+			t.Fatalf("approval of %s queued status writes %#v; want none", mnwRoot, writes)
 		}
 		gates := mnwGateIdentity(mnwGates(t, pool, mnwRoot))
 
-		echo := mnwMove(mnwRoot, "", "todo", mnwSeq+2, "")
-		echo.DaemonActor = true
-		mnwMoves(t, pool, admission, echo)
+		move := mnwMove(mnwRoot, "", "todo", mnwSeq+2, "person")
+		move.PersonActor = alice.ID
+		mnwMoves(t, pool, admission, move)
 
 		got := mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
-		if asked := mnwOneRequest(t, pool, mnwRoot); asked.person != "" {
-			t.Fatalf("the request of %s names the person %q, want none: the handover's echo names no actor", mnwRoot, asked.person)
+		if asked := mnwOneRequest(t, pool, mnwRoot); asked.person != alice.ID {
+			t.Fatalf("request of %s names the person %q; want %q", mnwRoot, asked.person, alice.ID)
 		}
 		if after := mnwGateIdentity(mnwGates(t, pool, mnwRoot)); !reflect.DeepEqual(after, gates) {
-			t.Fatalf("%s's gate after the echo = %v, want the design the approval left %v", mnwRoot, after, gates)
+			t.Fatalf("%s's gate after the person's todo = %v, want the design the approval left %v", mnwRoot, after, gates)
 		}
 		if got.TreeRun() != treeRun {
-			t.Fatalf("the tree run of %s after the echo = %d, want its own run %d as it stood", mnwRoot, got.TreeRun(), treeRun)
+			t.Fatalf("the tree run of %s after the person's todo = %d, want its own run %d as it stood", mnwRoot, got.TreeRun(), treeRun)
 		}
 		if told := mnwCount(t, pool, mnwRoot, "notice", "next-change"); told != 1 {
 			t.Fatalf("next-change notices of %s = %d, want one", mnwRoot, told)

@@ -57,7 +57,7 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "backlog"}}, passing("c-after", waitRootMerge)))
 		rig.stands(waitRoot, phase.Verifying, "testing")
 		rig.ranOut(waitRoot, "close_read")
-		rig.fact(intake.ReconcileTick{})
+		rig.fact(intake.ControllerTick{})
 		readsQueued(t, rig, 1)
 		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "icebox"}}, passing("c-after", waitRootMerge)))
 		closedOnChecks(t, rig, waitRoot)
@@ -132,7 +132,7 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 		child := rig.issue(waitChild)
 		child.Phase, child.Status, child.DispatchStatus = phase.Done, "done", "done"
 		seedIssue(t, rig.pool, child)
-		rig.fact(intake.ReconcileTick{})
+		rig.fact(intake.ControllerTick{})
 		readsQueued(t, rig, 1)
 		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "done"}}, passing("c-after", waitRootMerge)))
 		closedOnChecks(t, rig, waitRoot)

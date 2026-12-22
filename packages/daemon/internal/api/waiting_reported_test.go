@@ -257,7 +257,7 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 	engine := workflow.New(records, workflow.Config{Project: waitProject, Repositories: waitRepositories{},
 		Steps: steps, Clock: func() time.Time { return waitNow }}, quiet, workflowtest.Core)
 	admission := admit.New(records, engine, 8, waitProject, quiet)
-	if _, err := intake.ApplyFact(ctx, st.Pool(), "controller", "tick", intake.ReconcileTick{}, engine, admission); err != nil {
+	if _, err := intake.ApplyFact(ctx, st.Pool(), "controller", "tick", intake.ControllerTick{}, engine, admission); err != nil {
 		t.Fatalf("run an admission pass: %v", err)
 	}
 

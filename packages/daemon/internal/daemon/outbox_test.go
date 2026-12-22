@@ -67,11 +67,9 @@ func TestOutboxDropsSupersededStatusWrite(t *testing.T) {
 }
 
 // A person's handover row (record.PersonHandoverStatusRow) answers a person's legion label on a
-// triage root, or a person's approval of a parked labelled root's spec. Its delivery writes todo
-// only while the issue still shows the status the row answered and still carries the label: a
-// person who parked the root since is let stand silently, as any superseded status write is, and
-// one who took the label off withdrew the handover, which is dropped with one log line (R4 of
-// dispatch://LEGION-755 and the plan's D2). A hand-over row of the workflow
+// triage root. Its delivery writes todo only while the issue is still in triage and carries the
+// label. A later status change supersedes the write; removing the label withdraws the handover
+// and drops the write with one log line. A handover row of the workflow
 // (record.HandOverStatusRow) is not held to the label:
 // TestAHandOverWritesTheStatusAndTheLabelTogether's unlabelled cases PATCH it on.
 func TestOutboxWritesAPersonsHandoverOnlyWhileItsLabelAndStatusStand(t *testing.T) {
@@ -107,47 +105,6 @@ func TestOutboxWritesAPersonsHandoverOnlyWhileItsLabelAndStatusStand(t *testing.
 			}
 			if tc.logged == 1 && lines[0]["issue"] != "LEGION-208" {
 				t.Fatalf("the drop line names issue %v, want LEGION-208", lines[0]["issue"])
-			}
-		})
-	}
-}
-
-func TestAParkedResumeDoesNotWriteOverALaterParkWithTheSameStatus(t *testing.T) {
-	t.Parallel()
-	for _, moved := range []bool{false, true} {
-		t.Run(fmt.Sprint("reparked=", moved), func(t *testing.T) {
-			pool := isolatedOutboxPool(t)
-			records := record.NewStore()
-			until := time.Now().Add(time.Hour)
-			root := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Repo: "acme/widgets",
-				GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: "Root", Phase: phase.Done,
-				Status: "backlog", HandedOver: true, Generation: 1, LingerUntil: &until, LastDispatchSeq: 4}
-			putOutboxIssue(t, pool, records, root)
-			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-				return records.PutParkedResume(ctx, tx, root, record.ParkedResume{Seq: 4})
-			}); err != nil {
-				t.Fatal(err)
-			}
-			event := json.RawMessage(`{"seq":6,"type":"comment.created","actor":{"kind":"user","id":"alice"},"payload":{}}`)
-			if moved {
-				event = json.RawMessage(`{"seq":6,"type":"issue.updated","actor":{"kind":"user","id":"alice"},"payload":{"status":"backlog","changed":["status"]}}`)
-			}
-			client := &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "backlog", LastSeq: 6, HandedOver: true}, events: []json.RawMessage{event}}
-			runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, now: time.Now,
-				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, root.Key, record.ParkedResumeStatusWrite("backlog", 4, ""), time.Now()))
-			if err := runner.execute(t.Context(), row); err != nil {
-				t.Fatal(err)
-			}
-			var want []string
-			var wantSequences []int64
-			if !moved {
-				want = []string{"todo"}
-				wantSequences = []int64{6}
-			}
-			if !slices.Equal(client.statuses, want) || !slices.Equal(client.statusSeqs, wantSequences) || !slices.Equal(client.afters, []int64{4}) {
-				t.Fatalf("status writes=%v at %v, history reads=%v; want writes %v at %v and one read from the original park",
-					client.statuses, client.statusSeqs, client.afters, want, wantSequences)
 			}
 		})
 	}
@@ -395,13 +352,9 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 // the outbox reads one, and a read of an ask by its id Dispatch's 404, since it keeps no ask
 // either. The results read answers an issue with no Verification document, so no check, and the
 // read of an issue's children no child. It also takes every role-holder publication, every write
-// of a step record's commits and every attestation and keeps none, lists no parked labelled issue,
-// so a person's approval prepared over it queues nothing, reads each page of an event log as
-// holding no event, so the boot's catch-up of check states over it applies nothing, and refuses
-// every outage write (errNoOutageRoute). Every fake of the client that no test drives through a
-// message's document, close-wait.md, the results read, the children's read, an ask's read, a
-// role-holder publication, a person's handover by approval, a record's commits, the catch-up of
-// check states or an outage write embeds it.
+// of a step record's commits and every attestation and keeps none, reads each page of an event log
+// as holding no event, so the boot's catch-up of check states over it applies nothing, and refuses
+// every outage write (errNoOutageRoute). Fakes embed it for the routes their tests do not exercise.
 type noArtifacts struct{}
 
 func (noArtifacts) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
@@ -456,9 +409,6 @@ func (noArtifacts) Ask(context.Context, string) (dispatch.Ask, error) {
 	return dispatch.Ask{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "ask not found"}
 }
 func (noArtifacts) PutRoleHolders(context.Context, string, []dispatch.RoleHolder) error { return nil }
-func (noArtifacts) ParkedLabelled(context.Context, string) ([]dispatch.IssueSummary, error) {
-	return nil, nil
-}
 func (noArtifacts) EventsPage(_ context.Context, _ string, after int64) (dispatch.EventPage, error) {
 	return dispatch.EventPage{Last: after}, nil
 }
@@ -1941,7 +1891,7 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 	for _, lane := range record.OutboxLanes() {
 		for _, kind := range record.LaneKinds(lane) {
 			if kind.WaitsForRole() != held[kind] {
-				t.Errorf("%s: WaitsForRole() = %t, test has a row: %t; want one row for every kind that ends on a role message refusal", kind, kind.WaitsForRole(), held[kind])
+				t.Errorf("%s: WaitsForRole() = %t, and this test holds a row of it: %t; want a row for every kind that publishes to one role and for no other", kind, kind.WaitsForRole(), held[kind])
 			}
 		}
 	}
@@ -2394,8 +2344,6 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindIssueRelease:    false,
 		// The gateway-class row writes a Sandbox pod template, not a role message.
 		record.OutboxKindGatewayClass: false,
-		// The durable operator lane keeps a fault even if the listener refuses its message.
-		record.OutboxKindOperatorNotice: false,
 		// Task cleanup closes pull requests or removes a working copy without a role message.
 		record.OutboxKindTaskPullRequestsClose: false,
 		record.OutboxKindTaskCopyRemove:        false,

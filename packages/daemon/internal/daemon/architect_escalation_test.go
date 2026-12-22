@@ -4,14 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -190,20 +189,6 @@ func (r *escalationRig) rows(kind record.OutboxKind) []record.OutboxRow {
 	return rows
 }
 
-func (r *escalationRig) faults() []record.OperatorFault {
-	r.t.Helper()
-	var faults []record.OperatorFault
-	err := store.Transact(r.t.Context(), r.runner.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		faults, err = r.runner.records.OperatorFaults(ctx, tx, "LEGION", 10)
-		return err
-	})
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	return faults
-}
-
 func (r *escalationRig) assertControllerCopy(to string) {
 	r.t.Helper()
 	rows := r.rows(record.OutboxKindControllerNotice)
@@ -358,9 +343,9 @@ func TestAnEscalationToAPersonOpensOneAsk(t *testing.T) {
 		}
 	}
 	// Changing the destination on a duplicate must not issue a second action.
-	r.direct(grant, escalationRequestID, "operator", http.StatusOK)
-	if faults := r.faults(); len(faults) != 0 {
-		t.Fatalf("duplicate produced faults %+v", faults)
+	r.direct(grant, escalationRequestID, "parent", http.StatusOK)
+	if asks, notices := len(r.rows(record.OutboxKindPersonAsk)), len(r.rows(record.OutboxKindNotice)); asks != 1 || notices != 0 {
+		t.Fatalf("duplicate left %d asks and %d architect notices; want the original ask alone", asks, notices)
 	}
 	r.assertControllerCopy("person")
 	r.assertHold(root.Key, phase.Implementing, "")
@@ -397,42 +382,48 @@ func TestAnEscalationToAPersonOpensOneAsk(t *testing.T) {
 	}
 }
 
-func TestAnEscalationToTheOperatorIsOneFault(t *testing.T) {
+func TestAnEscalationTooLongForAPersonAskDoesNotQueue(t *testing.T) {
 	t.Parallel()
 	r := newEscalationRig(t)
 	root := retroRunningTree()
 	grant := r.architect(root)
-	for _, target := range []string{"person", "operator"} {
-		resp := r.post("/legion/v1/escalations", map[string]string{"grantId": grant, "requestId": escalationRequestID,
-			"to": target, "reason": strings.Repeat("x", 32001)}, http.StatusBadRequest)
-		escalationRefusal(t, resp, "reason ")
+	resp := r.post("/legion/v1/escalations", map[string]string{"grantId": grant, "requestId": escalationRequestID,
+		"to": "person", "reason": strings.Repeat("x", 32001)}, http.StatusBadRequest)
+	escalationRefusal(t, resp, "reason is too long")
+	if rows := outboxRows(t, r.runner.pool); rows != 0 {
+		t.Fatalf("refused reason queued %d rows; want none", rows)
 	}
-	if rows, faults := outboxRows(t, r.runner.pool), r.faults(); rows != 0 || len(faults) != 0 {
-		t.Fatalf("refused reasons changed the record: %d rows, faults %+v", rows, faults)
+	r.direct(grant, escalationRequestID, "person", http.StatusOK)
+	if rows := r.rows(record.OutboxKindPersonAsk); len(rows) != 1 {
+		t.Fatalf("corrected escalation left %+v; want one person ask", rows)
 	}
-	for range 2 {
-		r.direct(grant, escalationRequestID, "operator", http.StatusOK)
+}
+
+func TestAnOperatorTargetIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, held := range []bool{false, true} {
+		t.Run(fmt.Sprintf("held=%t", held), func(t *testing.T) {
+			r := newEscalationRig(t)
+			issue := retroRunningTree()
+			if held {
+				issue.Phase = phase.Held
+				issue.Hold = &record.Hold{From: phase.Implementing}
+			}
+			grant := r.architect(issue)
+			var resp *httptest.ResponseRecorder
+			if held {
+				resp = r.retry(grant, issue.Key, "escalate", "operator", http.StatusBadRequest)
+			} else {
+				resp = r.direct(grant, escalationRequestID, "operator", http.StatusBadRequest)
+			}
+			if failure := escalationRefusal(t, resp, "to must be parent or person"); failure.Code != "INVALID_ESCALATION_TARGET" {
+				t.Fatalf("refusal code = %q; want INVALID_ESCALATION_TARGET", failure.Code)
+			}
+			if rows := outboxRows(t, r.runner.pool); rows != 0 {
+				t.Fatalf("refused operator target queued %d rows; want none", rows)
+			}
+		})
 	}
-	faults := r.faults()
-	if len(faults) != 1 || faults[0].Issue != root.Key || faults[0].Kind != "escalation" || faults[0].Evidence.Role != claim.RoleArchitect {
-		t.Fatalf("faults = %+v; want one escalation by %s's architect", faults, root.Key)
-	}
-	posts := r.rows(record.OutboxKindDispatchMessage)
-	if len(posts) != 1 || posts[0].Issue != root.Key {
-		t.Fatalf("issue posts = %+v; want one post on %s", posts, root.Key)
-	}
-	payload, err := record.DecodeOutboxPayload(posts[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	posted := payload.(record.MessagePost)
-	for _, words := range []string{root.Key, escalationWords, escalationRequestID} {
-		if !strings.Contains(faults[0].Evidence.Reason, words) || !strings.Contains(posted.Body, words) {
-			t.Fatalf("fault and issue post must include %q: %+v, %+v", words, faults[0].Evidence, posted)
-		}
-	}
-	r.assertControllerCopy("operator")
-	r.assertHold(root.Key, phase.Implementing, "")
 }
 
 func TestARootArchitectCannotEscalateToAParent(t *testing.T) {
@@ -468,13 +459,13 @@ func TestARootArchitectCannotEscalateToAParent(t *testing.T) {
 				r.retry(grant, issue.Key, "escalate", "parent", http.StatusBadRequest),
 			} {
 				failure := escalationRefusal(t, resp, "to cannot be parent:")
-				if !strings.Contains(failure.Error, "person or operator") {
+				if !strings.HasSuffix(failure.Error, "Use person.") {
 					t.Fatalf("refusal omits the alternatives: %s", resp.Body)
 				}
 			}
 			r.assertHold(issue.Key, phase.Held, "")
-			if rows, faults := outboxRows(t, r.runner.pool), r.faults(); rows != 0 || len(faults) != 0 {
-				t.Fatalf("refused parent changed the record: %d rows, faults %+v", rows, faults)
+			if rows := outboxRows(t, r.runner.pool); rows != 0 {
+				t.Fatalf("refused parent queued %d rows; want none", rows)
 			}
 			// The refused request must not spend its request ID.
 			r.direct(grant, escalationRequestID, "person", http.StatusOK)
@@ -539,14 +530,14 @@ func TestAPhaseRetryEscalationCarriesItsTarget(t *testing.T) {
 		escalationRefusal(t, resp, "omit to ")
 	}
 	r.assertHold(root.Key, phase.Held, "")
-	if rows, faults := outboxRows(t, r.runner.pool), r.faults(); rows != 0 || len(faults) != 0 {
-		t.Fatalf("invalid target changed the record: %d rows, faults %+v", rows, faults)
+	if rows := outboxRows(t, r.runner.pool); rows != 0 {
+		t.Fatalf("invalid target queued %d rows; want none", rows)
 	}
 	r.retry(grant, root.Key, "escalate", "person", http.StatusOK)
-	escalationRefusal(t, r.retry(grant, root.Key, "escalate", "operator", http.StatusConflict), root.Key+" is already escalated.")
+	escalationRefusal(t, r.retry(grant, root.Key, "escalate", "person", http.StatusConflict), root.Key+" is already escalated.")
 	rows := r.rows(record.OutboxKindPersonAsk)
-	if len(rows) != 1 || rows[0].Issue != root.Key || len(r.faults()) != 0 {
-		t.Fatalf("first hold: asks %+v, faults %+v; want one ask and no fault", rows, r.faults())
+	if len(rows) != 1 || rows[0].Issue != root.Key {
+		t.Fatalf("first hold: asks %+v; want one ask on %s", rows, root.Key)
 	}
 	payload, err := record.DecodeOutboxPayload(rows[0])
 	if err != nil {

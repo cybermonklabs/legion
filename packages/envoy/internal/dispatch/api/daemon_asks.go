@@ -2,13 +2,17 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"net/http"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+// Dispatch reserves version 8 for the issue daemon's v2 asks without an anchor or recipient override.
+// Other issue questions and document blocks get random version 4 IDs, never a caller's ID.
+const daemonAskVersion = 8
 
 // daemonAskIDSQL checks the reserved version and RFC variant on the ask aliased a.
 const daemonAskIDSQL = `(substr(a.id::text, 15, 1) = '8' and substr(a.id::text, 20, 1) in ('8', '9', 'a', 'b'))`
@@ -21,7 +25,7 @@ const issueAskTotals = `count(*) as total, count(*) filter (where ` + daemonAskI
 
 func isDaemonAskID(id string) bool {
 	parsed, err := uuid.Parse(id)
-	return err == nil && parsed.Variant() == uuid.RFC4122 && parsed.Version() == dispatchwire.DaemonAskVersion
+	return err == nil && parsed.Variant() == uuid.RFC4122 && parsed.Version() == daemonAskVersion
 }
 
 func (s *server) provesDaemonAsk(r *http.Request, issue string) bool {
@@ -33,14 +37,18 @@ func (s *server) provesDaemonAsk(r *http.Request, issue string) bool {
 // A daemon's keyed ask keeps its identity after Dispatch sweeps the request's cached answer.
 // The issue key separates episodes on different issues, even if they have the same request key.
 func newDaemonAskID(issue, key string) (string, error) {
-	if key != "" {
-		return dispatchwire.KeyedDaemonAskID(issue, key).String(), nil
+	var id uuid.UUID
+	if key == "" {
+		var err error
+		if id, err = uuid.NewRandom(); err != nil {
+			return "", err
+		}
+	} else {
+		sum := sha256.Sum256([]byte("dispatch:daemon-ask\x00" + issue + "\x00" + key))
+		id = uuid.UUID(sum[:16])
 	}
-	id, err := uuid.NewRandom()
-	if err != nil {
-		return "", err
-	}
-	id[6] = id[6]&0x0f | dispatchwire.DaemonAskVersion<<4
+	id[6] = id[6]&0x0f | daemonAskVersion<<4
+	id[8] = id[8]&0x3f | 0x80
 	return id.String(), nil
 }
 

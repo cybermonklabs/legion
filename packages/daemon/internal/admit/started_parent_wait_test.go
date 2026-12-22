@@ -49,7 +49,7 @@ func spPassBeforeRank(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, admission)
-		if _, err := (&operation{Admission: admission}).promote(ctx, tx); err != nil {
+		if _, _, err := (&operation{Admission: admission}).promote(ctx, tx); err != nil {
 			return err
 		}
 		return settle(ctx, tx)
@@ -298,7 +298,16 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 			Phase: phase.Implementing, Entry: 3}}; !reflect.DeepEqual(retired, want) {
 			t.Fatalf("task retirements = %+v, want %+v", retired, want)
 		}
-		held := admissionBlockNow(t, pool, admission).Held
+		var held []record.HeldIssue
+		inTx(t, pool, func(tx pgx.Tx) {
+			reading, err := admission.tickRead(context.Background(), tx, func() (*passJudgement, error) {
+				return (&operation{Admission: admission}).finalJudgement(context.Background(), tx)
+			})
+			if err != nil {
+				t.Fatalf("read what is held: %v", err)
+			}
+			held = reading.held
+		})
 		want := record.HeldIssue{Issue: spParent, Reason: record.HeldAwaitingChildren, HeldBy: []string{spChild}}
 		if !slices.ContainsFunc(held, func(row record.HeldIssue) bool { return reflect.DeepEqual(row, want) }) {
 			t.Fatalf("the held list = %+v, want %+v: the held word names the open children", held, want)

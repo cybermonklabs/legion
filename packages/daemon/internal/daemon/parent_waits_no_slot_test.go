@@ -43,7 +43,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		seedStartedParent(t, pool, startedParent)
 		seedBlockedRoots(t, pool, blockers.ReadFanout-1)
 
-		w.applyReconcileTick(ctx, time.Now())
+		w.applyControllerTick(ctx, time.Now())
 
 		if asked, listings := client.asked(), client.listings(); len(asked) != 0 || listings != 1 {
 			t.Fatalf("the first turn read %v singly and listed the project %d times, want no single read and one listing for the %d blockers and the children",
@@ -68,7 +68,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		t.Cleanup(restartedStore.Close)
 		restarted := tickRuntime(t, restartedStore.Pool(), client)
 
-		restarted.applyReconcileTick(ctx, time.Now().Add(time.Second))
+		restarted.applyControllerTick(ctx, time.Now().Add(time.Second))
 
 		if asked, listings := client.asked(), client.listings(); len(asked) != 0 || listings != 2 {
 			t.Fatalf("the turns read %v singly and listed the project %d times, want the second turn to take the %d keys of the bound from one listing as well",
@@ -85,7 +85,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		iceboxed.Status, iceboxed.LastSeq = "icebox", 2
 		client.summaries = []dispatch.IssueSummary{iceboxed}
 
-		restarted.applyReconcileTick(ctx, time.Now().Add(2*time.Second))
+		restarted.applyControllerTick(ctx, time.Now().Add(2*time.Second))
 
 		if row := tickMirrored(t, pool)[filedChild]; row.Status != "icebox" || row.Seq != 2 {
 			t.Fatalf("the mirror holds %s as %+v, want icebox at 2", filedChild, row)
@@ -151,7 +151,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			t.Fatalf("open backstops after the release in implementing = %d, want the implementer's one", open)
 		}
 
-		w.applyReconcileTick(ctx, time.Now())
+		w.applyControllerTick(ctx, time.Now())
 		waiting := recordOf(t, pool, record.NewStore(), startedParent)
 		if waiting.Phase != phase.AwaitingChildren {
 			t.Fatalf("%s after the turn = %s, want awaiting_children", startedParent, waiting.Phase)

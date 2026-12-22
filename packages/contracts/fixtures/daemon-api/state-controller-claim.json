@@ -702,7 +702,5 @@
   "intakeGiveUps": {
     "consumers": [],
     "newest": []
-  },
-  "operatorFaults": [],
-  "operatorNoticesPending": 0
+  }
 }

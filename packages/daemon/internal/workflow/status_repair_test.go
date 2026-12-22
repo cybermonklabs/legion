@@ -28,7 +28,7 @@ func TestTheStatusRepairQueuesTheStatusWriteTheDaemonLost(t *testing.T) {
 	seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Implementing, "todo", "todo"), phase.Implementing)
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 
-	applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.ReconcileTick{})
+	applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.ControllerTick{})
 
 	assertQueuedStatusWrites(t, pool, statusRow{"LEGION-208", "in_progress", "todo"})
 	got := issueRecord(t, pool, "LEGION-208")
@@ -49,7 +49,7 @@ func TestTheStatusRepairWritesThePhasesStatusAndNotTheRecords(t *testing.T) {
 	seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Reviewing, "in_progress", "in_progress"), phase.Reviewing)
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 
-	applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.ReconcileTick{})
+	applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.ControllerTick{})
 
 	assertQueuedStatusWrites(t, pool, statusRow{"LEGION-208", "needs_review", "in_progress"})
 }
@@ -123,7 +123,7 @@ func TestTheStatusRepairSkipsEveryIssueItsRulesExclude(t *testing.T) {
 			pool := migratedPool(t)
 			tc.seed(t, pool)
 
-			applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.ReconcileTick{})
+			applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.ControllerTick{})
 
 			assertQueuedStatusWrites(t, pool, tc.want...)
 		})
@@ -141,7 +141,7 @@ func TestTheStatusRepairSkipsARecordedStatusOutOfTheWorkflow(t *testing.T) {
 			seedAt(t, pool, repairIssue("LEGION-208", "LEGION-208", phase.Implementing, "in_progress", shown), phase.Implementing)
 			seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
 
-			applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.ReconcileTick{})
+			applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil), intake.ControllerTick{})
 
 			assertQueuedStatusWrites(t, pool)
 		})
@@ -182,7 +182,7 @@ func TestTheStatusRepairLogsEachRepairAndEveryRun(t *testing.T) {
 
 	var logged bytes.Buffer
 	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil)))
-	applyRefusingNothing(t, pool, engine, intake.ReconcileTick{})
+	applyRefusingNothing(t, pool, engine, intake.ControllerTick{})
 
 	for _, want := range []string{
 		`msg="workflow: the status repair queues the status of the issue's phase" issue=LEGION-208 phase=implementing recorded=todo wrote=in_progress`,
@@ -196,7 +196,7 @@ func TestTheStatusRepairLogsEachRepairAndEveryRun(t *testing.T) {
 	// The second run queues nothing: the row the first run wrote for LEGION-208 is still
 	// unfinished, so that issue joins the pending list. The run line is written all the same.
 	logged.Reset()
-	applyRefusingNothing(t, pool, engine, intake.ReconcileTick{})
+	applyRefusingNothing(t, pool, engine, intake.ControllerTick{})
 
 	want := `msg="workflow: the status repair ran" trigger=tick queued=0 passedOver=[LEGION-300] pending="[LEGION-208 LEGION-400]" accepting=[] seeding=[]`
 	if !strings.Contains(logged.String(), want) {
@@ -222,14 +222,14 @@ func TestTheStatusRepairLeavesAnIssueWhoseAcceptanceIsUnderWay(t *testing.T) {
 	engine.cfg.IssueLocks = &issuelock.Locks{}
 
 	accepted := engine.cfg.IssueLocks.Accept("LEGION-208")
-	applyRefusingNothing(t, pool, engine, intake.ReconcileTick{})
+	applyRefusingNothing(t, pool, engine, intake.ControllerTick{})
 	assertQueuedStatusWrites(t, pool)
 	if want := `msg="workflow: the status repair ran" trigger=tick queued=0 passedOver=[] pending=[] accepting=[LEGION-208] seeding=[]`; !strings.Contains(logged.String(), want) {
 		t.Fatalf("the run under the acceptance logged %q, want a line with %q", logged.String(), want)
 	}
 
 	accepted()
-	applyRefusingNothing(t, pool, engine, intake.ReconcileTick{})
+	applyRefusingNothing(t, pool, engine, intake.ControllerTick{})
 	assertQueuedStatusWrites(t, pool, statusRow{"LEGION-208", "needs_review", "retro"})
 }
 

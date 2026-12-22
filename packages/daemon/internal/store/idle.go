@@ -663,8 +663,8 @@ func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, r
 // insertOutboxRow queues one outbox row of project, encoded by the caller, and answers the id the
 // outbox gave it: the ids of a release's own rows are the range its mark is read against
 // (IssueReleaseStop), and a resume a cancel queues takes its id from the same sequence, above every
-// row of the release it ends. A pause's stop rows are queued through it too (queuePauseStopRow).
-// Each row is handed to noticelog.Queued, which writes the
+// row of the release it ends. A pause's stop rows and its notices are queued through it too
+// (queuePauseStopRow, queuePauseNotice). Each row is handed to noticelog.Queued, which writes the
 // line `outbox notice queued` of a row of kind notice once the caller's transaction commits.
 //
 // project is the caller's project, its Dispatch key or its claim token's spelling, and a row keyed
@@ -720,8 +720,6 @@ type IdleReleaseDecline struct {
 	Message  *IdleReleaseRow
 	Kept     bool
 	NoReader *WorkspaceNoReader
-	// OnNotice lets a caller pair a durable effect with the new notice's ID before commit.
-	OnNotice func(context.Context, pgx.Tx, int64) error
 }
 
 // check refuses a decline the rules could not read.
@@ -1061,14 +1059,8 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 	if !tells {
 		return false, nil
 	}
-	row, err := insertOutboxRow(ctx, tx, project, issue, *decline.Message)
-	if err != nil {
+	if _, err := insertOutboxRow(ctx, tx, project, issue, *decline.Message); err != nil {
 		return false, err
-	}
-	if decline.OnNotice != nil {
-		if err := decline.OnNotice(ctx, tx, row); err != nil {
-			return false, err
-		}
 	}
 	return true, nil
 }

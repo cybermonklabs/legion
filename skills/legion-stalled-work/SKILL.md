@@ -31,7 +31,7 @@ Each entry is advice that the architect weighs against the evidence. None is a l
 | The same blocker is reported again. | Ask what changed since the last report, what evidence makes it real, and what work can go on meanwhile. |
 | CI or repeated reviews limit how fast work merges. | Make the slow part fast, and keep each useful check. |
 | One round runs for hours. | Look for work that iterates on a full run where a smaller case would give the same signal in minutes. `skill://legion-fast-feedback` describes that loop. Elapsed time alone is no proof that a worker is idle: read its own progress first. |
-| A step keeps failing in the same way. | If the step needs a fresh session, suggest that the architect use `escalate` with `to: "operator"`. Include the role, issue and evidence. The operator can use `legion claims retry --fresh-session`. |
+| A step keeps failing in the same way. | If the step needs a fresh session you cannot start, ask the person who can start it. Use `escalate` with `to: "person"`. Include the role, issue and evidence. |
 
 ## A pull request at its third round
 

@@ -11,21 +11,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// firstReconcileTick is shorter than the ordinary interval so that a daemon that restarts
-// often still reconciles missing events. A test can replace it with controllerFirstWake.
-const firstReconcileTick = time.Minute
+// firstControllerTick is how soon after the runtime starts it applies its first ControllerTick:
+// a daemon restarted more often than the interval would otherwise never tick at all. A runtime's
+// controllerFirstWake, set only by a test, replaces it.
+const firstControllerTick = time.Minute
 
-// tickReconcile applies a ReconcileTick once shortly after the runtime starts and then
-// every controllerWake. Each fact's key includes the project, boot and tick time because
-// projects share processed_events. A test's controllerTicks replaces both timers.
-func (w *workflowRuntime) tickReconcile(ctx context.Context) {
+// tickController applies a ControllerTick fact once shortly after the runtime starts
+// (firstControllerTick, or the interval when that is shorter) and then every controllerWake, so
+// admission wakes the controller even when no event arrives: the last tree finishing, a tree
+// waiting on a refused root claim, or a quiet day would otherwise leave the controller idle and the
+// daily report unposted until the next wake. Each tick's event id is its
+// own (the project, this boot, and the tick's time), since processed_events is shared by every
+// project's daemon. A failed apply is logged, and the next tick tries again. A test's
+// controllerTicks, when set, is the one source of ticks.
+func (w *workflowRuntime) tickController(ctx context.Context) {
 	if w.controllerTicks != nil {
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case at := <-w.controllerTicks:
-				w.applyReconcileTick(ctx, at)
+				w.applyControllerTick(ctx, at)
 			}
 		}
 	}
@@ -33,7 +39,7 @@ func (w *workflowRuntime) tickReconcile(ctx context.Context) {
 	if interval <= 0 {
 		interval = time.Hour
 	}
-	delay := firstReconcileTick
+	delay := firstControllerTick
 	if w.controllerFirstWake > 0 {
 		delay = w.controllerFirstWake
 	}
@@ -43,7 +49,7 @@ func (w *workflowRuntime) tickReconcile(ctx context.Context) {
 	case <-ctx.Done():
 		return
 	case at := <-first.C:
-		w.applyReconcileTick(ctx, at)
+		w.applyControllerTick(ctx, at)
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -52,7 +58,7 @@ func (w *workflowRuntime) tickReconcile(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case at := <-ticker.C:
-			w.applyReconcileTick(ctx, at)
+			w.applyControllerTick(ctx, at)
 		}
 	}
 }
@@ -82,7 +88,7 @@ func entrySweepPeriod(override time.Duration) time.Duration {
 // rule names (admit's Admission.Apply), and a quiet project raises none. Each run's event id is
 // its own — the word, the project, this boot and the run's time — since processed_events is
 // shared by every project's daemon. A failed apply is logged, and the next run tries again, as
-// applyReconcileTick does.
+// applyControllerTick does.
 //
 // The same tick queues the reconcile of each tree's news of its approved design that
 // record.OwedNews owes and no queued row will reconcile (queueOwedDesignNews): the backstop for

@@ -31,8 +31,7 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 - Dispatch, its clients and the plugins ship separately, so extend the envelope with backward-compatible additions.
 
-- An issue's claim token comes from `roleToken` (`src/legion-roles.ts`), which matches the daemon's `claim.NewToken`.
-  The controller and operator have project-level role tokens. An operator role does not represent a daemon claim.
+- A role's claim token comes only from `roleToken` (`src/legion-roles.ts`), which matches the daemon's `claim.NewToken` byte for byte.
 
 ## Import rules
 

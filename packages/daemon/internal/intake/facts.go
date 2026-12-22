@@ -227,9 +227,6 @@ type DispatchIssue struct {
 	// another session or a historical daemon echo, and comments, edits and same-status writes
 	// prove no move. No other decoded event sets it.
 	StatusMoveSeq int64
-	// ParkedAt comes from Dispatch, so a carried review on a different issue can be
-	// placed against this park without comparing the two issues' local sequences.
-	ParkedAt time.Time
 	// StatusChanged says the event changed the issue's status, by the rule StatusChangeOf reads the
 	// same event by (statusChanged): an issue.closed, or an issue.updated whose changed list holds
 	// status. Only the decoder sets it. A listing or a detail read (ObservedIssue) and a route's own
@@ -399,7 +396,6 @@ func DetailLinks(issue dispatch.Issue) ([]PullRequestLink, bool) {
 func OwnStatusWrite(written dispatch.Issue, requester claim.Role, personActor string) DispatchIssue {
 	event := ObservedIssue(written)
 	event.Observed, event.DaemonActor, event.StatusMoveSeq, event.Type = false, true, event.Seq, "issue.updated"
-	event.ParkedAt = written.ParkedAt
 	event.Requester, event.PersonActor = requester, personActor
 	if written.Status == "done" {
 		event.Type = "issue.closed"
@@ -529,17 +525,14 @@ const (
 
 // DispatchArtifact records one review, version or digest event for a registered design document,
 // from a live event or from the daemon's own read of Dispatch's approval (the gate seed). Every
-// source applies alike: a key per review, not the source, keeps the architect from hearing one changes
-// request twice (the workflow's tellChanges). Mark places the event in the issue's Dispatch event log: the event's
-// sequence and Dispatch's time of it, from the event itself, or, for a review, from the read's
-// latest review (dispatch.Approval's Seq and At), whichever of them that read gave. A version the
+// source applies alike: a key per review, not the source, keeps the architect from hearing one
+// changes request twice (the workflow's tellChanges). Mark places the event in the issue's
+// Dispatch event log using the sequence and time from the event itself, or, for a review, from
+// the read's latest review (dispatch.Approval's Seq and At), whichever that read gave. A version the
 // gate seed read from Dispatch carries none, and says instead whether that read showed the
 // document's approval request waiting on the agent (RequestWaitsOnAgent), which is what a newer
 // version does to it: a version with neither a mark nor that cannot be placed against a root's
-// wait on its gate, and answers none. Actor is the event's actor: for a review, the person who
-// reviewed, named on the notice the review sends, since that notice goes to the controller when
-// nobody in its tree can hear it (the daemon's parkDecision); the gate seed's read names the
-// reviewer that read found (ReadApproval).
+// wait on its gate, and answers none.
 type DispatchArtifact struct {
 	Key                 string
 	ArtifactID          string
@@ -553,10 +546,8 @@ type DispatchArtifact struct {
 	// consumer, the boot catch-up's DecodeDispatchEvent). It is zero for a version event; a fact the
 	// gate seed builds from its read of Dispatch's approval names the reviewer that read showed
 	// (ReadApproval). An approval opens a gate only where Dispatch records it as a person's
-	// (OpensGate: dispatch.ByPerson of Actor and ReviewKind), and a person's own approval of a
-	// parked labelled root's primary document (PersonApproval) is what has the workflow queue that
-	// root; a review a session, an App or Dispatch itself wrote, and a plan review, open and queue
-	// nothing.
+	// (OpensGate: dispatch.ByPerson of Actor and ReviewKind). A review by a session, an App or
+	// Dispatch itself, or a plan review, does not open a gate.
 	Actor dispatch.Actor
 	// ReviewKind, CarriesVersion and CarryKnown are Dispatch's record of the review, decoded from
 	// the payload of artifact.approved and artifact.changes_requested as dispatch.Review holds its
@@ -568,22 +559,6 @@ type DispatchArtifact struct {
 	ReviewKind     *string
 	CarriesVersion *int
 	CarryKnown     bool
-	// Issue is Dispatch's view of the issue the review is on, read when the fact is prepared by
-	// the daemon's workflowRuntime.prepareArtifact, for a person's own approval that is no carry
-	// (PersonApproval), outside the fact lock: the issue's row in the listing of its project's
-	// parked labelled issues (dispatch.Client.ParkedLabelled). It is nil for an issue that listing
-	// holds no row of, which is not parked or carries no label, and for every other fact, a seed's
-	// or the boot catch-up's among them. MayQueueHandover reads its parent, label, status and
-	// primary document, for the preparation to decide whether to read the issue's event log and
-	// for the workflow to decide whether the approval queues the root: a nil view queues nothing
-	// and is never an error, since nothing but that decision reads it.
-	Issue *dispatch.Issue
-	// StatusChangedSeq is the sequence of the first issue event of the issue's Dispatch event log
-	// after the approval (Mark.Seq) that carries another status than the issue event before it
-	// (WithStatusChange), set when the daemon prepares a person's approval that needs the log
-	// (NeedsEventLog). It is 0 when no later event changed the status, and for every fact
-	// nothing read the log for.
-	StatusChangedSeq int64
 	// The hash-gate fields: each nil or zero where the event or the read sent none, which is a
 	// Dispatch that gives no verdict and keeps today's rules.
 	// DigestOwed is an artifact.version's or a read's digest_owed, whether Dispatch still owes the
@@ -787,48 +762,12 @@ func pointedValue[T any](p *T) any {
 	return *p
 }
 
-// PersonApproval says whether the review is an approval a person made themselves: an approval that
-// opens a gate (OpensGate) and is no carry (Carry). It is the one review the daemon reads the
-// issue for when it prepares the fact, and the one that can queue a parked labelled root as the
-// person's handover, so the read side and the deciding side test one predicate. A carry is
-// Dispatch's bookkeeping of an earlier approval, not a person's new act, so it queues no parked
-// root.
-func (a DispatchArtifact) PersonApproval() bool {
-	return a.OpensGate() && !a.Carry()
-}
-
 // OpensGate says whether the review is an approval that opens a gate: an approval that Dispatch
 // records as a person's (dispatch.ByPerson of Actor and ReviewKind), the person's own or
 // Dispatch's carry of it, since a carry keeps the actor and the kind of the approval it carries.
 // An approval that is no person's opens nothing (NotAPersonsApprovalLine).
 func (a DispatchArtifact) OpensGate() bool {
 	return a.Kind == DispatchArtifactApproved && dispatch.ByPerson(a.Actor, a.ReviewKind)
-}
-
-// Carry says whether the review is Dispatch's carry of an earlier approval: CarriesVersion is set.
-// It reads no words of the review's reason.
-func (a DispatchArtifact) Carry() bool {
-	return a.CarriesVersion != nil
-}
-
-// MayQueueHandover says whether the review is a person's approval (PersonApproval) of the primary
-// document of an issue that Dispatch's view (Issue) shows parked at the top of a tree
-// (topOfATree: a root, with no parent, or an issue at the top of a tree of its own, under a parent
-// of another project), with the legion label and a status of dispatch.ParkedStatuses. Such an
-// approval queues the issue as the person's handover unless its tree is live or its status changed
-// after the approval (StatusChangedSeq), which the workflow decides. The daemon reads the issue's
-// event log for it when it prepares the fact (NeedsEventLog), and the workflow decides from it, so
-// the read side and the deciding side test one predicate.
-func (a DispatchArtifact) MayQueueHandover() bool {
-	if a.Issue == nil || !a.PersonApproval() {
-		return false
-	}
-	view := a.Issue
-	parent := ""
-	if view.Parent != nil {
-		parent = *view.Parent
-	}
-	return topOfATree(a.Key, parent) && view.HandedOver && dispatch.Parked(view.Status) && view.PrimaryArtifactID == a.ArtifactID
 }
 
 // GateAboveDispatch is the gate seed of a generation (Generation) finding the document at a version
@@ -1010,8 +949,6 @@ type DispatchAskClosed struct {
 	Decline  *record.AskDecline
 	Actor    dispatch.Actor
 	Mark     record.EventMark
-	// SelectedOption is a direct person's single structured selection, not their answer text.
-	SelectedOption string
 }
 
 // ResolutionDeclined is the resolution kind of an ask a person chose not to answer
@@ -1149,7 +1086,7 @@ func (p DispatchConsumerPosition) Reached(target int64) bool {
 // IssueStatus is one issue as Dispatch shows it now: its key, the project that key names, its
 // status, the keys it says it is blocked by, its Dispatch parent, its labels, its board rank and
 // the Dispatch sequence that view stands at. The periodic turn's re-read carries them on its
-// ReconcileTick, as a listing does (blockers.Observed), and blockers.Mirror writes each as one
+// ControllerTick, as a listing does (blockers.Observed), and blockers.Mirror writes each as one
 // reading of all five values: each value keeps the sequence of the reading that wrote it, and a
 // reading changes it only at a higher sequence or where no reading wrote it
 // (record.PutDispatchIssue), so a view older than an event already applied changes nothing that
@@ -1208,19 +1145,26 @@ type TodoSource struct {
 	Change *StatusChange
 }
 
-// ReconcileTick is a synthetic fact applied every controller_wake_interval_seconds. The mirror
-// writes its observations before the workflow and admission handlers judge from them.
-type ReconcileTick struct {
-	// Observed carries readings made before the transaction so that a blocker whose closing
-	// event never arrived can be caught on this pass rather than at next boot.
+// ControllerTick is the daemon's periodic wake for the project's controller, applied as a
+// synthetic fact every `controller_wake_interval_seconds` and never decoded from an event. Three
+// handlers act on it, in the order the daemon wires them (the workflow runtime's openWorkflow):
+// blockers.Mirror writes what the tick's own Dispatch read saw, the workflow engine records each
+// todo reading whose source proves it a closed member's stale todo (workflow.Engine.keepStaleTodo)
+// and runs its status repair (workflow.Engine.correctStatuses), and admission decides whether to
+// wake the controller (admit.Admission.wakeController and its callers).
+type ControllerTick struct {
+	// Observed is what the turn's own re-read of Dispatch saw: the issues anything is currently
+	// waiting on, as Dispatch answers for them now (workflowRuntime.tickController reads them
+	// before the fact is applied, since no handler may perform I/O). The mirror handler writes
+	// them, ahead of the handlers that judge from the mirror in this same transaction, so a
+	// blocker whose closing event never arrived is caught here — at the cost of one wake interval
+	// rather than standing until the next boot's listing. Empty is the tick as it always was: an
+	// ordinary wake that writes nothing, which is almost every turn, and also what a failed read
+	// leaves.
 	Observed []IssueStatus
 }
 
-func (ReconcileTick) namedIssue() (string, bool) { return "", false }
-
-type ControllerNoticeDeadLetter struct{ Key string }
-
-func (ControllerNoticeDeadLetter) namedIssue() (string, bool) { return "", false }
+func (ControllerTick) namedIssue() (string, bool) { return "", false }
 
 // EntrySweep is the daemon's periodic convergence of the phase entries, applied as a synthetic
 // fact every entrySweepInterval by the workflow runtime's own ticker (internal/daemon's
@@ -2209,17 +2153,16 @@ const (
 type EscalationTarget string
 
 const (
-	EscalationParent   EscalationTarget = "parent"
-	EscalationPerson   EscalationTarget = "person"
-	EscalationOperator EscalationTarget = "operator"
+	EscalationParent EscalationTarget = "parent"
+	EscalationPerson EscalationTarget = "person"
 )
 
 func (t EscalationTarget) Valid() bool {
-	return t == EscalationParent || t == EscalationPerson || t == EscalationOperator
+	return t == EscalationParent || t == EscalationPerson
 }
 
 func InvalidEscalationTarget() *Refusal {
-	return &Refusal{Status: 400, Code: "INVALID_ESCALATION_TARGET", Message: "to must be parent, person or operator"}
+	return &Refusal{Status: 400, Code: "INVALID_ESCALATION_TARGET", Message: "to must be parent or person"}
 }
 
 // RetryOrEscalate is an API-originated response to a held phase. Reason is why the architect

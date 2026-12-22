@@ -51,7 +51,7 @@ func TestThePeriodicTurnReReadsOnlyWhatSomethingWaitsOn(t *testing.T) {
 	seedTickMirror(t, pool, "LEGION-CHILD", "todo", 1, "EXT-1", "EXT-2", "EXT-DONE")
 	seedTickMirror(t, pool, "EXT-DONE", "done", 1)
 
-	w.applyReconcileTick(context.Background(), time.Now())
+	w.applyControllerTick(context.Background(), time.Now())
 
 	if asked, want := client.asked(), []string{"EXT-1", "EXT-2"}; !slices.Equal(asked, want) {
 		t.Fatalf("the turn asked Dispatch for %v, want exactly %v", asked, want)
@@ -76,7 +76,7 @@ func TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch(t *testing.T)
 	seedTickMirror(t, pool, "LEGION-FREE", "todo", 1)
 	seedFixtureRank(t, pool, "CAPTURE", nil, []string{"LEGION-FREE"}, []string{"LEGION-FREE"})
 
-	w.applyReconcileTick(context.Background(), time.Now())
+	w.applyControllerTick(context.Background(), time.Now())
 
 	if asked, listings := client.asked(), client.listings(); len(asked) != 0 || listings != 0 {
 		t.Fatalf("the turn asked Dispatch for %v and listed the project %d times, want neither", asked, listings)
@@ -95,7 +95,6 @@ func TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch(t *testing.T)
 func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
-	registerProjectController(t, pool, "CAPTURE")
 	client := &tickDispatch{issues: map[string]dispatch.Issue{
 		"CAPTURE-B1": {Key: "CAPTURE-B1", Project: "CAPTURE", Status: "done", LastSeq: 7},
 	}}
@@ -110,7 +109,7 @@ func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 		t.Fatalf("slots = %v before the turn, want the blocked root waiting", slotted)
 	}
 
-	w.applyReconcileTick(context.Background(), time.Now())
+	w.applyControllerTick(context.Background(), time.Now())
 
 	if row := tickMirrored(t, pool)["CAPTURE-B1"]; row.Status != "done" || row.Seq != 7 {
 		t.Fatalf("the mirror holds CAPTURE-B1 at %q seq %d, want the turn's own reading (done, 7)", row.Status, row.Seq)
@@ -120,9 +119,6 @@ func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 	}
 	if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"LEGION-BLOCKED"}) {
 		t.Fatalf("slots = %v, want the root admitted on the turn that saw its blocker is done", slotted)
-	}
-	if notices := tickNotices(t, pool); notices != 0 {
-		t.Fatalf("tick controller notices = %d, want none after promoting the root", notices)
 	}
 	drainFixtureRank(t, pool, w.admission, client, w.handlers...)
 	if accepted, decision := w.admission.RankDecision(); accepted == 0 || decision == nil ||
@@ -146,8 +142,10 @@ func tickRankUnread(t *testing.T, pool *store.Pool) string {
 	return state.Unread.Reason
 }
 
-// A failed read must not stop the daemon from reconciling the state it already knows.
-func TestThePeriodicTurnStillReconcilesWhenTheDispatchReadFails(t *testing.T) {
+// A failed read never skips the tick: the tick is also the controller's daily-report wake and the
+// only wake a tree waiting on a refused root claim gets, so the turn logs the failure and applies
+// the tick with what it has — here nothing, which leaves the blocked root exactly where it was.
+func TestThePeriodicTurnWakesTheControllerWhenTheDispatchReadFails(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	registerProjectController(t, pool, "CAPTURE")
@@ -157,10 +155,10 @@ func TestThePeriodicTurnStillReconcilesWhenTheDispatchReadFails(t *testing.T) {
 	seedWaitingRoot(t, pool, "LEGION-BLOCKED", "A")
 	seedTickMirror(t, pool, "LEGION-BLOCKED", "todo", 1, "EXT-1")
 
-	w.applyReconcileTick(context.Background(), time.Now())
+	w.applyControllerTick(context.Background(), time.Now())
 
-	if ticks, notices := tickProcessed(t, pool), tickNotices(t, pool); ticks != 1 || notices != 0 {
-		t.Fatalf("applied ticks = %d, controller notices = %d; want one applied and none sent", ticks, notices)
+	if notices := tickNotices(t, pool); notices != 1 {
+		t.Fatalf("tick controller notices = %d after a failed read, want the one wake the tick always carries", notices)
 	}
 	if slotted := tickSlotted(t, pool); len(slotted) != 0 {
 		t.Fatalf("slots = %v, want the root still waiting: a failed read tells the daemon nothing new", slotted)
@@ -178,7 +176,7 @@ func TestThePeriodicTurnListsTheProjectOnceAboveTheSingleReadBound(t *testing.T)
 		w := tickRuntime(t, pool, client)
 		seedBlockedRoots(t, pool, blockers.ReadFanout)
 
-		w.applyReconcileTick(context.Background(), time.Now())
+		w.applyControllerTick(context.Background(), time.Now())
 
 		if asked, listings := client.asked(), client.listings(); len(asked) != blockers.ReadFanout || listings != 0 {
 			t.Fatalf("the turn made %d single reads and %d listings, want %d and none", len(asked), listings, blockers.ReadFanout)
@@ -193,7 +191,7 @@ func TestThePeriodicTurnListsTheProjectOnceAboveTheSingleReadBound(t *testing.T)
 		w := tickRuntime(t, pool, client)
 		seedBlockedRoots(t, pool, blockers.ReadFanout+1)
 
-		w.applyReconcileTick(context.Background(), time.Now())
+		w.applyControllerTick(context.Background(), time.Now())
 
 		if asked, listings := client.asked(), client.listings(); len(asked) != 0 || listings != 1 {
 			t.Fatalf("the turn made %d single reads and %d listings, want none and one", len(asked), listings)
@@ -222,7 +220,7 @@ func TestThePeriodicTurnsReReadMirrorsTheClaim(t *testing.T) {
 		seedTickMirror(t, pool, "LEGION-BLOCKED", "todo", 1, "CAPTURE-B1")
 		seedTickMirror(t, pool, "CAPTURE-B1", "todo", 1)
 
-		w.applyReconcileTick(context.Background(), time.Now())
+		w.applyControllerTick(context.Background(), time.Now())
 
 		if row := tickMirrored(t, pool)["CAPTURE-B1"]; row.ClaimedBy != "user:alice" || row.ClaimSeq != 7 {
 			t.Fatalf("the mirror holds CAPTURE-B1's claim as %q at %d, want the turn's reading (user:alice, 7)", row.ClaimedBy, row.ClaimSeq)
@@ -237,7 +235,7 @@ func TestThePeriodicTurnsReReadMirrorsTheClaim(t *testing.T) {
 		w := tickRuntime(t, pool, client)
 		seedBlockedRoots(t, pool, blockers.ReadFanout+1)
 
-		w.applyReconcileTick(context.Background(), time.Now())
+		w.applyControllerTick(context.Background(), time.Now())
 
 		if row := tickMirrored(t, pool)[ownBlocker(1)]; row.ClaimedBy != "user:alice" || row.ClaimSeq != 7 {
 			t.Fatalf("the mirror holds %s's claim as %q at %d, want the listing's reading (user:alice, 7)", ownBlocker(1), row.ClaimedBy, row.ClaimSeq)
@@ -546,7 +544,7 @@ func tickProcessed(t *testing.T, pool *store.Pool) int {
 	t.Helper()
 	var processed int
 	if err := pool.QueryRow(context.Background(),
-		`select count(*) from processed_events where event_id like 'reconcile-tick:CAPTURE:test-boot:%'`).Scan(&processed); err != nil {
+		`select count(*) from processed_events where event_id like 'controller-tick:CAPTURE:test-boot:%'`).Scan(&processed); err != nil {
 		t.Fatalf("read the processed ticks: %v", err)
 	}
 	return processed

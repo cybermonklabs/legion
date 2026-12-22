@@ -230,7 +230,7 @@ func TestTheIssuesPhaseIsComputedFromItsStepRuns(t *testing.T) {
 			fact intake.Fact
 		}{
 			{"tester-failed", intake.ClaimFailed{Issue: root.Key, Role: claim.RoleTester}},
-			{"escalated", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision, To: intake.EscalationOperator}},
+			{"escalated", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision, To: intake.EscalationPerson}},
 		} {
 			if result := apply(fact.id, fact.fact); result.Refusal != nil {
 				t.Fatalf("%s of %s was refused: %+v", fact.id, root.Key, result.Refusal)

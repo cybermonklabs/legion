@@ -143,9 +143,7 @@ type State struct {
 	// them listed (IntakeGiveUpsView). Always written, its lists empty rather than null; a daemon
 	// with no workflow has none, and a body served a caller below intakeGiveUpsContract carries no
 	// such key (shaping.go's withoutIntakeGiveUps, contract 228).
-	IntakeGiveUps          IntakeGiveUpsView   `json:"intakeGiveUps"`
-	OperatorFaults         []OperatorFaultView `json:"operatorFaults"`
-	OperatorNoticesPending *int                `json:"operatorNoticesPending,omitempty"`
+	IntakeGiveUps IntakeGiveUpsView `json:"intakeGiveUps"`
 	// wakesWaitingHidden is set on the copy the state route serves a caller whose plugin is older
 	// than the contract that added WakesWaiting (api's withoutWakesWaiting, below shaping.go's
 	// wakesWaitingContract): that reader knows no `wakesWaiting` and refuses the key as surely
@@ -161,8 +159,7 @@ type State struct {
 	claimsToRefreshHidden bool
 	// intakeGiveUpsHidden is the same for IntakeGiveUps, set on the copy the route serves a caller
 	// below shaping.go's intakeGiveUpsContract (api's withoutIntakeGiveUps).
-	intakeGiveUpsHidden  bool
-	operatorFaultsHidden bool
+	intakeGiveUpsHidden bool
 }
 
 // ClaimsToRefreshField is the name ClaimsToRefresh carries on the wire, read from here by the
@@ -557,23 +554,24 @@ type DispatchCredentialView struct {
 
 // MarshalJSON keeps `issues` an object and `pendingStatusWrites`, `heldOutboxRows`,
 // `strandedClaims`, `wakesWaiting`, `capabilities` and `consumers` arrays on the wire: a nil Go map
-// or slice is `null`, which the plugin's reader refuses. The exceptions are keys a
-// contract band hides from a caller below it: `wakesWaiting`, `claimsToRefresh`, `intakeGiveUps`
-// and `operatorFaults`. Such a body carries no key of that name at all and is marshaled through a
+// or slice is `null`, which the plugin's reader refuses. The exceptions are the three keys a
+// contract band hides from a caller below it, `wakesWaiting`, `claimsToRefresh` and
+// `intakeGiveUps`: such a body carries no key of that name at all, and is marshaled through a
 // value whose own field of that name shadows the embedded one. Admission.MarshalJSON hides `trees`
 // and `held`, the two keys of its own block a downgrade hides, with `omitzero` on those fields
 // instead. The optional keys need none of this: `controllerLocator`, `agentSecretsLogin`, `paused`
 // and `lastPause` are pointers with `omitempty`, absent wherever the state holds none, which is
 // how a band hides them too (withoutPause).
 //
-// One shadow type carries the keys, and its fields are pointers. `omitempty` leaves out a
+// One shadow type carries the three keys, and its fields are pointers. `omitempty` leaves out a
 // nil pointer, and a pointer at a value writes that value whatever it holds: `[]` for the empty
 // `wakesWaiting` every other body carries, `0` for the `claimsToRefresh` of a drained lane, two
 // empty lists for the `intakeGiveUps` of an intake with none open. A `[]WakeWaiting` field could
 // not write the empty array, since an empty slice is what `omitempty` drops, so the pointer is
 // what lets one type serve every key — each field set when its key is not hidden and left nil
 // when it is — rather than a struct per set of flags. The bands compose, so a caller below
-// wakesWaitingContract (53) also receives none of the other three.
+// wakesWaitingContract (53) is below claimsToRefreshContract (73) and intakeGiveUpsContract (228)
+// as well and is served none of the three.
 //
 // A body that hides none of them is marshaled through the embedded value alone. The shadow's own
 // fields are declared after the embedded one, so encoding/json writes a key that comes from them
@@ -604,18 +602,14 @@ func (s State) MarshalJSON() ([]byte, error) {
 	if out.WakesWaiting == nil {
 		out.WakesWaiting = []WakeWaiting{}
 	}
-	if out.OperatorFaults == nil {
-		out.OperatorFaults = []OperatorFaultView{}
-	}
-	if !s.wakesWaitingHidden && !s.claimsToRefreshHidden && !s.intakeGiveUpsHidden && !s.operatorFaultsHidden {
+	if !s.wakesWaitingHidden && !s.claimsToRefreshHidden && !s.intakeGiveUpsHidden {
 		return json.Marshal(out)
 	}
 	shadow := struct {
 		wire
-		WakesWaiting    *[]WakeWaiting       `json:"wakesWaiting,omitempty"`
-		ClaimsToRefresh *int                 `json:"claimsToRefresh,omitempty"`
-		IntakeGiveUps   *IntakeGiveUpsView   `json:"intakeGiveUps,omitempty"`
-		OperatorFaults  *[]OperatorFaultView `json:"operatorFaults,omitempty"`
+		WakesWaiting    *[]WakeWaiting     `json:"wakesWaiting,omitempty"`
+		ClaimsToRefresh *int               `json:"claimsToRefresh,omitempty"`
+		IntakeGiveUps   *IntakeGiveUpsView `json:"intakeGiveUps,omitempty"`
 	}{wire: out}
 	if !s.wakesWaitingHidden {
 		shadow.WakesWaiting = &shadow.wire.WakesWaiting
@@ -625,9 +619,6 @@ func (s State) MarshalJSON() ([]byte, error) {
 	}
 	if !s.intakeGiveUpsHidden {
 		shadow.IntakeGiveUps = &shadow.wire.IntakeGiveUps
-	}
-	if !s.operatorFaultsHidden {
-		shadow.OperatorFaults = &shadow.wire.OperatorFaults
 	}
 	return json.Marshal(shadow)
 }

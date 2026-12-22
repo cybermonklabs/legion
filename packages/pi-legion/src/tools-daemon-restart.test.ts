@@ -438,14 +438,14 @@ test("escalate keeps the request ID and destination when it sends the request ag
     clock
   );
   const reason = "The deployment grant was refused";
-  const { result } = await run(tool, { op: "escalate", reason, to: "operator" });
+  const { result } = await run(tool, { op: "escalate", reason, to: "person" });
 
   expect(result).toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
   expect(clock.waits).toEqual([500]);
   expect(grants).toBe(2);
   expect(posted).toEqual([
-    { grantId: "grant-1", requestId: expect.any(String), reason, to: "operator" },
-    { grantId: "grant-2", requestId: posted[0]?.requestId, reason, to: "operator" },
+    { grantId: "grant-1", requestId: expect.any(String), reason, to: "person" },
+    { grantId: "grant-2", requestId: posted[0]?.requestId, reason, to: "person" },
   ]);
 });
 
