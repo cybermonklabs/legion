@@ -1,9 +1,9 @@
 --- a/packages/daemon/internal/agentsession/driver/session.go
 +++ b/packages/daemon/internal/agentsession/driver/session.go
-@@ -262,7 +262,7 @@
- 	if err != nil {
- 		return err
+@@ -264,7 +264,7 @@
  	}
+ 	// Replay discards effects; Recovered decides whether a cancel is still owed.
+ 	s.stopping = false
 -	s.step(core.Recovered{Live: callIDs(rec.Live), Exited: callIDs(rec.Exited), Missing: callIDs(rec.Missing)})
 +	s.step(core.Recovered{Missing: callIDs(slices.Concat(rec.Live, rec.Exited, rec.Missing))})
  	if loaded.Checkpoint != nil {

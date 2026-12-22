@@ -3151,12 +3151,13 @@ func decodeMethod(ev event.Event) event.Method {
 
 func TestCloseWinsAtRewindCheckpointWrite(t *testing.T) {
 	r, sid, point, _ := rewindFixture(t)
+	pendingInput(t, r, sid, event.Input{Source: event.SourceACP, DeliveryID: "waiting at close"})
 	request := requestRewind(t, r, sid, point)
 	atWrite := make(chan struct{})
 	proceed := make(chan struct{})
 	release := sync.OnceFunc(func() { close(proceed) })
 	var once sync.Once
-	r.start("close-races-rewind", func(c *Config) {
+	d, _ := r.start("close-races-rewind", func(c *Config) {
 		c.Log = rewindWriteGate{Log: r.log, before: func(ctx context.Context) error {
 			once.Do(func() { close(atWrite) })
 			select {
@@ -3195,6 +3196,9 @@ func TestCloseWinsAtRewindCheckpointWrite(t *testing.T) {
 			t.Fatalf("rewind wrote a checkpoint at %d after the close won", ev.Seq)
 		}
 	}
+	testwait.WithinPolling(t, 6*time.Second, 20*time.Millisecond, "the driver to release the closed session", func() bool {
+		return d.Held() == 0 && r.head(sid).LeaseOwner == ""
+	})
 }
 
 func TestRewindOutboxResent(t *testing.T) {
@@ -3431,6 +3435,32 @@ func TestRewindWinsBeforeTurnStart(t *testing.T) {
 	t.Run("rewind", func(t *testing.T) { checkRewindWinsBeforeTurnStart(t, "") })
 	t.Run("cancel_then_rewind", func(t *testing.T) { checkRewindWinsBeforeTurnStart(t, event.KindCancelRequested) })
 	t.Run("close_then_rewind", func(t *testing.T) { checkRewindWinsBeforeTurnStart(t, event.KindCloseRequested) })
+	t.Run("restart_after_cancel_and_rewind", checkRestartAfterCancelAndRewind)
+}
+
+func checkRestartAfterCancelAndRewind(t *testing.T) {
+	t.Helper()
+	r, sid, point, _ := rewindFixture(t)
+	input := pendingInput(t, r, sid, event.Input{Source: event.SourceACP, DeliveryID: "wake before restart"})
+	cancel := mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel before restart"})
+	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, cancel, sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	request := requestRewind(t, r, sid, point)
+	r.start("restart-after-cancel-rewind", nil)
+	cp := rewindAt(t, r, sid, request)
+	copies := checkReplacements(t, r, sid, cp, []event.Event{input})
+	testwait.WithinPolling(t, 6*time.Second, 20*time.Millisecond, "the replacement input's turn to call the model and end", func() bool {
+		for _, ev := range r.events(sid) {
+			if ev.Seq > cp.Seq && ev.Kind == event.KindTurnEnded {
+				end := decode[event.TurnEnded](t, ev)
+				if end.Code == event.CodeDone && end.Turn == 4 && slices.Equal(end.InputSeqs, []int64{copies[0].Seq}) {
+					return true
+				}
+			}
+		}
+		return false
+	})
 }
 
 func checkRewindWinsBeforeTurnStart(t *testing.T, prior event.Kind) {

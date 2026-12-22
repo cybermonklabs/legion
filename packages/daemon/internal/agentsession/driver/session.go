@@ -262,6 +262,8 @@ func (s *session) resume() error {
 	if err != nil {
 		return err
 	}
+	// Replay discards effects; Recovered decides whether a cancel is still owed.
+	s.stopping = false
 	s.step(core.Recovered{Live: callIDs(rec.Live), Exited: callIDs(rec.Exited), Missing: callIDs(rec.Missing)})
 	if loaded.Checkpoint != nil {
 		if err := s.resumeRewindCloses(); err != nil {
@@ -682,7 +684,8 @@ func (s *session) drain() error {
 // compaction or end on its way, and no model call running.
 func (s *session) idle() bool {
 	st := s.state
-	if s.model != nil || len(s.queue) > 0 || st.Phase != core.Idle || len(st.Waiting) > 0 || st.Compacting {
+	if s.model != nil || len(s.queue) > 0 || st.Phase != core.Idle ||
+		(st.Session == core.SessionOpen && len(st.Waiting) > 0) || st.Compacting {
 		return false
 	}
 	if st.Session == core.SessionEnding || st.Session == core.SessionPublishing || st.Session == core.SessionClosing {
