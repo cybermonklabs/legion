@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -206,7 +207,7 @@ func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id 
 // theirs on the write's transaction (readBack). It writes a refusal itself and answers false.
 func (s *server) openAsk(
 	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack,
-) (model.Ask, *writeAdvice, *model.Suggestions, bool) {
+) (model.Ask, *writeAdvice, *displaymodel.Suggestions, bool) {
 	input.Question = pmdoc.LineFeeds(input.Question)
 	for index := range input.Options {
 		input.Options[index].Label = pmdoc.LineFeeds(input.Options[index].Label)
@@ -546,17 +547,15 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 			return model.Ask{}, false
 		}
 	}
-	// The person this credential acts for, where it holds the `person` scope, resolved here and
-	// not at the author check below: resolving a credential reads the store, and the pool
-	// refuses a second connection inside the transaction the next line opens
-	// (poolguard.ErrNestedAcquire). It is nil for every credential that is nobody's person.
+	// The person this credential acts for, where its act on another session's ask is theirs
+	// (actsAsPerson), resolved here and not at the author check below: resolving a credential reads
+	// the store, and the pool refuses a second connection inside the transaction the next line
+	// opens (poolguard.ErrNestedAcquire). It is nil for every other credential.
+	holdsPerson := s.callerHoldsScope(r, model.ScopePerson)
 	var asThePerson *model.Actor
-	if s.callerHoldsScope(r, model.ScopePerson) {
-		person, held := s.actingPerson(w, r)
+	if actsAsPerson(r, holdsPerson) {
+		person, held := s.personWithAgent(w, r, input.Actor)
 		if !held {
-			return model.Ask{}, false
-		}
-		if person, ok = actSessionFromBody(w, r, person, input.Actor); !ok {
 			return model.Ask{}, false
 		}
 		asThePerson = &person
@@ -611,16 +610,18 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	if actor.Kind == "session" && !ask.Author.SameAs(actor) {
 		// A session rewording its own ask is recorded as that session acting for its owner, as
 		// it always was, so nothing a session reads back of its own reword changes. Rewording
-		// somebody else's is the person's act, which needs the `person` scope: a credential of
-		// theirs that holds it is recorded as the person with the agent beside them, exactly as
-		// their browser's reword is recorded as them, and every other credential keeps the
-		// refusal.
-		if asThePerson == nil {
+		// somebody else's needs the `person` scope, and every other credential keeps the refusal.
+		// It is the person's act: a credential of theirs is recorded as the person with the agent
+		// beside them, exactly as their browser's reword is recorded as them, but for a person's
+		// pod's token, whose reword stays its session's (actsAsPerson).
+		if !holdsPerson {
 			writeError(w, r, apicode.NotAuthor,
 				"only the asking session, or a credential holding the person scope, may edit an ask")
 			return model.Ask{}, false
 		}
-		actor = *asThePerson
+		if asThePerson != nil {
+			actor = *asThePerson
+		}
 	}
 
 	wording := askWording{Question: input.Question, Options: input.Options, Multiple: input.Multiple}
@@ -650,6 +651,26 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	s.storeDisplayTrees(r.Context(), ask.ID, texttrees.AskWrittenTexts(
 		texttrees.AskWrittenTexts(nil, ask.Question, ask.Options), previous.Question, previous.Options)...)
 	return ask, true
+}
+
+// actsAsPerson says whether a credential's act on another session's ask is recorded as the person
+// it acts for: one that holds the person scope (holdsPerson), but for a person's pod's token
+// (personPodRequest), which acts for its person without being that person, so its act stays its
+// session's, as refusePersonPodDecision refuses it the person's own decisions. A reword of another
+// session's ask (rewordAsk) and a resolve or a retract of one (askCloser) follow it.
+func actsAsPerson(r *http.Request, holdsPerson bool) bool {
+	return holdsPerson && !personPodRequest(r)
+}
+
+// personWithAgent is the person the request's credential acts for, with the agent that acted for
+// them beside them (actingPerson, and the session the body names, actSessionFromBody). ok is false
+// once it has written the refusal.
+func (s *server) personWithAgent(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
+	person, ok := s.actingPerson(w, r)
+	if !ok {
+		return model.Actor{}, false
+	}
+	return actSessionFromBody(w, r, person, supplied)
 }
 
 // askWording is a rewording of an ask: the fields an edit names, nil for each it leaves as it
@@ -886,15 +907,19 @@ type openAskOwner struct {
 	Document *inboxDocument `json:"document,omitempty"`
 }
 
+// openAsk is one open ask of GET /api/v1/asks/open. QuestionTree is the ProseMirror tree
+// Question is shown as, present only for a caller that sent `Dispatch-Trees: 1`: the row stands
+// on no event payload, so the tree stands on it rather than on a read shape of its own.
 type openAsk struct {
-	ID         string    `json:"id"`
-	Ref        string    `json:"ref"`
-	Question   string    `json:"question"`
-	Kind       string    `json:"kind"`
-	Urgency    string    `json:"urgency"`
-	CreatedAt  time.Time `json:"created_at"`
-	AgeSeconds int64     `json:"age_seconds"`
-	Priority   *int      `json:"priority"`
+	ID           string                   `json:"id"`
+	Ref          string                   `json:"ref"`
+	Question     string                   `json:"question"`
+	QuestionTree displaymodel.DisplayTree `json:"question_tree,omitempty"`
+	Kind         string                   `json:"kind"`
+	Urgency      string                   `json:"urgency"`
+	CreatedAt    time.Time                `json:"created_at"`
+	AgeSeconds   int64                    `json:"age_seconds"`
+	Priority     *int                     `json:"priority"`
 	// ResolvedPriority and PriorityFrom are the ask's issue's (model.Issue's), null on a project
 	// document's ask, which has no issue.
 	ResolvedPriority *int                `json:"resolved_priority"`
@@ -1057,6 +1082,13 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 	}
 	response.Count = len(response.Asks)
 	openAsksAtTheCut(r.Context(), asks)
+	// Every ask here is open at the cut, where the record gives its wording, so the cut leaves
+	// out no question (openAsksAtTheCut) and each question is registered, tree and text alike.
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	for index := range asks {
+		reader.text(&asks[index].QuestionTree, asks[index].Question)
+	}
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, response)
 }
 

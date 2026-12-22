@@ -535,6 +535,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"agent_read_tokens.scopes": {meets: "agent_read_tokens_scopes_check", literal: "'{read}'"},
 	"artifact_reviews.state":   {meets: "artifact_reviews_state_check", literal: "'approved'"},
+	"artifact_version_forms": {
+		meets: "artifact_version_forms_shape, a whole version's row, which records its schema version, and a delta row",
+		rows: []map[string]string{
+			{"text_form": "null", "delta_base": "null", "delta": "null", "text_sha256": "null", "text_length": "null", "schema_version": "1"},
+			{"text_form": "2", "delta_base": "2", "delta": "'[[0, 1]]'", "text_sha256": "sha256(''::bytea)", "text_length": "1", "schema_version": "1"},
+		},
+	},
 	"artifacts": {
 		meets: "artifacts_kind_check; artifacts_one_owner, a project's document with no session; artifacts_role_check and " +
 			"artifacts_role_is_an_issue_document, an issue's plan; the second row's project named here since the seed leaves its nullable columns null",
@@ -571,13 +578,14 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"handed_back_reply_id": "null", "artifact_id": "null", "issue_key": "(select max(key) from issues)"},
 		},
 	},
-	"block_grammar_owed.kind":   {meets: "block_grammar_owed_kind_check", literal: "'comment'"},
-	"check_results.commit_sha":  {meets: "check_results_commit_sha_check", literal: seedCommitSHA},
-	"check_results.role":        {meets: "check_results_role_check", literal: "'tester'"},
-	"check_results.verdict":     {meets: "check_results_verdict_check", literal: "'pass'"},
-	"check_state_sets.head_sha": {meets: "check_state_sets_head_sha_check", literal: seedCommitSHA},
-	"check_states.head_sha":     {meets: "check_states_head_sha_check", literal: seedCommitSHA},
-	"check_states.state":        {meets: "check_states_state_check", literal: "'yes'"},
+	"block_grammar_owed.kind":       {meets: "block_grammar_owed_kind_check", literal: "'comment'"},
+	"check_results.commit_sha":      {meets: "check_results_commit_sha_check", literal: seedCommitSHA},
+	"check_results.role":            {meets: "check_results_role_check", literal: "'tester'"},
+	"check_results.verdict":         {meets: "check_results_verdict_check", literal: "'pass'"},
+	"check_run_verdicts.conclusion": {meets: "check_run_verdicts_conclusion_check", literal: "'success'"},
+	"check_state_sets.head_sha":     {meets: "check_state_sets_head_sha_check", literal: seedCommitSHA},
+	"check_states.head_sha":         {meets: "check_states_head_sha_check", literal: seedCommitSHA},
+	"check_states.state":            {meets: "check_states_state_check", literal: "'yes'"},
 	"ci_reconcile_passes": {
 		meets: "ci_reconcile_passes_outcome_check and ci_reconcile_passes_ended_with_an_outcome: an ended pass with its outcome, and one still running",
 		rows:  []map[string]string{{"outcome": "'complete'"}, {}},

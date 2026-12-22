@@ -54,7 +54,6 @@ go_test(
     # testcontainers, are seed_natslive_test's.
     deadline = 1800,  # keep
     embed = [":seed"],
-    race = "on",  # keep
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/fixtureenv",

@@ -46,6 +46,7 @@ import {
   DispatchWriteLandedError,
   type DispatchWriteRetry,
   DispatchWriteUnsettledError,
+  tokenNotChecked,
   writeOutcomeUnknown,
 } from "../dispatch-http";
 
@@ -621,6 +622,22 @@ const KINDS: readonly Kind[] = [
       ),
   },
   {
+    // Dispatch's own DPoP proof store did not record the proof (`brokerTokenActor`): a 503 made
+    // before any handler ran, so nothing of the write was stored, as `503 BROKER_UNAVAILABLE`.
+    // Dispatch sends it with `Retry-After: 1`, which this harness leaves out: its clock moves by
+    // the client's pauses alone (`LIMITS`), and the row is about the code.
+    name: "503 PROOF_STORE_UNAVAILABLE",
+    role: "repeatable",
+    at: "attempt",
+    own: { as: "refusal", status: 503 },
+    respond: () =>
+      refused(
+        503,
+        "PROOF_STORE_UNAVAILABLE",
+        "Dispatch's DPoP proof store could not record this request's proof, so the request did nothing; try again in a second"
+      ),
+  },
+  {
     name: "503 echoed",
     role: "repeatable",
     at: "attempt",
@@ -770,7 +787,10 @@ const KINDS: readonly Kind[] = [
     name: "trade unanswered",
     role: "credential-final",
     at: "credential",
-    fails: () => new TradeUnansweredError("this machine's pool identity"),
+    fails: () =>
+      new TradeUnansweredError(
+        "the trade of this machine's pool identity has had no answer yet: this machine has received no response headers since its runtime began reading the body of its request to the secrets broker 1.0 s ago"
+      ),
   },
   { name: "deadline", role: "stop-wait", at: "wait", own: { as: "deadline" } },
   { name: "stop", role: "stop-wait", at: "wait", own: { as: "cancelled" } },
@@ -1154,6 +1174,24 @@ test("every (state, event) pair goes as the rule says", async () => {
   expect(runs).toBeGreaterThan(1_500);
   expect([...findings].slice(0, 40)).toEqual([]);
 });
+
+// Dispatch's two 503s of its check of a broker token that judged nothing, before any handler ran:
+// the broker's and its own proof store's. A write turned away by either, and then out of time,
+// ends with that answer as a check that judged no token (`tokenNotChecked`), never as a write that
+// may have stored (`writeOutcomeUnknown`).
+test.each([kind("503 BROKER_UNAVAILABLE"), kind("503 PROOF_STORE_UNAVAILABLE")])(
+  "a write turned away $name judged no token and stored nothing",
+  async (answer) => {
+    const { run, error } = await drive([answer, kind("deadline")]);
+
+    expect(run.keys).toHaveLength(1);
+    expect({
+      code: (error as DispatchServiceError | undefined)?.code,
+      checked: tokenNotChecked(error),
+      unknown: writeOutcomeUnknown(error),
+    }).toEqual({ code: answer.name.slice("503 ".length), checked: true, unknown: false });
+  }
+);
 
 // A test handoff whose wait ran out is answered `503 CHECK_STATES_UNSETTLED`, which Dispatch
 // stores under the key: fresh or replayed, it is Dispatch's refusal and is never asked again. So a

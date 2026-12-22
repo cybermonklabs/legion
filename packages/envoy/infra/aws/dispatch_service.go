@@ -65,6 +65,9 @@ func (b *dispatchBuild) newService() error {
 	if args.Tailnet != nil {
 		readArns = append(readArns, args.Tailnet.ClientSecretArn)
 	}
+	if args.EventStore != nil {
+		readArns = append(readArns, args.EventStore.SchemaPasswordSecretArn)
+	}
 	read, err := b.inlinePolicy("execution-secrets-read", b.roles.execution, pulumi.All(readArns...).ApplyT(func(v []any) string {
 		arns := make([]string, len(v))
 		for i, a := range v {
@@ -257,6 +260,9 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 	if args.Tailnet != nil {
 		inputs["tailnetSecret"] = args.Tailnet.ClientSecretArn
 	}
+	if es := args.EventStore; es != nil {
+		inputs["eventStoreUrl"], inputs["eventStoreUser"], inputs["eventStorePassword"] = es.Url, es.SchemaUser, es.SchemaPasswordSecretArn
+	}
 	return inputs.ToStringMapOutput().ApplyT(func(v map[string]string) (string, error) {
 		var missing []string
 		str := func(name string) string {
@@ -294,6 +300,15 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			environment("DISPATCH_LEGION_ENVOY_CONFIG", config),
 			environment("ENVOY_URL", str("envoyUrl")),
 			environment("ENVOY_ALLOW_REMOTE_NATS", "1"))
+		if args.EventStore != nil {
+			storeURL, storeUser := str("eventStoreUrl"), str("eventStoreUser")
+			if err := refuseEventStoreValues(storeURL, storeUser); err != nil {
+				return "", fmt.Errorf("%s %s: %w", dispatchType, s.name, err)
+			}
+			env = append(env,
+				environment("DISPATCH_CLICKHOUSE_URL", storeURL),
+				environment("DISPATCH_CLICKHOUSE_SCHEMA_USER", storeUser))
+		}
 		mounts := []core.Object{}
 		if br := args.Broker; br != nil {
 			env = append(env,
@@ -311,6 +326,9 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 		secrets = append(secrets, secretFrom("DISPATCH_AGENT_TOKEN", str("agentToken")), secretFrom("ENVOY_TOKEN", str("envoyToken")))
 		if args.GithubAppPemSecretArn != nil {
 			secrets = append(secrets, secretFrom("DISPATCH_APP_PEM_B64", str("appPem")))
+		}
+		if args.EventStore != nil {
+			secrets = append(secrets, secretFrom("DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD", str("eventStorePassword")))
 		}
 		containers := []core.Object{{
 			{Key: "name", Value: s.name},

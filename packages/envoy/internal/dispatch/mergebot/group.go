@@ -9,12 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-type PersonOrderPlacement struct {
-	Head string
-	Next bool
-	Link string
-}
-
 // Input is one pass of the merge window that judged a repository, as the bot reads it. It holds
 // every fact the group is decided from, so Build reads no database and no GitHub and asks no
 // clock: the caller, which runs inside the window's lease right after the window evaluates
@@ -38,7 +32,6 @@ type Input struct {
 	Evaluation   mergewindow.Evaluation
 	Results      map[int]IssueResults
 	Size         int
-	PersonOrders map[int]PersonOrderPlacement
 	Excluded     map[int][]string // number -> excluded heads
 	StacksProven bool
 }
@@ -88,14 +81,7 @@ func Build(in Input) Group {
 	for _, p := range in.Snapshot.PullRequests {
 		prs[p.Number] = p
 	}
-	admissions := in.Evaluation.Admissions
-	if in.Mode == ModeLand {
-		admissions = liftedAdmissions(in.Evaluation, heldAdmissions(in.Evaluation, in.PersonOrders), in.PersonOrders, prs)
-	}
-	ordered := Order(admissions, in.Snapshot.PullRequests)
-	if in.Mode == ModeLand {
-		ordered = placePersonOrders(in, ordered, prs)
-	}
+	ordered := Order(in.Evaluation.Admissions, in.Snapshot.PullRequests)
 	admitted := make(map[int]mergewindow.Admission, len(ordered))
 	for _, a := range ordered {
 		admitted[a.Number] = a
@@ -130,12 +116,7 @@ func Build(in Input) Group {
 			decided[number] = true
 			return false
 		}
-		if in.Mode == ModeLand {
-			if order, ok := in.PersonOrders[number]; ok && order.Head == pr.Head && liftsHold(in.Evaluation, admission, order) {
-				admission.Kind = mergewindow.Free
-			}
-		}
-		readiness := Ready(pr, admission, in.Results[number], in.Snapshot.RequiredChecks, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)
+		readiness := Ready(pr, admission, in.Results[number], in.Snapshot.RequiredChecks, in.Snapshot.Rules.CheckApps, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)
 		switch run := trunk.Run; {
 		case !readiness.Ready:
 		case slices.Contains(in.Excluded[number], pr.Head):
@@ -174,7 +155,7 @@ func Build(in Input) Group {
 			closed = k > limit
 			for _, number := range unit {
 				decided[number] = true
-				group.Members = append(group.Members, memberOf(in, prs[number], trunks[number].Run))
+				group.Members = append(group.Members, memberOf(prs[number], trunks[number].Run))
 			}
 			return
 		}
@@ -214,24 +195,10 @@ func Build(in Input) Group {
 	return group
 }
 
-// memberOf is pr as a member of the group, on the layer below it in its run, with the person's
-// order land mode follows at its head.
-func memberOf(in Input, pr mergewindow.PullRequest, run []int) Member {
+func memberOf(pr mergewindow.PullRequest, run []int) Member {
 	m := Member{Number: pr.Number, Head: pr.Head, Rank: pr.Rank}
 	if len(run) > 1 {
 		m.Lower = run[len(run)-2]
-	}
-	if order, ok := in.PersonOrders[pr.Number]; ok && order.Head == pr.Head && in.Mode == ModeLand {
-		m.OrderLink = order.Link
-		for _, h := range in.Evaluation.Heads {
-			for _, v := range h.PullRequests {
-				if v.Number == pr.Number {
-					for _, holder := range v.Holders {
-						m.OrderHolders = append(m.OrderHolders, holder.Number)
-					}
-				}
-			}
-		}
 	}
 	return m
 }

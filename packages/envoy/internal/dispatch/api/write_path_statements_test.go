@@ -39,24 +39,36 @@ type writePathCount struct {
 // The writes run three times, each time on new rows, and the counts are the third time's, with the
 // server's caches warm; the closes run once each, on a server of their own, as the measurement the
 // rows' first counts come from did (dispatch://INFRA-6722/artifact/write-path-research-md, its
-// sections 1 and 3). Each task of the write path that changes a write lowers its row here in its
-// own pull request, which states the counts before and after.
+// sections 1 and 3). Each write is a route the sight gate judges, so each one sends the gate's
+// resolve of its caller's viewer (isViewerResolve) before its handler runs. The count requires
+// that statement exactly once and leaves it out, as the read counts do (withoutViewerResolve): it
+// is the gate's cost of a request, the same for every route, and none of the write's own. Nine
+// writes read their caller's viewer themselves before the gate did, and now take the gate's read
+// instead (viewerAt), so each sends the same statements as before and its row is one round trip
+// and one statement below its count without the gate: the creates' related check after the commit
+// (relatedCheckOf, through callerViewer), the Spec tab's read mark's document check after the
+// document's project lookup (readsDocumentProjectOf, from withinSeenDocument, through
+// requestViewer), and the check of the issue or the ask that the comment, the ask's reply, answer
+// and decline, the inbox dismissal and the thread's read mark name (withinSeenTarget,
+// markHiddenTargets, through requestViewer), which reads nothing more for this caller, who sees
+// every row (viewerSeesEveryRow). Each task of the write path that changes a write lowers
+// its row here in its own pull request, which states the counts before and after.
 func TestWritePathStatementCounts(t *testing.T) {
 	t.Parallel()
 	want := map[string]writePathCount{
-		"create-title":   {45, 68},
-		"create-spec":    {49, 84},
-		"comment":        {12, 38},
-		"ask-reply":      {12, 37},
-		"answer":         {12, 36},
-		"decline":        {13, 31},
+		"create-title":   {44, 67},
+		"create-spec":    {48, 83},
+		"comment":        {11, 37},
+		"ask-reply":      {11, 36},
+		"answer":         {11, 35},
+		"decline":        {12, 30},
 		"patch-priority": {20, 23},
 		"patch-status":   {17, 20},
-		"status-change":  {31, 34},
-		"dismiss":        {16, 18},
-		"thread-read":    {9, 12},
+		"status-change":  {30, 33},
+		"dismiss":        {15, 17},
+		"thread-read":    {8, 11},
 		"issue-state":    {7, 10},
-		"document-read":  {6, 8},
+		"document-read":  {5, 7},
 		"close-asks-0":   {59, 67},
 		"close-asks-5":   {73, 107},
 		"close-asks-20":  {88, 197},
@@ -370,29 +382,49 @@ func (rig *writePathRig) measure(t *testing.T, name, method, path string, body a
 		t.Fatalf("%s: status=%d, want %d; body=%s", name, response.Code, status, response.Body.String())
 	}
 	awaitQuietDatabase(t, rig.database, false)
+	if resolves := trace.viewerResolves(); resolves != 1 {
+		t.Fatalf("%s: the request resolved its caller's viewer %d times, want the sight gate's once", name, resolves)
+	}
 	return trace.count(), response.Body.Bytes()
 }
 
 type writePathTraceKey struct{}
 
-// writePathTrace is what one measured request sent on its own context.
+// writePathTrace is what one measured request sent on its own context: the round trips and
+// statements it counts, and apart from them each resolve of the caller's viewer sent as a query of
+// its own (isViewerResolve). A resolve in a batch counts both ways, and fails the measure anyway.
 type writePathTrace struct {
-	mu      sync.Mutex
-	counted writePathCount
+	mu       sync.Mutex
+	counted  writePathCount
+	resolves int
 }
 
-// sent records one round trip that carried statements statements.
-func (trace *writePathTrace) sent(statements int) {
+// sent records one round trip that carried statements statements, resolves of them the viewer's.
+func (trace *writePathTrace) sent(statements, resolves int) {
 	trace.mu.Lock()
 	defer trace.mu.Unlock()
 	trace.counted.roundTrips++
 	trace.counted.statements += statements
+	trace.resolves += resolves
+}
+
+// resolved records one resolve of the caller's viewer sent as a query of its own.
+func (trace *writePathTrace) resolved() {
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	trace.resolves++
 }
 
 func (trace *writePathTrace) count() writePathCount {
 	trace.mu.Lock()
 	defer trace.mu.Unlock()
 	return trace.counted
+}
+
+func (trace *writePathTrace) viewerResolves() int {
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	return trace.resolves
 }
 
 // writePathTracer records each query, copy and batch of a measured request that the access log
@@ -408,9 +440,13 @@ func writePathTraceOf(ctx context.Context) *writePathTrace {
 	return trace
 }
 
-func (writePathTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+func (writePathTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if trace := writePathTraceOf(ctx); trace != nil {
-		trace.sent(1)
+		if isViewerResolve(data.SQL) {
+			trace.resolved()
+		} else {
+			trace.sent(1, 0)
+		}
 	}
 	return ctx
 }
@@ -419,7 +455,13 @@ func (writePathTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryE
 
 func (writePathTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	if trace := writePathTraceOf(ctx); trace != nil {
-		trace.sent(len(data.Batch.QueuedQueries))
+		resolves := 0
+		for _, queued := range data.Batch.QueuedQueries {
+			if isViewerResolve(queued.SQL) {
+				resolves++
+			}
+		}
+		trace.sent(len(data.Batch.QueuedQueries), resolves)
 	}
 	return ctx
 }
@@ -430,7 +472,7 @@ func (writePathTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchE
 
 func (writePathTracer) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceCopyFromStartData) context.Context {
 	if trace := writePathTraceOf(ctx); trace != nil {
-		trace.sent(1)
+		trace.sent(1, 0)
 	}
 	return ctx
 }

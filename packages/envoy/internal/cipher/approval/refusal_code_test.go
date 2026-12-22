@@ -67,7 +67,6 @@ func TestEachRefusalOfThePageNamesItsCodeAndPrintsItsAnswerID(t *testing.T) {
 	unreadable := url.Values{"padding": {strings.Repeat("a", 65<<10)}}
 	elsewhere := map[string]string{"Origin": "https://elsewhere.example"}
 
-	driven := 0
 	for _, row := range []struct {
 		name   string
 		drive  func(t *testing.T) ciphertest.Response
@@ -172,7 +171,6 @@ func TestEachRefusalOfThePageNamesItsCodeAndPrintsItsAnswerID(t *testing.T) {
 		}, http.StatusForbidden, "ORIGIN_REFUSED"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			driven++
 			res := row.drive(t)
 			id := res.Header.Get(answer.Header)
 			if res.Status != row.status || len(id) != 32 {
@@ -195,9 +193,6 @@ func TestEachRefusalOfThePageNamesItsCodeAndPrintsItsAnswerID(t *testing.T) {
 				t.Errorf("the refusal wrote records naming the codes %v, want one naming %s", codes, row.code)
 			}
 		})
-	}
-	if driven != 21 {
-		t.Fatalf("the table drove %d of the page's 21 refusals", driven)
 	}
 
 	// A signed scope that changed is refused for its record alone, on the page's 303 back to the

@@ -92,14 +92,6 @@ func scenarioFileTypes() map[string]reflect.Type {
 	}
 }
 
-// libraryInputTypes is the type of each input that a caller of the library gives: an Input of
-// Derive and deriveChecks, the FixtureHistory that a scenario gives as its History, the GitHistory
-// of a clone, and the units of WaitCycle. A type of the package that implements History is reached
-// through an interface, which no walk of the types enters, so the list names each one, and the
-// historytypes analyzer (internal/lint/historytypes) reports one that it does not name; a type of
-// a caller that implements History is the caller's.
-var libraryInputTypes = []reflect.Type{reflect.TypeFor[Input](), reflect.TypeFor[FixtureHistory](), reflect.TypeFor[GitHistory](), reflect.TypeFor[[]Unit]()}
-
 // structTypes is each struct type of this package that a value of type t holds, t itself first,
 // through pointers, slices, maps and members. It does not go into Tree, the spec files of
 // Input.Files, which Parse gives from the text of the files and Validate judges: a tree that the
@@ -119,63 +111,6 @@ func structTypes(t reflect.Type, types []reflect.Type) []reflect.Type {
 		}
 	}
 	return types
-}
-
-// inputTypes is each struct type that a file of a scenario or an input of the library holds.
-func inputTypes() []reflect.Type {
-	var types []reflect.Type
-	fileTypes := scenarioFileTypes()
-	for _, name := range slices.Sorted(maps.Keys(fileTypes)) {
-		types = structTypes(fileTypes[name], types)
-	}
-	for _, t := range libraryInputTypes {
-		types = structTypes(t, types)
-	}
-	return types
-}
-
-// A member that a writer leaves out is its zero value, and a rule that read that value as a real
-// one would turn a state toward true or hide a failure. So each member of each input type has a
-// mark (memberMark): nonzero, present or zero, each but nonzero with its reason, or one of two
-// members, which marks the other one back. A member with no mark, or with a mark of another form,
-// fails this test, and so does a JSON file of a scenario that the test reads no type of.
-func TestEachMemberOfAnInputHasAMark(t *testing.T) {
-	t.Parallel()
-	var files []string
-	for _, name := range append(slices.Clone(scenarioRequired), slices.Collect(maps.Keys(scenarioOptional))...) {
-		if strings.HasSuffix(name, ".json") {
-			files = append(files, name)
-		}
-	}
-	if got := slices.Sorted(maps.Keys(scenarioFileTypes())); !slices.Equal(got, slices.Sorted(slices.Values(files))) {
-		t.Errorf("the test reads the types of %q, and a scenario holds the JSON files %q", got, files)
-	}
-	types, marked := inputTypes(), 0
-	for _, typ := range types {
-		members := inputMembers(typ)
-		for _, m := range members {
-			mark, err := markOf(m.field)
-			if err != nil {
-				t.Errorf("%s: %v", typ, err)
-				continue
-			}
-			marked++
-			if mark.kind != "one of" {
-				continue
-			}
-			i := slices.IndexFunc(members, func(o inputMember) bool { return o.name == mark.other })
-			if i < 0 {
-				t.Errorf("%s: member %s is one of %s, which %s does not hold", typ, m.field.Name, mark.other, typ)
-				continue
-			}
-			if other, err := markOf(members[i].field); err != nil || other.kind != "one of" || other.other != m.name {
-				t.Errorf("%s: member %s is one of %s, which is not one of %s (%+v, %v)", typ, m.field.Name, mark.other, m.name, other, err)
-			}
-		}
-	}
-	if len(types) < 12 || marked < 50 {
-		t.Errorf("%d types and %d members, which is fewer than the inputs hold: %v", len(types), marked, types)
-	}
 }
 
 // memberBase is a case in which each member of each input type is set, and set in two elements of

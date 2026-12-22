@@ -45,6 +45,7 @@ function recorded(credential: RequestCredential): {
   return {
     credential: {
       scheme: credential.scheme,
+      ...(credential.allowAnonymousFallback === false ? { allowAnonymousFallback: false } : {}),
       headers: (method, url, session, signal) => {
         try {
           const ready = credential.headers(method, url, session, signal)

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // twoConcurrentIssues creates two genuine report obligations on distinct
@@ -53,7 +54,7 @@ func twoConcurrentIssues(t *testing.T) (*rig, string) {
 		}()
 	}
 	close(start)
-	wg.Wait()
+	testwait.Returns(t, "the two concurrent applies to end", wg.Wait)
 	close(errs)
 	for err := range errs {
 		if err != nil {

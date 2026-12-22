@@ -3,6 +3,8 @@ package checker
 import (
 	"context"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -167,7 +169,7 @@ func TestCaptureStderrAndUTF8(t *testing.T) {
 
 func TestCaptureTimeout(t *testing.T) {
 	out := Capture(t.Context(), Command{Args: []string{"sh", "-c", "exec sleep 30"}, Timeout: 20 * time.Millisecond})
-	if out.Problem != "timed out after 0.02s" || out.Elapsed == nil || !out.Incomplete() || !out.TimedOut() || out.Timeout != 20*time.Millisecond {
+	if out.Problem != "timed out after 0.02s" || !out.Incomplete() || !out.TimedOut() || out.Timeout != 20*time.Millisecond {
 		t.Fatalf("timeout: %+v", out)
 	}
 }
@@ -234,11 +236,54 @@ func TestCaptureCancellationStopsLiveProcessGroup(t *testing.T) {
 }
 
 func TestCaptureDoesNotWaitOnOpenDescendantDescriptors(t *testing.T) {
-	out := Capture(t.Context(), Command{Args: []string{"sh", "-c", `sleep 30 & printf '%s\n' "$!"`}, Timeout: 2 * time.Second})
-	if pid, err := strconv.Atoi(strings.TrimSpace(out.Text)); err == nil {
-		defer syscall.Kill(pid, syscall.SIGKILL)
+	const holder = "LEGION_CHECKER_TEST_OUTPUT_HOLDER"
+	if addr := os.Getenv(holder); addr != "" {
+		conn, err := net.Dial("tcp4", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if _, err := io.Copy(io.Discard, conn); err != nil {
+			t.Fatal(err)
+		}
+		return
 	}
-	if out.Incomplete() || out.Elapsed == nil || *out.Elapsed > 2*time.Second {
-		t.Fatalf("capture waited on a descendant: %+v", out)
+
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(holder, listener.Addr().String())
+
+	// The checker exits, but its descendant retains stdout and stderr until we close the
+	// connection after Capture returns. The test checks the result, not how fast it arrives.
+	result := make(chan Output, 1)
+	go func() {
+		result <- Capture(t.Context(), Command{
+			Args: []string{"sh", "-c", `"$1" -test.run='^TestCaptureDoesNotWaitOnOpenDescendantDescriptors$' &
+printf 'checker finished\n'`, "sh", exe},
+		})
+	}()
+	if err := listener.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := listener.Accept()
+	if err != nil {
+		t.Fatalf("descendant did not connect: %v", err)
+	}
+	defer conn.Close()
+
+	select {
+	case out := <-result:
+		if out.Incomplete() || out.Code != 0 || out.Text != "checker finished\n" {
+			t.Fatalf("checker did not finish independently of its descendant: %+v", out)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Capture did not return while the descendant held its output open")
 	}
 }

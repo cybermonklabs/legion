@@ -25,6 +25,9 @@ A change the reader makes to the list's own filters, section, agent or view remo
 These rules do not depend on whether another row shares the group.
 While a reading view hides the list, a pointer left over the old list row does not keep that row or view open.
 
+Expanded earlier replies in the Inbox show their text before they need to read reference previews.
+As replies come into view, their reference reads share requests; resolving a link does not replace unchanged tables.
+
 The desktop shell has a sidebar, issue content, and review margin. Issue content has Spec,
 Conversation, Children, Artifacts, and Activity tabs; the Conversation lists one card per
 conversation and the Activity tab holds the issue's whole event history. The Spec document
@@ -323,6 +326,11 @@ bun run test:web web/src/path/to/file.test.tsx
 runs the Vite development server for interface work. `bun run test:web <file>` runs one unit
 test file; a bare `bun test <file>` loads no DOM, since the DOM comes from the preloads
 `test:web` names (`web/src/__tests__/register-dom.ts`).
+
+From the repository root, `bazel test //packages/dispatch:bun_test` runs the web unit tests
+in two targets. Run `//packages/dispatch:bun_test_web_inbox` for `Inbox.test.tsx` alone or
+`//packages/dispatch:bun_test_web_main` for the rest. Run the sign-out test separately with
+`//packages/dispatch:bun_test_web_sign_out`.
 
 `bun run typecheck` cleans the outputs of the package's four TypeScript programs with
 `tsc -b --clean`, then builds them with `tsc -b` over `tsconfig.json`: the app

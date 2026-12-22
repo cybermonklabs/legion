@@ -212,6 +212,18 @@ var ErrSessionFileMissing = errors.New("the recorded session file is missing")
 // started.
 var ErrSessionStore = errors.New("the session store could not be asked")
 
+// ErrProjectReleased is an act the runtime refused because the daemon's project release holds
+// every pod of the project until the daemon's next boot: the Sandbox
+// runtime creates no Sandbox, patches none to Running, makes no repository cache or image probe
+// and replaces no pod while it holds. Nothing was started. It is no fault of the claim's: a launch
+// that raced the release's mark past the launch check meets it here, and the caller charges
+// nothing for it (supervise's start), as it charges nothing for ErrSessionStore.
+var ErrProjectReleased = errors.New("the project release holds every pod of the project until the daemon's next boot")
+
+// ErrPreviousTreeInUse means another role still runs in the issue's previous Sandbox.
+// Only a launch for the issue's current home waits for those roles to stop.
+var ErrPreviousTreeInUse = errors.New("the issue's previous tree still holds its Sandbox")
+
 // ErrAwaitingPodRound is a launch refused because the live pod it would keep cannot run its role
 // until the pod's update round replaces it, and a launch never replaces a pod a round covers (the
 // sandbox runtime's relaunch). For example, the pod may lack the required exchange identity,
@@ -298,6 +310,17 @@ var ErrResumeDirectoryUnknown = errors.New("the pod cannot show that its Oh My P
 // not read yet — is one the pod's roles can keep working under, and a read that finds work, or that
 // cannot be made, keeps that pod.
 const BreakingDrift = "[breaks the pod] "
+
+// CredentialRefreshCaller is the caller kind (githubrate.WithCaller) of the GitHub calls a
+// runtime's refresh of its processes' credentials makes: each tick's mints of the roles' bundles,
+// of the pods' provisioning tokens and of the repository caches' tokens. A read inside a mint that
+// names a narrower kind keeps it (token mode's check of a released token, token_identity). The
+// daemon's rate reading and its GitHub call series count those calls by it.
+const CredentialRefreshCaller = "credential_refresh"
+
+// OrphanSweepCaller distinguishes token mints from the repository cache pass, which runs after
+// boot and on each orphan sweep tick, from the separate credential refresh pass.
+const OrphanSweepCaller = "orphan_sweep"
 
 // Breaks is whether reason is of a drift that breaks the pod: it opens on BreakingDrift. It reads
 // a round's recorded reasons (RoundReasons): those open on the mark exactly where one of the
@@ -437,6 +460,12 @@ type ActReader interface {
 // ErrTurnBusy is ActReader asked while another holds the pod's launch turn: an act on the pod may
 // be under way, so nothing is decided of it.
 var ErrTurnBusy = errors.New("another holds the pod's launch turn")
+
+// ActRead is what the cluster's API holds now of a recorded act on an issue's pod (ActState), read
+// as ActReader reads it, under the pod's launch turn that the runtime already holds: the runtime
+// hands it to a hook it runs under that turn (IssueSuspender's settle), where ActReader would
+// answer ErrTurnBusy, since it takes the turn again. A read that fails is its error.
+type ActRead func(ctx context.Context, act RecordedAct) (ActState, error)
 
 // ErrPodGone is PodDrift asked about a place that is not there, or on its way out for an act
 // that is not its round's: the Sandbox the locator records is gone, no pod of it is running, the
@@ -755,8 +784,16 @@ var ErrLaunchRecordMovedOn = errors.New("the launch record names another generat
 // already gone is success, so a retried close finishes. A close keeps nothing: the issue has left
 // the workflow, and its next launch, if a person sets it todo again, makes the Sandbox again.
 // Process-only runtimes have no shared issue resources to suspend.
+//
+// settle is what the caller has run under the same lock once the runtime has found a Sandbox of
+// the issue to stop, just before its first write to that Sandbox or what it owns: each in order,
+// handed the read of a recorded act on the issue's pod (ActRead), and the first error ends the
+// suspension before any write. The project release passes one, which settles the records of the
+// replacements of the issue's pod before it deletes the pod (internal/daemon's
+// settleReplacements); every other caller passes none.
 type IssueSuspender interface {
-	SuspendIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error)) error
+	SuspendIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
+		settle ...func(context.Context, ActRead) error) error
 }
 
 // IssueReleaser stops an issue's pod for a release, which leaves the issue in the workflow: the
@@ -909,6 +946,76 @@ type GatewayClassWrite struct {
 	SandboxUID string
 }
 
+// ProjectPods is what a project release needs of a runtime that runs the project's pods: every
+// Sandbox of the project as the runtime watches it and as the
+// API server lists it now, a read of an issue workspace's unpushed work through one role's shim,
+// the read through the pod's launcher (PodWorkspaceReader) of a pod in which no role process runs,
+// or only the reviewer's, which an earlier own-clone deployment may have started in a private
+// clone of the issue, and the deletes of the
+// Sandboxes that are no issue's. The issue pods themselves go through IssueSuspender. A runtime
+// that runs no pod implements none of it, so the daemon on it refuses a release, and the assertion
+// is made where the release is built, as IssueSuspender's is.
+//
+// Both deletes here refuse a Sandbox written since the delete was decided, where the runtime's own
+// deletes keep it for the next orphan sweep: the release holds that sweep, and the sweep takes no
+// cache or probe, so a Sandbox kept so would stand while the release reported it deleted.
+type ProjectPods interface {
+	IssueSuspender
+	PodWorkspaceReader
+	// ProjectSandboxes is every Sandbox of the project the runtime's store holds, in name order,
+	// not counting one already being deleted.
+	ProjectSandboxes(ctx context.Context) ([]ProjectSandbox, error)
+	// ProjectSandboxesFromAPI is ProjectSandboxes as the API server lists them now rather than
+	// as the runtime's store holds them, so a Sandbox the store has not heard of yet is in it.
+	ProjectSandboxesFromAPI(ctx context.Context) ([]ProjectSandbox, error)
+	// ReadUnpushed has token's shim read the issue's unpushed work in the workspace of read.Issue
+	// (Conn.ReadUnpushed), under UnpushedReadTimeout. A read through the reviewer is refused: a
+	// reviewer an earlier own-clone deployment started may still work in its private clone of the
+	// issue, not the issue workspace.
+	ReadUnpushed(ctx context.Context, read UnpushedRead, token claim.Token) (UnpushedWork, error)
+	// DeleteProjectSandbox deletes the repository cache's or the image probe's Sandbox name, as
+	// the runtime's own deletes of those do: under the pod's launch turn, fenced to the Sandbox
+	// as the API holds it when the delete reads it, behind the session-volume guard, whose refusal
+	// is the error. A Sandbox already gone is deleted. A Sandbox of any other kind is refused, and
+	// so is one written between the read and the delete.
+	DeleteProjectSandbox(ctx context.Context, name string) error
+	// ReleaseProjectController is Runtime.Release of the controller's claim token, which deletes
+	// the controller's Sandbox behind that delete's own volume guard, except that it reads the
+	// Sandbox from the API server under the pod's launch turn and fences the delete to that copy,
+	// and a Sandbox written since the delete was decided is refused rather than kept.
+	ReleaseProjectController(ctx context.Context, token claim.Token) error
+}
+
+// ProjectSandboxKind is what one Sandbox of a project is for (ProjectSandbox.Kind).
+type ProjectSandboxKind string
+
+const (
+	// ProjectSandboxIssue is an issue's pod, which runs the roles of that issue.
+	ProjectSandboxIssue ProjectSandboxKind = "issue"
+	// ProjectSandboxController is the project's controller pod.
+	ProjectSandboxController ProjectSandboxKind = "controller"
+	// ProjectSandboxCache is a repository cache's pod.
+	ProjectSandboxCache ProjectSandboxKind = "cache"
+	// ProjectSandboxProbe is an image probe's pod.
+	ProjectSandboxProbe ProjectSandboxKind = "probe"
+	// ProjectSandboxUnknown is a Sandbox of the project whose labels name none of the four, which
+	// no act of the daemon made and none of them deletes.
+	ProjectSandboxUnknown ProjectSandboxKind = "unknown"
+)
+
+// ProjectSandbox is one Sandbox of a project as the runtime's store holds it: its name and kind,
+// the issue and tree its labels name (an issue pod's alone), the uid of the pod it owns now (""
+// when it owns none that runs), and whether that pod runs the image the daemon's configuration
+// names, every container of it included (false for a Sandbox with no such pod).
+type ProjectSandbox struct {
+	Name            string
+	Kind            ProjectSandboxKind
+	Issue           string
+	Tree            string
+	PodUID          string
+	ConfiguredImage bool
+}
+
 type workspaceReadBudgetKey struct{}
 
 // WithWorkspaceReadBudget gives a workspace read its own minimum command budget.
@@ -966,14 +1073,15 @@ type WorkspaceWorkReader interface {
 // The release of a pod no claim owns and the close of a left pod
 // with no live claim make it before they delete a disk, and an update round before a replacement
 // it makes by issue or at a launch, since no role's shim runs there to read
-// through. A launch's own replacement reads through a launcher of the pod it names
-// (internal/runtime/sandbox's launchTaken), with the heads its spec carries
-// (SpawnSpec.MergedHeads). The pod read
-// is the one the runtime holds for the issue now. A pod whose connected launchers all said nothing
-// of reading a workspace has no reader: that is a *NoWorkspaceReaderError. A pod with no
-// connected, ready launcher, a pod the runtime cannot name, and a launcher that refuses are each
-// an ordinary error. None of them is an answer of no work. A runtime whose processes run in no pod
-// implements nothing here.
+// through. The project release reads so, before it deletes the pod, a pod no read through a role's
+// shim reached, where no role process runs or only the reviewer's does (internal/daemon's
+// launcherRead, ProjectPods). A launch's own replacement reads through a launcher of the pod it
+// names (internal/runtime/sandbox's launchTaken), with the heads its spec carries
+// (SpawnSpec.MergedHeads). The pod read is the one the runtime holds for the issue now. A pod whose
+// connected launchers all said nothing of reading a workspace has no reader: that is a
+// *NoWorkspaceReaderError. A pod with no connected, ready launcher, a pod the runtime cannot name,
+// and a launcher that refuses are each an ordinary error. None of them is an answer of no work.
+// A runtime whose processes run in no pod implements nothing here.
 type PodWorkspaceReader interface {
 	PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (WorkspaceWork, error)
 }
@@ -1417,14 +1525,12 @@ func (s SpawnSpec) RoleProfile() string {
 // and the key the operator wrote those overlays under (config.Variant.ConfigFilesField). An arm
 // that names no overlay adds nothing to PI_CONFIG_FILES, so a launch carrying only such arms names
 // the overlays a unit in no experiment gets; its prompt still ends with the copy of any
-// instructions those arms name (PromptParts.VariantInstructionsPaths). Only an arm that names
+// instructions those arms name (PromptParts.VariantInstructions). Only an arm that names
 // neither file is the control the others are measured against, and a launch carrying such arms
 // alone is the launch a unit in no experiment gets.
 //
-// The instructions an arm names are no field of this: no runtime reads them off an arm, and what
-// a launch's prompt ends with is the daemon's own copy of each of them
-// (PromptParts.VariantInstructionsPaths, which internal/experiment's Launch answers beside these
-// arms).
+// A launch's prompt names the daemon's own copy of each instructions file separately
+// (PromptParts.VariantInstructions), including when a kept pod lacks an arm's overlays.
 //
 // ConfigFilesField is what a refusal and a pod's drift name the arm's overlays by, so both name
 // the key an operator can find in the file rather than a path each reader works out for itself:
@@ -1558,17 +1664,22 @@ const (
 // for the launch, "" for a launch that reads none or whose repository holds none (internal/daemon's
 // specs.repositoryRole). PlanGuidancePath is the daemon's own copy of the deployment's plan
 // guidance (config.WritePlanGuidance) for an owner's launch, and "" for every other launch and for
-// every launch of a deployment that sets none. VariantInstructionsPaths are the daemon's own copies
-// of the variants' instructions files, one per variant that names one, in the order the project's
-// file declares the experiments (SpawnSpec.Variants); empty for every launch whose variants name
-// none and for every launch in no experiment, whose prompt ends at the deployment's own.
+// every launch of a deployment that sets none. VariantInstructions names the daemon's copies of
+// the arms' instructions files in experiment declaration order.
 type PromptParts struct {
 	RolePromptPaths            []string
 	RepositoryRole             string
 	Addressing                 string
 	PlanGuidancePath           string
 	DeploymentInstructionsPath string
-	VariantInstructionsPaths   []string
+	VariantInstructions        []VariantInstruction
+}
+
+type VariantInstruction struct {
+	Experiment string
+	Arm        string
+	Path       string
+	LiveTrial  bool
 }
 
 // ObservationKind is what a runtime can say about a process.

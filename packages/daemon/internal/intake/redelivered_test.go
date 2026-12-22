@@ -113,7 +113,7 @@ func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: redeliveredProject, Repositories: redeliveredRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 10, redeliveredProject, log)
-	consumers, err := intake.OpenConsumers(testwait.Context(t), js, testpg.Counted(pool), intake.ConsumerSpec{
+	consumers, err := intake.OpenConsumers(testwait.Context(t), js, testpg.ForProject(pool), intake.ConsumerSpec{
 		Project: redeliveredProject, Repositories: []ghrepo.Repository{repository},
 		AckWait: 30 * time.Second, NakDelay: time.Second, Logger: log,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the redelivery's consumers"),
@@ -127,7 +127,7 @@ func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 	go func() { done <- consumers.Run(run, blockers.NewMirror(records, redeliveredProject), engine, admission) }()
 	t.Cleanup(func() {
 		cancel()
-		if err := <-done; err != nil {
+		if err := testwait.Receive(t, "the consumers' Run to end", done); err != nil {
 			t.Errorf("Run: %v", err)
 		}
 	})
@@ -173,7 +173,7 @@ func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 		t.Fatalf("migrate Dispatch's database (envoy-dispatch backfill-block-ids): %v\n%s", err, output)
 	}
 
-	sweep := exec.Command(binaries.dispatch, "redeliver-webhooks", "--since", "1h")
+	sweep := exec.CommandContext(testwait.Context(t), binaries.dispatch, "redeliver-webhooks", "--since", "1h")
 	sweep.Dir = home
 	sweep.Env = []string{
 		"HOME=" + home,

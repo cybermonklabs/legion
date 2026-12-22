@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // planGuidancePlanted is the text of the run's guidance file, which no prompt part holds.
@@ -57,8 +58,9 @@ type planGuidanceCheck struct {
 }
 
 // TestPlanGuidanceLive is the proof: a deployment that sets plan_guidance, and each check holds.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newPlanGuidanceLive).
 func TestPlanGuidanceLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newPlanGuidanceLive).
 	g := newPlanGuidanceLive(t, true)
 	for _, check := range g.checks() {
 		g.step(check.name, func() {
@@ -75,8 +77,9 @@ func TestPlanGuidanceLive(t *testing.T) {
 // unset. The owner's launch then holds no guidance and the settings serve no path, so those two
 // checks must fail; the worker's launch holds none either way, so that check must hold; and
 // `legion config check` prints no plan_guidance line, so that check must fail too.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newPlanGuidanceLive).
 func TestPlanGuidanceControlLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newPlanGuidanceLive).
 	g := newPlanGuidanceLive(t, false)
 	holds := map[string]bool{"owner-has-guidance": false, "worker-has-none": true, "settings-serve-the-key": false, "check-config-names-it": false}
 	for _, check := range g.checks() {
@@ -215,12 +218,16 @@ projects:
 			t.Fatalf("write %s: %v", name, err)
 		}
 	}
-	check := exec.Command(legion, "config", "check", "--config", file)
+	running := testwait.Context(t)
+	check := exec.CommandContext(running, legion, "config", "check", "--config", file)
 	check.Env = append(os.Environ(), tmuxBootEnviron(stateDir, "XDG_STATE_HOME="+t.TempDir())...)
 	var stdout, stderr bytes.Buffer
 	check.Stdout, check.Stderr = &stdout, &stderr
 	code := 0
 	if err := check.Run(); err != nil {
+		if running.Err() != nil {
+			t.Fatalf("`legion config check` had not exited by the end of testwait's span and was killed: %v\n%s", err, strings.TrimSpace(stderr.String()))
+		}
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) {
 			t.Fatalf("run `legion config check`: %v", err)
