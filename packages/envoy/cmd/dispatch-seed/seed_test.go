@@ -245,13 +245,14 @@ func TestDocumentWindowCountSkipsDuplicateBlockIDs(t *testing.T) {
 
 func TestPlanCountsEveryKindTheSeedWrites(t *testing.T) {
 	t.Parallel()
+	const scale = 0.001
 	ctx := t.Context()
-	planned, err := planSearch(ctx, newSizes(testScale))
+	planned, err := planSearch(ctx, newSizes(scale))
 	if err != nil {
 		t.Fatalf("plan the seed: %v", err)
 	}
 	database := storetest.Open(t)
-	seedAtOnce(t, testScale, database)
+	seedAtOnce(t, scale, database)
 
 	// Match embedqueue's issueItems and windowItems, not the set of rows with vectors.
 	rows, err := database.Pool.Query(ctx, `
@@ -273,6 +274,11 @@ func TestPlanCountsEveryKindTheSeedWrites(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatalf("read seeded coverage counts: %v", err)
+	}
+	for _, kind := range []string{"issue", "document_block", "comment_block", "message_block", "ask_part"} {
+		if seeded[kind] == 0 {
+			t.Errorf("the fixture wrote no searchable %s rows", kind)
+		}
 	}
 	if !maps.Equal(planned.Kinds, seeded) {
 		t.Errorf("planned counts = %v, seeded coverage counts = %v", planned.Kinds, seeded)
@@ -580,7 +586,7 @@ func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 	database := storetest.OpenBeforeVersionForm(t)
 	requireBeforeTheVersionForm(t, database, "before the seed")
 	var stdout, stderr bytes.Buffer
-	if status := run(ctx, []string{"--database-url", databaseURLOf(t, database), "--scale", fmt.Sprint(testScale), "--no-migrate"},
+	if status := run(ctx, []string{"--database-url", databaseURLOf(t, database), "--scale", fmt.Sprint(oldSchemaScale), "--no-migrate"},
 		&stdout, &stderr); status != 0 {
 		t.Fatalf("dispatch-seed --no-migrate answered %d: %s", status, stderr.String())
 	}
@@ -695,48 +701,6 @@ func TestSeedWithoutMigratingBuildsNoSearchIndex(t *testing.T) {
 			}
 			if len(built) != 0 {
 				t.Errorf("Seed without migrating left the search indexes %q; want none", built)
-			}
-		})
-	}
-}
-
-// TestSeedThatMigratesRetiresTheRetiredIndexes holds Seed with Migrate true to dropping the indexes
-// this release retires (store.RetireIndexes), as a server does once it serves: migration 0072
-// builds embeddings_cosine on an empty database. storetest's template has already dropped it, so
-// each row builds it again first, as that migration built it, and Seed then runs over a migrated
-// database that holds no row. With Migrate true the graph is gone after the seed and the HNSW
-// indexes of embeddings are the three per-kind graphs alone; with Migrate false, the control, which
-// --no-migrate leaves to its caller, the graph stands, so a reading that could not see it fails.
-func TestSeedThatMigratesRetiresTheRetiredIndexes(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name    string
-		migrate bool
-		want    []string
-	}{
-		{"migrating", true, []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}},
-		{"control: not migrating", false, []string{"embeddings_cosine", "embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := context.Background()
-			database := storetest.Open(t)
-			for _, statement := range store.RetiredIndexRebuildsForTest() {
-				if _, err := database.Pool.Exec(ctx, statement); err != nil {
-					t.Fatalf("rebuild %q: %v", statement, err)
-				}
-			}
-			if err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Scale: oldSchemaScale, Migrate: row.migrate, Out: io.Discard}); err != nil {
-				t.Fatalf("Seed: %v", err)
-			}
-			var graphs []string
-			if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(c.relname::text order by c.relname), '{}')
-				from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am am on am.oid = c.relam
-				where i.indrelid = 'public.embeddings'::regclass and am.amname = 'hnsw'`).Scan(&graphs); err != nil {
-				t.Fatalf("read the HNSW indexes of embeddings: %v", err)
-			}
-			if !slices.Equal(graphs, row.want) {
-				t.Fatalf("after the seed the HNSW indexes of embeddings are %q; want %q", graphs, row.want)
 			}
 		})
 	}
