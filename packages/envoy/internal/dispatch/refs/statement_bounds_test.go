@@ -86,12 +86,15 @@ func TestTheBacklinkCountRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testin
 
 // The ask's count read (QueueAskBacklinkCounts) holds the live count wherever no stored count is
 // exact, so it runs under backlinkCountStatementTimeout, not the role's default, and the statement
-// a caller queues after it in the batch reads the caller's own bound. The kept-count worker reads
-// what the live count reads under the same bound (underCountBound): an ask's reader keys and its
-// count (keptAskParts), and its transaction has its own bound again after them; and the expansion
-// of the pending rows (expand). The read's count is read where it runs, through the test's rewrite
-// (WithCountStatement) as above; the worker's parts in their own pipeline (boundProbe); and the
-// expansion by a statement-level trigger on backlink_marks, the table its insert writes.
+// a caller queues after it in the batch reads the caller's own bound. The kept-count worker's reads
+// run under its own transaction's bounds (keptCountBegin) and never take the live count's: an ask's
+// reader keys and its count (keptAskParts) and the expansion of the pending rows (expand) each run
+// at keptCountStatementBound, so a unit held past it ends at that bound with an error of its own,
+// before keptCountTransactionBound closes its connection. The read's count is read where it runs,
+// through the test's rewrite (WithCountStatement) as above; the worker's reads before each query
+// and inside any pipeline it sends (workerBoundProbe), so a read lifted to another bound in its own
+// pipeline is seen at that bound; and the expansion by a statement-level trigger on backlink_marks,
+// the table its insert writes.
 func TestTheAsksCountRunsUnderTheBacklinkCountsBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -124,16 +127,18 @@ func TestTheAsksCountRunsUnderTheBacklinkCountsBound(t *testing.T) {
 		t.Fatalf("statement_timeout = %s for the statement after the ask's count in the caller's batch, want the caller's own %s back", later, callersStatementTimeout)
 	}
 
-	probe := &boundProbe{BatchQueryer: tx}
+	unit, err := (&KeptCounts{Pool: database.Pool}).begin(ctx)
+	if err != nil {
+		t.Fatalf("open a transaction as the worker does: %v", err)
+	}
+	defer func() { _ = unit.Rollback(ctx) }()
+	probe := &workerBoundProbe{Tx: unit, t: t}
 	statement, _ := backlinkCountSQL("ask", AskBacklinkExclusions, true)
 	if _, _, _, err := keptAskParts(ctx, probe, statement, uuid.NewString()); err != nil {
 		t.Fatalf("count an ask as the worker does: %v", err)
 	}
-	if want := []time.Duration{backlinkCountStatementTimeout, backlinkCountStatementTimeout}; !slices.Equal(probe.seen, want) {
-		t.Fatalf("the worker's reader keys and count ran under statement_timeout %v, want the backlink count's bound for each, %v", probe.seen, want)
-	}
-	if after := storetest.StatementTimeoutIn(t, tx, "in the worker's transaction after the count"); after != callersStatementTimeout {
-		t.Fatalf("statement_timeout = %s in the transaction after the worker's count, want its own %s back", after, callersStatementTimeout)
+	if want := []time.Duration{keptCountStatementBound, keptCountStatementBound}; !slices.Equal(probe.seen, want) {
+		t.Fatalf("the worker's reader keys and count ran under statement_timeout %v, want the worker's own bound for each, %v", probe.seen, want)
 	}
 
 	seen := storetest.RecordStatementTimeouts(t, database, "backlink_marks", "insert")
@@ -143,8 +148,8 @@ func TestTheAsksCountRunsUnderTheBacklinkCountsBound(t *testing.T) {
 	if worked, err := (&KeptCounts{Pool: database.Pool}).expand(ctx); err != nil || !worked {
 		t.Fatalf("expand the pending row = %t, %v; want it expanded", worked, err)
 	}
-	if got := seen(database.Pool); !slices.Equal(got, []time.Duration{backlinkCountStatementTimeout}) {
-		t.Fatalf("the worker's expansion ran under statement_timeout %v, want the backlink count's bound, [%s]", got, backlinkCountStatementTimeout)
+	if got := seen(database.Pool); !slices.Equal(got, []time.Duration{keptCountStatementBound}) {
+		t.Fatalf("the worker's expansion ran under statement_timeout %v, want the worker's own bound, [%s]", got, keptCountStatementBound)
 	}
 }
 
@@ -285,4 +290,29 @@ type boundProbe struct {
 
 func (p *boundProbe) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	return p.BatchQueryer.SendBatch(ctx, storetest.ProbeRestores(batch, &p.seen))
+}
+
+// workerBoundProbe is the kept-count worker's transaction with a record of the statement_timeout
+// in force at each read the worker sends on it: read on the transaction just before a query, and in
+// a pipeline just before the statement that gives a lifted statement's earlier bound back
+// (storetest.ProbeRestores), so a read lifted to another bound in its own pipeline is seen at that
+// bound.
+type workerBoundProbe struct {
+	pgx.Tx
+	t    *testing.T
+	seen []time.Duration
+}
+
+func (p *workerBoundProbe) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	p.seen = append(p.seen, storetest.StatementTimeoutIn(p.t, p.Tx, "before the worker's read"))
+	return p.Tx.Query(ctx, sql, args...)
+}
+
+func (p *workerBoundProbe) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	p.seen = append(p.seen, storetest.StatementTimeoutIn(p.t, p.Tx, "before the worker's read"))
+	return p.Tx.QueryRow(ctx, sql, args...)
+}
+
+func (p *workerBoundProbe) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	return p.Tx.SendBatch(ctx, storetest.ProbeRestores(batch, &p.seen))
 }

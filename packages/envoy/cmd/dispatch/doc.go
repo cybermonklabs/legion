@@ -515,9 +515,9 @@
 //     objectRead).
 //   - 170 s, backlinkCountStatementTimeout: the backlink counts (refs/backlink_counts.go,
 //     BacklinkCounts and QueueBacklinkCounts), and the ask's count, whose read holds the live count
-//     wherever no stored count is exact (refs/kept_counts.go, QueueAskBacklinkCounts) and whose
-//     worker reads what the live count reads: each ask's reader keys and count, and the expansion
-//     of the pending rows (refs/kept_counts_worker.go, underCountBound).
+//     wherever no stored count is exact (refs/kept_counts.go, QueueAskBacklinkCounts). The
+//     kept-count worker's reads keep its own transaction's bounds (refs/kept_counts_worker.go,
+//     keptCountBegin).
 //   - 150 s, windowsStatementTimeout: the block windows' write (refs/blocks.go, writeWindows).
 //   - 150 s, versionInsertStatementTimeout: a document version's insert (docs/mutation.go,
 //     versionInsert).
