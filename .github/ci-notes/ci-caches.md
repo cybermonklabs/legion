@@ -415,8 +415,7 @@ In test-x86_64 they are, one a line ([test-x86_64](ci-job-test-x86_64.md#why-the
 - pack_envoy_binaries
 - smoke_test
 - the builds of the pi-legion suite
-- the two builders of //packages/envoy/scripts
-- the cross-build target of //packages/dispatch
+- the two-build wrappers
 
 The moved suites run as Bazel targets, whose test binaries Bazel's own caches hold; a target that invokes the host go still needs the package objects and modules of that nested build.
 A target that runs the declared Go SDK (`tools = ["go"]`, bazel/tools/with-tools.sh) reads none of this entry, since its caches are its own under `$TEST_TMPDIR`, so the fill builds none of these, one a line:
@@ -757,7 +756,7 @@ nothing skips its step. Both legs run on ubuntu-24.04-arm: gh and jq need nothin
 ## The two Dispatch builds
 
 The two-build targets that build an earlier Dispatch build from git history use it beside this
-tree: the browser
+tree: `dispatch_twobuild_newest_release_test` in the `test-x86_64` legs of ci.yaml, the browser
 cross-build and multiprocess targets of //packages/dispatch, and the two builders of
 //packages/envoy/scripts. The fill resolves `previous` and `first-rollout` through
 `packages/envoy/scripts/dispatch-build-prepare.sh resolve`: the newest legion-envoy-v* release in
