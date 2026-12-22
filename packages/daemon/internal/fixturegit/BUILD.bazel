@@ -8,6 +8,7 @@ go_library(
         "githost.go",
         "github.go",
         "httporigin.go",
+        "issuelayout.go",
         "layout.go",
         "packedrefs.go",
         "pinned.go",
