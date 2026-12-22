@@ -2661,6 +2661,15 @@ theorem static_settlePass (st : Stepping) (m : Nat) (hN : C5Frames.DistinctTasks
 
 /-! #### The joins a later pass reads -/
 
+theorem view_eq {u v : Task} (h : SettleAttest.view u = SettleAttest.view v) :
+    u.id = v.id ∧ u.needs = v.needs ∧ u.line = v.line ∧ u.passedHead = v.passedHead ∧
+      u.joinedHead = v.joinedHead ∧ stepsPassed u = stepsPassed v := by
+  simpa [SettleAttest.view] using h
+
+theorem taskIndex_ids {a b : List Task} (h : a.map (·.id) = b.map (·.id)) (id : String) :
+    taskIndex a id = taskIndex b id := by
+  rw [SettleFrame.taskIndex_eq, SettleFrame.taskIndex_eq, h]
+
 /-- A task made done from passed keeps its view: it passed before and after. -/
 theorem view_doneOrSame {x y : Task} (h : SettleFrame.DoneOrSame x y) :
     SettleAttest.view y = SettleAttest.view x := by
@@ -2782,7 +2791,7 @@ theorem heads_pass {a : List Task} {x : Stepping} (hN : C5Frames.DistinctTasks x
   have hnm : ¬ Movable (x.s.tasks.getD m default) := by
     rintro ⟨hr, hw, -⟩
     rcases h.2 m hm hp with e | hj
-    · have hs := (SettleAttest.view_eq e).2.2.2.2.2
+    · have hs := (view_eq e).2.2.2.2.2
       rw [hp] at hs
       unfold stepsPassed at hs
       rw [hr] at hs
@@ -2807,7 +2816,7 @@ theorem joinedCurrent_heads {a b : List Task} (h : HeadsKept a b) (X : Task) (ha
     have h1 := (joinInputs_found a X hra id hid).2
     have h2 := (joinInputs_found b X hr id (by rw [himp]; exact hid)).2
     unfold taskOf at h1 h2 ⊢
-    rw [SettleAttest.taskIndex_ids hids id] at h2 ⊢
+    rw [taskIndex_ids hids id] at h2 ⊢
     generalize hq : taskIndex a id = q at h1 h2 ⊢
     obtain ⟨i, ok⟩ := q
     cases ok
@@ -2838,7 +2847,7 @@ theorem joinedCurrent_heads {a b : List Task} (h : HeadsKept a b) (X : Task) (ha
     obtain ⟨v, ok'⟩ := q
     dsimp only at hok hv ⊢
     subst hok
-    obtain ⟨-, -, -, hp, hj, hs⟩ := SettleAttest.view_eq hv
+    obtain ⟨-, -, -, hp, hj, hs⟩ := view_eq hv
     rw [hp, hj, hs]
   have e : joinedCurrent b X = joinedCurrent a X := by
     unfold joinedCurrent
