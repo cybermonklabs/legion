@@ -54,9 +54,9 @@ func obligationsOf(t *testing.T, pool *pgxpool.Pool, key, task string) []string 
 // reached its claim, as the daemon's owedTaskDelivered does, which closes the start's obligation.
 // A fixture that then moves the issue on by hand (standsIn, seedAt), past the report that would
 // close that obligation in production, leaves the core no owe of a start no claim is still owed.
-// The rows stay queued, so a later start of their task is written over them. The runner takes the
-// fact lock, so it runs on the counted hand-out of pool (countedFixturePool), as every fact of this
-// package's tests does.
+// The rows stay queued, so a later start of their task is written over them. The runner waits in
+// the pool's fact gate and takes the project barrier (store.TransactScoped), so it runs on the
+// daemon's hand-out of pool (corePool), as every fact of this package's tests does.
 func deliveredToCore(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	runner := workflowcore.Runner(corePool(pool), workflowcore.New(adapterStore(engine), engine)).WithClock(engine)
