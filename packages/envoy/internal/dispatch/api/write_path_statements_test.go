@@ -64,7 +64,7 @@ func TestWritePathStatementCounts(t *testing.T) {
 		"decline":        {12, 30},
 		"patch-priority": {20, 23},
 		"patch-status":   {17, 20},
-		"status-change":  {31, 34},
+		"status-change":  {30, 33},
 		"dismiss":        {15, 17},
 		"thread-read":    {8, 11},
 		"issue-state":    {7, 10},
