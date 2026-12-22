@@ -1772,9 +1772,8 @@ func (e *Engine) takeLingering(ctx context.Context, tx pgx.Tx, s TaskScope, pr *
 // still reads the holds of its set and the wait for this process's boot itself, and where neither
 // holds, writes the issue's last take (takeCarried): its caller has read every other task of the
 // plan done. It keeps, as every take of the workflow core does (workflowcore's keepTakenMerge), the
-// mark of the merge s's task took on the issue's generation (record.TakenMergeSource,
-// takenMergeKey), in the same transaction, so the core reads that task's work as on main
-// (Task.TakenMerge).
+// mark of the merge s's task took on the issue's generation (keepTakenMerge), in the same
+// transaction, so the core reads that task's work as on main (Task.TakenMerge).
 func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) ([]heldLink, error) {
 	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, s.issue.Key)
 	if err != nil {
@@ -1789,10 +1788,29 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 	if err != nil || waits {
 		return nil, err
 	}
-	if _, err := e.store.MarkProcessed(ctx, tx, record.TakenMergeSource, takenMergeKey(s.issue, s.walk.Task, pr)); err != nil {
+	if err := e.keepTakenMerge(ctx, tx, s, pr); err != nil {
 		return nil, err
 	}
 	return nil, e.takeCarried(ctx, tx, s, pr, nil, true)
+}
+
+// keepTakenMerge marks pr as the merge s's task took on the issue's generation
+// (record.TakenMergeSource, takenMergeKey), unless the task keeps a witness there already that its
+// work is on main (an earlier merge of its own pull request to main, the core's keepWitness): the
+// record keeps a task's first witness and never a second, which workflowcore's takenMerges refuses
+// to load.
+func (e *Engine) keepTakenMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
+	prefix := fmt.Sprintf("%s:%d:%s:", s.issue.Key, s.issue.Generation, s.walk.Task)
+	held, err := record.ProcessedUnder(ctx, tx, record.TakenMergeSource, prefix)
+	if err != nil {
+		return err
+	}
+	// A mark under prefix whose rest holds a ':' is another task's whose name extends this one's.
+	if slices.ContainsFunc(held, func(key string) bool { return !strings.Contains(strings.TrimPrefix(key, prefix), ":") }) {
+		return nil
+	}
+	_, err = e.store.MarkProcessed(ctx, tx, record.TakenMergeSource, takenMergeKey(s.issue, s.walk.Task, pr))
+	return err
 }
 
 // takenMergeKey is the mark of the merge pr that task took on issue's generation under
