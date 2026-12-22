@@ -8525,6 +8525,59 @@ describe("envoy OMP extension", () => {
     expect(JSON.parse(report.slice(marker.length))).toEqual({ processEnv: "", pty: "" });
   });
 
+  // Oh My Pi gives each command and each service the environment it builds from `process.env`, and
+  // agent-secrets-helper signs a service under Oh My Pi's service broker as the session of the
+  // process its OMP_SERVICE_REQUESTER names. A process started from another session's shell
+  // inherits that session's value; loading the entry names the process itself, in `process.env`, in
+  // `Bun.env`, and over the inherited value in the environment a PTY child begins from (`env K=V …
+  // env`, as the row above starts it). The process reads its own start time apart from the module:
+  // field 22 of its stat, through a shell (bun's comm holds no space).
+  test.skipIf(process.platform !== "linux")(
+    "loading the entry names this process in OMP_SERVICE_REQUESTER over an inherited value",
+    () => {
+      const marker = "service-requester-report ";
+      const script = `
+        await import(${JSON.stringify(join(import.meta.dir, "envoy.ts"))});
+        const overrides = Object.entries(process.env)
+          .filter(([, value]) => value !== undefined)
+          .map(([name, value]) => name + "=" + value);
+        const line = Bun.spawnSync(["env", ...overrides, "env"])
+          .stdout.toString()
+          .split("\\n")
+          .find((entry) => entry.startsWith("OMP_SERVICE_REQUESTER="));
+        const ticks = Bun.spawnSync(["sh", "-c", "cut -d' ' -f22 /proc/$PPID/stat"]).stdout.toString().trim();
+        console.log(${JSON.stringify(marker)} + JSON.stringify({
+          processEnv: process.env.OMP_SERVICE_REQUESTER ?? null,
+          bunEnv: Bun.env.OMP_SERVICE_REQUESTER ?? null,
+          pty: line === undefined ? null : line.slice("OMP_SERVICE_REQUESTER=".length),
+          self: process.pid + ":" + ticks,
+        }));
+        process.exit(0);
+      `;
+      const hostStub = join(import.meta.dir, "..", "scripts", "role-takeover", "host-stub.ts");
+      const { ENVOY_URL: _url, ENVOY_NATS_URL: _nats, ...rest } = process.env;
+      const run = Bun.spawnSync([process.execPath, "--preload", hostStub, "-e", script], {
+        cwd: import.meta.dir,
+        env: { ...rest, OMP_SERVICE_REQUESTER: "another-boot:1:1" },
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 30_000,
+      });
+      const report = run.stdout
+        .toString()
+        .split("\n")
+        .find((line) => line.startsWith(marker));
+      if (run.exitCode !== 0 || report === undefined) {
+        throw new Error(
+          `the process that loaded the entry reported nothing: ${run.stderr.toString()}`
+        );
+      }
+      const { self, ...named } = JSON.parse(report.slice(marker.length));
+      const value = `${readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim()}:${self}`;
+      expect(named).toEqual({ processEnv: value, bunEnv: value, pty: value });
+    }
+  );
+
   /** A context for `ses_title` whose live session name is `name()`, as agent `kind` runs it. */
   const titledContext = (kind: "main" | "sub", name: () => string | undefined): SessionContext => ({
     ...sessionContext("ses_title"),
@@ -28799,6 +28852,32 @@ describe("an envelope that carries the role field", () => {
         summary: "Review the plan",
       },
     ]);
+  });
+
+  // A listener of this release writes `holder_epoch` on each role message it stores for a role's
+  // holder on the holder's own agent subject; no reader here names the field either.
+  test("the relay's frame reader: a role frame with the holder epoch is shown the card and the inbox entry a frame without it is shown", async () => {
+    const { holder_epoch: _epoch, ...withoutEpoch } = withRole;
+    const withEpoch = { ...withoutEpoch, holder_epoch: 1794992400000000 };
+    const shown = async (query: string, envelope: object) => {
+      const session = await boot(query);
+      try {
+        session.agent.push(JSON.stringify(envelope));
+        await until("the frame's card", () => session.cards().length === 1);
+        const inbox = await session.tool("envoy_inbox").execute("", {});
+        const cards = session.cards().map(({ details, ...card }) => ({
+          ...card,
+          details: { ...(details as object), envoyCard: "minted" },
+        }));
+        return { cards, inbox: inbox.content[0]?.text };
+      } finally {
+        await session.stop();
+      }
+    };
+    const before = await shown("holder-epoch-card-without", withoutEpoch);
+
+    expect(await shown("holder-epoch-card-with", withEpoch)).toEqual(before);
+    expect(before.cards).toHaveLength(1);
   });
 
   test("the relay's repeat check (consumer-delivery.ts parseIdentity, envoy.ts ClaimIdentitySchema): a copy of a shown frame that carries the role field is the same delivery, shown once", async () => {
