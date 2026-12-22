@@ -17,8 +17,8 @@
 // call of a function named set whose first argument is the string "route": no statement may write
 // the column outside the offline evaluation seed. The seed inserts the initial route before
 // Dispatch starts, then writes and orders that issue's historical events in the same transaction.
-// fixtureimports checks that no server package imports the seed.
-// TestNoMigrationOrScriptWritesTheIssueRoute checks the non-Go writers separately.
+// fixtureimports checks that no server package imports the seed. Writer holds exactly one such
+// set call, which no other file holds. The rule does not read test files or non-Go files.
 package issueroute
 
 import (

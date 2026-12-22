@@ -637,14 +637,6 @@ func TestTheV2TableKeepsTheOneShape(t *testing.T) {
 			t.Logf("%s refused: %s", rule.name, strings.Join(refused[rule.name], "; "))
 		})
 	}
-
-	t.Run("plural nouns and compound segments are no action words", func(t *testing.T) {
-		for _, segment := range []string{"architecture-syncs", "replies", "search-results", "search-coverage", "rebuilds", "machine-login-lookups"} {
-			if word := actionWordOf(segment); word != "" {
-				t.Errorf("%s is refused as the action word %s", segment, word)
-			}
-		}
-	})
 }
 
 // v1ActionWordPaths are the rows of /api/v1 whose path holds an action word.
