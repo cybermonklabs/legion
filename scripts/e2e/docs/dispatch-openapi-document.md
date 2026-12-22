@@ -22,11 +22,7 @@ By default it reads the merge base of `main` and the checkout's commit with git 
 Set `BASE_COMMIT` to build a different commit or `BASE_BIN` to supply the base binary without reading, fetching or building it.
 It needs Go, Python 3 and libpq; building the base also needs Git and tar.
 
-The hosted proof runs only on request, since a nightly run at `main` has no distinct merge base:
-
-```sh
-gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=dispatch-openapi-document
-```
+Run from a checkout with a distinct merge base.
 
 A pass has `--- PASS: TestOpenAPIDocumentLive` and its three named subtest pass lines in the job log, followed by `dispatch openapi document e2e: PASS in <n>s: TestOpenAPIDocumentLive passed`.
 A failing local run names the failing step and prints the directory that holds its logs.

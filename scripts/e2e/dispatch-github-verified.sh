@@ -17,10 +17,10 @@
 # reports and the summary, and is kept and printed; DISPATCH_GITHUB_VERIFIED_PG_PORT (15091) is
 # the loopback port of the PostgreSQL the Go tests run on.
 #
-# Run it in a container of the CI browser image that .github/workflows/dispatch-browser.yaml pins
-# for its shard job (node, PostgreSQL 18 in /usr/lib/postgresql/18/bin, Playwright's Chromium,
-# weed, jq and wget), as a user other than root, with go and the Bun that .bun-version pins on
-# PATH and the network to reach GitHub and the Go and npm registries. The file store binds 15092
+# Run as a non-root user in a browser environment pinned by digest, with Node, PostgreSQL 18
+# in /usr/lib/postgresql/18/bin, Playwright Chromium, weed, jq and wget. Put Go and the Bun
+# that .bun-version pins on PATH. The proof reaches GitHub and the Go and npm registries.
+# The file store binds 15092
 # to 15099 (S3 and its gRPC port, then the master's, the filer's and the volume server's), which
 # must be free. Neither PostgreSQL nor `weed server` can serve on a socket the run holds or report
 # a port 0 bind, so these ports are fixed, held by no other proof, and checked below the machine's
@@ -712,7 +712,7 @@ static_binaries() {
 }
 
 # read_connections reads the connections each stack's PostgreSQL must allow, as
-# .github/scripts/dispatch-browser-built-inputs.sh reads them from the `connections` program, and
+# packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh reads them from the `connections` program, and
 # hands them to the harness as DISPATCH_E2E_PG_CONNECTIONS.
 read_connections() {
   set -euo pipefail

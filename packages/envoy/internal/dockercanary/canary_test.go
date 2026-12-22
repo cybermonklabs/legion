@@ -27,7 +27,7 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
-// The image the target loads, and one no target loads: both are rows of .github/ci-images.yaml,
+// The image the target loads, and one no target loads: both are rows of the pinned image declarations,
 // so the second is a reference the registry would serve, and only the closed daemon stops it. The
 // BUILD file names both, so no test reads an image name of its own.
 const (
@@ -36,7 +36,7 @@ const (
 )
 
 // closedCgroup names the cgroup whose only route out is loopback, which with-tools.sh joins
-// before the test (.github/actions/setup-bazel/test-docker.sh). Outside CI a developer's Docker
+// before the test (bazel/tools/test-docker.sh). Outside CI a developer's Docker
 // has none, and the two tests of the closed network say so rather than fail.
 const closedCgroup = "LEGION_TEST_NET_CGROUP"
 
@@ -243,7 +243,7 @@ func TestAContainerReachesNothingOutside(t *testing.T) {
 // A container on the runner's own network sends from the runner's network namespace, where only
 // the cgroup its processes run in tells the rules what it is. The test daemon puts every container
 // in a cgroup of its own that the rules close as they close the test's
-// (.github/actions/setup-bazel/test-docker.sh), so such a container reaches the test's own
+// (bazel/tools/test-docker.sh), so such a container reaches the test's own
 // loopback listener, as the test does, and nothing the test cannot.
 func TestAHostNetworkContainerReachesNothingOutside(t *testing.T) {
 	closed(t)

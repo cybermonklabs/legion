@@ -4,14 +4,12 @@ Stage 1 of the prepush strace control: feasibility only, and it counts nothing.
 
 ```sh
 bash scripts/e2e/prepush-strace-experiment.sh     # → "prepush strace experiment: PASS in <n>s: the arms are distinguished: ... (evidence: <dir>)", exit 0
-gh workflow run e2e.yaml --ref <branch> -f script=prepush-strace-experiment     # the same, on a GitHub-hosted runner, at the branch's head
 ```
 
-The leak guard's push tests record every program a push starts with a pinned strace 6.8 that carries upstream's `next_event` correction, which `.github/actions/install-strace/install.sh` builds and `LEGION_PREPUSH_STRACE` names.
+The leak guard's push tests record every program a push starts with a pinned strace 6.8 that carries upstream's `next_event` correction, which `bazel/tools/prepush-strace/install.sh` builds and `LEGION_PREPUSH_STRACE` names.
 This proof asks whether a native control can tell that recorder from the same build without the correction, on the real consumer, before any counted run.
-It needs native `ptrace` and seccomp user notification, which a Legion issue pod's gVisor kernel lacks, so it runs on a GitHub-hosted `ubuntu-24.04` runner.
-`.github/e2e-scripts.json` lists it as a hosted proof with `dispatch_only: true`: it proves the recorder's recipe, so the author of a change to `.github/actions/install-strace/` starts it at that change's branch, and no other change needs its two strace builds and its push runs.
-Its 45-minute limit is a first-run ceiling, not a measurement.
+Run on a Linux host with native `ptrace` and seccomp user notification, which a Legion issue pod lacks.
+Use the checkout that holds the recorder recipe under test.
 
 The two arms differ in the inner recorder alone.
 The corrected recorder is the checkout's `install.sh` build.

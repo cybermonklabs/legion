@@ -1,2 +1,0 @@
-exit 0
-invocation	playwright test	.github/workflows/w.yaml#e2e / step 1	packages/dispatch		bunx playwright test --config e2e/playwright.config.ts --project=step	1 spec files, config packages/dispatch/e2e/playwright.config.ts	a step of .github/workflows/w.yaml

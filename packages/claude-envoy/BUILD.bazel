@@ -21,10 +21,9 @@ _BUILD_SOURCES = _PACKAGE + [
     "//skills:tree",
 ]
 
-# What scripts/verify-build.sh and tests/build-inputs.test.ts read beside them:
-# .github/scripts/release-push.sh, whose check-built verify-build.sh runs.
+# verify-build.sh uses release-push.sh to check the built archive.
 _BUILD_DATA = _BUILD_SOURCES + [
-    "//.github/scripts:reads_claude_envoy_build",
+    "//:.github/scripts/release-push.sh",
 ]
 
 # The root files the tests read: tests/envoy-channel-server.test.ts imports both marketplace
@@ -43,12 +42,20 @@ _ROOT_FILES = [
 # and pack hold it.
 _PACKS = ["//:bun_install_inputs"]
 
+_RELEASE_SCRIPTS = [
+    "//:.github/scripts/check-private-names.sh",
+    "//:.github/scripts/release-claude-envoy-check-packed.sh",
+    "//:.github/scripts/release-claude-envoy-manifest-repository.sh",
+    "//:.github/scripts/release-claude-envoy-version.sh",
+    "//:.github/scripts/release-codex-envoy-check-packed.sh",
+    "//:.github/scripts/repo-paths.sh",
+]
+
 # What the tests read beside the build's inputs: the release scripts they copy into roots of their
 # own and run (with scripts/daemon-contract.sh beside them), the root files above, the test helpers
 # of envoy-client and pi-shared, and contracts' fixtures.
-_TEST_DATA = _BUILD_DATA + _ROOT_FILES + [
-    "//.github/actions/private-names-packed-plugin:all_files",
-    "//.github/scripts:reads_claude_envoy",
+_TEST_DATA = _BUILD_DATA + _ROOT_FILES + _RELEASE_SCRIPTS + [
+    "//:.github/actions/private-names-packed-plugin/action.yml",
     "//packages/contracts:reads_claude_envoy",
     "//packages/envoy-client:test_support",
     "//packages/pi-shared:test_support",
@@ -84,11 +91,7 @@ bun_output(
 
 # Job test-arm64: `bun run lint --diagnostic-level=warn --max-diagnostics=none`, with this package's
 # biome.json named on the command line (--config-path). That file is self-contained (`"root":
-# false`, no `extends`); unnamed, Biome would check the copy under the root biome.json, whose
-# formatting differs (the root's `"semicolons": "always"`, this file's `"asNeeded"`): named, it is
-# the one configuration Biome reads, so the root biome.json and .gitignore are no input of this
-# target. An override of it names the sleep rule's plugin (.github/biome/no-test-sleep.grit), which
-# Biome must read to run under it, so the plugin is.
+# false`, no `extends`); without that option Biome would use the root's different formatting.
 bun_script_test(
     name = "lint",
     bun_args = [
@@ -96,7 +99,7 @@ bun_script_test(
         "--max-diagnostics=none",
         "--config-path=biome.json",
     ],
-    data = _PACKAGE + ["//:biome_sleep_plugin"],
+    data = _PACKAGE,
 )
 
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
@@ -249,8 +252,7 @@ bun_test(
 
 # Job test-arm64: the release's two packs, the Claude Code plugin and the Codex plugin
 # (tests/pack-check.sh), after the build they pack (_BUILT): both tarballs go to the target's
-# undeclared outputs, which the leg keeps in its bazel-bep artifact
-# (.github/scripts/leg-evidence.sh).
+# undeclared outputs.
 bun_script_test(
     name = "pack",
     before = _BUILT,
@@ -258,10 +260,9 @@ bun_script_test(
         "bash",
         "tests/pack-check.sh",
     ],
-    data = _BUILD_SOURCES + _ROOT_FILES + _PACKS + [
+    data = _BUILD_SOURCES + _ROOT_FILES + _PACKS + _RELEASE_SCRIPTS + [
         ":built",
-        "//.github/actions/private-names-packed-plugin:all_files",
-        "//.github/scripts:reads_claude_envoy",
+        "//:.github/actions/private-names-packed-plugin/action.yml",
         "//scripts:daemon-contract.sh",
     ],
     env = _BUILT_ENV,
@@ -270,9 +271,7 @@ bun_script_test(
 # Job test-arm64: `bun run test:stall` (whose --timeout is the suite's one guard) on
 # tests/envoy-channel-stall.test.ts, which runs bin/envoy-channel.ts against the Envoy stack. The
 # stack starts the natsd, fixturebuckets and listener of //packages/envoy:envoy_stack_binaries,
-# which the target holds in its data: the test-arm64 leg builds the bundle once before any test and
-# names its copy in LEGION_ENVOY_STACK_BIN, which the target inherits (.github/scripts/ci-leg.sh
-# prepare), so it runs no host go; it reads the bundle nowhere in its own copy of the tree, so the
+# The target holds the compiled stack bundle as data and does not build it with host Go.
 # runner copies none of its binaries there: the BUN_RUNNER_RUNFILE_ONLY_ entry names the bundle's
 # runfile, which bazel/bun/runner.sh then leaves out of $TEST_TMPDIR/ws, and the bundle stays in
 # the data for the test's key. It runs outside the sandbox, as the session-stall suites of
@@ -374,15 +373,14 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# The package's changelog configuration and the fragments it has not released, for the check that
-# renders each fragment (//.github/scripts:release_push_fold_check).
+# The package's unreleased changelog fragments and their configuration.
 filegroup(
     name = "changelog",
     srcs = [".changie.yaml"] + glob(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).

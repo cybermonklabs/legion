@@ -35,18 +35,6 @@ exports_files(
     ],
 )
 
-# The module of each Go tool under pinned/ that a script, a test or an image builds from that
-# module's own go.mod and go.sum (each go.mod names what builds it), for the targets that do.
-# keep
-filegroup(
-    name = "pinned_golangci_lint",
-    srcs = [
-        "pinned/golangci-lint/go.mod",
-        "pinned/golangci-lint/go.sum",
-    ],
-    visibility = ["//.github/scripts:__pkg__"],
-)
-
 # go-licenses' also for @go_module_proxy_go_licenses (MODULE.bazel), the declared tree of the
 # modules it links, which //packages/envoy:merge_window_image's build reads in place of a module
 # proxy.
@@ -58,7 +46,6 @@ filegroup(
         "pinned/go-licenses/go.sum",
     ],
     visibility = [
-        "//.github/scripts:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
         "@go_module_proxy_go_licenses//:__pkg__",
@@ -85,39 +72,6 @@ filegroup(
     visibility = ["//packages/envoy/infra/gcp:__pkg__"],
 )
 
-# The captured runs, shapes and GitHub answers under bazelci/testdata that the tests of
-# //tools/bazelci's packages read beside their own directory (`../testdata` or
-# `../../testdata`), each named in the data of that test. The glob leaves out capture-ws and
-# capture-ext, the two workspaces tools/bazelci/cmd/bazel-capture copies and runs Bazel in to
-# write those fixtures: .bazelrc's --deleted_packages makes their files plain files of this
-# package, and no test reads them.
-# keep
-filegroup(
-    name = "bazelci_testdata",
-    srcs = glob(
-        ["bazelci/testdata/**"],
-        exclude = [
-            "bazelci/testdata/capture-ext/**",
-            "bazelci/testdata/capture-ws/**",
-        ],
-    ),
-    visibility = ["//tools/bazelci:__subpackages__"],
-)
-
-# keep
-filegroup(
-    name = "bazelci_testdata_leg",
-    srcs = glob([
-        "bazelci/testdata/bazel/cold/bep.json",
-        "bazelci/testdata/bazel/cold/testlogs/**",
-        "bazelci/testdata/bazel/failure/bep.json",
-        "bazelci/testdata/bazel/flaky/bep.json",
-        "bazelci/testdata/bazel/flaky/testlogs/**",
-        "bazelci/testdata/uploads/build/results/bep.json",
-    ]),
-    visibility = ["//.github/scripts:__pkg__"],
-)
-
 # The module's Go files for gofmt: every *.go file of :tree, test files and testdata among them,
 # the files gofmt -l reads (bazel/tree_files.bzl), so an edit to any other file of the module
 # leaves the check cached. The check that every TestMain runs its tests through testwait.Run
@@ -130,14 +84,11 @@ tree_files(
     visibility = ["//packages/envoy/testwait:__pkg__"],
 )
 
-# Job test-arm64: the gofmt check of this module, which no other target formats:
-# gofmt -l tools, failing when it lists a file (.github/scripts/gofmt-check.sh). In the sandbox,
-# over the module's Go files in its runfiles (:gofmt_files), with the gofmt on PATH; //:go_work
-# holds go.work's Go version, which is that gofmt's.
+# Check every Go file in this module without reading the host checkout.
 # keep
 harness_test(
     name = "gofmt",
-    src = "//.github/scripts:gofmt-check.sh",
+    src = "//bazel/sh:gofmt-check.sh",
     args = ["tools"],
     data = [
         ":gofmt_files",

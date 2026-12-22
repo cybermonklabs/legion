@@ -205,7 +205,7 @@ Compose's own resolution, and only through `docker compose config --format json`
 counts as Compose gives it to the container, quotes, `${...}` and an `export` prefix included; they
 run on Compose 2.12.2, the oldest release their tests run (`autodeploy_test.sh` and
 `up-dispatch_test.sh` take that release's binary by digest out of this repository's copy of the
-`docker:20.10.20-cli` image, a row of `.github/ci-images.yaml`), and later ones, where
+`docker:20.10.20-cli` image), and later ones, where
 `config --environment`, which they do not use, needs 2.28. A configuration Compose refuses is
 refused with no text of Compose's, which can quote a setting's value: the log names a required
 variable missing a value, or else gives Compose's exit status and the `docker compose config`

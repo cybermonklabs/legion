@@ -10,9 +10,8 @@ load(":rig_binaries_test.bzl", "rig_binaries_guard_test")
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
-# The current checkout's three label executables; historical labels compile their own trees. The
-# executables are inputs of the skill-scenario rig, not tests to run: CI's selection leaves out
-# every test a rig_binaries collector holds (.github/scripts/ci-targets/targets.py).
+# The current checkout's executables are inputs of the skill-scenario rig, not tests to run.
+# Historical labels build the corresponding historical trees.
 rig_binaries(
     name = "rig_test_binaries",
     testonly = True,
@@ -42,7 +41,7 @@ rig_binaries_guard_test(name = "rig_binaries_guard_test")
 # naming the one it cannot set: LEGION_REVISION, the checkout's HEAD, and LEGION_CONTRACT_ORDER,
 # the contract entries' merge order, which scripts/daemon-contract-order.sh reads from git history
 # (an input no file holds). In a CI leg, the step "Fetch HEAD's and main's history, without their
-# files" fetches HEAD's whole history and .github/scripts/ci-leg.sh points origin/main at the change
+# files" fetches HEAD's whole history and the former CI leg runner points origin/main at the change
 # base, before any test runs. The wrapper also sets the two plugin
 # versions, PI_LEGION_VERSION and PI_ENVOY_VERSION, each to the value the target inherits from the
 # run, which a person sets only to reproduce a release's build, else to the empty string, as
@@ -85,7 +84,27 @@ step_test(
         "PI_ENVOY_VERSION",
         ".",
     ],
-    data = [
+    data = [":release_worker_image_inputs"],
+    deadline = 3600,
+    env_inherit = [
+        "HOME",
+        "LEGION_WORKER_TAR_CACHE",
+        "PI_ENVOY_VERSION",
+        "PI_LEGION_VERSION",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "resources:memory:1200",
+        "x86_64",
+    ],
+    deps = [":worker_image_build"],
+)
+
+# keep
+filegroup(
+    name = "release_worker_image_inputs",
+    srcs = [
         "docker/worker.Dockerfile",
         # packages/daemon, its docker/ directory among it.
         ":context_tree",
@@ -130,20 +149,7 @@ step_test(
         "//tools/moves/internal/tsbridge:context_files",
         "//tools/moves/internal/vcs:context_files",
     ],
-    deadline = 3600,
-    env_inherit = [
-        "HOME",
-        "LEGION_WORKER_TAR_CACHE",
-        "PI_ENVOY_VERSION",
-        "PI_LEGION_VERSION",
-    ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "resources:memory:1200",
-        "x86_64",
-    ],
-    deps = [":worker_image_build"],
+    visibility = ["//:__pkg__"],
 )
 
 # The wrapper of //packages/daemon:worker_image, which sets the Dockerfile's four build arguments
@@ -263,13 +269,13 @@ tree_files(
 )
 
 # Job test-arm64: the gofmt check of this module: gofmt -l packages/daemon,
-# failing when it lists a file (.github/scripts/gofmt-check.sh). In the sandbox, over the module's
+# failing when it lists a file (bazel/sh/gofmt-check.sh). In the sandbox, over the module's
 # Go files in its runfiles (:gofmt_files), with the gofmt on PATH; //:go_work holds go.work's Go
 # version, which is that gofmt's.
 # keep
 harness_test(
     name = "gofmt",
-    src = "//.github/scripts:gofmt-check.sh",
+    src = "//bazel/sh:gofmt-check.sh",
     args = ["packages/daemon"],
     data = [
         ":gofmt_files",
@@ -285,7 +291,7 @@ exports_files(
         "docker/azure-cli/requirements.in",
         "docker/azure-cli/requirements.txt",
     ],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -300,16 +306,13 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test, and a file of CI's
-# reach that .github/scripts/check-ci-images.sh reads image references out of, for that check's
-# package mode and its tests (//.github/scripts, families/images.bzl).
+# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [
         "docker/worker.Dockerfile",
     ],
     visibility = [
-        "//.github/scripts:__pkg__",
         "//packages/daemon/internal/ghroute:__pkg__",
         "//packages/daemon/internal/launcher:__pkg__",
         "//packages/daemon/internal/podsafety:__pkg__",
@@ -406,7 +409,6 @@ exports_files(
     ["go.mod"],
     visibility = [
         "//:__pkg__",
-        "//.github/scripts:__pkg__",
         "//scripts:__pkg__",
     ],
 )
@@ -420,24 +422,18 @@ exports_files(
     ],
 )
 
-# The daemon's legion as source (bazel/go:srcs.bzl), for the targets that build it with a go
-# command rather than run a binary Bazel built, so their runs compile none of it as Bazel actions:
-# the legion release path check (//.github/scripts:check_legion_release_paths), which lists
-# legion's packages for every release target, so these sources must be all of what legion builds
-# from; and textcheck's go list test, which type-checks its packages. `visibility` names their
-# packages.
+# The Go source closure of legion, which textcheck's go list test reads to type-check its packages.
 # keep
 go_srcs(
     name = "legion_go_srcs",
     visibility = [
-        "//.github/scripts:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
     ],
     deps = ["//packages/daemon/cmd/legion"],
 )
 
 # The module's changelog configuration and the fragments it has not released, for the check that
-# renders each fragment (//.github/scripts:release_push_fold_check).
+# renders each fragment (the changelog fragment check).
 # keep
 filegroup(
     name = "changelog",
@@ -445,7 +441,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # The daemon packages packages/pi-legion/scripts/skill-scenarios/daemon-pane.go imports, which

@@ -31,7 +31,7 @@ package main
 // where custom-gcl is what `golangci-lint custom -v --destination <dir>` built, over its
 // .custom-gcl.yml, in a checkout of cybermonklabs/legion at
 // bff7e8e4c6e1d78b4d97dd589098572fe5058f27: prove takes a custom build of GolangciVersion as well
-// as the stock build, which //.github/scripts:dispatch_boundary passes by --golangci-lint.
+// as the stock build, which the Dispatch module boundary check passes by --golangci-lint.
 //
 // The three golist files were captured by go1.27.3 linux/amd64 outside that image, with
 // GOTOOLCHAIN=local GOFLAGS= GOWORK=off, over the same module made again from this description.

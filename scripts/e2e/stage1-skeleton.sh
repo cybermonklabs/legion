@@ -170,8 +170,7 @@ readyz_200() {
 }
 # shellcheck source-path=SCRIPTDIR source=lib/rig.sh
 . "$root/scripts/e2e/lib/rig.sh"
-# The hosted proof also invokes this script directly from a checkout. Its tmux must not be a mise
-# shim: the daemon's isolated HOME has no trust record for the operator's mise config.
+# A direct run must resolve a mise shim before the daemon starts with its isolated HOME.
 host_legion() {
   cd "$root/packages/daemon"
   local first_tmux mise_bin

@@ -72,7 +72,7 @@ var runtimeControls = map[string]runtimeControl{
 	"inactive-late-completion": {"inactive", "", "server", []runtimeMutation{{runtimeBot + "bot.go", "inserted, err := b.Store.RecordGroup(ctx, group)", "inserted, err := b.Store.RecordGroup(ctx, group)\n\tif err == nil && inserted && len(group.Members) == 3 { time.Sleep(3 * time.Second); slog.Info(\"runtime inactive bot step completed\"); <-ctx.Done() }"}}},
 	// The workflow at the head stops naming the bot's branches in its push trigger: GitHub starts no
 	// run on the bot's push, so the stand-in must start none either.
-	"workflow-drops-push-trigger": {"push-ci", "success", "workflow", []runtimeMutation{{".github/workflows/ci.yaml", "    branches: ['automation/merge-bot/**']", "    branches: ['automation/merge-bot-renamed/**']"}}},
+	"workflow-drops-push-trigger": {"push-ci", "success", "workflow", []runtimeMutation{{".github/workflows/ci.yaml", "      - 'automation/merge-bot/**'", "      - 'automation/merge-bot-renamed/**'"}}},
 	// A bot that stages in print mode sends the seeded intended push through the staging worker.
 	"inactive-print-stager": {"inactive", "", "server", []runtimeMutation{
 		{runtimeBot + "bot.go", "if (mode == ModeStage || finishesLanding(mode)) && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep(", "if (mode == ModeStage || finishesLanding(mode) || mode == ModePrint) && b.Stagings != nil {\n\t\t\tclaimed, err := b.Stagings.ClaimStagingStep("},
@@ -82,7 +82,7 @@ var runtimeControls = map[string]runtimeControl{
 	// ci.yaml's push trigger names one level under automation/merge-bot/, which GitHub's * matches
 	// with no /: the bot's two-level staging ref starts no run, and the staging ends cancelled thrice
 	// with no run bound.
-	"push-trigger-one-level": {"refs", "", "workflow", []runtimeMutation{{".github/workflows/ci.yaml", "    branches: ['automation/merge-bot/**']", "    branches: ['automation/merge-bot/*']"}}},
+	"push-trigger-one-level": {"refs", "", "workflow", []runtimeMutation{{".github/workflows/ci.yaml", "      - 'automation/merge-bot/**'", "      - 'automation/merge-bot/*'"}}},
 	// The gate's read at a head lists every head's check runs at GitHub, as a route's read does.
 	"results-lists-github": {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/api/gate_results.go", "&ciSnapshotEvidence{repo: repo, checks: checks}", "nil"}}},
 	// The gate reads a check run the window's view holds failed as one that passed.

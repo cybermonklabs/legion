@@ -33,9 +33,6 @@ import {
 } from "./list";
 
 const ROOT = join(import.meta.dir, "..", "..", "..");
-// Where a change base older than LIST keeps the list. The change-base repository reads both paths,
-// and the list at the base is the one at LIST, or, where the base holds none there, at OLD_LIST.
-const OLD_LIST = ".github/biome/bun-sleep-allowlist.json";
 const CATEGORIES = ["outside-process-or-server", "timing-as-subject"];
 // The category of a PENDING entry, and of no other.
 const PENDING_CATEGORY = "converted-by-pull-request";
@@ -170,10 +167,10 @@ function changeBase(): Base {
     throw new Unreadable(`the change-base repository's state file ${path} is missing`);
   }
   const dir = dirname(path);
-  const read = readFileSync(join(dir, "paths"), "utf8").trim().split("\n").join(" ");
-  if (read !== `${LIST} ${OLD_LIST}`) {
+  const read = readFileSync(join(dir, "paths"), "utf8").trim();
+  if (read !== LIST) {
     throw new Unreadable(
-      `the change-base repository reads ${read} at the base, and this check reads ${LIST} and then ${OLD_LIST}: name those paths in MODULE.bazel's sleep_rule_base`
+      `the change-base repository reads ${read} at the base, but this check reads ${LIST}: set the same path in MODULE.bazel's sleep_rule_base`
     );
   }
   return { state: readFileSync(path, "utf8").trim(), dir };
@@ -182,8 +179,7 @@ function changeBase(): Base {
 /** Each key of the list that the list at the change base lacks; returns what the list was compared
  *  with, by the change base's state. checkEntries holds every key to the fixed boundary on every
  *  run, so under none, and under unset where LEGION_BASE_REQUIRED is not 1, the boundary is the
- *  only limit, and the run proves no shrink-only result. A base that holds the list neither at
- *  LIST nor at OLD_LIST cannot be read: it has no list to shrink from. */
+ *  only limit, and the run proves no shrink-only result. A base without the list is unreadable. */
 function checkBase(entries: Json): string {
   const base = changeBase();
   switch (base.state) {
@@ -197,20 +193,18 @@ function checkBase(entries: Json): string {
       }
       return `bound by ${BOUNDARY} alone, with no base (the change base's state is unset: no LEGION_BASE_SHA), so this run proves no shrink-only result`;
     case "base": {
-      const path = [LIST, OLD_LIST].find((each) => existsSync(join(base.dir, "files", each)));
-      if (path === undefined) {
-        throw new Unreadable(
-          `the change base (LEGION_BASE_SHA) holds neither ${LIST} nor ${OLD_LIST}, so the list has no base to shrink from`
-        );
+      const path = join(base.dir, "files", LIST);
+      if (!existsSync(path)) {
+        throw new Unreadable(`the change base (LEGION_BASE_SHA) does not hold ${LIST}, so the list has no base to shrink from`);
       }
-      const at = `the change base's ${path}`;
-      const before = readList(readFileSync(join(base.dir, "files", path), "utf8"), at);
+      const at = `the change base's ${LIST}`;
+      const before = readList(readFileSync(path, "utf8"), at);
       for (const key of Object.keys(entries)) {
         if (!Object.hasOwn(before, key)) {
           problem(LIST, `${key}: not on the list at ${at}; the list only gets shorter`);
         }
       }
-      return `compared with ${BOUNDARY} and with the list at the change base (state base), read from ${path}`;
+      return `compared with ${BOUNDARY} and with the list at the change base (state base), read from ${LIST}`;
     }
     default:
       throw new Unreadable(

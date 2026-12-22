@@ -34,7 +34,7 @@ daemon_go_results() {
 # Where <config> names a `nats_server` copy and this machine is x86_64, it is that copy: the binary
 # the client took out of the pinned release tarball and keeps in the build bucket, held to the
 # SHA-256 the client read, so the Job fetches nothing through the cluster's NAT.
-# Otherwise it runs the .github/scripts/fetch-ci-tool.sh beside this file: it reads the
+# Otherwise it runs the scripts/fetch-ci-tool.sh beside this file: it reads the
 # nats-server row of .github/ci-tools.yaml (nats-server-aarch64 on arm64; CI_TOOLS_MANIFEST where
 # set), fetches the release tarball from its primary under the row's max_time, falls back to its
 # second source, refuses a tarball of another digest, and takes the binary out of it.
@@ -56,7 +56,7 @@ daemon_go_nats_server() {
     echo "nats-server: the copy at $(jq -r '.object' <<<"$copy")"
     return 0
   fi
-  fetch=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/.github/scripts/fetch-ci-tool.sh
+  fetch=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/fetch-ci-tool.sh
   if ! said=$("$fetch" nats-server "$dir/nats-server" 2>&1); then
     printf '%s\n' "$said" >&2
     echo "the nats-server .github/ci-tools.yaml pins could not be fetched (above)" >&2
@@ -66,12 +66,10 @@ daemon_go_nats_server() {
 }
 
 # daemon_go_postgres <config> <key> <dsn>: holds the database at <dsn> to the settings the config's
-# <key> lists: postgres_settings, the command line every CI Postgres service runs
-# (.github/scripts/postgres-service-settings.sh --command), or postgres_pg_stat_settings, those of
-# //bazel/postgres:server_pg_stat. As that script's read-back holds a CI service, each `show` must
-# print the value the list gives, and the role must be a superuser. It reads the database's locale
-# too, which comes from the image, and sets server, the caller's variable, to what it read, for
-# run.json. A list that names nothing is refused: a read-back of no setting would pass any server.
+# <key> lists: postgres_settings from .github/scripts/postgres-service-settings.sh --command,
+# or postgres_pg_stat_settings, which adds the options of //bazel/postgres:server_pg_stat.
+# Each `show` must print the expected value, and the role must be a superuser. The runner records
+# the settings and locale in run.json. An empty list is refused: it would pass any server.
 # It prints one line of what it read, or an error naming each value that differs and returns 1.
 daemon_go_postgres() {
   local config=$1 key=$2 dsn=$3 setting shown identity rolsuper datcollate datctype datlocprovider problems='' i
@@ -113,9 +111,7 @@ daemon_go_main() {
   local download_cache=${GOMODCACHE:-$scratch/gomod}/cache/download
   local cache_baseline=$scratch/module-downloads-before
   daemon_go_module_downloads "$download_cache" > "$cache_baseline" || cache_baseline=''
-  # The databases are CI's: its Postgres service, at the URL ci.yaml's jobs export, and its pg_stat
-  # server, at the variable //bazel/postgres:server_pg_stat's targets read, both run beside this
-  # container (daemon-go-job.yaml's postgres and postgres-pg-stat containers).
+  # The postgres and postgres-pg-stat sidecars in daemon-go-job.yaml listen on distinct ports.
   local dsn='postgres://postgres:ci@localhost:5432/postgres?sslmode=disable'
   local pg_stat_dsn='postgres://postgres:ci@localhost:5433/postgres?sslmode=disable'
   export DISPATCH_TEST_DATABASE_URL="$dsn" BROKER_TEST_DATABASE_URL="$dsn" LEGION_TEST_PG_DSN="$dsn" LEGION_E2E_PG_DSN="$dsn"

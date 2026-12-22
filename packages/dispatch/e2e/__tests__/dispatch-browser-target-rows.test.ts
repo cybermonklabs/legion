@@ -175,7 +175,7 @@ test("a record's attempts in one leg are one record, not a duplicate", () => {
 
 test("a scheduled run's daily fresh pass of a leg is that leg's run, not a second record", () => {
   withEvidence(complete, (dir) => {
-    // ci-leg.sh's daily step reruns the leg's daily set from nothing and keeps its evidence
+    // the former CI leg runner's daily step reruns the leg's daily set from nothing and keeps its evidence
     // beside the ordinary run's, in the same artifact: fresh/test-results.jsonl and
     // fresh/testlogs/.
     for (const leg of ["bazel-bep-test-browser-1", "bazel-bep-test-browser-2"]) {

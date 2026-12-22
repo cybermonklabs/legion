@@ -30,8 +30,7 @@
  *
  * Every command the group reads is split into the program it starts and that program's
  * arguments by the shell's rules, through the wrappers `exec`, `env`, `timeout`, `nice` and
- * `time` and the script of .github/scripts that runs the command it is given. A run is
- * only the program `bun` with the arguments `run <name>`, or a runner (`bun`, `bash`, `sh`,
+ * `time`. A run is only the program `bun` with the arguments `run <name>`, or a runner (`bun`, `bash`, `sh`,
  * `node` or `python3`) with the item's path as its first argument. The group follows no variable
  * and evaluates one value only: in a shell file it reads, `$(dirname "${BASH_SOURCE[0]}")` at the
  * start of a word, before the file's first `cd`, is the file's own directory, so the word is a
@@ -58,9 +57,6 @@ const GUIDE = /(^|\/)(README|AGENTS)\.md$|(^|\/)docs\/[^/]+\.md$/;
 const SHARED_GUIDE_RULES = /^docs\/testing\/[^/]+\.md$/;
 const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/;
 const CI_SCRIPTS = ".github/scripts/";
-/** The script of .github/scripts that runs a command it is given:
- *  `bun_test_run.py <name> <command> …`. */
-const BUN_TEST_RUN = ".github/scripts/bun_test_run.py";
 const SHELL_SHEBANG = /^#![^\n]*\b(?:ba)?sh\b/;
 const SCRIPT_FILE = /\.[cm]?[jt]sx?$/;
 
@@ -356,10 +352,8 @@ function commandDirs(command: Command, dirs: readonly string[]): string[] {
 }
 
 /** A command's words from the program it starts: past the wrappers, each with its own options,
- *  `NAME=value` words (for `env`) and duration (for `timeout`), and past the two scripts of
- *  .github/scripts that run a command they are given, to where their usage puts the command. */
-function programWords(command: Command, dirs: readonly string[]): Word[] {
-  const here = commandDirs(command, dirs);
+ *  `NAME=value` words (for `env`) and duration (for `timeout`). */
+function programWords(command: Command): Word[] {
   let rest = command.words;
   while (rest.length > 0) {
     const wrapper = rest[0].raw;
@@ -372,9 +366,7 @@ function programWords(command: Command, dirs: readonly string[]): Word[] {
       rest = rest.slice(next);
       continue;
     }
-    const script = namedPaths(rest[0], here);
-    if (script.includes(BUN_TEST_RUN)) rest = rest.slice(2);
-    else return rest;
+    return rest;
   }
   return rest;
 }
@@ -382,12 +374,12 @@ function programWords(command: Command, dirs: readonly string[]): Word[] {
 /** Whether a step's command holds a package script's command: from the same directory, with the
  *  same `NAME=value` words and the same program, then the script's arguments, perhaps followed
  *  by more. */
-function holds(step: Command, script: Command, dirs: readonly string[]): boolean {
-  const stepWords = programWords(step, dirs);
+function holds(step: Command, script: Command): boolean {
+  const stepWords = programWords(step);
   return (
     step.moved === script.moved &&
     script.assigns.every((assign) => step.assigns.includes(assign)) &&
-    programWords(script, dirs).every((word, index) => stepWords[index]?.raw === word.raw)
+    programWords(script).every((word, index) => stepWords[index]?.raw === word.raw)
   );
 }
 
@@ -682,7 +674,7 @@ const group: CensusGroup = {
       dirs: readonly string[],
       starts: readonly string[]
     ): string[] => {
-      const [program, first, name] = programWords(command, dirs);
+      const [program, first, name] = programWords(command);
       if (program === undefined || first === undefined) return [];
       const found = RUNNERS.has(program.raw)
         ? namedPaths(first, commandDirs(command, dirs)).filter((path) => fileItemSet.has(path))
@@ -699,7 +691,7 @@ const group: CensusGroup = {
     /** The shell script under .github/scripts that a command runs: its program, or the first
      *  argument of `bash` or `sh`. */
     const ciScript = (command: Command, dirs: readonly string[]): string | null => {
-      const [program, first] = programWords(command, dirs);
+      const [program, first] = programWords(command);
       const target = program?.raw === "bash" || program?.raw === "sh" ? first : program;
       if (target === undefined) return null;
       const path = namedPaths(target, commandDirs(command, dirs)).find(
@@ -745,7 +737,7 @@ const group: CensusGroup = {
           const held = commands.some((_, start) =>
             own.commands.every((part, offset) => {
               const command = commands[start + offset];
-              return command !== undefined && holds(command, part, dirs);
+              return command !== undefined && holds(command, part);
             })
           );
           if (held) addPlace(item, place);

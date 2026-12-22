@@ -3,7 +3,7 @@
 # Sets nats_image to testnats.HubImage, the constant
 # packages/envoy/internal/testnats/nats.go declares:
 # ghcr.io/cybermonklabs/legion/ci, the copy of the clustered hub's nats:2.15.4-alpine
-# (.github/ci-images.yaml).
+#.
 # The Envoy listener and the Legion daemon refuse a nats-server below the floor
 # packages/envoy/natsversion holds, every 2.10 among them, so a proof on any other image would never
 # bring its stack up; reading the Go tests' own constant keeps the two from drifting. Needs $root,

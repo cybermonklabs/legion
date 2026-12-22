@@ -577,7 +577,7 @@ const kept: Readonly<Record<string, string>> = {
 // conflicting lock, and skipping a table leaves its deleted row versions for the next reset.
 //
 // The block keeps a record of itself, which nothing but the shard record reads back
-// (.github/scripts/dispatch-browser-shard-record.sh). Each phase ends with a line of its own,
+// (packages/dispatch/e2e/tools/dispatch-browser-shard-record.sh). Each phase ends with a line of its own,
 // `reset: <phase> …`, with the phase's time, and the first names how many rows each table it
 // empties held at its start; a login that may not load auto_explain (below) adds one more, `reset:
 // no statement plans: …`. Those lines are raised at LOG, which the server writes to its log (a
@@ -829,7 +829,7 @@ ${rewrites
         -- own finally.
         ${restoreRetiredBuildsBlock}
         -- The reset's last line, one per reset that ended, which
-        -- .github/scripts/dispatch-browser-shard-record.sh reads: it counts the server's own LOG
+        -- packages/dispatch/e2e/tools/dispatch-browser-shard-record.sh reads: it counts the server's own LOG
         -- lines of these words as the resets and orders them by the block's time, so a change of
         -- the words is a change of that script. (This comment does not spell the line the script
         -- matches, so a copy of the block the server writes cannot match it either.)

@@ -37,11 +37,7 @@ It exits 3, UNKNOWN, when the stack never came up or a step every check rests on
 
 ## Where it runs
 
-It runs on a GitHub-hosted runner alone, where `GITHUB_ACTIONS=true` and `RUNNER_ENVIRONMENT=github-hosted`:
-
-```sh
-gh workflow run e2e.yaml --ref <branch> -f script=pod-airlock
-```
+This driver requires a GitHub-hosted runner. The repository does not dispatch it.
 
 For the run, every process on the machine that calls GitHub reaches the stand, under an authority the machine trusts, and the stand-in service keeps the token that process sends.
 A hosted runner is a fresh machine with no credential but the job's, and is thrown away after it.

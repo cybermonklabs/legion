@@ -13,13 +13,11 @@ go_library(
     ],
 )
 
-# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of (its
-# image constant), for that check's package mode and its tests (//.github/scripts,
-# families/images.bzl).
+# Image pin used by the PostgreSQL test helper.
 # keep
 exports_files(
     ["testpg.go"],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 go_test(

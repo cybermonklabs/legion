@@ -12,7 +12,7 @@
   the front refuses a session's registration and then lets it through;
   the controller runs in its own window and holds its role, and a tick reaches its transcript once;
   and the run's teardown read names the rig's processes, of which a killed process group leaves none.
-  Needs an Oh My Pi (`LEGION_OMP_PATH`), `git`, `jj` 0.38 or later and `bun`; no cluster, no container and no tmux, so a Legion pod runs it, on the model gateway or on the stand-in, and `e2e.yaml`'s hosted runner runs it on the stand-in
+  Needs Oh My Pi (`LEGION_OMP_PATH`), `git`, `jj` 0.38 or later and Bun; no cluster, container or tmux.
 
 ```sh
 LEGION_OMP_PATH=/opt/omp/bin/omp \
@@ -21,7 +21,7 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
 ```
 
 The live proof of the rig the daemon's live proofs run on ([`RIG.md`](../../../packages/daemon/internal/daemon/RIG.md)): that each part the rig says it runs is the part that runs, and that the parts work together, one step each, before any proof reads anything through them.
-It runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk`, `tar`, `python3` and `bun` (after `bun install --frozen-lockfile` at the checkout's root) — no Docker, no cluster, no kube context and no tmux, so a Legion pod and `e2e.yaml`'s hosted runner both run it.
+It runs on Linux with `go`, `git`, `jj` 0.38 or later, `awk`, `tar`, `python3` and Bun with the checkout's dependencies.
 In an issue pod it runs from a clone of the head under `$TMPDIR`, never from the shared workspace, whose files the issue's other roles change, and against the pod's own test PostgreSQL, never the database the file `OMP_SESSION_SQL_DSN_FILE` names:
 
 ```sh
@@ -32,14 +32,6 @@ LEGION_TEST_PG_DSN="$LEGION_TEST_PG_DSN" LEGION_OMP_PATH="$LEGION_OMP_PATH" \
 ```
 
 With `LEGION_E2E_MODEL_KEY_FILE` the panes call the model gateway at the pod's own `ANTHROPIC_BASE_URL`, and without it the same command runs every pane on the driver's stand-in.
-The hosted runner runs it on the stand-in, and this starts one run of its row at a branch's head:
-
-```sh
-gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=live-rig-smoke
-```
-
-The nightly run makes it on `main` too, since its row sets no `dispatch_only`.
-Its first hosted run passed in 414 s, in a job of 8 minutes, with both pinned commits fetched from the public repository; in an issue pod, on the stand-in, the driver took 217 s.
 
 Its inputs:
 

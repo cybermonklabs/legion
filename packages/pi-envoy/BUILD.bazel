@@ -175,7 +175,7 @@ bun_script_test(
 # The session-stall suites of this package, and the role takeover smoke below, start the natsd,
 # fixturebuckets and listener of //packages/envoy:envoy_stack_binaries, which each holds in its
 # data: the leg that runs them builds the bundle before any test and names its copy in
-# LEGION_ENVOY_STACK_BIN, which each inherits (.github/scripts/ci-leg.sh prepare), so none runs the
+# LEGION_ENVOY_STACK_BIN, which each inherits (the former CI preparation step), so none runs the
 # host go. None reads the bundle in its own copy of the tree, so the runner copies none of its
 # binaries there: the BUN_RUNNER_RUNFILE_ONLY_ entry names the bundle's runfile, which
 # bazel/bun/runner.sh then leaves out of $TEST_TMPDIR/ws, and the bundle stays in the data for the
@@ -297,14 +297,14 @@ exports_files(
 )
 
 # The package's changelog configuration and the fragments it has not released, for the check that
-# renders each fragment (//.github/scripts:release_push_fold_check).
+# renders each fragment (the changelog fragment check).
 filegroup(
     name = "changelog",
     srcs = [".changie.yaml"] + glob(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).

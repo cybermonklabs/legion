@@ -76,9 +76,9 @@ tool_step_test(
     data = [
         ":fixturelock_test",
         ":model_tools_rows",
-        "//.github/actions/install-model-tools:all_files",
-        "//.github/scripts:ci-tools.sh",
+        "//:.github/scripts/ci-tools.sh",
         "//:go_work",
+        "//:model_installer_inputs",
         "//tests/models:matrix-leg.sh",
         "//tests/models:tree",
         "//tools/models/cmd/models",
@@ -119,9 +119,9 @@ tool_step_test(
     data = [
         ":fixturelock_test",
         ":model_tools_rows",
-        "//.github/actions/install-model-tools:all_files",
-        "//.github/scripts:ci-tools.sh",
+        "//:.github/scripts/ci-tools.sh",
         "//:go_work",
+        "//:model_installer_inputs",
         "//tests/models:tree",
         "//tools/models/cmd/models",
     ],

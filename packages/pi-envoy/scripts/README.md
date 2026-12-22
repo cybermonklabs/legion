@@ -122,7 +122,7 @@ runs it as the Bazel target `//packages/pi-envoy:smoke_role_takeover`, in the `t
 
 It builds natsd, fixturebuckets and the listener from the checkout, or uses those binaries from
 the directory `LEGION_ENVOY_STACK_BIN` names, which in CI the `test-arm64` leg's prepare step
-(`.github/scripts/ci-leg.sh prepare`) builds all three into, once, and sets for the target. It
+(`the former CI preparation step`) builds all three into, once, and sets for the target. It
 provisions the local NATS server with the copied buckets before starting the listener, as
 [`packages/envoy-client/test/envoy-stack.ts`](../../envoy-client/test/envoy-stack.ts) does.
 Real client processes drive the listener on loopback:

@@ -45,8 +45,8 @@ func SetUpDone(t testing.TB) {
 // RunChild runs binary, the test binary that runs t, again, once, as a child of t: with env added
 // to the environment it inherits, -test.run run, -test.v, and -test.timeout guard. The caller names
 // the binary, os.Args[0], in its own _test.go file: so a test binary that starts itself says so in
-// its own test file, where .github/scripts/testcontainers_links.py reads it, and a test binary that
-// only imports this package does not start itself. RunChild returns what the child wrote to stdout
+// its own test file. Importing this package does not start another process.
+// RunChild returns what the child wrote to stdout
 // and to stderr, and the error the child ended with, for t to judge. A child meant to give up takes
 // its give-up at a step of its own once its setup has reported done (SetUpDone), so guard is a hang
 // guard only: what a child whose wait never gives up runs into, never what decides the verdict. A

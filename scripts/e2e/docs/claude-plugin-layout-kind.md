@@ -6,7 +6,6 @@ The driver captures all five launches before judging any of them, then prints an
 The same script and reader run on the head and on a control that reverts only the launch selector.
 
 ```sh
-gh workflow run e2e.yaml -R cybermonklabs/legion --ref <head-branch> -f script=claude-plugin-layout-kind
 bash scripts/e2e/claude-plugin-layout-kind.sh
 ```
 
@@ -203,8 +202,8 @@ The helper functions remain available so the control's e2e binary still builds.
 Record the full diff between that control and the head, then dispatch the same script on each branch.
 
 ```sh
-gh workflow run e2e.yaml -R cybermonklabs/legion --ref <head-branch> -f script=claude-plugin-layout-kind
-gh workflow run e2e.yaml -R cybermonklabs/legion --ref <control-branch> -f script=claude-plugin-layout-kind
+# Run from a checkout at the candidate, then from one with the control applied.
+bash scripts/e2e/claude-plugin-layout-kind.sh
 ```
 
 The head must pass all five launch verdicts.

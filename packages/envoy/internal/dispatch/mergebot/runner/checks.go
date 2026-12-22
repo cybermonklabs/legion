@@ -89,12 +89,9 @@ func owed(id, job, step string, failsGroup bool, runner func(RunnerEvidence) Out
 	return Check{ID: id, Job: job, Step: step, FailsGroup: failsGroup, Runner: runner}
 }
 
-// legChecks are the steps every test leg runs once Bazel is set up, in ci.yaml's order. The build
-// graph that a graph-reading test reads (bazel/staged_graph.bzl) is of the staging's commit, so no
-// image holds it: the runner owes it as it owes each preparation. A host leg (test-arm64,
-// test-x86_64) also runs the test Docker's canary and the Postgres service's two checks before its
-// tests, and its evidence upload continues on error, so a failed upload warns in the step after it
-// and fails no group; test-browser's upload fails its leg.
+// legChecks describes the staged build graph and setup steps in recorded leg-based CI runs.
+// Host legs also run the Docker canary and PostgreSQL checks before the tests.
+// A failed host evidence upload warns; a failed browser evidence upload fails its leg.
 func legChecks(job string, host bool) []Check {
 	checks := []Check{
 		setup(job, "Read whether this leg runs a test that reads the build graph"),

@@ -24,7 +24,7 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 wrapper=$script_dir/test-path.sh
 bash_bin=$(command -v bash)
 
-# The reporter of .github/scripts/test-lib.sh, which only the harnesses of //bazel may hold.
+# The reporter of bazel/sh/test-lib.sh, which only the harnesses of //bazel may hold.
 PASS=0
 FAIL=0
 check() {

@@ -24,9 +24,8 @@ import (
 const failedTargetsSummary = "Writes a test leg's failed-target file (mergebot.FailedTargetsFile) after its verdict failed."
 
 const failedTargetsDescription = failedTargetsSummary + `
-It runs in a test leg of ci.yaml on a merge group, and on the merge bot's staging run, after the
-leg's verdict step (.github/scripts/leg-failed-targets.sh), and its file is the artifact
-bazel-failed-<check run id> that ci-ok (merge-bot-check untouched) and the merge bot read.
+The leg-based CI used this command after a failed test leg. It writes the matching
+bazel-failed-<check run id> artifact that untouched and the merge bot read.
 Evidence: the verdict step's judgment (leg/ordinary/verdict.json, from bazel-cache verdict: each
 target's outcome and native status, and the packages the command deleted), one file of bazel
 query labels for each failed target (its line 1 the label, then the source files and BUILD files
@@ -40,7 +39,7 @@ with a failed status goes in, and only when its files all read; every other targ
 as a reason. A target whose own build failed keeps the verdict's failure class, log line and the
 spawn's exit, and whether its class is infrastructure (every class but the action's own error,
 ownFailureClasses), from which the reader names no member, as from a spawn a signal ended. The
-out-of-memory kill counts the ordinary run recorded (--oom-kills, ci-leg.sh's oom-kills.json) go
+out-of-memory kill counts the ordinary run recorded (--oom-kills, from oom-kills.json) go
 in as oom_kills, null for a count it could not read; a rise in either marks the file.
 The file is compact JSON within the reader's FailedTargetsLimit; past it the targets whose entries
 are largest are left out.
@@ -55,8 +54,7 @@ var globalNames = []string{
 
 var starlarkLabel = regexp.MustCompile(`"(?:@@)?//([^":]*):([^"]+)"`)
 
-// legVerdict mirrors nativeReport in tools/bazelci/cmd/bazel-cache/verdict.go, which envoy cannot
-// import: the tools module depends on envoy.
+// legVerdict is the subset of the recorded native verdict that this reader uses.
 type legVerdict struct {
 	Outcome  string      `json:"outcome"`
 	Complete bool        `json:"complete"`
@@ -130,7 +128,7 @@ func runFailedTargets(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&in.tools, "tools", "", "the bazel query file of the tools ci.yaml executes")
 	fs.StringVar(&in.executed, "executed", "", "ci.yaml's executed files (ci-executed.json)")
 	fs.StringVar(&in.rules, "rules", "", "the failed targets' own rules (bazel query --output=streamed_jsonproto), for their tags and local attribute")
-	fs.StringVar(&in.oomKills, "oom-kills", "", "the out-of-memory kill counts before and after the ordinary run (ci-leg.sh's oom-kills.json)")
+	fs.StringVar(&in.oomKills, "oom-kills", "", "the out-of-memory kill counts before and after the ordinary run")
 	fs.StringVar(&in.workspace, "workspace", os.Getenv("BUILD_WORKSPACE_DIRECTORY"), "the checkout's root")
 	fs.StringVar(&out, "out", "", "the failed-target file to write")
 	if err := fs.Parse(args); err != nil {
@@ -269,7 +267,7 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 	return file
 }
 
-// oomReading is ci-leg.sh's oom-kills.json: each count of the kernel's out-of-memory kills before
+// oomReading is the kernel's out-of-memory kill counts before
 // and after the ordinary run, the machine's (/proc/vmstat) and the job cgroup's (memory.events),
 // nil where the step could not read it, and control, what the planted kill that shows each count
 // can see one did: `ran`, or `not_run (exit N)` where it could not run and the counts are used as

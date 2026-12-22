@@ -54,7 +54,7 @@ spec:
               resources: {requests: {storage: 40Gi}}
       containers:
       - name: build
-        # The browser image of .github/ci-images.yaml: the image the Dispatch browser suite runs
+        # The browser image of the pinned image declarations: the image the Dispatch browser suite runs
         # in, with PostgreSQL 18 and pgvector. serve-job.yaml runs the same digest.
         image: ghcr.io/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
         env:

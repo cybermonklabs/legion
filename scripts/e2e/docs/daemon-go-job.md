@@ -1,13 +1,11 @@
 # daemon-go-job.sh
 
-Run named Go tests in a Kubernetes build Job when the test needs private inputs, an unpushed commit, a local patch, or the worker image.
-For routine checks of a pushed public commit, [dispatch named Go tests on a GitHub-hosted runner](github-hosted-runner.md#named-go-tests).
-Do not send private bytes to that workflow.
+Run named Go tests in a Kubernetes build Job, including tests that need private inputs, an unpushed commit, a local patch, or the worker image.
 
 The Job starts PostgreSQL 18 and, unless `--no-nats` is set, a NATS server with JetStream.
 CI's Bazel targets with `services = ["postgres"]`, which hold these packages' tests, run on `//bazel/postgres:server`: `bazel/postgres/pg_server.sh` on the Bazel-pinned PostgreSQL 18.7.
-The Job runs `.github/workflows/ci.yaml`'s Postgres service image beside the tests instead, with that server's settings: the command line that `.github/scripts/postgres-service-settings.sh --command` prints, the `en_US.utf8` locale the image makes its database with, and the password verifier at one SCRAM iteration.
-It also has the service's password and a 1 GiB `/dev/shm`.
+The Job runs the PostgreSQL container image pinned in `daemon-go-job.yaml` with settings from `.github/scripts/postgres-service-settings.sh --command`.
+It uses the `en_US.utf8` locale, a one-iteration SCRAM password verifier and a 1 GiB `/dev/shm`.
 Two differences remain:
 
 - The image is PostgreSQL 18.6, not 18.7.
@@ -17,15 +15,15 @@ Two differences remain:
 Before the first step, the Job reads each setting back and checks that the role is a superuser.
 A setting with another value stops the Job before any verdict.
 The Job records the settings and the database's locale in `run.json`.
-The Job exports the database URL that `ci.yaml` exports as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, and `LEGION_E2E_PG_DSN`.
-The Job also runs CI's pg_stat server, `//bazel/postgres:server_pg_stat`: the same settings plus the arguments that target adds in `bazel/postgres/BUILD.bazel`, on port 5433, exported as `DISPATCH_PG_STAT_DATABASE_URL`.
+The Job exports its main database URL as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, and `LEGION_E2E_PG_DSN`.
+The second server adds the settings from `//bazel/postgres:server_pg_stat` in `bazel/postgres/BUILD.bazel` and listens on port 5433. The Job exports its URL as `DISPATCH_PG_STAT_DATABASE_URL`.
 A step runs on the server that CI runs its tests on.
 A test runs on the pg_stat server where a `go_test_part` target of its package's `BUILD.bazel` at the commit sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
 The client splits a step that names tests of both servers into two steps, the pg_stat tests second, and `config.json` marks such a step with `"database": "pg_stat"`.
 The client refuses a step when such a target names no list it can read.
 The Job runs the worker image, whose `/var/run/legion/private` is the root-owned, empty mount point an issue pod binds each role's own private directory over.
 The Job mounts an empty directory of its own there, which its user can write, as a pod does: the leak guard of `legion gh`, of the relay and of the push step copies its check into that directory whenever it is there, and refuses where it cannot write it.
-The runner sets `LEGION_PREPUSH_STRACE`, the strace recorder of the leak guard's push tests, to the build that `.github/actions/install-strace/install.sh` makes, as CI does.
+The runner sets `LEGION_PREPUSH_STRACE`, the strace recorder of the leak guard's push tests, to the build that `bazel/tools/prepush-strace/install.sh` makes, as CI does.
 The worker image has no `make`, so the Job does not build it.
 The bucket keeps one build under `out/builds/prepush-strace/<inputs>/`, where `<inputs>` is the hash that `install.sh --identity` prints on its `inputs=` line; it changes when `install-strace`'s `source.json`, `install.sh` or a patch changes.
 The build depends on those inputs alone, so the path names no project, and the client of every project reads the same build.
@@ -33,7 +31,7 @@ That directory holds the binary as `strace` and the `install-identity.json` that
 The client reads that file, refuses the run when no build of the current inputs is there, copies the binary into the run's input and records its object, generation, SHA-256 and inputs hash as `prepush_strace` in `config.json`.
 A versioned bucket keeps the version that a replace or a delete leaves, and gcloud lists it; the client counts only the live object.
 When gcloud cannot list or read that file, or cannot copy the binary, the client refuses with gcloud's error and says the read or copy failed, not that the build is missing, and prints no rebuild command.
-The client's checkout must hold the same `.github/actions/install-strace` as the tree the Job tests (`--ref` with `--patch`), because the inputs hash is the checkout's; otherwise the client refuses the run.
+The client's checkout must hold the same `bazel/tools/prepush-strace` as the tree the Job tests (`--ref` with `--patch`), because the inputs hash is the checkout's; otherwise the client refuses the run.
 The runner sets the variable only after the copy it fetched matches that SHA-256; on a mismatch it stops before any step.
 `--dry-run` copies no recorder, and its `config.json` has `"prepush_strace": null`.
 When the bucket holds no build of the current inputs, the client's refusal prints the command that builds a recorder and uploads it.
@@ -41,7 +39,7 @@ When that file records other inputs, the refusal prints the same command and say
 Run it on a machine that has `make` and a glibc no newer than the worker image's, such as Ubuntu 24.04:
 
 ```sh
-dir=$(mktemp -d)/prepush-strace && bash .github/actions/install-strace/install.sh "$dir" &&
+dir=$(mktemp -d)/prepush-strace && bash bazel/tools/prepush-strace/install.sh "$dir" &&
   gcloud storage cp --if-generation-match=0 "$dir/bin/strace" "$dir/install-identity.json" \
     "gs://<bucket>/out/builds/prepush-strace/<inputs>/"
 ```
@@ -64,7 +62,7 @@ The directory is relative to the repository root.
 The Job reads its staged inputs from the build bucket.
 A test that reads a file of another commit can still fetch it from GitHub.
 A module not in the cache can come from the module proxy.
-A node that is not x86_64 fetches nats-server with `.github/scripts/fetch-ci-tool.sh`.
+A node that is not x86_64 fetches nats-server with `scripts/fetch-ci-tool.sh`.
 Its checkout (`lib/daemon-go-job-checkout.sh`) is made from two packs the client puts in the bucket.
 The snapshot pack holds an anchor commit of main, its whole tree, and the commits and trees of its history without their files; the anchor is the newest first-parent ancestor of the checkout's merge base with `origin/main` committed before the start of the base's six-hour UTC window.
 The bucket keeps one snapshot per anchor under `out/builds/<project>/legion-snapshot/`, and the first client that needs it makes and uploads it.
@@ -81,7 +79,7 @@ If the Job cannot measure the cache misses, it warns and omits both fields.
 The client prints the count and list, or `Go module cache misses: not reported` if it cannot read them.
 Neither a cache miss nor missing cache data changes the verdict.
 The list shows downloads outside the staged cache, not a measurement of network traffic.
-The NATS server is the binary of the release tarball `.github/ci-tools.yaml` pins, which the client fetches with `.github/scripts/fetch-ci-tool.sh` and keeps under `out/builds/<project>/nats-server/<digest>/`.
+The NATS server is the binary of the release tarball `.github/ci-tools.yaml` pins, which the client fetches with `scripts/fetch-ci-tool.sh` and keeps under `out/builds/<project>/nats-server/<digest>/`.
 The client runs on x86_64 Linux, as the build nodes do, and needs `go`, and, unless `--no-nats` is set, PyYAML for `python3`, with which `.github/scripts/ci-tools.sh` reads the nats-server row.
 Each copy the bucket shares records its SHA-256, and the Job checks each copy it fetches against it.
 Many Jobs read the snapshot, the module cache and nats-server, so `lib/daemon-go-job-shared.sh` reads each from the bucket of the Job's own cluster's region, `gs://$BUILD_IO_BUCKET`, which the cluster sets in each build pod, at the object's name followed by `.sha256-<digest>`, so two contents of one name never compete for one copy.

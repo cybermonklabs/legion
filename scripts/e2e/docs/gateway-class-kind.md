@@ -7,12 +7,12 @@
 
 ```sh
 bash scripts/e2e/gateway-class-kind.sh     # → "gateway class kind e2e: PASS in <n>s", exit 0
-gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=gateway-class-kind     # the same, on a GitHub-hosted runner, at the branch's head
 ```
 
 Check `c-kind-mark`: the daemon labels the pod template of its controller's pod, and of each issue pod whose issue its record resolves to P0, `legion.dev/gateway-class: high`, keeps the label in step with the record, and puts it nowhere else.
 Runs on an amd64 (x86_64) Linux host only, with `docker`, `go`, `bun`, `openssl`, `kubectl`, `curl`, `jq`, `zstd`, `diff`, `sha256sum`, `sha512sum` and a tar that supports `--zstd`;
-it installs kind and takes its node image as [`shared-clone-kind.sh`](./shared-clone-kind.md#shared-clone-kindsh) does, and its pods run the worker image of the checkout's own commit, by digest, as `shared-clone-kind.sh`'s do, so `.github/e2e-scripts.json` lists it as a hosted proof, `dispatch_only`, for that script's reason, with `head_worker_image`: before the proof starts, e2e.yaml's `head-worker-image` job waits on a `worker-image.yaml` run dispatched on the branch at that head (dispatching one when none is queued, running or succeeded), which publishes the head's image.
+It installs kind as [`shared-clone-kind.sh`](./shared-clone-kind.md#shared-clone-kindsh) does.
+Before running the proof, make the checkout's worker image available by digest.
 Its cluster is [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s, `legion-gateway-class-<pid>`, deleted on any exit with the Postgres (the CI's pinned pgvector, `max_connections=300`, a database for each driver) and the NATS servers ([`lib/nats-image.sh`](./lib/nats-image.md#libnats-imagesh)'s image, one for each driver) it starts beside it on the kind network.
 
 The driver, `TestTheGatewayClassMarkLive` (`internal/daemon/gateway_class_live_test.go`, `-tags e2e`), boots the whole daemon as `legion start` does (`run`, through the package's `startDaemonLoggingFor`), from the `controller: daemon` `legion.yaml` the daemon's own loader reads (`config.Load`; `internal/daemon/gateway_class_kind_test.go` writes it), with `runtime: kubernetes` on the cluster.

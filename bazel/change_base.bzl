@@ -1,17 +1,11 @@
 """change_base: the files a test compares at the change base, as a repository of their bytes.
 
-The change base is the commit a change lands onto. CI names it in LEGION_BASE_SHA, which
-.github/scripts/ci-leg.sh exports to every Bazel command of a test leg from the targets job's
-base.txt; for a run outside GitHub Actions that has no base, it exports the no-base fact
-CI_COMPARISON_KIND=none in its place. A repository rule sees the whole of Bazel's client
-environment, so a developer names a base the same way, `LEGION_BASE_SHA=<commit> bazel test
-<target>` (or --repo_env=LEGION_BASE_SHA=<commit>), and Bazel fetches the repository again
-whenever either variable changes.
+The CI workflow passes its merge base with --repo_env=LEGION_BASE_SHA=<commit>.
+A caller with no comparison base can explicitly set CI_COMPARISON_KIND=none.
+Bazel fetches the repository again whenever either variable changes.
 
 A change_base repository holds:
-  state      one line: `base`; `none`, the no-base fact; or `unset`, neither variable, as in a
-             local run that names no base or a job that runs no test (the targets job's
-             bazel-diff, the repository-cache fill);
+  state      one line: `base`; `none`, the explicit no-base fact; or `unset`, neither variable.
   paths      the paths it reads, one a line: a file's, or a directory's, which ends in /;
   files/<p>  under `base`, the bytes the base holds at each path p that it holds as a file, and at
              each file below a directory's path, which bazel/change-base.sh reads from the

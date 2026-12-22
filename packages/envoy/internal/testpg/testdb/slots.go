@@ -601,9 +601,7 @@ func openTake(dirFD int, dir string, count, k int) (*take, error) {
 		return nil, fmt.Errorf("testdb: open the gate of the test connection slots: %w", err)
 	}
 	// The binary's name is read from flag.CommandLine, which the flag package names after the
-	// command line's first word, rather than from that word itself: a test helper whose files name
-	// it counts, for .github/scripts/testcontainers_links.py, as starting its own test binary, and
-	// so would forbid testcontainers to every package whose tests import this one.
+	// command line's first word, rather than from the process executable's path.
 	owner := fmt.Sprintf("%d %s\n", os.Getpid(), filepath.Base(flag.CommandLine.Name()))
 	return &take{dirFD: dirFD, dir: dir, count: count, k: k, gate: gate, files: make([]*os.File, count), has: make([]bool, count), owner: []byte(owner)}, nil
 }

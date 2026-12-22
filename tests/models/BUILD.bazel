@@ -21,7 +21,7 @@ ci_tools_excerpt(
 _MANIFEST_READS = [
     ":quint_pin_row",
     ":tree",
-    "//.github/actions/install-model-tools:all_files",
+    "//:model_installer_inputs",
     "//:go_work",
     "//packages/envoy/cmd/dispatch:all_files",
     "//packages/envoy/cmd/listener:all_files",

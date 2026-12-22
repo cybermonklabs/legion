@@ -19,7 +19,7 @@
 #   bash scripts/e2e/role-profile-kind.sh
 # with docker, go, git, bun, openssl, jq, kubectl, curl, zstd, a tar that supports --zstd, sha256sum and
 # sha512sum installed. As shared-clone-kind.sh does, it installs kind v0.33.0 by sha256 and makes
-# the cluster on that release's node image as .github/ci-images.yaml copies it by digest
+# the cluster on that release's node image at its pinned digest
 # (lib/kind-sandbox.sh's kind_sandbox_install_kind), unless LEGION_E2E_KIND names a kind binary,
 # which then makes it on that kind's own default. The
 # worker image is the one ghcr.io/cybermonklabs/legion-worker publishes for the checkout's commit
@@ -53,7 +53,7 @@ transcript_to "$evidence/transcript.log"
 . "$root/scripts/e2e/lib/nats-server.sh"
 
 # The store's image: the pinned Postgres with pgvector the repository's CI tests against, by the
-# digest of .github/ci-images.yaml's copy (Envoy's testpg.Image).
+# digest of the pinned image declarations's copy (Envoy's testpg.Image).
 pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
 # The nats-server the driver starts: the version packages/envoy/go.mod pins and the clustered hub runs.
 nats_version=v2.15.4

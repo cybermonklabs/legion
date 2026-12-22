@@ -59,9 +59,8 @@ func TestPlantedFilesAreTheFindingsAndTheStops(t *testing.T) {
 }
 
 // TestNoStoredPlantedFileIsAShellFile holds that the repository adds no shell file for the plant:
-// no file it keeps under testdata has a .sh name. That each is stored without an execute bit is
-// checked on the checkout, by .github/scripts/check-planted-modes.sh: a remote executor gives every
-// input of this test mode 0555, so the test cannot read the stored mode.
+// no file it keeps under testdata has a .sh name. The test cannot inspect Git's stored execute
+// bit: a remote executor applies its own modes to test inputs.
 func TestNoStoredPlantedFileIsAShellFile(t *testing.T) {
 	n := 0
 	err := filepath.WalkDir("testdata", func(p string, d os.DirEntry, err error) error {

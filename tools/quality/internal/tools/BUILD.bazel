@@ -83,27 +83,3 @@ go_test(
         "//conditions:default": [],
     }),
 )
-
-# The pin the boundary check reads golangci-lint's version from (GolangciVersion),
-# //.github/scripts:dispatch_boundary.
-# keep
-exports_files(
-    [
-        "golangci.go",
-    ],
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
-)
-
-# The quality report's two image constants (ShellCheckImage, SqruffImage), files of CI's reach
-# that .github/scripts/check-ci-images.sh reads image references out of, for that check's package
-# mode and its tests (//.github/scripts, families/images.bzl).
-# keep
-exports_files(
-    [
-        "shellcheck.go",
-        "sqruff.go",
-    ],
-    visibility = ["//.github/scripts:__pkg__"],
-)

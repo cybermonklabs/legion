@@ -29,7 +29,7 @@ case "$state" in
     export CI_COMPARISON_KIND=none
     ;;
   unset)
-    fail "no change base: LEGION_BASE_SHA is unset in Bazel's environment, which the change-base repository reads. CI's test legs export it (.github/scripts/ci-leg.sh); outside CI, run LEGION_BASE_SHA=<commit> bazel test //packages/dispatch:check_clones, or pass --repo_env=LEGION_BASE_SHA=<commit>"
+    fail "LEGION_BASE_SHA is unset; pass --repo_env=LEGION_BASE_SHA=<commit> to bazel test //packages/dispatch:check_clones"
     ;;
   base)
     read_paths=$(< "$base/paths")

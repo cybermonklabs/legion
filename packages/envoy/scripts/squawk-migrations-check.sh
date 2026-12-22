@@ -2,17 +2,14 @@
 # packages/envoy/scripts/squawk-migrations-check.sh
 #
 # The Squawk lint of the migrations a change adds, which //packages/envoy:squawk_migrations runs:
-# BASE=<base> .github/scripts/squawk-migrations.sh, with SQUAWK the Squawk image run through Docker
-# with no network and the checkout mounted read-only at /data. The image is .github/ci-images.yaml's
-# squawk row by digest; the script reads it from that file, so the row is the one source of the
-# digest.
+# BASE=<base> packages/envoy/scripts/squawk-migrations.sh, with SQUAWK the image run through Docker
+# with no network and the checkout mounted read-only at /data. Pin the upstream image by digest.
 #
 # Usage, from anywhere in the checkout: squawk-migrations-check.sh <base>
-#   <base>  the commit the change lands onto (.github/scripts/edited-migrations-base.sh), which
+#   <base>  the commit the change lands onto (bazel/edited-migrations-base.sh), which
 #           //packages/envoy:squawk_migrations passes from LEGION_BASE_SHA.
 #
-# Exits with squawk-migrations.sh's status (0 no added migration or no finding, 1 a finding, 2 it
-# could not run), or 2 when no base is given or .github/ci-images.yaml holds no single squawk row.
+# Exit 2 means no base was given or the check could not run.
 set -euo pipefail
 
 base=${1:-}
@@ -22,10 +19,5 @@ if [[ -z $base ]]; then
 fi
 root=$(git rev-parse --show-toplevel)
 cd "$root"
-digests=$(yq -r '.images[] | select((.upstream // "") | test("^ghcr.io/sbdchd/squawk:")) | .digest' .github/ci-images.yaml)
-if [[ -z $digests || $digests == *$'\n'* ]]; then
-  echo "squawk-migrations-check.sh: .github/ci-images.yaml must hold exactly one ghcr.io/sbdchd/squawk row, and it holds: ${digests:-none}" >&2
-  exit 2
-fi
-image="$(yq -r '.registry' .github/ci-images.yaml)@$digests"
-BASE=$base SQUAWK="docker run --rm --network none -v $root:/data:ro $image" exec .github/scripts/squawk-migrations.sh
+image=ghcr.io/sbdchd/squawk@sha256:5c1fddeee26b652888ab773080539962ee39376a40b427be50109d973d167261
+BASE=$base SQUAWK="docker run --rm --network none -v $root:/data:ro $image" exec packages/envoy/scripts/squawk-migrations.sh

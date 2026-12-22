@@ -7,7 +7,7 @@
 // containerhelper says how a start, a stop and the end of the process's input remove what each
 // start ran. Neither package imports testcontainers, so the test binaries that call the command
 // through Dispatch's event store fixture (internal/dispatch/telemetry/telemetrytest) link none
-// (.github/scripts/testcontainers_links.py); the command gives Run the Starter that runs the
+// of it; the command gives Run the Starter that runs the
 // containers.
 package helper
 

@@ -239,14 +239,12 @@ exports_files(
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
-# .github/scripts/workflow-expressions.test.sh holds the bot's verdict names (ready.go) to ci.yaml's
-# job names, and .github/scripts/ci-route.test.sh holds the setup steps to the steps ci.yaml's push
-# run runs.
+# Inputs used by consumers of the merge bot check declarations.
 # keep
 exports_files(
     [
         "ready.go",
         "staging_recovery.go",
     ],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )

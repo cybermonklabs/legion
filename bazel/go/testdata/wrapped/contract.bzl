@@ -407,8 +407,8 @@ def docker_contract():
         _require([variable for variable in DOCKER_ENV if variable in public["env_inherit"]] == DOCKER_ENV, "%s does not inherit the test Docker's settings, got %r" % (name, public["env_inherit"]))
         _require([tag for tag in tags if tag.startswith(IMAGE_TAG)] == [IMAGE_TAG + str(Label(_DOCKER_IMAGE))], "%s names its images in no image= tag a part can read, got %r" % (name, tags))
         _require(any([str(label).endswith(_DOCKER_IMAGE) for label in public["data"]]), name + " does not hold its image's loader in data")
-        _require(any([str(label).endswith("//.github/actions/setup-bazel:test-docker.sh") for label in public["data"]]), name + " does not hold test-docker.sh in data, so the rules that close its network are in no key of it")
-    _require(not [label for label in native.existing_rule("docker_no_images_part_test")["data"] if str(label).endswith("setup-bazel:test-docker.sh")], "docker_no_images_part_test starts no image, yet holds test-docker.sh")
+        _require(any([str(label).endswith("//bazel/tools:test-docker.sh") for label in public["data"]]), name + " does not hold test-docker.sh in data, so the rules that close its network are in no key of it")
+    _require(not [label for label in native.existing_rule("docker_no_images_part_test")["data"] if str(label).endswith("bazel/tools:test-docker.sh")], "docker_no_images_part_test starts no image, yet holds test-docker.sh")
     no_images = native.existing_rule("docker_no_images_part_test")
     _require(no_images["kind"] == "go_test", "docker_no_images_part_test starts no image, yet is a %s" % no_images["kind"])
     _require(not [tag for tag in no_images["tags"] if tag in [REQUIRES_DOCKER, "requires-network", "external"] or tag.startswith(IMAGE_TAG)], "docker_no_images_part_test kept its base's Docker tags, got %r" % (no_images["tags"],))
@@ -470,7 +470,7 @@ def docker_contract():
         _require(env.get("TESTCONTAINERS_RYUK_DISABLED") == "true", name + " starts Testcontainers' reaper, an image no target loads")
         _require("LEGION_TEST_PG_DSN" in env, name + " lost its Postgres service's URL")
         _require([variable for variable in DOCKER_ENV if variable in service["env_inherit"]] == DOCKER_ENV, "%s does not inherit the test Docker's settings, got %r" % (name, service["env_inherit"]))
-        for held in [_DOCKER_IMAGE, "//.github/actions/setup-bazel:test-docker.sh", "//bazel/tools:with-tools.sh"]:
+        for held in [_DOCKER_IMAGE, "//bazel/tools:test-docker.sh", "//bazel/tools:with-tools.sh"]:
             _require(any([str(label).endswith(held) for label in service["data"]]), "%s does not hold %s in data" % (name, held))
 
     for what, tags, images, env, refused in [

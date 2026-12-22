@@ -144,7 +144,7 @@ run skips-unwrapped "$api_target" GO_TEST_WRAP_TESTV= -- database-skips-check.sh
   "$logs/database-skips-expected.txt" -test.run "^($anchor|$expected)\$"
 judge "$([ "$(code skips-unwrapped)" = 0 ] && said skips-unwrapped 'GO_TEST_WRAP_TESTV is not 1 outside CI' && echo 0 || echo 1)" \
   skips-unwrapped "case 1: without GO_TEST_WRAP_TESTV=1 the check passes outside CI, saying so"
-run skips-elsewhere //tools/bazelci:some_test -- database-skips-check.sh "$logs/database-skips-expected.txt"
+run skips-elsewhere //tools:some_test -- database-skips-check.sh "$logs/database-skips-expected.txt"
 judge "$([ "$(code skips-elsewhere)" = 2 ] && said skips-elsewhere 'is not a target under packages/envoy' && echo 0 || echo 1)" \
   skips-elsewhere "case 1: a target outside packages/envoy cannot be judged"
 

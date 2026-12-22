@@ -47,10 +47,8 @@ const ghKeyedLook = 5 * time.Second
 // send made before it posts a comment again, or answers a dispatch that its outcome is unknown,
 // since a run that posted again on the first list holding nothing would make the comment twice,
 // and a dispatch answered so early would tell the agent of a run its list had yet to show. The
-// 79 s the bound is taken from is the lag this deployment measured on GitHub's list of a
-// workflow's runs after a dispatch (`.github/scripts/dispatch-worker-image.sh`), which is this
-// bound's own object for a dispatch and a borrowed one for a comment, whose list nobody has
-// measured. It bounds how long the relay holds the agent's own gh, which waits for this answer.
+// 79 s the bound is taken from is the observed lag in GitHub's run list after a worker-image
+// dispatch. A comment uses the same bound. It limits how long the relay holds the agent's gh call.
 const ghKeyedLag = 180 * time.Second
 
 // ghKeyedSkew is the margin a look takes against GitHub's own clock: a comment or a run GitHub

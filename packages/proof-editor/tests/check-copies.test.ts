@@ -81,10 +81,8 @@ function copyInto(from: string, to: string): void {
  * A tree of its own, laid out as the repository is, holding what the check reads of the copies
  * `names` (every copy when none are named) and nothing else: the package's manifest of those
  * copies alone, their snapshots, records and copies, the script and the package's manifest, the
- * root `biome.json`, the `.gitignore` its `vcs` block reads, the sleep rule's plugin
- * (`.github/biome/no-test-sleep.grit`) an override of that config names, without which Biome
- * formats nothing, and a `node_modules/.bin/biome` that is the repository's Biome. It holds no
- * `node_modules/.bun` and no upstream tarball.
+ * root `biome.json`, the `.gitignore` its `vcs` block reads, and the repository's Biome binary.
+ * It holds no `node_modules/.bun` and no upstream tarball.
  * Answers the package directory of the tree.
  */
 function stage(names?: readonly string[]): string {
@@ -96,7 +94,7 @@ function stage(names?: readonly string[]): string {
   for (const file of ["package.json", "scripts/check-copies.ts"]) {
     copyInto(join(packageDir, file), join(pkg, file));
   }
-  for (const file of ["biome.json", ".gitignore", ".github/biome/no-test-sleep.grit"]) {
+  for (const file of ["biome.json", ".gitignore"]) {
     copyInto(join(repoRoot, file), join(root, file));
   }
   mkdirSync(join(root, "node_modules", ".bin"), { recursive: true });

@@ -9,8 +9,10 @@ exports_files(
     [
         "checkout.sh",
         "deadline.sh",
+        "gofmt-check.sh",
         "harness.sh",
         "python-unittest.sh",
+        "test-lib.sh",
     ],
     visibility = ["//visibility:public"],
 )

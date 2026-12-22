@@ -1,11 +1,11 @@
 # Squawk's configuration for the migrations of packages/envoy, which
-# .github/scripts/squawk-migrations.sh lints in CI (//packages/envoy:squawk_migrations). Every rule
+# packages/envoy/scripts/squawk-migrations.sh lints in CI (//packages/envoy:squawk_migrations). Every rule
 # Squawk turns on by default stays on unless a line below turns it off with its reason, and no
 # opt-in rule is on.
 # A migration that needs to break a rule says so beside the statement with Squawk's own
 # `-- squawk-ignore <rule>` comment, where the review reads it.
 
-# Production Dispatch runs PostgreSQL 18, and so does CI's test Postgres (.github/ci-images.yaml's
+# Production Dispatch runs PostgreSQL 18, and so does CI's test Postgres (the pinned image declarations's
 # pgvector-textsearch row, PostgreSQL 18.6).
 pg_version = "18.0"
 

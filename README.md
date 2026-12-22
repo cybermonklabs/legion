@@ -155,7 +155,7 @@ From this checkout, it reads `.bazelversion` and downloads the pinned Bazel befo
 
 ```sh
 bun install                                                  # every workspace
-.github/scripts/check-biome-tree.sh                          # what CI's test target //.github/scripts:check_biome_tree runs: `bunx biome check .`, failing on a file too large for Biome to read
+bunx biome check .                                          # lint and format the workspaces
 bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # one package, every warning and error printed, as CI's Biome check prints them
 (cd packages/<package> && bun run typecheck && bun run test) # the root has no tsconfig.json and no test script
 (cd packages/<package> && bun test <file> -t '<test name>')  # one test
@@ -166,7 +166,7 @@ go -C packages/envoy test ./...                              # Envoy, Dispatch's
 go -C packages/daemon test ./internal/api -run '^TestName$'  # one test
 go -C packages/daemon vet -tags e2e ./...                    # the live proofs' drivers, which build only with this tag
 gofmt -l packages/daemon packages/envoy
-go -C packages/envoy run ./cmd/dispatch-modules lint        # the Dispatch boundary lint: check, then golangci-lint (the pinned release, built on each run) with .golangci-boundaries.yml's module rules filled from the notes; CI adds --exact where .github/scripts/dispatch-modules-mode.sh chooses it, and also runs `prove` (.github/scripts/dispatch-boundary.sh)
+go -C packages/envoy run ./cmd/dispatch-modules lint        # check the Dispatch module boundaries
 (cd packages/daemon && go build ./cmd/legion)                # then ./legion <command> --help
 bazel test //packages/daemon/internal/api:api_test           # one Go, Bun, or harness target through Bazel (CI runs `--config=ci` plus any tag/race config)
 bazel run //:gazelle                                         # refresh Go BUILD.bazel files after adding or changing Go files or imports
@@ -186,22 +186,10 @@ vet the packages it touched, such as
 vet and build, such as `go -C packages/daemon test ./...`, `go -C packages/envoy test ./...`,
 `go -C packages/daemon vet -tags e2e ./...` and `go -C packages/daemon build ./...`, and a whole
 Postgres-backed package, such as `bun run test` in `packages/dispatch` with `LEGION_TEST_PG_DSN`
-set, to CI. It names no other whole-package
-`(cd packages/<package> && bun run typecheck && bun run test)`, whose test run is a whole-package
-suite, and no `.github/scripts/check-biome-tree.sh`, which checks the whole tree. It sends those
-heavy runs to the deployment repository's `legion/remote-test/legion-remote-test.sh`, at a pushed
-commit (its guide is beside it). These whole runs leave the
-pod, and CI runs each of them in the merge group or train, before the change merges, and also on
-a pull request whose change reaches it, where its timeout is short or moderate and it is not
-tagged `external`; `pr-title` runs the whole-tree Biome check on each pull request that is not a draft. CI runs the harness lane of
-`packages/dispatch`'s `test` script as `//packages/dispatch:bun_test_harness_cached`, which starts
-its own Postgres (its `postgres_bun` service), so its cases that need a server run there and fail
-without one, as the comment above that target in its `BUILD.bazel` says. A
-role whose change touches those cases runs the affected files by name in `packages/dispatch`, such
-as `bun test e2e/__tests__/psql-session.test.ts e2e/__tests__/harness-stacks.test.ts` with
-`LEGION_TEST_PG_DSN` set. Where the project's deployment instructions
-name another place for a heavy run, or send a compile out of the pod, which takes the typecheck
-and the vet out too, those instructions win.
+set, to a build Job. Run one Bazel target locally or use the deployment's remote test launcher for a whole suite.
+Pull requests build affected targets and run affected small tests. The train and `main` run the complete Bazel suite.
+The Dispatch harness tests run as `//packages/dispatch:bun_test_harness_cached`.
+For a focused local run, invoke the changed test files from `packages/dispatch`, with `LEGION_TEST_PG_DSN` set when they need a database.
 
 In a Legion issue pod, give `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` the value
 of `$LEGION_TEST_PG_DSN`, the pod's own server.
@@ -243,16 +231,15 @@ writes each file's duration into the copy.
 The `//packages/pi-legion:bun_test_plugin` and `//packages/pi-legion:bun_test` targets each add
 `--update-timings` to their `test:main` run over their own test files; each still uses four
 workers and the committed map as input, with no second suite invocation.
-Find those labels in `ordinary/bep.json` across the run's `bazel-bep-*` artifacts (`bazel-bep-<job>-<leg>`).
-Each matching artifact retains its target's map under `ordinary/testlogs/packages/pi-legion/<target>/test.outputs/test-timings.json`, which names that target's files.
-Use the test result's `test.log` URI to locate its testlogs directory if the configuration changes its path; packing can move the labels between legs.
+Find the test labels in the run's `bazel-bep` artifact.
+Run the matching target locally to read its timing map under `test.outputs/test-timings.json`.
 Treat that map as evidence: update only the committed entries that need a refresh, not unrelated
 measurement noise.
 
 Envoy's Go tests start NATS in Docker, and the tests that need a Postgres read its address from the
-environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the pgvector-textsearch row of
-`.github/ci-images.yaml` (PostgreSQL 18.6 with pgvector and `pg_textsearch` 1.5.1 preloaded), started as [docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names)
-shows; a plan test can fail on another major. Under `bazel test`, the daemon's NATS tests take the
+environment (`LEGION_TEST_PG_DSN` for the daemon's).
+Use PostgreSQL 18 with pgvector and `pg_textsearch` preloaded, as described in [Testing with PostgreSQL](docs/testing/the-server-legion_test_pg_dsn-names.md).
+Under `bazel test`, the daemon's NATS tests take the
 nats-servers their target's `nats_jetstream` service (one server) or `nats_jetstream_pool` service
 (eight, for tests that hold servers at once) runs, and the few that test a published release itself
 run containers of it through the image helper. A `go test`
@@ -263,7 +250,7 @@ the pod's) that name it by the same URL take it one test at a time, under any `-
 that share `/tmp`. Give any other binary a server of its own.
 Where the host has `nats-server` 2.15.3 or later installed,
 start it as `nats-server -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`,
-and otherwise, on a Linux host, after `.github/scripts/fetch-ci-tool.sh nats-server "$TMPDIR/nats-server"`
+and otherwise, on a Linux host, after `scripts/fetch-ci-tool.sh nats-server "$TMPDIR/nats-server"`
 (the 2.15.4 release `.github/ci-tools.yaml` pins, a Linux build held to its sha256; it needs `curl` and `python3` with PyYAML),
 as `"$TMPDIR/nats-server" -a 127.0.0.1 -js -p <port> -m <monitor port> -sd "$TMPDIR/nats" &`.
 The fetch refuses any other system: a darwin host installs nats-server 2.15.3 or later itself and starts it as the first command does,
@@ -288,7 +275,7 @@ A change worth a changelog line adds a fragment to each package it changes that
 number, then run, in the package:
 
 ```sh
-"$(git rev-parse --show-toplevel)/.github/scripts/fetch-ci-tool.sh" changie "${TMPDIR:-/tmp}/changie"
+"$(git rev-parse --show-toplevel)/scripts/fetch-ci-tool.sh" changie "${TMPDIR:-/tmp}/changie"
 "${TMPDIR:-/tmp}/changie" new --kind <Added|Changed|Removed|Fixed> --body '<text>' --custom Issue=pr<number>
 ```
 

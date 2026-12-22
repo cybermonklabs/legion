@@ -55,13 +55,13 @@ done
 root=$(cd "$here/../.." && pwd)
 # daemon_go_tools_tar <tar>: the Job's tools.tar: the checkout that makes REF's tree, the runner,
 # the port reporter it sources, and the nats-server fetch it runs beside itself. The Job checks out
-# REF, which may predate .github/scripts/fetch-ci-tool.sh, so the runner never takes the fetch from
+# REF, which may predate scripts/fetch-ci-tool.sh, so the runner never takes the fetch from
 # REF. The three fetch files keep their layout from the root, so ci-tools.sh's default manifest,
 # ../ci-tools.yaml from its own directory, resolves. lib/daemon-go-job.test.ts stages its runner
 # and checkout with this function.
 daemon_go_tools_tar() {
   tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh report-port.sh \
-    -C "$root" .github/scripts/fetch-ci-tool.sh .github/scripts/ci-tools.sh .github/ci-tools.yaml
+    -C "$root" scripts/fetch-ci-tool.sh .github/scripts/ci-tools.sh .github/ci-tools.yaml
 }
 # daemon_go_pg_stat_tests: the tests that the go_test_part targets of the BUILD.bazel text on stdin
 # run on //bazel/postgres:server_pg_stat, one a line: a target that sets
@@ -186,7 +186,7 @@ input="gs://$bucket/in/builds/$project/$run"
 output="gs://$bucket/out/builds/$project/$run"
 env_json='{}'
 for pair in "${envs[@]}"; do env_json=$(jq -cn --argjson env "$env_json" --arg key "${pair%%=*}" --arg value "${pair#*=}" '$env + {($key):$value}'); done
-# The leak guard's push tests record with the strace that .github/actions/install-strace builds
+# The leak guard's push tests record with the strace that bazel/tools/prepush-strace builds
 # (LEGION_PREPUSH_STRACE). The worker image has no make, so the Job cannot build it: the bucket
 # keeps a build under the recipe's inputs hash, which changes with install-strace's source.json,
 # install.sh or a patch, and the client copies it into this run's input. The build depends on
@@ -258,13 +258,13 @@ if [ "$dry" = false ]; then
   # the patch) must hold the same one.
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" read-tree "$ref"
   [ -z "$patch" ] || GIT_INDEX_FILE="$work/tree.index" git -C "$root" apply --cached "$patch"
-  GIT_INDEX_FILE="$work/tree.index" git -C "$root" diff --quiet -- .github/actions/install-strace ||
-    refuse "the tree the Job tests (--ref with --patch) holds another .github/actions/install-strace than this checkout, whose build the Job would use; run the client from a checkout that holds the tested tree's install-strace"
-  strace_identity=$(bash "$root/.github/actions/install-strace/install.sh" --identity) || refuse 'install-strace --identity failed'
+  GIT_INDEX_FILE="$work/tree.index" git -C "$root" diff --quiet -- bazel/tools/prepush-strace ||
+    refuse "the tree the Job tests (--ref with --patch) holds another bazel/tools/prepush-strace than this checkout, whose build the Job would use; run the client from a checkout that holds the tested tree's install-strace"
+  strace_identity=$(bash "$root/bazel/tools/prepush-strace/install.sh" --identity) || refuse 'install-strace --identity failed'
   strace_inputs=$(sed -n 's/^inputs=//p' <<<"$strace_identity")
   [[ $strace_inputs =~ ^[0-9a-f]{64}$ ]] || refuse "install-strace --identity printed no inputs hash: $strace_identity"
   strace_store="gs://$bucket/out/builds/prepush-strace/$strace_inputs"
-  strace_upload="dir=\$(mktemp -d)/prepush-strace && bash .github/actions/install-strace/install.sh \"\$dir\" && gcloud storage cp --if-generation-match=0 \"\$dir/bin/strace\" \"\$dir/install-identity.json\" $strace_store/"
+  strace_upload="dir=\$(mktemp -d)/prepush-strace && bash bazel/tools/prepush-strace/install.sh \"\$dir\" && gcloud storage cp --if-generation-match=0 \"\$dir/bin/strace\" \"\$dir/install-identity.json\" $strace_store/"
   strace_rebuild="Build it on a machine with make and a glibc no newer than the worker image's, and upload it: $strace_upload"
   # A listing of the one name exits 0 with [] when the object is absent, and fails when gcloud
   # cannot read the bucket, so a denied or failed read is not taken for a missing build. It also
@@ -295,7 +295,7 @@ if [ "$dry" = false ]; then
       refuse '.github/ci-tools.yaml names no nats-server digest'
     [[ $nats_digest =~ ^[0-9a-f]{64}$ ]] || refuse '.github/ci-tools.yaml names no nats-server digest'
     nats_object="gs://$bucket/out/builds/$project/nats-server/$nats_digest/nats-server"
-    nats_copy=$(daemon_go_shared "$nats_object" "$work/nats-server" env CI_TOOLS_MANIFEST="$root/.github/ci-tools.yaml" "$root/.github/scripts/fetch-ci-tool.sh" nats-server) ||
+    nats_copy=$(daemon_go_shared "$nats_object" "$work/nats-server" env CI_TOOLS_MANIFEST="$root/.github/ci-tools.yaml" "$root/scripts/fetch-ci-tool.sh" nats-server) ||
       refuse "no copy of nats-server at $nats_object"
     read -r nats_gen nats_sha <<<"$nats_copy"
     nats_server=$(jq -cn --arg object "$nats_object" --arg generation "$nats_gen" --arg sha256 "$nats_sha" '{object:$object,generation:$generation,sha256:$sha256}')
@@ -304,9 +304,8 @@ fi
 patch_sha=none
 [ -z "$patch" ] || patch_sha=$(sha256sum "$patch" | cut -d ' ' -f1)
 echo "patch sha256=$patch_sha"
-# The Job's database is CI's Postgres service, beside the tests (daemon-go-job.yaml's postgres
-# container): it runs the command line every CI service runs, which
-# .github/scripts/postgres-service-settings.sh prints, and the runner reads each setting back.
+# The client gets the PostgreSQL sidecar's command from postgres-service-settings.sh.
+# The runner reads the settings back from the live database.
 pg_command=$("$root/.github/scripts/postgres-service-settings.sh" --command)
 pg_settings=$(jq -Rce 'split(" ") as $w
   | if ($w[0] == "postgres") and (($w | length) % 2 == 1) and ([range(1; $w | length; 2) | $w[.]] | all(. == "-c"))

@@ -196,7 +196,7 @@ def service_test_tags(tags):
     answers and publishes its containers' ports (in a namespace of its own neither does), and stays
     cacheable, as every requires-docker test: its images are inputs of its key, and CI's runner
     closes every route of its test but to that Docker's networks and to loopback's local port range
-    (.github/actions/setup-bazel/test-docker.sh), where svcinit's ports for its servers are.
+    (bazel/tools/test-docker.sh), where svcinit's ports for its servers are.
 
     An owner tagged no-sandbox keeps it, and stays external whatever cacheable
     says, since its tests write outside the sandbox's writable paths. svcinit holds each port it

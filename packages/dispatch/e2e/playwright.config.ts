@@ -519,9 +519,8 @@ export default defineConfig({
     ...(measuring
       ? [[fileURLToPath(new URL("./measure-reporter.ts", import.meta.url))] as const]
       : []),
-    // tools/bazelci/cmd/bazel-cache/playwright.go reads this name and place as a browser target's
-    // native report (test.outputs/playwright-report.json). Bazel sets the variable only for a
-    // test action. A command-line --reporter replaces this list and writes no such report
+    // Write the JSON report to Bazel's undeclared outputs. A command-line --reporter
+    // replaces this list and writes no such report
     // (e2e/README.md, reporter:). A target that runs Playwright more than once in one action
     // keeps the last run's report.
     ...(process.env.TEST_UNDECLARED_OUTPUTS_DIR
@@ -532,14 +531,9 @@ export default defineConfig({
           ] as const,
         ]
       : []),
-    // e2e/sealed-browser-run.sh sets PLAYWRIGHT_BLOB_OUTPUT_NAME (and _DIR) for an alone target, whose
-    // blob report the browser row reader reads (e2e/tools/dispatch-browser-target-rows.ts). A run with
-    // a --reporter of its own names `blob` there instead (e2e/README.md, reporter:).
+    // The sealed browser runner sets this so the alone and bus targets write a blob report.
     ...(process.env.PLAYWRIGHT_BLOB_OUTPUT_NAME ? [["blob"] as const] : []),
-    // The daily flaky-test reading (tools/bazelci/results) reads each case of a browser target from
-    // the JUnit report Bazel names test.xml ($XML_OUTPUT_FILE, set only for a test action): a case
-    // is its file and its title with its project, and each failed try before its last is a
-    // flakyFailure, flakyError, rerunFailure or rerunError of it.
+    // Bazel names the JUnit report test.xml. Include the project name and retry outcomes.
     ...(process.env.XML_OUTPUT_FILE
       ? [
           [

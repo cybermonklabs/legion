@@ -23,8 +23,7 @@
 # the build.
 #
 # prepare writes the build into <dir>, which must be absent or empty. Where DISPATCH_BUILD_CACHE
-# names directories (a colon-separated list: the entries a leg restored of
-# .github/workflows/ci-caches.yaml's dispatch-builds fill), it copies the first whose COMMIT names
+# names directories in a colon-separated list, it copies the first whose COMMIT names
 # the resolved commit and lets build-dispatch-build.sh check the copy: the script leaves a complete
 # build of that commit as it is and refuses anything else, and a refused copy is removed and built
 # instead. A cache entry's key carries the hash of build-dispatch-build.sh, so a leg restores no
@@ -84,7 +83,7 @@ commit_pin() {
 }
 
 # The time each attempt of release_history's ls-remote and fetch may take before it is stopped,
-# and tried again up to three attempts in all, as .github/scripts/fetch-main-history.sh tries its
+# and tried again up to three attempts in all, as bazel/fetch-main-history.sh tries its
 # fetch. A bound to stop a fetch that hangs, far above the fetch's measured time: on 2026-12-19, on
 # a development box at a load average of 13,556 to 15,202, the fetch that makes a clone of main 50
 # commits deep whole took 7.7, 9.0 and 10.9 s, and the one that gives a whole clone without

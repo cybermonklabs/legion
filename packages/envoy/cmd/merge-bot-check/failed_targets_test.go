@@ -69,7 +69,7 @@ ext.pin(file = "//:tool.pin")
 	write("leg/tools.txt", "//tools:x.go\n//tools:BUILD.bazel\n")
 	write("leg/ci-executed.json", `{"Files":[".github/workflows/ci.yaml"],"Data":[],"Tools":["//tools:x"]}`)
 	write("leg/rules.jsonl", `{"type":"RULE","rule":{"name":"//a:a_test","ruleClass":"sh_test","attribute":[{"name":"tags","stringListValue":[]},{"name":"local","type":"BOOLEAN","booleanValue":false}]}}`+"\n")
-	// The out-of-memory killer's count before and after the run, unchanged, as ci-leg.sh writes it.
+	// The kernel's out-of-memory kill counts are unchanged.
 	write("leg/oom-kills.json", `{"vmstat":{"before":3,"after":3},"cgroup":{"before":0,"after":0}}`+"\n")
 	leg := filepath.Join(dir, "leg")
 	return legWorkspace{dir: dir, in: failedTargetsInput{
@@ -550,7 +550,7 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 		exit     bool   // the run exited 36
 		omit     bool   // no query names //a:a_test's inputs
 		cut      bool   // cut until the file holds //b:b_test alone
-		oom      string // ci-leg.sh's oom-kills.json, or "" for counts that did not change
+		oom      string // oom-kills.json, or "" for counts that did not change
 		noOOM    bool   // the file --oom-kills names is missing
 		mark     string
 		kept     []string

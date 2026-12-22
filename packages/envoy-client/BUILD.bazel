@@ -107,7 +107,7 @@ bun_script_test(
 # (test/envoy-stack.ts, test/dispatch-stack.ts, test/ci-results-stack.ts), from the Go programs
 # Bazel builds once for them, //packages/envoy:envoy_stack_binaries, which each holds in its data:
 # the leg that runs them builds the bundle before any test and names its copy in
-# LEGION_ENVOY_STACK_BIN, which each inherits (.github/scripts/ci-leg.sh prepare), so none runs
+# LEGION_ENVOY_STACK_BIN, which each inherits (the former CI preparation step), so none runs
 # the host go. No suite reads the bundle in its own copy of the tree, so the runner copies none of
 # its binaries there: the BUN_RUNNER_RUNFILE_ONLY_ entry names the bundle's runfile, which
 # bazel/bun/runner.sh then leaves out of $TEST_TMPDIR/ws, and the bundle stays in the data for the
@@ -324,6 +324,21 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# The command metadata and help read by docs/site/generators/dispatch-tools.ts.
+filegroup(
+    name = "docs_reference_inputs",
+    srcs = [
+        "src/dispatch-command.ts",
+        "src/dispatch-envoy-credential-command.ts",
+        "src/dispatch-file-text.ts",
+        "src/dispatch-login-command.ts",
+        "src/dispatch-proxy-command.ts",
+        "src/errors.ts",
+        "src/go-space.ts",
+    ],
+    visibility = ["//docs/site:__pkg__"],
+)
+
 # The test helpers the exports map names (@legion/envoy-client/test/*), which the suites of other
 # packages import, beside their runtime inventory, the sources and @legion/test-fixtures.
 filegroup(
@@ -394,23 +409,22 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
-# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# NATS fixture inputs used by other packages.
 # keep
 exports_files(
     ["test/nats-server.ts"],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # The package's changelog configuration and the fragments it has not released, for the check that
-# renders each fragment (//.github/scripts:release_push_fold_check).
+# renders each fragment (the changelog fragment check).
 filegroup(
     name = "changelog",
     srcs = [".changie.yaml"] + glob(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).

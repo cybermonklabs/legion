@@ -23,7 +23,7 @@ The header of `lib/source-scan.ts` lists each rule.
 The scan uses that executable without fetching from the network.
 An invalid path fails the scan.
 
-Without `LEGION_TEST_SHFMT`, the scan fetches `shfmt` through `.github/scripts/fetch-ci-tool.sh`.
+Without `LEGION_TEST_SHFMT`, the scan fetches `shfmt` through `scripts/fetch-ci-tool.sh`.
 The `shfmt` row of `.github/ci-tools.yaml` (`shfmt-aarch64` on arm64) pins the release and its SHA-256 digest.
 The fetch needs `curl`, `python3`, and the GitHub release or its registry mirror.
 A failed fetch fails the scan.

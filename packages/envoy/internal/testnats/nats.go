@@ -62,7 +62,7 @@ import (
 )
 
 // Image is one of the NATS server images Envoy's test containers run, beside HubImage and
-// LegacyImage: ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.4 (.github/ci-images.yaml),
+// LegacyImage: ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.4,
 // the scratch image of the release this module links and the clustered hub runs. CI's test-arm64
 // and test-x86_64 jobs read this declaration and pull the image before each leg's bazel test
 // (.github/workflows/ci.yaml, "Pull the test container images"), so no test reaches the registry
@@ -70,12 +70,12 @@ import (
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d"
 
 // HubImage is the NATS server image the clustered hub runs: ghcr.io/cybermonklabs/legion/ci, the
-// copy of nats:2.15.4-alpine (.github/ci-images.yaml). CI's test-arm64 and test-x86_64 jobs read
+// copy of nats:2.15.4-alpine. CI's test-arm64 and test-x86_64 jobs read
 // this declaration and pull the image before each leg's bazel test; keep it a single-line string
 // constant.
 const HubImage = "ghcr.io/cybermonklabs/legion/ci@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523"
 
-// LegacyImage is the copy of nats:2.10 (.github/ci-images.yaml), whose server, v2.10.29, Envoy
+// LegacyImage is the copy of nats:2.10, whose server, v2.10.29, Envoy
 // refuses to run its session consumers on (natsversion.Refusal), and the one server older than the
 // v2.15.0 the listener requires that a test can still start. A test names it only for a behaviour
 // of that server itself: the listener's refusal of it and that refusal's control

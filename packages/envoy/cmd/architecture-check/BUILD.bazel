@@ -48,20 +48,15 @@ go_test(
     ],
 )
 
-# Job test-x86_64: "Check this repository's architecture notes with the composite action" and "Read
-# the note count the action hands to the job", as they run (architecture-notes.sh): the action's
-# check.sh in its run mode with this command as its binary, over .dispatch/architecture without
-# allow-empty, then the count it hands the job, which must be a positive whole number. harness.sh
-# runs it from the root of a copy of the runfiles, which hold the action and every note.
+# Check the declared architecture notes with the same reader the server uses.
 # keep
 harness_test(
     name = "architecture_notes",
+    size = "small",
     src = "architecture-notes.sh",
     args = ["$(rootpath :architecture-check)"],
     data = [
         ":architecture-check",
         "//:dispatch_architecture",
-        "//.github/actions/architecture-check:all_files",
     ],
-    tags = ["x86_64"],
 )

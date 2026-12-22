@@ -28,7 +28,7 @@
 #   bash scripts/e2e/tar-pin.sh
 # or on a GitHub-hosted runner as
 #   gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=tar-pin
-# and e2e.yaml's nightly runs it on main. Its three containers are images .github/ci-images.yaml
+# and e2e.yaml's nightly runs it on main. Its three containers are images the pinned image declarations
 # pins by digest: the tar-build image, which the worker's tar stage starts from, compiles
 # packages/daemon/docker/tar/openat2-enosys.c statically into the run's work directory with the
 # stage's own gcc, with no network, so it downloads nothing and compiles what the stage compiles;
@@ -62,7 +62,7 @@ transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/tar-pin-verdict.sh
 . "$root/scripts/e2e/lib/tar-pin-verdict.sh"
 
-# The three images of .github/ci-images.yaml: the tar-build image the worker's tar stage starts
+# The three images of the pinned image declarations: the tar-build image the worker's tar stage starts
 # from, which compiles the wrapper; ubuntu 26.04; debian trixie-slim, the worker image's
 # runtime-base.
 tar_build_image=ghcr.io/cybermonklabs/legion/ci@sha256:50cf277aa7cece98e4b857322b723a7f6d258da610edadb5cc8d65dc67c38ec5

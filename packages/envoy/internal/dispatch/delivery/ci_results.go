@@ -362,8 +362,6 @@ func callsCIResults(path, repository string) bool {
 }
 
 // mainsCall is repository's CIResultsPath at main, for the one job's uses:.
-// Rule 19 (p) of .github/scripts/check-workflow-files.sh holds this repository's caller to
-// callerShape's shape with no with: mapping.
 func mainsCall(repository string) string {
 	return repository + "/" + contracts.CIResultsPath + "@" + ciResultsBranch
 }

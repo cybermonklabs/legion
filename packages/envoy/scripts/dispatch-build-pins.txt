@@ -3,8 +3,6 @@
 # - packages/envoy/scripts/dispatch-build-prepare.sh, which the two-build targets that build from
 #   git history run (//packages/envoy/cmd/dispatch:dispatch_twobuild_newest_release_test, the
 #   cross-build target of //packages/dispatch and the two builders of this package);
-# - the steps with id `builds` of .github/workflows/ci.yaml and of .github/workflows/ci-caches.yaml's
-#   dispatch-builds job, which run `dispatch-build-prepare.sh resolve` to key each build's cache entry;
 # - @dispatch_build_pins (bazel/dispatch_pins.bzl), through which this package's BUILD file fetches
 #   and builds each release a cacheable two-build target holds (dispatch_release_source and
 #   dispatch_release_build, defs.bzl).

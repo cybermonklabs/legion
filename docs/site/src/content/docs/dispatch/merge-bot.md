@@ -368,7 +368,7 @@ leg's Bazel run lasted, by the machine's count (`/proc/vmstat` `oom_kill`) or th
 build with an infrastructure class, a spawn a signal ended (exit 128 or more), no class or no log
 line. The out-of-memory killer can end the compiler or linker that rules_go's builder runs, and
 the builder then exits 1, as it does for a compile error, so only the kernel's count tells the two
-apart. `ci-leg.sh` reads both counts before and after the run. Before the first reading it plants
+apart. The older runner recorded both counts before and after the run. Before the first reading it planted
 one kill, `tail /dev/zero` in a 32 MiB systemd scope. Where the kill ran, a count it does not raise
 by 1 reads as unread. Where it cannot run, as in test-browser's job container, which has no
 systemd, the counts are used as read, and the file records `oom_control: not_run (exit N)` beside
@@ -385,13 +385,8 @@ merge queue, ci-ok reads the same file, so an infrastructure failure that no mem
 ci-ok, and GitHub removes the group's pull request from the queue rather than merge it on a run
 that did not test it.
 
-The reader finds a failed job's file only in an artifact named `bazel-failed-<check run id>` that
-holds `failed-targets.json`. `ci.yaml`'s test legs upload it on a merge group and on the bot's
-staging run, from a step that runs once an earlier step of the leg has failed (`failure()`;
-`.github/ci-notes/ci-job-test-arm64.md`, "The failed targets"). Without that file from each failed
-job, a red run's cause is unknown: the group splits, and a one-unit group ends `unknown`. Flaky-test retries need each failed target's input
-keys in that file and `main`'s flaky-test record as well, and neither has a producer yet. Cancelled
-and setup-only work runs again without the file, since the job listing alone shows those.
+The archived leg-based runner wrote `failed-targets.json` in `bazel-failed-<check run id>` when a leg failed.
+The single-job workflow publishes `bazel-bep` instead; do not read a missing leg report as a test verdict.
 
 The [retryPairs](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_judge.go)
 reader admits a retry only for a known, complete `leaves` or `splits` cause. Every reached failed

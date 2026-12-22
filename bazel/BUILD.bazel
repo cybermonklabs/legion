@@ -3,14 +3,13 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
-# The native Bazel-query reader, for the graph checks and inventories, the check a test that reads
-# the build graph makes first, and the cache fill; and the program each ci_tools_excerpt runs.
+# Shared Bazel label parsing, tool manifest and Git history helpers.
 exports_files(
     [
         "bazel_patterns.py",
-        "cache-fill.sh",
         "ci-tools-excerpt.sh",
-        "staged_graph.py",
+        "edited-migrations-base.sh",
+        "fetch-main-history.sh",
     ],
     visibility = ["//visibility:public"],
 )
@@ -29,16 +28,14 @@ exports_files(["chromium-runtime.lock.json"])
 # A non-test direct dependent of an inner is included only when a test reaches it, as rdeps()'s
 # transitive universe requires, and a test tagged manual alone that only a filegroup holds is no
 # leak; a missing Bun file's repair lists every direct test reader of its neighboring file.
-# The lock checks: a Bun test target without each lock input, no Bun test target, and a lock file's
-# bazel-diff answer that lost a test or whose changed file is gone each fail by name; a target that
-# holds the inputs through a filegroup and a rule's output passes.
+# A Bun test without a lock input fails; an input reached through a rule output counts.
 harness_test(
     name = "test_inventory_test",
     src = "test-inventory.test.sh",
     data = [
         "bazel_patterns.py",
         "test-inventory.sh",
-        "//.github/scripts:test-lib.sh",
+        "//bazel/sh:test-lib.sh",
     ],
 )
 
@@ -52,48 +49,19 @@ harness_test(
     src = "change-base.test.sh",
     data = [
         "change-base.sh",
-        "//.github/scripts:test-lib.sh",
+        "//bazel/sh:test-lib.sh",
     ],
 )
 
-# Job test-arm64: ci-tools-excerpt.sh, ci_tools_excerpt's program, over the real
-# .github/ci-tools.yaml and over fixtures. Each row of the manifest excerpted alone, all of them
-# together, and the registry line with --registry each read under PyYAML (the declared pyyaml tool)
-# as the manifest's own; the bytes stay through an edit to another row, a comment line and a blank
-# line, and move with an edit to a named row's line, its trailing comment included. A row opened by
-# a bare `  -` or by a comment, a quoted name and a name with a comment after it are read; a missing
-# row, a row named twice, a nested value, an anchor, alias, tag, block scalar, flow collection or
-# merge key in a named row, a line indented to hide a row's start, a second tools: key, and a
-# registry line missing or doubled are refused by name, each beside a control the fixture passes.
 tool_harness_test(
     name = "ci_tools_excerpt_test",
     src = "ci-tools-excerpt.test.sh",
     data = [
         "ci-tools-excerpt.sh",
         "//:.github/ci-tools.yaml",
-        "//.github/scripts:test-lib.sh",
+        "//bazel/sh:test-lib.sh",
     ],
     tools = ["pyyaml"],
-)
-
-# Job test-arm64: staged_graph.py, the check a test that reads the build graph makes first, in
-# scratch repositories with the graphs and variables ci-graph.sh makes there over a stand-in Bazel:
-# the checkout's graph with its digests is read; an unset graph or digest, a digest other than
-# ci-graph.sh --env gives, a graph of another tree, one with no tree record and a missing graph are
-# each refused by name.
-harness_test(
-    name = "staged_graph_test",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        "bazel",
-        "staged_graph_test",
-    ],
-    data = [
-        "bazel_patterns.py",
-        "staged_graph.py",
-        "staged_graph_test.py",
-        "//.github/scripts:ci-graph.sh",
-    ],
 )
 
 # The selected and excluded names of tree_files in a small source tree.

@@ -24,12 +24,6 @@ build --nosandbox_default_allow_network
 # TMPDIR the test was given (rules_itest's //:allow_configuring_tmpdir, which cmd/svcinit reads).
 build --@rules_itest//:allow_configuring_tmpdir
 
-# The two workspaces tools/bazelci/cmd/bazel-capture copies and runs Bazel in to write the fixtures
-# of tools/bazelci/testdata, each with a MODULE.bazel of its own. --deleted_packages makes their
-# files plain files of //tools, so //... holds none of their targets (one fails and one times out on
-# purpose), and //tools:bazelci_testdata leaves them out, since no test reads them.
-common --deleted_packages=tools/bazelci/testdata/capture-ext,tools/bazelci/testdata/capture-ws
-
 # A test finds the host tools its job installs (jq, yq, git, python3, go) on the PATH it runs with.
 test --test_env=PATH
 # In a Legion pod the gh first on PATH is `legion gh`, and LEGION_GH_PATH names the real gh, which
@@ -51,11 +45,7 @@ test --test_env=HOME=
 test --run_under=//bazel/sh:test_path
 test --test_output=errors
 
-# CI's test legs and repository-cache fill pass --config=ci to their test/build/run commands.
-# The selector's graph queries run without it. Bazel
-# refuses a --config that no line defines for the command, and build, run and cquery read build
-# lines, not test lines, so the config is defined for build as well, which test inherits: a failed
-# action prints its command line in the job's log.
+# The pull-request and full CI routes both use this configuration.
 build:ci --verbose_failures
 # CI refuses a MODULE.bazel.lock that its Bazel command would rewrite: the committed lock is the
 # one every run leaves, on x86-64 and arm64 alike (each module extension's entry in it is
@@ -67,72 +57,24 @@ build:ci --lockfile_mode=error
 # same command (action rewinding) instead of failing the build. Without it a lost input fails the
 # action that needed it, with "Unexpected lost inputs (pass --rewind_lost_inputs to enable
 # recovery)", and every target that action reaches fails to build.
-# why: .github/ci-notes/ci-caches.md#the-remote-cache
 build:ci --rewind_lost_inputs
-# A failed build stops no other target of the command (a failing test never did: --test_keep_going
-# is Bazel's default): the targets the failure does not reach still build and run, and those it
-# reaches are FAILED TO BUILD, so one leg's run reports every failing test. Without it the first
-# failed build ends the command, and every test not yet run is NO STATUS, which the leg's verdict
-# reads as incomplete. Bazel still exits non-zero: 1 if any target failed to build, else 3 if a test
-# failed; a crash or an interrupt still ends the command. The verdict reads the BEP.
+# Continue independent work after a target fails to build so the run reports all failures.
 build:ci --keep_going
-# The memory Bazel hands out to the local actions it runs at once. Bazel's default is 67% of the
-# machine's, and it counts only what each action reserves: a test that names no size reserves
-# 100 MB and another action 250 MB. Non-exclusive tests and builds that held 1,000 MB or more in
-# group runs 50592398535 and 50601219288 reserve their own measured peak and a tenth more. A build
-# moved out of a test reserves its peak on the separate action (a resources:memory tag for tests,
-# or a resource_set for builds: patches/rules_go-action-memory.patch, bazel/bun,
-# packages/envoy/cmd/dispatch/checkout_builds.bzl).
-# The runner leaves at least 11,690 MB for actions: over those runs' 54 test legs, MemAvailable at
-# a leg's first machine line plus the processes then listed, less the largest Bazel server,
-# bazel-remote and runner seen later in the leg. The reservations still missed at most 2,060 MB at
-# once (an unattributed node beside a test, in an arm64 leg of run 50601219288). 11,690 less 2,060
-# is 9,630, rounded down here. An action whose own reservation is larger still runs, alone.
-# why: .github/ci-notes/ci-job-test-arm64.md#memory-what-bazel-reserves-for-the-largest-actions
-build:ci --local_resources=memory=9600
-# CI's sandbox (linux-sandbox, the host's sockets blocked) is not part of --config=ci: setup-bazel
-# adds the option lines of .github/actions/setup-bazel/sandbox.bazelrc to a job's ~/.bazelrc, so
-# that --config=ci runs on a machine without linux-sandbox, and a Bazel command over an older tree
-# takes them too (.github/ci-notes/ci-caches.md#the-sandbox).
-# Reuse Bazel's test results when their action inputs match. The test macros add external to
-# no-sandbox and requires-network targets, whose undeclared inputs cannot justify a cached pass.
-# A failing test's whole log in the job's log, and not only in its job's bazel-bep-* artifact:
-# --test_output=errors prints the log of each test that failed and of no other, and the default
-# cap of 1 MiB prints none of a log past it.
-# Bazel 8.9.0's UiOptions takes -1 as no limit.
+# Bound local concurrency by the machine's CPU count. Set aside half of RAM for Bazel's heap,
+# cache services and OS, rather than giving all of it to actions. Bazel can still run an action
+# whose reservation exceeds the limit, but it runs that action alone.
+build:ci --jobs=HOST_CPUS
+build:ci --local_resources=memory=HOST_RAM*0.5
+# Print the complete log for each failed test, without the default 1 MiB cap.
 test:ci --experimental_ui_max_stdouterr_bytes=-1
-# Each Go test runs with -test.v=test2json under rules_go's wrapper, so its test.log holds every
-# test's events and its test.xml every test, passed and skipped ones too: the checks that count
-# skips (database-skips.sh --report) and store-form passes (backend-count.sh) read the events the
-# Go SDK's test2json (//bazel/go:test2json) makes of that test.log.
+# Have rules_go record the per-test Go events, including skipped tests.
 test:ci --test_env=GO_TEST_WRAP_TESTV=1
 # Each target's deadline bounds its whole run; eternal covers deadlines up to 4200 seconds.
 test:ci --test_timeout=60,300,900,4200
-# The environment the tests read to decide whether a missing tool fails or skips the test. A bare
-# --test_env passes a variable only where the job sets it. The URLs of the databases and NATS
-# servers a job starts reach no test from here: the test macros add them to the env_inherit of an
-# external test that starts no servers of its own alone (bazel/go/services.bzl#JOB_URLS), so a
-# test whose result may be reused reads none. Nor do the paths of the pinned Oh My Pi and uv
-# (LEGION_TEST_OMP, LEGION_TEST_UV): each install action puts the pinned bytes at a path that names
-# them (the archive's digest, or the pinned release), and only the targets that run the tool
-# inherit its variable, so a raise of one pin re-keys its readers alone. Claude Code and Codex are
-# declared tools of the tests that run them (bazel/tools/defs.bzl), which set LEGION_TEST_CLAUDE
-# and LEGION_TEST_CODEX to the pinned binary, so no leg installs either and no test inherits them.
+# Pass on the CI marker for fixtures that require their inputs rather than skipping.
 test:ci --test_env=CI
 test:ci --test_env=GITHUB_ACTIONS
-# Actual runner executable/shared-library bytes, and the identities of the job's own container.
-# setup-bazel exports LEGION_RUNNER_TOOLS. ci-leg.sh's service step writes the container's image
-# and options (a container job's alone; a host leg's are the identities of no service) into frozen
-# test:ci entries, which every ordinary/fresh invocation reads after this file. Never inherit a
-# LEGION_SERVICE_* variable on a target: env_inherit would override the frozen value.
-# Source/data/tool edges and public-test attributes key the target's remaining declared inputs.
-# Uncovered host, job-server and generated-payload dependencies retain external protection;
-# these identities alone do not make a test that reads a job's server, or a kernel-dependent test,
-# cacheable. A test that starts containers is cacheable as requires-docker alone
-# (bazel/sh/defs.bzl), whose images are declared inputs and whose Docker the runner closes.
-test:ci --test_env=LEGION_RUNNER_TOOLS
-test:ci --test_env=LEGION_SERVICE_IMAGES
-test:ci --test_env=LEGION_SERVICE_SETTINGS
+test:ci --test_env=LEGION_BASE_REQUIRED=1
 # The host go of a test that runs it outside the sandbox (a no-sandbox target such as
 # //packages/daemon/internal/textcheck:textcheck_go_list_test) finds its module cache, its build
 # cache and its proxy where the job put them.
@@ -150,9 +92,7 @@ test:ci --test_env=LEGION_BASE_REQUIRED=1
 # A run on an operator's executor service, which an operator's file names (bazel/remote/README.md):
 # `bazel --bazelrc=<the operator's file> test --config=remote …`. This repository names no executor,
 # instance or credential. The runner of each architecture adds --extra_execution_platforms and
-# --platforms of its //bazel/remote platform. Each pull request's graph checks run
-# `bazel test --config=remote` with no operator file, so an option below that this Bazel refuses
-# fails the pull request (.github/scripts/graph-checks.sh).
+# --platforms of its //bazel/remote platform. Use a deployment-provided executor configuration.
 # One run names every failure: a failed action stops no other.
 build:remote --keep_going
 # An action the executor refuses fails; it never runs on the client, whose machine is not the one

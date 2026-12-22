@@ -7780,7 +7780,7 @@ into `ScriptTests` in `gcp/export_test.go`.
 
 The `natslive` tests run a real nats-server: those of `core` and `seed` from the published NATS
 images, on Docker, and those of `gcp` from the tools they put in place first: helm and the
-exporter fetched with the repository's `.github/scripts/fetch-ci-tool.sh` (the releases
+exporter fetched with the repository's `scripts/fetch-ci-tool.sh` (the releases
 `.github/ci-tools.yaml` pins), nats-server built from `packages/envoy`'s module and the config
 reloader from `tools/pinned/nats-server-config-reloader`, which takes minutes on a cold cache.
 

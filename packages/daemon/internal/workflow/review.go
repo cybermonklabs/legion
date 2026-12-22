@@ -543,10 +543,10 @@ func (v settledView) line() string {
 // daemon's conclusion (record.RunSucceeded, shownAs); and at least one is skipped.
 //
 // An event can add skipped checks to a head or replace skipped runs with newer ones without
-// changing its CI verdict. A title or body edit can also rerun pr-title
-// (.github/workflows/pr-title.yaml), leaving a newer run that stays success. These changes
-// alone carry no new result: at least one skipped run is required, and every other newer run
-// must preserve success. A name told knows only from the settlement's failed or cancelled list
+// changing its CI verdict. A title or body edit can also rerun a metadata check and leave it
+// successful. These changes alone carry no new result: at least one skipped run is required,
+// and every other newer run must preserve success.
+// A name told knows only from the settlement's failed or cancelled list
 // carries no run id, and is weighed by its word alone.
 //
 // A newer run of a check told names failed or cancelled, or by any word but success, is news

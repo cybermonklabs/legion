@@ -57,12 +57,9 @@
 # repository is public, and its deployment's namespace, compute class, storage class, bucket and
 # the labels and annotations its admission requires are in that deployment's own declaration.
 #
-#   --image <ref>@sha256:<64 hex>   required: the browser CI image, by digest, never by tag
-#                                   (docs/kubernetes/pin-by-digest-never-by-tag.md, "Pin by digest, never by tag"): the one
-#                                   .github/workflows/dispatch-browser.yaml's `alone` job runs, built
-#                                   from .github/docker/browser.Dockerfile, with Playwright's
-#                                   browsers, PostgreSQL 18, node, git, curl, unzip, jq and python3
-#                                   with PyYAML.
+#   --image <ref>@sha256:<64 hex>   required: a digest-pinned browser runtime with Playwright's
+#                                   browsers, PostgreSQL 18, node, git, curl, unzip, jq and
+#                                   python3 with PyYAML.
 #   --spec <path>                   required: the spec file, packages/dispatch/e2e/<file>.e2e.ts,
 #                                   from the repository's root; the tree the Job builds must hold it.
 #   --project <name>                the Playwright project of e2e/playwright.config.ts the spec runs

@@ -24,7 +24,7 @@ import (
 )
 
 // Image is CI's Postgres service: PostgreSQL 18.6 with pgvector 0.8.7 and pg_textsearch 1.5.1
-// preloaded (.github/ci-images.yaml's pgvector-textsearch row). CI's test-arm64 job reads this
+// preloaded. CI's test-arm64 job reads this
 // declaration and pulls the image before each leg's bazel test (.github/workflows/ci.yaml, "Pull
 // the test container images"), so no test fetches it mid-run; keep it a single-line string
 // constant.

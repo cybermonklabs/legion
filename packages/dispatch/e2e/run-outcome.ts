@@ -29,7 +29,7 @@
  *  So the tally is turned around, and silence is a failure: a run has passed only when at least
  *  one row was RECORDED and none of the recorded rows failed. A run nothing reported keeps its
  *  logs, which costs one directory under TMPDIR and loses nothing. The precise answer is bought
- *  back where it pays: `.github/scripts/dispatch-browser-shard-suite.sh` and
+ *  back where it pays: `packages/dispatch/e2e/tools/dispatch-browser-shard-suite.sh` and
  *  `dispatch-browser-alone-suite.sh` name `./e2e/failure-reporter.ts` in their `--reporter`
  *  lists, so a green alone leg records its rows and deletes its own logs. A shard leg keeps its
  *  logs whatever it did (`DISPATCH_E2E_KEEP_LOGS`, e2e/global-teardown.ts), for its record.

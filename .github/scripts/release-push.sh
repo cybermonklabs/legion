@@ -44,9 +44,6 @@
 #            option or an option's value is not printed, and what `version`
 #            refuses before it reads a tag is refused here, with the same
 #            ::error:: and exit 2. It reads no repository, tag or npm.
-#            .github/scripts/check-legion-release-paths.sh runs it over
-#            release.yaml's LEGION_VERSION_ARGS to learn which words reach git
-#            as the release's paths.
 # restart:   what a publish job runs when `version --expect` exited 4: see to
 #            it that a run of <workflow-file> on this run's branch
 #            ($GITHUB_REF_NAME, which is main for every publish job) releases
@@ -67,13 +64,9 @@
 #            nothing is started and the command fails with an ::error:: naming
 #            the command a person runs: each loss means another run published
 #            in between, so a chain that long means something keeps moving the
-#            tags. A commit left to another run loses an image and a version
-#            number of its own, never its change:
-#            .github/ci-notes/release-envoy-listener.md#why-only-the-newest-waiting-push-builds-and-why-a-dispatch-is-never-replaced
-#            says why, and is the one copy of that reasoning. The run started
-#            here is a workflow_dispatch, which release-envoy-listener.yaml's
-#            workflow-level group keys on its run id, so it is a group of its
-#            own and no newer push replaces it while it waits.
+#            tags. A commit left to another run loses an image and version of
+#            its own, not its change: the later run releases a descendant.
+#            Restarts are keyed on the run id so a push cannot replace them.
 # tag:       create the release tag <tag> on $GITHUB_SHA, the commit the
 #            release run started on, which main contains, as the legion-v,
 #            legion-envoy-v and envoy-infra-v tags always named it; pushes
@@ -139,7 +132,6 @@
 #            `pi_legion_version=`, which the caller appends to $GITHUB_OUTPUT,
 #            on exit 0, and nothing otherwise: a released version that is not
 #            X.Y.Z is `pair-version`'s ::error:: and exit 1.
-# why: .github/ci-notes/release.md#what-the-plugin-pair-check-decides
 # release:   make the GitHub release of <tag>, in $GITHUB_REPOSITORY, carry
 #            this run's <asset>s and be published. A release that does not
 #            exist is created (`--verify-tag`, with generated notes, or the
@@ -255,10 +247,8 @@
 #            github-actions[bot], both its dates the release commit's, and its
 #            message names the release, with a type that bumps no version. It
 #            needs no key and no GITHUB_SHA, and pushes nothing, so whoever opens
-#            or updates the release-pin pull request compares the branch's head
-#            with it (.github/ci-notes/release-envoy-listener.md). A tag this
-#            clone lacks, and a file with no single PREVIOUS_RELEASE_COMMIT line,
-#            are each an ::error::.
+#            or updates the release-pin pull request compares the branch's head with it.
+#            A missing tag or a file without exactly one PREVIOUS_RELEASE_COMMIT line is an error.
 # check-built: check <tar>, a build of the Claude Envoy plugin, for what
 #            extract-built and the plugin's release accept, holding no
 #            credential and writing nothing.
@@ -323,20 +313,13 @@
 #            <version> that is not X.Y.Z is refused before the checkout moves.
 #            The Codex plugin has no tag of its own: its step passes
 #            claude-envoy-v, and the steps after it read only name and stem.
-# why: .github/ci-notes/release.md#what-the-envoy-plugins-hand-over-check-refuses
 # legion-targets: print the targets .github/go-release-targets.json lists for
 #            legion, one <os>/<arch> a line in the list's order, and nothing
 #            else. Every script and workflow step of this repository that
 #            acts on that list runs it and reads its lines as they are:
-#            release-build-legion.sh, which builds the targets it prints;
-#            check-legion-release-paths.sh, a pull request's release path
-#            check; `legion-assets`, which release.yaml's publish job runs and
-#            which names the archives it checks after them; and
-#            go-release-notices.sh, which writes each target's notices and
-#            checks Bazel's legion builds (//.github/scripts:go_release_notices).
-#            No other reader holds a rule of the list: a list this refuses fails
-#            that target and check_legion_release_paths, which a change to the list
-#            runs. Each entry must
+#            release-build-legion.sh builds the targets it prints, and
+#            `legion-assets` checks that their archives are present.
+#            Each entry must
 #            be two names of lower-case letters and digits on each side of
 #            one /, as every GOOS and GOARCH go knows is: go builds an empty
 #            GOOS or GOARCH for the host's own and refuses a padded one only
@@ -362,7 +345,6 @@
 #            refused before the checkout moves; a list `legion-targets`
 #            refuses, and archives `handed` refuses, are their ::error:: and
 #            exit 1, with no SHA256SUMS written.
-# why: .github/ci-notes/release.md#what-legions-hand-over-check-refuses-and-where-sha256sums-is-written
 # no-credential: the tripwire a build job runs last: fail when a credential is
 #            reachable from the job. It prints presence and names, never a
 #            value: git configuration matching credential, insteadOf,
@@ -384,10 +366,7 @@
 #            `git archive` copy) is an ::error::, never that exit 0. It reads
 #            HEAD's tree alone - no history, no tag, no working tree, no
 #            CHANGELOG.md - so a shallow checkout without the tags is enough
-#            for it. //.github/scripts:release_push_fold_orphans runs it over
-#            .github/changelog-packages in a test leg of ci.yaml, inside a
-#            required check: a fragment of a package no release and no
-#            documentation page renders is refused there. Each <package-dir>
+#            for it. Each <package-dir>
 #            is a relative path of letters, digits, '.', '_' and '-'; no
 #            directory at all, or one of another shape, is refused.
 # fold-notes: render one release of one package: the changelog entries
@@ -459,9 +438,6 @@
 #            each <package-dir> is one of fold-orphans'. changie is what
 #            renders them, so the command looks for it before anything else
 #            and refuses naming it where it is not on PATH.
-#            //.github/scripts:release_push_fold_check runs it over
-#            .github/changelog-packages in a test leg of ci.yaml, with the
-#            changie the leg installs (.github/actions/install-changie).
 # leak guard: every write this script makes to a public GitHub repository
 #            passes this repository's own private-name rules before it is made,
 #            and is refused when they match: `release`'s create, its upload to
@@ -1001,9 +977,7 @@ run_commit_sha() {
     fail_error "GITHUB_SHA names the commit this run releases; $(quote_all "${GITHUB_SHA:-}") is not 40 lower-case hex"
 }
 
-# The branch push-pin moves to each release: one branch, so no release leaves a branch nobody
-# merges, and INFRA's controller opens or updates the one pull request from it (INFRA-7803's spec,
-# "Who moves the pins"; .github/ci-notes/release-envoy-listener.md).
+# Each release moves the same pin branch so consumers track one pull request.
 readonly pin_branch=release-pin
 readonly pins_file=packages/envoy/scripts/dispatch-build-pins.txt
 readonly pin_tag_prefix=legion-envoy-v
@@ -1615,11 +1589,8 @@ case "$command" in
       [ "$viewed" -ne 75 ] || exit 1
     fi
     if [ "$viewed" -ne 0 ] || [ "$is_draft" = none ]; then
-      # What the create publishes: the tag, the assets, the title, and the notes
-      # where this lane wrote them itself. Where it passes --generate-notes,
-      # GitHub composes that body server-side from the merged pull requests'
-      # titles after this call, so no read before the create can see it, and
-      # .github/scripts/check-pr-text.sh at the merge is what holds that half.
+      # Scan the tag, assets, title and notes supplied here. This cannot scan a body that
+      # GitHub would generate after the call, so the release workflows supply their own notes.
       leak_guard 'the release create' "$@" -- "$tag" "$title" "${notes[@]}"
       gh_wait_reset gh release create "$tag" "$@" --repo "$repo" --title "$title" "${notes[@]}" \
         --verify-tag

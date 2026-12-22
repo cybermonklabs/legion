@@ -13,7 +13,7 @@ import (
 
 func readSharedTable(t *testing.T) []mergegroupcanceltest.Case {
 	t.Helper()
-	return mergegroupcanceltest.ReadCases(t, "../../../.github/merge-group-cancels.cases.json")
+	return mergegroupcanceltest.ReadCases(t, "merge-group-cancels.cases.json")
 }
 
 func sharedTableModes(cases []mergegroupcanceltest.Case) error {

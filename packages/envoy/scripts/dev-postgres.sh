@@ -7,7 +7,7 @@
 # pg_textsearch.compress_segments off. Prints the DATABASE_URL it serves.
 #
 # The pinned image is pgvector on PostgreSQL 18 with pg_textsearch 1.5.1 preloaded
-# (.github/ci-images.yaml's pgvector-textsearch row). Dispatch's migrations create `vector` from
+#. Dispatch's migrations create `vector` from
 # pgvector, `btree_gin` from PostgreSQL's contrib extensions and `pg_textsearch`, which the server
 # must preload. A
 # `dispatch-pg` running any other image (an older version of this script created it from

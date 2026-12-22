@@ -526,11 +526,10 @@ holds a negative case.
 
 ## In ci.yaml: a failure the group did not cause
 
-Two commands run inside ci.yaml's own runs, on a merge group and on the bot's staging push. Only a
-merge group lands on their pass: the bot still splits a staging group whose run concluded failure
-(`internal/dispatch/mergebot/staging.go`).
+The following commands read evidence from the leg-based CI.
+The one-job workflow publishes a `bazel-bep` artifact instead.
 
-`failed-targets` runs in a test leg whose verdict failed (`.github/scripts/leg-failed-targets.sh`).
+`failed-targets` reads a failed leg from a recorded CI run.
 It writes the leg's failed-target file, the format `internal/dispatch/mergebot/cause.go` defines,
 from `bazel-cache verdict`'s report (each target's status and the packages the command deleted),
 one `bazel query` file per failed target and ci.yaml's executed files, following every symlink
@@ -538,7 +537,7 @@ those paths cross or hold. The leg uploads it as `bazel-failed-<check run id>`. 
 file is written, complete or not: a file that cannot show every failed target and the files it
 reads says why, and nothing lands on it.
 
-`untouched` runs in ci-ok (`.github/scripts/ci-ok-untouched.sh`):
+`untouched` reads the matching recorded group run:
 
 ```sh
 bazel run --config=ci //packages/envoy/cmd/merge-bot-check -- untouched --run <run id> \

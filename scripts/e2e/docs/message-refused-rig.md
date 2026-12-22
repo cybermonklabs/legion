@@ -9,7 +9,7 @@
   each row leaves the outbox;
   the daemon's log holds the refusal's ERROR line once for each row, naming its kind, and no `outbox row failed` line of it;
   and a small role message put on the outbox after them reaches the merger's session.
-  Run this live rig remotely, on hosted CI or in a `builds` Job, never in an issue pod.
+  Run this live rig in a build Job, never in an issue pod.
   All issue roles share the pod's CPU and memory, and building the daemon and listener is heavy.
   Each pane runs on the driver's stand-in.
 
@@ -26,13 +26,7 @@ The remote Linux runner needs `go`, `git`, `jj` 0.38 or later (the daemon's boot
 It also needs an executable Oh My Pi (`LEGION_OMP_PATH`) and a loopback test PostgreSQL (`LEGION_TEST_PG_DSN`), never the live sessions database the file `OMP_SESSION_SQL_DSN_FILE` names.
 The rig itself needs no Docker, kube context or tmux.
 
-Every pane's turns go to the driver's own scripted stand-in (`rigModelStandin`), which needs no key and no base URL, so the hosted runner, which takes no secret, runs it, and this starts one run of its row at a branch's head:
-
-```sh
-gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=message-refused-rig
-```
-
-The nightly run makes it on `main` too, since its row sets no `dispatch_only`.
+Every pane uses the driver's scripted stand-in (`rigModelStandin`), which needs no key or base URL.
 
 Its inputs:
 
@@ -78,7 +72,7 @@ The front every pane and the daemon reach the listener through records every pub
 | `the-daemon-logs-each-refusal-once-at-error-and-no-failure` | the daemon's log, read as JSON, holds the refusal's line at ERROR once for each row, naming the row, its kind, the issue, its attempts and an error that carries NATS's refusal, and no `outbox row failed` line naming any of them |
 | `a-small-role-message-reaches-the-mergers-session` | a role message to the merger put on the outbox after the nine: within 3 minutes exactly one Envoy card of the merger's session's transcript holds its marker, and the claim still names that session |
 
-The negative control is a run on a copy of the head in which `permanentRefusal` does not call `messageRefused`, started on the hosted runner at a branch that holds that copy.
+For the negative control, run the script on a copy of the head in which `permanentRefusal` does not call `messageRefused`.
 Each large row is then retried on its backoff, and the run fails at the third step, printing `FAIL the-listener-answers-each-large-publish-413-once at 413-once`, at the fourth, printing `FAIL each-large-row-leaves-the-outbox at row-left`, and at the fifth, printing `FAIL the-daemon-logs-each-refusal-once-at-error-and-no-failure at refusal-line`.
 Its last line is `message refused rig e2e: FAIL at proof after <n>s (evidence: <dir>)`.
 

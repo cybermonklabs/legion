@@ -76,7 +76,7 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/daemon/cmd/legion",
     # .github/scripts embeds it in the release-flagged legion its notices check cross-builds.
-    visibility = ["//.github/scripts:__pkg__"],  # keep
+    visibility = ["//visibility:private"],  # keep
     deps = [
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/api",
@@ -472,12 +472,12 @@ exports_files(
     ],
 )
 
-# The saved gh help's version, which //.github/scripts:check_gh_version holds to the worker
+# The saved gh help's version, which the GitHub CLI pin check holds to the worker
 # image's gh pin.
 # keep
 exports_files(
     ["testdata/gh-help/VERSION"],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

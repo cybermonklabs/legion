@@ -137,7 +137,7 @@ TOOLS = {
     "ryl": struct(path = ["//bazel/tools:ryl"]),
     "shellcheck": struct(path = ["//bazel/tools:shellcheck"]),
     # shfmt, the parser of scripts/e2e/lib/source-scan.ts, in LEGION_TEST_SHFMT, the variable the
-    # scan reads it from in place of fetching the release with .github/scripts/fetch-ci-tool.sh.
+    # scan reads it from in place of fetching the release with scripts/fetch-ci-tool.sh.
     "shfmt": struct(files = {"LEGION_TEST_SHFMT": "//bazel/tools:shfmt"}),
     # The target's declared files as a tree of real files: with-tools.sh copies the runfiles' main
     # tree, links dereferenced, into $TEST_TMPDIR/checkout and names it LEGION_TEST_CHECKOUT, which
@@ -273,7 +273,7 @@ def race_memory_attributes(limit_kb):
 # (bazel/sh/defs.bzl), which setup-bazel runs before the tests; a test that names images holds it,
 # so a change to the rules or to the daemon's settings reruns every such test, the canary of that
 # contract among them.
-_TEST_DOCKER = "//.github/actions/setup-bazel:test-docker.sh"
+_TEST_DOCKER = "//bazel/tools:test-docker.sh"
 
 def image_attributes(images):
     """The env, inherited variables, data and tags with which with-tools.sh loads images, the

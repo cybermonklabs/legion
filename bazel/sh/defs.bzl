@@ -42,7 +42,7 @@ reaches neither). It names the images it starts in `images` (bazel/images: oci_l
 images MODULE.bazel pulls by digest), which with-tools.sh loads into Docker before the test, and
 it is cached, since those images are inputs of its key. It starts each by the tag
 bazel/images/tags.bzl gives its loader, which its target's env passes it. CI's runner gives it
-the rest of the contract (.github/actions/setup-bazel/test-docker.sh): a Docker of its own that
+the rest of the contract (bazel/tools/test-docker.sh): a Docker of its own that
 cannot pull and whose containers reach no address outside its own networks, and, for the test and
 every process it starts, no route but to that Docker's networks, where every container of the
 job's requires-docker tests is, and, on loopback, to TCP ports of the local port range, where
@@ -65,7 +65,7 @@ _RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
 
 # The tag of a test that starts containers (the module docstring), the tags it cannot take beside
 # it, and the variables it inherits: DOCKER_HOST where a developer's Docker is not the default, and
-# the two CI's runner sets (.github/actions/setup-bazel/test-docker.sh), LEGION_TEST_DOCKER_HOST,
+# the two CI's runner sets (bazel/tools/test-docker.sh), LEGION_TEST_DOCKER_HOST,
 # the address of the Docker it gives such tests, which with-tools.sh makes DOCKER_HOST, and
 # LEGION_TEST_NET_CGROUP, the cgroup whose egress the runner closes, which with-tools.sh joins.
 # Being inherited, both values are in the test's key; each is the same on every runner of one
@@ -88,11 +88,10 @@ def docker_refusal(tags, images = [], env = {}):
 
     A test that starts containers is tagged requires-docker and names each image it starts in
     images, and only such a test reaches Docker; it takes none of block-network, local and
-    no-sandbox; each of its images is a loader of bazel/images/tags.bzl, which ties the loader to
-    an oci.pull and the tag of its .github/ci-images.yaml row; and no value of its env is the tag
-    of a loader its images do not name, since the requires-docker tests of a job share one image
-    store. A service owner may be one: it runs under requires-network rather than block-network
-    (bazel/go/services.bzl's service_test_tags). images are absolute labels. The macros fail with
+    no-sandbox. Each absolute image label names a loader in bazel/images/tags.bzl, which ties it to a
+    digest-pinned oci.pull. No value of env names the tag of a loader outside its images, because
+    the Docker tests of one job share an image store. A service owner may start containers: its
+    tags allow network access (bazel/go/services.bzl's service_test_tags). The macros fail with
     this reason, and bazel/go/testdata/wrapped/contract.bzl holds each refusal to it."""
     tags = tags or []
     docker = REQUIRES_DOCKER in tags
@@ -107,7 +106,7 @@ def docker_refusal(tags, images = [], env = {}):
     loaded = [str(Label(image)) for image in images]
     for image in loaded:
         if image not in loaders:
-            return "images names %s, which is no loader of bazel/images/tags.bzl: a requires-docker test starts only an image that table ties to an oci.pull and the tag of its .github/ci-images.yaml row" % image
+            return "images names %s, which is no loader of bazel/images/tags.bzl: a requires-docker test starts only an image that table ties to a digest-pinned oci.pull" % image
     for variable, value in sorted((env or {}).items()):
         for loader, tag in IMAGE_TAGS.items():
             if value == tag and str(Label(loader)) not in loaded:

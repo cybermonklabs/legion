@@ -58,19 +58,11 @@ const postgresSettings = postgresCommand.stdout
   .trim()
   .split(" ")
   .filter((_, index, words) => index > 0 && words[index - 1] === "-c");
-// CI's Postgres service as .github/workflows/ci.yaml defines it: the Job's database is held to its
-// image (named as a cluster pulls it, without the :443 the runner's pull needs), its password and
-// the database URL the workflow exports.
-const ciWorkflow = readFileSync(join(root, ".github/workflows/ci.yaml"), "utf8");
-const ciPostgres =
-  /\n {6}postgres: &postgres\n(?: {8}#.*\n)* {8}image: (\S+)\n {8}env:\n {10}POSTGRES_PASSWORD: (\S+)\n/.exec(
-    ciWorkflow
-  );
-const ciDatabaseURL = /\n {6}DISPATCH_TEST_DATABASE_URL: (\S+)\n/.exec(ciWorkflow);
-if (!ciPostgres || !ciDatabaseURL) throw new Error("could not read ci.yaml's Postgres service");
-const ciPostgresImage = ciPostgres[1].replace("ghcr.io:443/", "ghcr.io/");
-const ciPostgresPassword = ciPostgres[2];
-const ciDatabase = ciDatabaseURL[1];
+// The Job's PostgreSQL sidecars have an independent image pin and fixed loopback ports.
+const jobPostgresImage =
+  "ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6";
+const jobPostgresPassword = "ci";
+const jobDatabase = `postgres://postgres:${jobPostgresPassword}@localhost:5432/postgres?sslmode=disable`;
 // The SCRAM iterations //bazel/postgres:server's initdb stores the password verifier at: the
 // default of postgres_server's scram_iterations, which the Job's sidecars are held to.
 const bazelScram = /def postgres_server\([^)]*scram_iterations = (\d+)/.exec(
@@ -160,12 +152,11 @@ function checkout(
   ]) {
     copyFileSync(join(root, "scripts/e2e", file), join(e2e, file));
   }
-  // The fetch files daemon_go_tools_tar puts in tools.tar beside the runner.
-  mkdirSync(join(repo, ".github/scripts"), { recursive: true });
+  // Inputs for the client's tool archive and PostgreSQL settings.
   for (const file of [
     ".github/ci-tools.yaml",
     ".github/scripts/ci-tools.sh",
-    ".github/scripts/fetch-ci-tool.sh",
+    "scripts/fetch-ci-tool.sh",
     ".github/scripts/postgres-service-settings.sh",
     "bazel/postgres/BUILD.bazel",
   ]) {
@@ -173,9 +164,9 @@ function checkout(
     copyFileSync(join(root, file), join(repo, file));
   }
   // install-strace's identity, whose inputs hash names the recorder the client reads.
-  mkdirSync(join(repo, ".github/actions/install-strace"), { recursive: true });
+  mkdirSync(join(repo, "bazel/tools/prepush-strace"), { recursive: true });
   writeFileSync(
-    join(repo, ".github/actions/install-strace/install.sh"),
+    join(repo, "bazel/tools/prepush-strace/install.sh"),
     `#!/bin/bash\n[ "$*" = --identity ] || exit 2\nprintf 'platform=%s\\ninputs=%s\\n' ${"c".repeat(32)} ${straceInputs}\n`
   );
   for (const [path, text] of Object.entries(files)) {
@@ -1130,7 +1121,7 @@ exit 1
     { mode: 0o755 }
   );
   writeFileSync(
-    join(repo, ".github/scripts/fetch-ci-tool.sh"),
+    join(repo, "scripts/fetch-ci-tool.sh"),
     '#!/bin/sh\nprintf "%s\\n" "unexpected fetch: $*" >> "$CALLS"\nexit 1\n',
     { mode: 0o755 }
   );
@@ -1618,7 +1609,7 @@ test("the client refuses before it uploads the run's inputs where the bucket kee
       calls: [listing, read, copy],
     },
   ];
-  const upload = `bash .github/actions/install-strace/install.sh "$dir" && gcloud storage cp --if-generation-match=0 "$dir/bin/strace" "$dir/install-identity.json" ${straceStore}/`;
+  const upload = `bash bazel/tools/prepush-strace/install.sh "$dir" && gcloud storage cp --if-generation-match=0 "$dir/bin/strace" "$dir/install-identity.json" ${straceStore}/`;
   for (const row of rows) {
     const calls = join(dir, `calls-${row.name}`);
     writeFileSync(
@@ -1675,7 +1666,7 @@ test("the client refuses before any upload where the tree the Job tests holds an
   const repo = checkout(dir);
   const bin = join(dir, "bin");
   mkdirSync(bin);
-  const script = join(repo, ".github/actions/install-strace/install.sh");
+  const script = join(repo, "bazel/tools/prepush-strace/install.sh");
   const recipe = readFileSync(script, "utf8");
   writeFileSync(script, `${recipe}# another recipe\n`);
   const gitEnv = {
@@ -1722,7 +1713,7 @@ test("the client refuses before any upload where the tree the Job tests holds an
     );
     expect(result.exitCode).toBe(2);
     expect(result.stderr.toString()).toContain(
-      "holds another .github/actions/install-strace than this checkout"
+      "holds another bazel/tools/prepush-strace than this checkout"
     );
     expect(existsSync(calls)).toBe(false);
   }
@@ -2534,8 +2525,7 @@ test("dry-run carries steps, environment and race into its Job", () => {
   ]);
   expect(config.postgres_settings).toEqual(postgresSettings);
   expect(config.postgres_pg_stat_settings).toEqual(pgStatSettings);
-  // The databases are CI's, beside the tests: ci.yaml's image and password, the command line every
-  // CI service runs (and the pg_stat server's, on its own port), and a 1 GiB /dev/shm each.
+  // Both sidecars use the pinned image and password, the expected settings and 1 GiB of /dev/shm.
   const pod = parsed.spec.template.spec;
   for (const [name, args] of [
     ["postgres", postgresCommand.stdout.toString().trim().split(" ")],
@@ -2545,10 +2535,10 @@ test("dry-run carries steps, environment and race into its Job", () => {
     ],
   ] as const) {
     const server = pod.initContainers.find((container) => container.name === name);
-    expect(server?.image).toBe(ciPostgresImage);
+    expect(server?.image).toBe(jobPostgresImage);
     expect(server?.restartPolicy).toBe("Always");
     expect(server?.args).toEqual([...args]);
-    expect(server?.env).toContainEqual({ name: "POSTGRES_PASSWORD", value: ciPostgresPassword });
+    expect(server?.env).toContainEqual({ name: "POSTGRES_PASSWORD", value: jobPostgresPassword });
     expect(server?.env).toContainEqual({
       name: "POSTGRES_INITDB_ARGS",
       value: `-c scram_iterations=${bazelScramIterations}`,
@@ -2953,7 +2943,7 @@ fi
   const staged = stagedRunner(dir);
   const fetchMarker = join(dir, "fetch-called");
   writeFileSync(
-    join(dirname(staged), ".github/scripts/fetch-ci-tool.sh"),
+    join(dirname(staged), "scripts/fetch-ci-tool.sh"),
     '#!/bin/sh\ntouch "$FETCH_MARKER"\nexit 1\n',
     { mode: 0o755 }
   );
@@ -3226,7 +3216,7 @@ esac`
 });
 
 // The Job checks out REF and runs the runner from tools.tar: a REF from before the fetch helper
-// holds no .github/scripts/fetch-ci-tool.sh, so the runner must take the fetch from beside itself.
+// holds no scripts/fetch-ci-tool.sh, so the runner must take the fetch from beside itself.
 test("the runner fetches nats-server with the files beside it, from a checkout that has none", () => {
   const dir = scratch();
   const bin = join(dir, "bin");
@@ -3300,7 +3290,7 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"T
   );
 });
 
-test("the runner exports CI's database URLs, and a pg_stat step reads the pg_stat server", () => {
+test("the runner exports the Job's database URLs, and a pg_stat step reads the pg_stat server", () => {
   const dir = scratch();
   const bin = join(dir, "bin");
   const out = join(dir, "out");
@@ -3354,8 +3344,8 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"T
     stderr: "pipe",
   });
   expect(result.exitCode).toBe(0);
-  const pgStatDatabase = ciDatabase.replace(":5432/", ":5433/");
-  const exported = `${ciDatabase}\n${ciDatabase}\n${ciDatabase}\n${ciDatabase}\n${pgStatDatabase}\n`;
+  const pgStatDatabase = jobDatabase.replace(":5432/", ":5433/");
+  const exported = `${jobDatabase}\n${jobDatabase}\n${jobDatabase}\n${jobDatabase}\n${pgStatDatabase}\n`;
   expect(readFileSync(join(remote, "artifacts/database-env.txt"), "utf8")).toBe(
     `${exported}from=\n${exported}from=DISPATCH_PG_STAT_DATABASE_URL\n`
   );

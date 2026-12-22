@@ -4,25 +4,18 @@
 # so they share one stage keyed off the root lockfile.
 # Bun is pinned to the version the repo locks, like packages/daemon/docker/worker.Dockerfile:
 # bundler output differs across Bun releases, so a published SPA must not be built by whatever
-# 1.x is newest that day. The web stage runs the copy of that Bun, named by digest;
-# .github/scripts/check-bun-version.sh holds that row's upstream tag to .bun-version.
-# ghcr.io/cybermonklabs/legion/ci, the copy of oven/bun:1.4.4 (.github/ci-images.yaml)
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d AS web
+# 1.x is newest that day. Pin the upstream Bun image by digest.
+FROM docker.io/oven/bun:1.4.4@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d AS web
 
 WORKDIR /repo
 
-# The row above names a Bun in its text, and an oven/bun image declares its version in no part
-# of its config, so no registry read can hold that label to the bytes it points at
-# (.github/scripts/mirror-ci-images.sh says so where it holds a library/golang row to its own
-# GOLANG_VERSION). This build is where the two meet: it refuses any Bun but the one
-# .bun-version pins, before it installs or builds anything, as the plugin stage of
-# packages/daemon/docker/worker.Dockerfile does through its build script.
+# Verify the pinned image runs the repository's Bun version before installing or building.
 COPY .bun-version .bun-version
 RUN set -eu; \
     pinned="$(tr -d '[:space:]' < .bun-version)"; \
     running="$(bun --version)"; \
     if [ "$running" != "$pinned" ]; then \
-      echo "This stage runs Bun $running, and .bun-version pins $pinned. The row this stage's FROM names is labelled with one Bun and carries another, so that row's label and its bytes disagree. Read the oven/bun row of .github/ci-images.yaml, then write the digest of the Bun the pin names." >&2; \
+      echo "The web stage runs Bun $running, but .bun-version requires $pinned. Update the oven/bun reference to the required version and digest." >&2; \
       exit 1; \
     fi
 
@@ -57,9 +50,6 @@ COPY scripts/package.json scripts/package.json
 # and the three packages are named @legion/dispatch-web, @legion/contracts and
 # @legion/proof-editor. Remove `--filter './'` and `bun run build:web` below fails with
 # `Cannot find package 'spdx-expression-parse'`.
-# --frozen-lockfile stays immediately after install:
-# .github/scripts/check-bun-workspace-manifests.sh matches `bun install --frozen-lockfile`, and a
-# flag written between the two takes this install out of that check's sight, silently.
 # --ignore-scripts skips the lifecycle script of every package installed here. better-sqlite3 is
 # the reason for it: under Bun that package's install script ends in node-gyp compiling it from
 # source (oven-sh/bun#4290), and the stage would then need python3, make and g++ for a module
@@ -97,8 +87,7 @@ ARG DISPATCH_TEST_HOOKS=
 RUN DISPATCH_TEST_HOOKS="$DISPATCH_TEST_HOOKS" bun run build:web
 
 # Go version must match go.mod.
-# ghcr.io/cybermonklabs/legion/ci, the copy of golang:1.27.3-alpine (.github/ci-images.yaml)
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
+FROM docker.io/library/golang:1.27.3-alpine@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
 
 WORKDIR /src
 
@@ -202,8 +191,7 @@ ENTRYPOINT ["/out/dispatchd-test"]
 
 # Minimal runtime — static binary, no shell needed.
 # curl is included for HEALTHCHECK and operational debugging.
-# ghcr.io/cybermonklabs/legion/ci, the copy of debian:bookworm-slim (.github/ci-images.yaml)
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
+FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
 
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 

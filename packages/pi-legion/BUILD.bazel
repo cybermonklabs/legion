@@ -462,7 +462,7 @@ bun_test(
 )
 
 # The rest of `test:main`: _JUDGE_DOCKER_TESTS, whose judges run in containers of the judge image
-# (rig.sh's judge_image, the ubuntu row of .github/ci-images.yaml) from //bazel/images, which the
+# (rig.sh's judge_image, the ubuntu row of the pinned image declarations) from //bazel/images, which the
 # target loads and rig.sh starts by the tag in SKILL_SCENARIOS_JUDGE_IMAGE (requires-docker), so the
 # result is cached. Each judge's container binds the directories it reads from the file's work
 # directory, which useRigChildren puts on /dev/shm, the host's own in the sandbox, where the daemon
@@ -606,29 +606,28 @@ exports_files(
 )
 
 # The package's changelog configuration and the fragments it has not released, for the check that
-# renders each fragment (//.github/scripts:release_push_fold_check).
+# renders each fragment (the changelog fragment check).
 filegroup(
     name = "changelog",
     srcs = [".changie.yaml"] + glob(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # The changelog configuration the release harness copies into the packages of its fixtures
-# (//.github/scripts:release_push_test).
+# (the release script tests).
 exports_files(
     [".changie.yaml"],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
-# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
-# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# Inputs to the skill-scenario rig.
 # keep
 exports_files(
     ["scripts/skill-scenarios/rig.sh"],
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # The agent-secrets client's inventory of its environment reads, which
@@ -643,13 +642,13 @@ exports_files(
 # no module (daemon-pane.go and its testdata test run through an overlay in packages/daemon,
 # dispatch-blocks*.go through one in packages/envoy, and label-features.go with go run): gofmt -l
 # over the files of data, every *.go file under scripts/skill-scenarios, one a change adds in a
-# subdirectory too, failing when it lists one (.github/scripts/gofmt-check.sh). In the sandbox,
+# subdirectory too, failing when it lists one (bazel/sh/gofmt-check.sh). In the sandbox,
 # where the directory holds those files alone, so gofmt's walk of it reads exactly them; //:go_work
 # holds go.work's Go version, which is the gofmt's on PATH.
 # keep
 harness_test(
     name = "gofmt_skill_scenarios",
-    src = "//.github/scripts:gofmt-check.sh",
+    src = "//bazel/sh:gofmt-check.sh",
     args = ["packages/pi-legion/scripts/skill-scenarios"],
     data = glob(["scripts/skill-scenarios/**/*.go"]) + ["//:go_work"],
 )

@@ -43,8 +43,7 @@
 #    workflow-level group does not stand in for this one and does not weaken it: it coalesces runs
 #    before they start a job, so a waiting build is replaced by a newer push that still holds the
 #    commit and the replaced commit loses an image and a version number of its own, never its
-#    change (.github/ci-notes/release-envoy-listener.md#why-only-the-newest-waiting-push-builds-and-why-a-dispatch-is-never-replaced
-#    is the one copy of why); a run that reached release_publish has already built and pushed its
+#    change. A run that reached release_publish has already built and pushed its
 #    image, and a run release-push.sh restart started is a workflow_dispatch in a group of its own,
 #    which no push replaces.
 # 5. A job's `if:` that calls `always()` tests `needs.<X>.result` for every X whose
@@ -143,15 +142,11 @@
 # the boundary; this check is a tripwire on that boundary, and the pass-through class above (a
 # variable in command position, `xargs`, `nohup`, an unlisted program, a `bun` behind `docker -Dl
 # debug run`) is accepted on that ground.
-# Scope: the three release workflows, dispatch-grant-backfill.yaml, which puts a file on releases
-# already published, and image-candidate.yaml, listed in WORKFLOWS. Rules 1–3 and 6 read jobs with
-# steps, not reusable workflow calls such as release.yaml's worker_image. Rule 4 reads the job it
-# names. Rule 5 reads every job's `if:`, steps or not. Rule 9 reads every job of a workflow_run
-# workflow.
+# Scope: the three release workflows in WORKFLOWS. Rules 1–3 and 6 read jobs with steps,
+# not reusable workflow calls. Rule 4 reads the job it names; Rule 5 reads every job's `if:`.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.sh
-# CI runs it as //.github/scripts:check_release_credentials, and its tests as
-# //.github/scripts:check_release_credentials_test, each in a test leg of ci.yaml.
+# Bazel runs this check as //:check_release_credentials.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -194,8 +189,6 @@ LineLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapp
 RELEASE = Path(".github/workflows/release.yaml")
 LISTENER = Path(".github/workflows/release-envoy-listener.yaml")
 INFRA = Path(".github/workflows/release-envoy-infra.yaml")
-CANDIDATE = Path(".github/workflows/image-candidate.yaml")
-BACKFILL = Path(".github/workflows/dispatch-grant-backfill.yaml")
 # The repository's checkout, where the script cds before Python runs.
 CHECKOUT = Path.cwd().resolve()
 
@@ -229,7 +222,7 @@ KEY_STEP = (
     "push-pin and an echo of ::warning:: lines"
 )
 # The workflows this check reads, in this order: a workflow joins the check here.
-WORKFLOWS = [RELEASE, LISTENER, INFRA, BACKFILL, CANDIDATE]
+WORKFLOWS = [RELEASE, LISTENER, INFRA]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
 # as are secret names), or a bare `secrets` inside a `${{ … }}` expression (`${{ secrets }}`,

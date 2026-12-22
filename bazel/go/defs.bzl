@@ -74,11 +74,8 @@ wildcard and no selection names it, and only its public test runs it (bazel/test
 holds each ci-inner test to that). Bazel applies a test's args, env, env_inherit, size, timeout,
 shard_count, flaky, local and tags only to the test it runs itself, the public one, so each goes
 there and passes on to the inner; data and target_compatible_with go on both. The inner keeps its
-args too, inert as only its public test runs it, so a reader of a go_test's args
-(.github/scripts/go_name_lists.py) still finds each part's list of tests; with shared_inner it
-keeps none, and a go_test_part with shared runs the same inner, compiled and linked once, with args
-of its own (the wrapper names the inner in its args, or in LEGION_WRAPPED_TEST when it runs tools,
-and that reader reads either).
+args too, inert as only its public test runs it. A shared inner keeps no args of its own;
+each go_test_part supplies the args for its invocation of the same compiled and linked binary.
 - deadline: the hard outer deadline, in whole seconds (//bazel/sh:defs.bzl, deadline_test): the
   public test runs the inner, setup and cleanup included, under //bazel/sh:deadline.sh, is tagged
   deadline:<seconds>, and takes the shortest timeout category that covers it. The inner gets no
@@ -94,7 +91,7 @@ and that reader reads either).
   ignores it (rules_go does when TEST_TIMEOUT is set) while the processes the test started stop,
   and a service runner kills its inner on it. KILL ends the run 30 s after the TERM.
 - tagged (go_test) or go_tagged_test's tag: the inner is compiled with gotags = [tag], and the
-  public test runs only the tag's tests: //tools/bazelci/cmd/tagged-tests names them from the
+  public test runs only the tag's tests: //tools/tagged-tests names them from the
   package's test files when the test runs, so nothing writes them into a BUILD file.
 - check: an executable the public test runs once the inner has passed, over the inner's output.
 wrapper.sh runs the inner for a tagged or checked test, and says how.
@@ -410,7 +407,7 @@ def go_analysis_test(name, tools = [], census = [], **kwargs):
 # is also needed on both: source collectors in another package can name the inner Go test.
 _PUBLIC_ATTRS = ["env", "env_inherit", "size", "timeout", "shard_count", "flaky", "local", "visibility"]
 _SHARED_ATTRS = ["env", "visibility"]
-_TAGGED_TESTS = "//tools/bazelci/cmd/tagged-tests"
+_TAGGED_TESTS = "//tools/tagged-tests"
 
 def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], images = [], inherited = [], keep_inner_args = True, shards = None, race_memory_limit_kb = None):
     """Declare one public test, or with shards one a shard; its inner Go test is never independently selected."""
@@ -795,7 +792,7 @@ def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cac
     """The tests of the build tag `tag` of the package of the go_test `of`, written before it in
     this package: a wrapper whose inner is `of` compiled with gotags = [tag], and whose public test
     runs only the tests in the package's files constrained by `//go:build <tag>` alone, which
-    //tools/bazelci/cmd/tagged-tests names when the test runs (it refuses a constraint that names
+    //tools/tagged-tests names when the test runs (it refuses a constraint that names
     the tag in another shape, and a package with no such test). For a package each of whose test
     files carries the tag, give go_test `tagged` instead, which keeps the plain label.
 
@@ -878,11 +875,11 @@ def _vet_each_tag_set(goos, goarch, tool):
     one run's log holds the findings of each."""
     root = "../" * (native.package_name().count("/") + 1)
     return [
-        "sets=$$(python3 %s.github/scripts/go_build_tags.py . %s %s)" % (root, goos, goarch),
+        "sets=$$(python3 %sbazel/go/go_build_tags.py . %s %s)" % (root, goos, goarch),
         "status=0",
         "while IFS= read -r flag; do",
         "  echo \"Vetting for %s/%s with $$flag\"" % (goos, goarch),
-        "  GOOS=%s GOARCH=%s GO_VET_TOOL=\"%s\" go vet -vettool=%s.github/scripts/go-vet-tool.sh \"$$flag\" ./... || status=1" % (goos, goarch, tool, root),
+        "  GOOS=%s GOARCH=%s GO_VET_TOOL=\"%s\" go vet -vettool=%sbazel/go/go-vet-tool.sh \"$$flag\" ./... || status=1" % (goos, goarch, tool, root),
         "done <<< \"$$sets\"",
         "exit \"$$status\"",
     ]
@@ -890,12 +887,12 @@ def _vet_each_tag_set(goos, goarch, tool):
 def go_vet_darwin(name, data = [], tags = [], deadline = None):
     """The darwin vet of the Go module whose root is this package.
 
-    One GOOS=darwin GOARCH=arm64 go vet for each tag set .github/scripts/go_build_tags.py reads
+    One GOOS=darwin GOARCH=arm64 go vet for each tag set go_build_tags.py reads
     off the module's own build constraints, run in the checkout by the host go (step_test), so its
     data are what that go reads: the module's tree, go_build_tags.py, go-vet-tool.sh, //:go_work
     (the root go.work and the module files it binds, which choose the toolchain and each module's
     version) and the trees of the other modules this one imports through go.work. Each vet runs
-    cmd/vet through .github/scripts/go-vet-tool.sh, which keeps the tag set out of the key go vet
+    cmd/vet through go-vet-tool.sh, which keeps the tag set out of the key go vet
     caches each package's vet under, so a package that two sets build alike is vetted once (that
     script says why). The loop is _vet_each_tag_set's.
 
@@ -929,8 +926,8 @@ def go_vet_darwin(name, data = [], tags = [], deadline = None):
         ],
         data = [
             ":tree",
-            "//.github/scripts:go-vet-tool.sh",
-            "//.github/scripts:go_build_tags.py",
+            "//bazel/go:go-vet-tool.sh",
+            "//bazel/go:go_build_tags.py",
             "//:go_work",
         ] + data,
         directory = directory,
@@ -946,7 +943,7 @@ def go_code_rules_vet(name, command, tags = []):
 
     The test builds the module's cmd/code-rules, the multichecker of every analyzer of
     internal/lint, prints its analyzers (`code-rules help`), and runs GOOS=linux
-    go vet -vettool=<it> <flag> ./... in the module for each flag .github/scripts/go_build_tags.py
+    go vet -vettool=<it> <flag> ./... in the module for each flag go_build_tags.py
     prints for linux and the machine's GOARCH, in _vet_each_tag_set's loop. A finding is a line
     `<file>:<line>:<column>: <analyzer>: <detail>` and fails go vet, so the test.
 
@@ -958,7 +955,7 @@ def go_code_rules_vet(name, command, tags = []):
     compiles, and some analyzers also read the files it leaves out (pass.IgnoredFiles; each says so
     in its doc), so a cache an earlier tree warmed would reuse a package's result after a change to
     one of those. The sets share that one cache, and code-rules runs through
-    .github/scripts/go-vet-tool.sh, which keeps the multichecker's -tags flag out of each package's
+    go-vet-tool.sh, which keeps the multichecker's -tags flag out of each package's
     vet key (that script says why), so a package two sets build alike is compiled and vetted once.
     The vet's cgo compiles (pg_query_go, which cmd/code-rules and the module link) use the runner's
     C compiler, as go_vet_linux's do.
@@ -985,8 +982,8 @@ def go_code_rules_vet(name, command, tags = []):
             ] + _vet_each_tag_set("linux", "$$arch", "$$tool")),
         ]],
         data = [
-            "//.github/scripts:go-vet-tool.sh",
-            "//.github/scripts:go_build_tags.py",
+            "//bazel/go:go-vet-tool.sh",
+            "//bazel/go:go_build_tags.py",
         ],
         tags = tags,
         test = command,

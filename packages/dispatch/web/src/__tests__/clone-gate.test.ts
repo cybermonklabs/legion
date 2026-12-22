@@ -15,10 +15,10 @@
  * commit a baseline that grew and read their base from the event, or pass the no-base fact of a
  * run outside CI, CI_COMPARISON_KIND=none, under which the ratchet compares nothing and every
  * other part still decides. The merge-group rows read their base through
- * .github/scripts/edited-migrations-base.sh, copied into the repository beside the gate, which
+ * bazel/edited-migrations-base.sh, copied into the repository beside the gate, which
  * holds main's tip at refs/remotes/origin/main as a CI job's history step leaves it. The pull
  * request row runs the gate in the checkout a CI job makes of the repository: a clone one commit
- * deep, as actions/checkout leaves it, with the real .github/scripts/fetch-main-history.sh run in
+ * deep, as actions/checkout leaves it, with the real bazel/fetch-main-history.sh run in
  * it. That checkout holds the base commit and no copy of the base's baseline, which git fetches
  * from the repository as the ratchet reads it; a checkout the history step did not run in holds
  * no base, which the gate refuses by name rather than fetching it.
@@ -33,9 +33,8 @@ import { versionControlEnvironment } from "@legion/test-fixtures/version-control
 
 const PACKAGE_DIR = resolve(import.meta.dir, "..", "..", "..");
 const GATE = join(PACKAGE_DIR, "web", "scripts", "clone-gate.ts");
-/** The repository's own .github/scripts: the merge-group rows copy its base script, and the pull
- *  request row runs its history step. */
-const SCRIPTS = resolve(PACKAGE_DIR, "..", "..", ".github", "scripts");
+/** Helpers for the test's standalone GitHub event fixtures. */
+const SCRIPTS = resolve(PACKAGE_DIR, "..", "..", "bazel");
 const START = "jscpd:ignore-start";
 const END = "jscpd:ignore-end";
 
@@ -436,7 +435,7 @@ test("a pull request reads its base's baseline in the checkout CI makes, and a c
   expect(holds(cut, `${base}^{commit}`)).toBe(false);
   const refused = gate(cut, { GITHUB_EVENT_NAME: "pull_request" });
   expect(refused.out).toContain(
-    `could not read the base: the commit GitHub built this pull request's merge ref on (${base}) is no commit this checkout holds: a CI job's step that runs .github/scripts/fetch-main-history.sh`
+    `could not read the base: the commit GitHub built this pull request's merge ref on (${base}) is no commit this checkout holds: a CI job's step that runs bazel/fetch-main-history.sh`
   );
   expect(refused.code).toBe(1);
   expect(holds(cut, `${base}^{commit}`)).toBe(false);
@@ -518,21 +517,21 @@ test("a dispatch of a merge-group ref holds the ratchet to main's commit under i
 
 /** The base script, copied into the row's repository at `root`. */
 function baseScripts(root: string): void {
-  const into = join(root, ".github", "scripts", "edited-migrations-base.sh");
+  const into = join(root, "bazel", "edited-migrations-base.sh");
   mkdirSync(dirname(into), { recursive: true });
   copyFileSync(join(SCRIPTS, "edited-migrations-base.sh"), into);
   chmodSync(into, 0o755);
 }
 
 /** The row's repository at `root` with main's tip at refs/remotes/origin/main, where a CI job's
- *  history step (.github/scripts/fetch-main-history.sh) leaves it and the base script reads it. */
+ *  history step (bazel/fetch-main-history.sh) leaves it and the base script reads it. */
 function originMain(repo: Repository, root: string): void {
   if (GIT === null) throw new Error("this host has no git");
   run(root, repo.env, [GIT, "update-ref", "refs/remotes/origin/main", "refs/heads/main"]);
 }
 
 /** What a CI job makes of the row's repository at `root`: actions/checkout's clone of main, one
- *  commit deep, then, given `history`, the real .github/scripts/fetch-main-history.sh run in it,
+ *  commit deep, then, given `history`, the real bazel/fetch-main-history.sh run in it,
  *  as each job of ci.yaml that reads history runs it. The repository serves a filtered fetch and
  *  any commit reachable from a ref by its sha, as GitHub does. No clone carries jscpd, so it is
  *  linked in as `repository()` links it. */

@@ -15,10 +15,9 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
-// ShellCheckImage is the copy of the actionlint image that .github/ci-images.yaml pins, which
+// ShellCheckImage is the copy of the actionlint image that the pinned image declarations pins, which
 // holds ShellCheck 0.11.0 for linux/amd64 and linux/arm64. The report runs it when docker is on
-// PATH, so CI runs the release that the error gate, //.github/scripts:shellcheck_tree, runs from
-// the shellcheck row of .github/ci-tools.yaml.
+// PATH, using the same version pinned in .github/ci-tools.yaml.
 const ShellCheckImage = "ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667"
 
 // shellcheckVersion is the version ShellCheckImage holds, which `shellcheck --version` must print.

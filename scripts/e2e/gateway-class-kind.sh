@@ -43,15 +43,14 @@
 #   bash scripts/e2e/gateway-class-kind.sh
 # with docker, go, bun, openssl, kubectl, curl, jq, zstd, diff, sha256sum, sha512sum and a tar that
 # supports --zstd installed. It installs kind v0.33.0 by sha256 and makes the cluster on that
-# release's node image as .github/ci-images.yaml copies it by digest (lib/kind-sandbox.sh's
+# release's node image at its pinned digest (lib/kind-sandbox.sh's
 # kind_sandbox_install_kind), unless LEGION_E2E_KIND names a kind binary, which then makes it on
 # that kind's own default. The pods run the worker image of the checkout's own commit:
 # LEGION_E2E_IMAGE names it by digest, and where it is unset the run reads the digest of
 # `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>`, which a dispatch of
-# `.github/workflows/worker-image.yaml` on the branch publishes (e2e.yaml's head-worker-image job
-# makes it before the proof starts), and fails naming the tag when the registry has none; so
-# .github/e2e-scripts.json marks the proof dispatch_only, with head_worker_image. The cluster, the
-# Postgres and the NATS servers are the run's own, every kubectl call names the cluster's
+# `.github/workflows/worker-image.yaml` on the branch publishes. If the tag is absent, the
+# proof fails and names it.
+# The cluster, PostgreSQL, and NATS are private to the run. Each kubectl call names the cluster's
 # kubeconfig and context, and all of them go on any exit.
 # GATEWAY_CLASS_EVIDENCE_DIR (default a fresh /tmp directory, kept and printed) keeps the
 # transcript, the drivers' build log and each driver's output, legion.yaml, daemon log, pod and
@@ -80,7 +79,7 @@ transcript_to "$evidence/transcript.log"
 . "$root/scripts/e2e/lib/kind-broker.sh"
 
 # The store's image: the pinned Postgres the repository's CI tests against, as
-# .github/ci-images.yaml copies it.
+# the pinned image declarations copies it.
 pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
 test_name=TestTheGatewayClassMarkLive
 

@@ -598,7 +598,7 @@ func TestTheCredentialMatcherCatchesEachSpellingAndPassesAnInputCurlReads(t *tes
 		`git config --file="$cfg" https.proxy "$HTTPS_PROXY"`,
 		`git config "http.proxy" "$HTTPS_PROXY"`,
 		`git config http.proxy "http://127.0.0.1:3128" && git config https.proxy "$HTTPS_PROXY"`,
-		`        run: .github/scripts/dispatch-browser-reading-rows.sh "${{ steps.download-blobs.conclusion }}" "${{ github.token }}"`,
+		`        run: .github/scripts/read-build-rows.sh "${{ steps.download-blobs.conclusion }}" "${{ github.token }}"`,
 		`        run: .github/scripts/publish.sh ${{ secrets.DEPLOY_KEY }}`,
 		`          gh-read.sh --token "${{ github.token }}" jobs`,
 		// An Actions expression is the value of a credential flag as much as a shell variable is:

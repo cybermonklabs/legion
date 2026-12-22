@@ -10,7 +10,7 @@
   the finished tester, given a second turn the same way, calls `handoff_complete` again with the same report, and the call is answered `409 HANDOFF_ALREADY_RECORDED` in one request;
   the reviewer the pass started submits its approval through the tool's `submit_review` in its turn, which the daemon posts as the review App and records, moving the issue to `accepting`, then completes in the same turn with its report, and the completion is taken and the daemon writes the review record, which `GET /legion/v1/state` shows on the reviewer's phases row, with the issue still in `accepting`;
   and the architect signs off through its real tool, starting the merger, whose first completion is held until the merge moves the issue to `verifying`, then taken without a handoff record, clearing the owed mark and recording its actual run/entry receipt; a repeat is refused `409 HANDOFF_ALREADY_RECORDED`, and a completion at another commit after the merger's step ended is refused `409 HANDOFF_NOT_CURRENT_PHASE`.
-  Needs an Oh My Pi (`LEGION_OMP_PATH`), `jj`, `git` and `bun`, and under `--claude` a Claude Code (`LEGION_TEST_CLAUDE`); no cluster, no GitHub and no tmux, and with no argument no Claude Code, so a Legion pod, a devbox and `e2e.yaml`'s hosted runner all run the default mode
+  Needs Oh My Pi (`LEGION_OMP_PATH`), `jj`, `git` and `bun`; `--claude` also needs Claude Code (`LEGION_TEST_CLAUDE`).
 
 ```sh
 LEGION_OMP_PATH=/opt/omp/bin/omp \
@@ -30,7 +30,7 @@ A finished implementer that completes again with its report while the issue is i
 A finished tester that completes again is answered the same in one request, and a reviewer whose own approval moved the issue to `accepting` before it completed has its completion taken, and the daemon writes its review record.
 Unit tests already hold each half: `packages/pi-shared/src/handoff-record.test.ts` the commit the tool sends for a phase its claim has left, and `internal/api/handoff_test.go` and `internal/workflow/handoff_test.go` what the route and the engine answer such a completion.
 None of them runs the tool a pane loads against the daemon a pane talks to, and that is what this proof is for.
-It runs on any Linux host with `go`, `awk`, `tar`, `jj`, `git`, `bun` (after `bun install` at the checkout's root) and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)) — no Docker, no cluster, no kube context, no GitHub and no tmux, and with no argument no Claude Code, so a Legion pod, a devbox and `e2e.yaml`'s hosted runner all run the default mode.
+It runs on Linux with `go`, `awk`, `tar`, `jj`, `git`, Bun with the checkout's dependencies, and `python3`. It needs no Docker, cluster, GitHub or tmux.
 `LEGION_OMP_PATH` is required and means what it means for [`claim-compaction.sh`](./claim-compaction.md#claim-compactionsh).
 `--claude` also needs `LEGION_TEST_CLAUDE`, an executable Claude Code, and takes `LEGION_TEST_OMP` as `LEGION_OMP_PATH` only when `LEGION_OMP_PATH` is unset.
 `LEGION_TEST_PG_DSN` is required, its host must be loopback, and, as for [`handoff-records.sh`](./handoff-records.md#handoff-recordssh), the driver also creates Dispatch's own database on that server, so the DSN's role must be allowed to create databases and the server must offer `pgvector`.
@@ -102,7 +102,6 @@ the run's work directory, the driver binary among it, is under `TMPDIR` too.
 The default invocation keeps the same-tree, in-process daemon and local runtime used by the hosted runner.
 An explicit `--server-ref REF` or `--plugins-ref OLD` selects the real-host Job route instead.
 These modes need a real `tmux` executable and use an isolated tmux socket, HOME, state directory and workspace under the run's `TMPDIR`.
-They do not change the hosted entry in `.github/e2e-scripts.json`.
 
 Explicit-tree runs require a clean committed client/driver checkout and independently supplied expected commits/trees before any build.
 Set `TWO_TREE_EXPECT_CLIENT_COMMIT` and `TWO_TREE_EXPECT_CLIENT_TREE` from the pushed H record.

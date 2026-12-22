@@ -119,8 +119,7 @@
  * 529.1 s and 342.7 s in the two test legs of 2026-12-16 that ran it (jobs 153313494678 and
  * 153271400618, each with one leg killed at 60 s), and three times 529.1 s, rounded up to the
  * minute, is 1 620 s. That also holds the lane with one leg hung to its 540 s bound, about
- * 1 070 s, which `long`'s 900 s does not. `.github/scripts/ci-targets/targets.py` raises the
- * test leg's job limit to cover that deadline.
+ * 1 070 s, which the long test category's 900 s does not cover.
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";

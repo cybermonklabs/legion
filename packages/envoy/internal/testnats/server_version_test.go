@@ -9,21 +9,21 @@ import (
 	"testing"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
-	"gopkg.in/yaml.v3"
 )
 
 // These paths work from the package directory under go test and in Bazel's runfiles.
 const (
-	ciImagesFile   = "../../../../.github/ci-images.yaml"
 	envoyGoModFile = "../../go.mod"
 	infraGoModFile = "../../infra/go.mod"
 )
 
 const natsServerModule = "github.com/nats-io/nats-server/v2"
 
+const hubImageUpstream = "docker.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523"
+
 // Production's clustered hub runs HubImage. A test linking another nats-server version tests
 // behaviour production does not run. Keep both modules' requirements and the linked server at
-// the version that HubImage's upstream tag names in .github/ci-images.yaml.
+// the version in the upstream tag, and hold that tag to HubImage's digest.
 func TestTheTestsRunTheClusteredHubsServerVersion(t *testing.T) {
 	t.Parallel()
 	upstream, hub := hubServerVersion(t)
@@ -34,49 +34,29 @@ func TestTheTestsRunTheClusteredHubsServerVersion(t *testing.T) {
 			continue
 		}
 		if required != "v"+hub {
-			t.Errorf("%s requires %s %s, and the clustered hub runs nats-server %s (HubImage, whose %s row is %s): require v%s, then run go work sync at the repository root",
-				repoPath(file), natsServerModule, required, hub, repoPath(ciImagesFile), upstream, hub)
+			t.Errorf("%s requires %s %s, and the clustered hub runs nats-server %s (%s): require v%s, then run go work sync at the repository root",
+				repoPath(file), natsServerModule, required, hub, upstream, hub)
 		}
 	}
 	if natsserver.VERSION != hub {
-		t.Errorf("this test binary links nats-server %s (%s/server.VERSION), and the clustered hub runs nats-server %s (HubImage, whose %s row is %s)",
-			natsserver.VERSION, natsServerModule, hub, repoPath(ciImagesFile), upstream)
+		t.Errorf("this test binary links nats-server %s (%s/server.VERSION), and the clustered hub runs nats-server %s (%s)",
+			natsserver.VERSION, natsServerModule, hub, upstream)
 	}
 }
 
-// hubServerVersion reads the unique upstream row matching HubImage's digest.
+// hubServerVersion checks that the mirrored hub image still has the upstream pin's digest.
 func hubServerVersion(t *testing.T) (upstream, version string) {
 	t.Helper()
 	_, digest, ok := strings.Cut(HubImage, "@")
-	if !ok {
-		t.Fatalf("HubImage %s names no digest", HubImage)
+	_, upstreamDigest, _ := strings.Cut(hubImageUpstream, "@")
+	if !ok || digest != upstreamDigest {
+		t.Fatalf("HubImage %s does not match the upstream image %s", HubImage, hubImageUpstream)
 	}
-	data, err := os.ReadFile(ciImagesFile)
+	version, err := natsImageVersion(hubImageUpstream)
 	if err != nil {
-		t.Fatalf("read the CI images: %v", err)
+		t.Fatal(err)
 	}
-	var images struct {
-		Images []struct {
-			Upstream string `yaml:"upstream"`
-		} `yaml:"images"`
-	}
-	if err := yaml.Unmarshal(data, &images); err != nil {
-		t.Fatalf("parse %s: %v", repoPath(ciImagesFile), err)
-	}
-	var rows []string
-	for _, image := range images.Images {
-		if _, rowDigest, ok := strings.Cut(image.Upstream, "@"); ok && rowDigest == digest {
-			rows = append(rows, image.Upstream)
-		}
-	}
-	if len(rows) != 1 {
-		t.Fatalf("%s holds %d rows whose upstream digest is HubImage's %s, want exactly one: %q", repoPath(ciImagesFile), len(rows), digest, rows)
-	}
-	version, err = natsImageVersion(rows[0])
-	if err != nil {
-		t.Fatalf("the %s row of HubImage: %v", repoPath(ciImagesFile), err)
-	}
-	return rows[0], version
+	return hubImageUpstream, version
 }
 
 // An official nats image tag names the server version before its optional variant suffix.

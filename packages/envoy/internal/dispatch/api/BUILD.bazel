@@ -136,9 +136,7 @@ go_library(
 # api_no_database_test runs: one empty file per test in no_database_tests/, named for the test, so
 # two changes that each add a test add two files and edit no common line. A test belongs there
 # only if it passes with no DISPATCH_TEST_DATABASE_URL, none of its subtests skips without one, and
-# neither its body nor a function it reaches runs a command (os/exec) or reads the checkout
-# (testcheckout). Rule 1 of .github/scripts/go_name_lists.py fails a name no test of the package
-# declares.
+# neither its body nor a function it reaches runs a command or reads the checkout.
 NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_database_tests/*"])]
 
 # The test that runs this tree's dispatch command, packages/envoy-client/bin/dispatch.ts, under

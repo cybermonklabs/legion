@@ -41,7 +41,7 @@ import (
 )
 
 // Image is the SeaweedFS image every S3-compatible test container runs: ghcr.io/cybermonklabs/legion/ci,
-// the copy of seaweedfs:3.97 (.github/ci-images.yaml). The test-arm64 legs of ci.yaml read this
+// the copy of seaweedfs:3.97. The test-arm64 legs of ci.yaml read this
 // declaration (the pull-test-images step) and pull the image before Bazel runs a test, so no test
 // reaches the registry mid-run; keep it a single-line string constant.
 const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e"
@@ -67,7 +67,7 @@ const (
 const collection = "tests3"
 
 // oneCollection is one-collection.sh, the one implementation of that rule, which
-// .github/scripts/dispatch-browser-wait-for-store.sh runs for the browser suite's server too.
+// packages/dispatch/e2e/tools/dispatch-browser-wait-for-store.sh runs for the browser suite's server too.
 //
 //go:embed one-collection.sh
 var oneCollection string
@@ -99,7 +99,7 @@ const requestDeadline = time.Minute
 
 // portDeadline bounds a start of this store until its S3 port answers, in both places that start
 // it: startServer's wait strategy here, and the S3 port's wait of
-// .github/scripts/dispatch-browser-wait-for-store.sh in the shard job. The wait ends when the
+// packages/dispatch/e2e/tools/dispatch-browser-wait-for-store.sh in the shard job. The wait ends when the
 // port answers; its 2 minutes decide only a store that never does, and are the slowest store start
 // read in CI, 66.2 s, plus 15 per cent, rounded up to the next whole minute.
 const portDeadline = 2 * time.Minute

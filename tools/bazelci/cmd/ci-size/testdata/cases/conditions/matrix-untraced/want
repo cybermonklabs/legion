@@ -1,8 +1,0 @@
-exit 1
-PASS	ci.yaml:suite>called.yaml:copy	(matrix.copy == 1)	-
-REVIEW	ci.yaml:suite>called.yaml:extra	(matrix.extra == 'x')	reads matrix.extra, a matrix value whose expression the trace does not follow
-REVIEW	ci.yaml:suite>called.yaml:held	matrix.config.held	reads matrix.config.held, a matrix value whose expression the trace does not follow
-FAIL	ci.yaml:suite>called.yaml:leg	(fromJSON(((contains(github.event.pull_request.labels.*.name, 'held') && '[1]') || '[2]')) == 1)	reads a label
-REVIEW	ci.yaml:suite>called.yaml:marker	(fromJSON('["${{"]') != '')	reads matrix.marker, a matrix value whose expression the trace does not follow
-REVIEW	ci.yaml:suite>called.yaml:multi	matrix.multi.held	reads matrix.multi.held, a matrix value whose expression the trace does not follow
-REVIEW	ci.yaml:suite>called.yaml:wide	(matrix.wide == 'x')	reads matrix.wide, a matrix value whose expression the trace does not follow

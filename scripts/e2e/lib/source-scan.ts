@@ -55,17 +55,9 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 /** The parser, pinned: shfmt, the release the shfmt row of .github/ci-tools.yaml names (or its
  *  shfmt-aarch64 row on arm64). Under Bazel the shfmt tool of bazel/tools/defs.bzl names it in
  *  LEGION_TEST_SHFMT, held to the row's sha256 by the repository that fetched it; anywhere else
- *  .github/scripts/fetch-ci-tool.sh fetches it once per directory and holds it to that sha256. */
+ *  scripts/fetch-ci-tool.sh fetches it once per directory and holds it to that sha256. */
 const declaredShfmt = "LEGION_TEST_SHFMT";
-const fetchCiTool = join(
-  import.meta.dir,
-  "..",
-  "..",
-  "..",
-  ".github",
-  "scripts",
-  "fetch-ci-tool.sh"
-);
+const fetchCiTool = join(import.meta.dir, "..", "..", "fetch-ci-tool.sh");
 
 /** What the scan found. */
 export interface SourceScan {
@@ -314,7 +306,7 @@ export function fetchShfmtIn(directory: string | undefined): void {
 }
 
 /** The shfmt binary: the one LEGION_TEST_SHFMT names where it is set and not empty, else the one
- *  .github/scripts/fetch-ci-tool.sh fetches into the caller's directory (fetchShfmtIn) or into a
+ *  scripts/fetch-ci-tool.sh fetches into the caller's directory (fetchShfmtIn) or into a
  *  directory of the scan's own, which the process's exit removes. It is fetched again where that
  *  directory has changed or the binary is gone, as the next file of a bun process finds once the
  *  first file's afterAll has removed its directory.

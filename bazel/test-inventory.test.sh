@@ -7,8 +7,7 @@
 # (--output=streamed_jsonproto) with the case's rules, each a line as Bazel prints it, cut to the
 # attributes the script asks for, and two rules of its own: a test that holds the case's held
 # labels in its data, and each Bun test target of the case, whose direct inputs are the lock inputs
-# but those its `missing` file names for it. It keeps each call in the case's `calls`. The pins and
-# the ignored directories are .github/scripts/graph-inputs.test.sh's.
+# but those its `missing` file names for it. It keeps each call in the case's `calls`.
 #
 # The rules are a wrapper, //pkg:x_test, and its inner test, //pkg:x_test_inner, each with every
 # attribute the script compares set, the wrapper's holding the inner's. Cases:
@@ -71,8 +70,8 @@ set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo_root=$(cd "$script_dir/.." && pwd)
-# shellcheck source=.github/scripts/test-lib.sh
-source "$repo_root/.github/scripts/test-lib.sh"
+# shellcheck source=bazel/sh/test-lib.sh
+source "$repo_root/bazel/sh/test-lib.sh"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -80,7 +79,7 @@ trap 'rm -rf "$work"' EXIT
 # make_tree <dir>: a scratch checkout under <dir>, its files tracked by git.
 make_tree() {
   local tree=$1
-  mkdir -p "$tree/bazel/testdata/f1" "$tree/pkg" "$tree/web" "$tree/vendor" "$tree/patches"
+  mkdir -p "$tree/bazel" "$tree/pkg" "$tree/web" "$tree/vendor" "$tree/patches"
   cp "$script_dir/test-inventory.sh" "$script_dir/bazel_patterns.py" "$tree/bazel/"
   touch "$tree/pkg/BUILD.bazel"
   printf '#!/usr/bin/env bash\n' > "$tree/pkg/a.test.sh"
@@ -91,12 +90,6 @@ make_tree() {
   echo patch > "$tree/patches/one.patch"
   echo sum > "$tree/pkg/go.sum"
   echo lock > "$tree/MODULE.bazel.lock"
-  local fixture changed
-  for fixture in go-sum:pkg/go.sum module-bazel-lock:MODULE.bazel.lock; do
-    changed=${fixture#*:}
-    printf '# changed: %s\n# expect: //pkg:x_test\n//pkg:x_test\n//pkg:other_test\n' "$changed" \
-      > "$tree/bazel/testdata/f1/${fixture%%:*}.txt"
-  done
   git -C "$tree" init -q
   git -C "$tree" add -A
 }
@@ -695,16 +688,4 @@ check "it fails" "$(is "$(cat "$work/nobun.status")" 1)"
 check "it says no target carries the Bun macros' tag" \
   "$(contains "$(cat "$work/nobun.out")" "::error::no test target carries the tag bun-runner, which bazel/bun/defs.bzl gives each that runs //bazel/bun:runner.sh, so no Bun test target exists")"
 
-echo "answer lost a test"
-make_tree "$work/tree-f1"
-printf '# changed: pkg/go.sum\n# expect: //pkg:x_test\n//pkg:other_test\n' > "$work/tree-f1/bazel/testdata/f1/go-sum.txt"
-printf '# changed: gone/MODULE.bazel.lock\n# expect: //pkg:x_test\n//pkg:x_test\n' > "$work/tree-f1/bazel/testdata/f1/module-bazel-lock.txt"
-pair > "$(case_dir f1)/rules.jsonl"
-run f1 "$work/tree-f1"
-check "it fails" "$(is "$(cat "$work/f1.status")" 1)"
-check "it names the fixture and the test its answer lost" \
-  "$(contains "$(cat "$work/f1.out")" "::error::bazel/testdata/f1/go-sum.txt: bazel-diff's answer for the change to pkg/go.sum does not name //pkg:x_test")"
-check "it names a fixture whose changed file git tracks no more" \
-  "$(contains "$(cat "$work/f1.out")" "::error::bazel/testdata/f1/module-bazel-lock.txt: its change edits gone/MODULE.bazel.lock, which git tracks no more")"
-check "it names nothing else" "$(is "$(grep -c '^::error::' "$work/f1.out")" 2)"
-summary "test-inventory.sh holds every test file to a target, each ci-inner test to its wrapper, and the lock inputs and bazel-diff's lock answers to the tests that read them"
+summary "test-inventory.sh holds test files to their targets, wrappers to their inner tests and Bun tests to their lock inputs"

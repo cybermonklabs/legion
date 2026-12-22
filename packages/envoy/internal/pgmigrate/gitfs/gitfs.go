@@ -26,7 +26,7 @@ import (
 // commit must be in the repository; an error names the directory or the file git could not read,
 // and git's reason.
 //
-// In a partial clone, which CI's checkout is (.github/scripts/fetch-main-history.sh), git fetches
+// In a partial clone, which CI's checkout is (bazel/fetch-main-history.sh), git fetches
 // a blob the repository lacks when a read reaches it, one request to the remote per blob: a base
 // whose files a change edits by the hundred would cost as many requests, each of which can fail.
 // So Read first runs git diff --stat from the empty tree to dir, which reads every file of dir: git

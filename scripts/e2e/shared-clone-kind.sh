@@ -26,19 +26,14 @@
 #   bash scripts/e2e/shared-clone-kind.sh
 # with docker, go, kubectl, curl, jq, zstd and a tar that supports --zstd installed. It installs
 # kind v0.33.0 by sha256 and makes the cluster on that release's node image as
-# .github/ci-images.yaml copies it by digest (lib/kind-sandbox.sh's kind_sandbox_install_kind),
+# the pinned image declarations copies it by digest (lib/kind-sandbox.sh's kind_sandbox_install_kind),
 # unless LEGION_E2E_KIND names a kind binary, which then makes it on that kind's own default. Its
 # busybox is the copy that file makes too. The pods run the worker image of the checkout's own
 # commit: LEGION_E2E_IMAGE names it by digest, and where it is unset the run reads the digest of
 # `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>`, which a dispatch of
-# `.github/workflows/worker-image.yaml` on the branch publishes (e2e.yaml's head-worker-image job
-# makes it before the proof starts), and fails naming the tag when the registry has none. The
-# image's own `legion` runs the pods' workspace-init, so the image must be built from the commit
-# under proof. That is why
-# .github/e2e-scripts.json marks this proof dispatch_only: e2e.yaml runs it on
-# `gh workflow run e2e.yaml --ref <branch> -f script=shared-clone-kind`, whose checkout is the
-# branch's head, not on the nightly's main. release.yaml builds the worker image on every main
-# push but pushes its `sha-` tag only for a tested tree, so the nightly cannot rely on it. The cluster is
+# `.github/workflows/worker-image.yaml` on the branch publishes. A main release publishes that
+# tag only if the tree passed CI. The image's own `legion` runs the pods' workspace-init, so
+# build it from the commit under proof. The cluster is
 # lib/kind-sandbox.sh's, the run's own, and every kubectl call
 # names its kubeconfig and context, so the caller's kubeconfig is never read. The cluster is
 # deleted on any exit; SHARED_CLONE_EVIDENCE_DIR (default a fresh /tmp directory, kept and

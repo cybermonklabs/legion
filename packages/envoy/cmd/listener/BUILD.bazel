@@ -1044,7 +1044,7 @@ go_test_part(
 )
 
 # EVENT_STORE, which starts the event store's ClickHouse, NATS server and reader from the images of
-# .github/ci-images.yaml loaded under the tags bazel/images/tags.bzl gives them, through
+# the pinned image declarations loaded under the tags bazel/images/tags.bzl gives them, through
 # telemetrytest's image helper (internal/eventstoreimage, which TELEMETRY_STORE_IMAGE_HELPER
 # names), and the listener from ENVOY_TEST_BINARIES on that NATS server: so it takes no service of
 # listener_test's, and listener_test's declared binaries and data, with the helper.

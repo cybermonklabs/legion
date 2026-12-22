@@ -8,8 +8,7 @@
 # SDK's test2json, `test2json -p <package>`, and runs backend-count.sh --report over those events
 # with the target's store-form tests, so each of them must pass on every store the registry holds
 # (internal/cipher/secretstore/backends). The tests are the names of the target's own -test.run,
-# `^(Name|Name|...)$`. .github/ci-notes/envoy-go-tests.md#what-the-backend-count-counts says what
-# the count holds the rows to.
+# in the form `^(Name|Name|...)$`.
 #
 # Usage (the wrapper's call): backend-count-check.sh <test log> <the arguments the test ran with>...
 # TEST_TARGET, which Bazel sets, names the target, and so its package under packages/envoy.

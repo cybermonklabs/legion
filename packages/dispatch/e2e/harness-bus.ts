@@ -15,7 +15,7 @@
  *  another stack on the machine reaches it; packages/envoy/scripts/e2e-local.sh and
  *  packages/envoy-client/test/envoy-stack.ts run it as their bus too. Its binary is `natsd` in
  *  `DISPATCH_E2E_BROKER_BIN_DIR` when that is set, the directory of
- *  //packages/envoy:dispatch_e2e_binaries that .github/scripts/dispatch-browser-built-inputs.sh
+ *  //packages/envoy:dispatch_e2e_binaries that packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh
  *  hands a Bazel browser target, since the containers that run the suite carry no Go; otherwise
  *  this module builds it once per run with the caller's own toolchain, under a lock, as
  *  e2e/run-server.sh builds the server.
@@ -92,7 +92,7 @@ async function natsdBinary(env: NodeJS.ProcessEnv, signal?: AbortSignal): Promis
         `The Dispatch e2e harness cannot start a bus: ${busBinDirVariable}=${given} holds no ` +
           "executable natsd. That variable names the directory of " +
           "//packages/envoy:dispatch_e2e_binaries, which " +
-          ".github/scripts/dispatch-browser-built-inputs.sh hands a Bazel browser target; unset " +
+          "packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh hands a Bazel browser target; unset " +
           "it to build natsd here."
       );
     }

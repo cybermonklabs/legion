@@ -38,27 +38,13 @@ exports_files(
     ],
 )
 
-# The configuration of the boundary check (//.github/scripts:dispatch_boundary).
+# The configuration of the boundary check (the Dispatch module boundary check).
 # keep
 exports_files(
     [
         ".golangci-boundaries.yml",
     ],
     visibility = [
-        "//.github/scripts:__pkg__",
-    ],
-)
-
-# Files of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
-# that check's package mode and its tests (//.github/scripts, families/images.bzl).
-# keep
-exports_files(
-    [
-        "docker/Dockerfile",
-        "docker/merge-window.Dockerfile",
-    ],
-    visibility = [
-        "//.github/scripts:__pkg__",
     ],
 )
 
@@ -70,7 +56,6 @@ exports_files(
     ["go.mod"],
     visibility = [
         "//:__pkg__",
-        "//.github/scripts:__pkg__",
         "//packages/envoy/internal/bus:__pkg__",
         "//packages/envoy/internal/dispatch/store:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
@@ -156,23 +141,20 @@ step_test(
 
 # Jobs test-arm64 and test-x86_64: the receiver's image, built on a runner of each architecture
 # from docker/intake-receiver.Dockerfile, the Dockerfile release-envoy-listener.yaml publishes the
-# receiver from, by its wrapper, .github/scripts/test-intake-receiver-image.sh, which runs
+# receiver from, by its wrapper, packages/envoy/scripts/test-intake-receiver-image.sh, which runs
 # `docker buildx build --load --provenance=false` under a tag of its own and then requires
 # check-intake-receiver-image.sh to pass the image and to refuse, with its inventory exit, a
-# disposable copy that adds the Bazel-built listener (.github/ci-notes/ci-job-test-x86_64.md, "The
-# intake receiver's image"). Its data are the Dockerfile, the .dockerignore and each COPY source, the
-# command's non-test Go sources among them (intake_receiver_go_srcs), so a change to a test file of
-# those packages builds no image. The wrapper, the checker and the listener are in its deps
-# (intake_receiver_image_check), not its data: no build reads them, and
-# .github/scripts/check-image-trigger-paths.sh lets the data hold only files the build reads. It
-# publishes nothing.
+# disposable copy that adds the Bazel-built listener. Its data includes the Dockerfile,
+# .dockerignore, and each COPY source, including the command's non-test Go sources.
+# The wrapper, checker and listener are test dependencies, not inputs of the image build.
+# The test publishes nothing.
 # keep
 step_test(
     name = "intake_receiver_image_arm64",
     timeout = "long",
     command = [
         "bash",
-        ".github/scripts/test-intake-receiver-image.sh",
+        "packages/envoy/scripts/test-intake-receiver-image.sh",
         "--file",
         "packages/envoy/docker/intake-receiver.Dockerfile",
         ".",
@@ -201,7 +183,7 @@ step_test(
     timeout = "long",
     command = [
         "bash",
-        ".github/scripts/test-intake-receiver-image.sh",
+        "packages/envoy/scripts/test-intake-receiver-image.sh",
         "--file",
         "packages/envoy/docker/intake-receiver.Dockerfile",
         ".",
@@ -230,8 +212,8 @@ step_test(
 sh_library(
     name = "intake_receiver_image_check",
     srcs = [
-        "//.github/scripts:check-intake-receiver-image.sh",
-        "//.github/scripts:test-intake-receiver-image.sh",
+        "//:.github/scripts/check-intake-receiver-image.sh",
+        "//packages/envoy/scripts:test-intake-receiver-image.sh",
     ],
     data = ["//packages/envoy/cmd/listener"],
 )
@@ -286,7 +268,26 @@ step_test(
         "packages/envoy/docker/Dockerfile",
         ".",
     ],
-    data = [
+    data = [":release_envoy_image_inputs"],
+    deadline = 1200,
+    env = {"BUILDX_METADATA_PROVENANCE": "disabled"},
+    env_inherit = ["ENVOY_SMOKE_IMAGE"],
+    tags = [
+        "ci-shared-image",
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
+    ],
+    visibility = [
+        "//packages/envoy/infra/host/heldportwrapper:__pkg__",
+        "//packages/envoy/internal/smoke:__pkg__",
+    ],
+)
+
+# keep
+filegroup(
+    name = "release_envoy_image_inputs",
+    srcs = [
         "docker/Dockerfile",
         "docker/Dockerfile.dockerignore",
         # packages/envoy whole (COPY packages/envoy ./), less its Go test files and testdata, which
@@ -305,19 +306,7 @@ step_test(
         "//scripts:third-party-notices.ts",
         "//tools:pinned_go_licenses",
     ],
-    deadline = 1200,
-    env = {"BUILDX_METADATA_PROVENANCE": "disabled"},
-    env_inherit = ["ENVOY_SMOKE_IMAGE"],
-    tags = [
-        "ci-shared-image",
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
-    visibility = [
-        "//packages/envoy/infra/host/heldportwrapper:__pkg__",
-        "//packages/envoy/internal/smoke:__pkg__",
-    ],
+    visibility = ["//:__pkg__"],
 )
 
 # Job test-x86_64: "List the image's third-party notices", the step that ran after the listener
@@ -325,7 +314,7 @@ step_test(
 # of the Go notices that names ce-noslop, and fails naming a missing file or the missing ce-noslop
 # line. It reads the image ENVOY_SMOKE_IMAGE names, which it inherits, so the leg builds that image
 # (//packages/envoy:smoke_image) before the part's tests run, as it does for the smoke test
-# (.github/scripts/ci-leg.sh prepare), and the check builds no image of its own. A run of the image
+# (the former CI preparation step), and the check builds no image of its own. A run of the image
 # target beside it builds the same inputs under the same tag, so either image it reads is this
 # commit's. Its data hold the image target, so a change to an input of the image reaches this check
 # too.
@@ -580,7 +569,7 @@ with_tools_test(
 )
 
 # Job test-arm64: the code rules of internal/lint, cmd/code-rules run by go vet over the module for
-# linux, once for each tag set .github/scripts/go_build_tags.py prints, in one test that loops over
+# linux, once for each tag set bazel/go/go_build_tags.py prints, in one test that loops over
 # them with one build cache, so the packages the sets share compile once. bazel/go/defs.bzl
 # (go_code_rules_vet) says how it runs and why from an empty build cache.
 # exclusive-if-local: its go vet compiles the module's packages several at once, the dispatch API's among
@@ -622,7 +611,6 @@ sh_binary(
 # Job test-x86_64: `gofmt -l` of packages/envoy, which fails naming each file gofmt would change,
 # with the SDK's gofmt (the gofmt tool, built from the source of the SDK go.work selects), in the
 # tree of :gofmt_command's declared files (source_tree), in the sandbox.
-# .github/ci-notes/ci-job-envoy-go-build.md names this label.
 # keep
 with_tools_test(
     name = "gofmt",
@@ -639,7 +627,6 @@ with_tools_test(
 # .github/go-release-targets.json, the host go's GOOS=linux build of ./cmd/listener, its
 # THIRD_PARTY_NOTICES and the release's archive, which go to the test's outputs. x86_64: only there
 # does the build give the release's own pair (.github/workflows/release-envoy-listener.yaml).
-# .github/ci-notes/ci-job-envoy-go-build.md names this label.
 # keep
 step_test(
     name = "pack_envoy_binaries",
@@ -686,7 +673,7 @@ harness_test(
 )
 
 # Job test-x86_64: the check that envoy-dispatch links every package that declares an operating
-# limit, run from the root: .github/scripts/check-operating-limits-linked.sh, which lists
+# limit, run from the root: packages/envoy/scripts/check-operating-limits-linked.sh, which lists
 # the tracked operating_limits.go files with git and the packages ./cmd/dispatch links with the host
 # go. Its data are what those two read: every file go list classifies (:go_list_files), the files
 # the module's packages embed (:go_tree) and the workspace and module files.
@@ -695,13 +682,13 @@ step_test(
     name = "operating_limits_linked",
     command = [
         "bash",
-        ".github/scripts/check-operating-limits-linked.sh",
+        "packages/envoy/scripts/check-operating-limits-linked.sh",
     ],
     data = [
         ":go_list_files",
         ":go_tree",
-        "//.github/scripts:check-operating-limits-linked.sh",
         "//:go_work",
+        "//packages/envoy/scripts:check-operating-limits-linked.sh",
     ],
     tags = [
         "no-sandbox",
@@ -758,13 +745,8 @@ tree_files(
     ],
 )
 
-# Job test-x86_64: the Squawk lint of the migrations this change adds
-# (scripts/squawk-migrations-check.sh): .github/scripts/squawk-migrations.sh over the migrations
-# added since the base, the commit the change lands onto (LEGION_BASE_SHA), with Squawk's image of
-# .github/ci-images.yaml run through Docker, within a 3-minute deadline. x86_64: the image is
-# published for linux/amd64 alone. It lists the added files with git over every migrations/
-# directory of packages/envoy outside testdata/; its data are the two there, Dispatch's and the
-# broker's, so a store with a migrations/ directory of its own adds that directory here.
+# Lint migrations added since LEGION_BASE_SHA with the pinned Squawk image.
+# The image runs on x86-64; the test reads the migrations for Dispatch and the broker.
 # keep
 step_test(
     name = "squawk_migrations",
@@ -774,11 +756,10 @@ step_test(
         "$${LEGION_BASE_SHA}",
     ],
     data = [
-        "//:.github/ci-images.yaml",
         "//:.squawk.toml",
-        "//.github/scripts:squawk-migrations.sh",
         "//packages/envoy/internal/cipher/store:files_migrations_any",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/scripts:squawk-migrations.sh",
         "//packages/envoy/scripts:squawk-migrations-check.sh",
     ],
     deadline = 180,
@@ -841,7 +822,7 @@ build_test(
 # runs them by (DISPATCH_E2E_BROKER_BIN_DIR, e2e/run-broker.sh): the server, the sign-in issuer,
 # the secrets broker, the request seeder, natsd, and the command that prints the connections each
 # stack's Postgres must allow. The browser targets of //packages/dispatch run them from their
-# runfiles (.github/scripts/dispatch-browser-built-inputs.sh), so the targets' keys hold these
+# runfiles (packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh), so the targets' keys hold these
 # bytes. The binaries of internal/ are visible inside this module alone, so the list lives here.
 # keep
 static_binaries(
@@ -861,7 +842,7 @@ static_binaries(
 # dispatch-stack.ts, ci-results-stack.ts and the suites that start a part themselves), in one
 # directory under the names the stacks run them by, as `go build` names each but cipher, which the
 # CI results stack runs as agent-secrets. A CI leg whose part holds a test that inherits
-# LEGION_ENVOY_STACK_BIN builds this bundle once and names its copy there (.github/scripts/ci-leg.sh
+# LEGION_ENVOY_STACK_BIN builds this bundle once and names its copy there (the former CI leg runner
 # prepare), so no such test builds a stack with the host go. The names are STACK_COMMANDS in
 # packages/envoy-client/test/envoy-stack.ts, the only commands the TypeScript stack helpers start
 # from it (packages/pi-envoy/scripts/smoke-role-takeover.sh reads natsd, fixturebuckets and the
@@ -920,7 +901,7 @@ filegroup(
 )
 
 # The module's changelog configuration and the fragments it has not released, for the check that
-# renders each fragment (//.github/scripts:release_push_fold_check).
+# renders each fragment (the changelog fragment check).
 # keep
 filegroup(
     name = "changelog",
@@ -928,7 +909,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//visibility:private"],
 )
 
 # The compose files of the deploy, which the harnesses of deploy/scripts copy and resolve

@@ -13,13 +13,12 @@
 # `go test ./internal/daemon -race -count=<n> -run <regex>` in the daemon worktree's packages/daemon,
 # with LEGION_E2E_REPO_ROOT (testbuild.RootEnv) naming the Dispatch worktree, whose packages/envoy
 # testbuild builds every Envoy command from. It needs git, go, python3, psql, curl and Docker: it
-# starts its own PostgreSQL from CI's image with CI's settings and names it in LEGION_TEST_PG_DSN,
-# DISPATCH_TEST_DATABASE_URL, BROKER_TEST_DATABASE_URL and LEGION_E2E_PG_DSN, as ci.yaml's test legs
-# do. The tests' testnats starts NATS containers of its own, as under Bazel, unless the caller's
+# starts its own PostgreSQL from a pinned image and names it in LEGION_TEST_PG_DSN,
+# DISPATCH_TEST_DATABASE_URL, BROKER_TEST_DATABASE_URL and LEGION_E2E_PG_DSN.
+# The tests' testnats starts NATS containers of its own, as under Bazel, unless the caller's
 # LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL name a server. The container is named
 # $DAEMON_DISPATCH_SKEW_PG_PREFIX-<random> (default prefix daemon-dispatch-skew). Unless the caller's
-# LEGION_TEST_OMP names an Oh My Pi, it downloads the build the daemon commit's .omp-pin names, as
-# .github/actions/install-omp does for CI.
+# LEGION_TEST_OMP names an Oh My Pi, it downloads the build the daemon commit's .omp-pin names.
 #
 # --job (with --out) runs the same tests in a build Job through daemon-go-job.sh, with --race, one
 # --step per count and LEGION_TEST_OMP naming the worker image's Oh My Pi, and needs what that
@@ -204,10 +203,8 @@ fi
 add_worktree "$daemon_tree" "$daemon_commit"
 add_worktree "$dispatch_tree" "$dispatch_commit"
 
-# Tests that run the real Oh My Pi (testbin.OMP) skip without LEGION_TEST_OMP, which CI sets to the
-# build the daemon commit's .omp-pin names. Unless the caller names one, the script installs that
-# build as .github/actions/install-omp does: the release's linux-x64 archive, held to the sha256 in
-# ARG OMP_SHA256 of packages/daemon/docker/worker.Dockerfile.
+# If LEGION_TEST_OMP is unset, download the release's linux-x64 archive and check it against
+# ARG OMP_SHA256 in the daemon commit's worker Dockerfile.
 omp=${LEGION_TEST_OMP:-}
 if [ -z "$omp" ]; then
   pin=$(<"$daemon_tree/.omp-pin")
@@ -232,7 +229,7 @@ echo "omp      $omp ($("$omp" --version 2>&1))"
 
 image=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
 pg="${DAEMON_DISPATCH_SKEW_PG_PREFIX:-daemon-dispatch-skew}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
-# The settings, /dev/shm and readiness check of the Postgres service in ci-job-envoy-go.yaml and ci.yaml.
+# Start PostgreSQL with test settings and 1 GiB of shared memory.
 docker run --detach --name "$pg" --shm-size=1g -e POSTGRES_PASSWORD=ci -p 127.0.0.1::5432 "$image" \
   postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1039 \
   -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off >/dev/null || die "could not start $pg"

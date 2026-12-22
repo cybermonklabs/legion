@@ -771,7 +771,7 @@ go_test_part(
 )
 
 # EVENT_STORE, which starts the event store's ClickHouse, NATS server and reader and the Postgres
-# Dispatch boots on, from the images of .github/ci-images.yaml loaded under the tags
+# Dispatch boots on, from the images of the pinned image declarations loaded under the tags
 # bazel/images/tags.bzl gives them, through telemetrytest's image helper
 # (internal/eventstoreimage, which TELEMETRY_STORE_IMAGE_HELPER names; telemetrytest.EnvOptions,
 # DispatchDatabaseURL): so it takes no service of dispatch_test's, and dispatch_test's declared
@@ -1140,15 +1140,13 @@ dispatch_build_test(
     ],
 )
 
-# .github/scripts/workflow-expressions.test.sh holds the merge bot runtime stand-in's verdict jobs to
-# ci.yaml's job names.
+# The merge bot runtime tests read these check declarations.
 # keep
 exports_files(
     [
         "testdata/merge-bot-runtime/jobs.json",
     ],
     visibility = [
-        "//.github/scripts:__pkg__",
     ],
 )
 

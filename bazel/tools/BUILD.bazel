@@ -16,6 +16,7 @@ exports_files(
         "go-module-pinned.sh",
         "prepush-strace/source.json",
         "race_memory.py",
+        "test-docker.sh",
         "with-tools.sh",
         "zig-cc.sh",
     ],

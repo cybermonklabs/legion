@@ -20,8 +20,7 @@ packages/contracts/src/dispatch-api-v2.generated.ts
 **/docker-data
 tmp
 docs
-# The documentation site is a root workspace, so every frozen Bun install needs its manifest
-# (.github/scripts/check-bun-workspace-manifests.sh).
+# The documentation site is a root workspace, so a frozen Bun install needs its manifest.
 !docs/site/package.json
 # skills/ ships inside the worker image's two plugin tarballs: scripts/pi-plugin-prepack.sh stages
 # each plugin's own skill directories, and nothing else of skills/, so its AGENTS.md is a checkout

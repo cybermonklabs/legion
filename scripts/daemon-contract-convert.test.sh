@@ -265,8 +265,7 @@ refused() {
 # git's identity is the test's own, so the test needs no configuration of the machine it runs on.
 export GIT_AUTHOR_NAME=convert-test GIT_AUTHOR_EMAIL=convert-test@localhost
 export GIT_COMMITTER_NAME=convert-test GIT_COMMITTER_EMAIL=convert-test@localhost
-# The contract check runs here with its base, DAEMON_API_CONTRACT_BASE, which it refuses beside the
-# no-base fact.
+# The contract check receives an explicit base, not the head-only mode.
 unset CI_COMPARISON_KIND
 
 api=packages/daemon/internal/api
@@ -593,7 +592,7 @@ jq -e '.enumeratedRows | any(.answer == "state" and .keyPath == "issues.*.waitin
 echo "$fixture holds the answer's row of answers.json and the value's row of enumerated-fields.json"
 
 step "the contract check and the shape gate pass"
-DAEMON_API_CONTRACT_BASE=$this bash .github/scripts/check-daemon-api-contract.sh >"$scratch/check.txt" 2>&1 ||
+LEGION_BASE_SHA=$this bash scripts/check-daemon-api-contract.sh >"$scratch/check.txt" 2>&1 ||
   { cat "$scratch/check.txt"; fail "the contract check refuses the converted branch"; }
 (cd packages/daemon && go test -count=1 ./internal/api/ \
   -run '^(TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes|TestTheRecordSetIsOneRecordPerAnswerPerContract|TestEntryFixtures)$' \

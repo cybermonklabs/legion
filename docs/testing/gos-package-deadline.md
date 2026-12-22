@@ -87,13 +87,11 @@ A Legion issue pod does not run that whole package either: the shared issue prom
 
 When you add, remove, rename or move a package of `packages/daemon` or `packages/envoy`, run `bazel run //:gazelle` in the same change to update its `BUILD.bazel`.
 
-Daemon packages run in CI as the `go_test` targets Gazelle writes.
-The `targets` job of `.github/workflows/ci.yaml` selects them from the graph, each in the test job of its class, so a new, renamed or moved daemon package needs no CI edit beyond its `BUILD.bazel`.
-
-Envoy's Go tests run the same way: each package's tests are the targets of its `BUILD.bazel`, which the `targets` job selects from the graph, so a new, renamed or moved Envoy package needs no CI edit beyond its `BUILD.bazel` either.
+Daemon and Envoy packages run in CI as the `go_test` targets Gazelle writes.
+Bazel-diff selects affected targets for pull requests; train runs use the full target pattern.
+A new, renamed or moved package needs no CI edit beyond its `BUILD.bazel`.
 The `go_test` targets of `internal/dispatch/delivery` and `internal/dispatch/store` set `race = "on"`; a part such as `delivery_alone_test` runs the rows the race build cannot judge in a plain build.
-`bazel/test-inventory.sh`, which the graph checks run (`.github/scripts/graph-checks.sh`), checks that every test file is in a test target.
-`.github/ci-notes/ci-job-targets.md#the-job-layout` describes the test jobs and their legs.
+`bazel/test-inventory.sh` checks that every test file is in a test target.
 
 To check the whole store package as CI does, run all six store race targets with the remote runner.
 `store_test` runs shard 1; `store_test_shard_2` through `store_test_shard_6` each run one of the other shards.
@@ -122,10 +120,8 @@ CI runs its tests under the race detector, the plugin-pack and step-models parts
 Those six targets split the package's tests by name:
 each `daemon_group<N>_test` runs one group of `packages/daemon/internal/daemon/test_groups.bzl` by its `-test.run`, and `daemon_test` skips those five groups, so it runs the last group and every test no group names.
 A test you add needs no edit of that file, since `daemon_test` runs it.
-A test you rename or delete that a group names needs the same edit in `test_groups.bzl`:
-rule 1 of `.github/scripts/go_name_lists.py`, which `.github/scripts/graph-checks.sh` runs in leg 1 of `test-arm64` (or in `targets` on the routes with no arm64 leg), fails on a name the package does not declare.
-A test you move to another group leaves the one it was in: rule 5 fails a name two groups list, or one a group runs that `daemon_test`'s skip does not take, since CI would run it twice.
-`.github/ci-notes/ci-job-daemon-go.md`, "Why internal/daemon's tests run in three legs", says how the groups are balanced, the six targets they now are among them.
+If you rename or delete a test that a group names, update `test_groups.bzl` in the same change.
+If you move a test to another group, remove it from its old group.
 The figures below were measured while these steps were the `test` job's.
 On CI's runners, while the plain step still ran it, it took at most 625 s there over the 49 green main `test` jobs of 2026-11-01 to 2026-11-03, and up to 733.581 s in the jobs whose race step timed out (job 125688799071).
 Under `-race` it took up to 570 s over the 51 green `test` jobs of 2026-11-02 and 2026-11-03 that sjawhar/legion#2709 measured, on main and on pull requests, and ran go test's own ten minutes out on main at job 125691048644 of run 41562777668; the race step gives it 30 minutes.

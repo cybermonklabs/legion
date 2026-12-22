@@ -32,13 +32,12 @@ single_version_override(
     ],
 )
 
-# The container images a requires-docker test starts (bazel/sh/defs.bzl, bazel/images), each the
-# copy .github/ci-images.yaml holds, fetched by its index digest for both CPU types. The repository
+# Container images for tests that declare `requires-docker` (bazel/sh/defs.bzl, bazel/images).
+# Each image is fetched by its index digest for both CPU types. The repository
 # of each pull's name is rules_oci's alias over its platforms, which picks the target CPU's image;
 # bazel/images/defs.bzl makes a loader of that name from it, which oci_load streams into the test's
 # Docker before the test runs, so the image is a declared input and no test pulls it. The loader's
-# tag (bazel/images/tags.bzl) is the one the row of this digest gives
-# (.github/scripts/check-ci-images.sh holds both), and a pull is added with the first test that
+# tag in bazel/images/tags.bzl includes the digest prefix. Add a pull with the first test that
 # starts the image. An index whose arm64 image is linux/arm64/v8 is named so: rules_oci matches the
 # platform string whole. A new image's oci.pull also needs its per-platform repositories
 # (<name>_linux_amd64, and <name>_linux_arm64 or <name>_linux_arm64_v8) in the use_repo call
@@ -47,8 +46,7 @@ bazel_dep(name = "rules_oci", version = "2.3.5")
 
 oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
 
-# The pgvector-textsearch row: testpg.Image, which //packages/envoy/internal/testpg:testpg_test
-# starts.
+# testpg.Image, which //packages/envoy/internal/testpg:testpg_test starts.
 oci.pull(
     name = "ci_pgvector_textsearch",
     digest = "sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442",
@@ -64,7 +62,7 @@ oci.pull(
 oci.pull(
     name = "ci_busybox",
     digest = "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec",
-    image = "ghcr.io/cybermonklabs/legion/ci",
+    image = "docker.io/library/busybox",
     platforms = [
         "linux/amd64",
         "linux/arm64/v8",
@@ -76,7 +74,7 @@ oci.pull(
 oci.pull(
     name = "ci_nats_2_10",
     digest = "sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f",
-    image = "ghcr.io/cybermonklabs/legion/ci",
+    image = "docker.io/library/nats",
     platforms = [
         "linux/amd64",
         "linux/arm64/v8",
@@ -90,7 +88,7 @@ oci.pull(
 oci.pull(
     name = "ci_clickhouse_server",
     digest = "sha256:8b28eb09479c36c4533eec7a6268917d04ba3a6fd90e3f4205f70e761b6d7779",
-    image = "ghcr.io/cybermonklabs/legion/ci",
+    image = "docker.io/clickhouse/clickhouse-server",
     platforms = [
         "linux/amd64",
         "linux/arm64",
@@ -102,7 +100,7 @@ oci.pull(
 oci.pull(
     name = "ci_nats_2_15_4_alpine",
     digest = "sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523",
-    image = "ghcr.io/cybermonklabs/legion/ci",
+    image = "docker.io/library/nats",
     platforms = [
         "linux/amd64",
         "linux/arm64/v8",
@@ -114,7 +112,7 @@ oci.pull(
 oci.pull(
     name = "ci_redpanda_connect",
     digest = "sha256:ab3201976be78c5c3cf96abe4931a208b450cea368ad181c0e3e413429b2fc3e",
-    image = "ghcr.io/cybermonklabs/legion/ci",
+    image = "docker.io/redpandadata/connect",
     platforms = [
         "linux/amd64",
         "linux/arm64",
@@ -126,7 +124,7 @@ oci.pull(
 oci.pull(
     name = "ci_ubuntu_24_04",
     digest = "sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55",
-    image = "ghcr.io/cybermonklabs/legion/ci",
+    image = "docker.io/library/ubuntu",
     platforms = [
         "linux/amd64",
         "linux/arm64/v8",
@@ -671,14 +669,6 @@ go_module_proxy_repository(
     ],
 )
 
-# Registry and archive inputs for the nested Bazel downloader configuration test.
-downloader_registry = use_repo_rule("//.github/actions/setup-bazel:downloader-registry.bzl", "downloader_registry")
-
-downloader_registry(
-    name = "downloader_config_registry",
-    bazel_version = "//:.bazelversion",
-)
-
 # The modules of the envoy module of each commit production Dispatch served that pi-legion's replay
 # tests build a parser of (bazel/tools/served-modules), which //packages/pi-legion:served_parsers
 # alone reads: a tree of their own, so the shared tree every go-tool test holds neither carries
@@ -868,10 +858,8 @@ bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 
 bun_checkout(name = "bun_checkout")
 
-# The cold frozen install of the workspace behind the fault proxy, its Bun cache and the proxy's
-# log, which //.github/scripts:proof_sdk_offline reads and installs again from with no network: a
-# build action's output, in a repository of its own (.github/scripts/proof_sdk_offline.bzl).
-proof_sdk_fetch_repository = use_repo_rule("//.github/scripts:proof_sdk_offline.bzl", "proof_sdk_fetch_repository")
+# Run the offline proof SDK check against the fetched, pinned workspace inputs.
+proof_sdk_fetch_repository = use_repo_rule("//bazel/bun:proof_sdk_offline.bzl", "proof_sdk_fetch_repository")
 
 proof_sdk_fetch_repository(name = "proof_sdk_offline_fetch")
 
@@ -892,10 +880,7 @@ deb_package(
 # (bazel/change_base.bzl), so the test reads them in the sandbox and its key holds them: the
 # clone baseline that //packages/dispatch:check_clones's ratchet holds the head's to, the
 # Dispatch store's migrations, with which //packages/envoy/internal/dispatch/store:store_test's
-# apply-order test pairs the head's, the rows of .github/ci-images.yaml whose base digest
-# //.github/scripts:check_ci_images_package admits for a row only main builds, and the Bun list of
-# the sleep rule of the TypeScript tests, which //packages/test-fixtures/sleep-rule:policy holds to
-# shrink only: at its path, or at the path a base older than that path holds it.
+# apply-order test pairs the head's. The TypeScript sleep policy reads its base allowlist.
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 
 change_base(
@@ -909,16 +894,8 @@ change_base(
 )
 
 change_base(
-    name = "ci_images_base",
-    paths = [".github/ci-images.yaml"],
-)
-
-change_base(
     name = "sleep_rule_base",
-    paths = [
-        "packages/test-fixtures/sleep-rule/bun-sleep-allowlist.json",
-        ".github/biome/bun-sleep-allowlist.json",
-    ],
+    paths = ["packages/test-fixtures/sleep-rule/bun-sleep-allowlist.json"],
 )
 
 # The move registry test reads the comparison's directory and history facts in the sandbox.

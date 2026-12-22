@@ -327,11 +327,9 @@ func lanesSkipped(id int64) []record.AttemptRun {
 // cybermonklabs/legion started a Large PR lanes run, and on every review but a trusted approval of
 // a large pull request its three jobs skipped: at a head's first review each was a check name new
 // to the head, and at each later review, and each reply to a review thread, a newer run of the
-// same name, so the head settled again (dispatch://INFRA-6293 R6). Every title or body edit ran
-// pr-title again (.github/workflows/pr-title.yaml) and skipped the Large PR label job, so the head
-// settled again with a newer pr-title run that stayed success beside the label job's skipped run.
-// Any workflow whose jobs skip on such an event does the same, and these recorded runs stand for
-// them. A settlement of the head whose only change since the one standing is such skipped runs,
+// same name, so the head settled again. The recorded run repeated a successful title check and
+// skipped a labeling check. Any workflow whose jobs skip on such an event can do the same.
+// A settlement of the head whose only change since the one standing is such skipped runs,
 // beside newer runs of checks that keep the word success, tells no role, and is recorded, so the
 // next settlement told names those checks with the rest:
 //

@@ -1,8 +1,7 @@
 // Command natsimage runs nats-server containers of the published releases for one test binary of
 // the daemon module, through the Testcontainers NATS module, and removes them when that binary is
 // done with them. The daemon's test binaries start themselves again (internal/daemon's idle rig),
-// so they link no testcontainers-go, whose package init each start would pay
-// (.github/scripts/testcontainers_links.py says what it costs). This command links it instead,
+// so this command pays the package initialization cost of testcontainers-go instead,
 // and a test binary starts it at most once, on its first container, and keeps it until the binary
 // ends (packages/daemon/internal/testnats, container.go).
 //
@@ -34,7 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats/cmd/natsimage/helper"
 )
 
-// images is the image of each release a request may name, as .github/ci-images.yaml copies them
+// images is the image of each release a request may name, as the pinned image declarations copies them
 // and CI pulls them before the tests run (testnats.Image's doc): 2.15.4 is the clustered hub's
 // image, HubImage.
 var images = map[string]string{

@@ -106,13 +106,12 @@ go_test_part(
 )
 
 # The baseline that check and prove read, for the boundary check
-# (//.github/scripts:dispatch_boundary).
+# (the Dispatch module boundary check).
 # keep
 exports_files(
     [
         "baseline.txt",
     ],
     visibility = [
-        "//.github/scripts:__pkg__",
     ],
 )

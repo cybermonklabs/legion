@@ -20,13 +20,6 @@ export ISSUE_CREATE_CLIENTS_EVIDENCE_DIR=/path/to/results/issue-create-clients
 bash scripts/e2e/issue-create-clients.sh
 ```
 
-The script registers in `.github/e2e-scripts.json` under `hosted`, so `.github/workflows/e2e.yaml` runs it on demand through:
-
-```sh
-gh workflow run e2e.yaml --ref <branch> -f script=issue-create-clients
-```
-
-The nightly run also runs it.
 It never runs on push or on a pull request and is not a required check.
 
 The script builds the pre-migration producer, the candidate Dispatch server, the candidate broker, the dashboard bundle and one Go driver binary.

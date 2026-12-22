@@ -39,35 +39,9 @@
 # `-darwin-arm64` rows are the macOS builds of that same release. Bazel picks the repository
 # by target platform (bazel/tools/BUILD.bazel). The Bun rows name their builds as the release
 # assets do, and all answer to .bun-version.
-# .github/scripts/check-ci-tools.sh is the gate that holds a row to its pin and to this file's
-# shape, and .github/scripts/mirror-ci-tools.sh fills the copy of each ghcr-mirror row from
-# `.github/workflows/image-publish.yaml#ci-images` job, the one copy path this repository has.
-#
-# Raising a tool is one commit: the row, its platform variants, and the pin they answer to
-# move together.
-# A row that disagrees with its pin installs one version and verifies another, and that is the
-# hole .github/scripts/check-ci-tools.sh exists to close, so the tree never holds that state.
-#
-# Raising Bun is the one raise that takes two commits, and the three bun rows below move in the
-# second one, with .bun-version. That raise takes two because it moves a container image as
-# well as these rows: .github/ci-images.yaml's new `oven/bun` row goes first and alone, since a
-# consumer there names a digest and the new row is inert until a `FROM` moves onto it, and
-# the `ARG BUN_VERSION` defaults, every `FROM`, .bun-version and these three rows follow in the second
-# commit, which keeps the `oven/bun` rows it leaves; a kept row may go once no pin or `FROM` names
-# it (.github/ci-images.yaml's header says why). What a tool row cannot do is go ahead of its pin
-# the way an image row can, because a
-# call site names a row rather than a version: a second row of the same tool for the same machine
-# has no name a call site could use, and this file's gate refuses two rows of one name for that
-# reason.
-#
-# One commit races nothing: `.github/workflows/image-publish.yaml#ci-images` job copies the new row
-# on the push to main that lands it, `.github/workflows/tool-fallback.yaml#tool-fallback` job, the
-# one job that reads every copy, runs on a schedule after that push or on a dispatch, and no other
-# job waits on that copy, because an install reaches the copy only where its primary did not serve
-# the bytes.
-# The one window it leaves, said out loud: a raise merged while that tool's release asset is
-# down and its copy is not yet filled. In that window the tool has exactly the single source it
-# has today, which is what every install of it had before this file existed.
+# Update a tool's row, platform variants and consumer pins together.
+# When raising Bun, update .bun-version, the Bun tool rows and the worker image together.
+# The CI workflow does not publish mirrors; a recorded mirror can still serve an existing pin.
 #
 # WHY A ROW'S SECOND SOURCE IS WHAT IT IS.
 # crane, changie, gotestsum, jj and watchman publish the exact bytes nowhere but GitHub release
@@ -90,18 +64,8 @@
 # tests' plugin step fetches the GitHub release, install-pulumi fetches the vendor — and the
 # other address, which serves those same bytes, is its second source. Neither tool needs a copy,
 # and both of these sources are warm the day the row lands, which a copy is not.
-# elan takes a copy, as crane and the rest do. The search for a second publisher of these bytes
-# was made on 2026-11-09 and found none: no npm package, no PyPI wheel, no Debian or Homebrew
-# package and no vendor host serving this archive. That is what that search found and not a fact
-# about the world, which is why the claim a copy makes is the narrower one: that the package
-# holds these exact bytes, which .github/scripts/mirror-ci-tools.sh's read-back after the push
-# and the `tool-fallback` job's blob check (.github/workflows/tool-fallback.yaml) are what
-# decide.
-# helm takes a copy for the same reason, and its primary is the vendor's own host and not a
-# GitHub release: get.helm.sh is the one publisher of helm's release tarballs. Helm's GitHub
-# release holds only the .asc signatures of them, read on 2026-11-22: 33 assets at v3.20.2, and
-# the three that name linux-amd64 each end in .asc. So the second source is the copy, filled from
-# get.helm.sh, and `helm-releases` is the word that host is read with.
+# elan and Helm have verified mirrors of their release archives. Helm's primary is the
+# vendor's archive at get.helm.sh; its GitHub release supplies signatures, not the archives.
 # bazelisk, Bazel, bazel-diff and bazel-remote take a copy, as crane does, and their primary is
 # each one's GitHub release asset. Bazel also serves its release at releases.bazel.build, which
 # bazelisk reads by itself, but no source word of .github/scripts/ci-tools.sh reads that
@@ -116,9 +80,7 @@
 # installs that read them, for the tests that run those tools as declared inputs; for a jj row it
 # holds the tarball the primary serves to the row's `primary_digest` and the member to the row's
 # digest.
-# natscli, prometheus-nats-exporter and shfmt take a copy for the same reason: their releases are
-# GitHub release assets and nothing else. Their reader is .github/scripts/fetch-ci-tool.sh, which
-# the scripts and tests that run them outside .github/actions fetch them with.
+# natscli, prometheus-nats-exporter and shfmt also have mirrors of their GitHub releases.
 # PyYAML takes a copy too, and its primary is PyPI, the one publisher of its source distribution:
 # its reader is ci_tools_archive alone, for the tree checks that import it as a declared input.
 # watchman takes a copy, as jj does, and its reader is ci_tools_archive alone, for the tests that
@@ -138,36 +100,10 @@
 # in `primary_digest`, as uv's tarball does, and .github/scripts/ci-tools.sh and
 # bazel/ci_tools.bzl hold each to it before they take the member out.
 
-# WHY A DECLINE IS AN ENTRY UNDER `no_second_source:` AND NOT A ROW.
-# Some bytes CI installs are published in one place and nowhere else, and the manifest must be
-# able to state that rather than force a fiction (dispatch://INFRA-1974).
-# A `tools:` row cannot carry it, and the reason is what a row says rather than any field of it:
-# a row is the statement that two sources serve these bytes, which is the one thing a decline
-# denies. The gate reads that statement as a shape — `.github/workflows/tool-fallback.yaml#tool-fallback` job fails for a
-# row no install reads, and .github/scripts/check-ci-tools.sh refuses a `second_source` that is
-# none of the six words .github/scripts/ci-tools.sh reads a source with, before the row is read
-# at all — so a row of one source is refused whichever way it is written.
-# So a decline is an entry of its own key, invisible to .github/scripts/ci-tools.sh,
-# .github/scripts/mirror-ci-tools.sh, .github/scripts/ci-tools-proof.sh and `tool-fallback`, and
-# read by the gate alone.
-# The gate holds an entry to rules of its own: its `url` is written by some file under .github/,
-# its `digest` occurs in the file its `pinned_in` names, that file is neither this manifest nor a
-# test's fixture, an entry a Dockerfile pins names the ARG that holds its digest in `pinned_as`
-# and that ARG's value is its digest, no row already covers its repository, and its `why` is a
-# sentence.
-# WHETHER THAT REASON IS TRUE IS THE REVIEWER'S JUDGEMENT, not the gate's; the rules before it
-# are the whole of what a program can check.
-# THE LIST HOLDS TWO ENTRIES TODAY, the release lane's gitleaks and the Oh My Pi archive
-# .github/actions/install-omp fetches. It held elan, uv and the docker provider plugin as well,
-# and dispatch://INFRA-1986 gave each of those three a row with a second source, which is what
-# made each of those entries false and deleted it. gitleaks waits on something else: not a copy
-# of those bytes, but a way for a job holding the release credentials to read one, which its own
-# `why` sets out; Oh My Pi's `why` says why it has no copy. The next entry is for the next install
-# whose bytes one publisher serves and no other: it is written when that install lands, and it is
-# deleted the day a second address for those bytes is found and can be reached, as the three were.
+# `tools` rows name both sources used by the fetch helper and Bazel. The separate
+# `no_second_source` list records pins whose callers fetch one source directly.
 
-# The package every ghcr-mirror copy lives in: the one .github/ci-images.yaml publishes, which is
-# public and which a job pulls with no login (sjawhar/legion#2512).
+# Existing mirrored artifacts remain available by digest from this public package.
 registry: ghcr.io/cybermonklabs/legion/ci
 
 tools:
@@ -199,8 +135,8 @@ tools:
     # The per-attempt bound in seconds the helper gives curl. One attempt that hangs past a minute
     # is the outage the second source answers, so every row carries 60.
     max_time: 60
-    # ghcr-mirror rows only. The URL .github/scripts/mirror-ci-tools.sh fetches the bytes from to
-    # fill the copy. It is the row's `primary` wherever the primary is the asset itself.
+    # ghcr-mirror rows only. The upstream URL from which the mirrored bytes came.
+    # It matches `primary` where the primary is the asset itself.
     mirror_from: https://github.com/google/go-containerregistry/releases/download/v0.22.1/go-containerregistry_Linux_x86_64.tar.gz
     # ghcr-mirror rows only. The member to take out of `mirror_from`'s archive before the digest
     # is checked and the bytes are pushed, or "" to push the archive whole. A `.whl` or a `.zip`
@@ -254,7 +190,7 @@ tools:
     mirror_from: https://github.com/miniscruff/changie/releases/download/v1.26.0/changie_1.26.0_linux_arm64.tar.gz
     mirror_member: ""
 
-  # gotestsum, which records go test events. .github/actions/install-gotestsum installs it.
+  # Linux x86-64 pin for the manual race-unit.sh test runner.
   - name: gotestsum
     version: 1.13.0
     digest: 11ccddeaf708ef228889f9fe2f68291a75b27013ddfc3b18156e094f5f40e8ee
@@ -267,22 +203,6 @@ tools:
     second_source: ghcr-mirror
     max_time: 60
     mirror_from: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_amd64.tar.gz
-    mirror_member: ""
-
-  # gotestsum for an arm64 runner: the release of the row above, built for aarch64. The
-  # release's gotestsum-1.13.0-checksums.txt gives the digest of each tarball.
-  - name: gotestsum-aarch64
-    version: 1.13.0
-    digest: 7644a4c5cd1bb978d56245aeab25a586ac5ac62adebed20a399548867c13499d
-    digest_of: the release tarball gotestsum_1.13.0_linux_arm64.tar.gz, whole
-    primary_source: github-release
-    primary: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_arm64.tar.gz
-    primary_digest: ""
-    primary_digest_of: ""
-    primary_member: ""
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/gotestyourself/gotestsum/releases/download/v1.13.0/gotestsum_1.13.0_linux_arm64.tar.gz
     mirror_member: ""
 
   # jj, the fork the worker image ships, pinned by `ARG JJ_TOOL`. The version is the part of it in
@@ -620,21 +540,6 @@ tools:
     mirror_from: https://github.com/cli/cli/releases/download/v2.98.0/gh_2.98.0_linux_amd64.tar.gz
     mirror_member: gh_2.98.0_linux_amd64/bin/gh
 
-  # The CI tools image's arm64 build uses the same release. Bazel's stand-in tests use gh above.
-  - name: gh-aarch64
-    version: 2.98.0
-    digest: 4077aa6d52198268c228121ca125a92a6e9e319fdd72ac425040bc668b6916f2
-    digest_of: the gh binary itself, the `gh_2.98.0_linux_arm64/bin/gh` member of the release tarball
-    primary_source: github-release
-    primary: https://github.com/cli/cli/releases/download/v2.98.0/gh_2.98.0_linux_arm64.tar.gz
-    primary_digest: cf689084f3a3618f7eae4a2420d335d74626d65f5e594b9828d125d69f800d86
-    primary_digest_of: the release tarball gh_2.98.0_linux_arm64.tar.gz, whole
-    primary_member: gh_2.98.0_linux_arm64/bin/gh
-    second_source: ghcr-mirror
-    max_time: 60
-    mirror_from: https://github.com/cli/cli/releases/download/v2.98.0/gh_2.98.0_linux_arm64.tar.gz
-    mirror_member: gh_2.98.0_linux_arm64/bin/gh
-
   # The docker provider plugin ci.yaml's envoy-infra live tests install. Its version is
   # `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion`, which the
   # live programs pin. get.pulumi.com serves this tarball byte for byte, so the second source is
@@ -690,20 +595,8 @@ tools:
     second_url: https://github.com/pulumi/pulumi/releases/download/v3.268.0/pulumi-v3.268.0-linux-arm64.tar.gz
     second_member: ""
 
-  # helm, which .github/actions/install-helm installs on the test-x86_64 legs of ci.yaml, where
-  # //packages/envoy/loadtest:cluster_test's units part renders the load test's NATS manifests with
-  # packages/envoy/loadtest/cluster/render-nats.sh. That render runs an installed helm only where
-  # it answers the version the script's `HELM=` line names, and fetches this row with
-  # .github/scripts/fetch-ci-tool.sh otherwise, so this row's version is that line's. Under Bazel
-  # the helm it and the natslive tests of packages/envoy/infra/gcp run is the declared one below;
-  # the fetch serves a run outside Bazel.
-  # get.helm.sh is the one publisher of these bytes, so the second source is a copy, filled from
-  # the primary itself; the digest is the one get.helm.sh publishes in the .sha256sum file beside
-  # this tarball, and the tarball holds the binary at linux-amd64/helm. The test-x86_64 legs of
-  # ci.yaml, which install it, and the `tool-fallback` job, which proves this row's two sources,
-  # both run on ubuntu-24.04. bazel/ci_tools.bzl's ci_tools_archive reads this row and the
-  # helm-aarch64 row below for the repositories helm_linux_amd64 and helm_linux_arm64, the helm a
-  # test reads as a declared input (bazel/tools/defs.bzl's helm tool), on either CPU.
+  # The NATS deployment tests use Helm as a declared Bazel input. The vendor publishes
+  # this archive at get.helm.sh with a matching .sha256sum file. The binary is linux-amd64/helm.
   - name: helm
     version: 3.20.2
     digest: 258e830a9e613c8a7a302d6059b4bb3b9758f2f3e1bb8ea0d707ce10a9a72fea
@@ -718,13 +611,8 @@ tools:
     mirror_from: https://get.helm.sh/helm-v3.20.2-linux-amd64.tar.gz
     mirror_member: ""
 
-  # helm for an arm64 machine: the release of the row above, built for arm64, which
-  # bazel/ci_tools.bzl's ci_tools_archive reads for the repository helm_linux_arm64 that
-  # MODULE.bazel names it to, so a test that renders with helm on an arm64 leg reads a declared
-  # helm, as //packages/envoy/infra/gcp:gcp_natslive_test does; a run of those tests outside Bazel
-  # fetches this row with .github/scripts/fetch-ci-tool.sh. The digest is the one
-  # get.helm.sh publishes in the .sha256sum file beside this tarball, and the tarball holds the
-  # binary at linux-arm64/helm.
+  # The arm64 Helm release archive, with the binary at linux-arm64/helm.
+  # MODULE.bazel declares it for arm64 tests. Its digest comes from the vendor's .sha256sum file.
   - name: helm-aarch64
     version: 3.20.2
     digest: 5ea2d6bc2cda3f8edf985e028809f5a9278f404fb8ab24044de9b7cb9b79a691
@@ -773,8 +661,8 @@ tools:
     mirror_from: https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-linux-arm64
     mirror_member: ""
 
-  # Bazel itself, the version .bazelversion pins, which .github/scripts/check-ci-tools.sh holds
-  # equal to this row. .github/actions/setup-bazel fetches it and places it in bazelisk's cache.
+  # Keep this version equal to .bazelversion. The setup action puts the verified binary
+  # in Bazelisk's cache.
   # The digest is the one the release's bazel-8.9.0-linux-x86_64.sha256 gives, which is also the
   # one GitHub records for the asset.
   - name: bazel
@@ -807,8 +695,7 @@ tools:
     mirror_from: https://github.com/bazelbuild/bazel/releases/download/8.9.0/bazel-8.9.0-linux-arm64
     mirror_member: ""
 
-  # bazel-diff, which .github/scripts/ci-targets/impacted.sh runs in the targets job of ci.yaml to ask which
-  # targets a pull-request change reaches: the Rust binary of Tinder/bazel-diff's release.
+  # The pull-request workflow runs bazel-diff to select affected targets.
   # .github/actions/setup-bazel installs it where a job asks for it. The digest is the one GitHub
   # records for this release asset.
   - name: bazel-diff
@@ -918,9 +805,8 @@ tools:
     mirror_from: https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-arm64.tar.gz
     mirror_member: ""
 
-  # nats-server 2.10.29, the older server the nats:2.10 row of .github/ci-images.yaml gives the
-  # refusal tests and the consumer cap's pre-2.15 cases, as a release binary a test runs as a
-  # declared input in place of that image. ci_tools_archive reads this row and the -aarch64 row
+  # nats-server 2.10.29 runs the old-server refusal and consumer-limit tests.
+  # ci_tools_archive reads this row and the -aarch64 row
   # below for the repositories nats_server_2_10_29_linux_amd64 and nats_server_2_10_29_linux_arm64.
   # A row of its own name, because a second row named nats-server would be a second row of one
   # name: the version is in the name, and the row is its own pin. The digest is the one the
@@ -955,10 +841,8 @@ tools:
     mirror_from: https://github.com/nats-io/nats-server/releases/download/v2.10.29/nats-server-v2.10.29-linux-arm64.tar.gz
     mirror_member: ""
 
-  # ShellCheck 0.11.0, the release the actionlint image of .github/ci-images.yaml carries, as a
-  # binary a test runs as a declared input in place of that image (bazel/tools/defs.bzl's
-  # shellcheck tool), and the one the error gate, //.github/scripts:shellcheck_tree, runs over each
-  # shell file (bazel/shellcheck.bzl). ci_tools_archive reads this row and the -aarch64 row below
+  # The Bazel shellcheck tool runs ShellCheck 0.11.0.
+  # ci_tools_archive reads this row and the -aarch64 row below
   # for the repositories shellcheck_linux_amd64 and shellcheck_linux_arm64. Its own pin. The
   # release publishes no checksum file; the digest is the one GitHub records for this release
   # asset. The tarball holds the binary at shellcheck-v0.11.0/shellcheck.
@@ -1021,8 +905,7 @@ tools:
     mirror_from: https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.darwin.aarch64.tar.xz
     mirror_member: ""
 
-  # actionlint 1.7.12, the release of the actionlint image of .github/ci-images.yaml, as a binary a
-  # test runs as a declared input in place of that image (bazel/tools/defs.bzl's actionlint tool).
+  # The Bazel actionlint tool runs actionlint 1.7.12.
   # ci_tools_archive reads this row and the -aarch64 row below for the repositories
   # actionlint_linux_amd64 and actionlint_linux_arm64. Its own pin. The digest is the one the
   # release's own actionlint_1.7.12_checksums.txt gives; the tarball holds the binary at its top.
@@ -1200,9 +1083,8 @@ tools:
     mirror_from: https://github.com/owenlamont/ryl/releases/download/v0.30.0/ryl-aarch64-unknown-linux-musl.tar.gz
     mirror_member: ""
 
-  # Squawk 2.75.0, the release of the squawk image of .github/ci-images.yaml, as a binary a test
-  # runs as a declared input in place of that image (bazel/tools/defs.bzl's squawk tool): the
-  # musl build, which is statically linked, so no library of the runner's is read. ci_tools_archive
+  # Squawk 2.75.0 is a static musl binary with no host library dependencies.
+  # ci_tools_archive
   # reads this row and the -aarch64 row below for the repositories squawk_linux_amd64 and
   # squawk_linux_arm64. Its own pin. The release ships bare binaries and no checksum file; the
   # digest is the one GitHub records for this release asset.
@@ -1274,9 +1156,8 @@ tools:
     mirror_from: https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-linux-arm64
     mirror_member: ""
 
-  # Docker Compose 2.12.2, the oldest release packages/envoy/deploy/scripts/autodeploy.sh supports
-  # (the compose 2.12.2 image row of .github/ci-images.yaml ships it), as a binary a test runs as a
-  # declared input in place of that image. ci_tools_archive reads this row and the -aarch64 row
+  # Docker Compose 2.12.2 is the oldest release packages/envoy/deploy/scripts/autodeploy.sh supports.
+  # ci_tools_archive reads this row and the -aarch64 row
   # below for the repositories docker_compose_2_12_2_linux_amd64 and _linux_arm64. A row of its own
   # name, the version in it, and its own pin. The release ships bare binaries; the digest is the one
   # the release's own docker-compose-linux-x86_64.sha256 gives.
@@ -1347,10 +1228,8 @@ tools:
     mirror_from: https://github.com/leanprover/lean4/releases/download/v4.35.0/lean-4.35.0-linux_aarch64.tar.zst
     mirror_member: ""
 
-  # natscli, the `nats` command packages/daemon/internal/notify/testdata/publish/capture.sh sends its
-  # JetStream API requests with, through .github/scripts/fetch-ci-tool.sh, which takes the binary out
-  # of the zip at nats-0.5.2-linux-amd64/nats. The digest is the one the release's own SHA256SUMS
-  # gives for this zip.
+  # natscli, the `nats` command. The binary is nats-0.5.2-linux-amd64/nats in the zip.
+  # The digest comes from the release's SHA256SUMS.
   - name: natscli
     version: 0.5.2
     digest: 9dddf92072bba154c11a08165718fb6ee42af1f25ce4f1bb284d2fc141abcff2
@@ -1381,10 +1260,8 @@ tools:
     mirror_from: https://github.com/nats-io/natscli/releases/download/v0.5.2/nats-0.5.2-linux-arm64.zip
     mirror_member: ""
 
-  # prometheus-nats-exporter, which the natslive tests of packages/envoy/infra/gcp run at the
-  # release chart 2.15.1 runs by default (its values.yaml's promExporter.image.tag, 0.20.2),
-  # through .github/scripts/fetch-ci-tool.sh. The tarball holds the binary at its root, and the
-  # digest is the one the release's own checksums.txt gives for it.
+  # The exporter version selected by the NATS chart. The tarball holds the binary
+  # at its root; the digest comes from the release's checksums.txt.
   - name: prometheus-nats-exporter
     version: 0.20.2
     digest: 209c87410e74eb6e9f7705735f5518a8b0459dda77acfe9db8c15021b08383af
@@ -1415,10 +1292,8 @@ tools:
     mirror_from: https://github.com/nats-io/prometheus-nats-exporter/releases/download/v0.20.2/prometheus-nats-exporter-v0.20.2-linux-arm64.tar.gz
     mirror_member: ""
 
-  # shfmt, the parser scripts/e2e/lib/source-scan.ts reads each script's syntax tree with
-  # (`shfmt --to-json`), through .github/scripts/fetch-ci-tool.sh. The release ships bare binaries
-  # and no checksum file; the digest is the one GitHub records for this release asset, and a
-  # download of it on 2026-12-16 read the same.
+  # shfmt parses shell scripts (`shfmt --to-json`). The release ships bare binaries,
+  # and GitHub records the digest for each asset.
   - name: shfmt
     version: 3.14.1
     digest: 76e77641faa025814b77f153b29796b8e6fa2fca03e0c76a691608b86c7ea7bf
@@ -1471,8 +1346,7 @@ tools:
     mirror_from: https://files.pythonhosted.org/packages/05/8e/961c0007c59b8dd7729d542c61a4d537767a59645b82a0b521206e1e25c2/pyyaml-6.0.3.tar.gz
     mirror_member: ""
 
-# The URLs CI fetches that have no second source anywhere today, one entry per URL. Each is
-# allowed by its entry and by nothing else; the gate refuses any other unnamed release asset.
+# Direct release pins with one source.
 no_second_source:
   # gitleaks, the engine .github/scripts/release-push.sh runs this repository's own private-name
   # rules with before each of its seven writes to a public GitHub repository. The version is the one
@@ -1492,14 +1366,8 @@ no_second_source:
       with curl, sha256sum and tar, which are not dependency commands. A second source here is
       therefore a ghcr copy and a way for a credentialed job to read it without the helper.
 
-  # Oh My Pi, the build .omp-pin names, which .github/actions/install-omp installs for the e2e jobs
-  # whose scripts run it; a ci.yaml test leg takes the same archive from MODULE.bazel's
-  # @omp_linux_amd64, through the repository cache. The URL is built from the pin
-  # (`github:<owner>/<repo>@<version>`, the tag being `v` and the version), and the digest is
-  # `ARG OMP_SHA256` of the worker image's Dockerfile, which its tools stage checks the same
-  # archive against. `pinned_as` names that ARG,
-  # so the gate holds this digest to its value exactly, and a bump of .omp-pin moves the ARG and
-  # this digest in one commit.
+  # The Oh My Pi worker tool archive follows .omp-pin. Keep the digest here in sync
+  # with ARG OMP_SHA256 in the worker Dockerfile.
   - url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
     digest: f6192de181d2d9c23d833c2980d0c4151a0c318e0b8cedaef8db3413c9f7c138
     pinned_in: packages/daemon/docker/worker.Dockerfile
@@ -1512,23 +1380,3 @@ no_second_source:
       pin, which this fetch, from the release's download address with no token, does not spend.
       An outage of release assets fails this install by name; the job is then re-run, as any job
       a GitHub outage failed is.
-
-  # yq of the CI tools image (.github/ci-tools/ci-tools.Dockerfile), one entry for each
-  # architecture's address. The amd64 digest matches worker.Dockerfile's ARG YQ_SHA256.
-  - url: https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64
-    digest: 8e34fc298390875de416e6a4afcb8cabeceb25d9aa8506c1a2f9353cf702ea5f
-    pinned_in: .github/ci-tools/ci-tools.Dockerfile
-    pinned_as: ARG YQ_SHA256
-    why: >-
-      mikefarah/yq publishes this binary as a GitHub release asset and nowhere else: its container
-      image is another artifact, and Ubuntu's yq package is another program. No copy is kept for
-      this image: its build fetches the binary only when its recipe changes and publishes
-      nothing when a fetch fails.
-  - url: https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_arm64
-    digest: 189088da0c6429ec5178dfaab1a114805f6cab0b61b165ab236efedf1d57a71b
-    pinned_in: .github/ci-tools/ci-tools.Dockerfile
-    pinned_as: ARG YQ_SHA256_ARM64
-    why: >-
-      The arm64 binary of the release the amd64 entry above declines a second source for, and
-      for the same reasons: a GitHub release asset alone, which this image's build fetches only
-      when its recipe changes, and a re-run of that build answers an outage.

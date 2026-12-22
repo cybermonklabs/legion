@@ -27,7 +27,6 @@ var allowedRuns = map[string]struct{ function, why string }{
 	"packages/envoy/testwait/testdata/hang/hang_test.go":                                                {"TestMain", "alarm.test.sh's control, a TestMain written as before testwait.Run"},
 	"packages/envoy/internal/dispatch/specgraph/testdata/gotest/cached/cases/mainline/mainline_test.go": {"TestMain", "a module of its own that specgraph's tests run with go test, outside deadline.sh"},
 	"packages/envoy/internal/dispatch/specgraph/testdata/gotest/cases/latepanic/latepanic_test.go":      {"TestMain", "a module of its own that specgraph's tests run with go test, outside deadline.sh"},
-	"tools/bazelci/cmd/ci-size/main_test.go":                                                            {"TestMain", "ci-size_test is a plain go_test, outside deadline.sh"},
 }
 
 // Every TestMain of the repository's Go modules runs its tests through testwait.Run (Run, or its

@@ -178,9 +178,7 @@ go_test(
         "update_stream_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        # TestTheTestsRunTheClusteredHubsServerVersion reads HubImage's row of the CI images and
-        # the go.mod of packages/envoy and packages/envoy/infra.
-        "//:.github/ci-images.yaml",  # keep
+        # TestTheTestsRunTheClusteredHubsServerVersion reads the two modules' go.mod files.
         "//:go_work",  # keep
     ],
     deadline = 1800,  # keep
@@ -301,15 +299,13 @@ go_tagged_test(
     ],
 )
 
-# The NATS image pin, which .github/scripts/check-ci-images.sh reads as a file of CI's reach, for
-# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# Image pins used by the NATS test helper.
 # keep
 exports_files(
     [
         "nats.go",
     ],
     visibility = [
-        "//.github/scripts:__pkg__",
     ],
 )
 

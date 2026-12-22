@@ -3,7 +3,7 @@ load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # What a requires-docker test is given and what it is denied (canary_test.go). It is the one test
 # whose subject is that contract, so it carries the tag itself: the busybox copy of
-# .github/ci-images.yaml, loaded from the oci_load its images name under the tag
+# the pinned image declarations, loaded from the oci_load its images name under the tag
 # bazel/images/tags.bzl gives it, and the PostgreSQL 16.16 copy, which no loader of
 # //bazel/images loads and whose start must therefore fail. The requires-docker tests of one job
 # share the test Docker and its image store, so the undeclared image is one no loader loads (move
@@ -12,9 +12,8 @@ load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 # Its subject is the runner, not the tree: the rules and the daemon setup-bazel starts there. So
 # CI runs it on every runner whose leg holds a requires-docker test, as the step right after that
 # Docker starts (.github/workflows/ci.yaml, "Check the test Docker's contract"), and on no other:
-# external, so no cache serves a pass another runner earned; ci-step, so no leg's selection holds
-# it (.github/scripts/ci-targets/targets.py); manual, so no wildcard runs it on a machine without
-# that Docker. It still holds test-docker.sh in its data, as every requires-docker test does.
+# The test checks the runner's own Docker, not an execution result another runner cached.
+# Run it by label on a machine that provides that Docker.
 go_test(
     name = "dockercanary_test",
     srcs = ["canary_test.go"],

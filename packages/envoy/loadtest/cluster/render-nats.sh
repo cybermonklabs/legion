@@ -14,10 +14,8 @@
 # __STORAGE_CLASS__, __RUN_ID__ and __OMP_SESSION__, which cluster.sh fills.
 #
 # It needs sha256sum, and one of two helms. Where the helm on PATH answers that version to
-# `helm version --template '{{.Version}}'`, it runs that helm: CI's .github/actions/install-helm
-# installs it, from the helm row of .github/ci-tools.yaml, which .github/scripts/check-ci-tools.sh
-# holds to HELM. Otherwise, once the chart passes its check, .github/scripts/fetch-ci-tool.sh
-# fetches that same row (its helm-aarch64 row on arm64) into the render's scratch directory, from
+# `helm version --template '{{.Version}}'`, it runs that helm. Otherwise, after the chart check,
+# scripts/fetch-ci-tool.sh fetches the pinned helm row (helm-aarch64 on arm64) into scratch, from
 # get.helm.sh or the row's copy in ghcr.io and held to the row's sha256, and the render runs that
 # helm, refused where it answers another version.
 #
@@ -47,10 +45,7 @@ CHART_REPO=https://nats-io.github.io/k8s/helm/charts
 CHART_VERSION=2.15.1
 CHART_SHA256=b209c62784b1b24c714d5ff6503b4c7dd948ec187d4222beee16b579f1258cc1
 CHART=$here/nats-$CHART_VERSION.tgz
-# The helm command and version the render runs. The helm row of .github/ci-tools.yaml, which CI
-# installs and the render fetches where no helm on PATH answers this version, carries the same
-# version, and .github/scripts/check-ci-tools.sh refuses the two apart, so a raise moves this line
-# and that row (its version, digest and URLs) in one commit.
+# The helm command and version the render runs. Update HELM and the manifest's pin together.
 HELM=helm.sh/helm/v3/cmd/helm@v3.20.2
 # Each image: the chart value that names it, and the tag render-nats.sh pins, on mirror.gcr.io: the
 # chart's own defaults, except nats-server, which is the release the clustered hub runs (2.15.4) in
@@ -118,8 +113,8 @@ for entry in "${IMAGES[@]}"; do
 done
 
 if [ ${#helm[@]} -eq 0 ]; then
-  "$REPO_DIR/.github/scripts/fetch-ci-tool.sh" helm "$tmp/helm" ||
-    die "no helm on PATH answers $helm_version, and .github/scripts/fetch-ci-tool.sh could not fetch the helm row of .github/ci-tools.yaml (above)"
+  "$REPO_DIR/scripts/fetch-ci-tool.sh" helm "$tmp/helm" ||
+    die "no helm on PATH answers $helm_version, and scripts/fetch-ci-tool.sh could not fetch the helm row of .github/ci-tools.yaml (above)"
   fetched=$("$tmp/helm" version --template '{{.Version}}' 2>/dev/null) || fetched=''
   [ "$fetched" = "$helm_version" ] ||
     die "the helm row of .github/ci-tools.yaml gave a helm that answers ${fetched:-nothing}, and HELM pins $helm_version"

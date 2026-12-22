@@ -85,15 +85,27 @@ func TestStagingNamedFixtures(t *testing.T) {
 	}
 }
 
-// The merge bot's staging push starts ci.yaml's push run on the bot's branch. This fixture is
-// merge-bot-check's own --record of a real such run, 49673787694: a push of this pull request's
-// head bcc5aa37 to a bot branch, with its attempt-1 jobs and every test leg's bazel-bep artifact,
-// unchanged. That run failed on tests later commits of this pull request fix, so the checker must
-// fail it on the run's and ci-ok's conclusions, and on who pushed it: sjawhar-agent[bot]
-// (329211056), not the bot, is its actor and attempt 1's triggering actor, as GitHub's
-// attempts/1 answers for that run. Every job name, ref, event and cache artifact the checker
-// requires is one ci.yaml makes on that push. A check that required a job or artifact ci.yaml does
-// not make there would add a failure or an UNKNOWN line.
+func TestStagingUsesCIForLegion(t *testing.T) {
+	t.Parallel()
+	r := readFixture[stagingRecord](t, "staging", "synthetic-pass")
+	r.Repo = "cybermonklabs/legion"
+	out := checkStaging(&r, options{})
+	if !slices.Equal(out.failures, []string{"missing job ci"}) || len(out.unknown) != 0 {
+		t.Fatalf("legacy verdict: failures %q, unknown %q", out.failures, out.unknown)
+	}
+	for i := range r.Jobs {
+		if r.Jobs[i].Name == "ci-ok" {
+			r.Jobs[i].Name = "ci"
+		}
+	}
+	out = checkStaging(&r, options{})
+	if len(out.failures) != 0 || len(out.unknown) != 0 {
+		t.Fatalf("new verdict: failures %q, unknown %q", out.failures, out.unknown)
+	}
+}
+
+// This capture predates the one-job workflow. The diagnostic must reject its old verdict name,
+// the failed run and the wrong actor without rewriting the capture.
 func TestStagingJudgesARecordedPushRunOfCIYAMLByItsConclusionsAlone(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), []string{"staging", "--from-file", filepath.Join("testdata", "staging", "push-recorded-jobs.json")}, &stdout, &stderr)
@@ -101,7 +113,7 @@ func TestStagingJudgesARecordedPushRunOfCIYAMLByItsConclusionsAlone(t *testing.T
 		"FAIL: run 49673787694 completed with failure, not success",
 		"FAIL: run 49673787694 actor is sjawhar-agent[bot] (329211056), not legion-implementer[bot] (343353655)",
 		"FAIL: run 49673787694 triggering_actor is sjawhar-agent[bot] (329211056), not legion-implementer[bot] (343353655)",
-		"FAIL: required job ci-ok (153051277099) completed with failure, not success",
+		"FAIL: missing job ci",
 	}
 	if got := strings.Split(strings.TrimSpace(stderr.String()), "\n"); code != 1 || stdout.Len() != 0 || !slices.Equal(got, want) {
 		t.Fatalf("exit=%d stdout=%q stderr lines=%q, want exit 1 and exactly %q", code, &stdout, got, want)

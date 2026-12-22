@@ -46,7 +46,7 @@ var pinFiles = []string{
 	"tools/quality/internal/tools/shellcheck.go",
 	"tools/quality/npm/package.json",
 	"tools/quality/npm/bun.lock",
-	".github/ci-images.yaml",
+	".github/ci-tools.yaml",
 	"bun.lock",
 	".github/workflows/ci.yaml",
 }

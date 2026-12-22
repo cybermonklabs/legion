@@ -3,7 +3,7 @@
 # prints their medians and verdicts. scripts/e2e/docs/dispatch-browser-timing.md says what it
 # measures, what it needs and how to read its answer.
 #
-#   drive.sh --site <site.json> --out <directory> --fixed <commit> --base <commit> [--specs <commit>]
+#   drive.sh --site <site.json> --out <directory> --fixed <commit> --base <commit> --image <digest-pinned image> [--specs <commit>]
 #
 # --fixed and --base name the two builds compared; --specs names the commit whose browser rows,
 # harness and server binaries run the cases (default: --fixed). Each must be a full commit id that
@@ -27,10 +27,10 @@ fail() {
 }
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >&2; }
 
-site="" out="" fixed="" base="" specs=""
+site="" out="" fixed="" base="" specs="" image=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --site | --out | --fixed | --base | --specs)
+    --site | --out | --fixed | --base | --specs | --image)
       [ $# -ge 2 ] || refuse "$1 needs a value"
       declare "${1#--}=$2"
       shift 2
@@ -41,6 +41,8 @@ done
 if [ -z "$site" ] || [ -z "$out" ] || [ -z "$fixed" ] || [ -z "$base" ]; then
   refuse "--site, --out, --fixed and --base are required"
 fi
+[[ "$image" =~ ^[a-zA-Z0-9._:/-]+@sha256:[0-9a-f]{64}$ ]] ||
+  refuse "--image must name the browser runtime image pinned by digest"
 specs=${specs:-$fixed}
 for tool in git jq kubectl curl tar sha256sum node python3; do
   command -v "$tool" > /dev/null || refuse "$tool is not on PATH"
@@ -77,18 +79,9 @@ resolve() {
 }
 for commit in "$fixed" "$base" "$specs"; do resolve "$commit"; done
 for path in packages/dispatch/e2e/selection-in-view-cost.e2e.ts packages/dispatch/e2e/block-places.e2e.ts \
-  packages/dispatch/e2e/big-document.ts .github/workflows/dispatch-browser.yaml; do
+  packages/dispatch/e2e/big-document.ts; do
   git -C "$repo" cat-file -e "$specs:$path" 2> /dev/null || refuse "$specs holds no $path"
 done
-image=$(git -C "$repo" show "$specs:.github/workflows/dispatch-browser.yaml" |
-  awk '/^  alone:$/ {on = 1; next} on && /^  [a-z][a-z0-9-]*:$/ {exit} on && $1 == "image:" {print $2; exit}')
-# A commit from #9777 on writes ghcr.io:443, so the runner pulls it with no login
-# (.github/scripts/check-ci-images.sh rule 4); the Jobs name the same image by its host alone,
-# through the one normalization every reader of the package's name shares.
-image=$(PYTHONDONTWRITEBYTECODE=1 python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); from ci_images import canonical_reference; print(canonical_reference(sys.argv[2]))' \
-  "$here/../../../.github/scripts" "$image")
-[[ "$image" =~ ^ghcr\.io/cybermonklabs/legion/ci@sha256:[0-9a-f]{64}$ ]] ||
-  refuse "$specs's dispatch-browser.yaml names no image for its alone job"
 declare -A commits=([fixed]="$fixed" [base]="$base")
 [ "$specs" = "$fixed" ] || [ "$specs" = "$base" ] || commits[specs]=$specs
 bins_from=specs

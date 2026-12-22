@@ -23,7 +23,6 @@ go_library(
 # The tests that start the store (migratedStore, sharedStore.Start), each in one list of
 # CONTAINER_PARTS, a part of its own below. telemetry_test, which loads no image, skips them all
 # (CONTAINERS); a container test in no list runs there and fails, as it finds no image helper.
-# .github/scripts/go_name_lists.py fails a name that two lists hold or that no test declares.
 #
 # Tests within a part are serial. They reuse one pair of servers and start
 # with fresh databases and streams; tests that use the reader start their own.
@@ -200,7 +199,7 @@ filegroup(
     ],
 )
 
-# Each part starts one ClickHouse and one NATS from .github/ci-images.yaml.
+# Each part starts one ClickHouse and one NATS from the pinned image declarations.
 # Tests start their own Redpanda Connect reader when they need it.
 # The images are loaded under the tags bazel/images/tags.bzl gives them;
 # TELEMETRY_STORE_IMAGE_HELPER names the helper that starts the containers.
@@ -215,7 +214,6 @@ filegroup(
 # three other actions (step_daemon_fuzz_test among them), its leg's `ci-leg: machine` lines show its
 # ClickHouse server process at most 1,137 MB (01:16:18Z) and its Redpanda Connect process 200 MB
 # (01:19:05Z): 1,337 MB, with a tenth more 1,471 MB, inside the same reservation.
-# .github/scripts/go_name_lists.py checks the reservation on every public part.
 # keep
 [
     go_test_part(

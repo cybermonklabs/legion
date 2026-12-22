@@ -39,18 +39,14 @@
 # server and Agent Sandbox) and the run's transcript. SANDBOX_PATCH_ANSWERS_EVIDENCE_DIR must be
 # set, since the run is a capture whose files a person commits.
 #
-# e2e.yaml runs it on a GitHub-hosted runner, on
-#   gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=sandbox-patch-answers-kind
-# and .github/e2e-scripts.json marks it dispatch_only: a person runs it when the answers must be
-# refreshed, and a label run or the nightly would prove nothing by it. Take its evidence with
-# `gh run download <run> -R cybermonklabs/legion`, copy the input and the answers over
-# packages/daemon/internal/runtime/sandbox/testdata/patch-answers/, and name the run in that
-# directory's README.md, which is where the answers are committed. Or run it from a checkout on an
-# amd64 (x86_64) Linux host, which kind's binary needs, with docker, kubectl, jq and curl 7.68 or
+# Refresh the answers only when needed. Copy the input and results to
+# packages/daemon/internal/runtime/sandbox/testdata/patch-answers/ and identify the capture in
+# that directory's README.md. Run from a checkout on an amd64 (x86_64) Linux host with
+# docker, kubectl, jq and curl 7.68 or
 # later, as
 #   SANDBOX_PATCH_ANSWERS_EVIDENCE_DIR=<dir> bash scripts/e2e/sandbox-patch-answers-kind.sh
 # It always installs kind v0.33.0 by sha256 and makes the cluster on kindest/node:v1.37.0 as
-# .github/ci-images.yaml copies it by digest (lib/kind-sandbox.sh's kind_sandbox_install_kind), so
+# the pinned image declarations copies it by digest (lib/kind-sandbox.sh's kind_sandbox_install_kind), so
 # the answers come from the versions that README names, whatever kind the host carries. Every
 # kubectl call names the cluster's kubeconfig and context, so the caller's kubeconfig is never
 # read, and the cluster and every `kubectl proxy` of the run go on any exit.

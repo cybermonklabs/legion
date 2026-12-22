@@ -45,9 +45,7 @@ const localRun = "From the repository root, build the listener image, then the h
 	"//packages/envoy/infra/host:host_pulumilive_test."
 
 // DockerPluginVersion is the docker provider plugin the live programs pin, and so the version of
-// the tarball DockerPluginEnv names. The `pulumi-docker` row of .github/ci-tools.yaml carries that
-// same version, and .github/scripts/check-ci-tools.sh refuses the two when they disagree, so the
-// tarball CI fetches from the row is of the version this constant pins.
+// the tarball DockerPluginEnv names. The `pulumi-docker` pin must use this same version.
 const DockerPluginVersion = "4.11.0"
 
 // dockerPluginTarball is the linux/amd64 tarball of DockerPluginVersion, as the docker provider's

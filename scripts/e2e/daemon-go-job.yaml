@@ -53,8 +53,7 @@ spec:
         - name: scratch
           emptyDir:
             sizeLimit: ${SCRATCH}
-        # CI's Postgres service runs with --shm-size=1g: Postgres keeps its dynamic shared memory in
-        # /dev/shm, and a container's own is 64 MiB (.github/scripts/postgres-service-settings.sh).
+        # PostgreSQL keeps its dynamic shared memory in /dev/shm. Give each sidecar 1 GiB.
         - name: shm
           emptyDir: {medium: Memory, sizeLimit: 1Gi}
         - name: shm-pg-stat
@@ -68,12 +67,9 @@ spec:
         - name: role-private
           emptyDir: {sizeLimit: 1Gi}
       initContainers:
-        # CI's Postgres service (.github/workflows/ci.yaml's services.postgres), beside the tests as
-        # a sidecar: the image that service pins (.github/ci-images.yaml's pgvector-textsearch row),
-        # whose entrypoint makes an en_US.utf8 database as CI's does; its password; and the command
-        # line every CI service runs, which the client reads from
-        # .github/scripts/postgres-service-settings.sh --command. The test container starts once
-        # the server answers on 127.0.0.1:5432, and the runner reads each setting back.
+        # The Job's main PostgreSQL server. The client reads its settings from
+        # .github/scripts/postgres-service-settings.sh --command, and the runner reads them back.
+        # The test container starts once the server answers on 127.0.0.1:5432.
         - name: postgres
           image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
           restartPolicy: Always

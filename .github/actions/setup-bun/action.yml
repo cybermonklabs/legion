@@ -1,18 +1,9 @@
 name: Setup Bun
 description: >-
-  Install the Bun version .bun-version locks. Every job installs Bun through this action, and
-  .github/scripts/check-bun-version.sh fails any workflow that reaches for oven-sh/setup-bun
-  directly, so a new input — a literal bun-version, a bun-download-url — cannot quietly win over
-  the file.
+  Install the Bun version in .bun-version and refuse a binary that does not match its pinned digest.
 
-  Bun is a toolchain, so CI runs the version this repository locks rather than whatever is
-  latest: an unpinned runner moved to 1.4.2 and segfaulted `bun test` intermittently (8 crashes
-  in 60 runs against 2 in 60 on the pinned version, same tree, four cores). Raising Bun is two
-  commits: the new version's row in .github/ci-images.yaml first, then .bun-version, the
-  `ARG BUN_VERSION` default of packages/daemon/docker/worker.Dockerfile and every `FROM`, with
-  the three bun-* rows of .github/ci-tools.yaml moving in that second commit beside .bun-version.
-  That commit keeps the `oven/bun` rows of .github/ci-images.yaml it leaves, and a kept row may
-  go once no pin or `FROM` names it (that file's header says why).
+  Keep the previous `oven/bun` entries while any pin refers to them.
+  When raising Bun, update .bun-version, every Bun image pin and the three bun-* tool rows together.
 
   Bun has a second source, because oven-sh/setup-bun reads one: the npm package upstream
   publishes the same binary in, which needs no copy of ours and which every job already reaches
@@ -202,12 +193,8 @@ runs:
         fi
         echo "setup-bun: checking $bun"
         # The one check this action cannot run before the install: the bytes it must hold are
-        # the ones oven-sh/setup-bun already put at ~/.bun/bin, and that action puts ~/.bun/bin
-        # on the job's PATH itself, before it downloads them. A refused binary left there is one
-        # a later step of the same job runs — .github/workflows/dispatch-browser.yaml runs
-        # `bunx playwright merge-reports` in a step whose `if:` is `always()` — so the refusal
-        # takes the binary away. ci_tools_verify leaves the file where it is, by design, and
-        # this is the call site that owns it.
+        # oven-sh/setup-bun puts ~/.bun/bin on PATH before the verify step can refuse its bytes.
+        # Remove a refused binary so no later step can use it.
         if ! ci_tools_verify "${{ steps.bun-second-source.outputs.row }}" "$bun" "${{ steps.bun-second-source.outputs.source }}"; then
           # Every bun this refusal takes away: the one it refused, at the path it was found at,
           # the bunx beside it, and the pair in ~/.bun/bin where the refused one came from

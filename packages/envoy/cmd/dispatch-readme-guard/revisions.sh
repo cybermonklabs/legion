@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # revisions.sh <checkout> <out>: the server sources dispatch-readme-guard compares, for the
 # repository of declared builds (revisions.bzl). It writes:
-#   <out>/state                one line: base, none (CI_COMPARISON_KIND=none) or unset (no
-#                              LEGION_BASE_SHA, as in the targets job or a local run with no base);
+#   <out>/state                one line: base, none (explicit) or unset (no base).
 #   <out>/revisions            one line for each commit whose server the guard builds below the
 #                              working tree, in the order the guard asks for them: the commit, its
 #                              key (the sha256 of its tree's tar) and its module key (a sha256 of
@@ -16,7 +15,7 @@
 #                              trees whose go.mod and go.sum are the same share one module tree.
 #
 # It picks the revisions as the guard does (main.go, check and changeSteps). On a run that checks a
-# merged range (REGISTRY_MODE=merged-range) with entries, the revisions below and at each
+# merged range (LEGION_BASE_KIND=merged-range) with entries, the revisions below and at each
 # first-parent entry of base..HEAD that edits the README and changes more than the README, whatever
 # the README reads at HEAD: an entry whose edit a later entry puts back is judged, and built, all
 # the same, and a range in which no entry touches the README writes none. On every other run, one
@@ -59,9 +58,13 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 : > "$out/revisions"
 base=${LEGION_BASE_SHA:-}
-if [ -n "${CI_COMPARISON_KIND+set}" ]; then
-  [ "$CI_COMPARISON_KIND" = none ] && [ -z "$base" ] ||
-    fail "CI_COMPARISON_KIND is '$CI_COMPARISON_KIND' and LEGION_BASE_SHA is '$base': a run with no base carries CI_COMPARISON_KIND=none and no LEGION_BASE_SHA"
+kind=${LEGION_BASE_KIND:-}
+case "$kind" in
+  "" | pull-request | merged-range | none) ;;
+  *) fail "unknown LEGION_BASE_KIND '$kind'" ;;
+esac
+if [ "$kind" = none ]; then
+  [ -z "$base" ] || fail "LEGION_BASE_KIND='none' and LEGION_BASE_SHA='$base': an explicit no-base run cannot name a base"
   echo none > "$out/state"
   exit 0
 fi
@@ -88,7 +91,7 @@ differs() {
 
 revisions=()
 entries=()
-if [ "${REGISTRY_MODE:-}" = merged-range ]; then
+if [ "$kind" = merged-range ]; then
   listed=$("${git[@]}" rev-list --first-parent --reverse "$base..HEAD") ||
     fail "could not list the entries of $base..HEAD"
   [ -z "$listed" ] || mapfile -t entries <<< "$listed"
