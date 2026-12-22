@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -440,18 +441,20 @@ func TestScopeSourcesReadsAsksThroughItsIndexes(t *testing.T) {
 }
 
 // The scope read ends at its own bound (scopeSourcesBound): while another transaction holds asks
-// ACCESS EXCLUSIVE, the read's statement waits for the table as it binds, and PostgreSQL ends it at
-// its statement_timeout with SQLSTATE 57014 before the client's deadline (scopeSourcesDeadline).
-// The read runs on one connection that has read a scope before, so its statements are prepared
-// there and the wait is the bound statement's own. The caller's context gives up at 6 s, past both,
-// so a read with no bound of its own answers its client's end instead.
+// ACCESS EXCLUSIVE, the read's statement waits for the table, and PostgreSQL ends it at its
+// statement_timeout with SQLSTATE 57014 before the client's deadline (scopeSourcesDeadline). The
+// read runs on a connection that has read a scope before, so its statement is prepared there and
+// waits as it binds, and on one that has never read, so it waits as PostgreSQL parses it, in the
+// round trip pgx sends before the one that runs it. The caller's context gives up at 6 s, past
+// both, so a read with no bound in force at its wait answers its client's end instead.
 func TestScopeSourcesEndsAtItsBound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	reader := storetest.SingleConnection(t, database)
+	prepared := storetest.SingleConnection(t, database)
+	unprepared := storetest.SingleConnection(t, database)
 	const doc = "00000000-0000-4000-8000-000000000001"
-	if _, err := ScopeSources(ctx, reader.Pool, doc); err != nil {
+	if _, err := ScopeSources(ctx, prepared.Pool, doc); err != nil {
 		t.Fatalf("read the scope before the table is held: %v", err)
 	}
 	holder, err := database.Pool.Begin(ctx)
@@ -462,17 +465,25 @@ func TestScopeSourcesEndsAtItsBound(t *testing.T) {
 	if _, err := holder.Exec(ctx, `lock table asks in access exclusive mode`); err != nil {
 		t.Fatalf("hold asks: %v", err)
 	}
-	caller, cancel := context.WithTimeout(ctx, 6*time.Second)
-	defer cancel()
-	started := time.Now()
-	_, err = ScopeSources(caller, reader.Pool, doc)
-	elapsed := time.Since(started)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "57014" || elapsed >= scopeSourcesDeadline {
-		t.Fatalf("the read beside the held table answered after %s with %v; want PostgreSQL to end it at its %s bound with 57014, before the client's %s deadline",
-			elapsed, err, scopeSourcesBound, scopeSourcesDeadline)
+	for _, connection := range []struct {
+		name   string
+		reader *store.Store
+	}{
+		{"on a connection that prepared it", prepared},
+		{"on a connection that never read it", unprepared},
+	} {
+		caller, cancel := context.WithTimeout(ctx, 6*time.Second)
+		started := time.Now()
+		_, err = ScopeSources(caller, connection.reader.Pool, doc)
+		elapsed := time.Since(started)
+		cancel()
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "57014" || elapsed >= scopeSourcesDeadline {
+			t.Fatalf("the read %s beside the held table answered after %s with %v; want PostgreSQL to end it at its %s bound with 57014, before the client's %s deadline",
+				connection.name, elapsed, err, scopeSourcesBound, scopeSourcesDeadline)
+		}
+		t.Logf("the read %s ended after %s with %v", connection.name, elapsed, err)
 	}
-	t.Logf("the read ended after %s with %v", elapsed, err)
 }
 
 // buildScopeSeedScale fills tx with forty issues of a hundred comments each and answers the spec

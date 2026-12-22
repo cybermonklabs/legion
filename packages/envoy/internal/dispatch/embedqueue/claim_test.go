@@ -851,18 +851,21 @@ func TestAnOwedWriteEndsAtItsOwnTransactionBoundUnderASessionDefault(t *testing.
 }
 
 // The read of the batch to claim ends at its own bound (claimBoundRead): while another transaction
-// holds embeddings ACCESS EXCLUSIVE, the read waits for the table as it binds, and PostgreSQL ends
-// it at its statement_timeout before the client's deadline; the read answers an empty batch and no
-// error, so the pass claims nothing. It runs on one connection that has read the batch before, so
-// its statements are prepared there and the wait is the bound statement's own; the caller gives up
-// at 6 s, past both, so a read with no server bound of its own answers its client's end instead.
+// holds embeddings ACCESS EXCLUSIVE, the read waits for the table, and PostgreSQL ends it at its
+// statement_timeout before the client's deadline; the read answers an empty batch and no error, so
+// the pass claims nothing. It runs on a connection that has read the batch before, so its
+// statement is prepared there and waits as it binds, and on one that has never read, so it waits
+// as PostgreSQL parses it, in the round trip pgx sends before the one that runs it; the caller
+// gives up at 6 s, past both, so a read with no server bound in force at its wait answers its
+// client's end instead.
 func TestTheBatchReadEndsAtItsBound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedCommitRows(t, database, "bound-read-", 1)
-	deps := Deps{Store: storetest.SingleConnection(t, database), Embedder: &fakeEmbedder{}}
-	if end, err := claimBound(ctx, deps, 1); err != nil || end.pendingRows != 1 {
+	prepared := Deps{Store: storetest.SingleConnection(t, database), Embedder: &fakeEmbedder{}}
+	unprepared := Deps{Store: storetest.SingleConnection(t, database), Embedder: &fakeEmbedder{}}
+	if end, err := claimBound(ctx, prepared, 1); err != nil || end.pendingRows != 1 {
 		t.Fatalf("the batch before the table is held = %+v, %v; want one row", end, err)
 	}
 	holder, err := database.Pool.Begin(ctx)
@@ -871,16 +874,24 @@ func TestTheBatchReadEndsAtItsBound(t *testing.T) {
 	}
 	defer holder.Rollback(ctx)
 	mustExec(t, holder, `lock table embeddings in access exclusive mode`)
-	caller, cancel := context.WithTimeout(ctx, 6*time.Second)
-	defer cancel()
-	started := time.Now()
-	end, err := claimBound(caller, deps, 1)
-	elapsed := time.Since(started)
-	if err != nil || end != (claimEnd{}) || elapsed >= claimBoundRead.deadline {
-		t.Fatalf("the read beside the held table answered %+v, %v after %s; want an empty batch and no error, PostgreSQL ending it at its %s bound before the client's %s deadline",
-			end, err, elapsed, statementBound, claimBoundRead.deadline)
+	for _, connection := range []struct {
+		name string
+		deps Deps
+	}{
+		{"on a connection that prepared it", prepared},
+		{"on a connection that never read it", unprepared},
+	} {
+		caller, cancel := context.WithTimeout(ctx, 6*time.Second)
+		started := time.Now()
+		end, err := claimBound(caller, connection.deps, 1)
+		elapsed := time.Since(started)
+		cancel()
+		if err != nil || end != (claimEnd{}) || elapsed >= claimBoundRead.deadline {
+			t.Fatalf("the read %s beside the held table answered %+v, %v after %s; want an empty batch and no error, PostgreSQL ending it at its %s bound before the client's %s deadline",
+				connection.name, end, err, elapsed, statementBound, claimBoundRead.deadline)
+		}
+		t.Logf("the read %s ended after %s", connection.name, elapsed)
 	}
-	t.Logf("the read ended after %s", elapsed)
 }
 
 // A coverage repair's change ends at the server's own bound on its transaction

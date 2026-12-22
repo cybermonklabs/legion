@@ -178,11 +178,14 @@ func TestScopeOfAndScopeSourcesAgree(t *testing.T) {
 			want[shape.scope] = append(want[shape.scope], shape.Target)
 		}
 	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the fixtures: %v", err)
+	}
 	for doc, sources := range want {
 		slices.SortFunc(sources, func(a, b Target) int {
 			return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.ID, b.ID))
 		})
-		got, err := ScopeSources(ctx, tx, doc)
+		got, err := ScopeSources(ctx, database.Pool, doc)
 		if err != nil {
 			t.Fatalf("scope sources of %s: %v", doc, err)
 		}
@@ -190,7 +193,7 @@ func TestScopeOfAndScopeSourcesAgree(t *testing.T) {
 			t.Errorf("scope sources of %s = %v; want %v", doc, got, sources)
 		}
 	}
-	if got, err := ScopeOf(ctx, tx, model.Actor{}, "comment", "c1"); err != nil || got.Document != "" {
+	if got, err := ScopeOf(ctx, database.Pool, model.Actor{}, "comment", "c1"); err != nil || got.Document != "" {
 		t.Fatalf("scope of a source that is not a uuid = %q, %v; want none", got.Document, err)
 	}
 }
