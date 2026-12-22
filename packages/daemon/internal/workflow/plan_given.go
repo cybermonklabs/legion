@@ -470,8 +470,11 @@ func (e *Engine) nameClaims(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // comparison makes, nil for none. Before the first step that will run the version, a version in
 // force that only earlier owners gave is passed over when doing so would not omit work.
 // The first plan may not leave out a task with work that the first step would otherwise carry.
-// A plan waiting at generation 0 is judged for the run that will take it, in the giver's tree if
-// the plan waits for a release. Later versions are judged against the same version the route read.
+// A plan waiting at generation 0 is judged for the run that will take it, in the giver's tree
+// if the plan waits for a release. Later versions are judged against the same version the route read.
+//
+// A first plan that leaves out work is refused for that work alone.
+// A later version can be refused for more than one reason.
 func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given *givenVersion) (*intake.Refusal, error) {
 	var err error
 	var work issueWork

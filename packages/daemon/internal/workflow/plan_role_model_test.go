@@ -147,8 +147,9 @@ func TestABootStopsATaskWhosePlanRolesModelTheDeploymentNoLongerLists(t *testing
 	}
 }
 
-// The gate can open into a design step before implementation, but the step still stops the task
-// if its model was removed. The trailing tester keeps this fixture attested.
+// A plan can start with a design role. If the deployment no longer lists that role's model,
+// opening the gate for `prober implementer tester` starts no prober on m-b. The task stops
+// naming step 1, the role and the model, and the owner is told once.
 func TestTheMoveIntoAStepWhosePlanRolesModelIsUnlistedStopsTheTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
