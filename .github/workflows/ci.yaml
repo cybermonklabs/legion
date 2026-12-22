@@ -99,7 +99,12 @@ jobs:
           fi
           printf 'Bazel-diff selected %s target patterns.\n' "$(wc -l < "$selected")"
 
+      - name: Locate Bazel test reports
+        run: bazel info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"
+
       - name: Build and test
+        # Leave time in the job to upload the Build Event Protocol even when this step times out.
+        timeout-minutes: 20
         env:
           TEST_LABELS: ${{ inputs.labels }}
         run: |
@@ -146,6 +151,7 @@ jobs:
 
       - name: Collect failed test reports
         if: always()
+        timeout-minutes: 4
         run: |
           set -euo pipefail
           export BEP_DIR="$RUNNER_TEMP/bazel-bep"
@@ -154,9 +160,8 @@ jobs:
             mv -- "$BEP_DIR/build.json" "$BEP_DIR/bep.json"
           fi
           [[ -f "$BEP_DIR/bep.json" ]] || exit 0
-          TESTLOGS=$(bazel info --config=ci bazel-testlogs \
-            "--build_metadata=COMMIT_SHA=$TESTED_SHA" \
-            --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion)
+          [[ -s "$RUNNER_TEMP/testlogs-path" ]] || exit 0
+          TESTLOGS=$(<"$RUNNER_TEMP/testlogs-path")
           export TESTLOGS
           python3 - <<'PY'
           import hashlib
@@ -202,7 +207,13 @@ jobs:
           cached = {}
           with (dest / 'bep.json').open() as events:
               for line in events:
-                  event = json.loads(line)
+                  try:
+                      event = json.loads(line)
+                  except json.JSONDecodeError:
+                      if line.endswith('\n'):
+                          raise
+                      print('::warning::Bazel stopped before it wrote the last build event.')
+                      break
                   summary = event.get('testSummary')
                   if summary and summary.get('overallStatus') != 'PASSED':
                       failed.add(event['id']['testSummary']['label'])
