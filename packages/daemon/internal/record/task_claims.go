@@ -140,7 +140,7 @@ const taskClaimAllowsStartSQL = `not exists (
 	and (c.state = 'pending' or (r.kind = 'step' and coalesce(s.agent_key, '') <> 'owner' and (
 		not starts_with(coalesce(s.agent_key, ''), '` + claimAgentPrefix + `' || c.operation::text || '/')
 		or coalesce(s.agent, '') = ''
-		or r.claim <> 'legion-' || lower(split_part(r.issue, '-', 1)) || '-' || lower(r.issue) || '-' || s.agent
+		or right(r.claim, length(lower(r.issue)) + length(s.agent) + 2) <> '-' || lower(r.issue) || '-' || s.agent
 	))))`
 
 // The slash is outside the plan key grammar, but survives the SessionAgent key: encoding.

@@ -11,7 +11,7 @@ diff --git a/packages/daemon/internal/record/task_claims.go b/packages/daemon/in
 +	and r.kind = 'step' and coalesce(s.agent_key, '') <> 'owner' and (
  		not starts_with(coalesce(s.agent_key, ''), '` + claimAgentPrefix + `' || c.operation::text || '/')
  		or coalesce(s.agent, '') = ''
- 		or r.claim <> 'legion-' || lower(split_part(r.issue, '-', 1)) || '-' || lower(r.issue) || '-' || s.agent
+ 		or right(r.claim, length(lower(r.issue)) + length(s.agent) + 2) <> '-' || lower(r.issue) || '-' || s.agent
 -	))))`
 +	))`
  
