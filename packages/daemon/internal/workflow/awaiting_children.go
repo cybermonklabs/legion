@@ -235,7 +235,7 @@ func (e *Engine) holdChildrenWait(ctx context.Context, tx pgx.Tx, s TaskScope, f
 		s.issue.Status = status
 	}
 	if writeStatus {
-		_, err = e.putScopeAt(ctx, tx, &s, at, heldAt, stored)
+		_, err = e.putScopeAt(ctx, tx, &s, at, heldAt, stored, nil, false)
 	} else {
 		// putScopeAt would write the new phase's status too; this root's promotion owns it.
 		s.issue, err = e.putStanding(ctx, tx, s.issue, at, heldAt)
@@ -926,7 +926,7 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	if status != "" {
 		back.issue.Status = status
 	}
-	if _, err := e.putScopeAt(ctx, tx, back, at, hold, stored); err != nil {
+	if _, err := e.putScopeAt(ctx, tx, back, at, hold, stored, nil, false); err != nil {
 		return err
 	}
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
@@ -1191,8 +1191,11 @@ func (e *Engine) KeepWaitChildren(ctx context.Context, tx pgx.Tx, issue record.I
 	return true, e.WriteIssue(ctx, tx, issue)
 }
 
-// A backward move can be refused before the role check, so send that worker to
-// the architect rather than asking it to change a child's status.
+// waitingRefusal refuses sign_off or stop_task on a parent in awaiting_children:
+// each acts on a phase or on a task in one, and the parent stands in none. It
+// names the open children and the parent's held start. Only the architect is
+// told how to act on the children; a worker is sent to the architect instead.
+// The core supplies the wording for a backward move (waitingRefusalWords).
 func (e *Engine) waitingRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, act architectAct, requester claim.Role) (intake.Result, error) {
 	open, err := e.childrenOpen(ctx, tx, issue, nil)
 	if err != nil {

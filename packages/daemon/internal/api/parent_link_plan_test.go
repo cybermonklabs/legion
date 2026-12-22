@@ -226,8 +226,12 @@ func TestAMergedParkedMembersParentLinkKeepsItsMergeUntilASeparateTodo(t *testin
 		t.Fatalf("seed the merge: %v", err)
 	}
 	a.observe(intake.DispatchIssue{Key: member, Seq: 2, Status: "testing", Parent: adoptionTree, ParentChanged: true})
-	if got := a.record(member); got.Tree != adoptionTree || got.Generation != 1 || got.NextChange != 0 || got.Merge.SHA != merge.SHA {
+	got := a.record(member)
+	if got.Tree != adoptionTree || got.Generation != 1 || got.NextChange != 0 || got.Merge.SHA != merge.SHA {
 		t.Fatalf("parent link altered the merged member's work: %+v", got)
+	}
+	if got.Status != "backlog" || got.DispatchStatus != "testing" {
+		t.Fatalf("the moved member = %s in Legion, %s in Dispatch; want a carried pause without a Dispatch park", got.Status, got.DispatchStatus)
 	}
 	if n := a.count(`select count(*) from pull_requests where issue = $1 and number = $2`, member, merge.Number); n != 1 {
 		t.Fatalf("%s has %d rows for its merge after the link, want 1", member, n)

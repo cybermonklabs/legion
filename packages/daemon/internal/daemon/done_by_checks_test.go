@@ -14,14 +14,12 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"reflect"
 	"slices"
@@ -124,7 +122,7 @@ func TestAnIssueClosesWhenTheChecksOfItsGoalPass(t *testing.T) {
 		// The second issue's look 2 starts at a wake brought due by SQL, which the outbox's sweep
 		// runs (wakeComesDue).
 		sweep := func(o *overrides) { o.outboxSweep = doneByChecksOutboxSweep }
-		r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester, tune: sweep, issues: []doneByChecksIssueSpec{
+		r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester, parentStatusRule: true, tune: sweep, issues: []doneByChecksIssueSpec{
 			{title: doneByChecksTitle, verification: doneByChecksBothChecks, number: doneByChecksPull, head: stepRecordsHead},
 			{title: "Gadgets publish a changelog", verification: doneByChecksBeforeOnly, number: doneByChecksGadgetsPull, head: doneByChecksGadgetsHead},
 			{title: "Sprockets rotate under load", verification: doneByChecksVerification, number: doneByChecksSprocketPull, head: doneByChecksSprocketHead, reviewing: true},
@@ -548,12 +546,9 @@ func secondClosesAtItsProductionPass(r *doneByChecksRig, second string) {
 	r.awaitIssue(second, "the production check's pass", inPhase(phase.Done))
 }
 
-// fifthWaitsInVerifying is the fifth issue, a child a person files under the third once the third
-// waits in verifying, walked from its first phase to its merge, its pull request approved and signed
-// off by the tree's architect. The daemon starts an architect of the child's own, which each notice
-// of the child reaches while it holds its role: the close-waits of the child's entry into verifying
-// among them. Its check after the merge has no pass, so it stays in verifying and holds the third.
-// It answers the fifth issue's key.
+// fifthWaitsInVerifying merges the third issue's child. Dispatch refuses the managing architect's
+// attempt to close it. The wait stays open and the child's own architect receives its missing-result
+// notice.
 func fifthWaitsInVerifying(r *doneByChecksRig, third string) string {
 	t := r.t
 	t.Helper()
@@ -569,16 +564,59 @@ func fifthWaitsInVerifying(r *doneByChecksRig, third string) string {
 	merged := r.mergeOf(fifth, doneByChecksGearsPull, doneByChecksGearsMerge)
 	r.awaitCloseRead(fifth, "the fifth issue's merge", merged, namesMerge(doneByChecksCheck, doneByChecksGearsMerge))
 	r.awaitIssue(fifth, "its merge", inVerifying)
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the close-waits notice of "+fifth+"'s entry into verifying to its own architect",
-		func() bool {
-			for _, notice := range r.architectNotices(fifth, "close-waits") {
-				if strings.Contains(notice.Payload, fifth) {
-					return true
-				}
-			}
+	r.awaitCloseWaitDocument(fifth, "the child's entry into verifying", doneByChecksGearsMerge)
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "Dispatch to show the merged child in testing", func() bool {
+		status, err := r.dispatchStatus(fifth)
+		return err == nil && status == "testing"
+	})
+
+	architect := r.workerOf(third, claim.RoleArchitect)
+	r.awaitHolds(architect)
+	before := scratchIssueOf(t, r.dispatch.base, fifth)
+	code, body := r.patchStatusAsSession(fifth, architect.session, record.DoneStatus, before.LastSeq)
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(body, &refusal); code != http.StatusForbidden || err != nil || refusal.Code != "STATUS_WRITE_NOT_PERMITTED" {
+		t.Fatalf("%s's done on %s = %d %s, want 403 STATUS_WRITE_NOT_PERMITTED", architect.token, fifth, code, body)
+	}
+	if event, found, err := r.eventOf(fifth, func(event doneByChecksEvent) bool {
+		if event.Seq <= before.LastSeq {
 			return false
-		})
-	t.Logf("%s waits in verifying on its check, and its own architect is told", fifth)
+		}
+		var payload struct {
+			Status string `json:"status"`
+		}
+		return event.Type == "issue.closed" ||
+			event.Type == "issue.updated" && json.Unmarshal(event.Payload, &payload) == nil && payload.Status == record.DoneStatus
+	}); err != nil || found {
+		t.Fatalf("Dispatch's events after the refusal on %s: found close %t (%+v), read error %v", fifth, found, event, err)
+	}
+	if status, err := r.dispatchStatus(fifth); err != nil || status != "testing" {
+		t.Fatalf("Dispatch shows %s at %q after the refusal, want testing; read error %v", fifth, status, err)
+	}
+	r.awaitIssue(fifth, "Dispatch's refusal to close the child", inVerifying)
+
+	// A production report can end a look, but it cannot replace the recorded result.
+	// The first read after that report tells the child's own architect which result is missing.
+	r.on(fifth)
+	tester := r.worker(claim.RoleTester)
+	opened, lookID, _ := r.lookOf(tester, 1, stepRecordsWait)
+	reported := r.reportLook(tester, opened, 1, lookID, "pass", nil)
+	tester.endTurn()
+	r.awaitCloseRead(fifth, "the report without a result", reported, noResultAtMerge(doneByChecksCheck, doneByChecksGearsMerge))
+	kind := string(record.CloseWaitNoResultNotice)
+	namesChild := func(notice listenerPublish) bool {
+		return strings.Contains(notice.Payload, fifth) && strings.Contains(notice.Payload, doneByChecksGearsMerge)
+	}
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the missing result to reach "+fifth+"'s own architect", func() bool {
+		return slices.ContainsFunc(r.architectNotices(fifth, kind), namesChild)
+	})
+	if slices.ContainsFunc(r.architectNotices(third, kind), namesChild) {
+		t.Errorf("the missing result of %s reached %s's architect too, want only the child's architect", fifth, third)
+	}
+	r.awaitIssue(fifth, "the missing result at the merge", inVerifying)
+	r.on(third)
 	return fifth
 }
 
@@ -1524,42 +1562,38 @@ func (r *doneByChecksRig) controllerRequest(issue string) int {
 		t.Fatalf("the controller's comment on %s = %d %s, want 201", issue, code, posted)
 	}
 	reading := scratchIssueOf(t, r.dispatch.base, issue)
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	token := sharedScratchBroker().mint(session, r.cfg.Project, false, keyThumbprint(t, key))
-	body, err := json.Marshal(map[string]any{"status": "todo", "expected_sequence": reading.LastSeq,
-		"actor": map[string]string{"kind": "session", "id": session}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := replyContext(t)
-	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPatch, r.dispatch.base+"/api/v1/issues/"+issue, bytes.NewReader(body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", "DPoP "+token)
 	_, from := r.standIn.requestsSince(0)
-	response, err := (&http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}).Do(request)
-	if err != nil {
-		t.Fatalf("the controller's todo on %s: %v", issue, err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		answer, _ := io.ReadAll(response.Body)
-		t.Fatalf("the controller's todo on %s = %d %s, want 200", issue, response.StatusCode, answer)
+	code, body := r.patchStatusAsSession(issue, session, "todo", reading.LastSeq)
+	if code != http.StatusOK {
+		t.Fatalf("the controller's todo on %s = %d %s, want 200", issue, code, body)
 	}
 	var written scratchIssue
-	if err := json.NewDecoder(response.Body).Decode(&written); err != nil || written.Status != "todo" || written.LastSeq <= reading.LastSeq {
+	if err := json.Unmarshal(body, &written); err != nil || written.Status != "todo" || written.LastSeq <= reading.LastSeq {
 		t.Fatalf("the controller's written issue = %+v, %v; want todo after %d", written, err, reading.LastSeq)
 	}
 	r.awaitApplied("the controller's Dispatch todo", issue, func(event doneByChecksEvent) bool {
 		return event.Seq == written.LastSeq && event.Type == "issue.updated"
 	})
 	return from
+}
+
+// patchStatusAsSession sends a fenced Dispatch write with proof of the named session.
+func (r *doneByChecksRig) patchStatusAsSession(issue, session, status string, sequence int64) (int, []byte) {
+	t := r.t
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := sharedScratchBroker().mint(session, r.cfg.Project, false, keyThumbprint(t, key))
+	client := &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
+	return dispatchAnswerWithClient(t, client, r.dispatch.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{
+		"status":            status,
+		"expected_sequence": sequence,
+		"actor":             map[string]string{"kind": "session", "id": session},
+	}, func(request *http.Request) {
+		request.Header.Set("Authorization", "DPoP "+token)
+	})
 }
 
 // requestTaken is the first barrier after the request: its generation 2. The request saved the

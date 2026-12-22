@@ -117,11 +117,9 @@ type moveStart struct {
 //     next or where an ask made at the implementation step no longer covers the step the task
 //     stands at. It comes after the start, so the worker of the phase entered is started before
 //     the hold that tells it to wait for the merge.
-//   - The take of a merge already made where the move takes it (mergeClosesAtMove, closeMerged):
-//     the merge's own move, into verifying, where the close waits, or into done, where it waits
-//     for nothing. The issues beneath the issue are a term of what its close waits for
-//     (record.CloseFacts.Beneath), so the issue waits for them in verifying, and the document of
-//     its close wait names them (enterVerifying).
+//   - The take of a merge already made (mergeClosesAtMove, closeMerged) moves
+//     into verifying, where the close waits for its checks and for the issues
+//     beneath it (record.CloseFacts.Beneath).
 func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, move moveStart) error {
 	issue, w := s.issue, s.walk
 	if record.Accepted(issue) {
@@ -139,16 +137,31 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 		return err
 	}
 	pull := move.pull
+	var linkedMerge *record.PullRequest
 	if move.into == phase.Merging {
 		// The merger and the retro beside it work this new decision, not an ended run's row.
+		wasDecided := pull.decided
 		if pull, err = e.startPull(ctx, tx, s, pull); err != nil {
 			return err
 		}
 		pr = pull.row
+		if pr == nil {
+			// A carried decision can name no pull request even when an own row now exists.
+			ownAbsenceKnown := !wasDecided && pull.decided
+			linkedMerge, err = e.linkedMergeOfTask(ctx, tx, s, nil, ownAbsenceKnown)
+			if err != nil {
+				return err
+			}
+		}
 	}
-	standing := record.MergedInMerging(pr, move.into)
+	merge := pr
+	if linkedMerge != nil {
+		merge = linkedMerge
+	}
+	standing := record.MergedInMerging(merge, move.into)
+	closes := mergeClosesAtMove(merge, move.into)
 	linkHolds := false
-	if mergeClosesAtMove(pr, move.into) {
+	if closes {
 		holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
 		if err != nil {
 			return err
@@ -165,7 +178,12 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 		standing = !linkHolds
 	}
 	if standing {
-		if err := e.startStandingStep(ctx, tx, s, pull); err != nil {
+		if linkedMerge == nil {
+			err = e.startStandingStep(ctx, tx, s, pull)
+		} else if step, ok := standingStep(s); ok {
+			err = e.startMadeMerge(ctx, tx, s, step, decidedPull(linkedMerge))
+		}
+		if err != nil {
 			return err
 		}
 	} else if err := e.startWith(ctx, tx, s, move.role, move.start, startMarks{afterSignOff: taken.Owed, owedEffect: move.owedEffect, obligation: move.obligation, obligationGeneration: move.obligationGeneration}, pull); err != nil {
@@ -176,7 +194,7 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 		}
 	}
 	if w.RetroBesideMerge && move.into == phase.Merging {
-		if err := e.giveRetroBesideMerge(ctx, tx, s, pr, linkHolds); err != nil {
+		if err := e.giveRetroBesideMerge(ctx, tx, s, pr, closes && !linkHolds); err != nil {
 			return err
 		}
 	}
@@ -193,21 +211,18 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 			return err
 		}
 	}
-	if !mergeClosesAtMove(pr, move.into) {
+	if !closes {
 		return nil
 	}
-	_, _, err = e.closeMerged(ctx, tx, s, pr, nil)
+	_, _, err = e.closeMerged(ctx, tx, s, merge, nil)
 	return err
 }
 
 // mergeClosesAtMove is whether a move into into takes the merge of its issue on pr, its pull
 // request row, nil for none: pr merged before the move into merging (record.MergedInMerging), into
 // no other Legion issue's branch (record.PullRequest.MergedIntoIssueBase). The move takes it
-// (closeMerged): the issue waits in verifying for its close, or closes where its close waits for
-// nothing. A merge into such a branch takes nothing, at the move as at the merge (merged) and the
-// boot's sweep (sweepMerged): the issue stays in merging. It is the statement that the move's take
-// (startMove) and the task of the retro beside the merge (handRetroTask) read, so that the task
-// says the merger merges beside it only where a merger starts.
+// into verifying (closeMerged); only the close judge can close it. A merge into another
+// issue's branch takes nothing, so the issue stays in merging.
 func mergeClosesAtMove(pr *record.PullRequest, into phase.Phase) bool {
 	return record.MergedInMerging(pr, into) && !pr.MergedIntoIssueBase
 }
@@ -368,7 +383,7 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 		e.logOnCommit(ctx, "workflow: this child names no issue it waits on any longer, so it starts",
 			"issue", issue.Key, "tree", issue.Tree)
 	} else {
-		e.logOnCommit(ctx, "workflow: every issue this child waited on is done, so it starts",
+		e.logOnCommit(ctx, "workflow: this child's blocker waits ended, so it starts",
 			"issue", issue.Key, "tree", issue.Tree, "blockers", waited)
 	}
 	return e.notice(ctx, tx, issue.Key, ChildStartedNotice(issue.Key, issue.Tree, first, waited))

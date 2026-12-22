@@ -63,6 +63,13 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - The daemon imports Envoy packages only from outside Envoy's `internal/`, which Go bars to another module.
 
+- The daemon reads the typed blocks of a stored Dispatch document only from Dispatch's own reads of them, the version read with its blocks (`dispatch.Client.VersionBlocks`), the changes read (`ArtifactChanges`) and the results read (`IssueResults`), never by parsing the document's Markdown.
+  The daemon and Dispatch deploy apart, so Dispatch's build can be newer than the daemon's, and a Markdown reader older than the Dispatch that wrote a version drops each block it cannot read and reports nothing.
+
+- The daemon declares its contract number to Dispatch on each request it sends (`dispatch.New`), at boot and every 5 minutes after, paused or idle (`declareContract`), with the boot's credential.
+  Dispatch's list gate reads the contract it last recorded of each daemon, so a declaration lost to a Dispatch that recorded none, or a record a rollback of Dispatch left, is set right without a request that a paused daemon would never send.
+  The period is a fixed constant of the build, because Dispatch holds that record as a lease of two such periods.
+
 ## Decisions
 
 ### The workflow
@@ -70,23 +77,28 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The daemon alone starts phase workers, and an architect hands code, tests, reviews and merges to them rather than starting their processes itself; phase state lives in the daemon's record, not in GitHub or Dispatch labels.
 
 - A worker asks for a phase move through `handoff_complete` or `request_backward_move`.
-  An architect moves phases through `sign_off`, `retry_or_escalate`, `close_root` and, from accepting, `request_backward_move`; so does a status write Dispatch authorized, and the workflow acts on GitHub's review and merge events.
+  An architect moves phases through `sign_off`, `retry_or_escalate`, `close_root` and, from accepting, `request_backward_move`.
+  The workflow also acts on authorized Dispatch status writes and on GitHub review and merge events.
   The daemon keeps its own status writes at the completion of work.
 
-- Dispatch decides who may set a child's lifecycle status (`status_rights` on the event).
-  A managing architect can set its own unstarted, unpaused child to `todo`;
-  a person or the project's controller can park, resume a paused child, or close it by hand.
-  The daemon applies the authorized Dispatch event rather than writing a status for the caller;
-  the routes that wrote one for their caller answer 410 `ROUTE_REMOVED`.
-  The workflow core decides what an authorized `todo` on a recorded child does (`ChildTodoOf`, with its Lean copy), on its stored phase:
-  a first start only while the child stands admitted, its run kept for the managing architect's signal seen again on a started child, and a new run for a person's or the controller's `todo`.
-  So a replayed, relisted or redelivered `todo` starts no second worker.
-  This needs Dispatch to judge the project's child status writes: a session's `todo` on a child that Dispatch did not mark authorized starts nothing.
+- Dispatch decides who may set a child's lifecycle status and marks its authorization on the event (`status_rights`).
+  A managing architect can set its own unstarted, unpaused child to `todo`.
+  A person or the project's proven controller can park or resume a child, or close it where the workflow permits a manual close.
+  The daemon applies the authorized Dispatch event rather than writing a status for the caller.
+  The daemon routes that wrote one for their caller answer 410 `ROUTE_REMOVED`.
+  The workflow core decides what an authorized `todo` on a recorded child does (`ChildTodoOf`, with its Lean copy).
+  It starts a child for the first time only while the child stands admitted.
+  A managing architect's repeated start signal preserves a child's started run.
+  A person's or the controller's `todo` can request another run, but a replayed, relisted or redelivered event does not start a second worker.
+  A session's `todo` on a child starts nothing without Dispatch's authorization.
   A held child that a listing can record takes the author of its latest `todo` from Dispatch, not the listing's earlier author.
   If the listing acquires that hold after the daemon skipped reading the child's history, the event waits for fresh preparation.
   An unrelated child's unread history does not delay the listing's release.
-  A committed parent link moves a member of another tree, with the records beneath it, into its parent's tree, each at its own generation, without resuming paused work or replacing their records:
-  a member out of the workflow at its link, and a member at work once no run of the move is open in its old tree and no issue of it holds a slot.
+
+- A committed parent link moves a member of another tree and the records beneath it into its parent's tree.
+  The move keeps each member's generation and records, without resuming paused work.
+  A member out of the workflow moves at its link.
+  A working member moves once no run of the move is open in its old tree and no issue of it holds a slot.
   Only a change to the member's own link starts a move of its subtree.
   The daemon owes a move it cannot make and decides it again at the end of each later fact.
   A move waits for the old tree's linger, a parent with no record, a destination tree that is not live, a slot or an open run.
@@ -96,8 +108,16 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The member's placement and the source's generation bound this record, so a later status edit of the source does not change the disposition.
   A move after the linger deadline keeps the member's plan, generation and any open next change.
   When the source closed as done, the receiving tree resumes the member's runnable steps and wakes its kept claims, including its architect.
-  When the source closed as paused, only a merger with a pull request left to land restarts; other claims and a merger waiting on a link stay paused.
+  When the source closed as paused, only a merger with a pull request left to land restarts.
+  Other claims and a merger waiting on a link stay paused.
   If the move is cancelled after close, eligible work still in the source follows the recorded hand-over disposition unless another owed move still covers it.
+
+- A controller may park verification in Dispatch and resume it without dropping checks.
+  A pause carried from a previous tree does not park the moved child in Dispatch.
+  A later `todo` on that member can request new work based on its original merge.
+  Ordinary agent sessions cannot move an issue out of the workflow while it is in `verifying` or on a next change, even if they hold no claim in the tree.
+  The controller cannot close it with a status write, including when the current generation's own merge is recorded but the issue has not entered `verifying`.
+  A person's manual close does not record a check pass.
 
 - A session's status write on a running root that Dispatch did not authorize, and that is not the controller's, is set back (`foreignRootStatusWrite`, `internal/workflow/engine_dispatch.go`); the root's architect is told when the session holds no claim in the tree.
 
@@ -129,7 +149,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The one exception keeps a plan of one task on the issue's branch: while every name the generation gave went to the sole task of a plan of one, a later version that again holds one task gives that task the issue's branch.
 
 - A later version that removes a task with implementation work is refused whatever the task's state, but done or left.
-  The same check applies before a run's first step, including plans waiting for a parked child to restart or for another tree to release it.
+  The same check applies before a run's first step, including plans waiting for a parked child to restart or move into another tree.
   The first step keeps an earlier owner's plan if the replacement omits unmerged work, and tells the receiving owner why.
   Implementation work is a task's own branch, pull request or run, including unmerged work that the record still attributes to that task from an earlier run.
   Removing that work needs the owner's recorded disposition of it, which this release cannot take, and a removal without one would leave nothing of what became of the work.
@@ -144,6 +164,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.
 
 - The daemon submits no merge and changes no merge setting: the merger merges its issue's pull requests at the head it read, under the repository's own rules.
+  A merger report is a request to read GitHub, not merge evidence on its own.
+  The read and GitHub's delivery apply the same merge fact.
+  The controller's existing wake names overdue merge tasks from the daemon's record, so the controller can ask the merger to check GitHub when neither delivery arrived.
 
 ### The pure cores and their runner
 
@@ -165,10 +188,12 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A claim keeps its session across restarts.
   A notice goes to the nearest architect at or above its issue whose claim holds its role, else the tree root; child status and close notices start at the parent, and catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch or an idle release.
 
-- A phase worker may declare a wait, only on its own current run, for one minute to 24 hours from when the daemon records it; the daemon checks the claim's own session and secret, and records nothing for an invalid text, time, session or run.
+- A phase worker may declare a wait, only on its own current run, up to 24 hours from when the daemon records it; a wake time that has passed is due at once.
+  The daemon checks the claim's own session and secret, and records nothing for an invalid text, time, session or run.
   While the wait stands, the daemon's owed answer names it, so the session's phase reminder sends no ordinary reminder (`packages/pi-shared/ARCHITECTURE.md`), and the daemon sends no silence repair or backstop wake.
   The wait survives a restart of the same session, an idle release and a pod update.
-  News that reaches the session, by its own report or by a delivery, message, followed topic or CI result that wakes its released pod, new work, its wake time, a later declaration or a fresh session ends it, and so does whatever ends the step it waits in: the run's end or completion, a hold or stop of its task, a new generation, the issue leaving the workflow or its tree closing.
+  News that reaches the session, by its own report or by a delivery, message, followed topic or CI result that wakes its released pod, new work, its wake time, a later declaration or a fresh session ends it, and so does whatever ends the phase step it waits in: the run's end or completion, a hold or stop of its task, a new generation, the issue leaving the workflow or its tree closing.
+  The wait of an open retro of no phase of the issue's current run, beside the merge or after the close, belongs to its own retro run: that run's end, a new generation or a fresh session ends it, never the merge, the close, its tree's linger or a hold of its task at the merge, and it holds neither the merge nor the close.
   A pod-update message is no news.
   Each delayed end checks the declaration's id, so it never ends a later declaration.
   The lifecycle outbox delivers the time wake under tmux and Kubernetes alike.

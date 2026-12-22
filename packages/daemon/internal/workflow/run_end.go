@@ -62,9 +62,10 @@ type runAt struct {
 // after the parts of moves that read the start a move made, which wait for the issue's handed starts
 // (afterStarts). settled says the fact's runs are settled already: an engine and the admission that
 // holds it share one fact. endedRuns is each issue a run of which the workflow core's settle ended
-// (EndRun), whose next change the settle judges again (changeAfterRunEnds). slotStarts is each issue
-// the settle wrote a start of that waits for a slot (SlotStartsAtSettle). started is each run a
-// start of the fact opened (startStep), whose start row no lane has read yet.
+// (EndRun), whose next change the settle judges again (changeAfterRunEnds). carried is
+// the defects of a core CarryReturn, keyed by issue and task, for the step that return
+// enters. slotStarts is each issue the settle wrote a start of that waits for a slot.
+// started is each run a start of the fact opened, whose start row no lane has read yet.
 type factRuns struct {
 	ends          map[runAt]StepEnd
 	closed        map[string]bool
@@ -77,6 +78,7 @@ type factRuns struct {
 	owesSlot      bool
 	parentChanged bool
 	endedRuns     map[string]bool
+	carried       map[string][]record.Defect
 	slotStarts    []string
 	started       []record.StepRef
 }

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -133,16 +134,66 @@ func TestAPersonsDoneOnAMergedChildSuspendsItsPodOnce(t *testing.T) {
 	})
 }
 
-func TestADispatchDoneClosesAnUnmergedChild(t *testing.T) {
+// Take the set-back to the root architect who wrote done, not to the child that
+// has an architect of its own. Entering verifying itself sends no notice.
+func TestAnArchitectsDoneOnAMergedChildIsSetBack(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	rig.seedRoot(phase.Implementing, "in_progress")
-	rig.seedChild(waitChild, phase.Implementing, "in_progress")
+	rig.seedChild(waitChild, phase.Merging, "retro")
 	seedArchitectClaim(t, rig.pool, waitRoot)
+	holdArchitectStatusSession(t, rig.pool, waitRoot, "session-architect")
+	childArchitect, err := claim.NewToken("legion", waitChild, claim.RoleArchitect)
+	if err != nil {
+		t.Fatalf("the architect token of %s: %v", waitChild, err)
+	}
+	if _, err := rig.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'LEGION', $2, $3, 'architect', 1, 'session-child-architect', '', 'working', 0, 0, 0, 0)`,
+		string(childArchitect), waitRoot, waitChild); err != nil {
+		t.Fatalf("seed the architect claim of %s: %v", waitChild, err)
+	}
+	holdArchitectStatusSession(t, rig.pool, waitChild, "session-child-architect")
+	rig.mergeChild()
 	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V",
-		ActorSession: "ses-controller", Requester: claim.RoleController, StatusRights: true, StatusChanged: true})
-	if got := rig.issue(waitChild).Phase; got != phase.Done {
-		t.Fatalf("the unmerged child stands at %s, want done", got)
+		ActorSession: "session-architect", StatusChanged: true})
+	rig.stands(waitChild, phase.Verifying, "testing")
+	if got := rig.statusWrites(waitChild, "testing"); got != 2 {
+		t.Fatalf("the child's testing writes = %d, want the entry's and the set-back's", got)
+	}
+	onChild, onRoot := noticesOfKind(t, rig.pool, waitChild, "close-waits"), noticesOfKind(t, rig.pool, waitRoot, "close-waits")
+	if len(onChild) != 0 || len(onRoot) != 1 {
+		t.Fatalf("close-waits notices on %s = %+v and on %s = %+v, want only the set-back on the writer's issue",
+			waitChild, onChild, waitRoot, onRoot)
+	}
+}
+
+// The notice lookup uses the session name held for the claim, not just claims.session.
+func holdArchitectStatusSession(t *testing.T, pool *pgxpool.Pool, issue, session string) {
+	t.Helper()
+	tag, err := pool.Exec(t.Context(), `insert into claim_sessions (project, kind, name, claim)
+		select 'legion', 'session', session, token from claims where issue = $1 and role = 'architect' and session = $2`, issue, session)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("hold session %s for %s's architect: %v, inserted %d rows, want one", session, issue, err, tag.RowsAffected())
+	}
+}
+
+func TestADispatchDoneClosesAnUnmergedChild(t *testing.T) {
+	t.Parallel()
+	for _, who := range []string{"controller", "person"} {
+		t.Run(who, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			rig.seedRoot(phase.Implementing, "in_progress")
+			rig.seedChild(waitChild, phase.Implementing, "in_progress")
+			seedArchitectClaim(t, rig.pool, waitRoot)
+			done := todoBy(who, 2)
+			done.Status, done.Type = record.DoneStatus, "issue.closed"
+			rig.fact(done)
+			if got := rig.issue(waitChild).Phase; got != phase.Done {
+				t.Fatalf("after the %s's authorized done the unmerged child stands at %s, want done", who, got)
+			}
+		})
 	}
 }
 

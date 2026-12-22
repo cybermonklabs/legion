@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,10 +28,10 @@ import (
 // conversion of legacy waits left it: every embedded migration stamped below
 // legacyAgentWaitsMigration, applied as the store applies one (the SQL and its schema_version row in
 // one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0.
-// It also takes 20261221122153_design_news_placement out of order, since record's read of an issue
-// names issues.design_news_placement, which that migration only adds with a default. Its Migrate is
-// the deploy of this release: it applies what the binary embeds at or above that stamp, and a
-// release that ships no conversion of legacy waits embeds none there.
+// It also applies the migrations for issues.design_news_placement and plan_tasks.start_fresh out
+// of order because the current record code needs those columns to seed the old wait. Migrate
+// applies the conversion and every other migration that the fixture did not already apply.
+// A release that ships no conversion leaves the wait's mark at 0.
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -46,7 +47,8 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	const designNewsPlacementStamp = 20261221122153
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyAgentWaitsMigration && migration.Version != designNewsPlacementStamp {
+		if migration.Version >= legacyAgentWaitsMigration && migration.Version != designNewsPlacementStamp &&
+			!strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

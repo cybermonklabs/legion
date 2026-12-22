@@ -75,10 +75,9 @@ func waitingTasks(s coreworkflow.State) []string {
 // conversion of legacy waits left it: every embedded migration stamped below
 // legacyWaitConversionStamp, applied as the store applies one (the SQL and its schema_version row in
 // one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. It also
-// takes 20261221122153_design_news_placement out of order, since record's read of an issue names
-// issues.design_news_placement, which that migration only adds with a default. It answers a pool
-// for the fixtures, with migratedPool's legacy-mode runs, and the store whose Migrate is the deploy
-// of this release: it applies what the binary embeds at or above that stamp.
+// takes the design_news_placement and start_fresh migrations out of order: the current
+// record reads issues.design_news_placement and writes plan_tasks.start_fresh when it
+// seeds the fixtures. Migrate then applies the conversion as the binary would on deploy.
 func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -95,7 +94,8 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	const designNewsPlacementStamp = 20261221122153
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyWaitConversionStamp && migration.Version != designNewsPlacementStamp {
+		if migration.Version >= legacyWaitConversionStamp &&
+			migration.Version != designNewsPlacementStamp && !strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
