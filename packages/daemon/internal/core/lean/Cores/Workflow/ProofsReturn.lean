@@ -236,6 +236,66 @@ theorem failedInputs_mem (s : State) (t : Task) (place entry : Int64) :
       exact hid
   · exact hacc
 
+/-- A failed input other than the reporter names an existing task, even when the reporter implements. -/
+theorem failedForeignInput_found {s : State} {t : Task} {place entry : Int64} {id : String}
+    (h : id ∈ failedInputs s t place entry) (hne : id ≠ t.id) :
+    id ∈ s.tasks.map (·.id) := by
+  have hm := failedInputs_mem s t place entry id h
+  unfold attestedInputs at hm
+  split at hm
+  · simp at hm
+  · rcases List.mem_append.mp hm with own | listed
+    · split at own <;> simp_all
+    · exact listedAttestationInputs_mem listed
+
+private def failsInput (s : State) (t : Task) (place entry : Int64) (id : String) : Bool :=
+  let (a, ok) := evidenceOf s.evidence id t.id place
+  ok && a.verdict == VerdictFail && a.entry == entry && a.attempt == t.joinAttempt
+
+private theorem failedInputs_filter (s : State) (t : Task) (place entry : Int64) :
+    failedInputs s t place entry = (attestedInputs s t place).filter (failsInput s t place entry) := by
+  let p := failsInput s t place entry
+  unfold failedInputs
+  simp only [Id.run_bind, Id.run_pure]
+  rw [CaseRules.forIn_congr _ _
+    (g := fun id acc => pure (ForInStep.yield (acc ++ (Option.guard p id).toList))) ?_,
+    CaseRules.forIn_filterMap]
+  · simp only [List.nil_append, List.filterMap_eq_filter, p]
+  · intro id acc
+    change (if p id then pure (ForInStep.yield (acc ++ [id])) else pure (ForInStep.yield acc)) = _
+    cases h : p id <;> simp [Option.guard, h]
+
+/-- `returnAttested` removes the own failure if present; neither return of a listed input nor
+the wait for its verification can select the reporter through the remaining list. -/
+theorem failedInputs_other {s : State} {t : Task} {place entry : Int64} :
+    let ids := failedInputs s t place entry
+    ∀ id ∈ (if ids.headD "" == t.id then ids.drop 1 else ids), id ≠ t.id := by
+  dsimp only
+  intro id
+  rw [failedInputs_filter]
+  unfold attestedInputs
+  split
+  · simp
+  · rw [List.filter_append]
+    let others := (listedAttestationInputs s.tasks t).filter (failsInput s t place entry)
+    have hn : ∀ id ∈ others, id ≠ t.id := by
+      intro id hi he
+      subst id
+      exact (by simp [listedAttestationInputs] : t.id ∉ listedAttestationInputs s.tasks t)
+        (List.mem_filter.mp hi).1
+    let own := (if lastImplementation t != 0 && place > lastImplementation t then [t.id] else []).filter
+      (failsInput s t place entry)
+    change id ∈ (if (own ++ others).headD "" == t.id then (own ++ others).drop 1 else own ++ others) → id ≠ t.id
+    have hOthers : id ∈ (if others.headD "" == t.id then others.drop 1 else others) → id ≠ t.id := by
+      split <;> intro h
+      · exact hn id (List.mem_of_mem_drop h)
+      · exact hn id h
+    by_cases hOwn : (lastImplementation t != 0 && decide (place > lastImplementation t)) = true
+    · by_cases hFail : failsInput s t place entry t.id = true
+      · simpa [own, hOwn, hFail] using hn id
+      · simpa [own, hOwn, hFail] using hOthers
+    · simpa [own, hOwn] using hOthers
+
 /-- A task that implements nothing has no implementing place: `lastImplementation` answers 0. -/
 theorem lastImplementation_of_implements {t : Task} (h : implements t = false) : lastImplementation t = 0 := by
   have hall : ∀ s ∈ t.line.reverse, s.implements = false := by
