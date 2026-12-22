@@ -164,9 +164,9 @@ func TestAResultsReadAsksGitHubNothingOnceItsCallerHasGone(t *testing.T) {
 // once, and finishes inside the daemon's ten-second bound. The cut read stores pull request 97's
 // attributed head before the second process starts; the second process compares the check with
 // that head too.
+//
+//nolint:paralleltest // the second read measures the daemon's ten-second HTTP client deadline (deadlineResults).
 func TestAReadCutShortKeepsWhatItFetchedForEveryProcess(t *testing.T) {
-	// Not parallel: the second read measures the daemon's ten-second HTTP client deadline
-	// (deadlineResults).
 	standIn := newReadThroughStandIn(t, parityRepo)
 	first, database, firstServed := standIn.process(t, nil)
 	firstServed.resultsCallSlots = resultsReadConcurrency

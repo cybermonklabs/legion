@@ -41,7 +41,7 @@ export type UnregisterTopics = (
   sessionID: string,
   topics: readonly string[],
   warnings: UnregisterWarnings,
-  keys?: Pick<UnsubscribeInput, "shortRegistryKeys" | "exactShortKeys">
+  options?: Pick<UnsubscribeInput, "exactTopics" | "shortRegistryKeys" | "exactShortKeys">
 ) => Promise<boolean>;
 
 export interface ListenerReadsDeps {
@@ -99,11 +99,11 @@ export function createListenerReads(deps: ListenerReadsDeps): {
           }
         );
     },
-    unregisterTopics: async (sessionID, topics, warnings, keys) => {
+    unregisterTopics: async (sessionID, topics, warnings, options) => {
       deps.guard();
       return deps
         .client()
-        .unsubscribe({ sessionID, topics, ...keys })
+        .unsubscribe({ sessionID, topics, ...options })
         .then(
           () => true,
           (error: unknown) => {

@@ -2221,8 +2221,9 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 // where the record watch alone marks, a record written while the watch's NATS connection is cut and
 // replaced still marks the issue, and the settle publishes k3 at H6 yes; the watch keeps the shared
 // hold it took once, across both connections, with no new take-over.
+//
+//nolint:paralleltest // it counts the watch's take-overs in the process's default logger (logtest.SetDefault).
 func TestAWriteWhileTheCIRecordWatchsConnectionIsReplacedSettles(t *testing.T) {
-	// Not parallel: it counts the watch's take-overs in the process's default logger (logtest.SetDefault).
 	var logs logtest.Recorder
 	logtest.SetDefault(t, &logs)
 	rig := newCISettlementRigWith(t, checkStatesWithCI, checkStatesRigOptions{noSummaryLoop: true})

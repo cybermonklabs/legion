@@ -26,8 +26,9 @@ import (
 // seconds; eight workers need two rounds. Each row holds its read to eight calls
 // (server.resultsCallSlots), the width it counts. The response is read in full under the client
 // deadline.
+//
+//nolint:paralleltest // this test measures the ten-second HTTP client deadline.
 func TestColdCommitDiscoveryHTTPFinishesInsideTheDaemonDeadline(t *testing.T) {
-	// Not parallel: this test measures the ten-second HTTP client deadline.
 	handler, database, served, github := readThroughGitHub(t, parityRepo)
 	served.resultsCallSlots = 8
 	clock := standingResultsClock(served)
@@ -81,8 +82,8 @@ func TestColdCommitDiscoveryHTTPFinishesInsideTheDaemonDeadline(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // this test measures the ten-second HTTP client deadline.
 func TestColdDefaultBranchHTTPFinishesInsideTheDaemonDeadline(t *testing.T) {
-	// Not parallel: this test measures the ten-second HTTP client deadline.
 	calls := &latencyCalls{counts: map[string]int{}}
 	var slow bool
 	handler, database, served := resultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main", func(base, sha string) (int, string) {

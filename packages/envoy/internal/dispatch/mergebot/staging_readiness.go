@@ -68,16 +68,7 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 			leaves(pr.Rank.IssueKey, "no merge window admission at this head")
 			continue
 		}
-		// An order lifts only the window's hold, so a member the window does not hold reads none. An
-		// unread order is no fact against the member: the staging waits for the next step.
-		if admission.Kind == mergewindow.Held {
-			if admission, err = b.personOrderAdmission(ctx, s.Repo, seen, admission); err != nil {
-				b.log().Warn("dispatch: merge bot: read person orders at staging conclusion", "repo", s.Repo, "number", member.Number, "head", member.Head, "error", err)
-				// A member already read not ready ends the staging whatever the order says.
-				return notReady, false, len(notReady) > 0
-			}
-		}
-		if r := Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck); !r.Ready {
+		if r := Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.Rules.CheckApps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck); !r.Ready {
 			leaves(pr.Rank.IssueKey, readinessFact(r))
 			continue
 		}
@@ -87,7 +78,7 @@ func (b *Bot) notReadyAtConclusion(ctx context.Context, s Staging, run int64) (n
 			leaves(pr.Rank.IssueKey, "issue facts unreadable")
 			continue
 		}
-		if r := Ready(pr, admission, results, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck); !r.Ready {
+		if r := Ready(pr, admission, results, seen.snapshot.RequiredChecks, seen.snapshot.Rules.CheckApps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck); !r.Ready {
 			leaves(pr.Rank.IssueKey, readinessFact(r))
 		}
 	}
@@ -102,6 +93,26 @@ func readinessFact(r Readiness) string {
 		return string(r.Reason) + ": " + r.Fact
 	}
 	return string(r.Reason)
+}
+
+// memberAdmission is the window's admission of number at head. A head the window holds can be
+// missing from its admission list, with the hold recorded only as that head's verdict, so a held
+// member reads as a Held admission rather than as no admission.
+func memberAdmission(e mergewindow.Evaluation, number int, head string) (mergewindow.Admission, bool) {
+	if i := slices.IndexFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == number && a.Head == head }); i >= 0 {
+		return e.Admissions[i], true
+	}
+	for _, h := range e.Heads {
+		if h.Head != head {
+			continue
+		}
+		for _, v := range h.PullRequests {
+			if v.Number == number && v.Kind == mergewindow.Held {
+				return mergewindow.Admission{Number: number, Head: head, Kind: mergewindow.Held, Reason: v.Line}, true
+			}
+		}
+	}
+	return mergewindow.Admission{}, false
 }
 
 // readIssue reads what Ready needs of pr's Dispatch issue at head, against base, the judged head
