@@ -56,6 +56,12 @@ var retiredIndexes = []retiredIndex{{
 	name:       "embeddings_cosine",
 	definition: "CREATE INDEX %I ON public.embeddings USING hnsw (embedding vector_cosine_ops) WHERE (embedding IS NOT NULL)",
 	build:      "using hnsw (embedding vector_cosine_ops) where embedding is not null",
+}, {
+	schema:     "public",
+	table:      "graph_tuples",
+	name:       "graph_tuples_current_in",
+	definition: "CREATE INDEX %I ON public.graph_tuples USING btree (to_kind, to_id, kind, from_kind, from_id, seq DESC) INCLUDE (at, legacy_source_seq, asserted)",
+	build:      "(to_kind, to_id, kind, from_kind, from_id, seq desc) include (at, legacy_source_seq, asserted)",
 }}
 
 // qualified is the schema-qualified name of the index name of r's table, as IndexRetired reads one.
