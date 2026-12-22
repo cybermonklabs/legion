@@ -233,15 +233,21 @@ func preReleaseStore(t *testing.T) *store.Store {
 	return st
 }
 
+// treeFenceMigration is the write fence, which gives a trigger to every table of tree state, so it
+// names every table a migration before it creates (dispatchValueSequencesMigration's
+// dispatch_issue_refills among them). firstPlanSettlementsMigration installs triggers that call
+// the fence's function, so it cannot run before the fence. storeWithholding withholds both beside
+// any version it withholds, and Store.Migrate applies them after them, in version order.
 const (
 	treeFenceMigration            = 20261222035058
 	firstPlanSettlementsMigration = 20261222132027
 )
 
-// storeWithholding builds a database for the test's seeds and the daemon's next boot. It leaves out
-// the write fence because it names tables the withheld migrations create, and the settlement
-// migration because it installs triggers using that fence. Store.Migrate applies them in stamp
-// order at boot.
+// storeWithholding is a database of the test's own, named after database, carrying every embedded
+// migration but versions, and but treeFenceMigration and firstPlanSettlementsMigration where it
+// withholds any, each applied as Store.Migrate applies it (applyMigrationsByHand), so a later
+// Store.Migrate, the test's own or a booting daemon's, applies the versions it withholds. It
+// answers the store, for the test's seeds and reads, and its URL, for a daemon's configuration.
 func storeWithholding(t *testing.T, database string, versions ...int) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, database)
