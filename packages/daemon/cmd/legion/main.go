@@ -2161,3 +2161,4 @@ func main() {
 	defer stop()
 	os.Exit(run(ctx, os.Args, os.Stdout, os.Stderr))
 }
+// See (cmd/dispatch/README.md, "Database migrations").

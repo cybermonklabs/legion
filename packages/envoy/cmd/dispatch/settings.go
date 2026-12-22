@@ -448,3 +448,4 @@ func httpURLSetting(setting, what, raw string) (string, error) {
 	}
 	return strings.TrimSuffix(raw, "/"), nil
 }
+// See README.md#keyed-writes.

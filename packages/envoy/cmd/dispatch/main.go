@@ -57,3 +57,4 @@ func runDispatch(startup *startupState) {
 	startup.startLateBackgroundLoops()
 	startup.serve()
 }
+// See (README.md, "Keyed writes") for the request keys.
