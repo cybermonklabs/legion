@@ -150,10 +150,9 @@ func (c *heldMergeChild) verification() string {
 // TestHeldMergeCloseLive drives the seven scenarios against one booted daemon, each on its own
 // child and each a subtest of its own, in the order of the checks they serve: a, b, c, e and g,
 // then d and f.
+//
+//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share, and its subtests watch liveSettle's 3 s for what must not happen.
 func TestHeldMergeCloseLive(t *testing.T) {
-	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
-	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
-	// would share, and its subtests watch liveSettle's 3 s for what must not happen.
 	r := newHeldMergeCloseLive(t)
 	r.run("a-the-done-stands-the-held-merged-child-in-verifying", r.doneStandsItInVerifying)
 	r.run("b-a-child-whose-check-passes-closes-on-its-checks", r.passingCheckClosesIt)

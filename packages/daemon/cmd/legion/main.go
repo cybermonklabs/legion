@@ -1009,6 +1009,9 @@ const waitingLineNamedCap = 10
 // line counts the issues the memory line counted before any experiment was declared, the
 // issues whose `memoryGroup` is set.
 //
+// A default-plan draw whose issue selected an owner plan is also left out of that comparison.
+// The other experiments of that issue still count, and --json keeps the original draw.
+//
 // The list is built from the settings and not from `settings.projects.<KEY>.experiments` alone,
 // because the two keys a project declares an experiment with are carried apart there: a
 // deployment that writes the `memory` block and no `experiments` key — which is what this fleet
@@ -1066,7 +1069,7 @@ func experimentLines(settings api.Settings, project string, issues map[string]ap
 			continue
 		}
 		for _, assignment := range issue.Assignments {
-			if assignment.DrawnAt == nil {
+			if assignment.DrawnAt == nil || assignment.Plan == string(config.PlanGroupDefault) && assignment.OwnerPlanSelected {
 				continue
 			}
 			count(assignment.Experiment, armDraw{variant: assignment.Variant, mode: assignment.Mode})
