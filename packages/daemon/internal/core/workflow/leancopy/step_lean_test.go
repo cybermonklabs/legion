@@ -3635,7 +3635,7 @@ func stepCases() []stepCase {
 		},
 		{
 			// A standing gate read lacks the head at which v attested w. The settle rejoins t.
-			name:  "merge_gate_lacking_attestation_head_rejoins",
+			name: "merge_gate_lacking_attestation_head_rejoins",
 			start: workflow.State{Attests: true, RunningAgentsKnown: true,
 				Tasks: []workflow.Task{
 					{ID: "w", Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true}},
@@ -5480,14 +5480,14 @@ func TestCarriedGateSnapshotStepAgreesWithLean(t *testing.T) {
 	requireLean(t)
 	s := caseAttesting()
 	s.Tasks[2].Wait, s.Tasks[2].JoinUnqueued = workflow.WaitJoin, true
-	s.Tasks[2].GateSnapshot = []workflow.Input{{Key: "gate-join:@head", Head: "c0"}}
+	s.Tasks[2].GateSnapshot = workflow.GateSnapshot{Present: true, Head: "c0"}
 	s.Evidence = []workflow.Attestation{{Task: "a", Attester: "d", Position: 1, Entry: 1,
 		SourceHead: "a1", ReadHead: "r", Verdict: workflow.VerdictPass}}
 	events := []workflow.Event{workflow.NewSettle(200)}
 	_, effects := goAnswers(s, events)
 	if !slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
 		return e.Kind == workflow.EffectJoin && e.Join.Task == "c" &&
-			slices.Contains(e.Join.Snapshot, workflow.Input{Key: "gate-need:attestation:a:d:1", Head: "r"})
+			slices.Contains(e.Join.Snapshot.Needed, workflow.Input{Key: "attestation:a:d:1", Head: "r"})
 	}) {
 		t.Fatalf("carried join did not capture the attestation head: %+v", effects[0])
 	}
@@ -5503,8 +5503,16 @@ func TestCarriedGateSnapshotStepAgreesWithLean(t *testing.T) {
 func TestGateStalledNoticeAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)
-	for _, withHeads := range []bool{false, true} {
-		t.Run(strconv.FormatBool(withHeads), func(t *testing.T) {
+	for _, tc := range []struct {
+		name                           string
+		withHeads, partial, unreadable bool
+	}{
+		{name: "no captured heads"},
+		{name: "both missing", withHeads: true},
+		{name: "one missing", withHeads: true, partial: true},
+		{name: "captured heads but no standing read", withHeads: true, unreadable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := caseAttesting()
 			s.Tasks[0].State, s.Tasks[1].State = workflow.TaskDone, workflow.TaskDone
@@ -5513,10 +5521,10 @@ func TestGateStalledNoticeAgreesWithLean(t *testing.T) {
 			c.Line = append(c.Line, workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger})
 			c.Wait = workflow.WaitAttestation
 			c.JoinedInputs = []workflow.Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b1"}}
-			c.GateSnapshot = []workflow.Input{{Key: "gate-join:@generation", Head: "3"}, {Key: "gate-join:@head", Head: "c0"},
-				{Key: "gate-join:a", Head: "a1"}, {Key: "gate-join:b", Head: "b1"}}
+			c.GateSnapshot = workflow.GateSnapshot{Present: true, Head: "c0", Generation: 3,
+				Compared: []workflow.Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b1"}}}
 			want := "task c of " + s.Issue + " has no current ancestry read after its join. Check its inputs or stop the task."
-			if withHeads {
+			if tc.withHeads {
 				s.Tasks[3].Line = []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Attests: true},
 					{Phase: workflow.Testing, Role: workflow.Tester, Attests: true}}
 				s.Tasks[3].At, s.Tasks[3].State = 2, workflow.TaskDone
@@ -5527,12 +5535,23 @@ func TestGateStalledNoticeAgreesWithLean(t *testing.T) {
 				c.ReadCompared = []workflow.Input{{Key: "a", Head: "a1"}, {Key: "attestation:a:d:1", Head: "r1"},
 					{Key: "attestation:a:d:2", Head: "r2"}, {Key: "b", Head: "b1"}}
 				c.ReadComparedKnown = true
-				c.GateSnapshot = []workflow.Input{{Key: "gate-join:@generation", Head: "3"}, {Key: "gate-join:@head", Head: "c0"},
-					{Key: "gate-join:a", Head: "a1"}, {Key: "gate-join:attestation:a:d:1", Head: "r1"},
-					{Key: "gate-join:attestation:a:d:2", Head: "r2"}, {Key: "gate-join:b", Head: "b1"},
-					{Key: "gate-need:attestation:a:d:1", Head: "r1"}, {Key: "gate-need:attestation:a:d:2", Head: "r2"}}
+				c.GateSnapshot = workflow.GateSnapshot{Present: true, Head: "c0", Generation: 3,
+					Compared: []workflow.Input{{Key: "a", Head: "a1"}, {Key: "attestation:a:d:1", Head: "r1"},
+						{Key: "attestation:a:d:2", Head: "r2"}, {Key: "b", Head: "b1"}},
+					Needed: []workflow.Input{{Key: "attestation:a:d:1", Head: "r1"}, {Key: "attestation:a:d:2", Head: "r2"}}}
 				want = "task c of " + s.Issue + " still lacks required attestation heads after its join: inputs not contained: " +
 					"attestation:a:d:1=r1, attestation:a:d:2=r2. Make the task's branch contain those heads or stop the task."
+				if tc.partial {
+					c.JoinedInputs = []workflow.Input{{Key: "a", Head: "a1"}, {Key: "attestation:a:d:1", Head: "r1"},
+						{Key: "b", Head: "b1"}, {Key: "head:c", Head: "c0"}}
+					want = "task c of " + s.Issue + " still lacks required attestation heads after its join: inputs not contained: " +
+						"attestation:a:d:2=r2. Make the task's branch contain those heads or stop the task."
+				}
+				if tc.unreadable {
+					c.JoinedInputs = []workflow.Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b1"}}
+					c.ReadCompared, c.ReadComparedKnown = nil, false
+					want = "task c of " + s.Issue + " has no current ancestry read after its join. Check its inputs or stop the task."
+				}
 			}
 			events := []workflow.Event{workflow.NewSettle(200)}
 			_, effects := goAnswers(s, events)

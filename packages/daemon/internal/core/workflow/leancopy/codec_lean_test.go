@@ -162,14 +162,20 @@ func (g *codecGen) task() workflow.Task {
 		State: workflow.TaskState(g.text()), Pass: g.num(), OwnersRetro: g.flag(),
 		RetroHeldTold: codecList(g, (*codecGen).text), Needs: codecList(g, (*codecGen).text),
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
-		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
-		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
-		PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(),
-		GateSnapshot: codecList(g, (*codecGen).input)}
+		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), JoinUnqueued: g.flag(),
+		PullState: g.text(), PullHead: g.text(), PullMergeForward: g.mergeForward(),
+		PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(), PassedHeadOnMain: g.flag(),
+		ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(), PullRepo: g.text(), PullNumber: g.num(),
+		GateSnapshot: g.gateSnapshot()}
 }
 
 func (g *codecGen) input() workflow.Input {
 	return workflow.Input{Key: g.text(), Head: g.text()}
+}
+
+func (g *codecGen) gateSnapshot() workflow.GateSnapshot {
+	return workflow.GateSnapshot{Present: g.flag(), Head: g.text(), Generation: g.num(),
+		Compared: codecList(g, (*codecGen).input), Needed: codecList(g, (*codecGen).input)}
 }
 
 func (g *codecGen) lineStep() workflow.LineStep {
@@ -284,7 +290,7 @@ func (g *codecGen) readInputs() workflow.ReadInputs {
 func (g *codecGen) join() workflow.Join {
 	return workflow.Join{Task: g.text(), Attempt: g.num(), Role: g.text(), Place: g.num(),
 		Phase: workflow.Phase(g.text()), From: workflow.Phase(g.text()), Reason: g.text(), Carried: g.flag(),
-		Head: g.text(), Snapshot: codecList(g, (*codecGen).input)}
+		Snapshot: g.gateSnapshot()}
 }
 
 func (g *codecGen) message() workflow.Message {
@@ -444,6 +450,50 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestGateSnapshotCodecRoundTrip(t *testing.T) {
+	requireLean(t)
+	snapshot := workflow.GateSnapshot{
+		Present: true, Head: "snapshot-head", Generation: 37,
+		Compared: []workflow.Input{{Key: "compared-work", Head: "work-head"}, {Key: "compared-attestation", Head: "attested-head"}},
+		Needed:   []workflow.Input{{Key: "needed-attestation", Head: "needed-head"}},
+	}
+	tasks := []workflow.Task{
+		{ID: "distinct-fields", JoinedHead: "joined-head", GateSnapshot: snapshot},
+		{ID: "absent"},
+		{ID: "present-empty-head", GateSnapshot: workflow.GateSnapshot{Present: true, Generation: 11}},
+	}
+	if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindTask, tasks, leancopy.PutTask, leancopy.GetTask, leancopy.MarkTask); err != nil {
+		t.Fatalf("task snapshot round trip: %v", err)
+	}
+	joins := []workflow.Join{
+		{Task: "distinct-fields", Snapshot: snapshot},
+		{Task: "absent"},
+		{Task: "present-empty-head", Snapshot: workflow.GateSnapshot{Present: true, Generation: 13}},
+	}
+	if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindJoin, joins, leancopy.PutJoin, leancopy.GetJoin, leancopy.MarkJoin); err != nil {
+		t.Fatalf("join snapshot round trip: %v", err)
+	}
+}
+
+func TestGateSnapshotCodecRejectsSwappedInputLists(t *testing.T) {
+	requireLean(t)
+	put := func(w *leancodec.Writer, task workflow.Task) {
+		task.GateSnapshot.Compared, task.GateSnapshot.Needed = task.GateSnapshot.Needed, task.GateSnapshot.Compared
+		leancopy.PutTask(w, task)
+	}
+	get := func(r *leancodec.Reader) workflow.Task {
+		task := leancopy.GetTask(r)
+		task.GateSnapshot.Compared, task.GateSnapshot.Needed = task.GateSnapshot.Needed, task.GateSnapshot.Compared
+		return task
+	}
+	tasks := []workflow.Task{{ID: "gate", GateSnapshot: workflow.GateSnapshot{Present: true, Head: "head", Generation: 7,
+		Compared: []workflow.Input{{Key: "work", Head: "work-head"}, {Key: "attestation", Head: "read-head"}},
+		Needed:   []workflow.Input{{Key: "attestation", Head: "read-head"}}}}}
+	if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindTask, tasks, put, get, leancopy.MarkTask); err == nil {
+		t.Fatal("the round trip accepted a writer and reader that swap compared and needed inputs")
+	}
 }
 
 // A Go writer and reader of State that agree with each other and swap Issue and Tree: only the

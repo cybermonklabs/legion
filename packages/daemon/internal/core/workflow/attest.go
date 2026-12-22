@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -30,6 +29,16 @@ type Attestation struct {
 type Input struct {
 	Key  string
 	Head string
+}
+
+// GateSnapshot records the inputs compared and the attestation heads a gate join must merge.
+// Present distinguishes an absent snapshot from one captured at an empty head.
+type GateSnapshot struct {
+	Present    bool
+	Head       string
+	Generation int64
+	Compared   []Input
+	Needed     []Input
 }
 
 // AttestationRead is the completion route's ancestry read of the commit an attesting completion
@@ -167,8 +176,8 @@ type ReadInputs struct {
 // left, moved back, and the Reason. Carried marks a join whose start the task's row keeps as it is:
 // the join of a wait a re-admission carried from a generation the issue has left (the settle's
 // joinCarried), and the rejoin of a task whose step never started (rejoinAttester's carried). It
-// carries no From, MovedBack or Reason of its own. A gate rejoin names the task Head and the
-// captured Snapshot of inputs it tried to bring in.
+// carries no From, MovedBack or Reason of its own. A gate rejoin's Snapshot names the task head,
+// compared inputs and attestation heads it tried to bring in.
 type Join struct {
 	Task     string
 	Attempt  int64
@@ -178,8 +187,7 @@ type Join struct {
 	From     Phase
 	Reason   string
 	Carried  bool
-	Head     string
-	Snapshot []Input
+	Snapshot GateSnapshot
 }
 
 func implements(t Task) bool {
@@ -374,21 +382,14 @@ func workInputs(tasks []Task, t Task) ([]Input, bool) {
 	return inputs, true
 }
 
-const gateJoinPrefix = "gate-join:"
-const gateJoinHead = gateJoinPrefix + "@head"
-const gateJoinGeneration = gateJoinPrefix + "@generation"
-const gateNeedPrefix = "gate-need:"
-
 // joinInputs adds the attestation heads captured for a gate rejoin to its ordinary inputs.
 func joinInputs(tasks []Task, t Task) ([]Input, bool) {
 	inputs, ready := workInputs(tasks, t)
 	if !ready {
 		return nil, false
 	}
-	for _, in := range t.GateSnapshot {
-		if strings.HasPrefix(in.Key, gateNeedPrefix) {
-			inputs = putInput(inputs, Input{Key: strings.TrimPrefix(in.Key, gateNeedPrefix), Head: in.Head})
-		}
+	for _, in := range t.GateSnapshot.Needed {
+		inputs = putInput(inputs, in)
 	}
 	return inputs, true
 }
@@ -1268,12 +1269,10 @@ func (st *stepping) rejoinAttester(ti int, carried bool) {
 		return
 	}
 	reason := rejoinReason
-	var snapshot []Input
-	var head string
-	if gateReadLacksHead(st.s, t) || headOf(t.GateSnapshot, gateJoinHead) != "" {
+	var snapshot GateSnapshot
+	if gateReadLacksHead(st.s, t) || t.GateSnapshot.Present && t.GateSnapshot.Head != "" {
 		reason = gateRejoinReason(st.s, t)
 		snapshot = gateSnapshot(st.s, t).GateSnapshot
-		head = t.JoinedHead
 	}
 	from := standing(t)
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID }, core.EntrySuperseded)
@@ -1281,7 +1280,7 @@ func (st *stepping) rejoinAttester(ti int, carried bool) {
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.clearRejoinedRound(t, place, step)
 	join := Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: place, Phase: step.Phase,
-		Carried: carried, Head: head, Snapshot: snapshot}
+		Carried: carried, Snapshot: snapshot}
 	if !carried {
 		join.From, join.Reason = from, reason
 	}
@@ -1475,26 +1474,24 @@ func gateSnapshot(s State, t Task) Task {
 	return gateSnapshotOf(s, t, inputs)
 }
 
+// A standing read selects only heads it did not find; without one, every attestation head is needed.
 func gateSnapshotOf(s State, t Task, inputs []Input) Task {
 	stands := ownHeadCovered(t) && t.ReadComparedKnown && slices.Equal(t.ReadCompared, inputs)
-	kept := make([]Input, 0, 2*len(inputs)+2)
-	kept = append(kept, Input{Key: gateJoinHead, Head: t.JoinedHead})
-	kept = append(kept, Input{Key: gateJoinGeneration, Head: strconv.FormatInt(s.Generation, 10)})
+	snapshot := GateSnapshot{Present: true, Head: t.JoinedHead, Generation: s.Generation, Compared: slices.Clone(inputs)}
 	for _, in := range inputs {
-		kept = append(kept, Input{Key: gateJoinPrefix + in.Key, Head: in.Head})
 		if strings.HasPrefix(in.Key, "attestation:") &&
 			(!stands || headOf(t.JoinedInputs, in.Key) != in.Head && t.JoinedHead != in.Head) {
-			kept = append(kept, Input{Key: gateNeedPrefix + in.Key, Head: in.Head})
+			snapshot.Needed = append(snapshot.Needed, in)
 		}
 	}
-	slices.SortFunc(kept, func(a, b Input) int { return cmp.Compare(a.Key, b.Key) })
-	t.GateSnapshot = kept
+	t.GateSnapshot = snapshot
 	return t
 }
 
+// An identical captured join cannot bring in new heads while its task head and compared inputs are unchanged.
 func gateSnapshotSame(s State, t Task) bool {
-	if t.JoinedHead == "" || headOf(t.GateSnapshot, gateJoinHead) != t.JoinedHead ||
-		headOf(t.GateSnapshot, gateJoinGeneration) != strconv.FormatInt(s.Generation, 10) {
+	if !t.GateSnapshot.Present || t.JoinedHead == "" || t.GateSnapshot.Head != t.JoinedHead ||
+		t.GateSnapshot.Generation != s.Generation {
 		return false
 	}
 	inputs, ready := readInputs(s, t)
@@ -1502,17 +1499,11 @@ func gateSnapshotSame(s State, t Task) bool {
 		return false
 	}
 	for _, in := range inputs {
-		if headOf(t.GateSnapshot, gateJoinPrefix+in.Key) != in.Head {
+		if headOf(t.GateSnapshot.Compared, in.Key) != in.Head {
 			return false
 		}
 	}
-	count := 0
-	for _, in := range t.GateSnapshot {
-		if strings.HasPrefix(in.Key, gateJoinPrefix) && in.Key != gateJoinHead && in.Key != gateJoinGeneration {
-			count++
-		}
-	}
-	return count == len(inputs)
+	return len(t.GateSnapshot.Compared) == len(inputs)
 }
 
 func gateRejoinReason(s State, t Task) string {
@@ -1531,43 +1522,47 @@ func gateRejoinReason(s State, t Task) string {
 }
 
 func (st *stepping) tellGateStalled(t Task) {
-	told := Told{Kind: ToldGateStalled, Key: fmt.Sprintf("%s:%d:%s:%d", st.s.Issue, st.s.Generation, t.ID, t.JoinAttempt)}
-	if slices.Contains(st.s.Told, told) {
-		return
-	}
-	var heads []string
-	for _, in := range t.GateSnapshot {
-		if strings.HasPrefix(in.Key, gateNeedPrefix) {
-			heads = append(heads, strings.TrimPrefix(in.Key, gateNeedPrefix)+"="+in.Head)
-		}
-	}
-	var why string
-	if len(heads) == 0 {
-		why = fmt.Sprintf("task %s of %s has no current ancestry read after its join. Check its inputs or stop the task.", t.ID, st.s.Issue)
-	} else {
-		why = fmt.Sprintf("task %s of %s still lacks required attestation heads after its join: inputs not contained: %s. Make the task's branch contain those heads or stop the task.",
-			t.ID, st.s.Issue, strings.Join(heads, ", "))
-	}
-	st.s.Told = putTold(st.s.Told, told)
-	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: "task-join-failed", Task: t.ID, Place: t.At, Role: Architect, Why: why}})
+	st.tellGateNotice(t, gateStalledReason)
 }
 
 // tellGateWorkStalled names missing work from a standing read, whose compared inputs are current.
 func (st *stepping) tellGateWorkStalled(t Task) {
+	st.tellGateNotice(t, gateWorkStalledReason)
+}
+
+func (st *stepping) tellGateNotice(t Task, reason func(State, Task) string) {
 	told := Told{Kind: ToldGateStalled, Key: fmt.Sprintf("%s:%d:%s:%d", st.s.Issue, st.s.Generation, t.ID, t.JoinAttempt)}
 	if slices.Contains(st.s.Told, told) {
 		return
 	}
+	why := reason(st.s, t)
+	st.s.Told = putTold(st.s.Told, told)
+	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: "task-join-failed", Task: t.ID, Place: t.At, Role: Architect, Why: why}})
+}
+
+func gateStalledReason(s State, t Task) string {
+	if !readStands(s, t) {
+		return fmt.Sprintf("task %s of %s has no current ancestry read after its join. Check its inputs or stop the task.", t.ID, s.Issue)
+	}
+	var heads []string
+	for _, in := range neededAttestationHeads(s, t) {
+		if headOf(t.JoinedInputs, in.Key) != in.Head && t.JoinedHead != in.Head {
+			heads = append(heads, in.Key+"="+in.Head)
+		}
+	}
+	return fmt.Sprintf("task %s of %s still lacks required attestation heads after its join: inputs not contained: %s. Make the task's branch contain those heads or stop the task.",
+		t.ID, s.Issue, strings.Join(heads, ", "))
+}
+
+func gateWorkStalledReason(s State, t Task) string {
 	var heads []string
 	for _, in := range t.ReadCompared {
 		if !strings.HasPrefix(in.Key, "attestation:") && headOf(t.JoinedInputs, in.Key) != in.Head && t.JoinedHead != in.Head {
 			heads = append(heads, in.Key+"="+in.Head)
 		}
 	}
-	st.s.Told = putTold(st.s.Told, told)
-	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: "task-join-failed", Task: t.ID, Place: t.At, Role: Architect,
-		Why: fmt.Sprintf("task %s of %s still lacks required work after its join: inputs not contained: %s. Resolve the join conflict or stop the task.",
-			t.ID, st.s.Issue, strings.Join(heads, ", "))}})
+	return fmt.Sprintf("task %s of %s still lacks required work after its join: inputs not contained: %s. Resolve the join conflict or stop the task.",
+		t.ID, s.Issue, strings.Join(heads, ", "))
 }
 
 // readStands says whether a read of t's own current head stands for the inputs t needs now: the read

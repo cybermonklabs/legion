@@ -138,9 +138,7 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 			covered = map[string]string{}
 		}
 		record.CopyGateJoinSnapshot(covered, joined.JoinedInputs)
-		if _, _, has := record.GateJoinSnapshot(joined.JoinedInputs); has {
-			covered[record.GateJoinHead] = fact.Head
-		}
+		record.MoveGateSnapshotHead(covered, fact.Head)
 		if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, fact.Task, fact.Head, covered); err != nil {
 			return intake.Result{}, err
 		}
