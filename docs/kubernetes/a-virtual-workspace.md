@@ -115,7 +115,9 @@ If no local issue bookmark or origin branch exists, a fresh workspace starts at 
 A registered workspace whose creation record was interrupted keeps its working copy and receives the missing record.
 A partial `.jj` directory with no registration in the shared clone is removed before registering the workspace again.
 A branch deleted before the first registration does not become the retry's start or unpublished work: commits proven to have come from origin in the clone's initial Git import remain recoverable in the clone, but the ordinary workspace read leaves them out.
-Locally created side heads still count as unpublished work; the all-head read of a paused disk still counts deleted fetched history.
+Initial-import attribution also requires the recorded `jj git init --colocate` command, since pruning operation history can give a later import the same parent shape.
+Without that provenance, the ordinary read conservatively counts the retained commits as work.
+Locally created side heads still count as unpublished work in both release reads, including after their creating operations are pruned; the all-head read of a paused disk still counts deleted fetched history.
 
 The workspace guards refuse every symbolic link in the workspace layout (`workspace.GuardJJ`).
 So the launcher's read of unpushed work and its git lock sweep follow exactly that one link: a virtual workspace that is a link to the checkout of the same repository and issue on the issue volume is guarded and swept as that checkout (`fallbackCheckout`, `internal/launcher/virtual.go`).
