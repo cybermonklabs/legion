@@ -4,13 +4,14 @@ body: |-
   Version 23 creates a plan task's `pull_request` (`owner/repo#N`), which version 20 reads: a
   write, an upload, an edit or the editor may put one into a plan that holds none.
   `attests`, `workspace` and the issue-tree form of `needs` stay staged at 24.
-  Serve this release only once every Legion daemon that reads plans from this Dispatch reads a
-  task's `pull_request`: an older daemon would run the task as new work, with an implementer, a
-  branch and a pull request of its own. Once it serves, roll no such daemon back below that release
-  while a plan holds a `pull_request`.
-  Serve it, and roll it back, only beside a Dispatch of schema 20 or later: a build below 20
-  answers `409 DOC_NEWER_CONTENT` for a plan that holds a `pull_request`, and admits no page while
-  it lives beside a process of 23.
+  Merge this writer only after every Legion daemon that reads plans from production Dispatch
+  runs a release that reads `pull_request`, and production has served a Dispatch image at schema
+  20, 21 or 22 from an earlier merge group.
+  An older daemon runs the task as new work, with an implementer, a branch and a pull request
+  of its own. Once the writer serves, do not roll any daemon back below the reader release
+  while any plan holds a `pull_request`.
+  Do not roll Dispatch back below schema 20: an earlier build answers `409 DOC_NEWER_CONTENT`
+  for a plan that holds a `pull_request`, and admits no writable page beside a process of 23.
   Migration `20261222065058_graph_supertags_plan_task_pull_request_creatable` moves every block
   type from 22 to 23 and requires `20261222062556_graph_supertags_plan_task_workspace` first.
   The roll from 22 to 23 makes no page read-only: a process of 23 registers 23/20 and a process

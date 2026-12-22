@@ -16,13 +16,14 @@
 -- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema cover the stored result.
 -- A second run by hand raises no type and writes no tuple.
 --
--- Serve this release only once every Legion daemon that reads plans from this Dispatch runs a
--- release that reads a task's pull_request: a daemon before it ignores the attribute and runs the
--- task as new work, with an implementer, a branch of its own and a pull request of its own,
--- beside the pull request the plan names. Serve it, and roll it back, only beside a Dispatch of
--- schema 20 or later, which reads pull_request: a build below 20 answers DOC_NEWER_CONTENT for a
--- plan this build wrote one into, and admits no page of this build, whose creation number 20 is
--- above its version.
+-- Before this writer merges, production must have served a Dispatch image at schema 20, 21
+-- or 22 from an earlier merge group, and every Legion daemon that reads plans from production
+-- Dispatch must run a release that reads a task's pull_request. An older daemon runs the task
+-- as new work beside the pull request the plan names. Once this writer serves, do not roll a
+-- daemon back below that reader while any plan holds a pull_request.
+-- Roll Dispatch back only to a build that reads pull_request. A build below schema 20 answers
+-- DOC_NEWER_CONTENT for a plan that holds one and admits no writable page while it runs
+-- beside this build, whose creation number 20 is above its version.
 --
 -- Rolling deploy and rollback: the roll from 22 to 23 makes no page read-only; a process of 23
 -- registers 23/20 and a process of 22 registers 22/18. A build of 22 installs this store's

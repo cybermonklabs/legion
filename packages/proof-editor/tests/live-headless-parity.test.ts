@@ -153,9 +153,13 @@ test("the live editor reads a stored pull request, creates one, and the version 
   );
   if (stored === undefined) throw new Error("no stored plan task fixture");
   const pasted = stored.markdown.replace("#imported", "#new-task");
+  const creatableSince = serverBlockSchema.types.find((type) => type.name === "plan_task")
+    ?.attributes.pull_request?.creatable_since;
+  if (creatableSince === undefined)
+    throw new Error("blocks.json has no creation version for plan_task.pull_request");
   for (const [blockSchema, creates] of [
     [serverBlockSchema, true],
-    [{ ...serverBlockSchema, version: serverBlockSchema.version - 1 }, false],
+    [{ ...serverBlockSchema, version: creatableSince - 1 }, false],
   ] as const) {
     const doc = new Y.Doc();
     Y.applyUpdate(doc, Buffer.from(stored.yjs_update_v1_b64, "base64"));
