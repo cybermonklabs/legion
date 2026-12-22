@@ -46,7 +46,6 @@ test --run_under=//bazel/sh:test_path
 test --test_output=errors
 
 # The pull-request and full CI routes both use this configuration.
-common:ci --repo_env=DISPATCH_NEWEST_RELEASE=resolve
 build:ci --verbose_failures
 # CI refuses a MODULE.bazel.lock that its Bazel command would rewrite: the committed lock is the
 # one every run leaves, on x86-64 and arm64 alike (each module extension's entry in it is
