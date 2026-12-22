@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -21,7 +21,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.listPriorityActsV2,
 		Resource: "acts", Kind: kindCollection,
 		Query:    priorityActsV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[model.PriorityAct]{}},
+		Shape:    routeShape{Status: http.StatusOK, Response: page[displaymodel.PriorityAct]{}},
 		IDs:      &idRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
 		Refusals: listRefusals(priorityMissingRefusal),
 	}
