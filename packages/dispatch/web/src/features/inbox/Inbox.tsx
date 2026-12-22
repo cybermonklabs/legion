@@ -90,6 +90,7 @@ import { useAgentRegistry } from "../refs/agent-registry";
 import { COPY_REF_SELECTOR, CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
+import { ReadTogether } from "../refs/reference-reads-together";
 import {
   buildReferencePath,
   INBOX_ANSWERED_BY,
@@ -5175,7 +5176,7 @@ function InboxBody({
   return (
     <>
       {headerLineOf(mode === "reading" && selectedRow !== undefined)}
-      {page(list, selectedRow)}
+      {page(pane ? <ReadTogether waiting={false}>{list}</ReadTogether> : list, selectedRow)}
     </>
   );
 }
