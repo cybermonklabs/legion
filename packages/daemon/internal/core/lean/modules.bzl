@@ -1518,6 +1518,7 @@ MODULES = {
         "Cores.Workflow.SettleRepeat",
     ],
     "Cores.Workflow.PullHeadRules": [
+        "Cores.Workflow.Fact",
         "Cores.Workflow.SettleAttest",
         "Cores.Workflow.SettlePasses",
         "Cores.Workflow.UnreadRules",

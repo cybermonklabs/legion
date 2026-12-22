@@ -1,3 +1,4 @@
+import Cores.Workflow.Fact
 import Cores.Workflow.UnreadRules
 import Cores.Workflow.SettlePasses
 import Cores.Workflow.SettleAttest
@@ -29,10 +30,7 @@ The decided rules:
   of its pull request's head, enters that review again (`reenterReview`, R13's stale-pass rerun): its wait ends, and the
   reviewer's start is owed or held (`stale_review_reenters`).
 
-`ReadAnswerOK` is the engine's guard on the answer of the read of a task's head (`attestationJoined`), the condition
-`EngineWrite.readAnswer` (`Fact.lean`, on `infra-6532/progress`) is to read: the read of the joined head, at the pull
-request's head where the task has a pull request, of the heads the join expects, merged into the joined inputs
-(`answered`).
+The read-answer theorem uses the engine write's guard and state update in `Fact.lean`.
 -/
 
 namespace Workflow
@@ -270,62 +268,14 @@ theorem kept_approval_mem (held r : Row) (rows : List Row)
 
 /-! ## The answer of the read of a task's head -/
 
-/-- Go's `NeededAttestationHeads` (`record/attestations.go:211-225`): for each passing attestation of an
-implementation input of `t` by an attester that does not read `t`, at the input's passed head, the head it read, keyed
-`attestation:<input>:<attester>:<position>`. -/
-def neededAttestationHeads (s : State) (t : Task) : List Input := Id.run do
-  let inputs := implementationInputs s.tasks t
-  let mut heads : List Input := []
-  for a in s.evidence do
-    if !inputs.contains a.task || a.verdict != VerdictPass || reads s.tasks a.attester t.id then
-      continue
-    let (input, ok) := taskOf s.tasks a.task
-    if !ok || input.passedHead != a.sourceHead then
-      continue
-    heads := putInput heads { key := s!"attestation:{a.task}:{a.attester}:{a.position}", head := a.readHead }
-  return heads
-
-/-- The heads the engine expects a read of `t`'s head to hold (`workflow/attestation.go:527-531`): the join's inputs
-(`StoredPlan.JoinInputs`, the copy's `joinInputs`), then the attestation heads it needs over them. -/
-def readExpected (s : State) (t : Task) : List Input :=
-  (neededAttestationHeads s t).foldl putInput (joinInputs s.tasks t).1
-
-/-- The engine's guard on the answer `inputs` of the read of the head of the task at `i` (`attestationJoined`,
-`workflow/attestation.go:507-560` at daemon-cutover 3e5132c7). The engine records nothing for an answer outside it:
-- the read is of a head (`:509`, `fact.Head == ""` is ignored), the task's joined head (`:520-522`,
-  `ATTESTATION_STALE_READ`);
-- the join is ready: no input runs (`:527-530`);
-- each input of the answer is the task's own head at its joined head, or a head the join expects (`:531-542`;
-  `:532-534` compares the source heads the read was asked with, which the copy's read does not carry);
-- where the task has a pull request (the loader reads `pullState` and `pullHead` from one row,
-  `corerun/workflowcore/load.go:249-256`, the row `scopePullRequestRow` reads, `workflow/scope.go:952-961`), it stands
-  at the read's head (`:543-550`, `ATTESTATION_STALE_READ`). The copy reads a pull request as present where its state is
-  not empty, as `passedHeadCurrent` does.
-`:508-519` (the plan attests, the join attempt, branch and needs, the task passed or waiting for its attestation, the
-run the read names) are the read being due and asked. -/
-def ReadAnswerOK (s : State) (i : Nat) (inputs : List Input) : Prop :=
-  let t := s.tasks.getD i default
-  t.joinedHead ≠ "" ∧ (joinInputs s.tasks t).2 = true ∧
-    (∀ x ∈ inputs, (x.key = ownKey t ∧ x.head = t.joinedHead) ∨ x ∈ readExpected s t) ∧
-    (t.pullState = "" ∨ t.pullHead = t.joinedHead)
-
-instance (s : State) (i : Nat) (inputs : List Input) : Decidable (ReadAnswerOK s i inputs) := by
-  unfold ReadAnswerOK; infer_instance
-
-/-- What the engine writes for an answer it takes (`workflow/attestation.go:551-556`): the task's joined inputs with
-the answer's inputs put over them (`maps.Copy`), its joined head kept. -/
-def answered (t : Task) (inputs : List Input) : List Input := inputs.foldl putInput t.joinedInputs
-
-/-- No answer the guard takes leaves the task's pull request at another head than its joined head: the task the
-engine writes (`answered`, its joined head, pull request state and head kept) is not `pullMovedAfterPass`. So the guard
-refuses the read answer that reached `PullMovedAfterPass` in the progress proof's fact (`fact_pullMovedAfterPass`). -/
-theorem readAnswer_not_moved {s : State} {i : Nat} {inputs : List Input} (h : ReadAnswerOK s i inputs) :
-    pullMovedAfterPass { s.tasks.getD i default with joinedInputs := answered (s.tasks.getD i default) inputs } =
-      false := by
+/-- The engine accepts a read only at the task's joined head, and at the pull request's head if it has one.
+Recording the answer changes neither head. -/
+theorem readAnswer_not_moved {s : State} {i : Nat} {inputs : List Input} {digest compared : String}
+    (h : Progress.ReadAnswerOK s i inputs) :
+    pullMovedAfterPass (Progress.answeredTask s (s.tasks.getD i default) inputs digest compared) = false := by
   obtain ⟨-, -, -, hp⟩ := h
   generalize s.tasks.getD i default = T at hp ⊢
-  unfold pullMovedAfterPass
-  rcases hp with hp | hp <;> simp [hp]
+  rcases hp with hp | hp <;> simp [pullMovedAfterPass, Progress.answeredTask, hp]
 
 /-- info: 'Workflow.PullHeadRules.moved_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms moved_returns

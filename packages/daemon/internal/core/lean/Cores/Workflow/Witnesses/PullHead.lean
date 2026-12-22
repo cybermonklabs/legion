@@ -29,9 +29,8 @@ shut on `passedHeadCurrent`, and `m` waited forever. Now `rejoinsUnread` looks a
 `gate_atHead_moves` is the control: the same state before the push (pull request and approval at `h1`) moves `m` on to
 its merge.
 
-`readAnswer_guard`: the engine's guard (`PullHeadRules.ReadAnswerOK`) refuses the read answer the progress proof's
-`fact_pullMovedAfterPass` writes (the pull request moved to `h2` before the read of `h1` was answered), and takes the
-same answer where the pull request stands at `h1`.
+`readAnswer_guard` uses the engine write's guard (`Workflow.Progress.ReadAnswerOK`). It refuses the answer for `h1`
+after the pull request moves to `h2` and takes the same answer while the pull request still stands at `h1`.
 -/
 
 namespace Workflow.Witnesses.PullHead
@@ -302,8 +301,8 @@ theorem gate_atHead_moves :
 /-- The engine's guard refuses the read answer of the progress proof's `fact_pullMovedAfterPass` (`a`'s pull request
 open at `h2`, the read of `h1`), and takes the same answer where the pull request stands at `h1`. -/
 theorem readAnswer_guard :
-    ¬ ReadAnswerOK pullMovedUnread 0 movedAnswer ∧
-    ReadAnswerOK { pullMovedUnread with tasks := [{ movedTask with joinedInputs := [], pullHead := "h1" }] } 0
+    ¬ Workflow.Progress.ReadAnswerOK pullMovedUnread 0 movedAnswer ∧
+    Workflow.Progress.ReadAnswerOK { pullMovedUnread with tasks := [{ movedTask with joinedInputs := [], pullHead := "h1" }] } 0
       movedAnswer := by
   decide +kernel
 
