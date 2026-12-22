@@ -509,6 +509,9 @@ type routeRow struct {
 	RefusesClosedOwner bool
 	// NoRequestKey prevents a read-only computation from storing or replaying its answer.
 	NoRequestKey bool
+	// AuthorizeRequestKey is a route's caller check that must run even when a keyed write
+	// would be replayed instead of running its handler. A refusal writes its own answer.
+	AuthorizeRequestKey func(http.ResponseWriter, *http.Request) bool
 	// ProjectScopedCallers declares that every caller of the route holds a credential scoped to
 	// one project, so the project check (withinProjectScope) answers before the handler: a key of
 	// no project is 403 PROJECT_SCOPE, never 404, and the route answers an existing project's key

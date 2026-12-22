@@ -477,6 +477,10 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 	}
 	base := keyedRoute{replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey}
 	return func(w http.ResponseWriter, r *http.Request) {
+		key, present, err := requestKeyHeader(r)
+		if present && mounted.AuthorizeRequestKey != nil && !mounted.AuthorizeRequestKey(w, r) {
+			return
+		}
 		route := base
 		if mounted.KeyedFor != nil {
 			if selected, ok := mounted.KeyedFor(r); ok {
@@ -489,7 +493,6 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.answerRefusedRun(w, r, mounted, wildcards, refused.login, refused.key, route)
 			return
 		}
-		key, present, err := requestKeyHeader(r)
 		if !present {
 			slog.Debug("dispatch: a write without an Idempotency-Key runs unkeyed", "method", method, "route", pattern)
 			handler(w, r)
@@ -528,7 +531,11 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		}
 		digest := sha256.New()
 		writeRequestFields(digest, r, method, pattern, wildcards)
-		body, err := readKeyedBody(r.Body, digest, r.Header.Get("Content-Type"), bodyLimit)
+		source := r.Body
+		if source == nil {
+			source = http.NoBody
+		}
+		body, err := readKeyedBody(source, digest, r.Header.Get("Content-Type"), bodyLimit)
 		defer body.close()
 		var spill *keyedSpillError
 		switch {
@@ -542,19 +549,23 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.refuseKeyed(w, r, route, errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", err), nil)
 			return
 		}
-		replayable, err := body.reader()
-		if err != nil {
-			w.Header().Set(contracts.IdempotencyKeyHeader, key)
-			s.refuseKeyed(w, r, route, fmt.Errorf("reread a keyed request's body: %w", err), nil)
-			return
-		}
 		if body.size > bodyLimit {
 			// A body that declared no length and ran past the limit as it was spooled: refused as
 			// the declared one is, and no handler runs without the key.
 			s.refuseKeyed(w, r, route, tooLarge, nil)
 			return
 		}
-		r.Body = io.NopCloser(replayable)
+		// A handler may reject any supplied body, even a reader with zero bytes. Do not
+		// turn an absent body into such a reader as a side effect of judging the key.
+		if source != http.NoBody {
+			replayable, err := body.reader()
+			if err != nil {
+				w.Header().Set(contracts.IdempotencyKeyHeader, key)
+				s.refuseKeyed(w, r, route, fmt.Errorf("reread a keyed request's body: %w", err), nil)
+				return
+			}
+			r.Body = io.NopCloser(replayable)
+		}
 
 		// Every answer from here on - run, replayed or refused, stored or not, a 5xx included - names
 		// the key back, so a check can tell a Dispatch that judged its key from one that ignored the
