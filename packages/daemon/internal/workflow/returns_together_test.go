@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -367,6 +368,16 @@ func (w *returnWalk) finishReturnPlan(old record.Run) {
 	mustTake(t, "task 0 merges", w.apply("return-plan-merged", intake.PullRequestMerged{Repo: pr.Repo, Number: pr.Number,
 		HeadSHA: pr.HeadSHA, Base: "main", MergeSHA: "merged-rework", MergedAt: stepClock}))
 	mustTake(t, "issue's close checks", w.apply("return-plan-close", passingRead(w.issue.Key, w.issue.Generation)))
+	check := productionCheck(t, w.pool, w.issue.Key)
+	if check == nil || !check.LookOpen || check.MergeSHA != "merged-rework" {
+		t.Fatalf("the fixture's post-merge production check is %+v, want an open look at merged-rework", check)
+	}
+	mustTake(t, "production check passes at the merge", w.apply("return-plan-production-pass", intake.CheckReport{
+		Issue: w.issue.Key, Look: check.Looks, OpenedAt: check.OpenedAt, Verdict: "pass", Summary: "the merged work passes",
+	}))
+	read := passingRead(w.issue.Key, w.issue.Generation)
+	read.ReadAt = read.ReadAt.Add(time.Second)
+	mustTake(t, "issue closes after the production pass", w.apply("return-plan-close-after-pass", read))
 	for _, id := range []string{returnsInput, returnsSink} {
 		if got := w.tasks()[id]; got.State != record.TaskDone {
 			t.Errorf("%s after the repaired plan merged = %s, want done", id, got.State)
