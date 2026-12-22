@@ -83,34 +83,11 @@ func refuseP0WithoutScope(ctx context.Context, q queryer, writer issueWriter, pr
 
 const controllerP0RoleName = "controller"
 
-func canUseControllerRole(writer issueWriter, project string) bool {
-	return writer.actor.Proven && credentialProvesSession(writer.actor) &&
-		(writer.callerProject == "" || writer.callerProject == project)
-}
-
-// controllerP0Select finds the binding by its project key and matches the credential's session.
-const controllerP0Select = `select 1 from project_controllers where project_key = $1 and session = $2`
-
 // controllerP0Role returns "controller" for a proven, in-scope writer whose session matches
 // the written project's binding. This read takes no row lock.
 func controllerP0Role(ctx context.Context, q queryer, writer issueWriter, project string) (string, error) {
-	if !canUseControllerRole(writer, project) {
-		return "", nil
-	}
-	role, err := queryControllerP0Role(ctx, q, controllerP0Select, project, writer.actor.ID)
-	if err != nil {
-		return "", fmt.Errorf("read the controller of %s: %w", project, err)
-	}
-	return role, nil
-}
-
-func queryControllerP0Role(ctx context.Context, q queryer, statement, project, session string) (string, error) {
-	var matched int
-	err := q.QueryRow(ctx, statement, project, session).Scan(&matched)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
+	matched, err := projectP0ControllerMatches(ctx, q, writer, project)
+	if err != nil || !matched {
 		return "", err
 	}
 	return controllerP0RoleName, nil
@@ -340,27 +317,27 @@ func decidePatchP0(ctx context.Context, q queryer, writer issueWriter, project, 
 	return decision, nil
 }
 
-// controllerP0Lock is controllerP0Select under a share lock of the binding's row, the read a
-// PATCH rechecks the binding with in its write phase (recheckPatchP0).
-const controllerP0Lock = controllerP0Select + ` for share`
+// controllerP0Lock is controllerP0SessionSelect under a share lock of the binding's row, the read
+// a PATCH rechecks the binding with in its write phase (recheckPatchP0).
+const controllerP0Lock = controllerP0SessionSelect + ` for share`
 
 // recheckPatchP0 rechecks, through read on q, the controller binding a PATCH relies on
 // (decidePatchP0). The write reads it with controllerP0Lock, which waits for any concurrent
 // publication or clear: READ COMMITTED rechecks the session after the wait, and a match holds the
-// binding until the patch commits. A capability check reads it with controllerP0Select, since its
-// read-only transaction may take no lock.
+// binding until the patch commits. A capability check reads it with controllerP0SessionSelect,
+// since its read-only transaction may take no lock.
 func recheckPatchP0(ctx context.Context, q queryer, read string, decision patchP0Decision, project, key, session string, write p0Write, move priorityMove) (string, error) {
 	if decision == patchP0NoController {
 		return "", nil
 	}
-	role, err := queryControllerP0Role(ctx, q, read, project, session)
+	matched, err := queryProjectControllerMatch(ctx, q, read, project, session)
 	if err != nil {
-		return "", fmt.Errorf("recheck the controller of %s: %w", project, err)
+		return "", err
 	}
-	if role == "" {
+	if !matched {
 		return "", patchP0Refusal(key, write, move, decision)
 	}
-	return role, nil
+	return controllerP0RoleName, nil
 }
 
 // patchP0Refusal is shared by the read phase and a write phase that finds the binding moved.

@@ -283,12 +283,15 @@ describe("envoy OMP extension", () => {
       await withEnvoyTimings({ heartbeatMs: passMs, passDeadlineMs: passMs }, async () => {
         brokerPod(() => "503");
         // How many trades the broker has answered. The pod's fetch is `rowFetch()`, as in the
-        // switch-follow row.
+        // switch-follow row. A trade's body is a stream the broker client watches (`observedBody`,
+        // broker-request.ts), which one request reads once: `pod` reads it, so this wrapper reads
+        // only the URL.
         const pod = rowFetch();
         let answered = 0;
         globalThis.fetch = standInFetch(async (input, init) => {
+          const url = new URL(input instanceof Request ? input.url : input.toString());
           const answer = await pod(input, init);
-          if (new URL(requestOf(input, init).url).host === "broker.test") answered += 1;
+          if (url.host === "broker.test") answered += 1;
           return answer;
         });
         const { default: envoyExtension }: EnvoyModule = await import(
@@ -732,12 +735,20 @@ describe("envoy OMP extension", () => {
         const pod = rowFetch();
         let followTraded = false;
         globalThis.fetch = standInFetch(async (input, init) => {
+          const url = new URL(input instanceof Request ? input.url : input.toString());
+          if (url.host !== "broker.test") return await pod(input, init);
+          // A trade's body is a stream the broker client watches (`observedBody`,
+          // broker-request.ts), which one request reads once, so the row reads it here and hands
+          // its bytes on to the pod, as a proxy forwards what it read.
           const request = requestOf(input, init);
-          if (new URL(request.url).host === "broker.test") {
-            const session = new URLSearchParams(await request.clone().text()).get("session");
-            if (session === "ses_follow_to") followTraded = true;
-          }
-          return await pod(input, init);
+          const body = await request.text();
+          if (new URLSearchParams(body).get("session") === "ses_follow_to") followTraded = true;
+          return await pod(request.url, {
+            method: request.method,
+            headers: request.headers,
+            body,
+            signal: request.signal,
+          });
         });
         const before = noticeContext("ses_follow_from");
         const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?follow-bound");

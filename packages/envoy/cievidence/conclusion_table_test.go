@@ -28,6 +28,8 @@ const moduleRoot = ".."
 // with why it is no second table. A new entry is read by the reviewer of the pull request that adds
 // it, before that pull request merges.
 var passedOver = map[string]string{
+	"cmd/cipher/answer_words.go pilotGrantDecisionWords switch result.State": "the broker's decision on an agent-secrets grant request, " +
+		"not a GitHub check conclusion",
 	"cmd/cipher/main.go cmdExec switch state": "the state of an agent-secrets request (granted, pending, denied, cancelled, expired), no conclusion",
 	"cmd/spec-check/citations.go readNeeds expression result": "the result a workflow's needs context gives an awaited job (success, failure, cancelled or skipped), " +
 		"which says whether the job ran; it reads no check's conclusion and gives no class",
