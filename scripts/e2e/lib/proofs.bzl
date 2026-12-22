@@ -150,6 +150,14 @@ DAEMON_PROOFS = {
 # sources, whether it runs the operator's `legion`, the Envoy commands it starts beyond that
 # Dispatch (_CLI_ENVOY), and its size where it is not medium.
 CLI_PROOFS = {
+    # It runs four tests of the daemon package against the broker's own rig and a real Dispatch:
+    # the dispatch command and dispatch-broker-clients.ts, which holds the command's client and the
+    # pi-envoy plugin's.
+    "dispatch-broker.sh": struct(size = "large", tools = ["postgresql"], data = [
+        "e2e/dispatch-broker-clients.ts",
+        "//packages/pi-envoy:package.json",
+        "//packages/pi-envoy:src/dispatch-session.ts",
+    ]),
     "experiment.sh": struct(legion = True),
     "forward-count-control.sh": struct(data = ["//packages/pi-legion:reads_live_proofs"]),
     # completion-head.ts and issue-branch-after-merge.ts read the plugin's daemon contract, which an
@@ -291,6 +299,7 @@ def live_proofs():
             cli = True,
             legion = getattr(proof, "legion", False),
             data = getattr(proof, "data", []),
+            tools = getattr(proof, "tools", []),
         )
     for script, proof in DISPATCH_RIG_PROOFS.items():
         size = getattr(proof, "size", "medium")
