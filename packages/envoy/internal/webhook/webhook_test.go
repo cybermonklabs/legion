@@ -40,6 +40,11 @@ func (m *mockPublisher) PublishEachWithin(_ context.Context, item contracts.Enve
 	return m.err
 }
 
+// MaxPayload answers no limit known, so the route weighs no envelope before its publish.
+func (m *mockPublisher) MaxPayload(context.Context) (int64, bool) {
+	return 0, false
+}
+
 // mockRecorder records CIRecorder calls for test assertions.
 type mockRecorder struct {
 	calls      []contracts.CIObservation
