@@ -105,9 +105,8 @@ def ciMark (s : State) (t : Task) (kind head check : String) : Told :=
 /-- `ci_fix.go:287-295`: an attester's fail naming inputs after the CI notice at this head. -/
 def ciInputFailure (s : State) (t : Task) (r : Report) : Bool :=
   s.leavesCI && r.verdict == VerdictFail && !r.failedTasks.isEmpty && !implements t && r.commit == ciHead t &&
-    let prefix := ciMark s t ToldCIAttester r.commit ""
-    s.told.any fun mark => mark.kind == prefix.kind && prefix.key.toList.isPrefixOf mark.key.toList
-
+    let markPrefix := ciMark s t ToldCIAttester r.commit ""
+    s.told.any fun mark => mark.kind == markPrefix.kind && markPrefix.key.toList.isPrefixOf mark.key.toList
 
 def stepsPassed (t : Task) : Bool :=
   t.state == TaskPassed || t.state == TaskVerifying || t.state == TaskDone

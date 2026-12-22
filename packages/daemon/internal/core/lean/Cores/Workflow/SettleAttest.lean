@@ -155,6 +155,14 @@ theorem incomplete_iff (s : State) (t : Task) :
     simp only [not_or, Bool.not_eq_false] at hc
     exact ⟨hc.1.1.1.1.1, hc.1.1.1.1.2, hc.1.1.1.2, hc.1.1.2, hc.1.2, hc.2⟩
 
+theorem finishIncomplete_iff (s : State) (t : Task) :
+    (ciBlocked s t || !inputsDone s.tasks t || !joinedCurrent s.tasks t || !taskAttested s t.id ||
+      !attesterCovered s t || !containsAttestationHeads s t || !passedHeadCurrent s t) = true ↔
+        ¬ (ciBlocked s t = false ∧ AttestationComplete s t) := by
+  cases hc : ciBlocked s t
+  · simpa only [hc, Bool.false_or, true_and] using incomplete_iff s t
+  · simp [hc]
+
 theorem rows_tellInputHead (st : Stepping) (input source verdict head : String) :
     (tellInputHead st input source verdict head).s.rows = st.s.rows := by
   unfold tellInputHead
@@ -241,14 +249,15 @@ theorem finishPass_tasks (st : Stepping) :
       have hqr := rows_queue x st.s (st.s.tasks.getD i default)
       split
       · rename_i hc
-        have hnc := (incomplete_iff st.s _).mp hc
+        have hnc := (finishIncomplete_iff st.s _).mp hc
         refine ⟨_, rfl, hstep _ (hqr.trans hr) (by rw [hq.1, hl]) (fun k hk => by rw [hq.1]; exact hpos k (by omega))
           (fun k hk => by rw [hq.1]; exact hpre k hk) ?_⟩
         rw [hq.1, hxn]
         simp only [finished, hnc, and_false, ↓reduceIte]
       · rename_i hc
-        have hcomp : AttestationComplete st.s (st.s.tasks.getD i default) :=
-          Decidable.byContradiction fun h => hc ((incomplete_iff st.s _).mpr h)
+        have hcomp : ciBlocked st.s (st.s.tasks.getD i default) = false ∧
+            AttestationComplete st.s (st.s.tasks.getD i default) :=
+          Decidable.byContradiction fun h => hc ((finishIncomplete_iff st.s _).mpr h)
         have hil : i < (queueAttestationRead x st.s (st.s.tasks.getD i default)).s.tasks.length := by
           rw [hq.1, hl]; exact hn
         refine ⟨_, rfl, hstep _ (hqr.trans hr) (by simp only [putTask, List.length_set]; rw [hq.1, hl])
@@ -388,7 +397,8 @@ theorem finishAttested_rows_view (st : Stepping) :
 /-- A passed task whose attestation is complete is made done. -/
 theorem finishAttested_done (st : Stepping) {j : Nat} (hj : j < st.s.tasks.length)
     (hp : (st.s.tasks.getD j default).state = TaskPassed)
-    (hc : AttestationComplete st.s (st.s.tasks.getD j default)) :
+    (hc : ciBlocked st.s (st.s.tasks.getD j default) = false ∧
+      AttestationComplete st.s (st.s.tasks.getD j default)) :
     (finishAttested st).s.tasks.getD j default =
       { st.s.tasks.getD j default with state := TaskDone, wait := "" } := by
   have h1 : (finishPass st).s.tasks.getD j default = { st.s.tasks.getD j default with state := TaskDone, wait := "" } := by
@@ -936,10 +946,10 @@ theorem finished_rest {s a : State} (h : Rest s a) : finished a = finished { s w
   subst ha
   funext t
   have hc := complete_upd s ts T L t
+  have hb : ciBlocked { s with tasks := ts, told := T, lastEffect := L } t =
+      ciBlocked { s with tasks := ts } t := rfl
   unfold finished
-  by_cases hp : t.state = TaskPassed ∧ AttestationComplete { s with tasks := ts } t
-  · rw [ite_eq_left ⟨hp.1, hc.mpr hp.2⟩, ite_eq_left hp]
-  · rw [ite_eq_right (fun h => hp ⟨h.1, hc.mp h.2⟩), ite_eq_right hp]
+  rw [hb, hc]
 
 theorem Keeps3.refl (a : State) : Keeps3 a a := rfl
 
@@ -1340,10 +1350,11 @@ theorem gateOpensAt_iff {st X : Stepping} (h : Keeps3 st.s X.s) (k : Nat) :
   unfold GateOpensAt GateOpen
   generalize (finishAttested X).s = F at hT hK ⊢
   generalize roundsOf st.s (X.s.tasks.length + 1) X.s.tasks = R at hT ⊢
-  have hc : ∀ t, AttestationComplete F t ↔ AttestationComplete { st.s with tasks := R } t := fun t => by
+  have hc : ∀ t, (ciBlocked F t = false ∧ AttestationComplete F t) ↔
+      (ciBlocked { st.s with tasks := R } t = false ∧ AttestationComplete { st.s with tasks := R } t) := fun t => by
     unfold Keeps3 at hK
     rw [hK, hT]
-    exact complete_upd st.s R F.told F.lastEffect t
+    exact and_congr Iff.rfl (complete_upd st.s R F.told F.lastEffect t)
   rw [hT]
   exact ⟨fun ⟨h1, h2⟩ => ⟨h1, h2.imp id (hc _).mp⟩, fun ⟨h1, h2⟩ => ⟨h1, h2.imp id (hc _).mpr⟩⟩
 

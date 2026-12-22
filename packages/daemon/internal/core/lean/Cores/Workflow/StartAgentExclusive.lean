@@ -89,10 +89,10 @@ def Occupies (a : AgentOccupant) (i : AgentIdentity) : Prop := a.agent = i.plann
 instance (a : AgentOccupant) (i : AgentIdentity) : Decidable (Occupies a i) := by unfold Occupies; infer_instance
 
 /-- The loader's contract on the state (`corerun/workflowcore/load.go:99-107`, `record/store.go:1212`): the running
-agents are known, one occupant per task in ascending task order, and every live start that reserves an agent has an
-occupant of its task, not held by its children, holding the agent that start runs as. -/
+agents are known and ordered by task and place, with one occupant per pair. Every live start that reserves an agent has
+an occupant of its task, not held by its children, holding the agent that start runs as. -/
 def RunningSnapshot (s : State) : Prop :=
-  s.runningAgentsKnown = true ∧ s.runningAgents.Pairwise (fun a b => a.task < b.task) ∧
+  s.runningAgentsKnown = true ∧ s.runningAgents.Pairwise OccupantBefore ∧
     ∀ t ∈ s.tasks, LiveTask s t → Reserves s t →
       ∃ a ∈ s.runningAgents, a.task = t.id ∧ a.childrenHeld = false ∧ Occupies a (agentOf s t)
 

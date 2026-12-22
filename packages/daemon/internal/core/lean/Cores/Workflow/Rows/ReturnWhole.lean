@@ -78,6 +78,9 @@ def ReturnExact (rw : ReturnFn) : Prop :=
     let out := rw st ti rt c reason ended worked
     let d := (out.s.tasks.getD ti default).«at»
     let added := out.effects.drop st.effects.length
+    match deferCITransition st ti (returnPlace T rt) c worked with
+    | some deferred => out = deferred
+    | none => (
     (∀ i, starts i out = starts i st + one T.id i) ∧
     count (wrongStart (specOf st.s { T with «at» := d } c reason)) out =
       count (wrongStart (specOf st.s { T with «at» := d } c reason)) st ∧
@@ -86,7 +89,7 @@ def ReturnExact (rw : ReturnFn) : Prop :=
     ∃ M E rest, added = M ++ E ++ rest ∧ LeftAs st T d M ∧ EnteredAs st { T with «at» := d } c reason ended E ∧
       rest.map (fun e => { e with id := 0 }) =
         [{ (default : Effect) with
-            kind := EffectEndStep, step := { worked with result := ResultFailed, returnedTo := d } }]
+            kind := EffectEndStep, step := { worked with result := ResultFailed, returnedTo := d } }])
 
 /-- Row 5 and R7, whole. -/
 def ReturnWhole (rw : ReturnFn) : Prop := ReturnRule rw ∧ ReturnExact rw
@@ -104,11 +107,14 @@ def ReturnExactR3 (rw : ReturnFn) : Prop :=
     let out := rw st ti rt c reason ended worked
     let d := (out.s.tasks.getD ti default).«at»
     let added := out.effects.drop st.effects.length
+    match deferCITransition st ti (returnPlace T rt) c worked with
+    | some deferred => out = deferred
+    | none => (
     (∀ i, starts i out = starts i st + one T.id i) ∧
     count (wrongStart (specOf st.s { T with «at» := d } c reason)) out =
       count (wrongStart (specOf st.s { T with «at» := d } c reason)) st ∧
     st.effects <+: out.effects ∧
-    OpensRight st.s.issue st.s.owner added
+    OpensRight st.s.issue st.s.owner added)
 
 /-- Row 5 and R7 as the third re-check read them. -/
 def ReturnWholeR3 (rw : ReturnFn) : Prop := ReturnRule rw ∧ ReturnExactR3 rw
@@ -126,10 +132,13 @@ def ReturnExactR2 (rw : ReturnFn) : Prop :=
     let T := st.s.tasks.getD ti default
     let out := rw st ti rt c reason ended worked
     let d := (out.s.tasks.getD ti default).«at»
+    match deferCITransition st ti (returnPlace T rt) c worked with
+    | some deferred => out = deferred
+    | none => (
     (∀ i, starts i out = starts i st + one T.id i) ∧
     count (wrongStart (specOf st.s { T with «at» := d } c reason)) out =
       count (wrongStart (specOf st.s { T with «at» := d } c reason)) st ∧
-    (OpensAfter st.effects → OpensAfter out.effects)
+    (OpensAfter st.effects → OpensAfter out.effects))
 
 /-- Row 5 and R7 as the second re-check read them. -/
 def ReturnWholeR2 (rw : ReturnFn) : Prop := ReturnRule rw ∧ ReturnExactR2 rw
@@ -389,12 +398,14 @@ theorem enteredAs_owed_sub {X Y : Stepping} {t : Task} {c : Handoff} {reason : S
 
 theorem return_exact : ReturnExact returnWork := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  simp only []
-  generalize hTdef : st.s.tasks.getD ti default = T at himp hok hN hsteps hw hwrt hfirst
+  cases hCI : deferCITransition st ti (returnPlace (st.s.tasks.getD ti default) rt) c worked <;>
+    simp only [hCI]
+  case some deferred => simp [returnWork, hCI]
+  generalize hTdef : st.s.tasks.getD ti default = T at himp hok hN hsteps hw hwrt hfirst hCI
   obtain ⟨hspec, hne⟩ := returnPlace_spec T rt hok hN
   have heq := returnWork_eq st ti rt c reason ended worked
     (returnAttested_implements c (by rw [hTdef]; exact himp)) (by rw [hTdef]; exact hne)
-  rw [hTdef] at heq
+  rw [hTdef, hCI] at heq
   let P := returnPlace T rt
   obtain ⟨ow, M, hL, hsub, -, hM⟩ := leftFrom_shape st T P
   have heq' : returnWork st ti rt c reason ended worked =
@@ -494,6 +505,9 @@ theorem return_whole : ReturnWhole returnWork := ⟨return_rule, return_exact⟩
 theorem returnExact_r3 {rw : ReturnFn} (h : ReturnExact rw) : ReturnExactR3 rw := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
   have h' := h st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  cases hCI : deferCITransition st ti (returnPlace (st.s.tasks.getD ti default) rt) c worked <;>
+    simp only [hCI] at h' ⊢
+  case some deferred => exact h'
   exact ⟨h'.1, h'.2.1, h'.2.2.1, h'.2.2.2.1⟩
 
 /-- info: 'Workflow.Rows.ReturnRule.returnExact_r3' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -521,7 +535,9 @@ theorem opensAfter_append_right {issue owner : String} {l m : List Effect} (hl :
 theorem returnExactR3_r2 {rw : ReturnFn} (h : ReturnExactR3 rw) : ReturnExactR2 rw := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
   have h' := h st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  simp only [] at h' ⊢
+  cases hCI : deferCITransition st ti (returnPlace (st.s.tasks.getD ti default) rt) c worked <;>
+    simp only [hCI] at h' ⊢
+  case some deferred => exact h'
   generalize rw st ti rt c reason ended worked = out at h' ⊢
   obtain ⟨hs, hwr, ⟨m, hm⟩, ho⟩ := h'
   have hdrop : out.effects.drop st.effects.length = m := by rw [← hm, List.drop_left]

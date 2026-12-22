@@ -333,6 +333,17 @@ def emit (st : Stepping) (e : Effect) : Core.EffectID × Stepping :=
   let e := { e with id := st.s.lastEffect }
   (e.id, { st with effects := st.effects ++ [e] })
 
+/-- `agent_wait.go:98-101`: cache one occupant per task and place. -/
+def compareOccupants (a b : AgentOccupant) : Ordering :=
+  (compare a.task b.task).then (compare a.place b.place)
+
+def OccupantBefore (a b : AgentOccupant) : Prop :=
+  compareOccupants a b = .lt
+
+instance (a b : AgentOccupant) : Decidable (OccupantBefore a b) := by
+  unfold OccupantBefore
+  infer_instance
+
 def forgetRunningAgent (st : Stepping) (task : String) : Stepping :=
   if !st.s.runningAgentsKnown then st
   else

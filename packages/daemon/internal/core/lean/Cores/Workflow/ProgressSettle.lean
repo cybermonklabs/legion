@@ -161,6 +161,8 @@ theorem not_runOver {P : List (String × Int64)} {s : State} {starting : Option 
   · unfold LeftItsStep at hL
     rw [hrt, taskWithId_self h.1.1.1 ht] at hL
     dsimp only at hL
+    split at hL
+    · exact hL
     rcases hL with hL | ⟨hl, -⟩
     · exact hL ⟨Or.inl hi.1, hi.2, hrp.symm, by rw [hrp]; exact hst⟩
     · rw [h.2.1.1] at hl

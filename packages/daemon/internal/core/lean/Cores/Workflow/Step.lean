@@ -70,7 +70,7 @@ def rememberRunningAgent (st : Stepping) (t : Task) (step : LineStep) (claim : S
     let a := startIdentity st.s t step claim
     let occupant : AgentOccupant :=
       { task := t.id, place := t.«at», agent := a.planned, claimAgent := a.claim, childrenHeld := false }
-    { st with s.runningAgents := put st.s.runningAgents occupant fun a b => (compare a.task b.task).then (compare a.place b.place) }
+    { st with s.runningAgents := put st.s.runningAgents occupant compareOccupants }
 
 def rememberHeldRetroAgent (st : Stepping) (task : String) : Stepping := Id.run do
   if !st.s.runningAgentsKnown then return st
