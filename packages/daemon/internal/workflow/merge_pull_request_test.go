@@ -392,11 +392,10 @@ func mergeLands(t *testing.T, m mergingIssue) bool {
 // no longer works its merging there.
 func mergingAt(t *testing.T, m mergingIssue) (*record.PullRequest, string) {
 	t.Helper()
-	var pr *record.PullRequest
-	var why string
+	var at MergeAt
 	m.on(t, func(ctx context.Context, tx pgx.Tx, _, _ record.Issue) (err error) {
-		_, pr, why, err = MergingAt(ctx, m.engine.store, tx, "LEGION-209", func(repo string) string { return repo }, 45, "head-b")
+		at, err = MergingAt(ctx, m.engine.store, tx, "LEGION-209", func(repo string) string { return repo }, 45, "head-b")
 		return err
 	})
-	return pr, why
+	return at.PullRequest, at.Left
 }

@@ -23,7 +23,7 @@ const backgroundSinceVersion = 20261220044941
 // stretch of reports that each said background work runs began (activity_background_since), and
 // every reader of the claim gets it: the claim read the sweep and a restored machine take
 // (claimSelect), the rules' role-claim read (record's readRoleClaims), and the launch's report
-// read the adoption hold takes (ClaimActivity). A report that says work runs keeps the start the
+// read (ClaimActivity). A report that says work runs keeps the start the
 // stored report carries; a report that says nothing runs clears it, and the next report of
 // running work starts a new stretch; a report older than the stored one is dropped, but one that
 // says nothing runs from inside the stored stretch ends it, the newer report's moment its new

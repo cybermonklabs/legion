@@ -268,7 +268,12 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		"3 1 " + tester + " ended '" + testStart + "' '" + testEnd + "'",
 		"4 1 " + reviewer + " open '" + reviewStart + "' ''",
 	}
+	// The task retros and the merger debts read the runs the step runs key, so their ways back run
+	// first, newest first, as the chain of ways back above a version runs.
+	laterWaysBack := []string{wayBackOf(t, taskMergerDebtsVersion, "the release before the task merger debts"),
+		wayBackOf(t, taskRetrosVersion, "the release before the task retros")}
 	for run := 1; run <= 2; run++ {
+		execAll(t, store, laterWaysBack...)
 		execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease), wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
 			wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease), wayBackOf(t, stepRunsVersion, stepRunsRelease))
 		if got := rowsAsText(t, store, folded); !reflect.DeepEqual(got, foldedRows) {
@@ -287,6 +292,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	readsCommits("after the roll forward", testing3, testStart, testEnd)
 	readsCommits("after the roll forward", reviewing4, reviewStart, "")
 
+	execAll(t, store, laterWaysBack...)
 	execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease))
 	execAll(t, store, wayBackOf(t, signOffTimeVersion, signOffTimeRelease))
 	execAll(t, store, wayBackOf(t, generationBoundsVersion, generationBoundsRelease))

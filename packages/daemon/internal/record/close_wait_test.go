@@ -337,6 +337,16 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 				f.Production = append([]ProductionCheck{*cwProduction(cwGeneration, cwEarlierSHA, "")}, f.Production...)
 			}),
 			want: CloseWait{Production: ProductionOpen}},
+		{name: "the newest merge passes but an earlier actual merge has no production check",
+			facts: with(passing(allPass), func(f *CloseFacts) {
+				f.ProductionMerges = []Merge{{Number: 6, Repo: cwRepo, SHA: cwEarlierSHA}}
+			}),
+			want: CloseWait{Production: ProductionOpening, ProductionMissing: []Merge{{Number: 6, Repo: cwRepo, SHA: cwEarlierSHA}}}},
+		{name: "both actual merges have production passes",
+			facts: with(passing(allPass), func(f *CloseFacts) {
+				f.ProductionMerges = []Merge{{Number: 6, Repo: cwRepo, SHA: cwEarlierSHA}}
+				f.Production = append(f.Production, *cwProduction(cwGeneration, cwEarlierSHA, CheckRecorded))
+			})},
 		{name: "row 9: no production check run and no Verification document",
 			facts: with(passing(CheckReadAnswer{Results: dispatch.IssueResults{Issue: "ACME-1"}}), func(f *CloseFacts) {
 				f.Production, f.ProductionOn = nil, false
@@ -1006,11 +1016,11 @@ func TestRepositoryApplicabilityUsesRecordedRepositoryMerges(t *testing.T) {
 func TestAnIssueWithNoMergeHasNoProductionTerm(t *testing.T) {
 	t.Parallel()
 	facts := CloseFacts{Repo: cwRepo, Generation: cwGeneration, ProductionOn: true}
-	if got := productionTerm(facts); got != "" {
+	if got, _ := productionTerm(facts); got != "" {
 		t.Fatalf("the production term of an issue with no merge = %q, want none", got)
 	}
 	facts.Merge = cwMerge()
-	if got := productionTerm(facts); got != ProductionOpening {
+	if got, _ := productionTerm(facts); got != ProductionOpening {
 		t.Fatalf("control: the production term of a merged issue with no check = %q, want %q", got, ProductionOpening)
 	}
 }

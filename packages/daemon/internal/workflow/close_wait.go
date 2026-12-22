@@ -78,6 +78,17 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 		Defects: defects, OpenChange: record.OnNextChange(issue),
 	}
 	view := closeView{facts: facts, members: members, holds: holds}
+	if facts.ProductionOn && issue.Merge.Merged() && !facts.OpenChange {
+		merges, _, err := e.mergesOfRun(ctx, tx, issue, "the close's required production checks")
+		if err != nil {
+			return closeView{}, err
+		}
+		for _, pr := range merges {
+			if pr.Number != issue.Merge.Number || !e.sameRepository(pr.Repo, issue.Merge.Repo) {
+				view.facts.ProductionMerges = append(view.facts.ProductionMerges, e.mergeOf(issue, *pr))
+			}
+		}
+	}
 	if read != nil && read.Failure == "" && len(read.Answer) > 0 {
 		var answer record.CheckReadAnswer
 		if err := json.Unmarshal(read.Answer, &answer); err == nil {
@@ -222,11 +233,24 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 			stored.ProductionChecks = append(stored.ProductionChecks, item)
 		}
 		if wait.Production == record.ProductionOpening || wait.Production == record.ProductionAwaitingChange {
-			item := record.WaitProduction{State: wait.Production, Generation: issue.Generation, MergeSHA: issue.Merge.SHA, Since: now}
-			if was := old.Production; was != nil && sameProductionHold(*was, item) {
-				item.Since = was.Since
+			missing := wait.ProductionMissing
+			if len(missing) == 0 {
+				missing = []record.Merge{issue.Merge}
 			}
-			stored.Production = &item
+			for _, merge := range missing {
+				item := record.WaitProduction{State: wait.Production, Generation: issue.Generation, MergeSHA: merge.SHA, Since: now}
+				for _, was := range oldHolds {
+					if sameProductionHold(was, item) {
+						item.Since = was.Since
+						break
+					}
+				}
+				if stored.Production == nil {
+					stored.Production = &item
+				} else {
+					stored.ProductionChecks = append(stored.ProductionChecks, item)
+				}
+			}
 		} else {
 			stored.Production = &stored.ProductionChecks[0]
 		}
@@ -911,17 +935,28 @@ func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue rec
 	if err != nil {
 		return err
 	}
-	var merges []record.Merge
+	type opening struct {
+		merge record.Merge
+		task  string
+	}
+	// An issue with no merge snapshot names no merge of its own, and no check opens of a merge it
+	// never made (R22).
+	var merges []opening
 	if issue.Merge.Merged() {
-		merges = append(merges, issue.Merge)
+		merges = append(merges, opening{merge: issue.Merge})
 	}
 	for _, pr := range runs {
-		if !pr.MergedIntoIssueBase && (pr.Number != issue.Merge.Number || !e.sameRepository(pr.Repo, issue.Merge.Repo)) {
-			merges = append(merges, e.mergeOf(issue, *pr))
+		switch {
+		case pr.MergedIntoIssueBase:
+			continue
+		case pr.Number == issue.Merge.Number && e.sameRepository(pr.Repo, issue.Merge.Repo):
+			merges[0].task = pr.Task
+		default:
+			merges = append(merges, opening{merge: e.mergeOf(issue, *pr), task: pr.Task})
 		}
 	}
-	merges = slices.DeleteFunc(merges, func(merge record.Merge) bool {
-		return slices.ContainsFunc(checks, func(check record.ProductionCheck) bool { return e.checkStands(issue, check, merge) })
+	merges = slices.DeleteFunc(merges, func(open opening) bool {
+		return slices.ContainsFunc(checks, func(check record.ProductionCheck) bool { return e.checkStands(issue, check, open.merge) })
 	})
 	if len(merges) == 0 {
 		return nil
@@ -939,8 +974,8 @@ func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue rec
 	if err != nil {
 		return err
 	}
-	for _, merge := range merges {
-		if err := e.openCheck(ctx, tx, issue, merge, lingers); err != nil {
+	for _, open := range merges {
+		if err := e.openTaskCheck(ctx, tx, issue, open.task, open.merge, lingers); err != nil {
 			return err
 		}
 	}
@@ -1571,17 +1606,27 @@ func checkFailedReason(issue record.Issue, check string, wait record.CloseWait) 
 // suspends a merged child's pod where its production check closed while it stood in verifying. In
 // a lingering tree no transition runs, so the close writes the member's done directly, as a merge
 // in a lingering tree did before the wait. withdrawn is what judgeCloseNoting names once: the
-// withdrawal that left the close waiting for nothing. The closing row comes from the task that
-// merges (mergingScope), which stands in verifying over its done (TaskScope.at). It keeps its
-// place: at its merge, or where the end of a next change with no pull request left it (endChange).
-// An issue whose work ended with no merge has no task that merges, and its row comes from its
-// plan's one task no task needs, done at its last step (closingScope).
+// withdrawal that left the close waiting for nothing. The closing row belongs to the task the
+// issue's verifying stands over (StoredPlan.VerifyingTask). The task keeps its place. An issue
+// whose work ended with no merge names no such task, and its row comes from its plan's one task no
+// task needs, done at its last step.
 // In the lingering close, the other tasks end where they stand too (closeLingeringMember).
 func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView, withdrawn []record.WaitWithdrawal) error {
 	now := e.now()
-	s, err := e.closingScope(ctx, tx, issue)
+	storedPlan, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return err
+	}
+	s := noPlanScope(issue)
+	if storedPlan != nil {
+		task, verifies := storedPlan.VerifyingTask()
+		if sinks := storedPlan.Sinks(); !verifies && len(sinks) == 1 {
+			task = sinks[0]
+		}
+		var ok bool
+		if s, ok = scopeOn(issue, storedPlan, task); !ok {
+			return fmt.Errorf("close %s on its checks: its plan holds no recorded verifying task", issue.Key)
+		}
 	}
 	old, err := storedWaitOf(s.issue)
 	if err != nil {
@@ -1623,28 +1668,6 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return err
 	}
 	return e.leave(ctx, tx, written, "done", "Legion (the checks of its goal passed)")
-}
-
-// closingScope is the scope the close of issue on its checks moves (closeOnChecks): the task that
-// merges (mergingScopeOn), and for an issue whose plan has none, as where its work ended with no
-// merge, its plan's one task no task needs, done and standing in verifying over that done
-// (record.StandingOfTask).
-func (e *Engine) closingScope(ctx context.Context, tx pgx.Tx, issue record.Issue) (TaskScope, error) {
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil {
-		return noPlanScope(issue), err
-	}
-	if len(stored.MergingTasks()) != 0 {
-		s, err := mergingScopeOn(issue, stored)
-		return scopeWithRunResult(ctx, e.store, tx, s, err)
-	}
-	sinks := stored.Sinks()
-	if len(sinks) != 1 {
-		return TaskScope{}, fmt.Errorf("close %s at generation %d on its checks: its plan of %d tasks holds no task that merges and %d tasks no task needs",
-			issue.Key, issue.Generation, len(stored.Tasks), len(sinks))
-	}
-	s, _ := scopeOn(issue, stored, sinks[0])
-	return scopeWithRun(ctx, e.store, tx, s)
 }
 
 // closeLingeringMember writes the close of the issue of s, its task that merges, a member of a
