@@ -25,7 +25,7 @@ import (
 // pullRequestMovesOwedMigration is the migration that makes pull_request_moves_owed, the trigger
 // that owes a row's move and the owes of the rows stored before it
 // (TestTheMigrationOwesTheMoveOfEachRowStoredBeforeIt replays it).
-const pullRequestMovesOwedMigration = 20261222085101
+const pullRequestMovesOwedMigration = 20261222114601
 
 // recordedClient is fake's App client with each request it sends recorded as "METHOD path", and
 // the call that answers the requests recorded so far.

@@ -1,9 +1,9 @@
--- 20261222085101_pull_request_moves_owed.up.sql
+-- 20261222114601_pull_request_moves_owed.up.sql
 --
 -- The rows of pull_request_heads that the parent pull requests move owes a check: each row whose
 -- url names a pull request of another repository with the row's own number, and that has no
 -- read_via. The release before keyed such a row under a fork for a pull request of the fork's parent
--- (20261222085100_pull_request_heads_read_via), and the move takes it to the parent's own key once
+-- (20261222114600_pull_request_heads_read_via), and the move takes it to the parent's own key once
 -- a read of GitHub shows it is the parent's (delivery.Reconcile.ReadParentPullRequests). A write
 -- owes the check, and the check settles it, so a row no write has changed since its check is never
 -- read again.

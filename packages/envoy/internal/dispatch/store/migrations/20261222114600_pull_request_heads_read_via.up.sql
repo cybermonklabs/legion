@@ -1,4 +1,4 @@
--- 20261222085100_pull_request_heads_read_via.up.sql
+-- 20261222114600_pull_request_heads_read_via.up.sql
 --
 -- The repository a parent's pull request was learned through, for a pull request GitHub names
 -- among a fork's commit's pull requests whose repository the App is installed on nowhere.
@@ -29,7 +29,7 @@
 -- it. The delivery reconcile reads each open such row once an hour, a read that failed included,
 -- and moves to the parent's key, in code rather than in this migration, each row the release before
 -- keyed under the fork whose url names the fork's parent and whose head a guard read shows lives in
--- the fork, once a write owes the row that check (`20261222085101_pull_request_moves_owed`,
+-- the fork, once a write owes the row that check (`20261222114601_pull_request_moves_owed`,
 -- `delivery.Reconcile.ReadParentPullRequests`).
 --
 -- Null on every row this migration finds. A nullable column with no default writes the catalog
