@@ -199,6 +199,17 @@ var contractComparisonRows = []contractComparisonRow{
 		{"internal/supervise/plugin.go", "Claim.PluginRefreshWanted"},
 		{"internal/daemon/daemon_reconciliation.go", "supervision.refreshStalePlugins"},
 	}},
+	// A work item's minimum plugin contract travels with the work: the outbox row, the claim's start
+	// and the delivery each keep it, refuse a negative one and store 0 as none, and the outbox and
+	// the boot ask whether a kept task still carries the floor it was queued with.
+	{row: "A work item's minimum plugin contract kept with the work", compares: []comparisonSite{
+		comparedIn("internal/daemon/outbox.go", "keptPluginBlockedTask", "pending.MinPluginContract == task.MinPluginContract"),
+		comparedIn("internal/daemon/supervisor.go", "supervisor.restore", "floor != p.MinPluginContract"),
+		comparedIn("internal/record/outbox_validate.go", "validateOutboxPayload", "value.MinPluginContract < 0", "value.MinPluginContract > 0"),
+		comparedIn("internal/store/claims.go", "upsertClaim", "c.Start.MinPluginContract < 0", "c.Start.MinPluginContract != 0"),
+		comparedIn("internal/store/claims.go", "scanClaim", "start.MinPluginContract < 0"),
+		comparedIn("internal/store/claims.go", "pluginContractFloorColumn", "d.MinPluginContract == 0", "d.MinPluginContract < 0"),
+	}},
 	// A registration on this daemon's own contract ends a plugin round an earlier daemon left; one on
 	// any other contract stands (R43).
 	{row: "Registration work", compares: []comparisonSite{

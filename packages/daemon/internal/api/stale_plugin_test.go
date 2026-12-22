@@ -303,9 +303,12 @@ func TestAMarkedLaunchAcceptsRegistrationBelowItsFloor(t *testing.T) {
 		t.Fatalf("the registration on contract %d below the launch's floor %d = %d, want 200; body %s",
 			old, DaemonAPIVersion(), answer.Code, answer.Body)
 	}
+	// The locator is compared by the process it names: two reads of the store give two copies of
+	// its runtime-specific parts behind pointers.
 	kept := h.stored(token)
 	if kept.State != supervise.StateRegistered || kept.Generation != launched.Generation || kept.PluginContract != old ||
-		kept.Session != "ses_stale_launch" || kept.Locator == nil || *kept.Locator != *launched.Locator || kept.FailureCause != "" {
+		kept.Session != "ses_stale_launch" || kept.Locator == nil || kept.Locator.Claim != launched.Locator.Claim ||
+		kept.Locator.Incarnation != launched.Locator.Incarnation || kept.FailureCause != "" {
 		t.Fatalf("the claim after the registration = %+v, want it registered on contract %d at generation %d on the process %+v, failed by nothing",
 			kept, old, launched.Generation, *launched.Locator)
 	}
