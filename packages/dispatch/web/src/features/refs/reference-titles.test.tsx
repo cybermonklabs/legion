@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor, within } from "@testing-library/react";
+import { act, render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
+import { projectsQuery } from "../../api/queries";
 import type { AskRead, CommentRead, IssueReferenceSummary, MessageRead } from "../../api/types";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -488,3 +489,48 @@ test("a key-shaped word whose prefix is no project costs the projection no read 
   expect(await summaryReads(markdown, ["CORE"], "projected")).toEqual(["CORE-1"]);
   expect(await summaryReads(markdown, undefined, "projected")).toEqual(["UTF-16", "CORE-1"]);
 });
+
+test.each(["painted", "projected"])(
+  "the %s text waits for the pending project list before reading bare issue keys",
+  async (drawn) => {
+    const client = freshClient();
+    const { promise, resolve } = Promise.withResolvers<{ key: string }[]>();
+    const projects = client.fetchQuery({
+      queryKey: projectsQuery().queryKey,
+      queryFn: () => promise,
+    });
+    const read = spyOn(api, "getIssueSummary").mockImplementation((key) =>
+      key === "CORE-1"
+        ? Promise.resolve(summary)
+        : Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "Not an issue" }))
+    );
+    spies.push(read);
+    const markdown = "Encoded as UTF-8, tracked in CORE-1.";
+    const view = render(
+      withQueries(
+        client,
+        drawn === "painted" ? (
+          <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />
+        ) : (
+          <PlainText taskComments={WHOLE_TEXT} markdown={markdown}>
+            {(text) => <span>{text}</span>}
+          </PlainText>
+        )
+      )
+    );
+    try {
+      expect(view.container.textContent).toContain("UTF-8");
+      await act(async () => {
+        resolve([{ key: "CORE" }]);
+        await projects;
+      });
+      await waitFor(() =>
+        expect(client.getQueryState(["issue-summary", "CORE-1"])?.status).toBe("success")
+      );
+      expect(read.mock.calls.map(([key]) => key)).toEqual(["CORE-1"]);
+    } finally {
+      view.unmount();
+      client.clear();
+    }
+  }
+);
