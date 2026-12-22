@@ -4590,12 +4590,14 @@ CIDR (`ec2:DescribeVpcs`) when it makes a security group in it; for the listener
 output needs, so that listener reads it on every preview; for the listener making an encrypted
 alarm topic, the applying identity and account (`sts:GetCallerIdentity`): its key's policy always
 uses the account, and uses the identity when `administrators` is unset; and, for `aws:EventStore`,
-its subnet's Availability Zone (`ec2:DescribeSubnets`), which its data volume is made in, and,
-without `amiId`, its instance type's architectures (`ec2:DescribeInstanceTypes`) and the latest
-Amazon Linux 2023 AMI of that architecture (`ssm:GetParameter` of AWS's public parameter
-`/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-<arm64 or x86_64>`). A read-only
-preview role must be allowed these calls. A subnet that another resource's output gives,
-unknown at a preview, leaves the VPC unknown rather than failing.
+its named subnet's Availability Zone (`ec2:DescribeSubnets`) without `availabilityZone`, which its
+data volume is made in, and, without `amiId`, its instance type's architectures
+(`ec2:DescribeInstanceTypes`) and the latest Amazon Linux 2023 AMI of that architecture
+(`ssm:GetParameter` of AWS's public parameter
+`/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-<arm64 or x86_64>`), so a store
+given its network, zone, AMI and region reads nothing. A read-only preview role must be allowed
+these calls. A subnet that another resource's output gives, unknown at a preview, leaves the VPC
+unknown rather than failing.
 
 ### Moving an existing deployment onto them
 
@@ -5282,7 +5284,8 @@ them but `clients` and `ingressCidrBlocks`.
 | `natsUrls` | required | The NATS servers the reader reads, as for `aws:WebhookListener`. |
 | `natsSeedSecretArn` | required | The full ARN of the Secrets Manager secret whose whole value is the seed of the hub's `clickHouse` user. |
 | `natsSecurityGroupId` | none | The NATS service's group: the component admits its instance there on 4222. Needs `vpcId` and `subnetId`. |
-| `vpcId`, `subnetId` | the component's network | The instance's VPC and subnet, both or neither; the data volume is made in the subnet's zone. |
+| `vpcId`, `subnetId` | the component's network | The instance's VPC and subnet, both or neither. |
+| `availabilityZone` | the subnet's, read | The subnet's Availability Zone, which the data volume is made in; only with `subnetId`. Given, the component reads no subnet. |
 | `clients`, `ingressCidrBlocks` | none | `{key, securityGroupId}` groups and IPv4 CIDR blocks admitted on 8123 and 9000, as for `aws:NatsService`. Unset, the group admits nothing. |
 | `instanceType` | `m7g.large` | A Nitro type with at least 8 GiB of memory. |
 | `amiId` | the latest Amazon Linux 2023 | An Amazon Linux 2023 AMI of the type's architecture. |
@@ -5304,8 +5307,8 @@ them but `clients` and `ingressCidrBlocks`.
 ### What it refuses
 
 Before it registers anything, each naming its input: an `image` or `readerImage` not by digest; a
-missing `natsUrls` or `natsSeedSecretArn`; `vpcId` or `subnetId` alone; `natsSecurityGroupId`
-without them; a `clients` key that is not a distinct lowercase key, a client with no group, a
+missing `natsUrls` or `natsSeedSecretArn`; `vpcId` or `subnetId` alone; `natsSecurityGroupId` or
+`availabilityZone` without them; a `clients` key that is not a distinct lowercase key, a client with no group, a
 repeated literal group, and an `ingressCidrBlocks` entry that is not a distinct IPv4 network
 address; an `amiId` that is not an AMI id; a `diskSizeGb` outside 10 to 16384; the role settings
 and tags the Envoy components refuse, and a component name too long for the role; and any value

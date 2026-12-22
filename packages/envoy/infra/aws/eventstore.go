@@ -56,12 +56,14 @@ type EventStoreArgs struct {
 	NatsSecurityGroupId pulumi.StringInput      `pulumi:"natsSecurityGroupId,optional"`
 
 	// The instance's network: vpcId with subnetId names it, subnetId the instance's subnet, whose
-	// zone the data volume is made in; neither, the component makes its own (newNetwork) and runs
-	// in its first private subnet. clients and ingressCidrBlocks are what its group admits on both
-	// of ClickHouse's ports, and nothing else is: Dispatch's task group goes here, or in a Dispatch
-	// peers entry naming the store's group.
+	// zone the data volume is made in, availabilityZone, or read through the provider when it is
+	// unset; neither, the component makes its own (newNetwork) and runs in its first private
+	// subnet. clients and ingressCidrBlocks are what its group admits on both of ClickHouse's
+	// ports, and nothing else is: Dispatch's task group goes here, or in a Dispatch peers entry
+	// naming the store's group.
 	VpcId             pulumi.StringInput `pulumi:"vpcId,optional"`
 	SubnetId          pulumi.StringInput `pulumi:"subnetId,optional"`
+	AvailabilityZone  pulumi.StringInput `pulumi:"availabilityZone,optional"`
 	Clients           []TaskClientArgs   `pulumi:"clients,optional"`
 	IngressCidrBlocks []string           `pulumi:"ingressCidrBlocks,optional"`
 
@@ -150,6 +152,9 @@ func resolveEventStore(name string, args *EventStoreArgs) (eventStoreSettings, e
 	}
 	if args.NatsSecurityGroupId != nil && args.SubnetId == nil {
 		return eventStoreSettings{}, core.InputErrorf("natsSecurityGroupId", "natsSecurityGroupId names a group in your VPC, and without vpcId and subnetId the component makes a VPC of its own, which no rule can reach it from: give vpcId and subnetId")
+	}
+	if args.AvailabilityZone != nil && args.SubnetId == nil {
+		return eventStoreSettings{}, core.InputErrorf("availabilityZone", "availabilityZone is the zone of subnetId, which is not given: the component's own network places its subnet itself")
 	}
 	// The store's group admits only the sources named here, so a store reached only through a
 	// Dispatch peers entry names none: no named network needs one, as a task group's does.
@@ -243,10 +248,21 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 	if err != nil {
 		return nil, err
 	}
+	// The subnet's zone: the one the consumer gives, the zone the component's own network put its
+	// subnet in, or else the named subnet's, read through the provider.
+	var zone pulumi.StringOutput
+	switch {
+	case args.AvailabilityZone != nil:
+		zone = args.AvailabilityZone.ToStringOutput()
+	case network.made != nil:
+		zone = network.made.zones.Index(pulumi.Int(0))
+	default:
+		zone = ec2.LookupSubnetOutput(ctx, ec2.LookupSubnetOutputArgs{Id: subnet}, invoke).AvailabilityZone()
+	}
 	// The store's data, protected and kept in AWS when the component no longer declares it, so no
 	// update, replacement or destroy deletes the event store with it.
 	volume, err := ebs.NewVolume(ctx, name+"-data", &ebs.VolumeArgs{
-		AvailabilityZone: ec2.LookupSubnetOutput(ctx, ec2.LookupSubnetOutputArgs{Id: subnet}, invoke).AvailabilityZone(),
+		AvailabilityZone: zone,
 		Size:             pulumi.Int(s.diskSizeGb),
 		Type:             pulumi.String("gp3"),
 		Encrypted:        pulumi.Bool(true),

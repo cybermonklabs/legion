@@ -21,6 +21,14 @@ func exampleDispatchEventStore() *envoyaws.DispatchEventStoreArgs {
 	}
 }
 
+// eventStoreOf is a's eventStore, the example's when a has none, for a seed row to set one field of.
+func eventStoreOf(a *envoyaws.DispatchArgs) *envoyaws.DispatchEventStoreArgs {
+	if a.EventStore == nil {
+		a.EventStore = exampleDispatchEventStore()
+	}
+	return a.EventStore
+}
+
 // dispatchContainer is Dispatch's own container of its task: its environment and its secrets, each
 // by name.
 func dispatchContainer(t *testing.T, args *envoyaws.DispatchArgs) (env, secrets map[string]string) {

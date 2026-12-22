@@ -40,8 +40,8 @@ const (
 )
 
 // newStoreMocks are newMocks with what the store reads back, its volume's id, its interface's
-// address and its log group's ARN, and the reads it makes through its aws provider: a subnet's zone,
-// an instance type's architectures and the Amazon Linux parameter.
+// address, its log group's ARN and its instance profile's name, and the reads it makes through its
+// aws provider: a subnet's zone, an instance type's architectures and the Amazon Linux parameter.
 func newStoreMocks() *pulumitest.Mocks {
 	m := newMocks()
 	computed := m.Computed
@@ -53,6 +53,8 @@ func newStoreMocks() *pulumitest.Mocks {
 			return "", resource.PropertyMap{"privateIp": resource.NewProperty(storeAddress)}
 		case logGroupType:
 			return "", resource.PropertyMap{"arn": resource.NewProperty("arn:example:" + args.Name)}
+		case "aws:iam/instanceProfile:InstanceProfile":
+			return "", resource.PropertyMap{"name": resource.NewProperty(args.Name + "-autonamed")}
 		}
 		return computed(args)
 	}
@@ -114,7 +116,12 @@ type storeOutput struct {
 // children by name, its outputs by schema name, and the run's error.
 func runStore(t *testing.T, args *envoyaws.EventStoreArgs) (map[string]pulumitest.Registration, map[string]storeOutput, error) {
 	t.Helper()
-	m := newStoreMocks()
+	return runStoreOn(t, newStoreMocks(), args)
+}
+
+// runStoreOn is runStore on the mocks m.
+func runStoreOn(t *testing.T, m *pulumitest.Mocks, args *envoyaws.EventStoreArgs) (map[string]pulumitest.Registration, map[string]storeOutput, error) {
+	t.Helper()
 	outputs := map[string]storeOutput{}
 	err := m.Run(func(ctx *pulumi.Context) error {
 		prov, err := aws.NewProvider(ctx, "example-aws", &aws.ProviderArgs{Region: pulumi.String("example-region-1")})
@@ -234,7 +241,29 @@ func TestEventStoreReplacesItsInstanceAroundTheVolumeAndInterface(t *testing.T) 
 	// IMDSv2 alone, one hop: no container on Docker's bridge takes the instance's credentials.
 	require.Equal(t, map[string]any{"httpEndpoint": "enabled", "httpTokens": "required", "httpPutResponseHopLimit": float64(1)},
 		instance["metadataOptions"])
-	require.Equal(t, "example-store-instance-profile-id", instance["iamInstanceProfile"])
+	require.Equal(t, "example-store-instance-profile-autonamed", instance["iamInstanceProfile"])
+}
+
+// A store whose inputs name its network, its subnet's zone, its AMI and its region reads nothing
+// through its aws provider, so a preview with no AWS credential plans it; its volume is in the
+// zone given.
+func TestEventStoreNamingItsPlacementReadsNothing(t *testing.T) {
+	args := exampleStoreArgs()
+	args.AvailabilityZone = pulumi.String("example-region-1b")
+	args.AmiId = "ami-0fedcba9876543210"
+	m := newStoreMocks()
+	answer := m.CallResult
+	var reads []string
+	m.CallResult = func(a pulumi.MockCallArgs) (resource.PropertyMap, error) {
+		if strings.HasPrefix(a.Token, "aws:") {
+			reads = append(reads, a.Token)
+		}
+		return answer(a)
+	}
+	children, _, err := runStoreOn(t, m, args)
+	require.NoError(t, err)
+	require.Empty(t, reads)
+	require.Equal(t, "example-region-1b", inputsOf(t, children, "example-store-data")["availabilityZone"])
 }
 
 // Without amiId the instance runs the latest Amazon Linux 2023 of its type's architecture and
@@ -360,6 +389,9 @@ func TestEventStoreRefusals(t *testing.T) {
 			a.Clients = append(a.Clients, envoyaws.TaskClientArgs{Key: "dispatch", SecurityGroupId: pulumi.String("example-other-sg")})
 		}},
 		{"ingressCidrBlocks", func(a *envoyaws.EventStoreArgs) { a.IngressCidrBlocks = []string{"192.0.2.1/24"} }},
+		{"availabilityZone", func(a *envoyaws.EventStoreArgs) {
+			a.VpcId, a.SubnetId, a.NatsSecurityGroupId, a.AvailabilityZone = nil, nil, nil, pulumi.String("example-region-1b")
+		}},
 		{"amiId", func(a *envoyaws.EventStoreArgs) { a.AmiId = "ubuntu" }},
 		{"diskSizeGb", func(a *envoyaws.EventStoreArgs) { a.DiskSizeGb = pulumi.IntRef(5) }},
 		{"iamPath", func(a *envoyaws.EventStoreArgs) { a.IamPath = "store" }},
