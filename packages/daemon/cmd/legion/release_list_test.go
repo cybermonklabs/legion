@@ -16,7 +16,7 @@ import (
 
 // The paths release.yaml's LEGION_VERSION_ARGS lists are what the legion and legiond binaries
 // are built from, for each target the release builds
-// (.github/go-release-targets.json's legion and legiond lists, with CGO_ENABLED=0 as
+// (.github/go-release-targets.json's legion list, with CGO_ENABLED=0 as
 // release-build-legion.sh builds): every envoy package either links, and the workspace's go.work
 // (`go env GOWORK`) and go.mod files that decide what those packages compile with. The release finds no
 // commit in the listed paths when one it misses alone changes (release-push.sh version), so no
@@ -58,23 +58,20 @@ func pathReads(path, file string) bool {
 	return path == file || strings.HasSuffix(path, "/") && strings.HasPrefix(file, path)
 }
 
-// legionReleaseTargets is the GOOS/GOARCH pairs the release builds legion for, read from path,
-// .github/go-release-targets.json's legion list, as release-build-legion.sh reads it.
+// legionReleaseTargets reads the GOOS/GOARCH pairs of the archives that ship both binaries.
+// release-build-legion.sh reads the same legion list from .github/go-release-targets.json.
 func legionReleaseTargets(t *testing.T, path string) []string {
 	t.Helper()
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var targets struct{ Legion, Legiond []string }
+	var targets struct{ Legion []string }
 	if err := json.Unmarshal(raw, &targets); err != nil {
 		t.Fatalf("%s: %v", path, err)
 	}
 	if len(targets.Legion) == 0 {
 		t.Fatalf("%s lists no legion target, so this row would compare nothing", path)
-	}
-	if !slices.Equal(targets.Legion, targets.Legiond) {
-		t.Fatalf("%s lists different targets for legion and legiond", path)
 	}
 	for _, target := range targets.Legion {
 		if goos, goarch, ok := strings.Cut(target, "/"); !ok || goos == "" || goarch == "" {

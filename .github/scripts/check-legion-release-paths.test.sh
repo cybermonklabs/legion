@@ -68,7 +68,7 @@ GO
     > "$root/packages/envoy/used/used.go"
   printf 'package deep\n\nfunc Deep() {}\n' > "$root/packages/envoy/deep/deep.go"
   printf 'package unused\n\nfunc Unused() {}\n' > "$root/packages/envoy/unused/unused.go"
-  printf '{\n  "legion": ["linux/amd64", "darwin/arm64"],\n  "legiond": ["linux/amd64", "darwin/arm64"],\n  "envoy": ["amd64"]\n}\n' > "$root/.github/go-release-targets.json"
+  printf '{\n  "legion": ["linux/amd64", "darwin/arm64"],\n  "envoy": ["amd64"]\n}\n' > "$root/.github/go-release-targets.json"
   release "$root" "$covering"
   git init -q -b main "$root"
   echo "$root"

@@ -21,7 +21,7 @@
 # merge order (scripts/daemon-contract-order.sh --stamp), which the step's `env:` carries from the
 # version, plugin_versions and contract_order steps, and $GITHUB_SHA and $GITHUB_WORKSPACE, which
 # the runner sets. It reads the targets and writes out/ and assets/ of the checkout, and stops,
-# building nothing, when the legion targets are invalid or the legiond list differs.
+# building nothing, when the shared archive target list is invalid.
 #
 # The stamp is linked in as api.contractOrder, from which the daemon numbers each entry by its
 # rank, so a released daemon gives each entry the number every older build of main gave it. The
@@ -81,10 +81,6 @@ build() {
   # have none and need none.
   : "${LEGION_CONTRACT_ORDER:?is unset or empty: set it to the stamp scripts/daemon-contract-order.sh --stamp prints for this commit}"
   list=$("$(dirname -- "${BASH_SOURCE[0]}")/release-push.sh" legion-targets)
-  if ! jq -e '.legiond == .legion and (.legiond | type == "array")' .github/go-release-targets.json >/dev/null; then
-    echo "::error::release-build-legion.sh: legiond targets must match the legion targets" >&2
-    exit 1
-  fi
   flags=$(release_ldflags "$GITHUB_SHA" "v$VERSION" "$PI_LEGION_VERSION" "$PI_ENVOY_VERSION" "$LEGION_CONTRACT_ORDER")
   daemon_flags=$(daemon_ldflags "$GITHUB_SHA" "v$VERSION" "$PI_LEGION_VERSION" "$PI_ENVOY_VERSION" "$LEGION_CONTRACT_ORDER")
   mkdir -p out assets

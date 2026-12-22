@@ -200,16 +200,16 @@ func TestLegiondLinksOnlyItsClosure(t *testing.T) {
 		t.Fatal(err)
 	}
 	var targets struct {
-		Legiond []string `json:"legiond"`
+		Legion []string `json:"legion"`
 	}
-	if err := json.Unmarshal(targetFile, &targets); err != nil || len(targets.Legiond) == 0 {
-		t.Fatalf("read legiond release targets: %v, %v", targets.Legiond, err)
+	if err := json.Unmarshal(targetFile, &targets); err != nil || len(targets.Legion) == 0 {
+		t.Fatalf("read release archive targets: %v, %v", targets.Legion, err)
 	}
 	want := strings.Fields(legiondModules)
 	if len(want) == 0 {
 		t.Fatal("no expected daemon modules")
 	}
-	for _, target := range targets.Legiond {
+	for _, target := range targets.Legion {
 		goos, goarch, ok := strings.Cut(target, "/")
 		if !ok || goos == "" || goarch == "" || strings.Contains(goarch, "/") {
 			t.Fatalf("invalid legiond release target %q", target)

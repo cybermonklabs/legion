@@ -33,7 +33,7 @@ package main
 import "example.com/daemon/internal/app"
 func main() { app.Run() }
 GO
-  printf '{\n  "legion": ["linux/amd64", "darwin/arm64"],\n  "legiond": ["linux/amd64", "darwin/arm64"],\n  "envoy": ["amd64"]\n}\n' > "$root/.github/go-release-targets.json"
+  printf '{\n  "legion": ["linux/amd64", "darwin/arm64"],\n  "envoy": ["amd64"]\n}\n' > "$root/.github/go-release-targets.json"
   cat > "$root/scripts/go-third-party-notices.sh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -156,13 +156,6 @@ printf '{\n  "legion": ["linux/amd64", ""],\n  "envoy": ["amd64"]\n}\n' > "$root
 run_build "$root"
 check "exits non-zero" "$([ "$status" -ne 0 ] && echo true || echo false)"
 check "names the target" "$(contains "$out" 'release-push.sh legion-targets: the legion target "" is not <os>/<arch>')"
-check "packs no archive" "$(is "$(find "$root/assets" -type f 2>/dev/null | wc -l)" 0)"
-
-echo "case: the build refuses different legion and legiond targets"
-root=$(fixture build-different-targets)
-printf '{"legion":["linux/amd64","darwin/arm64"],"legiond":["linux/amd64"],"envoy":["amd64"]}\n' > "$root/.github/go-release-targets.json"
-run_build "$root"
-check "exits non-zero and names legiond targets" "$(is "$([ "$status" -ne 0 ] && echo failed)|$(contains "$out" 'legiond.*targets')" 'failed|true')"
 check "packs no archive" "$(is "$(find "$root/assets" -type f 2>/dev/null | wc -l)" 0)"
 
 echo "case: list runs go list over ./cmd/legion in packages/daemon with the target's environment"
