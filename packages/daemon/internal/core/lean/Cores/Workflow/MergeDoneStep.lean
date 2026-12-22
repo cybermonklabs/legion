@@ -8,10 +8,10 @@ import Cores.Workflow.DoneKeptStep
 `merging_done_on_main`: every event of the copy's `step`, from every state whose tasks meet the rows' contract and the
 loader's contract on tasks that merge (`DoneKept.MergeContract`), makes a task that merges verifying or done only where
 its own work is on main (`DoneKept.MergingDoneOnMain`). Each event's output is a stepping the walk (`MergeDoneWalk.lean`)
-reaches from the input (`MainOut`). A taken report reaches its move through `RReach`, which keeps the branch it takes and,
-for a move on, that the report's task stands at a step of its line that is no merge. The settle of the attestations
-moves only a task that waits for its attestation, which no task does at a merge. `run_merging_done_on_main` is 7a(2) at
-each step of every run: a step keeps both contracts (`step_keeps_mergeContract`).
+reaches from the input (`MainOut`). A taken report reaches its move through `RReach`, which keeps the branch it takes and
+that the report's task stands at a step of its line that is no merge. The settle of the attestations moves only a task
+that waits for its attestation, which no task does at a merge. `run_merging_done_on_main` is 7a(2) at each step of
+every run: a step keeps both contracts (`step_keeps_mergeContract`).
 -/
 
 namespace Workflow
@@ -59,7 +59,7 @@ theorem KeepsMain.keepAttestations {a x : Stepping} {ti : Nat} {r : Report} {kep
 attestation at a step of its line. -/
 theorem settleBody_moves (settled : State) (t : Task) (st : Stepping) :
     ∃ y, MergedNeverBack.settleBody settled t st = ForInStep.yield y ∧
-      (y = st ∨ y = rejoinAttester st (taskIndex st.s.tasks t.id).1 ∨
+      (y = st ∨ (∃ c, y = rejoinAttester st (taskIndex st.s.tasks t.id).1 c) ∨
         t.wait = WaitAttestation ∧ (stepAt t t.«at»).2 = true ∧
           ∃ c e w, y = moveOn st (taskIndex st.s.tasks t.id).1 c e w) := by
   unfold MergedNeverBack.settleBody
@@ -67,7 +67,7 @@ theorem settleBody_moves (settled : State) (t : Task) (st : Stepping) :
   repeat' split
   all_goals first
     | exact ⟨_, rfl, Or.inl rfl⟩
-    | exact ⟨_, rfl, Or.inr (Or.inl rfl)⟩
+    | exact ⟨_, rfl, Or.inr (Or.inl ⟨_, rfl⟩)⟩
     | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, ?_, _, _, _, rfl⟩)⟩ <;> simp_all)
 
 /-- One pass of the settle of the attestations: it rejoins tasks, and moves on a task that waits for its attestation,
@@ -113,14 +113,14 @@ theorem KeepsMain.settlePass {a x : Stepping} (h : KeepsMain a x) : KeepsMain a 
       rcases hfr.2 _ hij with e | ⟨-, e⟩ <;> rw [e] <;> exact hat u hu hud'
     obtain ⟨y', hb, hc⟩ := settleBody_moves S.s t y
     refine ⟨y', hb, ?_⟩
-    rcases hc with rfl | rfl | ⟨hwt, hok, c, e, w, rfl⟩
+    rcases hc with rfl | ⟨b, rfl⟩ | ⟨hwt, hok, c, e, w, rfl⟩
     · exact ⟨hy, fun u hu hud =>
         hat u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
-    · exact ⟨KeepsMain.rejoinAttester hy, hother _ (SettleFrame.rejoin_frame y _).1⟩
+    · exact ⟨KeepsMain.rejoinAttester hy, hother _ (SettleFrame.rejoin_frame y _ b).1⟩
     · have hTt : TaskMain a.s (taskIndex S.s.tasks t.id).1 t := by
         have := hF.task (taskIndex S.s.tasks t.id).1
         rwa [hSt] at this
-      have hph : (stepAt t t.«at»).1.phase ≠ Merging := hTt.2.2.2.2.1 hwt
+      have hph : (stepAt t t.«at»).1.phase ≠ Merging := hTt.2.2.2.2.1 (Or.inl hwt)
       have hat' : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).«at» = t.«at» := hat t ht htd
       have hline : (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default).line = t.line := by
         have h1 := (hy.task (taskIndex y.s.tasks t.id).1).1
@@ -192,7 +192,7 @@ theorem mergeContract_of {s : State} {out : State × List Effect} (h : MainOut s
   · obtain ⟨i, hi, rfl⟩ := hline u hu
     exact (hk.task i).2.2.2.1
   · obtain ⟨i, hi, rfl⟩ := hline u hu
-    exact fun hp hw => (hk.task i).2.2.2.2.1 hw hp
+    exact fun hp => ⟨fun hw => (hk.task i).2.2.2.2.1 (Or.inl hw) hp, fun hw => (hk.task i).2.2.2.2.1 (Or.inr hw) hp⟩
 
 /-! ## A taken report: rule 17's writes, then at most one move of its own task, at a step of its line that is no
 merge -/
@@ -202,26 +202,16 @@ def StepMoves (s : State) (r : Report) : Prop :=
   (stepAt (Case.task s r) (Case.task s r).«at»).2 = true ∧
     (stepAt (Case.task s r) (Case.task s r).«at»).1.phase ≠ Merging
 
-/-- `C5Reach.ReachAt`, with what each move needs: the report's task stands at a step of its line that is no merge. Since
-S3 a reviewer's round settles once the completion has cleared the task's round obligation (`clearRound`, INFRA-6532
-spec R7 revised 2026-12-19), and moves the task on only where it stands at its review step (`KeepsMain.settleRound`); a
-report of a stale step that runs again at the merge passes it (`rerunPassed`) or clears the task's reruns and returns it
-(`rerunReturn`); the round ends with the end of its obligation (`endRound`, 4acf7572). -/
+/-- `C5Reach.ReachAt`, with what each move needs: the report's task stands at a step of its line that is no merge. -/
 inductive RReach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | pre {st : Stepping} : C5Reach.Pre s t r st → RReach s t r st
   | moveOn {st : Stepping} (c : Handoff) (n : Notice) (w : StepRecord) : StepMoves s r → C5Reach.Pre s t r st →
       RReach s t r (moveOn st (Case.index s r) c n w)
   | returnWork {st : Stepping} (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) :
       C5Reach.Pre s t r st → RReach s t r (returnWork st (Case.index s r) r.returnTo c reason n w)
-  | settleRound {st : Stepping} (row : Row) (by_ : String) (at' : Core.Time) (c : Handoff) (n : Notice)
-      (w : StepRecord) : C5Reach.Pre s t r st →
-      RReach s t r (settleRound (clearRound st (Case.index s r)) (Case.index s r) row by_ at' c n w)
-  | rerunPassed {st : Stepping} (place : Int64) (w : StepRecord) : C5Reach.Pre s t r st →
-      RReach s t r (rerunPassed st (Case.index s r) place w)
-  | rerunReturn {st : Stepping} (c : Handoff) (reason : String) (n : Notice) (w : StepRecord) :
-      C5Reach.Pre s t r st →
-      RReach s t r (returnWork (clearReruns st (Case.index s r)) (Case.index s r) r.returnTo c reason n w)
-  | endRound {st : Stepping} : RReach s t r st → RReach s t r (endRound st (Case.index s r))
+  | settleRound {st : Stepping} (row : Row) (before : Round) (at' : Core.Time) (c : Handoff) (n : Notice)
+      (w : StepRecord) : StepMoves s r → C5Reach.Pre s t r st →
+      RReach s t r (settleRound st (Case.index s r) row before at' c n w)
   | plain {st : Stepping} (f : Effect) : Quiet f → RReach s t r st → RReach s t r (emit st f).2
   | ite {a b : Stepping} {p : Prop} [Decidable p] : RReach s t r a → RReach s t r b →
       RReach s t r (if p then a else b)
@@ -276,12 +266,8 @@ elab "rreach_step" : tactic => do
     | some ``ite, false => `(tactic| refine rreach_ite (fun _ => ?_) (fun _ => ?_))
     | some ``Prod.snd, _ => plainStep
     | some ``Workflow.moveOn, false => `(tactic| apply RReach.moveOn)
-    | some ``Workflow.returnWork, false =>
-      if (x.getArg! 0).isAppOf ``Workflow.clearReruns then `(tactic| apply RReach.rerunReturn)
-      else `(tactic| apply RReach.returnWork)
+    | some ``Workflow.returnWork, false => `(tactic| apply RReach.returnWork)
     | some ``Workflow.settleRound, false => `(tactic| apply RReach.settleRound)
-    | some ``Workflow.rerunPassed, false => `(tactic| apply RReach.rerunPassed)
-    | some ``Workflow.endRound, false => `(tactic| apply RReach.endRound)
     | _, false => `(tactic| apply RReach.pre)
     | some ``Workflow.tellLateReview, true => `(tactic| apply C5Reach.Pre.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead, true => `(tactic| apply C5Reach.Pre.pullRequest)
@@ -328,7 +314,7 @@ theorem stepMoves_of_two {s : State} {r : Report} {p q : Phase}
   · exact stepMoves_of_one h hp
   · exact stepMoves_of_one h hq
 
-set_option maxHeartbeats 4000000 in
+set_option maxHeartbeats 1000000 in
 /-- A taken report of the task's current run: an `RReach` stepping, settled. -/
 theorem report_rfinishes_current {s : State} {t : Core.Time} {r : Report} (h : Taken s r) (hC : Current s r) :
     RFinishes s t r (report s t r) := by
@@ -345,8 +331,7 @@ theorem report_rfinishes_current {s : State} {t : Core.Time} {r : Report} (h : T
   simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_true, Bool.true_and, Bool.false_and, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk,
-    C5Reach.returnWork_ite]
+    Bool.not_true, Bool.true_and, Bool.false_and, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
   repeat' (first | (intro _) | with_reducible apply rfinishes_ite)
   all_goals first | with_reducible apply rfinishes_settle | with_reducible apply rfinishes_settle'
   all_goals repeat' rreach_step
@@ -354,8 +339,6 @@ theorem report_rfinishes_current {s : State} {t : Core.Time} {r : Report} (h : T
     | (apply C5Reach.Pre.base'; rfl)
     | exact stepMoves_of_one ‹_› (by decide)
     | exact stepMoves_of_two ‹_› (by decide) (by decide)
-    | exact stepMoves_of_one (stand_of_phase ‹_› ‹_›) (by decide)
-    | exact stepMoves_of_two (stands_of_phase ‹_› ‹_›) (by decide) (by decide)
 
 set_option maxHeartbeats 1000000 in
 /-- A taken report that is not of the task's current run: rule 17's writes alone, settled. -/
@@ -440,16 +423,9 @@ theorem rreach_main {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hc
   | returnWork c reason n w hp =>
     have hk := pre_main hc hm hp
     exact KeepsMain.returnWork hk (by rw [hk.2.2.1]; exact hlt)
-  | settleRound row by_ at' c n w hp =>
-    have hk := pre_main hc hm hp
-    exact KeepsMain.settleRound (KeepsMain.clearRound hk)
-      (by simp only [Workflow.clearRound, putTask, List.length_set]; rw [hk.2.2.1]; exact hlt)
-  | rerunPassed place w hp => exact KeepsMain.rerunPassed (pre_main hc hm hp)
-  | rerunReturn c reason n w hp =>
-    have hk := pre_main hc hm hp
-    exact KeepsMain.returnWork (KeepsMain.clearReruns hk)
-      (by simp only [Workflow.clearReruns, putTask, List.length_set]; rw [hk.2.2.1]; exact hlt)
-  | endRound _ ih => exact KeepsMain.endRound ih
+  | settleRound row before at' c n w hmv hp =>
+    obtain ⟨hok, hph⟩ := move_facts hmv hp
+    exact KeepsMain.settleRound (pre_main hc hm hp) hok hph
   | plain f _ _ ih =>
     rw [emit_eq]
     exact KeepsMain.mk ih rfl
@@ -473,7 +449,7 @@ theorem mainOut_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contr
     MainOut s (report s t r) := by
   have hk : KeepsMain { s, effects := [], «at» := t } { s, effects := [], «at» := t } :=
     KeepsMain.refl_of (X := { s, effects := [], «at» := t }) hc hm
-  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact mainOut_refuse hk
   · rw [report_noRun h]
     obtain ⟨code, w, h1⟩ :=
@@ -486,6 +462,7 @@ theorem mainOut_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contr
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h; rw [hw]; exact mainOut_refuse hk
   · obtain ⟨w, hw⟩ := report_behind (t := t) h; rw [hw]
     exact mainOut_refuse (kmn_ite (kmn_ite (KeepsMain.emit hk) (KeepsMain.owe hk)) hk)
+  · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h; rw [hw]; exact mainOut_refuse hk
   · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]; exact mainOut_refuseSpent hk
     · rw [hw]; exact mainOut_refuse hk
@@ -495,30 +472,24 @@ theorem mainOut_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contr
       (rreach_main hc hm (C5Frames.taskIndex_found (OfTask.bools h.1.1.1).2.1).1 hR))
 
 /-- What a move of the task an own pull request's event names reads: it stands at its implementation step. -/
-theorem impl_facts {T : Task} (h : ¬(standing T != Implementing) = true) :
+theorem impl_facts {T : Task} {b : Bool} (h : ¬(!b || standing T != Implementing) = true) :
     (stepAt T T.«at»).2 = true ∧ (stepAt T T.«at»).1.phase ≠ Merging := by
-  have e : standing T = Implementing := by simpa using h
+  have e : standing T = Implementing := by
+    simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Decidable.not_not] at h
+    exact h.2
   refine ⟨MergedNeverBack.stepAt_ok_of_standing e (by decide) (by decide) (by decide) (by decide) (by decide), ?_⟩
   rw [phase_of_standing e (by unfold StepPhaseOf; decide)]
   decide
 
-/-- The implementing gate's own event: the task's own pull request takes the place of the state's (`gatePull`); off
-implementing the merger is told (`tellMerger`, which writes no task); at implementing the implementer's record moves
-the task it names on, which stands at its implementation step, or ends its hold (`endHold`, `applyOnMain`). -/
 theorem mainOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s)
     (hm : MergeContract s) : MainOut s (pullRequestEvent s t p) := by
   have ha : KeepsMain { s, effects := [], «at» := t }
-      { s := { s with pullRequest := gatePull s.pullRequest p }, effects := [], «at» := t } :=
+      { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := t } :=
     KeepsMain.mk (KeepsMain.refl_of (X := { s, effects := [], «at» := t }) hc hm) rfl
   unfold pullRequestEvent
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
     Id.run_bind]
-  -- `split` on the expanded event exceeds `simp`'s steps with the stepping written out; name it first.
-  generalize hst : ({ s := { s with pullRequest := gatePull s.pullRequest p }, effects := [], «at» := t } :
-    Stepping) = st0
   repeat' split
-  all_goals subst hst
-  all_goals (try dsimp only)
   all_goals first
     | exact mainOut_same hc hm []
     | exact ⟨_, rfl, ha⟩
@@ -529,63 +500,6 @@ theorem mainOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
     | exact (impl_facts ‹_›).2
     | exact (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by simp_all)).1
 
-/-- S3's widened `pull_request` event: nothing at a fact only the round reads where no round stands or is held
-(`roundOnly`); at implementing the gate's own event; elsewhere the review event or the change, then the round after it,
-which skips a passed task on main (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
-theorem mainOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s)
-    (hm : MergeContract s) : MainOut s (roundEvent s t p) := by
-  have hk : KeepsMain { s, effects := [], «at» := t } { s, effects := [], «at» := t } :=
-    KeepsMain.refl_of (X := { s, effects := [], «at» := t }) hc hm
-  unfold roundEvent
-  rcases hT : taskIndex s.tasks p.task with ⟨ti, found⟩
-  have hfound : found = true → ti < s.tasks.length := fun hf => by
-    have := (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by rw [hT]; exact hf)).1
-    rwa [hT] at this
-  simp only [Id.run_pure, Id.run_bind]
-  cases found
-  · simp only [Bool.not_false, ↓reduceIte]
-    exact mainOut_same hc hm []
-  have hti := hfound rfl
-  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-  split
-  · exact mainOut_same hc hm []
-  split
-  · exact mainOut_pullRequestEvent s t p hc hm
-  have hE : ∀ X : Stepping, KeepsMain { s, effects := [], «at» := t } X → ∀ by_ : String,
-      KeepsMain { s, effects := [], «at» := t }
-        (if (onMain (s.tasks.getD ti default) && stepsPassed (s.tasks.getD ti default)) = true then X
-         else roundAfter X ti by_) := by
-    intro X hX by_
-    split
-    · exact hX
-    · exact KeepsMain.roundAfter hX (by rw [hX.2.2.1]; exact hti)
-  refine mainOut_of (t := t) (hE _ ?_ _)
-  split
-  · exact KeepsMain.reviewOn hk hti
-  · exact KeepsMain.changeOn hk
-
-/-- Go's `Step` at a `pull_request` event: the implementing gate's own event, or the widened one (S3). -/
-theorem mainOut_pullRequestStep (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s)
-    (hm : MergeContract s) : MainOut s (pullRequestStep s t p) := by
-  unfold pullRequestStep
-  split
-  · exact mainOut_pullRequestEvent _ _ _ hc hm
-  · exact mainOut_roundEvent _ _ _ hc hm
-
-set_option maxHeartbeats 1000000 in
-/-- One start pass keeps the walk: the old start loop of `agentAvailable`, pass by pass. -/
-theorem _root_.Workflow.KeepsMain.startPass {a x : Stepping} {g : Int64} {p : Option WorkPoint}
-    (h : KeepsMain a x) : KeepsMain a (startPass x g p) := by
-  unfold Workflow.startPass
-  simp only [Id.run_bind, id_bind, id_pure, id_run]
-  repeat' kmn_step
-
-/-- The start passes (`startPasses`, LEGION 2026-12-19 11:23:24Z) keep the walk; `kmn_step` takes them by this lemma. -/
-theorem _root_.Workflow.KeepsMain.startPasses {a x : Stepping} {g : Int64} {p : Option WorkPoint} {n : Nat}
-    (h : KeepsMain a x) : KeepsMain a (startPasses g p n x) :=
-  StartPasses.startPasses_induct (P := KeepsMain a) g p (fun _ hy => KeepsMain.startPass hy) n x h
-
-set_option maxHeartbeats 1000000 in
 theorem mainOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint)
     (hc : Rows.Contract s) (hm : MergeContract s) : MainOut s (agentAvailable s at_ g point) := by
   unfold agentAvailable
@@ -629,7 +543,7 @@ theorem step_mainOut (s : State) (e : Event) (hc : Rows.Contract s) (hm : MergeC
     exact mainOut_of (KeepsMain.closeOwed (hk 0))
   by_cases h3 : (e.kind == EventPullRequest) = true
   · simp only [h1, h2, h3, Bool.false_eq_true, ↓reduceIte]
-    exact mainOut_pullRequestStep _ _ _ hc hm
+    exact mainOut_pullRequestEvent _ _ _ hc hm
   by_cases h4 : (e.kind == EventAgentAvailable) = true
   · simp only [h1, h2, h3, h4, Bool.false_eq_true, ↓reduceIte]
     exact mainOut_agentAvailable _ _ _ _ hc hm
@@ -639,9 +553,9 @@ theorem step_mainOut (s : State) (e : Event) (hc : Rows.Contract s) (hm : MergeC
   by_cases h8 : (e.kind == EventSettle) = true
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
-    exact mainOut_of (KeepsMain.returnLacking (Rows.oweCarriedReruns_induct _ (KeepsMain.joinCarried
-      (KeepsMain.releaseHeldRetro (KeepsMain.endOverRuns (KeepsMain.settleAttestations (hk e.«at»)))))
-      (fun _ _ _ hx => KeepsMain.oweRerun hx)))
+    exact mainOut_of (KeepsMain.returnLacking (KeepsMain.joinCarried
+      (KeepsMain.releaseHeldRetro (KeepsMain.endOverRuns (KeepsMain.settleAttestations
+        (KeepsMain.releaseVerifying (hk e.«at»)))))))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart

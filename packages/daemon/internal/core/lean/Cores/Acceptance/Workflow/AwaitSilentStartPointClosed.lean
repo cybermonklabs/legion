@@ -1,5 +1,4 @@
 import Cores.Workflow.C5Points
-import Cores.Workflow.LegacyWaits
 
 /-!
 # W-D6 (the acceptance worker's review, `infra-6532/accept-core` e1dda6a7): a held start's work point that does nothing
@@ -11,15 +10,14 @@ limits what a start's work point may close, and `start_point` was a theorem of `
 
 CLOSED: `StartPointRule` (`C5Points.lean`) states `start_point` over a step function and refuses `silentPoint`
 (`refutes`): in `C5Witness.freed` task `a`'s held start (episode 1) is ready and named by its work point, so the
-first pass must close it (`startPass_spec`), the passes keep that `close` (`startPasses_first`), and `silentPoint` emits
-nothing. `case_facts` is the worker's control: the copy closes the
+starting pass must close it, and `silentPoint` emits nothing. `case_facts` is the worker's control: the copy closes the
 start, owes `a`'s implementer and opens its wait. `fires` is the mutation's control: at that work point `silentPoint`
 answers otherwise than the copy.
 -/
 
 namespace AccWf.AwaitSilentStartPointClosed
 
-open Workflow LegacyWaits
+open Workflow
 
 def IsStartPoint (e : Event) : Prop := e.kind = EventWorkPoint ∧ e.point.kind = "start"
 
@@ -46,37 +44,29 @@ theorem fires :
   rw [at_point ⟨rfl, rfl⟩]
   exact ⟨rfl, fun h => absurd (congrArg (·.2.length) h) (by decide +kernel)⟩
 
-/-- CLOSED: the first pass must start the ready start the point names, and so emit its `close`, which the passes keep;
-`silentPoint` emits nothing. -/
+/-- CLOSED: the starting pass must start the ready start the point names, and so emit its `close`; `silentPoint`
+emits nothing. -/
 theorem refutes : ¬ StartPointRule silentPoint := by
   intro h
   have hsp : IsStartPoint C5Witness.startPoint := ⟨rfl, rfl⟩
   have h2 := (h C5Witness.freed C5Witness.startPoint rfl rfl).2 (by decide +kernel)
-  rw [at_point hsp] at h2
-  have hpass := startPass_spec { s := C5Witness.freed, effects := [], «at» := C5Witness.startPoint.«at» }
-    C5Witness.freed.generation (some C5Witness.startPoint.point) rfl
-  have hl : ({ s := C5Witness.freed, effects := [], «at» := C5Witness.startPoint.«at» } : Stepping).s.agentWaiters.length
-      = 1 := by decide +kernel
-  rw [hl] at hpass
-  unfold StartPass at hpass
+  have hl : C5Witness.freed.agentWaiters.length = 1 := by decide +kernel
+  rw [hl, at_point hsp] at h2
+  unfold StartPass at h2
   have hready : StartReady C5Witness.freed 0 := by decide +kernel
   have hnames : Names (some C5Witness.startPoint.point) C5Witness.freed 0 := by
     intro p hp
     cases hp
     exact ⟨by decide +kernel, by decide +kernel⟩
-  obtain ⟨s', effs, hF, hP⟩ := hpass.1 ⟨hready, hnames⟩
-  obtain ⟨rest, he⟩ := startFrom_effects hF
-  have hc : startedClose { s := C5Witness.freed, effects := [], «at» := C5Witness.startPoint.«at» } 0 ∈
-      (startPass { s := C5Witness.freed, effects := [], «at» := C5Witness.startPoint.«at» } C5Witness.freed.generation
-        (some C5Witness.startPoint.point)).effects :=
-    startPass_keeps _ _ _ _ hP _ (by show _ ∈ effs; rw [he]; simp)
-  have hk := startPasses_first C5Witness.freed.agentWaiters.length _ rfl hc
-  have h3 : (startPasses C5Witness.freed.generation (some C5Witness.startPoint.point)
-      (C5Witness.freed.agentWaiters.length + 1)
-      { s := C5Witness.freed, effects := [], «at» := C5Witness.startPoint.«at» }).effects = [] :=
-    (congrArg Prod.snd h2).symm
-  rw [h3] at hk
-  exact absurd hk (List.not_mem_nil)
+  obtain ⟨s', effs, hF, hP⟩ := h2.1 ⟨hready, hnames⟩
+  unfold StartPass at hP
+  have he := congrArg Stepping.effects hP
+  dsimp only at he
+  unfold StartFrom at hF
+  dsimp only at hF
+  have hout := (hF.2.2.2 (by decide +kernel) (by decide +kernel) (by decide +kernel)).2
+  rw [← he] at hout
+  simp at hout
 
 /-! ## The axioms check -/
 

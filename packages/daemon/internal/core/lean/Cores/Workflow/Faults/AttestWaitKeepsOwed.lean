@@ -70,9 +70,7 @@ def prState : State := { (default : State) with
   runningAgents := [{ occA with place := 1, claimAgent := "i" }, occZ],
   lastEffect := 1 }
 
-/-- The implementation's own pull request: `prState` holds it (`prOpen`'s Repo and Number), so the core derives Own
-(`State.ownsPullRequest`, INFRA-6532's slice S1). -/
-def prEvent : PullRequestEvent := { (default : PullRequestEvent) with task := "a", pullRequest := prOpen }
+def prEvent : PullRequestEvent := { (default : PullRequestEvent) with task := "a", pullRequest := prOpen, own := true }
 
 /-! ## The copy after the decision keeps the invariant on the same runs -/
 
@@ -180,22 +178,16 @@ def moveOnOld (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (w
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
 
-/-- The copy's `pullRequestEvent` with `moveOnOld`: the pull request the gate keeps (`gatePull`), the merger told off
-implementing (`tellMerger`), a passed task on main moved by nothing. -/
+/-- The copy's `pullRequestEvent` with `moveOnOld`. -/
 def pullRequestOld (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
-  if !s.ownsPullRequest p.pullRequest then
+  if !p.own then
     return (s, [])
   let mut st : Stepping := { s, effects := [], «at» }
-  st := { st with s.pullRequest := gatePull s.pullRequest p }
+  st := { st with s.pullRequest := p.pullRequest }
   let (ti, found) := taskIndex s.tasks p.task
-  if !found then
+  if !found || standing (s.tasks.getD ti default) != Implementing then
     return (st.s, [])
-  if standing (s.tasks.getD ti default) != Implementing then
-    st := tellMerger st ti
-    return (st.s, st.effects)
   let t := s.tasks.getD ti default
-  if onMain t && stepsPassed t then
-    return (st.s, [])
   let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
   if row.commit == "" && row.record == "" then
     return (st.s, [])

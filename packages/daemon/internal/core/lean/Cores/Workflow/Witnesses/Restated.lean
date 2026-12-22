@@ -31,7 +31,7 @@ def holdStepping : Stepping := { s := holdState, effects := [], «at» := 0 }
 /-- The retro hold's reset applies only when no hold applies: a hold that still applies keeps its told
 record, withdraws nothing, and only tells. -/
 theorem live_hold_keeps_record_and_obligations :
-    let out := holdsStart holdStepping holdTask false default "" { (default : Notice) with kind := "phase-finished" }
+    let out := holdsStart holdStepping holdTask false default { (default : Notice) with kind := "phase-finished" }
     out.1 = true ∧
     (out.2.s.tasks.getD 0 default).retroHeldTold = ["SIGNOFF_CHILD_OPEN"] ∧
     out.2.s.owed = holdState.owed ∧ out.2.effects.map (·.kind) = [EffectNotice] := by

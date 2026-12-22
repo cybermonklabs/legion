@@ -120,11 +120,7 @@ structure StuckTold where
   hold : String
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.ReviewDecision` (`review.go`). The fields after `told` are S3's (INFRA-6532): the core writes a decision
-from the review event that gave it (LEGION's Q5, dispatch://INFRA-3570/comment/c09f8419-5c62-4204-981c-4a1ccdb21606),
-so it names that review (`review`), the entry of the review run it was given in (`entry`) and the base it was given on
-(`base`). `stuck` is the told mark of every stuck cause but the merge state's, one `<cause>@<head>` word each (N2,
-INFRA-3570 spec v109, R27: "Legion tells the owner once for each head and cause"). -/
+/-- `workflow.ReviewDecision` (`review.go`). -/
 structure ReviewDecision where
   state : String
   head : String
@@ -135,27 +131,8 @@ structure ReviewDecision where
   toldHead : String
   toldState : String
   told : List StuckTold
-  review : Int64 := 0
-  entry : Int64 := 0
-  base : String := ""
-  stuck : List String := []
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.Approval` (INFRA-3570 spec v117, R13 and design row 13; the owner's answer to D7, INFRA-3570 ask
-cb294037): the approval of a task's own pull request is yes or no, and the merger reads it when it merges a head (the
-owner's words, dispatch://SAMI-1/comment/11a4fb20-53fd-433c-856e-88cbb0fd5e16: "Just approval boolean, true false"). A
-review that approves the head of the task's pull request sets it to yes; each reset event (`resetBy`) sets it to no when
-the event happens. It stores no commit and no approver: Legion reads no earlier approval to decide whether an approval
-counts, and no reset reads who approved. -/
-structure Approval where
-  yes : Bool
-  deriving DecidableEq, Repr, Inhabited
-
-/-- `workflow.PullRequest`. The fields after `decision` are S3's: the base branch (A5(b)), the newest deciding review
-the round consumed, by GitHub's order (`seenAt`, then `seenId`; INFRA-3570 spec v109, R27: "Of two reviews that decide
-one run, the later one decides"), the own pull request's approval (`Approval`), and since spec v117 why the approval
-last reset and the merger's mark (R13). The last, `commentReviews`, is main's (#9843), after S3's as Go's
-`workflow.PullRequest` holds it. -/
 structure PullRequest where
   state : String
   head : String
@@ -182,20 +159,8 @@ structure PullRequest where
   conflictRead : String
   conflictingHead : String
   decision : ReviewDecision
-  base : String := ""
-  seenAt : Core.Time := 0
-  seenId : Int64 := 0
-  approval : Approval := default
-  /-- Why the approval last reset (`resetBy`): told to the merger and to each stale step that runs again. -/
-  resetWhy : String := ""
-  /-- The merger's mark, `<status>@<head>` (A8): the merger is told once for each head and status. -/
-  mergerTold : String := ""
-  /-- The project's `review_on_github: comment` (Go `PullRequest.CommentReviews`, `core/workflow/types.go` at
-  CoreDeletions-2's 3b21d9cd; the engine's `Config.CommentReviews`), which the loader gives every pull request: no review
-  of the review App decides its round, the reviewer's own included, so the reviewer's verdict at its completion decides
-  it (#9843's rule, moved from the engine's `DecidesRound` and `RefusesRound` into the core), and a round stuck on it
-  names that verdict as what ends it. The codec reads it after `mergerTold`, mark `+31`, in the order of S3's Go
-  `leancopy/codec.go` at 44f01db7. -/
+  /-- `workflow.PullRequest.CommentReviews`: the project's `review_on_github: comment`, which the loader gives every pull
+  request, so a round stuck on it names the reviewer's verdict at its completion as what ends it. -/
   commentReviews : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
@@ -266,14 +231,6 @@ structure Task where
   "a task whose work is already on main does not return: it merged by itself, or a person merged it outside Legion's
   merge"). The one fact `onMain` reads beside the task's own pull request. -/
   passedHeadOnMain : Bool := false
-  /-- S3: the places of the task's steps whose pass went stale with its approval, in line order, each to run again in
-  place while the task stands at its merge (INFRA-3570 R13; R24: "in order, so that no step starts before the steps
-  before it passed again"; LEGION's Q2, Q3, Q9 and points 1-4 of 2026-12-17 23:31Z). The first runs. -/
-  reruns : List Int64 := []
-  /-- The episode of the task's open round obligation, as the core asked it (`openRound`: the round effect's id); 0
-  where none is open (INFRA-6532 spec R7, revised 2026-12-19: the round's obligation is open only while the round runs
-  unanswered). -/
-  round : Int64 := 0
   /-- The inputs the read of the task's own head compared, in key order, where the loader can name them
   (`readComparedKnown`). The engine writes beside a read's answer the key `read:<task>`, the digest of the inputs that
   read compared (`record.StoredPlan.ReadInputs`: the join's inputs and the heads at which its inputs were attested,
@@ -305,9 +262,6 @@ structure Run where
   phase : Phase
   reviewType : Bool
   beforeWait : Bool
-  /-- S3: when the run's entry was raised, runner time; 0 where the record holds none. A person's review submitted
-  more than ten seconds before it is of an earlier run (INFRA-3570 spec v109, R27, "A review of an earlier run"). -/
-  raisedAt : Core.Time := 0
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.ReviewRead` (`review.go`). -/
@@ -428,10 +382,7 @@ structure AgentWaitIdentity where
   claimAgent : String
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.OpenRun` (`settle.go`). `retroOpen` marks a run beside the merge, which no settle ends while its task
-waits at its merge: the retro's, and since S3 the run of a step whose pass went stale there and that runs again in place
-(LEGION, 2026-12-17 23:31Z, point 1: "a rerun at the merge is marked beside the merge, like the retro"). The loader
-sets it. -/
+/-- `workflow.OpenRun` (`settle.go`). -/
 structure OpenRun where
   generation : Int64
   task : String
@@ -510,8 +461,7 @@ structure StartPlace where
   role : String := ""
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.AttestationRead` (`attest.go`). `entry` is the entry of the run the completion is of, as the route read
-it, not the entry the claim serves (`Report.entry`; Go cf729ac2, INFRA-9239). -/
+/-- `workflow.AttestationRead` (`attest.go`). -/
 structure AttestationRead where
   task : String
   position : Int64
@@ -560,42 +510,11 @@ structure WorkPoint where
   episode : Int64
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.Review` (S3): one review event of a pull request, as the engine decodes it and decides nothing of it
-(LEGION's Q5): the pull request, GitHub's review id, its state (`approved`, `changes_requested`, `commented` or
-`dismissed`), the head it was given at (the head the daemon posted it at for the review App, GitHub's `commit_id` for a
-person), the base, its author, whether that author has write access, whether the review App wrote it, the claim and
-entry the daemon's submission record names (none for a person's), GitHub's submission time and its body. -/
-structure Review where
-  repo : String
-  number : Int64
-  id : Int64
-  state : String
-  head : String
-  base : String
-  author : String
-  canWrite : Bool
-  byApp : Bool
-  claim : String
-  entry : Int64
-  submitted : Core.Time
-  body : String
-  deriving DecidableEq, Repr, Inhabited
-
-/-- `workflow.PullRequestEvent`: an opened, a reopen, a synchronize, a merge or a close of a pull request. Whether the
-pull request is the task's own is the core's judgement, from `State.PullRequest` (`State.ownsPullRequest`, `Held.lean`;
-Go's `State.OwnsPullRequest`). S3 widens it to "a pull request of task T changed as the round
-reads it": `cause` names the fact ("" for the implementing gate's own event, as before; `review` carries `review`; any
-other word is a change of the pull request the event carries, which names the notice it causes). `newWork` (INFRA-3570
-spec v117, R13; the owner's answer to D7): the head the event carries holds a new commit that is no merge of main (a
-rebase and a force-push with new commits are such commits); a merge commit with main among its parents is a merge of
-main, extra edits included, and the engine reads which from the commits' parents, with no comparison. -/
 structure PullRequestEvent where
   task : String
   pullRequest : PullRequest
+  own : Bool
   tells : Bool
-  cause : String := ""
-  review : Review := default
-  newWork : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 structure Event where
@@ -677,11 +596,8 @@ def EffectTakeMerge : EffectKind := "take_merge"
 def EffectTellCloseHolds : EffectKind := "tell_close_holds"
 def EffectAwaitAgent : EffectKind := "await_agent"
 /-- LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570): a reviewer's completion whose review round answers
-nothing, its task running at its review and owed to no one. The composed route opens the round obligation on it (LEGION
-2026-12-19 07:21:25Z; `Daemon.coreEffect`): kind `round`, subject `roundSubject`, episode the effect's id (the task's
-`round`), the start limit, owed by the issue's owner (its architect), whom the table tells at its points; it closes it
-`answered` at the reviewer's next report the route takes, and ends it at the core's round moot. The effect passes on
-to no one: its words to the reviewer are sent by nothing. -/
+nothing, its task running at its review and owed to no one; the composed route opens an obligation to tell the reviewer,
+the architect told at its deadline. -/
 def EffectRound : EffectKind := "round"
 
 structure PullRequestKey where

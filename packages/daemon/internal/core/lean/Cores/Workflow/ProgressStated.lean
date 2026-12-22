@@ -47,54 +47,14 @@ namespace Progress
 /-- The loader's contract the statement reads: every part of `Contract` (`Progress.lean`) but `OwesApart`. Its part
 `NoMergeWaits` (no held start is a merge's) the loader keeps because the core's wait is the one writer of a wait for an
 agent and never waits at a merge (`Progress.lean`'s `NoMergeWaits` cites the Go); every core event keeps it
-(`ProgressEntry.waitAgent_keeps`). Its part `RerunPlaces` (every place a task still has to run again is a step that is
-no merge) is the loader premise 'loaded reruns are non-merge steps' (LEGION's yes, 2026-12-20 18:32Z; `Progress.lean`'s
-`RerunPlaces` cites the Go and its test); every core event keeps it. Five more loader premises stand beside it, each
-named, and every core event keeps each part they load (`Progress.lean` cites the Go that keeps it):
-- 'loaded owes are fresh' (`OwesFresh`): every start owed is owed at an entry not below that of any run of its task,
-  place and role of an entry above 0. S3's Go loads the owes from the obligation table and the runs from the run rows
-  that the core's own owe and run write together (`enterReady`, Go `core/workflow/step.go:463, 472-477` at S3's head
-  c4ff4dda). LEGION's yes 2026-12-21 01:41Z; Go test by CoreDeletions-2 (S3's Go).
-- 'one held start per task loads' (`WaitsOnePerTask`): no two held starts of the issue's generation are of one task. S3's
-  Go loads the held starts from the waits its own `waitAgent` writes, each after the task's earlier waits are withdrawn
-  (`core/workflow/agent_wait.go:126-139` at c4ff4dda). LEGION's yes 2026-12-21 01:41Z; Go test by CoreDeletions-2 (S3's
-  Go).
-- 'loaded reruns stand at the merge' (`RerunsAtMerge`): a task with a stale step still to run again stands at its merge.
-  S3's Go loads a task's reruns and its standing from the same plan row (`corerun/workflowcore/load.go:297-299` at
-  c4ff4dda), and the core joins reruns only to a task standing at its merge (`core/workflow/approval.go:311, 395`).
-  LEGION's yes 2026-12-21 02:06Z; Go test by CoreDeletions-2.
-- 'a loaded passed task merges nothing' (`PassedMergesNothing`, stated as `DoneKept.MergeContract`'s `notPassed`, the
-  same invariant at load: `passedMergesNothing_of_mergeContract`): a task that merges is not passed. The core passes
-  only a task that merges nothing (`doneState`, Go `core/workflow/attest.go:777-782` at c4ff4dda), and a plan version
-  that would give the merge to a passed task is refused (`mergeMovedToPassed`, `workflow/plan_given.go:438-450` on
-  main). LEGION's yes 2026-12-21 04:46Z; backed by `TestAVersionThatGivesTheMergeToAPassedTaskIsRefused`
-  (`workflow/plan_merge_passed_test.go:25`; red daemon-go-2fkn8 with `mergeMovedToPassed` removed, green
-  daemon-go-zkcdb) and `TestAMergingTaskPastItsLastPlaceIsDoneNotPassed` (`core/workflow/done_state_test.go` at
-  20f9ea3c; red daemon-go-6r7xq with `doneState`'s `!Merges` removed, green daemon-go-zkcdb).
-- 'a reviewing step is the reviewer's' (`ReviewingIsReviewer`): every step of a line whose phase is reviewing is the
-  reviewer's. S3's Go loads a line's phases from the plan (`record.Line`, `corerun/workflowcore/line.go:39`;
-  `record/plan.go:761-763`; `plan.Line`, `plan/plan.go:664-673`), which gives each step the phase `plan.RunsAs` of its
-  role, reviewing for the `reviewer` role alone (`plan/plan.go:517-521, 561-569`), and the step's role from the same
-  plan step (`PlaceRoleAt`, `record/plan.go:863-868`, through `lineSteps`, `line.go:160-181`). No core event writes a
-  line. DELETE's yes for INFRA-3570's owner, 2026-12-21; Go test `TestLoadedReviewingStepBelongsToReviewer`
-  (S3Owner2: the plant failed only its reviewer subtest; the tester control passed). -/
+(`ProgressEntry.waitAgent_keeps`). -/
 def ContractL (s : State) : Prop :=
-  Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧
-    (OneMerge s ∧ RerunPlaces s ∧ OwesFresh s ∧ WaitsOnePerTask s ∧ RerunsAtMerge s ∧ PassedMergesNothing s ∧
-      ReviewingIsReviewer s) ∧
+  Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
     (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
 
-/-- The loader premise 'a loaded passed task merges nothing' is `DoneKept.MergeContract`'s `notPassed`. -/
-theorem passedMergesNothing_of_mergeContract {s : State} (h : DoneKept.MergeContract s) : PassedMergesNothing s :=
-  h.notPassed
-
 /-- The state the statement starts from: the loader's contract; where no hold stands, the running steps; and where no
-hold and no PR-9 state (`Writes.ReadmitStalls`) stands, every task's history. The running steps carry the loader
-premise 'a waiting task's running rerun is listed' (`Occupants`' join case, S3's A2, Main's yes of 2026-12-21): for a
-task waiting at its merge for its join whose first stale step runs again in place, the loader lists that rerun's agent
-at the rerun's place (Go `corerun/workflowcore/load.go:136-165` at c0164aad; S3's A2 test, red ca6501ca, green at
-c0164aad's head); `Faults/WaitingRerunUnlisted` is the loader without it. -/
+hold and no PR-9 state (`Writes.ReadmitStalls`) stands, every task's history. -/
 def InvL (s : State) : Prop :=
   ContractL s ∧ (NoHolds s → Occupants s ∧ (¬ Writes.ReadmitStalls s → Ledger [] s))
 
@@ -274,6 +234,44 @@ theorem planCarriedOut_iff (stepFn : State → Event → State × List Effect) :
     PlanCarriedOut stepFn ↔ DoneKept.StepKeepsTasks stepFn ∧ DoneKept.RunKeepsTasks stepFn ∧
       FactKeepsProgress stepFn ∧ RunKeepsProgress stepFn := Iff.rfl
 
+/-! ## The loader's contract on the plan's sinks (`OneSink`, `Progress.lean`): its controls -/
+
+/-- A step at `phase` of `role`. -/
+def sinkStep (phase role : String) : LineStep := { (default : LineStep) with phase, role }
+
+/-- Two tasks no task needs, as rows of two tasks with every stored needs array empty give them: `a` runs at its
+implementing step, so the issue's merge is still ahead, and `b` is done. The load refuses such a state
+(`TestTheLoaderRefusesAPlanOfTwoSinks`, `corerun/workflowcore/merge_contract_test.go`). -/
+def twoSinksBeforeMerge : State := { (default : State) with
+  tasks := [
+    { (default : Task) with id := "a", «at» := 1, state := TaskRunning, line := [sinkStep Implementing Implementer] },
+    { (default : Task) with id := "b", «at» := 1, state := TaskDone, line := [sinkStep Implementing Implementer] }] }
+
+/-- The same plan with `b` needing `a`, unstarted (a waiting task loads running at place 0): `b` alone is a sink. -/
+def oneSinkBeforeMerge : State := { (default : State) with
+  tasks := [
+    { (default : Task) with id := "a", «at» := 1, state := TaskRunning, line := [sinkStep Implementing Implementer] },
+    { (default : Task) with
+      id := "b", needs := ["a"], state := TaskRunning, line := [sinkStep Implementing Implementer] }] }
+
+/-- Two tasks no task needs with the merge under way: `a` done and `b` at its merge, the place its line ends with. The
+load gives it (the case "two merging tasks at the merge" of `TestTheLoaderKeepsTheMergeContract`). -/
+def twoSinksAtMerge : State := { (default : State) with
+  tasks := [
+    { (default : Task) with id := "a", «at» := 1, state := TaskDone, line := [sinkStep Implementing Implementer] },
+    { (default : Task) with
+      id := "b", «at» := 3, state := TaskRunning,
+      line := [sinkStep Implementing Implementer, sinkStep Retro Implementer, sinkStep Merging Merger] }] }
+
+/-- `OneSink` fails of a plan of two sinks whose merge is still ahead: the contract is not vacuous. -/
+theorem oneSink_refutes_two_sinks : ¬ OneSink twoSinksBeforeMerge := by decide
+
+/-- `OneSink` holds of a plan of one sink whose merge is still ahead. -/
+theorem oneSink_one_sink : OneSink oneSinkBeforeMerge := by decide
+
+/-- `OneSink` holds of a plan of two sinks at its merge, which the load gives. -/
+theorem oneSink_two_sinks_at_merge : OneSink twoSinksAtMerge := by decide
+
 end Progress
 end Workflow
 
@@ -295,3 +293,9 @@ end Workflow
 #guard_msgs in #print axioms Workflow.Progress.factActsL_of
 /-- info: 'Workflow.Progress.factsOKL_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.factsOKL_of
+/-- info: 'Workflow.Progress.oneSink_refutes_two_sinks' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Workflow.Progress.oneSink_refutes_two_sinks
+/-- info: 'Workflow.Progress.oneSink_one_sink' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Workflow.Progress.oneSink_one_sink
+/-- info: 'Workflow.Progress.oneSink_two_sinks_at_merge' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Workflow.Progress.oneSink_two_sinks_at_merge

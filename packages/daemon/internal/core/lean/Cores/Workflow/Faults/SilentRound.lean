@@ -5,50 +5,34 @@ import Cores.Workflow.Proofs
 
 LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570): a reviewer's completion whose review round answers
 nothing moves no task and returns none, so the step opens the round (`openRound`), on which the composed route opens
-the round obligation, whose points tell the issue's architect (LEGION 2026-12-19 07:21:25Z, `Daemon.coreEffect`).
+an obligation that tells the reviewer at its work point and the architect at its deadline.
 
-`settleRoundSilent` is the copy's `settleRound` with its one change from f3e2446f (`origin/infra-6532/row7-row8-fix`),
-which opened no round: every exit that moves nothing leaves the stepping as it is (no `roundOpens`), so the completion
-is taken with no effect at all and nothing ever wakes the round (ProgressProof's case (ii)). The rest follows the copy's
-current text (S3: the fact that caused the settle, `by_`; the work on main; a review step's rerun at the merge).
-`RoundOpens` states the rule over any such function: at the reviewer's completion (`byCompletion`; S3: a round settled
-at another fact opens nothing, the completion's round already stands for it), where the task runs, waits for nothing
-and is owed to no one (`roundDue`), its round stands (`roundStands`) and does not wait on GitHub (`roundWaits`;
-INFRA-6532 spec R7, revised 2026-12-19: a round waiting on GitHub's merge-state answer holds no obligation, so it asks
-none), a round that answers nothing emits an effect.
+`settleRoundSilent` is the copy's `settleRound` at `origin/infra-6532/row7-row8-fix` f3e2446f, which opened no round:
+every exit that moved nothing left the stepping as it was, so the completion was taken with no effect at all and
+nothing ever woke the round (ProgressProof's case (ii)). `RoundOpens` states the rule over any such function: where
+the task runs, waits for nothing and is owed to no one (`roundDue`), a round that answers nothing emits an effect.
 
-`openRoundRule` proves it of the copy; `refutes_open` refutes the plant at a reachable stepping, `controls` shows the
-copy emits the round there and after a linked rejection's tell, and that neither emits one while the task is owed.
+`openRoundRule` proves it of the copy; `refutes_open` and `refutes_undecided` refute the plant at two reachable
+steppings, `controls` shows the copy emits the round at each and that neither emits one while the task is owed.
 -/
 
 namespace Workflow.Faults.SilentRound
 
 open Workflow
 
-/-- The copy's `settleRound` with f3e2446f's change: no round opened at any exit. -/
-def settleRoundSilent (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : Core.Time) (carried : Handoff)
+/-- The copy's `settleRound` at f3e2446f: no round opened at any exit. -/
+def settleRoundSilent (st : Stepping) (ti : Nat) (row : Row) (before : Round) («at» : Core.Time) (carried : Handoff)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let mut st := st
   let t := st.s.tasks.getD ti default
   let r := reviewRound st.s t row «at»
   if r.outcome == .roundRejected then
-    if onMain t then
-      let told := tellRejection st t row r.other by_
-      if by_ != byCompletion then
-        return told
-      if reviewRerun t then
-        return rerunPassed told ti (rolePlace t Reviewer) worked
-      return moveOn told ti carried ended worked
     let (returns, st') := rejectedAttestation st t row
     st := st'
     if !returns then
-      return tellRejection st t row r.other by_
-    if reviewRerun t then
-      st := clearReruns st ti
+      return tellRejection st t row r.other
     return returnWork st ti 0 carried r.body ended worked
   else if r.outcome == .roundApproved then
-    if reviewRerun t then
-      return rerunPassed st ti (rolePlace t Reviewer) worked
     let (approves, st') := approveAttestation st t row
     st := st'
     if !approves then
@@ -56,27 +40,22 @@ def settleRoundSilent (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («a
     return moveOn st ti carried ended worked
   else if r.outcome == .roundStuck then
     if r.cause == .stuckMergeState then
-      return tellStuckMergeState st t row r by_
-    return stuckRound st t row r by_
+      return tellStuckMergeState st t row r
+    return stuckRound st t row before r
   return st
 
-/-- At the reviewer's completion, a round that answers nothing emits an effect, where its task runs, waits for nothing
-and is owed to no one, and its round stands and does not wait on GitHub. Restated for INFRA-6532 spec R7, revised
-2026-12-19 (changed by the rule): a round that waits on GitHub, or a task whose round no longer stands, asks no round
-effect. -/
-def RoundOpens (f : Stepping → Nat → Row → String → Core.Time → Handoff → Notice → StepRecord → Stepping) : Prop :=
-  ∀ st ti row at' c n w, roundDue st ti = true → roundStands (st.s.tasks.getD ti default) = true →
-    roundWaits st.s (st.s.tasks.getD ti default) = false →
+/-- A round that answers nothing emits an effect, where its task runs, waits for nothing and is owed to no one. -/
+def RoundOpens (f : Stepping → Nat → Row → Round → Core.Time → Handoff → Notice → StepRecord → Stepping) : Prop :=
+  ∀ st ti row before at' c n w, roundDue st ti = true →
     (reviewRound st.s (st.s.tasks.getD ti default) row at').outcome = .roundOpen →
-      (f st ti row byCompletion at' c n w).effects ≠ st.effects
+      (f st ti row before at' c n w).effects ≠ st.effects
 
 /-- The copy keeps the rule: an open round emits exactly its round effect. -/
 theorem openRoundRule : RoundOpens settleRound := by
-  intro st ti row at' c n w hdue hstands hwait hopen
-  rw [settleRound_open hopen, roundOpens_completion]
+  intro st ti row before at' c n w hdue hopen
+  rw [settleRound_open hopen]
   unfold openRound
-  dsimp only
-  simp only [hdue, hstands, hwait, Bool.not_false, Bool.and_self, ↓reduceIte]
+  rw [if_pos hdue]
   show st.effects ++ [_] ≠ st.effects
   intro he
   have := congrArg List.length he
@@ -136,7 +115,7 @@ def worked : StepRecord :=
 /-! ## The facts, the controls and the refutation -/
 
 theorem facts :
-    roundDue openCase 1 = true ∧ roundStands cTask = true ∧ roundWaits openCase.s cTask = false ∧
+    roundDue openCase 1 = true ∧
     (reviewRound openCase.s cTask (reviewerRow default) 200).outcome = .roundOpen ∧
     roundDue undecidedCase 1 = true ∧
     (reviewRound undecidedCase.s cTask (reviewerRow default) 200).outcome = .roundRejected ∧
@@ -147,23 +126,22 @@ theorem facts :
 /-- The controls: the copy opens the round at the open round and after the linked rejection's tell, where the plant
 opens none; where `c` is owed, neither opens one. -/
 theorem controls :
-    ((settleRound openCase 1 (reviewerRow default) byCompletion 200 default default worked).effects.map (·.kind)) =
+    ((settleRound openCase 1 (reviewerRow default) default 200 default default worked).effects.map (·.kind)) =
       [EffectRound] ∧
-    ((settleRound undecidedCase 1 (reviewerRow default) byCompletion 200 default default worked).effects.map
-      (·.kind)) = [EffectRoleMessage, EffectRound] ∧
-    (settleRoundSilent openCase 1 (reviewerRow default) byCompletion 200 default default worked).effects = [] ∧
-    ((settleRoundSilent undecidedCase 1 (reviewerRow default) byCompletion 200 default default worked).effects.map
+    ((settleRound undecidedCase 1 (reviewerRow default) default 200 default default worked).effects.map (·.kind)) =
+      [EffectRoleMessage, EffectRound] ∧
+    (settleRoundSilent openCase 1 (reviewerRow default) default 200 default default worked).effects = [] ∧
+    ((settleRoundSilent undecidedCase 1 (reviewerRow default) default 200 default default worked).effects.map
       (·.kind)) = [EffectRoleMessage] ∧
-    (settleRound owedCase 1 (reviewerRow default) byCompletion 200 default default worked).effects = [] ∧
-    (settleRoundSilent owedCase 1 (reviewerRow default) byCompletion 200 default default worked).effects = [] ∧
-    ((settleRound openCase 1 (reviewerRow default) byCompletion 200 default default worked).effects.map
+    (settleRound owedCase 1 (reviewerRow default) default 200 default default worked).effects = [] ∧
+    (settleRoundSilent owedCase 1 (reviewerRow default) default 200 default default worked).effects = [] ∧
+    ((settleRound openCase 1 (reviewerRow default) default 200 default default worked).effects.map
       (·.message.role)) = [Reviewer] := by
   decide +kernel
 
 theorem refutes_open : ¬ RoundOpens settleRoundSilent := by
   intro h
-  exact h openCase 1 (reviewerRow default) 200 default default worked facts.1 facts.2.1 facts.2.2.1 facts.2.2.2.1
-    controls.2.2.1
+  exact h openCase 1 (reviewerRow default) default 200 default default worked facts.1 facts.2.1 controls.2.2.1
 
 /-- info: 'Workflow.Faults.SilentRound.openRoundRule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms openRoundRule

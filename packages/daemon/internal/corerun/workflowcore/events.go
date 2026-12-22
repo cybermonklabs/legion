@@ -2,6 +2,7 @@ package workflowcore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -59,11 +60,25 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 		read.Head = settledHead
 	}
 	ctx = withPullRequestRead(ctx, stored, before)
-	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(at), workflow.PullRequestEvent{Task: task, PullRequest: read,
-		Tells: tells, Cause: cause, NewWork: newWork}))); err != nil {
+	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(at), workflow.PullRequestEvent{Task: task, PullRequest: read,
+		Tells: tells, Cause: cause, NewWork: newWork})))
+	if err != nil {
 		return fmt.Errorf("apply the pull request event of %s#%d to %s: %w", pr.Repo, pr.Number, issue, err)
 	}
-	return nil
+	return heldApply(result, fmt.Sprintf("apply the pull request event of %s#%d to %s", pr.Repo, pr.Number, issue))
+}
+
+// heldApply is the error of an apply the core refused for the hold of its issue's plan's unrecorded
+// needs (corerun.Result.Held, Core.Load), and nil for an apply it took: what did that
+// apply names it, and its caller answers it or reads it with errors.Is against
+// corerun.ErrSubjectHeld. No caller of an apply takes a held result for a taken one: the core
+// applied nothing and spent no key, so work finished on it is work lost. The delivery of an owe,
+// which the core alone holds, loads through the hold instead (Core.Load).
+func heldApply(result corerun.Result[composed.WorkflowEffect], what string) error {
+	if result.Held == "" {
+		return nil
+	}
+	return fmt.Errorf("%s: %w: %s", what, corerun.ErrSubjectHeld, result.Held)
 }
 
 // storedPullRequest is the row the record holds for pr, read in the order a read keyed by a
@@ -102,6 +117,10 @@ func pullRequestRead(ctx context.Context) pullRequestReadInput {
 	return input
 }
 
+// StartupPullRead says whether the core asks a read of GitHub's merge state for pr at startup, as a
+// CI settlement of the head the record holds would (workflow.ReadPullRequestMergeState). It applies
+// no event; the core steps nothing of a held issue, so none of its pull requests owes a read
+// (heldRead).
 func (e Events) StartupPullRead(ctx context.Context, tx pgx.Tx, issue, task string, pr record.PullRequest) (bool, error) {
 	stood, err := e.core.issue(ctx, tx, issue)
 	if err != nil {
@@ -116,6 +135,9 @@ func (e Events) StartupPullRead(ctx context.Context, tx pgx.Tx, issue, task stri
 	at := TimeOf(e.core.flow.Now())
 	p := workflow.PullRequestEvent{Task: task, PullRequest: read, Cause: workflow.CauseChecks}
 	state, err := e.runner.StateIn(ctx, tx, issue, Event(issue, workflow.NewPullRequest(at, p)))
+	if heldRead(err) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
@@ -150,17 +172,31 @@ func (e Events) Review(ctx context.Context, tx pgx.Tx, issue, key, task string, 
 		ctx = context.WithValue(ctx, reviewRoundPullKey{}, &stored)
 	}
 	event := workflow.PullRequestEvent{Task: task, PullRequest: e.core.pullRequestOf(stood, stored), Cause: workflow.CauseReview, Review: review}
-	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(e.core.flow.Now()), event))); err != nil {
+	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(e.core.flow.Now()), event)))
+	if err != nil {
 		return fmt.Errorf("apply the review %d of %s#%d to %s: %w", review.ID, pr.Repo, pr.Number, issue, err)
 	}
-	return nil
+	return heldApply(result, fmt.Sprintf("apply the review %d of %s#%d to %s", review.ID, pr.Repo, pr.Number, issue))
+}
+
+// heldRead says whether err is a load's refusal of an issue the core holds for its plan's
+// unrecorded needs (corerun.HeldSubject, Core.Load): the core steps nothing of such an issue, so no
+// round of it stands to read, and each read of a round below answers as for none rather than fail
+// the fact that asks. The load that finds the hold writes it as every load does
+// (Engine.HoldForSinks), the one write such a read makes.
+func heldRead(err error) bool {
+	var holding *corerun.HeldSubject
+	return errors.As(err, &holding)
 }
 
 // StuckReason is the workflow core's reason the review round of task of issue stands stuck, on the
 // state the record holds now at the engine's clock (workflow.StuckReason), "" for none. It applies
-// no event and writes nothing.
+// no event and writes nothing; a held issue's round reads as not stuck (heldRead).
 func (e Events) StuckReason(ctx context.Context, tx pgx.Tx, issue, task string) (string, error) {
 	s, err := e.roundState(ctx, tx, issue, task)
+	if heldRead(err) {
+		return "", nil
+	}
 	if err != nil {
 		return "", fmt.Errorf("read why the round of task %s of %s is stuck: %w", task, issue, err)
 	}
@@ -171,9 +207,12 @@ func (e Events) StuckReason(ctx context.Context, tx pgx.Tx, issue, task string) 
 // issue stands and waits on GitHub's merge state for the pull request rounds names for it, the
 // task's own or one it links (workflow.RoundWaitsOnMergeState), on one load of the issue's state as
 // the record holds it now (issueState) and each task's own pull requests (taskState). It applies no
-// event and writes nothing.
+// event and writes nothing; no round of a held issue waits (heldRead).
 func (e Events) RoundsWaitOnMergeState(ctx context.Context, tx pgx.Tx, issue string, rounds map[string]record.PullRequest) (map[string]bool, error) {
 	loaded, err := e.issueState(ctx, tx, issue)
+	if heldRead(err) {
+		return map[string]bool{}, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read whether the review rounds of %s wait on GitHub's merge state: %w", issue, err)
 	}
@@ -257,10 +296,11 @@ func (e Events) Settle(ctx context.Context, tx pgx.Tx, issue, key string) error 
 	if err != nil || stood == nil {
 		return err
 	}
-	if _, err := e.runner.ApplyIn(ctx, tx, issue, key+":settle", Event(issue, workflow.NewSettle(TimeOf(e.core.flow.Now())))); err != nil {
+	result, err := e.runner.ApplyIn(ctx, tx, issue, key+":settle", Event(issue, workflow.NewSettle(TimeOf(e.core.flow.Now()))))
+	if err != nil {
 		return fmt.Errorf("settle %s: %w", issue, err)
 	}
-	return nil
+	return heldApply(result, "settle "+issue)
 }
 
 // AgentAvailable has the core hand on each agent the fact freed of issue, in the fact's
@@ -280,11 +320,12 @@ func (e Events) AgentAvailable(ctx context.Context, tx pgx.Tx, issue, key string
 	if err != nil || stood == nil {
 		return err
 	}
-	if _, err := e.runner.ApplyIn(ctx, tx, issue, key+":agent_available",
-		Event(issue, workflow.NewAgentAvailable(TimeOf(e.core.flow.Now()), int64(stood.Generation)))); err != nil {
+	result, err := e.runner.ApplyIn(ctx, tx, issue, key+":agent_available",
+		Event(issue, workflow.NewAgentAvailable(TimeOf(e.core.flow.Now()), int64(stood.Generation))))
+	if err != nil {
 		return fmt.Errorf("hand on the agents %s's fact freed: %w", issue, err)
 	}
-	return nil
+	return heldApply(result, "hand on the agents "+issue+"'s fact freed")
 }
 
 // SettleStart has the core end the issue's own runs that are over before a start of task's step at
@@ -312,10 +353,11 @@ func (e Events) SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task str
 	if ok {
 		at, name = l.place(place), l.task.Task
 	}
-	if _, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewSettleStartAgain(TimeOf(e.core.flow.Now()), name, at, entry, role))); err != nil {
+	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewSettleStartAgain(TimeOf(e.core.flow.Now()), name, at, entry, role)))
+	if err != nil {
 		return fmt.Errorf("settle %s before the start of task %s: %w", issue, task, err)
 	}
-	return nil
+	return heldApply(result, fmt.Sprintf("settle %s before the start of task %s", issue, task))
 }
 
 // Delivered tells the core, in the fact's transaction, that the outbox row carrying the start its
@@ -328,10 +370,14 @@ func (e Events) Delivered(ctx context.Context, tx pgx.Tx, issue string, id core.
 	if !claim.IsIssueKey(issue) {
 		return nil
 	}
-	if _, err := e.runner.ApplyIn(ctx, tx, issue, DeliveredKey(id), Event(issue, workflow.NewDelivered(TimeOf(e.core.flow.Now()), id))); err != nil {
+	result, err := e.runner.ApplyIn(ctx, tx, issue, DeliveredKey(id), Event(issue, workflow.NewDelivered(TimeOf(e.core.flow.Now()), id)))
+	if err != nil {
 		return fmt.Errorf("tell the workflow core that the start effect %d of %s owed is finished: %w", id, issue, err)
 	}
-	return nil
+	// The delivery of an owe is the core's one event that loads through a hold (Core.Load), since
+	// the owe is the core's own and nothing reads it back from the record. A held answer here is
+	// therefore a defect of the load, not the hold at work, and the outbox must not finish the row.
+	return heldApply(result, fmt.Sprintf("tell the workflow core that the start effect %d of %s owed is finished", id, issue))
 }
 
 // Start hands the core the start of task's step at place of issue that the engine made and the core
@@ -367,6 +413,13 @@ func (e Events) Start(ctx context.Context, tx pgx.Tx, issue, key, task string, p
 	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewAwaitAgent(TimeOf(e.core.flow.Now()), start)))
 	if err != nil {
 		return record.StartNothing, fmt.Errorf("hand the start of task %s of %s to the workflow core: %w", task, issue, err)
+	}
+	// A start the core refuses for the hold is answered as such (corerun.ErrSubjectHeld), never as
+	// a start the core made nothing of: no obligation of the core holds it, so the engine defers it
+	// (its giveStarts) and the version that ends the hold starts the task (its endSinksHold), where
+	// a start answered nothing would be gone.
+	if err := heldApply(result, fmt.Sprintf("hand the start of task %s of %s to the workflow core", task, issue)); err != nil {
+		return record.StartNothing, err
 	}
 	for _, f := range result.Effects {
 		if f.Workflow.Owe.Task != task || f.Workflow.Owe.Place != start.Place {

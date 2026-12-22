@@ -48,10 +48,11 @@ func githubEventEnvelope(t *testing.T, id string, fields map[string]any) []byte 
 	return envelopeJSON(t, "github-inventory-"+id, "github", string(payload))
 }
 
-// Each of the 22 distinct fact types in this inventory, from this project's issue events, GitHub
-// events and listener wakes, and one undecodable message, is terminated at the bound once its
-// given-up record has committed. Each fact fails in the handler; a review and a checks settlement
-// name a recorded pull request, since one of any other is acknowledged with no transaction.
+// Each of the 26 distinct fact types in this inventory, from this project's issue events, GitHub
+// events, cipher's GitHub Event Streams messages and listener wakes, and one undecodable message,
+// is terminated at the bound once its given-up record has committed. Each fact fails in the
+// handler; a review and a checks settlement name a recorded pull request, since one of any other is
+// acknowledged with no transaction.
 // The count checks this table, not decode.go; new fact types need an entry and an updated count.
 // Project and watched foreign-issue rank events have separate read-back tests (rank_readback_test.go)
 // and are not part of this inventory.
@@ -119,6 +120,14 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			"check_runs": []map[string]any{{"name": "ci", "id": 1}}, "generation": 1, "snapshot": "snapshot-1",
 			"failed": map[string]any{"count": 0, "checks": []string{}}, "cancelled": map[string]any{"count": 0, "checks": []string{}}}),
 			"intake.PullRequestChecks"},
+		{github, repo + "stream.42.read", envelopeJSON(t, "stream-inventory-read", "envoy", `{"why":"head_changed","read_at":"2026-11-20T00:00:00Z",`+
+			`"head_sha":"head-2","base_ref":"main","base_sha":"base-1","state":"open","merged":false,"draft":false,"mergeable":null,`+
+			`"mergeable_state":"unknown","reviews_requested":0}`), "intake.PullRequestStreamRead"},
+		{github, repo + "stream.42.merge_conflict", envelopeJSON(t, "stream-inventory-conflict", "github", `{"specversion":"1.0","id":"sse-1",`+
+			`"source":"https://api.github.com","type":"com.github.pull_request.merge_conflict.v1","time":"2026-11-20T00:00:00Z",`+
+			`"data":{"api_url":"https://api.github.com/repos/sjawhar/legion/pulls/42"}}`), "intake.PullRequestConflictSeen"},
+		{github, repo + "stream.42.unwatched", envelopeJSON(t, "stream-inventory-unwatched", "envoy", `{"reason":"subscription_ended",`+
+			`"at":"2026-11-20T00:00:00Z"}`), "intake.PullRequestUnwatched"},
 		{wake, legionWakeSubject, envelopeJSON(t, "envoy-inventory-wake", "envoy", string(wakeReport)), "intake.ListenerWake"},
 		{dispatch, issue + "issue.updated", []byte(`{`), ""},
 	}
@@ -172,7 +181,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			}
 		})
 	}
-	if len(types) != 23 {
-		t.Fatalf("the inventory holds %d fact types, want 23", len(types))
+	if len(types) != 26 {
+		t.Fatalf("the inventory holds %d fact types, want 26", len(types))
 	}
 }

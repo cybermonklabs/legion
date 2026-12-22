@@ -15,6 +15,7 @@ go_library(
         "//packages/daemon/internal/core/workflow",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/record",
+        "//packages/envoy/commitid",
     ],
 )
 

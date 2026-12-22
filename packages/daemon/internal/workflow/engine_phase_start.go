@@ -401,7 +401,10 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 // TriggerGateOpened): an issue that has left admitted starts nothing and tells nothing at a second
 // opening, and a tree that lingers starts nothing, as no move runs in it. A run with no plan rows,
 // which the first step settles for no issue Legion records, moves out of admitted on today's line
-// (transition on noPlanScope).
+// (transition on noPlanScope). A plan the first step settled whose two or more tasks record no
+// needs, its generation's own or one carried from an earlier
+// generation (CarryPlan), starts no task: it holds the issue (HoldForSinks), and the version its
+// architect registers ends the hold.
 //
 // A child's own architect starts between the branch row and the first worker's start
 // (StartFirstPhase says why here): the start childArchitectStart writes, with no phase, entry or
@@ -432,6 +435,9 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	}
 	if stored == nil {
 		return e.transition(ctx, tx, noPlanScope(issue), TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{}, nil, "")
+	}
+	if _, held, err := e.HoldForSinks(ctx, tx, issue); err != nil || held {
+		return err
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase != phase.Admitted {
 		return err

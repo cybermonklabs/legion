@@ -44,8 +44,8 @@ tail. -/
 theorem returnInput_eq (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff) :
     returnInput st id place why carried =
       let X := st.s.tasks.getD (taskIndex st.s.tasks id).1 default
-      inputTail (leftFrom st X place) id
-        { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1, reruns := [] } why carried := by
+      inputTail (leftFrom st X place) id { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1 }
+        why carried := by
   unfold returnInput inputTail
   simp only [Id.run_bind, id_pure, id_run, id_bind, leftFrom_tasks]
 
@@ -185,7 +185,7 @@ theorem returnInput_spec (st : Stepping) (id : String) (place : Int64) (why : Fa
   intro out X
   have heq := returnInput_eq st id place why carried
   rw [hkk] at heq
-  let X1 : Task := { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1, reruns := [] }
+  let X1 : Task := { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1 }
   have hout : out = inputTail (leftFrom st X place) id X1 why carried := heq
   have hLt : (leftFrom st X place).s.tasks = st.s.tasks := leftFrom_tasks st X place
   have hLs : ∀ i, count (isStart i) (leftFrom st X place) = count (isStart i) st := fun i =>
@@ -269,6 +269,23 @@ instance (ids : List String) (X : Task) : Decidable (Goes ids X) := by unfold Go
 
 theorem getD_mem {l : List Task} {j : Nat} (h : j < l.length) : l.getD j default ∈ l := by
   simp [List.getD_eq_getElem?_getD, h]
+
+/-- No task of `b` verifies where no task of `a` does and each task of `b` is the task of `a` at its index or one that
+does not verify (`aTaskVerifies`). -/
+theorem aTaskVerifies_of_each {a b : List Task} (hl : b.length = a.length) (ha : aTaskVerifies a = false)
+    (h : ∀ j < a.length, b.getD j default = a.getD j default ∨ (b.getD j default).state ≠ TaskVerifying) :
+    aTaskVerifies b = false := by
+  rw [aTaskVerifies_eq_false] at ha ⊢
+  intro t ht
+  obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem ht
+  have hj' : j < a.length := by omega
+  have hb : b.getD j default = b[j] := by
+    simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj]
+  rw [← hb]
+  rcases h j hj' with e | e
+  · rw [e]
+    exact ha _ (getD_mem hj')
+  · exact e
 
 /-- An id of a task of `l` is found by `taskIndex`, at an index of a task with that id. -/
 theorem taskIndex_mem {l : List Task} {id : String} (h : id ∈ l.map (·.id)) :

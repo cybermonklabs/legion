@@ -54,8 +54,8 @@ def rejectedOld (st : Stepping) (t : Task) (row : Row) : Bool × Stepping := Id.
                                   verdict := VerdictFail, report := row.record }
   return (true, { st with s.evidence := putAttestation st.s.evidence failedAt })
 
-/-- The copy at 324e7d84 told no one of a rejection that returned nothing, at any fact. -/
-def tellsNothing (st : Stepping) (_ : Task) (_ : Row) (_ : Nat) (_ : String) : Stepping := st
+/-- The copy at 324e7d84 told no one of a rejection that returned nothing. -/
+def tellsNothing (st : Stepping) (_ : Task) (_ : Row) (_ : Nat) : Stepping := st
 
 /-! ## The steppings -/
 
@@ -133,19 +133,17 @@ theorem facts :
   decide +kernel
 
 /-- The controls: the copy returns nothing at the merged steppings and writes no evidence; it tells the reviewer at each
-(a told record of the case's kind), at the reviewer's completion by a role message; and with `a`'s pull request open it
-writes the fail and returns. -/
+(a told record of the case's kind); and with `a`'s pull request open it writes the fail and returns. -/
 theorem controls :
     (rejectedAttestation row8 cTask (reviewerRow "c" (decision DecisionApproved "c1"))).1 = false ∧
     (rejectedAttestation row8 cTask (reviewerRow "c" (decision DecisionApproved "c1"))).2.s.evidence = [] ∧
     (rejectedAttestation site4 (mTask PullRequestMerged)
       { reviewerRow "m" (decision DecisionApproved "m1") with place := 2 }).1 = false ∧
-    ((tellRejection row8 cTask (reviewerRow "c" (decision DecisionApproved "c1")) 1 byCompletion).s.told.map
-      (·.kind)) = [ToldFailureOnMain] ∧
-    ((tellRejection undecided cTask (reviewerRow "c" default) 1 byCompletion).s.told.map (·.kind)) =
-      [ToldLinkedUndecided] ∧
-    ((tellRejection row8 cTask (reviewerRow "c" (decision DecisionApproved "c1")) 1 byCompletion).effects.map
-      (·.kind)) = [EffectRoleMessage] ∧
+    ((tellRejection row8 cTask (reviewerRow "c" (decision DecisionApproved "c1")) 1).s.told.map (·.kind)) =
+      [ToldFailureOnMain] ∧
+    ((tellRejection undecided cTask (reviewerRow "c" default) 1).s.told.map (·.kind)) = [ToldLinkedUndecided] ∧
+    ((tellRejection row8 cTask (reviewerRow "c" (decision DecisionApproved "c1")) 1).effects.map (·.kind)) =
+      [EffectRoleMessage] ∧
     (rejectedAttestation row8Open cTask (reviewerRow "c" (decision DecisionApproved "c1"))).1 = true ∧
     ((rejectedAttestation row8Open cTask (reviewerRow "c" (decision DecisionApproved "c1"))).2.s.evidence.map
       (·.verdict)) = [VerdictFail] ∧
@@ -173,7 +171,7 @@ theorem refutes_site4 : ¬ RejectionRule rejectedOld := by
 theorem refutes_tell : ¬ TellRule tellsNothing := by
   intro h
   obtain ⟨-, -, -, -, -, ht, -, hn, -⟩ := facts
-  obtain ⟨m, hm, -⟩ := h _ _ _ _ byCompletion _ ht (fun h => absurd h (by decide))
+  obtain ⟨m, hm, -⟩ := h _ _ _ _ _ ht
   unfold tellsNothing at hm
   rw [hn] at hm
   exact absurd hm (List.not_mem_nil)
@@ -181,7 +179,7 @@ theorem refutes_tell : ¬ TellRule tellsNothing := by
 theorem refutes_tell_undecided : ¬ TellRule tellsNothing := by
   intro h
   obtain ⟨-, -, -, -, -, -, ht, -, hn⟩ := facts
-  obtain ⟨m, hm, -⟩ := h _ _ _ _ byCompletion _ ht (fun h => absurd h (by decide))
+  obtain ⟨m, hm, -⟩ := h _ _ _ _ _ ht
   unfold tellsNothing at hm
   rw [hn] at hm
   exact absurd hm (List.not_mem_nil)

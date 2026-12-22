@@ -24,7 +24,7 @@ theorem broken_other (s : State) (e : Event) (hk : ¬ e.kind = EventPullRequest)
   simp [broken, hk]
 
 /-- Task `a`'s own pull request event at `h9`, the head of the held pass. -/
-def synced : Event := prEvent "a" "h9" false
+def synced : Event := prEvent "a" "h9" true false
 
 /-- On the same input, the copy moves task `a` from implementing (2) to testing (3) and owes the tester, and `broken`
 leaves the state as it was and emits nothing. -/
@@ -37,7 +37,7 @@ theorem control :
 /-- `broken` does not meet doc.go:667-674: the copy meets it, the rule fixes the whole output, and the two differ at
 `synced`. -/
 theorem refutes : ¬ PullRequestEventRule broken := fun h =>
-  control.2.2.2 (rule_determines pull_request_event_rule h held synced rfl rfl)
+  control.2.2.2 (rule_determines pull_request_event_rule h held synced rfl)
 
 /-- info: 'Workflow.Faults.PullRequestIgnored.broken_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms broken_other
