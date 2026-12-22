@@ -3181,9 +3181,7 @@ func TestGithubPayloadPushCarriesExactlyTheKeysTheListenerPublishes(t *testing.T
 	}
 }
 
-// A workflow run that names a pull request is published nowhere, unless its path is exactly one of
-// the two CI-results workflows' (TestGithubEnvelopesCIResultsWorkflowRunWithAPullRequestIsRelayed):
-// a file of another name, or of either name in another directory, is dropped.
+// For pull-request checks, paths other than the two CI-results paths are dropped.
 func TestGithubEnvelopesWorkflowRunWithPullRequestsDropsEnvelope(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{

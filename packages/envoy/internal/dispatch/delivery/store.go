@@ -907,8 +907,8 @@ func StoredRunAttempt(ctx context.Context, q store.Queryer, repo string, runID i
 // MarkRunJobsUnfetchable records that repo's run_id's job listing answered a permanent 404
 // (github_runs.go's ErrRunNotFound) or a 404 resolving which installation covers the repository
 // (githubapp.ErrNoInstallation): the run's repository no longer exists, or no longer reaches this
-// token. reconcileRun skips re-listing this run's jobs on every further pass until a later
-// successful UpsertRunJobs clears it. Conditioned on no job row already existing for this run: a
+// token. The checks reconcile skips the jobs on later passes until a successful write clears the
+// mark. Conditioned on no job row already existing for this run: a
 // concurrent write (a live webhook's own fetch finishing between this caller's own failed fetch
 // and this UPDATE running) must not be overwritten back to unfetchable.
 func MarkRunJobsUnfetchable(ctx context.Context, pool *store.Pool, repo string, runID int64, reason string) error {
@@ -922,9 +922,7 @@ func MarkRunJobsUnfetchable(ctx context.Context, pool *store.Pool, repo string, 
 }
 
 // RunJobsUnfetchable reports whether repo's run_id already carries a MarkRunJobsUnfetchable mark
-// from an earlier pass, so reconcileRun can skip re-listing jobs GitHub has already told this
-// installation are permanently gone, rather than repeating the same failing call on every further
-// pass within the reconcile overlap window.
+// from an earlier pass.
 func RunJobsUnfetchable(ctx context.Context, pool *store.Pool, repo string, runID int64) (bool, error) {
 	var unfetchableAt *time.Time
 	err := pool.QueryRow(ctx, `
@@ -940,11 +938,7 @@ func RunJobsUnfetchable(ctx context.Context, pool *store.Pool, repo string, runI
 }
 
 // ListUnfetchableRunIDs reads, among runIDs, which ones already carry a MarkRunJobsUnfetchable
-// mark, in one query -- reconcileWorkflow calls this once per pass for every completed run its
-// window found, instead of reconcileRun's own RunJobsUnfetchable point query running once per
-// completed run on every pass: the overwhelming majority of runs are never marked unfetchable,
-// the same bulk-then-loop shape ListPartialPullRequests already gives reconcilePartialPullRequests
-// and ListRunJobsForRuns and listEveryRunJobForRuns give the delivery reads of a window's runs.
+// mark, in one query per listing window instead of reading the mark for each completed run.
 func ListUnfetchableRunIDs(ctx context.Context, pool *store.Pool, repo string, runIDs []int64) (map[int64]bool, error) {
 	unfetchable := make(map[int64]bool, len(runIDs))
 	if len(runIDs) == 0 {

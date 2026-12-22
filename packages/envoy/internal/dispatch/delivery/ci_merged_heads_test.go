@@ -366,6 +366,80 @@ func TestAMergeWhoseRecordReadFailsIsHandedBackAndKeptOnRedelivery(t *testing.T)
 	wantKept(t, "after the redelivery of the merge of #105", keptRuns(t, r.ctx, r.pool, head), r.settlerRecord(105, head), 105, "merge")
 }
 
+func TestAMergeReplayRepairsTheWriteThatOwedIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, table string
+		configured  bool
+	}{
+		{"head write without delivery settings", "pull_request_heads", false},
+		{"CI write with delivery settings", "ci_merged_head_runs", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newRecordWatchRig(t, testnats.URL(t))
+			rig.openBucket()
+			if tc.configured {
+				seedDeliverySettings(t, rig.ctx, rig.pool)
+			}
+			const number = 106
+			head := sha("e")
+			rig.recordRun("acme", "tools", number, head, "unit", 1301, "completed", "success")
+			if _, err := rig.pool.Exec(rig.ctx, "alter table "+tc.table+" add constraint reject_replay_test_write check (false) not valid"); err != nil {
+				t.Fatal(err)
+			}
+			client, err := bus.ConnectOwningStream([]string{rig.url}, bus.WithName(intakeConnectionName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			fake := newFakeGitHub(t)
+			answerGitHub(t, fake, nil)
+			github := fake.newTestClient()
+			tuning := tuningFor(t)
+			tuning.headWriteMaxDeliveries = 1
+			startIntake(t, newIntake(tuning, client, rig.pool, deliveryTestLeases(t, rig.pool), github,
+				events.NewBroker(), loadedSettingsCache(t, rig.ctx, rig.pool), NewAttributor()))
+			awaitBoundDurable(t, client)
+
+			guid := testID(t)
+			merge := closeEnvelope(number, head, true)
+			merge["head_repo"] = "acme/fork"
+			publishDelivery(t, client, toolsPullRequest(number), guid, merge)
+			awaitAcknowledged(t, client)
+			owed := func() bool {
+				t.Helper()
+				var got bool
+				if err := rig.pool.QueryRow(rig.ctx, `select exists (select from delivery_owed_envelopes where delivery_guid = $1)`, guid).Scan(&got); err != nil {
+					t.Fatal(err)
+				}
+				return got
+			}
+			if !owed() {
+				t.Fatal("intake acknowledged without retaining the envelope")
+			}
+			pass := NewReconcile(rig.pool, github, events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(client))
+			pass.runOnce(rig.ctx)
+			if !owed() {
+				t.Error("replay cleared the envelope while its write still failed")
+			}
+			if _, err := rig.pool.Exec(rig.ctx, "alter table "+tc.table+" drop constraint reject_replay_test_write"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rig.pool.Exec(rig.ctx, `update delivery_owed_envelopes set next_attempt_at = now() where delivery_guid = $1`, guid); err != nil {
+				t.Fatal(err)
+			}
+			pass.runOnce(rig.ctx)
+			if owed() {
+				t.Error("replay kept the envelope after its writes could succeed")
+			}
+			if state, got := headState(t, rig.ctx, rig.pool, number); state != "merged" || got != head {
+				t.Errorf("stored head = %s at %s, want merged at %s", state, got, head)
+			}
+			wantKept(t, "after replay", keptRuns(t, rig.ctx, rig.pool, head), rig.settlerRecord(number, head), number, "merge")
+		})
+	}
+}
+
 // TestALaterSettlementRefreshesTheKeptRunsOfAMergedHead: once a pull request merged, the listener's
 // settlement of its final head folds the record into the kept runs, so a run the record gains after
 // the merge, from a webhook that still names the pull request, replaces the run kept at the merge; a

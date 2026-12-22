@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,14 +18,14 @@ import (
 
 const owedDeliveryBatch = 100
 
-func isMergedDelivery(raw string) bool {
+func needsPullRequestReplay(raw string) bool {
 	var payload struct {
 		Kind   string `json:"kind"`
 		Action string `json:"action"`
 		Merged string `json:"merged"`
 	}
-	return json.Unmarshal([]byte(raw), &payload) == nil &&
-		payload.Kind == "pr" && payload.Action == "closed" && payload.Merged == "true"
+	return json.Unmarshal([]byte(raw), &payload) == nil && payload.Kind == "pr" &&
+		(payload.Action == "reopened" || (payload.Action == "closed" && payload.Merged == "true"))
 }
 
 // A failed GitHub delivery can come back through the sweep. Once the listener accepted it, only
@@ -45,7 +44,7 @@ func (in *Intake) handBackOrOweDelivery(ctx context.Context, msg *nats.Msg, enve
 	_, limited := githubapp.AsRateLimit(cause)
 	refused := errors.Is(cause, githubapp.ErrRepositoryUnreadable) || errors.Is(cause, ErrRunRefused)
 	if !limited && !refused && in.notStoredHandBack(msg, cause,
-		"dispatch delivery: the timeline row could not be stored in the deliveries allowed; retaining the envelope for reconcile",
+		"dispatch delivery: the delivery could not be applied in the attempts allowed; retaining the envelope for reconcile",
 		handBack) {
 		return true
 	}
@@ -97,11 +96,12 @@ type owedDelivery struct {
 	Payload []byte
 }
 
-func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings DeliverySettings, now time.Time) error {
+func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *DeliverySettings, now time.Time) error {
 	rows, err := r.pool.Query(ctx, `
 		select delivery_guid, payload from delivery_owed_envelopes
 		where owed_since >= $1 and next_attempt_at <= $2
-		order by owed_since, delivery_guid limit $3`, now.Add(-BackfillWindow), now, owedDeliveryBatch)
+			and ($4 or payload->>'kind' = 'pr')
+		order by owed_since, delivery_guid limit $3`, now.Add(-BackfillWindow), now, owedDeliveryBatch, settings != nil)
 	if err != nil {
 		return err
 	}
@@ -118,14 +118,15 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings DeliveryS
 			break
 		}
 		readCtx, cancel := context.WithTimeout(ctx, intakeMessageTimeout)
-		wrote, err := r.replayOwedDelivery(withDeliveryID(readCtx, delivery.GUID), settings, delivery.Payload)
+		err := r.replayOwedDelivery(withDeliveryID(readCtx, delivery.GUID), settings, delivery.Payload)
 		cancel()
-		if err == nil || errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, ErrRunNotFound) {
+		if err == nil || (!errors.Is(err, ErrHeadNotStored) && !errors.Is(err, errMergedHeadCINotKept) &&
+			(errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, ErrRunNotFound))) {
 			if _, err := r.pool.Exec(ctx, `delete from delivery_owed_envelopes where delivery_guid = $1`, delivery.GUID); err != nil {
 				return fmt.Errorf("clear owed delivery %s: %w", delivery.GUID, err)
 			}
-			if wrote && err == nil {
-				slog.Info("dispatch delivery: stored an owed envelope", "delivery_guid", delivery.GUID)
+			if err == nil {
+				slog.Info("dispatch delivery: applied an owed envelope", "delivery_guid", delivery.GUID)
 			}
 			continue
 		}
@@ -145,25 +146,30 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings DeliveryS
 	return firstError
 }
 
-func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings DeliverySettings, raw []byte) (bool, error) {
+func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySettings, raw []byte) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
-		return false, err
+		return err
 	}
 	payload := flatPayload(fields)
 	switch payload["kind"] {
 	case "pr":
-		number, err := strconv.Atoi(payload["number"])
-		if err != nil {
-			return false, fmt.Errorf("read owed pull request number: %w", err)
+		if payload["action"] == "closed" && r.mergedHeadRecords == nil {
+			return fmt.Errorf("%w: no listener CI reader for replay", errMergedHeadCINotKept)
 		}
-		return r.attributor.storeMergedDelivery(ctx, r.clock, r.pool, r.github, settings, payload, number, nil)
+		writer := pullRequestWriter{
+			pool: r.pool, github: r.github, events: r.events, attributor: r.attributor,
+			clock: r.clock, log: slog.Default(), mergedHeadRecords: r.mergedHeadRecords,
+		}
+		_, err := writer.apply(ctx, settings, payload)
+		return err
 	case "workflow":
 		if payload["repo"] != settings.DeployRepo || payload["path"] != settings.DeployWorkflowPath {
-			return false, nil
+			return nil
 		}
-		return storeWorkflowDelivery(ctx, r.clock, r.pool, r.github, settings, DeliveryRunKindDeploy, payload)
+		_, err := storeWorkflowDelivery(ctx, r.clock, r.pool, r.github, *settings, DeliveryRunKindDeploy, payload)
+		return err
 	default:
-		return false, fmt.Errorf("unexpected owed delivery kind %q", payload["kind"])
+		return fmt.Errorf("unexpected owed delivery kind %q", payload["kind"])
 	}
 }

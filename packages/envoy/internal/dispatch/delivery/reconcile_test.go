@@ -378,10 +378,10 @@ func TestReconcilePartialPullRequestsStopsOnRateLimitInsteadOfRetryingAtFullConc
 func TestReconcileWorkflowStopsAtTheFirstRateLimitAndCapsLastError(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	configured := seedDeliverySettings(t, ctx, pool)
 
 	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fdeploy.yml/runs", func(w http.ResponseWriter, r *http.Request) {
+	fake.handle(prChecksRunsRoute, func(w http.ResponseWriter, r *http.Request) {
 		mustEncode(t, w, map[string]any{
 			"total_count": 3,
 			"workflow_runs": []map[string]any{
@@ -432,9 +432,9 @@ func TestReconcileWorkflowStopsAtTheFirstRateLimitAndCapsLastError(t *testing.T)
 	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
 
 	until := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
-	err := reconcile.reconcileWorkflow(ctx, "acme", "widgets", "acme/widgets", ".github/workflows/deploy.yml", DeliveryRunKindDeploy, Production{}, until)
+	err := reconcile.reconcileChecksWorkflow(ctx, "acme", "widgets", configured, until)
 	if err == nil {
-		t.Fatal("reconcileWorkflow: err = nil, want the second run's rate limit to fail the pass")
+		t.Fatal("reconcileChecksWorkflow: err = nil, want the second run's rate limit to fail the pass")
 	}
 	var limited *githubapp.RateLimitError
 	if !errors.As(err, &limited) {

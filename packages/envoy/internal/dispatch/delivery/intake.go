@@ -728,8 +728,8 @@ func consumerGenerationMetadata() map[string]string {
 // made, and nothing else calls deliver.
 func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	msg, handling := message.msg, d.handling
-	// notStored requests a delayed hand-back. Failed merge and deploy timeline writes move
-	// to PostgreSQL after the retry cap; authority writes keep their uncapped hand-back.
+	// notStored requests a delayed hand-back. Failed timeline writes move to PostgreSQL after
+	// the retry cap; authority writes keep their uncapped hand-back.
 	notStored := false
 	defer func() {
 		if handling.Err() != nil {
@@ -761,7 +761,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		in.tuning.log.Error("dispatch delivery: decode envelope payload", "subject", msg.Subject, "error", err)
 		return
 	case errors.Is(err, errTimelineNotStored) ||
-		((errors.Is(err, ErrHeadNotStored) || errors.Is(err, errMergedHeadCINotKept)) && isMergedDelivery(envelope.Payload)):
+		((errors.Is(err, ErrHeadNotStored) || errors.Is(err, errMergedHeadCINotKept)) && needsPullRequestReplay(envelope.Payload)):
 		notStored = in.handBackOrOweDelivery(handling, msg, envelope, err)
 		return
 	case errors.Is(err, ErrHeadNotStored):
@@ -962,7 +962,7 @@ func (in *Intake) handleChecksEnvelope(ctx context.Context, payload map[string]s
 	if _, err := in.pool.Exec(ctx, `select check_states_owe_pull_request($1, $2)`, repo, number); err != nil {
 		return fmt.Errorf("%w: %s#%d: %w", errCheckStatesNotMarked, repo, number, err)
 	}
-	return in.keepMergedHeadCI(ctx, repo, number, payload["sha"], mergedHeadSourceSettlement)
+	return in.pullRequestWriter().keepMergedHeadCI(ctx, repo, number, payload["sha"], mergedHeadSourceSettlement)
 }
 
 // markOpenHeadsOwed marks owed the check states of every issue that holds an open pull request,
@@ -997,17 +997,39 @@ func markOpenHeadsOwed(ctx context.Context, pool *store.Pool) error {
 	return nil
 }
 
-// handlePullRequestEnvelope processes one `kind:"pr"` envelope. Every action — opened,
+// pullRequestWriter applies just the pull request's writes, not the intake's other routes.
+// Reconcile runs the same sequence under the original delivery ID.
+type pullRequestWriter struct {
+	pool              *store.Pool
+	github            *githubapp.Client
+	events            *events.Broker
+	attributor        *Attributor
+	clock             pageClock
+	log               *slog.Logger
+	headCommits       *headCommitMessages
+	mergedHeadRecords CIRecords
+}
+
+func (in *Intake) pullRequestWriter() pullRequestWriter {
+	return pullRequestWriter{
+		pool: in.pool, github: in.github, events: in.events, attributor: in.attributor,
+		clock: in.clock, log: in.tuning.log, headCommits: &in.headCommits, mergedHeadRecords: in.mergedHeadRecords,
+	}
+}
+
+func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *DeliverySettings, payload map[string]string) (bool, error) {
+	return in.pullRequestWriter().apply(ctx, settings, payload)
+}
+
+// apply processes one `kind:"pr"` envelope. Every action — opened,
 // synchronize, reopened, edited and closed — records the pull request's head first
 // (recordPullRequestHead, pull_request_heads.go), for any author and any repository, since a
 // check result is measured against that head. A `synchronize` also records the head its push
 // replaced, and a `reopened` starts a new open lifetime of the pull request (envelopeHeadMove).
-// A head write that could not be made at all is handed back (delivery.ErrHeadNotStored): nothing
-// else repairs a head row that write did not reach, since the reconcile's passes read only the
-// rows a write left unread, and the write claims the envelope's delivery in its own transaction
-// before it writes anything (claimEffect, effectPullRequestHead), so the redelivery writes the head
-// whole where the failed attempt wrote nothing, and nothing where that attempt had in fact landed.
-// That covers the write itself and the read of Postgres before it, the attribution.
+// A head write that fails is handed back (ErrHeadNotStored). When the cap is reached, a
+// merge or reopen is saved for reconcile. The head write claims the original delivery in
+// its transaction (effectPullRequestHead), so a retry can finish a rolled-back write but
+// does not repeat a committed one. This applies to attribution reads of Postgres too.
 // One other failure of it is logged here and the merge handling goes on from it: a repository
 // name that is not `owner/repo` is malformed in the envelope itself, so the same envelope
 // delivered again fails on the same name. A read of GitHub the App refused, a rate limit
@@ -1021,8 +1043,8 @@ func markOpenHeadsOwed(ctx context.Context, pool *store.Pool) error {
 // committed, in a transaction of its own, and before the settings guard, so it keeps with no
 // settings saved as well. It claims no effect of the delivery: it folds the record into what is kept
 // (RecordMergedHeadCI), so a redelivery writes nothing kept already. A failure to keep them is
-// errMergedHeadCINotKept, which deliver hands back under the head write's bound; the redelivery
-// finds the head write claimed, so it writes and reads nothing for the head (recordPullRequestHead).
+// errMergedHeadCINotKept. Retrying goes straight to the keep when the head write has
+// already claimed the delivery.
 //
 // An `edited` envelope of a merged pull request first marks the attribution inputs of its
 // delivery rows stale, every spelling of its repository (ForgetAttributionInputs), so the backfill reads the edited text from
@@ -1036,7 +1058,7 @@ func markOpenHeadsOwed(ctx context.Context, pool *store.Pool) error {
 //
 // The forget and the merge key the delivery row by the envelope's own `repo`, as the head write
 // keys the head row.
-func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *DeliverySettings, payload map[string]string) (wrote bool, err error) {
+func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings, payload map[string]string) (bool, error) {
 	if payload["kind"] != "pr" {
 		return false, nil
 	}
@@ -1046,29 +1068,29 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 		return false, fmt.Errorf("pull-request envelope: malformed number %q: %w", payload["number"], err)
 	}
 	if payload["action"] == "edited" && payload["merged"] == "true" {
-		if err := ForgetAttributionInputs(ctx, in.pool, repoFull, number); err != nil {
+		if err := ForgetAttributionInputs(ctx, w.pool, repoFull, number); err != nil {
 			return false, markHeadNotStored(err)
 		}
 	}
 	// The commit messages the head write read, when it needed them, so the merge below pages
 	// the same commits once rather than twice.
-	messages, headErr := in.recordPullRequestHead(ctx, payload, number)
+	messages, headErr := w.recordPullRequestHead(ctx, payload, number)
 	if headErr != nil {
-		in.tuning.log.Warn("dispatch delivery: record a pull request's head",
+		w.log.Warn("dispatch delivery: record a pull request's head",
 			"repo", repoFull, "number", number, "error", headErr)
 		if errors.Is(headErr, ErrHeadNotStored) {
 			return false, headErr
 		}
 	}
 	if payload["action"] == "closed" {
-		if err := in.keepMergedHeadCI(ctx, repoFull, number, payload["head_sha"], mergedHeadSourceMerge); err != nil {
+		if err := w.keepMergedHeadCI(ctx, repoFull, number, payload["head_sha"], mergedHeadSourceMerge); err != nil {
 			return false, err
 		}
 	}
 	if settings == nil || payload["action"] != "closed" || payload["merged"] != "true" {
 		return false, nil
 	}
-	wrote, err = in.attributor.storeMergedDelivery(ctx, in.clock, in.pool, in.github, *settings, payload, number, messages)
+	wrote, err := w.attributor.storeMergedDelivery(ctx, w.clock, w.pool, w.github, *settings, payload, number, messages)
 	return wrote, timelineRetry(err)
 }
 

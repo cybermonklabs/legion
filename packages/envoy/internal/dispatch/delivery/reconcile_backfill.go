@@ -18,35 +18,37 @@ const backfillWindowsPerPass = 24
 // newest edge and skip its older runs after a rate limit. An hour holds about 30 PR-check runs.
 const backfillWindow = time.Hour
 
-// backfillStep names one workflow kind's head_branch and event backfill progress.
-func backfillStep(kind DeliveryRunKind) string {
-	return "backfill/runs/" + string(kind)
-}
+const checksBackfillStep = "backfill/runs/pr_checks"
 
-// backfillRuns walks an older window once to fill facts such as the branch and triggering
+// backfillChecksRuns walks older check runs once to fill facts such as the branch and triggering
 // event on stored runs. Each hour's runs must be stored before progress moves to its end.
 // After a rate limit the next pass lists the unfinished window again.
 //
 // Every failure is logged and the pass resumes next time, never returned: runOnce's health state
 // (last_reconcile_at, last_error) describes the regular steps, which a backfill rate limit must
 // not make look failed.
-func (r *Reconcile) backfillRuns(ctx context.Context, step, owner, repo, repoFull, workflowPath string, kind DeliveryRunKind, production Production, now time.Time) {
+func (r *Reconcile) backfillChecksRuns(ctx context.Context, owner, repo string, settings DeliverySettings, now time.Time) {
+	repoFull, workflowPath := settings.DeployRepo, settings.PRChecksWorkflowPath
+	if workflowPath == settings.DeployWorkflowPath {
+		return
+	}
+	production := settings.Production()
 	scope := runsProgressScope(repoFull, workflowPath)
 	warn := func(message string, err error, args ...any) {
-		slog.Warn("dispatch delivery: backfill runs: "+message, append([]any{"step", step, "error", err}, args...)...)
+		slog.Warn("dispatch delivery: backfill PR-checks runs: "+message, append([]any{"error", err}, args...)...)
 	}
-	progress, err := readBackfillProgress(ctx, r.pool, step, scope)
+	progress, err := readBackfillProgress(ctx, r.pool, checksBackfillStep, scope)
 	if err != nil {
 		warn("read progress", err)
 		return
 	}
 	if !progress.found {
-		if err := StartBackfillProgress(ctx, r.pool, step, scope, now.Add(-BackfillWindow).Truncate(time.Second), now); err != nil {
+		if err := StartBackfillProgress(ctx, r.pool, checksBackfillStep, scope, now.Add(-BackfillWindow).Truncate(time.Second), now); err != nil {
 			warn("start", err)
 			return
 		}
 		// Read back rather than assume: another reconcile may have begun the same backfill first.
-		if progress, err = readBackfillProgress(ctx, r.pool, step, scope); err != nil || !progress.found {
+		if progress, err = readBackfillProgress(ctx, r.pool, checksBackfillStep, scope); err != nil || !progress.found {
 			warn("read progress after starting", err)
 			return
 		}
@@ -60,11 +62,11 @@ func (r *Reconcile) backfillRuns(ctx context.Context, step, owner, repo, repoFul
 		if progress.beganAt.Before(until) {
 			until = progress.beganAt
 		}
-		if err := r.backfillWindow(ctx, owner, repo, repoFull, workflowPath, kind, production, since, until); err != nil {
+		if err := r.backfillCheckWindow(ctx, owner, repo, repoFull, workflowPath, production, since, until); err != nil {
 			warn("window", err, "window_start", formatWindowBound(since), "window_end", formatWindowBound(until))
 			return
 		}
-		if err := AdvanceBackfillProgress(ctx, r.pool, step, scope, until); err != nil {
+		if err := AdvanceBackfillProgress(ctx, r.pool, checksBackfillStep, scope, until); err != nil {
 			warn("record progress", err, "through", formatWindowBound(until))
 			return
 		}
@@ -72,12 +74,12 @@ func (r *Reconcile) backfillRuns(ctx context.Context, step, owner, repo, repoFul
 	}
 }
 
-// backfillWindow lists every run of kind created in [since, until) and only then stores them: a
+// backfillCheckWindow lists every checks run created in [since, until) and only then stores them: a
 // listing that fails part way writes nothing, and a store that fails part way leaves the window's
 // progress unrecorded, so the next pass lists it again in full. GitHub's created qualifier is
 // inclusive on both ends, so the window is asked for as since..until-1s, and the next window
 // starts at until.
-func (r *Reconcile) backfillWindow(ctx context.Context, owner, repo, repoFull, workflowPath string, kind DeliveryRunKind, production Production, since, until time.Time) error {
+func (r *Reconcile) backfillCheckWindow(ctx context.Context, owner, repo, repoFull, workflowPath string, production Production, since, until time.Time) error {
 	last := until.Add(-time.Second)
 	if last.Before(since) {
 		return nil
@@ -88,14 +90,14 @@ func (r *Reconcile) backfillWindow(ctx context.Context, owner, repo, repoFull, w
 		return nil
 	}
 	if err := ListWorkflowRuns(ctx, r.clock, r.github, owner, repo, workflowPath, since, last, githubResultCap, nil, collect); err != nil {
-		return fmt.Errorf("list %s workflow runs: %w", kind, err)
+		return fmt.Errorf("list PR-checks workflow runs: %w", err)
 	}
 	skipJobs, err := ListRunIDsSkippingJobs(ctx, r.pool, repoFull, completedRunIDs(runs))
 	if err != nil {
-		return fmt.Errorf("list %s runs whose jobs the backfill skips: %w", kind, err)
+		return fmt.Errorf("list PR-checks runs whose jobs the backfill skips: %w", err)
 	}
 	for _, run := range runs {
-		if err := r.reconcileRun(ctx, owner, repo, repoFull, kind, production, run, skipJobs); err != nil {
+		if err := r.storeListedCheckRun(ctx, owner, repo, repoFull, production, run, skipJobs); err != nil {
 			return fmt.Errorf("run %d: %w", run.RunID, err)
 		}
 	}

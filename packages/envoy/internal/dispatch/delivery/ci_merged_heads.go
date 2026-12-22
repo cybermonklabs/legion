@@ -44,11 +44,11 @@ func newMergedHeadRecords(natsClient *bus.Client) CIRecords {
 // member that has not applied the bucket yet gives that answer too. An overflowed record keeps
 // nothing either, since it holds no whole run list, and is logged at WARN. Any other failure is
 // errMergedHeadCINotKept's.
-func (in *Intake) keepMergedHeadCI(ctx context.Context, repo string, number int, sha, source string) error {
-	if in.mergedHeadRecords == nil {
+func (w pullRequestWriter) keepMergedHeadCI(ctx context.Context, repo string, number int, sha, source string) error {
+	if w.mergedHeadRecords == nil {
 		return nil
 	}
-	merged, err := mergedHeadHeld(ctx, in.pool, repo, number, sha)
+	merged, err := mergedHeadHeld(ctx, w.pool, repo, number, sha)
 	if err != nil {
 		return fmt.Errorf("%w: read whether %s#%d merged at %s: %w", errMergedHeadCINotKept, repo, number, sha, err)
 	}
@@ -59,14 +59,14 @@ func (in *Intake) keepMergedHeadCI(ctx context.Context, repo string, number int,
 	if err != nil {
 		return err
 	}
-	record, held, err := in.mergedHeadRecords.Head(ctx, owner, name, strconv.Itoa(number), sha)
+	record, held, err := w.mergedHeadRecords.Head(ctx, owner, name, strconv.Itoa(number), sha)
 	var overflow *cistore.OverflowError
 	switch {
 	case errors.As(err, &overflow):
-		in.tuning.log.Warn(mergedHeadOverflowLine, "repo", repo, "number", number, "sha", sha)
+		w.log.Warn(mergedHeadOverflowLine, "repo", repo, "number", number, "sha", sha)
 		return nil
 	case bus.BucketMissing(err):
-		in.tuning.log.Warn(mergedHeadNoBucketLine, "bucket", bus.CIStateBucket, "repo", repo, "number", number, "sha", sha,
+		w.log.Warn(mergedHeadNoBucketLine, "bucket", bus.CIStateBucket, "repo", repo, "number", number, "sha", sha,
 			"source", source, "error", err)
 		return nil
 	case err != nil:
@@ -74,7 +74,7 @@ func (in *Intake) keepMergedHeadCI(ctx context.Context, repo string, number int,
 	case !held:
 		return nil
 	}
-	if err := RecordMergedHeadCI(ctx, in.pool, repo, number, sha, record, source); err != nil {
+	if err := RecordMergedHeadCI(ctx, w.pool, repo, number, sha, record, source); err != nil {
 		return fmt.Errorf("%w: %w", errMergedHeadCINotKept, err)
 	}
 	return nil

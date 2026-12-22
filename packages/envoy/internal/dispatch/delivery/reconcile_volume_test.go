@@ -512,10 +512,10 @@ func TestAGitHubPageReadThatTimedOutIsAskedAgainInEitherShape(t *testing.T) {
 func TestReconcileResumesWorkflowRunsWhereAFailedPassStopped(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
+	settings := seedDeliverySettings(t, ctx, pool)
 	// Exercise only the regular listing, not the historical backfill.
 	finished := time.Now().UTC()
-	if err := StartBackfillProgress(ctx, pool, backfillStep(DeliveryRunKindPRChecks), runsProgressScope("acme/widgets", ".github/workflows/pr-checks.yml"), finished, finished); err != nil {
+	if err := StartBackfillProgress(ctx, pool, checksBackfillStep, runsProgressScope(settings.DeployRepo, settings.PRChecksWorkflowPath), finished, finished); err != nil {
 		t.Fatalf("finish the checks backfill: %v", err)
 	}
 

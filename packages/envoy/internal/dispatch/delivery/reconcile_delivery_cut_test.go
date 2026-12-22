@@ -171,7 +171,7 @@ func mergeRetryFixture(t *testing.T, answer func(http.ResponseWriter) bool) (pub
 	client := fake.newTestClient()
 	startIntake(t, newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
-	r := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	r := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(natsClient))
 	return func() {
 			publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, map[string]string{
 				"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42", "author": "octocat",
@@ -452,4 +452,60 @@ func TestAClosedEventThatALaterEventReopenedDoesNotCount(t *testing.T) {
 			assertStored(true)
 		})
 	}
+}
+
+func TestAReopenSurvivesARefusedTimelineRetraction(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, nil)
+	const closedAt = "2024-01-01T02:00:00Z"
+	answerCutMergedPull(t, fake, 42, closedAt)
+	client := intakeTestClient(t)
+	tuning := tuningFor(t)
+	tuning.headWriteMaxDeliveries = 1
+	github := fake.newTestClient()
+	startIntake(t, newIntake(tuning, client, pool, deliveryTestLeases(t, pool), github,
+		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	awaitBoundDurable(t, client)
+	head := sha("a")
+	payload := map[string]string{
+		"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42", "author": "octocat",
+		"state": "closed", "merged": "true", "merged_at": closedAt, "updated_at": closedAt,
+		"head_repo": "acme/fork", "head_sha": head, "base_ref": "main",
+	}
+	publishPullRequestEnvelope(t, client, "acme", "widgets", 42, payload)
+	awaitAcknowledged(t, client)
+	assertStored := func(want bool) {
+		t.Helper()
+		var got bool
+		if err := pool.QueryRow(ctx, `select exists (select from delivery_pull_requests where repo = 'acme/widgets' and number = 42)`).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("stored merge = %t, want %t", got, want)
+		}
+	}
+	assertStored(true)
+	if _, err := pool.Exec(ctx, `
+		create function reject_timeline_delete() returns trigger language plpgsql as $$
+			begin raise exception 'the timeline retraction is unavailable'; end;
+		$$;
+		create trigger block_retraction before delete on delivery_pull_requests
+			for each row execute function reject_timeline_delete()
+	`); err != nil {
+		t.Fatal(err)
+	}
+	payload["action"], payload["state"], payload["merged"] = "reopened", "open", "false"
+	payload["updated_at"] = "2024-01-01T03:00:00Z"
+	delete(payload, "merged_at")
+	publishPullRequestEnvelope(t, client, "acme", "widgets", 42, payload)
+	awaitAcknowledged(t, client)
+	assertStored(true)
+	if _, err := pool.Exec(ctx, `drop trigger block_retraction on delivery_pull_requests`); err != nil {
+		t.Fatal(err)
+	}
+	NewReconcile(pool, github, events.NewBroker(), NewAttributor()).runOnce(ctx)
+	assertStored(false)
 }

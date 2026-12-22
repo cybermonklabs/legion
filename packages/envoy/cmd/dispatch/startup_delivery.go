@@ -32,11 +32,10 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			stopIntakesOnExit(cancel, waitIntakes)
 		}
 	}()
-	// LEGION-567: the delivery timeline's 5-minute GitHub-App reconcile runs regardless of NATS
-	// (it never touches it); the NATS consumer that catches events between reconcile passes needs
-	// a client, exactly like the outbox (startOutbox). Both take the event broker: each writes
-	// issue.deployed on a pull request's issue once its shipping run is known (LEGION-781).
-	reconcile := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RecordGitHubReads(recordGitHubRead)
+	// The reconcile also retries saved merges, using the same listener CI reader as the check
+	// states settler. A server without NATS leaves those merges for a server with a reader.
+	reconcile := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).
+		RecordGitHubReads(recordGitHubRead).ReadMergedHeadCI(appCtx.APIDeps().CIRecords)
 	reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
 	slog.Info("dispatch: automatic pull request close", "enabled", boot.ClosePullRequests)
 	if boot.ReconcileAtStart {

@@ -54,6 +54,8 @@ type Reconcile struct {
 	// gitHubReads is what RecordGitHubReads set: each leased pass's attempt at reading GitHub
 	// goes through it, and nil records nothing.
 	gitHubReads githubreads.Recorder
+	// The listener's reader supplies the final head's CI runs when a saved merge is replayed.
+	mergedHeadRecords CIRecords
 	// clock is what a pass reads its moment from (runOnce, and Run's first pass at its start),
 	// the moment the pass stamps on its success (RecordReconcileSuccess) and on each head row it
 	// refreshes or marks checked, and every window it reads ends at, and what every GitHub page
@@ -76,6 +78,13 @@ type reconcileClock interface {
 // wait between their tries, on the real clock.
 func NewReconcile(pool *store.Pool, github *githubapp.Client, broker *events.Broker, attributor *Attributor) *Reconcile {
 	return &Reconcile{pool: pool, github: github, events: broker, attributor: attributor, branches: &Branches{}, clock: clock.Real()}
+}
+
+// ReadMergedHeadCI supplies the listener's CI records for replaying saved merge deliveries.
+// Without a reader, reconcile leaves those deliveries for a server that has one.
+func (r *Reconcile) ReadMergedHeadCI(records CIRecords) *Reconcile {
+	r.mergedHeadRecords = records
+	return r
 }
 
 // ClosePullRequests sets the close step. A nil closer leaves the step off.
@@ -236,10 +245,9 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if r.prCloses != nil {
 		closeErr = r.prCloses.ClosePass(ctx, now)
 	}
-	// Before record exists, the head refresh and close cannot add their failures to last_error.
-	// If GetSettings fails, there is no readable delivery_settings row. If the deploy_repo split
-	// or permission check fails, r.fail records the failure that ended the pass. In either case,
-	// log both steps' failures and note them on the GitHub-read attempt, as recordRead does.
+	var replayErr error
+	// Before record exists, log failures from independent steps without overwriting the deploy
+	// permissions error. The same errors join last_error after the permission check succeeds.
 	logEarlyFailures := func() {
 		for _, step := range [...]struct {
 			name string
@@ -247,6 +255,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		}{
 			{"reconcile pull request heads", headErr},
 			{"close pull requests", closeErr},
+			{"replay owed deliveries", replayErr},
 		} {
 			if step.err != nil {
 				slog.Error("dispatch delivery: "+step.name, "error", step.err)
@@ -256,6 +265,10 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 	settings, err := GetSettings(ctx, r.pool)
 	if err != nil {
+		if errors.Is(err, ErrNoSettings) {
+			// PR head writes and retractions do not require delivery settings.
+			replayErr = r.replayOwedDeliveries(ctx, nil, now)
+		}
 		logEarlyFailures()
 		if errors.Is(err, ErrNoSettings) {
 			slog.Info("dispatch delivery: delivery is not configured — its steps are idle and the pull request head pass has run")
@@ -264,7 +277,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		slog.Error("dispatch delivery: read settings for reconcile", "error", err)
 		return
 	}
-	production := settings.Production()
+	replayErr = r.replayOwedDeliveries(ctx, &settings, now)
 	owner, repo, err := refs.SplitGitHubRepo(settings.DeployRepo)
 	if err != nil {
 		logEarlyFailures()
@@ -309,15 +322,12 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 
 	recordRead("reconcile partial pull requests", r.reconcilePartialPullRequests(ctx))
-	// The refresh and any close step ran before the settings were read. Record their failures
-	// here so last_error names the steps in this list's order.
+	// The head refresh, close and replay can run without the deploy repository's grant.
 	recordRead("reconcile pull request heads", headErr)
 	recordRead("close pull requests", closeErr)
-	if settings.PRChecksWorkflowPath != settings.DeployWorkflowPath {
-		recordRead("reconcile PR-checks workflow runs", r.reconcileWorkflow(ctx, owner, repo, settings.DeployRepo, settings.PRChecksWorkflowPath, DeliveryRunKindPRChecks, production, now))
-		// A historical backfill must not hold last_reconcile_at or set last_error.
-		r.backfillRuns(ctx, backfillStep(DeliveryRunKindPRChecks), owner, repo, settings.DeployRepo, settings.PRChecksWorkflowPath, DeliveryRunKindPRChecks, production, now)
-	}
+	recordRead("reconcile PR-checks workflow runs", r.reconcileChecksWorkflow(ctx, owner, repo, settings, now))
+	// A historical backfill must not hold last_reconcile_at or set last_error.
+	r.backfillChecksRuns(ctx, owner, repo, settings, now)
 	// The attribution backfill runs last, within its own call budget: it is the one step whose
 	// work can wait a pass, so the timeline's own facts take the rate limit first.
 	recordRead("read attribution inputs of stored pull requests", r.reconcileAttributionInputs(ctx))
@@ -326,7 +336,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	} else if changed > 0 {
 		slog.Info("dispatch delivery: attributed stored pull requests", "changed", changed)
 	}
-	recordRead("replay owed deliveries", r.replayOwedDeliveries(ctx, settings, now))
+	recordRead("replay owed deliveries", replayErr)
 	// Record deploy facts already stored by intake before attributing merges to production.
 	if _, err := RecordProductionDeploys(ctx, r.pool, settings); err != nil {
 		record("record production deploys", err)
@@ -355,11 +365,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	}
 }
 
-// maxLastErrorLength bounds what fail() writes to delivery_settings.last_error: a reconcile pass
-// with many failing items (every rate-limited run in a reconcileWorkflow pass before Rev's
-// probe-driven stop-at-first-rate-limit fix, 197 of 200 requests, each contributing its own
-// error text) could otherwise grow this column without bound. Generous enough to still name
-// several distinct failures, not just one.
+// maxLastErrorLength caps how much fail() writes while keeping enough room for distinct failures.
 const maxLastErrorLength = 4000
 
 // fail records a reconcile pass's failure reason in delivery_settings.last_error without
@@ -698,17 +704,12 @@ func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryP
 	return nil
 }
 
-// runsWindow bounds how many runs one window of a run listing hands to reconcileWorkflow's
-// visitor, and so how much work a failed pass redoes. Unlike a search window, every completed
-// run in it costs its own jobs request, so 100 runs is about ten listing pages plus a hundred
-// jobs requests -- a couple of minutes -- where GitHub's own 1,000-result cap would be most of
-// an hour and a rate limit part way through would throw all of it away.
+// runsWindow bounds the runs per listing window so a failed pass has less work to redo.
+// Each completed run can cost a jobs request. GitHub's own 1,000-result cap would let one
+// failed window discard much more progress.
 const runsWindow = 100
 
-// runsStep names one workflow kind's run-listing progress.
-func runsStep(kind DeliveryRunKind) string {
-	return "runs/" + string(kind)
-}
+const checksRunsStep = "runs/pr_checks"
 
 // completedRunIDs is the ids of runs that have concluded: the only runs whose jobs a pass lists,
 // so the only ones its skip-set queries need to ask about.
@@ -722,23 +723,24 @@ func completedRunIDs(runs []FetchedRun) []int64 {
 	return ids
 }
 
-// reconcileWorkflow walks kind's workflow runs created since this step's own recorded progress,
+// reconcileChecksWorkflow walks the checks runs created since this step's recorded progress,
 // in windows, and upserts each run plus (for a concluded run) its jobs. Each completed window
 // records the step's progress, but only while every window before it in this pass succeeded: a
 // run whose jobs this pass could not fetch must be reachable again on a later pass, so progress
 // stops at the window holding it while every later window is still imported.
 //
-// Returns a combined error naming every run reconcileRun failed on, rather than only logging
+// Returns a combined error naming each run that could not be stored, rather than only logging
 // it: a rate-limited or otherwise-failed per-run fetch (most often the jobs listing, since the
 // runs listing above it already succeeded) must not let this pass report itself healthy.
-// Reads which of a window's completed runs already carry a jobs-unfetchable mark in one bulk
-// query (ListUnfetchableRunIDs) per window, instead of reconcileRun running its own
-// RunJobsUnfetchable point query once per completed run on every pass -- the overwhelming
-// majority of runs were never marked, and this package already bulk-fetches this way one
-// function away (ListPartialPullRequests feeding reconcilePartialPullRequests).
-func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull, workflowPath string, kind DeliveryRunKind, production Production, until time.Time) error {
-	step, scope := runsStep(kind), runsProgressScope(repoFull, workflowPath)
-	since, err := r.stepSince(ctx, step, scope, until)
+// Reads which completed runs have a jobs-unfetchable mark in one query per window.
+func (r *Reconcile) reconcileChecksWorkflow(ctx context.Context, owner, repo string, settings DeliverySettings, until time.Time) error {
+	repoFull, workflowPath := settings.DeployRepo, settings.PRChecksWorkflowPath
+	if workflowPath == settings.DeployWorkflowPath {
+		return nil
+	}
+	production := settings.Production()
+	scope := runsProgressScope(repoFull, workflowPath)
+	since, err := r.stepSince(ctx, checksRunsStep, scope, until)
 	if err != nil {
 		return err
 	}
@@ -751,12 +753,12 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 		jobsUnfetchable, err := ListUnfetchableRunIDs(ctx, r.pool, repoFull, completedRunIDs(runs))
 		if err != nil {
 			blocked = true
-			return fmt.Errorf("list unfetchable %s run jobs: %w", kind, err)
+			return fmt.Errorf("list unfetchable PR-checks run jobs: %w", err)
 		}
 		windowFailed := false
 		for _, run := range runs {
 			attempted++
-			err := r.reconcileRun(ctx, owner, repo, repoFull, kind, production, run, jobsUnfetchable)
+			err := r.storeListedCheckRun(ctx, owner, repo, repoFull, production, run, jobsUnfetchable)
 			if err == nil {
 				continue
 			}
@@ -771,8 +773,8 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 			// per-run failure joined into one string.
 			if limited, ok := githubapp.AsRateLimit(err); ok {
 				blocked = true
-				return fmt.Errorf("%d of %d %s runs attempted before a rate limit stopped the rest: %s: %w",
-					len(failures), attempted, kind, strings.Join(failures, "; "), limited)
+				return fmt.Errorf("%d of %d PR-checks runs attempted before a rate limit stopped the rest: %s: %w",
+					len(failures), attempted, strings.Join(failures, "; "), limited)
 			}
 		}
 		if windowFailed {
@@ -781,32 +783,26 @@ func (r *Reconcile) reconcileWorkflow(ctx context.Context, owner, repo, repoFull
 		if blocked {
 			return nil
 		}
-		if err := RecordReconcileProgress(ctx, r.pool, step, scope, windowUntil); err != nil {
+		if err := RecordReconcileProgress(ctx, r.pool, checksRunsStep, scope, windowUntil); err != nil {
 			blocked = true
-			failures = append(failures, fmt.Sprintf("record %s progress: %s", kind, err))
+			failures = append(failures, fmt.Sprintf("record PR-checks progress: %s", err))
 		}
 		return nil
 	}
 
 	if listErr := ListWorkflowRuns(ctx, r.clock, r.github, owner, repo, workflowPath, since, until, runsWindow, nil, visit); listErr != nil {
-		return fmt.Errorf("list %s workflow runs: %w", kind, listErr)
+		return fmt.Errorf("list PR-checks workflow runs: %w", listErr)
 	}
 	if len(failures) > 0 {
-		return fmt.Errorf("%d of %d %s runs failed: %s", len(failures), attempted, kind, strings.Join(failures, "; "))
+		return fmt.Errorf("%d of %d PR-checks runs failed: %s", len(failures), attempted, strings.Join(failures, "; "))
 	}
 	return nil
 }
 
-// reconcileRun upserts one run -- GitHub's workflow-runs listing already carries the head
-// commit's timestamp (head_commit.timestamp, read into FetchedRun.HeadCommitAt by
-// github_runs.go's fetchedRunFromItem), unlike the live webhook envelope intake.go handles, which
-// re-verifies the whole run against GitHub rather than trusting the envelope -- and, once it has
-// concluded, its jobs. A run whose jobs listing already carries a jobs-unfetchable mark
-// (jobsUnfetchable, reconcileWorkflow's own bulk ListUnfetchableRunIDs read, from an earlier
-// pass's permanent 404) is skipped rather than re-fetched: the same treatment
-// completePartialPullRequest gives an already-unfetchable pull request.
-func (r *Reconcile) reconcileRun(ctx context.Context, owner, repo, repoFull string, kind DeliveryRunKind, production Production, run FetchedRun, jobsUnfetchable map[int64]bool) error {
-	if err := UpsertRun(ctx, r.pool, StoredRun(repoFull, kind, run)); err != nil {
+// storeListedCheckRun stores a listed pull-request check run and its jobs once it concludes.
+// An earlier permanent 404 puts the run in jobsUnfetchable, so its jobs are not read again.
+func (r *Reconcile) storeListedCheckRun(ctx context.Context, owner, repo, repoFull string, production Production, run FetchedRun, jobsUnfetchable map[int64]bool) error {
+	if err := UpsertRun(ctx, r.pool, StoredRun(repoFull, DeliveryRunKindPRChecks, run)); err != nil {
 		return fmt.Errorf("upsert run: %w", err)
 	}
 	if run.CompletedAt == nil {

@@ -26,6 +26,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]string, number int) ([]string, error) {
+	return in.pullRequestWriter().recordPullRequestHead(ctx, payload, number)
+}
+
 // seedHeadIssue records one issue the attribution can name, in the project that owns
 // acme/widgets (seedDeliveryProject): a head row is attributed only to an issue that resolves
 // to the pull request's own repository (headAttribution), so an issue of no repository is
