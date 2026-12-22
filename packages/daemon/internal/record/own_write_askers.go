@@ -19,10 +19,9 @@ import (
 // write's identity: the Idempotency-Key a write a caller asked for is sent under (api's
 // sendOwnWrite), or the identity of the daemon's own writer (the outbox's row, an acceptance's
 // request), and LandedSeq, the sequence of the write's last event on the issue as Dispatch answered
-// the write, 0 until then. Only a write sent through api's sendOwnWrite keeps it, once Dispatch
-// answers that the write landed (landOwnWrite, LandOwnWriteAsker): the routes' writes and an
-// acceptance's write back. The outbox's writes and an acceptance's request never keep it, and no
-// reader reads it on their rows, which name no asker. Dispatch
+// the write, 0 until then. API writes keep the sequence after Dispatch confirms they landed.
+// That includes a direct close rollback, which names no asker. The outbox and the original
+// acceptance write name no asker and do not keep LandedSeq. Dispatch
 // records every such write as the daemon's, so its writer records the row before the write goes,
 // and a real event of the issue past the reading takes it (intake's ApplyFact): the write's own
 // event, or the route's own fact at its sequence.
