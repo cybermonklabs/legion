@@ -46,6 +46,20 @@ func TestNoTools(t *testing.T) {
 	}
 }
 
+func TestNoDeadlinePart(t *testing.T) {
+	TestNoTools(t)
+	if got := os.Getenv("LEGION_DEADLINE_END"); got != "" {
+		t.Errorf("the part that drops its deadline received %q", got)
+	}
+}
+
+func TestToolWithoutDeadline(t *testing.T) {
+	TestTools(t)
+	if got := os.Getenv("LEGION_DEADLINE_END"); got != "" {
+		t.Errorf("the tool wrapper without a deadline received %q", got)
+	}
+}
+
 func TestNoServices(t *testing.T) {
 	TestNoTools(t)
 	for _, key := range []string{"LEGION_TEST_PG_DSN", "DISPATCH_TEST_DATABASE_URL", "BROKER_TEST_DATABASE_URL", "LEGION_TEST_NATS_URL", "LEGION_TEST_NATS_MONITOR_URL"} {
@@ -139,8 +153,10 @@ func underSampler(t *testing.T) bool {
 		if err != nil {
 			t.Fatalf("read the command of process %d: %v", pid, err)
 		}
-		if bytes.Contains(cmdline, []byte("race_memory.py")) {
-			return true
+		for arg := range bytes.SplitSeq(cmdline, []byte{0}) {
+			if bytes.HasSuffix(arg, []byte("/bazel/tools/race_memory.py")) {
+				return true
+			}
 		}
 		stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 		if err != nil {
