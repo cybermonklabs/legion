@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/testexec"
+
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -229,6 +230,7 @@ func defaultsFor(port int) Config {
 		PromptFailureLimit:                      3,
 		PromptRetireLimit:                       2,
 		WorkerWakesPerMinute:                    8,
+		FactScope:                               FactScopeTree,
 		WorkerWakeBurst:                         1,
 		GitHubGraphQLShare:                      0.5,
 		EnvoyURL:                                "http://127.0.0.1:9020",
@@ -1152,6 +1154,40 @@ func TestLoadReadsPrivateKeyCommand(t *testing.T) {
 	}
 	if cfg.GitHubApps.Implement.PrivateKey != "command-key" {
 		t.Errorf("command key = %q, want command-key", cfg.GitHubApps.Implement.PrivateKey)
+	}
+}
+
+func TestLoadConfiguresAppOperationsOnlyForATokenCommand(t *testing.T) {
+	const url = "https://cipher.example.com"
+	const token = "/var/run/legion/account-token"
+	const endpoint = "app_operations_url: " + url
+	const tokenFile = "app_operations_token_file: " + token
+	for _, tc := range []struct {
+		name, app, wantError string
+	}{
+		{"token mode", "token_command: exit 1\n    " + endpoint + "/\n    " + tokenFile, ""},
+		{"missing token file", "token_command: exit 1\n    " + endpoint, "app_operations_token_file"},
+		{"missing URL", "token_command: exit 1\n    " + tokenFile, "app_operations_url"},
+		{"non-TLS endpoint", "token_command: exit 1\n    app_operations_url: http://cipher.example.com\n    " + tokenFile, "must use https"},
+		{"key mode", "private_key: implement-test-key\n    " + endpoint + "\n    " + tokenFile, "requires token_command"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.Replace(minimalFile, "private_key: implement-test-key", tc.app, 1)
+			cfg, err := LoadForValidation(writeConfigFile(t, body), noEnv)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("LoadForValidation = %v, want %q", err, tc.wantError)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.GitHubApps.Implement.AppOperationsURL != url || cfg.GitHubApps.Implement.AppOperationsTokenFile != token ||
+				cfg.GitHubApps.Review.AppOperationsURL != "" || cfg.GitHubApps.Review.AppOperationsTokenFile != "" {
+				t.Error("the loader did not keep the route and account token file on the implement App alone")
+			}
+		})
 	}
 }
 

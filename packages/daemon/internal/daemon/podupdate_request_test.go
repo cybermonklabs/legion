@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // podUpdateLogLine is the line the route writes for a request it answered with a round.
@@ -821,7 +822,7 @@ func TestPodUpdateTheControllerAsksForWaitsForASweepsWalkWhileItsRequestLivesAnd
 	for _, role := range roles {
 		handled := make(chan struct{})
 		rig.sup.drained(rig.tokens[role], handled)
-		<-handled
+		testwait.Receive(t, "the "+string(role)+"'s machine to handle the events posted before", handled)
 		if c := rig.claimOf(role); c.UpdateRound != "" {
 			t.Errorf("the %s records round %q after the refused requests, want none", role, c.UpdateRound)
 		}

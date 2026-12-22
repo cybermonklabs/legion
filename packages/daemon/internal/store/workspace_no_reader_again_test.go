@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // A later read of a pod an observation names tells the issue's architect again where it shows
@@ -53,7 +53,7 @@ func TestALaterNoReaderReadTellsTheArchitectAgainOnNewEvidence(t *testing.T) {
 	}
 
 	// The first row, which the observation no longer names, ends and writes nothing on it.
-	if err := Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := TransactScoped(ctx, st.Pool(), "end the earlier architect notice", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		recorded, err := EndNoReaderNoticeTx(ctx, tx, NoReaderArchitect, first.Architect.OutboxID, NoReaderDelivered, at.Add(time.Minute))
 		if err == nil && recorded {
 			t.Errorf("the end of the first row %d was recorded, want it on no observation: the observation names row %d", first.Architect.OutboxID, second.Architect.OutboxID)
@@ -106,7 +106,7 @@ func TestALaterNoReaderReadTellsTheArchitectAgainOnNewEvidence(t *testing.T) {
 // (EndNoReaderNoticeTx).
 func endNoReaderNotice(t *testing.T, st *Store, row int64, outcome string, at time.Time) {
 	t.Helper()
-	if err := Transact(pg.InClass(context.Background(), pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := TransactScoped(context.Background(), st.Pool(), "end the architect notice", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		recorded, err := EndNoReaderNoticeTx(ctx, tx, NoReaderArchitect, row, outcome, at)
 		if err == nil && !recorded {
 			t.Fatalf("the end of row %d was recorded on no observation", row)

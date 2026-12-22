@@ -176,7 +176,7 @@ func (s *server) suspendAgent(w http.ResponseWriter, r *http.Request) {
 // no agent action undoes a project pause.
 func (s *server) resumeAgent(w http.ResponseWriter, r *http.Request) {
 	s.agentEventAction(w, r, resumeOp, func(w http.ResponseWriter, r *http.Request, target claimTarget) (supervise.Event, bool) {
-		if s.refusedWhilePaused(w, r, "resume", target.machine.View().Claim) {
+		if s.releaseRefused(w, r, "resume") || s.refusedWhilePaused(w, r, "resume", target.machine.View().Claim) {
 			return nil, false
 		}
 		issue, architect := target.issue, target.architect
@@ -224,7 +224,7 @@ func (s *server) retryAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer target.release()
-	if s.refusedWhilePaused(w, r, "retry", target.machine.View().Claim) {
+	if s.releaseRefused(w, r, "retry") || s.refusedWhilePaused(w, r, "retry", target.machine.View().Claim) {
 		return
 	}
 	if target.machine.View().State == supervise.StateWorking {

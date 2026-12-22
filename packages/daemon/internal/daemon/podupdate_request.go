@@ -11,12 +11,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // requestedPodUpdateReasons is the reasons a round the project's controller asked for records
@@ -210,11 +209,11 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string, 
 	if open != "" && (split || pod == "" || open == supervise.PodRound(pod)) {
 		return api.PodUpdateResponse{Round: open, Reasons: s.roundTerms(group, open)}, nil, nil
 	}
-	holds, err := s.podPauseHolds(ctx, group, now, issue)
+	holds, err := s.podPauseHolds(ctx, issue, group, now)
 	if err != nil {
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("read whether a project's pause holds the pod of %s: %w", issue, err)
 	}
-	if pod == "" && open == "" && holds[issue].unused() {
+	if pod == "" && open == "" && holds[issue].holds.unused() {
 		if reader, ok := s.runtime.(runtime.IssuePodReader); ok {
 			if current, read := reader.IssuePod(issue); read {
 				pod = current
@@ -261,10 +260,7 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string, 
 	} else {
 		// The walk decides which round to post. At that point, keep the authorizing owner
 		// fixed until the post is in the claims' queues; those machines record it later.
-		err := store.Transact(pg.InClass(ctx, pg.ClassFacts), s.supervisor.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			if err := treelifecycle.Serialize(ctx, tx); err != nil {
-				return err
-			}
+		err := store.TransactScoped(ctx, s.supervisor.store.Pool(), "post an architect's pod replacement", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 			if err := record.RequireOwningArchitect(ctx, record.NewStore(), tx, s.plan.project, issue, architect); err != nil {
 				return err
 			}

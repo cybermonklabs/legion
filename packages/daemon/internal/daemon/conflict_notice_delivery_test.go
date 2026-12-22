@@ -29,7 +29,7 @@ func TestAHeldConflictNoticeRetriedAfterUpgradeDoesNotStoreAnotherCopy(t *testin
 	natsURL := testnats.URL(t)
 	listener := startIdleRigListener(t, natsURL, "held-notice-compatibility")
 	publisher := notify.New(listener.url, "")
-	runner, id, topic := queueConflictNoticeForPublisher(t, publisher)
+	runner, id, topic := queueConflictNoticeOn(t, publisher)
 	leased := claimedRow(t, runner, id)
 	if leased.LeaseUntil == nil {
 		t.Fatal("the prior daemon's send must leave a leased row to retry")
@@ -168,7 +168,7 @@ func TestConflictNoticeWaitsForThePhaseOwner(t *testing.T) {
 		t.Fatalf("delivered %+v, want one conflict notice to the tester once its session holds the role", delivered)
 	}
 
-	if err := endedAndRetried(machine, true); err != nil {
+	if err := endedAndRetried(t, machine, true); err != nil {
 		t.Fatal(err)
 	}
 	drainAt(t, runner, 12*time.Minute, "a later tester launch holds the role")
@@ -177,7 +177,7 @@ func TestConflictNoticeWaitsForThePhaseOwner(t *testing.T) {
 		t.Fatalf("delivered %+v, want one notice at each of the two launches", delivered)
 	}
 
-	if err := endedAndRetried(machine, true); err != nil {
+	if err := endedAndRetried(t, machine, true); err != nil {
 		t.Fatal(err)
 	}
 	applyFact(t, pool, "github", "head-replaced", intake.PullRequestSynchronized{

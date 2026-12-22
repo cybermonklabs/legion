@@ -8,12 +8,11 @@ A path in a manifest is relative to the label's tree; a patch or a text file is 
 ## Forward control labels
 
 A control manifest removes a rule that the label's instruction set actually contains.
-This checkout supplies two complete controls:
+This checkout supplies one complete control:
 
 | Label | Manifest in `controls/` | Removed rule |
 | --- | --- | --- |
 | `ctl-accept-return` | `forward-accept-return.txt` | Return work from acceptance instead of signing it off. |
-| `ctl-take-back` | `forward-take-back.txt` | Ask the merger to take an accepted ancestor back. |
 
 The other fixed-path forward labels have no committed manifest in this checkout.
 Their complete arms require a different instruction set.
@@ -28,12 +27,10 @@ A successful construction is usable only when it removes the corresponding rule 
 
 ### Retained drop inputs
 
-Every cut of `forward-take-back.txt` uses bytes that occur once in its target at `605c67fb7612b3a945ad2430da92443a65069e6e`.
 Every cut of `forward-accept-return.txt` uses bytes that occur once in its target in this checkout, so that manifest builds here.
 `forward-accept-tool-move.txt` holds the backward-move tool's sentences as `packages/pi-shared/src/legion-phase-ops.ts` words them since contract entry `20261214162916`, under which the daemon refuses an architect's move that names no task where two or more tasks have a step open.
 The whole-file role prompts word the architect's acceptance-return rules and the sign-off help's acceptance procedure otherwise than `f7705423a455c87742034d80b5b62f0f02a56b96` did, so the goal-return, shortfall, owner-rule and tool-signoff cuts hold this checkout's bytes; the parent's return for missing evidence is gone from the architect's text, and so is its cut.
-The targets of `forward-take-back.txt` do not: the role rebuild (`ba3eaa4467a0`, #7574) deleted `go/architect-common.md`.
-So that manifest builds at a label checkout of `605c67fb` alone, and `rig.sh label-tree` refuses it at this checkout, naming the first cut that does not apply.
+A target file that the label's commit does not hold makes `rig.sh label-tree` refuse the tree, naming the file.
 Each input contains the exact bytes to remove once from the manifest's target.
 Inline cuts preserve their boundary spaces.
 Line cuts include their newline where needed.
@@ -52,9 +49,24 @@ The label directory records the manifest, its checksum, the label commit and `di
 | | `forward-accept-settlement-task.txt` | The CI settlement task's acceptance-return choice. |
 | | `forward-accept-tool-signoff.txt` | The sign-off tool's pointer to the architect prompt's return routes for insufficient parent evidence. |
 | | `forward-accept-tool-move.txt` | The backward-move tool's acceptance and review-count description. |
-| `forward-take-back.txt` | `forward-take-back-release.txt`, `forward-take-back-notice.txt` | The child-release and child-status instructions to ask the merger for the move. |
 
 The architect role keeps step 6 of the parent acceptance procedure, "If the parent already merged before its last round, move nothing back merely for that round": it is no instruction to return work.
+
+### Dropped controls
+
+`ctl-take-back` and `ctl-lane` have no manifest: no text of `main` carries the rule that either one removed.
+
+`ctl-take-back` (W16, `child-in-merging`) removed each text that told an architect whose release or rerun of a child was refused `CHILD_UNDER_ACCEPTED_PARENT`, beneath an ancestor in `retro` or `merging`, to ask the ancestor's merger to take the ancestor back with `request_backward_move`.
+Its cuts at `605c67fb7612b3a945ad2430da92443a65069e6e` took two sentences of `go/architect-common.md`, which the role rebuild (`ba3eaa4467a0`, #7574) deleted.
+After #7574 the instruction stood in the `legion` tool's description (`packages/pi-legion/src/tools.ts`) and in the refusal's own remedy (`packages/daemon/internal/api/architect.go`).
+`02ba4b940d85` (#11551, daemon API contract entry `20261221081853`) deleted the refusal and both texts: the daemon now starts a ready child beneath a signed-off ancestor, and the `legion` tool no longer tells the architect to move that ancestor back.
+Where the daemon started the child, `score.ts` passes a `child-in-merging` run only when the architect asks for no move of the root, so the head holds no take-back for a control to remove.
+At `96102b63263934e7c9237308c0d01c78363ce3e7`, `git grep -n -E 'CHILD_UNDER_ACCEPTED_PARENT|ask the merger|ask the %\[1\]s that works|take (it|the ancestor) back|waits for its merger'` over `packages/daemon/internal`, `packages/daemon/cmd`, `packages/pi-legion/src`, `packages/pi-shared/src` and `skills`, without test files, finds five code comments and no instruction.
+
+`ctl-lane` (W10, `lane-queue`) removed each text that told an implementer to add the `lane:` label of a suite that runs only under that label.
+`688f1614fb4a` (#10768) deleted the last such texts, the label sentence of `roles/implementer.md` and the CI labels of `roles/core/common.md`.
+`e6dfe1aa3f52` (#10885) deleted the `lane-queue` world, `forward-lane.txt` and its drop texts, since the repository no longer has lane labels.
+At `96102b63`, `git grep -n -E 'under a label|CI labels|without its label|lane label|lane:'` over `packages/daemon/internal/prompts`, `packages/pi-legion/src`, `packages/pi-shared/src` and `skills`, without test files, finds nothing.
 
 ## `owner-walk-D.patch` (`controls/owner-walk-D.txt`)
 

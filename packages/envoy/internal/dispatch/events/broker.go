@@ -335,15 +335,11 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	return nil
 }
 
-// SessionAccessChannel is the Postgres channel each write of what the session content rule reads
-// (access.SessionContentClause) notifies inside its own statement, when the statement wrote a row,
-// so every Dispatch process hears it once the write commits and none hears a write that did not:
-// the tie and the reached projects a broker-issued token is to record (access.TieSession,
-// access.RecordListedReach, which no code in this tree calls yet), and the writes later slices
-// add, of a session's tie to a person or a project it wrote in and of a stored listener answer. It
-// carries no payload. A later slice moves each process's document access epoch on it, so a
-// document socket asks its rule again before its next frame; a project's owner, visibility or
-// access list and a group announce on store.AccessChangedChannel instead.
+// SessionAccessChannel is the Postgres channel the tie of a session to its person notifies
+// (access.TieSession, which api's recordSessionToken writes for a broker-issued token), inside its
+// own statement and only when the statement wrote a row, so every Dispatch process hears it once
+// the write commits and none hears a write that did not. It carries no payload. A project's owner,
+// visibility or access list and a group announce on store.AccessChangedChannel instead.
 const SessionAccessChannel = "dispatch_session_access_changed"
 
 // AnnounceSessionAccess is the notification on SessionAccessChannel as an SQL expression, for the
@@ -594,7 +590,8 @@ func Quiet(e model.Event) bool {
 		"architecture.synced", "architecture.sync_failed", "user_state.updated", "user_agent_state.updated",
 		"user_thread_state.updated", "decision.kept", "priority.updated",
 		"project.access_changed", "access_group.changed", "issue.role_holders_changed", "project.controller_changed",
-		model.GitHubRepositoryInvalidatedEvent, model.StepRecordedEventType, model.PlanRecordedEventType:
+		"deploy.written", "merge_bot.group_recorded", "merge_window.stack_lending_changed", model.GitHubRepositoryInvalidatedEvent,
+		model.StepRecordedEventType, model.PlanRecordedEventType:
 		// Settings, importer and per-viewer bookkeeping: retained on their log and carried by
 		// the event feed, but nobody is woken by them. A Keep records that a person read a
 		// decision and agreed with it, which asks its agent for nothing. A priority's write is
@@ -608,9 +605,13 @@ func Quiet(e model.Event) bool {
 		// its own run, which the event store reads off the record family; the daemon writes
 		// several per step, so nobody is woken by one, and a session sees one only where it
 		// subscribed to that family. A repository's invalidation withdraws an open page's snippets
-		// of those repositories, and it asks nobody anything. This build writes no
-		// settings.repo_project.updated; the case stays for the events and outbox rows an earlier
-		// build wrote (outbox/publisher.go).
+		// of those repositories, and it asks nobody anything. A deploy's write on each project that
+		// names its repository records the deploy for the log's readers; the open issues that check
+		// its program live hear of it by deploy.recorded. A merge bot group's record and a change of
+		// the merge window's stack lending, on each project that names the repository, record which
+		// pull request waited for which, for the log's readers; the window's check runs tell the pull
+		// requests themselves. This build writes no settings.repo_project.updated; the case stays for
+		// the events and outbox rows an earlier build wrote (outbox/publisher.go).
 		return true
 	case "ask.edited":
 		// A version move of an approval request that an earlier version already moved since it was

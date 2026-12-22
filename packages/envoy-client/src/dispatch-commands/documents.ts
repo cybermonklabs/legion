@@ -39,6 +39,7 @@ import {
 } from "./decision-blocks";
 import { approvalLine, documentPlaysPlan, liveBlocks, retiredLine } from "./document-targets";
 import { dispatchAnswered, refusalWithCode } from "./failures";
+import { attributeValueText } from "./one-line-json";
 import { openAnchoredThreads, waitsOnPerson } from "./render-item";
 import {
   documentResultDetails,
@@ -95,7 +96,7 @@ async function listDocumentBlocks(
   const { bytes, blocks } = live;
   const decoder = new TextDecoder();
   const lines = [
-    `Blocks of ${artifact.name}, in document order, each indented under the block holding it: id, type, (token; anchored comments and asks), opening words, then a typed block's serves and needs. A table lists its rows by the index delete_row takes and its cells by the row and the column delete_column takes.`,
+    `Blocks of ${artifact.name}, in document order, each indented under the block holding it: id, type, (token; anchored comments and asks), opening words, then typed-block attributes, where each non-empty attribute prints on one line; a string list prints as one-line JSON, and any other string holding a quote, a backslash, "##[", or a control, format or line-separator character prints as one JSON string. A table lists its rows by the index delete_row takes and its cells by the row and the column delete_column takes.`,
   ];
   const holders: ArtifactBlock[] = [];
   for (const block of blocks) {
@@ -120,15 +121,13 @@ async function listDocumentBlocks(
         ? `anchored comments and asks ${leftOutWords(asOf)}`
         : `${references.comments} comment${references.comments === 1 ? "" : "s"}, ${references.asks} ask${references.asks === 1 ? "" : "s"}`;
     lines.push(`${indent}${shownId} ${block.type} (${token}; ${anchored}): ${opening}`);
-    // Every block[] pointer and issue scalar, in the order its type declares them, so a later
-    // reference attribute does not go silently unprinted. The kind comes from the schema, not
-    // from text that looks like a reference: a check's run may quote a dispatch:// URL, but is
-    // a command. An issue scalar names a source workflow, not a block or execution assignment.
-    // Every block attribute is also in dispatch read of the block's reference.
-    for (const attribute of block.attributes ?? []) {
-      if ((attribute.kind === "block[]" || attribute.kind === "issue") && attribute.value !== "") {
-        lines.push(`${indent}  ${attribute.name}: ${attribute.value}`);
-      }
+    // Attributes keep schema order. Each non-empty attribute prints on one line; a string list
+    // prints as one-line JSON, and any other string holding a quote, a backslash, "##[", or a
+    // control, format or line-separator character prints as one JSON string, so no value adds a
+    // line to the listing or reads as a quoted one.
+    for (const { name, kind, value } of block.attributes ?? []) {
+      if (value === "") continue;
+      lines.push(`${indent}  ${name}: ${attributeValueText(kind, value)}`);
     }
     if (block.type === "table") {
       if (block.table === undefined) {
