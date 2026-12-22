@@ -252,7 +252,8 @@ function legacyWidth(condition: string): string {
 // The stylesheet's `(width < 80rem) and (any-pointer: coarse)`, as the CSSOM serializes it
 // (`CSSMediaRule.conditionText`).
 const COARSE_FLOOR = "(not (min-width: 80rem)) and (any-pointer: coarse)";
-const COARSE_PHONE_FLOOR = "(max-width: 767px) and (any-pointer: coarse)";
+// The Inbox row-owner exemption is strictly below 1024 CSS px, not at the split width.
+const COARSE_PHONE_FLOOR = "(not (min-width: 1024px)) and (any-pointer: coarse)";
 const FLOOR_DIMENSIONS = ["min-height", "min-width"] as const;
 
 /** The floor and the rules that adjust it. Each property identifies a rule with that selector. */
