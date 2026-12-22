@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  envoy-infra has a component `envoy-infra:gcp:EventStore`, Legion's event store on a GKE cluster:
+  one ClickHouse server in a protected StatefulSet, with ClickHouse Keeper inside it and its data
+  on a retained pd-balanced disk (`diskSizeGb`, 100 GiB by default), and the bus reader, Redpanda
+  Connect on Legion's own configuration, which reads the durables `clickhouse-notifications` and
+  `clickhouse-ci` with an nkey seed from a Secret the operator names (`natsSeedSecretName`,
+  `natsSeedSecretKey`) and inserts each message into `events.bus_in`. It takes `kubeconfig` and an
+  existing `namespace`, builds its own Kubernetes provider, and needs a `random` provider for the
+  logins' passwords. The server's users file holds `legion_schema`, with exactly the grants
+  Dispatch's schema runner needs, `legion_connect` for the reader, and `legion_read` and
+  `legion_dispatch` with the roles `legion_reader` and `legion_dispatch_reader`, each password as
+  its SHA-256 alone; user `default` is reached over loopback alone. A sidecar makes the database
+  `events` and reloads the users file once Dispatch's first migration has made the roles, so the
+  read logins take them with no restart. NetworkPolicies admit the HTTP and native ports from
+  `clientNamespaces` alone and the native port from the reader. The outputs `httpUrl`,
+  `schemaUser` and `schemaPassword` are what `gcp:Dispatch`'s `eventStore` takes, so Dispatch
+  applies the schema at its start; `nativeAddress` and the read logins and their passwords are
+  outputs too. The package `eventstore` renders the server's files and the reader's settings with
+  no cloud's types, for every cloud's event store.
+time: 2026-12-22T06:43:01Z
+custom:
+    Issue: INFRA-979

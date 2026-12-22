@@ -13,6 +13,8 @@ standalone helpers they run, and the files they source, which `shellcheck` follo
 
 - [`lib/workflow.sh`](./lib/workflow.md#libworkflowsh)
 
+- [`lib/tmux-deployment.sh`](./lib/tmux-deployment.md#libtmux-deploymentsh)
+
 - [`lib/github-apps.sh`](./lib/github-apps.md#libgithub-appssh)
 
 - [`lib/claude-transcript.sh`](./lib/claude-transcript.md#libclaude-transcriptsh)
@@ -46,8 +48,9 @@ Each sidecar's network-namespace sampler has its own cgroup, `--cpus 0.1 --memor
 The proof's Docker owner/reaper serializes creates and starts, and removes objects by recorded ID, or by the exact random name for an unknown create; its EXIT trap removes no Docker objects.
 A kind proof's containers on the kind network get `--cpus 2 --memory 2g`:
 each runs one static binary from the work directory, a Go test driver that runs the daemon against the cluster or, in `share-volumes-kind.sh`'s probe, `legion probe-boot`.
-The one exception is kind's node container, which `kind create cluster` starts ([`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)):
-it has no limit, because the kubelet inside it reads the host's capacity, not a cgroup cap.
+The exceptions are kind's node container, which `kind create cluster` starts ([`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)), and the driver containers of `first-message-pod-kind.sh` and `issue-create-production-kind.sh`.
+The node container has no limit, because the kubelet inside it reads the host's capacity, not a cgroup cap.
+Each of those two driver containers gets `--cpus 4 --memory 8g`: it runs [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh), which builds the listener and the daemon's driver inside it, and the driver runs the daemon, scratch Dispatch, NATS and the listener beside it, which 2g does not hold.
 `burstable-kind.sh`'s pods declare memory limits of 8 Gi and 32 Gi, which the kubelet admits against the host's memory;
 a smaller cap on the node lets the kernel kill pod processes below their own limits, and the kubelet does not see why.
 

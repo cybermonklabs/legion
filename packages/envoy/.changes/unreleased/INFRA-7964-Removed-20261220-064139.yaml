@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  The merge bot no longer reads a person's order ask in land mode: no answer lifts the merge
+  window's hold of a pull request, the bot keeps no journal of orders, and a holder's conflict
+  comment names no order. A person who wants a held pull request merged moves its issue to
+  position 0 of the board, which makes Dispatch decide the window's verdict again. Migration
+  `20261221220100` drops the orders' journal table, which only land mode wrote.
+time: 2026-12-20T06:41:39Z
+custom:
+  Issue: INFRA-7964

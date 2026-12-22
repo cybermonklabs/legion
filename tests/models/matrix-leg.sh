@@ -11,7 +11,7 @@
 #     MODELS_JAVA is set only when the leg needs Java. Postgres connection variables are cleared
 #     for legs that do not use Postgres.
 #   tests/models/matrix-leg.sh listed <models> <leg id>... [ci|deep]
-#     Fails unless the selected depth's leg IDs match the supplied IDs.
+#     Fails unless the selected depth's leg IDs match.
 #   <models>  the models command (//tools/models/cmd/models).
 #   <leg id>  a leg's id in the matrix: its model's id, or <model>/<leg> for a leg of a depth's legs.
 #

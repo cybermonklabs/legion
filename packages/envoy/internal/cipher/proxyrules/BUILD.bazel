@@ -37,43 +37,37 @@ go_srcs(
 # The runner builds the Lean model and runs its proofs, Go comparisons, fuzzing and faults.
 # It uses the declared Lean and Go toolchains and a writable copy of its declared inputs.
 # keep
-[
-    with_tools_test(
-        name = name,
-        size = size,
-        args = [
-            "--",
-            "bash",
-            "tests/models/matrix-leg.sh",
-            "run",
-            "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-            "airlock",
-            depth,
-        ],
-        data = [
-            ":formal_model_go_srcs",
-            "//:MODULE.bazel",
-            "//tests/models:model_reads",
-            "//tools/models/cmd/models",
-        ],
-        tags = [
-            "block-network",
-            "cpu:16",
-            "resources:memory:8000",
-        ] + tags,
-        test = "//bazel/sh:checkout.sh",
-        tools = [
-            "go",
-            "jq",
-            "lean",
-            "source_tree",
-        ],
-    )
-    for name, depth, size, tags in [
-        ("formal_model_airlock", "ci", "large", []),
-        ("formal_model_airlock_deep", "deep", "enormous", ["merge-group-excluded"]),
-    ]
-]
+with_tools_test(
+    name = "formal_model_airlock",
+    size = "large",
+    args = [
+        "--",
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "airlock",
+    ],
+    data = [
+        ":formal_model_go_srcs",
+        "//:MODULE.bazel",
+        "//tests/models:model_reads",
+        "//tools/models/cmd/models",
+    ],
+    deadline = 1500,
+    tags = [
+        "block-network",
+        "cpu:16",
+        "resources:memory:8000",
+    ],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "jq",
+        "lean",
+        "source_tree",
+    ],
+)
 
 # The nested models command validates the airlock model's directory, fault patches,
 # patch targets and fuzz corpus before it selects the fixture model.

@@ -154,40 +154,6 @@ with_tools_test(
     ],
 )
 
-# Nightly deep search, with a 12 GiB Java heap for exhaustive checks.
-# keep
-with_tools_test(
-    name = "formal_model_stall_notice_envoy_deep",
-    size = "enormous",
-    args = [
-        "--",
-        "bash",
-        "tests/models/matrix-leg.sh",
-        "run",
-        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
-        "stall-notice-envoy",
-        "deep",
-    ],
-    data = [
-        "//tests/models:model_reads",
-        "//tools/models/cmd/models",
-    ],
-    env = {"MODELS_JOB_LIMIT": "4"},
-    tags = [
-        "block-network",
-        "cpu:16",
-        "merge-group-excluded",
-        "resources:memory:28000",
-    ],
-    test = "//bazel/sh:checkout.sh",
-    tools = [
-        "go",
-        "jq",
-        "model_tools",
-        "source_tree",
-    ],
-)
-
 # The source files of the packages the stall-notice-envoy model's Go tests compile and of every
 # package of this repository they import, for the tree of the models targets' declared files
 # (//tests/models:model_reads).

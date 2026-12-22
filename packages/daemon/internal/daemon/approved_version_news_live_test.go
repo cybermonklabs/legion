@@ -102,6 +102,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -213,10 +214,9 @@ func (tree *versionNewsTree) steps() []record.DesignStep {
 // above give and say why, against one Dispatch: the first seven against a daemon gating
 // `root-issues`, and the last against a second daemon, on a configuration and a database of its
 // own, gating nothing.
+//
+//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share, and its steps watch liveSettle's 3 s for what must not happen.
 func TestAnApprovedVersionReachesItsHolderLive(t *testing.T) {
-	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
-	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
-	// would share, and its steps watch liveSettle's 3 s for what must not happen.
 	r := newVersionNewsLive(t)
 	r.boot("root-issues", config.DesignGateRootIssues.Steps(), liveRepo, r.rootIssuesFixture)
 	r.run(versionNewsA2, r.a2)
@@ -308,7 +308,7 @@ func (r *versionNewsLive) boot(gates string, steps []record.DesignStep, repo str
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(context.Background(), cfg.PostgresDSN)
+	st, err := testpg.OpenStore(context.Background(), cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -672,8 +672,10 @@ type versionNewsPrompt struct {
 // serve reads every frame the daemon sends the shim until the connection closes. It answers
 // protocol negotiation and state probes and keeps every prompt. Between turns it starts work
 // on a prompt separately, so state probes still receive answers while the turn reports activity.
+// Its context is the shim's life: it ends when the connection closes, which ends every prompt
+// turn's waits; each request a turn makes takes a replyContext of its own (workPrompt).
 func (c *versionNewsClaimant) serve(d *daemon, st *store.Store) {
-	ctx, cancel := replyContext(d.t)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	reader := c.sh.lines
 	for {
@@ -721,8 +723,8 @@ func (c *versionNewsClaimant) serve(d *daemon, st *store.Store) {
 
 // workPrompt waits for the previous prompt's frames before it starts its turn. It reports
 // activity once the daemon records AgentStart, then writes AgentEnd and PromptResult before
-// releasing the next turn. Closing the shim cancels its waits. A failed wait or report is
-// printed, not failed on.
+// releasing the next turn. Closing the shim cancels its waits and its report; the report also
+// ends at its own replyContext's end. A failed wait or report is printed, not failed on.
 func (c *versionNewsClaimant) workPrompt(ctx context.Context, d *daemon, st *store.Store, prompt shimwire.Prompt, before <-chan struct{}, done chan struct{}) {
 	defer c.sh.serving.Done()
 	defer func() {
@@ -767,7 +769,10 @@ func (c *versionNewsClaimant) workPrompt(ctx context.Context, d *daemon, st *sto
 	if !started {
 		fmt.Printf("   %s was not recorded working on %s within %s of AgentStart\n", c.name(), prompt.DeliveryID, versionNewsWait)
 	}
-	if err := c.reportActivity(ctx, d); err != nil {
+	replies, cancelReplies := replyContext(d.t)
+	defer cancelReplies()
+	defer context.AfterFunc(ctx, cancelReplies)()
+	if err := c.reportActivity(replies, d); err != nil {
 		fmt.Printf("   %s could not report turn-end activity: %v\n", c.name(), err)
 	}
 }
