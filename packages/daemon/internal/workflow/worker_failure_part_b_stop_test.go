@@ -3,7 +3,6 @@ package workflow
 import (
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -22,7 +21,6 @@ func TestTheDaemonRunsItsOwnRecoveryPartBStops(t *testing.T) {
 		run    = 1
 		entry  = 11
 		launch = 71
-		role   = claim.RoleImplementer
 	)
 	// The local tree does not contain the root's Dispatch parent. The middle
 	// issue's record shows the current lack of a label, not its removal history.
@@ -58,27 +56,12 @@ func TestTheDaemonRunsItsOwnRecoveryPartBStops(t *testing.T) {
 				Repo: "sjawhar/legion", GitHubRepo: "sjawhar/legion", Title: root, DefaultBranch: "main",
 				Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true}, phase.Admitted)
 			seedBeneath(t, pool, middle, root, root, phase.Admitted, "in_progress")
-			seedBeneath(t, pool, issue, root, middle, phase.Implementing, "in_progress")
-			seedTreeLifecycle(t, pool, root)
-			seedTasks(t, pool, issue, run, planTask{id: "default", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"},
-				state: record.TaskRunning, place: stepPlace(1)})
-			worker := wakeTokenOf(t, issue, role)
-			seedRunAt(t, pool, issue, run, record.StepPlace{Task: "default", Kind: record.PlaceStep, Place: 1},
-				worker, record.RunEntry{Entry: entry}, engine.Now(), true)
-
+			st, failed := seedFailedImplementation(t, pool, engine, record.Issue{
+				Key: issue, Tree: root, Parent: record.ParentOf(middle), Project: "LEGION", Repo: "sjawhar/legion", GitHubRepo: "sjawhar/legion",
+				Title: issue, DefaultBranch: "main", Generation: run, Status: "in_progress", Rank: issue,
+			}, launch, entry, supervise.CauseProviderError)
 			ctx := t.Context()
-			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(st.Close)
-			failed, err := st.AdmitClaim(ctx, supervise.Claim{Token: worker, Project: "legion", Tree: root, Issue: issue, Role: role,
-				Generation: launch, Session: "failed-implementation-session", State: supervise.StateFailed,
-				FailureCause: supervise.CauseProviderError, Failure: "the worker failed while serving the implementation step",
-				ServingGeneration: run, GivenEntry: entry, ServedEntry: entry})
-			if err != nil {
-				t.Fatal(err)
-			}
+			worker := failed.Token
 			fact := intake.ClaimFailedOf(failed, supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2})
 			for _, id := range []string{"worker-failed", "worker-failure-replayed"} {
 				result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", id, fact, engine, admissionStub{})

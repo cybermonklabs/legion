@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
@@ -77,15 +78,12 @@ type workerRecoveryCase struct {
 func runWorkerRecoveryCase(t *testing.T, tc workerRecoveryCase) {
 	t.Helper()
 	const (
-		root        = "LEGION-208"
-		middle      = "LEGION-209"
-		issue       = "LEGION-210"
-		project     = "legion"
-		issueRun    = 3
-		entry       = 11
-		launch      = 71
-		role        = claim.RoleImplementer
-		failureText = "the worker failed while serving the implementation step"
+		root     = "LEGION-208"
+		middle   = "LEGION-209"
+		issue    = "LEGION-210"
+		issueRun = 3
+		entry    = 11
+		launch   = 71
 	)
 	pool := migratedPool(t)
 	engine := testEngine(config.DesignGateRootIssues, nil)
@@ -120,29 +118,11 @@ func runWorkerRecoveryCase(t *testing.T, tc workerRecoveryCase) {
 		seedBeneath(t, pool, middle, root, root, at, tc.middleStatus)
 		parent = middle
 	}
-	seedAt(t, pool, record.Issue{Key: issue, Tree: root, Parent: &parent, Project: "LEGION", Repo: "sjawhar/legion", GitHubRepo: "sjawhar/legion",
-		Title: "Worker's issue", DefaultBranch: "main", Generation: issueRun, Status: cmp.Or(tc.issueStatus, "in_progress"), Rank: "V"}, phase.Implementing)
-	seedTreeLifecycle(t, pool, root)
-
-	ctx := t.Context()
-	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
-	if err != nil {
-		t.Fatalf("open the worker's claim store: %v", err)
-	}
-	t.Cleanup(st.Close)
-	worker := wakeTokenOf(t, issue, role)
-	// Give the issue a real stored task so the old holdTask would write a held row, not a no-op.
-	seedTasks(t, pool, issue, issueRun, planTask{id: "default", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"},
-		state: record.TaskRunning, place: stepPlace(1)})
-	seedRunAt(t, pool, issue, issueRun, record.StepPlace{Task: "default", Kind: record.PlaceStep, Place: 1},
-		worker, record.RunEntry{Entry: entry}, engine.Now(), true)
-	failed, err := st.AdmitClaim(ctx, supervise.Claim{Token: worker, Project: project, Tree: root, Issue: issue, Role: role,
-		Generation: launch, Session: "failed-implementation-session", State: supervise.StateFailed,
-		FailureCause: cmp.Or(tc.cause, supervise.CauseProviderError), Failure: failureText,
-		ServingGeneration: issueRun, GivenEntry: entry, ServedEntry: entry})
-	if err != nil {
-		t.Fatalf("store the failed worker's claim: %v", err)
-	}
+	st, failed := seedFailedImplementation(t, pool, engine, record.Issue{
+		Key: issue, Tree: root, Parent: &parent, Project: "LEGION", Repo: "sjawhar/legion", GitHubRepo: "sjawhar/legion",
+		Title: "Worker's issue", DefaultBranch: "main", Generation: issueRun, Status: cmp.Or(tc.issueStatus, "in_progress"), Rank: "V",
+	}, launch, entry, cmp.Or(tc.cause, supervise.CauseProviderError))
+	ctx, worker := t.Context(), failed.Token
 	report := func(id string, failed supervise.Claim) error {
 		fact := intake.ClaimFailedOf(failed, supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2})
 		result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", id, fact, engine, admissionStub{})
@@ -162,8 +142,8 @@ func runWorkerRecoveryCase(t *testing.T, tc workerRecoveryCase) {
 	read := func() int64 {
 		t.Helper()
 		readClaim(failed)
-		assertWorkerNotHeld(t, pool, issue)
 		row := assertWorkerRecoveryOutbox(t, pool, failed, tc.fresh)
+		assertWorkerNotHeld(t, pool, issue)
 		if tc.fresh {
 			assertWorkerRecoveryMark(t, pool, worker, launch, "queued")
 		} else {
@@ -236,6 +216,43 @@ func runWorkerRecoveryCase(t *testing.T, tc workerRecoveryCase) {
 	}
 }
 
+// A run with no owner-supplied plan walks the default task: planning at step 1,
+// then implementing at step 2.
+const recoveryImplementationPlace = 2
+
+func seedFailedImplementation(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue record.Issue,
+	launch uint64, entry int64, cause supervise.FailureCause,
+) (*store.Store, supervise.Claim) {
+	t.Helper()
+	const role = claim.RoleImplementer
+	seedAt(t, pool, issue, phase.Implementing)
+	seedTreeLifecycle(t, pool, issue.Tree)
+
+	worker := wakeTokenOf(t, issue.Key, role)
+	run := seedEntry(t, pool, issue.Key, role, record.RunEntry{Entry: entry}, engine.Now())
+	place := record.StepPlace{Task: "default", Kind: record.PlaceStep, Place: recoveryImplementationPlace}
+	if run.Claim != worker || run.Mark != record.RunOpen || run.Ref.Generation() != issue.Generation ||
+		run.Ref.Place() != place || run.Entry.Entry != entry {
+		t.Fatalf("implementation run = %+v; want the open run of %s at generation %d, place %+v, entry %d",
+			run, worker, issue.Generation, place, entry)
+	}
+	ctx := t.Context()
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("open the worker's claim store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	project, _ := worker.Project()
+	failed, err := st.AdmitClaim(ctx, supervise.Claim{Token: worker, Project: project, Tree: issue.Tree, Issue: issue.Key, Role: role,
+		Generation: launch, Session: "failed-implementation-session", State: supervise.StateFailed,
+		FailureCause: cause, Failure: "the worker failed while serving the implementation step",
+		ServingGeneration: issue.Generation, GivenEntry: entry, ServedEntry: entry})
+	if err != nil {
+		t.Fatalf("store the failed worker's claim: %v", err)
+	}
+	return st, failed
+}
+
 func assertWorkerNotHeld(t *testing.T, pool *pgxpool.Pool, issue string) {
 	t.Helper()
 	if got := storedIssue(t, pool, issue); got.Phase != phase.Implementing || got.Hold != nil {
@@ -263,15 +280,15 @@ func assertCoreWorkerFailure(t *testing.T, pool *pgxpool.Pool, failed supervise.
 		if err != nil {
 			return err
 		}
-		place := record.StepPlace{Task: "default", Kind: record.PlaceStep, Place: 1}
+		place := record.StepPlace{Task: "default", Kind: record.PlaceStep, Place: recoveryImplementationPlace}
 		if !found || run.Ref.Place() != place || run.Mark != record.RunEnded {
 			return fmt.Errorf("failed entry %d of %s: stored run %+v (found %t), want the ended run at %+v", entry, failed.Token, run, found, place)
 		}
 		return nil
 	})
 	key := fmt.Sprintf("worker-failed:%s:%d", failed.Token, failed.Generation)
-	ended := workerEnd{Task: "default", Claim: failed.Token, Role: failed.Role, Place: 1,
-		Generation: int64(failed.ServingGeneration), Entry: entry, Result: "failed", ReturnedTo: 1}
+	ended := workerEnd{Task: "default", Claim: failed.Token, Role: failed.Role, Place: recoveryImplementationPlace,
+		Generation: int64(failed.ServingGeneration), Entry: entry, Result: "failed", ReturnedTo: recoveryImplementationPlace}
 	if stopped {
 		ended.ReturnedTo = 0
 		assertWorkerFailureDecision(t, pool, failed.Issue, key, ended, nil)
@@ -280,7 +297,7 @@ func assertCoreWorkerFailure(t *testing.T, pool *pgxpool.Pool, failed supervise.
 		}
 		return
 	}
-	next := workerRetry{Task: "default", Claim: failed.Token, Role: failed.Role, Place: 1, Entry: entry + 1, MovedBack: true}
+	next := workerRetry{Task: "default", Claim: failed.Token, Role: failed.Role, Place: recoveryImplementationPlace, Entry: entry + 1, MovedBack: true}
 	assertWorkerFailureDecision(t, pool, failed.Issue, key, ended, &next)
 }
 

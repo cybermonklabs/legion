@@ -28,7 +28,7 @@ func TestTheDaemonRunsItsOwnRecoveryRefusal(t *testing.T) {
 func refuseWorkerRecovery(t *testing.T, pool *pgxpool.Pool, engine *Engine, failed supervise.Claim, row int64) {
 	t.Helper()
 	ctx := t.Context()
-	refusal := intake.RecoveryRefused{Failed: intake.ClaimFailedOf(failed, supervise.Limits{}), Refusal: "the phase did not restart"}
+	refusal := intake.RecoveryRefused{Failed: intake.ClaimFailedOf(failed, supervise.Limits{}), Tree: failed.Tree, Refusal: "the phase did not restart"}
 	apply := func(fact intake.RecoveryRefused) error {
 		return store.TransactScoped(ctx, testpg.ForProject(pool), "settle the recovery refusal", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 			ctx, settle := intake.OpenSettlers(ctx, engine)
