@@ -23,8 +23,9 @@ import (
 // upload over newer content (refused), a replacement and a repair whose write rolls back, a
 // document's creation and a role file's conversion add nothing to either, and the file counter
 // reads as it did. The names and lines are written out here, not taken from the code under test.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAnUnguardedReplacementIsCountedApartFromARepair(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	const (
 		replacements    = "envoy_dispatch_document_replacements_unguarded_total"
 		repairs         = "envoy_dispatch_document_repairs_total"
