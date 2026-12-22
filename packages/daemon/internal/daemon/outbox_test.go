@@ -2033,6 +2033,7 @@ func publishKey(t *testing.T, pool *store.Pool, id int64) func(message string) s
 		from outbox where id = $1`, id).Scan(&kind, &payload, &keyed, &createdAt); err != nil {
 		t.Fatalf("read the key of outbox row %d: %v", id, err)
 	}
+	key := record.OutboxPublishKey(keyed, createdAt)
 	switch kind {
 	case record.OutboxKindUpdateAsk:
 		var ask record.UpdateAsk
@@ -2044,10 +2045,17 @@ func publishKey(t *testing.T, pool *store.Pool, id int64) func(message string) s
 		}
 		key := record.UpdateAskKey(ask.Claim, id, createdAt)
 		return func(string) string { return key }
-	}
-	key := record.OutboxPublishKey(keyed, createdAt)
-	if kind == record.OutboxKindMergeQueueRemoval || kind == record.OutboxKindMergeForward {
+	case record.OutboxKindMergeQueueRemoval:
 		return func(message string) string { return heldKey(key, message) }
+	case record.OutboxKindMergeForward:
+		var forward record.MergeForwardMessage
+		if err := json.Unmarshal(payload, &forward); err != nil {
+			t.Fatalf("read the merge-forward message of outbox row %d: %v", id, err)
+		}
+		if supervise.MergerRulesApply(forward.Role, forward.Phase) &&
+			(forward.Step == record.MergeForwardAsk || forward.Step == record.MergeForwardLanded) {
+			return func(message string) string { return heldKey(key, message) }
+		}
 	}
 	return func(string) string { return key }
 }
