@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -155,11 +156,16 @@ func (r *mnwRig) at(at time.Time) {
 }
 
 // transact runs write in a transaction of its own and fails the test on its error. The transaction
-// counts in facts, as the daemon's record writes do, so a write in it may take the fact lock
-// (a tree's lifecycle among them).
+// counts in facts and holds the project barrier exclusive first (testpg.TakeExclusive), as the
+// daemon's record writes do, so a write in it may open a tree's lifecycle.
 func (r *mnwRig) transact(write func(ctx context.Context, tx pgx.Tx) error) {
 	r.t.Helper()
-	if err := store.TransactWith(pg.InClass(r.ctx, pg.ClassFacts), r.pool, pgx.TxOptions{}, write); err != nil {
+	if err := store.TransactWith(pg.InClass(r.ctx, pg.ClassFacts), r.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
+		return write(ctx, tx)
+	}); err != nil {
 		r.t.Fatalf("write the record: %v", err)
 	}
 }

@@ -271,7 +271,7 @@ func TestTheDaemonClientNamesItselfToScratchDispatch(t *testing.T) {
 
 	// Dispatch writes the line once its handler has returned, which can be just after the answer
 	// reached the client, and a loaded machine can make that later still: the wait ends at the line,
-	// with its share of the test binary's deadline (testwait.Remaining) as its one bound.
+	// with testwait.Remaining as its one bound.
 	path := "/api/v2/issues/" + issue
 	var line string
 	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {

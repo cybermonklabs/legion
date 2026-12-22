@@ -325,11 +325,11 @@ func (c listenerCredential) publisher(envoyURL string) *notify.HTTPPublisher {
 // Dispatch or listener call presents the token in hand while it is still good, without trading for
 // the next one or waiting on that trade (cipherclient.NewTokenTransport). Boot has just traded for
 // held, so the loop starts when held comes due for renewal (cipherclient.Client.RenewalAt) rather
-// than trade again at once. The loop is the client's own (cipherclient.Client.Run): it trades
-// RenewBefore ahead of each token's expiry, and waits out a broker that does not answer from 15 s
-// doubling to 5 minutes. A refusal no retry cures ends it, logged once at Error; the transports then
-// trade on the call that finds no token still good, as they would with no loop, and that call
-// answers the refusal.
+// than trade again at once. The loop is the client's own (cipherclient.Client.Run): it trades again
+// at half of each token's life, and waits out a broker that does not answer from 15 s doubling to
+// 5 minutes, no wait longer than half of what is left of the token in hand while that is live. A
+// refusal no retry cures ends it, logged once at Error; the transports then trade on the call that
+// finds no token still good, as they would with no loop, and that call answers the refusal.
 func renewBrokerCredential(ctx context.Context, client *cipherclient.Client, held *cipherclient.Token, session string, log *slog.Logger) {
 	due := time.NewTimer(time.Until(client.RenewalAt(held)))
 	defer due.Stop()

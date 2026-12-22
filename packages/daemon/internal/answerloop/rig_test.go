@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -321,7 +322,9 @@ type rig struct {
 	tick atomic.Int64
 }
 
-func TestMain(m *testing.M) { os.Exit(testpg.Main("legion_answerloop_test", m.Run)) }
+func TestMain(m *testing.M) {
+	os.Exit(testpg.Main("legion_answerloop_test", func() int { return testwait.Run(m) }))
+}
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
