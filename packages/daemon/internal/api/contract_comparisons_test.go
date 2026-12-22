@@ -141,6 +141,9 @@ var contractComparisonRows = []contractComparisonRow{
 		comparedIn("internal/api/freshsession.go", "server.answersAsBefore", "at.restore < entryNumber(claimStartContract)"),
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(claimStartContract)"),
 	}},
+	{row: "A stopped claim's identity", compares: []comparisonSite{
+		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(claimIdentitiesContract)"),
+	}},
 	{row: "A plan rating is required", compares: []comparisonSite{
 		comparedIn("internal/api/handoff.go", "server.answerCompletion", "c.PluginContract >= PlanRatingContract"),
 	}},
@@ -344,6 +347,9 @@ func walkContractComparisons(t *testing.T, root string) contractWalk {
 		t.Fatalf("read the Go files under %s: %v", root, err)
 	}
 	ids := entryIDConstants(files)
+	if len(ids) == 0 {
+		t.Fatal("the walk found no entry's id constant (an untyped 14-digit constant of an internal/api contract_<id>_<slug>.go file), so it would list no comparison with one whatever the code compares")
+	}
 	walk := contractWalk{declared: map[string]map[string]bool{}}
 	for _, rel := range slices.Sorted(maps.Keys(files)) {
 		walk.declared[rel] = map[string]bool{}
@@ -529,7 +535,7 @@ func entryIDOperand(e ast.Expr, ids map[string]bool) string {
 			return e.Name
 		}
 	case *ast.CallExpr:
-		if fun, isIdent := ast.Unparen(e.Fun).(*ast.Ident); len(e.Args) == 1 && !(isIdent && fun.Name == "entryNumber") {
+		if fun, isIdent := ast.Unparen(e.Fun).(*ast.Ident); len(e.Args) == 1 && (!isIdent || fun.Name != "entryNumber") {
 			return entryIDOperand(e.Args[0], ids)
 		}
 	}

@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -333,29 +334,51 @@ func scanAskV2Rows(rows pgx.Rows, marked bool) ([]askV2, error) {
 // caller's credential as a read of the graph takes it (actingReader, requestReader), which its
 // caller resolves rather than this.
 func (s *server) completeAsksV2(ctx context.Context, r *http.Request, who model.Actor, rows []askV2, thread, single bool) error {
-	if err := s.prepareAsksV2(ctx, who, rows, single); err != nil {
+	q := s.deps.Store.Pool
+	if err := loadAskReadDetails(ctx, q, who, askV2Pointers(rows)); err != nil {
 		return err
+	}
+	if single {
+		if err := s.anchorAsksV2(ctx, rows); err != nil {
+			return err
+		}
 	}
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
 	if thread {
-		ids := make([]string, len(rows))
-		for index := range rows {
-			ids[index] = rows[index].ID
-		}
-		threads, err := s.loadAskThreads(ctx, who, ids, reader)
-		if err != nil {
+		if err := s.readAsksV2Threads(ctx, q, who, rows, reader); err != nil {
 			return err
 		}
-		// loadAskThreads reads no answers (an Inbox row is an open ask), so they are merged here,
-		// as an issue's ask list merges them (attachIssueAskThreads).
-		answers, err := s.loadAskAnswersByAsk(ctx, s.deps.Store.Pool, ids)
-		if err != nil {
-			return err
-		}
-		for index := range rows {
-			read := threads[rows[index].ID]
-			read.Answers = askAnswerReads(answers[rows[index].ID], reader)
-			rows[index].Thread = &read
+	}
+	return s.finishAsksV2Read(ctx, rows, reader)
+}
+
+func (s *server) readAsksV2Threads(ctx context.Context, q queryer, who model.Actor, rows []askV2, reader *displayTreeReader) error {
+	ids := make([]string, len(rows))
+	for index := range rows {
+		ids[index] = rows[index].ID
+	}
+	threads, err := s.readAskThreads(ctx, q, who, ids, reader)
+	if err != nil {
+		return err
+	}
+	// An Inbox ask is open, but this route can list answered asks as well.
+	answers, err := s.loadAskAnswersByAsk(ctx, q, ids)
+	if err != nil {
+		return err
+	}
+	for index := range rows {
+		read := threads[rows[index].ID]
+		read.Answers = askAnswerReads(answers[rows[index].ID], reader)
+		rows[index].Thread = &read
+	}
+	return nil
+}
+
+func (s *server) finishAsksV2Read(ctx context.Context, rows []askV2, reader *displayTreeReader) error {
+	resolveRoute := s.askRouteReachReader(ctx)
+	for index := range rows {
+		if thread := rows[index].Thread; thread != nil {
+			resolveRoute(&thread.askReach)
 		}
 	}
 	if err := finishAsksV2(rows, reader); err != nil {
@@ -385,19 +408,6 @@ func (s *server) completeWrittenAskV2(ctx context.Context, r *http.Request, rows
 	}
 	reader.resolve()
 	return rows[0].askWriteV2, nil
-}
-
-// prepareAsksV2 fills in the identity event, the inbound backlink count, the part ids and the
-// rewrite a list of asks batches (loadAskReadDetails), and the anchor's block position on the read
-// of one ask (single).
-func (s *server) prepareAsksV2(ctx context.Context, who model.Actor, rows []askV2, single bool) error {
-	if err := loadAskReadDetails(ctx, s.deps.Store.Pool, who, askV2Pointers(rows)); err != nil {
-		return err
-	}
-	if single {
-		return s.anchorAsksV2(ctx, rows)
-	}
-	return nil
 }
 
 // askV2Pointers addresses each row's ask in place, which loadAskDetails or loadAskReadDetails
@@ -701,7 +711,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		read.where(condition)
 	}
 	if len(query.Project) > 0 {
-		read.where("coalesce(i.project_key, ar.project_key) = any(" + read.argument(query.Project) + "::text[])")
+		read.where(askOwnerProject + " = any(" + read.argument(query.Project) + "::text[])")
 	}
 	// The person each ask waits on, three steps resolved as it is read (askedOfPersonExpression),
 	// as the Inbox's ?assignee= reads it (inboxAssigneeFilter); every login is resolved before the
@@ -737,33 +747,46 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	answer := askListV2{}
 	var rows []askV2
 	var asOf time.Time
+	ctx := r.Context()
+	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
 	err = pgx.BeginTxFunc(r.Context(), s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(r.Context(), `select statement_timestamp()`).Scan(&asOf); err != nil {
 			return fmt.Errorf("read the asks' snapshot time: %w", err)
 		}
-		if questions != nil {
-			var err error
-			rows, err = s.askV2Rows(r.Context(), tx, read, nil)
+		viewer, err := access.Resolve(r.Context(), tx, actor)
+		if err != nil {
 			return err
 		}
-		// An open ask is counted by the state its row shows, its node's (asks.NodeStateOf), as the
-		// rows of a question map count it below.
-		if err := tx.QueryRow(r.Context(), `select count(*),
-				count(*) filter (where `+asks.NodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'human'),
-				count(*) filter (where `+asks.NodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'agent')
-			`+askReadFrom+`
-			where `+read.clause(), read.arguments...).Scan(&answer.Count, &answer.WaitingOnHuman, &answer.WaitingOnAgent); err != nil {
-			return fmt.Errorf("count the asks: %w", err)
+		read.where(askProjectVisible(read.argument(access.VisibilityArgument(viewer))))
+		var page *pageQuery
+		if questions == nil {
+			// Count the state shown by each row, as the question map does below.
+			if err := tx.QueryRow(ctx, `select count(*),
+					count(*) filter (where `+asks.NodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'human'),
+					count(*) filter (where `+asks.NodeStateOf("a")+` = 'open' and `+waitingOnExpression+` = 'agent')
+				`+askReadFrom+`
+				where `+read.clause(), read.arguments...).Scan(&answer.Count, &answer.WaitingOnHuman, &answer.WaitingOnAgent); err != nil {
+				return fmt.Errorf("count the asks: %w", err)
+			}
+			page = &query.pageQuery
 		}
-		var err error
-		rows, err = s.askV2Rows(r.Context(), tx, read, &query.pageQuery)
-		return err
+		rows, err = s.askV2Rows(ctx, tx, read, page)
+		if err != nil {
+			return err
+		}
+		if err := loadAskReadDetails(ctx, tx, who, askV2Pointers(rows)); err != nil {
+			return err
+		}
+		if include.thread {
+			return s.readAsksV2Threads(ctx, tx, who, rows, reader)
+		}
+		return nil
 	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.completeAsksV2(r.Context(), r, who, rows, include.thread, false); err != nil {
+	if err := s.finishAsksV2Read(ctx, rows, reader); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
