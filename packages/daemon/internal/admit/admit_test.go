@@ -426,11 +426,10 @@ func TestReadmissionSendsAnAwaitingChildWithNoREADYBackToMerging(t *testing.T) {
 }
 
 // A merge is the one fact GitHub never sends again, and a child whose READY was posted can be
-// merged after its root closed. The lingering tree starts no phase worker, and the merge stands
-// the child in verifying, where it waits for the checks of its goal: it is not done, no worker or
-// look starts, and it retires nobody. Re-admission, which clears the tree's generation (merged
-// pull requests, gates, handoffs) and starts a role only for a phase one works, starts nobody for
-// the child, since no role works verifying.
+// merged after its root closed. The merge stands the child in verifying and opens its production
+// check at once, starting the tester's first look but no phase worker. The child is not done and
+// retires nobody. Re-admission starts no additional worker for the child, since no role works
+// verifying.
 func TestAMergeWhileTheTreeLingersStandsTheChildInVerifying(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -469,15 +468,16 @@ func TestAMergeWhileTheTreeLingersStandsTheChildInVerifying(t *testing.T) {
 	if _, err := applyRankedFact(t, context.Background(), pool, "github", "merged", intake.PullRequestMerged{Repo: "acme/widgets", Number: 42, MergeSHA: "merge"}, engine, admission); err != nil {
 		t.Fatalf("ApplyFact merge: %v", err)
 	}
-	if got, starts := issue(t, pool, "LEGION-209"), childStarts(); got.Phase != phase.Verifying || got.Status != "testing" || len(starts) != 0 {
-		t.Fatalf("the merged child while its tree lingers = %s/%s with starts %v, want verifying/testing with none", got.Phase, got.Status, starts)
+	wantStarts := []string{"tester::1"}
+	if got, starts := issue(t, pool, "LEGION-209"), childStarts(); got.Phase != phase.Verifying || got.Status != "testing" || !reflect.DeepEqual(starts, wantStarts) {
+		t.Fatalf("the merged child while its tree lingers = %s/%s with starts %v, want verifying/testing with only the first production-check look %v", got.Phase, got.Status, starts, wantStarts)
 	}
 	if got := superviseOps(t, pool, "LEGION-209", "issue_close"); got != 0 {
 		t.Fatalf("issue_close rows of the lingering member = %d, want none: the tree's close retires its claims", got)
 	}
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: handed}, engine)
-	if got, starts := issue(t, pool, "LEGION-209"), childStarts(); got.Phase != phase.Verifying || len(starts) != 0 {
-		t.Fatalf("the merged child after re-admission = %s with starts %v, want verifying with nobody started", got.Phase, starts)
+	if got, starts := issue(t, pool, "LEGION-209"), childStarts(); got.Phase != phase.Verifying || !reflect.DeepEqual(starts, wantStarts) {
+		t.Fatalf("the merged child after re-admission = %s with starts %v, want verifying and no additional starts beyond %v", got.Phase, starts, wantStarts)
 	}
 }
 
