@@ -9,7 +9,7 @@ diff --git a/packages/daemon/cmd/legion/harness_driver.go b/packages/daemon/cmd/
  	"os/user"
  	"path/filepath"
  	"regexp"
-@@ -411,7 +412,22 @@
+@@ -479,7 +480,30 @@
  	driverCtx, stopDriver := context.WithCancel(ctx)
  	driven := make(chan error, 1)
  	go func() { driven <- d.Run(driverCtx) }()
@@ -17,7 +17,15 @@ diff --git a/packages/daemon/cmd/legion/harness_driver.go b/packages/daemon/cmd/
 +	served := func() error {
 +		binary, err := os.Executable()
 +		if err != nil { return err }
-+		args := []string{"harness", "gateway", "--postgres-dsn-file", hf.dsnFile, "--agent", hf.agent, "--executor-id", hf.executorID}
++		// The child gateway must admit sessions using the same routes and workspace.
++		// The driver still runs tools through its in-process executor.
++		if _, err := log.RegisterExecutor(ctx, sessionlog.Executor{ID: hf.executorID, Workdir: ef.workdir}); err != nil {
++			return err
++		}
++		args := []string{"harness", "gateway", "--postgres-dsn-file", hf.dsnFile,
++			"--agent", hf.agent, "--executor-id", hf.executorID,
++			"--agents-dir", df.agentsDir, "--models-file", df.modelsFile}
++		for _, dir := range df.skillDirs { args = append(args, "--skills-dir", dir) }
 +		if endpoint.address == "" {
 +			args = append(args, "--stdio", "--stdio-actor", hf.stdioActor)
 +		} else {

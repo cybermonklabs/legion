@@ -49,7 +49,7 @@ import (
 const (
 	DefaultRenew = 5 * time.Second
 	DefaultStop  = 20 * time.Second
-	// DefaultExecutorCallTimeout bounds one HTTP request to an executor.
+	// DefaultExecutorCallTimeout bounds an ordinary HTTP request to an executor.
 	DefaultExecutorCallTimeout = 10 * time.Second
 	// DefaultModelTime bounds one model attempt, its one retry included.
 	DefaultModelTime = 10 * time.Minute
@@ -64,7 +64,7 @@ const (
 	windowShare     = 0.85
 )
 
-// NewExecutorDirectory bounds each request without changing the client's connection pool.
+// NewExecutorDirectory sets the ordinary request timeout without changing the connection pool.
 func NewExecutorDirectory(log sessionlog.Log, timeout time.Duration) *executor.Directory {
 	if timeout <= 0 {
 		timeout = DefaultExecutorCallTimeout

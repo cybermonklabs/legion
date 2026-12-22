@@ -30,7 +30,7 @@ type harnessConfig struct {
 	Renew           time.Duration        `yaml:"renew"`
 	Stop            time.Duration        `yaml:"stop"`
 	Driver          struct {
-		// Maximum time for one HTTP request to an executor, including its response (default 10s).
+		// Timeout for ordinary executor HTTP requests (default 10s). Hook requests use their own deadline.
 		ExecutorCallTimeout time.Duration `yaml:"executor_call_timeout"`
 		ToolUser            string        `yaml:"tool_user"`
 	} `yaml:"driver"`

@@ -653,23 +653,49 @@
               "name": "confirmation",
               "stages": ["typecheck", "test", "simulate", "exhaustive"],
               "properties": [
-                "onceWithinDuplicateWindow", "toldOnlyConfirmed", "toldInTime", "owedOnlySubscribed",
-                "told", "toldCurrent", "toldBeforeTheChange", "toldDespiteALostEvent", "toldWithoutEvents",
-                "toldWithoutGitHub", "toldOnce", "toldTwoHeads", "oneEventAcrossBasePushes",
-                "toldAfterABasePush", "unknownThenConfirmed"
+                "onceWithinDuplicateWindow",
+                "toldOnlyConfirmed",
+                "toldInTime",
+                "owedOnlySubscribed",
+                "told",
+                "toldCurrent",
+                "toldBeforeTheChange",
+                "toldDespiteALostEvent",
+                "toldWithoutEvents",
+                "toldWithoutGitHub",
+                "toldOnce",
+                "toldTwoHeads",
+                "oneEventAcrossBasePushes",
+                "toldAfterABasePush",
+                "unknownThenConfirmed"
               ]
             },
             {
               "name": "delivery",
               "stages": ["simulate", "exhaustive", "go-tests"],
               "properties": [
-                "readsOnEachPush", "noTriggerLost", "toldWithoutReads", "toldWithoutTicks",
-                "toldWithoutPublish", "toldWithoutSessions", "foundByScan", "republishDeduped",
-                "toldAfterOffline", "staleAnswerKeptOwed", "lateSubscriberTold",
-                "canonicalRepositoryIdentity", "freshChunkClaims", "subscriberLeaseLive",
-                "knownTriggersBlockStaleCopies", "onceForEachHead", "toldWithoutScanDeadline",
-                "toldWithoutLateCopies", "toldWithoutRetention", "envoyAgreesWithTheModel",
-                "canonicalDiscoveryAgreesWithTheModel", "claimClockAgreesWithTheModel",
+                "readsOnEachPush",
+                "noTriggerLost",
+                "toldWithoutReads",
+                "toldWithoutTicks",
+                "toldWithoutPublish",
+                "toldWithoutSessions",
+                "foundByScan",
+                "republishDeduped",
+                "toldAfterOffline",
+                "staleAnswerKeptOwed",
+                "lateSubscriberTold",
+                "canonicalRepositoryIdentity",
+                "freshChunkClaims",
+                "subscriberLeaseLive",
+                "knownTriggersBlockStaleCopies",
+                "onceForEachHead",
+                "toldWithoutScanDeadline",
+                "toldWithoutLateCopies",
+                "toldWithoutRetention",
+                "envoyAgreesWithTheModel",
+                "canonicalDiscoveryAgreesWithTheModel",
+                "claimClockAgreesWithTheModel",
                 "readmeClaimsMatchTheManifest"
               ]
             }
@@ -798,10 +824,19 @@
               "name": "ordering-and-replay",
               "stages": ["typecheck", "test", "simulate", "exhaustive", "go-tests"],
               "properties": [
-                "othersUndelayed", "windowNoLoss", "quietFollowApplies", "formerOwnerRefused",
-                "ackAfterDurable", "sourceOrder", "copiesOnce", "rolledBackOwnerStoresNothing",
-                "contextRetiredGapSeen", "repositoryWithheldGapSeen", "quietFollowAfterTakeoverSeen",
-                "mergedViewSeen", "tracesDecode"
+                "othersUndelayed",
+                "windowNoLoss",
+                "quietFollowApplies",
+                "formerOwnerRefused",
+                "ackAfterDurable",
+                "sourceOrder",
+                "copiesOnce",
+                "rolledBackOwnerStoresNothing",
+                "contextRetiredGapSeen",
+                "repositoryWithheldGapSeen",
+                "quietFollowAfterTakeoverSeen",
+                "mergedViewSeen",
+                "tracesDecode"
               ]
             }
           ],
@@ -1140,9 +1175,16 @@
               "name": "ordering-and-gaps",
               "stages": ["typecheck", "simulate", "exhaustive"],
               "properties": [
-                "othersUndelayed", "windowNoLoss", "quietFollowApplies", "formerOwnerRefused",
-                "ackAfterDurable", "sourceOrder", "copiesOnce", "rolledBackOwnerStoresNothing",
-                "retentionGapSeen", "storeLossGapSeen"
+                "othersUndelayed",
+                "windowNoLoss",
+                "quietFollowApplies",
+                "formerOwnerRefused",
+                "ackAfterDurable",
+                "sourceOrder",
+                "copiesOnce",
+                "rolledBackOwnerStoresNothing",
+                "retentionGapSeen",
+                "storeLossGapSeen"
               ]
             }
           ],

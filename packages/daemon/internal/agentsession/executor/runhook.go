@@ -114,9 +114,19 @@ func (c *Client) RunHook(ctx context.Context, cmd RunHook) (hooks.Output, error)
 	if deadline <= 0 || deadline > hooks.MaxTimeout {
 		deadline = hooks.MaxTimeout
 	}
-	// The executor enforces the hook deadline. Leave room for group cleanup and the HTTP reply.
-	ctx, cancel := context.WithTimeout(ctx, deadline+procgroup.StopGrace+procgroup.WaitDelay+time.Second)
+	// A hook returns only after its subprocess exits. The ordinary executor RPC timeout
+	// must not hide the hook's own timeout result. Keep the caller's cancellation and the
+	// bounded time for group cleanup and the reply without changing the shared HTTP client.
+	budget := deadline + procgroup.StopGrace + procgroup.WaitDelay + time.Second
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
+	if c.http.Timeout > 0 && c.http.Timeout < budget {
+		hc := *c.http
+		hc.Timeout = 0
+		requestClient := *c
+		requestClient.http = &hc
+		c = &requestClient
+	}
 	var out hooks.Output
 	err := c.call(ctx, "/run-hook", cmd, &out)
 	return out, err
