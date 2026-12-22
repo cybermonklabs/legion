@@ -29,9 +29,9 @@ func switchTo(t *testing.T, body string) paneuser.Switch {
 	return paneusertest.StandIn(t, paneuser.Account{Name: "pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}, body).Switch
 }
 
-// hosted runs the self-test op through host and answers how it ended. Its wait has no span of its
-// own (testwait.Receive): a Host that holds its caller fails the row as the test binary's deadline
-// nears, and one a loaded machine makes slow still passes.
+// hosted runs the self-test op through host and answers how it ended. It waits with
+// testwait.Receive: a Host that holds its caller fails the row when that wait gives up, and one a
+// loaded machine makes slow still passes.
 func hosted(t *testing.T, ctx context.Context, host paneuser.Switch, answer func(line []byte) error) error {
 	t.Helper()
 	done := make(chan error, 1)

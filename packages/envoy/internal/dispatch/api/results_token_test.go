@@ -2,10 +2,10 @@
 // broker minted from a result entry for one CI run, the scope results alone beside the project
 // scope results, a person, one project and the run - reaches the routes whose declarations state
 // ResultsScope and the caller-introspection routes. Every other row of the table, every other
-// /api/v2 row among them, and GET /ws/live answer it 403 RESULTS_ONLY_TOKEN before the route's
-// handler, before the sign-in check and before its Idempotency-Key is read (refuseLimitedToken).
-// The walks send the read-only walks' probes (readOnlyWalkToken.probe) with this token and
-// this list (limitedToken); the read-only token is held to the read class instead
+// /api/v2 row among them, GET /ws/live and GET /ws/doc/{room} answer it 403 RESULTS_ONLY_TOKEN
+// before the route's handler, before the sign-in check and before its Idempotency-Key is read
+// (refuseLimitedToken). The walks send the read-only walks' probes (readOnlyWalkToken.probe) with
+// this token and this list (limitedToken); the read-only token is held to the read class instead
 // (read_only_token_test.go).
 package api
 
@@ -55,7 +55,7 @@ type limitedAnswer struct {
 
 // limitedToken is a broker token Dispatch serves on a list of its own, the routes whose
 // declarations state its mark, and on caller-introspection routes. Every other row of both
-// versions and GET /ws/live answer 403 before the handler runs. The two walks take a results
+// versions and both sockets answer 403 before the handler runs. The two walks take a results
 // token (apiRoute.ResultsScope, a route file's routeDecl.ResultsScope), which refuseLimitedToken
 // holds to its list and the caller-introspection routes.
 type limitedToken struct {
@@ -192,11 +192,10 @@ func walkEveryChainWith(t *testing.T, token limitedToken) {
 
 // walkTheMountedServerWith walks the server register mounted, test hooks in, with the token:
 // every row that is neither listed nor marked for caller introspection, every other /api/v2
-// row among them, and GET /ws/live answer 403 with its refusal; GET /ws/doc/{room}, which reads no
-// broker token at all, answers 401; and each listed row answers its handler's own answer
-// (listAnswers). A row is counted once its assertions
-// have run, and the count is held to the rows the registered server mounts in both versions, as
-// the chain walk's is.
+// row among them, GET /ws/live and GET /ws/doc/{room} answer 403 with its refusal, the document
+// socket as the live socket does; and each listed row answers its handler's own answer
+// (listAnswers). A row is counted once its assertions have run, and the count is held to the rows
+// the registered server mounts in both versions, as the chain walk's is.
 func walkTheMountedServerWith(t *testing.T, token limitedToken) {
 	t.Helper()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
@@ -228,8 +227,8 @@ func walkTheMountedServerWith(t *testing.T, token limitedToken) {
 		t.Errorf("GET %s %s for %s, want 403 %s", liveSocketPattern, why, token.kind, token.refusal)
 	}
 	room := "/ws/doc/00000000-0000-0000-0000-000000000001"
-	if document := rig.serve(caller.presenting(t, http.MethodGet, room, presented, nil)); document.Code != http.StatusUnauthorized {
-		t.Errorf("GET %s answered %s %d %s, want 401: the document socket takes a cookie alone", room, token.kind, document.Code, document.Body.String())
+	if why := notTheGatesRefusal(rig.serve(caller.presenting(t, http.MethodGet, room, presented, nil)), token.refusal, ""); why != "" {
+		t.Errorf("GET %s %s for %s, want 403 %s, as GET %s answers it", room, why, token.kind, token.refusal, liveSocketPattern)
 	}
 
 	if mounted := len(rig.served.routeIndex) + len(rig.served.routeIndexV2); walked == 0 || walked != mounted {
