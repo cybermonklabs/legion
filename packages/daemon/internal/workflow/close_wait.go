@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -507,14 +508,14 @@ func closeReadAgain(now time.Time, unreadSince time.Time) time.Time {
 // enterVerifying is the move of s's task, the task that merges, on trigger, its merge, at place,
 // the merge row's own place (Row.ToPlace): the move itself (arrive, the task done at its merge). Where
 // the move leaves another task of the plan unfinished, the merge is one of several and not the
-// issue's last (D2): the issue goes on where its other tasks put it, with their status, and each
-// task whose needs that merge made done starts (startReady), as at a task's last step. Where every
-// task is done, the issue's close waits (D1): it stands in verifying over this task with the status
-// testing, and the move writes the stored wait with the moment of the entry, since when the issue
-// waits (GitHub's merged_at of the merge), read on the issue as the move wrote it
-// (storeEnteredWait), the row that writes close-wait.md, the first read of the checks, and one
-// close-waits notice to the owning architect. It starts nobody and suspends nothing: no role works
-// the wait, the claims and the pod stand, and the idle release frees the pod.
+// issue's last (D2): the issue goes on where its other tasks put it, with their status, and the
+// workflow core selects each task whose needs that merge made done and starts it (ready), as at a
+// task's last step. Where every task is done, the issue's close waits (D1): it stands in verifying
+// over this task with the status testing, and the move writes the stored wait with the moment of
+// the entry, since when the issue waits (GitHub's merged_at of the merge), read on the issue as the
+// move wrote it (storeEnteredWait), the row that writes close-wait.md, the first read of the
+// checks, and one close-waits notice to the owning architect. It starts nobody and suspends
+// nothing: no role works the wait, the claims and the pod stand, and the idle release frees the pod.
 //
 // The merge ends the change it merged (changeMerged), whose reasons it marks merged, and it records
 // the merger's completion that merge owes, on its task (record.PlanTask.MergerOwedEntry), and the
@@ -537,13 +538,9 @@ func (e *Engine) enterVerifying(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		return err
 	}
 	if written.OwnState != record.IssueVerifying {
-		stored, err := e.store.Plan(ctx, tx, written.Key, written.Generation)
-		if err != nil {
-			return err
-		}
 		e.logOnCommit(ctx, "workflow: a task merged before the issue's last merge; the issue goes on with its other tasks", "issue", written.Key,
 			"tree", written.Tree, "task", s.walk.Task, "stands", written.Phase)
-		return e.startReady(ctx, tx, written, stored, trigger, fmt.Sprintf("task %s merged", s.walk.Task))
+		return e.ready(ctx, tx, written, coreworkflow.ReadyPass, trigger, s.walk.Task, handoff.Role, fmt.Sprintf("task %s merged", s.walk.Task))
 	}
 	issue, view, err := e.storeEnteredWait(ctx, tx, &s, ended, now)
 	if err != nil {
