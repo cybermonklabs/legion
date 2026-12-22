@@ -473,29 +473,32 @@ async function signedOut(): Promise<never> {
 
 /** What the call sends: its `--input` object, or else its `-f`/`-F` fields. */
 const request = sent ?? fields;
-type GraphqlSelection = { enqueue: boolean; spreads?: string[] };
+type GraphqlSelection = { enqueueArgs?: string; spreads?: string[] };
 
-function selectionEnqueues(
+function selectionEnqueueArgs(
   selection: GraphqlSelection,
   fragments: ReadonlyMap<string, GraphqlSelection>
-): boolean {
-  if (selection.enqueue) return true;
-  if (!selection.spreads) return false;
+): string | undefined {
+  if (selection.enqueueArgs !== undefined) return selection.enqueueArgs;
+  if (!selection.spreads) return undefined;
   const pending = [...selection.spreads];
   const seen = new Set<string>();
   for (const name of pending) {
     if (seen.has(name)) continue;
     seen.add(name);
     const fragment = fragments.get(name);
-    if (fragment?.enqueue) return true;
+    if (fragment?.enqueueArgs !== undefined) return fragment.enqueueArgs;
     if (fragment?.spreads) pending.push(...fragment.spreads);
   }
-  return false;
+  return undefined;
 }
 
-/** A GraphQL POST can be a read. Count an enqueue only in the selected mutation and the
- * fragments it spreads; another operation in the same request is not executed. */
-function graphqlMutation(document: string, selected?: string): { enqueue: boolean } | undefined {
+/** A GraphQL POST can be a read. Only the selected mutation and its fragments can enqueue a
+ * pull request, so a replayed merge must also take its arguments from there. */
+function graphqlMutation(
+  document: string,
+  selected?: string
+): { enqueueArgs: string | undefined } | undefined {
   const tokens =
     /"""(?:\\"""|(?!""")[\s\S])*"""|"(?:[^"\\\r\n]|\\.)*"|#[^\r\n]*|\.{3}|[(){}@$]|[_A-Za-z][_0-9A-Za-z]*/g;
   let braces = 0;
@@ -504,15 +507,17 @@ function graphqlMutation(document: string, selected?: string): { enqueue: boolea
   let readName = false;
   let name: string | undefined;
   let operations = 0;
-  let selection: GraphqlSelection = { enqueue: false };
+  let selection: GraphqlSelection = {};
   let mutation: GraphqlSelection | undefined;
   const fragments = new Map<string, GraphqlSelection>();
   let previous = "";
   let enqueueField = false;
-  for (const [token] of document.matchAll(tokens)) {
-    if (token.startsWith("#")) continue;
+  let enqueueStart: number | undefined;
+  for (const match of document.matchAll(tokens)) {
+    const [token] = match;
+    if (token.startsWith("#") || (kind === undefined && token.startsWith('"'))) continue;
     if (braces > 0 && parens === 0) {
-      if (enqueueField && token === "(") selection.enqueue = true;
+      if (enqueueField && token === "(") enqueueStart = match.index + 1;
       if (previous === "..." && token !== "on" && /^[_A-Za-z]/.test(token)) {
         selection.spreads ??= [];
         selection.spreads.push(token);
@@ -529,8 +534,13 @@ function graphqlMutation(document: string, selected?: string): { enqueue: boolea
       readName = false;
     }
     if (token === "(") parens += 1;
-    else if (token === ")") parens -= 1;
-    else if (token === "{") braces += 1;
+    else if (token === ")") {
+      parens -= 1;
+      if (parens === 0 && enqueueStart !== undefined) {
+        selection.enqueueArgs ??= document.slice(enqueueStart, match.index);
+        enqueueStart = undefined;
+      }
+    } else if (token === "{") braces += 1;
     else if (token === "}") {
       braces -= 1;
       if (braces !== 0 || parens !== 0) continue;
@@ -541,11 +551,11 @@ function graphqlMutation(document: string, selected?: string): { enqueue: boolea
           mutation = selection;
       }
       kind = undefined;
-      selection = { enqueue: false };
+      selection = {};
     }
   }
   if (!mutation || (selected === undefined && operations !== 1)) return undefined;
-  return { enqueue: selectionEnqueues(mutation, fragments) };
+  return { enqueueArgs: selectionEnqueueArgs(mutation, fragments) };
 }
 
 const graphqlEndpoint = /^(?:\/?|https?:\/\/([^/?#]+)\/(?:api\/)?)graphql(?:[?#]|$)/.exec(
@@ -577,10 +587,11 @@ function viewerLogin(): (typeof routes)[number] | undefined {
   return { match: VIEWER_LOGIN, stdout: { data: { viewer: { login } } } };
 }
 route = routes[routeIndex] ?? viewerLogin();
-enqueue = mutation?.enqueue === true;
+const enqueueArgs = mutation?.enqueueArgs;
+enqueue = enqueueArgs !== undefined;
 // Thread mutations can name their inputs as literals or as variables supplied with the query.
-const named = (field: string): string | undefined => {
-  const hit = new RegExp(`\\b${field}\\s*:\\s*(?:"((?:[^"\\\\]|\\\\.)*)"|\\$(\\w+))`).exec(query);
+const named = (field: string, source = query): string | undefined => {
+  const hit = new RegExp(`\\b${field}\\s*:\\s*(?:"((?:[^"\\\\]|\\\\.)*)"|\\$(\\w+))`).exec(source);
   if (hit === null) return undefined;
   const value =
     hit[1] !== undefined
@@ -1172,7 +1183,7 @@ if ((route.exit ?? 0) === 0 && (route.status ?? 0) < 400) {
   }
   let selector: string | undefined;
   if (queued !== undefined) {
-    selector = named("pullRequestId");
+    selector = named("pullRequestId", enqueueArgs ?? "");
   } else if (prMerge) {
     const target = args[2];
     selector =
@@ -1460,6 +1471,8 @@ await include(route.status ?? 200);
 await printOutput(text);
 if (route.stderr) await Bun.write(Bun.stderr, route.stderr);
 const routeExit = route.exit ?? 0;
-if (routeExit === 0 && mergedHead === undefined && (prMerge || queued !== undefined))
-  mergedHead = (prMerge ? matchHead : named("expectedHeadOid")) ?? pushed?.head ?? initialHead();
+if (routeExit === 0 && mergedHead === undefined && (prMerge || queued !== undefined)) {
+  const expected = prMerge ? matchHead : named("expectedHeadOid", enqueueArgs ?? "");
+  mergedHead = expected ?? pushed?.head ?? initialHead();
+}
 exit(routeExit);

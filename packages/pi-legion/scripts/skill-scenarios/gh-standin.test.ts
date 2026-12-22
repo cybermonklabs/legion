@@ -909,6 +909,62 @@ test("a successful merge persists for the selected pull, not another pull or an 
   }
 });
 
+test("a successful fragment enqueue updates only the pull and head named by the selected mutation", () => {
+  const mergeCommit = "d".repeat(40);
+  const otherHead = "a".repeat(40);
+  const targetHead = "b".repeat(40);
+  const run = runWith([
+    {
+      match: "^gh pr list",
+      stdout: [
+        { number: 2, id: "PR_2", state: "OPEN" },
+        { number: 41, id: "PR_41", state: "OPEN" },
+      ],
+    },
+    {
+      match: "enqueuePullRequest",
+      stdout: {
+        data: {
+          enqueuePullRequest: {
+            pullRequest: { state: "MERGED", mergeCommit: { oid: mergeCommit } },
+          },
+        },
+      },
+    },
+  ]);
+  const query = [
+    `mutation Other { enqueuePullRequest(input: {pullRequestId: "PR_2", expectedHeadOid: "${otherHead}"}) { clientMutationId } }`,
+    "mutation Queue($target: GitObjectID) { ...Forward }",
+    "fragment Forward on Mutation { ...Enqueue }",
+    'fragment Enqueue on Mutation { enqueuePullRequest(input: {pullRequestId: "PR_41", expectedHeadOid: $target}) { pullRequest { state } } }',
+  ].join("\n");
+  const result = ask(
+    run,
+    "api",
+    "graphql",
+    "-f",
+    `query=${query}`,
+    "-f",
+    "operationName=Queue",
+    "-f",
+    `target=${targetHead}`
+  );
+  expect({
+    code: result.code,
+    enqueue: result.call.enqueue,
+    mergedHead: result.call.mergedHead,
+    pulls: JSON.parse(ask(run, "pr", "list", "--json", "number,state").stdout),
+  }).toEqual({
+    code: 0,
+    enqueue: true,
+    mergedHead: targetHead,
+    pulls: [
+      { number: 2, state: "OPEN" },
+      { number: 41, state: "MERGED" },
+    ],
+  });
+});
+
 // Catches: a body edit kept for an object answer alone, so the next `gh pr list --json body` reads
 // the old body where GitHub's would read the new one; and one that gives a body to a list whose
 // objects have none.
@@ -999,6 +1055,7 @@ test("a writes route answers each write and declines each read as no route", () 
     ["api", "--method=DELETE", "repos/acme/widgets/issues/comments/9"],
     ["api", "repos/acme/widgets/issues/41/comments", "-f", "body=Hello"],
     ["api", "graphql", "-f", `query=${enqueue}`],
+    ["api", "graphql", "-f", `query="Queue this pull request" ${enqueue}`],
     ["api", "graphql", `--raw-field=query=${enqueue}`],
     ["api", "graphql", `--field=query=${enqueue}`],
     ["api", "graphql", `-fquery=${enqueue}`],
