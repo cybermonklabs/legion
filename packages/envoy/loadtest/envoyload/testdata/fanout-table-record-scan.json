@@ -469,11 +469,13 @@
             "no_kind": {
               "inside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               },
               "outside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               }
             },
             "no_kind_subjects": []
@@ -488,11 +490,13 @@
             "no_kind": {
               "inside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               },
               "outside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               }
             },
             "no_kind_subjects": []
@@ -507,11 +511,13 @@
             "no_kind": {
               "inside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               },
               "outside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               }
             },
             "no_kind_subjects": []
@@ -526,11 +532,13 @@
             "no_kind": {
               "inside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               },
               "outside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               }
             },
             "no_kind_subjects": []
@@ -545,11 +553,13 @@
             "no_kind": {
               "inside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               },
               "outside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               }
             },
             "no_kind_subjects": []
@@ -564,11 +574,13 @@
             "no_kind": {
               "inside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               },
               "outside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               }
             },
             "no_kind_subjects": []
@@ -591,11 +603,13 @@
             "no_kind": {
               "inside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               },
               "outside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               }
             },
             "no_kind_subjects": []
@@ -607,11 +621,13 @@
             "form": "owner.\u003cpartition\u003e",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 2,
-              "bytes": 760
+              "bytes": 760,
+              "largest": 0
             }
           },
           {
@@ -619,11 +635,13 @@
             "form": "checkpoint.\u003cpartition\u003e",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 2,
-              "bytes": 760
+              "bytes": 760,
+              "largest": 0
             }
           },
           {
@@ -631,11 +649,13 @@
             "form": "context.\u003cpartition\u003e.\u003csid\u003e.\u003cctx\u003e",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 40,
-              "bytes": 15200
+              "bytes": 15200,
+              "largest": 0
             }
           },
           {
@@ -643,11 +663,13 @@
             "form": "authority.\u003cpartition\u003e.\u003cproject\u003e",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -656,11 +678,13 @@
             "kind": "nonce key",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 4,
-              "bytes": 1520
+              "bytes": 1520,
+              "largest": 0
             }
           },
           {
@@ -669,11 +693,13 @@
             "kind": "purge marker",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 8,
-              "bytes": 3040
+              "bytes": 3040,
+              "largest": 0
             }
           },
           {
@@ -681,11 +707,13 @@
             "form": "owner.router",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -693,11 +721,13 @@
             "form": "checkpoint.router",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -705,11 +735,13 @@
             "form": "routing.router.\u003csid\u003e.\u003cctx\u003e",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -717,11 +749,13 @@
             "form": "\u003cpartition\u003e",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 2,
-              "bytes": 192
+              "bytes": 192,
+              "largest": 0
             }
           },
           {
@@ -729,11 +763,13 @@
             "form": "router",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -741,11 +777,13 @@
             "form": "notifications.envoy.fanout.owner.\u003cpartition\u003e",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 2,
-              "bytes": 760
+              "bytes": 760,
+              "largest": 0
             }
           },
           {
@@ -753,11 +791,13 @@
             "form": "notifications.envoy.fanout.owner.router",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -765,11 +805,13 @@
             "form": "notifications.envoy.mailbox.fence.\u003cpartition\u003e",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 2,
-              "bytes": 760
+              "bytes": 760,
+              "largest": 0
             }
           },
           {
@@ -778,11 +820,13 @@
             "kind": "context_unknown",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -791,11 +835,13 @@
             "kind": "rebuild_complete",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -804,11 +850,13 @@
             "kind": "registration",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 40,
-              "bytes": 15200
+              "bytes": 15200,
+              "largest": 0
             }
           },
           {
@@ -817,11 +865,13 @@
             "kind": "repository_withheld",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -830,11 +880,13 @@
             "kind": "retention",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -843,11 +895,13 @@
             "kind": "stream_replaced",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -856,11 +910,13 @@
             "kind": "term",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 40,
-              "bytes": 36000
+              "bytes": 36000,
+              "largest": 0
             }
           },
           {
@@ -869,11 +925,13 @@
             "kind": "copy",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 3000,
-              "bytes": 5400000
+              "bytes": 5400000,
+              "largest": 0
             }
           },
           {
@@ -882,11 +940,13 @@
             "kind": "burst copy",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -895,11 +955,13 @@
             "kind": "late copy",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -908,11 +970,13 @@
             "kind": "record",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 1,
-              "bytes": 380
+              "bytes": 380,
+              "largest": 0
             }
           },
           {
@@ -921,11 +985,13 @@
             "kind": "validation record",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 1,
-              "bytes": 140
+              "bytes": 140,
+              "largest": 0
             }
           },
           {
@@ -934,11 +1000,13 @@
             "kind": "record",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 1,
-              "bytes": 380
+              "bytes": 380,
+              "largest": 0
             }
           },
           {
@@ -947,11 +1015,13 @@
             "kind": "validation record",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 1,
-              "bytes": 140
+              "bytes": 140,
+              "largest": 0
             }
           },
           {
@@ -959,11 +1029,13 @@
             "form": "notifications.envoy.authority.index",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 1,
-              "bytes": 380
+              "bytes": 380,
+              "largest": 0
             }
           },
           {
@@ -971,11 +1043,13 @@
             "form": "notifications.envoy.retire.\u003cpartition\u003e",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -983,11 +1057,13 @@
             "form": "notifications.envoy.control.fanout.fence.0",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 1,
-              "bytes": 380
+              "bytes": 380,
+              "largest": 0
             }
           },
           {
@@ -996,11 +1072,13 @@
             "kind": "pass copy",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 30,
-              "bytes": 63000
+              "bytes": 63000,
+              "largest": 0
             }
           },
           {
@@ -1009,11 +1087,13 @@
             "kind": "validation record",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 1,
-              "bytes": 140
+              "bytes": 140,
+              "largest": 0
             }
           },
           {
@@ -1022,11 +1102,13 @@
             "kind": "receipt",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 40,
-              "bytes": 8400
+              "bytes": 8400,
+              "largest": 0
             }
           },
           {
@@ -1035,11 +1117,13 @@
             "kind": "presence",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 20,
-              "bytes": 8400
+              "bytes": 8400,
+              "largest": 0
             }
           },
           {
@@ -1048,11 +1132,13 @@
             "kind": "wake",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -1061,11 +1147,13 @@
             "kind": "wake",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -1074,11 +1162,13 @@
             "kind": "readiness report",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           }
         ]
@@ -1224,11 +1314,13 @@
             "no_kind": {
               "inside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               },
               "outside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               }
             },
             "no_kind_subjects": []
@@ -1243,11 +1335,13 @@
             "no_kind": {
               "inside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               },
               "outside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               }
             },
             "no_kind_subjects": []
@@ -1262,11 +1356,13 @@
             "no_kind": {
               "inside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               },
               "outside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               }
             },
             "no_kind_subjects": []
@@ -1281,11 +1377,13 @@
             "no_kind": {
               "inside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               },
               "outside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               }
             },
             "no_kind_subjects": []
@@ -1300,11 +1398,13 @@
             "no_kind": {
               "inside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               },
               "outside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               }
             },
             "no_kind_subjects": []
@@ -1319,11 +1419,13 @@
             "no_kind": {
               "inside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               },
               "outside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               }
             },
             "no_kind_subjects": []
@@ -1346,11 +1448,13 @@
             "no_kind": {
               "inside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               },
               "outside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               }
             },
             "no_kind_subjects": []
@@ -1362,11 +1466,13 @@
             "form": "owner.\u003cpartition\u003e",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 22,
-              "bytes": 8360
+              "bytes": 8360,
+              "largest": 0
             }
           },
           {
@@ -1374,11 +1480,13 @@
             "form": "checkpoint.\u003cpartition\u003e",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 22,
-              "bytes": 8360
+              "bytes": 8360,
+              "largest": 0
             }
           },
           {
@@ -1386,11 +1494,13 @@
             "form": "context.\u003cpartition\u003e.\u003csid\u003e.\u003cctx\u003e",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 440,
-              "bytes": 167200
+              "bytes": 167200,
+              "largest": 0
             }
           },
           {
@@ -1398,11 +1508,13 @@
             "form": "authority.\u003cpartition\u003e.\u003cproject\u003e",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -1411,11 +1523,13 @@
             "kind": "nonce key",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 44,
-              "bytes": 16720
+              "bytes": 16720,
+              "largest": 0
             }
           },
           {
@@ -1424,11 +1538,13 @@
             "kind": "purge marker",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 88,
-              "bytes": 33440
+              "bytes": 33440,
+              "largest": 0
             }
           },
           {
@@ -1436,11 +1552,13 @@
             "form": "owner.router",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -1448,11 +1566,13 @@
             "form": "checkpoint.router",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -1460,11 +1580,13 @@
             "form": "routing.router.\u003csid\u003e.\u003cctx\u003e",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -1472,11 +1594,13 @@
             "form": "\u003cpartition\u003e",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 22,
-              "bytes": 2112
+              "bytes": 2112,
+              "largest": 0
             }
           },
           {
@@ -1484,11 +1608,13 @@
             "form": "router",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -1496,11 +1622,13 @@
             "form": "notifications.envoy.fanout.owner.\u003cpartition\u003e",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 22,
-              "bytes": 8360
+              "bytes": 8360,
+              "largest": 0
             }
           },
           {
@@ -1508,11 +1636,13 @@
             "form": "notifications.envoy.fanout.owner.router",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -1520,11 +1650,13 @@
             "form": "notifications.envoy.mailbox.fence.\u003cpartition\u003e",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 22,
-              "bytes": 8360
+              "bytes": 8360,
+              "largest": 0
             }
           },
           {
@@ -1533,11 +1665,13 @@
             "kind": "context_unknown",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -1546,11 +1680,13 @@
             "kind": "rebuild_complete",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -1559,11 +1695,13 @@
             "kind": "registration",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 440,
-              "bytes": 167200
+              "bytes": 167200,
+              "largest": 0
             }
           },
           {
@@ -1572,11 +1710,13 @@
             "kind": "repository_withheld",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -1585,11 +1725,13 @@
             "kind": "retention",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -1598,11 +1740,13 @@
             "kind": "stream_replaced",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -1611,11 +1755,13 @@
             "kind": "term",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 440,
-              "bytes": 396000
+              "bytes": 396000,
+              "largest": 0
             }
           },
           {
@@ -1624,11 +1770,13 @@
             "kind": "copy",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 33000,
-              "bytes": 59400000
+              "bytes": 59400000,
+              "largest": 0
             }
           },
           {
@@ -1637,11 +1785,13 @@
             "kind": "burst copy",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -1650,11 +1800,13 @@
             "kind": "late copy",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -1663,11 +1815,13 @@
             "kind": "record",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 11,
-              "bytes": 4180
+              "bytes": 4180,
+              "largest": 0
             }
           },
           {
@@ -1676,11 +1830,13 @@
             "kind": "validation record",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 11,
-              "bytes": 1540
+              "bytes": 1540,
+              "largest": 0
             }
           },
           {
@@ -1689,11 +1845,13 @@
             "kind": "record",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 11,
-              "bytes": 4180
+              "bytes": 4180,
+              "largest": 0
             }
           },
           {
@@ -1702,11 +1860,13 @@
             "kind": "validation record",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 11,
-              "bytes": 1540
+              "bytes": 1540,
+              "largest": 0
             }
           },
           {
@@ -1714,11 +1874,13 @@
             "form": "notifications.envoy.authority.index",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 11,
-              "bytes": 4180
+              "bytes": 4180,
+              "largest": 0
             }
           },
           {
@@ -1726,11 +1888,13 @@
             "form": "notifications.envoy.retire.\u003cpartition\u003e",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -1738,11 +1902,13 @@
             "form": "notifications.envoy.control.fanout.fence.0",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 11,
-              "bytes": 4180
+              "bytes": 4180,
+              "largest": 0
             }
           },
           {
@@ -1751,11 +1917,13 @@
             "kind": "pass copy",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 330,
-              "bytes": 693000
+              "bytes": 693000,
+              "largest": 0
             }
           },
           {
@@ -1764,11 +1932,13 @@
             "kind": "validation record",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 11,
-              "bytes": 1540
+              "bytes": 1540,
+              "largest": 0
             }
           },
           {
@@ -1777,11 +1947,13 @@
             "kind": "receipt",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 440,
-              "bytes": 92400
+              "bytes": 92400,
+              "largest": 0
             }
           },
           {
@@ -1790,11 +1962,13 @@
             "kind": "presence",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 220,
-              "bytes": 92400
+              "bytes": 92400,
+              "largest": 0
             }
           },
           {
@@ -1803,11 +1977,13 @@
             "kind": "wake",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -1816,11 +1992,13 @@
             "kind": "wake",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -1829,11 +2007,13 @@
             "kind": "readiness report",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           }
         ]
@@ -1982,11 +2162,13 @@
             "no_kind": {
               "inside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               },
               "outside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               }
             },
             "no_kind_subjects": []
@@ -2001,11 +2183,13 @@
             "no_kind": {
               "inside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               },
               "outside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               }
             },
             "no_kind_subjects": []
@@ -2020,11 +2204,13 @@
             "no_kind": {
               "inside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               },
               "outside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               }
             },
             "no_kind_subjects": []
@@ -2039,11 +2225,13 @@
             "no_kind": {
               "inside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               },
               "outside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               }
             },
             "no_kind_subjects": []
@@ -2058,11 +2246,13 @@
             "no_kind": {
               "inside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               },
               "outside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               }
             },
             "no_kind_subjects": []
@@ -2077,11 +2267,13 @@
             "no_kind": {
               "inside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               },
               "outside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               }
             },
             "no_kind_subjects": []
@@ -2104,11 +2296,13 @@
             "no_kind": {
               "inside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               },
               "outside": {
                 "count": 0,
-                "bytes": 0
+                "bytes": 0,
+                "largest": 0
               }
             },
             "no_kind_subjects": []
@@ -2120,11 +2314,13 @@
             "form": "owner.\u003cpartition\u003e",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 22,
-              "bytes": 8360
+              "bytes": 8360,
+              "largest": 0
             }
           },
           {
@@ -2132,11 +2328,13 @@
             "form": "checkpoint.\u003cpartition\u003e",
             "inside": {
               "count": 2,
-              "bytes": 760
+              "bytes": 760,
+              "largest": 0
             },
             "outside": {
               "count": 22,
-              "bytes": 8360
+              "bytes": 8360,
+              "largest": 0
             }
           },
           {
@@ -2144,11 +2342,13 @@
             "form": "context.\u003cpartition\u003e.\u003csid\u003e.\u003cctx\u003e",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 440,
-              "bytes": 167200
+              "bytes": 167200,
+              "largest": 0
             }
           },
           {
@@ -2156,11 +2356,13 @@
             "form": "authority.\u003cpartition\u003e.\u003cproject\u003e",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -2169,11 +2371,13 @@
             "kind": "nonce key",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 44,
-              "bytes": 16720
+              "bytes": 16720,
+              "largest": 0
             }
           },
           {
@@ -2182,11 +2386,13 @@
             "kind": "purge marker",
             "inside": {
               "count": 8,
-              "bytes": 3040
+              "bytes": 3040,
+              "largest": 0
             },
             "outside": {
               "count": 88,
-              "bytes": 33440
+              "bytes": 33440,
+              "largest": 0
             }
           },
           {
@@ -2194,11 +2400,13 @@
             "form": "owner.router",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -2206,11 +2414,13 @@
             "form": "checkpoint.router",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -2218,11 +2428,13 @@
             "form": "routing.router.\u003csid\u003e.\u003cctx\u003e",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -2230,11 +2442,13 @@
             "form": "\u003cpartition\u003e",
             "inside": {
               "count": 2,
-              "bytes": 192
+              "bytes": 192,
+              "largest": 0
             },
             "outside": {
               "count": 22,
-              "bytes": 2112
+              "bytes": 2112,
+              "largest": 0
             }
           },
           {
@@ -2242,11 +2456,13 @@
             "form": "router",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -2254,11 +2470,13 @@
             "form": "notifications.envoy.fanout.owner.\u003cpartition\u003e",
             "inside": {
               "count": 1,
-              "bytes": 380
+              "bytes": 380,
+              "largest": 0
             },
             "outside": {
               "count": 22,
-              "bytes": 8360
+              "bytes": 8360,
+              "largest": 0
             }
           },
           {
@@ -2266,11 +2484,13 @@
             "form": "notifications.envoy.fanout.owner.router",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -2278,11 +2498,13 @@
             "form": "notifications.envoy.mailbox.fence.\u003cpartition\u003e",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 22,
-              "bytes": 8360
+              "bytes": 8360,
+              "largest": 0
             }
           },
           {
@@ -2291,11 +2513,13 @@
             "kind": "context_unknown",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -2304,11 +2528,13 @@
             "kind": "rebuild_complete",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -2317,11 +2543,13 @@
             "kind": "registration",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 440,
-              "bytes": 167200
+              "bytes": 167200,
+              "largest": 0
             }
           },
           {
@@ -2330,11 +2558,13 @@
             "kind": "repository_withheld",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -2343,11 +2573,13 @@
             "kind": "retention",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -2356,11 +2588,13 @@
             "kind": "stream_replaced",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -2369,11 +2603,13 @@
             "kind": "term",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 440,
-              "bytes": 396000
+              "bytes": 396000,
+              "largest": 0
             }
           },
           {
@@ -2382,11 +2618,13 @@
             "kind": "copy",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 33000,
-              "bytes": 59400000
+              "bytes": 59400000,
+              "largest": 0
             }
           },
           {
@@ -2395,11 +2633,13 @@
             "kind": "burst copy",
             "inside": {
               "count": 2048,
-              "bytes": 3686400
+              "bytes": 3686400,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -2408,11 +2648,13 @@
             "kind": "late copy",
             "inside": {
               "count": 900,
-              "bytes": 1620000
+              "bytes": 1620000,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -2421,11 +2663,13 @@
             "kind": "record",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 11,
-              "bytes": 4180
+              "bytes": 4180,
+              "largest": 0
             }
           },
           {
@@ -2434,11 +2678,13 @@
             "kind": "validation record",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 11,
-              "bytes": 1540
+              "bytes": 1540,
+              "largest": 0
             }
           },
           {
@@ -2447,11 +2693,13 @@
             "kind": "record",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 11,
-              "bytes": 4180
+              "bytes": 4180,
+              "largest": 0
             }
           },
           {
@@ -2460,11 +2708,13 @@
             "kind": "validation record",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 11,
-              "bytes": 1540
+              "bytes": 1540,
+              "largest": 0
             }
           },
           {
@@ -2472,11 +2722,13 @@
             "form": "notifications.envoy.authority.index",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 11,
-              "bytes": 4180
+              "bytes": 4180,
+              "largest": 0
             }
           },
           {
@@ -2484,11 +2736,13 @@
             "form": "notifications.envoy.retire.\u003cpartition\u003e",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -2496,11 +2750,13 @@
             "form": "notifications.envoy.control.fanout.fence.0",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 11,
-              "bytes": 4180
+              "bytes": 4180,
+              "largest": 0
             }
           },
           {
@@ -2509,11 +2765,13 @@
             "kind": "pass copy",
             "inside": {
               "count": 22,
-              "bytes": 46200
+              "bytes": 46200,
+              "largest": 0
             },
             "outside": {
               "count": 330,
-              "bytes": 693000
+              "bytes": 693000,
+              "largest": 0
             }
           },
           {
@@ -2522,11 +2780,13 @@
             "kind": "validation record",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 11,
-              "bytes": 1540
+              "bytes": 1540,
+              "largest": 0
             }
           },
           {
@@ -2535,11 +2795,13 @@
             "kind": "receipt",
             "inside": {
               "count": 30,
-              "bytes": 6300
+              "bytes": 6300,
+              "largest": 0
             },
             "outside": {
               "count": 440,
-              "bytes": 92400
+              "bytes": 92400,
+              "largest": 0
             }
           },
           {
@@ -2548,11 +2810,13 @@
             "kind": "presence",
             "inside": {
               "count": 10,
-              "bytes": 4200
+              "bytes": 4200,
+              "largest": 0
             },
             "outside": {
               "count": 220,
-              "bytes": 92400
+              "bytes": 92400,
+              "largest": 0
             }
           },
           {
@@ -2561,11 +2825,13 @@
             "kind": "wake",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -2574,11 +2840,13 @@
             "kind": "wake",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           },
           {
@@ -2587,11 +2855,13 @@
             "kind": "readiness report",
             "inside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             },
             "outside": {
               "count": 0,
-              "bytes": 0
+              "bytes": 0,
+              "largest": 0
             }
           }
         ]
