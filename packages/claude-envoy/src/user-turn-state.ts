@@ -2406,8 +2406,10 @@ function recordTurnState(
     const moved = next(record)
     if (moved === undefined) return settled
     setRecord(key, moved)
+    // `setRecord` stores `moved` without the fields its state does not keep, as a copy.
+    const stored = records.get(key)
     return write().catch((error: unknown) => {
-      if (records.get(key) === moved) setRecord(key, record)
+      if (records.get(key) === stored) setRecord(key, record)
       throw error
     })
   }
