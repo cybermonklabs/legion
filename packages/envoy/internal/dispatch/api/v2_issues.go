@@ -49,6 +49,22 @@ const stepRecordText = "attempt its place among the issue's runs of the same tas
 	"pull_request the pull request the run worked on, its repository as owner/name and its number, each null " +
 	"where the run holds none"
 
+// stepEventText is what every route that writes a step record says of the event that write
+// appends, written once because the four rows that write one append the same event.
+const stepEventText = "A closed issue takes a write too, and a write that sets a field appends one step.recorded, " +
+	"carrying the record as this route answers it and changed, the fields that write set; a write that sets no " +
+	"field appends none. The event is published on notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded, " +
+	"with issue_key and project in the event: no issue owns it, so no issue event list holds it and the write never " +
+	"moves the issue's sequence. It is quiet and notifies nobody."
+
+// planEventText is stepEventText for the two rows that write a plan, which append plan.recorded.
+const planEventText = "A closed issue takes a write too, and a write that sets a field appends one plan.recorded, " +
+	"carrying the plan as this route answers it and changed, the fields that write set; a write that sets no " +
+	"field, one sent again or one at or below the version the plan holds, appends none. The event is published on " +
+	"notifications.dispatch.record.<PROJECT>.<KEY>.plan.recorded, with issue_key and project in the event: no issue " +
+	"owns it, so no issue event list holds it and the write never moves the issue's sequence. It is quiet and " +
+	"notifies nobody."
+
 // The refusals of a parent or blocked_by write that would make a loop, which /api/v2 answers with
 // one code, 409 ISSUE_CYCLE, where /api/v1 answers PARENT_INPUT and DEPENDENCY_CYCLE (R7).
 var (

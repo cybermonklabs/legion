@@ -132,7 +132,7 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 	if event.IssueKey == nil && event.ArtifactID == nil && event.Project == "" {
 		return nil
 	}
-	item, err := envelope(event, slug)
+	item, err := envelope(event, slug, nil)
 	if err != nil {
 		return err
 	}
@@ -1776,7 +1776,7 @@ func TestEnvelopePayloadStatesWhetherTheEventIsQuiet(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			item, err := envelope(tc.event, "")
+			item, err := envelope(tc.event, "", nil)
 			if err != nil {
 				t.Fatalf("envelope: %v", err)
 			}
