@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -536,9 +538,12 @@ func TestAFailedStepThatAttestsItsOwnTaskWithNoImplementationBeforeItGoesOn(t *t
 
 // The engine's own move of TestAFailedStepThatAttestsItsOwnTaskWithNoImplementationBeforeItGoesOn's
 // fail (transition, engine_transition.go's goesOn) ends the tester's run as the workflow core does:
-// failed, returning nowhere (endOfTransition), with a at step 2 and no return counted. The fault it
-// catches is an end that reads every fail as a return (endOfTransition without goesOnFrom,
-// agents-b-red-tip-goes-on-engine.patch), which names step 2 as the place the fail returned to.
+// failed, returning nowhere (endOfTransition), with a at step 2 and no return counted, and writes
+// the verdict fail on the tester's row at step 1, so the pass of a's last step runs it again (R24,
+// writeEarlyFail). The faults it catches are an end that reads every fail as a return
+// (endOfTransition without goesOnFrom, agents-b-red-tip-goes-on-engine.patch), which names step 2 as
+// the place the fail returned to, and a fail that leaves the row's verdict as the report wrote it
+// (agents-b-red-r24-engine-verdict.patch).
 func TestTheEnginesMoveOfAFailThatGoesOnReturnsNowhere(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t, goesOnTask())
@@ -547,6 +552,9 @@ func TestTheEnginesMoveOfAFailThatGoesOnReturnsNowhere(t *testing.T) {
 	taskMoves(t, f.pool, f.engine, f.issue.Key, "a", TriggerTesterFailed, "")
 
 	assertWentOn(t, f, before)
+	if row := f.stepRow(claim.RoleTester, 1); row.Verdict != "fail" {
+		t.Fatalf("the tester's row at step 1 after its fail = %+v, want the verdict fail, which the last step's pass reads as a run again owed", row)
+	}
 }
 
 // goesOnTask is task a of `tester implementer tester`, running at its tester's step 1.
@@ -567,6 +575,224 @@ func assertWentOn(t *testing.T, f *attestationFixture, before record.PlanTask) {
 	}
 	if end := lastEndOfStep(t, f.pool, f.issue.Key, 1); resultOf(end) != "failed" || end.ReturnedTo != nil {
 		t.Fatalf("the end of step 1 = %+v, want failed, returning nowhere", end)
+	}
+}
+
+// earlyEngineLine is task a of an attesting plan whose first step attests a's own task before its
+// implementer (R24), moved by the engine's own transition (taskMoves), as rerun_early_step_test.go's
+// earlyLine is for the workflow core: `tester implementer`, or `critic implementer tester`, the
+// critic a role of the deployment of the type review. first is the first step's role, and pass and
+// fail the triggers of its pass and its fail; the task's last step is the implementer's or the
+// tester's.
+type earlyEngineLine struct {
+	name       string
+	steps      []string
+	agents     []claim.Agent
+	first      claim.Role
+	pass, fail TriggerKind
+}
+
+func earlyEngineLines() []earlyEngineLine {
+	return []earlyEngineLine{
+		{name: "tester implementer", steps: []string{"tester", "implementer"}, agents: []claim.Agent{"test-a", "impl-a"},
+			first: claim.RoleTester, pass: TriggerTesterPassed, fail: TriggerTesterFailed},
+		{name: "critic implementer tester", steps: []string{"critic", "implementer", "tester"}, agents: []claim.Agent{"critic-a", "impl-a", "test-a"},
+			first: "critic", pass: TriggerStepPassed, fail: TriggerStepFailed},
+	}
+}
+
+// start is the line's plan, a stored plan of an earlier release written to the store as it stands
+// (seedTasks, past the registration's refusals), with task a running at its first step, whose start
+// the engine wrote, on an attesting run whose deployment defines the critic.
+func (l earlyEngineLine) start(t *testing.T) *attestationFixture {
+	t.Helper()
+	f := newAttestationFixture(t, planTask{id: "a", steps: l.steps, agents: l.agents, state: record.TaskWaiting})
+	f.engine = withDeployment(f.engine)
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		if _, err := tx.Exec(ctx, `update plan_steps set type = 'review' where issue = $1 and task = 'a' and role = 'critic'`, f.issue.Key); err != nil {
+			return err
+		}
+		return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, f.issue.Key, 1, "a"), stepPlace(1), record.TaskRunning)
+	})
+	standAsRows(t, f.pool, f.issue.Key)
+	onTask(t, f.pool, f.engine, f.issue.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		return f.engine.start(ctx, tx, s, l.first, record.WaitedStart{}, taskPull{})
+	})
+	return f
+}
+
+// reports writes the completion of role's step of task a at place, with verdict at commit, on its
+// phases row as the completion route records it before a move, then moves a on trigger by the
+// engine's own transition (taskMoves).
+func (f *attestationFixture) reports(role claim.Role, place int, verdict, commit string, trigger TriggerKind) {
+	f.t.Helper()
+	seedRecord(f.t, f.pool, func(tx pgx.Tx) error {
+		ctx, records := f.t.Context(), record.NewStore()
+		rows, err := records.Phases(ctx, tx, f.issue.Key)
+		if err != nil {
+			return err
+		}
+		row, _ := record.StepRowOf(rows, role, "a", place)
+		row.Issue, row.Role, row.StepTask, row.StepPlace = f.issue.Key, role, "a", place
+		row.Verdict, row.HandoffCommit, row.HandoffRecord, row.HandoffVersion = verdict, commit, fmt.Sprintf("%s-%d-%s", role, place, commit), 1
+		row.Summary, row.CompletedAt = string(role)+" reported", stepClock
+		return records.PutPhase(ctx, tx, row)
+	})
+	taskMoves(f.t, f.pool, f.engine, f.issue.Key, "a", trigger, "")
+}
+
+// stepRow is role's phases row of task a's step at place.
+func (f *attestationFixture) stepRow(role claim.Role, place int) record.PhaseRow {
+	f.t.Helper()
+	var row record.PhaseRow
+	seedRecord(f.t, f.pool, func(tx pgx.Tx) error {
+		rows, err := record.NewStore().Phases(f.t.Context(), tx, f.issue.Key)
+		row, _ = record.StepRowOf(rows, role, "a", place)
+		return err
+	})
+	return row
+}
+
+// toLastStepPass walks task a from its first step's fail at h1 to its last step's pass at h2: the
+// first step goes on (R7), the implementer passes at h2, and, where a tester follows, the tester
+// passes. Each move is the engine's own.
+func (l earlyEngineLine) toLastStepPass(f *attestationFixture) {
+	f.t.Helper()
+	f.reports(l.first, 1, "fail", "h1", l.fail)
+	if a := tasksOf(f.t, f.pool, f.engine, f.issue.Key)["a"]; a.Place != stepPlace(2) || a.Counts.Pass != 0 {
+		f.t.Fatalf("%s: after the first step's fail task a stands at %+v with pass %d, want it gone on to step 2 with no pass counted", l.name, a.Place, a.Counts.Pass)
+	}
+	f.reports(claim.RoleImplementer, 2, "", "h2", TriggerImplementationReady)
+	if len(l.steps) == 3 {
+		f.reports(claim.RoleTester, 3, "pass", "h2", TriggerTesterPassed)
+	}
+}
+
+// The engine's own transition runs again a step that attests its own task before the task's
+// implementation and failed there, once the task's last step passed (R24: "It runs again once the
+// last step of the task passed"), as the workflow core's rerunEarly does: on `tester implementer`
+// the implementer's pass, and on `critic implementer tester` the tester's, moves a back to step 1,
+// running, with no pass counted and its passed head h2; the run of step 1 is its role's entry 2,
+// entered not moved back, whose start is told the words of a run again at h2
+// (coreworkflow.RerunWords). The fault it catches is a last step's pass that takes the task past its
+// last step with the failed step never run again (agents-b-red-r24-engine-rerun.patch).
+func TestTheEnginesMoveRunsAgainAStepThatFailedBeforeItsTasksImplementation(t *testing.T) {
+	t.Parallel()
+	for _, l := range earlyEngineLines() {
+		t.Run(l.name, func(t *testing.T) {
+			t.Parallel()
+			f := l.start(t)
+			l.toLastStepPass(f)
+			a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
+			if a.State != record.TaskRunning || a.Place != stepPlace(1) || a.Counts.Pass != 0 || a.PassedHead != "h2" {
+				t.Fatalf("after the last step's pass task a = %s at %+v, pass %d, passed head %q; want it running at step 1 again, no pass counted, passed head h2",
+					a.State, a.Place, a.Counts.Pass, a.PassedHead)
+			}
+			if run := taskRoleRun(t, f.pool, f.engine, f.issue.Key, "a", l.first); run.Entry.Entry != 2 || run.Entry.MovedBack {
+				t.Fatalf("the %s's run at step 1 after the last step's pass = entry %d, moved back %t; want entry 2, not moved back", l.first, run.Entry.Entry, run.Entry.MovedBack)
+			}
+			starts := taskStarts(t, f.pool, f.issue.Key, "a")
+			if len(starts) == 0 || starts[len(starts)-1].Role != l.first || !strings.Contains(starts[len(starts)-1].Task, coreworkflow.RerunWords("h2")) {
+				t.Fatalf("a's starts after the last step's pass = %+v, want the %s's last, told the words of a run again at h2", starts, l.first)
+			}
+		})
+	}
+}
+
+// The pass of the run again takes the task past its last step as that step's pass did (R24, the
+// workflow core's rerunEarly with no run again owed after it): a merges, so it stands at its last
+// step waiting at the merge's gate for attestation, with no pass counted, and the run of step 1
+// ends passed, returning nowhere. The fault it catches is a run again whose pass moves the task on
+// to its second step as an ordinary pass does (agents-b-red-r24-engine-rerun-pass.patch).
+func TestTheEnginesMoveOfARunAgainsPassTakesTheTaskPastItsLastStep(t *testing.T) {
+	t.Parallel()
+	for _, l := range earlyEngineLines() {
+		t.Run(l.name, func(t *testing.T) {
+			t.Parallel()
+			f := l.start(t)
+			l.toLastStepPass(f)
+			f.reports(l.first, 1, "pass", "h2", l.pass)
+			a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
+			if a.Place != stepPlace(len(l.steps)) || a.StepWait != record.StepWaitAttestation || a.Counts.Pass != 0 {
+				t.Fatalf("after the run again's pass task a = %s at %+v, wait %q, pass %d; want it at its last step %d waiting at the merge's gate, no pass counted",
+					a.State, a.Place, a.StepWait, a.Counts.Pass, len(l.steps))
+			}
+			if end := lastEndOfStep(t, f.pool, f.issue.Key, 1); resultOf(end) != "passed" || end.ReturnedTo != nil {
+				t.Fatalf("the end of the run again of step 1 = %+v, want passed, returning nowhere", end)
+			}
+		})
+	}
+}
+
+// A fail of the run again counts as one return (R24: "Each failure of that step in such a run again
+// counts as one return"), as the workflow core's returnWork does: the work goes back to a's last
+// implementation step, step 2, running with one pass counted, and the run of step 1 ends failed,
+// returning to step 2; the next pass of a's last step runs step 1 again. The faults it catches are a
+// fail in the run again that goes on as the first fail did (agents-b-red-r24-engine-rerun-fail.patch:
+// no pass counted) and its end read as a go-on (agents-b-red-r24-engine-returned-to.patch: returning
+// nowhere).
+func TestTheEnginesMoveOfARunAgainsFailReturnsTheWorkToTheLastImplementationStep(t *testing.T) {
+	t.Parallel()
+	for _, l := range earlyEngineLines() {
+		t.Run(l.name, func(t *testing.T) {
+			t.Parallel()
+			f := l.start(t)
+			l.toLastStepPass(f)
+			f.reports(l.first, 1, "fail", "h2", l.fail)
+			a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]
+			if a.State != record.TaskRunning || a.Place != stepPlace(2) || a.Counts.Pass != 1 {
+				t.Fatalf("after the run again's fail task a = %s at %+v, pass %d; want it running at its implementation step 2 with one pass counted",
+					a.State, a.Place, a.Counts.Pass)
+			}
+			if end := lastEndOfStep(t, f.pool, f.issue.Key, 1); resultOf(end) != "failed" || end.ReturnedTo == nil || *end.ReturnedTo != 2 {
+				t.Fatalf("the end of the run again of step 1 = %+v, want failed, returning to step 2", end)
+			}
+			f.reports(claim.RoleImplementer, 2, "", "h3", TriggerImplementationReady)
+			if len(l.steps) == 3 {
+				f.reports(claim.RoleTester, 3, "pass", "h3", TriggerTesterPassed)
+			}
+			if a := tasksOf(t, f.pool, f.engine, f.issue.Key)["a"]; a.Place != stepPlace(1) || a.Counts.Pass != 1 {
+				t.Fatalf("after a's last step passed again task a stands at %+v with pass %d, want step 1 run again once more, pass 1", a.Place, a.Counts.Pass)
+			}
+		})
+	}
+}
+
+// R24's fallback in the engine's gate (attesterCovered): a step before its task's last
+// implementation step that left evidence of the task in its run again attests the task at each
+// later passed head only where no attesting step of the task stands after that implementation step
+// (record.StoredPlan.EarlyAttestersOnly), as the workflow core's earlyAttests says. Task a passed at
+// h2 with its first step's pass of a at the old head h1: in `tester implementer` that evidence leaves
+// a uncovered, and in `critic implementer tester` it counts for nothing, so the tester's pass at h2
+// covers a. The faults it catches are an early step's evidence counted where a later step attests
+// (agents-b-red-r24-early-attests-engine.patch: the second case uncovered) and an early step's
+// evidence never counted (agents-b-red-r24-no-fallback.patch: the first case covered).
+func TestAnEarlyStepsEvidenceHoldsTheGateOnlyWhereNoLaterStepAttests(t *testing.T) {
+	t.Parallel()
+	stale := record.Attestation{Task: "a", Attester: "a", Position: 1, SourceHead: "h1", ReadHead: "h1", Verdict: "pass"}
+	for _, tc := range []struct {
+		name     string
+		steps    []record.PlanStep
+		evidence []record.Attestation
+		covered  bool
+	}{
+		{name: "tester implementer", steps: []record.PlanStep{{Position: 1, Role: "tester", Type: plan.TypeTesting},
+			{Position: 2, Role: "implementer", Type: plan.TypeImplementation}}, evidence: []record.Attestation{stale}},
+		{name: "critic implementer tester", steps: []record.PlanStep{{Position: 1, Role: "critic", Type: plan.TypeReview},
+			{Position: 2, Role: "implementer", Type: plan.TypeImplementation}, {Position: 3, Role: "tester", Type: plan.TypeTesting}},
+			evidence: []record.Attestation{stale, {Task: "a", Attester: "a", Position: 3, SourceHead: "h2", ReadHead: "h2", Verdict: "pass"}},
+			covered:  true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stored := &record.StoredPlan{TaskAttestations: true, Tasks: []record.PlanTask{{Task: "a", State: record.TaskPassed, PassedHead: "h2"}},
+				Steps: map[string][]record.PlanStep{"a": tc.steps}}
+			if got := attesterCovered(stored, "a", tc.evidence); got != tc.covered {
+				t.Fatalf("task a passed at h2, step 1's evidence at h1: covered %t, want %t: an early step's evidence counts only where no step after the implementer attests",
+					got, tc.covered)
+			}
+		})
 	}
 }
 

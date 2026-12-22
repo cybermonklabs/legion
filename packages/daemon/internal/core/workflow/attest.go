@@ -326,9 +326,11 @@ func implementationInputs(tasks []Task, t Task) []string {
 // attestedInputs is the work the step at place of t attests: t's own where t implements and its
 // last implementation step is behind the step, since a step before it reads no implementation of
 // the task yet; else the implementation inputs t reads. A step before that last implementation step
-// attests t's own work too where it runs once t's implementation passed, or left evidence of t in
-// such a run (R24, earlyAttests), so its pass in its run again counts at t's passed head and the
-// gate waits for that pass at each later passed head; its ordinary run attests nothing.
+// attests t's own work too, where no attesting step of t stands after that step, and it runs once
+// t's implementation passed or left evidence of t in such a run (R24, earlyAttests), so its pass in
+// its run again counts at t's passed head and the gate waits for that pass at each later passed
+// head; its ordinary run attests nothing, and where a step after that step attests, the step before
+// it attests nothing in its run again either.
 func attestedInputs(s State, t Task, place int64) []string {
 	if !s.Attests {
 		return nil
@@ -337,7 +339,7 @@ func attestedInputs(s State, t Task, place int64) []string {
 		return nil
 	}
 	if implements(t) {
-		if place < lastImplementation(t) && !earlyAttests(s, t, place) {
+		if last := lastImplementation(t); place < last && !earlyAttests(s, t, place, last) {
 			return nil
 		}
 		return []string{t.ID}
@@ -345,18 +347,27 @@ func attestedInputs(s State, t Task, place int64) []string {
 	return implementationInputs(s.Tasks, t)
 }
 
-// earlyAttests says whether t's early attesting step at place attests t's own work (R24): t stands
-// at it with a passed head recorded, as in its run again once t's last step passed, or it left
-// evidence of t in such a run. record.StoredPlan.AttestedInputs reads the first alone, and the
-// engine's attesterCovered the second beside it.
-func earlyAttests(s State, t Task, place int64) bool {
-	if !earlyAttesting(s, t, place) {
+// earlyAttests says whether t's early attesting step at place attests t's own work (R24), last
+// being the place of t's last implementation step: no attesting step of t stands after that step
+// (onlyEarlyAttesters), and t stands at the step with a passed head recorded, as in its run again
+// once t's last step passed, or the step left evidence of t in such a run. Where a step after that
+// implementation step attests, it alone attests t's work. record.StoredPlan.AttestedInputs reads
+// the first alone, and the engine's attesterCovered the second beside it.
+func earlyAttests(s State, t Task, place, last int64) bool {
+	if !attestsBefore(s, t, place, last) || !onlyEarlyAttesters(t, last) {
 		return false
 	}
 	if _, ok := evidenceOf(s.Evidence, t.ID, t.ID, place); ok {
 		return true
 	}
 	return t.At == place && t.PassedHead != ""
+}
+
+// onlyEarlyAttesters says whether no step of t that attests (LineStep.Attests) stands after last,
+// the place of t's last step of the type implementation: R24's fallback, under which t's attesting
+// steps before that step attest its work in their run again (earlyAttests).
+func onlyEarlyAttesters(t Task, last int64) bool {
+	return !slices.ContainsFunc(t.Line[last:], func(step LineStep) bool { return step.Attests })
 }
 
 // lastImplementation is the place of t's last step of the type implementation, which a failed

@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -107,6 +108,31 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	if err != nil {
 		return err
 	}
+	// R24 (rerun_early.go): a step that attests its own task before the task's last step of the
+	// type implementation, and failed, runs again once the task's last step passed, as the workflow
+	// core's returnWork and rerunEarly decide it on a report. A fail of such a step writes the
+	// verdict fail on its row (writeEarlyFail). A fail of its run again that names no step
+	// (failedAgain) returns the work to the task's last implementation step: one return of the
+	// task, though that step stands after it, so its run ends returning there (returnsForward). A
+	// pass of its run again (passedAgain) enters the next such step owed (owed, below), or, where
+	// none is owed, is the pass of the task's last step (finish): the task moves on by that step's
+	// pass row, and that step's row gives the head the pass records.
+	early, err := e.readEarlyRun(ctx, tx, s)
+	if err != nil {
+		return err
+	}
+	if returnsWork(trigger) && early.stands(w) {
+		if err := e.writeEarlyFail(ctx, tx, s, early.rows); err != nil {
+			return err
+		}
+	}
+	failedAgain := early.again && returnsWork(trigger) && target == (record.TaskPlace{})
+	passedAgain := early.again && passesStep(trigger)
+	if failedAgain {
+		to := record.TaskPlace{Kind: record.PlaceStep, Position: early.last}
+		row = Row{From: at, Trigger: trigger, To: record.PhaseAt(w.Line, to, record.TaskRunning), FromPlace: w.Place, ToPlace: to}
+		s.returnsForward = true
+	}
 	// No step of the type implementation comes before the failed step, so none can take its work
 	// (R7). A step that attests its own task (Walk.attestsOwnTask) returns nothing, as R24 says:
 	// the task goes on by the row of that step's pass, the failed step keeps no pass (only a pass
@@ -115,7 +141,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// as a move back is (recordPass), so the deployment's hooks read it, and its start asks for the
 	// work again (record.RunEntry.MovedBack).
 	goesOn := false
-	if unreturned {
+	if unreturned && !failedAgain {
 		if w.attestsOwnTask(at) {
 			passed, found := w.row(at, passTrigger(w), record.TaskPlace{}, snapshot)
 			if !found {
@@ -126,13 +152,24 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 			row = Row{From: at, Trigger: trigger, To: at, FromPlace: w.Place, ToPlace: w.Place}
 		}
 	}
-	// A move back out of merging into the task's steps ends the open retro beside the merge of its
-	// run stopped, as a return (endRetroBesideMerge), since the merger sent the work back.
-	movedBack := w.MovesBack(row)
-	returned := movedBack || unreturned && !goesOn
-	if at == phase.Merging && movedBack {
-		if err := e.endRetroBesideMerge(ctx, tx, issue, record.RetroEndReturn); err != nil {
+	owed, finish := 0, false
+	var lastStep Walk
+	headPlace, headRow, headTrigger := w.Place, handoff, trigger
+	if passedAgain {
+		evidence, err := e.store.Attestations(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
 			return err
+		}
+		task, _ := s.plan.TaskOf(w.Task)
+		if owed = rerunOwed(w, early.last, early.rows, evidence, task.PassedHead); owed == 0 {
+			var passed Row
+			var found bool
+			if lastStep, passed, found = w.lastStepPass(pr); !found {
+				return fmt.Errorf("move task %s of %s on from its last step after the run again at %+v passed: its line %v holds no pass of that step", w.Task, issue.Key, w.Place, w.Line)
+			}
+			row, finish = passed, true
+			headPlace, headTrigger = lastStep.Place, passTrigger(lastStep)
+			headRow = phaseRowIn(early.rows, issue, lastStep, claim.Role(lastStep.Steps[len(lastStep.Steps)-1].Role))
 		}
 	}
 	// A step's pass is the task's implementation pass only at its last step of the type
@@ -141,16 +178,16 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// with no commit and no pull request yet (api/handoff.go asks a commit of the implementer and
 	// the merger alone), so it records no head. Only a step's pass records one: a merge or a close
 	// into done, whose place is no step, rewrites neither head.
-	if w.TaskAttestations && w.Place.Kind == record.PlaceStep && w.Wait != record.StepWaitAttestation && !returnsWork(trigger) && trigger != TriggerBackward {
+	if w.TaskAttestations && headPlace.Kind == record.PlaceStep && w.Wait != record.StepWaitAttestation && !returnsWork(trigger) && trigger != TriggerBackward {
 		last, implements := record.StepOfPlace(w.Steps, record.TaskPlace{Kind: record.PlaceRetro})
-		implemented := implements && last.Position == w.Place.Position
+		implemented := implements && last.Position == headPlace.Position
 		lastPassed := row.To == phase.Done || w.Merges && row.To == w.afterSteps()
 		if implemented || lastPassed {
-			head := handoff.HandoffCommit
+			head := headRow.HandoffCommit
 			// Final acceptance carries the reviewer's report, but accepts its approved work.
-			if handoff.Decision != nil && (trigger == TriggerReviewApproved ||
-				trigger == TriggerSignOff && lastPassed && handoff.Role == claim.RoleReviewer && handoff.Decision.State == "approved") {
-				head = handoff.Decision.Head
+			if headRow.Decision != nil && (headTrigger == TriggerReviewApproved ||
+				headTrigger == TriggerSignOff && lastPassed && headRow.Role == claim.RoleReviewer && headRow.Decision.State == "approved") {
+				head = headRow.Decision.Head
 			}
 			if head == "" && pr != nil {
 				head = pr.HeadSHA
@@ -169,12 +206,48 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 			}
 		}
 	}
+	// The pass of the task's last step, its head recorded, enters the first step owed a run again
+	// at that head (R24). Either entry is not moved back and counts no return, and its start is
+	// told the pass's report with the words of a run again (coreworkflow.RerunWords).
+	if passesStep(trigger) && early.early && !early.again && w.Place == (record.TaskPlace{Kind: record.PlaceStep, Position: len(w.Steps)}) {
+		evidence, err := e.store.Attestations(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		task, _ := s.plan.TaskOf(w.Task)
+		owed = rerunOwed(w, early.last, early.rows, evidence, task.PassedHead)
+	}
+	if owed > 0 {
+		to := record.TaskPlace{Kind: record.PlaceStep, Position: owed}
+		row = Row{From: at, Trigger: trigger, To: record.PhaseAt(w.Line, to, record.TaskRunning), FromPlace: w.Place, ToPlace: to}
+		task, _ := s.plan.TaskOf(w.Task)
+		reason = coreworkflow.RerunWords(task.PassedHead)
+	}
+	// A move back out of merging into the task's steps ends the open retro beside the merge of its
+	// run stopped, as a return (endRetroBesideMerge), since the merger sent the work back.
+	movedBack := owed == 0 && w.MovesBack(row)
+	returned := movedBack || unreturned && !goesOn || failedAgain
+	if at == phase.Merging && movedBack {
+		if err := e.endRetroBesideMerge(ctx, tx, issue, record.RetroEndReturn); err != nil {
+			return err
+		}
+	}
 	if w.TaskAttestations && w.Merges && row.To == w.afterSteps() && !movedBack {
 		ready, err := e.mergeAttested(ctx, tx, &s)
 		if err != nil {
 			return err
 		}
 		if !ready {
+			// A run again that passed with none owed puts the task back at its last step, where it
+			// waits for its attestation (the workflow core's rerunEarly): its own run ends passed.
+			if finish {
+				if err := e.nameMoveEnd(ctx, s, trigger, stepSite{}, handoff); err != nil {
+					return err
+				}
+				if err := e.moveTask(ctx, tx, &s, lastStep.placePhase(), lastStep.Place, record.TaskRunning); err != nil {
+					return err
+				}
+			}
 			return e.waitAttestation(ctx, tx, s, trigger, handoff)
 		}
 	}
@@ -278,7 +351,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	if err != nil {
 		return err
 	}
-	issue, w = s.issue, s.walk
+	issue, w, s.returnsForward = s.issue, s.walk, false
 	// The move out of admitted is where the run's work starts, and so where the plan it carries
 	// out is written (WritePlan): the run's plan node, the plan whose first step is the start below.
 	// The node, the move's write and the start each read w, the walk this transition read once, of
