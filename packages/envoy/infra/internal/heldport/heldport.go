@@ -1,4 +1,8 @@
-package pulumitest
+// Package heldport holds a loopback port for a test and hands its listening socket to each
+// container that asks for it, so a container restart serves on the same port. It is its own
+// package so the race detector can check its server goroutine without compiling the Pulumi SDKs
+// that pulumitest imports.
+package heldport
 
 import (
 	"net"
