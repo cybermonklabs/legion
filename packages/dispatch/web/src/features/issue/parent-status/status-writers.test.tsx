@@ -396,28 +396,6 @@ function renderTable(list: IssueSummary[], search = "") {
   };
 }
 
-describe("every status writer of the page asks", () => {
-  test("the header's status select", async () => {
-    const writes = answerWrites();
-    const user = userEvent.setup();
-    const cleanup = renderHeader(issue);
-    try {
-      // An open issue's Status offers no Done, so the move is to Backlog, which a parent with a
-      // child in work cannot take either. The Status is the shared single pick (INFRA-3135's R3),
-      // whose trigger shows the status the question is checking: the head draws it as its icon
-      // with no word, and the icon names it, so the trigger's name holds it ("Status Backlog").
-      await screen.findByRole("button", { name: pickNamed("Status") });
-      await pick(user, "Status", "Backlog");
-      await expectDryRunFirst(writes, "CORE-1", "backlog");
-      expect(screen.getByRole("button", { name: pickNamed("Status") })).toHaveAccessibleName(
-        "Status Backlog"
-      );
-    } finally {
-      cleanup();
-    }
-  });
-});
-
 describe("every close of the page sends the rule's dry run first", () => {
   test("the header's Close", async () => {
     const writes = answerWrites();
@@ -593,6 +571,9 @@ describe("every other status write of the page sends its write with no dry run",
       await screen.findByRole("button", { name: pickNamed("Status") });
       await pick(user, "Status", "Backlog");
       await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
+      expect(screen.getByRole("button", { name: pickNamed("Status") })).toHaveAccessibleName(
+        "Status Backlog"
+      );
     } finally {
       cleanup();
     }
