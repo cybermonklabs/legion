@@ -586,12 +586,12 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
     const monitor = `http://${addresses.monitor}`;
     // No listener creates a bucket it copies: the stack's own natsd is given them first.
     options.signal?.throwIfAborted();
+    // biome-ignore lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access on an index signature.
+    const seedFile = options.listenerEnv?.["NATS_NKEY_SEED_FILE"];
     const provision = Bun.spawn([path.join(bin, "fixturebuckets"), "-url", natsUrl], {
       env: {
         PATH,
-        ...(options.listenerEnv?.NATS_NKEY_SEED_FILE === undefined
-          ? {}
-          : { FIXTUREBUCKETS_NKEY_SEED_FILE: options.listenerEnv.NATS_NKEY_SEED_FILE }),
+        ...(seedFile === undefined ? {} : { FIXTUREBUCKETS_NKEY_SEED_FILE: seedFile }),
       },
       stdout: "ignore",
       stderr: "pipe",
