@@ -1037,6 +1037,26 @@ func queuedClaim() Claim {
 	}
 }
 
+// testerToken and testerClaim name the tester of the implementer's issue (queuedClaim).
+const testerToken claim.Token = "legion-LEGION-209-tester"
+
+func testerClaim() Claim {
+	return Claim{
+		Token:   testerToken,
+		Project: "legion",
+		Tree:    "LEGION-208",
+		Issue:   "LEGION-209",
+		Role:    claim.RoleTester,
+		State:   StateQueued,
+	}
+}
+
+// controllerClaim is the project controller's claim, queued: the controller role, its token, and no
+// issue and no tree.
+func controllerClaim() Claim {
+	return Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, State: StateQueued}
+}
+
 // rootClaim is the tree's root claim: the architect of the issue the tree is named for.
 func rootClaim() Claim {
 	return Claim{
@@ -1545,13 +1565,13 @@ func waitFor(t *testing.T, what string, ch <-chan string) string {
 
 var errBoom = errors.New("boom")
 
-// adoptRefusal is the shim answering an adoption `ok: false`, as that answer reaches the machine
-// from the stream: an error that is runtime.ErrAdoptRefused (stream.RefusedError.Is) and carries
-// the shim's own words, which the refusal's log line names. The sentinel is passed in from here
-// rather than scripted on the runtime double, so what a test drives is the error the connection
-// really returns.
-func adoptRefusal(reason string) error {
-	return fmt.Errorf("worker-stream: %s refused adopt-working-copy: %s: %w", testToken, reason, runtime.ErrAdoptRefused)
+// promptRefusal is the agent answering a prompt `success: false`, as that answer reaches the
+// machine from the stream: an error that is runtime.ErrPromptRefused (stream.RefusedError.Is) and
+// carries the agent's own words, which the refusal's log line names. The sentinel is passed in
+// from here rather than scripted on the connection double, so what a test drives is the error the
+// connection really returns.
+func promptRefusal(reason string) error {
+	return fmt.Errorf("worker-stream: %s refused prompt: %s: %w", testToken, reason, runtime.ErrPromptRefused)
 }
 
 // fakeEnroller is the broker as the machine sees it: it records every enrollment and revocation,

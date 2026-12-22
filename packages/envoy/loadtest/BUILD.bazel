@@ -130,6 +130,7 @@ go_library(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/oauthrefusal",
         "//packages/envoy/listenerwire",
@@ -360,6 +361,7 @@ filegroup(
         "stack.sh",
         "//scripts/e2e/lib:reads_envoy_loadtest",
     ],
+    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
 # Job test-x86_64: one run at a time for run-step.sh and run-series.sh and native Postgres root
@@ -432,4 +434,12 @@ harness_test(
     data = ["vm/sample.sh"],
     deadline = 900,
     tags = ["x86_64"],
+)
+
+# cluster.sh, which stored_order_export_delta_test.go of //packages/envoy/internal/dispatch/store
+# sources.
+# keep
+exports_files(
+    ["cluster/cluster.sh"],
+    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
