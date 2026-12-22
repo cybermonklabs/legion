@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -1817,7 +1818,8 @@ const searchItemsFillGoneLine = "dispatch: search refused: the search items fill
 // write committed before it. It stands in for the worker, which runs outside every request, so
 // its batches run on a context that ends with ctx and carries none of ctx's values
 // (searchItemsWorkerContext): they are the worker's transactions, not the request's, and take
-// none of the request's steps or marks, such as the step that marks its key committed.
+// none of the request's steps or marks, such as the step that marks its key committed. The
+// server's database holds the head's schema (versions.HeadForm).
 func (s *server) drainSearchItemsBeforeSearch(ctx context.Context) error {
 	if s.deps.SearchItemsWorkerRuns {
 		return nil
@@ -1825,7 +1827,7 @@ func (s *server) drainSearchItemsBeforeSearch(ctx context.Context) error {
 	worker, stop := searchItemsWorkerContext(ctx)
 	defer stop()
 	for {
-		taken, err := s.deps.Store.DrainSearchItemsQueue(worker)
+		taken, err := s.deps.Store.DrainSearchItemsQueue(worker, versions.HeadForm)
 		if err != nil {
 			if ended := ctx.Err(); ended != nil {
 				// The batch was cut off because ctx ended: answer ctx's own error, as a batch run on

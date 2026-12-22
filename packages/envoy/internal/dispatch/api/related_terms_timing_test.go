@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const (
@@ -427,7 +428,7 @@ func drainForRelatedPickTiming(t *testing.T, ctx context.Context, database *stor
 	}
 	drained := 0
 	for {
-		taken, err := database.DrainSearchItemsQueue(ctx)
+		taken, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 		if err != nil {
 			t.Fatalf("drain search_items_queue: %v", err)
 		}

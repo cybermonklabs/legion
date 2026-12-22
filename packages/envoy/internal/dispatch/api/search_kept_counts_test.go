@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1103,7 +1104,7 @@ func (w *wordCountWorld) softDeleteBetweenReads(t *testing.T, project string) []
 			}
 			ran = true
 			var err error
-			taken, err = w.database.DrainSearchItemsQueue(ctx)
+			taken, err = w.database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 			return err
 		}
 		read := wordCountRead{project: project, reader: wordCountReader{name: pick.name, who: pick.who, login: "alice"}}
@@ -1155,7 +1156,7 @@ func queueRowsOf(t *testing.T, q store.Queryer, item searchItemKey) []int64 {
 // edge, and holds it to taking a whole batch.
 func (w *wordCountWorld) takeBatchToItsEdge(t *testing.T, label string) {
 	t.Helper()
-	taken, err := w.database.DrainSearchItemsQueue(t.Context())
+	taken, err := w.database.DrainSearchItemsQueue(t.Context(), versions.HeadForm)
 	if err != nil {
 		t.Fatalf("%s: run a batch of the worker: %v", label, err)
 	}
@@ -1440,7 +1441,7 @@ func (w *wordCountWorld) awaitLockWaiters(t *testing.T, n int) {
 }
 
 func (w *wordCountWorld) workerBatch(ctx context.Context) error {
-	_, err := w.database.DrainSearchItemsQueue(ctx)
+	_, err := w.database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 	return err
 }
 
@@ -1566,7 +1567,7 @@ func (w *wordCountWorld) fillThenPick(t *testing.T) {
 		}
 	}
 	for {
-		taken, err := w.database.DrainSearchItemsQueue(ctx)
+		taken, err := w.database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 		if err != nil {
 			t.Fatalf("drain the search items queue: %v", err)
 		}
@@ -1964,7 +1965,7 @@ func (w *wordCountWorld) batch(t *testing.T, label string) {
 		return read
 	}
 	before := tallies()
-	taken, err := w.database.DrainSearchItemsQueue(ctx)
+	taken, err := w.database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 	if err != nil {
 		t.Fatalf("%s: run a batch of the worker: %v", label, err)
 	}
@@ -2167,7 +2168,7 @@ func (w *wordCountWorld) pickBesideWrites(t *testing.T) {
 		project := wordCountProjects[w.rng.IntN(len(wordCountProjects))]
 		step.run(w, t, project)
 		if w.rng.IntN(2) == 0 {
-			if _, err := w.database.DrainSearchItemsQueue(t.Context()); err != nil {
+			if _, err := w.database.DrainSearchItemsQueue(t.Context(), versions.HeadForm); err != nil {
 				t.Fatalf("write %d (%s, in %s): run a batch of the worker: %v", write+1, step.name, project, err)
 			}
 		}

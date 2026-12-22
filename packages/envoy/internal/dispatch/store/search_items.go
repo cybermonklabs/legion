@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -143,89 +144,108 @@ type searchItemSource struct {
 	selected, byIDsQuery, firstQuery, afterQuery, liveQuery string
 }
 
-// searchItemSources are the five kinds in the order the fill walks them. Each one's from and where
-// are its arm's (api's test oracle searchColumnKeywordLegs, searchColumnDocumentKeywordLeg), each text
-// the functions that make the kind's search column today, and each vector the vector today's arm
-// of the kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is
-// the item's own search column, and a document's is its document_search vector, the whole vector
-// of its latest version's markdown. A document's name and slug are in its text and its name, and
-// not in its vector, as they are not in the vector today's arm matches: a vector of the two
-// beside the markdown would pass Postgres's 1 MB limit where the markdown's alone does not, and
-// search_vector would then keep only the markdown's first half. A strict function is never handed
-// a null: a null spec is the empty spec, a null markdown the empty markdown, and a null vector
-// the empty vector.
-var searchItemSources = withSearchItemStatements([]searchItemSource{
-	{
-		kind: "issue",
-		columns: `i.key, i.project_key, i.key, i.created_by::text, i.created_at, 'issue', i.key,
+// newSearchItemSources are the five kinds over a database of form, in the order the fill walks
+// them. Each one's from and where are its arm's (api's test oracle searchColumnKeywordLegs,
+// searchColumnDocumentKeywordLeg), each text the functions that make the kind's search column
+// today, and each vector the vector today's arm of the kind matches, copied as it stands: an
+// issue's, a comment's, an ask's and a message's is the item's own search column, and a
+// document's is its document_search vector, the whole vector of its latest version's text
+// (Form.TextOf). A document's name and slug are in its text and its name, and not in its vector,
+// as they are not in the vector today's arm matches: a vector of the two beside the markdown would
+// pass Postgres's 1 MB limit where the markdown's alone does not, and search_vector would then
+// keep only the markdown's first half. A strict function is never handed a null: a null spec is
+// the empty spec, a null markdown the empty markdown, and a null vector the empty vector.
+func newSearchItemSources(form versions.Form) []searchItemSource {
+	return withSearchItemStatements([]searchItemSource{
+		{
+			kind: "issue",
+			columns: `i.key, i.project_key, i.key, i.created_by::text, i.created_at, 'issue', i.key,
 		       i.key, i.title,
 		       search_text(i.key) || ' ' || search_text(i.title) || E'\n' ||
 		         search_document_text(coalesce(issue_embedding_spec(i.key), '')),
 		       coalesce(i.search, ''::tsvector)::text`,
-		from: `issues i`,
-		versions: `i.xmin::text || ' ' || coalesce((
+			from: `issues i`,
+			versions: `i.xmin::text || ' ' || coalesce((
 		         select v.artifact_id::text || ':' || v.number || ':' || v.xmin::text
 		           from artifacts a join artifact_versions v on v.artifact_id = a.id
 		          where a.issue_key = i.key and a.is_primary
 		          order by v.number desc
 		          limit 1), 'none')`,
-		key: "i.key", keyType: "text",
-		nameParts: SearchNameOfIssue,
-	},
-	{
-		kind: "document",
-		columns: `a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
+			key: "i.key", keyType: "text",
+			nameParts: SearchNameOfIssue,
+		},
+		{
+			kind: "document",
+			columns: `a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
 		       a.name, a.slug,
-		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(coalesce(v.markdown, '')),
+		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(coalesce(` + form.TextOf("v") + `, '')),
 		       coalesce(d.search, ''::tsvector)::text`,
-		from: `artifacts a
+			from: `artifacts a
 		  join projects p on p.key = a.project_key
 		  join document_search d on d.artifact_id = a.id
 		  join artifact_versions v on v.artifact_id = a.id and v.number = d.number`,
-		versions: `a.xmin::text || ' ' || d.xmin::text || ' ' || v.artifact_id::text || ':' || v.number || ':' || v.xmin::text`,
-		filter:   `a.kind = 'doc'`,
-		key:      "a.id", keyType: "uuid",
-		nameParts: SearchNameOfDocument,
-	},
-	{
-		kind: "comment",
-		columns: `c.id::text, coalesce(i.project_key, a.project_key), c.issue_key, c.author::text,
+			versions: `a.xmin::text || ' ' || d.xmin::text || ' ' || v.artifact_id::text || ':' || v.number || ':' || v.xmin::text`,
+			filter:   `a.kind = 'doc'`,
+			key:      "a.id", keyType: "uuid",
+			nameParts: SearchNameOfDocument,
+		},
+		{
+			kind: "comment",
+			columns: `c.id::text, coalesce(i.project_key, a.project_key), c.issue_key, c.author::text,
 		       coalesce(c.edited_at, c.created_at), 'comment', c.id::text,
 		       '', '',
 		       search_text(c.body),
 		       coalesce(c.search, ''::tsvector)::text`,
-		from: `comments c
+			from: `comments c
 		  left join issues i on i.key = c.issue_key
 		  left join artifacts a on a.id = c.artifact_id`,
-		versions: `c.xmin::text`,
-		key:      "c.id", keyType: "uuid",
-	},
-	{
-		kind: "ask",
-		columns: `k.id::text, coalesce(i.project_key, a.project_key), k.issue_key, k.author::text,
+			versions: `c.xmin::text`,
+			key:      "c.id", keyType: "uuid",
+		},
+		{
+			kind: "ask",
+			columns: `k.id::text, coalesce(i.project_key, a.project_key), k.issue_key, k.author::text,
 		       coalesce(k.edited_at, k.created_at), 'ask', k.id::text,
 		       '', '',
 		       search_text(k.question || ' ' || ask_search_suffix(k.options, k.answer)),
 		       coalesce(k.search, ''::tsvector)::text`,
-		from: `asks k
+			from: `asks k
 		  left join issues i on i.key = k.issue_key
 		  left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)`,
-		versions: `k.xmin::text`,
-		key:      "k.id", keyType: "uuid",
-	},
-	{
-		kind: "message",
-		columns: `m.id::text, i.project_key, m.issue_key, m.author::text,
+			versions: `k.xmin::text`,
+			key:      "k.id", keyType: "uuid",
+		},
+		{
+			kind: "message",
+			columns: `m.id::text, i.project_key, m.issue_key, m.author::text,
 		       coalesce(m.edited_at, m.created_at), 'message', m.id::text,
 		       '', '',
 		       search_text(m.body),
 		       coalesce(m.search, ''::tsvector)::text`,
-		from: `messages m
+			from: `messages m
 		  join issues i on i.key = m.issue_key`,
-		versions: `m.xmin::text`,
-		key:      "m.id", keyType: "uuid",
-	},
-})
+			versions: `m.xmin::text`,
+			key:      "m.id", keyType: "uuid",
+		},
+	})
+}
+
+// searchItemSources are the sources over the head's schema (versions.HeadForm), which the
+// server's worker and the fill read, and baseSearchItemSources the sources over the previous
+// release's (versions.BaseForm), which dispatch-seed's drain reads on a database it fills with
+// --no-migrate. Both are built once.
+var (
+	searchItemSources     = newSearchItemSources(versions.HeadForm)
+	baseSearchItemSources = newSearchItemSources(versions.BaseForm)
+)
+
+// searchItemSourcesOf is the sources over a database of form.
+func searchItemSourcesOf(form versions.Form) []searchItemSource {
+	if form.HasTextForm() {
+		return searchItemSources
+	}
+	return baseSearchItemSources
+}
 
 // where joins the kind's own filter to predicate.
 func (source searchItemSource) where(predicate string) string {
@@ -498,8 +518,11 @@ type searchItemKey struct{ kind, id string }
 // The queue rows are taken before the items are read, in the same transaction: a write that
 // commits after the take queues a row the take did not see, which the next batch takes and reads
 // again, and a write whose row was taken committed before the read, which sees it. The rows go
-// with the commit, so a batch that fails leaves them for the next one.
-func (s *Store) DrainSearchItemsQueue(ctx context.Context) (int, error) {
+// with the commit, so a batch that fails leaves them for the next one. form is the database's
+// (searchItemSourcesOf): versions.HeadForm for the server's worker, and the form dispatch-seed
+// read (versions.ReadForm) for its drain of a database it may fill with the previous release's
+// schema.
+func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (int, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
@@ -537,7 +560,7 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context) (int, error) {
 		return 0, nil
 	}
 	var items []searchItem
-	for _, source := range searchItemSources {
+	for _, source := range searchItemSourcesOf(form) {
 		ids := claimed[source.kind]
 		if len(ids) == 0 {
 			continue
