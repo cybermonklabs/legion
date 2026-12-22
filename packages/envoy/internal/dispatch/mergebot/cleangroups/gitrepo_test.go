@@ -529,8 +529,82 @@ func TestCrissCrossForkPointsRequireMergingMain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := statusOf(t, got, 1); s.Class != ClassForkPoints || s.Do != DoMergeBaseBranch || len(got.Rounds) != 0 {
-		t.Fatalf("status %+v, rounds %v; want a wrong fork point and no round", s, roundMembers(got))
+	if s := statusOf(t, got, 1); s.Class != ClassForkPoints || s.Do != DoMergeMain || len(got.Rounds) != 0 {
+		t.Fatalf("status %+v, rounds %v; want a request to merge the default branch and no round", s, roundMembers(got))
+	}
+}
+
+func TestAStackWithAmbiguousMainForksRequiresMergingMain(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	root := r.commit(map[string]*string{"f": new("main\n")})
+	lower := r.commit(map[string]*string{"f": new("lower\n")}, root)
+	squash := r.squash(lower, root)
+	left := r.commit(map[string]*string{"p": new("keep\n")}, squash)
+	right := r.commit(map[string]*string{"q": new("keep\n")}, squash)
+	main := r.commit(map[string]*string{"q": new("keep\n")}, left, right)
+	shared := r.commit(map[string]*string{"p": new("keep\n"), "q": new("keep\n")}, lower, left, right)
+	head := r.commit(map[string]*string{"own": new("approved\n")}, shared)
+	if got := r.git(nil, "", "merge-base", "--all", lower, head); got != lower {
+		t.Fatalf("fork with lower %s, want one fork at %s", got, lower)
+	}
+	if got := strings.Fields(r.git(nil, "", "merge-base", "--all", main, head)); len(got) != 2 || !slices.Contains(got, left) || !slices.Contains(got, right) {
+		t.Fatalf("forks with main %q, want the two side commits", got)
+	}
+
+	in := Input{Base: main, Main: main, DefaultBranch: "main",
+		Landed:     []Landed{{Number: 1, Head: lower, HeadBranch: "lower", Commit: squash}},
+		Candidates: []Candidate{{Number: 2, Head: head, BaseBranch: "lower"}},
+	}
+	git := openRepo(t, r)
+	got, err := Plan(t.Context(), git, in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := statusOf(t, got, 2)
+	if s.Class != ClassForkPoints || s.Do != DoMergeMain || len(s.Members) != 0 ||
+		!strings.Contains(s.Reason, "has 2 merge bases with the default branch") || !strings.Contains(s.Reason, "merge the default branch (main)") {
+		t.Errorf("status %+v, want two forks with main and an instruction to merge main, not #1", s)
+	}
+	if len(got.Rounds) != 0 || len(got.Chain.Links) != 0 {
+		t.Errorf("rounds %v and chain %+v, want no riders", roundMembers(got), got.Chain)
+	}
+
+	updated := r.commit(nil, head, main)
+	in.Candidates[0].Head = updated
+	got, err = Plan(t.Context(), git, in, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := r.git(nil, "", "rev-parse", updated+"^{tree}")
+	if s := statusOf(t, got, 2); s.Class != ClassRound1 || len(got.Chain.Links) != 1 || got.Chain.Tree != want {
+		t.Errorf("status %+v, chain %+v; want only #2 with tree %s after merging main", s, got.Chain, want)
+	}
+}
+
+func TestAStackWithAmbiguousLowerForksRequiresMergingTheLowerBranch(t *testing.T) {
+	t.Parallel()
+	r := newRepo(t)
+	root := r.commit(map[string]*string{"f": new("root\n")})
+	left := r.commit(map[string]*string{"p": new("keep\n")}, root)
+	right := r.commit(map[string]*string{"q": new("keep\n")}, root)
+	lower := r.commit(map[string]*string{"q": new("keep\n"), "f": new("lower\n")}, left, right)
+	main := r.commit(map[string]*string{"main": new("keep\n")}, root)
+	head := r.commit(map[string]*string{"p": new("keep\n"), "q": new("keep\n")}, main, left, right)
+	got, err := Plan(t.Context(), openRepo(t, r), Input{Base: main, Main: main, DefaultBranch: "main", Candidates: []Candidate{
+		{Number: 1, Head: lower, HeadBranch: "lower"},
+		{Number: 2, Head: head, BaseBranch: "lower"},
+	}}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := statusOf(t, got, 2)
+	if s.Class != ClassForkPoints || s.Do != DoMergeBaseBranch || !slices.Equal(s.Members, []int{1}) ||
+		!strings.Contains(s.Reason, "has 2 merge bases with #1's head") || !strings.Contains(s.Reason, "merge branch lower") {
+		t.Errorf("status %+v, want two forks with #1 and an instruction to merge branch lower", s)
+	}
+	if len(got.Rounds) != 1 || !slices.Equal(got.Rounds[0].Members, []int{1}) || len(got.Chain.Links) != 1 {
+		t.Errorf("rounds %v and chain %+v, want only #1 to ride", roundMembers(got), got.Chain)
 	}
 }
 

@@ -193,12 +193,7 @@ func (p *planner) plan(ctx context.Context) (Grouping, error) {
 		case p.stackRefusal[i] != nil:
 			statuses[i] = *p.stackRefusal[i]
 		case len(p.forks[i]) != 1:
-			forkBranch := "the default branch"
-			if lower.Number != 0 {
-				forkBranch = fmt.Sprintf("#%d's head", lower.Number)
-			}
-			statuses[i] = Status{Number: c.Number, Class: ClassForkPoints, Do: DoMergeBaseBranch, Members: []int{}, Files: []string{},
-				Reason: fmt.Sprintf("has %d merge bases with %s, so no merge base names what it changes: merge its base branch", len(p.forks[i]), forkBranch)}
+			statuses[i] = p.forkPointStatus(i, len(p.forks[i]), lower)
 		case !p.merged[i].Clean():
 			status := Status{Number: c.Number, Class: ClassBaseConflict, Do: DoMergeBase, Members: []int{}, Files: p.merged[i].Conflicts,
 				Reason: "conflicts with the base in " + fileList(p.merged[i].Conflicts)}
@@ -494,6 +489,19 @@ func (p *planner) refuseLandedStack(i, lower int, why string) {
 		Reason: why + ": merge the current base"}
 }
 
+func (p *planner) forkPointStatus(i, count int, lower Landed) Status {
+	status := Status{Number: p.cands[i].Number, Class: ClassForkPoints, Do: DoMergeMain, Members: []int{}, Files: []string{}}
+	from, target := "the default branch", "the default branch"
+	if lower.Number != 0 {
+		status.Do, status.Members = DoMergeBaseBranch, []int{lower.Number}
+		from, target = fmt.Sprintf("#%d's head", lower.Number), branchToMerge(lower)
+	} else if p.in.DefaultBranch != "" {
+		target += " (" + p.in.DefaultBranch + ")"
+	}
+	status.Reason = fmt.Sprintf("has %d merge bases with %s: merge %s", count, from, target)
+	return status
+}
+
 // Fold the lower fork points rather than crediting the upper with their changes. If that
 // cannot be done cleanly, a different base could silently discard an approved edit.
 func (p *planner) stackMergeBase(ctx context.Context, i int, lower Landed, fork string) (Merge, error) {
@@ -503,6 +511,8 @@ func (p *planner) stackMergeBase(ctx context.Context, i int, lower Landed, fork 
 		return Merge{}, fmt.Errorf("find #%d's fork point from the default branch: %w", c.Number, err)
 	}
 	if len(mainForks) != 1 {
+		status := p.forkPointStatus(i, len(mainForks), Landed{})
+		p.stackRefusal[i] = &status
 		return Merge{}, nil
 	}
 	mainFork := mainForks[0]
@@ -713,15 +723,16 @@ func (p *planner) refuseMixedStack(i int) bool {
 	return false
 }
 
-func (p *planner) refuseOlderActive(i int, lower Landed, why string) {
-	branch := lower.HeadBranch
-	if branch != "" {
-		branch = "branch " + branch
-	} else {
-		branch = fmt.Sprintf("#%d's branch", lower.Number)
+func branchToMerge(lower Landed) string {
+	if lower.HeadBranch != "" {
+		return "branch " + lower.HeadBranch
 	}
+	return fmt.Sprintf("#%d's branch", lower.Number)
+}
+
+func (p *planner) refuseOlderActive(i int, lower Landed, why string) {
 	p.stackRefusal[i] = &Status{Number: p.cands[i].Number, Class: ClassBaseConflict, Do: DoMergeBaseBranch, Members: []int{lower.Number}, Files: []string{},
-		Reason: fmt.Sprintf("branched from an older revision of #%d (%s): merge %s", lower.Number, why, branch)}
+		Reason: fmt.Sprintf("branched from an older revision of #%d (%s): merge %s", lower.Number, why, branchToMerge(lower))}
 }
 
 func (p *planner) olderActiveBase(ctx context.Context, i, j int, older Landed) (string, error) {

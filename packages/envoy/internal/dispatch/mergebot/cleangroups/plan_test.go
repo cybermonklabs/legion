@@ -315,7 +315,7 @@ func TestPlanSortsAQueueAndSaysWhereEachCandidateStands(t *testing.T) {
 		10: {Number: 10, Round: 2, Class: ClassWaits, Do: DoWait, Members: []int{9}, Files: []string{}, Reason: "merges cleanly onto round 1's chain head and must land after #9"},
 		11: {Number: 11, Class: ClassHeld, Do: DoWait, Members: []int{}, Files: []string{}, Reason: "held: owner hold"},
 		12: {Number: 12, Class: ClassHoldsUnlanded, Do: DoWait, Members: []int{500}, Files: []string{}, Reason: "holds the head of #500, an open pull request that is no candidate: it lands after it"},
-		13: {Number: 13, Class: ClassForkPoints, Do: DoMergeBaseBranch, Members: []int{}, Files: []string{}, Reason: "has 2 merge bases with the default branch, so no merge base names what it changes: merge its base branch"},
+		13: {Number: 13, Class: ClassForkPoints, Do: DoMergeMain, Members: []int{}, Files: []string{}, Reason: "has 2 merge bases with the default branch: merge the default branch (main)"},
 		24: {Number: 24, Round: 2, Class: ClassWaits, Do: DoWait, Members: []int{9}, Files: []string{}, Reason: "must land after #9, which rides a later round"},
 		25: {Number: 25, Class: ClassOtherBase, Do: DoWait, Members: []int{}, Files: []string{}, Reason: "its base branch release/x is neither the default branch nor the head branch of a candidate or landed pull request"},
 		26: {Number: 26, Class: ClassWaits, Do: DoWait, Members: []int{1}, Files: []string{}, Reason: "must land after #1, which rides no round on this base"},

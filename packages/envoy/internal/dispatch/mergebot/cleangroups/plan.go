@@ -244,7 +244,7 @@ const (
 	ClassHeld   Class = "held"
 	// ClassOtherBase targets a branch not represented in this train.
 	ClassOtherBase Class = "other-base"
-	// ClassForkPoints has no unique merge base with its base branch.
+	// ClassForkPoints has no unique merge base with a lower layer or the default branch.
 	ClassForkPoints     Class = "fork-points"
 	ClassBaseConflict   Class = "base-conflict"
 	ClassHoldsUnlanded  Class = "holds-unlanded"
@@ -257,6 +257,8 @@ type Action string
 
 const (
 	DoNothing Action = "nothing"
+	// DoMergeMain asks the owner to merge the default branch, not the synthetic chain.
+	DoMergeMain Action = "merge-main"
 	// DoMergeBaseBranch asks the owner of a layer to update it from the branch it targets.
 	DoMergeBaseBranch Action = "merge-base-branch"
 	DoMergeBase       Action = "merge-base"

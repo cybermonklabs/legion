@@ -783,6 +783,8 @@ check approvals again at the new head before you retry.
 - An owner may need to merge the base, update from a lower layer's branch, or merge round 1's
   chain head. For conflicts with the chain, `members` lists confirmed pair conflicts when
   available. Otherwise, it lists members that changed the conflicting files or their directory.
+- For `fork-points`, `merge-main` means merge the default branch. With `merge-base-branch`,
+  merge the lower branch identified in `members`.
 
 While round 1 runs in continuous integration, round 2's owners merge its chain head and obtain
 approval at the new heads. Refresh the open pull request list and write only the candidates
