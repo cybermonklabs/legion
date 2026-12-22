@@ -156,19 +156,30 @@ export CARRY_NATIVE_CLOCK_RECORDER="$scratch/wrappers/legion-carry"
 # Every nested Bazel keeps its output root, install base included, in this scratch, so cleanup's
 # rm -rf removes it on any exit; TestNativeClockBuild refuses an output base outside it.
 export CARRY_NATIVE_CLOCK_OUTPUT_ROOT="$scratch/bazel"
-# Local actions run two CPUs at a time, which bounds a cold run's compiles; --jobs stays the home
-# rc's, so remote cache lookups, which use no local CPU, wait in parallel.
-printf 'startup --output_user_root=%s\nbuild --local_resources=cpu=2\n' "$CARRY_NATIVE_CLOCK_OUTPUT_ROOT" > "$CARRY_NATIVE_CLOCK_POLICY"
+# Measurement branch only: CLOCK_CPU sets the local CPUs, CLOCK_DISK_CACHE a nested disk cache,
+# CLOCK_HOST_MODCACHE makes go_repository use the host module cache, and CLOCK_GOPROXY serves the
+# Go modules from a local file proxy with Bazel's downloader off.
+cpu=${CLOCK_CPU:-2}
+{
+  printf 'startup --output_user_root=%s\nbuild --local_resources=cpu=%s\n' "$CARRY_NATIVE_CLOCK_OUTPUT_ROOT" "$cpu"
+  [ -z "${CLOCK_DISK_CACHE:-}" ] || printf 'build --disk_cache=%s\n' "$CLOCK_DISK_CACHE"
+  [ -z "${CLOCK_HOST_MODCACHE:-}" ] || printf 'common --repo_env=GO_REPOSITORY_USE_HOST_MODCACHE=1\n'
+  [ -z "${CLOCK_GOPROXY:-}" ] || printf 'common --repo_env=GOPROXY=%s\ncommon --repo_env=GOSUMDB=off\ncommon --repository_disable_download\n' "$CLOCK_GOPROXY"
+} > "$CARRY_NATIVE_CLOCK_POLICY"
 cp "$CARRY_NATIVE_CLOCK_POLICY" "$CARRY_NATIVE_CLOCK_OUTPUTS/native.bazelrc"
 cp "$self" "$CARRY_NATIVE_CLOCK_OUTPUTS/setup.sh"
 # The runner's HOME remains intact. The scenario requires its repository-cache configuration and
 # publishes only that file's hash and that one line, never the whole file (which could hold
 # authentication options) or the process environment.
-export GOWORK=off GOTOOLCHAIN=local GOENV=off GOMAXPROCS=2 GOFLAGS=-p=2
+export GOWORK=off GOTOOLCHAIN=local GOENV=off GOMAXPROCS=$cpu GOFLAGS=-p=$cpu
 for name in GOMAXPROCS GOFLAGS GOTOOLCHAIN GOWORK GOENV; do
   printf '%s=%s\n' "$name" "${!name}"
 done > "$CARRY_NATIVE_CLOCK_OUTPUTS/compile-policy.txt"
-export GOPROXY='https://proxy.golang.org|direct' GOSUMDB=sum.golang.org
+if [ -n "${CLOCK_GOPROXY:-}" ]; then
+  export GOPROXY=$CLOCK_GOPROXY GOSUMDB=off
+else
+  export GOPROXY='https://proxy.golang.org|direct' GOSUMDB=sum.golang.org
+fi
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
 export TMPDIR="$scratch/tmp"
 # The outer checkout's verified backend digest must not constrain another graph's Bazel pin.

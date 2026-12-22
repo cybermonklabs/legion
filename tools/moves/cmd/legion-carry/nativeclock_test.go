@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -239,6 +240,13 @@ func TestNativeClockBuild(t *testing.T) {
 		}
 	}
 	slices.Sort(importers)
+	// Measurement branch only: build one shard of the importer packages.
+	if expr := os.Getenv("CLOCK_SHARD_INCLUDE"); expr != "" {
+		importers = slices.DeleteFunc(importers, func(p string) bool { return !regexp.MustCompile(expr).MatchString(p) })
+	}
+	if expr := os.Getenv("CLOCK_SHARD_EXCLUDE"); expr != "" {
+		importers = slices.DeleteFunc(importers, regexp.MustCompile(expr).MatchString)
+	}
 	slices.Sort(emptied)
 	changedDirs := slices.Sorted(maps.Keys(changed))
 	nativeClockWrite(t, filepath.Join(out, "targets", "importer-rdeps.txt"), []byte(rdeps))
