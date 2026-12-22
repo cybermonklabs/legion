@@ -5,9 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
-	"go/parser"
-	"go/token"
-	"io/fs"
 	"maps"
 	"path/filepath"
 	"reflect"
@@ -66,6 +63,32 @@ var listedFencedReads = []string{
 	"record Postgres.PendingStatusWrites", "record Postgres.Assignments",
 }
 
+// These readers call Transact or ReadOnly themselves. An isolated call opens an
+// unfenced transaction; a call from a fact can join its already scoped transaction.
+var joinedProjectReads = map[string]pgx.TxAccessMode{
+	"CapabilityReports":             pgx.ReadOnly,
+	"DuePodBackstops":               pgx.ReadOnly,
+	"FleetAlertLines":               pgx.ReadOnly,
+	"HasLegacySandboxClaims":        pgx.ReadOnly,
+	"HoldRecordedSessions":          pgx.ReadWrite,
+	"IdlePods":                      pgx.ReadOnly,
+	"LeftPods":                      pgx.ReadOnly,
+	"LiveClaims":                    pgx.ReadOnly,
+	"OpenPausePodHolds":             pgx.ReadOnly,
+	"OwedLaunchesWithNoIssueRecord": pgx.ReadOnly,
+	"PausePodHoldsSince":            pgx.ReadOnly,
+	"PodReleaseRecords":             pgx.ReadOnly,
+	"PodReplacements":               pgx.ReadWrite,
+	"ProjectReleaseStopSet":         pgx.ReadOnly,
+	"ReleasedOwnersWithNoBackstop":  pgx.ReadOnly,
+	"SessionConflicts":              pgx.ReadOnly,
+	"ShownClaims":                   pgx.ReadOnly,
+	"ShownClaimsPage":               pgx.ReadOnly,
+	"StuckPodResumes":               pgx.ReadOnly,
+	"UnownedPods":                   pgx.ReadOnly,
+	"WorkspaceReleaseRecords":       pgx.ReadOnly,
+}
+
 const waitingRunsInScopeCall = "record Postgres.WaitingRunsInScope"
 
 // argumentCalls calls each function that is no exported method, or whose SQL a zero argument does
@@ -116,6 +139,9 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		"record Postgres.ArchitectStallsUntold": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.ArchitectStallsUntold(ctx, tx, []ArchitectStall{{Issue: "TEST-1", Tree: "TEST-1", Generation: 1}})
 			return err
+		},
+		"record Postgres.ForgetKeptDecisions": func(ctx context.Context, tx pgx.Tx) error {
+			return records.ForgetKeptDecisions(ctx, tx, "TEST-1", KeptDecisions{Decisions: []DecisionMark{{Ref: "ref-1"}}}, 1)
 		},
 		"record Postgres.ReleaseHeldDecisions": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.ReleaseHeldDecisions(ctx, tx, "legion-test-test-1-implementer", "delivery-1", []DecisionMark{{Ref: "ref-1"}})
@@ -256,6 +282,7 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 var silentRefusals = []string{
 	"record Postgres.AssignTaskBranch",
 	"record Postgres.CarryDefects",
+	"record Postgres.CarryNextChangeDefects",
 	"record Postgres.CarryPlan",
 	"record Postgres.ClaimIntakeReplay",
 	"record Postgres.ClaimRow",
@@ -349,18 +376,22 @@ var silentRefusals = []string{
 	"store Store.EndPauseStop",
 	"store Store.EndPodHoldStreaks",
 	"store Store.HoldPodReplacement",
+	"store Store.FinishProjectRelease",
 	"store Store.IssueRelease",
 	"store Store.IssueReleaseCheck",
 	"store Store.IssueReleaseStop",
 	"store Store.IssueSuspension",
 	"store Store.MintControllerThen",
+	"store Store.PauseRefusesProjectRelease",
 	"store Store.RecordPodReplacement",
+	"store Store.RecordProjectRelease",
 	"store Store.ReleaseIdleIssue",
 	"store Store.ReleaseIdleIssueTx",
 	"store Store.ReleaseSuspendedClaim",
 	"store Store.Resume",
 	"store Store.SettleUnrecordedRelease",
 	"store Store.StartKeptPod",
+	"store Store.StartProjectRelease",
 	"store Store.TakeProject",
 	"store Store.UsePodReleaseConfirmation",
 }
@@ -382,7 +413,6 @@ var silentEmpty = []string{
 	"record Postgres.DispatchIssuesOf",
 	"record Postgres.EntryRuns",
 	"record Postgres.FillTold",
-	"record Postgres.ForgetKeptDecisions",
 	"record Postgres.Gates",
 	"record Postgres.IssuesByKey",
 	"record Postgres.IssuesOf",
@@ -392,6 +422,7 @@ var silentEmpty = []string{
 	"record Postgres.PlansOf",
 	"record Postgres.ProjectionPullRequests",
 	"record Postgres.ProjectClaims",
+	"record Postgres.ProveCarriedUnmergedHeads",
 	"record Postgres.PullRequestSetsAndMergesOf",
 	"record Postgres.PullRequestSetsOf",
 	"record Postgres.PullRequestsOf",
@@ -587,6 +618,32 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 			t.Errorf("the trace saw %s read no tree state across the project under Exclusive(), and the plan names it as such a read: the check cannot see it", name)
 		}
 	}
+	for _, method := range slices.Sorted(maps.Keys(joinedProjectReads)) {
+		name := "store Store." + method
+		read, ok := calls[name]
+		if !ok {
+			t.Errorf("%s is in the joined read inventory but has no call", name)
+			continue
+		}
+		t.Run(method, func(t *testing.T) {
+			mode := joinedProjectReads[method]
+			mark := trace.Mark()
+			if err := readInJoinedTransaction(t.Context(), st, mode, exclusive, read); err != nil {
+				t.Fatalf("%s under joined Exclusive(): %v", name, err)
+			}
+			if !slices.ContainsFunc(trace.Since(mark), func(read sqlcheck.Read) bool { return read.Taken && read.Err == nil }) {
+				t.Errorf("%s sent no project read in the joined exclusive transaction", name)
+			}
+			mark = trace.Mark()
+			err := readInJoinedTransaction(t.Context(), st, mode, trees, read)
+			if !errors.Is(err, treelock.ErrNeedsExclusive) {
+				t.Errorf("%s under joined ForTrees(A): %v, want ErrNeedsExclusive", name, err)
+			}
+			if reads := trace.Since(mark); len(reads) != 0 {
+				t.Errorf("%s sent a project read or an unclassifiable statement under joined ForTrees(A): %v", name, reads)
+			}
+		})
+	}
 	for name, guard := range scopeGuarded {
 		if _, ok := calls[name]; !ok {
 			t.Errorf("%s reads under %s, and the test has no call of it", name, guard)
@@ -702,32 +759,55 @@ func readUnder(st *store.Store, trace *sqlcheck.Tracer, scope *treelock.Scope, r
 	return 0, read(scoped, tx)
 }
 
+// Run through the production join path. A raw BeginTx does not register a
+// transaction on the context, so a wrapper called by it can start a new one.
+func readInJoinedTransaction(ctx context.Context, st *store.Store, mode pgx.TxAccessMode, scope treelock.Scope, read readCall) error {
+	ctx, cancel := context.WithTimeout(ctx, readBound)
+	defer cancel()
+	rollback := errors.New("roll back the joined read fixture")
+	err := store.TransactWith(pg.InClass(ctx, pg.ClassFacts), st.Pool(), pgx.TxOptions{AccessMode: mode},
+		func(ctx context.Context, tx pgx.Tx) error {
+			treelock.HeldOf(ctx).MarkRunner()
+			if err := treelock.Take(ctx, tx, scope); err != nil {
+				return err
+			}
+			if err := read(ctx, tx); err != nil {
+				return err
+			}
+			return rollback
+		})
+	if errors.Is(err, rollback) {
+		return nil
+	}
+	return err
+}
+
 // readBound is how long one call of readUnder may run. Eight store methods (AdmitClaim and the tree
 // lifecycle's among them) take the barrier exclusive in a transaction of their own, which waits for
 // the test's transaction until the bound ends; every other call takes milliseconds.
 const readBound = 3 * time.Second
 
-// projectReadAllowed lists callers permitted to waive the read fence: the trace also honors a
-// waiver, so it cannot detect a project-wide read sent under that waiver.
 var projectReadAllowed = map[string]string{
-	"internal/daemon (*workflowRuntime).refreshCacheRepositories": "generation-fenced publication, under AllowProjectRead (M7)",
+	"internal/corerun/workflowcore initializeComposition": "one indexed spent-point high-water lookup under the subject's verified tree (dispatch://INFRA-9065/artifact/c3-first-use-decisions-md)",
 }
 
-// Every production reference to treelock.AllowProjectRead is in a function projectReadAllowed
-// names: the read fence passes a read under that context, and the trace with it, so a reference
-// elsewhere would let a read of tree state across the project through unseen. A reference is a call
-// or a function value, under whatever name the file imports treelock (treelockReferences). The
-// control is that the same scan finds treelock.ProjectRead in at least 50 functions, so it sees
-// treelock's references.
-func TestOnlyTheCacheRefreshAllowsAProjectRead(t *testing.T) {
+// A waiver skips both the read fence and its trace. The observed references must match the
+// allowlist, and the scan must see the ordinary guards so an empty walk cannot pass.
+func TestOnlyListedDeclarationsCanWaiveAProjectRead(t *testing.T) {
 	t.Parallel()
 	references := treelockReferences(t)
 	if guards := len(references["ProjectRead"]); guards < 50 {
 		t.Fatalf("the scan finds treelock.ProjectRead in %d functions, fewer than 50: it cannot see treelock's references", guards)
 	}
-	for _, name := range references["AllowProjectRead"] {
-		if _, ok := projectReadAllowed[name]; !ok {
-			t.Errorf("%s names treelock.AllowProjectRead, and projectReadAllowed does not name it", name)
+	sites := references["AllowProjectRead"]
+	for _, site := range sites {
+		if _, allowed := projectReadAllowed[site]; !allowed {
+			t.Errorf("%s names treelock.AllowProjectRead but is not in the allowlist", site)
+		}
+	}
+	for _, site := range slices.Sorted(maps.Keys(projectReadAllowed)) {
+		if !slices.Contains(sites, site) {
+			t.Errorf("the allowlist names %s but the declaration does not reference treelock.AllowProjectRead", site)
 		}
 	}
 }
@@ -735,37 +815,21 @@ func TestOnlyTheCacheRefreshAllowsAProjectRead(t *testing.T) {
 // treelockPath is the import path of package treelock.
 const treelockPath = "github.com/sjawhar/legion/daemon/internal/treelock"
 
-// treelockReferences is each function of treelock that a function of the daemon's non-test source,
-// outside treelock itself and the test tooling under internal/testpg, names, by treelock's
-// function name: the functions that name it, by package
-// and name (functionName), each once. A file's reference is a selector on the name the file imports
-// treelock as (its own name, or an alias), or a bare name where the file imports it with a dot: a
-// call, or a function value.
+// treelockReferences collects production references to each treelock function, once per
+// function or file-level declaration site, including aliases, dot imports, and function values.
 func treelockReferences(t *testing.T) map[string][]string {
 	t.Helper()
 	root := filepath.Join("..", "..")
 	references := map[string][]string{}
 	files := 0
+	skipDir := func(name string) bool {
+		return name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")
+	}
 	for _, dir := range []string{"cmd", "internal"} {
-		err := filepath.WalkDir(filepath.Join(root, dir), func(file string, entry fs.DirEntry, err error) error {
-			if err == nil && entry.IsDir() && (entry.Name() == "testdata" || strings.HasPrefix(entry.Name(), ".") || strings.HasPrefix(entry.Name(), "_")) {
-				return filepath.SkipDir
-			}
-			if err != nil || entry.IsDir() || !strings.HasSuffix(file, ".go") || strings.HasSuffix(file, "_test.go") {
-				return err
-			}
-			files++
-			parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.SkipObjectResolution)
-			if err != nil {
-				return err
-			}
-			rel, err := filepath.Rel(root, filepath.Dir(file))
-			if err != nil {
-				return err
-			}
-			pkg := filepath.ToSlash(rel)
+		files += eachDeclaration(t, root, dir, skipDir, func(file, function string, parsed *ast.File, decl ast.Decl) {
+			pkg := filepath.ToSlash(filepath.Dir(file))
 			if pkg == "internal/treelock" || strings.HasPrefix(pkg, "internal/testpg") {
-				return nil
+				return
 			}
 			local := ""
 			for _, spec := range parsed.Imports {
@@ -778,37 +842,30 @@ func treelockReferences(t *testing.T) map[string][]string {
 				}
 			}
 			if local == "" || local == "_" {
-				return nil
+				return
 			}
-			for _, decl := range parsed.Decls {
-				function, ok := decl.(*ast.FuncDecl)
-				if !ok || function.Body == nil {
-					continue
+			name := pkg + " " + function
+			if function == packageLevel {
+				name = file + " " + packageLevel
+			}
+			ast.Inspect(decl, func(node ast.Node) bool {
+				referenced := ""
+				switch typed := node.(type) {
+				case *ast.SelectorExpr:
+					if x, ok := typed.X.(*ast.Ident); ok && x.Name == local {
+						referenced = typed.Sel.Name
+					}
+				case *ast.Ident:
+					if local == "." {
+						referenced = typed.Name
+					}
 				}
-				name := pkg + " " + functionName(function)
-				ast.Inspect(function.Body, func(node ast.Node) bool {
-					referenced := ""
-					switch typed := node.(type) {
-					case *ast.SelectorExpr:
-						if x, ok := typed.X.(*ast.Ident); ok && x.Name == local {
-							referenced = typed.Sel.Name
-						}
-					case *ast.Ident:
-						if local == "." {
-							referenced = typed.Name
-						}
-					}
-					if referenced != "" && !slices.Contains(references[referenced], name) {
-						references[referenced] = append(references[referenced], name)
-					}
-					return true
-				})
-			}
-			return nil
+				if referenced != "" && !slices.Contains(references[referenced], name) {
+					references[referenced] = append(references[referenced], name)
+				}
+				return true
+			})
 		})
-		if err != nil {
-			t.Fatalf("read the Go source under %s: %v", dir, err)
-		}
 	}
 	if files < 100 {
 		t.Fatalf("read %d non-test Go files of the daemon's source, want the whole of it", files)
