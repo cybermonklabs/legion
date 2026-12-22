@@ -30,6 +30,7 @@ go_test(
         "deps_test.go",
         "expects_reply_test.go",
         "fixtures_test.go",
+        "health_live_test.go",
         "health_test.go",
         "legion_handoff_test.go",
         "outage_test.go",
