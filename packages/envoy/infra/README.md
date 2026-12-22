@@ -14,6 +14,7 @@ Pulumi language needs only the Pulumi CLI:
 | `envoy-infra:gcp:NatsHub` | A NATS server with JetStream on one Google Cloud VM that joins a tailnet, where its clients reach it: see [docs/nats-hub.md](docs/nats-hub.md), which says what it deploys, its inputs and how it is updated, with an example. |
 | `envoy-infra:gcp:ClusteredNatsHub` | NATS with JetStream as three servers on a GKE cluster, one per zone, through the `nats` Helm chart, with an optional session listener, which the hub runs as a workload of its own, and an optional tailnet entry whose hosts forward the tailnet's connections to NATS and to that listener; without the tailnet entry the listener is reached inside the cluster alone: see [gcp:ClusteredNatsHub](#gcpclusterednatshub). |
 | `envoy-infra:gcp:Dispatch` | Dispatch on GKE Autopilot, with Cloud SQL, served over a tailnet and, only to the namespaces `allowedNamespaces` names, inside its cluster; at `publicOrigin`, an address an entrance of the deployment's own serves, with Google sign-in, beside the tailnet name or alone, or behind Identity-Aware Proxy with the tailnet inputs unset; at the other addresses `servedOrigins` lists, and no more at the ones `formerOrigins` lists; inside that cluster alone with the tailnet inputs and `publicOrigin` unset, or the cluster alone with `clusterOnly`. It makes its own cluster and its own Cloud SQL instance, or uses a GKE cluster (`existingCluster`), a Cloud SQL instance (`existingDatabaseInstance`), or both, that another program makes: see [gcp:Dispatch](#gcpdispatch). |
+| `envoy-infra:gcp:EventStore` | Legion's event store on a GKE cluster: one ClickHouse server with ClickHouse Keeper inside it, on a retained disk, whose schema Dispatch applies at its start, and the bus reader, Redpanda Connect, which inserts every message of the event bus's two ClickHouse durables: see [gcp:EventStore](#gcpeventstore). |
 
 The shared listener creates the `ENVOY_NOTIFICATIONS` stream when it starts.
 It creates it at the deployment's replica count, `ENVOY_NATS_REPLICAS` (1 to 5, default 1).
@@ -1132,7 +1133,8 @@ RoleBinding `<hostname>-tailnet-tls`, and no `<hostname>-serve` ConfigMap. Two D
 remain, the app and the listener, each with its Service, its NetworkPolicy and the budget its own
 input turns on, and the app's policy admits the `allowedNamespaces` alone. The Secret
 `<hostname>-dispatch` holds `DATABASE_URL`, `DISPATCH_SIGNING_KEY` and `DISPATCH_PUSH_VAPID_KEY`.
-It also holds `DISPATCH_AGENT_TOKEN` unless `sharedAgentToken` is `false`.
+It also holds `DISPATCH_AGENT_TOKEN` unless `sharedAgentToken` is `false`, and
+`DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` with `eventStore`.
 It holds no sign-in client secret because the mode takes no sign-in input.
 A Dispatch at `publicOrigin` with the tailnet group unset builds what the sandbox builds but for its entrance's two inputs: with `networkEndpointGroupName` the app's Service carries
 the `cloud.google.com/neg` annotation, and with `loadBalancerSourceRanges` the app's policy carries
@@ -1457,10 +1459,10 @@ tailnetAuthKey or tailnetIdentity)`.
 The fourteen are optional in the schema because a generated SDK's constructor refuses a nil
 required input. A cluster-only consumer, which sets none of them, could not call the component
 while they stayed required. `tailnetAuthKey`, `natsUrl`, `natsSeedSecret`, `signInClientSecret`,
-`iapAudience`, `databaseWaitsFor`, `databasePassword` and `existingDatabaseInstance` are Pulumi
-inputs and may come from another resource or stack.
-`signInClientSecret` and `databasePassword` are secrets. The tailnet group's two credential inputs
-are:
+`iapAudience`, `databaseWaitsFor`, `databasePassword`, `existingDatabaseInstance` and the three
+fields of `eventStore` are Pulumi inputs and may come from another resource or stack.
+`signInClientSecret`, `databasePassword` and `eventStore.schemaPassword` are secrets. The tailnet
+group's two credential inputs are:
 
 | Input | Default | What it is |
 | --- | --- | --- |
@@ -2185,6 +2187,31 @@ sets no `User-Agent` of its own, so its requests carry its browser's and Dispatc
 does not name it.
 Setting, changing or unsetting it replaces the app's pods as any change to its pod
 template does.
+
+`eventStore`, unset by default, is the ClickHouse of Legion's event store, whose event schema
+Dispatch applies. It is an object of three fields, all required: `url`, the base URL of
+ClickHouse's HTTP interface, such as `http://<name>.<namespace>.svc.cluster.local:8123`;
+`schemaUser`, the ClickHouse user the schema's migrations run as; and `schemaPassword`, that
+user's password, a secret, which is the empty string for a user with no password, as Dispatch
+reads it. Each is a Pulumi input, which a deployment takes from the outputs of
+the program that runs its store; that store meets "What a deployment must provide" in
+`packages/envoy/internal/dispatch/telemetry/REFERENCE.md`. The component sets
+`DISPATCH_CLICKHOUSE_URL` and `DISPATCH_CLICKHOUSE_SCHEMA_USER` to the first two on the
+`envoy-dispatch` container alone, and `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` from the key of that
+name it adds to the Secret `<hostname>-dispatch`. Dispatch applies the schema in the background
+once its Postgres migrations have run, and runs it again every 5 minutes until every migration has
+applied, so the app starts and serves while the store is down or not yet made. Once each value
+resolves, the component refuses what Dispatch refuses at its start, naming the field, such as
+`eventStore.url`, and never quoting a URL or the password: a URL that is not an absolute http(s)
+URL, or that carries a user, a password, a query or a fragment; a blank user; and a value that
+holds an nkey seed. In a preview where a value is unknown, as it is while the
+store is made in the same update, the component judges it at the update. The app's
+NetworkPolicy admits traffic in and fences none out, so nothing here admits the app to the store:
+the store's own policy must admit Dispatch's namespace. `clusterOnly` refuses the input. Unset,
+nothing is rendered, so a deployment that leaves it unset renders the pod and the Secret it
+always had. Setting, changing or unsetting it replaces the app's pods as any change to its pod
+template does, and a new password alone rolls them by the Secret's checksum. An `envoyImage`
+whose `envoy-dispatch` predates the three settings ignores them.
 
 `parentStatusRuleProjects`, empty by default, lists the projects that Dispatch's parent-status
 rule holds in: a list renders `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, the keys joined by commas,
@@ -3522,6 +3549,179 @@ Steps 1 and 3 are each one `pulumi up`.
    With `deletionProtection` true, its default, the Tailscale Service `svc:<hostname>` is protected, and Pulumi refuses to delete a protected resource: unprotect that one resource first, with `pulumi state unprotect` and its URN.
    `loadBalancerSourceRanges`, `networkEndpointGroupName` and `iapAudience` are allowed beside `publicOrigin` again.
 
+## gcp:EventStore
+
+`envoy-infra:gcp:EventStore` runs Legion's event store on a GKE cluster you already have: one
+ClickHouse server, with ClickHouse Keeper inside it, and the bus reader, Redpanda Connect, beside
+it. Dispatch applies the store's schema in the background at its start once its
+`DISPATCH_CLICKHOUSE_URL`, `DISPATCH_CLICKHOUSE_SCHEMA_USER` and
+`DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` name the store, which `gcp:Dispatch`'s `eventStore` input sets
+from the outputs `httpUrl`, `schemaUser` and `schemaPassword`, and it tries again every 5 minutes
+until the store answers. The reader binds the JetStream durables `clickhouse-notifications` and
+`clickhouse-ci` and inserts each message into `events.bus_in`.
+`packages/envoy/internal/dispatch/telemetry/REFERENCE.md` says what the store holds, who reads what
+and what a deployment must provide, which this component provides. The cluster, the namespace and
+the reader's NATS seed are the consumer's; the component creates none of them.
+
+A store whose `name` is `<n>` registers these resources, each a child of the store, in `namespace`
+but for its StorageClass, which is the cluster's:
+
+| Resource | Purpose |
+| --- | --- |
+| Kubernetes provider `<n>-kubernetes` | The store's own provider, built from `kubeconfig` with server-side apply and mutable ConfigMaps and Secrets, so a changed ConfigMap or Secret is updated in place under the running pods rather than deleted and made again. Every Kubernetes resource below runs on it. |
+| RandomPassword `<n>-schema-password`, `<n>-connect-password`, `<n>-read-password`, `<n>-dispatch-password` | The passwords of `legion_schema`, `legion_connect`, `legion_read` and `legion_dispatch`, 32 letters and digits each, on the `random` provider the consumer passes the component. |
+| StorageClass `<namespace>-<n>` (only without `storageClassName`) | `pd.csi.storage.gke.io` with `type: pd-balanced`, `reclaimPolicy: Retain`, so the disk outlives its claim, `volumeBindingMode: WaitForFirstConsumer`, so the disk is made in the pod's zone, and `allowVolumeExpansion: true`. |
+| ConfigMap `<n>-config` | `legion.xml`, the server's `config.d` (see [The server](#the-server)). |
+| Secret `<n>-users` | `users.xml`, the server's `users.d`: the logins, each by its password's SHA-256. |
+| ConfigMap `<n>-scripts` | `access-sync.sh`, the script of the server pod's `access-sync` sidecar. |
+| Service `<n>` | Headless: ports 8123 (HTTP) and 9000 (native) of the server pod. |
+| NetworkPolicy `<n>` | An Ingress policy on the server pod: TCP 8123 and 9000 from every pod of each `clientNamespaces` namespace, and TCP 9000 from the reader's pod. Every other port, Keeper's and the interserver port among them, is admitted to nobody. |
+| StatefulSet `<n>` | The server, one pod `<n>-0`, protected (see [Its disk and the protected StatefulSet](#its-disk-and-the-protected-statefulset)). It waits on the StorageClass, both ConfigMaps and the Secret. |
+| ConfigMap `<n>-reader` | `redpanda-connect.yaml`, Legion's reader configuration in its nkey form (`telemetry.ReaderNkeyConfig`), which Legion's store tests run too. |
+| Secret `<n>-reader` | `legion_connect`'s password, under the key `clickhouse-password`. |
+| Deployment `<n>-reader` | One reader pod, `Recreate`, since a second reader would bind the same durables (see [The reader](#the-reader)). It waits on its ConfigMap and its Secret. |
+| NetworkPolicy `<n>-reader` | An Ingress policy on the reader's pod that admits nothing: nothing calls the reader. |
+
+### The server
+
+The server's pod runs `image` on the image's own entrypoint and `config.xml`, as the image's user
+`clickhouse` (uid 101, which is also the pod's `fsGroup`), at `cpu` and `memory`, beside the
+`access-sync` sidecar at `100m` and `256Mi`. Its data is on the claim `data-<n>-0`, of
+`diskSizeGb` GiB, at `/var/lib/clickhouse`. `config.d` and `users.d` are mounted whole, so no file
+the image puts there applies:
+
+- `config.d/legion.xml` listens on every address on 8123 and 9000 and closes the MySQL and
+  PostgreSQL ports. It runs ClickHouse Keeper inside the server, a one-node ensemble on loopback,
+  with `<zookeeper>` naming it; sets the macros `shard`, `01`, and `replica`, the pod's name;
+  configures distributed DDL and the interserver port, without which an `ON CLUSTER` statement and
+  the Replicated database engine are refused; and keeps the roles and grants Legion's migrations make
+  in replicated storage, Keeper's, ahead of `users.xml`. Logs go to the container's output alone.
+- `users.d/users.xml` limits the image's `default` user, which has no password, to loopback
+  (`127.0.0.1`, `::1`), with access management: it is the pod's administrator, reached only from
+  inside the pod. It holds `legion_schema` with `telemetry.SchemaGrants`: SELECT and INSERT with the
+  grant option and every CREATE, ALTER and DROP of tables and views on `events.*`, CREATE ROLE, ALTER
+  ROLE on `legion_reader` and on `legion_dispatch_reader`, and CLUSTER; `legion_connect` with INSERT and SELECT on `events.bus_in` granted directly, the grants of
+  the role `legion_bus_writer`; `legion_read` with the role `legion_reader`; and `legion_dispatch`
+  with the role `legion_dispatch_reader`, which carries Dispatch's read limits.
+
+A change of `legion.xml` or of the sidecar's script restarts the server, since an annotation of the
+pod holds each file's SHA-256; a change of `users.xml` reaches the running server, which reloads
+`users.d` when a file in it changes.
+
+The sidecar runs `clickhouse-client` as `default` over loopback every 30 seconds. While the server
+has no database `events`, it makes it with the Replicated engine, before Dispatch's first migration,
+which needs it. And when the roles `legion_reader`, `legion_dispatch_reader` and
+`legion_bus_writer` exist and `legion_read` or `legion_dispatch` does not hold its role, it runs
+`SYSTEM RELOAD USERS`: `users.d` grants a role only when the server reads the file, and Dispatch's
+first migration makes the roles after the server starts. So the read logins hold their roles within
+30 seconds of that migration, with no restart; until then they read nothing.
+
+Each probe asks `/ping` on 8123: the startup probe gives the server ten minutes to load its tables,
+then readiness asks every 10 seconds and a minute without an answer restarts the server.
+
+### The reader
+
+The reader's pod runs `readerImage` with `run /etc/legion/reader/redpanda-connect.yaml`, as the
+image's user `connect` (uid 10001, also the pod's `fsGroup`), at `250m` and `512Mi`, with no
+ServiceAccount token, since it calls no Kubernetes API. Its environment:
+
+| Variable | Value |
+| --- | --- |
+| `LEGION_READER_NATS_URLS` | `natsUrls`, joined with commas |
+| `LEGION_READER_NATS_NKEY_FILE` | `/var/run/secrets/envoy/nats-seed`, the key `natsSeedSecretKey` of the Secret `natsSeedSecretName`, mounted read-only with mode `0440` |
+| `LEGION_READER_CLICKHOUSE_ADDRESS` | `<n>.<namespace>.svc.cluster.local:9000` |
+| `LEGION_READER_CLICKHOUSE_USER` | `legion_connect` |
+| `LEGION_READER_CLICKHOUSE_PASSWORD` | from the Secret `<n>-reader` |
+
+The hub admits the reader by the public key of that seed, as a user of kind `clickHouse` among its
+`users`, which grants it the durables' info, pulls and acknowledgements and `_INBOX.>`; the store's
+namespace must be among the hub's `clientNamespaces`. A durable that does not exist yet fails its
+input's connect, which the reader tries again, with no restart, until the durable appears: the
+session listener makes `clickhouse-notifications` at its start, and the webhook listener makes
+`clickhouse-ci`. A change of the configuration or of `legion_connect`'s password restarts
+the reader. Its probes ask `/ping` on 4195.
+
+### Its disk and the protected StatefulSet
+
+The StatefulSet is protected with Pulumi's `protect`: a change of `diskSizeGb` or
+`storageClassName`, which changes its claim template, would replace it, so the preview fails and
+nothing is applied. The claim is kept when the StatefulSet is deleted or scaled down
+(`persistentVolumeClaimRetentionPolicy`, `Retain` for both), and the component's StorageClass keeps
+the disk when the claim is deleted. The store keeps no backup.
+
+To grow the disk, expand the claim first, then bring the StatefulSet to the new size without
+replacing the running pod, as [The protected StatefulSet](#the-protected-statefulset) does for the
+hub: patch `data-<n>-0` to the new size, which the component's class allows, and wait for its
+capacity; delete the StatefulSet object alone (`kubectl -n <namespace> delete statefulset <n>
+--cascade=orphan`); take it out of the stack's state (`pulumi state unprotect` and
+`pulumi state delete` on its URN); then set `diskSizeGb` to the new size, change nothing else, and
+run `pulumi up`, which creates the StatefulSet, protected again, whose controller adopts the
+running pod and its claim.
+
+To delete the store, first unprotect the StatefulSet with `pulumi state unprotect`; the claim and
+the disk outlive it until you delete them.
+
+### Inputs
+
+| Input | Default | What it is |
+| --- | --- | --- |
+| `kubeconfig` | required | A secret: the kubeconfig of the cluster the store runs on, from which the store builds its Kubernetes provider. May come from another resource or stack. |
+| `namespace` | required | The existing namespace every namespaced child is created in, a DNS label. The component never creates it. |
+| `name` | `event-store` | The StatefulSet's and its headless Service's name, and the stem of every other child's: a DNS-1035 label of at most 45 bytes, a letter first, so `<n>-reader` stays within the 52 bytes a Deployment's name may have. |
+| `image` | required | The ClickHouse server, pinned by digest: `<name>@sha256:<64 lowercase hex digits>`. Legion's store tests run `clickhouse/clickhouse-server` 26.8.34.13. It also runs the `access-sync` sidecar, with its `clickhouse-client`. |
+| `readerImage` | required | Redpanda Connect, pinned by digest. Legion's store tests run `redpandadata/connect` 4.123.0. |
+| `diskSizeGb` | `100` | The server's claim, in whole GiB, at least 10, the least size of a pd-balanced disk. See [Its disk and the protected StatefulSet](#its-disk-and-the-protected-statefulset) for growing it. |
+| `storageClassName` | the component's own class | The claim's StorageClass, a DNS subdomain. Unset, the component declares `<namespace>-<n>` (see the table above). |
+| `cpu`, `memory` | `2` and `8Gi` | The server container's size, Kubernetes quantities, each rendered as both its request and its limit. With the sidecar's, the pod must hold between 1 and 6.5 GiB of memory per CPU, or Autopilot raises the smaller of the two. |
+| `natsUrls` | required | The NATS servers the reader reads the bus from, at least one, none holding a comma, nothing but spaces or a control character. May come from another resource, such as the hub's `serviceUrl`. |
+| `natsSeedSecretName`, `natsSeedSecretKey` | required | The existing Secret in `namespace`, a DNS subdomain, and its key, holding the reader's NATS nkey seed. The component mounts it by reference and never reads it. |
+| `clientNamespaces` | required | The namespaces admitted to the server's ports 8123 and 9000, Dispatch's among them: at least one, each a DNS label, none repeated. |
+
+Every plain string input holding an nkey seed is refused naming the input, never quoting the value,
+as is a `kubeconfig` or a URL of `natsUrls` holding one once it resolves.
+
+### Outputs
+
+`namespace` is `namespace`; `httpUrl` is `http://<n>.<namespace>.svc.cluster.local:8123` and
+`nativeAddress` `<n>.<namespace>.svc.cluster.local:9000`. `schemaUser` is `legion_schema`,
+`readerUser` `legion_read` and `dispatchReaderUser` `legion_dispatch`; `schemaPassword`,
+`readerPassword` and `dispatchReaderPassword` are their passwords, secrets.
+
+### YAML example
+
+```yaml
+resources:
+  random:
+    type: pulumi:providers:random
+  hub:      # envoy-infra:gcp:ClusteredNatsHub, as its example above, plus:
+    properties:
+      clientNamespaces: [envoy, dispatch, event-store]
+      users:
+        - name: clickhouse
+          nkey: <public key of the reader's seed>
+          clickHouse: true
+  store:
+    type: envoy-infra:gcp:EventStore
+    properties:
+      kubeconfig: ${kubeconfig}
+      namespace: event-store
+      image: example/clickhouse-server@sha256:<digest>
+      readerImage: example/connect@sha256:<digest>
+      natsUrls: ["${hub.serviceUrl}"]
+      natsSeedSecretName: event-store-reader-seed
+      natsSeedSecretKey: nats-seed
+      clientNamespaces: [dispatch]
+    options:
+      providers:
+        - ${random}
+  dispatch: # envoy-infra:gcp:Dispatch, as its example above, plus:
+    properties:
+      eventStore: {url: "${store.httpUrl}", schemaUser: "${store.schemaUser}", schemaPassword: "${store.schemaPassword}"}
+```
+
+The Secret `event-store-reader-seed` holds, under `nats-seed`, the seed whose public key the hub's
+`clickhouse` user names.
+
 ## host:Listener
 
 ### What `host:Listener` deploys
@@ -3641,7 +3841,7 @@ option. The listener takes a `docker` provider always, and a `command` provider 
 providers, a `tailscale` provider too wherever it builds the front door, which is every
 deployment but the sandbox, since it declares the Tailscale Service itself, and with
 `clusterOnly` a `gcp` provider alone, since it registers no `RandomPassword` and no tailnet
-resource.
+resource; `gcp:EventStore` takes a `random` provider, for its passwords.
 Their resources use those providers at the version and with the configuration you give
 them: a docker provider's `host` decides which Docker daemon the listener runs on, and a gcp
 provider's `project` which project the hub or Dispatch is created in. `gcp:Dispatch` creates its
@@ -5498,19 +5698,19 @@ Every update is a compare-and-set on the object's Cloud Storage generation, whic
 A 412 means another writer changed the object since: `advance` reads it again and decides again, until a write lands, the object's `recovery_id` is `--recovery-id`, or the command is interrupted.
 A create is a write with `ifGenerationMatch=0`.
 Neither command writes a lower generation.
-`advance` refuses, with exit 1 and before any upload, a write whose body would be over 64 KiB, such as one with a recovery id that long, so no write stores a body the commands then refuse to read.
+`advance` refuses, with exit 1 and before any upload, a write whose body would be over 64 KiB, such as one with a recovery id that long, so no write stores a body the commands then refuse to read; its error identifies a refused write and the encoded size, not an unreadable object.
 
 Both commands read the body whole and refuse, with exit 1, a body that is not exactly this, and neither writes over it: anything but valid UTF-8 holding one JSON object with exactly the five keys, each once, then only white space; a `generation` that is not an integer literal of digits alone from 1 to 9007199254740991; a `from` that is neither null nor such a literal from 0 to 9007199254740991; an empty `recovery_id`; a `state` other than `moving` or `serving`; a `stamp` that is neither null nor a string; and a body over 64 KiB.
 
 ### How the commands are proved
 
 `rolegeneration`'s tests run against `rolegeneration/rolegenerationtest`, a fake of the two Cloud Storage JSON API calls the package makes, a media read and a multipart upload under `ifGenerationMatch`, which applies the condition as Cloud Storage does and logs each request.
-They check the body's rules and bounds, that an advance is idempotent on its recovery id, that concurrent advances with one id make one step and with two ids two, that a stale update makes an advance read again, that `CreateAt` only creates, that an unreadable body is refused and never written over, and that a body exactly 64 KiB long is written and read back while one a byte longer is never sent.
-CI runs them under the race detector in `envoy-go-race / envoy-go-race (packages share 2)`.
+They check the body's rules and bounds, that an advance is idempotent on its recovery id, that concurrent advances with one id make one step and with two ids two, that a stale update makes an advance read again, that `CreateAt` only creates, that an unreadable body is refused and never written over, and that a body exactly 64 KiB long is written and read back while one a byte longer is refused as a refused write and never sent.
+CI's build graph selects them as `//packages/envoy/rolegeneration:rolegeneration_test`, which runs under the race detector.
 
 The command lives in package `roles`, beside `seed`, `render`, `buckets`, `routes` and `topology`.
-Its tests, `cmd/envoy-infra/generation_test.go`, run in `envoy-infra-build / envoy-infra-build-share` against the same fake, through `STORAGE_EMULATOR_HOST`.
-They check the usage errors of a missing or malformed flag, made before any request; that `show` prints its six keys with an `object_generation` above 2^53 exactly, and that `advance` stores no `object_generation`; that `go list -deps` of package `roles` names no `github.com/nats-io/` package, so neither command can open a NATS connection, and that the built binary creates, advances and shows the object with no `NATS_URL` or `NATS_URLS`; and that both commands exit 1 on a credentials file the client cannot use, naming its type and printing no part of it.
+Its tests, `cmd/envoy-infra/generation_test.go`, are part of `//packages/envoy/infra/cmd/envoy-infra:envoy-infra_test`, which CI's build graph selects and which runs under the race detector, against the same fake, through `STORAGE_EMULATOR_HOST`.
+They check the usage errors of a missing or malformed flag, made before any request; that `show` prints its six keys with an `object_generation` above 2^53 exactly, and that `advance` stores no `object_generation`; that `go list -deps` of package `roles` names no `github.com/nats-io/` package, so neither command can open a NATS connection, and that the built binary creates, advances and shows the object with no `NATS_URL` or `NATS_URLS`; and that both commands exit 1 on a credentials file the client cannot use, naming its type and printing no part of it, and exit 2 on an `--object` that is not `gs://<bucket>/<name>` before the client reads that file.
 
 `TestGenerationObjectOnARealBucket` runs the package against real Cloud Storage.
 It skips unless `GENERATION_TEST_OBJECT` names an object, so it skips in CI.
@@ -5523,7 +5723,7 @@ GENERATION_TEST_OBJECT=gs://<bucket>/<name> go -C packages/envoy test -count=1 -
 
 It creates the object at generation 1 with `CreateAt`, then lands another writer's update between `Advance`'s read and its write.
 It checks that `Advance` made exactly a read, an upload with `ifGenerationMatch` set to the created object generation that Cloud Storage answered 412, a second read, and an upload matching the other writer's object generation answered 200, and that the object then holds generation 3, which the package and an independent client read alike.
-Then it writes a `serving` body at generation 7 with the independent client, and checks that `Create` on it fails with a 412, that `CreateAt` sends one upload with `ifGenerationMatch=0`, answered 412, and one read, and answers 7, and that neither changed the object's bytes or object generation.
+Then it writes a `serving` body at generation 7 with the independent client, and checks that `Create` on it sends one upload with `ifGenerationMatch=0`, which Cloud Storage answers 412, and fails with that 412; that `CreateAt` sends one upload with `ifGenerationMatch=0`, answered 412, and one read, and answers 7; and that neither changed the object's bytes or object generation.
 It logs the object, the bytes and object generation it ends with, and any answer the client retried by itself.
 
 ### The released command
@@ -5537,6 +5737,8 @@ Before it extracts anything, it fetches the tag's history without trees, with no
 It downloads this machine's archive and `SHA256SUMS` with `gh release download`, and checks the archive's SHA-256 against its one line of `SHA256SUMS`.
 Then it verifies the archive's provenance with the constraints of [The command](#the-command), plus `--source-digest` set to the tag's commit.
 `gh attestation verify` fetches attestations only with a token, so the script fetches the archive's attestation bundles itself, with no token, from the public endpoint `https://api.github.com/repos/cybermonklabs/legion/attestations/sha256:<digest>`, and verifies the archive against them with `--bundle`.
+Each attestation of that answer holds its bundle inline or names a `bundle_url` in its place; for the latter the script downloads the bundle with no token, at most 16 MiB of raw Snappy, and decodes it with `python3`, which only that form needs.
+A failed download, bytes that do not decode, or a decoded bundle that is not one JSON object fails the check before anything is extracted; the downloaded bundle is verified like an inline one.
 It extracts the binary alone, requires `--version` to print the tag's version, and builds nothing from source.
 
 The object must not exist yet.
@@ -7042,10 +7244,12 @@ acknowledges it, and is refused a publish on Dispatch's lane.
 `ListenerPermissions(machineID)`, the session consumers' left out, the info,
 filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `delivery-jobs` and
 `legion-state-events` durables (`core.DispatchDurables()`; the last is the Legion state intake's,
-on every Legion daemon's state lane); the key-value calls for `envoy_webhook_redelivery`;
-publication of every session's agent-stream control subject; subscription to every session's
-agent-stream frames; and publication and subscription on `dispatch.rooms.>` for document-room
-messages and their replies under the same prefix. A `gcp:NatsHub` user with `dispatchMachineId`
+on every Legion daemon's state lane); the info, both create forms, pull and acknowledgements of
+`merge-bot-runner-events`, but no delete of that durable; the key-value calls for
+`envoy_webhook_redelivery`; publication of every session's agent-stream control subject;
+subscription to every session's agent-stream frames; and publication and subscription on
+`dispatch.rooms.>` for document-room messages and their replies under the same prefix. A
+`gcp:NatsHub` user with `dispatchMachineId`
 holds it. No session shares the user, so it holds none of `SessionPermissions`: it is a direct
 publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
 Its publish deny is the base entries' with Dispatch's lane, `notifications.dispatch.>`, and the CI

@@ -80,6 +80,11 @@ unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 # (DISPATCH_SERVED_ORIGINS), as a deployment serves its second hostname through that one callback.
 # DISPATCH_E2E_SERVER_LOG_DIR, when set, gets a copy of the server's log as
 # dispatch-<DISPATCH_E2E_PROCESS_NAME>.log, which the account rows read for token values.
+#
+# The CI reconcile: DISPATCH_TEST_CI_RECONCILE_INTERVAL and DISPATCH_TEST_CI_RECONCILE_AT_START pass
+# through, under DISPATCH_TEST_HOOKS=1, to a server whose caller sets them. Unset is the server's
+# own five minutes and a first pass five minutes after startup; a driver of the CI reconcile
+# (acceptance/ci-reconcile-reads.sh) sets both.
 case "${DISPATCH_E2E_PROCESSES:-1}" in
   1)
     own_port_variable=DISPATCH_E2E_PORT
@@ -491,6 +496,15 @@ if [ -n "${DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL:-}" ]; then
   delivery_reconcile_env=(DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL="$DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL")
 fi
 
+# How often the CI reconcile pass runs, and whether its loop ticks at startup, read before the sweep
+# below and passed under the same DISPATCH_TEST_HOOKS=1.
+ci_reconcile_env=()
+for name in DISPATCH_TEST_CI_RECONCILE_INTERVAL DISPATCH_TEST_CI_RECONCILE_AT_START; do
+  if [ -n "${!name:-}" ]; then
+    ci_reconcile_env+=("$name=${!name}")
+  fi
+done
+
 # How often the server stamps its row in the registry of live processes, read before the sweep
 # below and passed under the same DISPATCH_TEST_HOOKS=1. Unset is the server's own five seconds
 # (processes.HeartbeatInterval), and the live window, which paces the schema-admission re-check
@@ -690,6 +704,7 @@ exec "${listen[@]}" env \
   "${nats_env[@]}" \
   "${port_env[@]}" \
   "${delivery_reconcile_env[@]}" \
+  "${ci_reconcile_env[@]}" \
   "${process_heartbeat_env[@]}" \
   "${parent_status_rule_env[@]}" \
   "${served_origins_env[@]}" \
