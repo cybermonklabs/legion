@@ -43,7 +43,7 @@ The check, `v-issue-create-production`, has six parts, each printed as `ISSUE-CR
 
 - `controller-issue-created`: the controller's create exits 0, Dispatch answers it with a 2xx, and Dispatch holds the issue;
 
-- `controller-issue-actor`: the actor of that issue's `issue.created` event is the session the daemon's controller claim records;
+- `controller-issue-actor`: the actor of that issue's `issue.created` event is the session the daemon's controller claim records, and Dispatch marks it proven, as it marks a session's own broker token;
 
 - `architect-whoami` and `controller-whoami`: each session's own `whoami` names the project `ICPROBE`, the architect's with no scope and the controller's with `issue-create` alone.
 

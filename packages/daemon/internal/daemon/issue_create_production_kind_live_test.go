@@ -663,9 +663,12 @@ func readIssueCreateResults(t *testing.T, r *rig, s *issueCreateStandin, front *
 			Actor json.RawMessage `json:"actor"`
 		}
 		dispatchCall(t, r.scratch.base, http.MethodGet, "/api/v1/issues/"+got.ControllerKey+"/events?limit=50", nil, &events)
+		// The actor Dispatch records for a session's own broker token: that session, proven. A
+		// credential that proves no session can name one in its request and is recorded unproven.
 		var created struct {
-			Kind string `json:"kind"`
-			ID   string `json:"id"`
+			Kind   string `json:"kind"`
+			ID     string `json:"id"`
+			Proven bool   `json:"proven"`
 		}
 		for _, event := range events {
 			if event.Type == "issue.created" {
@@ -674,7 +677,7 @@ func readIssueCreateResults(t *testing.T, r *rig, s *issueCreateStandin, front *
 				break
 			}
 		}
-		actor.Pass = session != "" && created.Kind == "session" && created.ID == session
+		actor.Pass = session != "" && created.Kind == "session" && created.ID == session && created.Proven
 		actor.Detail = fmt.Sprintf("%s's issue.created event's actor is %s; the daemon's controller claim is session %q", got.ControllerKey, got.CreatedEvent, session)
 	}
 	got.Checks = append(got.Checks, actor)
