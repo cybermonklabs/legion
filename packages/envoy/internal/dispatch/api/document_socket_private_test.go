@@ -206,10 +206,9 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 		{"the socket of the token listing the public project", byToken(listsPublic, "the token listing the public project")},
 		{"the socket of the sign-in", openRigRoom(t, server, document, http.Header{"X-Dispatch-User": {brokerTestPerson}}, brokerTestPerson)},
 	}
-	// Each socket arming the heartbeat after the ones moved through has had the check of the
-	// heartbeat two before it return with the socket open (driveHeartbeats).
+	// Each of the four sockets' checks of the three heartbeats moved through has answered and found
+	// its caller (driveHeartbeats).
 	next := driveHeartbeats(t, fake, opened.Add(heartbeat), 3, heartbeat, 4)
-	awaitArmedCountAt(t, fake, "the four sockets' heartbeat", next, 4)
 	for _, open := range slices.Concat(closing, staying) {
 		requireRoomOpen(t, open.what+", while the public project is public", open.peer)
 	}
@@ -227,11 +226,10 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 	for _, ended := range closing {
 		awaitRoomDropped(t, ended.what+" at the heartbeat after the public project went private outside its list", ended.peer)
 	}
-	// The two open sockets arming the heartbeat after next.Add(heartbeat) have had the check of
-	// next, the first heartbeat after the change, return with the socket open, and arming the one
-	// after that, the check of the heartbeat after next.
-	after := driveHeartbeats(t, fake, next.Add(heartbeat), 2, heartbeat, 2)
-	awaitArmedCountAt(t, fake, "the two open sockets' heartbeat", after, 2)
+	// The two open sockets' checks of next, the first heartbeat after the change, and of the two
+	// after it have answered and found their callers: driveHeartbeats waits for both sockets to arm
+	// next.Add(heartbeat), which each arms once its check of next has found its caller.
+	driveHeartbeats(t, fake, next.Add(heartbeat), 2, heartbeat, 2)
 	for _, open := range staying {
 		requireRoomOpen(t, open.what+", once the public project went private", open.peer)
 	}
@@ -295,10 +293,9 @@ func TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves(t *testi
 	}
 	byListed := openRigRoom(t, server, document, presentingAt(t, rig.caller, document, listed), "the listed person's token")
 	byOwner := openRigRoom(t, server, document, presentingAt(t, rig.caller, document, owner), "the owner's token")
-	// Both sockets arming the heartbeat after the four moved through have had the checks of the
-	// first three return with the socket open (driveHeartbeats).
+	// Both sockets' checks of the four heartbeats moved through have answered and found their
+	// callers (driveHeartbeats).
 	next := driveHeartbeats(t, fake, opened.Add(heartbeat), 4, heartbeat, 2)
-	awaitArmedCountAt(t, fake, "both sockets' heartbeat", next, 2)
 	requireRoomOpen(t, "the listed person's token's socket, while the list names its person", byListed)
 	requireRoomOpen(t, "the owner's token's socket, while the list names the listed person", byOwner)
 
@@ -309,8 +306,9 @@ func TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves(t *testi
 	})
 	fake.Set(next)
 	awaitRoomDropped(t, "the listed person's token's socket at the heartbeat after its person left the list", byListed)
-	// The owner's socket arming the heartbeat after next.Add(heartbeat) has had the check of next,
-	// the first heartbeat after the removal, return with the socket open.
+	// The owner's socket's checks of next, the first heartbeat after the removal, and of the two
+	// after it have answered and found its caller: driveHeartbeats waits for the socket to arm
+	// next.Add(heartbeat), which it arms once its check of next has found its caller.
 	driveHeartbeats(t, fake, next.Add(heartbeat), 2, heartbeat, 1)
 	requireRoomOpen(t, "the owner's token's socket, once the listed person left the list", byOwner)
 	if answer := read(); answer.Code != http.StatusNotFound {

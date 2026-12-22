@@ -75,14 +75,21 @@ func (door socketDoor) knock(t *testing.T, headers http.Header) socketAnswer {
 	return socketAnswer{status: response.StatusCode, header: response.Header, body: string(body)}
 }
 
+// doorTo is the door to artifactID's room on server, opened by no upgrade: a row that knocks only
+// with credentials the door refuses holds no socket of its own there.
+func doorTo(server *httptest.Server, artifactID string) socketDoor {
+	door := socketDoor{room: artifactID, path: "/ws/doc/" + artifactID}
+	door.url = server.URL + door.path
+	return door
+}
+
 // openedDoor is the door to artifactID's room on server, read off the 101 the server answers the
 // signed-in person's cookie with: the process the document service names there. That 101 is also
 // the control of every row sent to the door: the same server opens the same room's socket for a
 // sign-in, so a refusal there is the credential's and not the room's.
 func openedDoor(t *testing.T, server *httptest.Server, artifactID string, cookie *http.Cookie) socketDoor {
 	t.Helper()
-	door := socketDoor{room: artifactID, path: "/ws/doc/" + artifactID}
-	door.url = server.URL + door.path
+	door := doorTo(server, artifactID)
 	signedIn := door.knock(t, http.Header{"Cookie": {cookie.Name + "=" + cookie.Value}})
 	if !signedIn.opened {
 		t.Fatalf("the signed-in person's cookie at %s answered %d %s, want 101", door.path, signedIn.status, strings.TrimSpace(signedIn.body))
