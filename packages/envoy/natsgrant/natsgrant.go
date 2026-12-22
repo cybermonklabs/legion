@@ -725,9 +725,8 @@ func LastSeen() []string {
 	return keyedBucketCalls(bus.LastSeenBucket, bus.LastSeenPrefix+"*")
 }
 
-// DispatchDurables are the fixed durable consumers of the stream that Dispatch's grant lets it
-// bind, beside the listener durable of its machine id: the two delivery intakes' and the Legion
-// state intake's. Two users holding Dispatch would bind the same ones.
+// DispatchDurables are the fixed consumers whose Dispatch grant includes deletion. The merge bot's
+// runner durable is granted separately and never deleted by Dispatch.
 func DispatchDurables() []string {
 	return []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable}
 }
@@ -801,6 +800,14 @@ func Dispatch(machineID string) Permissions {
 			jsAck+bus.Stream+"."+durable+".>",
 		)
 	}
+	durable := bus.DispatchMergeBotRunnerDurable
+	publish = append(publish,
+		jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,
+		jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+durable+".>",
+		jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+durable,
+		jsAPI+"CONSUMER.MSG.NEXT."+bus.Stream+"."+durable,
+		jsAck+bus.Stream+"."+durable+".>",
+	)
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")
 	return Permissions{

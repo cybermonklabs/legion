@@ -243,6 +243,16 @@ A `neutral` run is not skipped here: a check whose latest run is `neutral` has n
 The field is left out when no check has such a run; `fixtures/checks-settlement/failed-run-under-skipped-run.json` holds a settlement with it.
 A consumer of an earlier release ignores the field and decides as before, and a listener of an earlier release sends it for no check.
 
+The payload's `check_runs_by_app` names the newest run of each check name by each App that the listener's record holds, as `{name, id, conclusion, app_id}`, sorted by name and then by `app_id`.
+A base branch's rules can require a check from one App alone (`integration_id`).
+When a newer run from another App takes its place in `check_runs`, a consumer that judges the rule reads the required App's run in `check_runs_by_app`.
+The field is left out when it would contain only the runs already in `check_runs`.
+In that case, a consumer reads `check_runs` as each App's newest run.
+`check_runs` still names each check once, by its newest run; the Legion daemon rejects duplicate names there.
+`check_runs`, the groups and `failing_checks` are unchanged by this field.
+`fixtures/checks-settlement/runs-of-two-apps.json` holds a settlement with it.
+Older consumers ignore the field; older listeners send none and drop the extra App runs when they next write the record.
+
 The payload's `statuses` names each commit status the record holds for that commit, as `{context, state, created_at}` in context order, with `state` one of `success`, `failure` and `error` and `created_at` GitHub's RFC 3339 text of when it created the status.
 The field is left out when the record holds no status.
 A commit status is no check run: `check_runs`, the status groups and the failing names hold check runs alone, and a status and a check run of one name are two entries.
