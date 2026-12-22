@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -34,7 +35,7 @@ func TestMain(m *testing.M) {
 		os.Exit(RunEagerBuilt(func() int {
 			eagerBuildsBeforeRun = eagerBuilds.Load()
 			eagerDoneBeforeRun = eagerBuildsDone.Load()
-			return m.Run()
+			return testwait.Run(m)
 		}, eagerBuilt))
 	}
 	os.Exit(Main(m))
@@ -80,15 +81,66 @@ func execOnBuild(ctx context.Context, databaseURL string, statements ...string) 
 	return nil
 }
 
+func TestEditedDatabaseSessionCheck(t *testing.T) {
+	t.Parallel()
+	editedURL, ordinaryURL := Empty(t), Empty(t)
+	connect := func(databaseURL, application string) *pgx.Conn {
+		t.Helper()
+		config, err := pgx.ParseConfig(databaseURL)
+		if err != nil {
+			t.Fatalf("parse fixture connection: %v", err)
+		}
+		config.RuntimeParams["application_name"] = application
+		conn, err := pgx.ConnectConfig(t.Context(), config)
+		if err != nil {
+			t.Fatalf("open %s: %v", application, err)
+		}
+		testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
+		if err := conn.Ping(t.Context()); err != nil {
+			t.Fatalf("ping %s: %v", application, err)
+		}
+		return conn
+	}
+	const editedClient = "edited fixture client"
+	const ordinaryClient = "ordinary fixture client"
+	edited := connect(editedURL, editedClient)
+	ordinary := connect(ordinaryURL, ordinaryClient)
+
+	t.Run("idle_client", func(t *testing.T) {
+		err := WaitForNoClientSessions(t, editedURL)
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf(`pid %d, application_name %q, state "idle"`, edited.PgConn().PID(), editedClient)) {
+			t.Fatalf("want an idle edited client to prevent the next boot, got %v", err)
+		}
+		if strings.Contains(err.Error(), ordinaryClient) {
+			t.Fatalf("reported a client on the ordinary database: %v", err)
+		}
+		if err := edited.Ping(t.Context()); err != nil {
+			t.Fatalf("the check ended the edited client it reported: %v", err)
+		}
+		t.Logf("idle edited client refused: %v", err)
+	})
+	t.Run("closed_client", func(t *testing.T) {
+		if err := edited.Close(t.Context()); err != nil {
+			t.Fatalf("close edited client: %v", err)
+		}
+		if err := WaitForNoClientSessions(t, editedURL); err != nil {
+			t.Fatalf("closed edited client still prevented the next boot: %v", err)
+		}
+		if err := ordinary.Ping(t.Context()); err != nil {
+			t.Fatalf("ordinary client did not stay connected: %v", err)
+		}
+		t.Log("edited database cleared the check while the ordinary client stayed connected")
+	})
+}
+
 // A Built whose From is Template1 copies template1, not Open's template, so its Build brings an
 // empty database to a schema of its own; two Builts whose From is that one each copy what its Build
 // wrote, and its Build runs once for both. Each clone holds the prefix's row and its own Build's,
 // which inserts into the table only the prefix's Build creates, and no schema_migrations, which
 // Open's template holds.
+//
+//nolint:paralleltest // making its templates and clones (`create database … strategy file_copy`) and dropping the clones (`drop database`) each force a checkpoint on the server's one checkpointer. The package's parallel template tests wait on each, so it runs in the serial phase, before them.
 func TestABuiltFromTemplate1StartsEmptyAndTheBuiltsThatCopyItShareOneBuild(t *testing.T) {
-	// Not parallel: making its templates and clones (`create database … strategy file_copy`) and
-	// dropping the clones (`drop database`) each force a checkpoint on the server's one checkpointer.
-	// The package's parallel template tests wait on each, so it runs in the serial phase, before them.
 	var prefixBuilds, firstBuilds, secondBuilds atomic.Int64
 	prefix := Built{Key: filledKey(t), From: Template1, Build: func(ctx context.Context, databaseURL string) error {
 		prefixBuilds.Add(1)
