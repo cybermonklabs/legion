@@ -130,8 +130,8 @@ func (s *server) issueSummariesAtTheCut(ctx context.Context, issues []displaymod
 // count does not count its primary document's newest version at the cut, with that version's
 // text: the newest version that holds document text (versions.IsDocument, versions.TextOf), or the
 // empty text. It is the reconciliation's own reading of a drifted count
-// (docs.TaskProgressDrift), read through the shadows of artifacts
-// and artifact_versions, so the version test reads the versions at the cut against the version the
+// (docs.RunTaskProgressReconciliation, docs.TaskProgressDrift), read through the shadows of
+// artifacts and artifact_versions, so the version test reads the versions at the cut against the
 // count names (tasks_version, which the issues shadow gives as the row holds it now). The
 // predicate's stamp test reads issue_task_progress_rules as it is now (asof.MachineryTables): it
 // can only add an issue to the drift, so a count read by an earlier rule is counted again at any
