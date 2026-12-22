@@ -43,7 +43,10 @@ var (
 
 // relatedHeadStatement is one of the related-item check's statements as the head before the
 // coordination CTEs wrote it (2d6a4536), kept whole in testdata, with the statement of this build
-// in each form that is held to answer its pages.
+// in each form that is held to answer its pages. Its final select ends with two columns the head
+// did not cut, the headline of a joined name's parts and the text it is cut from
+// (searchPartsSelectSQL): null, as the statement answers them for every row whose first headline
+// marks something, so a comparison of rows still compares the head's ranking, scores and totals.
 type relatedHeadStatement struct {
 	name, file string
 	meaning    bool
@@ -1389,7 +1392,9 @@ func seedRelatedByKeyFillers(t *testing.T, database *store.Store, project string
 // them and the rest by one array. Every other read of search_items, the posts and the graph keeps
 // the shape it has in the statement that read those keys a row at a time
 // (testdata/rowwise-related-keyword-query.sql): no sequential scan that statement lacks, and no
-// more sorts in any of its CTEs or its own query. The corpus holds enough other issues, documents
+// more sorts in any of its CTEs or its own query. That statement's final select is this build's
+// page (searchPageAndTailReading), whose outer select sorts the page once more, so the sorts of the
+// two statements' own queries count the same page. The corpus holds enough other issues, documents
 // and posts that the planner probes a few keys a row at a time where it may, and the control is
 // that statement, which does.
 func TestTheRelatedKeywordStatementReadsEachTableByKeyOnce(t *testing.T) {
