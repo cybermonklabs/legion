@@ -75,8 +75,10 @@ It also runs PostgreSQL, and the Sandbox runtime launching every role of the iss
    The move comes a few seconds later, before Oh My Pi's own move of a foreground command into the background after a minute (`bash.autoBackground`).
 
 6. The person moves the issue to backlog with the checkout's CLI under bun, `dispatch issue-update --issue <key> --status backlog`.
-   The CLI carries a personal token of the person's scope that Dispatch minted for them (`POST /api/v1/me/agent-tokens`).
-   The move's time is the `created_at` of the `issue.updated` event to `backlog` that Dispatch stored; an event under a session's actor fails the run.
+   The CLI carries a personal token of the person's scope that Dispatch minted for the person `smoke` (`POST /api/v1/me/agent-tokens`).
+   It runs as the person's own session, `backlog-freeze-person`, since the real CLI acts for a session on every write and, run by hand, asks for `DISPATCH_HOST` and the id of the person's own session in `DISPATCH_SESSION_ID`.
+   Dispatch's issue route records that session as the move's actor, so the event names the session and not the login.
+   The move's time is the `created_at` of the `issue.updated` event to `backlog` that Dispatch stored, and an event under any actor but `smoke` or that session, such as the daemon's session, fails the run.
 
 7. Until 30 seconds after the move, the driver polls the issue's slot, then each claim, every 200 ms, and the pod every half second.
    Then it reads each file whole where the pod still holds it (`kubectl exec … cat`), or else the copy its `tail -F` of the file took for the whole run.

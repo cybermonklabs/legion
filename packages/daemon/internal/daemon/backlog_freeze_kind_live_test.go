@@ -982,11 +982,22 @@ func readFreezeSaved(t *testing.T, r *rig, issue string, move, read time.Time) f
 
 // ---- the person's move --------------------------------------------------------------------------
 
+// freezePersonLogin is the person whose move it is: the login dispatchCall's trusted header names,
+// whom Dispatch mints the personal token for.
+const freezePersonLogin = "smoke"
+
+// freezePersonSession is the session the person's CLI runs as. The real CLI acts for a session
+// on every write: run by hand, it asks for DISPATCH_HOST and the id of the person's own session in
+// DISPATCH_SESSION_ID (host-session.ts), and Dispatch's issue route records that session as the
+// write's actor, under a personal token as under any other.
+const freezePersonSession = "backlog-freeze-person"
+
 // moveFreezeIssueToBacklog is the person's move: Dispatch mints the person a personal token of the
 // person scope, as a person mints one at the dashboard, and the checkout's `dispatch` CLI, under
-// bun, runs `issue-update --issue <issue> --status backlog` with it. It answers the time of the
-// event Dispatch stored for the move, and fails where the CLI failed or Dispatch stored no such
-// event from a person.
+// bun, runs `issue-update --issue <issue> --status backlog` with it, as the person's own session.
+// It answers the time of the event Dispatch stored for the move, and fails where the CLI failed or
+// Dispatch stored no such event from the person: an actor other than the person's login or the
+// session their CLI ran as, such as the daemon's session, made it.
 func moveFreezeIssueToBacklog(t *testing.T, r *rig, issue string) time.Time {
 	t.Helper()
 	root := liveCLICheckout(t)
@@ -998,7 +1009,8 @@ func moveFreezeIssueToBacklog(t *testing.T, r *rig, issue string) time.Time {
 	if minted.Token == "" {
 		t.Fatal("Dispatch minted the person a personal token with no plaintext")
 	}
-	shell := cliShell{t: t, dir: t.TempDir(), session: "backlog-freeze-person", base: r.scratch.base, token: minted.Token}
+	r.note("Dispatch minted %s a personal token of scopes %v", freezePersonLogin, minted.Scopes)
+	shell := cliShell{t: t, dir: t.TempDir(), session: freezePersonSession, base: r.scratch.base, token: minted.Token}
 	began := time.Now()
 	out, code := shell.bun(nil, dispatchCLI(root), "issue-update", "--issue", issue, "--status", "backlog")
 	ended := time.Now()
@@ -1021,10 +1033,13 @@ func moveFreezeIssueToBacklog(t *testing.T, r *rig, issue string) time.Time {
 		if event.Type != "issue.updated" || json.Unmarshal(event.Payload, &payload) != nil || payload["status"] != "backlog" {
 			continue
 		}
-		if event.Actor.Kind == "session" {
-			t.Fatalf("Dispatch stored the move to backlog under a session's actor %+v, want the person's", event.Actor)
+		person := event.Actor.Kind == "user" && event.Actor.ID == freezePersonLogin
+		cli := event.Actor.Kind == "session" && event.Actor.ID == freezePersonSession
+		if !person && !cli {
+			t.Fatalf("Dispatch stored the move to backlog under actor %+v, neither %s nor the session %s their CLI ran as",
+				event.Actor, freezePersonLogin, freezePersonSession)
 		}
-		r.note("Dispatch's event %d (%s by %s %s) at %s", event.ID, event.Type, event.Actor.Kind, event.Actor.ID, freezeStamp(event.CreatedAt))
+		r.note("Dispatch's event %d (%s by %s %s, the person's CLI) at %s", event.ID, event.Type, event.Actor.Kind, event.Actor.ID, freezeStamp(event.CreatedAt))
 		return event.CreatedAt
 	}
 	t.Fatalf("Dispatch stored no issue.updated event to backlog for %s; its events are in dispatch-events.json", issue)
