@@ -95,6 +95,8 @@ go_test(
     deadline = 900,  # keep
     embed = [":store"],
     services = ["postgres"],
+    # Each shard has its own PostgreSQL server and can run in a separate CI leg.
+    shards = 12,  # keep
     # The test and its Postgres server used nearly four CPUs at their busiest.
     tags = [
         "cpu:4",
