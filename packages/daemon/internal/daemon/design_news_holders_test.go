@@ -659,7 +659,9 @@ func TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace(t *testing.T) {
 					return
 				}
 
-				r.inTx(func(tx pgx.Tx) error { return r.records.ReportJoinedStep(r.ctx, tx, reconcileRoot, 1, "a", 3, 0) })
+				r.inTx(func(tx pgx.Tx) error {
+					return recordtest.SeedJoinReports(r.ctx, tx, reconcileRoot, 1, "a", []int{3}, 0)
+				})
 				holders = r.owedHoldersOf(root, leadAgent, laterAgent)
 				if holder, held := holders[leadAgent]; held {
 					t.Fatalf("after the first step's report, its agent %s is held by %+v, want no holder", leadAgent, holder)
@@ -673,10 +675,7 @@ func TestAJoinedStepIsHeldByTheWorkerOfItsOwnPlace(t *testing.T) {
 				}
 
 				r.inTx(func(tx pgx.Tx) error {
-					if err := r.records.RetractJoinedReport(r.ctx, tx, reconcileRoot, 1, "a", 3, 0); err != nil {
-						return err
-					}
-					return r.records.ReportJoinedStep(r.ctx, tx, reconcileRoot, 1, "a", 4, 0)
+					return recordtest.SeedJoinReports(r.ctx, tx, reconcileRoot, 1, "a", []int{4}, 0)
 				})
 				holders = r.owedHoldersOf(root, leadAgent, laterAgent)
 				if holder, held := holders[laterAgent]; held {

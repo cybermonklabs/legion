@@ -165,8 +165,9 @@ type retroLive struct {
 // then the parked roots (12, 22 on R2, and 13), then 23 on R4. Steps 15 and 16 are the plan's after
 // INFRA-3570's branch is merged in. Steps 19 to 23 are the tester's live probes of the fixes of
 // review rounds 1 to 4, which the architect made steps of the proof.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestTheRetroRunsAfterTheCloseLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newRetroLive(t)
 	r.run("grandchild-closed", r.grandchildClosed)
@@ -1732,7 +1733,7 @@ func (r *retroLive) waitProcessedAny(eventID string) {
 // approval, and the architect's sign-off. Each role's process registers when the daemon launches
 // its claim and takes the task the daemon sends it. The reviewer ends its turn without completing
 // and approves the pull request with a review of its own: the review App's, whose Legion footer
-// names the session the reviewer's claim registered and the head (workflow's byReviewer). That
+// names the session the reviewer's claim registered and the head (the workflow core's reviewOn). That
 // review ends the round with no completion, where a person's approval waits for one (workflow's
 // reviewRound).
 func (r *retroLive) walkTo(key string, to phase.Phase) {

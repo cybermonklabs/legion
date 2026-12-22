@@ -1074,8 +1074,9 @@ func TestAFailedSetRepositoriesChangesNothing(t *testing.T) {
 // repository is read here, and a failed read is retried rather than applied without it. The fact
 // the preparation returns is the one applied: a retained event's missing repository is filled
 // there.
+//
+//nolint:paralleltest // its two preparations hold only while no copy is delivered again inside consumerSpec's 200 ms window, a margin the load of tests beside it can eat.
 func TestConsumePreparesAnIssueEventsRepositoryBeforeApplyingIt(t *testing.T) {
-	// Not parallel: its two preparations hold only while no copy is delivered again inside consumerSpec's 200 ms window, a margin the load of tests beside it can eat.
 	pool := migratedPool(t)
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
@@ -2435,19 +2436,48 @@ func TestDecodingCarriesTheReviewOrder(t *testing.T) {
 			t.Fatalf("review with the time %#v = %#v, unread %q, %v; want it untimed and nothing reported", absent, decoded.Fact, decoded.Unread, err)
 		}
 	}
-	// A capped review's body is marked (`body_truncated: "true"`), so a truncated review-App review
-	// can be told apart from one whose full body simply carries no Legion footer.
-	decoded, err = withPayload(t, "review.json", reviewSubject, map[string]any{"body_truncated": "true"})
-	if review, ok := decoded.Fact.(PullRequestReview); err != nil || !ok || !review.BodyTruncated {
-		t.Fatalf("review with body_truncated true = %#v, %v; want BodyTruncated set", decoded.Fact, err)
+}
+
+// A dismissal of a review is a review fact whose state reads dismissed, naming the review it
+// dismissed (INFRA-3570 spec v117, R13: "a dismissal" resets the approval; the workflow core takes
+// back the decisions the review gave): the decoder takes GitHub's `dismissed` action, whatever state
+// the listener's payload carries, and every other review action but `submitted` is still no fact.
+func TestADismissedReviewIsDecodedAsADismissal(t *testing.T) {
+	t.Parallel()
+	decode := func(t *testing.T, set map[string]any) decodedMessage {
+		t.Helper()
+		var envelope map[string]any
+		if err := json.Unmarshal(capturedGitHubEnvelope(t, "review.json"), &envelope); err != nil {
+			t.Fatal(err)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(envelope["payload"].(string)), &payload); err != nil {
+			t.Fatal(err)
+		}
+		for key, value := range set {
+			payload[key] = value
+		}
+		text, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		envelope["payload"] = string(text)
+		data, err := json.Marshal(envelope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42.review", "CAPTURE", capturedRepositories, nil, data, nil)
+		if err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return decoded
 	}
-	decoded, err = withPayload(t, "review.json", reviewSubject, map[string]any{"body_truncated": "false"})
-	if review, ok := decoded.Fact.(PullRequestReview); err != nil || !ok || review.BodyTruncated {
-		t.Fatalf("review with body_truncated false = %#v, %v; want BodyTruncated clear", decoded.Fact, err)
+	decoded := decode(t, map[string]any{"action": "dismissed", "state": "approved", "review_id": "5325101010"})
+	if review, ok := decoded.Fact.(PullRequestReview); !ok || review.State != "dismissed" || review.ID != 5325101010 {
+		t.Fatalf("a dismissed review decodes as %#v, want a review fact of review 5325101010 whose state reads dismissed", decoded.Fact)
 	}
-	decoded, err = withPayload(t, "review.json", reviewSubject, nil)
-	if review, ok := decoded.Fact.(PullRequestReview); err != nil || !ok || review.BodyTruncated {
-		t.Fatalf("review with no body_truncated field = %#v, %v; want BodyTruncated clear", decoded.Fact, err)
+	if decoded := decode(t, map[string]any{"action": "edited", "review_id": "5325101010"}); decoded.Fact != nil {
+		t.Fatalf("an edited review decodes as %#v, want no fact", decoded.Fact)
 	}
 }
 

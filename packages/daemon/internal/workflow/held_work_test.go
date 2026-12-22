@@ -178,15 +178,14 @@ func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
 	})
 }
 
-// No release of a hold resumes a hold of an owner's plan: the architect's retry_or_escalate,
-// both of its decisions, and the operator's restart of the role (restartPhase; `legion claims
-// retry` sends a held issue's retry as the architect's, api's retryClaim) refuse a stopped task
-// 409 TASK_STOPPED and a parent held for its children 409 HELD_FOR_CHILDREN, each naming why and
-// what starts the work again, and change nothing: the hold stays with its reason, no role starts
-// and no notice is written. An escalation is refused the same way, since it would overwrite the
-// reason. The twin of each is a hold of an issue on today's plan (seedAt), a failed claim's
-// (reason none), which each release resumes as today: the retry and the restart give back the
-// phase and start its role, and the escalation records `escalated` and tells the controller.
+// No release of a hold resumes a hold of an owner's plan: the architect's retry_or_escalate, both
+// of its decisions (and the operator's retry of a held claim, which `legion claims retry` sends as
+// the architect's, api's restartWorkedPhase), refuse a stopped task 409 TASK_STOPPED and a parent
+// held for its children 409 HELD_FOR_CHILDREN, each naming why and what starts the work again, and
+// change nothing: the hold stays with its reason, no role starts and no notice is written. An
+// escalation is refused the same way, since it would overwrite the reason. Each case has a
+// control with a stored failed-claim hold and no reason: retry restores the phase and starts
+// its role, and escalation records `escalated` and tells the controller.
 func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
 	t.Parallel()
 	const beneath = heldBeneath
@@ -204,7 +203,6 @@ func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
 			{"escalate", func(claim.Role) intake.Fact {
 				return intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision, Reason: "a person must look"}
 			}},
-			{"restart", func(role claim.Role) intake.Fact { return intake.RestartPhase{Issue: "LEGION-208", Role: role} }},
 		} {
 			t.Run(h.name+"/"+release.name, func(t *testing.T) {
 				pool := migratedPool(t)

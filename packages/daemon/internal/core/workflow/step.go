@@ -19,7 +19,7 @@ func Step(s State, e Event) (State, []Effect) {
 		st.closeOwed(func(o Owed) bool { return o.Effect == e.Effect }, core.Delivered)
 		return st.s, st.effects
 	case EventPullRequest:
-		return pullRequestEvent(s, e.At, e.PullRequest)
+		return pullRequestStep(s, e.At, e.PullRequest)
 	case EventAgentAvailable:
 		return agentAvailable(s, e.At, e.AgentGeneration, nil)
 	case EventAwaitAgent:
@@ -28,10 +28,18 @@ func Step(s State, e Event) (State, []Effect) {
 		return settle(s, e.At)
 	case EventSettleStart:
 		return settleStart(s, e.At, e.Starting)
+	case EventBackward:
+		return backward(s, e.At, e.Backward)
+	case EventRetry:
+		return retry(s, e.At, e.Retry)
+	case EventWorkerLost:
+		return workerLost(s, e.At, e.WorkerLost)
 	case EventWorkPoint:
 		if e.Point.Kind == "start" {
 			return agentAvailable(s, e.At, s.Generation, &e.Point)
 		}
+	case EventSignOff:
+		return signOff(s, e.At, e.SignOffTask)
 	}
 	return s, nil
 }
@@ -131,15 +139,30 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 	}
 	reported := reportedPhase(s, r, stands)
+	// S3 (LEGION, 2026-12-17 23:31Z, point 2): the report of a stale step that runs again in place
+	// while its task stands at its merge is taken at its own place.
+	rerun := stands == Merging && t.State == TaskRunning && place != t.At && len(t.Reruns) > 0 && t.Reruns[0] == place &&
+		ran && entry.Given
 	// Phase alone would also read as current a report of another place of t whose phase is t's, or one
 	// another task running r.Role makes current, so past this rule a report of t's phase is of t's
 	// active place and of t's own current run there.
 	if reported == stands && !reportPlaced(s, t, place, r) {
 		return st.refuse(409, "HANDOFF_NOT_CURRENT_STEP", notCurrentStepWords(r.Role, t.ID, s.Issue, t.At, stands))
 	}
-	current := reported == stands
+	current := reported == stands || rerun
 	if !current && !leftItsPhase(s, t, row, entry, r) {
 		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", notCurrentPhaseWords(r.Role, stands, s.Issue))
+	}
+	// A late report can resolve to a row on another task. Check the place of the row
+	// that would be completed: only a sign-off can complete an acceptance there.
+	rowTask, rowTaskKnown := ti, true
+	if row.Task != t.ID {
+		rowTask, rowTaskKnown = taskIndex(s.Tasks, row.Task)
+	}
+	if rowTaskKnown {
+		if rowStep, ok := stepAt(s.Tasks[rowTask], row.Place); ok && rowStep.Phase == Accepting {
+			return st.refuseSpent(r, "ACCEPTANCE_IS_SIGN_OFF", signOffWords(s.Issue))
+		}
 	}
 	if s.Lingers {
 		return st.refuseSpent(r, "TREE_LINGERING", lingeringWords(s.Tree, r.Role, reported, s.Issue))
@@ -177,7 +200,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		return st.refuse(400, "PLAN_RATING_UNEXPECTED", ratingUnexpectedWords(completionOfWords(reported, s.Issue)))
 	}
 
-	before := reviewRound(s, t, row, at)
 	row.Reviews = reviewHistory(s, t, row, r.Role)
 	st.spend(r)
 	row.Claim, row.Commit, row.Verdict, row.Summary = r.Claim, r.Commit, r.Verdict, r.Summary
@@ -225,39 +247,81 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		st.settleAttestations()
 		return st.s, st.effects
 	}
-	ended, worked := endingOf(s, t, stands, row, entry)
+	phase, view := stands, t
+	if rerun {
+		step, _ := stepAt(t, place)
+		phase, view.At = step.Phase, place
+	}
+	ended, worked := endingOf(s, view, phase, row, entry)
 	pr := s.PullRequest
-	switch stands {
+	// A step that runs again in place at the merge records its pass and moves nothing, at every
+	// phase (LEGION 2026-12-17 23:31Z, point 2: "a pass records and moves nothing, a fail returns the
+	// task as R24 says"): its pass is rerunPassed, never moveOn, so the task does not leave its merge
+	// while a rerun is owed (16:27Z).
+	var answeredRound int64
+	switch phase {
 	case Planning, Retro:
-		st.moveOn(ti, carried, ended, worked)
+		if rerun {
+			st.rerunPassed(ti, place, worked)
+		} else {
+			st.moveOn(ti, carried, ended, worked)
+		}
 	case Implementing:
 		switch {
 		case r.GitHubUnread && pr.State == PullRequestOpen && pr.Head != r.Commit:
 			st.tellPullRequestAtAnotherHead(t, r.Commit, pr)
+		case rerun:
+			st.rerunPassed(ti, place, worked)
 		case appliesImplementation(pr):
 			st.moveOn(ti, carried, ended, worked)
 		}
 	case Testing, StepPhase:
-		if stands == StepPhase {
+		if phase == StepPhase {
 			st.s.Rows = putRow(st.s.Rows, reviewedHead(s, row, entry, r))
 		}
 		switch r.Verdict {
 		case VerdictPass:
-			st.moveOn(ti, carried, ended, worked)
+			if rerun {
+				st.rerunPassed(ti, place, worked)
+			} else {
+				st.moveOn(ti, carried, ended, worked)
+			}
 		case VerdictFail:
-			st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
+			switch {
+			case rerun && onMain(t):
+				// On work already on main the fail is main's, so the run passes (LEGION 15:32Z: "its
+				// step passes" at a rerun means that run passes).
+				st.rerunPassed(ti, place, worked)
+			case rerun:
+				// A fail of a step that runs again at the merge returns the task as R24 says (point
+				// 2); the return leaves the merge (Q2), and the approval stays ended.
+				st.clearReruns(ti)
+				st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
+			default:
+				st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
+			}
 		}
 	case Reviewing:
-		st.settleRound(ti, row, before, at, carried, ended, worked)
+		answeredRound = st.clearRound(ti)
+		st.settleRound(ti, row, byCompletion, at, carried, ended, worked)
+		st.endRound(ti)
 	}
 	if stands == Retro && r.Rating != 0 {
 		st.emit(Effect{Kind: EffectRateRetro, Step: StepRecord{Task: t.ID, Place: t.At, Role: worked.Role, Claim: row.Claim,
 			Entry: entry.Entry, Rating: r.Rating, Reason: r.Reason}})
 	}
+	// The deferred technical read is the one read of GitHub's merge state the core asks; every other
+	// read stays the engine's (askMergeState) until S3b moves the read request.
 	if deferred {
 		st.emit(Effect{Kind: EffectReadMergeState, Read: PullRequestKey{Repo: pr.Repo, Number: pr.Number}})
 	}
 	st.settleAttestations()
+	// Keep the prior episode open in the table until the other effects, including a possible
+	// next round, have been applied.
+	if answeredRound != 0 {
+		st.emit(Effect{Kind: EffectClose, Close: core.Close{Kind: ObligationRound, Subject: RoundSubject(s.Issue, t.ID),
+			Episode: answeredRound, Outcome: core.Answered}})
+	}
 	return st.s, st.effects
 }
 
@@ -287,6 +351,10 @@ func endingOf(s State, t Task, stands Phase, row Row, entry Run) (Notice, StepRe
 // owed to it there is mooted, no longer wanted, before the move writes it, so no obligation
 // outlives its task's standing.
 func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRecord) {
+	st.moveOnWithApproval(ti, carried, ended, worked, "", 0)
+}
+
+func (st *stepping) moveOnWithApproval(ti int, carried Handoff, ended Notice, worked StepRecord, approvedHead string, approvedPull int64) {
 	if worked.Result == "" {
 		worked.Result = ResultPassed
 	}
@@ -298,6 +366,9 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 		return
 	}
 	t := st.s.Tasks[ti]
+	if approvedHead != "" {
+		st.emit(Effect{Kind: EffectBindApproval, Bind: ApprovalBinding{Task: t.ID, Head: approvedHead, Entry: worked.Entry, PullRequest: approvedPull}})
+	}
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At }, core.NoLongerWanted)
 	if t.At+1 > int64(len(t.Line)) {
 		t.State = doneState(st.s, t)
@@ -326,7 +397,7 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 // withdraws the start owed there as any entry does.
 func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, ended Notice, worked StepRecord) {
 	waited := st.s.Tasks[ti].Wait == WaitAttestation
-	if st.returnAttested(ti, carried) {
+	if st.returnAttested(ti, carried, reason) {
 		if !waited {
 			worked.Result = ResultFailed
 			st.emit(Effect{Kind: EffectEndStep, Step: worked})
@@ -343,8 +414,10 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 	}
 	// A return leaves its step's wait behind, as passAttested does for a move on; otherwise the
 	// settle pass would see WaitAttestation still set and move the returned task on a second time,
-	// owing it at the place it just left.
-	t.Wait = ""
+	// owing it at the place it just left. A passed task off main that a request for changes returns
+	// runs again: the return sets it running at the place it reaches (CHECK's S3OnMain finding B2 of
+	// 2026-12-20 23:24Z).
+	t.Wait, t.State = "", TaskRunning
 	worked.Result, worked.ReturnedTo = ResultFailed, target
 	t.At, t.Pass = target, t.Pass+1
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
@@ -371,10 +444,37 @@ func returnPlace(t Task, returnTo int64) int64 {
 // owed there withdrawn, its task owed with the report it follows and the move's reason, and the
 // owner told of the step the move ended (ended). The owner's acceptance raises no entry and is owed
 // no task: its run is kept, and the phase-finished notice of the move hands the architect the
-// acceptance.
+// acceptance. A task that enters its merge is bound to its own open pull request there, where it is
+// bound to none (bindMergePull), whether or not its merger's start is held. A sign-off is of one
+// visit: the entry into the acceptance clears the completion of each row of that place and role, a
+// sign-off of an earlier visit, whether or not the move holds the start, so no settle reads it as
+// this visit's (SignedOff). It clears every row of that key, as rejoinedRow's round does, so it reads
+// no order of the rows.
 func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string, ended Notice) {
+	st.enterFresh(t, movedBack, carried, reason, ended, false)
+}
+
+// enterFresh is enter whose start is fresh where fresh (Owe.Fresh): the retry of a step no run has
+// entered owes the step's start as enter does, in a session of its own where the retry asks for one
+// (retryJudge). Every move enters with fresh false.
+func (st *stepping) enterFresh(t Task, movedBack bool, carried Handoff, reason string, ended Notice, fresh bool) {
 	st.forgetRunningAgent(t.ID)
-	if st.holdsStart(t, movedBack, carried, ended) {
+	if ti, ok := taskIndex(st.s.Tasks, t.ID); ok {
+		st.bindMergePull(ti)
+		t = st.s.Tasks[ti]
+	}
+	if step := t.Line[t.At-1]; step.Phase == Accepting {
+		cloned := false
+		for i, row := range st.s.Rows {
+			if row.Task == t.ID && row.Place == t.At && row.Role == step.Role && row.Completed != 0 {
+				if !cloned {
+					st.s.Rows, cloned = slices.Clone(st.s.Rows), true
+				}
+				st.s.Rows[i].Completed = 0
+			}
+		}
+	}
+	if st.holdsStart(t, movedBack, carried, reason, ended) {
 		st.rememberHeldRetroAgent(t.ID)
 		return
 	}
@@ -394,15 +494,18 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 			st.s.Rows = putRow(st.s.Rows, row)
 		}
 		st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
-		st.waitAgent(t, step, Owe{Claim: claim, MovedBack: movedBack, Report: carried, Reason: reason}, st.at)
+		st.waitAgent(t, step, Owe{Claim: claim, MovedBack: movedBack, Report: carried, Reason: reason, Fresh: fresh}, st.at)
 		st.tellEnded(ended)
 		return
 	}
-	st.enterReady(t, step, claim, movedBack, carried, reason, ended, false, FailedInput{})
+	st.enterReady(t, step, claim, movedBack, carried, reason, ended, false, FailedInput{}, fresh)
+	st.afterEntry(t, step)
 }
 
-// enterReady raises the entry only after the start's holds and agent wait have cleared.
-func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bool, carried Handoff, reason string, ended Notice, fromAgent bool, failed FailedInput) {
+// enterReady raises the entry only after the start's holds and agent wait have cleared. fresh is the
+// Fresh of the held start a release owes (agentAvailable, awaitAgent): a start held fresh is owed
+// fresh; every move's own entry passes false.
+func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bool, carried Handoff, reason string, ended Notice, fromAgent bool, failed FailedInput, fresh bool) {
 	if !fromAgent {
 		st.mootAgentTask(t.ID, core.EntrySuperseded)
 	}
@@ -418,7 +521,7 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 		}
 	}
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
-	if step.Phase == Merging && takesMergeAtMove(st.s, t) {
+	if step.Phase == Merging && takesMergeNow(st.s, t) {
 		st.takeMerge(t, step, claim, ended)
 		return
 	}
@@ -432,7 +535,7 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 		st.s.Linked = withoutLinkedDecisions(st.s.Linked)
 	}
 	st.owe(EffectOweTask, Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,
-		MovedBack: movedBack, Report: carried, Reason: reason, Failed: failed, FromAgentWait: fromAgent})
+		MovedBack: movedBack, Report: carried, Reason: reason, Failed: failed, FromAgentWait: fromAgent, Fresh: fresh})
 	st.rememberRunningAgent(t, step, claim)
 	st.tellEnded(ended)
 	if step.Phase == Merging && ownMergeTakes(st.s, t) {
@@ -521,6 +624,17 @@ func ownMergeTakes(s State, t Task) bool {
 // takesMergeAtMove does.
 func OwnMergeTakes(child, merged, intoIssueBase bool) bool {
 	return merged && (!intoIssueBase || child)
+}
+
+// takesMergeNow says whether the move into t's merge takes a merge already made (takeMerge): the
+// task's own pull request merged to main and no close is held (takesMergeAtMove). Since S3 it waits
+// while a stale step of t still has to pass again (t.Reruns): the merge holds until every owed rerun
+// passed (A8; R24's "in order, so that no step starts before the steps before it passed again";
+// LEGION 2026-12-18 16:27Z). Nor is a merge taken of a replacement the task's merge is not bound to
+// yet (ReplacedAtMerge): the merge taken is the one its merge stands on (Task.MergePull), and a
+// replacement's is taken once its reset's stale steps passed (resetForReplacement).
+func takesMergeNow(s State, t Task) bool {
+	return takesMergeAtMove(s, t) && len(t.Reruns) == 0 && !ReplacedAtMerge(t)
 }
 
 // takeMerge takes, at t's move into its merge, the merge GitHub already made of t's own pull request:
@@ -731,21 +845,23 @@ func returnTarget(t Task) int64 {
 
 // returnRefusal is why a fail that names step n to return to from site is refused, "" where it may.
 // The one task of an issue with no plan rows (ID "") has no step to name, as the engine's
-// returnStep reads an unstored walk.
+// returnStep reads an unstored walk. Each step is named as returnStep named it: by its plan's word
+// (stepWord) in "step N (word)", and in the list of the task's steps as its plan writes it, with its
+// key (stepListWord, plan.Words).
 func returnRefusal(issue string, t Task, site int64, reported Phase, n int64) string {
 	if t.ID == "" {
 		return returnNoPlanWords(n, issue)
 	}
 	if site == 0 {
-		var roles []string
+		var words []string
 		for p := int64(1); p <= int64(len(t.Line)); p++ {
 			if isStepPlace(t, p) {
-				roles = append(roles, t.Line[p-1].Role)
+				words = append(words, stepListWord(t.Line[p-1]))
 			}
 		}
-		return returnNoStepWords(n, t.ID, issue, reported, strings.Join(roles, " "))
+		return returnNoStepWords(n, t.ID, issue, reported, strings.Join(words, " "))
 	}
-	sent := fmt.Sprintf("step %d (%s)", site, t.Line[site-1].Role)
+	sent := fmt.Sprintf("step %d (%s)", site, stepWord(t.Line[site-1]))
 	switch t.Line[site-1].Phase {
 	case Retro:
 		sent = "retro"
@@ -757,7 +873,7 @@ func returnRefusal(issue string, t Task, site int64, reported Phase, n int64) st
 	case n > steps:
 		return returnPastWords(n, t.ID, issue, steps, sent)
 	case n >= site:
-		return returnNotBeforeWords(n, t.Line[n-1].Role, t.ID, issue, sent)
+		return returnNotBeforeWords(n, stepWord(t.Line[n-1]), t.ID, issue, sent)
 	}
 	return ""
 }

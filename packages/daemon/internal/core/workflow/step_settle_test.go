@@ -93,6 +93,14 @@ func ownObjectFaults(s, next State, effects []Effect) []string {
 			task = e.Inputs.Task
 		case EffectTakeMerge:
 			task = e.Step.Task
+		case EffectBindApproval:
+			// Since S3 the settle's move of an approved review binds that approval, on the pull request
+			// the review's run read, or the task's own where no run is held: one of the issue's own.
+			task = e.Bind.Task
+			if !slices.ContainsFunc(s.Runs, func(r Run) bool { return r.Task == task && r.PullRequest == e.Bind.PullRequest }) &&
+				!slices.ContainsFunc(s.Tasks, func(t Task) bool { return t.ID == task && t.PullNumber == e.Bind.PullRequest }) {
+				faults = append(faults, "it bound an approval on a pull request no run or task of "+s.Issue+" names: "+encoded(e.Bind))
+			}
 		case EffectOpen:
 			if !ownSubject(e.Open.Subject) {
 				faults = append(faults, "it opened an obligation of another issue: "+e.Open.Subject)
@@ -186,15 +194,15 @@ func settleSequences() []sequence {
 	endedRetro := OpenRun{Generation: 3, Task: "a", Role: Implementer, Claim: cImplementer, Entry: 3}
 	retros := with(reviewing, func(s *State) { s.OpenRuns = []OpenRun{earlierRetro, ownRetro, endedRetro} })
 
-	// gated is LEG-7 on an attesting plan whose task c waits for attestation at its review step, which
-	// the reviewer approved at the head c's pull request stands at, its run still open.
+	// The review run names #17, while the task now prefers #13 at the approved head.
+	// Settle must bind to the reviewed pull request and end the run only once.
 	cReviewed := Row{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Commit: "c1", Summary: "reviewed", Record: "rec-c-review",
 		Version: 1, Report: reviewBody, Session: "s-reviewer", Completed: 200, Decision: ReviewDecision{State: DecisionApproved, Head: "c1"}}
 	cRun := OpenRun{Generation: 3, Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1}
 	gated := State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true, MovedAt: 100,
 		Tasks: []Task{{ID: "c", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true}}, At: 1,
-			State: TaskRunning, Wait: WaitAttestation, PullState: PullRequestOpen, PullHead: "c1"}},
-		Runs:     []Run{{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Given: true}},
+			State: TaskRunning, Wait: WaitAttestation, PullState: PullRequestOpen, PullHead: "c1", PullNumber: 13}},
+		Runs:     []Run{{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Given: true, PullRequest: 17}},
 		Rows:     []Row{cReviewed},
 		OpenRuns: []OpenRun{cRun},
 	}
@@ -361,14 +369,15 @@ func settleSequences() []sequence {
 				{NewSettle(300), with(gated, func(s *State) {
 					s.Tasks[0].State, s.Tasks[0].Wait = TaskPassed, ""
 					s.OpenRuns = nil
-					s.LastEffect = 3
+					s.LastEffect = 4
 				}), []Effect{
-					finished(1, "c", 1, Reviewer, Reviewing, "reviewed", ""),
-					stepEnd(2, StepRecord{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Result: ResultPassed,
+					bindApproval(1, "c", "c1", 1, 17),
+					finished(2, "c", 1, Reviewer, Reviewing, "reviewed", ""),
+					stepEnd(3, StepRecord{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Result: ResultPassed,
 						Record: "rec-c-review", Commit: "c1"}),
 					// The settle repeats its pass until a pass changes nothing: the next pass's finish asks the
 					// ancestry read of c, which the move made passed.
-					{ID: 3, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "c", Position: 1, Entry: 1}},
+					{ID: 4, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "c", Position: 1, Entry: 1}},
 				}},
 			},
 		},

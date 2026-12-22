@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -46,11 +45,11 @@ func (e *Engine) retroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 // its task's last step or, where movedBack, a move back out of merging; what the hold holds the
 // parent before, by from, the phase it is from (intake.HeldParentWaitsBefore: on the line of the
 // retro beside the merge, from merging, its merge and its retro, which start together); each issue
-// of that hold, in the words of the sign-off's refusal of it (acceptanceHold.holding); what that
-// refusal tells the owner to do about them (holdTexts.retro); and what starts the retro
+// of that hold, in the words the hold's texts name them with (acceptanceHold.holding); what those
+// texts tell the owner to do about them (holdTexts.retro); and what starts the retro
 // (intake.HeldParentRetroStarts). A notice of the issues beneath it or of its open Dispatch
 // children ends with the sentence on a write the daemon has not taken yet and that write's rules
-// word for word (endChildWords), as the sign-off's refusal does (endChildrenFirst); a resting root
+// word for word (endChildWords), as the close's refusal does (endChildrenFirst); a resting root
 // is a tree of its own, which no status write of this architect ends. It names the retro and the
 // implementer whose work the hold keeps, as the held notice of any hold names the phase it is from
 // (HeldNotice).
@@ -297,16 +296,6 @@ func (e *Engine) releaseHeld(ctx context.Context, tx pgx.Tx, s TaskScope, marks 
 		return err
 	}
 	last, _ := record.StepRowOf(rows, claim.Role(w.Steps[len(steps)-1].Role), w.Task, len(steps))
-	// Keep the final join's step rows in place order; a serial final step has no reports slice.
-	var reports []record.PhaseRow
-	first := plan.JoinStart(len(steps), func(at int) bool { return w.Steps[at-1].Together })
-	if first < len(steps) {
-		reports = make([]record.PhaseRow, len(steps)-first+1)
-		for place := first; place < len(steps); place++ {
-			reports[place-first], _ = record.StepRowOf(rows, claim.Role(w.Steps[place-1].Role), w.Task, place)
-		}
-		reports[len(reports)-1] = last
-	}
 	// A new start selects the task's current branch-own pull request once.
 	pull, err := e.startPull(ctx, tx, s, taskPull{})
 	if err != nil {
@@ -365,10 +354,10 @@ func (e *Engine) releaseHeld(ctx context.Context, tx pgx.Tx, s TaskScope, marks 
 	// the record for the move into merging, which asks the merger, and the merge policy of the retro
 	// (mergeForwardOnEntry) writes, so the release does not apply it: it withdraws an implementer's
 	// ask the retro does not owe, holds a worker an open ask holds there, and tells a confirmed
-	// conflict. The start carries each report of the final step or join and the selected pull request.
+	// conflict. The start carries the report of the final step and the selected pull request.
 	return e.startMove(ctx, tx, s, pr, moveStart{into: into, role: w.endingRole(into), pull: pull, owedEffect: marks.owedEffect,
 		obligation: marks.obligation, obligationGeneration: marks.obligationGeneration,
-		start: record.WaitedStart{StartReport: moveReport(parent, last, reports, priorReportsOf(s.walk)), StepWaitFrom: phase.Held, AgentWaitEffect: agentWait,
+		start: record.WaitedStart{StartReport: startReport(parent, last, priorReportsOf(s.walk)), StepWaitFrom: phase.Held, AgentWaitEffect: agentWait,
 			AgentWaitSince: agentWaitSince},
 		skipsMergeForward: !w.RetroBesideMerge})
 }

@@ -122,6 +122,8 @@ func TestAnIntoIssueMergeEndsThenANewPullRequestApplies(t *testing.T) {
 	}
 	newPR := PullRequest{State: PullRequestOpen, Head: "h2", Repo: "acme/widgets", Number: 43, Branch: "legion/LEG-7",
 		WorkingCopy: `"$LEGION_WORKSPACE"`, Task: "a", MergeState: MergeStateClean}
+	// The core takes an event as the task's own where State holds its pull request (OwnsPullRequest),
+	// which the loader reads from the record's pick of the task's own, #43 here.
 	ended, _ = Step(atPullRequest(ended, newPR), pullRequestAt(310, newPR, true))
 	ended.Tasks[0].PullState, ended.Tasks[0].PullHead = PullRequestOpen, "h2"
 	report := implementerReport()

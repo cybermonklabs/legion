@@ -308,7 +308,9 @@ type Store interface {
 	// PullRequestOfTask is the own pull request of the stored task at its generation: of the pull
 	// requests on the branch the task holds in the issue's repository (PullRequest.Task), linked or
 	// not, the one ownPullRequest chooses, nil for none and for a task of a generation the issue no
-	// longer stands at. A linked pull request that is no task's own is no task's pull request.
+	// longer stands at. At the merge of a task bound to a pull request (PlanTask.MergeBound) that is
+	// the bound one while it stands open or merged as the issue's own (mergeStandsOn, IssueMerged),
+	// whatever ranks first. A linked pull request that is no task's own is no task's pull request.
 	// PullRequestOfRun is the pull request the run names by its stored repository and number
 	// (Run.PullRequest), nil where it names none: the own pull request of its branch at its start and,
 	// while the run is open, the one each write of a pull request of that branch leaves there,
@@ -320,13 +322,16 @@ type Store interface {
 	// the task's generation, open or ended, as PullRequestOfRun reads it, and true where that place
 	// has a run there: nil and true for a run that names none, and nil and false for a place with no
 	// run of the generation, a task that has not started among them, where a reader keeps the read
-	// it makes before the task's first run (PullRequestOfTask). It reads the run's stored repository
-	// and number alone, and refuses a zero identity before reading the store.
+	// it makes before the task's first run (PullRequestOfTask). The merge of a task bound to a pull
+	// request (PlanTask.MergeBound) reads as a place with no run: no run of it decides the task's pull
+	// request, which is the one its merge stands on (PullRequestOfTask). It reads the run's stored
+	// repository and number alone, and refuses a zero identity before reading the store.
 	PullRequestOfLatestRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*PullRequest, bool, error)
 	// LatestRunPullRequest reads only that latest run's stored repository and number
 	// (Run.PullRequest), not its record or the pull request row, for a caller that holds the rows
 	// already. It distinguishes no run (nil, false) from an unnamed run (nil, true), including an
-	// ended run, and reads nothing for an unstarted place. It refuses a zero task identity.
+	// ended run, reads nothing for an unstarted place, and reads a bound merge as
+	// PullRequestOfLatestRun does. It refuses a zero task identity.
 	LatestRunPullRequest(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*RunPullRequest, bool, error)
 	// MergePullRequest is the own pull request of the task of issue that merges: the task of the
 	// plan at the issue's generation that merges (StoredPlan.MergingTask), or task "" where the
@@ -360,10 +365,11 @@ type Store interface {
 	MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 	// MergeRunPullRequestRow is the row alone of the own pull request of the task of issue that
 	// merges as the run of that task's place names it at the issue's generation, open or ended
-	// (PullRequestRowOfLatestRun), and MergePullRequestRow's where that place has no run there or
-	// the issue has no plan rows: the merge a reader of the merging task's work judges
-	// (workflow's PhaseFinished, MergingAt, closeMerged's callers; FillIdleClaimsAt's MergedInMerging).
-	// PutPullRequest refuses its record, naming the read.
+	// (PullRequestRowOfLatestRun), and MergePullRequestRow's where that place has no run there, the
+	// task stands at its merge bound to a pull request (PlanTask.MergeBound), or the issue has no plan
+	// rows: the merge a reader of the merging task's work judges (workflow's PhaseFinished, MergingAt,
+	// closeMerged's callers; FillIdleClaimsAt's MergedInMerging). PutPullRequest refuses its record,
+	// naming the read.
 	MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
 	TaskPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
 	// TaskPullRequestRowsOf is TaskPullRequestRows for each of issues, by issue key, in one read
@@ -455,11 +461,6 @@ type Store interface {
 	// what it remembers of its settled heads with it; a pull request the record holds no row of
 	// deletes nothing.
 	DeletePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int) error
-	// DeleteBranchPullRequests deletes every row of issue's pull requests on branch, whatever its
-	// state and repository, and keeps each one's clock as a clear does (clearPullRequests); a branch
-	// the record holds no row on deletes nothing. It removes the pull requests of a task a later
-	// version of the plan removed.
-	DeleteBranchPullRequests(ctx context.Context, tx pgx.Tx, issue, branch string) error
 	// ClearEarlierRunPullRequest deletes issue's row of the pull request number of repo, repo
 	// compared without case, as a clear deletes a row (clearPullRequests): its clock is kept in
 	// cleared_pull_requests, so a late opened or reopen of it is fenced as after a clear, and what
@@ -842,7 +843,12 @@ type Store interface {
 	// root leaves, which a re-admission, writing the root's next one first, passes as the one
 	// before; every other issue of the tree leaves its current one (Postgres.clearPullRequests).
 	// It raises the tree's own run as it clears: the root's tree_generation takes the root's
-	// generation, which the re-admission beside it raised.
+	// generation, which the re-admission beside it raised. It keeps the own pull request of each
+	// member that stands at its merge, whatever its state: the member keeps its generation and its
+	// place, and that row is the merge it waits for (Postgres.keptAtMerge). It also empties each
+	// phases row's completion (completed_at back to the zero time, as a step's next start clears
+	// it), so a worker the return starts again is owed its turn; a clear of one issue and a next
+	// change's clear keep the completion.
 	ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget KeptForget) ([]string, error)
 	// ClearChangeGeneration drops the facts generation, the generation of issue a next change
 	// leaves, owns when that change starts, and keeps the design gate: ClearGeneration's
@@ -1208,6 +1214,11 @@ type Store interface {
 	// generation recorded it added (PlanVersion.Added), [] where it added none or the store holds
 	// no such version: what register_plan answers once the fact of a give of it is taken.
 	PlanAdded(ctx context.Context, tx pgx.Tx, issue string, generation uint64, artifactID string, version int) ([]string, error)
+	// TasksAdded is, for each task id a version of the plan of issue at generation added, the
+	// highest such version (Postgres.TasksAdded).
+	TasksAdded(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (map[string]int, error)
+	// EarlierPlanTasks holds the task rows needed to attribute work before generation.
+	EarlierPlanTasks(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]PlanTask, error)
 	// CarryPlan copies each version with its givers, added-task records and defined roles.
 	// With carried, tasks retain their places, holds, counts, branches, joins and waiting starts,
 	// and the generation retains every branch name it gave. Without carried, tasks wait at no act
@@ -1248,13 +1259,13 @@ type Store interface {
 	// KeepWaitedStart writes what the start of the step at a running task's place, which waits for
 	// its join or its agent, kept for the start after the wait.
 	KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error
-	// ReportJoinedStep writes the report of the step at a place of the join at a running task's
-	// place as taken, with the step a failed report named to return to where it is earlier than the
-	// one the join kept.
-	ReportJoinedStep(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place, returnTo int) error
-	// RetractJoinedReport takes back the report of the step at a place of the join at a running
-	// task's place, and writes the step the join returns to in place of the one it kept.
-	RetractJoinedReport(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place, returnTo int) error
+	// SetTaskReruns writes the places of the task's steps that run again in place at its merge, and
+	// why they are owed (PlanTask.Reruns, RerunWhy; INFRA-3570 S3), nil and "" for none. The workflow
+	// core alone writes them.
+	SetTaskReruns(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reruns []int64, why string) error
+	// SetMergePull writes the pull request the task's merge stands on (PlanTask.MergePull; INFRA-3570
+	// S3), 0 for none. The workflow core alone writes it.
+	SetMergePull(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, number int) error
 	// KeepStartAtNoAct writes the reason and person's re-admission the next start of a task
 	// waiting at no act names, which that start reads from the task's row before moving it.
 	KeepStartAtNoAct(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, reason string, r *Readmission) error
@@ -1274,10 +1285,6 @@ type Store interface {
 	// task of a plan of one. The generation's task rows are locked first, so two starts at one time
 	// never take one name.
 	AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID) (string, error)
-	// GaveBranchesToOneTask says whether each branch name the generation of issue gave went to the
-	// task a plan of one held alone (plan_branches.one_task), true where it gave none: where it
-	// did, AssignTaskBranch gives the issue's own branch again to the task a plan holds alone.
-	GaveBranchesToOneTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error)
 	// SetJoinResult writes, in place of what the task held, the needs of task whose merge into the
 	// branch the join of its needs is made on GitHub refused as a conflict, and whether GitHub
 	// refused as a conflict the merge of task's join branch into its own branch.
@@ -1457,6 +1464,8 @@ type Store interface {
 	// the fact that the old tree was opened at all: a child out of a tree the daemon never opened
 	// carries nothing, and its own first draw answers for it.
 	CarryAssignments(ctx context.Context, tx pgx.Tx, project, key, from string, settled []DeclaredExperiment) (int, error)
+	// MarkOwnerPlanSelected records a first-step owner-plan choice for a default draw.
+	MarkOwnerPlanSelected(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// AssignmentsFor is the assignments of each of issues, by issue and then experiment, in one
 	// read; an issue with no assignment has no entry, and an empty list reads nothing. It is the
 	// read of the one or two keys a launch asks for.
@@ -1499,13 +1508,6 @@ type Store interface {
 	// it left the issue's claim, and its only writer. A key with no record writes nothing and is
 	// no error, since the release runs for an issue the daemon may not record.
 	RecordClaimLeft(ctx context.Context, tx pgx.Tx, key string, left *ClaimLeft) error
-	// MarkBranchStarted records generation as the newest generation of issue whose start of the
-	// working copy at the issue's branch has run (Issue.BranchStartedGeneration), its only writer:
-	// the supervisor marks it once the shim has started the working copy there, before the task
-	// reaches the agent. It only raises the mark — a generation at or below the recorded one
-	// writes nothing — so a late write of an earlier generation's start never lowers it, and a
-	// key with no record matches no row and writes nothing.
-	MarkBranchStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// OpenTreeLifecycle binds an admission fact's root start rows to one durable tree epoch before
 	// the fact commits. A reserved cleanup returns treelifecycle.ErrCleanupReserved without
 	// admitting work.
@@ -1649,6 +1651,9 @@ type Store interface {
 	TaskBranchQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, attempt int) (bool, error)
 	// TaskAttestationReadQueued fences a computed read to one step entry as well as its join.
 	TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, issue string, read TaskBranch) (bool, error)
+	// ForwardMergeReadQueued says whether the outbox still holds the forward_merge_read row of issue
+	// whose observation is id, whatever its lease or its next_at: that read has not finished.
+	ForwardMergeReadQueued(ctx context.Context, tx pgx.Tx, issue, id string) (bool, error)
 	// StepStopQueued says whether the outbox still holds a supervise row of issue whose op is
 	// step_stop, queued before the row before, whatever its lease or its next_at: the process of a
 	// stopped task's step may still run.
@@ -1678,16 +1683,14 @@ type Store interface {
 	// running is not listed. Issue "" is every issue of project.
 	HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error)
 	// StartsWaitingForPodSince is, for each issue of project, the starts whose row waits because the
-	// issue's pod was built without the slot its claim runs in or the role of its step, or, for a
-	// start on a task's own branch, by a daemon whose shim cannot adopt that branch
-	// (pods.StartWaitsForPodSQL), one for each role, claim and task branch ("" for none) and in the
-	// order of its oldest row, each with the claim it acts on (SuperviseRequest.ClaimOf: the claim its
-	// row names, else the role's own), the slot that claim runs in (claim.Token.Slot), its branch, and
-	// when its wait began: the oldest awaits_pod_since of its rows that wait, the moment by the
-	// daemon's clock that the first try of the wait ended (RetryOutbox). It is the daemon's one read
-	// of the starts that wait: the served state names each by its claim, and the walk and a launch
-	// ask the pod for its slot and whether it can adopt the branch. A role, an issue or a named claim
-	// no token spells fails the read, a fault of the record.
+	// issue's pod was built without the slot its claim runs in or the role of its step
+	// (pods.StartWaitsForPodSQL), one for each role and claim and in the order of its oldest row,
+	// each with the claim it acts on (SuperviseRequest.ClaimOf: the claim its row names, else the
+	// role's own), the slot that claim runs in (claim.Token.Slot), and when its wait began: the
+	// oldest awaits_pod_since of its rows that wait, the moment by the daemon's clock that the first
+	// try of the wait ended (RetryOutbox). It is the daemon's one read of the starts that wait: the
+	// served state names each by its claim, and the walk and a launch ask the pod for its slot. A
+	// role, an issue or a named claim no token spells fails the read, a fault of the record.
 	StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error)
 	// OpenIntakeGiveUps is what the state shows of project's open give-ups: each consumer's count
 	// and newest stream sequence, and the newest records, at most newest, without their headers

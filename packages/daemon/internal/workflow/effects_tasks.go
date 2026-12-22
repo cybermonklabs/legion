@@ -16,11 +16,6 @@ import (
 // testerVerdictLabel labels the tester's verdict a started worker's task carries.
 const testerVerdictLabel = "Tester's verdict"
 
-// reviewerVerdictLabel labels the review's decision, with the head it read, that the task of the
-// start after a join carries beside the tester's verdict (joinedStartReport): approved or
-// changes_requested, as the reviewer's phases row keeps it (record.ReviewDecision.State).
-const reviewerVerdictLabel = "Reviewer's verdict"
-
 // startTaskOf is what a start of a step (Engine.start) begun tells the worker of issue, s's copy,
 // at the standing at, which the start reads itself (standingPart): the task begun holds as written
 // (record.WaitedStart.StartTask), the task the return out of awaiting_children hands its start,
@@ -227,8 +222,7 @@ func deploymentReportInStanding(to priorReports, handoff record.PhaseRow) bool {
 // waits for the join of its task's needs or for its agent keeps it as written (Engine.start), and
 // the start after the wait tells it in its place; the standing of that start names the task's pull
 // request (Standing.own, Standing.pullNotes). A report told as no start's, such as a reason, passes
-// the zero priorReports and names the report whole. The start after a join tells the report of
-// each step of it (joinedStartReport, moveReport).
+// the zero priorReports and names the report whole.
 //
 // The report itself is the previous agent's text, which can carry anything that agent read, so it
 // stands in a fenced block whose info string names its author, closed on a line of its own, after
@@ -310,22 +304,24 @@ func deploymentStepReport(place int, step, verdict, summary string) string {
 
 // taskOpening is how every task of a phase worker opens (task, resumeText): the working copy line
 // of at, where the work stands (Standing.workingCopy), then workingCopyEnd, which ends the line,
-// and the continue line, which names the phase at works (Standing.phase). Every standing holds that
-// line (WorkingCopy writes the branch alone where it names no directory). The working copy line
-// comes first, so the Dispatch title, the one part of the opening a person wrote, stands after it
-// and can neither move it nor be read in its place when a send writes it again (workingCopyLine).
+// the offer of the command that makes the working copy of a task on a branch of its own
+// (Standing.offer, a line of its own, "" for the issue's own branch), and the continue line, which
+// names the phase at works (Standing.phase). Every standing holds that line (WorkingCopy writes the
+// branch alone where it names no directory). The working copy line comes first, so the Dispatch
+// title, the one part of the opening a person wrote, stands after it and can neither move it nor be
+// read in its place when a send writes it again (workingCopyLine).
 func taskOpening(issue record.Issue, at Standing) string {
-	return at.workingCopy + workingCopyEnd + continueLine(issue, at.phase)
+	return at.workingCopy + workingCopyEnd + at.offer + continueLine(issue, at.phase)
 }
 
 // continueOpening is how the continue line begins (continueLine), and so how a task an earlier
 // release composed begins, which opened with that line (earlierWorkingCopy).
 const continueOpening = "Continue "
 
-// continueLine is the line of a phase worker's task that follows its working copy line
-// (taskOpening): the issue's Dispatch title, then its key and the phase the worker starts in, at
-// (continueEnding), and, for an issue whose spec is a view on an ancestor's requirements, the
-// sentence that says so (viewSentence).
+// continueLine is the line of a phase worker's task that follows its working copy line, and the
+// offer after it on a task's own branch (taskOpening): the issue's Dispatch title, then its key and
+// the phase the worker starts in, at (continueEnding), and, for an issue whose spec is a view on an
+// ancestor's requirements, the sentence that says so (viewSentence).
 func continueLine(issue record.Issue, at phase.Phase) string {
 	text := continueOpening + issue.Title + continueEnding(issue.Key) + string(at) + "."
 	if view := viewSentence(issue); view != "" {

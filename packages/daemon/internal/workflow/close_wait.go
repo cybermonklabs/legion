@@ -2089,15 +2089,11 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 }
 
 // ownPullRequestMergedInRun reads the generation, not the merge snapshot alone: an issue run
-// again keeps the snapshot of an earlier generation's merge (Issue.Merge). Each clear of a
-// generation deletes every row that is not open (clearPullRequests) but a row whose end was
-// written while its issue worked elsewhere (record's notOpen), which is no row of the issue's own
-// repository, so a merged row is this generation's. The row's merge counts
-// by the rule of the issue's own merge at a leave (madeInRun): where GitHub made it in the
-// second of the run's start or later, where no merged_at is known, or where the record holds
-// no start of that run. Otherwise it counts only if the record still holds the merged row
-// named by its snapshot (heldSnapshotMerge). A row whose merge takes no merge of the issue
-// (ownMergeTakes: a root's merge into another issue's branch) is no merge of the issue.
+// again keeps the snapshot of an earlier generation's merge (Issue.Merge). A tree clear may keep
+// the own pull request of a member standing at its merge (record.Postgres.keptAtMerge), whose
+// generation stays the same. The row counts by the leave's rule (ownMergeOfRun) or when the issue
+// still names a held merged row as its snapshot (heldSnapshotMerge). Neither counts a merge the
+// issue does not take: a child's own stacked merge counts, and a root's does not (ownMergeTakes).
 func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	row, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil || !ownMergeTakes(issue, row) {
@@ -2107,7 +2103,7 @@ func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue
 	if err != nil {
 		return false, err
 	}
-	if madeInRun(row, true, issue, run) {
+	if ownMergeOfRun(row, issue, run) {
 		return true, nil
 	}
 	return e.heldSnapshotMerge(ctx, issue, e.snapshotRow(issue, row, nil), "the close of the issue") != nil, nil

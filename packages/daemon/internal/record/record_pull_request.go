@@ -140,9 +140,10 @@ type PullRequest struct {
 	// and once a run is cut to its bound with none left waiting.
 	Run *HeadRun
 	// ReviewSeen is the newest deciding review (changes requested or approved, from the review App
-	// or an account with write access to the repository) GitHub reported for the pull request: a
-	// deciding review not after it was submitted before one already processed, and records nothing.
-	// A comment, or anyone else's review, decides nothing and leaves it as it is. It lasts as long
+	// or an account with write access to the repository) that the workflow core consumed for the
+	// pull request in a review round its task stood in or was held from: a deciding review not after
+	// it was submitted before one already processed, and records nothing. A comment, anyone else's
+	// review, and any review outside such a round (INFRA-3570 S3) leave it as it is. It lasts as long
 	// as the pull request's record: across rounds, a reopen, and a new generation while the pull
 	// request is open; a new generation deletes one that is not.
 	ReviewSeen ReviewOrder
@@ -152,7 +153,11 @@ type PullRequest struct {
 	// the jsonb of pull_requests.review_decision (migration 20261204192929), and a new generation
 	// clears it (Store.ClearGeneration), as it clears the reviewer's decision.
 	ReviewDecision *ReviewDecision
-	State          PullRequestState
+	// Approval is the approval of this pull request as the task's own, which the workflow core
+	// writes (record.Approval; INFRA-3570 S3), nil for none. The core alone writes it, through
+	// Store.SetPullRequestReview; a fact handler's PutPullRequest writes it back as it read it.
+	Approval *Approval
+	State    PullRequestState
 	// Mergeability is GitHub's lazily computed verdict for whether this head can be merged into
 	// its base branch without a conflict, as the daemon's own read of
 	// GitHub's /pulls/{number} last found it (daemon.readIssuePullRequest), decoding GitHub's
@@ -178,7 +183,7 @@ type PullRequest struct {
 	// a row written before migration 20261124130001, a head no read has answered for, or a GraphQL
 	// answer that left the count null or named it in an error. It speaks of the read at
 	// EvidenceReadAt alone. A review GitHub asked for and that is not given yet is the one cause of
-	// a `blocked` head the daemon can read without a ruleset (classify.MergeOutcomeOf). GitHub does
+	// a `blocked` head the daemon can read without a ruleset (the workflow core's mergeOutcomeOf). GitHub does
 	// not ask again after it dismisses an approval, so 0 does not say that no review is required;
 	// the merger's merge names any review still required.
 	ReviewsRequested *int
@@ -186,7 +191,7 @@ type PullRequest struct {
 	// read that recorded MergeState was made: GitHub's `statusCheckRollup` of the head commit,
 	// counted by state, which that read carries (a base's GraphQL batch asks for it beside the
 	// merge state, and a REST read that answers `blocked` and MERGEABLE takes its whole answer from
-	// the same query). It is current evidence, where the head's settlement (ChecksConcludedOnHead)
+	// the same query). It is current evidence, where the head's settlement (classify.HeadRuns)
 	// is only the last one the daemon applied: a check re-run on the same head, a workflow queued
 	// before it makes a run and a commit status set back to pending leave that settlement standing
 	// while GitHub holds the head `blocked`. The unread value is a row written before migration
@@ -200,7 +205,7 @@ type PullRequest struct {
 	// classify.NullMergeableFloor, read to read, which is routine after a push, and tells the
 	// architect once a null read of the run comes at least that long after its first, or once the
 	// first is classify.NullMergeableTellAfter old by the clock, whichever comes first
-	// (classify.MergeOutcomeOf). A computed answer (MERGEABLE or CONFLICTING), another head, or a
+	// (the workflow core's mergeOutcomeOf). A computed answer (MERGEABLE or CONFLICTING), another head, or a
 	// reopen, sets both back to zero.
 	NullMergeableReads int
 	NullMergeableSince time.Time
@@ -332,23 +337,29 @@ type PullRequest struct {
 	// the head leave it as it is (classify's replayRun, withJudgement and advance): the arrival of
 	// a new head is what Landed records, not a reason to drop the ask.
 	MergeForward *MergeForward
-	// ForwardRead is the newest head observed in merging and its one Dispatch forward-merge
+	// ForwardRead is the newest forward-merge observation of the pull request and its one Dispatch
 	// answer, nil while none was observed in this stretch of work. It is independent of the
 	// merge-forward ask: making, replacing, withdrawing or landing an ask never changes it,
 	// and recording a read or its answer never changes the ask.
 	//
-	// Who writes it: Engine.readForwardMerge, after a synchronize or changed-head reopen in
-	// merging, which replaces the observation with a new identity even at a previously observed
-	// head; and Engine.forwardMergeComputed, which records its answer and frozen Clean verdict
-	// once, only while its generation, task, repository, number, base, head and identity still
-	// match and the issue still stands in merging in a tree that does not linger.
+	// Who writes it: Engine.ReadForward, the read a pass of the task waits for
+	// (ForwardMergeRead.Carry, the workflow core's read_forward), in any phase, unless the pull
+	// request already holds an observation of the same pair that Dispatch decided, or one still
+	// pending whose outbox row has not finished; and Engine.forwardMergeComputed, which records its
+	// answer and frozen Clean verdict once, only while its generation, task, repository, number,
+	// base, head and identity still match, the tree does not linger, and the issue still stands in
+	// merging or the read is a Carry read. A daemon from before the approval cutover could also
+	// queue a merging observation (no Carry) on a synchronize or changed-head reopen; the executor
+	// lets such queued rows finish, and no current writer queues them.
 	// What clears it: any transition into implementing (dropMergeForward), a move into
 	// awaiting_children, the issue leaving the workflow (clearMergeForward), and a new generation
 	// (Store.ClearGeneration), which end the stretch of work. A close and same-head reopen keep it.
 	//
-	// Who reads it: workflow's ForwardMergeReadAt, the outbox executor's fence before a read,
-	// and Engine.forwardMergeComputed, which applies the same fence before recording the answer.
-	// Neither pending nor answered observations move a phase, start a role or send a message.
+	// Who reads it: workflow's ForwardMergeReadAt, the outbox executor's fence before a read;
+	// Engine.forwardMergeComputed, which applies the same fence before recording the answer; and
+	// the workflow core's loader, which gives a read answer to the core as the task's Forward
+	// (a pass stands across merges of main). No observation moves a phase, starts a role
+	// or sends a message by itself; the core's settle reads the answer.
 	ForwardRead *ForwardRead
 	// ConflictNotice is the delivery state of the notice of a confirmed conflict that no merge
 	// forward covers (workflow's tellConfirmedConflict), nil while no notice was assigned. It

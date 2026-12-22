@@ -48,7 +48,7 @@ func githubEventEnvelope(t *testing.T, id string, fields map[string]any) []byte 
 	return envelopeJSON(t, "github-inventory-"+id, "github", string(payload))
 }
 
-// Each of the 25 distinct fact types in this inventory, from this project's issue events, GitHub
+// Each of the 26 distinct fact types in this inventory, from this project's issue events, GitHub
 // events, cipher's GitHub Event Streams messages and listener wakes, and one undecodable message,
 // is terminated at the bound once its given-up record has committed. Each fact fails in the
 // handler; a review and a checks settlement name a recorded pull request, since one of any other is
@@ -108,6 +108,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 		{github, repo + "pr.42", githubEventEnvelope(t, "dequeued", pr("dequeued", nil)), "intake.PullRequestDequeued"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "review_requested", pr("review_requested", nil)), "intake.PullRequestReviewRequests"},
 		{github, repo + "pr.42", githubEventEnvelope(t, "converted_to_draft", pr("converted_to_draft", nil)), "intake.PullRequestDraft"},
+		{github, repo + "pr.42", githubEventEnvelope(t, "edited", pr("edited", map[string]any{"base_ref": "release"})), "intake.PullRequestBaseEdited"},
 		{github, repo + "pr.42.review", githubEventEnvelope(t, "review", map[string]any{"kind": "review", "action": "submitted", "number": "42",
 			"state": "approved", "author": "maintainer", "commit_id": "head-2", "head_sha": "head-2", "review_id": "7001",
 			"submitted_at": "2026-11-20T00:00:00Z"}), "intake.PullRequestReview"},
@@ -180,7 +181,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			}
 		})
 	}
-	if len(types) != 25 {
-		t.Fatalf("the inventory holds %d fact types, want 25", len(types))
+	if len(types) != 26 {
+		t.Fatalf("the inventory holds %d fact types, want 26", len(types))
 	}
 }

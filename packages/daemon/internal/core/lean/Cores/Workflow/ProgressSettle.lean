@@ -400,15 +400,18 @@ theorem returnLacking_keeps_of
       · by_cases hl : (taskIndex b.s.tasks t.id).1 < b.s.tasks.length
         · exact hRJ P b _ hb hl
         · rw [rejoinAttester_past b _ (Nat.le_of_not_lt hl)]; exact hb
-      · exact hb
+      · split
+        · exact readForward_of (P := ProgressEntry.Keeps P) hb
+            (fun f _ => hb.frame (by constructor <;> rfl) (ProgressEntry.grows_emit b f)) _ _
+        · exact hb
 
 /-! ## `Settle` -/
 
 theorem step_settle {s : State} {e : Event} (hk : e.kind = EventSettle) : step s e = settle s e.«at» := by
   simp [step, hk, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent, EventSettle]
 
-/-- **`Settle` keeps the invariant within a fact**, given what the settle of the attestations, an entry's effects, a
-return and a rejoin keep. -/
+/-- **`Settle` keeps the invariant within a fact**, given what the settle of the attestations (each of whose rounds
+runs the sign-off pass), an entry's effects, a return and a rejoin keep. -/
 theorem eventKeeps_settle_of
     (hSA : ∀ (Q : List (String × Int64)) (st : Stepping), ProgressEntry.Keeps Q st →
       ProgressEntry.Keeps Q (settleAttestations st))

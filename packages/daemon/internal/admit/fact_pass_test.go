@@ -86,28 +86,29 @@ func TestAGitHubFactThatWritesNoRecordRunsNoAdmissionPass(t *testing.T) {
 // that pull request's record as a push waiting for its head to arrive, reads nothing of the
 // project itself, and the owed pass after it admits the root waiting for the free slot. The owed
 // pass reads the project's live records once, since promoting that root writes nothing that makes
-// them stale.
+// them stale. The pushed issue's key is an issue key: since INFRA-3570 S3 the push hands the
+// workflow core its event, and the core's load reads the issue's owner from its key.
 func TestAFactThatWritesAnIssueRecordOwesOnePassThatPromotesTheLine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission, reads := passCounted(t, 2)
-	seedSlottedInPhase(t, pool, testProject, "LEGION-PR", "A", phase.Implementing, nil)
+	seedSlottedInPhase(t, pool, testProject, "LEGION-812", "A", phase.Implementing, nil)
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{State: record.PullRequestOpen,
-			Issue: "LEGION-PR", Repo: "acme/widgets", Number: 12, Branch: "legion/LEGION-PR", HeadSHA: "1111111", Base: "main",
+			Issue: "LEGION-812", Repo: "acme/widgets", Number: 12, Branch: "legion/LEGION-812", HeadSHA: "1111111", Base: "main",
 			Failing: []string{}}); err != nil {
-			t.Fatalf("seed the pull request of LEGION-PR: %v", err)
+			t.Fatalf("seed the pull request of LEGION-812: %v", err)
 		}
 	})
 	seedWaiting(t, pool, "LEGION-ROOT", "B")
 	// Take the rank without granting a slot, before counting the push's reads.
 	tick(t, pool, quiet(t, 0), "rank")
 
-	applyUnsettled(t, pool, "github", "push", intake.Push{Repo: "acme/widgets", Branch: "legion/LEGION-PR",
+	applyUnsettled(t, pool, "github", "push", intake.Push{Repo: "acme/widgets", Branch: "legion/LEGION-812",
 		Before: "1111111", After: "2222222", Pusher: "someone", Sender: "someone"},
 		Handlers(record.NewStore(), testProject, admission.engine, admission)...)
 
-	if !pushRecorded(t, pool, "LEGION-PR", "2222222") {
+	if !pushRecorded(t, pool, "LEGION-812", "2222222") {
 		t.Fatal("the pull request's record holds no push to 2222222, want the push the workflow writes into it")
 	}
 	if reads.live != 0 {
@@ -122,7 +123,7 @@ func TestAFactThatWritesAnIssueRecordOwesOnePassThatPromotesTheLine(t *testing.T
 		t.Fatalf("the owed pass read the project's live records %d times, want 1: one pass", reads.live)
 	}
 	assertSlots(t, pool, []record.Slot{
-		{Issue: "LEGION-PR", Index: 0, AdmittedAt: fixedNow},
+		{Issue: "LEGION-812", Index: 0, AdmittedAt: fixedNow},
 		{Issue: "LEGION-ROOT", Index: 1, AdmittedAt: fixedNow},
 	})
 	assertWaiting(t, pool, nil)

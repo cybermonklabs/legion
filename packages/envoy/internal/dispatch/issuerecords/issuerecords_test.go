@@ -58,7 +58,7 @@ func newFixture(t *testing.T) *store.Store {
 	}
 	defer tx.Rollback(ctx)
 	started := time.Date(2026, 12, 17, 8, 30, 0, 0, time.UTC)
-	if _, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
+	if _, _, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
 		ID: uuid.NewString(), Issue: "OPEN-1", Task: new("default"), Place: new(1), Kind: new(workflowstore.StepKindStep),
 		Role: new("planner"), Type: new("planning"), Agent: new("legion-open-open-1-planner"), Generation: new(int64(1)),
 		Session: new("s-2"), StartedAt: new(started),
@@ -105,7 +105,7 @@ func putStep(t *testing.T, database *store.Store, issue, session string, started
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
+	if _, _, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
 		ID: uuid.NewString(), Issue: issue, Task: new("default"), Place: new(1), Kind: new(workflowstore.StepKindStep),
 		Role: new("planner"), Type: new("planning"), Agent: new("legion-open-planner"), Generation: new(int64(1)),
 		Session: new(session), StartedAt: new(started),

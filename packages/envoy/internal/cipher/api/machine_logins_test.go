@@ -332,8 +332,9 @@ func TestOnlyTheLoginThatEnrolledAPodDeletesItsEnrollment(t *testing.T) {
 // (200); from then on a renewal with no body is 403 POD_TOKEN_REQUIRED, and so is one from a second
 // login's enrollment of the same pod UID. A machine session sending a pod token is 403
 // POD_IDENTITY_MISMATCH.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.Swap, slog.SetDefault).
 func TestAPodRenewsCarryingItsCurrentToken(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.Swap, slog.SetDefault).
 	ts := newTestServer(t)
 	cred, credKey := ts.mintServiceLauncherCredential(t)
 	enrollPod := func(t *testing.T) (string, string, *ecdsa.PrivateKey) {

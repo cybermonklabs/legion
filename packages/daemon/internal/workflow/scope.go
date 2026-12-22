@@ -137,25 +137,6 @@ func (s TaskScope) reviewRoundOpen() bool {
 	return at == phase.Reviewing || s.reviewerRunsAt(at) || hold == nil && s.joinsReview(at)
 }
 
-// reviewRoundStands is reviewRoundOpen read where s's task stands (standsAt), as
-// record.Issue.ReviewRoundStands reads it: a hold from reviewing, from a join whose review step ran,
-// or from a join that holds the reviewer's step, counts as standing there, so the round a retry puts
-// back keeps the decision a review gave it during the hold.
-func (s TaskScope) reviewRoundStands() bool {
-	at := s.standsAt()
-	return at == phase.Reviewing || s.reviewerRunsAt(at) || s.joinsReview(at)
-}
-
-// roundAt is the phase the review round of s's task is judged at (reviewRound): reviewing where the
-// round is open (reviewRoundOpen), at a join that holds the reviewer's step among them, and the
-// phase the task stands at otherwise, where no round is judged.
-func (s TaskScope) roundAt() phase.Phase {
-	if s.reviewRoundOpen() {
-		return phase.Reviewing
-	}
-	return s.at()
-}
-
 // running is the running steps a fresh read of s's issue gives where s's task stands, its hold with
 // it (runningAt over standing), read in tx.
 func (e *Engine) running(ctx context.Context, tx pgx.Tx, s TaskScope) ([]record.RunningStep, error) {
@@ -772,56 +753,6 @@ func actScopeWith(issue record.Issue, stored *record.StoredPlan, task string, at
 	return TaskScope{}, false, intake.TaskRequired(issue.Key, ids, at)
 }
 
-// backwardScope is the scope a move back (fact) is read on: the owner's, at accepting, on the task
-// it names or the one task there (actScopeWith); a phase worker's on the task its route names
-// (intake.BackwardMove.Task), else the task of the run its claim runs (claimRunTask), else the
-// plan's task that merges. The owner's
-// move that names no task while none stands at accepting is read on the task that merges, whose
-// phase the table's guard (or waitingRefusal) refuses as before. A run with no plan rows is its
-// issue, which holds no task, so a move that names one, the owner's or a phase worker's, is refused
-// (intake.TaskOfNoPlan).
-func (e *Engine) backwardScope(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.BackwardMove) (TaskScope, *intake.Refusal, error) {
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	switch {
-	case err != nil:
-		return TaskScope{}, nil, err
-	case stored == nil && fact.Task != "":
-		return TaskScope{}, intake.TaskOfNoPlan(issue.Key, fact.Task), nil
-	case stored == nil:
-		return noPlanScope(issue), nil, nil
-	}
-	if fact.Requester == claim.RoleArchitect {
-		s, ok, refusal := actScopeWith(issue, stored, fact.Task, phase.Accepting)
-		if refusal != nil {
-			return s, refusal, nil
-		}
-		if ok {
-			s, err := scopeWithRun(ctx, e.store, tx, s)
-			return s, nil, err
-		}
-		s, err = mergingScopeOn(issue, stored)
-		s, err = scopeWithRunResult(ctx, e.store, tx, s, err)
-		return s, nil, err
-	}
-	task := fact.Task
-	if task == "" {
-		// The task of the run the mover's claim runs, its open run else its latest at the issue's
-		// generation (claimRunTask); a claim that runs none is read on the task that merges.
-		if task, _, err = claimRunTask(ctx, e.store, tx, issue, fact.By); err != nil {
-			return TaskScope{}, nil, err
-		}
-	}
-	if task != "" {
-		if s, ok := scopeOn(issue, stored, task); ok {
-			s, err := scopeWithRun(ctx, e.store, tx, s)
-			return s, nil, err
-		}
-	}
-	s, err := mergingScopeOn(issue, stored)
-	s, err = scopeWithRunResult(ctx, e.store, tx, s, err)
-	return s, nil, err
-}
-
 // heldScope is the scope of the held task an owner's decision on a hold is of (retryOrEscalate):
 // the task it names; else the one held task of the plan; and with none held, the first stopped task
 // in task id order, whose hold its stop is (planHoldRefusal refuses its release). A task stands held
@@ -911,9 +842,11 @@ func (e *Engine) scopeAgain(ctx context.Context, tx pgx.Tx, s TaskScope) (TaskSc
 // scopePullRequest reads whole the own pull request of s's task: the one its applicable run names,
 // the run s holds, else the latest run of its task's place at its generation, open or ended
 // (record.Store.PullRequestOfLatestRun), none where that run names none; before that place has a
-// run, the stored task's own (record.Store.PullRequestOfTask); and for a scope with no task row,
-// the issue's merge pull request. A run that began before a correction moved the issue can name a
-// pull request of the repository the issue left, which is none of the issue's (issuesOwn).
+// run, and at the merge of a task bound to a pull request, whose runs decide nothing
+// (record.PlanTask.MergeBound), the stored task's own (record.Store.PullRequestOfTask), which at a
+// bound merge is the one the merge stands on; and for a scope with no task row, the issue's merge
+// pull request. A run that began before a correction moved the issue can name a pull request of
+// the repository the issue left, which is none of the issue's (issuesOwn).
 func (e *Engine) scopePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, error) {
 	switch {
 	case s.run != (record.StepRef{}):
@@ -951,9 +884,10 @@ func (e *Engine) scopePullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope
 // at its place, open or ended, of its generation (record.Store.PullRequestRowOfLatestRun). A run
 // that names no pull request is still the applicable run, true with no row, whose readers never
 // rank the task's branch again, and so is a run that names a pull request its issue left behind on
-// another repository (issuesOwn). A scope with no task row and a place with no run of that
-// generation yet answer false, where a caller keeps the lookup it makes before the task's first
-// run.
+// another repository (issuesOwn). A scope with no task row, a place with no run of that generation
+// yet, and the merge of a task bound to a pull request (record.PlanTask.MergeBound), whose runs
+// decide nothing, answer false, where a caller keeps the lookup it makes before the task's first
+// run: the task's own, the one a bound merge stands on.
 func (e *Engine) runPullRequestRow(ctx context.Context, tx pgx.Tx, s TaskScope) (*record.PullRequest, bool, error) {
 	switch {
 	case s.run != (record.StepRef{}):

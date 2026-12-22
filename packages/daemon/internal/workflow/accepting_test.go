@@ -55,8 +55,10 @@ func TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody(t *testing.T) {
 		t.Fatalf("status = %q, %v; want needs_review kept", status, err)
 	}
 	assertOutboxKinds(t, pool, []string{"notice", "notice"})
-	if got := noticeKinds(t, pool, "LEGION-208"); !slices.Equal(got, []record.NoticeKind{record.OwnerStepNotice, "phase-finished"}) {
-		t.Fatalf("the move into accepting told %v, want the owner-step and the reviewer's phase-finished", got)
+	// The workflow core alone moves the round on (INFRA-3570 S3): its move tells the reviewer's
+	// phase-finished, then the owner-step of the place it reached.
+	if got := noticeKinds(t, pool, "LEGION-208"); !slices.Equal(got, []record.NoticeKind{"phase-finished", record.OwnerStepNotice}) {
+		t.Fatalf("the move into accepting told %v, want the reviewer's phase-finished and the owner-step", got)
 	}
 	var kind, role, from, summary string
 	if err := pool.QueryRow(context.Background(), "select payload->>'kind', payload->>'role', payload->>'phase', payload->>'summary' from outbox where kind = 'notice' and payload->>'kind' = 'phase-finished'").Scan(&kind, &role, &from, &summary); err != nil {
@@ -178,16 +180,34 @@ func TestTheArchitectsBackwardMoveFromAcceptingStartsThePhaseAndCountsAPass(t *t
 			if err := pool.QueryRow(context.Background(), "select status from issues where key = 'LEGION-208'").Scan(&status); err != nil || status != tc.status {
 				t.Fatalf("status = %q, %v; want %s", status, err, tc.status)
 			}
-			// A backward move reaches the daemon's API and no Dispatch record, so its status write
-			// posts who asked and why on the issue before the status changes.
+			// A backward move reaches the daemon's API, not Dispatch. The workflow core posts who
+			// asked and why in a separate issue message. The status write carries no reason, so
+			// the issue shows the reason once.
 			var posted string
 			if err := pool.QueryRow(context.Background(),
 				"select coalesce(payload->>'reason', '') from outbox where kind = 'dispatch_status' and issue = 'LEGION-208'").Scan(&posted); err != nil {
 				t.Fatalf("read the status write: %v", err)
 			}
+			if posted != "" {
+				t.Fatalf("the status write posts %q on the issue, want nothing: the reason goes as its own message", posted)
+			}
+			var bodies []string
+			messages, err := pool.Query(context.Background(), "select payload->>'body' from outbox where kind = $1 and issue = 'LEGION-208' order by id",
+				string(record.OutboxKindDispatchMessage))
+			if err != nil {
+				t.Fatalf("read the message rows: %v", err)
+			}
+			for messages.Next() {
+				var body string
+				if err := messages.Scan(&body); err != nil {
+					t.Fatalf("scan a message row: %v", err)
+				}
+				bodies = append(bodies, body)
+			}
+			messages.Close()
 			if want := "Legion moved this issue from accepting back to " + string(tc.to) +
-				" at the architect's request: the evidence does not cover the migration."; posted != want {
-				t.Fatalf("the status write posts %q on the issue, want %q", posted, want)
+				" at the architect's request: the evidence does not cover the migration."; len(bodies) != 1 || bodies[0] != want {
+				t.Fatalf("the message rows = %q, want the one reason %q", bodies, want)
 			}
 			task := startTask(t, pool, tc.role)
 			for _, want := range []string{"Phase: " + string(tc.to) + ".", "Reason: the evidence does not cover the migration.", "Pull request: sjawhar/legion#42."} {

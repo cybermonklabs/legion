@@ -16,7 +16,7 @@
 // a grant of its claim, as its submit_review does (daemon.submitReview), before it completes: the
 // daemon posts it as the review App to GitHub's stand-in at the head the record holds and records
 // it under the reviewer's claim, the claim's session, that head and the entry the claim served,
-// which is what makes it the reviewer's own review (workflow's byReviewer). A review the review App
+// which is what makes it the reviewer's own review (the workflow core's reviewOn). A review the review App
 // posted that the daemon holds no record of, as another Legion role posting under the same login
 // would, is set aside and records none (publishReviewAs). The implementer's push and GitHub's
 // synchronize move that head before the second round (publishPushOf, publishSynchronizeOf), so the
@@ -81,8 +81,9 @@ type reviewRangeIssue struct {
 }
 
 // TestReviewRangeLive drives the proof's four checks against one booted daemon and one Dispatch.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestReviewRangeLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newReviewRangeLive(t)
 	r.step("round-1-names-no-commit", r.roundOneNamesNoCommit)
@@ -317,8 +318,7 @@ func (r *reviewRangeLive) roundTwo(issue *reviewRangeIssue, head string) string 
 
 // pass has issue's tester complete round with a pass carrying its report, which the daemon writes
 // as version round of the issue's test record under the tester's session, and waits for the issue
-// to reach reviewing. Its turn ends with its completion, as a worker's does: the reviewer's task is
-// held while another role of the issue is in a turn (supervise's sendPending).
+// to reach reviewing. Its turn ends with its completion, as a worker's does.
 func (r *reviewRangeLive) pass(issue *reviewRangeIssue, round int) handoffRecord {
 	t := r.t
 	t.Helper()

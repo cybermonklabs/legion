@@ -117,7 +117,7 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 // return takes it: a held testing, reviewing or accepting (record.ReturnsPastImplementing) to the
 // first step of its walk after implementing where that step stands at or before that start,
 // testing on today's line, and to that start where the walk holds no such step or its pull
-// request merged during the wait (record.ReturnStep, R12); a held planning or implementing to
+// request merged during the wait (workflow's Walk.returnPlace, R12); a held planning or implementing to
 // that start. The answer says this without reading the walk.
 //
 // A restart that ran can still start nothing yet: the workflow writes the worker's start marked

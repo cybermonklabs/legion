@@ -373,11 +373,14 @@ func TestStallProducerApprovalWaitsForDecisiveSameHeadRead(t *testing.T) {
 				t.Fatalf("newer read changed the reviewer's technical handoff: %+v", reviewer)
 			}
 			assertPhase(t, pool, phase.Reviewing)
-			if outcome := classify.MergeOutcomeOf(pr, read.ReadAt); outcome != classify.MergeWaitsQuietly {
-				t.Fatalf("approval gate after newer %s = %v, want a quiet wait", tc.name, outcome)
-			}
 			approvesAsTheReviewer(t, pool, readsAfter(2*time.Minute+time.Second), 1, conflictHead, read.ReadAt.Add(time.Second))
 			assertPhase(t, pool, phase.Reviewing)
+			// The workflow core alone judges the approval gate (INFRA-3570 S3, where classify's
+			// MergeOutcomeOf is gone): after the newer answer the approved round waits on GitHub's merge
+			// state (waitsOnGitHub), and no notice goes out (stallGapAssertNotices below).
+			if !waitsOnGitHub(t, pool) {
+				t.Fatalf("approval gate after newer %s: the core's round does not wait on GitHub's merge state, want a quiet wait", tc.name)
+			}
 			if decision := reviewerDecision(t, pool); decision == nil || decision.Head != conflictHead || decision.State != "approved" {
 				t.Fatalf("approval = %+v, want recorded approval waiting on the read, not a rejected webhook", decision)
 			}

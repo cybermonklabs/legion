@@ -372,10 +372,11 @@ func TestASettlementThatStandsForNoHeadTellsNobody(t *testing.T) {
 }
 
 // A push recorded after its head arrived completes the chain of the move that left the code head
-// behind, and so does the head arriving over a push already known. Either way nothing moves and
-// nobody is told again: the roles were told what the settlement said when it arrived, and it goes
-// on standing for the code head it names. The rule this replaced sent the work back from whatever
-// phase the move completed in.
+// behind, and so does the head arriving over a push already known. Either way the phase stays where
+// it is and nobody is told the settlement again: the roles were told what the settlement said when
+// it arrived, and it goes on standing for the code head it names. The rule this replaced sent the
+// work back from whatever phase the move completed in. At the merge, the head's arrival is still a
+// head move the core classifies (below).
 func TestAPushThatCompletesItsMoveMovesNothingAndTellsNobody(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -399,6 +400,10 @@ func TestAPushThatCompletesItsMoveMovesNothingAndTellsNobody(t *testing.T) {
 					CheckRuns: []record.AttemptRun{{Name: "unit", ID: 1}}, Failing: []string{"unit"}}
 				if tc.head == "code" {
 					pr.Pushes = []record.ClassifiedPush{{SHA: "head", Before: "code"}}
+				} else if from == phase.Merging {
+					// The synchronize that brought head told the merger to hold there, the approval
+					// reading no (INFRA-3570 S3, A8: once per head and status).
+					pr.Approval = &record.Approval{MergerTold: "hold@head"}
 				}
 				seedPR(t, pool, pr)
 				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
@@ -410,11 +415,28 @@ func TestAPushThatCompletesItsMoveMovesNothingAndTellsNobody(t *testing.T) {
 				if got := issuePhase(t, pool); got != from {
 					t.Fatalf("after the move the issue is in %s, want it left in %s", got, from)
 				}
-				assertRoleMessages(t, pool, "LEGION-208", nil)
+				// In merging a new head is told to the merger once: hold, since the approval reads
+				// no (A8); a push to a head already told tells nobody. The push already known reached
+				// the core as a round-only fact, so the synchronize is the first fact to move the head
+				// and the core classifies the move once: commits nobody read are new work (newWorkOf),
+				// and the hold names that reason. New work at the merge makes its stale steps, the
+				// tester's and the reviewer's, run again in line while the task stays at its merge,
+				// so the tester, the first of them, is started.
+				var wantMessages []record.RoleMessage
+				wantStarts := 0
+				if from == phase.Merging && tc.head == "code" {
+					wantMessages = []record.RoleMessage{{Role: "legion-legion-legion-208-merger",
+						Body: "Do not merge pull request sjawhar/legion#42 now: its approval reads no (" + newWorkWhy + "); a review that approves the head sets it to yes."}}
+					wantStarts = 1
+				}
+				assertRoleMessages(t, pool, "LEGION-208", wantMessages)
 				if got := noticeKinds(t, pool, "LEGION-208"); len(got) != 0 {
 					t.Fatalf("the architect was told %v, want nothing", got)
 				}
-				assertOutboxCount(t, pool, "supervise", 0)
+				assertOutboxCount(t, pool, "supervise", wantStarts)
+				if got := roleStartsOf(t, pool, "LEGION-208", claim.RoleTester); len(got) != wantStarts {
+					t.Fatalf("the tester has %d starts %+v, want %d", len(got), got, wantStarts)
+				}
 			})
 		}
 	}

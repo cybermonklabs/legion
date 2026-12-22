@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -16,6 +17,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
+
+// recordedPullRequestOf is the pull request of task of key as the record reads it whole, nil for
+// none.
+func recordedPullRequestOf(t *testing.T, pool *pgxpool.Pool, key, task string) *record.PullRequest {
+	t.Helper()
+	var pr *record.PullRequest
+	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
+		records := record.NewStore()
+		issue, err := records.Issue(t.Context(), tx, key)
+		if err != nil {
+			return err
+		}
+		pr, err = records.PullRequestOfTask(t.Context(), tx, storedTaskID(t, tx, records, key, issue.Generation, task))
+		return err
+	})
+	return pr
+}
 
 // heldChild is the wait rig's tree, in a project that runs no production check, with its child
 // LEGION-209 held with its task stopped, holding tasks, and its pull request #43 open
@@ -508,18 +526,20 @@ func TestAMergeStandsAStoppedChildInVerifyingBesideATaskThatStandsAsMerged(t *te
 	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "b", record.TaskPassed, stepPlace(1))
 }
 
-// The merge of a child held with its task stopped while another task stands held at its step for a
-// failed claim leaves the child held, where its tasks put it (heldChildAfterReplan): the claim of
-// b's agent fails, which holds b at its implementer's step, and the owner stops a where it waits.
-// #43 merges and leaves a stopped at no act and b held; the architect is told why, naming b.
+// The merge leaves a stopped child held while another task is still held at its step. In this
+// fixture b is held at the implementer's step in the stored plan and a is stopped. When #43
+// merges, a stays stopped and b stays held. The notice names b.
 //
 // The fault it catches is a move into verifying that ends only the task that merges while another
 // task is held (its control: takeStoppedMerge counting a held task as done).
 func TestAMergeLeavesAStoppedChildHeldWhileAnotherTaskIsHeld(t *testing.T) {
 	t.Parallel()
 	rig := heldChildAfterReplan(t, func(rig *waitRig) {
-		step := planStandingOf(t, rig.pool, rig.engine, waitChild, waitGeneration).plan.Steps["b"][0]
-		mustTake(t, "the failure of b's agent's claim", rig.fact(failedClaimOf(t, waitChild, claim.RoleImplementer, step.Agent)))
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			records := record.NewStore()
+			return records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, waitChild, waitGeneration, "b"), "")
+		})
+		standAsRows(t, rig.pool, waitChild)
 	})
 	mergeInRun(rig)
 	stoppedMergeNotice(t, rig, "its plan holds tasks that are not done: b")

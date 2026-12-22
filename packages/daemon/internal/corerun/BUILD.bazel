@@ -22,6 +22,7 @@ go_test(
     name = "corerun_test",
     srcs = [
         "apply_in_test.go",
+        "apply_time_test.go",
         "fact_turn_test.go",
         "keep_before_carry_test.go",
         "point_lock_test.go",
@@ -30,6 +31,7 @@ go_test(
         "reentrant_test.go",
         "runner_test.go",
         "settle_test.go",
+        "state_in_test.go",
         "tally_test.go",
     ],
     # Its tests need the Postgres server LEGION_TEST_PG_DSN names, and the sandbox reaches no
@@ -44,6 +46,7 @@ go_test(
         "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],

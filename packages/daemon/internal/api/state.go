@@ -948,6 +948,9 @@ type Issue struct {
 	// `internal/claim`, which the runtime, the worker stream, and the supervisor all speak
 	// without importing this package.
 	Workers map[claim.Role]PhaseView `json:"workers"`
+	// Claims lists each claim of the issue by its token, with its current role and state.
+	// Older callers continue to receive the role-keyed Workers and Architect views.
+	Claims map[claim.Token]IssueClaimView `json:"claims,omitempty"`
 	// PullRequest is the task's own pull request, the issue's merge, the own pull request of the
 	// task that merges (record.Store.PullRequestsOf), open or merged, with the decision of its own
 	// review round, and where the issue has none, the newest open pull request of the issue's set
@@ -1174,9 +1177,8 @@ type Issue struct {
 	// entry (withoutSubmittedReviews).
 	SubmittedReviews []SubmittedReviewView `json:"submittedReviews,omitempty"`
 	// StartWaitsForPod are the starts that wait for the issue's live pod: the pod was built without
-	// the slot of the start's claim or before the deployment defined the role of its step, or, for a
-	// start on a task's own branch, by a daemon whose shim cannot adopt that branch; the start gives
-	// its claim another role in a slot whose launcher was built before the credential wait; or the
+	// the slot of the start's claim or before the deployment defined the role of its step; the start
+	// gives its claim another role in a slot whose launcher was built before the credential wait; or the
 	// pod refused the launch of the start's claim. Each is named by its role and the token of the
 	// claim it acts on (StartWaitView, record.SuperviseRequest.ClaimOf), one for each role and claim in the order
 	// their starts were queued (record.Store.StartsWaitingForPodSince). A role whose claim exists
@@ -1445,15 +1447,15 @@ func ClaimLeftViewOf(left *record.ClaimLeft) *ClaimLeftView {
 // is how a reader tells a unit settled at no arm from a unit never drawn, which is no row at all.
 // Carried, the record's mark of such a row, is no part of the view: what a reader of the state
 // measures is the arm the unit ran under, and a carried row names the arm as a drawn one does.
-// Plan is absent where the arm named none. It is the group the issue runs on for its whole life,
-// read from the record rather than from the settings, which can change an arm's plan or rename
-// the arm after the draw.
+// Plan is the immutable group drawn, absent where the arm named none. OwnerPlanSelected marks a
+// default draw for which a first step selected an owner's plan in any generation of the issue.
 type AssignmentView struct {
-	Experiment string     `json:"experiment"`
-	Variant    string     `json:"variant"`
-	Mode       string     `json:"mode"`
-	DrawnAt    *time.Time `json:"drawnAt,omitempty"`
-	Plan       string     `json:"plan,omitempty"`
+	Experiment        string     `json:"experiment"`
+	Variant           string     `json:"variant"`
+	Mode              string     `json:"mode"`
+	DrawnAt           *time.Time `json:"drawnAt,omitempty"`
+	Plan              string     `json:"plan,omitempty"`
+	OwnerPlanSelected bool       `json:"ownerPlanSelected,omitempty"`
 }
 
 // WaitingOnView is what a root in awaiting_person waits on from a person: record.WaitingOnView,
@@ -1487,6 +1489,12 @@ func (p *PriorityView) UnmarshalJSON(data []byte) error {
 	}
 	*p = PriorityView(priority)
 	return nil
+}
+
+// IssueClaimView identifies one claim independently of the role it currently holds.
+type IssueClaimView struct {
+	Role  claim.Role `json:"role"`
+	Claim ClaimView  `json:"claim"`
 }
 
 // MarshalJSON keeps `workers` an object on the wire for an issue that has no worker yet, and leaves
@@ -2355,12 +2363,12 @@ type CheckWakeView struct {
 }
 
 // MergeWaitView is what an issue's review round waits on from GitHub. It is present only while
-// the round waits on GitHub's merge state for the pull request's head, which is one rule the
-// daemon reads everywhere (classify.RoundWaitsOnMergeState, over the issue, its reviewer's row
-// and its open pull request): a reviewer's approval stands on the head the pull request is at,
-// and the merge state the record holds for that head is not one the issue may advance on. The
-// engine reads that same rule to decide whether to read GitHub for the round, so the object is
-// on the view exactly for the rounds the daemon is reading for.
+// the round waits on GitHub's merge state for the pull request's head, as the workflow core judges
+// it (its RoundWaitsOnMergeState, over the round's task and its pull request): a reviewer's
+// approval stands on the head the pull request is at, or a forward merge carried it there, and the
+// merge state the record holds for that head is not one the issue may advance on. The engine asks
+// for a read of GitHub for every such round, over the same approval (the core's RoundReadOwed), so
+// the object is on the view only for rounds the daemon is reading for.
 //
 // It stands for the round waiting for a first answer and for the stuck round alike — both wait on
 // GitHub's next answer about the same head — and ToldHead with ToldState say what the architect and
@@ -2396,11 +2404,9 @@ type MergeWaitView struct {
 	// the head's runs and their status on GitHub before acting on it. It is written whatever its
 	// value, so 0 is that reading and not a gap.
 	CheckRuns int `json:"checkRuns"`
-	// ToldHead and ToldState are the reviewer's record.ReviewDecision.ToldStuckHead and
-	// ToldStuckState, the marks workflow's tellStuckMergeState leaves once the architect and the
-	// reviewer have been told of this round. They name the head and state the reviewer's decision
-	// last records as told, whatever the record holds of the merge state and the read time now,
-	// and a later answer may have moved past them; they are empty when that decision records none.
+	// ToldHead and ToldState name the head and merge state last reported to the architect
+	// and reviewer for this decision. A later GitHub answer may have a different state.
+	// Empty means the decision has no such notice on record.
 	ToldHead  string `json:"toldHead,omitempty"`
 	ToldState string `json:"toldState,omitempty"`
 }

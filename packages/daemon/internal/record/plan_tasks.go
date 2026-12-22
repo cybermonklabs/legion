@@ -28,10 +28,11 @@ import (
 // One case is different, so that a plan of one task goes on on the issue's branch: where the plan
 // holds this task alone and the generation gave each name it gave to the one task of a plan of one
 // (plan_branches.one_task), the names the generation gave are not counted, and the task takes the
-// issue's branch again. That is the one task a later version of a plan of one task gives in place
-// of its stopped task, which goes on on the issue's branch and its pull request, as the task before
-// it did. Once the generation gave a name to a task of a plan of several, no name is given twice in
-// it, whatever its plan holds later.
+// issue's branch again. It serves a task that started on the issue's branch before tasks held
+// branches on their rows, and the one task of a plan of one whose task before it left the plan
+// under a release before this one: this release refuses a version that removes a task holding a
+// branch (workflow's compareVersion). Once the generation gave a name to a task of a plan of
+// several, no name is given twice in it, whatever its plan holds later.
 //
 // Every generation from the issue's newest next change on (issues.newest_next_change, the
 // generation that change opened, which the end of the change and a re-admission keep) also counts
@@ -131,21 +132,6 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	}
 	noteRecordWrite(ctx)
 	return branch, nil
-}
-
-// GaveBranchesToOneTask says whether each branch name the generation of issue gave went to the task
-// a plan of one held alone (plan_branches.one_task), true where it gave none: the rule by which
-// AssignTaskBranch counts no name the generation gave, and gives the issue's own branch again, to
-// the task a plan holds alone. A version that replaces the one task of a plan of one reads it
-// before the task it gives starts (the workflow's closeRemovedPullRequests), to know that task
-// goes on on the issue's branch and its pull request.
-func (s *Postgres) GaveBranchesToOneTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error) {
-	var alone bool
-	if err := tx.QueryRow(ctx, `select not exists (select 1 from plan_branches where issue = $1 and generation = $2 and not one_task)`,
-		issue, int64(generation)).Scan(&alone); err != nil {
-		return false, fmt.Errorf("read whether each branch %s gave at generation %d went to the one task of a plan of one: %w", issue, generation, err)
-	}
-	return alone, nil
 }
 
 // SetJoinResult writes what the end of a join of task of the plan of issue at generation found, in
@@ -294,6 +280,41 @@ func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, gen
 	return nil
 }
 
+// SetTaskReruns writes reruns, the places of task's steps that run again in place at its merge, in
+// line order, and why they are owed (PlanTask.Reruns, RerunWhy; INFRA-3570 S3): '{}' and null for
+// none. A task the plan has no row of at generation is refused, naming it.
+func (s *Postgres) SetTaskReruns(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reruns []int64, why string) error {
+	if reruns == nil {
+		reruns = []int64{}
+	}
+	tag, err := tx.Exec(ctx, `update plan_tasks set reruns = $4, rerun_why = nullif($5, '') where issue = $1 and generation = $2 and task = $3`,
+		issue, int64(generation), task, reruns, why)
+	if err != nil {
+		return fmt.Errorf("write the reruns of task %s of %s at generation %d: %w", task, issue, generation, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("write the reruns of task %s of %s at generation %d: the plan holds no such task", task, issue, generation)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
+// SetMergePull writes number as the pull request the merge of task stands on (PlanTask.MergePull;
+// INFRA-3570 S3), null for 0. A task the plan has no row of at generation is refused, naming it.
+func (s *Postgres) SetMergePull(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, number int) error {
+	tag, err := tx.Exec(ctx, `update plan_tasks set merge_pull = nullif($4::bigint, 0) where issue = $1 and generation = $2 and task = $3`,
+		issue, int64(generation), task, int64(number))
+	if err != nil {
+		return fmt.Errorf("write the pull request the merge of task %s of %s at generation %d stands on: %w", task, issue, generation, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("write the pull request the merge of task %s of %s at generation %d stands on: the plan holds no such task",
+			task, issue, generation)
+	}
+	noteRecordWrite(ctx)
+	return nil
+}
+
 // KeepWaitedStart writes start as what the start of the step at the place of the running task of
 // the plan of issue at generation kept for after the wait of that step for its join or its agent
 // (PlanTask.WaitedStart), in place of what the row kept: the workflow's Engine.start writes it in
@@ -305,11 +326,12 @@ func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, gen
 func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error {
 	describe := fmt.Sprintf("keep the start of the step of task %s of %s at generation %d for after its wait", task, issue, generation)
 	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait_from = $4, start_report = $5, start_reason = $6, start_task = $7, start_moved_back = $8,
-		start_readmission = $9, start_pull_known = $10, start_pull_repo = $11, start_pull_number = $12, start_first = $13, agent_wait_effect = $18
+		start_readmission = $9, start_pull_known = $10, start_pull_repo = $11, start_pull_number = $12, start_first = $13, agent_wait_effect = $18,
+		start_fresh = $19
 		where issue = $1 and generation = $2 and task = $3 and state = $14 and step_wait in ($15, $16, $17)`,
 		issue, int64(generation), task, string(start.StepWaitFrom), start.StartReport, start.StartReason, start.StartTask, start.StartMovedBack,
 		readmissionColumn(start.Readmission), start.StartPull.Known, start.StartPull.Repo, start.StartPull.Number, start.StartFirst,
-		string(TaskRunning), string(StepWaitJoin), string(StepWaitAgent), string(StepWaitAttestation), start.AgentWaitEffect)
+		string(TaskRunning), string(StepWaitJoin), string(StepWaitAgent), string(StepWaitAttestation), start.AgentWaitEffect, start.StartFresh)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
@@ -339,56 +361,6 @@ func (s *Postgres) KeepStartAtNoAct(ctx context.Context, tx pgx.Tx, issue string
 	}
 	if tag.RowsAffected() == 0 {
 		return fmt.Errorf("%s: the plan holds no such task that waits at no act", describe)
-	}
-	noteRecordWrite(ctx)
-	return nil
-}
-
-// ReportJoinedStep writes the report of the step at place, a step of the join at the place of the
-// running task of the plan of issue at generation, as taken (PlanTask.JoinReported), so that step
-// is no running step any longer, and returnTo, the step a failed report named as the one its task
-// returns to (0 for none), as the join's return where it is earlier than the one it kept
-// (PlanTask.JoinReturnTo). A place taken twice is kept once. A place below 1, a step to return to
-// below 0, and a task that is not running or not in the plan are refused.
-func (s *Postgres) ReportJoinedStep(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place, returnTo int) error {
-	describe := fmt.Sprintf("take the report of step %d of task %s of %s at generation %d", place, task, issue, generation)
-	if place < 1 || returnTo < 0 {
-		return fmt.Errorf("%s: step %d returning to %d names no step of a task", describe, place, returnTo)
-	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set
-		join_reported = case when $4 = any(join_reported) then join_reported else array_append(join_reported, $4) end,
-		join_return_to = case when $5 > 0 and (join_return_to = 0 or $5 < join_return_to) then $5 else join_return_to end
-		where issue = $1 and generation = $2 and task = $3 and state = 'running'`, issue, int64(generation), task, place, returnTo)
-	if err != nil {
-		return fmt.Errorf("%s: %w", describe, err)
-	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("%s: the plan holds no such task that is running", describe)
-	}
-	noteRecordWrite(ctx)
-	return nil
-}
-
-// RetractJoinedReport takes back the report of the step at place, a step of the join at the place
-// of the running task of the plan of issue at generation (PlanTask.JoinReported), so that step runs
-// again, and writes returnTo, the step the join returns to (0 for none), in place of the one it
-// kept (PlanTask.JoinReturnTo): the caller decides whether the target a report named still holds,
-// as the workflow's startJoinedAgain keeps the current-head tester's and drops a stale tester's. A
-// place whose report the join has not taken stays untaken. A place below 1, a step to return to
-// below 0, and a task that is not running or not in the plan are refused.
-func (s *Postgres) RetractJoinedReport(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place, returnTo int) error {
-	describe := fmt.Sprintf("take back the report of step %d of task %s of %s at generation %d", place, task, issue, generation)
-	if place < 1 || returnTo < 0 {
-		return fmt.Errorf("%s: step %d returning to %d names no step of a task", describe, place, returnTo)
-	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set
-		join_reported = array_remove(join_reported, $4), join_return_to = $5
-		where issue = $1 and generation = $2 and task = $3 and state = 'running'`, issue, int64(generation), task, place, returnTo)
-	if err != nil {
-		return fmt.Errorf("%s: %w", describe, err)
-	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("%s: the plan holds no such task that is running", describe)
 	}
 	noteRecordWrite(ctx)
 	return nil

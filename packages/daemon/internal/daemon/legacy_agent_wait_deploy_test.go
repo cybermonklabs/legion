@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,12 +23,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
+// seedColumnsMigration is the stamp of 20261221053235_pull_request_approval, which adds
+// pull_requests.approval and plan_tasks.reruns (INFRA-3570 S3). The fixtures write and read through
+// this release's store, which names both columns, so the database of the release before gets that
+// migration too, before its fixtures. It only adds two columns with their defaults, which the
+// conversion of legacy waits neither reads nor writes, so the deploy (Migrate, which applies each
+// version its schema_version has no row of) checks the same conversion.
+const seedColumnsMigration = 20261221053235
+
 // storeBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
 // conversion of legacy waits left it: every embedded migration stamped below
-// legacyAgentWaitsMigration, applied as the store applies one (the SQL and its schema_version row in
+// legacyAgentWaitsMigration, with seedColumnsMigration and the migration that adds
+// plan_tasks.start_fresh, applied as the store applies one (the SQL and its schema_version row in
 // one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. Its
-// Migrate is the deploy of this release: it applies what the binary embeds at or above that stamp,
-// and a release that ships no conversion of legacy waits embeds none there.
+// Migrate is the deploy of this release: it applies what the binary embeds at or above that stamp
+// but those two, and a release that ships no conversion of legacy waits embeds none there.
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -42,8 +52,11 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyAgentWaitsMigration {
-			break
+		// The current record writer needs pull_requests.approval, plan_tasks.reruns
+		// (seedColumnsMigration) and plan_tasks.start_fresh to seed the pre-conversion rows.
+		if migration.Version >= legacyAgentWaitsMigration && migration.Version != seedColumnsMigration &&
+			!strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
+			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, migration.SQL); err != nil {

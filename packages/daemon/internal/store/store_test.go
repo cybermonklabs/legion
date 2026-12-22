@@ -868,6 +868,11 @@ const (
 // name it, so a fixture below it that reads through record applies it first (applyVersion).
 const coreAgentWaitVersion = 20261217084907
 
+// pullRequestApprovalVersion is the version of 20261221053235_pull_request_approval, which adds
+// pull_requests.approval and plan_tasks.reruns (INFRA-3570 S3): record's reads of a plan's tasks
+// name reruns, so a fixture below it that reads through record applies it first (applyVersion).
+const pullRequestApprovalVersion = 20261221053235
+
 // answerRecordVersions are the answer records' seven migrations, 20261202073000 through
 // 20261202073005 and 20261202073007. None carries a way back, so a rollback to a release below
 // them leaves each one recorded and its tables and columns standing.
@@ -895,6 +900,11 @@ func migrateThroughKeepingTheAnswerRecords(t *testing.T, store *Store, version i
 		}
 	}
 }
+
+// startFreshVersion names the migration that adds plan_tasks.start_fresh:
+// record's reads of a plan's tasks name it, so a fixture below it that reads through record applies
+// it first (applyVersion).
+const startFreshVersion = 20261222023602
 
 // phaseRowOf is the phases row of role on issue, read through st as the record reads a role's row
 // now where no run raised an entry (record.RoleRowNowRun over no runs: the row with the highest entry,

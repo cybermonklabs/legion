@@ -8,6 +8,40 @@ import (
 // byCompletion is the summary of a review-stuck notice the reviewer's completion writes.
 const byCompletion = "the reviewer's completion"
 
+// The summaries of a round's notice S3 adds: the fact that caused it (INFRA-3570 spec v109, R27; the
+// engine's `by`). A pull-request event's own cause is its summary, but for a read of GitHub's merge
+// state, a failed read of it, a change of the draft flag alone and a push to the branch, whose words
+// are the engine's (summaryOf); the first two are the round's own.
+const (
+	byAnswer           = "the reviewer's review"
+	byOtherReview      = "a review that is not the reviewer's answer"
+	byMergeState       = "GitHub's merge state for the head"
+	byMergeStateUnread = "a read of GitHub's merge state for the head that failed"
+	byDraft            = "GitHub's draft flag of the pull request"
+	byPush             = "a push"
+)
+
+func mergeMayWords(pr PullRequest, head string) string {
+	return fmt.Sprintf("The approval of pull request %s reads yes at head %s: merge that head only.", prName(pr.Repo, pr.Number), head)
+}
+
+func mergeHoldWords(pr PullRequest, why string) string {
+	return fmt.Sprintf("Do not merge pull request %s now: %s.", prName(pr.Repo, pr.Number), why)
+}
+
+func rerunWords(t Task, why string) string {
+	return fmt.Sprintf("Task %s waits at its merge: %s. Your step's pass went stale. Run the step again at the task's head; "+
+		"the merger can merge once the stale steps pass again.", t.ID, why)
+}
+
+// replacedWhy is why t, standing at its merge, owes the review round of its own pull request
+// (resetForReplacement): that pull request replaced the one its merge stood on (Task.MergePull) and
+// holds no approval of its own.
+func replacedWhy(t Task) string {
+	return fmt.Sprintf("pull request %s replaced pull request %s and holds no approval of its own",
+		prName(t.PullRepo, t.PullNumber), prName(t.PullRepo, t.MergePull))
+}
+
 func prName(repo string, number int64) string {
 	return fmt.Sprintf("%s#%d", repo, number)
 }
@@ -75,13 +109,4 @@ func setAsideWords(approved string, pr PullRequest) string {
 
 func stuckRoleMessageWords(reason string) string {
 	return "The round you approved is stuck: " + reason + "."
-}
-
-// roundWords is what the work point of the obligation of task's review round at place would tell
-// its reviewer (openRound): neutral, so it is right for an approval waiting on GitHub too. No
-// obligation is opened on the round, so nobody sends it.
-func roundWords(task string, place int64) string {
-	return fmt.Sprintf("task %s's review round at place %d has answered nothing: no task moved and none returned. "+
-		"Approve the task's own pull request or request changes there if you have not; if you have, the round waits on GitHub. "+
-		"The architect is told if the round stays open.", task, place)
 }

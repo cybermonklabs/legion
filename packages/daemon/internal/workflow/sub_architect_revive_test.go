@@ -115,7 +115,7 @@ var plannerCompletes = reviveMove{
 // whose role is the architect, so no worker is started. The reviewer's claim is seeded under the
 // token the daemon starts the reviewer under (seedRoleClaim), and the daemon's record of the
 // approval names that claim (record.SubmittedReview): a review of the review App decides its round
-// only when the record names the reviewer's claim (byReviewer).
+// only when the record names the reviewer's claim (the workflow core's reviewOn).
 var reviewerApproves = reviveMove{
 	name: "the reviewer's approval", from: phase.Reviewing, to: phase.Accepting,
 	seed: func(t *testing.T, pool *pgxpool.Pool, key string) {

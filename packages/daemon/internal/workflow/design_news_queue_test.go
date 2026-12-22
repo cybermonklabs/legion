@@ -32,7 +32,7 @@ func TestAMoveIntoAcceptingOfAnOwedMemberQueuesTheReconcile(t *testing.T) {
 			seedPhase(t, pool, record.PhaseRow{Issue: gatedRoot, Role: claim.RoleReviewer, Claim: "review-claim", HandoffRecord: "review-1",
 				HandoffVersion: 1, Summary: "looks right"})
 			// The approval below decides the round only as the reviewer's own review: a review of
-			// the review App whose footer names the session its claim records (byReviewer).
+			// the review App whose footer names the session its claim records (the workflow core's reviewOn).
 			seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: gatedRoot, Repo: "sjawhar/legion", Number: 42,
 				Branch: "legion/" + gatedRoot, HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})

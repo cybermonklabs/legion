@@ -500,16 +500,17 @@ func bootOwners(t *testing.T, pool *pgxpool.Pool, engine *Engine) []suspendedOwn
 // `implementer:k`, which needs x and comes before m in task id order, waits for k. The issue's
 // running steps hold m's and not a's; of k's claim and the implementer's own, both suspended, the
 // boot's resume names k's, the agent the plan names for m's step, once, at m's phase; and a failed
-// claim of k (failedClaimOf) holds m and leaves a waiting.
+// claim of k (failedClaimOf) is m's lost worker: worker_lost holds nothing. m stays running on
+// its queued start, and a still waits without a start.
 // A completion of k that names no task, which the engine reads as the task of the step k runs, is
 // m's: m is done, and a is not. Its stored run names k's full claim, which the completion must
 // name too.
 //
 // The fault it catches is a reader that gives a step that never started the work of its agent (its
 // control: the issue's read of its running steps without the filter of the wait, so a's step is
-// read as k's: the failed claim holds a, whose step never started, and k's completion makes a
-// done and leaves m at work), and a boot that reads the owner of a step of one of several tasks
-// from the role's phases row (its control: suspendedPhaseOwners reading workers.of(step.Role),
+// read as k's: the lost worker owes a's entry, whose step never started, and k's completion
+// makes a done and leaves m at work), and a boot that reads the owner of a step of one of several
+// tasks from the role's phases row (its control: suspendedPhaseOwners reading workers.of(step.Role),
 // under which the boot names the implementer's own claim, which works no step).
 func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 	t.Parallel()
@@ -528,8 +529,18 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 
 		mustTake(t, "the failure of k", applyFacts(t, pool, engine)("k-failed", failedClaimOf(t, root.Key, claim.RoleImplementer, "k")))
 		tasks := tasksOf(t, pool, engine, root.Key)
-		assertHeld(t, tasks, "m", stepPlace(1), "")
+		assertTask(t, tasks, "m", record.TaskRunning, stepPlace(1))
 		assertWaits(t, tasks, "a", stepPlace(1), record.StepWaitAgent)
+		// m's start, still queued, carries m's entry, so the lost worker's owe adds no second start
+		// (record.Store.EnqueueStart: one start per wait); nothing starts a, whose step never started.
+		starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
+		named := make([]string, 0, len(starts))
+		for _, start := range starts {
+			named = append(named, start.PlanTask)
+		}
+		if len(starts) == 0 || slices.Contains(named, "a") || named[len(named)-1] != "m" {
+			t.Fatalf("the implementer's starts after k's failure name %v, want m's and none of a's", named)
+		}
 	})
 
 	t.Run("k's completion moves m", func(t *testing.T) {
@@ -1166,22 +1177,28 @@ func TestAPersonsReviewBeforeAKeyedReviewersEntryLeavesItsStepToThatAgent(t *tes
 }
 
 // A review-App review that reaches a task while a step of it that is not the reviewer's waits for
-// its agent decides nothing, in the wait and in the reviewer's next round after it, and the pull
-// request records it as the newest deciding review it has had (record.PullRequest.ReviewSeen), as
-// it records one that reaches a task in any phase of no review round. Tasks a, `implementer:k`,
-// and b, `implementer reviewer:r tester:k`, run, and z, a tester's, needs both: a holds agent k at
-// its step, and b stands at its review, at entry 1, with its pull request #44 at head-b. b's review
-// is approved: b's tester's step waits for k, and b's reviewer's row still stands at entry 1.
-// The reviewer's own approval of entry 1 and head-b, submitted before that move and delivered
-// late, reaches #44 in the wait: b's step still waits, the reviewer's row holds no decision and no
-// refusal, and #44 has seen the review (its id and its time). Then a passes and frees k, b's
+// its agent decides nothing, in the wait and in the reviewer's next round after it. The task stands
+// in no review round in the wait, so the workflow core applies the review and records nothing of it
+// (INFRA-3570 S3: a review outside a standing round does nothing), and a later delivery of the same
+// review is the event the core already applied. Tasks a, `implementer:k`, and b,
+// `implementer reviewer:r tester:k`, run, and z, a tester's, needs both: a holds agent k at its
+// step, and b stands at its review, at entry 1, with its pull request #44 at head-b. b's review is
+// approved: b's tester's step waits for k, and b's reviewer's row still stands at entry 1. The
+// reviewer's own approval of entry 1 and head-b, submitted before that move and delivered late,
+// reaches #44 in the wait: b's step still waits, the reviewer's row holds no decision and no
+// refusal, the core applied the review, and #44 has seen no review. Then a passes and frees k, b's
 // tester's step starts, its fail sends b back to its first step, and its implementer's pass starts
-// b's reviewer's step for round 2, raising entry 2. Two rows: the review's record names entry 1,
-// and it names no entry; in neither does the review decide the wait's round or round 2.
+// b's reviewer's step for round 2, raising entry 2, where the review delivered again decides nothing.
+// Two rows: the review's record names entry 1, and it names no entry; in neither does the review
+// decide the wait's round or round 2.
 //
-// The fault it catches is a review of the round before that the wait drops and records nothing
-// of (its control: `if false {` in place of `if seen {` in review in internal/workflow/review.go,
-// under which #44 has not seen the review in the wait, in both rows).
+// The faults it catches: a review outside a round recorded as the newest deciding review (its
+// control: roundEvent in internal/core/workflow/approval.go consuming a deciding review where no
+// round stands, as main's engine did, under which #44 has seen the review in the wait, in both
+// rows), and a later delivery of the review applied as a new event (its control: reviewEventKey in
+// internal/workflow/review.go naming the time of each delivery, under which the review delivered
+// again decides round 2 in the row whose record names no entry; the entry of the other row's record
+// refuses it).
 func TestAReviewAppReviewOfTheRoundBeforeDecidesNoLaterRoundWhileALaterStepWaitsForItsAgent(t *testing.T) {
 	t.Parallel()
 	raised := stepClock.Add(-time.Hour)
@@ -1222,12 +1239,14 @@ func TestAReviewAppReviewOfTheRoundBeforeDecidesNoLaterRoundWhileALaterStepWaits
 						when, *row.Decision)
 				}
 			}
-			assertSeen := func(when string) {
+			assertNothingSeen := func(when string) {
 				t.Helper()
-				got := pullRequestsOf(t, pool, root.Key)[44].ReviewSeen
-				if got.ID != review.ID || !got.SubmittedAt.Equal(review.SubmittedAt) {
-					t.Fatalf("b's pull request %s has seen %+v, want the review %d of %s: a review of the round before is recorded as the newest deciding review, so that no round after the wait takes it",
-						when, got, review.ID, review.SubmittedAt)
+				if !reviewApplied(t, pool, root.Key, "sjawhar/legion", 44, review.ID) {
+					t.Fatalf("the workflow core applied no review %d of b's pull request %s, want it applied", review.ID, when)
+				}
+				if got := pullRequestsOf(t, pool, root.Key)[44].ReviewSeen; got.ID != 0 || !got.SubmittedAt.IsZero() {
+					t.Fatalf("b's pull request %s has seen %+v, want no review: b stands in no review round in the wait, so the review records nothing",
+						when, got)
 				}
 			}
 
@@ -1237,7 +1256,7 @@ func TestAReviewAppReviewOfTheRoundBeforeDecidesNoLaterRoundWhileALaterStepWaits
 			mustTake(t, tc.name, applyFacts(t, pool, engine)("review-in-the-wait", review))
 			assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(3), record.StepWaitAgent)
 			assertRow("during the wait", 1)
-			assertSeen("during the wait")
+			assertNothingSeen("during the wait")
 
 			taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 			tasks := tasksOf(t, pool, engine, root.Key)
@@ -1247,6 +1266,10 @@ func TestAReviewAppReviewOfTheRoundBeforeDecidesNoLaterRoundWhileALaterStepWaits
 			taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 			assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(2), record.StepWaitNone)
 			assertRow("in round 2", 2)
+
+			mustTake(t, tc.name+" delivered again", applyFacts(t, pool, engine)("review-in-round-2", review))
+			assertWaits(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(2), record.StepWaitNone)
+			assertRow("after the review is delivered again in round 2", 2)
 		})
 	}
 }

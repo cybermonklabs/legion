@@ -1351,6 +1351,10 @@ type PullRequestOpened struct {
 	// point at which it records its pull request (kept.go); zero for the webhook's opened, whose own
 	// message's position is its point.
 	StreamAt StreamPoint
+	// Commits is the read of the commits a reopen at another head than the record holds brought
+	// (HeadCommits; ConsumerSpec.ReadHeadCommits or the daemon's own read), nil where nothing read
+	// them.
+	Commits *HeadCommits
 }
 
 func (PullRequestOpened) namedIssue() (string, bool) { return "", false }
@@ -1416,6 +1420,17 @@ type PullRequestSynchronized struct {
 	ReadHeadUpdatedAt time.Time
 	// Draft is GitHub's draft flag, nil where an older listener sent none.
 	Draft *bool
+	// Commits classifies a moved head outside the workflow transaction, which cannot read GitHub.
+	// Nil leaves the move unclassified; it cannot prove a forward merge.
+	Commits *HeadCommits
+}
+
+// HeadCommits classifies a pull request's move from From to To. NewWork is false only when the
+// head did not change or a chain of forward merges of the repository's default branch connects
+// the two heads. The workflow uses the classification only when both heads match the move.
+type HeadCommits struct {
+	From, To string
+	NewWork  bool
 }
 
 func (PullRequestSynchronized) namedIssue() (string, bool) { return "", false }
@@ -1441,14 +1456,10 @@ type PullRequestReview struct {
 	// applied, since the workflow decides inside a transaction and performs no I/O). It is never
 	// looked up, and stays false, for a review that does not decide (Decides), one with no author,
 	// one on a pull request the daemon does not record, and one the review App submitted, which
-	// decides only by the daemon's record of its submission (workflow's DecidesRound). It is also
+	// decides only by the daemon's record of its submission (the workflow core's reviewOn). It is also
 	// false for an author GitHub does not give write access.
 	AuthorCanWrite bool
-	// BodyTruncated is whether Envoy's normalizer capped the review's body before the daemon saw
-	// it (`body_truncated: "true"`); the workflow names it in the line it logs for a review it
-	// sets aside.
-	BodyTruncated bool
-	Body          string
+	Body           string
 	// Submitted is the daemon's record of the review where the daemon itself submitted it as the
 	// review App for a role (api's review submission route), with GitHub's review id and
 	// submission time, and nil on every other fact: the review's webhook carries none, and the
@@ -1468,13 +1479,6 @@ func (PullRequestReview) namedIssue() (string, bool) { return "", false }
 func (r PullRequestReview) Decides() bool {
 	state := strings.ToLower(r.State)
 	return state == "approved" || state == "changes_requested"
-}
-
-// Order is where the review falls among the pull request's reviews (record.ReviewOrder): when it
-// was submitted, then GitHub's review id. The workflow orders a deciding review against the pull
-// request's newest by it.
-func (r PullRequestReview) Order() record.ReviewOrder {
-	return record.ReviewOrder{SubmittedAt: r.SubmittedAt, ID: r.ID}
 }
 
 // CheckRun is one latest-run identity in a checks settlement.
@@ -1528,11 +1532,11 @@ func (PullRequestChecks) namedIssue() (string, bool) { return "", false }
 // once it has. MergeState is
 // GitHub's own merge state for the head from the same answer's `mergeable_state`, and it is what
 // an approval standing on the head waits for; what each state comes to for the round is
-// classify.MergeOutcomeOf, the one place the rule is written. It tells a head GitHub holds on a
+// the workflow core's mergeOutcomeOf, the one place the rule is written. It tells a head GitHub holds on a
 // check that is still running, a review, or a rule about the reader from one GitHub would merge
 // now, which Mergeable cannot.
 //
-// ReviewsRequested and HeadChecks are the rest of the answer MergeOutcomeOf reads for a `blocked`
+// ReviewsRequested and HeadChecks are the rest of the answer mergeOutcomeOf reads for a `blocked`
 // head, written beside MergeState (record.PullRequest.ReviewsRequested and HeadChecks): how many
 // review requests GitHub holds open, people, Apps and teams alike, and whether a check or a
 // commit status of the head was still running. A REST read counts `requested_reviewers` and
@@ -1609,7 +1613,7 @@ func (PullRequestMergeStateUnread) namedIssue() (string, bool) { return "", fals
 // `review_request_removed`: the review requests GitHub holds open on the pull request changed, at
 // head HeadSHA. It carries no count: the read it asks for counts them (workflow's askMergeState),
 // since a request opened or withdrawn is what moves a `blocked` head's round between waiting for
-// a review and ending (classify.MergeOutcomeOf), and GitHub sends no other event of it.
+// a review and ending (the workflow core's mergeOutcomeOf), and GitHub sends no other event of it.
 type PullRequestReviewRequests struct {
 	Repo    string
 	Number  int
@@ -1632,6 +1636,22 @@ type PullRequestDraft struct {
 
 func (PullRequestDraft) namedIssue() (string, bool) { return "", false }
 
+// PullRequestBaseEdited is GitHub's pull_request action `edited` of a pull request on an issue's
+// branch or one an issue links (decodePullRequest): an edit of its title, body or base, with Base
+// the branch it stands on now (the listener's base_ref), HeadSHA its head, "" where the event names
+// none, and GitHub's updated_at, which fences a late redelivery. The workflow records a base that
+// moved; a change of the base resets nothing of the approval of a task's own pull request
+// (INFRA-3570 spec v117, R13: "A change of the base branch resets nothing").
+type PullRequestBaseEdited struct {
+	Repo      string
+	Number    int
+	HeadSHA   string
+	Base      string
+	UpdatedAt time.Time
+}
+
+func (PullRequestBaseEdited) namedIssue() (string, bool) { return "", false }
+
 // PullRequestMerged records GitHub's terminal merged observation: the merge commit, HeadSHA, the
 // head the pull request merged at, "" when the observation names none, Base, the branch it merged
 // into, and MergedAt, GitHub's merged_at of the pull request, which orders a later merge of the
@@ -1644,6 +1664,9 @@ type PullRequestMerged struct {
 	HeadSHA  string
 	Base     string
 	MergedAt time.Time
+	// Commits classifies a head first seen in the merge. When unread, the changed head
+	// cannot inherit a pass without proof of a forward merge.
+	Commits *HeadCommits
 }
 
 func (PullRequestMerged) namedIssue() (string, bool) { return "", false }
@@ -1657,6 +1680,8 @@ type PullRequestClosed struct {
 	HeadSHA   string
 	UpdatedAt time.Time
 	ClosedAt  time.Time
+	// Commits classifies the moved head for a webhook or daemon read. Nil proves no forward merge.
+	Commits *HeadCommits
 }
 
 func (PullRequestClosed) namedIssue() (string, bool) { return "", false }
@@ -1889,7 +1914,9 @@ func (f ConflictConfirmDone) namedIssue() (string, bool) { return f.Issue, true 
 // records what GitHub shows, save two. A read of a link marked read with nothing recorded
 // (record.PullRequestLink.ClearedRead) records the pull request only where GitHub shows it open
 // too. A read of a pull request that GitHub merged or closed before the issue's run began records
-// nothing of it: MergedAt or ClosedAt says when, and where the fact carries neither, UpdatedAt,
+// nothing of it unless the record holds it open as the own pull request of a task standing at its
+// merge, whose merge or close is that task's whatever its date (workflow's earlierRunCause):
+// MergedAt or ClosedAt says when, and where the fact carries neither, UpdatedAt,
 // which no merge or close is later than, says it only where it is before the run began. The
 // workflow's handler applies it (workflow's pullRequestLinkRead): it records the linked pull
 // request, or holds the link refused, and moves no phase of its own. The outbox's executor of
@@ -1918,6 +1945,10 @@ type PullRequestLinkReadDone struct {
 	// StreamAt is the notification stream's position read just before the read of GitHub began,
 	// the point at which the read records its pull request (kept.go).
 	StreamAt StreamPoint
+	// Commits is the read of the commits a head the read found, other than the one the record
+	// holds, brought (HeadCommits), which the daemon's read made before the fact; nil where nothing
+	// read them. The synchronize, close or reopen the read applies carries it (linkReadOf).
+	Commits *HeadCommits
 }
 
 func (f PullRequestLinkReadDone) namedIssue() (string, bool) { return f.Issue, true }
@@ -2610,22 +2641,18 @@ func (f SignOff) StaleEntry(now record.StepEntry) *Refusal {
 	return staleEntry("SIGNOFF_STALE_ENTRY", "the sign-off", f.Issue, f.Entry, now, "Read the evidence of the run that stands before you sign it off. This sign-off changed nothing.")
 }
 
-// Request is the architect's move from accepting alone (Requester claim.RoleArchitect): a phase
-// worker's move is judged by its role (workflow's backwardRefusal).
+// Request is the architect's move from accepting alone (Requester claim.RoleArchitect), judged here
+// on its ownership of the issue alone: the workflow core fences its generation and the run of
+// accepting its route read (BACKWARD_STALE_GENERATION, BACKWARD_STALE_ENTRY), so the request names
+// no generation for requestRefusal to judge. A phase worker's move is judged by the core.
 func (f BackwardMove) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "request_backward_move"},
+	return Request{Issue: f.Issue, By: f.By, Owners: record.OwnerAbove, Operation: "request_backward_move"},
 		f.Requester == claim.RoleArchitect
 }
 
-func (f BackwardMove) StaleGeneration(now uint64) *Refusal {
-	return staleGeneration("BACKWARD_STALE_GENERATION", "the backward move", f.Issue, f.Generation, now, "Read the issue again before you move it back. This move changed nothing.")
-}
-
-func (f BackwardMove) ReadEntry() record.StepEntry { return f.Entry }
-
-func (f BackwardMove) StaleEntry(now record.StepEntry) *Refusal {
-	return staleEntry("BACKWARD_STALE_ENTRY", "the backward move", f.Issue, f.Entry, now, "Read the run that stands before you move it back. This move changed nothing.")
-}
+// StaleGeneration is never asked: the request names no generation (Request), and the workflow core
+// judges the move's own (Generation) in its words.
+func (f BackwardMove) StaleGeneration(uint64) *Refusal { return nil }
 
 // Request is the architect's retry_or_escalate; the operator's retry carries no claim (By "").
 func (f RetryOrEscalate) Request() (Request, bool) {
@@ -2761,6 +2788,12 @@ type ClaimFailed struct {
 	// newer look, and its zero look tells the workflow that, on an issue working its next change,
 	// the pending task, not the look the claim served, owns the failure.
 	PendingLook *supervise.CheckLook `json:",omitempty"`
+	// StartRow names the attempt that failed: the outbox start row the claim's launch ran for
+	// (supervise.Claim.LastStartRow), which a relaunch raises and every report of the same failure
+	// keeps, the boot's replay of it among them. The workflow core takes the failure once per attempt
+	// (workflow's workerLostKey); 0 for a claim no start row ran for, or a fact an older daemon
+	// recorded, each report of which is a failure of its own.
+	StartRow int64 `json:",omitzero"`
 }
 
 func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
@@ -2787,7 +2820,7 @@ func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 	}
 	return ClaimFailed{Issue: c.Issue, Role: c.Role, Claim: NamedClaim(c), Reason: c.Failure, PodEnd: c.PodEnd,
 		Death: c.LastDeathCause, StartFailure: c.LastStartFailure,
-		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook}
+		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook, StartRow: c.LastStartRow}
 }
 
 // NamedClaim is the claim a fact of c names beside its role (ClaimFailed.Claim, ClaimReady.Claim,
@@ -3358,11 +3391,12 @@ type Refusal struct {
 // PlanRefused is the 409 PLAN_REFUSED refusal of a plan the owner gave, with its reasons:
 // register_plan answers it for a plan that plan.FromBlocks cannot read, or that plan.Supported or
 // plan.Validate refuses, each naming the first plan.MostReasons causes of each kind and counting
-// the rest, and the workflow for a version that removes a running task or changes more of it than
-// its text (plan.RunningChange), one that moves the merge away from a running task
-// (MergeMovedFromRunningTask), or one with a task no step attests that is new or newly so
-// (plan.Unattested, plan.UnattestedSince). The message holds every reason given, in its order, so a
-// reader of the sentence alone reads every reason the list holds.
+// the rest, and the workflow for a version that removes a task with implementation work
+// (TaskWorkRemoved), removes a running task or changes more of it than its text
+// (plan.RunningChange), moves the merge away from a running task (MergeMovedFromRunningTask), or
+// holds a task no step attests that is new or newly so (plan.Unattested, plan.UnattestedSince).
+// The message holds every reason given, in its order, so a reader of the sentence alone reads
+// every reason the list holds.
 func PlanRefused(reasons []plan.Refusal) *Refusal {
 	texts := make([]string, len(reasons))
 	for i, reason := range reasons {
@@ -3391,6 +3425,17 @@ func MergeMovedFromRunningTask(task string, needers []string) plan.Refusal {
 func MergeMovedToPassedTask(task string) plan.Refusal {
 	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s passed its own steps as a task that does not merge, and this version makes it the task that merges, "+
 		"since no task needs it, so its work would never merge. Keep a task that needs it.", task)}
+}
+
+// TaskWorkRemoved is the reason a later version of the plan, or a run's first plan, is refused when
+// it removes task, which has implementation work (work, each piece the record holds, among them
+// what an earlier run of the issue left under the task's id and did not merge). Such work leaves a
+// plan only with the owner's recorded disposition of it, a cancellation with its reason and an
+// archival tag of its head or a transfer of the work, and this release takes none, so a removal
+// would keep nothing of what became of the work.
+func TaskWorkRemoved(task string, work []string) plan.Refusal {
+	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s has implementation work (%s), and removing implementation work needs a recorded disposition of it, "+
+		"which this release of Legion cannot take yet. Keep task %s in the plan.", task, strings.Join(work, ", "), task)}
 }
 
 // PlanVersionOld is the 409 PLAN_VERSION_OLD refusal of version given of issue's plan document,
