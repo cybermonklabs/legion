@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,14 +28,16 @@ const (
 	wtobV3OwnDocTopic     = "notifications.dispatch.document.ARC9DF59B6.own-3a5e97aa-md"
 )
 
-// wtobV3OwnSide is one build's removal: its events' actor and notify, their ids, the destinations
-// of its subscription.removed, the subjects it publishes that event on, its envelope's
-// source_session ("" for none), whether its publishes require the notification stream (WB-13), and
-// the issue_sessions rows its window changed. win is its window.
+// wtobV3OwnSide is one build's removal: its events' actor and notify, their payload's by where it
+// is not the actor ("" for the actor), their ids, the destinations of its subscription.removed, the
+// subjects it publishes that event on, its envelope's source_session ("" for none), whether its
+// publishes require the notification stream (WB-13), and the issue_sessions rows its window
+// changed. win is its window.
 type wtobV3OwnSide struct {
 	win      identifierTimeWindow
 	actor    string
 	notify   bool
+	by       string
 	ids      [2]int64
 	dests    []string
 	subjects []string
@@ -44,11 +47,12 @@ type wtobV3OwnSide struct {
 }
 
 // wtobV3OwnRemoval is a subscriber removal of the session on route pattern at path, sent with cred,
-// as each side recorded it; document is the removed document's id, "" on an issue route.
+// as each side recorded it; issue and project name the removal's issue, and document is the removed
+// document's id, "" on an issue route.
 type wtobV3OwnRemoval struct {
-	pattern, path, document, session string
-	cred                             identifierCredentialKind
-	w, b                             wtobV3OwnSide
+	pattern, path, issue, project, document, session string
+	cred                                             identifierCredentialKind
+	w, b                                             wtobV3OwnSide
 }
 
 // delta is one side's window: the removal's two events, its subscription.removed's publishes, and
@@ -56,17 +60,13 @@ type wtobV3OwnRemoval struct {
 // events are created 100 and 110 ms into the window.
 func (o wtobV3OwnRemoval) delta(side wtobV3OwnSide) *identifierRequestEffectDelta {
 	created := [2]string{side.win.Start.Add(100 * time.Millisecond).Format(time.RFC3339Nano), side.win.Start.Add(110 * time.Millisecond).Format(time.RFC3339Nano)}
-	topic, owners, project := "notifications.dispatch.issue."+wtobV3OwnIssue+".>", fmt.Sprintf(`"issue_key":%q,"artifact_id":null`, wtobV3OwnIssue), wtobV3OwnProject
+	topic, owners, project := "notifications.dispatch.issue."+o.issue+".>", fmt.Sprintf(`"issue_key":%q,"artifact_id":null`, o.issue), o.project
 	if o.document != "" {
 		topic, owners, project = wtobV3OwnDocTopic+".>", fmt.Sprintf(`"issue_key":null,"artifact_id":%q`, o.document), "ARC9DF59B6"
 	}
-	var actor map[string]any
-	if err := json.Unmarshal([]byte(side.actor), &actor); err != nil {
-		panic(err)
-	}
-	by, err := json.Marshal(actor)
-	if err != nil {
-		panic(err)
+	by := side.by
+	if by == "" {
+		by = side.actor
 	}
 	payload := func(pending bool) string {
 		extra := ""
@@ -108,7 +108,7 @@ func (o wtobV3OwnRemoval) delta(side wtobV3OwnSide) *identifierRequestEffectDelt
 	}
 	tables := map[string][]r4TableRow{"events": rows, "issue_sessions": append([]r4TableRow{}, side.sessions...)}
 	d := wtobFxDelta(side.win, tables, map[string][]map[string]any{"nats": notes}, map[string]int64{"nats_stream_head": int64(len(notes))})
-	d.Projects = map[string]string{wtobV3OwnIssue: wtobV3OwnProject}
+	d.Projects = map[string]string{o.issue: o.project}
 	return d
 }
 
@@ -130,23 +130,66 @@ func wtobV3OwnSessionRow(issue, session string, at time.Time) r4TableRow {
 // issue's key-only subject and the removed session's agent subject; B's 8 and 9, on the key-only and
 // the project-keyed subject, with source_session and B's issue_sessions row at its first event.
 func wtobV3RecordedOwnRemoval() wtobV3OwnRemoval {
-	keyOnly := contracts.LegacyDispatchIssueSubject(wtobV3OwnIssue, "subscription.removed")
-	project := contracts.DispatchIssueSubject(wtobV3OwnProject, wtobV3OwnIssue, "subscription.removed")
-	agent := "notifications.agent." + wtobV3OwnSession
+	return wtobV3IssueOwnRemoval("/api/v1/issues/{key}/subscribers/{session_id}", wtobV3OwnIssue, wtobV3OwnProject, wtobV3OwnSession, [2]int64{6, 7}, [2]int64{8, 9})
+}
+
+// wtobV3IssueOwnRemoval is a person token's removal of session's subscription to issue of project
+// on the issue route pattern, as census 21 recorded each such removal: W's events wIDs, published on
+// the issue's key-only subject and the removed session's agent subject; B's bIDs, on the key-only
+// and the project-keyed subject, with source_session and B's issue_sessions row at its first event.
+func wtobV3IssueOwnRemoval(pattern, issue, project, session string, wIDs, bIDs [2]int64) wtobV3OwnRemoval {
+	keyOnly := contracts.LegacyDispatchIssueSubject(issue, "subscription.removed")
+	projectKeyed := contracts.DispatchIssueSubject(project, issue, "subscription.removed")
+	agent := "notifications.agent." + session
 	return wtobV3OwnRemoval{
-		pattern: "/api/v1/issues/{key}/subscribers/{session_id}", path: "/api/v1/issues/" + wtobV3OwnIssue + "/subscribers/" + wtobV3OwnSession,
-		session: wtobV3OwnSession, cred: credPersonalPerson,
-		w: wtobV3OwnSide{win: wtobFxLWin, actor: wtobV3OwnPerson, notify: true, ids: [2]int64{6, 7}, dests: []string{keyOnly, agent}, subjects: []string{keyOnly, agent}},
-		b: wtobV3OwnSide{win: wtobFxRWin, actor: wtobV3OwnSessionActor, notify: false, ids: [2]int64{8, 9}, dests: []string{keyOnly, project}, subjects: []string{keyOnly, project},
-			source: wtobV3OwnSession, stream: true,
-			sessions: []r4TableRow{wtobV3OwnSessionRow(wtobV3OwnIssue, wtobV3OwnSession, wtobFxRWin.Start.Add(100*time.Millisecond))}},
+		pattern: pattern, path: strings.NewReplacer("{key}", issue, "{session_id}", session).Replace(pattern),
+		issue: issue, project: project, session: session, cred: credPersonalPerson,
+		w: wtobV3OwnSide{win: wtobFxLWin, actor: wtobV3OwnPerson, notify: true, ids: wIDs, dests: []string{keyOnly, agent}, subjects: []string{keyOnly, agent}},
+		b: wtobV3OwnSide{win: wtobFxRWin, actor: fmt.Sprintf(`{"kind":"session","id":%q,"owner":"ada@example.test"}`, session), notify: false, ids: bIDs,
+			dests: []string{keyOnly, projectKeyed}, subjects: []string{keyOnly, projectKeyed}, source: session, stream: true,
+			sessions: []r4TableRow{wtobV3OwnSessionRow(issue, session, wtobFxRWin.Start.Add(100*time.Millisecond))}},
 	}
 }
 
+// wtobV3RecordedKeyedOwnRemoval is the recorded keyed removal of
+// own-session-subscriber-controls/v2-issues/person-scope's ordinary-keyed step (private request
+// effects 11d8304cc0f8f50a): the issue removal's events and publishes, under a fresh key both
+// builds stored, W with no header and B with WB-4a's copied headers, WB-4c's Vary and the private
+// recipients header naming its subscription.removed; B's interests reads of that event's two owner
+// topic subjects; and each side's 204, Vary as its keyed layer sends it.
+func wtobV3RecordedKeyedOwnRemoval() identifierWToBCase {
+	const issue, project, session, key = "AR1574C85B-1", "AR1574C85B", "ar1os-2-person-scope-keyed", "ar1os-2-person-scope-2320-keyed"
+	o := wtobV3IssueOwnRemoval("/api/v2/issues/{key}/subscribers/{session_id}", issue, project, session, [2]int64{14, 15}, [2]int64{20, 21})
+	c := o.build()
+	c.CaseID = "own-session-subscriber-controls/v2-issues/person-scope/ordinary-keyed"
+	c.Request.IdempotencyKey = key
+	keyRow := func(headers map[string]any) r4TableRow {
+		return wtobFxRow("login=ada@example.test,idempotency_key="+key, "added", nil, map[string]any{"idempotency_key": key, "status": wtobFxNum(204), "headers": headers})
+	}
+	c.W.RequestEffects.Tables["request_keys"] = []r4TableRow{keyRow(map[string]any{})}
+	c.B.RequestEffects.Tables["request_keys"] = []r4TableRow{keyRow(map[string]any{
+		"Idempotency-Key": wtobTestLines(key), "Link": wtobTestLines(wtobLinkV2ServiceDesc), "Vary": wtobTestLines(wtobVaryMergedPrefer...),
+		"X-Content-Type-Options": wtobTestLines("nosniff"), wtobPrivateRecipients: wtobTestLines(`{"known":true,"items":[],"event_ids":[21]}`),
+	})}
+	c.W.RequestEffects.Probes["listener_requests"] = 0
+	c.B.RequestEffects.Calls["listener"] = []map[string]any{
+		wtobFxInterestCall(contracts.LegacyDispatchIssueSubject(issue, "subscription.removed")),
+		wtobFxInterestCall(contracts.DispatchIssueSubject(project, issue, "subscription.removed")),
+	}
+	c.B.RequestEffects.Probes["listener_requests"] = 2
+	header := func(vary []string) http.Header {
+		return http.Header{"Vary": vary, "Idempotency-Key": {key}, "Link": {wtobLinkV2ServiceDesc}, "X-Content-Type-Options": {"nosniff"}}
+	}
+	c.W.Header, c.B.Header = header(wtobVaryLines), header(wtobVaryMergedPrefer)
+	c.Fixture = identifierWToBFixture{Predicted: map[string]identifierWToBPrediction{"": wtobPredictEvents(wtobPredictedEventOf("subscription.removed"))}}
+	return c
+}
+
 // wtobV3TestWB12e holds WB-12e to the own-session removals of own-session-subscriber-controls'
-// person-scope steps as census 21 recorded them: the issue removal passes under WB-10a, WB-12d, WB-13
-// and WB-12e, as does the document removal, which publishes on the document's subject alone; the
-// same rules fail in B-to-H and without WB-12e; and each near miss fails by name.
+// person-scope steps as census 21 recorded them: the v1 and v2 issue removals pass under WB-10a,
+// WB-12d, WB-13 and WB-12e, as does the document removal, which publishes on the document's subject
+// alone, and the keyed v2 issue removal passes with WB-4a and WB-4c beside them; the same rules fail
+// in B-to-H and without WB-12e; and each near miss fails by name.
 func wtobV3TestWB12e(t *testing.T) {
 	builders := []wtobFxBuilder{wtobWB10aAnswer, wtobWB12dAnswer, wtobWB12eAnswer, wtobWB13Answer}
 	without := []wtobFxBuilder{wtobWB10aAnswer, wtobWB12dAnswer, wtobWB13Answer}
@@ -163,6 +206,17 @@ func wtobV3TestWB12e(t *testing.T) {
 	document.b.dests, document.b.subjects, document.b.sessions = []string{docSubject}, []string{docSubject}, nil
 	wtobFxExpect(t, "the recorded document removal", true, wtobFxEffects(compareWToB, document.build(), builders...))
 	wtobFxExpect(t, "the recorded document removal without WB-12e", false, wtobFxEffects(compareWToB, document.build(), without...))
+
+	ordinary := wtobV3IssueOwnRemoval("/api/v2/issues/{key}/subscribers/{session_id}", "AR1574C85B-1", "AR1574C85B", "ar1os-2-person-scope-ordinary", [2]int64{12, 13}, [2]int64{18, 19})
+	wtobFxExpect(t, "the recorded v2 issue removal", true, wtobFxEffects(compareWToB, ordinary.build(), builders...))
+	wtobFxExpect(t, "the recorded v2 issue removal without WB-12e", false, wtobFxEffects(compareWToB, ordinary.build(), without...))
+
+	keyed := wtobV3RecordedKeyedOwnRemoval()
+	keyedBuilders := append(slices.Clone(builders), wtobWB4aAnswer, wtobWB4cAnswer)
+	wtobFxExpect(t, "the recorded keyed removal", true, wtobFxAnswers(compareWToB, keyed, keyedBuilders...))
+	wtobFxExpect(t, "the recorded keyed removal in B-to-H", false, wtobFxAnswers(compareBToH, keyed, keyedBuilders...))
+	wtobV3ExpectNamed(t, "the recorded keyed removal without WB-12e", "table:events", wtobFxAnswers(compareWToB, keyed, append(slices.Clone(without), wtobWB4aAnswer, wtobWB4cAnswer)...))
+	wtobFxExpect(t, "the recorded keyed removal without WB-4c", false, wtobFxAnswers(compareWToB, keyed, append(slices.Clone(builders), wtobWB4aAnswer)...))
 
 	named := func(name string, edit func(o *wtobV3OwnRemoval)) {
 		t.Helper()
@@ -185,6 +239,10 @@ func wtobV3TestWB12e(t *testing.T) {
 	})
 	named("W's actor not the person", func(o *wtobV3OwnRemoval) { o.w.actor, o.w.notify = wtobV3OwnSessionActor, false })
 	named("B's notify true", func(o *wtobV3OwnRemoval) { o.b.notify = true })
+	named("B's payload.by another session", func(o *wtobV3OwnRemoval) {
+		o.b.by = `{"kind":"session","id":"ar1os-1-person-scope-other","owner":"ada@example.test"}`
+	})
+	named("W's payload.by the session", func(o *wtobV3OwnRemoval) { o.w.by = wtobV3OwnSessionActor })
 	named("a B copy on the agent subject", func(o *wtobV3OwnRemoval) {
 		o.b.subjects = append(slices.Clone(o.b.subjects), "notifications.agent."+o.session)
 	})
@@ -257,7 +315,34 @@ func wtobV3OwnRepeatRequest(cred identifierCredentialKind, session, key string) 
 	return r
 }
 
-const wtobV3OwnLink = `</api/v2/openapi>; rel="service-desc"`
+// wtobV3NamedFail is a near miss of an answer rule: a case its builder chooses the rule for, whose
+// comparison must fail with a difference that names named.
+type wtobV3NamedFail struct {
+	name, named string
+	c           identifierWToBCase
+}
+
+// wtobV3RunNamedFails runs each near miss of shape under build as wtobTestRunAnswers runs a failing
+// case, then holds its comparison to a difference that names the near miss's clause.
+func wtobV3RunNamedFails(t *testing.T, shape identifierWToBShape, build wtobTestBuilder, fails []wtobV3NamedFail) {
+	t.Helper()
+	cases := make([]wtobTestAnswerCase, len(fails))
+	for i, f := range fails {
+		cases[i] = wtobTestAnswerCase{f.name, f.c, shape, build, wtobTestFails}
+	}
+	wtobTestRunAnswers(t, cases)
+	for _, f := range fails {
+		c := f.c
+		if err := identifierWToBClassify(&c); err != nil {
+			t.Fatalf("%s: classify: %v", f.name, err)
+		}
+		var rules identifierWToBRules
+		if err := build(&c, &rules); err != nil {
+			t.Fatalf("%s: builder: %v", f.name, err)
+		}
+		wtobV3ExpectNamed(t, f.name, f.named, wtobTestCompare(c.W, c.B, rules, compareWToB))
+	}
+}
 
 // wtobV3TestWB12bRepeat holds the WB-12b amendment to the replay of
 // own-session-subscriber-controls/v2-issues/no-person-scope as census 21 recorded it (private
@@ -266,18 +351,15 @@ const wtobV3OwnLink = `</api/v2/openapi>; rel="service-desc"`
 func wtobV3TestWB12bRepeat(t *testing.T) {
 	const session, key = "ar1os-2-no-person-scope-keyed", "ar1os-2-no-person-scope-2184-keyed"
 	repeat := wtobV3OwnRepeatRequest(credSharedAgent, session, key)
-	w := wtobTestAnswer(0, 403, wtobScopeRefusalBytes, wtobTestHeaders("Vary", wtobVaryLines, "Www-Authenticate", []string{wtobTestScopeChallenge}, "Link", []string{wtobV3OwnLink}))
+	w := wtobTestAnswer(0, 403, wtobScopeRefusalBytes, wtobTestHeaders("Vary", wtobVaryLines, "Www-Authenticate", []string{wtobTestScopeChallenge}, "Link", []string{wtobLinkV2ServiceDesc}))
 	b := func(headers ...any) identifierObservedAnswer {
-		base := []any{"Vary", wtobVaryMergedPrefer, "Idempotency-Key", []string{key}, "Idempotency-Replayed", wtobReplayedLine, "Link", []string{wtobV3OwnLink}}
+		base := []any{"Vary", wtobVaryMergedPrefer, "Idempotency-Key", []string{key}, "Idempotency-Replayed", wtobReplayedLine, "Link", []string{wtobLinkV2ServiceDesc}}
 		return wtobTestAnswer(1, 204, "", wtobTestHeaders(append(base, headers...)...))
 	}
+	withBody := b()
+	withBody.Body = []byte("{}")
 	wtobTestRunAnswers(t, []wtobTestAnswerCase{
 		{"the-recorded-replay", wtobTestCase(repeat, w, b(), identifierWToBFixture{}), wtobShapeRefusedWriteRepeat, wtobWB12bAnswer, wtobTestPasses},
-		{"no-replay-mark-on-b", wtobTestCase(repeat, w, b("Idempotency-Replayed", nil), identifierWToBFixture{}), wtobShapeRefusedWriteRepeat, wtobWB12bAnswer, wtobTestFails},
-		{"another-key-on-b", wtobTestCase(repeat, w, b("Idempotency-Key", []string{"ar1os-2-other"}), identifierWToBFixture{}), wtobShapeRefusedWriteRepeat, wtobWB12bAnswer, wtobTestFails},
-		{"two-vary-lines-on-b", wtobTestCase(repeat, w, b("Vary", wtobVaryLines), identifierWToBFixture{}), wtobShapeRefusedWriteRepeat, wtobWB12bAnswer, wtobTestFails},
-		{"wb-4b's-vary-on-b", wtobTestCase(repeat, w, b("Vary", wtobVaryMerged), identifierWToBFixture{}), wtobShapeRefusedWriteRepeat, wtobWB12bAnswer, wtobTestFails},
-		{"the-challenge-on-b", wtobTestCase(repeat, w, b("Www-Authenticate", []string{wtobTestScopeChallenge}), identifierWToBFixture{}), wtobShapeRefusedWriteRepeat, wtobWB12bAnswer, wtobTestFails},
 		{"another-w-refusal-text", wtobTestCase(repeat, wtobTestAnswer(0, 403, `{"code":"OAUTH_SCOPE_REQUIRED","error":"refused"}`+"\n", wtobTestHeaders("Vary", wtobVaryLines, "Www-Authenticate", []string{wtobTestScopeChallenge})), b(), identifierWToBFixture{}),
 			wtobShapeNone, wtobWB12bAnswer, wtobTestNoRule},
 		{"b's-stored-refusal-replayed", wtobTestCase(repeat, w, wtobTestAnswer(1, 404, `{"code":"SUBSCRIBER_NOT_FOUND","error":"`+wtobNotSubscribedText+`"}`+"\n",
@@ -289,6 +371,14 @@ func wtobV3TestWB12bRepeat(t *testing.T) {
 		{"a-repeat-of-wb-11a's-rename", wtobTestCase(wtobTestKeyed(http.MethodPatch, "/api/v2/artifacts/{id}", "/api/v2/artifacts/d-1", key).with(func(r *wtobTestRequest) {
 			r.body, r.cred, r.replay, r.origin = `{"actor":{"id":"ses-a","kind":"session"},"name":"N"}`, credSharedAgent, wtobReplayBCreated, wtobReplayBCreated
 		}), w, b(), identifierWToBFixture{}), wtobShapeGap, wtobWB12bAnswer, wtobTestNoRule},
+	})
+	wtobV3RunNamedFails(t, wtobShapeRefusedWriteRepeat, wtobWB12bAnswer, []wtobV3NamedFail{
+		{"no-replay-mark-on-b", "compat rule WB-12b header:Idempotency-Replayed", wtobTestCase(repeat, w, b("Idempotency-Replayed", nil), identifierWToBFixture{})},
+		{"another-key-on-b", "compat rule WB-12b header:Idempotency-Key", wtobTestCase(repeat, w, b("Idempotency-Key", []string{"ar1os-2-other"}), identifierWToBFixture{})},
+		{"two-vary-lines-on-b", "compat rule WB-12b header:Vary", wtobTestCase(repeat, w, b("Vary", wtobVaryLines), identifierWToBFixture{})},
+		{"wb-4b's-vary-on-b", "compat rule WB-12b header:Vary", wtobTestCase(repeat, w, b("Vary", wtobVaryMerged), identifierWToBFixture{})},
+		{"the-challenge-on-b", "compat rule WB-12b header:Www-Authenticate", wtobTestCase(repeat, w, b("Www-Authenticate", []string{wtobTestScopeChallenge}), identifierWToBFixture{})},
+		{"a-body-on-b", "compat rule WB-12b wire check failed: WB-12b requires B's 204 to be empty", wtobTestCase(repeat, w, withBody, identifierWToBFixture{})},
 	})
 	wtobV3ExpectNoEffects(t, wtobTestCase(repeat, w, b(), identifierWToBFixture{}), wtobTestBuilders(wtobWB12bAnswer, wtobWB11bAnswer))
 	if res := wtobTestCompare(w, b(), identifierWToBRules{}, compareWToB); res.Equal {
@@ -325,10 +415,37 @@ func wtobV3ExpectNoEffects(t *testing.T, c identifierWToBCase, build wtobTestBui
 	}))
 }
 
+// wtobWB4cReplayRoutes are the keyed write routes of both builds whose row answers 204 (Shape
+// Status 204 in api/route_api_*.go at B and W), each as method, pattern and the path a case below
+// sends: every /api/v2 DELETE row so declared that /api/v2's rules bind, and every such POST, which
+// is a test hook here; keyedMethod keys both (api/request_keys.go:365-376 and
+// api/decode_v2.go:295-297 at B, api/request_keys.go:349-360 at W), so B replays a B-created 204 of
+// each through replayStoredAnswer and deliverWriteAnswer. The daemon setting's row
+// (route_api_v2_projects_{key}_legion_daemon+delete.go) is of the INFRA-979 tree, which takes no key,
+// /api/v1 keys no DELETE or PUT, and the GitHub age hook is B's alone.
+var wtobWB4cReplayRoutes = [][3]string{
+	{http.MethodDelete, "/api/v2/artifacts/{id}", "/api/v2/artifacts/d-1"},
+	{http.MethodDelete, "/api/v2/artifacts/{id}/subscribers/{session_id}", "/api/v2/artifacts/d-1/subscribers/ses-a"},
+	{http.MethodDelete, "/api/v2/asks/{id}/followers/{session_id}", "/api/v2/asks/a-1/followers/ses-f"},
+	{http.MethodDelete, "/api/v2/credential-grants/{id}", "/api/v2/credential-grants/g-1"},
+	{http.MethodDelete, "/api/v2/issues/{key}/subscribers/{session_id}", "/api/v2/issues/K-1/subscribers/ses-a"},
+	{http.MethodDelete, "/api/v2/machine-logins/{id}", "/api/v2/machine-logins/m-1"},
+	{http.MethodDelete, "/api/v2/me/agent-tokens/{id}", "/api/v2/me/agent-tokens/t-1"},
+	{http.MethodDelete, "/api/v2/priorities/{id}", "/api/v2/priorities/p-1"},
+	{http.MethodDelete, "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}", "/api/v2/projects/P/architecture-sources/acme/r"},
+	{http.MethodDelete, "/api/v2/session-groups/{id}", "/api/v2/session-groups/g-1"},
+	{http.MethodPost, "/api/v1/artifacts/{id}/_test/emptied-task", "/api/v1/artifacts/d-1/_test/emptied-task"},
+	{http.MethodPost, "/api/v1/artifacts/{id}/_test/hold-persistence", "/api/v1/artifacts/d-1/_test/hold-persistence"},
+	{http.MethodPost, "/api/v1/artifacts/{id}/_test/newer-content", "/api/v1/artifacts/d-1/_test/newer-content"},
+	{http.MethodPost, "/api/v1/artifacts/{id}/_test/outside-schema", "/api/v1/artifacts/d-1/_test/outside-schema"},
+}
+
 // wtobV3TestWB4cReplay holds the WB-4c amendment to the replay of
 // own-session-subscriber-controls/v2-issues/person-scope as census 21 recorded it (private answers
 // d4d67152b46e3cbe): both builds replay their own keyed 204, and only Vary differs, W's two lines and
-// B's one merged with Prefer. Neither window holds an effect.
+// B's one merged with Prefer. Neither window holds an effect. The same replay passes on every route
+// of wtobWB4cReplayRoutes, the ask follower's among them, and a Vary on either side other than the
+// stated two fails, named.
 func wtobV3TestWB4cReplay(t *testing.T) {
 	const session, key = "ar1os-2-person-scope-keyed", "ar1os-2-person-scope-2320-keyed"
 	repeat := wtobV3OwnRepeatRequest(credPersonalPerson, session, key)
@@ -337,18 +454,12 @@ func wtobV3TestWB4cReplay(t *testing.T) {
 		if side == 1 {
 			vary = wtobVaryMergedPrefer
 		}
-		base := []any{"Vary", vary, "Idempotency-Key", []string{key}, "Idempotency-Replayed", wtobReplayedLine, "Link", []string{wtobV3OwnLink}}
+		base := []any{"Vary", vary, "Idempotency-Key", []string{key}, "Idempotency-Replayed", wtobReplayedLine, "Link", []string{wtobLinkV2ServiceDesc}}
 		return wtobTestAnswer(side, 204, "", wtobTestHeaders(append(base, headers...)...))
 	}
 	w, b := answer(0), answer(1)
-	wtobTestRunAnswers(t, []wtobTestAnswerCase{
+	cases := []wtobTestAnswerCase{
 		{"the-recorded-replay", wtobTestCase(repeat, w, b, identifierWToBFixture{}), wtobShapeEmptyOrArray, wtobWB4cAnswer, wtobTestPasses},
-		{"wb-4b's-vary-on-b", wtobTestCase(repeat, w, answer(1, "Vary", wtobVaryMerged), identifierWToBFixture{}), wtobShapeEmptyOrArray, wtobWB4cAnswer, wtobTestFails},
-		{"two-vary-lines-on-b", wtobTestCase(repeat, w, answer(1, "Vary", wtobVaryLines), identifierWToBFixture{}), wtobShapeEmptyOrArray, wtobWB4cAnswer, wtobTestFails},
-		{"prefer-on-a-line-of-its-own", wtobTestCase(repeat, w, answer(1, "Vary", []string{"Accept-Encoding", "Dispatch-Trees", "Prefer"}), identifierWToBFixture{}), wtobShapeEmptyOrArray, wtobWB4cAnswer, wtobTestFails},
-		{"no-replay-mark-on-b", wtobTestCase(repeat, w, answer(1, "Idempotency-Replayed", nil), identifierWToBFixture{}), wtobShapeEmptyOrArray, wtobWB4cAnswer, wtobTestFails},
-		{"no-replay-mark-on-w", wtobTestCase(repeat, answer(0, "Idempotency-Replayed", nil), b, identifierWToBFixture{}), wtobShapeEmptyOrArray, wtobWB4cAnswer, wtobTestFails},
-		{"a-content-type-on-b", wtobTestCase(repeat, w, answer(1, "Content-Type", []string{"application/json"}), identifierWToBFixture{}), wtobShapeEmptyOrArray, wtobWB4cAnswer, wtobTestFails},
 		{"the-replay-with-the-preference", wtobTestCase(repeat.with(func(r *wtobTestRequest) { r.prefer = true }), w,
 			wtobTestAnswer(1, 200, `{"value":null,"write_recipients":`+wtobTestKnownEmpty+`}`+"\n", wtobTestHeaders("Vary", wtobVaryMergedPrefer, "Idempotency-Replayed", wtobReplayedLine)),
 			identifierWToBFixture{}), wtobShapeEmptyOrArray, wtobWB4cAnswer, wtobTestNoRule},
@@ -356,6 +467,34 @@ func wtobV3TestWB4cReplay(t *testing.T) {
 			r.replay, r.origin = wtobReplayBCreated, wtobReplayBCreated
 		}), wtobTestAnswer(0, 200, "[]\n", wtobTestHeaders("Vary", wtobVaryLines, "Idempotency-Replayed", wtobReplayedLine)),
 			wtobTestAnswer(1, 200, "[]\n", wtobTestHeaders("Vary", wtobVaryMergedPrefer, "Idempotency-Replayed", wtobReplayedLine)), identifierWToBFixture{}), wtobShapeEmptyOrArray, wtobWB4cAnswer, wtobTestNoRule},
+	}
+	for _, route := range wtobWB4cReplayRoutes {
+		r := wtobTestKeyed(route[0], route[1], route[2], key)
+		r.cred, r.replay, r.origin = credPersonalPerson, wtobReplayBCreated, wtobReplayBCreated
+		name := strings.Trim(strings.NewReplacer("/", "-", "{", "", "}", "").Replace(route[1]), "-")
+		cases = append(cases, wtobTestAnswerCase{"the-replay-of-" + strings.ToLower(route[0]) + "-" + name, wtobTestCase(r, w, b, identifierWToBFixture{}), wtobShapeEmptyOrArray, wtobWB4cAnswer, wtobTestPasses})
+	}
+	wtobTestRunAnswers(t, cases)
+	vary := func(name string, side int, lines []string) wtobV3NamedFail {
+		l, r := w, b
+		if side == 0 {
+			l = answer(0, "Vary", lines)
+		} else {
+			r = answer(1, "Vary", lines)
+		}
+		return wtobV3NamedFail{name, "compat rule WB-4c header:Vary", wtobTestCase(repeat, l, r, identifierWToBFixture{})}
+	}
+	wtobV3RunNamedFails(t, wtobShapeEmptyOrArray, wtobWB4cAnswer, []wtobV3NamedFail{
+		vary("wb-4b's-vary-on-b", 1, wtobVaryMerged),
+		vary("two-vary-lines-on-b", 1, wtobVaryLines),
+		vary("prefer-on-a-line-of-its-own", 1, []string{"Accept-Encoding", "Dispatch-Trees", "Prefer"}),
+		vary("another-member-in-b's-line", 1, []string{"Accept-Encoding, Dispatch-Trees, Prefer, Origin"}),
+		vary("no-vary-on-b", 1, nil),
+		vary("w's-vary-on-one-line", 0, wtobVaryMerged),
+		vary("prefer-in-w's-vary", 0, []string{"Accept-Encoding", "Dispatch-Trees", "Prefer"}),
+		{"no-replay-mark-on-b", "compat rule WB-4c header:Idempotency-Replayed", wtobTestCase(repeat, w, answer(1, "Idempotency-Replayed", nil), identifierWToBFixture{})},
+		{"no-replay-mark-on-w", "compat rule WB-4c header:Idempotency-Replayed", wtobTestCase(repeat, answer(0, "Idempotency-Replayed", nil), b, identifierWToBFixture{})},
+		{"a-content-type-on-b", "compat rule WB-4c header:Content-Type", wtobTestCase(repeat, w, answer(1, "Content-Type", []string{"application/json"}), identifierWToBFixture{})},
 	})
 	wtobV3ExpectNoEffects(t, wtobTestCase(repeat, w, b, identifierWToBFixture{}), wtobWB4cAnswer)
 	if res := wtobTestCompare(w, b, identifierWToBRules{}, compareWToB); res.Equal {
