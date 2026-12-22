@@ -586,7 +586,7 @@ type issueChecksV2Query struct {
 // (R3).
 type checkV2 struct {
 	displaymodel.CheckBlock
-	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches,not_yet_due"`
+	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches"`
 }
 
 // issueChecksV2 is GET /api/v2/issues/{key}/checks's answer: the envelope of checks, the issue and
