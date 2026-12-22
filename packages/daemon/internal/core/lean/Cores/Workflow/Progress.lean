@@ -304,6 +304,46 @@ def OneMerge (s : State) : Prop :=
   (∀ t ∈ s.tasks, ∀ u ∈ s.tasks, merges t = true → merges u = true → t.id = u.id) ∧
     ∀ t ∈ s.tasks, ∀ u ∈ s.tasks, merges u = true → u.id ∉ t.needs
 
+/-- The tasks of the plan that no task of it needs, in the plan's order: its sinks (`plan.Sinks`,
+`packages/daemon/internal/plan/plan.go`; the loader's `record.StoredPlan.Sinks`). -/
+def sinks (s : State) : List Task :=
+  s.tasks.filter fun u => s.tasks.all fun t => !t.needs.contains u.id
+
+/-- The issue's merge is still ahead: a task of it runs at a place of its line that is no merge. The record then puts the
+issue at that place's phase or an earlier one, since merging is the last phase of today's order and the issue stands at
+the first phase a task runs at (`issuePhaseOfTasks`, `packages/daemon/internal/workflow/line.go`; a task the record
+holds waiting loads running at place 0, `corerun/workflowcore/line.go`, and is left out), never at merging, verifying or
+done, so `record.ChangeUnmerged` (`packages/daemon/internal/record/record_holds.go`) holds of it, and no task of a plan
+of several sinks takes its merge (`record.MergingTaskOf`: one sink at its merge, every other done). -/
+def MergeAhead (s : State) : Prop := ∃ t ∈ s.tasks, t.state = TaskRunning ∧ t.«at» ≠ 0 ∧ phaseAt t ≠ Merging
+
+instance (s : State) : Decidable (MergeAhead s) :=
+  inferInstanceAs (Decidable (∃ t ∈ s.tasks, t.state = TaskRunning ∧ t.«at» ≠ 0 ∧ phaseAt t ≠ Merging))
+
+/-- The loader's contract on the plan's sinks (README, "The input's contracts"): a plan the loader gives, for any event but
+the delivery of an owe, of an issue whose merge is still ahead has one sink. It rests on three things, none a count of
+stored rows. Intake refuses a plan of more than one (`plan.Supported`, `plan/validate.go:831`), and every writer of a
+plan stores exactly a version intake took, or the one task of the default steps, so no writer of this release stores a
+plan of two or more tasks with every stored needs array empty. Rows of that shape make each of their tasks a sink: the
+load refuses such a plan of an issue whose change has not merged and no one sink of which takes its merge
+(`record.SinksHold`, `record.NeedsUnrecorded`, `corerun/workflowcore/load.go`; the boot, the first step and a
+re-admission's carry hold it too, `workflow/plan_sinks.go`), whose Go test is `TestTheLoaderRefusesAPlanOfTwoSinks`
+(`corerun/workflowcore/merge_contract_test.go`). A plan whose needs are recorded loads, whatever its sinks
+(`TestTheLoaderLoadsAPlanWhoseNeedsAreRecorded`), so for it the contract rests on intake and the writers, not on the load:
+rows of such a plan with several sinks, written past the writers, would load. The loader gives a plan of several sinks
+otherwise only of an issue in verifying or at done, or
+one whose one sink at its merge takes the merge with every other sink done (LEGION, 2026-12-20), where no task runs at a
+place that is no merge, so the contract asks one sink only where the merge is ahead. The one exception is the delivery of
+an owe (`EventDelivered`): the load gives it the state of a held issue, plan and all, since it closes the owe its effect
+id names and steps no work of the issue, and a refused delivery would leave the owe open with nothing to close it
+(`TestTheHoldOfAPlanOfTwoSinksLetsADeliveredOweThrough`, `corerun/workflowcore/merge_contract_test.go`). A premise built on
+this contract is of the state an event other than a delivery is stepped from. Its controls are
+`oneSink_refutes_two_sinks`, `oneSink_one_sink` and `oneSink_two_sinks_at_merge` (`ProgressStated.lean`). -/
+def OneSink (s : State) : Prop := MergeAhead s → (sinks s).length = 1
+
+instance (s : State) : Decidable (OneSink s) :=
+  inferInstanceAs (Decidable (MergeAhead s → (sinks s).length = 1))
+
 /-- An owed start and an open run of the same task, role and positive entry are of the same place and of the issue's
 generation: the run end withdraws the owes of a run it ends by task, role and entry (`endOverRuns`,
 `Step.lean:808-809`), so an owe beside an over run of its entry would be withdrawn with it. The record's owes are kept

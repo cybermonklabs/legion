@@ -129,6 +129,7 @@ import Cores.Workflow.Faults.AttestNamesOnly
 import Cores.Workflow.CaseRules
 import Cores.Workflow.PullRequestRules
 import Cores.Workflow.Faults.PullRequestIgnored
+import Cores.Workflow.Faults.PullRequestOwnRow
 import Cores.Workflow.Faults.LateReviewAnyTask
 import Cores.Workflow.GateRules
 import Cores.Workflow.ReportRuleSettle
@@ -194,6 +195,7 @@ import Cores.Workflow.Faults.MergeFinishSettle
 import Cores.Workflow.Faults.MergeFinishRead
 import Cores.Workflow.Faults.MergeFinishOldSplit
 import Cores.Workflow.Faults.EmptyPassJoin
+import Cores.Workflow.LoadedPlan
 import Cores.Workflow.SettleFixpoint
 import Cores.Workflow.Witnesses.SettleAgain
 import Cores.Workflow.Faults.FinishOwed

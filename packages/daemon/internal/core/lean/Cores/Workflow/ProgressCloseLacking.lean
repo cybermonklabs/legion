@@ -727,8 +727,7 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
     (j : Nat) (hj : j < Z.s.tasks.length) :
     ((Z.s.tasks.getD j default).state = TaskPassed →
         ¬ SettleAttest.FinishReady Z.s (Z.s.tasks.getD j default)) ∧
-      ((SettleAttest.RejoinsIdle Z.s (Z.s.tasks.getD j default) ∨
-          SettleAttest.RejoinsWaiting Z.s (Z.s.tasks.getD j default)) →
+      (SettleAttest.Rejoins Z.s (Z.s.tasks.getD j default) →
         (stepAt (Z.s.tasks.getD j default) (firstAttesting (Z.s.tasks.getD j default))).2 = false ∨
           aTaskVerifies (SettleAttest.settleAt Z j).s.tasks = true ∧
             verifyingHeld (Z.s.tasks.getD j default) = Z.s.tasks.getD j default) ∧
@@ -740,8 +739,7 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
     rw [hfix]
   -- no task the rule rejoins at its first attesting place; while a task verifies, its hold is already recorded
   have noRej : ∀ k, k < Z.s.tasks.length →
-      (SettleAttest.RejoinsIdle Z.s (Z.s.tasks.getD k default) ∨
-        SettleAttest.RejoinsWaiting Z.s (Z.s.tasks.getD k default)) →
+      SettleAttest.Rejoins Z.s (Z.s.tasks.getD k default) →
       (stepAt (Z.s.tasks.getD k default) (firstAttesting (Z.s.tasks.getD k default))).2 = false ∨
         aTaskVerifies (SettleAttest.settleAt Z k).s.tasks = true ∧
           verifyingHeld (Z.s.tasks.getD k default) = Z.s.tasks.getD k default := by
@@ -813,8 +811,7 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
         obtain ⟨hs1, -, hs3⟩ := hS
         have hXk : (SettleAttest.settleAt Z k).s.tasks.getD k default = Z.s.tasks.getD k default := by
           rw [ih (by omega), SettleAttest.finishAttested_tasks, hfin]
-        by_cases hr : SettleAttest.RejoinsIdle Z.s (Z.s.tasks.getD k default) ∨
-            SettleAttest.RejoinsWaiting Z.s (Z.s.tasks.getD k default)
+        by_cases hr : SettleAttest.Rejoins Z.s (Z.s.tasks.getD k default)
         · rcases noRej k (by omega) hr with hno | ⟨hv, hvh⟩
           · exact (hs1 hr).2 hno
           · cases hok : (stepAt (Z.s.tasks.getD k default) (firstAttesting (Z.s.tasks.getD k default))).2
@@ -856,7 +853,7 @@ theorem returnLacking_grows (st : Stepping) : ProgressEntry.Grows st (returnLack
       · rw [← returnInput_moved]
         exact ProgressEntry.grows_returnInput _ _ _ _ _
     · split
-      · exact ProgressEntry.grows_rejoinAttester _ _
+      · exact ProgressEntry.grows_rejoinAttester _ _ _
       · exact ProgressEntry.Grows.refl _
 
 theorem step_settle_effects (s : State) («at» : Core.Time) :

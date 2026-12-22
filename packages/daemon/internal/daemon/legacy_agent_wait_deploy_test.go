@@ -22,15 +22,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// taskBranchReadMigration is the stamp of 20261221120320_task_branch_read, which adds the plan_tasks
+// taskBranchReadMigration is the stamp of 20261222010620_task_branch_read, which adds the plan_tasks
 // columns of a task's branch heads that the record's read of a plan names.
-const taskBranchReadMigration = 20261221120320
+const taskBranchReadMigration = 20261222010620
 
 // storeBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
 // conversion of legacy waits left it: every embedded migration stamped below
 // legacyAgentWaitsMigration, applied as the store applies one (the SQL and its schema_version row in
 // one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. It also
-// applies 20261221120320_task_branch_read out of stamp order, as the store's own fixtures apply a
+// applies 20261222010620_task_branch_read out of stamp order, as the store's own fixtures apply a
 // migration a reader of this release names: it only adds the two plan_tasks columns of a task's
 // branch heads, with their defaults, which the record's read of a plan names. Its Migrate is the
 // deploy of this release: it applies what the binary embeds at or above that stamp, and a release

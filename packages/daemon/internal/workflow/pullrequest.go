@@ -542,7 +542,7 @@ func (e *Engine) ownPullRequestReady(ctx context.Context, tx pgx.Tx, s TaskScope
 	if err != nil {
 		return err
 	}
-	return e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey(kind, pr, at), s.taskID.String(), pr, own, tells, at)
+	return pastTheSinksHold(e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey(kind, pr, at), s.taskID.String(), pr, own, tells, at))
 }
 
 // ownOf says whether pr is the own pull request of s's task as a fact of pr reads it where the task
@@ -1056,9 +1056,6 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // reviewer has completed no other fact settles the round. An approval of a head other than the
 // one the merge names ends no round: once its reviewer has completed, the round is stuck on other
 // code (stuckApprovedOtherCode), and the architect is told once.
-//
-// The merge of a row its issue left on another repository is written to that row alone
-// (writeLeftRow): merged, with the merge commit and merged_at, and nothing more.
 func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMerged) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
@@ -1069,7 +1066,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 			if left.State == record.PullRequestMerged {
 				return false
 			}
-			left.State, left.MergeSHA, left.MergedAt = record.PullRequestMerged, fact.MergeSHA, fact.MergedAt
+			markMerged(left, fact)
 			return true
 		})
 		if err != nil || left {
@@ -1090,7 +1087,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 		pr.Pushes = nil
 	}
-	pr.State, pr.MergeSHA, pr.MergedAt = record.PullRequestMerged, fact.MergeSHA, fact.MergedAt
+	markMerged(pr, fact)
 	if fact.Base != "" {
 		pr.Base = fact.Base
 	}
@@ -1199,6 +1196,18 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
 	}
+	// The task's own pull request merged while its issue is held for its plan's tasks that no task
+	// needs, the task at its merge (record.SinksHold): the merge is that task's alone, and the issue
+	// stays held for the version its architect registers (takeHeldTaskMerge). The merged branch
+	// still ends the stacked-check wait of another issue whose own pull request merged into it, as
+	// every other path of this handler ends with (openStackedChecks): that wait is no part of this
+	// issue's hold, and nothing else opens it.
+	if _, held := record.SinksHold(*issue, s.plan); held && s.walk.Place.Kind == record.PlaceMerge {
+		if err := e.takeHeldTaskMerge(ctx, tx, s, *pr); err != nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
+	}
 	// The issue's merge is the pull request of its task that merges (Walk.Merges: the task of a run
 	// with no plan rows, the one task of a plan of one, and the one task no task needs), which the
 	// scope reads (pullRequestScope). This handler writes the issue's merge snapshot only for the
@@ -1256,6 +1265,13 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 		}
 	}
 	return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
+}
+
+// markMerged is the only write that makes a record merged. It discards the record's conflict
+// evidence because a completed merge has nothing left to block or confirm.
+func markMerged(pr *record.PullRequest, fact intake.PullRequestMerged) {
+	pr.State, pr.MergeSHA, pr.MergedAt = record.PullRequestMerged, fact.MergeSHA, fact.MergedAt
+	pr.ConflictingHead, pr.ConflictRead = "", nil
 }
 
 // closeOtherTaskPullRequests queues the close of each other open pull request of merged's issue
@@ -1880,15 +1896,10 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	if err != nil {
 		return nil, err
 	}
-	// Choose the row from the whole issue entering verifying with no hold, as storeEnteredWait
-	// reads it after the move's write. In merging it is still accepted (record.Accepted), which
-	// hides an admitted descendant (record.HeldUnderAccepted) that must count on entry into verifying.
-	// Read from this entry's time, so no read made before the merge counts (D4). The same reading
-	// says whether the run merged anything: a finish with nothing merged moves on nothing_merged,
-	// never on a merge (mergeTrigger), as the table's move does (transition).
-	entering := s.issue
-	entering.Phase, entering.Hold = phase.Verifying, nil
-	chosen, err := e.closeWaitFrom(ctx, tx, entering, now)
+	// The close wait read from this entry's time also says whether the run merged anything: a finish
+	// with nothing merged moves on nothing_merged, never on a merge (mergeTrigger), as the table's
+	// move does (transition).
+	chosen, err := e.closeWaitFrom(ctx, tx, s.issue, now)
 	if err != nil {
 		return nil, err
 	}

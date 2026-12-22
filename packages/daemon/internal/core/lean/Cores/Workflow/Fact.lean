@@ -121,10 +121,15 @@ def RunOver (s : State) (r : OpenRun) : Prop :=
 
 /-- GitHub's state, as the engine writes it into the record: the own pull request, the linked ones, the review
 decisions of the rows and each task's own pull request. A pull request that merged stays merged, and where it merged
-(into main or into another issue's branch) stays. Every other field of a row and a task is unchanged. -/
+(into main or into another issue's branch) stays. The write that makes the own pull request merged leaves no conflict of
+its head with its base on it, neither the confirmed one (`conflictingHead`) nor a first read waiting for its second
+(`conflictRead`): a merged pull request merges nothing more (`workflow/pullrequest.go`, `markMerged`). Every other
+field of a row and a task is unchanged. -/
 def GitHubWrite (s : State) (pr : PullRequest) (rows : List Row) (tasks : List Task) : Prop :=
-  (s.pullRequest.state = PullRequestMerged →
-    pr.state = PullRequestMerged ∧ pr.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase) ∧
+  ((s.pullRequest.state = PullRequestMerged →
+      pr.state = PullRequestMerged ∧ pr.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase) ∧
+    (s.pullRequest.state ≠ PullRequestMerged → pr.state = PullRequestMerged →
+      pr.conflictingHead = "" ∧ pr.conflictRead = "")) ∧
   rows.length = s.rows.length ∧
     (∀ k, k < rows.length → rows.getD k default = { s.rows.getD k default with decision := (rows.getD k default).decision }) ∧
   tasks.length = s.tasks.length ∧

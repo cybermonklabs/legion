@@ -132,7 +132,7 @@ func (st *stepping) returnLacking() {
 		if place := lastImplementation(u); returnsLacking(s0, t) && place != 0 {
 			st.returnInput(ii, place, lackingWhy(s0, t, u), Handoff{})
 		} else if rejoinsUnread(s0, t) {
-			st.rejoinAttester(ii)
+			st.rejoinAttester(ii, false)
 		}
 	}
 }

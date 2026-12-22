@@ -3,12 +3,12 @@ import Cores.Acceptance.Settle.Common
 /-!
 # A settle that moves a task the rule leaves waiting is no settle
 
-doc.go:652: only "each task whose join is ready (each input it joins passed at a recorded head) is settled";
-doc.go:659-660: a task waiting at reviewing moves "only on an approval of its pull request's head". At `e6eeae09`
+doc.go "To settle the attestations": only "each task whose join is ready (each input it joins passed at a recorded head)
+is settled", and a task waiting at reviewing moves "only on an approval of its pull request's head". At `e6eeae09`
 `AttestRule` stated nothing about a task its clauses did not name, and the frame let a task that waited for attestation
 become anything once an `end_step` named it, so `notReadyOut` and `reviewOut` met `settle_moves` and `settle_passes`.
-The pass is now the chain of its tasks' steps (`SettleAttest.SettleStep`), in which a task that neither rejoins nor moves
-on by the rule is left (`chain_left`).
+The pass is now the chain of its tasks' steps (`SettleAttest.SettleStep`), in which a task that neither rejoins nor
+moves on by the rule is left (`chain_left`).
 
 `notReadyCase`: `x` waits for attestation and needs `z`, which still runs, so `x`'s join is not ready and the copy
 leaves it waiting. `reviewCase`: `r` waits for attestation at reviewing on a completed review approving head `old`,
@@ -72,8 +72,7 @@ theorem notReadyOut_is_not_a_settle :
     ¬ AttestationsSettled notReadyCase notReadyOut ∧ ¬ SettleMovesFor (patched notReadyCase notReadyOut) := by
   have hlen : (finishedTasks notReadyCase.s).length = 2 := by decide +kernel
   have hL2 : ∀ k, k < 2 →
-      ¬ (RejoinsIdle notReadyCase.s (notReadyCase.s.tasks.getD k default) ∨
-        RejoinsWaiting notReadyCase.s (notReadyCase.s.tasks.getD k default)) ∧
+      ¬ Rejoins notReadyCase.s (notReadyCase.s.tasks.getD k default) ∧
       ¬ SettleAttest.MovesOn notReadyCase.s (notReadyCase.s.tasks.getD k default) := by decide +kernel
   have hne : notReadyOut.s.tasks ≠ finishedTasks notReadyCase.s := by decide +kernel
   have key : ∀ A : Stepping, A = notReadyOut → (notReadyCase.s.attests = true → notReadyCase.s.lingers = false →
@@ -94,8 +93,7 @@ theorem reviewOut_is_not_a_settle :
     ¬ AttestationsSettled reviewCase reviewOut ∧ ¬ SettleMovesFor (patched reviewCase reviewOut) := by
   have hlen : (finishedTasks reviewCase.s).length = 1 := by decide +kernel
   have hL1 : ∀ k, k < 1 →
-      ¬ (RejoinsIdle reviewCase.s (reviewCase.s.tasks.getD k default) ∨
-        RejoinsWaiting reviewCase.s (reviewCase.s.tasks.getD k default)) ∧
+      ¬ Rejoins reviewCase.s (reviewCase.s.tasks.getD k default) ∧
       ¬ SettleAttest.MovesOn reviewCase.s (reviewCase.s.tasks.getD k default) := by decide +kernel
   have hne : reviewOut.s.tasks ≠ finishedTasks reviewCase.s := by decide +kernel
   have key : ∀ A : Stepping, A = reviewOut → (reviewCase.s.attests = true → reviewCase.s.lingers = false →

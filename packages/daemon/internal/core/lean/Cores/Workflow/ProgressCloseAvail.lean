@@ -406,7 +406,8 @@ theorem Fields.waitVerifying {st : Stepping} {ti : Nat} (h : Fields a st) : Fiel
   fields_unfold [Workflow.waitVerifying]
   repeat' fields_step
 
-theorem Fields.rejoinAttester {st : Stepping} {ti : Nat} (h : Fields a st) : Fields a (rejoinAttester st ti) := by
+theorem Fields.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Fields a st) :
+    Fields a (rejoinAttester st ti c) := by
   fields_unfold [Workflow.rejoinAttester]
   repeat' fields_step
 

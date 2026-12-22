@@ -551,6 +551,7 @@ def RejoinRecordsHold (rj : Stepping → Nat → Stepping) : Prop :=
 /-- The copy's rejoin holds such a task while a task verifies, its wait recorded. -/
 theorem rejoinAttester_records : RejoinRecordsHold rejoinAttester := by
   intro x n hn hv hi hok
+  show (rejoinAttester x n).s.tasks.getD n default = _
   rw [rejoin_verifying x n hi hok hv]
   exact waitVerifying_getD_self x n hn
 

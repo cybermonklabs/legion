@@ -27,9 +27,9 @@ import (
 // A release that ships no such migration has none at or above it.
 const legacyWaitConversionStamp = 20261218200127
 
-// taskBranchReadStamp is the stamp of 20261221120320_task_branch_read, which adds the plan_tasks
+// taskBranchReadStamp is the stamp of 20261222010620_task_branch_read, which adds the plan_tasks
 // columns of a task's branch heads that the record's read of a plan names.
-const taskBranchReadStamp = 20261221120320
+const taskBranchReadStamp = 20261222010620
 
 // missingHeldStarts names each task of s, the state the workflow core's loader gave for key, that
 // runs and waits for its agent with no held start of its own: a waiter of that task at s's
@@ -79,7 +79,7 @@ func waitingTasks(s coreworkflow.State) []string {
 // conversion of legacy waits left it: every embedded migration stamped below
 // legacyWaitConversionStamp, applied as the store applies one (the SQL and its schema_version row in
 // one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. It also
-// applies 20261221120320_task_branch_read out of stamp order, as the store's own fixtures apply a
+// applies 20261222010620_task_branch_read out of stamp order, as the store's own fixtures apply a
 // migration a reader of this release names: it only adds the two plan_tasks columns of a task's
 // branch heads, with their defaults, which the record's read of a plan names. It answers
 // a pool for the fixtures, with migratedPool's legacy-mode runs, and the store whose Migrate is the

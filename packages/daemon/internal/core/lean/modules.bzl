@@ -556,6 +556,7 @@ MODULES = {
         "Cores.Workflow.Faults.OweLeavesPlace",
         "Cores.Workflow.Faults.PassedHoldEnd",
         "Cores.Workflow.Faults.PullRequestIgnored",
+        "Cores.Workflow.Faults.PullRequestOwnRow",
         "Cores.Workflow.Faults.QueueReversed",
         "Cores.Workflow.Faults.ReadAnswersUncompared",
         "Cores.Workflow.Faults.ReadDigestStale",
@@ -603,6 +604,7 @@ MODULES = {
         "Cores.Workflow.LegacyWaits",
         "Cores.Workflow.LegacyWaitsTable",
         "Cores.Workflow.Link",
+        "Cores.Workflow.LoadedPlan",
         "Cores.Workflow.Main9982Rules",
         "Cores.Workflow.MergeDoneStep",
         "Cores.Workflow.MergeDoneWalk",
@@ -858,6 +860,9 @@ MODULES = {
     "Cores.Workflow.Faults.FinishOwed": [
         "Cores.Workflow.Witnesses.SettleAgain",
     ],
+    "Cores.Workflow.Faults.FirstJoinStalls": [
+        "Cores.Workflow.FirstJoinRules",
+    ],
     "Cores.Workflow.Faults.FirstStartRejoin": [
         "Cores.Workflow.Step",
     ],
@@ -1045,6 +1050,12 @@ MODULES = {
     "Cores.Workflow.Faults.PullRequestIgnored": [
         "Cores.Workflow.PullRequestRules",
     ],
+    "Cores.Workflow.Faults.PullRequestOwnRow": [
+        "Cores.Workflow.HeldCompletion",
+        "Cores.Workflow.ProgressEvents",
+        "Cores.Workflow.ProgressStalls",
+        "Cores.Workflow.PullRequestRules",
+    ],
     "Cores.Workflow.Faults.QueueReversed": [
         "Cores.Workflow.C5Points",
         "Cores.Workflow.C5Starts",
@@ -1179,6 +1190,9 @@ MODULES = {
     "Cores.Workflow.Faults.WorkPointCloses": [
         "Cores.Workflow.C5",
     ],
+    "Cores.Workflow.FirstJoinRules": [
+        "Cores.Workflow.SettleAttest",
+    ],
     "Cores.Workflow.GateRules": [
         "Cores.Workflow.Step",
     ],
@@ -1220,6 +1234,9 @@ MODULES = {
         "Cores.Workflow.Fact",
         "Cores.Workflow.Faults.Compare",
         "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.LoadedPlan": [
+        "Cores.Workflow.Types",
     ],
     "Cores.Workflow.Main9982Rules": [
         "Cores.Workflow.ProofsReturn",
@@ -1513,6 +1530,7 @@ MODULES = {
     ],
     "Cores.Workflow.PullRequestRules": [
         "Cores.Workflow.CaseRules",
+        "Cores.Workflow.LoadedPlan",
     ],
     "Cores.Workflow.RejoinMono": [
         "Cores.Workflow.SettleAttest",
@@ -1901,6 +1919,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.DropsTasks",
             "Cores.Workflow.Faults.EmptyPassJoin",
             "Cores.Workflow.Faults.FinishDoneUnpassed",
+            "Cores.Workflow.Faults.FirstJoinStalls",
             "Cores.Workflow.Faults.FirstStartRejoin",
             "Cores.Workflow.Faults.HandOffOpensRun",
             "Cores.Workflow.Faults.HeldReleaseEarly",
@@ -1926,6 +1945,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",
             "Cores.Workflow.Faults.StartWhileBusy",
+            "Cores.Workflow.FirstJoinRules",
             "Cores.Workflow.HeldRelease",
             "Cores.Workflow.MergeDoneStep",
             "Cores.Workflow.MergedNeverBackStep",
