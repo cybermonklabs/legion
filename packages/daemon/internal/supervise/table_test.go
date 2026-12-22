@@ -436,6 +436,8 @@ func fenced(ev Event, c Claim) Event {
 		return RequestCompact{Claim: c.Token}
 	case CompactEnded:
 		return CompactEnded{Claim: c.Token, Generation: c.Generation, Compacted: true}
+	case ProjectReleaseCleared:
+		return ProjectReleaseCleared{Claim: c.Token}
 	}
 	panic("unhandled sample")
 }

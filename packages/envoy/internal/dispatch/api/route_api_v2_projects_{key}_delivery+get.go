@@ -9,7 +9,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/delivery", Auth: authAny, Versions: onlyV2,
-		Read: readNoHistory,
+		Sight: sightPath,
+		Read:  readNoHistory,
 		Description: "A project's Delivery numbers over [from, to) (RFC3339; default the last 7 days, at most 84), each as the " +
 			"telemetry store's views compute it, which Dispatch serves as it reads it and computes none of: lead_times, the " +
 			"pull requests credited to the project's issues that merged in the window, opened to merged, a row for each merge " +
