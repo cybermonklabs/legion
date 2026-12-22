@@ -205,8 +205,11 @@ func TestAMergeEntryBeforeTheLastEndsItsTaskAndNotTheIssue(t *testing.T) {
 // A merge that lands while the tree lingers, of the own pull request of a member's task at its merge
 // (writeTake in a lingering tree, where no transition runs), ends that task alone
 // before the last: a done, b where it stood, the member standing where b puts it, its status
-// unwritten. The last task's merge, and that of a plan's one task, stand the member in verifying,
-// its status testing, once.
+// unwritten, and its close never read. The last task's merge, and that of a plan's one task, stand
+// the member in verifying, its status testing, once, and read its close only once it stands there
+// (closeReadProbe, as TestTheCloseIsReadOnlyOnceTheLastTakeStandsInVerifying reads a tree that
+// runs). The faults this catches: a lingering take that ends the member at an early merge, and one
+// that reads the close before it applies the core's choice, even for an early take.
 func TestALingeringMembersMergeBeforeTheLastEndsItsTaskAndNotTheIssue(t *testing.T) {
 	t.Parallel()
 	for _, sibling := range s5Siblings() {
@@ -220,6 +223,8 @@ func TestALingeringMembersMergeBeforeTheLastEndsItsTaskAndNotTheIssue(t *testing
 			s5Merges(t, pool, child, s5TaskA(record.TaskRunning, s5AtMergePlace), sibling)
 			engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
 				Clock: func() time.Time { return mergeCloseNow }}, nil, testCore)
+			probe := &closeReadProbe{Store: engine.store, issue: child.Key}
+			engine.store = probe
 			status, mark := storedIssue(t, pool, child.Key).Status, lastOutboxID(t, pool)
 			// GitHub's merge carries no time here: the tree's run started at stepClock, after this rig's clock.
 			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "github", "s5-merged-a",
@@ -228,9 +233,10 @@ func TestALingeringMembersMergeBeforeTheLastEndsItsTaskAndNotTheIssue(t *testing
 			}
 			if sibling.early {
 				s5EndsOnlyItsTask(t, pool, child, status, mark, phase.Implementing, "a's merge in the lingering tree")
-				return
+			} else {
+				s5VerifiesOnce(t, pool, child, mark, "a's merge in the lingering tree")
 			}
-			s5VerifiesOnce(t, pool, child, mark, "a's merge in the lingering tree")
+			s5ReadsTheCloseOnlyInVerifying(t, probe, child.Key, sibling.early)
 		})
 	}
 }
