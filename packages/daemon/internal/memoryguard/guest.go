@@ -1084,7 +1084,8 @@ func (g *Guest) sizeAll(t *Table) (ps []scannedProcess, unread int) {
 			unread++
 			continue
 		}
-		ps = append(ps, scannedProcess{key: procKey{pid: pid, start: p.StartTime}, class: classes[pid], size: size, executable: processName(p)})
+		ps = append(ps, scannedProcess{key: procKey{pid: pid, start: p.StartTime}, class: classes[pid], size: size, executable: processName(p),
+			cpuTicks: p.cpuTicks, cpuRead: p.cpuRead})
 	}
 	unread += t.unlistedUnread()
 	rankScanned(ps)

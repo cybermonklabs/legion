@@ -120,14 +120,18 @@ import (
 // instead and counts in none (wantScan). Its last three fields are JSON (encoding/json, compact, no
 // HTML character escaped): no_role, the `{"count":…,"bytes":…}` of every process of no role the
 // scan read; roles, an object from each role to the same over every process of that role the scan
-// read, named or not; processes, an array of `{"pid":…,"role":…,"size":…,"executable":…}`, the
-// scan's largest process first whatever its size, then each other of processesFloor or more, the
-// largest first and of equal sizes the lower pid first, processesMost in all at most. role is the
-// classifier's, JSON null for no role and never in roles, so a role named `none`, a valid role name,
-// and no role never share a total; the present lines keep their own `none` (roleName). executable
-// is processName's, at most shimwire.MemoryKillExecutableBytes, so it takes at most twice that in
-// the array and 64 of them keep the line under 40,000 bytes. The list is the line's last field, and
-// a reader parses each of those three fields as one JSON value, the list running to the line's end,
+// read, named or not; processes, an array of `{"pid":…,"role":…,"size":…,"cpu_ms":…,"executable":…}`,
+// the scan's largest process first whatever its size, then each other of processesFloor or more,
+// the largest first and of equal sizes the lower pid first, processesMost in all at most. role is
+// the classifier's, JSON null for no role and never in roles, so a role named `none`, a valid role
+// name, and no role never share a total; the present lines keep their own `none` (roleName).
+// cpu_ms is the process's CPU time in milliseconds since it started, user and system over all its
+// threads, from the stat the scan listed it by (Process.cpuTicks), and JSON null where that stat's
+// utime or stime did not parse, never 0. executable is processName's, at most
+// shimwire.MemoryKillExecutableBytes, so it takes at most twice that in the array, and 64 entries
+// of such names, each with a pid of 7 digits, the role `implementer` and a size and a CPU time of
+// 13 digits, keep the line under 40,000 bytes. The list is the line's last field, and a reader
+// parses each of those three fields as one JSON value, the list running to the line's end,
 // so a name's quotes, backslashes, commas and spaces, which processName leaves as they are, read
 // back as they are. An hourLine's processesLine is the last processesLine before it with its window
 // and trigger hour, whose first process is the hourLine's largest; where no hour scan of that hour
@@ -221,12 +225,14 @@ const (
 )
 
 // processEntry is one process of the processesLine's list as its JSON gives it: Role nil for a
-// process of no role, which the JSON writes null.
+// process of no role, and CPUMilliseconds nil for a process whose stat gave no CPU time, each of
+// which the JSON writes null.
 type processEntry struct {
-	PID        int     `json:"pid"`
-	Role       *string `json:"role"`
-	Size       uint64  `json:"size"`
-	Executable string  `json:"executable"`
+	PID             int     `json:"pid"`
+	Role            *string `json:"role"`
+	Size            uint64  `json:"size"`
+	CPUMilliseconds *uint64 `json:"cpu_ms"`
+	Executable      string  `json:"executable"`
 }
 
 // roleTotal is how many processes of a role, or of no role, a processesLine counts, and the sum of
@@ -260,6 +266,10 @@ func processesFieldsOf(ps []scannedProcess) processesFields {
 		list[i] = processEntry{PID: p.key.pid, Size: p.size, Executable: p.executable}
 		if p.class.Role != "" {
 			list[i].Role = &p.class.Role
+		}
+		if p.cpuRead {
+			ms := p.cpuTicks * uint64(clockTick/time.Millisecond)
+			list[i].CPUMilliseconds = &ms
 		}
 	}
 	var noRole roleTotal

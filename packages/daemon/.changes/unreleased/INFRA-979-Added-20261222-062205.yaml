@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+    Each process that a `launcher: memory guard: processes` line or a
+    `launcher: guest memory: processes` line names now carries `cpu_ms`, its CPU time in
+    milliseconds since it started, user and system over all its threads: the `utime` plus the
+    `stime` of the `/proc/<pid>/stat` the scan already reads to list the process, in clock ticks of
+    10 ms. It is JSON `null` where either field does not read as a number, never 0. Two lines'
+    `cpu_ms` of one process give its CPU use between them, beside the memory the same entry gives.
+    An entry is `{"pid":…,"role":…,"size":…,"cpu_ms":…,"executable":…}`, and 64 entries of the
+    longest names still keep the line under 40,000 bytes.
+time: 2026-12-22T06:22:05Z
+custom:
+    Issue: INFRA-979
