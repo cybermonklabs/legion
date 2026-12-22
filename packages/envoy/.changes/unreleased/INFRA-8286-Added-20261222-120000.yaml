@@ -1,0 +1,28 @@
+kind: Added
+body: |-
+  The listener, Dispatch and the webhook intake receiver write one structured line on standard
+  error for each event the traffic measurement counts: `envoy.delivery` for each delivery outcome
+  to a session or a role, `envoy.durable_ack` for each acknowledgement, nak, term and give-up on a
+  service durable, `envoy.webhook`, `envoy.deregistration`, `envoy.session_start`,
+  `envoy.session_end`, `envoy.role_send` and `envoy.jetstream_api_error`. Each line is one JSON
+  object in Cloud Logging's form and carries the process's stamp: `program`, `replica`,
+  `lifetime_id`, `lifetime_start` and `line`, the next number of a sequence every line of the
+  process takes. Every 60 seconds each program writes an `envoy.mark` line with the last number it
+  issued, and the listener's mark also names the roles it holds, so a lost line shows as a gap.
+  At production's rates the lines are about 6 to 7 million a day, about $4 a day in Cloud Logging;
+  Envoy's log handler has no level setting, so a deployment that does not want them drops them with
+  an exclusion filter on their event names. `docs/architecture.md`, "Event lines", lists each line,
+  its keys and where each program writes it.
+  The listener writes census records (message `envoy census record`) for the count of accepted
+  registrations whose client instance id is empty: one for each registration its route's handler
+  answers, which names the number of topics and whether it carries a resume point, one at each
+  relay socket's open and end, a process record every 60 seconds and a stopping record at a
+  graceful shutdown. Each record carries its own record sequence and the lifetime id and start of
+  the process's lines. They add no metric series.
+  `docs/queries/` holds the measurement's DuckDB query files over these lines and records, and
+  `schemas.md` the form of the reads they join. The tests run them with the DuckDB command-line
+  release 2.0.1, which `.github/ci-tools.yaml` pins by sha256 for each CI platform as a Bazel
+  input; a test without it fails.
+time: 2026-12-22T12:00:00Z
+custom:
+    Issue: INFRA-8286

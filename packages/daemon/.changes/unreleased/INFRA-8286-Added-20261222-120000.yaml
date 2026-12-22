@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  The daemon writes one structured line on standard error for each answer it sends on its
+  `legion-go-<project>-*` durables (`envoy.durable_ack`: `ack`, `nak`, and `give_up` for a give-up,
+  which writes no term line), and for each JetStream API error answer it handles
+  (`envoy.jetstream_api_error`, with the API family, the error code and the function that handled
+  it). Each line is one JSON object in Cloud Logging's form with the process's stamp: the program
+  `daemon`, its project as the replica, the lifetime id and start, and `line`, the next number of a
+  sequence every line takes. Every 60 seconds the daemon writes an `envoy.mark` line with the last
+  number it issued, so a lost line shows as a gap. Envoy's `docs/architecture.md`, "Event lines",
+  lists each line and its keys, and `docs/queries/` holds the measurement's query files that read
+  them.
+time: 2026-12-22T12:00:00Z
+custom:
+    Issue: INFRA-8286
