@@ -16,9 +16,9 @@ import (
 
 // stackedCarryRead runs a stacked carry read (record.StackedCarryRead): the merge of an issue's
 // task that merges into its default branch queued it for a done issue whose production check
-// waits on a branch of another task of that issue (workflow's readStackedCarry), and its fact
-// opens that check or tells the architect the merge is not shown to hold the change
-// (intake.StackedCarryReadDone, workflow's stackedCarryRead).
+// waits on a branch of another task of that issue (workflow's readStackedCarry). Where the issue
+// and its wait still stand as queued, its fact opens that check or tells the architect the merge
+// is not shown to hold the change (intake.StackedCarryReadDone, workflow's stackedCarryRead).
 //
 // Each attempt first reads the row's issue, and finishes the row without reading GitHub where the
 // record holds no such issue or one whose stacked waits can open no check

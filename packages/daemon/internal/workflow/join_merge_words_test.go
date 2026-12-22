@@ -107,8 +107,8 @@ func TestAnOwnJoinMergeNoticeNamesTheJoinALaterMergeStrandedTheChangeOn(t *testi
 		if !strings.Contains(notice, "`"+other+"`") || !strings.Contains(notice, "acme/widgets#46") {
 			t.Errorf("the notice of #44's merge into its own join, checks %t = %q, want it to name %s and acme/widgets#46, where the change stays", checks, notice, other)
 		}
-		if !strings.Contains(notice, joinMergeWords) {
-			t.Errorf("the notice of #44's merge into its own join, checks %t = %q, want it to end with joinMergeWords", checks, notice)
+		if !strings.Contains(notice, "do not end the issue") {
+			t.Errorf("the notice of #44's merge into its own join, checks %t = %q, want it to say not to end the issue", checks, notice)
 		}
 	}
 }

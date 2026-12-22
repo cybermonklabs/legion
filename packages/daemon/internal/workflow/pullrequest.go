@@ -1724,15 +1724,14 @@ func (e *Engine) readStackedCarry(ctx context.Context, tx pgx.Tx, issue record.I
 }
 
 // waitingMergeCommit is the merge commit at which the change wait waits for stands on wait.Base, and,
-// where it answers none, why. It is the merge commit of the waiting change's own merge into base
-// where the record holds that merge: the merged pull request of wait.Issue on wait.Branch whose base
-// is base. Otherwise, for a wait a hop through another issue's branch brought to base
-// (stackedMergePath), it is that of the newest merge into base the record holds at or before the
-// wait's time, which holds the change: unless that time holds two or more merges with distinct
-// merge commits, or one with none, since Legion cannot tell which commit holds it. Both read
-// record.Store.StackedMergesOnBase, under the repository's configured rename too. A merge whose
-// commit is not recorded answers none, never an older merge's commit, which need not hold the
-// change.
+// where it answers none, why. It is the merge commit of the waiting change's own merge into base,
+// the merged pull request of wait.Issue on wait.Branch whose base is base and whose merge time is
+// the wait's. Otherwise, for a wait a hop brought to base (stackedMergePath), back onto it too, it
+// is that of the newest merge into base the record holds at or before the wait's time, which holds
+// the change. Either answers none where the merges it reads hold distinct merge commits, or one
+// with none recorded, since Legion cannot tell which commit holds the change; an older merge's
+// commit need not hold it. Both read record.Store.StackedMergesOnBase, under the repository's
+// configured rename too.
 func (e *Engine) waitingMergeCommit(ctx context.Context, tx pgx.Tx, repo string, wait record.StackedCheckWait) (string, string, error) {
 	base := wait.Base
 	repos := []string{repo}
@@ -1747,14 +1746,21 @@ func (e *Engine) waitingMergeCommit(ctx context.Context, tx pgx.Tx, repo string,
 		}
 		merges = append(merges, on...)
 	}
+	var own []record.PullRequest
 	for _, merge := range merges {
-		if merge.Issue != wait.Issue || merge.Branch != wait.Branch {
-			continue
+		if merge.Issue == wait.Issue && merge.Branch == wait.Branch && merge.MergedAt.Equal(wait.After) {
+			own = append(own, merge)
 		}
-		if merge.MergeSHA == "" {
-			return "", fmt.Sprintf("the record holds no merge commit of %s's merge into `%s`, so there is nothing to compare", prName(merge.Repo, merge.Number), base), nil
+	}
+	if len(own) > 0 {
+		commit := own[0].MergeSHA
+		for _, merge := range own {
+			if merge.MergeSHA == "" || merge.MergeSHA != commit {
+				return "", fmt.Sprintf("the record holds no one merge commit of %s's merge into `%s` at %s, so there is nothing to compare",
+					wait.Issue, base, wait.After.UTC().Format(time.RFC3339)), nil
+			}
 		}
-		return merge.MergeSHA, "", nil
+		return commit, "", nil
 	}
 	var newest time.Time
 	var commits []string
