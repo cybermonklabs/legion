@@ -975,7 +975,7 @@ func stepHead(t Task, step LineStep, row Row) string {
 }
 
 // acceptedHead is the head the owner's sign-off of t names: from the row of the step the acceptance
-// accepts (the step before it, the engine's acceptedRoleOn), else the head of t's own pull request,
+// accepts (the step before it on t's line, by place), else the head of t's own pull request,
 // as main's engine head rule read it before this core took the sign-off (c2d56297
 // engine_transition.go:136-162); at an acceptance that is t's first step, the pull request's head
 // alone (signoff-joined-head, cybermonklabs/legion#11136, main 17b4f5a1). The acceptance's own row,

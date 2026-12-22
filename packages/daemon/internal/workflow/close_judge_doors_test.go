@@ -351,6 +351,7 @@ var closeDoorSites = map[string]string{
 	"admit.putNewRoot: OwnState: record.IssueAdmitted":          "n: admit a new root",
 	"admit.readmit: OwnState = record.IssueAdmitted":            "n: admit a later generation",
 	"admit.promoteHolds: OwnState = record.IssueAdmitted":       "n: resume a root that awaited a person",
+	"workflowcore.Load: OwnState: string(issue.OwnState)":       "n: the core's load copies the record's own state into its State; it writes no issue",
 }
 
 // The writes that can stand an issue in done are the listed ones, each classified: a new write, or

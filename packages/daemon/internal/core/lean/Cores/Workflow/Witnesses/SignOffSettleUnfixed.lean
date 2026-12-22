@@ -69,7 +69,8 @@ def oldSettleAttestationOf (settled : State) (t : Task) (st : Stepping) : Steppi
   let (ended, worked) := moveEnding st.s t step.phase row entry
   return acceptedMove step.phase t st.effects.length
     (moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-                    verdict := row.verdict, summary := row.summary, body := row.report } ended worked)
+                    verdict := row.verdict, summary := row.summary, body := row.report,
+                    record := row.record } ended worked)
 
 /-- The old pass's loop, and the ids of the tasks it moved (the copy's `signOffWalk` at 10fe4e16). -/
 def oldWalk (st : Stepping) : Stepping × List String := Id.run do

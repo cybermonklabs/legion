@@ -192,8 +192,14 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
       (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
       !joinedCurrent settled.tasks t && t.«at» != 0 then
     return .yield (rejoinAttester st ti)
+  if ready && t.state == TaskRunning && staleListedJoin settled t then
+    return .yield (rejoinAttester st ti)
   let (step, ok) := stepAt t t.«at»
   if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
+    return .yield st
+  if retriesListedInput settled t step.role then
+    if (completionInputs settled t t.«at»).2 then
+      return .yield (rejoinAttester st ti)
     return .yield st
   let row := rowAt st.s.rows t.id t.«at» step.role
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
@@ -210,10 +216,11 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   let (word, writer) := handoffOf step.phase
   let word := if writer != row.role then "" else word
   let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
-  let (ended, worked) := endingOf st.s t step.phase row entry
-  return .yield (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
-                                head := row.commit, verdict := row.verdict, summary := row.summary,
-                                body := row.report, record := row.record } ended worked)
+  let (ended, worked) := moveEnding st.s t step.phase row entry
+  return .yield (acceptedMove step.phase t st.effects.length
+    (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
+                    head := row.commit, verdict := row.verdict, summary := row.summary,
+                    body := row.report, record := row.record } ended worked))
 
 /-- The stepping one pass of the loop leaves. -/
 def settleStep (settled : State) (t : Task) (st : Stepping) : Stepping :=

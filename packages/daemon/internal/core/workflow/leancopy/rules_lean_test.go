@@ -3985,6 +3985,13 @@ func TestLean_LackingOnce_returnLacking_again(t *testing.T) {
 	lackingOnce.Check(t, "Workflow.LackingOnce.returnLacking_again")
 }
 
+var progressStallsReadmit = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressStalls",
+	"Workflow.Progress.Stalls.readmit_needs_noMergeWaits")
+
+func TestLean_Progress_Stalls_readmit_needs_noMergeWaits(t *testing.T) {
+	progressStallsReadmit.Check(t, "Workflow.Progress.Stalls.readmit_needs_noMergeWaits")
+}
+
 var versionRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.VersionRules",
 	"Workflow.VersionRules.identical_writes_nothing",
 	"Workflow.VersionRules.out_of_workflow_starts_nothing",
