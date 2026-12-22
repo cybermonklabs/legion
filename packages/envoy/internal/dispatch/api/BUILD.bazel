@@ -525,10 +525,11 @@ go_test_part(
         anchored(ACCESS_PLAN),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    deadline = 900,
+    deadline = 300,
     shared = True,
-    size = "large",
+    size = "medium",
     tags = _API_PART_TAGS,
+    timeout = "moderate",
 )
 
 # The dispatch command's test (DISPATCH_CLI) on api_test's race binary (shared) and Postgres: the
@@ -622,17 +623,9 @@ go_test_part(
     tags = ["resources:memory:4000"],
 )
 
-# The package's plain binary, compiled and linked once: this part runs it with three tests the
-# race build cannot run (shared_inner), and each plain part below runs it with its own (shared).
-# The three, at full size and on the service's Postgres, all in //go:build !race files: the read
-# route's 1 MB bound, a ratio of the judging thread's CPU time and of the process's heap allocation
-# (spec_form_bound_plain_test.go); the edits route's answer to an edit past the decode cap of
-# 1 << 20 items (edit_decode_cap_plain_test.go); and the test of what the fill of the fields
-# priority_members stores costs an append (priority_members_append_cost_test.go, which skips
-# unless DISPATCH_APPEND_COST is 1, APPEND_COST). The two tests of the priorities read across that
-# fill run in api_pg_stat_test, and the two that read raceEnabled in api_norace_counted_test. After
-# its tests pass, the database-skip count over this run's log, as api_test's: a test that skipped
-# for a missing database fails it.
+# The package's plain binary is compiled once (shared_inner). This part runs the plain tests of
+# the form-work and edit-decode bounds, the optional append measurement, and the claim model's
+# SQL comparison. The database-skip check fails if any required test cannot reach PostgreSQL.
 # keep
 go_test_part(
     name = "api_norace_test",
@@ -641,13 +634,16 @@ go_test_part(
         "-test.run",
         anchored(APPEND_COST + [
             "TestAnEditPastTheDecodeCapAnswersOverHTTP",
+            "TestTheClaimModelsRulesAreTheSQLsRules",
             "TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork",
         ]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
-    deadline = 480,
+    deadline = 300,
     shared_inner = True,
+    size = "medium",
     tags = _API_PART_TAGS,
+    timeout = "moderate",
 )
 
 # The issue-list CPU and buffer bounds, their planted faults, and the writer-lock check run
@@ -665,13 +661,14 @@ go_test_part(
             "TestTheListsBufferBoundFailsEachPlantedRead",
         ]),
     ],
-    deadline = 600,
+    deadline = 300,
     shared = True,
-    size = "large",
+    size = "medium",
     tags = [
         "cpu:16",
         "exclusive-if-local",
     ],
+    timeout = "moderate",
 )
 
 # The transaction ID window tests also require a private process and Postgres. Keep their
@@ -684,17 +681,18 @@ go_test_part(
         "-test.run",
         "^TestXidWindow.*$$",
     ],
-    deadline = 600,
+    deadline = 300,
     env = dict(
         _API_ENV,
         DISPATCH_XID_REQUIRE_GAP_JUDGMENT = "1",
     ),
     shared = True,
-    size = "large",
+    size = "medium",
     tags = [
         "cpu:16",
         "exclusive-if-local",
     ],
+    timeout = "moderate",
 )
 
 # The tests over the corpus of production's counts (seedPrioritiesReadCorpus,
@@ -726,7 +724,7 @@ go_test_part(
         ]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
-    deadline = 480,
+    deadline = 300,
     env = dict(
         _API_ENV,
         DISPATCH_TEST_DATABASE_URL_FROM = "DISPATCH_PG_STAT_DATABASE_URL",
@@ -734,8 +732,9 @@ go_test_part(
     env_inherit = ["DISPATCH_BENCH_TIMING"],
     services = ["postgres_pg_stat"],
     shared = True,
-    size = "large",
+    size = "medium",
     tags = _API_PART_TAGS,
+    timeout = "moderate",
 )
 
 # The walks use the prebuilt counted binary and read no checkout files at run time: the store's
@@ -779,28 +778,28 @@ go_coverage_test_binary(
     coverpkg = COUNTED_WALK_PACKAGES,
 )
 
-# The mention sender's claim model and its SQL rules, in //go:build !race files, alone on a runner,
-# on the plain binary (shared).
+# The claim model explores in-process and needs no PostgreSQL server. The SQL comparison runs
+# in api_norace_test on its already migrated database.
 # keep
 go_test_part(
     name = "api_claim_model_test",
     of = "api_norace_test",
     args = [
         "-test.run",
-        anchored([
-            "TestTheClaimModelsRulesAreTheSQLsRules",
-            "TestTheMentionSenderClaimModel",
-        ]),
+        anchored(["TestTheMentionSenderClaimModel"]),
         "-test.v",
     ],
-    deadline = 2400,
+    deadline = 300,
+    services = [],
     shared = True,
-    size = "large",
+    size = "medium",
     tags = [
         "cpu:16",
         "exclusive-if-local",
+        "no-test-services",
         "x86_64",
     ],
+    timeout = "moderate",
 )
 
 # The text guards on the plain binary (shared), in //go:build !race files: they read the module's
