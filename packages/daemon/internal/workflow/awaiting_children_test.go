@@ -735,7 +735,8 @@ func TestABackwardMoveAndASignOffOfAWaitingParentAreRefused(t *testing.T) {
 	pool := migratedPool(t)
 	cwSeedWaiting(t, pool, cwParent, phase.Reviewing)
 	seedMirrorChild(t, pool, cwChild, "in_progress", cwParent)
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	apply := applyFacts(t, pool, engine)
 	back := fmt.Sprintf(cwBackAsTesting, phase.Reviewing)
 	architects := "Act on the children: release one that should run, or move one out from under " + cwParent + " to an issue outside its tree or to no parent. " +
 		otherProjectChild + " " + record.StatusNotTakenYet + " " + record.EndChildRule
@@ -753,7 +754,13 @@ func TestABackwardMoveAndASignOffOfAWaitingParentAreRefused(t *testing.T) {
 		{name: "the sign-off", fact: intake.SignOff{Issue: cwParent, By: claim.Token(treeRoleToken(t, cwParent, claim.RoleArchitect))}, act: "sign_off", ending: architects},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			message := refusedWith(t, apply(tc.name, tc.fact), waitingOnChildren, cwChild+" (in_progress)")
+			var result intake.Result
+			checkRestingScope(t, pool, intake.ScopeOf(tc.fact), []bool{true}, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				result, err = engine.Apply(engine.OpenFact(ctx), tx, tc.fact)
+				return err
+			})
+			message := refusedWith(t, result, waitingOnChildren, cwChild+" (in_progress)")
 			if want := cwParent + " waits in awaiting_children on these open Dispatch children of it: " + cwChild + " (in_progress). " +
 				"It stands in no phase that " + tc.act + " acts on, so this " + tc.act + " changed nothing; once no child under it is open, " + cwParent + " " + back + ". " +
 				tc.ending; message != want {
@@ -868,8 +875,17 @@ func TestAChildHoldsTheStartOfTheStepOfItsOwnTask(t *testing.T) {
 			}
 			mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 
-			mustTake(t, "the architect's retry", applyFacts(t, pool, engine)("retry",
-				intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "try the linter again"}))
+			fact := intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "try the linter again"}
+			checkRestingScope(t, pool, intake.ScopeOf(fact), []bool{true}, func(ctx context.Context, tx pgx.Tx) error {
+				ctx = engine.OpenFact(ctx)
+				result, err := engine.Apply(ctx, tx, fact)
+				if err != nil {
+					return err
+				}
+				mustTake(t, "the architect's retry", result)
+				return engine.SettleFact(ctx, tx)
+			})
+			joinsEndAll(t, pool, engine)
 
 			issue := issueOf(t, pool, engine, root.Key)
 			starts := roleStartsOf(t, pool, root.Key, "linter")

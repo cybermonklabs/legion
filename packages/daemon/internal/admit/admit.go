@@ -659,12 +659,15 @@ func (a *Admission) oweSettledStarts(ctx context.Context, tx pgx.Tx) error {
 	if _, ok := ctx.Value(factDebtKey{a}).(*factDebt); !ok {
 		return nil
 	}
-	slots, err := a.store.Slots(ctx, tx)
-	if err != nil {
+	if err := treelock.ProjectReadOfIssues(ctx, tx, started...); err != nil {
 		return err
 	}
 	for _, key := range started {
-		if !slices.ContainsFunc(slots, func(slot record.Slot) bool { return slot.Issue == key }) {
+		holds, err := a.store.HoldsSlot(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if !holds {
 			a.addDebt(ctx, true)
 			return nil
 		}
