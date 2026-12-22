@@ -5,8 +5,6 @@ import (
 	"time"
 )
 
-// vectorFor refuses labels outside the catalogue's vocabulary. Callers cannot
-// turn an issue, a path or another unbounded value into a series.
 func (r *Registry) vectorFor(name string, labels ...string) *vector {
 	if r == nil || r.registry == nil {
 		return nil
@@ -88,8 +86,11 @@ func (r *Registry) OutboxOldest(kind OutboxKind, d time.Duration) {
 }
 func (r *Registry) StateLag(d time.Duration) { r.set("state_lag_seconds", d.Seconds()) }
 func (r *Registry) Turn(role Role, outcome TurnOutcome, duration time.Duration) {
-	r.add("turns_total", 1, string(role), string(outcome))
+	r.TurnWithoutDuration(role, outcome)
 	r.observe("turn_seconds", duration, string(role))
+}
+func (r *Registry) TurnWithoutDuration(role Role, outcome TurnOutcome) {
+	r.add("turns_total", 1, string(role), string(outcome))
 }
 func (r *Registry) Wake(outcome WakeOutcome) { r.add("wakes_total", 1, string(outcome)) }
 func (r *Registry) ClaimRetired()            { r.add("claims_retired_total", 1) }

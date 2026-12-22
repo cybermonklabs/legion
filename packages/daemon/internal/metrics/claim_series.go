@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
-// ClaimSnapshot is the published, lock-free reading of one supervised claim.
 type ClaimSnapshot struct {
 	Role, State                        string
 	Retired, OpenTurn, RecordsContract bool
@@ -20,10 +19,7 @@ type ClaimSnapshot struct {
 
 // TurnRefused counts a distinct provider refusal report. The same turn is also
 // counted as ended when its stream ends, so summing outcomes overcounts turns.
-func (r *Registry) TurnRefused(role Role) { r.add("turns_total", 1, string(role), "refused") }
-func (r *Registry) TurnWithoutDuration(role Role, outcome TurnOutcome) {
-	r.add("turns_total", 1, string(role), string(outcome))
-}
+func (r *Registry) TurnRefused(role Role) { r.TurnWithoutDuration(role, TurnRefused) }
 
 // ClaimSource reads the supervisor's current machines without taking their locks.
 type ClaimSource func() []ClaimSnapshot
@@ -41,7 +37,6 @@ type StepClock interface {
 
 type stepClockCell struct{ clock StepClock }
 
-// SetStepClock publishes this daemon's shared step clock.
 func (r *Registry) SetStepClock(clock StepClock) {
 	if r != nil && r.registry != nil {
 		r.stepClock.Store(&stepClockCell{clock: clock})

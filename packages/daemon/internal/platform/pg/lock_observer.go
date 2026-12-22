@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/lockobserve"
 )
 
-// LockObserver receives the wait, take and hold at the point where the pool takes a lock.
 type LockObserver = lockobserve.Observer
 
 func WithLockObserver(observer LockObserver) Option {
@@ -198,13 +197,12 @@ type lockRow struct {
 
 func (r *lockRow) Scan(dest ...any) error {
 	var issue string
-	if r.statement.take.each && r.wait.Active() {
-		err := r.row.Scan(lockScanArgs(dest, &issue)...)
-		r.finish(issue, err)
-		return err
-	}
 	if r.statement.take.each {
-		return r.row.Scan(lockScanArgs(dest, nil)...)
+		var target any
+		if r.wait.Active() {
+			target = &issue
+		}
+		dest = lockScanArgs(dest, target)
 	}
 	err := r.row.Scan(dest...)
 	r.finish(issue, err)
@@ -217,17 +215,20 @@ func (r *lockRow) finish(issue string, err error) {
 	}
 	switch {
 	case err == nil:
-		id := r.statement.take.identity(r.statement.args)
-		if r.statement.take.each {
-			id = registryIdentity{key: r.statement.take.key, first: issue}
-		}
-		r.wait.Finish(id, lockobserve.Taken)
+		r.wait.Finish(r.statement.lockRowIdentity(issue), lockobserve.Taken)
 	case errors.Is(err, pgx.ErrNoRows):
 		r.wait.Finish(nil, lockobserve.Ignored)
 	default:
 		r.wait.Finish(nil, lockobserve.Failed)
 	}
 	r.wait = lockobserve.Wait{}
+}
+
+func (s Statement) lockRowIdentity(issue string) any {
+	if s.take.each {
+		return registryIdentity{key: s.take.key, first: issue}
+	}
+	return s.take.identity(s.args)
 }
 
 // The final SQL column carries only the lock's identity. Keep the public
@@ -267,24 +268,23 @@ func (r *lockRows) Close() {
 
 func (r *lockRows) Next() bool {
 	ok := r.Rows.Next()
-	if !r.done && r.wait.Active() {
-		r.done = true
-		if ok {
-			id := r.statement.take.identity(r.statement.args)
-			if r.statement.take.each {
-				var issue string
-				if err := r.Rows.Scan(nil, &issue); err != nil {
-					r.wait.Finish(nil, lockobserve.Failed)
-					return false
-				}
-				id = registryIdentity{key: r.statement.take.key, first: issue}
-			}
-			r.wait.Finish(id, lockobserve.Taken)
-		} else {
-			r.statement.take.finish(r.wait, r.statement.args, r.Rows.CommandTag(), r.Rows.Err())
+	if r.done || !r.wait.Active() {
+		return ok
+	}
+	r.done = true
+	if !ok {
+		r.statement.take.finish(r.wait, r.statement.args, r.Rows.CommandTag(), r.Rows.Err())
+		return false
+	}
+	var issue string
+	if r.statement.take.each {
+		if err := r.Rows.Scan(nil, &issue); err != nil {
+			r.wait.Finish(nil, lockobserve.Failed)
+			return false
 		}
 	}
-	return ok
+	r.wait.Finish(r.statement.lockRowIdentity(issue), lockobserve.Taken)
+	return true
 }
 
 func (r *lockRows) FieldDescriptions() []pgconn.FieldDescription {

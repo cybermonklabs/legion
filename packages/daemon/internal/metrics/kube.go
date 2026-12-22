@@ -54,7 +54,7 @@ func (r *Registry) KubeRequest(p KubePurpose, t KubeTrigger, verb KubeVerb, reso
 		return
 	}
 	if !slices.Contains(v.family.Labels[3].Values, string(resource)) {
-		resource = "other"
+		resource = KubeOther
 	}
 	status := kubeStatus(code)
 	v.counter.WithLabelValues(string(p), string(verb), string(t), string(resource), status).Inc()

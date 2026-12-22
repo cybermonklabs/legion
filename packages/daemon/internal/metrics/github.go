@@ -16,8 +16,6 @@ type GitHubAnswer struct {
 
 var installationID = regexp.MustCompile(`^\d{1,12}$`)
 
-// installationLabel reserves four exact installation IDs and two fallback
-// values. The mapping is shared by request counts and rate gauges.
 func (r *Registry) installationLabel(value Installation) string {
 	if value == "" || value == "none" {
 		return "none"
@@ -55,11 +53,9 @@ func (r *Registry) GitHubAnswered(a GitHubAnswer) {
 	if !slices.Contains(r.sets.GitHubCallers, string(a.Caller)) {
 		a.Caller = "other"
 	}
-	if !slices.Contains([]GitHubBucket{"core", "graphql"}, a.Bucket) {
-		a.Bucket = "other"
-	}
+	bucket := githubBucketLabel(a.Bucket)
 	code := githubStatus(a.Status)
-	r.families["legion_github_requests_total"].counter.WithLabelValues(installation, string(a.App), string(a.Caller), string(a.Bucket), code).Inc()
+	r.families["legion_github_requests_total"].counter.WithLabelValues(installation, string(a.App), string(a.Caller), bucket, code).Inc()
 	if a.ContentWrite {
 		r.families["legion_github_content_writes_total"].counter.WithLabelValues(string(a.App)).Inc()
 	}
@@ -73,12 +69,19 @@ func (r *Registry) GitHubRate(app GitHubApp, installation Installation, bucket G
 	if !slices.Contains(r.sets.Apps, string(app)) {
 		app = "other"
 	}
-	if bucket != "core" && bucket != "graphql" {
-		bucket = "other"
-	}
 	if installationLabel == "other" {
 		return
 	}
-	r.families["legion_github_rate_used"].gauge.WithLabelValues(string(app), installationLabel, string(bucket)).Set(used)
-	r.families["legion_github_rate_limit"].gauge.WithLabelValues(string(app), installationLabel, string(bucket)).Set(limit)
+	bucketLabel := githubBucketLabel(bucket)
+	r.families["legion_github_rate_used"].gauge.WithLabelValues(string(app), installationLabel, bucketLabel).Set(used)
+	r.families["legion_github_rate_limit"].gauge.WithLabelValues(string(app), installationLabel, bucketLabel).Set(limit)
+}
+
+func githubBucketLabel(bucket GitHubBucket) string {
+	switch bucket {
+	case GitHubCore, GitHubGraphQL:
+		return string(bucket)
+	default:
+		return string(GitHubOther)
+	}
 }

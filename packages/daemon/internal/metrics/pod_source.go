@@ -16,6 +16,10 @@ func newPodCollector(name, help string) *podCollector {
 	return &podCollector{desc: prometheus.NewDesc(name, help, []string{"phase"}, nil)}
 }
 
+func podPhases() []string {
+	return []string{"pending", "running", "succeeded", "failed", "unknown"}
+}
+
 func (c *podCollector) Describe(ch chan<- *prometheus.Desc) { ch <- c.desc }
 func (c *podCollector) Collect(ch chan<- prometheus.Metric) {
 	c.mu.RLock()
@@ -25,7 +29,7 @@ func (c *podCollector) Collect(ch chan<- prometheus.Metric) {
 	if source != nil {
 		counts = source()
 	}
-	for _, phase := range []string{"pending", "running", "succeeded", "failed", "unknown"} {
+	for _, phase := range podPhases() {
 		ch <- prometheus.MustNewConstMetric(c.desc, prometheus.GaugeValue, float64(counts[phase]), phase)
 	}
 }

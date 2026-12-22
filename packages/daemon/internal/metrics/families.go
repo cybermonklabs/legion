@@ -111,7 +111,7 @@ func Catalogue() []Family {
 		family("pod_start_stage_seconds", Histogram, Eager, SlowBuckets, fixed("stage", string(PodScheduled), string(PodInitialized), string(PodContainersReady), string(PodLauncherHello))),
 		family("role_start_seconds", Histogram, Eager, SlowBuckets, fixed("kind", string(StartCreate), string(StartStart))),
 		family("pod_starts_total", Counter, Eager, nil, fixed("outcome", string(PodStarted), string(PodFailed), string(PodTimedOut))),
-		family("pods", Gauge, Eager, nil, fixed("phase", "pending", "running", "succeeded", "failed", "unknown")),
+		family("pods", Gauge, Eager, nil, fixed("phase", podPhases()...)),
 		family("boot_stage_seconds", Histogram, Eager, SlowBuckets, fixed("stage", string(BootPrompts), string(BootStore), string(BootConfig), string(BootAppAuth), string(BootIntake), string(BootLauncher), string(BootAdmission), string(BootOutbox), string(BootAPI))),
 		family("merge_forwards_total", Counter, Eager, nil),
 		family("state_lag_seconds", Gauge, Event, nil),

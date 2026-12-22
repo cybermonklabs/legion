@@ -5,7 +5,6 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +15,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/lockobserve"
 )
 
@@ -54,7 +54,6 @@ type Registry struct {
 type contextKey struct{}
 
 var noOpRegistry = &Registry{}
-var issueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*-\d+$`)
 
 func (r *Registry) Project() string {
 	if r == nil {
@@ -75,14 +74,14 @@ func From(ctx context.Context) *Registry {
 
 func (r *Registry) validLabel(label Label, value string) bool {
 	if label.Name == "route" {
-		for _, part := range strings.Split(value, "/") {
-			if issueKey.MatchString(part) {
+		for part := range strings.SplitSeq(value, "/") {
+			if claim.IsIssueKey(part) {
 				r.refuseLabel(label.Name, value)
 				return false
 			}
 		}
 	}
-	if len(value) > 64 || issueKey.MatchString(value) || (label.Name != "route" && strings.Contains(value, "/")) {
+	if len(value) > 64 || claim.IsIssueKey(value) || (label.Name != "route" && strings.Contains(value, "/")) {
 		r.refuseLabel(label.Name, value)
 		return false
 	}
@@ -184,7 +183,7 @@ func newRegistry(project string, build BuildInfo, sets Sets, catalogue []Family)
 	if build.Commit == "" {
 		build.Commit = "unknown"
 	}
-	r := &Registry{registry: prometheus.NewRegistry(), project: project, families: make(map[string]*vector), sets: sets, build: build, installationLimit: limits.installation - 2}
+	r := &Registry{registry: prometheus.NewRegistry(), project: project, families: make(map[string]*vector), installationLimit: limits.installation - 2}
 	if !r.validLabel(Label{Name: "project"}, project) {
 		panic("unsafe metrics project label")
 	}
