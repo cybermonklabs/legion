@@ -47,9 +47,9 @@ const (
 // results answer gives them: unread for read_failed, a pass of the run that CI derives, and no
 // result for the case absent or ambiguous.
 var (
-	attemptsUnread    = rulesCheckState{Answer: "unknown", Reason: "read_failed", CICase: "read_failed"}
-	attemptsPass      = rulesCheckState{Answer: "yes", CICase: "success", Roles: []string{"ci"}}
-	attemptsAbsent    = rulesCheckState{Answer: "no", Reason: "no_result", CICase: "absent"}
+	attemptsUnread = rulesCheckState{Answer: "unknown", Reason: "read_failed", CICase: "read_failed"}
+	attemptsPass   = rulesCheckState{Answer: "yes", CICase: "success", Roles: []string{"ci"}}
+	attemptsAbsent = rulesCheckState{Answer: "no", Reason: "no_result", CICase: "absent"}
 )
 
 // attemptsHead is the head commit of pull request number of the test.
