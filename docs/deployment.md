@@ -2405,6 +2405,11 @@ The instance lock of `legion start` is still a file on each machine, claim recor
    over a locator of the other runtime is refused, and a tmux daemon pointed at a store a
    Kubernetes daemon still drives waits at least 90 seconds for that daemon's hold and then stops, with or without `take_over`.
 
+`legion project release` does not serve this move. It releases a project's pods for a move between
+Kubernetes clusters, and no test boots a daemon of the tmux runtime after a release, so take step 1
+by hand as it says
+([Releasing a project's pods](kubernetes/releasing-a-projects-pods.md#releasing-a-projects-pods)).
+
 ## Rotating broker-held App keys
 
 Rotate the keys in the broker's `github-app` secrets, not on the daemon's machine:
