@@ -1,5 +1,5 @@
 kind: Fixed
-body: Reviewer launch no longer walks each layer of the history behind a merge base while it follows a long side branch. The reader keeps its existing object limit and verifies the commits it uses to choose the base.
+body: After the two sides meet at a verified common ancestor, reviewer launch limits how much history it reads behind that ancestor while following unresolved paths. The reader keeps its existing object limit and verifies the commits it uses to choose the merge base.
 time: 2026-12-22T01:08:58Z
 custom:
     Issue: INFRA-3570

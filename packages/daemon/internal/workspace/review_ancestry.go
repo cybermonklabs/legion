@@ -97,6 +97,7 @@ type reviewPaintEntry struct {
 	id    string
 	date  uint64
 	order int
+	depth int
 	marks uint8
 }
 
@@ -121,6 +122,16 @@ func (q *reviewPaintQueue) Pop() any {
 	(*q)[last] = nil
 	*q = (*q)[:last]
 	return entry
+}
+
+type reviewPaintDepthQueue struct{ *reviewPaintQueue }
+
+func (q reviewPaintDepthQueue) Less(i, j int) bool {
+	a, b := (*q.reviewPaintQueue)[i], (*q.reviewPaintQueue)[j]
+	if a.depth != b.depth {
+		return a.depth < b.depth
+	}
+	return a.before(b)
 }
 
 // commonAncestors paints both tips down to common ancestors. Both sides take
@@ -152,11 +163,12 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 
 	entries := make(map[string]*reviewPaintEntry)
 	var live, stale reviewPaintQueue
+	var staleOrder heap.Interface = &stale
 	var common, dominated []string
 	var visit []*reviewPaintEntry
 	byDate := false
 	order := 0
-	mark := func(id string, marks uint8, date uint64) {
+	mark := func(id string, marks uint8, date uint64, depth int) {
 		entry := entries[id]
 		if entry == nil {
 			entry = &reviewPaintEntry{id: id}
@@ -166,13 +178,16 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			return
 		}
 		entry.marks |= marks
+		if marks != reviewDominated && entry.marks&reviewQueued != 0 {
+			entry.depth = min(entry.depth, depth)
+			return
+		}
+		entry.depth = depth
 		if marks == reviewDominated {
 			if _, verified := store.commits[id]; verified {
 				dominated = append(dominated, id)
 				return
 			}
-		} else if entry.marks&reviewQueued != 0 {
-			return
 		}
 		if entry.marks&reviewQueued == 0 {
 			entry.marks |= reviewQueued
@@ -180,7 +195,7 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			order++
 		}
 		if marks == reviewDominated {
-			heap.Push(&stale, entry)
+			heap.Push(staleOrder, entry)
 		} else if byDate {
 			heap.Push(&live, entry)
 		} else {
@@ -190,10 +205,11 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 	prune := func() {
 		for len(dominated) != 0 {
 			last := len(dominated) - 1
-			commit := store.commits[dominated[last]]
+			entry := entries[dominated[last]]
+			commit := store.commits[entry.id]
 			dominated = dominated[:last]
 			for _, parent := range commit.parents {
-				mark(parent, reviewDominated, commit.date)
+				mark(parent, reviewDominated, commit.date, entry.depth+1)
 			}
 		}
 	}
@@ -203,17 +219,73 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 		}
 		if commit, verified := store.commits[entry.id]; verified {
 			common = append(common, entry.id)
-			mark(entry.id, reviewDominated, commit.date)
+			mark(entry.id, reviewDominated, commit.date, entry.depth)
 			prune()
 		}
 	}
-	mark(left, reviewLeft, l.date)
-	mark(right, reviewRight, r.date)
+	readStale := func(ids []string) error {
+		err := store.readReviewParents(ctx, ids)
+		for _, id := range ids {
+			if _, verified := store.commits[id]; verified {
+				dominated = append(dominated, id)
+			}
+		}
+		prune()
+		return err
+	}
+	var probe []string
+	resolveLiveHoles := func(incomplete *reviewIncompleteObjects) error {
+		needed := incomplete.ids
+		dominatedID := func(id string) bool { return entries[id].marks&reviewDominated != 0 }
+		needed = slices.DeleteFunc(needed, dominatedID)
+		if len(needed) == 0 {
+			return nil
+		}
+		if len(stale) != 0 {
+			horizon := 0
+			for _, id := range needed {
+				horizon = max(horizon, entries[id].depth)
+			}
+			// A date group can encounter a live hole before a shallower stale
+			// path proves the hole irrelevant. Dates are not evidence for repair.
+			staleOrder = reviewPaintDepthQueue{&stale}
+			heap.Init(staleOrder)
+			defer func() {
+				staleOrder = &stale
+				heap.Init(&stale)
+			}()
+			for len(stale) != 0 && stale[0].depth <= horizon && len(needed) != 0 {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				depth := stale[0].depth
+				probe = probe[:0]
+				for len(stale) != 0 && stale[0].depth == depth && len(probe) < reviewChunkObjects {
+					entry := heap.Pop(staleOrder).(*reviewPaintEntry)
+					if _, verified := store.commits[entry.id]; !verified {
+						probe = append(probe, entry.id)
+					}
+				}
+				var olderHole *reviewIncompleteObjects
+				if err := readStale(probe); err != nil && !errors.As(err, &olderHole) {
+					return err
+				}
+				needed = slices.DeleteFunc(needed, dominatedID)
+			}
+		}
+		if len(needed) != 0 {
+			return &reviewIncompleteObjects{needed, errIncompleteReviewWalk}
+		}
+		return nil
+	}
+	mark(left, reviewLeft, l.date, 0)
+	mark(right, reviewRight, r.date, 0)
 	// A backdated live path must advance even if the stale queue holds newer dates.
 	// Bound the extra reads by the work left on live paths, not the width of old merges.
 	const staleBurst = 32
 	credit := staleBurst
 	var pendingRepair *reviewIncompleteObjects
+	repairWaves := 0
 	hasLive := func() bool {
 		// Promotion leaves an entry in the live heap until it reaches the front.
 		for len(live) != 0 && live[0].marks&reviewDominated != 0 {
@@ -229,16 +301,19 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 		if !hasLive() {
 			return common, nil
 		}
+		if pendingRepair != nil && repairWaves == 0 {
+			return nil, pendingRepair
+		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		advanceStale := false
-		if !byDate {
+		if !byDate || pendingRepair != nil {
 			visit, live = live, visit[:0]
 		} else {
 			queue, limit := &live, reviewChunkObjects
 			if credit != 0 && len(stale) != 0 && stale[0].before(live[0]) {
-				queue, limit = &stale, credit
+				queue, limit = &stale, min(credit, reviewChunkObjects)
 				advanceStale = true
 			}
 			date := (*queue)[0].date
@@ -259,23 +334,27 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 					unread = append(unread, entry.id)
 				}
 			}
-			if err := store.readReviewParents(ctx, unread); err != nil {
+			if err := readStale(unread); err != nil {
 				if !errors.As(err, &pendingRepair) {
 					return nil, err
 				}
-				// Give the live batch a chance to close on a known boundary. If
-				// it cannot, repair the hole before exploring farther behind it.
-				credit = 0
-			}
-			for _, id := range unread {
-				if _, verified := store.commits[id]; verified {
-					dominated = append(dominated, id)
+				deepestHole := 0
+				for _, id := range pendingRepair.ids {
+					deepestHole = max(deepestHole, entries[id].depth)
 				}
+				nearestLive := deepestHole
+				for _, entry := range live {
+					if entry.marks&reviewDominated == 0 {
+						nearestLive = min(nearestLive, entry.depth)
+					}
+				}
+				// A speculative stale probe can outrun several live date groups.
+				// Let the live paths catch up before requesting a repair.
+				repairWaves = deepestHole - nearestLive + 1
 			}
-			prune()
 			continue
 		}
-		credit = staleBurst
+		credit = staleBurst * len(visit)
 
 		// A readable common commit may prove another commit in the batch
 		// irrelevant before the walk has to treat it as missing.
@@ -292,11 +371,8 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			meet(entry)
 		}
 		if incomplete != nil {
-			needed := slices.DeleteFunc(incomplete.ids, func(id string) bool {
-				return entries[id].marks&reviewDominated != 0
-			})
-			if len(needed) != 0 {
-				return nil, &reviewIncompleteObjects{needed, errIncompleteReviewWalk}
+			if err := resolveLiveHoles(incomplete); err != nil {
+				return nil, err
 			}
 		}
 		unread = unread[:0]
@@ -306,7 +382,12 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			}
 		}
 		if err := store.readReviewParents(ctx, unread); err != nil {
-			return nil, err
+			if !errors.As(err, &incomplete) {
+				return nil, err
+			}
+			if err := resolveLiveHoles(incomplete); err != nil {
+				return nil, err
+			}
 		}
 		for _, entry := range visit {
 			entry.marks &^= reviewQueued
@@ -316,11 +397,11 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 			}
 			commit := store.commits[entry.id]
 			for _, parent := range commit.parents {
-				mark(parent, entry.marks, commit.date)
+				mark(parent, entry.marks, commit.date, entry.depth+1)
 			}
 		}
-		if pendingRepair != nil && hasLive() {
-			return nil, pendingRepair
+		if pendingRepair != nil {
+			repairWaves--
 		}
 	}
 }
