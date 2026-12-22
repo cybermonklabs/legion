@@ -1,0 +1,40 @@
+{
+  "markdown": "# Billing\n\n:::requirement{#p2}\n**P2.** Each invoice names its customer:\n\n- by the account's legal name;\n- by its billing address.\n:::\n\n:::requirement{#p:4}\n**P4.** A refund names what it returns:\n\n- the invoice it refunds;\n- the amount.\n:::\n",
+  "number": 2,
+  "named": false,
+  "summary": null,
+  "authors": [
+    {
+      "kind": "user",
+      "id": "alice",
+      "proven": true
+    }
+  ],
+  "created_at": "2026-12-21T08:12:27.567449Z",
+  "size": 241,
+  "sha256": "e649ac71b0733b67f7dde23ee45c54a85c0089e5081d95fc12d807f8762b6c6f",
+  "blocks": [
+    {
+      "id": "p2",
+      "type": "requirement",
+      "from": 11,
+      "to": 133,
+      "token": "sha256:ef8b646435bf7a076826a6cf9c5286a92e0241ec523bf6e8c095f909ad9b061a",
+      "references": {
+        "comments": 0,
+        "asks": 0
+      }
+    },
+    {
+      "id": "p:4",
+      "type": "requirement",
+      "from": 135,
+      "to": 240,
+      "token": "sha256:c1043f0ab628b8a03c2a761eb2fdc2c5a5621e0898f8f75784b5bd44f6703f33",
+      "references": {
+        "comments": 0,
+        "asks": 0
+      }
+    }
+  ]
+}

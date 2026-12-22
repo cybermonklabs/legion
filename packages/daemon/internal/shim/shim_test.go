@@ -43,6 +43,10 @@ import (
 // its pipes.
 const fakeOMPEnv = "LEGION_SHIM_FAKE_OMP"
 
+// reapHelperEnv carries the plan for a re-executed test binary that runs one shim as a
+// subreaper. It inherits the test process's guarded PATH, not Bazel's initial PATH.
+const reapHelperEnv = "SHIM_REAPER_TEST_HELPER"
+
 const (
 	bootToken = "boot-token-for-the-pane"
 	grace     = 3 * time.Second
@@ -56,6 +60,16 @@ const (
 func TestMain(m *testing.M) {
 	if os.Getenv(fakeOMPEnv) == "1" {
 		os.Exit(fakeOMP())
+	}
+	if runfiles := os.Getenv("TEST_SRCDIR"); runfiles != "" && os.Getenv(reapHelperEnv) == "" {
+		prefix := filepath.Clean(runfiles) + string(os.PathSeparator)
+		for _, name := range []string{"git", "go", "jj"} {
+			path, err := exec.LookPath(name)
+			if err != nil || !strings.HasPrefix(filepath.Clean(path), prefix) {
+				fmt.Fprintf(os.Stderr, "Bazel must provide %s from runfiles: resolved %q (%v)\n", name, path, err)
+				os.Exit(1)
+			}
+		}
 	}
 	// The tests run real git and jj, in the shim's workspace read (fixtureenv.MustGuard).
 	fixtureenv.MustGuard()
