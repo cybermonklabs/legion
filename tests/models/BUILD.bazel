@@ -33,6 +33,7 @@ filegroup(
     ],
     visibility = [
         "//packages/envoy/internal/mergestate:__pkg__",
+        "//packages/envoy/modelreplay/deliverypromise:__pkg__",
         "//packages/envoy/modelreplay/fixturelock:__pkg__",
     ],
 )
