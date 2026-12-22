@@ -86,14 +86,14 @@ func heldChildAfterReplan(t *testing.T, leaveB func(rig *waitRig)) *waitRig {
 	rig.seedRoot(phase.Implementing, "in_progress")
 	rig.seedChild(waitChild, phase.Admitted, "todo")
 	seedArchitectClaim(t, rig.pool, waitRoot)
-	a := givenTask(t, "Build the widget.", "implementer")
+	a := givenTask(t, "Build the widget.", "implementer", "tester")
 	mustTake(t, "version 1", rig.fact(ownersPlan(t, waitChild, waitGeneration, 1, a)))
 	firstStep(t, rig.pool, rig.engine, waitChild)
 	rig.fact(intake.PullRequestOpened{Repo: waitRepo, Number: waitChildNumber, Branch: claim.IssueBranch(waitChild), Base: "main", HeadSHA: headTwo,
 		UpdatedAt: rig.now})
 	mustTake(t, "the owner's stop of a", rig.fact(ownersStop(t, rig.issue(waitChild), "a")))
 	a.Needs = []string{"b"}
-	b := givenTask(t, "Build the part.", "implementer")
+	b := givenTask(t, "Build the part.", "implementer", "tester")
 	b.ID = "b"
 	mustTake(t, "version 2", rig.fact(ownersPlan(t, waitChild, waitGeneration, 2, a, b)))
 	leaveB(rig)

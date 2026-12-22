@@ -1,11 +1,25 @@
+load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "step_test")
 
+# The row of .github/ci-tools.yaml the models command's validation reads: where an input family's
+# generator is the pinned quint, it takes Quint's version from the quint row
+# (tools/models/internal/manifest/family.go's generatorPins), on validate and on select alike. The
+# command reads the checkout's whole manifest, and finds the root by that file being there; no
+# program reads this excerpt. The targets below hold it so that their keys cover that row, and an
+# edit to any other row, or to a comment line, re-keys neither.
+ci_tools_excerpt(
+    name = "quint_pin_row",
+    ci_tools = "//:.github/ci-tools.yaml",
+    rows = ["quint"],
+)
+
 # The files the manifest names beside this package's own, which the models command reads to
 # validate and select the models: each model's code and model directory, its fault patches, the
-# airlock axioms script and the tool installer. The stall-notice-envoy model's code paths are held
-# by their packages' all_files.
+# airlock axioms script, the tool installer and the excerpt of the Quint row the validation reads
+# (:quint_pin_row). The stall-notice-envoy model's code paths are held by their packages' all_files.
 _MANIFEST_READS = [
+    ":quint_pin_row",
     ":tree",
     "//.github/actions/install-model-tools:all_files",
     "//:go_work",
