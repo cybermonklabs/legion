@@ -53,7 +53,7 @@ It verifies the actor on each status event and seeds no workflow, claim or plan 
 - The released root had an architect but no plan.
   A person parks it in backlog and waits for cleanup to release the holder.
   The person returns it to todo while a barrier holds any independent start before it leases.
-  The new tree takes it, then the barrier releases. The old tree does not reopen.
+  The new tree takes it, then the barrier releases.
 
 - The promoted root had a queued architect start but no acting worker.
   An outbox barrier holds the original row before it leases, and the test releases it after take-in.

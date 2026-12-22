@@ -17,7 +17,7 @@ import (
 // cannot stop there (stopRefusal) and writes nothing. Every stop of a task comes here, so
 // no stop writes a hold the record cannot hold. A run with no plan rows stands before its first step,
 // the one place taskStopped stops such a run: once the stop is judged, it settles the same first
-// plan the gate would take. An adopted issue without its new owner's plan has no task to stop.
+// plan the gate would take.
 // The task stands stopped before its first step (waitForFirstStep brings it back).
 //
 // The stop itself: the end of the step the task stands in is named as end says (nameEnd), which
