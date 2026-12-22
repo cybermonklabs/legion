@@ -52,6 +52,54 @@ if (postgresCommand.exitCode !== 0 || !connectionSetting) {
   );
 }
 const maxConnections = Number(connectionSetting[1]);
+// The settings of that command line, name=value, in its order.
+const postgresSettings = postgresCommand.stdout
+  .toString()
+  .trim()
+  .split(" ")
+  .filter((_, index, words) => index > 0 && words[index - 1] === "-c");
+// CI's Postgres service as .github/workflows/ci.yaml defines it: the Job's database is held to its
+// image (named as a cluster pulls it, without the :443 the runner's pull needs), its password and
+// the database URL the workflow exports.
+const ciWorkflow = readFileSync(join(root, ".github/workflows/ci.yaml"), "utf8");
+const ciPostgres =
+  /\n {6}postgres: &postgres\n(?: {8}#.*\n)* {8}image: (\S+)\n {8}env:\n {10}POSTGRES_PASSWORD: (\S+)\n/.exec(
+    ciWorkflow
+  );
+const ciDatabaseURL = /\n {6}DISPATCH_TEST_DATABASE_URL: (\S+)\n/.exec(ciWorkflow);
+if (!ciPostgres || !ciDatabaseURL) throw new Error("could not read ci.yaml's Postgres service");
+const ciPostgresImage = ciPostgres[1].replace("ghcr.io:443/", "ghcr.io/");
+const ciPostgresPassword = ciPostgres[2];
+const ciDatabase = ciDatabaseURL[1];
+// The SCRAM iterations //bazel/postgres:server's initdb stores the password verifier at: the
+// default of postgres_server's scram_iterations, which the Job's sidecars are held to.
+const bazelScram = /def postgres_server\([^)]*scram_iterations = (\d+)/.exec(
+  readFileSync(join(root, "bazel/postgres/defs.bzl"), "utf8")
+);
+if (!bazelScram) throw new Error("could not read postgres_server's scram_iterations default");
+const bazelScramIterations = bazelScram[1];
+// CI's pg_stat server, //bazel/postgres:server_pg_stat: the service's settings, then the -c
+// arguments its target adds, a later setting of a name replacing the earlier.
+const pgStatTarget = /postgres_server\(\s*name = "server_pg_stat",\s*args = \[([^\]]*)\]/.exec(
+  readFileSync(join(root, "bazel/postgres/BUILD.bazel"), "utf8")
+);
+if (!pgStatTarget) throw new Error("could not read //bazel/postgres:server_pg_stat's arguments");
+const pgStatArguments = [...pgStatTarget[1].matchAll(/"([^"]*)"/g)]
+  .map((match) => match[1])
+  .filter((_, index) => index % 2 === 1);
+const pgStatSettings = Object.entries(
+  Object.fromEntries(
+    [...postgresSettings, ...pgStatArguments].map((setting) => [
+      setting.slice(0, setting.indexOf("=")),
+      setting.slice(setting.indexOf("=") + 1),
+    ])
+  )
+).map(([name, value]) => `${name}=${value}`);
+// The databases' part of a runner's configuration, as the client writes it.
+const postgresConfig = {
+  postgres_settings: postgresSettings,
+  postgres_pg_stat_settings: pgStatSettings,
+};
 
 /** The `inputs` hash that the fixture checkout's install-strace prints, and the digest of the
  *  prepush strace recorder that the fixture bucket keeps under it. */
@@ -77,19 +125,26 @@ const straceListed = straceListing("2026-12-20T00:09:42+0000", "");
 const straceIdentity = `printf '%s' '${JSON.stringify({ inputs_sha256: straceInputs, binary_sha256: straceDigest })}' > "$last"`;
 
 /** The first lines of a fixture gcloud: they answer the client's listing, read and copy of the
- *  recorder the bucket keeps in straceStore, and leave every other call to the lines after them. */
+ *  recorder the bucket keeps in straceStore, and its read of the jj copy, which records the digest
+ *  its path names, and leave every other call to the lines after them. */
 const straceAnswers = `for arg; do last=$arg; done
 case "$*" in
   "storage objects list ${straceStore}/install-identity.json "*) ${straceListed}; exit 0;;
   "storage cp ${straceStore}/install-identity.json "*) ${straceIdentity}; exit 0;;
   "storage cp --if-generation-match=0 ${straceStore}/strace gs://"*) exit 0;;
   *"objects describe"*"/prepush-strace"*) echo 7; exit 0;;
+  *"objects describe"*"/jj/"*) for arg; do case $arg in */jj/*/jj) jjd=\${arg%/jj}; printf '7\\t%s\\n' "\${jjd##*/}";; esac; done; exit 0;;
   *"objects describe"*"value(generation,custom_fields.sha256)"*) printf '7\\t%s\\n' '${"d".repeat(64)}'; exit 0;;
 esac
 `;
 
 // A small checkout with its own origin/main makes the client's history checks independent of CI checkout depth.
-function checkout(dir: string, machine: ClientMachine = "x86_64"): string {
+// `files` are more files of its one commit, by path.
+function checkout(
+  dir: string,
+  files: Record<string, string> = {},
+  machine: ClientMachine = "x86_64"
+): string {
   const repo = join(dir, "repo");
   // The fixture bucket serves x86-64 NATS, independent of the host running Bun.
   fakeUname(join(dir, "client-bin"), machine);
@@ -113,7 +168,10 @@ function checkout(dir: string, machine: ClientMachine = "x86_64"): string {
     ".github/ci-tools.yaml",
     ".github/scripts/ci-tools.sh",
     ".github/scripts/fetch-ci-tool.sh",
+    ".github/scripts/postgres-service-settings.sh",
+    "bazel/postgres/BUILD.bazel",
   ]) {
+    mkdirSync(dirname(join(repo, file)), { recursive: true });
     copyFileSync(join(root, file), join(repo, file));
   }
   // install-strace's identity, whose inputs hash names the recorder the client reads.
@@ -122,6 +180,10 @@ function checkout(dir: string, machine: ClientMachine = "x86_64"): string {
     join(repo, ".github/actions/install-strace/install.sh"),
     `#!/bin/bash\n[ "$*" = --identity ] || exit 2\nprintf 'platform=%s\\ninputs=%s\\n' ${"c".repeat(32)} ${straceInputs}\n`
   );
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(repo, path)), { recursive: true });
+    writeFileSync(join(repo, path), text);
+  }
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))
   );
@@ -144,20 +206,37 @@ function checkout(dir: string, machine: ClientMachine = "x86_64"): string {
   return repo;
 }
 
+// A psql that answers as CI's servers would: each `show` from the settings of the server its URL
+// names (the pg_stat server's on port 5433, the service's otherwise), unless FAKE_PG_SHOW
+// (name=value words) names another value, and the identity read with PG_SUPER (default t) and an
+// en_US.utf8 database.
 function fakePostgres(bin: string): void {
-  writeFileSync(join(bin, "pg_config"), `#!/bin/sh\nprintf '%s\\n' ${JSON.stringify(bin)}\n`, {
-    mode: 0o755,
-  });
-  writeFileSync(join(bin, "pg_ctl"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const [pgStatShown, serviceShown] = [pgStatSettings, postgresSettings].map((settings) =>
+    settings
+      .map((setting) => {
+        const at = setting.indexOf("=");
+        return `[${JSON.stringify(setting.slice(0, at))}]=${JSON.stringify(setting.slice(at + 1))}`;
+      })
+      .join(" ")
+  );
   writeFileSync(
     join(bin, "psql"),
     `#!/bin/bash
-if [ -n "$PG_CALLS" ]; then printf 'psql %s\\n' "$*" >> "$PG_CALLS"; fi
-case "$*" in
-  *rolsuper*) echo "\${PG_SUPER:-t}";;
-  *max_connections*) echo "\${PG_CONNECTIONS:-${maxConnections}}";;
-  *max_prepared_transactions*) echo "\${PG_PREPARED:-10}";;
+case "$1" in
+  *:5433/*) declare -A shown=(${pgStatShown});;
+  *) declare -A shown=(${serviceShown});;
 esac
+for pair in \${FAKE_PG_SHOW-}; do shown[\${pair%%=*}]=\${pair#*=}; done
+while [ $# -gt 0 ]; do
+  if [ "$1" = -c ]; then
+    case "$2" in
+      "show "*) printf '%s\\n' "\${shown[\${2#show }]-}";;
+      *rolsuper*) printf '%s|en_US.utf8|en_US.utf8|c\\n' "\${PG_SUPER:-t}";;
+    esac
+    shift
+  fi
+  shift
+done
 `,
     { mode: 0o755 }
   );
@@ -310,7 +389,11 @@ test("the client refuses an unrelated environment variable", () => {
 });
 
 test("the client refuses a runner-owned environment name", () => {
-  for (const name of ["LEGION_TEST_PG_DSN", "LEGION_PREPUSH_STRACE"]) {
+  for (const [name, said] of [
+    ["LEGION_TEST_PG_DSN", "LEGION_TEST_PG_DSN"],
+    ["LEGION_PREPUSH_STRACE", "LEGION_PREPUSH_STRACE"],
+    ["LEGION_TEST_NATS_IMAGE_HELPER", "LEGION_TEST_NATS_IMAGE_HELPER"],
+  ]) {
     const result = run(
       "--ref",
       "HEAD",
@@ -322,7 +405,7 @@ test("the client refuses a runner-owned environment name", () => {
       "/nonexistent"
     );
     expect(result.exitCode).toBe(2);
-    expect(result.stderr.toString()).toContain(name);
+    expect(result.stderr.toString()).toContain(said);
     expect(result.stderr.toString()).toContain("runner-owned");
   }
 });
@@ -367,7 +450,7 @@ test("verdicts require top-level events and retain each package's worst result",
   );
   expect(result.exitCode).toBe(0);
   expect(result.stdout.toString()).toBe(
-    "TestPass\tPASS\t./a\nTestFail\tFAIL\t./a\nTestSkip\tSKIP\t./a\nTestMissing\tMISSING\tnone\nTestSharedSkip\tSKIP\t./a,./b\nTestSharedFail\tFAIL\t./a,./b\nTestParent\tMISSING\tnone\n"
+    "TestPass\tPASS\t./a\t0\nTestFail\tFAIL\t./a\t0\nTestSkip\tSKIP\t./a\t0\nTestMissing\tMISSING\tnone\t0\nTestSharedSkip\tSKIP\t./a,./b\t0\nTestSharedFail\tFAIL\t./a,./b\t0\nTestParent\tMISSING\tnone\t0\n"
   );
 });
 
@@ -403,7 +486,7 @@ test("a step's verdicts come out whole when its names pass the 128 KiB argument 
   );
   expect(result.stderr.toString()).toBe("");
   expect(result.exitCode).toBe(0);
-  expect(result.stdout.toString()).toBe(names.map((name) => `${name}\tPASS\t./a\n`).join(""));
+  expect(result.stdout.toString()).toBe(names.map((name) => `${name}\tPASS\t./a\t0\n`).join(""));
 });
 
 test("Go JSON events distinguish NUL output, printed pass lines and package results", () => {
@@ -451,7 +534,7 @@ func TestShared(t *testing.T) { t.Skip("skip") }
   );
   expect(result.exitCode).toBe(0);
   expect(result.stdout.toString()).toBe(
-    "TestShared\tSKIP\t./a,./b\nTestNeverRan\tMISSING\tnone\nTestOnlyA\tPASS\t./a\n"
+    "TestShared\tSKIP\t./a,./b\t0\nTestNeverRan\tMISSING\tnone\t0\nTestOnlyA\tPASS\t./a\t0\n"
   );
 });
 
@@ -935,7 +1018,7 @@ test("the client reads the nats-server digest as ci-tools.sh reads it, quoted an
   const repo = checkout(dir);
   const manifest = join(repo, ".github/ci-tools.yaml");
   const text = readFileSync(manifest, "utf8");
-  const row = /\n  - name: nats-server\n((?:    .*\n)*?)    digest: ([0-9a-f]{64})\n/.exec(text);
+  const row = /\n {2}- name: nats-server\n((?: {4}.*\n)*?) {4}digest: ([0-9a-f]{64})\n/.exec(text);
   if (!row) throw new Error("the manifest has no nats-server row with a digest");
   const digest = row[2];
   writeFileSync(
@@ -945,6 +1028,9 @@ test("the client reads the nats-server digest as ci-tools.sh reads it, quoted an
       `\n  - # the daemon Job's server\n    name: nats-server\n${row[1]}    digest: "${digest}"\n`
     )
   );
+  fixtureGit(repo, ["add", ".github/ci-tools.yaml"]);
+  fixtureGit(repo, ["commit", "-qm", "quote the tested tree's NATS digest"]);
+  writeFileSync(manifest, text.replace(row[0], row[0].replace(digest, "e".repeat(64))));
   const bin = join(dir, "bin");
   mkdirSync(bin);
   const calls = join(dir, "calls");
@@ -1002,6 +1088,9 @@ test("the client refuses with exit 2 where the manifest has no nats-server row",
     manifest,
     text.replace("\n  - name: nats-server\n", "\n  - name: nats-server-renamed\n")
   );
+  fixtureGit(repo, ["add", ".github/ci-tools.yaml"]);
+  fixtureGit(repo, ["commit", "-qm", "omit the tested tree's NATS row"]);
+  writeFileSync(manifest, text);
   const bin = join(dir, "bin");
   mkdirSync(bin);
   const calls = join(dir, "calls");
@@ -1035,9 +1124,100 @@ test("the client refuses with exit 2 where the manifest has no nats-server row",
   expect(readFileSync(calls, "utf8")).not.toContain("/nats-server/");
 });
 
+/** The digest the `jj` row of the manifest text pins: the jj binary's own sha256. */
+function jjDigest(manifest: string): string {
+  const row = /\n {2}- name: jj\n(?: {4}.*\n)*? {4}digest: ([0-9a-f]{64})\n/.exec(manifest);
+  if (!row) throw new Error("the manifest has no jj row with a digest");
+  return row[1];
+}
+
+/** A client run of the fixture checkout's HEAD whose gcloud records its calls in `calls`, answers
+ *  with `answers` first, and refuses the run pack's upload, so the run stops after config.json. */
+function jjClient(dir: string, repo: string, calls: string, answers = "") {
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, "gcloud"),
+    `#!/bin/bash
+printf '%s\\n' "$*" >> "$CALLS"
+${answers}
+case "$*" in *"storage cp"*"/legion.pack"*) exit 1;; esac
+${straceAnswers}
+`,
+    { mode: 0o755 }
+  );
+  return client(
+    repo,
+    [
+      "--ref",
+      "HEAD",
+      "--step",
+      "packages/daemon:./internal/intake:TestExample",
+      "--session",
+      "abc",
+      "--session-title",
+      "fixture",
+      "--out",
+      join(dir, "out"),
+    ],
+    {
+      LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
+      CALLS: calls,
+      PATH: `${bin}:${process.env.PATH}`,
+    }
+  );
+}
+
+// The jj a test of the pinned jj runs (fixturegit.PinnedJJ) is the one the tested tree pins, which
+// can differ from the client checkout's own: here the checkout's working copy pins another digest.
+test("the client names in the Job's configuration the jj copy of the digest the tested tree pins", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const manifest = join(repo, ".github/ci-tools.yaml");
+  const text = readFileSync(manifest, "utf8");
+  const pinned = jjDigest(text);
+  const other = "e".repeat(64);
+  writeFileSync(manifest, text.replace(`    digest: ${pinned}\n`, `    digest: ${other}\n`));
+  expect(jjDigest(readFileSync(manifest, "utf8"))).toBe(other);
+  const calls = join(dir, "calls");
+  const result = jjClient(dir, repo, calls);
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toMatchObject({ code: 3 });
+  const described = readFileSync(calls, "utf8")
+    .split("\n")
+    .filter((line) => line.includes("/jj/"));
+  expect(described).toEqual([
+    `storage objects describe gs://example/out/builds/infra/jj/${pinned}/jj --format=value(generation,custom_fields.sha256)`,
+  ]);
+  const config = JSON.parse(readFileSync(join(dir, "out/config.json"), "utf8"));
+  expect(config.jj).toEqual({
+    object: `gs://example/out/builds/infra/jj/${pinned}/jj`,
+    generation: "7",
+    sha256: pinned,
+  });
+});
+
+test("the client refuses before any upload where the bucket's jj copy records another digest than the pin", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const pinned = jjDigest(readFileSync(join(repo, ".github/ci-tools.yaml"), "utf8"));
+  const calls = join(dir, "calls");
+  const result = jjClient(
+    dir,
+    repo,
+    calls,
+    `case "$*" in *"objects describe"*"/jj/"*) printf '7\\t%s\\n' ${"f".repeat(64)}; exit 0;; esac`
+  );
+  expect(result.exitCode).toBe(2);
+  expect(result.stderr.toString()).toContain(
+    `records sha256 ${"f".repeat(64)}, not ${pinned}, the jj binary the tested tree pins`
+  );
+  expect(readFileSync(calls, "utf8")).not.toContain("/legion.pack");
+  expect(existsSync(join(dir, "out/config.json"))).toBe(false);
+});
+
 test("the client refuses an aarch64 NATS cache miss before fetching or staging NATS", () => {
   const dir = scratch();
-  const repo = checkout(dir, "aarch64");
+  const repo = checkout(dir, {}, "aarch64");
   const bin = join(dir, "bin");
   const calls = join(dir, "calls");
   const out = join(dir, "out");
@@ -1081,53 +1261,72 @@ exit 1
   expect(result.stderr.toString()).toContain(
     "the build nodes are x86_64, and this aarch64 machine would fetch another nats-server"
   );
+  // The recorder's four calls and the read of the jj copy, which the build nodes' jj row names on
+  // any client: nothing of NATS.
   const made = readFileSync(calls, "utf8").trim().split("\n");
-  expect(made).toHaveLength(4);
-  expect(made.every((call) => call.includes("/prepush-strace"))).toBe(true);
+  expect(made).toHaveLength(5);
+  expect(made.filter((call) => call.includes("/prepush-strace"))).toHaveLength(4);
+  expect(made.filter((call) => call.includes("/jj/"))).toHaveLength(1);
+  expect(made.some((call) => call.includes("nats-server"))).toBe(false);
   expect(existsSync(join(out, "config.json"))).toBe(false);
 });
 
-test("the client refuses a NATS run before any bucket call where python3 has no PyYAML", () => {
-  const dir = scratch();
-  const repo = checkout(dir);
-  const bin = join(dir, "bin");
-  mkdirSync(bin);
-  const python = Bun.which("python3");
-  if (!python) throw new Error("python3 is required");
-  writeFileSync(
-    join(bin, "python3"),
-    `#!/bin/bash\n[ "$*" = "-c import yaml" ] && { echo "ModuleNotFoundError: No module named 'yaml'" >&2; exit 1; }\nexec ${JSON.stringify(python)} "$@"\n`,
-    { mode: 0o755 }
-  );
-  const calls = join(dir, "calls");
-  writeFileSync(
-    join(bin, "gcloud"),
-    `#!/bin/bash\nprintf '%s\\n' "$*" >> "$CALLS"\n${straceAnswers}\nexit 1\n`,
-    { mode: 0o755 }
-  );
-  const result = client(
-    repo,
-    [
-      "--ref",
-      "HEAD",
-      "--step",
-      "packages/daemon:./internal/intake:TestExample",
-      "--session",
-      "abc",
-      "--session-title",
-      "fixture",
-      "--out",
-      join(dir, "out"),
-    ],
-    {
-      LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
-      CALLS: calls,
-      PATH: `${bin}:${process.env.PATH}`,
-    }
-  );
-  expect(result.exitCode).toBe(2);
-  expect(result.stderr.toString()).toContain("needs python3 with PyYAML");
-  expect(existsSync(calls)).toBe(false);
+// ci-tools.sh reads the jj row of every run, and the nats-server row of a NATS run, with PyYAML.
+test("the client refuses a run, with or without NATS, before any bucket call where python3 has no PyYAML", () => {
+  // The fake delegates to the interpreter itself, read before bin shadows PATH: a version
+  // manager's shim (mise's) runs the next python3 on PATH, which is this fake once bin is ahead,
+  // and recurses.
+  const found = Bun.which("python3");
+  if (!found) throw new Error("python3 is required");
+  const resolved = Bun.spawnSync([found, "-c", "import sys; print(sys.executable)"], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const python = resolved.stdout.toString().trim();
+  if (resolved.exitCode !== 0 || !python) {
+    throw new Error(`${found} names no interpreter: ${resolved.stderr.toString()}`);
+  }
+  for (const flags of [[], ["--no-nats"]]) {
+    const dir = scratch();
+    const repo = checkout(dir);
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, "python3"),
+      `#!/bin/bash\n[ "$*" = "-c import yaml" ] && { echo "ModuleNotFoundError: No module named 'yaml'" >&2; exit 1; }\nexec ${JSON.stringify(python)} "$@"\n`,
+      { mode: 0o755 }
+    );
+    const calls = join(dir, "calls");
+    writeFileSync(
+      join(bin, "gcloud"),
+      `#!/bin/bash\nprintf '%s\\n' "$*" >> "$CALLS"\n${straceAnswers}\nexit 1\n`,
+      { mode: 0o755 }
+    );
+    const result = client(
+      repo,
+      [
+        ...flags,
+        "--ref",
+        "HEAD",
+        "--step",
+        "packages/daemon:./internal/intake:TestExample",
+        "--session",
+        "abc",
+        "--session-title",
+        "fixture",
+        "--out",
+        join(dir, "out"),
+      ],
+      {
+        LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
+        CALLS: calls,
+        PATH: `${bin}:${process.env.PATH}`,
+      }
+    );
+    expect({ flags, code: result.exitCode }).toEqual({ flags, code: 2 });
+    expect(result.stderr.toString()).toContain("needs python3 with PyYAML");
+    expect(existsSync(calls)).toBe(false);
+  }
 });
 
 function runSharedCopy(regionalContents: string, clientContents: string) {
@@ -2168,6 +2367,34 @@ test("the client exits 3 on a failed Job and prints its failure reason", () => {
   expect(failedJob.stderr.toString()).toContain("test process exited 137");
 });
 
+test.each([
+  ["empty inventory", { tests: [] }, "whole-package step has no valid Go test inventory"],
+  ["changed step", { packages: ["./internal/other"] }, "Job changed a requested step"],
+] as const)("the client refuses a returned whole-package %s", (_, override, diagnostic) => {
+  const { dir, fixture, step } = artifactJob();
+  const out = join(dir, "invalid");
+  writeFileSync(
+    join(fixture, "run.json"),
+    JSON.stringify({
+      step_exit_codes: [0],
+      steps: [
+        {
+          dir: "packages/daemon",
+          packages: ["./internal/intake"],
+          whole_package: true,
+          tests: ["TestArtifact"],
+          pg_stat_tests: [],
+          ...override,
+        },
+      ],
+    })
+  );
+  const result = step(out, {}, "*");
+  expect(result.exitCode).toBe(3);
+  expect(result.stderr.toString()).toContain(diagnostic);
+  expect(existsSync(join(out, "verdict.tsv"))).toBe(false);
+});
+
 test.each(["FAIL", "MISSING"])("the client fails a step whose verdict is %s", (verdict) => {
   const { dir, fixture, step } = artifactJob();
   writeFileSync(
@@ -2187,7 +2414,7 @@ test("the client reports a step whose requested test skipped as a skip, not a fa
   const skipped = step(join(dir, "SKIP"));
   expect(skipped.exitCode).toBe(4);
   expect(skipped.stdout.toString()).toContain(
-    "RESULT TestArtifact skip packages=./internal/intake\n"
+    "RESULT TestArtifact skip packages=./internal/intake skipped_subtests=0\n"
   );
   expect(skipped.stdout.toString()).toContain("VERDICT skip tests=TestArtifact\n");
   expect(skipped.stdout.toString()).not.toContain("VERDICT fail");
@@ -2289,9 +2516,34 @@ test("the Job template is valid YAML before substitution", () => {
   expect(Bun.YAML.parse(template)).toMatchObject({ kind: "Job" });
 });
 
+// A package BUILD.bazel with a target that runs TestSecond and TestThird on the pg_stat server, as
+// api_pg_stat_test runs its four, and one that names no server.
+const pgStatBuild = `go_test_part(
+    name = "admit_pg_stat_test",
+    of = "admit_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestSecond",
+            "TestThird",
+        ]),
+    ],
+    env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
+    services = ["postgres_pg_stat"],
+)
+
+go_test_part(
+    name = "admit_other_test",
+    of = "admit_test",
+    args = ["-test.run", anchored(["TestFirst"])],
+)
+`;
+
 test("dry-run carries steps, environment and race into its Job", () => {
   const dir = scratch();
-  const repo = checkout(dir);
+  const repo = checkout(dir, {
+    "packages/daemon/internal/admit/BUILD.bazel": pgStatBuild,
+  });
   const bin = join(dir, "bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "kubectl"), "#!/bin/sh\nprintf kueue.x-k8s.io/multikueue\n", {
@@ -2344,12 +2596,21 @@ test("dry-run carries steps, environment and race into its Job", () => {
       template: {
         spec: {
           securityContext: unknown;
-          volumes: { name: string; emptyDir?: unknown }[];
           containers: {
             securityContext: unknown;
             env: { name: string; value?: string }[];
             volumeMounts: { name: string; mountPath: string }[];
           }[];
+          initContainers: {
+            name: string;
+            image: string;
+            restartPolicy: string;
+            args: string[];
+            securityContext: unknown;
+            env: { name: string; value?: string }[];
+            volumeMounts: { name: string; mountPath: string }[];
+          }[];
+          volumes: { name: string; emptyDir?: { medium?: string; sizeLimit?: string } }[];
         };
       };
     };
@@ -2398,11 +2659,47 @@ test("dry-run carries steps, environment and race into its Job", () => {
   const config = JSON.parse(configText);
   expect(config.env).toEqual(callerEnv);
   expect(config.race).toBe(true);
-  // A dry run uploads nothing, so it copies no recorder into the run's input.
+  // A dry run uploads nothing, so it copies no recorder and no jj into the run's input.
   expect(config.prepush_strace).toBeNull();
+  expect(config.jj).toBeNull();
+  // TestSecond runs on the pg_stat server in CI, so its step goes there, after the rest.
   expect(config.steps).toEqual([
-    { dir: "packages/daemon", packages: ["./internal/admit"], tests: ["TestFirst", "TestSecond"] },
+    { dir: "packages/daemon", packages: ["./internal/admit"], tests: ["TestFirst"] },
+    {
+      dir: "packages/daemon",
+      packages: ["./internal/admit"],
+      tests: ["TestSecond"],
+      database: "pg_stat",
+    },
   ]);
+  expect(config.postgres_settings).toEqual(postgresSettings);
+  expect(config.postgres_pg_stat_settings).toEqual(pgStatSettings);
+  // The databases are CI's, beside the tests: ci.yaml's image and password, the command line every
+  // CI service runs (and the pg_stat server's, on its own port), and a 1 GiB /dev/shm each.
+  const pod = parsed.spec.template.spec;
+  for (const [name, args] of [
+    ["postgres", postgresCommand.stdout.toString().trim().split(" ")],
+    [
+      "postgres-pg-stat",
+      ["postgres", ...pgStatSettings.flatMap((setting) => ["-c", setting]), "-c", "port=5433"],
+    ],
+  ] as const) {
+    const server = pod.initContainers.find((container) => container.name === name);
+    expect(server?.image).toBe(ciPostgresImage);
+    expect(server?.restartPolicy).toBe("Always");
+    expect(server?.args).toEqual([...args]);
+    expect(server?.env).toContainEqual({ name: "POSTGRES_PASSWORD", value: ciPostgresPassword });
+    expect(server?.env).toContainEqual({
+      name: "POSTGRES_INITDB_ARGS",
+      value: `-c scram_iterations=${bazelScramIterations}`,
+    });
+    expect(server?.securityContext).toEqual(pod.containers[0]?.securityContext);
+    const shm = server?.volumeMounts.find((mount) => mount.mountPath === "/dev/shm");
+    expect(pod.volumes.find((volume) => volume.name === shm?.name)?.emptyDir).toEqual({
+      medium: "Memory",
+      sizeLimit: "1Gi",
+    });
+  }
   const secondOut = join(dir, "out2");
   const second = client(
     repo,
@@ -2424,6 +2721,487 @@ test("dry-run carries steps, environment and race into its Job", () => {
   expect(second.exitCode).toBe(0);
   const secondConfig = JSON.parse(readFileSync(join(secondOut, "config.json"), "utf8"));
   expect(secondConfig.run).not.toBe(config.run);
+});
+
+test("a truncated session lookup falls back to the default Job title", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "kubectl"), "#!/bin/sh\nprintf kueue.x-k8s.io/multikueue\n", {
+    mode: 0o755,
+  });
+  writeFileSync(join(bin, "envoy"), `#!/bin/sh\nprintf '[{"title": "unfinished'\nexit 124\n`, {
+    mode: 0o755,
+  });
+  const out = join(dir, "out");
+  const result = client(
+    repo,
+    [
+      "--ref",
+      "HEAD",
+      "--step",
+      "packages/daemon:.:TestFirst",
+      "--session",
+      "abc",
+      "--dry-run",
+      "--out",
+      out,
+    ],
+    { LEGION_BUILD_JOB_SETTINGS: validSettings(dir), PATH: `${bin}:${process.env.PATH}` }
+  );
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  expect(readFileSync(join(out, "job.yaml"), "utf8")).toContain(
+    'example.org/omp-session-title: "Daemon Go test Job"'
+  );
+});
+
+test("the client refuses a step whose server it cannot tell", () => {
+  const dir = scratch();
+  // The pg_stat target's run list becomes a name the client cannot read as a list of tests.
+  const repo = checkout(dir, {
+    "packages/daemon/internal/admit/BUILD.bazel": pgStatBuild.replace(
+      /anchored\(\[[^\]]*\]\)/,
+      "SECOND_TESTS"
+    ),
+  });
+  const result = client(
+    repo,
+    [
+      "--ref",
+      "HEAD",
+      "--step",
+      "packages/daemon:./internal/admit:TestFirst",
+      "--session",
+      "abc",
+      "--dry-run",
+      "--out",
+      join(dir, "out"),
+    ],
+    { LEGION_BUILD_JOB_SETTINGS: validSettings(dir) }
+  );
+  expect(result.exitCode).toBe(2);
+  expect(result.stderr.toString()).toContain("cannot read the tests of admit_pg_stat_test");
+  expect(result.stderr.toString()).toContain("cannot tell which server CI runs");
+});
+
+test("the client refuses pg_stat routing hidden inside an unsupported BUILD target", () => {
+  const dir = scratch();
+  const repo = checkout(dir, {
+    "packages/daemon/internal/admit/BUILD.bazel":
+      'custom_test(name = "stats", services = ["postgres_pg_stat"])\n',
+  });
+  const result = client(
+    repo,
+    [
+      "--ref",
+      "HEAD",
+      "--step",
+      "packages/daemon:./internal/admit:TestFirst",
+      "--session",
+      "abc",
+      "--session-title",
+      "fixture",
+      "--dry-run",
+      "--out",
+      join(dir, "out"),
+    ],
+    { LEGION_BUILD_JOB_SETTINGS: validSettings(dir) }
+  );
+  expect(result.exitCode).toBe(2);
+  expect(result.stderr.toString()).toContain("pg_stat routing outside a supported go_test_part");
+});
+
+test("a package named with a trailing slash or as . routes its pg_stat tests, and a pattern is refused", () => {
+  const dir = scratch();
+  const repo = checkout(dir, {
+    "packages/daemon/BUILD.bazel": pgStatBuild,
+    "packages/daemon/internal/admit/BUILD.bazel": pgStatBuild,
+  });
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "kubectl"), "#!/bin/sh\nprintf kueue.x-k8s.io/multikueue\n", {
+    mode: 0o755,
+  });
+  const settings = validSettings(dir);
+  const dryRun = (packages: string, out: string) =>
+    client(
+      repo,
+      [
+        "--ref",
+        "HEAD",
+        "--step",
+        `packages/daemon:${packages}:TestFirst,TestSecond`,
+        "--session",
+        "abc",
+        "--dry-run",
+        "--out",
+        out,
+      ],
+      { LEGION_BUILD_JOB_SETTINGS: settings, PATH: `${bin}:${process.env.PATH}` }
+    );
+  for (const packages of ["./internal/admit/", "."]) {
+    const out = join(dir, `out-${packages.replaceAll("/", "_")}`);
+    const result = dryRun(packages, out);
+    expect(result.stderr.toString()).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(join(out, "config.json"), "utf8")).steps).toEqual([
+      { dir: "packages/daemon", packages: [packages], tests: ["TestFirst"] },
+      { dir: "packages/daemon", packages: [packages], tests: ["TestSecond"], database: "pg_stat" },
+    ]);
+  }
+  for (const packages of ["./...", "./internal/..."]) {
+    const result = dryRun(packages, join(dir, `out-${packages.replaceAll("/", "_")}`));
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr.toString()).toContain(`${packages} is a pattern`);
+  }
+});
+
+test("the client routes a pg_stat step whose environment comes from dict() in the tested patch", () => {
+  const dir = scratch();
+  const buildFile = "packages/daemon/internal/admit/BUILD.bazel";
+  const env = 'env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"}';
+  const repo = checkout(dir, {
+    [buildFile]: pgStatBuild.replace(env, "env = {}").replace('["postgres_pg_stat"]', "[]"),
+  });
+  writeFileSync(
+    join(repo, buildFile),
+    pgStatBuild.replace(
+      env,
+      'env = dict(_API_ENV, DISPATCH_TEST_DATABASE_URL_FROM = "DISPATCH_PG_STAT_DATABASE_URL")'
+    )
+  );
+  const patch = join(dir, "pg-stat.patch");
+  writeFileSync(patch, `${fixtureGit(repo, ["diff", "--", buildFile])}\n`);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "kubectl"), "#!/bin/sh\nprintf kueue.x-k8s.io/multikueue\n", {
+    mode: 0o755,
+  });
+  const out = join(dir, "out");
+  const result = client(
+    repo,
+    [
+      "--ref",
+      "HEAD",
+      "--step",
+      "packages/daemon:./internal/admit:TestFirst,TestSecond",
+      "--patch",
+      patch,
+      "--session",
+      "abc",
+      "--session-title",
+      "fixture",
+      "--dry-run",
+      "--out",
+      out,
+    ],
+    { LEGION_BUILD_JOB_SETTINGS: validSettings(dir), PATH: `${bin}:${process.env.PATH}` }
+  );
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  expect(JSON.parse(readFileSync(join(out, "config.json"), "utf8")).steps).toEqual([
+    { dir: "packages/daemon", packages: ["./internal/admit"], tests: ["TestFirst"] },
+    {
+      dir: "packages/daemon",
+      packages: ["./internal/admit"],
+      tests: ["TestSecond"],
+      database: "pg_stat",
+    },
+  ]);
+});
+
+test("a whole-package step runs each test Go lists on its server", () => {
+  const dir = scratch();
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "kubectl"), "#!/bin/sh\nprintf kueue.x-k8s.io/multikueue\n", {
+    mode: 0o755,
+  });
+  writeFileSync(
+    join(bin, "gcloud"),
+    `#!/bin/bash\nshift 2; if [ "$1" = --recursive ]; then shift; cp -R "$1" "$2"; else cp "$1" "$2"; fi`,
+    { mode: 0o755 }
+  );
+  fakePostgres(bin);
+  const repo = checkout(dir, {
+    "packages/daemon/internal/admit/BUILD.bazel": pgStatBuild,
+    "packages/daemon/internal/admit/admit.go": "package admit\n",
+    "packages/daemon/internal/admit/admit_test.go": `package admit
+import ("os"; "testing")
+func TestFirst(t *testing.T) {
+  if os.Getenv("DISPATCH_TEST_DATABASE_URL_FROM") != "" { t.Fatal("wrong server") }
+}
+func TestSecond(t *testing.T) {
+  if os.Getenv("DISPATCH_TEST_DATABASE_URL_FROM") != "DISPATCH_PG_STAT_DATABASE_URL" { t.Fatal("wrong server") }
+}
+func FuzzInventory(f *testing.F) {
+  f.Add("seed")
+  f.Fuzz(func(t *testing.T, seed string) { t.Skip("fixture skip") })
+}
+func Example() {
+  // Output:
+}
+func BenchmarkUnselected(b *testing.B) {}
+`,
+    "packages/daemon/internal/admit/external_test.go": `package admit_test
+import "testing"
+func TestNeverInACallersStaleList(t *testing.T) {}
+`,
+    "packages/daemon/internal/admit/excluded_test.go": `//go:build never_in_this_job
+
+package admit
+import "testing"
+func TestNotInThisBuild(t *testing.T) { t.Fatal("wrong build") }
+`,
+  });
+  const env = { ...process.env, GOWORK: "off", PATH: `${bin}:${process.env.PATH}` };
+  const out = join(dir, "out");
+  const rendered = client(
+    repo,
+    [
+      "--ref",
+      "HEAD",
+      "--step",
+      "packages/daemon:./internal/admit:*",
+      "--session",
+      "abc",
+      "--session-title",
+      "fixture",
+      "--dry-run",
+      "--no-nats",
+      "--out",
+      out,
+    ],
+    { ...env, LEGION_BUILD_JOB_SETTINGS: validSettings(dir) }
+  );
+  expect({ code: rendered.exitCode, stderr: rendered.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  const go = Bun.which("go");
+  if (!go) throw new Error("Go is required");
+  // Leave the inventory intact but elide one test result, even when the Go command exits zero.
+  writeFileSync(
+    join(bin, "go"),
+    `#!/bin/bash
+set -o pipefail
+if [ "\${DROP_RESULT:-}" = yes ] && [ "$3" = test ] && [ "$4" = -json ]; then
+  ${JSON.stringify(go)} "$@" | jq -c 'select(.Test != "FuzzInventory")'
+else
+  exec ${JSON.stringify(go)} "$@"
+fi
+`,
+    { mode: 0o755 }
+  );
+  const dropped = join(dir, "dropped");
+  mkdirSync(dropped);
+  const control = Bun.spawnSync(
+    ["bash", runner, join(out, "config.json"), join(dir, "red"), dropped, join(dir, "work-red")],
+    { cwd: repo, env: { ...env, DROP_RESULT: "yes" }, stdout: "pipe", stderr: "pipe" }
+  );
+  expect({ code: control.exitCode, stderr: control.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  expect(JSON.parse(readFileSync(join(dropped, "run.json"), "utf8")).step_exit_codes).toEqual([0]);
+  expect(readFileSync(join(dropped, "verdict.tsv"), "utf8")).toContain(
+    "1\tFuzzInventory\tMISSING\tnone\n"
+  );
+  const remote = join(dir, "remote");
+  mkdirSync(remote);
+  const result = Bun.spawnSync(
+    ["bash", runner, join(out, "config.json"), join(dir, "result"), remote, join(dir, "work")],
+    { cwd: repo, env, stdout: "pipe", stderr: "pipe" }
+  );
+  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    code: 0,
+    stderr: "",
+  });
+  const run = JSON.parse(readFileSync(join(remote, "run.json"), "utf8"));
+  expect(run.step_exit_codes).toEqual([0]);
+  expect(run.skipped_subtests).toEqual([{ step: 1, test: "FuzzInventory", count: 1 }]);
+  const verdict = readFileSync(join(remote, "verdict.tsv"), "utf8").trimEnd().split("\n").sort();
+  expect(verdict).toEqual([
+    "1\tExample\tPASS\t./internal/admit",
+    "1\tFuzzInventory\tPASS\t./internal/admit",
+    "1\tTestFirst\tPASS\t./internal/admit",
+    "1\tTestNeverInACallersStaleList\tPASS\t./internal/admit",
+    "1\tTestSecond\tPASS\t./internal/admit",
+  ]);
+});
+
+test.each([
+  ["wrong package", "Go reported a terminal event from the wrong package"],
+  ["duplicate result", "Go reported a duplicate terminal event"],
+  ["extra result", "Go ran tests outside the whole-package inventory"],
+  ["empty inventory", "Go listed no tests"],
+  ["duplicate inventory name", "Go listed duplicate test names"],
+  ["two inventory packages", "Go did not list tests for exactly one package"],
+] as const)("the whole-package runner refuses %s", (fault, diagnostic) => {
+  const dir = scratch();
+  const bin = join(dir, "bin");
+  const out = join(dir, "out");
+  const remote = join(dir, "remote");
+  mkdirSync(bin);
+  mkdirSync(remote);
+  fakePostgres(bin);
+  const event = {
+    Action: "pass",
+    Package: "example.test/daemon/target",
+    Test: "TestWanted",
+  };
+  const events =
+    fault === "wrong package"
+      ? [{ ...event, Package: "example.test/daemon/other" }]
+      : fault === "duplicate result"
+        ? [event, event]
+        : fault === "extra result"
+          ? [event, { ...event, Test: "TestExtra" }]
+          : [event];
+  const start = { Action: "start", Package: event.Package };
+  const listedTest = { Action: "output", Package: event.Package, Output: "TestWanted\n" };
+  const listed = fault === "empty inventory" ? [] : [listedTest];
+  if (fault === "duplicate inventory name") listed.push(listedTest);
+  const records: { Action: string; Package: string; Output?: string }[] = [
+    start,
+    ...listed,
+    { ...start, Action: "pass" },
+  ];
+  if (fault === "two inventory packages") {
+    const Package = "example.test/daemon/other";
+    records.push(
+      { Action: "start", Package },
+      { Action: "output", Package, Output: "TestOther\n" },
+      { Action: "pass", Package }
+    );
+  }
+  const listingJson = records.map((row) => JSON.stringify(row)).join("\n");
+  const eventsJson = events.map((row) => JSON.stringify(row)).join("\n");
+  writeFileSync(
+    join(bin, "go"),
+    `#!/bin/bash
+case " $* " in
+  *" mod edit "*) echo '{"Module":{"Path":"example.test/daemon"}}';;
+  *" -list "*)
+    case " $* " in
+      *" -json "*) printf '%s\\n' '${listingJson}';;
+      *) printf '%s' '${listed[0]?.Output ?? ""}';;
+    esac;;
+  *) printf '%s\\n' '${eventsJson}';;
+esac
+`,
+    { mode: 0o755 }
+  );
+  writeFileSync(join(bin, "gcloud"), '#!/bin/bash\nshift 2; cp "$1" "$2"\n', { mode: 0o755 });
+  const config = join(dir, "config.json");
+  writeFileSync(
+    config,
+    JSON.stringify({
+      ...postgresConfig,
+      nats: false,
+      race: false,
+      timeout: "1m",
+      steps: [
+        {
+          dir: ".",
+          packages: ["./target"],
+          whole_package: true,
+          tests: [],
+          pg_stat_tests: [],
+        },
+      ],
+    })
+  );
+  const result = Bun.spawnSync(["bash", runner, config, out, remote, join(dir, "work")], {
+    cwd: dir,
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  expect(result.exitCode, result.stderr.toString()).toBe(3);
+  expect(result.stderr.toString()).toContain(diagnostic);
+  expect(existsSync(join(out, "verdict.tsv"))).toBe(false);
+  expect(existsSync(join(remote, "verdict.tsv"))).toBe(false);
+});
+
+test("a step the client splits in two reaches a verdict, with both steps' logs", () => {
+  const dir = scratch();
+  const repo = checkout(dir, { "packages/daemon/internal/admit/BUILD.bazel": pgStatBuild });
+  const bin = join(dir, "bin");
+  const fixture = join(dir, "remote");
+  const out = join(dir, "out");
+  mkdirSync(bin);
+  mkdirSync(join(fixture, "artifacts"), { recursive: true });
+  writeFileSync(join(fixture, "artifacts/evidence.txt"), "step evidence\n");
+  writeFileSync(
+    join(fixture, "verdict.tsv"),
+    "1\tTestFirst\tPASS\t./internal/admit\n2\tTestSecond\tPASS\t./internal/admit\n"
+  );
+  writeFileSync(join(fixture, "run.json"), '{"step_exit_codes":[0,0]}\n');
+  for (const step of [1, 2]) {
+    writeFileSync(join(fixture, `step-${step}.log`), `step ${step}\n`);
+    writeFileSync(join(fixture, `step-${step}.stderr.log`), "");
+  }
+  const packed = Bun.spawnSync(
+    ["tar", "-C", fixture, "-cf", join(fixture, "artifacts.tar"), "artifacts"],
+    { stdout: "pipe", stderr: "pipe" }
+  );
+  expect(packed.exitCode).toBe(0);
+  writeFileSync(
+    join(bin, "kubectl"),
+    `#!/bin/bash
+case "$*" in
+  *--dry-run=server*) printf kueue.x-k8s.io/multikueue;;
+  *"get job"*) printf '{"status":{"failed":0,"conditions":[{"type":"Complete","status":"True"}]}}';;
+  *) printf job;;
+esac
+`,
+    { mode: 0o755 }
+  );
+  // The client's reads of the prepush strace recorder are answered first (straceAnswers). Other
+  // uploads succeed and read nothing; a download of an output object copies the fixture's file of
+  // that name.
+  writeFileSync(
+    join(bin, "gcloud"),
+    `#!/bin/bash
+${straceAnswers}if [[ "$last" == gs://* ]]; then exit 0; fi
+case "$*" in
+  *"objects describe"*) echo 1;;
+  *"/out/builds/"*) source=\${*: -2:1}; cp "$FIXTURE/\${source##*/}" "$last";;
+esac
+`,
+    { mode: 0o755 }
+  );
+  const result = client(
+    repo,
+    [
+      "--ref",
+      "HEAD",
+      "--step",
+      "packages/daemon:./internal/admit:TestFirst,TestSecond",
+      "--session",
+      "abc",
+      "--session-title",
+      "fixture",
+      "--out",
+      out,
+    ],
+    {
+      LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
+      FIXTURE: fixture,
+      PATH: `${bin}:${process.env.PATH}`,
+    }
+  );
+  expect(result.stderr.toString()).toBe("");
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString()).toContain("VERDICT pass");
+  expect(readFileSync(join(out, "step-2.log"), "utf8")).toBe("step 2\n");
 });
 
 // The defaults come from the runs that took them, 2026-12-14 to 2026-12-20 (daemon-go-job.sh's
@@ -2597,7 +3375,6 @@ function runWithNatsCopy(valid: boolean) {
   mkdirSync(bin);
   mkdirSync(remote);
   fakePostgres(bin);
-  writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   writeFileSync(join(bin, "uname"), "#!/bin/sh\necho x86_64\n", { mode: 0o755 });
   writeFileSync(
     join(bin, "go"),
@@ -2641,6 +3418,7 @@ fi
       nats: true,
       race: false,
       timeout: "60m",
+      ...postgresConfig,
       steps: [{ dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestFake"] }],
       nats_server: { object, generation: "42", sha256: valid ? digest : "e".repeat(64) },
     })
@@ -2654,7 +3432,8 @@ fi
   );
   const copyMarker = join(dir, "copy-called");
   const result = Bun.spawnSync(["bash", staged, config, out, remote, work], {
-    cwd: root,
+    // A checkout without the NATS image helper, so the runner builds none (the helper's own test).
+    cwd: dir,
     env: {
       ...process.env,
       NATS_COPY: binary,
@@ -2701,7 +3480,6 @@ test("the runner refuses a nats-server tarball of another digest and starts no s
   mkdirSync(bin);
   mkdirSync(remote);
   fakePostgres(bin);
-  writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   writeFileSync(join(bin, "nats-server"), "#!/bin/sh\necho 'Server is ready'\nexec sleep 30\n", {
     mode: 0o755,
   });
@@ -2728,6 +3506,7 @@ echo ran > "$LEGION_GO_JOB_ARTIFACTS/go-ran.txt"
       nats: true,
       race: false,
       timeout: "60m",
+      ...postgresConfig,
       steps: [{ dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestFake"] }],
     })
   );
@@ -2806,7 +3585,7 @@ test("a later step cannot change an earlier verdict or step status", () => {
     writeFileSync(join(bin, name), `#!/bin/bash\nset -eu\n${body}\n`, { mode: 0o755 });
   program(
     "legion-testpg",
-    `test "$LEGION_TESTPG_DIR" = ${JSON.stringify(join(dir, "work", "testpg"))}`
+    'echo "the runner ran legion-testpg, whose database is not the one CI runs: $*" >&2; exit 1'
   );
   program(
     "nats-server",
@@ -2850,6 +3629,7 @@ esac`
       nats: true,
       race: false,
       timeout: "60m",
+      ...postgresConfig,
       steps: [
         { dir: "packages/daemon", packages: ["./internal/admit"], tests: ["TestFirst"] },
         { dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestSecond"] },
@@ -2860,7 +3640,8 @@ esac`
   const result = Bun.spawnSync(
     ["bash", stagedRunner(dir), config, out, remote, join(dir, "work")],
     {
-      cwd: root,
+      // A checkout without the NATS image helper, so the runner builds none (the helper's own test).
+      cwd: dir,
       env: {
         ...process.env,
         LEGION_EXAMPLE: "value with spaces",
@@ -2893,10 +3674,22 @@ esac`
   expect(readFileSync(join(remote, "verdict.tsv"), "utf8")).toBe(
     "1\tTestFirst\tSKIP\t./internal/admit\n2\tTestSecond\tPASS\t./internal/intake\n3\tTestThird\tFAIL\t./internal/intake\n"
   );
-  expect(JSON.parse(readFileSync(join(remote, "run.json"), "utf8")).postgresql).toEqual({
+  // What the runner read back from each server: its settings, its role and its database's locale.
+  const [serviceRead, pgStatRead] = [postgresSettings, pgStatSettings].map((settings) => ({
     rolsuper: true,
-    max_connections: maxConnections,
-    max_prepared_transactions: 10,
+    settings: Object.fromEntries(
+      settings.map((setting) => [
+        setting.slice(0, setting.indexOf("=")),
+        setting.slice(setting.indexOf("=") + 1),
+      ])
+    ),
+    datcollate: "en_US.utf8",
+    datctype: "en_US.utf8",
+    datlocprovider: "c",
+  }));
+  expect(JSON.parse(readFileSync(join(remote, "run.json"), "utf8")).postgresql).toEqual({
+    postgres: serviceRead,
+    postgres_pg_stat: pgStatRead,
   });
   expect(JSON.parse(readFileSync(join(remote, "run.json"), "utf8")).step_exit_codes).toEqual([
     0, 1, 1,
@@ -2918,7 +3711,6 @@ test("the runner fetches nats-server with the files beside it, from a checkout t
   mkdirSync(remote);
   mkdirSync(join(ref, "packages/daemon"), { recursive: true });
   fakePostgres(bin);
-  writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   writeFileSync(
     join(bin, "nats-server"),
     `#!/bin/sh
@@ -2952,6 +3744,7 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"T
       nats: true,
       race: false,
       timeout: "60m",
+      ...postgresConfig,
       steps: [{ dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestFake"] }],
     })
   );
@@ -2982,7 +3775,173 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"T
   );
 });
 
-test("the runner exports its PostgreSQL to daemon, Dispatch and broker tests", () => {
+// The pod has no Docker, so a test of a nats-server release itself (testnats.StartContainer) runs
+// the release binary through the tested tree's image helper; a tree without the helper gets none.
+test("the runner builds the tested tree's NATS image helper and names it and the release's binary to each step", () => {
+  for (const name of ["with-helper", "without-helper"]) {
+    const dir = join(scratch(), name);
+    const bin = join(dir, "bin");
+    const remote = join(dir, "remote");
+    const ref = join(dir, "ref");
+    const work = join(dir, "work");
+    const builds = join(dir, "builds");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(remote);
+    mkdirSync(join(ref, "packages/daemon"), { recursive: true });
+    if (name === "with-helper") {
+      mkdirSync(join(ref, "packages/envoy/internal/testnats/cmd/natsimage"), { recursive: true });
+    }
+    fakePostgres(bin);
+    writeFileSync(
+      join(bin, "nats-server"),
+      `#!/bin/sh
+if [ "$1" = --version ]; then echo 'nats-server: v2.15.3'; exit 0; fi
+echo 'Starting http monitor on 127.0.0.1:8222'
+echo 'Listening for client connections on 127.0.0.1:4222'
+echo 'Server is ready'
+exec sleep 30
+`,
+      { mode: 0o755 }
+    );
+    writeFileSync(
+      join(bin, "go"),
+      `#!/bin/bash
+if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
+if [ "$3" = build ]; then printf '%s %s\\n' "$PWD" "$*" >> "$BUILDS"; : > "$5"; exit 0; fi
+printf '%s\\n' "\${LEGION_TEST_NATS_IMAGE_HELPER-unset}" "\${TESTNATS_SERVER_2_15_3-unset}" > "$LEGION_GO_JOB_ARTIFACTS/helper-env.txt"
+echo '{"Action":"pass","Package":"example.test/daemon/internal/daemon","Test":"TestFake"}'
+`,
+      { mode: 0o755 }
+    );
+    writeFileSync(
+      join(bin, "gcloud"),
+      '#!/bin/bash\nshift 2; if [ "$1" = --recursive ]; then shift; cp -R "$1" "$2"; else cp "$1" "$2"; fi',
+      { mode: 0o755 }
+    );
+    const release = join(dir, "release");
+    const manifest = natsManifest(dir, join(bin, "nats-server"), release);
+    const config = join(dir, "run.json");
+    writeFileSync(
+      config,
+      JSON.stringify({
+        env: {},
+        nats: true,
+        race: false,
+        timeout: "60m",
+        ...postgresConfig,
+        steps: [{ dir: "packages/daemon", packages: ["./internal/daemon"], tests: ["TestFake"] }],
+      })
+    );
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => !key.startsWith("LEGION_TEST_NATS_"))
+    );
+    const result = Bun.spawnSync(
+      ["bash", stagedRunner(dir), config, join(dir, "out"), remote, work],
+      {
+        cwd: ref,
+        env: {
+          ...env,
+          BUILDS: builds,
+          CI_TOOLS_MANIFEST: manifest,
+          CI_TOOLS_GITHUB_BASE: `file://${release}`,
+          PATH: `${bin}:${process.env.PATH}`,
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      }
+    );
+    expect({ name, code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+      name,
+      code: 0,
+      stderr: "",
+    });
+    const helperEnv = readFileSync(join(remote, "artifacts/helper-env.txt"), "utf8");
+    if (name === "with-helper") {
+      expect(readFileSync(builds, "utf8")).toBe(
+        `${ref} -C packages/envoy build -o ${join(work, "bin/natsimage")} ./internal/testnats/cmd/natsimage\n`
+      );
+      expect(helperEnv).toBe(`${join(work, "bin/natsimage")}\n${join(work, "bin/nats-server")}\n`);
+    } else {
+      expect(existsSync(builds)).toBe(false);
+      expect(helperEnv).toBe("unset\nunset\n");
+    }
+  }
+});
+
+test("the runner puts the jj copy first on PATH only when it has the digest the client read", () => {
+  const dir = scratch();
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  fakePostgres(bin);
+  // The worker image's own jj, which the pinned copy must come before on PATH.
+  writeFileSync(join(bin, "jj"), "#!/bin/sh\necho image jj\n", { mode: 0o755 });
+  writeFileSync(
+    join(bin, "go"),
+    `#!/bin/bash
+if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
+{ command -v jj; jj; } > "$LEGION_GO_JOB_ARTIFACTS/jj.txt"
+echo '{"Action":"pass","Package":"example.test/daemon/internal/daemon","Test":"TestFake"}'
+`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(bin, "gcloud"),
+    `#!/bin/bash\nshift 2; if [ "$1" = --recursive ]; then shift; cp -R "$1" "$2"; else cp "\${1%%#*}" "$2"; fi`,
+    { mode: 0o755 }
+  );
+  const pinned = join(dir, "pinned-jj");
+  writeFileSync(pinned, "#!/bin/sh\necho pinned jj\n");
+  const digest = new Bun.CryptoHasher("sha256").update("#!/bin/sh\necho pinned jj\n").digest("hex");
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => key !== "BUILD_IO_BUCKET")
+  );
+  for (const [name, sha256] of [
+    ["kept", digest],
+    ["other", "e".repeat(64)],
+  ]) {
+    const out = join(dir, `out-${name}`);
+    const remote = join(dir, `remote-${name}`);
+    const work = join(dir, `work-${name}`);
+    mkdirSync(remote);
+    const config = join(dir, `run-${name}.json`);
+    writeFileSync(
+      config,
+      JSON.stringify({
+        env: {},
+        nats: false,
+        race: false,
+        timeout: "60m",
+        ...postgresConfig,
+        steps: [{ dir: "packages/daemon", packages: ["./internal/daemon"], tests: ["TestFake"] }],
+        jj: { object: pinned, generation: "7", sha256 },
+      })
+    );
+    const result = Bun.spawnSync(["bash", runner, config, out, remote, work], {
+      cwd: dir,
+      env: { ...env, PATH: `${bin}:${process.env.PATH}` },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (name === "kept") {
+      expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+        code: 0,
+        stderr: "",
+      });
+      expect(readFileSync(join(remote, "artifacts/jj.txt"), "utf8")).toBe(
+        `${join(work, "jj/jj")}\npinned jj\n`
+      );
+    } else {
+      expect(result.exitCode).toBe(3);
+      expect(result.stderr.toString()).toContain(
+        `the jj copy is not the binary of sha256 ${sha256} that the client read`
+      );
+      expect(existsSync(join(out, "artifacts/jj.txt"))).toBe(false);
+      expect(existsSync(join(remote, "verdict.tsv"))).toBe(false);
+    }
+  }
+});
+
+test("the runner exports CI's database URLs, and a pg_stat step reads the pg_stat server", () => {
   const dir = scratch();
   const bin = join(dir, "bin");
   const out = join(dir, "out");
@@ -2990,12 +3949,11 @@ test("the runner exports its PostgreSQL to daemon, Dispatch and broker tests", (
   mkdirSync(bin);
   mkdirSync(remote);
   fakePostgres(bin);
-  writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   writeFileSync(
     join(bin, "go"),
     `#!/bin/bash
 if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
-printf '%s\\n' "\${LEGION_TEST_PG_DSN-}" "\${DISPATCH_TEST_DATABASE_URL-}" "\${BROKER_TEST_DATABASE_URL-}" > "$LEGION_GO_JOB_ARTIFACTS/database-env.txt"
+printf '%s\\n' "\${LEGION_TEST_PG_DSN-}" "\${DISPATCH_TEST_DATABASE_URL-}" "\${BROKER_TEST_DATABASE_URL-}" "\${LEGION_E2E_PG_DSN-}" "\${DISPATCH_PG_STAT_DATABASE_URL-}" "from=\${DISPATCH_TEST_DATABASE_URL_FROM-}" >> "$LEGION_GO_JOB_ARTIFACTS/database-env.txt"
 echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"TestFake"}'
 `,
     { mode: 0o755 }
@@ -3013,7 +3971,16 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"T
       nats: false,
       race: false,
       timeout: "60m",
-      steps: [{ dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestFake"] }],
+      ...postgresConfig,
+      steps: [
+        { dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestFake"] },
+        {
+          dir: "packages/daemon",
+          packages: ["./internal/intake"],
+          tests: ["TestFake"],
+          database: "pg_stat",
+        },
+      ],
     })
   );
   const result = Bun.spawnSync(["bash", runner, config, out, remote, join(dir, "work")], {
@@ -3028,9 +3995,10 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"T
     stderr: "pipe",
   });
   expect(result.exitCode).toBe(0);
-  const expected = "postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable";
+  const pgStatDatabase = ciDatabase.replace(":5432/", ":5433/");
+  const exported = `${ciDatabase}\n${ciDatabase}\n${ciDatabase}\n${ciDatabase}\n${pgStatDatabase}\n`;
   expect(readFileSync(join(remote, "artifacts/database-env.txt"), "utf8")).toBe(
-    `${expected}\n${expected}\n${expected}\n`
+    `${exported}from=\n${exported}from=DISPATCH_PG_STAT_DATABASE_URL\n`
   );
 });
 
@@ -3054,7 +4022,6 @@ test.each([
   mkdirSync(proxy, { recursive: true });
   mkdirSync(staged, { recursive: true });
   fakePostgres(bin);
-  writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   writeFileSync(join(bin, "gcloud"), '#!/bin/bash\nshift 2\ncp "$1" "$2"\n', { mode: 0o755 });
 
   const depMod = `module ${modulePath}\n\ngo 1.24\n`;
@@ -3090,6 +4057,7 @@ with zipfile.ZipFile(sys.argv[1], "w") as z:
       nats: false,
       race: false,
       timeout: "1m",
+      ...postgresConfig,
       steps: [{ dir: ".", packages: ["."], tests: ["TestModule"] }],
     })
   );
@@ -3141,7 +4109,6 @@ test.each(["before the step", "after the step", "at comparison"])(
     mkdirSync(remote);
     mkdirSync(join(cache, "cache/download"), { recursive: true });
     fakePostgres(bin);
-    writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     writeFileSync(
       join(bin, "gcloud"),
       '#!/bin/sh\nshift 2\nif [ "$1" = --recursive ]; then shift; cp -R "$1" "$2"; else cp "$1" "$2"; fi\n',
@@ -3178,6 +4145,7 @@ exec find "$@"
         nats: false,
         race: false,
         timeout: "1m",
+        ...postgresConfig,
         steps: [{ dir: ".", packages: ["."], tests: ["TestCache"] }],
       })
     );
@@ -3222,7 +4190,6 @@ test("the runner sets LEGION_PREPUSH_STRACE to the recorder it fetched only when
   const bin = join(dir, "bin");
   mkdirSync(bin);
   fakePostgres(bin);
-  writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   writeFileSync(
     join(bin, "go"),
     `#!/bin/bash
@@ -3259,6 +4226,7 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/leakguard","Test"
         nats: false,
         race: false,
         timeout: "60m",
+        ...postgresConfig,
         steps: [
           { dir: "packages/daemon", packages: ["./internal/leakguard"], tests: ["TestFake"] },
         ],
@@ -3290,78 +4258,11 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/leakguard","Test"
   }
 });
 
-test("the runner starts its PostgreSQL with every setting of CI's Postgres services and the preload of CI's pg_stat server", () => {
-  const dir = scratch();
-  const bin = join(dir, "bin");
-  const out = join(dir, "out");
-  const remote = join(dir, "remote");
-  mkdirSync(bin);
-  mkdirSync(remote);
-  fakePostgres(bin);
-  const started = join(dir, "pg_ctl-arguments");
-  writeFileSync(join(bin, "pg_ctl"), `#!/bin/sh\nprintf '%s\\n' "$@" > "$PG_CTL_ARGUMENTS"\n`, {
-    mode: 0o755,
-  });
-  writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  writeFileSync(
-    join(bin, "go"),
-    `#!/bin/bash
-if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/envoy"}}'; exit 0; fi
-echo '{"Action":"pass","Package":"example.test/envoy/internal/dispatch/api","Test":"TestFake"}'
-`,
-    { mode: 0o755 }
-  );
-  writeFileSync(
-    join(bin, "gcloud"),
-    '#!/bin/bash\nshift 2; if [ "$1" = --recursive ]; then shift; cp -R "$1" "$2"; else cp "$1" "$2"; fi',
-    { mode: 0o755 }
-  );
-  const config = join(dir, "run.json");
-  writeFileSync(
-    config,
-    JSON.stringify({
-      env: {},
-      nats: false,
-      race: false,
-      timeout: "60m",
-      steps: [
-        { dir: "packages/envoy", packages: ["./internal/dispatch/api"], tests: ["TestFake"] },
-      ],
-    })
-  );
-  const result = Bun.spawnSync(["bash", runner, config, out, remote, join(dir, "work")], {
-    cwd: root,
-    env: { ...process.env, PG_CTL_ARGUMENTS: started, PATH: `${bin}:${process.env.PATH}` },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  expect({ code: result.exitCode, stderr: result.stderr.toString() }).toEqual({
-    code: 0,
-    stderr: "",
-  });
-  const args = readFileSync(started, "utf8").split("\n");
-  // Each `-c <name>=<value>` of a command line.
-  const setting = /-c (\S+)/g;
-  const job = [...(args[args.indexOf("--options") + 1] ?? "").matchAll(setting)].map((m) => m[1]);
-  const ci = [...postgresCommand.stdout.toString().matchAll(setting)].map((m) => m[1]);
-  expect(ci.length).toBeGreaterThan(0);
-  expect(ci.filter((name) => !job.includes(name))).toEqual([]);
-  const pgStat = /name = "server_pg_stat",\s*args = \[([^\]]*)\]/.exec(
-    readFileSync(join(root, "bazel/postgres/BUILD.bazel"), "utf8")
-  );
-  const preload = /"(shared_preload_libraries=[^"]+)"/.exec(pgStat?.[1] ?? "")?.[1];
-  if (preload === undefined) {
-    throw new Error("could not read shared_preload_libraries from bazel/postgres:server_pg_stat");
-  }
-  expect(job).toContain(preload);
-});
-
-test("an invalid PostgreSQL role or limit cannot produce a verdict", () => {
+test("a server off CI's settings, a role that is no superuser, or no settings list produces no verdict", () => {
   const dir = scratch();
   const bin = join(dir, "bin");
   mkdirSync(bin);
   fakePostgres(bin);
-  writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   writeFileSync(join(bin, "go"), "#!/bin/sh\necho '--- PASS: TestFake (0.00s)'\n", { mode: 0o755 });
   writeFileSync(join(bin, "gcloud"), '#!/bin/bash\nshift 2; cp "$1" "$2"\n', { mode: 0o755 });
   const config = join(dir, "run.json");
@@ -3372,13 +4273,22 @@ test("an invalid PostgreSQL role or limit cannot produce a verdict", () => {
       nats: false,
       race: false,
       timeout: "60m",
+      ...postgresConfig,
       steps: [{ dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestFake"] }],
     })
   );
   for (const [name, settings, expected] of [
     ["role", { PG_SUPER: "f" }, "rolsuper=f"],
-    ["connections", { PG_CONNECTIONS: "1030" }, "max_connections=1030"],
-    ["prepared", { PG_PREPARED: "3" }, "max_prepared_transactions=3"],
+    [
+      "compression",
+      { FAKE_PG_SHOW: "pg_textsearch.compress_segments=on" },
+      "pg_textsearch.compress_segments=on, not off",
+    ],
+    [
+      "connections",
+      { FAKE_PG_SHOW: "max_connections=1015" },
+      `max_connections=1015, not ${maxConnections}`,
+    ],
   ] as const) {
     const out = join(dir, `out-${name}`);
     const remote = join(dir, `remote-${name}`);
@@ -3394,53 +4304,26 @@ test("an invalid PostgreSQL role or limit cannot produce a verdict", () => {
     expect(result.stderr.toString()).toContain(expected);
     expect(() => readFileSync(join(remote, "verdict.tsv"))).toThrow();
   }
-});
-
-// CI's servers hold no vector in template1, so the Dispatch migration that makes vector makes it as
-// the test login. The runner drops legion-testpg's template1 copy as the superuser, after the
-// test login becomes one and before the server restarts. Catches: a runner without the drop, or
-// one that drops it once the server it ran on has stopped.
-test("the runner drops vector from template1 after the test login becomes a superuser and before the server restarts", () => {
-  const dir = scratch();
-  const bin = join(dir, "bin");
-  const remote = join(dir, "remote");
-  mkdirSync(bin);
+  // A configuration that names no settings would hold the server to nothing: refused, not passed.
+  const unlisted = join(dir, "unlisted.json");
+  writeFileSync(
+    unlisted,
+    JSON.stringify({ ...JSON.parse(readFileSync(config, "utf8")), postgres_settings: [] })
+  );
+  const remote = join(dir, "remote-unlisted");
   mkdirSync(remote);
-  fakePostgres(bin);
-  const calls = join(dir, "pg-calls");
-  writeFileSync(
-    join(bin, "legion-testpg"),
-    `#!/bin/sh\nprintf 'legion-testpg %s\\n' "$*" >> "$PG_CALLS"\nexit 0\n`,
-    { mode: 0o755 }
+  const result = Bun.spawnSync(
+    ["bash", runner, unlisted, join(dir, "out-unlisted"), remote, join(dir, "work-unlisted")],
+    {
+      cwd: root,
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      stdout: "pipe",
+      stderr: "pipe",
+    }
   );
-  writeFileSync(join(bin, "go"), "#!/bin/sh\necho '--- PASS: TestFake (0.00s)'\n", { mode: 0o755 });
-  writeFileSync(join(bin, "gcloud"), '#!/bin/bash\nshift 2; cp "$1" "$2"\n', { mode: 0o755 });
-  const config = join(dir, "run.json");
-  writeFileSync(
-    config,
-    JSON.stringify({
-      env: {},
-      nats: false,
-      race: false,
-      timeout: "60m",
-      steps: [{ dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestFake"] }],
-    })
-  );
-  Bun.spawnSync(["bash", runner, config, join(dir, "out"), remote, join(dir, "work")], {
-    cwd: root,
-    env: { ...process.env, PG_CALLS: calls, PATH: `${bin}:${process.env.PATH}` },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const made = readFileSync(calls, "utf8").trim().split("\n");
-  const superuser = made.findIndex((call) => call.includes("ALTER ROLE legion_test SUPERUSER"));
-  const drop = made.findIndex(
-    (call) => call.includes("-d template1") && call.includes("-c DROP EXTENSION vector")
-  );
-  const stop = made.findIndex((call) => call === "legion-testpg stop");
-  expect(superuser).toBeGreaterThanOrEqual(0);
-  expect(drop).toBeGreaterThan(superuser);
-  expect(stop).toBeGreaterThan(drop);
+  expect(result.exitCode).toBe(3);
+  expect(result.stderr.toString()).toContain("names no PostgreSQL settings in postgres_settings");
+  expect(() => readFileSync(join(remote, "verdict.tsv"))).toThrow();
 });
 
 test("a failed log writer produces no verdict", () => {
@@ -3451,13 +4334,12 @@ test("a failed log writer produces no verdict", () => {
   mkdirSync(bin);
   fakePostgres(bin);
   mkdirSync(remote);
-  writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   writeFileSync(
     join(bin, "go"),
     `#!/bin/bash\nif [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; else echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"TestLog"}'; fi\n`,
     { mode: 0o755 }
   );
-  writeFileSync(join(bin, "tee"), '#!/bin/sh\n: > "$1"\nexit 1\n', { mode: 0o755 });
+  writeFileSync(join(bin, "tee"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   writeFileSync(join(bin, "gcloud"), '#!/bin/bash\nshift 2; cp "$1" "$2"\n', { mode: 0o755 });
   const config = join(dir, "run.json");
   writeFileSync(
@@ -3467,6 +4349,7 @@ test("a failed log writer produces no verdict", () => {
       nats: false,
       race: false,
       timeout: "60m",
+      ...postgresConfig,
       steps: [{ dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestLog"] }],
     })
   );
@@ -3489,7 +4372,6 @@ test("the race option reaches go test with cgo enabled", () => {
   mkdirSync(bin);
   fakePostgres(bin);
   mkdirSync(remote);
-  writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   writeFileSync(
     join(bin, "go"),
     `#!/bin/bash\nif [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi\nprintf "%s %s\\n" "$CGO_ENABLED" "$*" > "$LEGION_GO_JOB_ARTIFACTS/args.txt"\necho '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"TestRace"}'\n`,
@@ -3508,6 +4390,7 @@ test("the race option reaches go test with cgo enabled", () => {
       nats: false,
       race: true,
       timeout: "60m",
+      ...postgresConfig,
       steps: [{ dir: "packages/daemon", packages: ["./internal/intake"], tests: ["TestRace"] }],
     })
   );
