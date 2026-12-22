@@ -87,7 +87,7 @@ type reviewObjectStore struct {
 	repo     ghrepo.Repository
 
 	verified    map[string]bool
-	commits     map[string]reviewCommit // verified commits, bounded by readObjects
+	commits     map[string][]string // verified commit parent headers, bounded by readObjects
 	readBytes   int64
 	readObjects int
 	entries     int
@@ -155,7 +155,7 @@ func newReviewStore(ctx context.Context, run Runner, root string) (*reviewObject
 	}
 	store := &reviewObjectStore{
 		run: run, metadata: metadata, shallow: filepath.Join(metadata, "shallow"),
-		verified: make(map[string]bool), commits: make(map[string]reviewCommit),
+		verified: make(map[string]bool), commits: make(map[string][]string),
 	}
 	if _, err := store.gitOK(ctx, store.own(), "", "init", "--quiet", "--bare", "--template=", "--object-format=sha1", metadata); err != nil {
 		store.close()
@@ -225,8 +225,9 @@ func (store *reviewObjectStore) env(objects string) []string {
 // Git still reads the loose objects, each pack and its index, and objects/info/alternates, which
 // names more object directories it reads the same way; no setting of Git's passes over them. None
 // of them decides what the reader answers: every object the reader uses is one Git hashed to its
-// ID (verifyChunk), and Git's listing of commits orders the ancestry walk but adds none of its
-// edges (walk). Its capacity is its length, so an append to it copies.
+// ID (verifyChunk), Git's listing of commits orders the ancestry walk but adds none of its edges
+// (walk), and Git's choice of a merge base is taken only where it is one the verified headers give
+// (mergeBase). Its capacity is its length, so an append to it copies.
 var reviewGit = slices.Clip(append(slices.Clone(isolatedGit), "-c", "core.commitGraph=false", "-c", "core.multiPackIndex=false"))
 
 // gitRun runs one Git command through the store's runner, reading objects from objects, and
