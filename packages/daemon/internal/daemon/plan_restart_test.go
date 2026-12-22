@@ -285,10 +285,11 @@ func TestABootResumesNoHeldParent(t *testing.T) {
 }
 
 // parkAtTesting walks the walk's issue on the plan `implementer tester` to testing, has its tester
-// take its task, and has a person move the issue to backlog in Dispatch. The backlog stop ends each
-// role of the issue, the tester in its turn among them, each claim queued with its session kept,
-// while the issue keeps its place at testing. The panes of those roles have stopped, so the walk
-// forgets their claimants. It answers the issue's key and the tester.
+// take its task, and has a person move the issue to backlog in Dispatch, the event of which the rig
+// relays (personMoves: the scratch Dispatch publishes nothing). The backlog stop ends each role of
+// the issue, the tester in its turn among them, each claim queued with its session kept, while the
+// issue keeps its place at testing. The panes of those roles have stopped, so the walk forgets
+// their claimants. It answers the issue's key and the tester.
 func (r *ownerStepsRig) parkAtTesting() (string, *stepClaimant) {
 	t := r.t
 	t.Helper()
@@ -297,7 +298,7 @@ func (r *ownerStepsRig) parkAtTesting() (string, *stepClaimant) {
 	r.runStep("implementer", answerPass, phase.Testing)
 	tester := r.worker(claim.RoleTester)
 	tester.take()
-	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"status": "backlog"}, http.StatusOK, nil)
+	r.personMoves("backlog", "issue.updated")
 	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the backlog stop of "+r.key+"'s tester", func() bool {
 		held := r.d.claim(tester.token)
 		row := recordOf(t, r.st.Pool(), r.records, r.key)

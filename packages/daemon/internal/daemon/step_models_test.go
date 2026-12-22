@@ -81,7 +81,7 @@ func TestAStepRecordCountsTheCallsOfItsAgent(t *testing.T) {
 	t.Run("a person's close counts the calls of the agent whose step it ends", func(t *testing.T) {
 		r := newStepRecordsRig(t, 1)
 		planner := twoModelsAnswer(r)
-		r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"status": "done"}, http.StatusOK, nil)
+		r.personMoves(record.DoneStatus, "issue.closed")
 		twoModelsCounted(r, planner, "stopped", "DispatchIssue")
 	})
 	// The implementer's first run counts each call of its launch. Its second run counts from the
@@ -155,7 +155,7 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		implementer := implementAgain(r)
 		implementer.take()
 		implementer.disconnect()
-		r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"status": "done"}, http.StatusOK, nil)
+		r.personMoves(record.DoneStatus, "issue.closed")
 		if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return readBoundsArmed(clock) == 0 }) {
 			t.Fatalf("%d bounds of a read stay armed after the close, want none: a read of %s with no connection waits on no bound", readBoundsArmed(clock), implementer.token)
 		}
@@ -446,7 +446,7 @@ func TestAStepRecordAddsTheCallsOfTwoLaunches(t *testing.T) {
 		// daemon knows no model until the agent answers again, so the record names none.
 		r.restart()
 		implementer.harnessExits.Store(true)
-		r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"status": "done"}, http.StatusOK, nil)
+		r.personMoves(record.DoneStatus, "issue.closed")
 		r.waitModels(r.key, 2, 2, stepModels{result: "stopped", setModel: stepRecordsModel,
 			answers: answerList(answerOf(stepRecordsModel, 1)), model: ""})
 		if lines := linesOf(t, r.logs, finalsWaitLine); len(lines) != 0 {
