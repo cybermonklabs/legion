@@ -67,6 +67,11 @@ func TestTwoMergingTasksEachGetACheckBeforeTheIssueCloses(t *testing.T) {
 		merger, merging := step(task, phase.Merging)
 		r.retroOf(retro, retroStep)
 		number, sha := publishProductionTestMerge(r, merging)
+		if task == "a" {
+			if status, body := r.complete(merger, api.HandoffCompleteRequest{Summary: "Merged task " + task, Commit: r.lasts[task]}); status != http.StatusOK {
+				t.Fatalf("complete a's merger after the taken merge = %d %s, want 200", status, body)
+			}
+		}
 		merger.endTurn()
 		return tester, number, sha
 	}
