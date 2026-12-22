@@ -55,9 +55,10 @@
 //   - **Go cannot read it** - the display read gave no tree Go's own schema holds. ReadForDisplay
 //     never refuses, so this stands for a tree `Node.JSON` would not write, and is a defect too.
 //
-// A *group* is where the text is stored: a comment's body, an issue message's body, an ask's
-// question, an option's label or description, an answer's text, a resolution's reason, a
-// document's approval reason, an architecture component's prose, or a document version.
+// A *group* is where the text is stored: a comment's body, an ask's question, an option's label or
+// description, an answer's text, a resolution's reason, a document's approval reason, an
+// architecture component's prose, or a document version. A post on an issue is a comment, whose
+// list (`GET /api/v1/issues/{key}/comments`) holds every post that issue's message list holds.
 //
 // ## Running it
 //
@@ -111,7 +112,6 @@ const MIN_STORED_PARAGRAPH = 64;
 
 const GROUPS = [
   "comment",
-  "message",
   "ask-question",
   "ask-option-label",
   "ask-option-description",
@@ -250,11 +250,6 @@ interface ApiComment {
   readonly body?: string;
 }
 
-interface ApiMessageThread {
-  readonly message?: ApiComment;
-  readonly replies?: readonly ApiComment[];
-}
-
 interface ApiAsk {
   readonly id: string;
   readonly question?: string;
@@ -278,14 +273,6 @@ interface ApiComponentTree {
 
 function commentTexts(comments: readonly ApiComment[]): StoredText[] {
   return comments.flatMap((comment) => text(`comment/${comment.id}`, "comment", comment.body));
-}
-
-function messageTexts(threads: readonly ApiMessageThread[]): StoredText[] {
-  return threads.flatMap((thread) =>
-    [thread.message, ...(thread.replies ?? [])].flatMap((message) =>
-      message === undefined ? [] : text(`message/${message.id}`, "message", message.body)
-    )
-  );
 }
 
 function askTexts(asks: readonly ApiAsk[]): StoredText[] {
@@ -487,18 +474,6 @@ function issueUnits(key: string): Unit[] {
           spend
         );
         return { texts: commentTexts(comments ?? []) };
-      },
-    },
-    {
-      unit: `issue-messages/${key}`,
-      async read(config, rate, spend) {
-        const threads = await get<ApiMessageThread[] | null>(
-          config,
-          `/api/v1/issues/${encoded}/messages`,
-          rate,
-          spend
-        );
-        return { texts: messageTexts(threads ?? []) };
       },
     },
     {

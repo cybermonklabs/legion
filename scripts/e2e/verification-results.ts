@@ -3160,12 +3160,13 @@ await runCase("dash-refused", async () => {
   }
   note("step 1, the reported call: exit 2, the first text of R1 exactly, and nothing on stderr");
 
-  // Steps 2 to 5: the other form of the flag, a dry run, and two other commands.
+  // Steps 2 to 5: the other form of the flag, a dry run, and a comment on the issue and a direct
+  // post.
   for (const [step, argv, flag] of [
     [2, [...result, "--run=-"], "--run"],
     [3, [...result, "--observed", "-", "--dry-run"], "--observed"],
     [4, ["comment", "--issue", issue, "--body", "-"], "--body"],
-    [5, ["message", "--issue", issue, "--body", "-"], "--body"],
+    [5, ["comment", "--session", session, "--body", "-"], "--body"],
   ] as const) {
     const run = await runDispatch(argv);
     const problems = problemLines(run.stdout);
@@ -3207,17 +3208,14 @@ await runCase("dash-refused", async () => {
   const held = ((await checkOf(issue, "k1")).results ?? []).length;
   // Go writes an empty list as null. Anything else that is not a list is no answer to count, so a
   // read whose shape moved fails here rather than reading as none.
-  const listed = async (rest: string): Promise<unknown[]> => {
-    const answer = await asSession("GET", issuePath(issue, rest));
-    if (answer === null) return [];
-    if (!Array.isArray(answer)) throw new Error(`GET ${rest} of ${issue} answered no list`);
-    return answer;
-  };
-  const comments = await listed("/comments");
-  const messages = await listed("/messages");
-  const left = `${held} result(s) under k1, ${comments.length} comment(s) and ${messages.length} message(s)`;
+  const answer = await asSession("GET", issuePath(issue, "/comments"));
+  if (answer !== null && !Array.isArray(answer)) {
+    throw new Error(`GET /comments of ${issue} answered no list`);
+  }
+  const comments = (answer ?? []) as unknown[];
+  const left = `${held} result(s) under k1 and ${comments.length} comment(s)`;
   note(`after steps 1 to 6, ${issue} holds ${left}`);
-  if (held + comments.length + messages.length > 0) {
+  if (held + comments.length > 0) {
     return `after steps 1 to 6, ${issue} holds ${left}, want none`;
   }
 

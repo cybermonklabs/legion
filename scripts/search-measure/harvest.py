@@ -8,9 +8,9 @@ It writes, into --out:
   projects.json    every project's key and name
   issues.jsonl     every issue: key, title, status, labels, rank, assignee, updated_at, parent
   documents.jsonl  every document with its latest version's markdown and version number
-  comments.jsonl   every comment of every issue, and of every project document
+  comments.jsonl   every comment of every issue, and of every project document, an issue's posts
+                   among them
   asks.jsonl       every ask of every issue, and of every project document
-  messages.jsonl   every message of every issue, replies flattened
   coverage.json    the server's own item counts per kind, for comparison with the fixture's
 
 Nothing here writes: every call is a GET, and a harvest of production is a read of production.
@@ -23,7 +23,7 @@ from corpus import JsonlWriter, say, write_json, write_jsonl
 from dispatch_read import DispatchRefused, ReadOnlyDispatch, pmap, require_under_tmpdir
 
 # A harvest holds the answers of one chunk at a time - the markdown of CHUNK documents, or the
-# comments, asks and messages of CHUNK issues - and writes each row as it comes: a deployment's
+# comments and asks of CHUNK issues - and writes each row as it comes: a deployment's
 # documents alone are more than a gigabyte of markdown, and a harvest that held every answer until
 # the last one came passed the memory of the pod it ran in. The rows, and their order, are the same
 # whatever the chunk.
@@ -133,7 +133,6 @@ def main():
         return (
             dispatch.get(f"/api/v1/issues/{key}/comments"),
             dispatch.get(f"/api/v1/issues/{key}/asks"),
-            dispatch.get(f"/api/v1/issues/{key}/messages"),
         )
 
     def document_items(artifact_id):
@@ -146,18 +145,14 @@ def main():
             return refused
 
     unread_items = 0
-    with (JsonlWriter(out, "comments.jsonl") as comments, JsonlWriter(out, "asks.jsonl") as asks,
-          JsonlWriter(out, "messages.jsonl") as messages):
+    with JsonlWriter(out, "comments.jsonl") as comments, JsonlWriter(out, "asks.jsonl") as asks:
         for key, answer in chunked(issue_items, keys, workers, chunk, "issue items"):
             if isinstance(answer, Exception):
                 unread_items += 1
                 continue
-            issue_comments, issue_asks, issue_messages = answer
+            issue_comments, issue_asks = answer
             comments.writerows(comment_row(comment, key, None) for comment in issue_comments)
             asks.writerows(ask_row(ask, key, None) for ask in issue_asks)
-            thread_rows = []
-            flatten_threads(issue_messages, key, thread_rows)
-            messages.writerows(thread_rows)
 
         for artifact_id, answer in chunked(document_items, standalone_ids, workers, chunk):
             if isinstance(answer, Exception):
@@ -165,7 +160,7 @@ def main():
             document_comments, document_asks = answer
             comments.writerows(comment_row(comment, None, artifact_id) for comment in document_comments)
             asks.writerows(ask_row(ask, None, artifact_id) for ask in document_asks)
-    say(f"{comments.count} comments, {asks.count} asks, {messages.count} messages, {unread_items} issues unread")
+    say(f"{comments.count} comments, {asks.count} asks, {unread_items} issues unread")
 
     try:
         write_json(out, "coverage.json", counts_only(dispatch.get("/api/v1/search/coverage")))
@@ -249,24 +244,6 @@ def ask_row(ask, issue_key, artifact_id):
         "state": ask.get("state") or "open",
         "created_at": ask["created_at"],
     }
-
-
-def flatten_threads(threads, issue_key, into):
-    """Every message of an issue's threads, the replies of each thread included. A root is a node
-    carrying its message under `message`; a reply is the message itself."""
-    for node in threads:
-        message = node.get("message", node)
-        into.append(
-            {
-                "id": message["id"],
-                "issue_key": issue_key,
-                "body": message["body"],
-                "created_at": message["created_at"],
-                "in_reply_to": message.get("in_reply_to"),
-                "target": message.get("target"),
-            }
-        )
-        flatten_threads(node.get("replies") or message.get("replies") or [], issue_key, into)
 
 
 def counts_only(coverage):

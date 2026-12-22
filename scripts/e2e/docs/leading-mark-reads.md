@@ -46,7 +46,7 @@ Each part prints `PASS` or `FAIL` for every assertion, `OBSERVED` for what it re
   each search snippet is a cut of the stored bytes, at the twin's place past the mark;
   the stored bytes and the version count are the same after the reads as before them;
   a comment's block index keeps the mark in its first block, which starts at unit 0, and each block cuts the stored body at its own range;
-  a later block of a comment, of a message or of a document that starts with a U+FEFF of its text keeps it as text in its reference target;
+  a later block of a comment or of a document that starts with a U+FEFF of its text keeps it as text in its reference target;
   an ask's question drops its leading mark in its reference target;
   a comment, and an edit of one, holding an ask block behind one mark is refused as it is without the mark, and behind two marks it is taken;
   `&#65279;x` is stored as `&#xFEFF;x` and read back as a paragraph that starts with U+FEFF;

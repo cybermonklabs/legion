@@ -260,7 +260,6 @@ class DispatchTest(unittest.TestCase):
         routes = {"/api/v1/issues/ACME-1": {"key": "ACME-1", "created_at": STAMP},
                   f"/api/v1/artifacts/{DOC}": {**row, "issue_key": None, "project": "ACME"},
                   f"/api/v1/comments/{DOC}": {"comment": row},
-                  f"/api/v1/messages/{DOC}": {"message": {**row, "id": DOC}, "replies": None},
                   f"/api/v1/asks/{DOC}": {"ask": row}}
         client = FixtureReads(routes)
         reads = ItemReads(client, self.directory)

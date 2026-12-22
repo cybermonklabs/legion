@@ -29,7 +29,7 @@ the sixth reads the ask read for every caller.
 | `answer an ask` | `web app` | `POST /api/v1/asks/{id}/answer` |
 | `read comments` | `web app` | `GET /api/v1/issues/{key}/comments` |
 | `post a comment` | `web app` | `POST /api/v1/issues/{key}/comments` |
-| `Send` | `web app` | `POST /api/v1/agents/{session_id}/messages` |
+| `Send` | `web app` | `POST /api/v1/agents/{session_id}/comments` |
 | `open an ask, all callers` | `all callers` | `GET /api/v1/asks/{id}` |
 
 ## Its output

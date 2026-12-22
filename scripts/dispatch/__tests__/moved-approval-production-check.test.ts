@@ -186,7 +186,7 @@ function closingServer(sent: string[]) {
     fetch: keyedLayer((request: Request) => {
       const { pathname } = new URL(request.url);
       sent.push(`${request.method} ${pathname}`);
-      return pathname.endsWith("/messages")
+      return pathname.endsWith("/comments")
         ? Response.json({ error: { code: "REFUSED", message: "no" } }, { status: 422 })
         : Response.json(routeAnswer("PATCH /api/v1/issues/{key}", { key: KEY, status: "done" }));
     }),
@@ -360,7 +360,7 @@ describe("the close of the scratch issue", () => {
         writes(live.close),
         (line) => out.push(line)
       );
-      expect(sent).toEqual([`POST /api/v1/issues/${KEY}/messages`, `PATCH /api/v1/issues/${KEY}`]);
+      expect(sent).toEqual([`POST /api/v1/issues/${KEY}/comments`, `PATCH /api/v1/issues/${KEY}`]);
       expect(out).toContain(`close issue=${KEY} status=done pass`);
       expect(out.at(-1)).toBe("all 3 assertions passed");
       expect(code).toBe(0);

@@ -23,7 +23,7 @@ const routes = [
   ["answer an ask", "POST", "/api/v1/asks/{id}/answer", true],
   ["read comments", "GET", "/api/v1/issues/{key}/comments", true],
   ["post a comment", "POST", "/api/v1/issues/{key}/comments", true],
-  ["Send", "POST", "/api/v1/agents/{session_id}/messages", true],
+  ["Send", "POST", "/api/v1/agents/{session_id}/comments", true],
   ["open an ask, all callers", "GET", "/api/v1/asks/{id}", false],
 ] as const;
 

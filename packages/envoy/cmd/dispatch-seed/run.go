@@ -92,9 +92,9 @@ const (
 // do writes the whole data set and reports it. It creates projects and their meaning-vector
 // partitions first, before the rows they own and their embeddings. It then writes architecture
 // and issues, then the priorities the issues of every project advance, then the documents they
-// own, then asks, comments and messages over both, the events and deliveries to agent sessions,
-// whose ids follow every event's and whose seqs follow their owners', then the Legion
-// history of the big project, and last the state a server would otherwise have to settle for
+// own, then asks, comments and the posts of issue threads over both, the events and deliveries to
+// agent sessions, whose ids follow every event's and whose seqs follow their owners', then the
+// Legion history of the big project, and last the state a server would otherwise have to settle for
 // itself. The priorities answer to no foreign key — a priority belongs to no project — and are
 // written after the issues because the relations they take are stated on issue keys. The Legion
 // history's sessions write their events in the filler log (writeEvents), and its own tables follow
@@ -126,7 +126,7 @@ func (r *seedRun) do(ctx context.Context) error {
 		r.sizes.TotalEvents = max(r.sizes.TotalEvents, required)
 		r.sizes.Events = r.sizes.TotalEvents - required
 	}
-	fmt.Fprintf(r.out, "planned %d issues, %d documents, %d asks, %d comments and %d messages in %s\n",
+	fmt.Fprintf(r.out, "planned %d issues, %d documents, %d asks, %d comments and %d posts of issue threads in %s\n",
 		len(r.plan.issues), len(r.plan.documents), len(r.plan.asks), len(r.plan.comments),
 		len(r.plan.messages), time.Since(planned).Round(time.Millisecond))
 	if big := r.plan.projects[legionProject]; big.FirstIssue != 0 || big.Issues != r.sizes.BigProjectIssues {
@@ -148,7 +148,7 @@ func (r *seedRun) do(ctx context.Context) error {
 		{"documents", r.writeDocuments},
 		{"asks", r.writeAsks},
 		{"comments", r.writeComments},
-		{"messages", r.writeMessages},
+		{"issue threads", r.writeMessages},
 		{"events", r.writeEvents},
 		{"deliveries", r.writeDeliveries},
 		{"legion", r.writeLegion},

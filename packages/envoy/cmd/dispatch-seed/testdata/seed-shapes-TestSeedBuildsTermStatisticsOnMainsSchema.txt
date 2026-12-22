@@ -19,6 +19,10 @@
 # fa1a7917626a5fdea86a48cc8f87701ec4958b0d with that writer: a temporary test, removed after the
 # capture, seeded a fresh database with the snapshot columns dropped as this test drops them and
 # wrote formatShapes(seedShapes(t, database, run)), and these are its lines of those tables.
+# Arms 12 (a message's replies_to), 20 (a message block's part_of), 23 (a message block's refs)
+# and 27 (a message's replies_to->message_block) and the four message tables were dropped from
+# this list since: the seed writes every post of an issue thread as an issue comment, so it writes
+# no message.
 anchor paragraph in another document asks	45
 anchor paragraph in another document comments	528
 anchor paragraph in the anchored document asks	8
@@ -34,19 +38,15 @@ graph arm 04 attached_to->issue	333
 graph arm 09 replies_to->comment	370
 graph arm 10 answers->comment	740
 graph arm 11 replies_to->ask	740
-graph arm 12 replies_to->message	400
 graph arm 14 part_of->component	20
 graph arm 15 depends_on->component	10
 graph arm 16 affects->component	100
 graph arm 19 part_of->comment	11099
-graph arm 20 part_of->message	1500
 graph arm 21 part_of->ask	2291
 graph arm 22	200
-graph arm 23	50
 graph arm 24	500
 graph arm 25 replies_to->comment_block	370
 graph arm 26 replies_to->ask_block	185
-graph arm 27 replies_to->message_block	67
 graph arm 28	10492
 size band 1-5 KB	1004
 size band 10-20 KB	390
@@ -96,10 +96,6 @@ table issues	200
 table legion_current	330
 table legion_observations	9913
 table legion_settings	1
-table message_block_refs	50
-table message_block_state	600
-table message_blocks	1512
-table messages	600
 table people	1
 table priority_nodes	20
 table priority_tuples	160

@@ -5,10 +5,7 @@ import type {
   Actor,
   CommentWithTrees,
   CreateCommentInput,
-  CreateMessageInput,
   IssueAskRow,
-  MessageRead,
-  MessageWithTrees,
   ReplyBlockWithTrees,
 } from "@legion/contracts";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
@@ -50,7 +47,7 @@ async function run(...args: string[]): Promise<{ code: number; stderr: string; l
   };
 }
 
-/** The issue the fixture is of: project ACME, whose daemon is legion-daemon:ACME. */
+/** The issue the fixture is of. */
 const ISSUE = "ACME-7";
 const SCRATCH = "ACME-1";
 
@@ -58,10 +55,8 @@ const ada: Actor = { id: "ada", kind: "user" };
 const bob: Actor = { id: "bob", kind: "user" };
 const agent: Actor = { id: "s-alpha", kind: "session" };
 const otherAgent: Actor = { id: "s-beta", kind: "session" };
-const daemon: Actor = { id: "legion-daemon:ACME", kind: "session" };
-const otherDaemon: Actor = { id: "legion-daemon:OTHER", kind: "session" };
 
-function uuid(kind: "a" | "c" | "e", n: number): string {
+function uuid(kind: "a" | "c", n: number): string {
   return `${kind}0000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 }
 
@@ -78,9 +73,11 @@ function comment(
     artifact_id: null,
     ask_id: null,
     body: `comment ${fields.id}`,
+    broadcast_id: null,
     deleted_at: null,
     deleted_by: null,
     deliveries: [],
+    direct_session_id: null,
     edited_at: null,
     issue_key: ISSUE,
     mentions: [],
@@ -91,24 +88,6 @@ function comment(
     resolved_by: null,
     suggestion: null,
     turn: null,
-    ...fields,
-  };
-}
-
-function message(
-  fields: Pick<MessageWithTrees, "author" | "created_at" | "id"> & Partial<MessageWithTrees>
-): MessageWithTrees {
-  return {
-    body: `message ${fields.id}`,
-    broadcast_id: null,
-    deleted_at: null,
-    deleted_by: null,
-    deliveries: [],
-    edited_at: null,
-    in_reply_to: null,
-    issue_key: ISSUE,
-    reply_block: null,
-    target: null,
     ...fields,
   };
 }
@@ -153,11 +132,10 @@ function ask(
   };
 }
 
-type PageName = "comments" | "messages-in" | "messages-none" | "asks";
+type PageName = "comments" | "asks";
 
 interface Fixture {
   readonly comments: CommentWithTrees[];
-  readonly messages: MessageRead[];
   readonly asks: IssueAskRow[];
   /** Each page's threads, newest last activity first, with that last activity, as the stand-in
    *  answers them: the truth the probe's reading of the lists is held to. */
@@ -236,51 +214,6 @@ function fixture(): Fixture {
     askPartReply,
     oldAskReply,
   ].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
-  const thread = (root: MessageWithTrees, ...replies: MessageWithTrees[]): MessageRead => ({
-    message: root,
-    replies,
-  });
-  const messages = [
-    thread(message({ author: daemon, created_at: at(1), id: uuid("e", 1) })),
-    thread(
-      message({ author: daemon, created_at: at(2), id: uuid("e", 2) }),
-      message({ author: ada, created_at: at(3), id: uuid("e", 3), in_reply_to: uuid("e", 2) })
-    ),
-    thread(message({ author: otherDaemon, created_at: at(4), id: uuid("e", 4) })),
-    thread(
-      message({ author: agent, created_at: at(5), id: uuid("e", 5), target: "role:reviewer" }),
-      message({
-        author: otherAgent,
-        created_at: at(6),
-        id: uuid("e", 6),
-        in_reply_to: uuid("e", 5),
-      })
-    ),
-    thread(
-      message({ author: agent, created_at: at(7), id: uuid("e", 7), target: "session:s-beta" }),
-      message({
-        author: otherAgent,
-        created_at: at(8),
-        id: uuid("e", 8),
-        in_reply_to: uuid("e", 7),
-      }),
-      message({ author: bob, created_at: at(20), id: uuid("e", 9), in_reply_to: uuid("e", 8) })
-    ),
-    thread(
-      message({ author: ada, created_at: at(9), id: uuid("e", 10), target: "session:s-alpha" })
-    ),
-    thread(message({ author: agent, created_at: at(10), id: uuid("e", 11) })),
-    thread(
-      message({ author: agent, created_at: at(11), id: uuid("e", 12), target: "role:reviewer" }),
-      message({
-        author: otherAgent,
-        created_at: at(12),
-        deleted_at: at(14),
-        id: uuid("e", 13),
-        in_reply_to: uuid("e", 12),
-      })
-    ),
-  ];
   const asks = [
     ask({ author: agent, created_at: at(1), id: uuid("a", 1) }, [askReply]),
     ask({
@@ -309,7 +242,6 @@ function fixture(): Fixture {
   return {
     asks,
     comments,
-    messages,
     pages: {
       asks: [
         [uuid("a", 2), "2026-11-20T10:00:30.123456Z"],
@@ -325,16 +257,6 @@ function fixture(): Fixture {
         [uuid("c", 6), at(7)],
         [uuid("c", 4), at(5)],
         [uuid("c", 3), at(3)],
-      ],
-      "messages-in": [
-        [uuid("e", 7), at(20)],
-        [uuid("e", 11), at(10)],
-        [uuid("e", 10), at(9)],
-        [uuid("e", 4), at(4)],
-      ],
-      "messages-none": [
-        [uuid("e", 12), at(12)],
-        [uuid("e", 5), at(6)],
       ],
     },
   };
@@ -354,7 +276,7 @@ interface StandInOptions {
   readonly firstCommentListLacks?: string;
   readonly extraMember?: boolean;
   readonly rowDiffers?: boolean;
-  readonly slowAgents?: { issue: string; from: number };
+  readonly slowAsks?: { issue: string; from: number };
   readonly quoteDropped?: boolean;
   readonly overcountAfter?: string;
 }
@@ -375,9 +297,9 @@ function numberAt(line: unknown, member: string): number | undefined {
 
 function standIn(options: StandInOptions): StandIn {
   const requests: StandIn["requests"] = [];
-  const written = { comments: [] as CommentWithTrees[], messages: [] as MessageWithTrees[] };
+  const written: CommentWithTrees[] = [];
   let commentListReads = 0;
-  let agentsReads = 0;
+  let asksReads = 0;
   const refusal = (status: number, code: string) =>
     Response.json({ code, error: code.toLowerCase() }, { status });
   const page = (rows: [string, string, object][], before: string | null, overcount = 0) => {
@@ -414,10 +336,10 @@ function standIn(options: StandInOptions): StandIn {
       if (request.headers.get("authorization") !== "Bearer agent-token") {
         return refusal(401, "NO_IDENTITY");
       }
-      const [, api, version, owner, key = "", route, id] = url.pathname.split("/");
+      const [, api, version, owner, key = "", route] = url.pathname.split("/");
       if (api !== "api" || version !== "v1") return refusal(404, "NOT_FOUND");
       if (owner === "comments" && request.method === "GET") {
-        const reply = written.comments.find((each) => each.id === key);
+        const reply = written.find((each) => each.id === key);
         return reply === undefined
           ? refusal(404, "NOT_FOUND")
           : Response.json({ comment: readBack(reply), replies: [] });
@@ -425,7 +347,7 @@ function standIn(options: StandInOptions): StandIn {
       if (owner !== "issues") return refusal(404, "NOT_FOUND");
       if (request.method === "POST" && route === "comments") {
         const input = (await request.json()) as CreateCommentInput;
-        const parent = written.comments.find((each) => each.id === input.reply_to);
+        const parent = written.find((each) => each.id === input.reply_to);
         if (typeof input.quote === "string" && parent !== undefined) {
           if (occurrences(parent.body, input.quote) <= (input.occurrence ?? 0)) {
             return refusal(404, "TARGET_NOT_FOUND");
@@ -449,43 +371,8 @@ function standIn(options: StandInOptions): StandIn {
                 }),
           reply_to: input.reply_to ?? null,
         });
-        written.comments.push(made);
+        written.push(made);
         return Response.json(made, { status: 201 });
-      }
-      if (request.method === "POST" && route === "messages") {
-        const input = (await request.json()) as CreateMessageInput;
-        const parent = written.messages.find((each) => each.id === input.in_reply_to);
-        if (typeof input.quote === "string" && parent !== undefined) {
-          if (occurrences(parent.body, input.quote) <= (input.occurrence ?? 0)) {
-            return refusal(404, "TARGET_NOT_FOUND");
-          }
-        }
-        const made = message({
-          author: input.actor ?? agent,
-          body: input.body,
-          created_at: new Date().toISOString(),
-          id: crypto.randomUUID(),
-          in_reply_to: input.in_reply_to ?? null,
-          issue_key: key,
-          reply_block:
-            parent === undefined || typeof input.in_reply_to_block !== "string"
-              ? null
-              : block({
-                  block_id: input.in_reply_to_block,
-                  node: `message/${parent.id}#${input.in_reply_to_block}`,
-                  occurrence: input.occurrence ?? undefined,
-                  quote: input.quote ?? undefined,
-                  text: parent.body,
-                }),
-        });
-        written.messages.push(made);
-        return Response.json(made, { status: 201 });
-      }
-      if (route === "messages" && id !== undefined) {
-        const reply = written.messages.find((each) => each.id === id);
-        return reply === undefined
-          ? refusal(404, "NOT_FOUND")
-          : Response.json({ message: readBack(reply), replies: [] });
       }
       const data = options.issues[decodeURIComponent(key)];
       if (data === undefined) return refusal(404, "NOT_FOUND");
@@ -515,24 +402,13 @@ function standIn(options: StandInOptions): StandIn {
             : 0;
         return Response.json(page(rows, before, overcount));
       }
-      if (route === "messages") {
-        if (!paged) return Response.json(data.messages);
-        const person = url.searchParams.get("person");
-        if (options.slowAgents?.issue === key && person === "none") {
-          agentsReads += 1;
-          // A real delay: the probe times its reads by its own clock, in a process of its own.
-          if (agentsReads >= options.slowAgents.from) await Bun.sleep(250);
-        }
-        const truth = person === "none" ? data.pages["messages-none"] : data.pages["messages-in"];
-        const rows = truth.map(([thread, lastActivity]): [string, string, object] => [
-          thread,
-          lastActivity,
-          data.messages.find((each) => each.message.id === thread) ?? {},
-        ]);
-        return Response.json(page(rows, before));
-      }
       if (route === "asks") {
         if (!paged) return Response.json(data.asks);
+        if (options.slowAsks?.issue === key && url.searchParams.get("author") === null) {
+          asksReads += 1;
+          // A real delay: the probe times its reads by its own clock, in a process of its own.
+          if (asksReads >= options.slowAsks.from) await Bun.sleep(250);
+        }
         const rows = data.pages.asks.map(([thread, lastActivity]): [string, string, object] => [
           thread,
           lastActivity,
@@ -549,15 +425,7 @@ function standIn(options: StandInOptions): StandIn {
   return { requests, url: `http://127.0.0.1:${server.port}` };
 }
 
-const REQUIRED = [
-  "bearer-file",
-  "issue",
-  "walk",
-  "weigh",
-  "time-comments",
-  "time-messages",
-  "time-asks",
-] as const;
+const REQUIRED = ["bearer-file", "issue", "walk", "weigh", "time-comments", "time-asks"] as const;
 
 function flagsFor(
   dispatch: StandIn,
@@ -568,7 +436,6 @@ function flagsFor(
     issue: SCRATCH,
     "time-asks": ISSUE,
     "time-comments": ISSUE,
-    "time-messages": ISSUE,
     walk: ISSUE,
     weigh: ISSUE,
     ...flags,
@@ -581,8 +448,6 @@ function flagsFor(
 }
 
 const comments = "comments?order=activity&person=in";
-const messagesIn = "messages?order=activity&person=in";
-const messagesNone = "messages?order=activity&person=none";
 const asks = "asks?order=activity&thread=1";
 
 test("the probe passes on a Dispatch whose pages hold the threads and rows its lists give", async () => {
@@ -600,21 +465,11 @@ test("the probe passes on a Dispatch whose pages hold the threads and rows its l
     // The comment thread whose only reply answers a block of a deleted post is on the page here,
     // and the probe accepts it there or not: the list shows no quote for it.
     { either_way: 1, issue: ISSUE, page: comments, pages: 3, step: "walk", threads: 6, tries: 1 },
-    { issue: ISSUE, page: messagesIn, pages: 2, step: "walk", threads: 4, tries: 1 },
-    { issue: ISSUE, page: messagesNone, pages: 1, step: "walk", threads: 2, tries: 1 },
     { issue: ISSUE, page: asks, pages: 3, step: "walk", threads: 5, tries: 1 },
     {
       bytes: expect.any(Number),
       issue: ISSUE,
       page: comments,
-      step: "weigh",
-      threads: 2,
-      tries: 1,
-    },
-    {
-      bytes: expect.any(Number),
-      issue: ISSUE,
-      page: messagesIn,
       step: "weigh",
       threads: 2,
       tries: 1,
@@ -630,24 +485,15 @@ test("the probe passes on a Dispatch whose pages hold the threads and rows its l
       step: "weigh",
     },
     timed("All", comments),
-    timed("All", messagesIn),
     timed("All", asks),
-    // ada and bob each wrote three comments of the list, and ada is the smaller login; ada wrote
-    // two messages and bob one; bob holds three of the asks' entries and ada two.
+    // ada and bob each wrote three comments of the list, and ada is the smaller login; bob holds
+    // three of the asks' entries and ada two.
     timed("Mine", `${comments}&author=ada`),
-    timed("Mine", `${messagesIn}&author=ada`),
     timed("Mine", `${asks}&author=bob`),
-    timed("Agents", messagesNone),
     {
       occurrence: 1,
       quote: "quokka",
       read: expect.stringMatching(/^GET \/api\/v1\/comments\/[0-9a-f-]{36}$/),
-      step: "quote",
-    },
-    {
-      occurrence: 1,
-      quote: "quokka",
-      read: expect.stringMatching(/^GET \/api\/v1\/issues\/ACME-1\/messages\/[0-9a-f-]{36}$/),
       step: "quote",
     },
     { ok: true },
@@ -658,36 +504,25 @@ test("the probe passes on a Dispatch whose pages hold the threads and rows its l
     trees,
   });
   const lists = (trees: string | null) =>
-    ["comments", "messages", "asks?thread=1"].map((query) => read(query, trees));
+    ["comments", "asks?thread=1"].map((query) => read(query, trees));
   const after = (query: string, lastActivity: string, id: string) =>
     `${query}&before=${encodeURIComponent(`${lastActivity},${id}`)}`;
   const walked = [
     comments,
     after(comments, at(13), uuid("c", 1)),
     after(comments, at(7), uuid("c", 6)),
-    messagesIn,
-    after(messagesIn, at(10), uuid("e", 11)),
-    messagesNone,
     asks,
     after(asks, "2026-11-20T10:00:25.999999Z", uuid("a", 3)),
     after(asks, at(10), uuid("a", 1)),
   ];
-  const timedPages = [
-    comments,
-    messagesIn,
-    asks,
-    `${comments}&author=ada`,
-    `${messagesIn}&author=ada`,
-    `${asks}&author=bob`,
-    messagesNone,
-  ];
+  const timedPages = [comments, asks, `${comments}&author=ada`, `${asks}&author=bob`];
   const scratchPath = `/api/v1/issues/${SCRATCH}`;
   expect(dispatch.requests).toEqual([
     ...lists(null),
     ...walked.map((query) => read(query, null)),
     ...lists(null),
     ...lists("1"),
-    ...[comments, messagesIn, asks].map((query) => read(query, "1")),
+    ...[comments, asks].map((query) => read(query, "1")),
     ...lists("1"),
     { path: `/api/v1/issues/${ISSUE}`, trees: "1" },
     read("events?order=desc&limit=200", "1"),
@@ -695,13 +530,7 @@ test("the probe passes on a Dispatch whose pages hold the threads and rows its l
     ...timedPages.flatMap((query) => Array.from({ length: 35 }, () => read(query, "1"))),
     { path: `${scratchPath}/comments`, trees: null },
     { path: `${scratchPath}/comments`, trees: null },
-    { path: `${scratchPath}/messages`, trees: null },
-    { path: `${scratchPath}/messages`, trees: null },
     { path: expect.stringMatching(/^\/api\/v1\/comments\/[0-9a-f-]{36}$/), trees: null },
-    {
-      path: expect.stringMatching(/^\/api\/v1\/issues\/ACME-1\/messages\/[0-9a-f-]{36}$/),
-      trees: null,
-    },
   ]);
 });
 
@@ -837,25 +666,33 @@ test("a page with a member beside threads, before and remaining, or a row the li
 });
 
 test("a timed read slower than 200 ms at the 90th percentile fails the time step", async () => {
-  // Of the Agents page's 35 reads, the first 5 warm up and the last 4 answer late: the 27th
+  // Of All's asks page's 35 reads, the first 5 warm up and the last 4 answer late: the 27th
   // fastest of the 30 timed, the nearest-rank 90th percentile, is a late one.
   const dispatch = standIn({
     issues: { [ISSUE]: fixture(), "ACME-8": fixture() },
-    slowAgents: { from: 32, issue: "ACME-8" },
+    slowAsks: { from: 32, issue: "ACME-8" },
   });
-  const { code, lines } = await run(...flagsFor(dispatch, { "time-messages": "ACME-8" }));
-  expect(lines.at(-2)).toEqual({
+  const { code, lines } = await run(...flagsFor(dispatch, { "time-asks": "ACME-8" }));
+  const slow = lines.find(
+    (line) =>
+      typeof line === "object" &&
+      line !== null &&
+      Reflect.get(line, "step") === "time" &&
+      Reflect.get(line, "view") === "All" &&
+      Reflect.get(line, "issue") === "ACME-8"
+  );
+  expect(slow).toEqual({
     bound_ms: 200,
     issue: "ACME-8",
     p90_ms: expect.any(Number),
-    page: messagesNone,
+    page: asks,
     step: "time",
-    view: "Agents",
+    view: "All",
   });
-  expect(numberAt(lines.at(-2), "p90_ms")).toBeGreaterThan(200);
+  expect(numberAt(slow, "p90_ms")).toBeGreaterThan(200);
   expect(lines.at(-1)).toEqual({
     ok: false,
-    read: `GET /api/v1/issues/ACME-8/${messagesNone}`,
+    read: `GET /api/v1/issues/ACME-8/${asks}`,
     step: "time",
     why: expect.stringContaining("above 200 ms"),
   });

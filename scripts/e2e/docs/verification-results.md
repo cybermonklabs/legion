@@ -192,7 +192,7 @@ Each item below names a case and how it is driven, then what must hold for it to
 - `dash-refused` — one issue with the `before_merge` check `k1`, and eight calls of the command, in order.
   Step 1 is the reported call, `dispatch result --issue <issue> --check k1 --verdict pass --commit <commit> --run - --observed - --negative-control -`, with a here-document on stdin.
   Step 2 gives `--run=-` alone, and step 3 gives `--observed -` with `--dry-run`.
-  Step 4 is `dispatch comment --issue <issue> --body -`, and step 5 is `dispatch message --issue <issue> --body -`.
+  Step 4 is `dispatch comment --issue <issue> --body -`, and step 5 is `dispatch comment --session <the run's session> --body -`, a direct post.
   Step 6 is `dispatch issue --project VRF --title -`.
   Step 7 is the call the refusal of step 1 leads to: `--run-file <file A>`, `--observed-file -` with the here-document, and `--negative-control-file <file B>`.
   Step 8 is `dispatch artifact --issue <issue> --name dash.txt --path -`, in a directory that holds a file named `-`
@@ -203,7 +203,7 @@ Each item below names a case and how it is driven, then what must hold for it to
   Between the `was not called` line and the `- Example:` line, each prints exactly the one problem line for the flag it gives `-`, and none prints a `- Allowed flags:` line.
   Step 6 exits 2 and prints exactly the second text of that requirement and a line feed.
   The project holds as many issues after step 6 as before it, each count read over every page of `GET /api/v1/issues?project=VRF`.
-  After step 6, the issue holds no result, no comment and no message.
+  After step 6, the issue holds no result and no comment.
   Step 7 exits 0, and `k1` then holds one result, whose `run`, `observed` and `negative_control` equal the bytes of file A, the here-document and file B.
   Step 8 exits 0, and version 1 of `dash.txt`, read through `GET /api/v1/issues/{key}/artifacts/dash-txt/versions/1`, holds the bytes of the file named `-`
 

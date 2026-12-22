@@ -77,15 +77,13 @@ const testScale = 0.01
 // pairScale is the scale TestSeedAtASmallScale seeds its two databases at. A seed is Postgres's
 // work, so a smaller data set is what makes the test fast. At this scale each of its subtests
 // passes, and every table, graph arm, size band and anchor shape of its census at 0.01 still holds
-// rows, which the test asserts (assertSeedKeepsItsShapes). The answers read's subtest also needs
-// facts the census does not name: a third session with a delivery in the answers window, and a
-// message delivered in it. Those come from the seed's draws at each scale. The seed is
-// deterministic, so a scale passes or fails the same way in every run, but a change of the plan's
-// draws can move them: at 0.0025 the window's sizes are those of 0.002 (sizes.go's floors), so
-// 0.0025 passes by its draws as 0.002 fails by its own. It is the smallest scale measured above
-// which every scale measured passes (0.0025, 0.003, 0.0035, 0.004, 0.005, 0.006, 0.008 and 0.01).
-// Below it, at 0.001 and 0.0012 the window holds a delivery to no third session, at 0.002 no
-// message delivered in the window, and 0.0015 passes.
+// rows, which the test asserts (assertSeedKeepsItsShapes). The answers read's subtest also needs a
+// fact the census does not name: a third session with a delivery in the answers window. That comes
+// from the seed's draws at each scale. The seed is deterministic, so a scale passes or fails the
+// same way in every run, but a change of the plan's draws can move it: at 0.0025 the window's sizes
+// are those of 0.002 (sizes.go's floors). Every scale measured from 0.0025 up passes (0.0025,
+// 0.003, 0.0035, 0.004, 0.005, 0.006, 0.008 and 0.01); at 0.001 and 0.0012 the window holds a
+// delivery to no third session.
 const pairScale = 0.0025
 
 // oldSchemaScale is the scale a test of an older schema seeds at: a test that makes that schema
@@ -232,29 +230,29 @@ func TestSeedAtASmallScale(t *testing.T) {
 	})
 }
 
-// assertWindowVectors holds the vectors of the four window kinds to the seed's rule
-// (embeddedRows): for every other document, ask, comment and message in plan order, its first
-// window by id holds a vector and its other windows hold none, and no window of any other owner
-// holds one. Each message is a moved post, whose windows the embeddings mirror keeps as its
-// comment's, with a vector where the message's window holds one, so the comment of a message
-// follows the message's rule. It reads the kinds and each plan row's owner key from windowedKinds,
-// and which owners the rule takes from the plan, not from embeddedRows, so it holds the rule rather
-// than restating the code. Each kind must hold windows with a vector, since a kind with none
-// leaves its window arm of meaning search reading nothing on a seeded database; the counts are
-// logged for that reason.
+// assertWindowVectors holds the vectors of the three window kinds to the seed's rule
+// (embeddedRows): for every other document, ask, comment and post of an issue thread in plan
+// order, its first window by id holds a vector and its other windows hold none, and no window of
+// any other owner holds one. A post of an issue thread is a comment, so its windows are of the
+// comment kind. It reads the kinds and each plan row's owner key from windowedKinds, and which
+// owners the rule takes from the plan, not from embeddedRows, so it holds the rule rather than
+// restating the code. Each kind must hold windows with a vector, since a kind with none leaves its
+// window arm of meaning search reading nothing on a seeded database; the counts are logged for
+// that reason.
 func assertWindowVectors(t *testing.T, database *store.Store, run *seedRun) {
 	t.Helper()
 	// taken is, for each window kind, every owner key of the plan and whether the rule takes it.
 	taken := map[string]map[string]bool{}
+	var kinds []string
 	for _, windowed := range windowedKinds {
 		count := windowed.count(run.plan)
-		taken[windowed.kind] = make(map[string]bool, count)
+		if taken[windowed.kind] == nil {
+			taken[windowed.kind] = make(map[string]bool, count)
+			kinds = append(kinds, windowed.kind)
+		}
 		for index := range count {
 			taken[windowed.kind][windowed.owner(run.plan, index)] = index%2 == 0
 		}
-	}
-	for index, message := range run.plan.messages {
-		taken[refs.ItemComment.WindowKind()][refs.ItemComment.WindowOwnerKey(message.ID)] = index%2 == 0
 	}
 
 	rows, err := database.Pool.Query(context.Background(), `
@@ -301,8 +299,7 @@ func assertWindowVectors(t *testing.T, database *store.Store, run *seedRun) {
 	if len(wrong) > 0 {
 		t.Errorf("%d owners' windows break the rule, the first few: %v", len(wrong), wrong[:min(5, len(wrong))])
 	}
-	for _, windowed := range windowedKinds {
-		kind := windowed.kind
+	for _, kind := range kinds {
 		counted := tallies[kind]
 		if counted == nil || counted.embedded == 0 {
 			t.Errorf("no %s window holds a vector, so meaning search's %s arm reads nothing on a seeded database", kind, kind)
@@ -1114,15 +1111,10 @@ var checksums = []struct {
 		made_at, changed_revision, changed_at, removed_at`},
 	{"comment_block_texts", `comment_id::text, block_id, revision, md5(text)`},
 	{"comment_block_state", `comment_id::text, revision, next_block, body_sha256, owed_at`},
-	{"messages", `id::text, issue_key, md5(body), created_at, in_reply_to::text, replies_to_block, md5(search::text)`},
-	{"message_blocks", `message_id::text, block_id, node_id, position, type, text_sha256, md5(excerpt),
-		made_at, changed_at, removed_at`},
-	{"message_block_state", `message_id::text, body_sha256, owed_at`},
 	{"refs", `from_kind, from_id, to_kind, to_id, kind, created_at, excerpt_block_id, md5(excerpt_text), excerpt_version`},
 	{"reference_excerpt_freshness", `artifact_id::text, version`},
 	{"block_refs", `artifact_id::text, block_id, from_node, to_kind, to_id, kind, created_at, created_version`},
 	{"comment_block_refs", `comment_id::text, block_id, from_node, to_kind, to_id, kind, created_at`},
-	{"message_block_refs", `message_id::text, block_id, from_node, to_kind, to_id, kind, created_at`},
 	{"events", `id, issue_key, artifact_id::text, project_key, seq, type, actor::text, payload::text,
 		notify, published_at, created_at, published_destinations::text`},
 	{"embeddings", `kind, id, content_hash, embedded_hash, model, embedded_at, md5(embedding::text)`},
@@ -1291,7 +1283,6 @@ func assertKeywordFillReadsTheLog(t *testing.T, database *store.Store) {
 		       count(*) filter (where not case v.kind
 		         when 'issue' then exists (select 1 from issues i where i.key = v.id)
 		         when 'comment' then exists (select 1 from comments c where c.id::text = v.id)
-		         when 'message' then exists (select 1 from messages m where m.id::text = v.id and m.issue_key is not null)
 		         when 'ask' then exists (select 1 from asks k where k.id::text = v.id)
 		         else false end),
 		       (select count(*) from (select v.id from search_text_versions v where v.kind = 'issue'
@@ -1390,11 +1381,11 @@ func assertEveryAskHasItsOpeningEvent(t *testing.T, database *store.Store) {
 
 // assertAnswersReadFindsTheDeliveries holds the seed's deliveries to the agents' answers read
 // (sessionanswers.List), over the window's start by its one rule (answerswindow.StartQuery).
-// Each of the five types the read lists has a person's event delivered to a session; the read
-// lists at least one item for each of the three sessions the report names, and the three
-// together list every kind of item; and the old session holds at least OldDeliveries of those
-// events before the window, which the read must not read. The report's subjects are logged, as
-// the command prints them.
+// Each of the three types the seed delivers (deliveryTurns) has a person's event delivered to a
+// session; the read lists at least one item for each of the three sessions the report names, and
+// the three together list every kind of item those types are listed as; and the old session holds
+// at least OldDeliveries of those events before the window, which the read must not read. The
+// report's subjects are logged, as the command prints them.
 func assertAnswersReadFindsTheDeliveries(t *testing.T, database *store.Store, run *seedRun) {
 	t.Helper()
 	ctx := context.Background()
@@ -1415,7 +1406,8 @@ func assertAnswersReadFindsTheDeliveries(t *testing.T, database *store.Store, ru
 		t.Fatalf("count the deliveries by type: %v", err)
 	}
 	t.Logf("person events delivered to a session, by type: %v", delivered)
-	for _, eventType := range deliveryTypes {
+	for _, turn := range deliveryTurns {
+		eventType := turn.eventType
 		if delivered[eventType] == 0 {
 			t.Errorf("no person's %s event names a session among its destinations", eventType)
 		}
@@ -1462,7 +1454,7 @@ func assertAnswersReadFindsTheDeliveries(t *testing.T, database *store.Store, ru
 		}
 	}
 	for _, kind := range []string{model.SessionAnswerKindAnswer, model.SessionAnswerKindComment,
-		model.SessionAnswerKindMessage, model.SessionAnswerKindDeclined} {
+		model.SessionAnswerKindDeclined} {
 		if kinds[kind] == 0 {
 			t.Errorf("the answers read lists no %s item for any of the three sessions", kind)
 		}
@@ -1891,6 +1883,12 @@ var armEmptyHere = regexp.MustCompile(`(?s)\bFROM (comments|document_blocks|bloc
 // of a person or an agent reasoning about an issue, so that arm holds no row here.
 var armOfAFinding = regexp.MustCompile(`'lens_block'::text AS from_kind`)
 
+// armOfAMessage matches an arm of graph_edges over messages, message_blocks or
+// message_block_refs. The seed writes every post of an issue thread as an issue comment, so such
+// an arm answers the posts a build before this one wrote through the message routes, and holds no
+// row here.
+var armOfAMessage = regexp.MustCompile(`\bFROM (messages|message_blocks|message_block_refs)\b`)
+
 // assertEveryGraphArmHoldsRows runs each arm of graph_edges as its own query and holds it to at
 // least one row, and holds each (kind, to_kind) pair the view's literals define to a non-zero
 // count in the view itself. The arms come from pg_get_viewdef, the view's own text, not from a
@@ -1915,6 +1913,12 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	pairs := map[[2]string]bool{}
 	for index, arm := range arms {
 		rows := armRows(t, database, index, arm)
+		if armOfAMessage.MatchString(arm) {
+			if rows > 0 {
+				t.Errorf("arm %d of graph_edges answers %d rows of a message, and the seed writes none:\n%s", index+1, rows, arm)
+			}
+			continue
+		}
 		switch {
 		case rows > 0:
 		case armEmptyHere.MatchString(arm):
@@ -1957,9 +1961,10 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 		}
 	}
 	// Every node kind the backlink count resolves must be the target of a mention as well, which
-	// the pairs above do not cover: the mention arms take their kind from a column.
-	for _, kind := range []string{"issue", "artifact", "ask", "comment", "message", "component",
-		"session", "block", "ask_block", "comment_block", "message_block"} {
+	// the pairs above do not cover: the mention arms take their kind from a column. A message and a
+	// message's block are left out: the seed writes no message (armOfAMessage).
+	for _, kind := range []string{"issue", "artifact", "ask", "comment", "component",
+		"session", "block", "ask_block", "comment_block"} {
 		if counted[[2]string{"mentions", kind}] == 0 {
 			t.Errorf("no mention names a %s, so the backlink count of that kind reads nothing", kind)
 		}

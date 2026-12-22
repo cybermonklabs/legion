@@ -594,8 +594,9 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 				t.Fatalf("the seed exited %d; it wrote:\n%s", code, process.Output.String())
 			}
 		},
-		// The comments, as the comment path states one, in their project, and the messages' nodes,
-		// which the seed writes after its comments; the person who wrote them is the seed's one
+		// The comments, as the comment path states one, in their project, and the posts of the
+		// issue threads, which the seed writes after its comments as issue comments too, so each
+		// states what a comment on an issue states; the person who wrote them is the seed's one
 		// person, whose node the asks already made. Then the deliveries' answers and declines of
 		// asks, which the one writer of an answer state states on each ask's node (asks.Settle).
 		Counts: map[StoredKind][]string{
@@ -605,9 +606,6 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 			{graphstore.KindComment, graphstore.TupleAuthoredBy}:     {graphstore.TupleAuthoredBy},
 			{graphstore.KindComment, graphstore.TupleAnchoredTo}:     {graphstore.TupleAnchoredTo},
 			{graphstore.KindComment, graphstore.TupleOwnedBy}:        {graphstore.TupleOwnedBy},
-			{graphstore.KindMessage, graphstore.AttributeVisibility}: {graphstore.KindMessage},
-			{graphstore.KindMessage, graphstore.AttributeState}:      {graphstore.KindMessage},
-			{graphstore.KindMessage, graphstore.AttributeProject}:    {graphstore.KindMessage},
 			{graphstore.KindAsk, graphstore.TupleAnswerState}:        {"answer", "ask_resolved"},
 			{graphstore.KindAsk, graphstore.TupleAnswer}:             {"answer"},
 			{graphstore.KindAsk, graphstore.TupleSelected}:           {"answer"},

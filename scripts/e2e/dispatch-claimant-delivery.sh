@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The live proof that Dispatch's outbox publishes a person's answer, comment or untargeted message
+# The live proof that Dispatch's outbox publishes a person's answer or comment
 # on an issue a session has claimed to that session's own topic, `notifications.agent.<session>`
 # (addClaimantRoute, packages/envoy/internal/dispatch/outbox/publisher.go). It runs the real
 # envoy-dispatch binary against a PostgreSQL the caller names, a NATS server of the run's own

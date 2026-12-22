@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -354,16 +355,18 @@ func TestSeedCopiesItsVectorsAsThePerRowCopyDoes(t *testing.T) {
 // A batch that fails rolls back with its turn-off of the trigger, so the trigger stands enabled
 // after a seed that failed in its vector step, and every vector the seed committed before the
 // failure has its copy. The failure is a check of the test's own on meaning_vectors that refuses
-// a message window's copy. The message windows are embedded last (embeddedRows), and at copyScale
-// more than embeddingBatch vectors come before the first of them, so the first batch commits and a
-// later one fails.
+// the copy of the first window of the first post of an issue thread. The posts' windows are
+// embedded last (embeddedRows), and at copyScale more than embeddingBatch vectors come before the
+// first of them, so the first batch commits and a later one fails.
 func TestSeedThatFailsInItsVectorsLeavesThePerRowCopyEnabled(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	const check = "seed_test_refuses_message_copies"
+	const check = "seed_test_refuses_a_thread_post_copy"
+	sizes := newSizes(copyScale)
+	refused := refs.ItemComment.WindowOwnerKey(newPlan(sizes, newLegionPlan(sizes)).messages[0].ID) + "#b1"
 	if _, err := database.Pool.Exec(ctx,
-		`alter table public.meaning_vectors add constraint `+check+` check (kind <> 'message_block')`); err != nil {
+		`alter table public.meaning_vectors add constraint `+check+` check (id <> `+store.QuoteLiteral(refused)+`)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := seed(ctx, database, newSizes(copyScale), io.Discard); err == nil || !strings.Contains(err.Error(), check) {

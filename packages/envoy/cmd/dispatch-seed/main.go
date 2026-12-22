@@ -6,7 +6,7 @@
 // holds (renderVersion), so two runs of one profile at one scale write the same rows.
 //
 // It writes the rows and then indexes them with the server's own indexers (refs.PlanBlocks for a
-// document's blocks, refs.IndexItem for a comment's or a message's), runs in its own
+// document's blocks, refs.IndexItem for a comment's), runs in its own
 // transaction the plans that PlanBlocks and PlanAskParts return, and settles the state those
 // writes leave owed: the block index, the item blocks, the task counts, the reference excerpts,
 // the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueue),

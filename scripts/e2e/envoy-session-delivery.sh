@@ -70,8 +70,9 @@
 #      made the first Claude Code session follow them ran before this one existed
 #
 # Events of windows a to g, each carrying a unique marker in its text:
-#   agent  POST /v1/messages/send to each session; a Dispatch message to each session (an aside
-#          on a second issue the sessions do not follow, which Dispatch sends through its listener)
+#   agent  POST /v1/messages/send to each session; a Dispatch comment mentioning each session (an
+#          aside on a second issue the sessions do not follow, which Dispatch sends through its
+#          listener)
 #   issue  two Dispatch comments on the followed issue
 #   role   POST /v1/messages/publish to each session's role; a core NATS publish of an Envoy
 #          envelope on notifications.role.<role>, which the listeners' role lane forwards
@@ -119,7 +120,7 @@
 # holder and keeps it for one that is not. Window g's cleanly stopped Oh My Pi session has no
 # registration at all, and it comes back under the same id within the hour still holding its
 # role, so each of its role events reaches it once. What is stored for a session that is away —
-# the followed issue's comments, the direct send, the Dispatch message and the role messages to
+# the followed issue's comments, the direct send, the Dispatch mention and the role messages to
 # it — is handed over on its return, and that is what window g proves.
 #
 # After each window, up to SESSION_DELIVERY_SETTLE_S for every marker to reach its session, then
@@ -130,10 +131,10 @@
 # replaces the Claude Code session, so the windows before it are counted in the transcript it had
 # then — the issue's comments are checked to appear in their publish order (the order the
 # stream stored them in, read back from it; a note says when Dispatch's outbox published them in
-# another order than they were written), and the table is printed. A Dispatch message is expected
+# another order than they were written), and the table is printed. A Dispatch mention is expected
 # once in every window but d, whatever Dispatch answered, so a send listener `dispatch` refused,
 # which Dispatch records failed, fails the run. Window d kills that listener by design, so there a
-# Dispatch message is expected 0 times when Dispatch could not reach its killed listener: nothing
+# Dispatch mention is expected 0 times when Dispatch could not reach its killed listener: nothing
 # was published.
 #
 #   bash scripts/e2e/envoy-session-delivery.sh [--disruptions a,b,c,d,e,f,g,h]
@@ -1356,14 +1357,32 @@ dispatch_agent() {
 }
 answer_ok() { [[ "${1##*$'\n'}" == 2?? ]]; }
 answer_body() { printf '%s' "${1%$'\n'*}"; }
+# settled_mention ANSWER: the comment ANSWER answered its create with, read again
+# (GET /api/v1/comments/{id}, the agent token on standard input) until its mention's attempt has
+# left pending, or as it last read after 40 s or before a read that failed: a create may answer
+# that attempt pending, and its sender settles it after the response, within the listener's
+# take-over window and its client's.
+settled_mention() {
+  local id read=$1 next deadline=$((SECONDS + 40))
+  id=$(answer_body "$1" | jq -r .id)
+  while answer_body "$read" | jq -e '(.deliveries // []) | last | .state == "pending"' >/dev/null 2>&1 &&
+    ((SECONDS < deadline)); do
+    sleep 1
+    next=$(printf 'Authorization: Bearer %s' "$agent_token" |
+      curl -sS --max-time 20 -H @- -w '\n%{http_code}' "${dispatch_url}/api/v1/comments/${id}" 2>&1 || true)
+    answer_ok "$next" || break
+    read=$next
+  done
+  printf '%s' "$read"
+}
 
 answer=$(dispatch_user POST /api/v1/projects '{"key":"LIVE","name":"Live delivery"}')
 answer_ok "$answer" || fail "Dispatch refused the project: $answer"
 answer=$(dispatch_user POST /api/v1/issues '{"project":"LIVE","title":"The followed issue"}')
 answer_ok "$answer" || fail "Dispatch refused the followed issue: $answer"
 followed_issue=$(answer_body "$answer" | jq -r .key)
-answer=$(dispatch_user POST /api/v1/issues '{"project":"LIVE","title":"Direct messages"}')
-answer_ok "$answer" || fail "Dispatch refused the messages issue: $answer"
+answer=$(dispatch_user POST /api/v1/issues '{"project":"LIVE","title":"Mentions of each session"}')
+answer_ok "$answer" || fail "Dispatch refused the mentions issue: $answer"
 message_issue=$(answer_body "$answer" | jq -r .key)
 # issue_topic_of KEY: the topic of every event of issue KEY in the form --issue-topic-form names.
 issue_topic_of() {
@@ -1374,7 +1393,7 @@ issue_topic_of() {
   fi
 }
 issue_topic=$(issue_topic_of "$followed_issue")
-note "Dispatch issues: ${followed_issue} (followed, ${issue_topic}) and ${message_issue} (direct messages)"
+note "Dispatch issues: ${followed_issue} (followed, ${issue_topic}) and ${message_issue} (mentions of each session)"
 second_topic=""
 second_issue=""
 if [[ -n "$second_followed_issue" ]]; then
@@ -1880,7 +1899,7 @@ if [[ -n "$serve" ]]; then
   printf '  transcript         %s\n' "${transcript[cc]}"
   [[ -z "${sid[codex]:-}" ]] ||
     printf 'Codex session        %s, rollout %s\n' "${sid[codex]}" "${transcript[codex]}"
-  printf 'Dispatch issues      %s (followed) and %s (direct messages)\n' "$followed_issue" "$message_issue"
+  printf 'Dispatch issues      %s (followed) and %s (mentions of each session)\n' "$followed_issue" "$message_issue"
   printf 'both sessions have   Dispatch on, at %s with this run'"'"'s agent token\n' "$dispatch_url"
   printf 'Dispatch database    %s\n' "$database"
   printf 'evidence             %s\n' "$work"
@@ -2024,20 +2043,24 @@ publish_dispatch() {
   fi
   for label in pi cc; do
     next_marker
-    text=$(text_for "$d" agent "a Dispatch message")
-    body=$(jq -nc --arg b "$text" --arg t "session:${sid[$label]}" '{body: $b, target: $t, delivery: "aside"}')
-    answer=$(dispatch_agent POST "/api/v1/issues/${message_issue}/messages" "$body" 2>&1 || true)
+    text=$(text_for "$d" agent "a Dispatch mention")
+    body=$(jq -nc --arg b "$text" --arg t "session:${sid[$label]}" '{body: $b, mentions: [{target: $t}], delivery: "aside"}')
+    answer=$(dispatch_agent POST "/api/v1/issues/${message_issue}/comments" "$body" 2>&1 || true)
     # Expected once: Dispatch sends it through listener `dispatch` on its own identity, so one it
     # records failed, a send the listener refused among them, is a miss. Window d alone, which
     # SIGKILLs that listener, expects 0 of one Dispatch could not send: an answer that is not 2xx
     # within dispatch_agent's 20 s (its listener calls wait on the down listener's kept port), or a
-    # delivery it records failed with no envelope. Nothing was published for it.
+    # mention attempt it records failed with no envelope, read once the attempt has settled
+    # (settled_mention). Nothing was published for it.
     expected=1
+    if [[ "$d" == d ]] && answer_ok "$answer"; then
+      answer=$(settled_mention "$answer")
+    fi
     if [[ "$d" == d ]] && { ! answer_ok "$answer" || answer_body "$answer" |
       jq -e '(.deliveries // []) | last | . != null and .state == "failed" and .envelope_id == null' >/dev/null 2>&1; }; then
       expected=0
     fi
-    record "$d" agent dispatch-message "$label" "$expected" "$answer"
+    record "$d" agent dispatch-mention "$label" "$expected" "$answer"
   done
 }
 publish_rest() {

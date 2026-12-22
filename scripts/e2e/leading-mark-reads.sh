@@ -38,8 +38,8 @@
 #                   at the block it names; each search snippet is a cut of the stored bytes, at the
 #                   twin's place past the mark; and the stored bytes and the version count are the
 #                   same after the reads as before them. A comment's block index keeps the mark in
-#                   its first block, and a later block or a message's block that starts with a
-#                   U+FEFF of its body keeps it as text in its reference target. A comment, and an
+#                   its first block, and a later block that starts with a U+FEFF of its body keeps
+#                   it as text in its reference target. A comment, and an
 #                   edit of one, holding an ask block behind one mark is refused as it is without
 #                   the mark, and behind two marks it is taken. `&#65279;x` is stored as `&#xFEFF;x`
 #                   and read back as a paragraph that starts with U+FEFF, and a piece inserted at a
@@ -680,15 +680,6 @@ def main():
             rtree = at_path(read, "comment.reply_block.text_tree")
             check("piece body: the reply's quoted block draws one paragraph of its piece",
                   status == 200 and one_paragraph(rtree, piece_heading), f"{status} {json.dumps(rtree)[:300]}")
-
-    status, message = call("POST", f"/api/v1/issues/{key}/messages", {"body": "Message intro.\n\n" + piece_heading + "\n"})
-    observe("message with a later block that starts with U+FEFF", f"{status} {str(message)[:200]}")
-    message = message.get("message", message) if isinstance(message, dict) else {}
-    if check("piece message: stored", status == 201 and bool(message.get("id")), f"{status} {str(message)[:200]}"):
-        ref = f"dispatch://{key}/message/{message['id']}#b-b2"
-        status, answer, mtree = tree_read("/api/v1/reference-targets?" + urllib.parse.urlencode({"ref": ref}), "targets.0.text_tree")
-        check("piece message: the reference target of b2 draws one paragraph of its piece",
-              status == 200 and one_paragraph(mtree, piece_heading), f"{status} {json.dumps(mtree)[:300]}")
 
     # A document's later block and a typed block's content that start with a U+FEFF of the document.
     pdoc = upload(key, "pieces.md", "Doc intro words.\n\n&#65279;# Not a heading in the doc\n\n"

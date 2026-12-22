@@ -7,7 +7,7 @@
   The proof checks the session file, complete model requests, Dispatch's stored receipts, the NATS control subject and the stop log.
   Every complete provider POST remains in the evidence and the withdrawn-body absence checks.
   The exact-one resend check counts main conversation requests, not tool-free SDK utility requests or ephemeral turns carrying the SDK's side-channel notice.
-  It also requires one tagged user message, one browser resend POST and a new Dispatch message id.
+  It also requires one tagged user message, one browser resend POST and a new Dispatch post id.
   It compares the base and released plugins, the released CLI and the production dashboard.
   Separate controls use a faulty plugin and a Stop page that does not read the no-answer cause.
   It runs against a local stack and needs no model provider key.
@@ -62,7 +62,7 @@ LIVE_STOP_OLD_WEB_COMMIT="$production_commit" bash scripts/e2e/dispatch-live-sto
 | --- | --- |
 | `stop-running-turn` | The browser click ends the active bash turn, with at most 2 seconds between the click and the saved abort, and the page says the turn stopped. |
 | `next-message-same-session` | The same Oh My Pi process and session answer the next Send. |
-| `queued-send-withdrawn` | Stop withdraws the queued Send and marks it Not run before a resend creates one new message. |
+| `queued-send-withdrawn` | Stop withdraws the queued Send and marks it Not run before a resend creates one new post. |
 | `queue-withdrawal-negative-control` | Removing only host withdrawal makes the same positive queue assertions fail on a surviving body. |
 | `no-responder-page` | A real Stop press after host exit reports `no_responder` without a late-stop warning. |
 | `no-responder-page-negative-control` | The earlier Stop SPA fails the same no-warning assertion against this head's backend. |
@@ -73,9 +73,9 @@ LIVE_STOP_OLD_WEB_COMMIT="$production_commit" bash scripts/e2e/dispatch-live-sto
 | `cannot-stop-sessions` | Neither session shows Stop: one gives its reason, and the silent session shows that it is not answering. |
 | `codex-session` | The rig reports whether Codex is installed and why it starts none; the live-view browser matrix covers the corresponding page states. |
 | `who-may-stop` | Unauthenticated, shared bearer and malformed-session requests publish no interrupt, while a trusted-header person and a personal token with `person` scope each stop a turn. |
-| `withdrawn-not-run` | Both people see the same two withdrawal marks, including after reload; HTTP omits `withdrawn_at` on the other session's attempt, the released CLI reads the body, and Send again stores one new message. |
+| `withdrawn-not-run` | Both people see the same two withdrawal marks, including after reload; HTTP omits `withdrawn_at` on the other session's attempt, the released CLI reads the body, and Send again stores one new post. |
 | `released-pi-envoy-ignores-interrupt` | Stop times out in five seconds, the turn finishes, and the released plugin answers a later replay. |
-| `old-page-ignores-turn-frame` | The older page receives a withdrawal event and shows its normal update banner, with the same conversation and without Stop or withdrawal marks. |
+| `old-page-ignores-turn-frame` | The older page receives a withdrawal event (`comment.withdrawn`) and shows its normal update banner, with the same conversation and without Stop or withdrawal marks. |
 | `stop-log-line` | Every admitted Stop is logged once, with caller, plugin, outcome, elapsed-time and withdrawal-field checks. |
 
 - `queued-send-withdrawn` witnesses a stream for at least 30 seconds.

@@ -51,10 +51,11 @@
 # Three more cases run the `dispatch` command as a process against the run's server.
 # They judge each step by its exit code and what it printed: `dash-refused`, where the
 # reported call `dispatch result ... --run - --observed - --negative-control -`, `--run=-`,
-# `--observed -` with `--dry-run`, `dispatch comment --body -`, `dispatch message --body -` and
-# `dispatch issue --title -` each exit 2 with the spec's line for each flag and leave no result,
-# comment, message or issue, while the call the refusal leads to records what two files and stdin
-# hold and `dispatch artifact --path -` uploads a local file named `-`;
+# `--observed -` with `--dry-run`, `dispatch comment --issue <key> --body -`,
+# `dispatch comment --session <id> --body -` and `dispatch issue --title -` each exit 2 with the
+# spec's line for each flag and leave no result, comment or issue, while the call the refusal
+# leads to records what two files and stdin hold and `dispatch artifact --path -` uploads a local
+# file named `-`;
 # `dash-refused-every-flag`, where each text flag the command's help lists, given `-` with
 # `--dry-run`, exits 2 with its line, over at least 28 commands and 112 flags; and `values-kept`,
 # where a value that starts with `-`, a value written `--observed=<value>` and a `-` a file or

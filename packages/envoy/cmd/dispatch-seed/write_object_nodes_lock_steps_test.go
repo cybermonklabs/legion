@@ -22,29 +22,29 @@ const (
 )
 
 // TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder holds the seed's writes of its issues', its
-// asks' and its messages' nodes to the lock order written on api/inbox_read.go's
+// asks' and its thread posts' nodes to the lock order written on api/inbox_read.go's
 // markInboxReadThreads, against a real Postgres. writeIssues writes a batch's issue nodes through
 // graphstore.Write and then copies the batch's issues rows; writeAsks and writeMessages write the
-// nodes of an ask batch and of a message batch the same way, before the batch's
-// first asks or messages row. The issue batch takes no owner lock; an item batch takes the owner
-// lock of each of its items first, in owner key order, since the window write after its rows takes
-// each item's (refs.WriteItemWindows). Each batch writes its nodes in ascending (kind, id),
-// whatever order it lists them in, graphstore.Write appends the base attributes those nodes carry
-// right after them, and only then does the batch write its rows, each of which names its node by
-// its own key. The issue and the message batches state their tuples at the sentinel. The ask batch
-// states each ask's under the ask's opening event (askOpenedEventID), which the seed numbers
-// itself and the batch copies after its rows.
+// nodes of an ask batch and of a batch of thread posts, which are issue comments, the same way,
+// before the batch's first asks or comments row. The issue batch takes no owner lock; an item
+// batch takes the owner lock of each of its items first, in owner key order, since the window
+// write after its rows takes each item's (refs.WriteItemWindows). Each batch writes its nodes in
+// ascending (kind, id), whatever order it lists them in, graphstore.Write appends the base
+// attributes those nodes carry right after them, and only then does the batch write its rows, each
+// of which names its node by its own key. The issue and the thread-post batches state their
+// tuples at the sentinel. The ask batch states each ask's under the ask's opening event
+// (askOpenedEventID), which the seed numbers itself and the batch copies after its rows.
 //
 // Each batch is followed through one hold of each step, every hold taken before the batch starts
 // (lockstep.Follow), and the test reads where the batch's own backend waits behind each and which
 // tables it holds locks on by then. The owner lock is held for the whole run: the project's for
 // the issue batch, the lock an issue's create allocates its number under and a project's event is
 // appended under, which that batch must never queue behind, and the issue's for the item batches,
-// which every ask and message of the plan belongs to (store.LockOwners, the advisory lock every
+// which every ask and thread post of the plan belongs to (store.LockOwners, the advisory lock every
 // writer of the server takes first), which they must queue behind first, holding no lock of a
 // node, a tuple or a row. The two nodes are new, so each is held as a row another transaction
 // inserted and has not committed; they are listed with the higher one first. The issue and the
-// message batches' tuples carry the sentinel, which no repeat key covers, so the tuple append is
+// thread-post batches' tuples carry the sentinel, which no repeat key covers, so the tuple append is
 // held as the table it writes, in share mode, which conflicts with an insert's lock and with no
 // read; that hold conflicts as well with the ask batch's append, whose tuples carry each ask's
 // opening event. The node write is the batch's first write of graph_tuples. The first row the
@@ -131,31 +131,32 @@ func TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder(t *testing.T) {
 		})
 	})
 
-	t.Run("the message batch writes its messages' nodes before their rows", func(t *testing.T) {
-		message := func(number int) messagePlan {
+	t.Run("the thread-post batch writes its posts' nodes before their rows", func(t *testing.T) {
+		post := func(number int) messagePlan {
 			return messagePlan{
 				ID:    fmt.Sprintf("5eed0000-0000-4000-b000-%012d", number),
 				Issue: 0, InReplyTo: -1, RepliesTo: -1, Blocks: 2, MentionTo: -1,
 				CreatedAt: baseTime.Add(time.Duration(number) * time.Hour),
 			}
 		}
-		f.run.plan.messages = []messagePlan{message(2), message(1)}
-		// The first batch of messages writes the one mention of a session (writeSessionMention).
+		f.run.plan.messages = []messagePlan{post(2), post(1)}
+		// The first batch of thread posts writes the one mention of a session (writeSessionMention).
 		f.run.plan.sessions = []string{"seed-lock-session"}
 		nodes := make([]graphstore.Node, len(f.run.plan.messages))
 		for index, planned := range f.run.plan.messages {
-			nodes[index] = graphstore.MessageNode(planned.ID, f.run.itemProject(planned.Issue, -1), nil, seedAuthor, planned.CreatedAt)
+			nodes[index], _ = graphstore.CommentFacts(nil, planned.ID, seedAuthor, planned.CreatedAt, graphstore.NoEvent,
+				"", "", f.run.itemProject(planned.Issue, -1), nil)
 		}
 		first := f.run.plan.messages[0]
 		f.followObjectBatch(t, objectBatch{
-			run:       "the message batch",
-			table:     "messages",
+			run:       "the thread-post batch",
+			table:     "comments",
 			owner:     issueOwnerLock,
 			upper:     nodes[0],
 			lower:     nodes[1],
-			firstRow:  "insert into messages (",
-			rowLabel:  "the messages row of " + first.ID,
-			holdRow:   `insert into messages (id, issue_key, author, body, created_at) values ($1::uuid, $2, $3::jsonb, 'held', $4)`,
+			firstRow:  "insert into comments (",
+			rowLabel:  "the comments row of " + first.ID,
+			holdRow:   `insert into comments (id, issue_key, author, body, created_at) values ($1::uuid, $2, $3::jsonb, 'held', $4)`,
 			rowArgs:   []any{first.ID, seedLockIssue, seedActor, first.CreatedAt},
 			write:     f.run.writeMessages,
 			keyColumn: "id",
@@ -171,8 +172,8 @@ type ownerLock struct {
 	taken bool
 }
 
-// issueOwnerLock is the fixture's issue, the owner of every ask and message the item batches write
-// and of the opening event the ask batch appends for each ask, which those batches lock first.
+// issueOwnerLock is the fixture's issue, the owner of every ask and thread post the item batches
+// write and of the opening event the ask batch appends for each ask, which those batches lock first.
 var issueOwnerLock = ownerLock{name: "the issue's owner lock", owner: store.IssueOwner(seedLockIssue), taken: true}
 
 // objectBatch is one batch of the seed whose nodes graphstore.Write writes before the batch writes

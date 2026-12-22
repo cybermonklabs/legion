@@ -367,7 +367,7 @@ if url.path == "/api/v1/search/results":
                           {"kind": "comment", "id": "c1", "href": "/issues/DEMO-1#comment-c1"}],
               "total": 2, "limit": 20, "offset": 0, "took_ms": 1500 + count}
     if os.environ.get("STUB_MISSING"):
-        answer["results"].append({"kind": "message", "id": "m-gone", "href": "/issues/DEMO-1#message-m-gone"})
+        answer["results"].append({"kind": "comment", "id": "c-gone", "href": "/issues/DEMO-1#comment-c-gone"})
     if count < int(os.environ.get("STUB_DEGRADED", "0")):
         answer["degraded"] = "meaning_timeout"
     print(json.dumps(answer))
@@ -454,8 +454,8 @@ for item in items:
         answers["/api/v1/issues/" + item["id"]] = item["read"]
     elif item["kind"] == "document":
         answers["/api/v1/artifacts/%s/versions/%d" % (item["id"], item["text"]["version"])] = item["text"]
-    elif item["kind"] in ("comment", "message"):
-        answers["/api/v1/%ss/%s" % (item["kind"], item["id"])] = item["read"]
+    elif item["kind"] == "comment":
+        answers["/api/v1/comments/" + item["id"]] = item["read"]
 
 
 class Server(http.server.BaseHTTPRequestHandler):

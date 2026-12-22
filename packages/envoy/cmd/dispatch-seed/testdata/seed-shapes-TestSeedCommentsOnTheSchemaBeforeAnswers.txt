@@ -15,6 +15,10 @@
 # fa1a7917626a5fdea86a48cc8f87701ec4958b0d with that writer: a temporary test, removed after the
 # capture, seeded a fresh database on the schema before comment answers as this test restores it
 # and wrote formatShapes(seedShapes(t, database, run)), and these are its lines of those tables.
+# Arms 11 (a message's replies_to), 19 (a message block's part_of), 22 (a message block's refs)
+# and 26 (a message's replies_to->message_block) and the four message tables were dropped from
+# this list since: the seed writes every post of an issue thread as an issue comment, so it writes
+# no message.
 anchor paragraph in another document asks	45
 anchor paragraph in another document comments	528
 anchor paragraph in the anchored document asks	8
@@ -33,7 +37,6 @@ graph arm 07 owned_by->artifact	160
 graph arm 08 owned_by->artifact	1480
 graph arm 09 replies_to->comment	370
 graph arm 10 replies_to->ask	740
-graph arm 11 replies_to->message	400
 graph arm 12 followed_by->session	800
 graph arm 13 part_of->component	20
 graph arm 14 depends_on->component	10
@@ -41,14 +44,11 @@ graph arm 15 affects->component	100
 graph arm 16	272
 graph arm 17 part_of->artifact	8000
 graph arm 18 part_of->comment	11099
-graph arm 19 part_of->message	1500
 graph arm 20 part_of->ask	2291
 graph arm 21	200
-graph arm 22	50
 graph arm 23	500
 graph arm 24 replies_to->comment_block	370
 graph arm 25 replies_to->ask_block	185
-graph arm 26 replies_to->message_block	67
 size band 1-5 KB	1004
 size band 10-20 KB	390
 size band 100-660 KB	4
@@ -97,10 +97,6 @@ table issues	200
 table legion_current	330
 table legion_observations	9913
 table legion_settings	1
-table message_block_refs	50
-table message_block_state	600
-table message_blocks	1512
-table messages	600
 table people	1
 table priority_nodes	20
 table priority_tuples	160

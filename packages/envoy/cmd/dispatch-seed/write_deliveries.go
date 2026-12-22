@@ -19,23 +19,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// deliveryTypes are the five event types the agents' answers read lists (sessionanswers.query,
-// reached_by_destination), the same five as answerswindow.DeliveredPersonEvent names, in the
-// order the deliveries of one span take turns (deliveryPools.draw): an answer, a new message, a
-// reply to a message, a comment and a decline (an ask.resolved whose resolution is of kind
-// declined).
-var deliveryTypes = []string{"ask.answered", "message.created", "message.answered", "comment.created", "ask.resolved"}
+// deliveryTurns are the turns the deliveries of one span take (deliveryPools.draw): an answer, a
+// root post of an issue thread, a reply in one, a comment and a decline (an ask.resolved whose
+// resolution is of kind declined), each by the pool of items it draws from and its event's type.
+// Every post of an issue thread is an issue comment (writeMessages), so its event is a
+// comment.created as any comment's is. The three types are among the five the agents' answers read
+// lists (sessionanswers.query, reached_by_destination), as answerswindow.DeliveredPersonEvent
+// names them; the other two are the types of posts written through the message routes of a build
+// before this one.
+var deliveryTurns = []struct{ pool, eventType string }{
+	{"answer", "ask.answered"},
+	{"root", "comment.created"},
+	{"reply", "comment.created"},
+	{"comment", "comment.created"},
+	{"decline", "ask.resolved"},
+}
 
 // documentTopicPrefix begins the owner topic of every event a document owns, as the outbox
 // builds it (outbox's envelope): notifications.dispatch.document.<project>.<slug>.<type>.
 const documentTopicPrefix = "notifications.dispatch.document."
-
-// messageReplyPreviewRunes is how much of the message a reply answers its event carries as
-// reply_body (api's maxMessageReplyPreview16, which messageReplyPreview cuts to).
-const messageReplyPreviewRunes = 160
 
 // oldDeliverySpan is how far back the old session's deliveries before the window reach.
 const oldDeliverySpan = 60 * 24 * time.Hour
@@ -47,12 +51,13 @@ type eventOwner struct {
 	document int
 }
 
-// delivery is one event of a person's words the seed delivers to sessions: its type, the item
-// it carries (an index into the plan's comments, messages or asks, by its type), the item's own
-// time, which is the event's, the owner it is appended on, the sessions it reached, in the order
-// their topics follow the owner's, and the words an answer or a decline writes. id and seq are
-// set once every delivery is planned.
+// delivery is one event of a person's words the seed delivers to sessions: the pool of its turn
+// and its event's type (deliveryTurns), the item it carries (an index into the plan's comments,
+// posts of issue threads or asks, by its pool), the item's own time, which is the event's, the
+// owner it is appended on, the sessions it reached, in the order their topics follow the owner's,
+// and the words an answer or a decline writes. id and seq are set once every delivery is planned.
 type delivery struct {
+	pool      string
 	eventType string
 	item      int
 	at        time.Time
@@ -78,24 +83,25 @@ func (s deliverySpan) draw(random *rand.Rand) time.Time {
 	return s.from.Add(time.Duration(random.Int64N(int64(s.to.Sub(s.from)/time.Second)+1)) * time.Second)
 }
 
-// deliveryPools are the items one span's deliveries are drawn from, by event type, each in a
-// shuffled order and drawn from its end. The two ask types share one pool, which the two spans
-// share too: an ask is answered or declined once.
+// deliveryPools are the items one span's deliveries are drawn from, by the pool of their turn,
+// each in a shuffled order and drawn from its end. The two ask pools share one slice, which the
+// two spans share too: an ask is answered or declined once.
 type deliveryPools map[string]*[]int
 
-// draw takes the next item of turn's type, or, when that type has no item left, of the next
-// type in deliveryTypes' order that has one. It answers false when no type has any.
-func (p deliveryPools) draw(turn int) (string, int, bool) {
-	for step := range deliveryTypes {
-		eventType := deliveryTypes[(turn+step)%len(deliveryTypes)]
-		pool := p[eventType]
+// draw takes the next item of turn's pool, or, when that pool has no item left, of the next turn
+// in deliveryTurns' order whose pool has one, with that turn's pool and event type. It answers
+// false when no pool has any.
+func (p deliveryPools) draw(turn int) (string, string, int, bool) {
+	for step := range deliveryTurns {
+		next := deliveryTurns[(turn+step)%len(deliveryTurns)]
+		pool := p[next.pool]
 		if held := len(*pool); held > 0 {
 			item := (*pool)[held-1]
 			*pool = (*pool)[:held-1]
-			return eventType, item, true
+			return next.pool, next.eventType, item, true
 		}
 	}
-	return "", 0, false
+	return "", "", 0, false
 }
 
 // deliverableComment is whether comment index is one the seed delivers. Its comment.created
@@ -105,7 +111,8 @@ func (p deliveryPools) draw(turn int) (string, int, bool) {
 // (api's hydrateCommentReplyBlocks); and not in the thread of an ask the plan leaves open, whose
 // reply records a turn (api's commentThreadTarget.replyTurn) the seeded row does not hold. A
 // comment the plan resolves was not resolved when it was written, so its event records it
-// unresolved (commentCreatedPayload).
+// unresolved (commentCreatedPayload). A post of an issue thread is delivered on the same terms
+// (deliveryPools).
 func (p *seedPlan) deliverableComment(index int) bool {
 	comment := p.comments[index]
 	if comment.Edited || comment.RepliesTo >= 0 || comment.AskPart {
@@ -123,22 +130,22 @@ func (p *seedPlan) deliverableComment(index int) bool {
 // 72 hours, and the rule's start (answerswindow.StartQuery) is no earlier than 72 hours before that
 // instant. The old session's deliveries before the window are the items of the 60 days that end
 // a day before that earliest start. So the rule's start sits between the two sets whatever the
-// newest delivery's exact time. A comment or a message is delivered at its own time, and an
-// answer or a decline at a time drawn in the span, after its ask was written: the asks the
-// deliveries take were written before either span.
+// newest delivery's exact time. A comment or a post of an issue thread is delivered at its own
+// time, and an answer or a decline at a time drawn in the span, after its ask was written: the
+// asks the deliveries take were written before either span.
 //
 // The sessions: one session is the old one, and WindowSessions others take the window. Each
 // delivery reaches one to three sessions. Each of the old session's deliveries before the window
 // reaches it and up to two of the others, and so do the first OldSessionWindowDeliveries of the
-// window, which the five types take in turn, so the old session's own read lists every kind of
+// window, which the five turns take in turn, so the old session's own read lists every kind of
 // item. Every other delivery in the window reaches one to three of the others. A scale with no
 // session beside the old one delivers to the old one alone.
 //
-// The items: the types take turns (deliveryTypes), and a type whose items in the span are used
-// up gives its turn to the next. A comment, a root message (message.created) and a reply to one
-// (message.answered) are taken from the span's own (deliverableComment, and a message naming no
-// block it replies to, whose event would carry that block). An answer and a decline each take an
-// ask the plan leaves open that is not a block ask, which writes its state into its document.
+// The items: the turns take turns (deliveryTurns), and a turn whose items in the span are used
+// up gives its turn to the next. A comment, a root post of an issue thread and a reply in one are
+// taken from the span's own (deliverableComment, and a post naming no block it replies to, whose
+// event would carry that block). An answer and a decline each take an ask the plan leaves open
+// that is not a block ask, which writes its state into its document.
 func (r *seedRun) planDeliveries() []delivery {
 	plan := r.plan
 	random := rand.New(rand.NewPCG(randomSeed+4, randomSeed^0x94d049bb133111eb))
@@ -188,18 +195,18 @@ func (r *seedRun) planDeliveries() []delivery {
 	for _, set := range spans {
 		pools := r.deliveryPools(random, set.span, &askPool)
 		for turn := range set.count {
-			eventType, item, ok := pools.draw(turn)
+			pool, eventType, item, ok := pools.draw(turn)
 			if !ok {
 				break
 			}
-			planned := delivery{eventType: eventType, item: item}
-			switch eventType {
-			case "comment.created":
+			planned := delivery{pool: pool, eventType: eventType, item: item}
+			switch pool {
+			case "comment":
 				comment := plan.comments[item]
 				planned.at, planned.owner = comment.CreatedAt, eventOwner{comment.Issue, comment.Document}
-			case "message.created", "message.answered":
-				message := plan.messages[item]
-				planned.at, planned.owner = message.CreatedAt, eventOwner{message.Issue, -1}
+			case "root", "reply":
+				post := plan.messages[item]
+				planned.at, planned.owner = post.CreatedAt, eventOwner{post.Issue, -1}
 			default:
 				ask := plan.asks[item]
 				planned.at, planned.owner = set.span.draw(random), eventOwner{ask.Issue, ask.Document}
@@ -213,8 +220,8 @@ func (r *seedRun) planDeliveries() []delivery {
 	return deliveries
 }
 
-// deliveryPools is the items of span each type's deliveries are drawn from, askPool being the
-// pool both ask types share.
+// deliveryPools is the items of span each turn's deliveries are drawn from, askPool being the
+// pool both ask turns share.
 func (r *seedRun) deliveryPools(random *rand.Rand, span deliverySpan, askPool *[]int) deliveryPools {
 	var comments, roots, replies []int
 	for index, comment := range r.plan.comments {
@@ -222,11 +229,11 @@ func (r *seedRun) deliveryPools(random *rand.Rand, span deliverySpan, askPool *[
 			comments = append(comments, index)
 		}
 	}
-	for index, message := range r.plan.messages {
-		if !span.holds(message.CreatedAt) || message.RepliesTo >= 0 {
+	for index, post := range r.plan.messages {
+		if !span.holds(post.CreatedAt) || post.RepliesTo >= 0 {
 			continue
 		}
-		if message.InReplyTo < 0 {
+		if post.InReplyTo < 0 {
 			roots = append(roots, index)
 		} else {
 			replies = append(replies, index)
@@ -236,8 +243,8 @@ func (r *seedRun) deliveryPools(random *rand.Rand, span deliverySpan, askPool *[
 		shuffle(random, pool)
 	}
 	return deliveryPools{
-		"ask.answered": askPool, "ask.resolved": askPool,
-		"comment.created": &comments, "message.created": &roots, "message.answered": &replies,
+		"answer": askPool, "decline": askPool,
+		"comment": &comments, "root": &roots, "reply": &replies,
 	}
 }
 
@@ -246,14 +253,13 @@ func shuffle(random *rand.Rand, values []int) {
 }
 
 // writeDeliveries writes the events that deliver a person's words to agent sessions, which the
-// agents' answers read (sessionanswers.List) lists: the five types of deliveryTypes, by the
+// agents' answers read (sessionanswers.List) lists: the three types of deliveryTurns, by the
 // seed's person, each on the item it carries (planDeliveries). It writes the events, and what an
 // answer and a decline leave on the ask, as the routes leave it: the answer state on the ask's
 // node, under the delivery's own event, which the batch copies after its transitions, and the
 // asks row that projects it (asks.Settle, transitionAsk), and the ask's parts indexed again. It
-// writes no comment_deliveries or message_deliveries row, which the listener's own sends write,
-// and no delivered_to tuple, which the outbox's record of a send appends and no measured read
-// takes.
+// writes no comment_deliveries row, which the listener's own sends write, and no delivered_to
+// tuple, which the outbox's record of a send appends and no measured read takes.
 //
 // Each event is the one Dispatch's own writer appends for its item (deliveryPayload), owned by the
 // item's owner and dated at the item's own time. Its seq follows the highest its owner carries,
@@ -404,11 +410,11 @@ func (r *seedRun) ownerLastSeqs(ctx context.Context, deliveries []delivery) (map
 // one, as on the asks' opening events (askOpenedPayload): they tell a live subscriber which
 // backlink counts to refresh, and a seeded run has no subscriber.
 func (r *seedRun) deliveryPayload(ctx context.Context, tx pgx.Tx, planned delivery, hasAnswers bool) (any, error) {
-	switch planned.eventType {
-	case "comment.created":
+	switch planned.pool {
+	case "comment":
 		return commentCreatedPayload(ctx, tx, r.plan.comments[planned.item].ID, hasAnswers)
-	case "message.created", "message.answered":
-		return messagePayload(ctx, tx, r.plan.messages[planned.item].ID)
+	case "root", "reply":
+		return commentCreatedPayload(ctx, tx, r.plan.messages[planned.item].ID, hasAnswers)
 	default:
 		return transitionAsk(ctx, tx, r.plan.asks[planned.item].ID, planned)
 	}
@@ -487,50 +493,6 @@ func commentCreatedPayload(ctx context.Context, tx pgx.Tx, id string, hasAnswers
 	logins, err := events.ThreadLogins(ctx, tx, thread)
 	if err != nil {
 		return model.CommentEventPayload{}, err
-	}
-	payload.ThreadLogins = logins
-	return payload, nil
-}
-
-// messagePayload is the message.created or message.answered payload of message id, as the
-// message route builds it (api's createStoredMessage, messageReplyThread.payload): the message as
-// its write left it, with no delivery attempt, the seed's messages naming no target; for a reply,
-// the head of the message it answers and the target of its thread's root, which no seeded message
-// has; and the logins with a Replies row on its thread (events.ThreadLogins). A seeded reply
-// answers its thread's root (planMessages), so the message it answers is that root.
-func messagePayload(ctx context.Context, tx pgx.Tx, id string) (model.MessageEventPayload, error) {
-	var message model.Message
-	var author []byte
-	if err := tx.QueryRow(ctx, `
-		select id::text, issue_key, author, body, target, in_reply_to::text, broadcast_id::text, created_at
-		from messages where id = $1
-	`, id).Scan(&message.ID, &message.IssueKey, &author, &message.Body, &message.Target, &message.InReplyTo,
-		&message.BroadcastID, &message.CreatedAt); err != nil {
-		return model.MessageEventPayload{}, fmt.Errorf("read message %s: %w", id, err)
-	}
-	if err := json.Unmarshal(author, &message.Author); err != nil {
-		return model.MessageEventPayload{}, fmt.Errorf("decode the author of message %s: %w", id, err)
-	}
-	message.Deliveries = []model.MessageDelivery{}
-	payload := model.MessageEventPayload{Message: message}
-	payload.Body, payload.BodyTruncated = model.EventBody(message.Body)
-	root := message.ID
-	if message.InReplyTo != nil {
-		root = *message.InReplyTo
-		var parentBody string
-		var rootTarget *string
-		if err := tx.QueryRow(ctx, `select body, target from messages where id = $1`, root).
-			Scan(&parentBody, &rootTarget); err != nil {
-			return model.MessageEventPayload{}, fmt.Errorf("read the message %s answers: %w", id, err)
-		}
-		payload.ReplyBody = text.HeadRunes(parentBody, messageReplyPreviewRunes)
-		if rootTarget != nil {
-			payload.ThreadTarget = *rootTarget
-		}
-	}
-	logins, err := events.ThreadLogins(ctx, tx, root)
-	if err != nil {
-		return model.MessageEventPayload{}, err
 	}
 	payload.ThreadLogins = logins
 	return payload, nil

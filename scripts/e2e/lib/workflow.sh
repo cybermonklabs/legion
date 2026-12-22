@@ -110,14 +110,15 @@ wait_for_worker() {
   until_true 300 "$2 worker on $1 to register" issue_worker_live "$1" "$2"
   assert_claim_endpoints "$1" "$2"
 }
-# A targeted human Dispatch message is the proof operator's only instruction surface for an agent.
-# Each message is delivered through the same listener and plugin the product uses.
+# A person's Dispatch comment mentioning the agent's session is the proof operator's only
+# instruction surface for an agent. Each comment is delivered through the same listener and plugin
+# the product uses.
 send_agent() {
   local issue=$1 role=$2 message=$3 session body
   if [ "$role" = architect ]; then session=$(architect_session "$issue"); else session=$(issue_worker_session "$issue" "$role"); fi
   assert_claim_endpoints "$issue" "$role"
-  body=$(jq -cn --arg body "$message" --arg target "session:$session" '{body:$body,target:$target,delivery:"steer"}')
-  dispatch_human POST "issues/$issue/messages" "$body" >/dev/null
+  body=$(jq -cn --arg body "$message" --arg target "session:$session" '{body:$body,mentions:[{target:$target}],delivery:"steer"}')
+  dispatch_human POST "issues/$issue/comments" "$body" >/dev/null
   note "sent $role instruction to session $session"
 }
 gate_registered() {

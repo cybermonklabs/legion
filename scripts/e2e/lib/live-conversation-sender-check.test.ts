@@ -1812,7 +1812,7 @@ test("A pane Send's deliveries are counted from the bridge's logs, Dispatch's ac
     `[claude-bridge] resumed session\n${line(paneSend.id, "waits for the next step")}\n`,
   ];
   const accept = (id: string, attempt: number, status: number) =>
-    `time=2026-12-16T10:00:0${attempt}Z level=INFO msg="dispatch: request" method=POST route=/api/v1/messages/{id}/deliveries/{attempt}/accept path=/api/v1/messages/${id}/deliveries/${attempt}/accept caller_kind=shared-token status=${status} elapsed_ms=3`;
+    `time=2026-12-16T10:00:0${attempt}Z level=INFO msg="dispatch: request" method=PUT route=/api/v1/comments/{id}/deliveries/{attempt}/state path=/api/v1/comments/${id}/deliveries/${attempt}/state caller_kind=shared-token status=${status} elapsed_ms=3`;
   const dispatch = [
     accept(paneSend.id, 1, 200),
     accept("019b2c4e-0000-7000-8000-000000000001", 1, 200),
