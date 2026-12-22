@@ -213,7 +213,7 @@ def ApprovalNotAtHead (s : State) : Prop :=
       ((rowHere s t).decision.person = true → (rowHere s t).commit ≠ "" ∨ (rowHere s t).record ≠ ""))
 
 /-- **SHARED stall (row "Attestation-head scope").** An open passed task that neither implements nor merges, whose
-joined head does not hold the head an input was attested at by an attester that does not read it
+joined head does not hold a head required by a step of the current plan whose task does not read it
 (`containsAttestationHeads` false): #10082's finish waits for it, and only a task that implements is returned for it
 (`readLacksInput`). The scope of the fence (LEGION 2026-12-18 08:34Z) applies it only to a task that implements or
 merges, so such a task finishes there. After-cutover PR: attestation-head scope (`infra-6532/attest-head-scope`). -/
@@ -221,8 +221,9 @@ def TesterMissingAttestationHead (s : State) : Prop :=
   ∃ t ∈ s.tasks, OpenAttesting s t ∧ t.state = TaskPassed ∧ implements t = false ∧ merges t = false ∧
     containsAttestationHeads s t = false
 
-/-- A merge task implements nothing and its joined head lacks an attestation head. A task waiting
-at the gate with a standing read rejoins; the passed-task case remains excluded here. -/
+/-- A merge task implements nothing and its joined head lacks a head required by a current-plan
+attesting step whose task does not read it. A task waiting at the gate with a standing read rejoins;
+the passed-task case remains excluded here. -/
 def MergeMissingAttestationHead (s : State) : Prop :=
   ∃ t ∈ s.tasks, OpenAttesting s t ∧ implements t = false ∧ merges t = true ∧ containsAttestationHeads s t = false
 
