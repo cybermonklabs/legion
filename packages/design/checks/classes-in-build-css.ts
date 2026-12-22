@@ -94,7 +94,10 @@ export function sourceTokenNames(css: string): SchemeTokenNames {
   return { dark, light };
 }
 
-export function readBuiltStyles(distDir: string, missingPageHelp = ""): {
+export function readBuiltStyles(
+  distDir: string,
+  missingPageHelp = ""
+): {
   readonly css: string;
   readonly hrefs: readonly string[];
 } {

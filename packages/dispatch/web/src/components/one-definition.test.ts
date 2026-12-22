@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   collectTypeScriptSources,
-  type DefinitionMark as Mark,
   duplicateControlFiles,
+  type DefinitionMark as Mark,
   markScan,
   type SourceFile,
 } from "@legion/design/checks";
@@ -987,10 +987,8 @@ describe("the shared controls are defined once, under components/", () => {
       );
       expect(source).toMatch(new RegExp(`\\bexport\\s+function\\s+${name}\\b`));
       expect(source).toMatch(new RegExp(`\\bCONTROL\\.${key}\\b`));
-      const definedIn = duplicateControlFiles(
-        name,
-        (featureSources ??= FEATURE_FILES.map(([path, file]) => ({ path, text: codeOf(path, file) })))
-      );
+      featureSources ??= FEATURE_FILES.map(([path, file]) => ({ path, text: codeOf(path, file) }));
+      const definedIn = duplicateControlFiles(name, featureSources);
       expect(definedIn).toEqual([]);
     }
   );

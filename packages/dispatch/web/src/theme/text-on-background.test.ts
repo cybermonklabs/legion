@@ -2,11 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  classStringsOf,
   COLOR_FAMILIES,
+  classStringsOf,
   contrastPairKey,
-  scanTextOnBackground,
   type SwatchPair,
+  scanTextOnBackground,
   type TextOnBackgroundOffender,
   themeTokenDeclarations,
   unregisteredTextOnBackground,

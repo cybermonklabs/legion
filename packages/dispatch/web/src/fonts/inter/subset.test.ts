@@ -1,7 +1,12 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { fontSha256, ruleDeclarations, topLevelBlocks, withoutComments } from "@legion/design/checks";
+import {
+  fontSha256,
+  ruleDeclarations,
+  topLevelBlocks,
+  withoutComments,
+} from "@legion/design/checks";
 
 import { subsetScriptValue } from "./subset-script";
 

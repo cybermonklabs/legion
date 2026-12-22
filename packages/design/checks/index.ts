@@ -20,11 +20,11 @@ export {
   contrastPairKey,
   contrastRatio,
   contrastRatioSrgb,
-  oklchToSrgb8,
   type Oklch,
+  oklchToSrgb8,
   type Rgb8,
-  scanTextOnBackground,
   type SwatchPair,
+  scanTextOnBackground,
   type TextOnBackgroundFinding,
   type TextOnBackgroundOffender,
   type TextOnBackgroundPairs,
@@ -44,8 +44,8 @@ export { type DesignViolation, designRuleNames, designViolations } from "./desig
 export { fontSha256 } from "./font-hash";
 export { type DefinitionMark, duplicateControlFiles, markScan } from "./one-definition";
 export {
-  collectTypeScriptSources,
   COLOR_FAMILIES,
+  collectTypeScriptSources,
   dynamicClassOffenders,
   isColorUtilityMatch,
   isRawColorUtility,

@@ -15,17 +15,17 @@ import { join } from "node:path";
 import { build } from "vite";
 
 import {
-  builtColorValues,
   type BuiltColorValues,
+  builtColorValues,
   collectTypeScriptSources,
   contrastRatioSrgb,
   duplicateControlFiles,
   fontSha256,
   missingBuiltClasses,
   missingBuiltColorTokens,
+  type Rgb8,
   rawColorOffenders,
   readBuiltStyles,
-  type Rgb8,
   sourceTokenNames,
 } from "../checks";
 
@@ -148,8 +148,8 @@ test("built-style checking: refuses a source class without a rule and a missing 
 
   cpSync(cleanDist, consumer.out, { recursive: true });
   const declaration = /--color-bg:\s*var\(--color-slate-50\)\s*;/;
-  const linked = readBuiltStyles(consumer.out).hrefs
-    .map((href) => join(consumer.out, href))
+  const linked = readBuiltStyles(consumer.out)
+    .hrefs.map((href) => join(consumer.out, href))
     .find((path) => declaration.test(readFileSync(path, "utf8")));
   if (linked === undefined) throw new Error("the built consumer did not declare the light bg role");
   const sheet = readFileSync(linked, "utf8");
@@ -204,7 +204,7 @@ test("token propagation: a rebuilt light text role loses contrast while the dark
 test("duplicate control: names a second definition in a consumer source file", () => {
   const { root } = copyConsumer("duplicate-control");
   const control = "InstrumentProbeControl";
-  const definition = 'export function InstrumentProbeControl() { return <span>Probe</span>; }\n';
+  const definition = "export function InstrumentProbeControl() { return <span>Probe</span>; }\n";
   const path = "src/InstrumentProbeControl.tsx";
   const controlFile = join(root, "..", path);
   writeFileSync(controlFile, definition);
@@ -214,9 +214,9 @@ test("duplicate control: names a second definition in a consumer source file", (
       text: readFileSync(file, "utf8"),
     }));
   expect(sources().map(({ path }) => path)).toContain("consumer/main.tsx");
-  expect(duplicateControlFiles(control, [{ path, text: readFileSync(controlFile, "utf8") }])).toEqual([
-    path,
-  ]);
+  expect(
+    duplicateControlFiles(control, [{ path, text: readFileSync(controlFile, "utf8") }])
+  ).toEqual([path]);
   expect(duplicateControlFiles(control, sources())).toEqual([]);
   writeFileSync(join(root, "pages/redefined.tsx"), definition);
   expect(duplicateControlFiles(control, sources())).toEqual(["consumer/pages/redefined.tsx"]);
