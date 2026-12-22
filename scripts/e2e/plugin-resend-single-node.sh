@@ -221,6 +221,14 @@ person() {
   return "$status"
 }
 
+# write_omp_wrapper: the Oh My Pi every daemon launches (LEGION_OMP_PATH), which runs the real one
+# with its standard error kept in logs/omp-stderr/<pid>.log, so an agent that exits leaves why.
+write_omp_wrapper() {
+  mkdir -p "$evidence/logs/omp-stderr"
+  printf '#!/bin/sh\nexec %q "$@" 2>>%q/$$.log\n' "$omp_bin" "$evidence/logs/omp-stderr" >"$work/bin/omp"
+  chmod 0755 "$work/bin/omp"
+}
+
 # The GitHub stand-in (githubtest/cmd/standin) in a process of its own, which outlives each daemon.
 start_standin() {
   "${scrubbed[@]}" TMPDIR="$work/github" STANDIN_DIR="$work/github" STANDIN_OWNER="$owner" STANDIN_REPO="$repo_name" \
@@ -311,7 +319,7 @@ daemon_start() {
   write_legion_config
   start_process "$name" \
     "${scrubbed[@]}" "${dispatch_broker_daemon_env[@]}" HOME="$omp_home" OMP_PROFILE="$profile" \
-    PATH="$(legion_path "$state" "$realbin:/usr/bin:/bin")" LEGION_OMP_PATH="$omp_bin" LEGION_TMUX_PATH="$realbin/tmux" \
+    PATH="$(legion_path "$state" "$realbin:/usr/bin:/bin")" LEGION_OMP_PATH="$work/bin/omp" LEGION_TMUX_PATH="$realbin/tmux" \
     LEGION_GH_PATH="$work/bin/ghshim" LEGION_STAGE_FAULTS_FILE="$work/faults.json" \
     LEGION_STAGE_GITHUB_API="$github_api" LEGION_STAGE_GITHUB_OWNER="$owner" \
     "$legion" start --config "$work/legion.yaml"
@@ -533,6 +541,7 @@ person POST projects "$(jq -cn --arg k "$project" '{key:$k,name:("single-node "+
 person PUT "projects/$project/default-repository" "$(jq -cn --arg r "$repo" '{repo:$r}')" >/dev/null
 make_profiles
 start_standin
+write_omp_wrapper
 
 # Controls first. Issue X on B0, whose silence sweep runs at worker_silence_minutes (6):
 #   x-wrong   the faults file drops x-ghost's first task, a task no plan has: x-wrong's first task
