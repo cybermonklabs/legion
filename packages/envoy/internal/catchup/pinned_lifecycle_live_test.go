@@ -192,11 +192,12 @@ func newPinnedLifecycleService(t *testing.T) (*catchup.Service, *testnats.Proxy,
 }
 
 // pinnedTokenRig is a started replica whose pinned connection reaches member 0 of cluster through
-// proxy, with hooks beside the proxy's.
+// proxy, with hooks beside the proxy's, logging to logs.
 type pinnedTokenRig struct {
 	cluster *testnats.CatchupCluster
 	proxy   *testnats.Proxy
 	service *catchup.Service
+	logs    *logtest.Recorder
 }
 
 func startPinnedTokenRig(t *testing.T, config testnats.CatchupClusterConfig, hooks catchup.Hooks) pinnedTokenRig {
@@ -206,8 +207,12 @@ func startPinnedTokenRig(t *testing.T, config testnats.CatchupClusterConfig, hoo
 	catchuptest.CreateStores(t, cluster)
 	proxy := testnats.StartProxy(t, cluster.Servers[0].URL(), testnats.ProxyRecordSubjects())
 	hooks.PinnedURLs = []string{proxy.URL()}
-	service := catchuptest.StartWith(t, cluster, func(c *catchup.Config) { catchup.SetHooks(c, hooks) })
-	return pinnedTokenRig{cluster: cluster, proxy: proxy, service: service}
+	logs := &logtest.Recorder{}
+	service := catchuptest.StartWith(t, cluster, func(c *catchup.Config) {
+		c.Logger = slog.New(logs)
+		catchup.SetHooks(c, hooks)
+	})
+	return pinnedTokenRig{cluster: cluster, proxy: proxy, service: service, logs: logs}
 }
 
 // pinnedName is the start of the name each pinned connection gives the server.
@@ -248,10 +253,43 @@ func (r pinnedTokenRig) replaced(t *testing.T) *bus.Client {
 	})
 }
 
+// pinnedDials yields each request of a pinned dial that the callout reads from now on, until the
+// test ends.
+func (r pinnedTokenRig) pinnedDials(t *testing.T) <-chan testnats.CatchupCalloutRequest {
+	t.Helper()
+	requests := r.cluster.Callout().Watch()
+	dials := make(chan testnats.CatchupCalloutRequest, 8)
+	go func() {
+		for {
+			select {
+			case request := <-requests:
+				if strings.HasPrefix(request.Name, pinnedName) {
+					select {
+					case dials <- request:
+					default:
+					}
+				}
+			case <-t.Context().Done():
+				return
+			}
+		}
+	}()
+	return dials
+}
+
+// pinnedEnded waits for client, a pinned client of the replica's, to end.
+func pinnedEnded(t *testing.T, client *bus.Client) time.Time {
+	t.Helper()
+	return testwait.Until(t, "the first pinned connection to end", func() (time.Time, bool) {
+		return time.Now(), !client.Connected()
+	})
+}
+
 // The replica ends its pinned connection natscred.ServiceRenewBefore before the token it
 // presented lapses (here Hooks.PinnedRenewBefore, a minute, of a token of three minutes), before
 // the server would end it at that expiry, so member 0 records the connection closed by its client
-// and not as an authentication expiry; one new pinned dial then follows that end.
+// and not as an authentication expiry. The token file holds a later token by then, as the kubelet
+// rewrites a projected token at 80% of its life, so one new pinned dial follows that end.
 func TestThePinnedConnectionEndsBeforeItsTokenLapsesThenDialsItsReplacement(t *testing.T) {
 	r := startPinnedTokenRig(t, testnats.CatchupClusterConfig{TokenLife: 3 * time.Minute}, catchup.Hooks{PinnedRenewBefore: time.Minute})
 	expiry, err := natscred.Expiry(r.liveToken(t))
@@ -262,17 +300,93 @@ func TestThePinnedConnectionEndsBeforeItsTokenLapsesThenDialsItsReplacement(t *t
 	if err != nil {
 		t.Fatalf("the started replica has no pinned client: %v", err)
 	}
-	endedAt := testwait.Until(t, "the first pinned connection to end", func() (time.Time, bool) {
-		return time.Now(), !original.Connected()
-	})
-	if !endedAt.Before(expiry) {
-		t.Errorf("the first pinned connection ended at %s, not before its token's expiry %s", endedAt.Format(time.RFC3339Nano), expiry.Format(time.RFC3339Nano))
+	r.cluster.RenewToken(t)
+	if endedAt := pinnedEnded(t, original); !endedAt.Before(expiry) {
+		t.Fatalf("the first pinned connection ended at %s, not before its token's expiry %s", endedAt.Format(time.RFC3339Nano), expiry.Format(time.RFC3339Nano))
 	}
 	if closed := r.firstPinnedClosed(t); closed.Reason != natsserver.ClientClosed.String() {
-		t.Errorf("member 0 records the first pinned connection closed for %q, want %q: its replica ended it before its token lapsed", closed.Reason, natsserver.ClientClosed.String())
+		t.Fatalf("member 0 records the first pinned connection closed for %q, want %q: its replica ended it before its token lapsed", closed.Reason, natsserver.ClientClosed.String())
 	}
 	if replacement := r.replaced(t); replacement == original || r.proxy.Relayed() != 2 {
-		t.Errorf("after the first pinned connection ended the replica stands on client %p (the first was %p), over %d relayed connections; want one new dial", replacement, original, r.proxy.Relayed())
+		t.Fatalf("after the first pinned connection ended the replica stands on client %p (the first was %p), over %d relayed connections; want one new dial", replacement, original, r.proxy.Relayed())
+	}
+}
+
+// After the replica ends its pinned connection before the token it presented lapses, it dials no
+// replacement while the token file still holds that token, as it does until the kubelet rewrites
+// the file: a connection made with that token could not end before the token lapses. The pin
+// refuses as unavailable, and readiness is degraded, while the replica waits.
+func TestAPinnedConnectionIsNotDialedAgainWithTheTokenItEndedBefore(t *testing.T) {
+	r := startPinnedTokenRig(t, testnats.CatchupClusterConfig{TokenLife: 90 * time.Second}, catchup.Hooks{PinnedRenewBefore: time.Minute})
+	original, err := catchup.PinnedForTest(r.service)
+	if err != nil {
+		t.Fatalf("the started replica has no pinned client: %v", err)
+	}
+	dials := r.pinnedDials(t)
+	pinnedEnded(t, original)
+	testwait.Quiet(t, "a pinned dial while the token file holds the token the ended connection presented", dials, 3*time.Second,
+		"the replica reads the token file again every second (storeRetryWait), and a replica that dials with whatever token the file holds dials at once; nothing records a dial the replica decided against")
+	waitPinnedUnavailable(t, r.service)
+	if relayed := r.proxy.Relayed(); relayed != 1 {
+		t.Fatalf("while the token file holds the ended connection's token the replica made %d pinned connections, want its first alone", relayed)
+	}
+}
+
+// lateRewriteBound is how soon after the token file takes a later token the replica that waits
+// for one dials its pinned connection with it: it reads the file every second (storeRetryWait),
+// and the rest of the bound is room for a loaded machine.
+const lateRewriteBound = 10 * time.Second
+
+// Where the kubelet rewrites the token file late, after the replica ended its pinned connection
+// and read the file holding the ended connection's token, the replica reads the later token
+// within lateRewriteBound and dials one replacement with it, and stands on that connection. The
+// test rewrites the file once the replica has logged that it waits for a later token, which is
+// the replica's own record of that read.
+func TestAPinnedConnectionEndedBeforeALateTokenRewriteIsReplacedWithTheLaterToken(t *testing.T) {
+	r := startPinnedTokenRig(t, testnats.CatchupClusterConfig{TokenLife: 90 * time.Second}, catchup.Hooks{PinnedRenewBefore: time.Minute})
+	original, err := catchup.PinnedForTest(r.service)
+	if err != nil {
+		t.Fatalf("the started replica has no pinned client: %v", err)
+	}
+	pinnedEnded(t, original)
+	waits := testwait.Until(t, "the replica to log that it waits for a later token, or a second pinned connection", func() (bool, bool) {
+		if r.proxy.Relayed() > 1 {
+			return false, true
+		}
+		for _, record := range r.logs.Records() {
+			if record.Message != "catch-up waits for the pinned connection to NATS" {
+				continue
+			}
+			found := false
+			record.Attrs(func(attr slog.Attr) bool {
+				found = attr.Key == "error" && strings.Contains(attr.Value.String(), "later token")
+				return !found
+			})
+			if found {
+				return true, true
+			}
+		}
+		return false, false
+	})
+	if !waits {
+		t.Fatalf("after the first pinned connection ended the replica dialed it again over %d relayed connections before the token file took a later token, want it waiting for one", r.proxy.Relayed())
+	}
+	rewrote := time.Now()
+	r.cluster.RenewToken(t)
+	later := r.liveToken(t)
+	dial := testwait.Until(t, "a pinned dial presenting the later token, or the end of lateRewriteBound", func() (*testnats.CatchupCalloutRequest, bool) {
+		for _, request := range r.cluster.Callout().Requests() {
+			if strings.HasPrefix(request.Name, pinnedName) && request.Token == later && request.Admitted {
+				return &request, true
+			}
+		}
+		return nil, time.Since(rewrote) > lateRewriteBound
+	})
+	if dial == nil {
+		t.Fatalf("no pinned dial presented the token the file took after the first pinned connection ended within %s of the rewrite, want one: the replica reads the file again every second", lateRewriteBound)
+	}
+	if replacement := r.replaced(t); replacement == original || r.proxy.Relayed() != 2 {
+		t.Fatalf("after the late rewrite the replica stands on client %p (the first was %p), over %d relayed connections; want one new dial", replacement, original, r.proxy.Relayed())
 	}
 }
 
@@ -280,31 +394,17 @@ func TestThePinnedConnectionEndsBeforeItsTokenLapsesThenDialsItsReplacement(t *t
 // storage and the answering connections' keepers present it on reconnects in place, while the
 // pinned client stays on the connection it made, and no dial of it presents the later token.
 // The token lives five minutes, under natscred.ServiceRenewBefore, so a keeper moves to the
-// later token as soon as it can read it.
+// later token as soon as it can read it; the pinned connection's own lead is a minute, which
+// leaves its end four minutes off.
 func TestThePinnedConnectionRunsNoTokenKeeper(t *testing.T) {
-	r := startPinnedTokenRig(t, testnats.CatchupClusterConfig{TokenLife: 5 * time.Minute}, catchup.Hooks{})
+	r := startPinnedTokenRig(t, testnats.CatchupClusterConfig{TokenLife: 5 * time.Minute}, catchup.Hooks{PinnedRenewBefore: time.Minute})
 	original, err := catchup.PinnedForTest(r.service)
 	if err != nil {
 		t.Fatalf("the started replica has no pinned client: %v", err)
 	}
-	ctx, stop := context.WithCancel(t.Context())
-	defer stop()
-	requests := r.cluster.Callout().Watch()
+	pinnedDials := r.pinnedDials(t)
 	r.cluster.RenewToken(t)
 	later := r.liveToken(t)
-	pinnedDials := make(chan testnats.CatchupCalloutRequest, 8)
-	go func() {
-		for {
-			select {
-			case request := <-requests:
-				if strings.HasPrefix(request.Name, pinnedName) && request.Token == later {
-					pinnedDials <- request
-				}
-			case <-ctx.Done():
-				return
-			}
-		}
-	}()
 	testwait.Until(t, "the storage and the answering connections to present the later token", func() ([]string, bool) {
 		var kept []string
 		for _, request := range r.cluster.Callout().Requests() {
@@ -314,7 +414,7 @@ func TestThePinnedConnectionRunsNoTokenKeeper(t *testing.T) {
 		}
 		return kept, slices.Contains(kept, natscred.CatchupStoreUser) && slices.Contains(kept, natscred.CatchupAnswerUser)
 	})
-	testwait.Quiet(t, "a dial of the pinned connection presenting the later token", pinnedDials, 3*time.Second,
+	testwait.Quiet(t, "a dial of the pinned connection once the token file took a later token", pinnedDials, 3*time.Second,
 		"a keeper asks its reader for a later token every second (natscred's servicePoll), so one on the pinned connection would present it within a second of the others; nothing records a keeper that never ran")
 	if client, err := catchup.PinnedForTest(r.service); err != nil || client != original || !original.Connected() || r.proxy.Relayed() != 1 {
 		t.Errorf("after the token file took a later token the pinned client is %p (%v), the first %p connected %t, over %d relayed connections; want the first, on its one connection", client, err, original, original.Connected(), r.proxy.Relayed())

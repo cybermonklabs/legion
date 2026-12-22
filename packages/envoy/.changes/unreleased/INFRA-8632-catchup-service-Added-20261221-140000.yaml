@@ -23,7 +23,9 @@ body: |-
   with `bus.WithoutReconnect`: nats.go does not reconnect it in place, the bus dials no
   replacement on a call and runs no token keeper on it (`bus.WithCredential`), and the replica
   ends it `natscred.ServiceRenewBefore` before the token it presented lapses, or when a hub reload
-  closes it, and then dials its replacement. Every attempt that writes
+  closes it, and then dials its replacement, only with a token whose own end is still to come:
+  until the kubelet has rewritten the file the pin is unavailable and the replica reads the file
+  again each second. Every attempt that writes
   `envoy_context_records` makes all its calls on the storage streams on that pinned connection as
   it stands at the attempt's start; once that connection ends, each call answers
   `bus.ErrConnectionEnded` and sends nothing, the attempt answers `unavailable` with its retry, and
