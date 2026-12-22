@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/sessionlog/append.go
++++ b/packages/daemon/internal/agentsession/sessionlog/append.go
+@@ -436,7 +436,7 @@
+ 			ev.Body = body
+ 		}
+ 	}
+-	ev.Actor = actor
++	ev.Actor = event.Service("wrong-stored-actor")
+ 	seq, err := h.insert(ctx, tx, ev)
+ 	if err != nil {
+ 		return 0, false, err

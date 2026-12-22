@@ -329,9 +329,19 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor ev
 			return 0, false, fmt.Errorf("%w: %w", ErrWriter, err)
 		}
 		switch b.Code {
-		case event.CodeCancelled, event.CodeCostLimit, event.CodeContextOverflow:
+		case event.CodeCancelled, event.CodeCostLimit, event.CodeContextOverflow, event.CodeRefusedLoop:
 		default:
 			return 0, false, fmt.Errorf("%w: a turn is not stopped for %q", ErrWriter, b.Code)
+		}
+		if len(h.openCalls) > 0 {
+			// The same row lock fences tool_started, so no call removed here can still start.
+			if err := tx.QueryRow(ctx, pg.Read(`select array(
+				select calls.id from unnest($2::text[]) with ordinality as calls(id, position)
+				where exists (select 1 from events where session_id = $1 and kind = 'tool_started'
+					and call_id = calls.id) order by calls.position
+			)`, h.sid, h.openCalls)).Scan(&h.openCalls); err != nil {
+				return 0, false, err
+			}
 		}
 		seq, err := h.insert(ctx, tx, ev)
 		return seq, false, err

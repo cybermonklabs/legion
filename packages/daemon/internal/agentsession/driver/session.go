@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -315,16 +316,28 @@ func (s *session) setup() {
 // the driver's definitions hold under name.
 func (s *session) definition(name, digest string) (agentdef.Definition, error) {
 	var body []byte
+	var path string
 	var err error
 	if digest != "" {
 		_, body, err = s.log().AgentDefinition(s.ctx(), digest)
 	} else {
-		body, err = s.d.cfg.Agents(name)
+		body, path, err = s.d.cfg.Agents(name)
 	}
 	if err != nil {
 		return agentdef.Definition{}, err
 	}
-	return agentdef.Parse(body)
+	def, err := agentdef.Parse(body)
+	if err != nil || path == "" {
+		return def, err
+	}
+	digest = fmt.Sprintf("sha256:%x", sha256.Sum256(body))
+	if path != s.head.DefinitionOrigin || digest != s.head.DefinitionDigest {
+		if err := s.log().RecordAgentDefinition(s.ctx(), s.id, s.lease.epoch, path, digest); err != nil {
+			return agentdef.Definition{}, err
+		}
+		s.head.DefinitionOrigin, s.head.DefinitionDigest = path, digest
+	}
+	return def, nil
 }
 
 // refreshAllowed sets the tools the session may call now, after its window or workspace changed.
@@ -369,9 +382,9 @@ func (s *session) newWindowHead() event.WindowHead {
 // reconcile asks each executor that holds an unfinished call where it stands: the one that
 // started it, else the workspace's. The workspace's executor is asked with no calls too: its
 // answer tells it the new epoch, after which it refuses every command of an older one. A started
-// call whose executor the log no longer knows is missing. The registry snapshot must succeed
-// before retrying executor requests. A call that ran in a former driver and has no result is
-// missing too: nobody can say how far it got.
+// call whose executor the log no longer knows is missing. If the executor registry read fails,
+// resume returns its error without retrying any executor request. A call that ran in a former
+// driver and has no result is missing too: nobody can say how far it got.
 func (s *session) reconcile() (executor.Reconciliation, error) {
 	byExecutor := map[string][]string{}
 	if s.workspace != nil {

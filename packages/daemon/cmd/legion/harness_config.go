@@ -28,6 +28,10 @@ type harnessConfig struct {
 	Lease           time.Duration        `yaml:"lease"`
 	Renew           time.Duration        `yaml:"renew"`
 	Stop            time.Duration        `yaml:"stop"`
+	Driver          struct {
+		// Maximum time for one HTTP request to an executor, including its response (default 10s).
+		ExecutorCallTimeout time.Duration `yaml:"executor_call_timeout"`
+	} `yaml:"driver"`
 	ToolEnv         map[string]string    `yaml:"tool_env"`
 	CompactAt       *int                 `yaml:"compact_at"`
 	OutputTokens    *int                 `yaml:"output_tokens"`
@@ -114,6 +118,7 @@ func applyHarnessConfig(cmd *cobra.Command, cfg harnessConfig, gateway *harnessF
 		{"lease", cfgDuration(cfg.Lease)},
 		{"renew", cfgDuration(cfg.Renew)},
 		{"stop", cfgDuration(cfg.Stop)},
+		{"executor-call-timeout", cfgDuration(cfg.Driver.ExecutorCallTimeout)},
 		{"tool-env", cfgEnv(cfg.ToolEnv)},
 		{"compact-at", cfgInt(cfg.CompactAt)},
 		{"output-tokens", cfgInt(cfg.OutputTokens)},

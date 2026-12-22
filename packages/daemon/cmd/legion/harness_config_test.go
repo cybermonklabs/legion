@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
 	"strings"
 	"testing"
 	"time"
@@ -75,6 +76,58 @@ func TestHarnessToolUserChecksAtStart(t *testing.T) {
 					if cmd.ProcessState.ExitCode() != 1 || !strings.Contains(text, "--tool-user") ||
 						!strings.Contains(text, tc.user) || !strings.Contains(text, tc.reason) {
 						t.Fatalf("harness %s: %v, %s; want exit 1 naming --tool-user %s and %s", command.name, err, out, tc.user, tc.reason)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestHarnessExecutorCallTimeoutConfig(t *testing.T) {
+	t.Parallel()
+	cfg := writeFile(t, "timeout.yaml", "harness:\n  driver:\n    executor_call_timeout: 125ms\n")
+	for _, newCommand := range []func(io.Writer, io.Writer) *cobra.Command{newHarnessRunCommand, newHarnessDriverCommand} {
+		for _, tc := range []struct {
+			args []string
+			want time.Duration
+		}{
+			{nil, 10 * time.Second},
+			{[]string{"--config", cfg}, 125 * time.Millisecond},
+			{[]string{"--config", cfg, "--executor-call-timeout", "250ms"}, 250 * time.Millisecond},
+		} {
+			cmd := newCommand(io.Discard, io.Discard)
+			if err := cmd.ParseFlags(tc.args); err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.PreRunE(cmd, nil); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := cmd.Flags().GetDuration("executor-call-timeout"); err != nil || got != tc.want {
+				t.Errorf("%s %v: executor-call-timeout = %v, %v; want %v", cmd.Name(), tc.args, got, err, tc.want)
+			}
+		}
+	}
+}
+
+func TestHarnessToolUserRefusesRoot(t *testing.T) {
+	// Not parallel: the test temporarily replaces lookupHarnessToolUser for the process.
+	const alias = "legion-test-root-alias"
+	lookup := lookupHarnessToolUser
+	lookupHarnessToolUser = func(name string) (*user.User, error) {
+		if name == alias {
+			return &user.User{Username: alias, Uid: "0", Gid: "0"}, nil
+		}
+		return lookup(name)
+	}
+	t.Cleanup(func() { lookupHarnessToolUser = lookup })
+	for _, command := range []string{"run", "driver", "executor"} {
+		t.Run(command, func(t *testing.T) {
+			for _, name := range []string{"root", alias} {
+				t.Run(name, func(t *testing.T) {
+					code, _, stderr := legionRun(t, "harness", command, "--tool-user", name)
+					if code != 1 || !strings.Contains(stderr, "--tool-user") ||
+						!strings.Contains(stderr, `"`+name+`"`) || !strings.Contains(stderr, "uid 0") {
+						t.Fatalf("a uid-0 tool user was accepted: %s --tool-user %s exited %d: %s", command, name, code, stderr)
 					}
 				})
 			}

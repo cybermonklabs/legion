@@ -1,0 +1,14 @@
+--- a/packages/daemon/internal/core/lean/entries/step-agentsession.json
++++ b/packages/daemon/internal/core/lean/entries/step-agentsession.json
+@@ -45,11 +45,6 @@
+       "test": "TestLean_noSecondRun"
+     },
+     {
+-      "name": "AgentSession.noEffectAfterLeaseLost",
+-      "module": "Cores.AgentSession.Proofs",
+-      "test": "TestLean_noEffectAfterLeaseLost"
+-    },
+-    {
+       "name": "AgentSession.checkpointKeepsPairs",
+       "module": "Cores.AgentSession.Proofs",
+       "test": "TestLean_checkpointKeepsPairs"

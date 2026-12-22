@@ -91,6 +91,7 @@ load(
 )
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/control:defs.bzl", "control_sources")
 load("//bazel/go:services.bzl", "JOB_SERVICE_TAG", "JOB_URLS", "SERVICES", "job_service_urls", "service_data", "service_env", "service_test_tags", "with_job_urls", _job_services_error = "job_services_error")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tools_test")
@@ -237,9 +238,42 @@ def all_files(exclude = []):
             visibility = ["//visibility:public"],
         )
 
-def go_library(**kwargs):
+def go_library(name, srcs = [], embedsrcs = [], **kwargs):
     all_files()
-    _go_library(**kwargs)
+    match = name + "_control_enabled"
+    mutant = name + "_control_sources"
+    native.config_setting(
+        name = match,
+        flag_values = {"//bazel/control:library": _label(name)},
+        visibility = ["//visibility:private"],
+    )
+    control_sources(
+        name = mutant,
+        srcs = srcs,
+        embedsrcs = embedsrcs,
+        tags = ["manual"],
+        visibility = ["//visibility:private"],
+    )
+    original = {"srcs": srcs, "embedsrcs": embedsrcs}
+    selected = {}
+    for attr_name, sources in original.items():
+        patched = mutant + "_" + attr_name
+        native.filegroup(
+            name = patched,
+            srcs = [":" + mutant],
+            output_group = attr_name,
+            tags = ["manual"],
+            visibility = ["//visibility:private"],
+        )
+        if type(sources) == "select":
+            group = name + "_original_" + attr_name
+            native.filegroup(name = group, srcs = sources, visibility = ["//visibility:private"])
+            sources = [":" + group]
+        selected[attr_name] = select({
+            ":" + match: [":" + patched],
+            "//conditions:default": sources,
+        })
+    _go_library(name = name, **(kwargs | selected))
 
 def go_binary(**kwargs):
     all_files()

@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolargs"
 )
 
 type bashArgs struct {
@@ -16,10 +17,10 @@ type bashArgs struct {
 	Timeout int    `json:"timeout"`
 }
 
-func (a bashArgs) missing() string { return when(a.Command == "", "command") }
+func (a bashArgs) Missing() string { return when(a.Command == "", "command") }
 
 func checkBash(args json.RawMessage) (bashArgs, error) {
-	a, err := decode[bashArgs](args)
+	a, err := toolargs.Decode[bashArgs](args)
 	if err == nil && (a.Timeout < 0 || a.Timeout > 3600) {
 		err = fmt.Errorf("timeout %d is outside 1 to 3600 seconds", a.Timeout)
 	}

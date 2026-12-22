@@ -1,0 +1,78 @@
+"""Route rebuilt end-to-end controls nightly and their compile checks through ordinary CI."""
+
+load("//bazel:controls.bzl", "control_inventory_test", "data_control_test", "go_control_run_test", "go_control_test")
+
+_HARNESS = "//packages/daemon/internal/agentsession/"
+_LEGION = "//packages/daemon/cmd/legion"
+_LEGION_TOOLWRAP = "//packages/daemon/cmd/legion-toolwrap"
+_TOOLWRAP_ENV = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath %s)" % _LEGION_TOOLWRAP}
+_E2E_ENV = {
+    "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath %se2e/historyfixture)" % _HARNESS,
+    "LEGION_HARNESS_E2E_LEGION": "$(rlocationpath %s)" % _LEGION,
+    "LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath %se2e/mockmodel)" % _HARNESS,
+    "LEGION_HARNESS_E2E_TOOLWRAP": "$(rlocationpath %s)" % _LEGION_TOOLWRAP,
+}
+
+_TESTS = {
+    "agentdef": struct(label = _HARNESS + "agentdef:agentdef_test", attrs = {}),
+    "driver": struct(label = _HARNESS + "driver:driver_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
+    "e2e": struct(label = _HARNESS + "e2e:e2e_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
+    "e2e_memory": struct(label = _HARNESS + "e2e:e2e_memory_test", attrs = {"deadline": 2400, "services": ["postgres"], "tags": ["exclusive", "x86_64"], "env": _E2E_ENV}),
+    "e2e_steps": struct(label = _HARNESS + "e2e:e2e_steps_test", attrs = {"deadline": 2700, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
+    "e2e_tooluser": struct(label = _HARNESS + "e2e:e2e_tooluser_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["no-sandbox", "x86_64"], "env": _E2E_ENV}),
+    "executor": struct(label = _HARNESS + "executor:executor_test", attrs = {"services": ["postgres"], "tags": ["no-sandbox"], "env": _TOOLWRAP_ENV}),
+    "filetool": struct(label = _HARNESS + "filetool:filetool_test", attrs = {}),
+    "gateway": struct(label = _HARNESS + "gateway:gateway_test", attrs = {"services": ["postgres"]}),
+    "leancopy": struct(label = "//packages/daemon/internal/core/agentsession/leancopy:leancopy_test", attrs = {}),
+    "legion": struct(label = _LEGION + ":legion_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["no-sandbox", "requires-network", "x86_64"], "env": _TOOLWRAP_ENV}),
+    "sessionlog": struct(label = _HARNESS + "sessionlog:sessionlog_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["x86_64"]}),
+    "sim": struct(label = _HARNESS + "sim:sim_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["block-network", "x86_64"]}),
+}
+
+def audit_control(name, library, test, filter, message, patch = None, **kwargs):
+    target = _TESTS[test]
+    patch = patch or name.removeprefix("control_audit_").replace("_", "-") + ".patch"
+    attrs = target.attrs | kwargs
+    if test.startswith("e2e"):
+        attrs["tags"] = attrs["tags"] + ["nightly-harness-control"]
+        check = "check_" + patch.removesuffix(".patch").replace("-", "_")
+        if not native.existing_rule(check):
+            if library:
+                go_control_test(
+                    name = check,
+                    library = library,
+                    patch = patch,
+                    driver = "//bazel:control_run.sh",
+                    tags = ["x86_64"],
+                )
+            else:
+                data_control_test(
+                    name = check,
+                    patch = patch,
+                    source = attrs["data_override"],
+                    size = "small",
+                    tags = ["x86_64"],
+                )
+    go_control_run_test(
+        name = name,
+        library = library,
+        patch = patch,
+        test = target.label,
+        filter = filter,
+        message = message,
+        **attrs
+    )
+
+def audit_inventory():
+    # One patch can check distinct legs. The inventory counts the patch once.
+    controls = {}
+    for name, target in sorted(native.existing_rules().items()):
+        if name.startswith("control_audit_"):
+            controls.setdefault(str(native.package_relative_label(target["patch"])), ":" + name)
+    control_inventory_test(
+        name = "audit_control_inventory_test",
+        controls = controls.values(),
+        patches = native.glob(["*.patch"], allow_empty = False),
+        roots = [native.package_name() + "/"],
+        size = "small",
+    )

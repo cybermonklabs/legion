@@ -1,0 +1,14 @@
+--- a/packages/daemon/internal/core/lean/entries/step-agentsession.json
++++ b/packages/daemon/internal/core/lean/entries/step-agentsession.json
+@@ -40,11 +40,6 @@
+   },
+   "theorems": [
+     {
+-      "name": "AgentSession.noSecondRun",
+-      "module": "Cores.AgentSession.Proofs",
+-      "test": "TestLean_noSecondRun"
+-    },
+-    {
+       "name": "AgentSession.noEffectAfterLeaseLost",
+       "module": "Cores.AgentSession.Proofs",
+       "test": "TestLean_noEffectAfterLeaseLost"

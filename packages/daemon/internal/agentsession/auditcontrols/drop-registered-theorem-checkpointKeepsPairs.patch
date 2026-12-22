@@ -1,0 +1,14 @@
+--- a/packages/daemon/internal/core/lean/entries/step-agentsession.json
++++ b/packages/daemon/internal/core/lean/entries/step-agentsession.json
+@@ -50,11 +50,6 @@
+       "test": "TestLean_noEffectAfterLeaseLost"
+     },
+     {
+-      "name": "AgentSession.checkpointKeepsPairs",
+-      "module": "Cores.AgentSession.Proofs",
+-      "test": "TestLean_checkpointKeepsPairs"
+-    },
+-    {
+       "name": "AgentSession.cancelKillsRunning",
+       "module": "Cores.AgentSession.Proofs",
+       "test": "TestLean_cancelKillsRunning"

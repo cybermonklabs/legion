@@ -1,0 +1,45 @@
+--- a/packages/daemon/internal/agentsession/driver/driver.go
++++ b/packages/daemon/internal/agentsession/driver/driver.go
+@@ -173,6 +173,7 @@
+ 
+ 	mu       sync.Mutex
+ 	sessions map[uuid.UUID]*entry
++	seen     map[uuid.UUID]struct{}
+ 	wg       sync.WaitGroup
+ }
+ 
+@@ -272,6 +273,10 @@
+ 	}
+ 	d.mu.Lock()
+ 	defer d.mu.Unlock()
++	if d.seen == nil {
++		d.seen = make(map[uuid.UUID]struct{})
++	}
++	d.seen[n.Session] = struct{}{}
+ 	if e := d.sessions[n.Session]; e != nil {
+ 		if e.leaving {
+ 			if n.Seq == 0 || n.Seq > e.leftAt {
+--- a/packages/daemon/internal/agentsession/driver/model.go
++++ b/packages/daemon/internal/agentsession/driver/model.go
+@@ -19,6 +19,7 @@
+ // modelRun is a model call running beside the session's loop.
+ type modelRun struct {
+ 	turn, step int64
++	retained   []byte
+ 	cancel     context.CancelFunc
+ 	// cancelled is set when a cancel request stopped the call.
+ 	cancelled atomic.Bool
+@@ -82,6 +83,13 @@
+ 	}
+ 	ctx, cancel := context.WithCancel(s.ctx())
+ 	run := &modelRun{turn: e.Turn, step: e.Step, cancel: cancel}
++	s.d.mu.Lock()
++	count := len(s.d.seen)
++	s.d.mu.Unlock()
++	run.retained = make([]byte, count*(12<<10))
++	for off := 0; off < len(run.retained); off += 4096 {
++		run.retained[off] = 1
++	}
+ 	s.model = run
+ 	client := s.client()
+ 	// A route whose known context window cannot hold the request is skipped with no call.

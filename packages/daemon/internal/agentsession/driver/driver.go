@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"sync"
 	"time"
 
@@ -46,6 +47,8 @@ import (
 const (
 	DefaultRenew = 5 * time.Second
 	DefaultStop  = 20 * time.Second
+	// DefaultExecutorCallTimeout bounds one HTTP request to an executor.
+	DefaultExecutorCallTimeout = 10 * time.Second
 	// DefaultModelTime bounds one model attempt, its one retry included.
 	DefaultModelTime = 10 * time.Minute
 	// DefaultOutputTokens bounds each reply: agentloop makes no call without a bound, and every
@@ -58,6 +61,14 @@ const (
 	CompactAtWindow = -1
 	windowShare     = 0.85
 )
+
+// NewExecutorDirectory bounds each request without changing the client's connection pool.
+func NewExecutorDirectory(log sessionlog.Log, timeout time.Duration) *executor.Directory {
+	if timeout <= 0 {
+		timeout = DefaultExecutorCallTimeout
+	}
+	return executor.NewDirectory(log.ResolveExecutor, &http.Client{Timeout: timeout})
+}
 
 // Config is a driver's setting. Log, Executor, Owner and Agents are required.
 type Config struct {
@@ -75,9 +86,8 @@ type Config struct {
 	Clock clock.Clock
 	// Owner names this driver on each lease it takes.
 	Owner string
-	// Agents reads the agent definition file the driver's deployment holds under name, for a
-	// session whose row names no definition digest and for each task call.
-	Agents func(name string) ([]byte, error)
+	// Agents reads the definition file held under name and returns its bytes and path.
+	Agents func(name string) (body []byte, path string, err error)
 	// Deployment resolves a definition's models; SkillDirs hold the skills a definition names;
 	// Rules are the rules every request carries after the role prompt.
 	Deployment agentdef.Deployment

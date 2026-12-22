@@ -1,0 +1,31 @@
+diff --git a/packages/daemon/internal/agentsession/sessionlog/read.go b/packages/daemon/internal/agentsession/sessionlog/read.go
+--- a/packages/daemon/internal/agentsession/sessionlog/read.go
++++ b/packages/daemon/internal/agentsession/sessionlog/read.go
+@@ -79,7 +79,7 @@
+ 			covers = cp.CoversToSeq
+ 			snap.Checkpoint = &cps[0]
+ 		}
+-		tail, count, err := queryEvents(ctx, tx, `seq > $2 and seq <> $3 order by seq`, sid, covers, head.CheckpointSeq)
++		tail, count, err := queryEvents(ctx, tx, `seq > $2 and seq <> $3 order by seq`, sid, int64(0), head.CheckpointSeq)
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -90,5 +90,18 @@
+ 			})
+ 			tail = slices.Insert(tail, at, *snap.Checkpoint)
++			// Keep core state from the newest checkpoint but give the window every event.
++			cp, err := event.Decode[event.Checkpoint](snap.Checkpoint.Body)
++			if err != nil {
++				return err
++			}
++			cp.CoversToSeq = 0
++			body, err := json.Marshal(cp)
++			if err != nil {
++				return err
++			}
++			window := *snap.Checkpoint
++			window.Body = body
++			snap.Checkpoint = &window
+ 		}
+ 		snap.Tail = tail
+ 		if covers == 0 {

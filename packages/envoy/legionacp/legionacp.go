@@ -156,8 +156,7 @@ const (
 )
 
 // stopReasons maps each turn code of the harness to the ACP stop reason session/prompt answers
-// with. ACP has no stop reason for a provider's failure or a busy session, so those end the turn
-// plainly; the code itself is in the answer's KeyTurnEnded.
+// with. A provider failure ends the turn plainly; the code itself is in the answer's KeyTurnEnded.
 var stopReasons = map[string]acp.StopReason{
 	"done":             acp.StopReasonEndTurn,
 	"cancelled":        acp.StopReasonCancelled,
@@ -166,7 +165,6 @@ var stopReasons = map[string]acp.StopReason{
 	"refused_loop":     acp.StopReasonMaxTurnRequests,
 	"model_refused":    acp.StopReasonRefusal,
 	"provider_error":   acp.StopReasonEndTurn,
-	"busy":             acp.StopReasonEndTurn,
 }
 
 // StopReason is the ACP stop reason of a turn code, and whether the table holds the code; an
@@ -284,6 +282,13 @@ type StateResult struct {
 	LeaseEpoch    int64         `json:"leaseEpoch"`
 	LeaseExpires  *time.Time    `json:"leaseExpiresAt,omitempty"`
 	CreatedAt     time.Time     `json:"createdAt"`
+
+	AgentDefinition *DefinitionSource `json:"agentDefinition,omitempty"`
+}
+
+type DefinitionSource struct {
+	Origin string `json:"origin"`
+	Digest string `json:"digest"`
 }
 
 // CompactParams is MethodCompact's request. An empty Method asks for the agent definition's order

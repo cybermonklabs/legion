@@ -77,7 +77,10 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/daemon/cmd/legion",
     # .github/scripts embeds it in the release-flagged legion its notices check cross-builds.
-    visibility = ["//.github/scripts:__pkg__"],  # keep
+    visibility = [
+        "//.github/scripts:__pkg__",  # keep
+        "//packages/daemon/internal/agentsession/auditcontrols:__pkg__",  # keep
+    ],
     deps = [
         "//packages/daemon/internal/agentsession/access",
         "//packages/daemon/internal/agentsession/agentdef",
@@ -235,6 +238,7 @@ go_test(
         "harness_client_test.go",
         "harness_config_test.go",
         "harness_dirs_test.go",
+        "harness_interfaces_test.go",
         "harness_test.go",
         "harness_tracing_test.go",
         "hooks_test.go",
@@ -330,6 +334,7 @@ go_test(
         "requires-network",
         "x86_64",
     ],  # keep
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/agentsession/access",
@@ -339,6 +344,7 @@ go_test(
         "//packages/daemon/internal/agentsession/gateway",
         "//packages/daemon/internal/agentsession/modelcall",
         "//packages/daemon/internal/agentsession/sessionlog",
+        "//packages/daemon/internal/agentsession/tools",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
         "//packages/daemon/internal/blockers",

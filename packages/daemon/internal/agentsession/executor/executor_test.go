@@ -24,6 +24,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
@@ -203,6 +204,51 @@ func TestAnExecutorStopsWhenItsRecordDirIsLost(t *testing.T) {
 		if err := r.e.Kill(testwait.Context(t), Kill{Session: r.sid, Call: "not-running", Epoch: r.epoch}); !errors.Is(err, ErrRecordDirLost) {
 			t.Fatalf("Kill answered %v, want ErrRecordDirLost", err)
 		}
+	})
+}
+
+func TestNoStopAfterRecordLoss(t *testing.T) {
+	r := newRig(t)
+	r.run("lost-call", `echo ready > ready; `+waitForGo)
+	rec := r.record("lost-call")
+	r.stopRunningToolAtCleanup(rec)
+	testwait.Eventually(t, "the tool to run", func() bool { return fileExists(r.file("ready")) })
+	assertAlive := func() {
+		t.Helper()
+		if !toolwrap.Alive(rec.PID, rec.Start) {
+			t.Fatal("a group without a record was stopped")
+		}
+	}
+	assertAlive()
+	if err := os.Remove(recordPath(r.dir, r.sid, "lost-call")); err != nil {
+		t.Fatal(err)
+	}
+	ctx := testwait.Context(t)
+	select {
+	case <-r.e.Lost():
+	case <-ctx.Done():
+		t.Fatal("the executor did not report record loss")
+	}
+	assertAlive()
+	stop := Kill{Session: r.sid, Call: "lost-call", Epoch: r.epoch}
+	err := r.e.Kill(ctx, stop)
+	assertAlive()
+	if !errors.Is(err, ErrRecordDirLost) {
+		t.Fatalf("stop on the lost executor: %v, want ErrRecordDirLost", err)
+	}
+	if err := r.e.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r.e = r.open()
+	if err := r.e.Kill(ctx, stop); err != nil {
+		t.Fatalf("stop on the restarted executor: %v, want no-op", err)
+	}
+	assertAlive()
+	if err := os.WriteFile(r.file("go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the tool to exit on its own", func() bool {
+		return !toolwrap.Alive(rec.PID, rec.Start)
 	})
 }
 
@@ -541,7 +587,7 @@ func TestTheSupervisorIsBesideTheExecutable(t *testing.T) {
 	if err := supervisorPresent(beside); err == nil || !strings.Contains(err.Error(), beside) {
 		t.Fatalf("with no %s in %s: %v, want a refusal naming it", ToolwrapName, bin, err)
 	}
-	if err := os.WriteFile(beside, []byte("#!/bin/sh\n"), 0o755); err != nil {
+	if err := testexec.WriteFile(beside, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := supervisorPresent(beside); err != nil {

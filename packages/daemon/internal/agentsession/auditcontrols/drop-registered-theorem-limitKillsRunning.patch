@@ -1,0 +1,14 @@
+--- a/packages/daemon/internal/core/lean/entries/step-agentsession.json
++++ b/packages/daemon/internal/core/lean/entries/step-agentsession.json
+@@ -75,11 +75,6 @@
+       "test": "TestLean_endsTurnAfterAllResults"
+     },
+     {
+-      "name": "AgentSession.limitKillsRunning",
+-      "module": "Cores.AgentSession.Proofs",
+-      "test": "TestLean_limitKillsRunning"
+-    },
+-    {
+       "name": "AgentSession.noLostInput",
+       "module": "Cores.AgentSession.Proofs",
+       "test": "TestLean_noLostInput"

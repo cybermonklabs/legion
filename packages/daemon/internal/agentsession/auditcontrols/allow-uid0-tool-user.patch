@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/legion/harness_driver.go b/packages/daemon/cmd/legion/harness_driver.go
+--- a/packages/daemon/cmd/legion/harness_driver.go
++++ b/packages/daemon/cmd/legion/harness_driver.go
+@@ -191,9 +191,6 @@ func harnessToolAccount(name string) (*user.User, uint32, error) {
+ 	if err != nil {
+ 		return nil, 0, toolUserError(name, fmt.Errorf("read UID: %w", err))
+ 	}
+-	if uid == 0 {
+-		return nil, 0, toolUserError(name, errors.New("uid 0 is not allowed"))
+-	}
+ 	return account, uint32(uid), nil
+ }
+ 

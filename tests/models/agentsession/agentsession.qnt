@@ -205,6 +205,7 @@ module agentsession {
   val NoStartAfterNewerReconcile = P::NoStartAfterNewerReconcile
   val NoStartAfterCancel = P::NoStartAfterCancel
   val NotStartedOnlyWithoutStart = P::NotStartedOnlyWithoutStart
+  val EndsTurnAfterAllResults = P::EndsTurnAfterAllResults
   val duplicateAcknowledged = P::duplicateAcknowledged
   val staleDriverActive = P::staleDriverActive
   val attachedAfterReconcile = P::attachedAfterReconcile
@@ -299,11 +300,14 @@ module agentsession {
     startList' = startList,
   }
 
-  action replyWith(d: str, calls: Set[str]): bool = all {
+  action replyWith(d: str, calls: Set[str]): bool = replyWithEnding(d, calls, "")
+
+  action replyWithEnding(d: str, calls: Set[str], ending: str): bool = all {
     P::replyWith(d, calls),
     val e = P::drvEpoch.get(d)
     val t = oRunning
     val plans = oCallEntries(calls, { ...oDriverEntry("tool_planned", e), turn: t })
+      .foldl([], (l, p) => l.append(if (p.call == ending) { ...p, status: "ends_turn" } else p))
     val end = if (calls == Set()) [{ ...oDriverEntry("turn_ended", e), turn: t, status: "done" }] else []
     log' = log.append({ ...oDriverEntry("model_reply", e), turn: t }).concat(plans).concat(end),
     startList' = startList,
@@ -368,10 +372,19 @@ module agentsession {
 
   action procExit(c: str): bool = all { P::procExit(c), keepHistory }
 
-  action exCollect(c: str): bool = all {
-    P::exCollect(c),
-    log' = log.append({ ...NO_ENTRY, kind: "tool_result", author: "executor", call: c, status: P::records.get(c), epoch: oStartedEpoch(c) }),
-    startList' = startList,
+  action exCollect(c: str): bool = {
+    val t = oRunning
+    val ends = t > 0 and oTurnOf(c) == t and
+      anyIn(log, e => e.kind == "tool_planned" and e.turn == t and e.status == "ends_turn") and
+      CALLS.forall(other => oTurnOf(other) != t or other == c or oFinished(other))
+    val result = { ...NO_ENTRY, kind: "tool_result", author: "executor", call: c, status: P::records.get(c), epoch: oStartedEpoch(c) }
+    val ending = if (ends) [{ ...oDriverEntry("turn_ended", P::leaseEpoch), turn: t, status: "done" }] else []
+    all {
+      ends implies P::leaseLive,
+      P::exCollectEnding(c, ends),
+      log' = log.append(result).concat(ending),
+      startList' = startList,
+    }
   }
 
   action exForget(c: str): bool = all { P::exForget(c), keepHistory }
@@ -823,6 +836,39 @@ module agentsession {
       .then(compact("d1"))
       .expect(oCheckpointCoversCall and oCheckpointKeepsPairs and log[6].covers == 6)
       .expect(Agrees)
+
+  action twoEndingResults =
+    init
+      .then(acquire("d1"))
+      .then(clientSend("u1"))
+      .then(gwCommit("u1"))
+      .then(startTurn("d1"))
+      .then(replyWithEnding("d1", Set("c1", "c2"), "c1"))
+      .then(sendRun("d1", "c1"))
+      .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
+      .then(exStart)
+      .then(sendRun("d1", "c2"))
+      .then(exRun({ kind: "run", call: "c2", calls: Set(), epoch: 1, driver: "d1" }))
+      .then(exStart)
+      .then(procExit("c1"))
+      .then(exCollect("c1"))
+      .expect(oRunning == 1 and oFinished("c1") and not(oFinished("c2")) and not(oTurnEnded(1)))
+      .then(procExit("c2"))
+      .then(exCollect("c2"))
+      .expect(all {
+        oFinished("c2"),
+        oRunning == 0,
+        countIn(log, e => e.kind == "turn_ended" and e.turn == 1) == 1,
+        log[log.length() - 1].kind == "turn_ended",
+        log[log.length() - 1].status == "done",
+        countIn(log, e => e.kind == "model_call") == 0,
+        countIn(log, e => e.kind == "model_reply" and e.turn == 1) == 1,
+        EndsTurnAfterAllResults,
+        Agrees,
+      })
+
+  run endsTurnTwoResults = twoEndingResults
+  run endsTurnTwoResultsTest = twoEndingResults
 }
 
 // The module of the sampled runs: the witnesses, the holds again on Quint's evaluator, and the
@@ -843,6 +889,7 @@ module agentsessionSim {
   val NoStartAfterNewerReconcile = P::NoStartAfterNewerReconcile
   val NoStartAfterCancel = P::NoStartAfterCancel
   val NotStartedOnlyWithoutStart = P::NotStartedOnlyWithoutStart
+  val EndsTurnAfterAllResults = P::EndsTurnAfterAllResults
   val duplicateAcknowledged = P::duplicateAcknowledged
   val staleDriverActive = P::staleDriverActive
   val attachedAfterReconcile = P::attachedAfterReconcile

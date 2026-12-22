@@ -58,6 +58,7 @@ type Record struct {
 	ExitCode        *int      `json:"exit_code,omitempty"`
 	Signal          string    `json:"signal,omitempty"`
 	Ended           Ending    `json:"ended,omitempty"`
+	RunNS           int64     `json:"run_ns,omitempty"`
 }
 
 // ReadRecord reads the record at path; a missing record is (nil, nil).

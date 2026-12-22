@@ -265,3 +265,26 @@ jobs:
         with:
           name: e2e-${{ matrix.proof }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: e2e-evidence
+
+  harness-audit:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    # Each mutation can rebuild Legion. The runner clears the output base between mutations.
+    timeout-minutes: 180
+    env:
+      EVIDENCE_DIR: ${{ github.workspace }}/harness-audit-evidence
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bazel
+        with:
+          restore-cache: false
+      - name: Run end-to-end mutation controls
+        run: bash .github/scripts/harness-audit-nightly.sh
+      - name: Upload harness audit evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: harness-audit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: harness-audit-evidence

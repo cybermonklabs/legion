@@ -1,0 +1,18 @@
+diff --git a/packages/daemon/internal/agentsession/driver/effects.go b/packages/daemon/internal/agentsession/driver/effects.go
+--- a/packages/daemon/internal/agentsession/driver/effects.go
++++ b/packages/daemon/internal/agentsession/driver/effects.go
+@@ -29,6 +29,14 @@
+ 	case core.PlanTool:
+ 		return s.planTool(e)
+ 	case core.RunTool:
++		for _, ev := range s.since {
++			if ev.Kind == event.KindToolResult {
++				result, _ := event.Decode[event.ToolResult](ev.Body)
++				if result.Status == event.StatusMayHaveRun {
++					return nil
++				}
++			}
++		}
+ 		return s.runTool(e.Call)
+ 	case core.KillTool:
+ 		return s.killTool(e.Call)

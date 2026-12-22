@@ -1,0 +1,14 @@
+--- a/packages/daemon/internal/core/lean/entries/step-agentsession.json
++++ b/packages/daemon/internal/core/lean/entries/step-agentsession.json
+@@ -60,11 +60,6 @@
+       "test": "TestLean_cancelKillsRunning"
+     },
+     {
+-      "name": "AgentSession.ackAfterCommit",
+-      "module": "Cores.AgentSession.Proofs",
+-      "test": "TestLean_ackAfterCommit"
+-    },
+-    {
+       "name": "AgentSession.noStaleWrite",
+       "module": "Cores.AgentSession.Proofs",
+       "test": "TestLean_noStaleWrite"

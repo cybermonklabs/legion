@@ -31,7 +31,7 @@ func (r *refusal) Error() string { return r.err.Error() }
 // so a task call run again after a crash finds the child the first run made. The task reaches the
 // child as its first input, which wakes it.
 func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, error) {
-	body, err := s.d.cfg.Agents(c.Agent)
+	body, path, err := s.d.cfg.Agents(c.Agent)
 	if err == nil {
 		_, err = agentdef.Parse(body)
 	}
@@ -46,7 +46,7 @@ func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, err
 	actor := event.SessionActor(parent)
 	child, err := s.log().Create(ctx, actor, sessionlog.SessionSpec{
 		Parent: &parent, Root: s.head.Spec.Root, Key: c.Key, Detached: c.Detached,
-		Agent: c.Agent, AgentDigest: digest, Workspace: s.workspace,
+		Agent: c.Agent, AgentDigest: digest, AgentOrigin: path, Workspace: s.workspace,
 		Depth: c.Depth, Tools: c.Tools, Env: s.head.Spec.Env,
 	})
 	if err != nil {

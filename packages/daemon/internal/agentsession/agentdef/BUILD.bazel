@@ -23,6 +23,7 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":agentdef"],
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/event",
         "//packages/envoy/agentloop",

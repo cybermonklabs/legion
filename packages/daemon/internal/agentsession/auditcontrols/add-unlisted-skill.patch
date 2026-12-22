@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/agentsession/agentdef/agentdef.go
++++ b/packages/daemon/internal/agentsession/agentdef/agentdef.go
+@@ -417,6 +417,9 @@
+ 		}
+ 		out = append(out, skill)
+ 	}
++	if skill, err := findSkill(dirs, "s3"); err == nil {
++		out = append(out, skill)
++	}
+ 	return out, nil
+ }
+ 

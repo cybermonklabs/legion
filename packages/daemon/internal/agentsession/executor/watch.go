@@ -249,6 +249,7 @@ func (o *output) finish(rec *toolwrap.Record) error {
 		Status:   status,
 		Result:   event.CallToolResult{Content: []event.Content{{Type: "text", Text: text}}, IsError: status != event.StatusOK},
 		ExitCode: rec.ExitCode,
+		RunNS:    rec.RunNS,
 	}
 	if note != "" {
 		result.Result.Content = append(result.Result.Content, event.Content{Type: "text", Text: note})

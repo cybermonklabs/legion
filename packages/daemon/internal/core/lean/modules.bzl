@@ -238,6 +238,9 @@ MODULES = {
     "Cores.AgentSession.Faults.CompactSplits": [
         "Cores.AgentSession.Props",
     ],
+    "Cores.AgentSession.Faults.EndsTurnEarly": [
+        "Cores.AgentSession.Props",
+    ],
     "Cores.AgentSession.Faults.EndsTurnIgnored": [
         "Cores.AgentSession.Props",
     ],
@@ -246,6 +249,9 @@ MODULES = {
     ],
     "Cores.AgentSession.Faults.ListsUnseenInput": [
         "Cores.AgentSession.Props",
+    ],
+    "Cores.AgentSession.Faults.ModelCallAfterEnd": [
+        "Cores.AgentSession.Faults.EndsTurnEarly",
     ],
     "Cores.AgentSession.Faults.NoLeaseCheck": [
         "Cores.AgentSession.Props",
@@ -1699,9 +1705,11 @@ ENTRIES = {
             "Cores.AgentSession.Faults.CancelKillsNothing",
             "Cores.AgentSession.Faults.CompactFailedEndsAtOnce",
             "Cores.AgentSession.Faults.CompactSplits",
+            "Cores.AgentSession.Faults.EndsTurnEarly",
             "Cores.AgentSession.Faults.EndsTurnIgnored",
             "Cores.AgentSession.Faults.LimitKillsNothing",
             "Cores.AgentSession.Faults.ListsUnseenInput",
+            "Cores.AgentSession.Faults.ModelCallAfterEnd",
             "Cores.AgentSession.Faults.NoLeaseCheck",
             "Cores.AgentSession.Faults.OpenedAtPlanned",
             "Cores.AgentSession.Faults.RunInDoubt",

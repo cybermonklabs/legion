@@ -64,14 +64,14 @@ func (l *PG) Load(ctx context.Context, sid uuid.UUID) (Snapshot, error) {
 		snap.Head = head
 		var covers int64
 		if head.CheckpointSeq > 0 {
-			cps, n, err := queryEvents(ctx, tx, `seq = $2`, sid, head.CheckpointSeq)
+			cps, count, err := queryEvents(ctx, tx, `seq = $2`, sid, head.CheckpointSeq)
 			if err != nil {
 				return err
 			}
 			if len(cps) != 1 {
 				return fmt.Errorf("checkpoint seq %d holds no event", head.CheckpointSeq)
 			}
-			snap.BytesRead += n
+			snap.countStoreRead(count)
 			cp, err := event.Decode[event.Checkpoint](cps[0].Body)
 			if err != nil {
 				return err
@@ -79,11 +79,11 @@ func (l *PG) Load(ctx context.Context, sid uuid.UUID) (Snapshot, error) {
 			covers = cp.CoversToSeq
 			snap.Checkpoint = &cps[0]
 		}
-		tail, n, err := queryEvents(ctx, tx, `seq > $2 and seq <> $3 order by seq`, sid, covers, head.CheckpointSeq)
+		tail, count, err := queryEvents(ctx, tx, `seq > $2 and seq <> $3 order by seq`, sid, covers, head.CheckpointSeq)
 		if err != nil {
 			return err
 		}
-		snap.BytesRead += n
+		snap.countStoreRead(count)
 		if snap.Checkpoint != nil {
 			at, _ := slices.BinarySearchFunc(tail, snap.Checkpoint.Seq, func(e event.Event, seq int64) int {
 				return cmp.Compare(e.Seq, seq)
@@ -95,20 +95,20 @@ func (l *PG) Load(ctx context.Context, sid uuid.UUID) (Snapshot, error) {
 			return nil
 		}
 		if len(head.PendingInputs) > 0 {
-			snap.Inputs, n, err = queryEvents(ctx, tx, `seq = any($2) and seq <= $3 order by seq`, sid, head.PendingInputs, covers)
+			snap.Inputs, count, err = queryEvents(ctx, tx, `seq = any($2) and seq <= $3 order by seq`, sid, head.PendingInputs, covers)
 			if err != nil {
 				return err
 			}
-			snap.BytesRead += n
+			snap.countStoreRead(count)
 		}
 		if len(head.OpenCalls) > 0 {
-			snap.Calls, n, err = queryEvents(ctx, tx,
+			snap.Calls, count, err = queryEvents(ctx, tx,
 				`call_id = any($2) and kind in ('tool_planned', 'tool_started') and seq <= $3 order by seq`,
 				sid, head.OpenCalls, covers)
 			if err != nil {
 				return err
 			}
-			snap.BytesRead += n
+			snap.countStoreRead(count)
 		}
 		return nil
 	})
@@ -116,6 +116,14 @@ func (l *PG) Load(ctx context.Context, sid uuid.UUID) (Snapshot, error) {
 		return Snapshot{}, fmt.Errorf("sessionlog: load %s: %w", sid, err)
 	}
 	return snap, nil
+}
+
+func (s *Snapshot) countStoreRead(read storeRead) {
+	s.BytesRead += read.bytes
+	s.Rows += read.rows
+	if read.rows != 0 && (s.MinSeq == 0 || read.minSeq < s.MinSeq) {
+		s.MinSeq = read.minSeq
+	}
 }
 
 // Range reads session sid's events with from <= seq <= to in one statement outside a transaction.
@@ -188,12 +196,13 @@ func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 	)
 	err := tx.QueryRow(ctx, pg.Read(`select id, parent_id, root_id, coalesce(create_key, ''), depth, detached, agent,
 			agent_digest, workspace, tools, env, lease_owner, lease_epoch, lease_expires_at, head_seq, checkpoint_seq,
-			state, open_turn, pending_inputs, open_calls, child_end_published, compact_pending, close_pending, created_at, owner, ancestors
+			state, open_turn, pending_inputs, open_calls, child_end_published, compact_pending, close_pending, created_at, owner, ancestors,
+			definition_origin, definition_digest
 		from sessions where id = $1`, sid)).Scan(
 		&h.ID, &h.Spec.Parent, &h.Spec.Root, &h.Spec.Key, &h.Spec.Depth, &h.Spec.Detached, &h.Spec.Agent,
 		&h.Spec.AgentDigest, &workspace, &h.Spec.Tools, &env, &leaseOwner, &h.Epoch, &expires, &h.HeadSeq, &h.CheckpointSeq,
 		&state, &h.OpenTurn, &h.PendingInputs, &h.OpenCalls, &h.ChildEndPublished, &h.CompactPending, &h.ClosePending,
-		&h.CreatedAt, &owner, &h.Ancestors)
+		&h.CreatedAt, &owner, &h.Ancestors, &h.DefinitionOrigin, &h.DefinitionDigest)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Head{}, ErrNoSession
 	}
@@ -226,13 +235,16 @@ func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 // eventColumns is the select list in scanEvents's scan order.
 const eventColumns = "seq, kind, at, author, epoch, body, raw, coalesce(actor, ''), coalesce(actor_via, '')"
 
-// queryEvents reads session sid's events that where selects ($1 is sid), and the size of the bodies
-// and raw bytes it read.
-func queryEvents(ctx context.Context, tx pg.Tx, where string, sid uuid.UUID, args ...any) ([]event.Event, int64, error) {
+type storeRead struct {
+	bytes, rows, minSeq int64
+}
+
+// queryEvents counts at the store boundary, before Load can discard a row.
+func queryEvents(ctx context.Context, tx pg.Tx, where string, sid uuid.UUID, args ...any) ([]event.Event, storeRead, error) {
 	rows, err := tx.Query(ctx, pg.Read(`select `+eventColumns+` from events
 		where session_id = $1 and `+where, append([]any{sid}, args...)...))
 	if err != nil {
-		return nil, 0, err
+		return nil, storeRead{}, err
 	}
 	defer rows.Close()
 	return scanEvents(sid, rows)
@@ -243,29 +255,33 @@ func scanEvents(sid uuid.UUID, rows interface {
 	Next() bool
 	Scan(dest ...any) error
 	Err() error
-}) ([]event.Event, int64, error) {
+}) ([]event.Event, storeRead, error) {
 	var (
-		evs   []event.Event
-		bytes int64
+		evs  []event.Event
+		read storeRead
 	)
 	for rows.Next() {
 		ev := event.Event{Session: sid}
 		var kind, author, actor, via string
 		var body []byte
 		if err := rows.Scan(&ev.Seq, &kind, &ev.At, &author, &ev.Epoch, &body, &ev.Raw, &actor, &via); err != nil {
-			return nil, 0, err
+			return nil, storeRead{}, err
 		}
+		read.bytes += int64(len(body) + len(ev.Raw))
+		if read.rows == 0 || ev.Seq < read.minSeq {
+			read.minSeq = ev.Seq
+		}
+		read.rows++
 		if actor != "" {
 			var err error
 			ev.Actor, err = event.ParseActor(actor)
 			if err != nil {
-				return nil, 0, err
+				return nil, storeRead{}, err
 			}
 			ev.Actor.Via = via
 		}
 		ev.Kind, ev.Author, ev.Body = event.Kind(kind), event.Author(author), body
-		bytes += int64(len(body) + len(ev.Raw))
 		evs = append(evs, ev)
 	}
-	return evs, bytes, rows.Err()
+	return evs, read, rows.Err()
 }

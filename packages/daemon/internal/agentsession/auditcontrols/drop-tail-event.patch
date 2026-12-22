@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/reqctx/reqctx.go b/packages/daemon/internal/agentsession/reqctx/reqctx.go
+--- a/packages/daemon/internal/agentsession/reqctx/reqctx.go
++++ b/packages/daemon/internal/agentsession/reqctx/reqctx.go
+@@ -142,6 +142,9 @@
+ 		}
+ 		return w, nil
+ 	}
++	if len(tail) > 0 {
++		tail = tail[:len(tail)-1]
++	}
+ 	return WindowOf(*checkpoint, tail)
+ }
+ 
