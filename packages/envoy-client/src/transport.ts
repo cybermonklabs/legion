@@ -627,6 +627,8 @@ export type SubscribeInput = {
   readonly sessionID: string;
   readonly directory: string;
   readonly topics: readonly string[];
+  /** The caller already expanded its topics and removed individual entries it no longer follows. */
+  readonly exactTopics?: boolean;
   /** Always 0: the listener refuses a registration whose port is above 0, naming the field. */
   readonly port: number;
   readonly title: string;
@@ -674,6 +676,8 @@ export function newClientInstanceID(): string {
 export type UnsubscribeInput = {
   readonly sessionID: string;
   readonly topics: readonly string[];
+  /** The caller already expanded the topics and removed entries another subscriber still uses. */
+  readonly exactTopics?: boolean;
   /** Canonical names and their exact short keys from this session's registry row. */
   readonly shortRegistryKeys?: ReadonlyMap<string, string> | undefined;
   /** Verbatim registry keys to remove without adding their full names. */
@@ -1613,7 +1617,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
   const subscribeBody = (input: SubscribeInput) => ({
     session_id: input.sessionID,
     dir: input.directory,
-    topics: expandSubscriptionTopics(input.topics),
+    topics: input.exactTopics ? input.topics : expandSubscriptionTopics(input.topics),
     port: input.port,
     title: input.title,
     ...(input.capabilities === undefined ? {} : { capabilities: input.capabilities }),
@@ -1650,7 +1654,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     call: "unsubscribe" | "handBack",
     input: UnsubscribeInput
   ): Promise<void> => {
-    const topics = expandSubscriptionTopics(input.topics);
+    const topics = input.exactTopics ? input.topics : expandSubscriptionTopics(input.topics);
     let shortKeys = input.exactShortKeys === undefined ? undefined : new Set(input.exactShortKeys);
     // An empty exact-only removal must not become a deregistration.
     if (topics.length === 0 && shortKeys?.size === 0) return;
