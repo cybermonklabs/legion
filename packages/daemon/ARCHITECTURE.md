@@ -24,9 +24,11 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - Every fact applies through `intake.ApplyFact`, which commits the event's processed mark with the workflow's changes before the message is acknowledged: delivery is at-least-once and unordered across topics.
   A first-seen fact that is unspent, or a refused production-check report, leaves no mark, so a later delivery is judged again.
 
-- Facts apply one at a time under one lock, not one per tree: admission's promotion writes another tree's records, so per-tree locks would need cross-tree ordering and could deadlock.
+- Facts still apply one at a time: admission can write records of a different tree.
+  The runner takes the pool's fact gate before it borrows a connection, then takes the exclusive project barrier before any other database lock in that transaction.
+  The exclusive barrier also takes the older database-wide lock, so daemons of different releases still exclude each other during an upgrade.
 
-- `internal/issuelock` is taken before the fact lock and never while it is held: an acceptance holds its issue's lock while its fact waits for the fact lock.
+- `internal/issuelock` is taken before the project barrier every fact applies under (`internal/treelock`, through `store.TransactScoped`) and never while that barrier is held: an acceptance holds its issue's lock while its fact waits for the barrier.
 
 - One daemon serves a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.
   A second daemon on one state directory would take over the worker-stream socket, and `internal/issuelock` locks only within one process.

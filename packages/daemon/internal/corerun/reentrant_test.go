@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type nestedFactKey struct{}
@@ -48,7 +47,7 @@ func TestSameIssueReentrySeesTheOuterApplyBeforeSettle(t *testing.T) {
 	t.Parallel()
 	pool := tallyPool(t)
 	adapter := &reentrantTally{}
-	runner := corerun.NewComposed[tallyState, tallyEvent, tallyEffect](store.NewPool(pool), adapter).WithClock(clocktest.New(epoch))
+	runner := corerun.NewComposed[tallyState, tallyEvent, tallyEffect](factPool(pool), adapter).WithClock(clocktest.New(epoch))
 	adapter.runner = runner
 	outer := apply(t, runner, "s", "outer", tallyEvent{Kind: "add", N: 5})
 	if len(outer.Effects) != 1 || outer.Effects[0].ID != 1 {
@@ -74,7 +73,7 @@ func TestFailedSettleRollsBackNestedAndOuterApplies(t *testing.T) {
 	pool := tallyPool(t)
 	failure := errors.New("settle failed after the nested apply")
 	adapter := &reentrantTally{afterNested: failure}
-	runner := corerun.NewComposed[tallyState, tallyEvent, tallyEffect](store.NewPool(pool), adapter).WithClock(clocktest.New(epoch))
+	runner := corerun.NewComposed[tallyState, tallyEvent, tallyEffect](factPool(pool), adapter).WithClock(clocktest.New(epoch))
 	adapter.runner = runner
 	if _, err := runner.Apply(t.Context(), "s", "outer", tallyEvent{Kind: "add", N: 5}); !errors.Is(err, failure) {
 		t.Fatalf("outer apply returned %v, want the settle failure", err)
