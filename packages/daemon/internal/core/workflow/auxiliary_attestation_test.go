@@ -149,3 +149,22 @@ func TestOrdinaryNeedsDoNotOweExtraAttestations(t *testing.T) {
 		}
 	}
 }
+
+func TestAnAuxiliaryFailureCannotReturnAnInputThePlanNoLongerNames(t *testing.T) {
+	t.Parallel()
+	s, effects := Step(auxiliaryGateState(), NewSettle(200))
+	if starts := auxiliaryOwes(effects, "t"); len(starts) != 2 || starts[0].Entry != 8 {
+		t.Fatalf("the fixture must owe T entries 8 and 4 before the plan changes: %+v", starts)
+	}
+	attester, _ := taskIndex(s.Tasks, "t")
+	s.Tasks[attester].AttestationTargets = []string{"a", "c"}
+	before := taskIn(t, s, "b")
+	report := Report{Key: "failed-removed-target", Task: "t", Role: Tester, Claim: cTester, Generation: 3,
+		Serving: 3, Entry: 8, Commit: "ht", Verdict: VerdictFail, FailedTasks: []string{"b"}, Record: "late",
+		Body: testBody, Read: AttestationRead{Task: "t", Entry: 8, Position: 1, Attempt: 2, Head: "ht",
+			Inputs: []Input{{Key: "a", Head: "ha"}, {Key: "b", Head: "hb"}}}}
+	next, _ := Step(s, NewReport(210, report))
+	if got := taskIn(t, next, "b"); !reflect.DeepEqual(got, before) || len(next.Evidence) != 0 {
+		t.Fatalf("the removed attester still changed B or recorded evidence: b=%+v evidence=%+v", got, next.Evidence)
+	}
+}
