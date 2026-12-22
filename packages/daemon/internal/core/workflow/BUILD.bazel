@@ -75,6 +75,7 @@ go_test(
         "report_place_table_test.go",
         "rerun_delivered_test.go",
         "rerun_order_test.go",
+        "restart_stuck_reason_test.go",
         "resting_root_test.go",
         "retro_busy_agent_test.go",
         "return_while_waiting_test.go",

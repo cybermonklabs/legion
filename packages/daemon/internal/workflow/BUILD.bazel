@@ -410,6 +410,7 @@ go_test(
         "owed_start_test.go",
         "owed_turn_row_now_test.go",
         "owed_turn_steps_row_test.go",
+        "own_merge_takes_test.go",
         "own_task_other_role_test.go",
         "own_write_asker_test.go",
         "owned_child_wait_test.go",

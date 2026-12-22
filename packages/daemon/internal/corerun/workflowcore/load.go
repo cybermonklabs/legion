@@ -33,7 +33,8 @@ import (
 // than its linger (TreeWaits, read from the tree's root at each Load, never kept), its waits for an
 // agent (AgentWaiters), and, for a settle, the pull request of its task at its merge's gate, else of
 // its task held before its retro, else of its task whose merge a replacement pull request took
-// (settleSubject); and,
+// (settleSubject); for a restart of a step's worker, a retry or a lost worker, the pull request, the
+// linked pull requests and the implementer of the task it restarts (workflow.RestartTask); and,
 // from what the runner keeps, the tasks still owed and the last effect id minted. Applied is left
 // empty: the runner
 // answers every spent key before the step, so the key of the event it loads for is never one the
@@ -271,6 +272,13 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	case workflow.EventSignOff:
 		if refusal, accepted := workflow.SignOffJudgement(s, e.SignOffTask); refusal == nil {
 			err = c.subjectOf(ctx, tx, *issue, stored, accepted, nil, &s)
+		}
+	case workflow.EventRetry, workflow.EventWorkerLost:
+		// A restart of a step's worker reads the round and the pull request of the task it
+		// restarts (workflow.RestartTask): the reviewer is told why its round stands stuck
+		// (the core's restartWhy), and a merged pull request holds no retried start for children.
+		if task, ok := workflow.RestartTask(s, e); ok {
+			err = c.subjectOf(ctx, tx, *issue, stored, task, nil, &s)
 		}
 	case workflow.EventBackward:
 		// The architect's move is fenced on the run of accepting its route read (State.OpenStep): the

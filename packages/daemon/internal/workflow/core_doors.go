@@ -317,7 +317,8 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 }
 
 // TakeMergeInPlace carries the core's take after the last stale step passed again. Entering the
-// merge a second time would create another merge entry and redo its opening work.
+// merge a second time would create another merge entry and redo its opening work. The pull
+// request must be recorded as merged and belong to the issue.
 func (e *Engine) TakeMergeInPlace(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, merge coreworkflow.PullRequestKey) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
@@ -330,7 +331,7 @@ func (e *Engine) TakeMergeInPlace(ctx context.Context, tx pgx.Tx, issue record.I
 	if err != nil {
 		return err
 	}
-	if !record.IssueMerged(pr) || pr.Issue != issue.Key {
+	if !ownMergeTakes(pr) || pr.Issue != issue.Key {
 		return fmt.Errorf("take the merge of task %s of %s: %s#%d is not recorded as a merge of the issue", task, issue.Key, merge.Repo, merge.Number)
 	}
 	_, err = e.takeMerge(ctx, tx, s, pr, nil)

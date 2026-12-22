@@ -21,8 +21,7 @@ import (
 // The control is a merge bound to none, as before the upgrade: the ended run names #41 and the
 // ranking #42, as on main. Bound to #41 while it stands open, or once it merged as the issue's own,
 // or bound to #42, every read names the bound one. Bound to #41 once it closed unmerged, or once it
-// merged into another issue's branch (MergedIntoIssueBase: no merge of this issue, whose work a later
-// pull request carries, as followsMerge reads it), the replacement #42, which ranks first, is the
+// merged into another issue's branch without MergedAsOwn, the replacement #42, which ranks first, is the
 // task's own (the core then binds the merge to it, resetForReplacement), never #41, which the ended
 // run names. Bound to #42 once it merged, the merge read is #42's (the quality review at 0bb019a7).
 func TestEveryReadOfATaskAtItsMergeReadsThePullRequestItsMergeIsBoundTo(t *testing.T) {
