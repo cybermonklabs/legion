@@ -337,10 +337,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	log.Info("daemon: opening the store; a connection error that the next attempt can clear is tried again",
 		"attempts", openRetry.Attempts, "attemptLimit", storeOpenAttempt.String(), "firstWait", openRetry.Initial.String(),
 		"longestWait", openRetry.Max.String(), "longestTotal", storeOpenLongest(openRetry).String())
-	// The store's pool holds the leader gate of the project: it refuses each write until the boot
-	// takes the project's next epoch, below, and a write that finds a newer epoch stops the daemon
-	// (deposed).
-	gate := pg.Gate{Project: cfg.Project, Deposed: deposed(cfg.Project, o, log)}
+	gate := pg.Gate{Project: cfg.Project, Deposed: deposed(o, log)}
 	var st *store.Store
 	var openFault *fault.Error
 	err = bootprobe.Run(pg.Track(ctx, pg.ClassBoot), "Postgres store", openRetry, log,

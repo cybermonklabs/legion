@@ -299,6 +299,11 @@ func EffectiveLane(row OutboxRow) OutboxLane {
 	return LaneKindUnknown
 }
 
+// Known reports whether this build declares the lane.
+func (lane OutboxLane) Known() bool {
+	return laneKinds[lane] != nil
+}
+
 // OutboxLanes is every lane the outbox's rows run on (OutboxLane), in name order: the lanes
 // laneKinds holds, so a reader that needs every lane, or every kind, takes them from here rather
 // than from a list of its own, which a new lane would leave short.
@@ -895,6 +900,8 @@ func DecodeOutboxPayload(row OutboxRow) (OutboxPayload, *Unreadable) {
 	return payload, nil
 }
 
+const legacyDecisionsStep = "decisions"
+
 func decodeOutboxJSON(row OutboxRow) (OutboxPayload, json.RawMessage, *Unreadable) {
 	decoder := json.NewDecoder(bytes.NewReader(row.Payload))
 	var payload OutboxPayload
@@ -1026,8 +1033,7 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, json.RawMessage, *Unreadabl
 			Crit json.RawMessage `json:"crit"`
 		}
 		err = decoder.Decode(&value)
-		// The preceding release wrote the removed decisions step.
-		value.Gates = slices.DeleteFunc(value.Gates, func(gate DesignGateDocument) bool { return gate.Step == "decisions" })
+		value.Gates = slices.DeleteFunc(value.Gates, func(gate DesignGateDocument) bool { return gate.Step == legacyDecisionsStep })
 		payload, crit = value.DesignGatesPublish, value.Crit
 	case OutboxKindRoleHoldersPublish:
 		var value struct {
@@ -1286,10 +1292,11 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, json.RawMessage, *Unreadabl
 		return nil, nil, &Unreadable{Why: UnreadableKind, Detail: fmt.Sprintf("unknown kind %q", row.Kind)}
 	}
 	if err == nil {
-		if trailing := decoder.Decode(&struct{}{}); trailing != io.EOF {
-			if trailing == nil {
-				return nil, nil, &Unreadable{Why: UnreadableShape, Detail: "payload has trailing JSON"}
-			}
+		switch trailing := decoder.Decode(&struct{}{}); trailing {
+		case io.EOF:
+		case nil:
+			return nil, nil, &Unreadable{Why: UnreadableShape, Detail: "payload has trailing JSON"}
+		default:
 			return nil, nil, &Unreadable{Why: UnreadableShape, Detail: trailing.Error()}
 		}
 	}

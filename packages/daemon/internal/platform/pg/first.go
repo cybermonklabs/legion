@@ -36,7 +36,7 @@ func WithFirst(ctx context.Context, statements ...Statement) context.Context {
 // Opened is, in the body's context of a transaction whose begin sent declared first statements
 // (WithFirst), the command tag of each, in the order they were declared; nil elsewhere.
 func Opened(ctx context.Context) []CommandTag {
-	if state, _ := ctx.Value(firstKey{}).(*firstState); state != nil {
+	if state := firstStateOf(ctx); state != nil {
 		return state.opened
 	}
 	return nil
@@ -47,18 +47,25 @@ func FirstDeclared(ctx context.Context) bool { return firstOf(ctx) != nil }
 
 // firstOf is the statements ctx declares (WithFirst), nil where it declares none.
 func firstOf(ctx context.Context) []Statement {
-	if state, _ := ctx.Value(firstKey{}).(*firstState); state != nil {
+	if state := firstStateOf(ctx); state != nil {
 		return state.statements
 	}
 	return nil
+}
+
+func firstStateOf(ctx context.Context) *firstState {
+	state, _ := ctx.Value(firstKey{}).(*firstState)
+	return state
 }
 
 // withOpened is a body's context: ctx without a declaration, and with what the begin's declared
 // statements gave. A ctx that holds neither a declaration nor another transaction's tags, under a
 // begin that sent nothing, gives ctx itself.
 func withOpened(ctx context.Context, opened []CommandTag) context.Context {
-	if opened == nil && firstOf(ctx) == nil && Opened(ctx) == nil {
-		return ctx
+	if opened == nil {
+		if state := firstStateOf(ctx); state == nil || (state.statements == nil && state.opened == nil) {
+			return ctx
+		}
 	}
 	return context.WithValue(ctx, firstKey{}, &firstState{opened: opened})
 }
@@ -70,8 +77,6 @@ func withoutFirst(ctx context.Context) context.Context {
 	return context.WithValue(ctx, firstKey{}, (*firstState)(nil))
 }
 
-// admitFirst refuses declared statements that are neither a Write nor a Lock or whose constructor
-// refused them.
 func admitFirst(statements []Statement) error {
 	for _, s := range statements {
 		if err := s.refusal(); err != nil {

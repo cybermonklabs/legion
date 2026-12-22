@@ -80,7 +80,6 @@ func (s *MergeReadSlot) Release(ctx context.Context) {
 	session.Release(ctx)
 }
 
-// mergeReadProgressKeys is the set of fields the executor owns in MergeReadProgress.
 var mergeReadProgressKeys = []string{
 	"stage", "state", "cursor", "resolved", "bases", "candidates", "attempts", "failures",
 	"cause", "retryAt", "reserved", "uncertain", "metadataReads", "refreshes", "refreshesRead",

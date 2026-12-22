@@ -118,16 +118,13 @@ func takeProjectHold(ctx context.Context, st *store.Store, project string, o ove
 	return hold, nil
 }
 
-// deposed is the leader gate's Deposed function of the daemon of project: a write of its store
-// found that another boot of the project took a newer leader epoch (pg.ErrDeposed). It logs one
-// ERROR line and ends the process with status 1 through the exit the hold uses
-// (overrides.exitProcess, else os.Exit), so the daemon runs no drain, stamps no boot and makes no
-// other write, as on a lost hold (projectHold.check). The pool calls it once.
-func deposed(project string, o overrides, log *slog.Logger) func(*pg.DeposedError) {
+// deposed exits through the same hook as a lost hold (projectHold.check), so the old daemon
+// does not drain or write a stopped boot record after a newer leader has taken over.
+func deposed(o overrides, log *slog.Logger) func(*pg.DeposedError) {
 	exit := o.exit()
 	return func(e *pg.DeposedError) {
 		log.Error("legion daemon was deposed: another boot of its project took a newer leader epoch",
-			"project", project, "epoch", e.Epoch, "storedEpoch", e.StoredEpoch, "storedBoot", e.StoredBoot)
+			"project", e.Project, "epoch", e.Epoch, "storedEpoch", e.StoredEpoch, "storedBoot", e.StoredBoot)
 		exit(1, "")
 	}
 }

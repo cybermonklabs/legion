@@ -116,6 +116,8 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 		{"issue: a row of an issue with no record", &trees, []string{outboxRow("supervise", "C-1")}, false},
 		{"issue_key: a row of A", &trees, []string{`insert into experiment_assignments (issue_key, experiment, unit) values ('A-1', 'e', 'tree')`}, true},
 		{"issue_key: a row of B", &trees, []string{`insert into experiment_assignments (issue_key, experiment, unit) values ('B-1', 'e', 'tree')`}, false},
+		{"owner-plan selection: a row of A", &trees, []string{`insert into experiment_owner_plan_selections (issue_key, generation) values ('A-1', 1)`}, true},
+		{"owner-plan selection: a row of B", &trees, []string{`insert into experiment_owner_plan_selections (issue_key, generation) values ('B-1', 1)`}, false},
 		{"claim: a row of A", &trees, []string{claimCapability("claim-a")}, true},
 		{"claim: a row of B", &trees, []string{claimCapability("claim-b")}, false},
 		{"claim: a row moved from A to B", &trees, []string{claimCapability("claim-a"),
@@ -140,9 +142,8 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 		}
 	}
 
-	err := writeUnder(ctx, st, &trees, `drop trigger if exists issues_tree_fence on issues`, `update issues set title = 'b.' where key = 'B-1'`)
-	if fenceVerdict(err, false) == "" {
-		t.Fatalf("with issues_tree_fence dropped, the write of B's issue still reads as refused (%v): the verdict cannot tell the fence from its absence", err)
+	if err := writeUnder(ctx, st, &trees, `drop trigger issues_tree_fence on issues`, `update issues set title = 'b.' where key = 'B-1'`); err != nil {
+		t.Fatalf("control: write B's issue with issues_tree_fence dropped: %v", err)
 	}
 }
 
@@ -190,6 +191,7 @@ func TestCoreRowsFollowTheirIssueAndProjectTablesStayOpen(t *testing.T) {
 const cascadeSeed = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 	('A-2', 'A', 'TEST', 'a', 'implementing', 1, 'in_progress', 'A', 1);
 insert into slots (issue, index, admitted_at) values ('A-2', 0, now());
+insert into experiment_owner_plan_selections (issue_key, generation) values ('A-1', 1);
 insert into claim_capabilities (claim_token, generation, incarnation, locator, measured_at, reported_at, report) values
 	('claim-a', 1, 'i', '{}', now(), now(), '{}'), ('claim-b', 1, 'i', '{}', now(), now(), '{}');
 insert into issue_holds (issue, held_at) values ('A-1', now()), ('B-1', now());
@@ -227,12 +229,10 @@ create trigger fence_cycle_a_tree_fence after insert or update or delete on fenc
 create trigger fence_cycle_b_tree_fence after insert or update or delete on fence_cycle_b
 	for each row execute function legion_tree_fence('issue', 'issue')`
 
-// argumentTables plants below issue A-1 a scratch chain of the issue class whose middle table
-// names its issue by column: fence_arg_mid's key over column cascades from issues, and
-// fence_arg_leaf's key cascades from fence_arg_mid's column, so the leaf's row passes only where
-// the cascade check reads fence_arg_mid's trigger as holding the issue class over column. A
-// column whose name ends in 0 or a backslash is one a trim of the trigger's rendered arguments
-// read as another.
+// argumentTables plants a scratch chain below issue A-1. The middle table's key cascades from
+// issues, and the leaf's key cascades from that middle column. The leaf passes only if the middle
+// trigger guards the same column. A text trim of the rendered trigger arguments can change a name
+// that ends in 0 or a backslash.
 func argumentTables(column string) string {
 	quoted := `"` + column + `"`
 	return `create table fence_arg_mid (` + quoted + ` text not null primary key references issues (key) on delete cascade);
@@ -260,8 +260,8 @@ create trigger fence_arg_mid_tree_fence after insert or update or delete on fenc
 create trigger fence_arg_leaf_tree_fence after insert or update or delete on fence_arg_leaf
 	for each row execute function legion_tree_fence('issue', 'issue')`
 
-// cascadeWrite is one delete under one scope, the table whose trigger refuses it where it is
-// refused, and whether the fence passes it.
+// cascadeWrite is a delete under one scope and whether it passes. The refuser is the table whose
+// trigger must refuse the normal write, or the control when the normal write passes.
 type cascadeWrite struct {
 	name    string
 	scope   treelock.Scope
@@ -299,10 +299,7 @@ func cascadeVerdict(err error, write cascadeWrite) string {
 // rename under a tree scope falls back to exclusive (the rename pass runs exclusive). A chain
 // through a fenced table passes only where that table's trigger holds the class over exactly the
 // columns the key maps onto: one whose column ends in 0 or a backslash passes, and one onto col1
-// of a table whose trigger judges col10 is refused on the leaf. The control replaces
-// legion_fence_cascades, in the write's own transaction, with one that answers false: each write
-// the fence passes is a held-tree cascade, so each is then refused, and the verdicts this test
-// asserts fail.
+// of a table whose trigger judges col10 is refused on the leaf.
 func TestADeleteThatCascadesFromAHeldParentPasses(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -312,9 +309,9 @@ func TestADeleteThatCascadesFromAHeldParentPasses(t *testing.T) {
 	}
 	a, b, none := treelock.ForTrees("A"), treelock.ForTrees("B"), treelock.None()
 	writes := []cascadeWrite{
-		{name: "a claim of A, under A", scope: a, write: `delete from claims where token = 'claim-a'`, passes: true},
-		{name: "an issue of A, its design news two levels down, under A", scope: a, write: `delete from issues where key = 'A-1'`, passes: true},
-		{name: "a pull request of A, under A", scope: a, write: `delete from pull_requests where number = 1`, passes: true},
+		{name: "a claim of A, under A", scope: a, write: `delete from claims where token = 'claim-a'`, refuser: "pending_task_deliveries", passes: true},
+		{name: "an issue of A, its design news two levels down, under A", scope: a, write: `delete from issues where key = 'A-1'`, refuser: "design_news_inherited", passes: true},
+		{name: "a pull request of A, under A", scope: a, write: `delete from pull_requests where number = 1`, refuser: "pull_request_settled_heads", passes: true},
 		{name: "a claim of A, under B", scope: b, write: `delete from claims where token = 'claim-a'`, refuser: "claims"},
 		{name: "an issue of A, under B", scope: b, write: `delete from issues where key = 'A-1'`, refuser: "issues"},
 		{name: "an issue of A holding a slot, under A", scope: a, write: `delete from issues where key = 'A-2'`, refuser: "slots"},
@@ -324,8 +321,8 @@ func TestADeleteThatCascadesFromAHeldParentPasses(t *testing.T) {
 		{name: "a plan step of an issue with no record, under None()", scope: none, write: `delete from plan_steps where issue = 'Z-9'`, refuser: "plan_steps"},
 		{name: "an orphan of a key added NOT VALID, under A", scope: a, prepare: orphanTable, write: `delete from fence_orphans`, refuser: "fence_orphans"},
 		{name: "an orphan of a cycle of cascading keys, under A", scope: a, prepare: cycleTables, write: `delete from fence_cycle_a`, refuser: "fence_cycle_a"},
-		{name: "an issue of A, through a fenced table whose column ends in 0, under A", scope: a, prepare: argumentTables("col10"), write: `delete from issues where key = 'A-1'`, passes: true},
-		{name: "an issue of A, through a fenced table whose column ends in a backslash, under A", scope: a, prepare: argumentTables(`col\`), write: `delete from issues where key = 'A-1'`, passes: true},
+		{name: "an issue of A, through a fenced table whose column ends in 0, under A", scope: a, prepare: argumentTables("col10"), write: `delete from issues where key = 'A-1'`, refuser: "fence_arg_leaf", passes: true},
+		{name: "an issue of A, through a fenced table whose column ends in a backslash, under A", scope: a, prepare: argumentTables(`col\`), write: `delete from issues where key = 'A-1'`, refuser: "fence_arg_leaf", passes: true},
 		{name: "an issue of A, through a key onto a column its fenced table's trigger does not judge, under A", scope: a, prepare: otherColumnTables, write: `delete from issues where key = 'A-1'`, refuser: "fence_arg_leaf"},
 		{name: "a pull request of A renamed, under A", scope: a, write: `update pull_requests set repo = 'acme/gadgets' where number = 1`, refuser: "pull_request_settled_heads"},
 	}
@@ -335,18 +332,21 @@ func TestADeleteThatCascadesFromAHeldParentPasses(t *testing.T) {
 		}
 	}
 
-	const noCascades = `create or replace function legion_fence_cascades(relid oid, kind text, columns text[], seen oid[] default '{}')
-		returns boolean language sql stable as 'select false'`
+	// Let the other tables through so a different child cannot satisfy the control.
+	const refuseCascade = `create or replace function legion_fence_cascades(relid oid, kind text, columns text[], seen oid[] default '{}')
+		returns boolean language sql stable as 'select relid <> ''%s''::regclass'`
 	for _, write := range writes {
 		if !write.passes {
 			continue
 		}
-		err := writeUnder(ctx, st, &write.scope, noCascades, write.write)
-		if err != nil && strings.HasPrefix(err.Error(), "prepare:") {
-			t.Fatalf("control: replace legion_fence_cascades: %v", err)
+		prepare := fmt.Sprintf(refuseCascade, write.refuser)
+		if write.prepare != "" {
+			prepare = write.prepare + ";\n" + prepare
 		}
-		if cascadeVerdict(err, write) == "" {
-			t.Errorf("control: with legion_fence_cascades answering false, %s still reads as passing (%v): the test cannot see the rule", write.name, err)
+		err := writeUnder(ctx, st, &write.scope, prepare, write.write)
+		write.passes = false
+		if verdict := cascadeVerdict(err, write); verdict != "" {
+			t.Errorf("control: %s: %s", write.name, verdict)
 		}
 	}
 }

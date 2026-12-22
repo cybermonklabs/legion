@@ -1296,9 +1296,6 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 func ReadLineFactsUnder(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep,
 	rule SlotRule,
 ) (LineFacts, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return LineFacts{}, err
-	}
 	facts, err := ReadLineFacts(ctx, tx, store, project, issues, steps)
 	if err != nil {
 		return LineFacts{}, err

@@ -260,9 +260,10 @@ func ReserveCleanup(ctx context.Context, tx pgx.Tx, project, tree string, author
 	return lifecycle, nil
 }
 
-// CheckReservation takes the project barrier before locking the lifecycle row and checks the
-// reservation's epoch. Its authority was checked when it was taken. A confirmed reservation or
-// one whose tree has since opened a later epoch returns ErrLifecycleClosed.
+// CheckReservation checks the current reservation's epoch. Before locking the lifecycle row, it
+// requires the exclusive project barrier or a shared barrier with the tree's key.
+// The authority was checked when the reservation was taken. A confirmed reservation or one
+// whose tree has since opened a later epoch returns ErrLifecycleClosed.
 func CheckReservation(ctx context.Context, tx pgx.Tx, project, tree string, epoch uint64) error {
 	if epoch == 0 {
 		return fmt.Errorf("check cleanup reservation of tree %s: unbound lifecycle epoch", tree)

@@ -47,9 +47,6 @@ func outboxAlias(payload []byte, payloadType reflect.Type) string {
 	return ""
 }
 
-// aliasScan walks valid JSON once, comparing each object key with the fields of the Go type the
-// object decodes into. It allocates only to unescape a key that holds an escape and to name the
-// path of an aliased key.
 type aliasScan struct {
 	data []byte
 	at   int
@@ -59,12 +56,12 @@ type aliasScan struct {
 // reads), and answers the path segments, innermost first, of the first aliased key in it. top
 // marks the row's own object, which also holds the crit key.
 func (s *aliasScan) value(t reflect.Type, top bool) ([]string, bool) {
-	t = decodedType(t)
 	s.space()
 	switch s.data[s.at] {
 	case '{':
-		return s.object(t, top)
+		return s.object(decodedType(t), top)
 	case '[':
+		t := decodedType(t)
 		var elem reflect.Type
 		if t != nil && (t.Kind() == reflect.Slice || t.Kind() == reflect.Array) {
 			elem = t.Elem()

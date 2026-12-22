@@ -1254,22 +1254,20 @@ func roleHoldingStatesOf() []string {
 // task and one phase EnqueueStart leaves side by side.
 var joinRoles = plan.RolesThatRunTogether()
 
-var owedStartsSQL = builtSQL(`select issue, created_at, id, coalesce(payload->>'role', ''),
-		coalesce(payload->>'phase', ''), coalesce(payload->>'generation', ''), lease_token,
-		` + queuedStartClaimSQL("outbox") + `, ` + queuedStartStandsSQL("outbox") + `, coalesce(payload->>'owedEffect', ''),
-		case when jsonb_typeof(payload->'tree') = 'string' then payload->>'tree' else '' end,
-		case when jsonb_typeof(payload->'planTask') = 'string' then payload->>'planTask' else '' end,
-		case when jsonb_typeof(payload->'entry') = 'number' then payload->>'entry' else '' end,
-		coalesce(payload->>'needsSlot', '') = 'true', coalesce(lease_until > now(), false),
+// Compare numeric bindings as JSON, never cast untrusted payloads, and leave
+// shape checks the predicate cannot express to the row decoder.
+var owedStartsSQL = builtSQL(`select issue, created_at, id, lease_token, payload, coalesce(lane, ''),
+		` + queuedStartClaimSQL("outbox") + `, ` + queuedStartStandsSQL("outbox") + `,
+		coalesce(lease_until > now(), false),
 		case when payload->'recoveryRestart' = 'true'::jsonb then ` + string(recoveryStartCurrentSQL) + `
-			else false end,
-		case when payload->'recoveryRestart' = 'true'::jsonb then
-			case when ` + string(outboxReadable) + ` then payload end
-		end
+			else false end
 	from outbox where kind = '` + string(OutboxKindSupervise) + `' and project = $1
 		and payload->>'op' = 'start' and (
 			(coalesce(payload->>'needsSlot', '') = 'true' and (lease_until is null or lease_until <= now()))
 			or payload->'recoveryRestart' = 'true'::jsonb)
+		and (payload->>'generation' is null or pg_input_is_valid(payload->>'generation', 'bigint'))
+		and (payload->>'owedEffect' is null or pg_input_is_valid(payload->>'owedEffect', 'bigint'))
+		and ` + string(outboxReadable) + `
 	order by created_at, id`)
 
 // The outbox's runnable predicates are one SQL text, so the lanes' list of due rows (DueRows), their

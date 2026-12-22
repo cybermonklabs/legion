@@ -70,9 +70,8 @@ func (r *podUpdateRig) startWaitsClaim(role claim.Role, named claim.Token, lastE
 	return r.startWaitsOn(role, named, lastError, waits)
 }
 
-// startWaitsOn is the one writer of the rows of startWaits and startWaitsClaim: a start of role
-// that names the claim named. An empty claim writes no key (nullif, jsonb_strip_nulls), as the
-// daemon does. Check that the outbox can read the row before recording a retry.
+// startWaitsOn writes the rows for startWaits and startWaitsClaim. An empty claim writes no key
+// (nullif, jsonb_strip_nulls), as the daemon does.
 func (r *podUpdateRig) startWaitsOn(role claim.Role, named claim.Token, lastError string, waits bool) int64 {
 	r.t.Helper()
 	var id int64
@@ -82,6 +81,7 @@ func (r *podUpdateRig) startWaitsOn(role claim.Role, named claim.Token, lastErro
 		now() + interval '1 day', '', $4) returning id, payload`, podUpdateIssue, string(role), string(named), r.clock.Now()).Scan(&id, &payload); err != nil {
 		r.t.Fatalf("queue the start of %s (claim %q): %v", role, named, err)
 	}
+	// RetryOutbox leaves unreadable rows unchanged, so check the payload before recording a retry.
 	if _, unreadable := record.DecodeOutboxPayload(record.OutboxRow{ID: id, Kind: record.OutboxKindSupervise, Issue: podUpdateIssue, Payload: payload}); unreadable != nil {
 		r.t.Fatalf("the start of %s (claim %q) is a row the outbox cannot read: %s", role, named, unreadable)
 	}

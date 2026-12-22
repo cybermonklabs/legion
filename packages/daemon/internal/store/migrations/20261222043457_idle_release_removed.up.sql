@@ -24,10 +24,10 @@
 -- constraint that admits the source `released`, makes each dropped table again, empty and in the
 -- shape the release before reads (pod_resumes with its clock trigger, its indexes, main's
 -- pod_resumes_woken_claim among them (20261215160039_pod_resumes_woken_claim), and its pause
--- key; pod_wake_backstops; pod_release_give_ups; project_pause_pod_holds; listener_reports), adds
--- the dropped columns back with their defaults, and deletes this migration's version row, so a roll
--- forward runs this file again. pod_wake_marks stays gone: 20261105183200 dropped it, and nothing
--- since reads it. The rows this deleted, and the claims it moved to the daemon's suspension, do not
+-- key; pod_wake_backstops; pod_release_give_ups; project_pause_pod_holds; listener_reports), restores
+-- their write fences if installed, adds the dropped columns with their defaults, and deletes its
+-- version row so a roll forward runs this file again. pod_wake_marks stays gone: 20261105183200
+-- dropped it, and nothing since reads it. The rows this deleted and the claims it suspended do not
 -- come back: that release resumes a claim the daemon suspended by its own rule. Each statement runs
 -- again with no error.
 --
@@ -103,6 +103,21 @@
 -- create unique index if not exists project_pause_pod_holds_one_open on project_pause_pod_holds (project, issue) where ended_at is null;
 -- create index if not exists pause_holds_pause_issue on project_pause_pod_holds (pause_id, issue);
 -- create index if not exists pause_holds_recent_end on project_pause_pod_holds (project, ended_at) where ended_at is not null;
+-- do $restore_tree_fence$
+-- begin
+--   if to_regprocedure('legion_tree_fence()') is not null then
+--     create or replace trigger pod_release_give_ups_tree_fence after insert or update or delete on pod_release_give_ups
+--       for each row execute function legion_tree_fence('issue', 'issue');
+--     create or replace trigger pod_resumes_tree_fence after insert or update or delete on pod_resumes
+--       for each row execute function legion_tree_fence('issue', 'issue');
+--     create or replace trigger pod_wake_backstops_tree_fence after insert or update or delete on pod_wake_backstops
+--       for each row execute function legion_tree_fence('issue', 'issue');
+--     create or replace trigger project_pause_pod_holds_tree_fence after insert or update or delete on project_pause_pod_holds
+--       for each row execute function legion_tree_fence('issue', 'issue');
+--     create or replace trigger listener_reports_tree_fence after insert or update or delete on listener_reports
+--       for each row execute function legion_tree_fence('exclusive');
+--   end if;
+-- end $restore_tree_fence$;
 -- delete from schema_version where version = 20261222043457;
 -- commit;
 update claims set suspended_by = 'daemon' where suspended_by = 'released';

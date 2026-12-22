@@ -42,16 +42,28 @@ func (s *Postgres) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([
 	if err := LockCatchUps(ctx, tx, issue); err != nil {
 		return nil, err
 	}
+	// The outer row must pass LockReadable before deletion. A live row can keep a catch-up
+	// even if this build cannot read its other fields. Only an absent or null resend names itself.
+	const outerResend = `case
+		when outbox.payload->>'resend_of' is null then outbox.id
+		when pg_input_is_valid(outbox.payload->>'resend_of', 'bigint') then (outbox.payload->>'resend_of')::bigint
+	end`
+	const liveResend = `case
+		when live.payload->>'resend_of' is null then live.id
+		when jsonb_typeof(live.payload->'resend_of') = 'number' and pg_input_is_valid(live.payload->>'resend_of', 'bigint')
+			then (live.payload->>'resend_of')::bigint
+	end`
+
 	// A catch-up that carries kept decisions and one of whose telling's rows (itself, the row it
 	// copies, or a copy of either) holds a claim (a lease token) is kept, whatever its lease_until
 	// says: a lane runs the row it claimed to its settle even past its lease, and the decisions
 	// this one claims are that telling's to settle.
 	const catchUps = `kind = $1 and issue = $2 and payload->>'kind' = 'catch-up'
 		and not exists (select 1 from processed_events where source = $3
-			and event_id = $4 || coalesce((outbox.payload->>'resend_of')::bigint, outbox.id))
+			and event_id = $4 || (` + outerResend + `))
 		and not (payload->'catch_up'->'kept' is not null and exists (select 1 from outbox live
 			where live.kind = outbox.kind and live.issue = outbox.issue
-			and coalesce((live.payload->>'resend_of')::bigint, live.id) = coalesce((outbox.payload->>'resend_of')::bigint, outbox.id)
+			and (` + liveResend + `) = (` + outerResend + `)
 			and live.lease_token <> ''))`
 	locked, err := outboxread.LockReadable(ctx, tx, catchUps, string(OutboxKindNotice), issue, KeptToldSource, outboxKeyPrefix)
 	if err != nil {

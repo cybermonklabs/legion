@@ -63,6 +63,8 @@ func (s *Postgres) QueueMergeRead(ctx context.Context, tx pgx.Tx, read MergeRead
 	return true, nil
 }
 
+const mergeReadOfIssue = `issue = $1 and kind = $2`
+
 // TakeOverMergeRead writes requester, request and person over the asker, the text and the person
 // of issue's standing merge_read row, so a later request takes over the one that waits. An empty
 // person takes the row's person off, as the payload names none then (MergeRead.Person). It writes
@@ -71,13 +73,13 @@ func (s *Postgres) QueueMergeRead(ctx context.Context, tx pgx.Tx, read MergeRead
 // the row stands, and judges whose request may take it over. A row this build cannot read
 // (outboxread.LockReadable) is left as it is.
 func (s *Postgres) TakeOverMergeRead(ctx context.Context, tx pgx.Tx, issue string, requester claim.Role, request, person string) error {
-	locked, err := outboxread.LockReadable(ctx, tx, `issue = $1 and kind = $2`, issue, string(OutboxKindMergeRead))
+	locked, err := outboxread.LockReadable(ctx, tx, mergeReadOfIssue, issue, string(OutboxKindMergeRead))
 	if err != nil {
 		return fmt.Errorf("write the later request of %s over its merge read: %w", issue, err)
 	}
 	_, err = tx.Exec(ctx, `update outbox set payload = (payload - 'person') || jsonb_build_object('requester', $3::text, 'request', $4::text)
 			|| case when $5::text = '' then '{}'::jsonb else jsonb_build_object('person', $5::text) end
-		where issue = $1 and kind = $2 and outbox.id = any($6) and `+string(outboxReadable),
+		where `+mergeReadOfIssue+` and outbox.id = any($6) and `+string(outboxReadable),
 		issue, string(OutboxKindMergeRead), string(requester), request, person, locked.IDs)
 	if err != nil {
 		return fmt.Errorf("write the later request of %s over its merge read: %w", issue, err)
@@ -91,13 +93,17 @@ func (s *Postgres) TakeOverMergeRead(ctx context.Context, tx pgx.Tx, issue strin
 // counted, so one made while a links read runs outlives that read's save. A row this build cannot
 // read (outboxread.LockReadable) is left as it is, and answers false.
 func (s *Postgres) RefreshMergeRead(ctx context.Context, tx pgx.Tx, issue string, now time.Time) (bool, error) {
-	locked, err := outboxread.LockReadable(ctx, tx, `issue = $1 and kind = $2`, issue, string(OutboxKindMergeRead))
+	locked, err := outboxread.LockReadable(ctx, tx, mergeReadOfIssue, issue, string(OutboxKindMergeRead))
 	if err != nil {
 		return false, fmt.Errorf("ask the merge read of %s to read its links again: %w", issue, err)
 	}
 	tag, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{progress}', coalesce(payload->'progress', '{}'::jsonb)
-			|| jsonb_build_object('refreshes', coalesce((payload->'progress'->>'refreshes')::int, 0) + 1)),
-		next_at = least(next_at, $3) where issue = $1 and kind = $2 and outbox.id = any($4) and `+string(outboxReadable),
+			|| jsonb_build_object('refreshes', case
+				when payload->'progress'->>'refreshes' is null then 1
+				when pg_input_is_valid(payload->'progress'->>'refreshes', 'bigint')
+					then (payload->'progress'->>'refreshes')::bigint + 1
+			end)),
+		next_at = least(next_at, $3) where `+mergeReadOfIssue+` and outbox.id = any($4) and `+string(outboxReadable),
 		issue, string(OutboxKindMergeRead), now, locked.IDs)
 	if err != nil {
 		return false, fmt.Errorf("ask the merge read of %s to read its links again: %w", issue, err)
@@ -108,11 +114,11 @@ func (s *Postgres) RefreshMergeRead(ctx context.Context, tx pgx.Tx, issue string
 // CancelMergeRead deletes issue's standing merge_read row, where one stands: the request it waited
 // for is over. A row this build cannot read (outboxread.LockReadable) is left as it is.
 func (s *Postgres) CancelMergeRead(ctx context.Context, tx pgx.Tx, issue string) error {
-	locked, err := outboxread.LockReadable(ctx, tx, `issue = $1 and kind = $2`, issue, string(OutboxKindMergeRead))
+	locked, err := outboxread.LockReadable(ctx, tx, mergeReadOfIssue, issue, string(OutboxKindMergeRead))
 	if err != nil {
 		return fmt.Errorf("cancel the merge read of %s: %w", issue, err)
 	}
-	if _, err := tx.Exec(ctx, `delete from outbox where issue = $1 and kind = $2 and outbox.id = any($3) and `+string(outboxReadable),
+	if _, err := tx.Exec(ctx, `delete from outbox where `+mergeReadOfIssue+` and outbox.id = any($3) and `+string(outboxReadable),
 		issue, string(OutboxKindMergeRead), locked.IDs); err != nil {
 		return fmt.Errorf("cancel the merge read of %s: %w", issue, err)
 	}

@@ -579,13 +579,8 @@ func readUnder(st *store.Store, trace *sqlcheck.Tracer, scope *treelock.Scope, r
 // the test's transaction until the bound ends; every other call takes milliseconds.
 const readBound = 3 * time.Second
 
-// projectReadAllowed is each function of the daemon's source that may call
-// treelock.AllowProjectRead, by its package and name (functionName), with the reason: a read under
-// that context passes the read fence, so the trace does not see it. The repository-cache refresh
-// publishes what it reads under a generation fence (the repository caches' generation): a record
-// committed meanwhile is either in its read or added after it. It reads through the fenced
-// Store.LiveIssues, exclusive until C5, whose writes take tree keys; it then reads under
-// AllowProjectRead.
+// projectReadAllowed lists callers permitted to waive the read fence: the trace also honors a
+// waiver, so it cannot detect a project-wide read sent under that waiver.
 var projectReadAllowed = map[string]string{
 	"internal/daemon (*workflowRuntime).refreshCacheRepositories": "generation-fenced publication, under AllowProjectRead (M7)",
 }

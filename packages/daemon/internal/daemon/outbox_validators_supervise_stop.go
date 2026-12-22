@@ -73,14 +73,16 @@ func (r *outbox) validateTreeClose(ctx context.Context, row record.OutboxRow, pa
 		return read, outboxkit.Verdict{}, fmt.Errorf("reserve cleanup of workflow tree %s: %w", payload.Tree, err)
 	}
 	if reserved {
-		read.act = func(ctx context.Context) error { return r.reservedTreeClose(ctx, row, payload, read, lifecycle) }
+		issue, token := read.issue, read.token
+		read.act = func(ctx context.Context) error {
+			return r.reservedTreeClose(ctx, row, payload, issue, token, lifecycle)
+		}
 		return read, outboxkit.Verdict{}, nil
 	}
 	return r.validateUnreservedTreeClose(ctx, row, payload, read)
 }
 
 func (r *outbox) validateUnreservedTreeClose(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, read superviseValidation) (superviseValidation, outboxkit.Verdict, error) {
-	read.act = nil
 	stale, _, err := r.superviseFences(ctx, row, payload, read.issue, read.token)
 	if err != nil {
 		return read, outboxkit.Verdict{}, err
@@ -103,7 +105,8 @@ func (r *outbox) validateUnreservedTreeClose(ctx context.Context, row record.Out
 				"tree", read.issue.Tree, "role", payload.Role, "linger", payload.Linger)
 			return r.dropSupervise(ctx, row, payload, "the linger it closes has ended")
 		}
-		read.stop = &claimStop{machine: machine, found: true}
+		token := read.token
+		read.act = func(ctx context.Context) error { return r.closeTreeClaim(ctx, row.Issue, token, machine) }
 		return read, outboxkit.Verdict{}, nil
 	})
 }

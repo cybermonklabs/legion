@@ -64,7 +64,7 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 		return false, errors.New("issue suspension requires issue, tree, both generations and its outbox row")
 	}
 	var act bool
-	err := TransactScopedReadOnly(ctx, s.pool, "issue suspend", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err := ReadScoped(ctx, s.pool, "issue suspend", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var issueGeneration, rootGeneration int64
 		var issuePhase, status string
 		var lingering bool
@@ -82,11 +82,18 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 			return nil
 		}
 		var restarted bool
+		// Guard the casts in CASE, since PostgreSQL can reorder WHERE conditions.
 		if err := tx.QueryRow(ctx, `select exists (
 			select 1 from claims where project = $1 and issue = $2 and last_start_row > $3)
 			or exists (select 1 from outbox where issue = $2 and id > $3 and kind = 'supervise'
-			and payload->>'op' = 'start' and (coalesce((payload->>'checkLook')::bigint, 0) > 0
-				or coalesce((payload->>'retroRun')::bigint, 0) > 0 or coalesce((payload->>'retroWake')::boolean, false)))`,
+			and payload->>'op' = 'start'
+			and case when `+outboxReadable+`
+				and (payload->>'checkLook' is null or pg_input_is_valid(payload->>'checkLook', 'bigint'))
+				and (payload->>'retroRun' is null or pg_input_is_valid(payload->>'retroRun', 'bigint'))
+			then coalesce((payload->>'checkLook')::bigint, 0) > 0
+				or coalesce((payload->>'retroRun')::bigint, 0) > 0
+				or coalesce(payload->'retroWake' = 'true'::jsonb, false)
+			else false end)`,
 			project, close.Issue, close.Row).Scan(&restarted); err != nil {
 			return err
 		}
@@ -140,7 +147,9 @@ func issueStopFences(ctx context.Context, tx pgx.Tx, project, issue, tree, what 
 	var stopping bool
 	if err := tx.QueryRow(ctx, `select exists (
 		select 1 from outbox where issue = $1 and id < $2 and kind = 'supervise'
-		and payload->>'op' in ('end_session', 'step_stop', 'issue_close') and (payload->>'generation')::bigint = $3)`,
+		and payload->>'op' in ('end_session', 'step_stop', 'issue_close')
+		and case when `+outboxReadable+` and pg_input_is_valid(payload->>'generation', 'bigint')
+		then (payload->>'generation')::bigint = $3 else false end)`,
 		issue, row, generation).Scan(&stopping); err != nil {
 		return false, err
 	}

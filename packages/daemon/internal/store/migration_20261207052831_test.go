@@ -37,12 +37,13 @@ const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's 
 // on step_starts, so it cannot apply before this one; 20261217084900_step_sign_off_time, which
 // adds a column to step_sign_offs, a table this one makes; 20261217084908_no_round_count, which
 // drops the round columns of plan_tasks that this one copies, so it cannot apply before this one
-// either; 20261221115720_experiment_owner_plan_selections, which reads each run's generation
-// and plan version from step_starts; and the tree fence, which protects step_sign_offs. A test
-// of main's order migrates every other embedded migration first, and the upgrade applies these.
+// either; 20261221115720_experiment_owner_plan_selections, whose backfill reads the generation and
+// plan version from step_starts; the tree fence, which protects sign-offs and selections; and
+// daemon recovery, which uses the fence function. A test of main's order migrates every other
+// embedded migration first, then applies these.
 var notOnMainVersions = []int{
 	stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion,
-	noRoundCountVersion, ownerPlanSelectionVersion, treeFenceVersion,
+	noRoundCountVersion, ownerPlanSelectionVersion, treeFenceVersion, daemonRecoveriesVersion,
 }
 
 // notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).

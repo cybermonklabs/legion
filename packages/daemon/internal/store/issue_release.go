@@ -351,7 +351,7 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		return ReleaseDecision{}, errors.New("issue release requires issue, tree, both generations and its outbox row")
 	}
 	var decision ReleaseDecision
-	run := TransactScopedReadOnly
+	run := ReadScoped
 	if commit {
 		run = TransactScoped
 	}

@@ -4629,15 +4629,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		r.forgetIssuePods(ctx, row.Issue)
 		return nil
-	case "tree_close":
-		// A close of the issue's own tree that reserved nothing: its validator held it to its
-		// generation, a machine and the linger it closes (validateTreeClose, which says what each
-		// fence reads and when), and it closes its claim alone.
-		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
-			return fmt.Errorf("close the tree of claim %s: %w", token, err)
-		}
-		r.forgetIssuePods(ctx, row.Issue)
-		return nil
 	default:
 		return fmt.Errorf("outbox row %d has unknown supervise operation %q", row.ID, payload.Op)
 	}
@@ -4931,6 +4922,18 @@ func carriedStopDeadline(oldRoot *record.Issue, now time.Time, stop time.Duratio
 	return now.Add(stop)
 }
 
+// closeTreeClaim closes the claim and forgets its issue's pods. A reserved
+// close can have no local machine.
+func (r *outbox) closeTreeClaim(ctx context.Context, issue string, token claim.Token, machine *supervise.Machine) error {
+	if machine != nil {
+		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
+			return fmt.Errorf("close the tree of claim %s: %w", token, err)
+		}
+	}
+	r.forgetIssuePods(ctx, issue)
+	return nil
+}
+
 // reservedTreeClose finishes a workflow tree close that reserved, or found reserved, its tree's
 // durable cleanup (lifecycle, the reservation validateTreeClose took before any stale-close fence):
 // it retires its claim and drives the cleanup, however stale its own or its root's generation has
@@ -4938,23 +4941,23 @@ func carriedStopDeadline(oldRoot *record.Issue, now time.Time, stop time.Duratio
 // cleanup (store.CleanupReservedTree) waits until every stored claim of the tree has retired, then
 // has the runtime release what it holds for the tree and confirms the reservation. A cleanup that
 // finished ends the pods of the tree's issues (endTreePods).
-func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, read superviseValidation, lifecycle treelifecycle.Lifecycle) error {
-	token := read.token
-	if machine, found := r.supervisor.Machine(token); found {
-		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
-			return fmt.Errorf("close the tree of claim %s: %w", token, err)
-		}
+func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, token claim.Token, lifecycle treelifecycle.Lifecycle) error {
+	machine, _ := r.supervisor.Machine(token)
+	if err := r.closeTreeClaim(ctx, row.Issue, token, machine); err != nil {
+		return err
 	}
-	r.forgetIssuePods(ctx, row.Issue)
 	if err := r.trees.CleanupReservedTree(ctx, r.project, payload.Tree, lifecycle.Epoch, r.supervisor.deps.Runtime); err != nil {
 		if errors.Is(err, treelifecycle.ErrLifecycleClosed) {
 			// Another close confirmed the reservation first. Apply the ordinary close fences only
 			// now, so this row cannot confirm the reservation or end the tree's pods twice.
-			next, verdict, err := r.validateUnreservedTreeClose(ctx, row, payload, read)
+			next, verdict, err := r.validateUnreservedTreeClose(ctx, row, payload, superviseValidation{issue: issue, token: token})
 			if err != nil || verdict.Drop != "" {
 				return err
 			}
-			return r.supervise(ctx, row, payload, next)
+			if next.release != nil {
+				defer next.release()
+			}
+			return next.act(ctx)
 		}
 		return err
 	}

@@ -42,6 +42,9 @@
 -- project obligation row's lock, so neither gets a trigger or participates in the read fence.
 -- A core_point or core_outage row in outbox still belongs to the issue named by that row.
 --
+-- A database that already ran 20261222043457_idle_release_removed can lack tables it dropped.
+-- Skip only those absent tables, not other missing tables or any that still exist.
+--
 -- Creating a trigger reads no row, but it takes the table's ShareRowExclusive lock until the
 -- migration commits, which waits for every write in flight on that table and holds every new one
 -- back meanwhile. Daemons of several projects can share one database, and the project's hold does
@@ -157,6 +160,7 @@ do $fence$
 declare
   started constant timestamptz := clock_timestamp();
   budget constant interval := interval '15 seconds';
+  idle_release_removed constant boolean := exists (select 1 from schema_version where version = 20261222043457);
   pause double precision := 0.1;
   fenced record;
 begin
@@ -231,6 +235,7 @@ begin
         ('workspace_no_reader_observations', 'issue', array['issue']),
         ('workspace_release_confirmations', 'issue', array['issue']),
         ('experiment_assignments', 'issue', array['issue_key']),
+        ('experiment_owner_plan_selections', 'issue', array['issue_key']),
         ('claim_capabilities', 'claim', array['claim_token']),
         ('claim_launches', 'claim', array['claim']),
         ('claim_sessions', 'claim', array['claim']),
@@ -250,6 +255,12 @@ begin
         ('listener_reports', 'exclusive', '{}')
         ) v(name, kind, columns)
       loop
+        if idle_release_removed
+            and fenced.name in ('pod_release_give_ups', 'pod_resumes', 'pod_wake_backstops',
+                                'project_pause_pod_holds', 'listener_reports')
+            and to_regclass(fenced.name) is null then
+          continue;
+        end if;
         execute format('create trigger %I after insert or update or delete on %I for each row execute function legion_tree_fence(%s)',
           fenced.name || '_tree_fence', fenced.name, (select string_agg(quote_literal(arg), ', ' order by n)
             from unnest(fenced.kind || fenced.columns) with ordinality u(arg, n)));

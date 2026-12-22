@@ -322,14 +322,13 @@ type superviseValidation struct {
 	// start is what a start's validator read for its executor (validateStart), nil for every other
 	// operation.
 	start *startValidation
-	// stop is what the validator of a suspend, step stop, issue close, release or unreserved close
-	// of the issue's own tree read of the claim the row acts on (claimStop), read once for the fence
-	// and for the act.
+	// stop is what the validator of a suspend, step stop, issue close or release read of the
+	// claim the row acts on (claimStop), read once for the fence and the act.
 	stop *claimStop
 	// release keeps an evictable claim machine pinned from the validation read through its act.
 	release func()
 	// act is the executor's whole work for a row whose validator decided it: a pause's stop
-	// (validatePauseStop), a close that reserved its tree's cleanup (validateTreeClose), a stop of a
+	// (validatePauseStop), a close of the issue's own tree (validateTreeClose), a stop of a
 	// tree the issue left (validateLeftTreeStop), and a look's or a task's retirement
 	// (validateRetireLook, validateRetireTask). Nil for every other row, which the executor's own
 	// switch runs.

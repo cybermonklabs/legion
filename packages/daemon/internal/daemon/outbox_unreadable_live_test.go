@@ -60,9 +60,9 @@ const outboxUnreadableLogText = "this build cannot read the outbox row, so the r
 // both, and the other notice too, for its key probeOther, which no crit names and this build
 // ignores.
 const (
-	outboxUnreadableNotice       = `{"kind":"pr-blocked","role":"architect","reason":"review_round_cap"}`
-	outboxUnreadableCritNotice   = `{"kind":"pr-blocked","role":"architect","reason":"review_round_cap","probeKey":1,"crit":["probeKey"]}`
-	outboxUnreadableOtherNotice  = `{"kind":"pr-blocked","role":"architect","reason":"review_round_cap","probeOther":1}`
+	outboxUnreadableNotice       = `{"kind":"held","role":"planner","phase":"planning"}`
+	outboxUnreadableCritNotice   = `{"kind":"held","role":"planner","phase":"planning","probeKey":1,"crit":["probeKey"]}`
+	outboxUnreadableOtherNotice  = `{"kind":"held","role":"planner","phase":"planning","probeOther":1}`
 	outboxUnreadableMergeForward = `{"role":"merger","step":"ask","head":"4c1d0b9a7e52f38610d4c2b7a9e5f0318d6b2c47","base":"main","phase":"merging","pullRequest":86,"why":"probe-why"}`
 	outboxUnreadableRetroBound   = `{"generation":1}`
 )

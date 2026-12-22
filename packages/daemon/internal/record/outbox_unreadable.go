@@ -1,7 +1,6 @@
 package record
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -53,16 +52,15 @@ func unreadableCrit(kind OutboxKind, raw json.RawMessage) *Unreadable {
 	if raw == nil {
 		return nil
 	}
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || trimmed[0] != '[' {
+	// encoding/json passes RawMessage the value bytes without surrounding whitespace.
+	if len(raw) == 0 || raw[0] != '[' {
 		return &Unreadable{Why: UnreadableCrit, Detail: "crit is not an array of strings"}
 	}
 	var names []json.RawMessage
-	if err := json.Unmarshal(trimmed, &names); err != nil {
+	if err := json.Unmarshal(raw, &names); err != nil {
 		return &Unreadable{Why: UnreadableCrit, Detail: err.Error()}
 	}
 	for _, item := range names {
-		item = bytes.TrimSpace(item)
 		if len(item) == 0 || item[0] != '"' {
 			return &Unreadable{Why: UnreadableCrit, Detail: "crit contains a non-string"}
 		}

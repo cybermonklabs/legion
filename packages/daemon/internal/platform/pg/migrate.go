@@ -7,6 +7,7 @@ import (
 	"math"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
@@ -117,6 +118,37 @@ func (p *Pool) applyMigration(ctx context.Context, migration migrations.Migratio
 		return false, err
 	}
 	return ran, nil
+}
+
+// MigrationTx is the transaction of one migration (Session.Migrate). Its statements are a
+// migration's own text and the schema_version reads and writes around it, and they pass the
+// argument rule.
+type MigrationTx struct{ tx pgx.Tx }
+
+func (t *MigrationTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	return t.tx.Exec(ctx, sql, storableArgs(args)...)
+}
+
+func (t *MigrationTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	return t.tx.Query(ctx, sql, storableArgs(args)...)
+}
+
+func (t *MigrationTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return t.tx.QueryRow(ctx, sql, storableArgs(args)...)
+}
+
+// Migrate runs fn in one transaction on the session's connection, after it takes the migration
+// lock (KeyMigrate), which the transaction holds to its end. The session is then reset before its
+// connection goes back (Release): a migration's own text can run a SET without LOCAL, and its
+// stored code can call set_config(..., false), and either stays on the session after the commit.
+func (s *Session) Migrate(ctx context.Context, fn func(ctx context.Context, tx *MigrationTx) error) error {
+	s.reset = true
+	return pgx.BeginFunc(ctx, s.conn, func(tx pgx.Tx) error {
+		if err := TakeLock(ctx, tx, KeyMigrate); err != nil {
+			return fmt.Errorf("lock the schema: %w", err)
+		}
+		return fn(ctx, &MigrationTx{tx: tx})
+	})
 }
 
 // widenSchemaVersion makes schema_version.version a bigint when it is still the integer 0001_init

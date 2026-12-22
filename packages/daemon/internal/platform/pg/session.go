@@ -3,21 +3,14 @@ package pg
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// sessionEndBound bounds each step that ends a session's hold on its pooled connection: the unlock
-// of a session lock, the reset of a migration's session, and the close of a connection whose unlock
-// or reset failed. Each step is one or two round trips to a server that has just answered, so the
-// bound stops only a wait for a server that no longer answers, and a longer bound would only hold
-// the caller.
 const sessionEndBound = 5 * time.Second
 
 // Session is one pooled connection that its caller holds across statements, until Release or
@@ -114,37 +107,6 @@ func (b *sessionBegin) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.
 	return tx, nil
 }
 
-// MigrationTx is the transaction of one migration (Session.Migrate). Its statements are a
-// migration's own text and the schema_version reads and writes around it, and they pass the
-// argument rule.
-type MigrationTx struct{ tx pgx.Tx }
-
-func (t *MigrationTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	return t.tx.Exec(ctx, sql, storableArgs(args)...)
-}
-
-func (t *MigrationTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	return t.tx.Query(ctx, sql, storableArgs(args)...)
-}
-
-func (t *MigrationTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	return t.tx.QueryRow(ctx, sql, storableArgs(args)...)
-}
-
-// Migrate runs fn in one transaction on the session's connection, after it takes the migration
-// lock (KeyMigrate), which the transaction holds to its end. The session is then reset before its
-// connection goes back (Release): a migration's own text can run a SET without LOCAL, and its
-// stored code can call set_config(..., false), and either stays on the session after the commit.
-func (s *Session) Migrate(ctx context.Context, fn func(ctx context.Context, tx *MigrationTx) error) error {
-	s.reset = true
-	return pgx.BeginFunc(ctx, s.conn, func(tx pgx.Tx) error {
-		if err := TakeLock(ctx, tx, KeyMigrate); err != nil {
-			return fmt.Errorf("lock the schema: %w", err)
-		}
-		return fn(ctx, &MigrationTx{tx: tx})
-	})
-}
-
 // Release gives the connection back, once: it frees each session lock the session still holds,
 // resets a migration's session, then returns the connection to the pool. A connection pgx has
 // already closed returns to the pool, which destroys it. One whose unlock or reset failed carries a
@@ -154,7 +116,6 @@ func (s *Session) Release(ctx context.Context) {
 	s.release(ctx, "")
 }
 
-// release is Release, with the name of the migration that ran on the session for its log.
 func (s *Session) release(ctx context.Context, migration string) {
 	s.once.Do(func() {
 		s.ended = true

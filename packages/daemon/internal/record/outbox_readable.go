@@ -54,7 +54,7 @@ var enumeratedFields = func() []enumeratedField {
 		{OutboxKindAttestationRecord, "$.verdict", attestationVerdicts, false},
 		{OutboxKindPendingBasisSeed, "$.step", steps, false},
 		{OutboxKindGatedStepsPublish, "$.steps[*]", steps, false},
-		{OutboxKindDesignGatesPublish, "$.gates[*].step", append(slices.Clone(steps), "decisions"), false},
+		{OutboxKindDesignGatesPublish, "$.gates[*].step", slices.Concat(steps, []string{legacyDecisionsStep}), false},
 		{OutboxKindMergeRead, "$.requester", stringValues(mergeReadRequesters), false},
 		{OutboxKindMergeRead, "$.progress.stage", mergeReadStages, true},
 		{OutboxKindMergeRead, "$.progress.state", mergeReadStates, true},
@@ -151,8 +151,6 @@ var sqlCannotCheck = []string{
 	"attestation_record:$.step", "gateway_class:$.issue", "gateway_class:$.sandbox", "gateway_class:$.sandboxUid",
 }
 
-// requiredKeysClause is the predicate that a payload of kind holds each key the decoder requires of
-// it (requiredKeysPath).
 func requiredKeysClause(kind OutboxKind) builtSQL {
 	conditions := requiredKeysPath(kind)
 	if len(conditions) == 0 {
@@ -319,14 +317,8 @@ func readableFieldTypes(t reflect.Type) map[string]string {
 	return types
 }
 
-// readableShape is the condition every readable payload meets, whatever its kind: an object or JSON
-// null, whose crit key, where it holds one, is an array of strings.
 const readableShape = `($.type() == "object" || $.type() == "null") && (!exists($.crit) || ($.crit.type() == "array" && !exists($.crit[*].type() ? (@ != "string"))))`
 
-// readableRows is the predicate of readable rows: a row stored on no lane or on one this build runs
-// (readableLanes), that meets readableShape and is of a kind this build runs, whose readablePath it
-// matches; a row of any other kind is not readable.
-//
 // Every kind's conditions are one jsonpath constant, which reads the row's kind as the variable
 // $row_kind and takes the branch of that kind; a row of a kind no branch names answers false. A
 // statement's plan holds the text of each constant it carries several times over, so one constant
@@ -492,9 +484,9 @@ func enumeratedPaths(kind OutboxKind) []string {
 		if entry.Kind != kind {
 			continue
 		}
-		values := slices.Clone(entry.Values)
+		values := entry.Values
 		if entry.Empty {
-			values = append(values, "")
+			values = slices.Concat(values, []string{""})
 		}
 		allowed := `(@.type() == "string" && @ like_regex ` + oneOf(values) + `)`
 		takesNothing := entry.Empty || enumeratedFieldType(kind, entry.Path).Kind() == reflect.Pointer

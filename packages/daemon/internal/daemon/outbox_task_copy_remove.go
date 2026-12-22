@@ -29,17 +29,14 @@ import (
 // step_stop row queued before it, the stop of that step (workflow's stopTask), is still in the
 // outbox (record.Store.StepStopQueued), since a lifecycle row that backs off holds none of its
 // issue's later rows back. It waits too while a claim of the issue that is not over holds a pending
-// delivery on the branch (supervise.Delivery.Branch): its turn works in the copy, its task offers
-// its role `legion working-copy`, which makes the copy again where it is gone, or its next start
-// delivers there. A queued claim keeps its delivery past the end of its session, and its next start
-// delivers it, so it holds the removal back too. An over claim (the store's mark claims.over, read
-// with the issue's claims, record.Store.IssueClaims, after the machines) is queued with its issue
-// out of the workflow for good, which no start will want again, so its delivery holds nothing back,
-// as a retired claim's held nothing back before every retired claim became an over one; a claim the
-// store holds no row of is not over. The claims of the issue are told from the claim each machine
-// last published (supervise.Machine.Published), as claimsOfIssueWhere tells them, so a decision
-// another issue's claim has in flight holds no removal; only theirs is read whole
-// (supervise.Machine.Claim), which waits out a decision of its own in flight.
+// delivery on the branch (supervise.Delivery.Branch) because that turn works in the copy. Its task
+// offers `legion working-copy --branch <branch>` to make the copy if it is missing. A queued claim
+// keeps its pending delivery when its session ends and delivers it on its next start.
+// A claim marked over (claims.over, read by record.Store.IssueClaims after the machine reads)
+// cannot start again and does not hold the removal back. A claim with no store row is not over.
+// The removal identifies the issue's claims from each machine's last published claim
+// (supervise.Machine.Published). It waits for in-flight decisions only on that issue's machines
+// (supervise.Machine.Claim).
 //
 // The removal takes the issue's turn, then the clone's store lock (workspace.CloneLock), which
 // the role's `legion working-copy` takes across processes when it makes a task's working copy.

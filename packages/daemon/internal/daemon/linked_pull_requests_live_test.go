@@ -46,12 +46,14 @@ const (
 // dropOutboxKindsMigration, so the store keeps pull_requests keyed by the issue and the branch,
 // has no issues.next_change_follows_repo and still holds outbox_kinds. It also skips this
 // release's stepRunsMigration, legacyReviewerRunsMigration, generationBoundsMigration,
-// signOffTimeMigration, noRoundCountMigration, ownerPlanSelectionMigration and treeFenceMigration.
+// signOffTimeMigration, noRoundCountMigration, ownerPlanSelectionMigration, treeFenceMigration
+// and daemonRecoveriesMigration.
 // The step-run fill reads pull_requests.merged_as_own, which the rekey adds. The generation
 // bounds and owner-plan selections read columns the step runs add, and the sign-off moment
 // belongs to a table they make. The old writers still name the round counts. The tree fence
-// installs a trigger on the rekey's pull_request_links. The daemon's boot applies these missing
-// migrations in version order; schema_version does not yet record them.
+// installs triggers on pull_request_links, step_sign_offs, and experiment_owner_plan_selections.
+// Daemon recovery needs the fence function. The daemon's boot applies these missing migrations
+// in version order; schema_version does not yet record them.
 // It does not stop at the rekey's version: a version is the moment its author made the migration,
 // not the order main merged them in, and main holds migrations numbered above the rekey that a
 // store of main's records and this release's writers need (20261205154717's claims.starting_since,
@@ -68,7 +70,7 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 		switch migration.Version {
 		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
 			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
-			ownerPlanSelectionMigration, treeFenceMigration:
+			ownerPlanSelectionMigration, treeFenceMigration, daemonRecoveriesMigration:
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

@@ -80,9 +80,6 @@ func (c *SessionStoreConn) Reopen(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// IsClosed has already counted the closed connection out; release runs once, so this only
-	// keeps the count right should that check change.
-	c.conn.release()
 	c.conn = next
 	return nil
 }

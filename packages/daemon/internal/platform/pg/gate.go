@@ -57,9 +57,7 @@ var (
 )
 
 const (
-	// readEpoch reads the project's epoch in a write's opening batch, after the gate's shared lock.
 	readEpoch = `select epoch, coalesce(boot, 0) from leader where project = $1`
-	// nextEpoch is the take's write: the first take of a project gives epoch 1, each later one more.
 	nextEpoch = `insert into leader (project, epoch) values ($1, 1) on conflict (project) do update set epoch = leader.epoch + 1, boot = null returning epoch`
 )
 
@@ -96,11 +94,8 @@ func refuseOptionsText(options pgx.TxOptions) error {
 	return nil
 }
 
-// admitWrite refuses a write transaction before anything is sent: one at another level than READ
-// COMMITTED, and on a gated pool one before the take or after a deposal. admitBegin refuses options
-// that carry SQL text first (refuseOptionsText).
 func (p *Pool) admitWrite(options pgx.TxOptions) error {
-	if options.IsoLevel != "" && options.IsoLevel != pgx.ReadCommitted {
+	if isolation(options) != pgx.ReadCommitted {
 		return fmt.Errorf("%w: %s was asked for", ErrIsolation, options.IsoLevel)
 	}
 	if p.gate.Project == "" {

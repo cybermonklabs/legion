@@ -469,12 +469,21 @@ func (s *Postgres) Attestations(ctx context.Context, tx pgx.Tx, issue string, ge
 	})
 }
 
+var taskAttestationReadQueuedSQL = builtSQL(`select exists (select 1 from outbox where issue = $1 and kind = 'task_branch'
+	and payload->>'readAttestations' = 'true' and payload->>'task' = $3
+	and case when ` + string(outboxReadable) + `
+		and pg_input_is_valid(payload->>'generation', 'bigint')
+		and pg_input_is_valid(payload->>'attempt', 'integer')
+		and pg_input_is_valid(payload->>'attestationPosition', 'integer')
+		and (payload->>'attestationEntry' is null or pg_input_is_valid(payload->>'attestationEntry', 'bigint'))
+	then (payload->>'generation')::bigint = $2
+		and (payload->>'attempt')::int = $4 and (payload->>'attestationPosition')::int = $5
+		and coalesce((payload->>'attestationEntry')::bigint, 0) = $6
+	else false end)`)
+
 func (s *Postgres) TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, issue string, read TaskBranch) (bool, error) {
 	var queued bool
-	err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = 'task_branch'
-		and payload->>'readAttestations' = 'true' and (payload->>'generation')::bigint = $2
-		and payload->>'task' = $3 and (payload->>'attempt')::int = $4
-		and (payload->>'attestationPosition')::int = $5 and coalesce((payload->>'attestationEntry')::bigint, 0) = $6)`,
+	err := tx.QueryRow(ctx, string(taskAttestationReadQueuedSQL),
 		issue, int64(read.Generation), read.Task, read.Attempt, read.AttestationPosition, read.AttestationEntry).Scan(&queued)
 	if err != nil {
 		return false, fmt.Errorf("read whether the attestation read of task %s of %s is queued: %w", read.Task, issue, err)

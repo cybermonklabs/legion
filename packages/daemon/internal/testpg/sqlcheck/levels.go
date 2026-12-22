@@ -504,24 +504,13 @@ func outputName(result map[string]any) string {
 	return ""
 }
 
-// renamed is columns with the first of them renamed by names, as an alias's column list renames
-// them.
 func renamed(columns, names []string) []string {
 	if len(names) == 0 {
 		return columns
 	}
-	out := slices.Clone(columns)
-	for i, name := range names {
-		if i < len(out) {
-			out[i] = name
-		} else {
-			out = append(out, name)
-		}
-	}
-	return out
+	return slices.Concat(names, columns[min(len(names), len(columns)):])
 }
 
-// isSetOperation is whether node, a SELECT, is a UNION, INTERSECT or EXCEPT of two parts.
 func isSetOperation(node map[string]any) bool {
 	op, _ := node["op"].(string)
 	return strings.HasPrefix(op, "SETOP_") && op != "SETOP_NONE"

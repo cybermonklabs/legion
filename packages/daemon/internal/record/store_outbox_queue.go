@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -517,8 +516,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 // daemon's clock, which the deployment keeps on the same time.
 // Claim and Stands project the queued payload's actual claim and shared task/run fence without
 // filtering stale rows out: admission still needs each stale row's own lease token to finish it.
-// Only readable recovery resends can trigger a refusal. The projection leaves
-// other rows in the line, including rows with unreadable recovery fields.
+// Unreadable starts stay on their lanes without affecting the waiting line.
 func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
@@ -530,39 +528,21 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 	defer rows.Close()
 	var owed []OwedStart
 	for rows.Next() {
+		row := OutboxRow{Kind: OutboxKindSupervise}
 		var start OwedStart
-		var generation, entry, effect string
-		var restartPayload []byte
-		if err := rows.Scan(&start.Issue, &start.CreatedAt, &start.ID, &start.Role, &start.Phase,
-			&generation, &start.LeaseToken, &start.Claim, &start.Stands, &effect,
-			&start.Tree, &start.PlanTask, &entry, &start.NeedsSlot, &start.LeaseActive, &start.RecoveryCurrent, &restartPayload); err != nil {
+		if err := rows.Scan(&row.Issue, &start.CreatedAt, &row.ID, &start.LeaseToken, &row.Payload, &row.Lane,
+			&start.Claim, &start.Stands, &start.LeaseActive, &start.RecoveryCurrent); err != nil {
 			return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)
 		}
-		// Read the durable values without casting opaque payloads in SQL: one
-		// unreadable start must not abort the admission pass for the whole project.
-		if n, err := strconv.ParseUint(generation, 10, 64); err == nil {
-			start.Generation = n
-		}
-		if n, err := strconv.ParseInt(effect, 10, 64); err == nil && n > 0 {
-			start.OwedEffect = n
-		}
-		if entry != "" {
-			if n, err := strconv.ParseInt(entry, 10, 64); err == nil {
-				start.Entry = n
-			}
-		}
-		if restartPayload != nil {
-			payload, unreadable := DecodeOutboxPayload(OutboxRow{
-				ID: start.ID, Kind: OutboxKindSupervise, Issue: start.Issue, Payload: restartPayload,
-			})
-			if restart, ok := payload.(SuperviseRequest); unreadable == nil && ok {
-				start.RecoveryRestart = restart.RecoveryRestart
-			}
-		}
-		if !start.RecoveryRestart && (!start.NeedsSlot || start.LeaseActive) {
+		payload, unreadable := DecodeOutboxPayload(row)
+		req, ok := payload.(SuperviseRequest)
+		if unreadable != nil || !ok {
 			continue
 		}
-		start.RecoveryCurrent = start.RecoveryCurrent && start.RecoveryRestart
+		start.ID, start.Issue = row.ID, row.Issue
+		start.Role, start.Phase, start.Generation = req.Role, req.Phase, req.Generation
+		start.Tree, start.PlanTask, start.Entry = req.Tree, req.PlanTask, req.Entry
+		start.NeedsSlot, start.RecoveryRestart, start.OwedEffect = req.NeedsSlot, req.RecoveryRestart, req.OwedEffect
 		owed = append(owed, start)
 	}
 	if err := rows.Err(); err != nil {
@@ -579,7 +559,11 @@ const treeRecoveryRestarts = `outbox.project = $1 and outbox.kind = 'supervise' 
 // leased rows. The caller acknowledges their owed effects before locking the
 // outbox rows for deletion.
 func (s *Postgres) RecoveryRestartsOfTree(ctx context.Context, tx pgx.Tx, project, tree string) ([]OwedStart, error) {
-	rows, err := tx.Query(ctx, `select id, issue, payload from outbox where `+treeRecoveryRestarts+` order by id`, project, tree)
+	if err := treelock.RequireTrees(ctx, tx, tree); err != nil {
+		return nil, fmt.Errorf("read recovery restarts in tree %s: %w", tree, err)
+	}
+	rows, err := tx.Query(ctx, `select id, issue, payload, coalesce(lane, '') from outbox where `+
+		treeRecoveryRestarts+` and `+string(outboxReadable)+` order by id`, project, tree)
 	if err != nil {
 		return nil, fmt.Errorf("read recovery restarts in tree %s: %w", tree, err)
 	}
@@ -587,12 +571,12 @@ func (s *Postgres) RecoveryRestartsOfTree(ctx context.Context, tx pgx.Tx, projec
 	var starts []OwedStart
 	for rows.Next() {
 		row := OutboxRow{Kind: OutboxKindSupervise}
-		if err := rows.Scan(&row.ID, &row.Issue, &row.Payload); err != nil {
+		if err := rows.Scan(&row.ID, &row.Issue, &row.Payload, &row.Lane); err != nil {
 			return nil, fmt.Errorf("read a recovery restart in tree %s: %w", tree, err)
 		}
 		payload, unreadable := DecodeOutboxPayload(row)
-		if start, ok := payload.(SuperviseRequest); unreadable == nil && ok {
-			starts = append(starts, OwedStart{ID: row.ID, Issue: row.Issue, OwedEffect: start.OwedEffect})
+		if req, ok := payload.(SuperviseRequest); unreadable == nil && ok {
+			starts = append(starts, OwedStart{ID: row.ID, Issue: row.Issue, OwedEffect: req.OwedEffect})
 		}
 	}
 	return starts, rows.Err()
@@ -692,7 +676,8 @@ func (s *Postgres) DropOutboxRows(ctx context.Context, tx pgx.Tx, rows []int64) 
 // this build can read them (outboxread.LockReadable).
 func (s *Postgres) DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, check ProductionCheck) error {
 	const unfenced = `kind = $1 and issue = $2 and not payload ? 'wakeAt'
-		and ((payload->>'openedAt')::timestamptz = $3 or
+		and (case when pg_input_is_valid(payload->>'openedAt', 'timestamptz')
+			then (payload->>'openedAt')::timestamptz = $3 else false end or
 			(not payload ? 'openedAt' and $4 and $3 = (select max(opened_at) from production_checks where issue = $2)))`
 	locked, err := outboxread.LockReadable(ctx, tx, unfenced, string(OutboxKindCheckWake), check.Issue, check.OpenedAt, check.Generation == 0)
 	if err != nil {

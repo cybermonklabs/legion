@@ -337,7 +337,7 @@ func TestAClosedTreeEndsTheSessionOfAReviewerWaitingForItsPullRequest(t *testing
 			applyFact(t, pool, "outbox", "linger", intake.LingerExpired{Issue: issue, Generation: 1}, engine)
 			for range 2 {
 				now = now.Add(time.Second)
-				rows, err := runner.listDue(ctx, issue, []record.OutboxKind{record.OutboxKindSupervise}, now)
+				rows, err := listDueOnly(ctx, runner, issue, now, record.OutboxKindSupervise)
 				if err != nil {
 					t.Fatal(err)
 				}
