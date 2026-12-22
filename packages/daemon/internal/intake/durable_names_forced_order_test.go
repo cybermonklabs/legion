@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsinprocess"
 
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -258,7 +259,7 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 	go func() {
 		boot, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
-		consumers, err := OpenConsumers(boot, js, countedFixturePool(pool), spec)
+		consumers, err := OpenConsumers(boot, js, testpg.ForProject(pool), spec)
 		consumers.Close()
 		booted <- err
 	}()
@@ -310,7 +311,7 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 // out says which boot and which group was not ready.
 func bootAs(t *testing.T, label string, js jetstream.JetStream, stream jetstream.Stream, pool *pgxpool.Pool, spec ConsumerSpec) {
 	t.Helper()
-	if _, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec); err != nil {
+	if _, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool), spec); err != nil {
 		t.Fatalf("%s: OpenConsumers: %v; the consumers' groups: %s", label, err, describeGroups(stream))
 	}
 }
@@ -514,12 +515,12 @@ func TestForcedOrderACreateNobodyAnsweredIsRetiredAndNeverSelected(t *testing.T)
 	paused, cancel := context.WithCancel(context.Background())
 	stopped := make(chan error, 1)
 	go func() {
-		_, err := OpenConsumers(paused, js, countedFixturePool(pool), spec)
+		_, err := OpenConsumers(paused, js, testpg.ForProject(pool), spec)
 		stopped <- err
 	}()
 	parked := held.Reached(t)
 	cancel()
-	if err := <-stopped; err == nil {
+	if err := testwait.Receive(t, "the paused boot to stop", stopped); err == nil {
 		t.Fatal("the boot whose create was held opened, want it stopped with no answer")
 	} else {
 		t.Logf("the paused boot stopped: %v", err)

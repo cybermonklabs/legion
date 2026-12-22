@@ -408,10 +408,10 @@ export interface EnvoyLegacyPosition {
 /**
  * A native context's position, each field as the parent design's "Context admission and
  * eligibility" gives it: the mailbox stream's identity and the context's mailbox subject, the last
- * copy handled from it (`mailbox_seq`), the registration in force (`registration_seq`, the
- * sequence its commit's record landed at in ENVOY_NOTIFICATIONS, and `registration_stream`, the
- * SHA-256 of the identity of ENVOY_NOTIFICATIONS it landed under, 64 lowercase hexadecimal
- * characters), the merged view's cursor (`read_seq`, valid only for that registration), the
+ * copy handled from it (`mailbox_seq`), the registration in force by the pair `ResolveRegistration`
+ * returns for it (`registration_seq`, a sequence of ENVOY_NOTIFICATIONS, and `registration_stream`,
+ * the SHA-256 of the identity of ENVOY_NOTIFICATIONS that sequence is of, 64 lowercase hexadecimal
+ * characters), the merged view's cursor (`read_seq`, valid only for that resolved pair), the
  * highest source handled (`source_stream_id`, `source_seq`: empty and 0 together before the
  * context handles its first copy, and neither alone), the retention watermark (`accounted_seq`, and
  * `accounted_at`, a catch-up service time, absent until the first watermark), why the last write
@@ -502,11 +502,11 @@ export function predecessorProgressKeySubject(
 
 /**
  * The `registration_stream` a native position names for `identity`, the identity of
- * ENVOY_NOTIFICATIONS under which the registration's commit record landed: the SHA-256 of the
- * identity's bytes as 64 lowercase hexadecimal characters, with no domain tag and no length prefix
- * (`sha256Hex`, as `envoyTransferDigest` hashes), so catch-up and both native libraries name one
- * stream by one digest. Throws for an identity that is no stream identity (`isStreamId`). The Go
- * twin is `native.RegistrationStream`.
+ * ENVOY_NOTIFICATIONS of the registration in force's resolved pair, the pair `ResolveRegistration`
+ * returns for it: the SHA-256 of the identity's bytes as 64 lowercase hexadecimal characters, with
+ * no domain tag and no length prefix (`sha256Hex`, as `envoyTransferDigest` hashes), so catch-up
+ * and both native libraries name one stream by one digest. Throws for an identity that is no
+ * stream identity (`isStreamId`). The Go twin is `native.RegistrationStream`.
  */
 export function registrationStream(identity: string): string {
   if (!isStreamId(identity)) throw new Error(`not a stream identity: ${JSON.stringify(identity)}`);

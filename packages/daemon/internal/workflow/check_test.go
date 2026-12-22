@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -722,7 +724,7 @@ func TestTheTreesCloseWaitsForAnOpenCheckAndRunsOnceItCloses(t *testing.T) {
 	rig := rootCheckRig(t)
 	rig.clock.now = checkOpened.Add(time.Hour)
 	expiry := intake.LingerExpired{Issue: "LEGION-208", Generation: 7}
-	_, err := intake.ApplyFact(context.Background(), countedFixturePool(rig.pool), "outbox", "linger:LEGION-208:7", expiry, rig.engine, admissionStub{})
+	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(rig.pool), "outbox", "linger:LEGION-208:7", expiry, rig.engine, admissionStub{})
 	if !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the linger's expiry with an open check = %v, want a wait", err)
 	}
@@ -742,7 +744,7 @@ func TestTheTreesCloseWaitsForAnOpenCheckAndRunsOnceItCloses(t *testing.T) {
 	if len(closes) != 2 || !closes[1].nextAt.Equal(rig.clock.now) {
 		t.Fatalf("linger_close rows after the check's close = %+v, want a second due now", closes)
 	}
-	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(rig.pool), "outbox", "linger:LEGION-208:7", expiry, rig.engine, admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(rig.pool), "outbox", "linger:LEGION-208:7", expiry, rig.engine, admissionStub{}); err != nil {
 		t.Fatalf("the linger's expiry once the check closed: %v", err)
 	}
 	everyClaim := map[string]int{}
@@ -1235,7 +1237,7 @@ func TestALingeringTreeWaitsOnNoCheckThatARunClosed(t *testing.T) {
 				recordTheStatusAMoveShows(t, rig.pool, "LEGION-208", tc.moved)
 			}
 			rig.clock.now = rig.clock.now.Add(2 * time.Hour)
-			_, err := intake.ApplyFact(context.Background(), countedFixturePool(rig.pool), "outbox", "linger:LEGION-208:7", intake.LingerExpired{Issue: "LEGION-208", Generation: 7}, rig.engine, admissionStub{})
+			_, err := intake.ApplyFact(context.Background(), testpg.ForProject(rig.pool), "outbox", "linger:LEGION-208:7", intake.LingerExpired{Issue: "LEGION-208", Generation: 7}, rig.engine, admissionStub{})
 			check := productionCheck(t, rig.pool, "LEGION-209")
 			if check == nil || check.Open() != tc.open {
 				t.Fatalf("the child's check after the linger's expiry = %+v, want open %t", check, tc.open)
@@ -1474,12 +1476,25 @@ func checkCloseLines(journal, issue string) []string {
 	return closes
 }
 
+// bootMoveLines is each line of journal that logs the boot's move of issue: the line of a merge in
+// hand that moves its issue on (closeAwaitingMerge), whose why is the daemon's boot.
+func bootMoveLines(journal, issue string) []string {
+	var moves []string
+	for _, line := range strings.Split(journal, "\n") {
+		if strings.Contains(line, `msg="workflow: a merge in hand moves its issue on where the wait of its merge is judged again" issue=`+issue+" ") &&
+			strings.Contains(line, `why="daemon boot"`) {
+			moves = append(moves, line)
+		}
+	}
+	return moves
+}
+
 // The boot's sweep takes the merge of a migrated issue that awaits a merge GitHub already
 // reported, as the merge would have: a root with no running child, a root with a child still in
 // the workflow, and an issue held from merging, whose hold the move clears, each wait in verifying
 // for its checks, and the root with the running child waits for that child too. An issue whose
 // pull request is open stays as it is. The boot opens no production check, writes its line only
-// where it took a merge, and tells each issue it moved close-waits once. Another project's merged
+// where it took a merge, and sends no notice just for the entry. Another project's merged
 // issue is never read here, since the daemon's records hold no record of another project: that
 // case is the daemon package's (TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands).
 func TestTheBootSweepMovesMigratedMergedIssuesIntoVerifying(t *testing.T) {
@@ -1512,21 +1527,21 @@ func TestTheBootSweepMovesMigratedMergedIssuesIntoVerifying(t *testing.T) {
 		}
 	}
 	for _, key := range []string{"LEGION-301", "LEGION-302", "LEGION-304"} {
-		if !strings.Contains(rig.logged.String(), `upgrade" issue=`+key) {
+		if len(bootMoveLines(rig.logged.String(), key)) == 0 {
 			t.Fatalf("the boot's journal holds no move of %s:\n%s", key, rig.logged.String())
 		}
-		if got := noticeKinds(t, rig.pool, key); len(got) != 1 || got[0] != "close-waits" {
-			t.Fatalf("%s's notices after the boot = %v, want the one close-waits of its move", key, got)
+		if got := noticesOfKind(t, rig.pool, key, "close-waits"); len(got) != 0 {
+			t.Fatalf("%s's close-waits notices after the boot = %+v, want none", key, got)
 		}
 	}
-	if strings.Contains(rig.logged.String(), `upgrade" issue=LEGION-305`) {
+	if len(bootMoveLines(rig.logged.String(), "LEGION-305")) != 0 {
 		t.Fatalf("the boot logged a move of the issue whose pull request is open:\n%s", rig.logged.String())
 	}
 
-	// A second boot finds each of them waiting already, and tells nobody again.
+	before := noticeKinds(t, rig.pool, "LEGION-302")
 	rig.apply("boot-again", intake.DaemonBooted{Boot: 2})
-	if got := noticeKinds(t, rig.pool, "LEGION-302"); len(got) != 1 {
-		t.Fatalf("the waiting root's notices after a second boot = %v, want the one of its move", got)
+	if after := noticeKinds(t, rig.pool, "LEGION-302"); len(after) != len(before) {
+		t.Fatalf("the waiting root's notices after a second boot = %v, want the %v it had before", after, before)
 	}
 
 	rig.apply("child-done", intake.DispatchIssue{Key: "LEGION-303", Seq: 2, Type: "issue.closed", Status: "done", Title: "running child", Parent: "LEGION-302", Rank: "C"})
@@ -1603,7 +1618,7 @@ func servedResults(t *testing.T, issue, served string) dispatch.IssueResults {
 	// connections of http.DefaultTransport under this read (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
 	transport := &http.Transport{}
 	defer transport.CloseIdleConnections()
-	results, err := dispatch.New(server.URL, dispatch.BearerTransport(token, transport)).IssueResults(t.Context(), issue)
+	results, err := dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, transport)).IssueResults(t.Context(), issue)
 	if err != nil {
 		t.Fatalf("read the results of %s from Dispatch's answer: %v", issue, err)
 	}
