@@ -9,7 +9,7 @@ import { issuePage } from "./issue-page";
 import { DESKTOP } from "./issue-page-g";
 import { onScreen, openPreset } from "./issue-page-i";
 import { settledScrollTop } from "./mermaid-helpers";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectQueriesSettled, watchApiRequests } from "./traffic";
 
 /**
  * How the Spec view's rows read the new issue page's Spec view and its Contents slot
@@ -397,8 +397,7 @@ export async function openSpecStatement(
   await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
   const body = issuePage(page).locator("[data-spec-body]");
   const traffic = watchApiRequests(page);
-  await openPreset(page, seeded.key, "spec");
-  await expectLoadSettled(traffic);
+  await expectQueriesSettled(page, traffic, () => openPreset(page, seeded.key, "spec"));
   return body.locator(
     `[data-spec-statement][data-node-id="${blockNodeId(seeded.specSlug, blockId)}"]`
   );
