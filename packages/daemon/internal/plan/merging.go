@@ -51,7 +51,7 @@ func MergingIn(tasks []Task, partsOnly bool) []string {
 }
 
 func mergesByItself(task Task, needed map[string]bool, partsOnly bool) bool {
-	return task.Merges || !partsOnly && task.PartOf == "" && !needed[task.ID]
+	return task.Merges || !partsOnly && !needed[task.ID]
 }
 
 // TaskMerges classifies one task from its own work and whether another task needs it.
