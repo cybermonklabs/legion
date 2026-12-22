@@ -216,12 +216,19 @@ var examplePlan = tasksPlan{order: []string{"a", "b", "c", "d", "e"},
 // (stepClaimant.turnsAtArrival). conflicting has the implementers of a and c each change that line.
 func newTasksRig(t *testing.T, conflicting bool, models ...string) *tasksRig {
 	t.Helper()
+	return newTasksRigWith(t, conflicting, config.Project{}, models...)
+}
+
+// newTasksRigWith is newTasksRig for a project with the settings project, such as its
+// default_steps.
+func newTasksRigWith(t *testing.T, conflicting bool, project config.Project, models ...string) *tasksRig {
+	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
 	if len(models) != 0 {
 		proof.cfg.Models = models
 	}
 	r := newTasksPodRig(t, &proof, conflicting)
-	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, nil)
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, project, nil)
 	r.boot()
 	r.registerArchitects()
 	architect := r.worker(claim.RoleArchitect)
