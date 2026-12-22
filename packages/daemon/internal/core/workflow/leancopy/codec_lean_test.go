@@ -107,7 +107,7 @@ func (g *codecGen) failingCheck() workflow.FailingCheck {
 
 func (g *codecGen) testingWait() workflow.TestingWait {
 	return workflow.TestingWait{Task: g.text(), Entry: g.num(), Completed: core.Time(g.num()), Record: g.text(),
-		Serial: g.num(), Tested: g.text(), Repo: g.text(), Number: g.num(), Reason: g.text()}
+		Serial: g.num(), Tested: g.text(), Repo: g.text(), Number: g.num(), Reason: g.text(), FixCheck: g.text(), Generation: g.num()}
 }
 
 func (g *codecGen) testingEvent() workflow.TestingEvent {
@@ -189,7 +189,7 @@ func (g *codecGen) task() workflow.Task {
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
 		PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(),
 		PullReadAt: core.Time(g.num()), Forward: g.forward(), AttestationTargets: codecList(g, (*codecGen).text),
-		BranchHead: g.text()}
+		BranchHead: g.text(), BranchHeadKnown: g.flag()}
 	if g.flag() {
 		t.CIFix = &workflow.CIFix{Place: g.num(), Entry: g.num(), Claim: g.text(), Head: g.text(),
 			Checks: codecList(g, (*codecGen).text), EndHead: g.text(), Received: g.flag(), ReturnTo: g.num(),
@@ -302,7 +302,7 @@ func (g *codecGen) effect() workflow.Effect {
 func (g *codecGen) stepRecord() workflow.StepRecord {
 	return workflow.StepRecord{Task: g.text(), Place: g.num(), Role: g.text(), Claim: g.text(), Entry: g.num(),
 		Result: g.text(), ReturnedTo: g.num(), Record: g.text(), Commit: g.text(), Rating: g.num(),
-		Reason: g.text()}
+		Reason: g.text(), Generation: g.num(), FixChecks: codecList(g, (*codecGen).text)}
 }
 
 func (g *codecGen) pullRequestKey() workflow.PullRequestKey {

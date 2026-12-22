@@ -6005,7 +6005,8 @@ func integrationWithD() workflow.State {
 				Implements: true}}, At: 1, State: workflow.TaskRunning, Needs: []string{"a"}},
 			{ID: "t", Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: "LEG-7/tester", Attests: true,
 				Type: workflow.TypeTesting}}, At: 1, State: workflow.TaskRunning, Needs: []string{"a", "c"}, JoinedHead: "t0",
-				JoinedInputs: []workflow.Input{{Key: "a", Head: "a0"}, {Key: "c", Head: "c0"}}, JoinAttempt: 1,
+				AttestationTargets: []string{"a", "c"},
+				JoinedInputs:       []workflow.Input{{Key: "a", Head: "a0"}, {Key: "c", Head: "c0"}}, JoinAttempt: 1,
 				PullState: workflow.PullRequestOpen, PullHead: "t1"}},
 		Runs: []workflow.Run{
 			{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "LEG-7/impl-a", Entry: 1, Given: true},
@@ -6291,23 +6292,31 @@ func TestStepAgreesWithLean(t *testing.T) {
 			Tasks: []workflow.Task{{ID: "a", State: workflow.TaskPassed, At: 1, BranchHead: "h",
 				Line:  []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: claim, Implements: true}},
 				CIFix: &workflow.CIFix{Place: 1, Entry: 2, Claim: claim, Head: "h"}}}}
-		for _, entry := range []int64{2, 3} {
+		for _, tc := range []struct {
+			entry  int64
+			commit string
+			code   string
+		}{
+			{entry: 2, commit: "h"},
+			{entry: 2, commit: "older", code: "HANDOFF_CI_HEAD_CHANGED"},
+			{entry: 3, commit: "h", code: "HANDOFF_NOT_CURRENT_PHASE"},
+		} {
 			r := workflow.Report{Key: "fix-report", Task: "a", Role: workflow.Implementer, Claim: claim,
-				Generation: 3, Serving: 3, Entry: entry, Commit: "h", Verdict: workflow.VerdictPass}
+				Generation: 3, Serving: 3, Entry: tc.entry, Commit: tc.commit, Verdict: workflow.VerdictPass}
 			events := []workflow.Event{workflow.NewReport(300, r)}
 			_, effects := goAnswers(start, events)
 			found := slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
-				if entry == 2 {
+				if tc.code == "" {
 					return e.Kind == workflow.EffectEndStep && e.Step.Entry == 2 && e.Step.Commit == "h"
 				}
-				return e.Kind == workflow.EffectRefuse && e.Refuse.Code == "HANDOFF_NOT_CURRENT_PHASE"
+				return e.Kind == workflow.EffectRefuse && e.Refuse.Code == tc.code
 			})
 			if !found {
-				t.Fatalf("entry=%d: expected repair completion or primary refusal: %+v", entry, effects[0])
+				t.Fatalf("entry=%d commit=%s: expected repair completion or %s: %+v", tc.entry, tc.commit, tc.code, effects[0])
 			}
 			d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
 			if err != nil || d != nil {
-				t.Fatalf("entry=%d: disagreement=%v error=%v", entry, d, err)
+				t.Fatalf("entry=%d commit=%s: disagreement=%v error=%v", tc.entry, tc.commit, d, err)
 			}
 		}
 	})

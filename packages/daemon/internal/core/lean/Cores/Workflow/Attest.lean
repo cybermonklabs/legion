@@ -67,11 +67,11 @@ def ToldCIStep : String := "ci-step"
 def NoticeCIFailed : String := "ci-failed"
 def EffectCIMergedDefect : EffectKind := "ci-merged-defect"
 
-/-- `ci_fix.go:42-47`: the first nonempty head, preferring the pull head when it is open. -/
+/-- `ci_fix.go:44-52`: prefer an open pull head, then the observed branch head, even if it was deleted. -/
 def ciHead (t : Task) : String :=
-  let heads := if t.pullState == PullRequestOpen then [t.pullHead, t.branchHead, t.joinedHead, t.passedHead]
-    else [t.branchHead, t.joinedHead, t.passedHead, t.pullHead]
-  (heads.find? (· != "")).getD ""
+  if t.pullState == PullRequestOpen && t.pullHead != "" then t.pullHead
+  else if t.branchHeadKnown || t.branchHead != "" then t.branchHead
+  else ([t.joinedHead, t.passedHead, t.pullHead].find? (· != "")).getD ""
 
 /-- `ci_fix.go:73-84`: a known check set and its CI outcomes are needed to finish. -/
 def ciWaitsForChecks (ts : TestedStates) : Bool :=
@@ -90,13 +90,18 @@ def ciBlocked (s : State) (t : Task) : Bool :=
       let (ts, known) := testedStatesOf s.tested t.id head
       !known || ciWaitsForChecks ts
 
-/-- `ci_fix.go:86-102`: ended CI checks that did not succeed, in the check set's order. -/
+/-- `ci_fix.go:107-111`: both ended and ClassFail in `packages/envoy/cievidence/conclusion.go:54-67`. -/
+def ciJobFailed (state : CheckState) : Bool :=
+  state.state != stateYes && state.ended &&
+    ["failure", "timed_out", "startup_failure", "action_required", "stale"].contains state.ciCase
+
+/-- `ci_fix.go:95-105`: ended failed CI checks, in the check set's order. -/
 def ciFailures (s : State) (t : Task) : List String :=
   let ts := (testedStatesOf s.tested t.id (ciHead t)).1
   if !ts.setKnown || ts.head == "" then []
   else ts.checks.filter fun check =>
     let (state, held) := checkStateOf ts.states check
-    held && state.ciCase != "" && state.ended && state.state != stateYes
+    held && ciJobFailed state
 
 /-- `ci_fix.go:110-112`: the mark of one check at one task head in this generation. -/
 def ciMark (s : State) (t : Task) (kind head check : String) : Told :=

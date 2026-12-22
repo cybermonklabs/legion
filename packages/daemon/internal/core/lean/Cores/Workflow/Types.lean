@@ -292,6 +292,7 @@ structure Task where
   (`record.PullRequest.StateReadAt`): every move of that head clears it. -/
   pullReadAt : Core.Time := 0
   branchHead : String := ""
+  branchHeadKnown : Bool := false
   ciFix : Option CIFix := none
   /-- The loader's answer, of the task's own pull request, to whether only merges of main lead from one head to another
   (`record.PullRequest.ForwardRead`): the answer to the read a pass of the task asked (`EffectReadForward`), `from` ""
@@ -495,6 +496,8 @@ structure TestingWait where
   repo : String
   number : Int64
   reason : String := ""
+  fixCheck : String := ""
+  generation : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 structure State where
@@ -782,6 +785,7 @@ structure StepRecord where
   rating : Int64
   reason : String
   generation : Int64 := 0
+  fixChecks : List String := []
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.Tell` (`attest.go`). -/
