@@ -93,7 +93,7 @@ func (j firstJoin) requestChanges(t *testing.T, app bool) map[string]record.Plan
 	if app {
 		review.Author, review.AuthorCanWrite = testReviewApp, false
 	}
-	result, err := factAnswered(t, j.f, "review-x", review)
+	result, err := factAnswered(t, j.f.pool, j.f.engine, "review-x", review)
 	after := tasksOf(t, j.f.pool, j.f.engine, j.key)
 	var evidence []record.Attestation
 	seedRecord(t, j.f.pool, func(tx pgx.Tx) (err error) {

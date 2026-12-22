@@ -29,6 +29,12 @@ func CheckRegenerates(ctx context.Context, r *gitx.Repo, head, main string, m ma
 	if err != nil {
 		return err
 	}
+	return CheckRegeneratesTrees(ctx, r, head, base, m)
+}
+
+// CheckRegeneratesTrees checks a move against the resolved base and head trees. Both may be
+// named by tree IDs instead of commits, as when the registry test has no Git checkout.
+func CheckRegeneratesTrees(ctx context.Context, r *gitx.Repo, head, base string, m manifest.Loaded) error {
 	want, err := transform.Apply(ctx, r, base+"^{tree}", m.Manifest)
 	if err != nil {
 		return fmt.Errorf("map %s applied to the merge base %s: %w", m.ID, base, err)
@@ -84,6 +90,11 @@ func CheckUnedited(ctx context.Context, r *gitx.Repo, head, main string) error {
 	if err != nil {
 		return err
 	}
+	return CheckUneditedPaths(head, main, merged, kept, changed)
+}
+
+// CheckUneditedPaths checks the changed paths against the registry directories at main and head.
+func CheckUneditedPaths(head, main string, merged, kept, changed []string) error {
 	var edited []string
 	for _, p := range changed {
 		rest, ok := strings.CutPrefix(p, manifest.RegistryDir+"/")
