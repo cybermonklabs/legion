@@ -81,9 +81,11 @@ theorem control :
   decide +kernel
 
 /-- `trusting` does not meet `OwnOnly`: `foreignNumber`, an implementing gate's own event (no `cause`, S1's domain),
-is not task `a`'s own, and `trusting` changes the state. -/
+is not task `a`'s own, its task holds no replacement at its merge (`OwnOnly`'s premise since 08819779), and `trusting`
+changes the state. -/
 theorem refutes : ¬ OwnOnly trusting := fun h =>
-  control.2.2.2.2.1 (((h ownHeld foreignNumber rfl control.1).1 rfl).trans control.2.1.symm)
+  control.2.2.2.2.1
+    (((h ownHeld foreignNumber rfl control.1 (by decide +kernel)).1 rfl).trans control.2.1.symm)
 
 /-- `trusting` does not meet `PullRequestEventRule`: the copy meets it, the rule fixes the whole output, and the two
 differ at `foreignNumber`. -/

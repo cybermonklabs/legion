@@ -1219,18 +1219,22 @@ theorem settleStart_approvalKept (s : State) (t : Core.Time) (p : StartPlace) : 
 /-- The implementing gate's own event leaves the approval `gatePull` writes on the task's own pull request: the state's,
 cleared where the event is a reset event (R13 v117, D7); the merger's mark is the state's, a hold where the approval
 reads no, or a merge on a line with no reviewer's step; the tasks stand on the state's lines. -/
-theorem pullRequestEvent_frame (s : State) (t : Core.Time) (p : PullRequestEvent)
-    (ho : State.ownsPullRequest s p.pullRequest = true) :
-    KeptAs ⟨(gatePull s.pullRequest p).approval, s.pullRequest.mergerTold, s.tasks.map (·.line)⟩
-      (pullRequestEvent s t p) := by
-  have h0 : Ak ⟨(gatePull s.pullRequest p).approval, s.pullRequest.mergerTold, s.tasks.map (·.line)⟩
+theorem pullRequestEvent_frame (s : State) (t : Core.Time) (p : PullRequestEvent) {m0 : String}
+    {L : List (List LineStep)} (ho : State.ownsPullRequest s p.pullRequest = true)
+    (hm : MarkOk m0 L s.pullRequest.mergerTold) (hl : LinesOk L s.tasks) :
+    KeptAs ⟨(gatePull s.pullRequest p).approval, m0, L⟩ (pullRequestEvent s t p) := by
+  have h0 : Ak ⟨(gatePull s.pullRequest p).approval, m0, L⟩
       { s := { s with pullRequest := gatePull s.pullRequest p }, effects := [], «at» := t } := by
-    refine ⟨rfl, fun _ => Or.inl (Or.inl ?_), linesOk_self s⟩
-    unfold gatePull
-    dsimp only
-    split
-    · split <;> rfl
-    · rfl
+    refine ⟨rfl, fun _ => ?_, hl⟩
+    have hmark : (gatePull s.pullRequest p).mergerTold = s.pullRequest.mergerTold := by
+      unfold gatePull
+      dsimp only
+      split
+      · split <;> rfl
+      · rfl
+    rw [show ({ s := { s with pullRequest := gatePull s.pullRequest p }, effects := [], «at» := t } :
+      Stepping).s.pullRequest.mergerTold = (gatePull s.pullRequest p).mergerTold from rfl, hmark]
+    exact hm
   unfold pullRequestEvent
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
     Id.run_bind, ho, Bool.not_true, Bool.false_eq_true, ↓reduceIte, id_pure, id_run]
@@ -1252,7 +1256,7 @@ theorem pullRequestEvent_approval (s : State) (t : Core.Time) (p : PullRequestEv
       else s.pullRequest.approval := by
   by_cases ho : State.ownsPullRequest s p.pullRequest = true
   · rw [ite_eq_left ho]
-    exact (pullRequestEvent_frame s t p ho).1
+    exact (pullRequestEvent_frame s t p ho (Or.inl (Or.inl rfl)) (linesOk_self s)).1
   · rw [ite_eq_right ho]
     have hf : State.ownsPullRequest s p.pullRequest = false := by simpa using ho
     unfold pullRequestEvent
