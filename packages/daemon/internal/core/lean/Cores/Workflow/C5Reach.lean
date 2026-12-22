@@ -57,6 +57,8 @@ inductive Pre (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
       Pre s t r (tellLateReview st ti entry c row)
   | pullRequest {st : Stepping} (T : Task) (commit : String) (pr : PullRequest) : Pre s t r st →
       Pre s t r (tellPullRequestAtAnotherHead st T commit pr)
+  | ciDefects {st : Stepping} : Pre s t r st →
+      Pre s t r (reportCIMergedDefects st (Case.task s r) r).2
   | ite {a b : Stepping} {p : Prop} [Decidable p] : Pre s t r a → Pre s t r b → Pre s t r (if p then a else b)
 
 /-- What rule 17 does with a taken report: at most one move, of the report's own task. -/
@@ -72,6 +74,8 @@ inductive ReachAt (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   report's own task (`decideTesting`), which moves it on, sends it back, or waits. -/
   | testing {st : Stepping} : Pre s t r st →
       ReachAt s t r (decideTesting st (Case.index s r) testingCauseReport).2
+  | ciReview {st : Stepping} : Pre s t r st →
+      ReachAt s t r (ciReviewResult st (Case.task s r).id)
   | plain {st : Stepping} (f : Effect) : Quiet f → ReachAt s t r st → ReachAt s t r (emit st f).2
   | ite {a b : Stepping} {p : Prop} [Decidable p] : ReachAt s t r a → ReachAt s t r b →
       ReachAt s t r (if p then a else b)
@@ -117,6 +121,8 @@ elab "reach_at_step" : tactic => do
       | _ => x.appArg!
     if !pre && inner.getAppFn.constName? == some ``Workflow.decideTesting then
       return ← `(tactic| apply ReachAt.testing)
+    if pre && inner.getAppFn.constName? == some ``Workflow.reportCIMergedDefects then
+      return ← `(tactic| apply Pre.ciDefects)
     let f ← Term.exprToSyntax inner.appArg!
     if pre then `(tactic| refine Pre.plain' (f := $f) ?_ (quiet_of rfl))
     else `(tactic| refine ReachAt.plain' (f := $f) ?_ (quiet_of rfl))
@@ -127,6 +133,7 @@ elab "reach_at_step" : tactic => do
     | some ``Workflow.moveOn, false => `(tactic| apply ReachAt.moveOn)
     | some ``Workflow.returnWork, false => `(tactic| apply ReachAt.returnWork)
     | some ``Workflow.settleRound, false => `(tactic| apply ReachAt.settleRound)
+    | some ``Workflow.ciReviewResult, false => `(tactic| apply ReachAt.ciReview)
     | _, false => `(tactic| apply ReachAt.pre)
     | some ``Workflow.tellLateReview, true => `(tactic| apply Pre.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead, true => `(tactic| apply Pre.pullRequest)
@@ -178,12 +185,15 @@ theorem report_takenAt_current {s : State} {t : Core.Time} {r : Report} (h : Tak
   simp only [Case.worker] at fwk
   obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
   have fc : Case.current s r = true := hC
+  have hBC : (Case.stands s r == Implementing && branchCompletionChanged s (Case.task s r) r) = false :=
+    Bool.eq_false_iff.mpr (by simpa only [BranchCompletionRefused, fc, Bool.true_and] using RefusedLater.branch hR)
   have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
   rw [hsite] at l2
   simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_true, Bool.true_and, Bool.false_and, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
+    Bool.not_true, Bool.true_and, Bool.false_and, f0, g1, g2, g3, hJ.1.1.primary, fc, hBC,
+    l1, l3, l4, l5, l6, l7, l8, fwk]
   repeat' (with_reducible apply finishesAt_ite)
   all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle'
   all_goals repeat' reach_at_step
@@ -207,7 +217,8 @@ theorem report_takenAt_left {s : State} {t : Core.Time} {r : Report} (h : Taken 
   simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, f0, g1, g2, g3, fc, l1,
+    Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, f0, g1, g2, g3,
+    hJ.1.1.primary, fc, l1,
     l3, l4, l5, l6, l8, fwk, hlf]
   repeat' (with_reducible apply finishesAt_ite)
   all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle'
