@@ -387,6 +387,21 @@ run_tree_check "$queued_sha" "$queued_tree"
 check "decides" "$(is "$status" 0)"
 check "not tested" "$(is "$out" "tested=false")"
 check "says it read no attempt count" "$(contains "$err" "run $native_run_id on gh-readonly-queue/main/pr-1-fixture has no attempt count to read")"
+
+echo "case: a passing merge-group run listed after one the latest-attempt read refused is released"
+# A refused run moves the check on to the next run; it does not end the event's list.
+STUB_MG_API_RUNS=$(native_runs | jq -c '.workflow_runs[0].run_attempt = 2
+  | .workflow_runs += [.workflow_runs[0] + {id: (.workflow_runs[0].id + 2),
+      check_suite_id: (.workflow_runs[0].check_suite_id + 2), run_attempt: 1}]')
+export STUB_MG_API_RUNS
+export "STUB_CHECK_RUNS_${queued_sha}=$(passing_ci_ok_suite ci-ok "$((native_suite + 2))")"
+latest_jobs "$native_run_id" "targets=success" "test-arm64 (1)=skipped" "test-x86_64 (1)=success" \
+  "test-browser (1)=success" "ci-ok=success"
+run_tree_check "$queued_sha" "$queued_tree"
+check "decides" "$(is "$status" 0)"
+check "tested" "$(is "$out" "tested=true")"
+check "refused the re-run first" "$(contains "$err" "run $native_run_id on gh-readonly-queue/main/pr-1-fixture has 2 attempts, and in its latest attempt test-arm64 (1) concluded skipped")"
+check "counted the next run" "$(contains "$err" "tested by merge_group CI run $((native_run_id + 2)) ")"
 unset STUB_MG_API_RUNS
 
 # =============================================================================
@@ -665,7 +680,7 @@ echo "=== Tree-matching run that did not conclude success ==="
 # =============================================================================
 
 echo "case: a run with conclusion=failure and passing ci-ok is NOT released"
-# This exercises the .conclusion == "success" check in rule B.
+# This exercises the run list's .conclusion == "success" check.
 failed_run_head=dddddddddddddddddddddddddddddddddddddddd
 failed_run_suite=777777770
 failed_push=$(jq -n --argjson id 50700000099 --arg head "$failed_run_head" \
@@ -818,8 +833,10 @@ echo "case: an emergency push does not get a pin before full CI"
 run_admission push refs/heads/main "$main_bypass" "$(push_payload "$main_final" "$main_bypass")"
 check_pin ""
 
+# One attempt, so these cases reach the run's ci-ok read without a jobs answer for its latest
+# attempt; bypass_dispatch has two.
 bypass_runs=$(jq -c --arg head "$main_bypass" --arg tree "$bypass_real_tree" \
-  '.workflow_runs[0] |= (.head_sha = $head | .head_commit.tree_id = $tree)' <<< "$bypass_dispatch")
+  '.workflow_runs[0] |= (.head_sha = $head | .head_commit.tree_id = $tree | .run_attempt = 1)' <<< "$bypass_dispatch")
 bypass_ci_ok=$(passing_ci_ok_suite ci-ok "$bypass_suite")
 echo "case: failed emergency CI does not get a pin even with a passing ci-ok"
 bypass_failed=$(jq -c '.workflow_runs[0].conclusion = "failure"' <<< "$bypass_runs")
