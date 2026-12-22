@@ -165,6 +165,9 @@ request with no Dispatch issue, has no acceptance requirement.
 A missing required pass produces `issue_acceptance_not_passed`, separately from
 `issue_results_not_passed` for `before_merge`. A failed plan, step, carry or check read leaves the
 facts unread and the head out. These fixed reasons contain no private step, test or issue detail.
+If a standalone `Dispatch: KEY` line names an issue Dispatch confirms does not exist, the bot leaves only that pull request out.
+The verdict is `dispatch_claim_unknown_issue`. Fix the issue key in the pull request body.
+A failed attribution read instead leaves the rank unread, because the bot cannot decide whether issue checks apply.
 
 One exception holds while no check of the issue names branches (`branches`): a `before_merge`
 check that names no branch keeps no pull request out where its answer at the head is no result,
@@ -209,10 +212,11 @@ a head commit that also heads a pull request of the issue in another repository,
 snapshot holds no view; and a snapshot read at another head. Each leaves the pull request out with
 `issue_results_not_passed`, unless the ordinary read below decides the check.
 
-Where a check of the issue names branches, the bot also makes the ordinary read, which names no
-commit and reads check runs from GitHub as the results routes do. Where that read holds the asked
-pull request as a subject of a check CI proves, the answer it read from GitHub decides that check,
-not the snapshot. The routes, `?at=` included, read check runs from GitHub.
+The gate uses the bot's issue assignment for both reads in the judged repository, even when no check names branches.
+Where a check names branches, the bot also reads without naming a commit and reads check runs from GitHub.
+If that read places the pull request on a check that CI proves, its GitHub answer decides the check, not the snapshot.
+An unread claim does not remove a possible open part from check placement, whether its earlier claim or the broader attribution proposed it. Only a current claim of another issue removes it. The ordinary results routes do not use the bot's issue assignment.
+A fork's claim decides the fork's own issue, rank and readiness. A fork's branch never matches a branch of the repository it targets, and an unlinked fork is no pull request of another pull request's checks.
 
 Each step that read results for the window's judgements logs
 `dispatch: merge bot: read the issues' results` with `repo`, `reads`, `failed`, `ci_reads`, `ci_heads` and
@@ -528,7 +532,7 @@ each unit not merged yet it:
    read makes the landing wait for the next step.
 2. Rereads readiness, with linked issue acceptance, `before_merge` results and the design gate, for
    the unit and for every member after it, so no merge lands part of a group whose rest cannot
-   follow. A person's order that cannot be read makes the landing wait for the next step.
+   follow.
 3. Reads the default branch's head. Before the group's first merge it must be the staging's base,
    or a commit that holds the same tree; before each later merge, the commit the group's last
    merge made.
@@ -758,6 +762,25 @@ retains the collected evidence, including an unsuccessful check.
   protection. It verifies `ci.yaml` on `main` by its git blob hash and checks that it still has
   the `merge_group` trigger for rollback.
 - `staging` checks the bound ref/SHA, attempt-1 jobs, required work and shared-cache evidence.
+- `github-stack` changes a separately named scratch repository to test how the bot lands a group of
+  one plain pull request and a native stack. An agent profile's token of an App other than App
+  5341240 opens the pull requests, App 5341240 approves each one at its tested head through its
+  `GITHUB_LEGION_REVIEWER` profile, and App 5341240 puts `merge-bot` on the plain pull request's
+  head before its squash merge, then on every layer's head before one squash `merge-async` call on
+  the top layer, each post after a read of `main`. It reads the three tokens from `GH_AUTHOR_TOKEN`,
+  `GH_REVIEWER_TOKEN` and `GH_TOKEN`, never from a flag. It also needs GitHub to refuse three negative
+  cases on their own stacks: no merge method, a lower layer without `merge-bot`, and a top head
+  moved after its test, which the pinned `sha` must refuse. `main`'s rules must hold exactly one
+  approving review with a code owner's review, as ruleset 12331919 does; other rules refuse the run
+  before its first write, and so does a CODEOWNERS GitHub applies that gives any of its files a code
+  owner, or cannot be read: an App's approval cannot be a code owner's. It also refuses
+  before its first write unless `GH_TOKEN` reads `current_user_can_bypass` `never` on each ruleset
+  that applies `main`'s linear-history, `pull_request` or required-check rule: a bot token that may
+  bypass a ruleset merges past its rules. One of `--no-merge-method`, `--lower-unposted`,
+  `--moved-layer` and `--wrong-staging` plants that fault in a live run's group instead, and the
+  check must then fail. It refuses the production repository by name or by GitHub's id, any `--repo`
+  that GitHub answers under another name, and any write that GitHub redirects. Never use this check
+  as a read-only production query.
 - `writer` checks that every commit that landed on `main` on a UTC day (by its pull request's
   `merged_at`, not its committer date) is the squash commit of a layer of a journal row the bot
   counts as its merge, merged by `legion-implementer[bot]` at the tested head on the commit main
