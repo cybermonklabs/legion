@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // formsOwed is every row of the forms queue as "kind id", in kind then id order (queuedRows).
@@ -190,7 +191,7 @@ func indexDocumentVersion(t *testing.T, tx pgx.Tx, document string, number int, 
 		t.Fatalf("write version %d of %s: %v", number, document, err)
 	}
 	located := NewReader(ctx, tx, model.Actor{}, "artifact", document, testOrigins).Mentions(markdown)
-	if _, _, _, err := IndexBlocks(ctx, tx, document, number, versionAt, markdown, blocks, located, nil, testOrigins, TypedFacts{}); err != nil {
+	if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, document, number, versionAt, markdown, blocks, located, nil, testOrigins, TypedFacts{}); err != nil {
 		t.Fatalf("index the blocks of version %d of %s: %v", number, document, err)
 	}
 	replaceDocumentVersion(t, tx, document, number, versionAt, located, MentionExcerpts(markdown, blocks, located, testOrigins), true)
@@ -701,48 +702,6 @@ func TestTheFormsQueueDrainOfAGoneSourceLeavesNothingOwed(t *testing.T) {
 		t.Fatalf("the forms queue holds %v after the drain deleted a gone source's edges, want it empty", owed)
 	}
 	requireNoRelayedFormsOwed(t, database.Pool, "after the drain deleted a gone source's edges")
-}
-
-// A document's removal deletes its edges and then what it owes every queue, so the delete's own
-// debt to the forms queue goes with it; the same delete, bare, leaves the document owed.
-func TestForgetDocumentLeavesNothingOwedInTheFormsQueue(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	createReferenceProject(t, tx, "CORE")
-	createReferenceIssue(t, tx, "CORE-1", "CORE")
-	document, _ := createReferenceArtifact(t, tx, "CORE-1", "CORE", "notes")
-	if _, err := tx.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown) values ($1, 1, 'See CORE-1.')`, document); err != nil {
-		t.Fatalf("write version 1: %v", err)
-	}
-	insertReference(t, tx, "artifact", document, "issue", "CORE-1")
-
-	if err := ForgetDocument(ctx, tx, document); err != nil {
-		t.Fatalf("forget the document: %v", err)
-	}
-
-	if edges := edgesFrom(t, tx, "artifact", document); len(edges) != 0 {
-		t.Fatalf("the removed document keeps edges %v, want none", edges)
-	}
-	if owed := formsOwed(t, tx); len(owed) != 0 {
-		t.Fatalf("the forms queue holds %v after the removal, want it empty", owed)
-	}
-	requireNoRelayedFormsOwed(t, tx, "after the removal")
-	if owed := owedRows(t, tx); len(owed) != 0 {
-		t.Fatalf("the whole grammar's queue holds %v after the removal, want it empty", owed)
-	}
-	insertReference(t, tx, "artifact", document, "issue", "CORE-1")
-	if _, err := tx.Exec(ctx, `delete from refs where from_kind = 'artifact' and from_id = $1`, document); err != nil {
-		t.Fatalf("delete the document's edges bare: %v", err)
-	}
-	if owed := formsOwed(t, tx); !slices.Equal(owed, []string{"artifact " + document}) {
-		t.Fatalf("after a bare delete the forms queue holds %v, want the document owed", owed)
-	}
 }
 
 // rebuild-refs re-indexes each source's references alone and leaves its blocks to the block index

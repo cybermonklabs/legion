@@ -168,6 +168,14 @@ func issuesTourSteps() []tourStep {
 			Missing: issueMissing,
 		},
 		{
+			// The answer to a write of needs_add carries needs_change beside the issue.
+			Method: http.MethodPatch, Pattern: "/issues/{key}", Name: "a blocked-by link added", Status: http.StatusOK,
+			Setup: onIssue(nil, func(t *testing.T, tour *routeTour, _ tourIssue) any {
+				return map[string]any{"needs_add": []string{tour.issue(t).Key}}
+			}),
+			Missing: issueMissing,
+		},
+		{
 			Method: http.MethodPatch, Pattern: "/issues/{key}", Name: "move open descendants", Status: http.StatusOK,
 			Setup: onIssue(nil, func(t *testing.T, tour *routeTour, issue tourIssue) any {
 				tourStatusChild(t, tour, issue)
@@ -431,7 +439,7 @@ func TestAProjectsIssuesAreTheIssuesItsProjectFilterLists(t *testing.T) {
 				t.Fatalf("the project's list answered %s, and the list filtered by project %s", ofProject, byFilter)
 			}
 			listed := map[string]bool{}
-			for _, issue := range decodeAnswer[page[model.IssueSummary]](t, ofProject).Items {
+			for _, issue := range decodeAnswer[page[displaymodel.IssueSummary]](t, ofProject).Items {
 				listed[issue.Key] = true
 			}
 			if listed[elsewhere.Key] {

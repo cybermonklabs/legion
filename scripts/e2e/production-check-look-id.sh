@@ -20,6 +20,8 @@
 # running, and the run fails when any step failed. A step of parts prints each part between
 # `-- <part>: <what>` and `ok <part>` or `FAIL <part> at <assertion>`, where <part> is `part <n>`
 # or, for the one part no check numbers, its name, and fails naming each part that failed.
+# Between looks the checker stays live and its ended look task is retired. The next scheduled
+# look uses that same connection unless an independent stop or the archived control released it.
 #
 #   late turn                      c-late-turn: a report the checking role makes in the turn of
 #                                  the open look's task is recorded against that look, also when
@@ -44,16 +46,21 @@
 #   task ends with its look        c-task-ends: the task of a look the turn match fails for ends
 #                                  with its look — ended by its report, its bound, an operator's
 #                                  hold the next look's start meets, a claim failed once its prompt
-#                                  failures ran out, or the check of a later merge (parts 1 to 5) —
+#                                  failures ran out, or the next change a todo on a merged child
+#                                  starts, whose next merge opens a check of its own (parts 1 to 5) —
 #                                  and the next look's task takes its place, also behind an
-#                                  acknowledged prompt whose turn starts late (part 6); the check of
-#                                  a root reopened inside its linger (part 7) and of a child that
-#                                  re-entered (part 8) stays open and takes the report of the look
-#                                  from the session of its turn, after that turn; it closes as not
-#                                  run at the next merge of the new run (part 9) and at a move to
-#                                  backlog (part 10, a child and then a root), queuing no issue
-#                                  close or suspension of its own; and the ready after a fresh
-#                                  session sends nothing of a look that ended (fresh session)
+#                                  acknowledged prompt whose turn starts late (part 6); a todo on a
+#                                  merged root inside its linger (part 7) and on a merged child under
+#                                  its live tree (part 8) starts the issue's next change, which closes
+#                                  the open check not_run (D17 and D6 of
+#                                  the done-by-checks plan), so the report of the look
+#                                  from the session of its turn, after that turn, is refused
+#                                  CHECK_NOT_OPEN and records nothing; the change's next merge (part
+#                                  9) and a move to backlog (part 10, a child and then a root) leave
+#                                  that check as the change closed it, the move queuing the issue
+#                                  close and suspension rows a twin with no check queues; and the
+#                                  ready after a fresh session sends nothing of a look that ended
+#                                  (fresh session)
 #   upgrade                        c-upgrade: each part writes into the store, with the daemon
 #                                  stopped, what a daemon of the release before leaves there, its
 #                                  tester registered on that release's contract, and boots the daemon
@@ -75,13 +82,15 @@
 #                                  contract, and a report with its look id is taken, one with a stale
 #                                  id refused 409. Parts 9 and 10 run on a root whose look id the way
 #                                  back kept ("Rolling back the release whose look report gives its
-#                                  look id" in docs/kubernetes.md): with the root out of the workflow
+#                                  look id" in docs/rollbacks/20261127171352_production_check_look_id.md): with the root out of the workflow
 #                                  and its tester holding this change's task of the look in a
 #                                  delivery that holds no look id, the boot gives the look a new id
 #                                  and a new task, and a report with the kept id is refused 409 and
-#                                  records nothing (part 9); while the root runs again, the boot
-#                                  keeps the id and sends no task of the look, and the tester's
-#                                  report with that id is taken (part 10)
+#                                  records nothing (part 9); a root that still runs again when the way
+#                                  back runs — the state 8a83649a leaves once a person's todo
+#                                  re-admits it, which the part writes before the way back — keeps the
+#                                  id through the boot, which sends no task of the look, and the
+#                                  tester's report with that id is taken (part 10)
 #   id hidden                      c-id-hidden, the last step: no look id the run saw is in any body
 #                                  of GET /legion/v1/state, of the record route read_record calls or
 #                                  of an answer to a report, each read before a look's task is sent,
@@ -104,7 +113,7 @@
 # --base-commit the same guard runs first, before the base tree is taken, and a refusal of the base
 # run is this script's exit 2 as well.
 # The broker is the run's own: a nats-server from LEGION_E2E_NATS_BIN, or the pinned
-# one this script installs with `go install` into a GOBIN of its own, started with JetStream on a
+# one this script builds into a directory of its own, started with JetStream on a
 # port of the run's own and stopped on any exit. PRODUCTION_CHECK_LOOK_ID_EVIDENCE_DIR (default a
 # fresh directory under TMPDIR, or /tmp when it is unset, kept and printed) keeps the transcript,
 # the nats-server's log, the daemon's own and the driver's output (proof.log); the run's work
@@ -127,10 +136,7 @@
 # look), testing turn behind the close at its first call (409 CHECK_LOOK_NOT_SERVED, the session
 # works no look), ended look at part 1's report (409 CHECK_LOOK_NOT_SERVED), and task ends with its
 # look at the next look of parts 2, 3 and 4 (the claim keeps the ended look's task and the start
-# row of the next look waits on `a delivery is already pending`), at part 8's report (409
-# CHECK_NOT_OPEN, the re-entry closed the check), at part 9's close line (the log has no close of
-# the check the next merge's check is written over) and at the move of each half of part 10 (the
-# child's check closed at its re-entry, before the move; the root's stays open after it), and
+# row of the next look waits on `a delivery is already pending`), and
 # upgrade at the seeded text of parts 1, 2, 3, 5 and 8 and of each half of part 6 (the text the
 # release before left reaches the tester's connection once its claim is ready, since the base's
 # boot gives no look an id and no new task); those two steps run no other part at the base, and
@@ -188,10 +194,6 @@ base_failures=(
   'task ends with its look|part 2 next-look|a delivery is already pending'
   'task ends with its look|part 3 next-look|a delivery is already pending'
   'task ends with its look|part 4 next-look|a delivery is already pending'
-  'task ends with its look|part 8 report|409 CHECK_NOT_OPEN'
-  'task ends with its look|part 9 close-line|has no line `workflow: production check closed`'
-  'task ends with its look|part 10 child closed-at-move|before the move'
-  'task ends with its look|part 10 root closed-at-move|open after the move'
   'upgrade|part 1 seeded-text|reached the connection of the tester'
   'upgrade|part 2 seeded-text|reached the connection of the tester'
   'upgrade|part 3 seeded-text|reached the connection of the tester'

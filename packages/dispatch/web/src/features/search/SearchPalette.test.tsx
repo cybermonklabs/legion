@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test 
 import type { SearchOpenedHit, SearchOpenedHitInput } from "@legion/contracts";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+  SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_PHRASE,
@@ -23,6 +24,7 @@ import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { controlBar } from "../../__tests__/chips-line";
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
+import { snippetTree } from "../../__tests__/display-trees";
 import { jump, realClock, settle, tick } from "../../__tests__/fake-clock";
 import {
   COMPOSING,
@@ -36,12 +38,19 @@ import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { whoAmIQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
-import type { IssueReferenceSummary, Project, SearchResponse, SearchResult } from "../../api/types";
+import type {
+  DisplayTree,
+  IssueReferenceSummary,
+  Project,
+  SearchResponse,
+  SearchResult,
+} from "../../api/types";
 import { CONTROL } from "../../components/control-names";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { COMMENT, formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { ANSWER_PREVIEW_CHARS } from "./AskHitStatus";
@@ -363,6 +372,59 @@ test("a deleted post's hit draws the deleted line where its snippet would be", a
     expect(option(standing)?.querySelector("[data-post-deleted]")).toBeNull();
     expect(option(standing)?.textContent).toContain("Discuss the astrolabe diagram.");
   } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+// The server spells a snippet to be read whole: one that starts at its source's start keeps the
+// U+FEFF the source opens with, its byte order mark, and one cut from later that opens with the
+// character has a line feed in front of it (`pieceSpelled` in `pmdoc`). It reads the snippet's
+// tree as a whole text (`DisplaySnippetJSON`), past the mark. So the key right after the mark of
+// a snippet from its source's start starts the text and is cited.
+test("a hit's snippet that opens with its source's byte order mark links the key after it", async () => {
+  // The snippet is Markdown (`MarkdownPreview`), empty until the lazy engine loads, and a wait on
+  // this row's held clock can spend its budget in fake time before the engine has loaded.
+  await warmMarkdownRenderer();
+  const user = userOnFakeClock();
+  const keyed: SearchResult = {
+    href: "/issues/LEGION-2/comments/comment-5",
+    id: "comment-5",
+    kind: "comment",
+    owner: { key: "LEGION-2", kind: "issue", status: "todo", title: "Navigation instruments" },
+    rank: 1,
+    snippet: "\ufeffCORE-1 needs <mark>review</mark>",
+    // The server's reading of the snippet, read whole, starts past the mark.
+    snippet_tree: snippetTree("CORE-1 needs <mark>review</mark>"),
+  };
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([keyed]));
+  // The palette reads the projects for its filters, and a key whose prefix is no project the
+  // page holds names nothing (`keyMayNameIssue`), so CORE is one of them.
+  const listProjects = spyOn(api, "listProjects").mockResolvedValue([
+    {
+      created_at: "2026-09-01T00:00:00Z",
+      gated_steps: [],
+      key: "CORE",
+      name: "Core",
+      open_asks: 0,
+      proven_sessions: false,
+    },
+  ]);
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "review");
+    await waitFor(() =>
+      expect(
+        [
+          ...(document.getElementById(optionId(keyed))?.querySelectorAll("[data-dispatch-ref]") ??
+            []),
+        ].map((reference) => reference.getAttribute("data-dispatch-ref"))
+      ).toEqual(["dispatch://CORE-1"])
+    );
+  } finally {
+    listProjects.mockRestore();
     search.mockRestore();
     view.unmount();
     view.queryClient.clear();
@@ -1486,7 +1548,7 @@ test("Escape calls onClose", async () => {
   }
 });
 
-test("Escape closes the palette even when pressed before focus has moved into it", async () => {
+test("Escape closes the palette with the focus outside it", async () => {
   const user = userOnFakeClock();
   let closed = 0;
   const view = renderPalette({
@@ -1496,10 +1558,10 @@ test("Escape closes the palette even when pressed before focus has moved into it
   });
 
   try {
-    // The dialog moves focus inside itself one animation frame after opening; a key pressed
-    // in that frame lands on whatever was focused before (the document editor, the body).
-    // user-event sends its key to whatever holds focus, so the focus the dialog took is given
-    // up here: the press has to reach the dialog from outside it, as a press in that frame does.
+    // The palette takes the focus in the commit that opens it, and a press on its own text gives
+    // the focus to the page; a key pressed then lands outside the palette. user-event sends its
+    // key to whatever holds focus, so the focus the palette took is given up here: the press has
+    // to reach the dialog from outside it, as a press after one on the palette's text does.
     (document.activeElement as HTMLElement | null)?.blur();
     await user.keyboard("{Escape}");
     expect(closed).toBe(1);
@@ -2030,6 +2092,38 @@ test("the operator forms are offered, and the answer says which the query uses",
   }
 });
 
+// An answer the search broadened (no item met the phrase, the -word or the OR as written, so it
+// dropped those conditions) marks no form in use, since none held the hits back, and says what it
+// did under the hits instead.
+test("a broadened answer marks no form in use and says no item met them", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    query: { broadened: true, operators: [SEARCH_OPERATOR_PHRASE, SEARCH_OPERATOR_EXCLUDE] },
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, '"brass quillfeather" -steel');
+    const line = await screen.findByTestId("search-broadened");
+    const forms = screen.getByRole("list", { name: "What the words can do" });
+    const inUse = (name: string) =>
+      forms.querySelector(`[data-operator="${name}"]`)?.getAttribute("data-in-use");
+
+    expect(line.textContent).toBe(
+      "No item met the phrase, -word or OR as written, so those conditions were dropped."
+    );
+    expect(inUse("phrase")).toBe("false");
+    expect(inUse("exclude")).toBe("false");
+    expect(forms.textContent).not.toContain("in use");
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
 test.each([
   [SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE, "is not running"],
   [SEARCH_DEGRADED_MEANING_TIMEOUT, "timed out"],
@@ -2047,6 +2141,32 @@ test.each([
 
     expect(line.textContent).toBe(
       `Searching words only: meaning search ${message}, so a hit that uses other words may be missing.`
+    );
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+// A search of the present that ran while a search index was still being built after a deploy
+// answers from the indexes that are built, and its meaning half ran: the notice says the keyword
+// half may miss or misrank a hit, not that the search ran on words alone.
+test("shows hits with a notice while the search indexes are still being built", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    degraded: SEARCH_DEGRADED_INDEXES_BUILDING,
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    const line = await screen.findByTestId("search-degraded");
+
+    expect(line.textContent).toBe(
+      "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower."
     );
     expect(screen.getAllByRole("option")).toHaveLength(3);
   } finally {
@@ -2833,6 +2953,82 @@ test("an answer with no search id reports no opened hit", async () => {
   } finally {
     search.mockRestore();
     opened.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+/** A document hit on issue `LEGION-<issue>` whose snippet tree is `tree`, naming `eligible` as
+ *  its task form's comments where the test gives them. */
+function taskFormHit(issue: number, tree: DisplayTree, eligible?: number[]): SearchResult {
+  return {
+    artifact: { name: "spec.md", slug: "spec" },
+    href: `/issues/LEGION-${issue}/spec?q=charlie`,
+    id: `document-${issue}`,
+    kind: "document",
+    owner: {
+      key: `LEGION-${issue}`,
+      kind: "issue",
+      status: "todo",
+      title: "Navigation instruments",
+    },
+    rank: 1 - issue / 100,
+    snippet: "- [x] <!-- -->\n  # Heading <mark>CHARLIE</mark>",
+    snippet_tree: tree,
+    ...(eligible === undefined ? {} : { snippet_tree_task_comments: eligible }),
+  };
+}
+
+/** A cut holding two `<!-- -->` nodes: a paragraph holding one alone, with no task around it,
+ *  then the task form's task, whose comment is the second. */
+function plainCommentThenForm(): DisplayTree {
+  const [paragraph] = formTree("inline-drawing-plain-paragraph").content as DisplayTree[];
+  const form = formTree("task-form-checked-heading");
+  return { ...form, content: [paragraph, ...(form.content as DisplayTree[])] };
+}
+
+// A hit's snippet tree is a cut of its text, which can drop the task around a `<!-- -->` or the
+// words after it, so the palette draws it with a cut's scope: it hides exactly the comments the
+// server judged on the whole text to be the task form's (`snippet_tree_task_comments`), each
+// drawing as the same tree with only those comments taken out, and a hit that names none draws
+// every comment as written, from a tree it leaves as it was.
+test("a hit's snippet hides only the comments the server names as the task form's", async () => {
+  const user = userOnFakeClock();
+  const named = taskFormHit(2, formTree("task-form-checked-heading"), [0]);
+  const namedReference = taskFormHit(3, withoutFormComments(formTree("task-form-checked-heading")));
+  const unnamed = taskFormHit(4, formTree("task-form-checked-heading"));
+  const onlyTheForm = taskFormHit(5, plainCommentThenForm(), [1]);
+  const onlyTheFormReference = taskFormHit(6, withoutFormComments(plainCommentThenForm()));
+  const hits = [named, namedReference, unnamed, onlyTheForm, onlyTheFormReference];
+  const before = hits.map((hit) => structuredClone(hit.snippet_tree));
+  const search = spyOn(api, "search").mockResolvedValue(searchAnswer(hits));
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "charlie");
+    const previews = await waitFor(() =>
+      hits.map((hit) => {
+        const found = document
+          .getElementById(optionId(hit))
+          ?.querySelector<HTMLElement>("[data-markdown-preview]");
+        expect(found?.textContent).toContain("Heading CHARLIE");
+        return found as HTMLElement;
+      })
+    );
+    const [drawnNamed, drawnNamedReference, drawnUnnamed, drawnOnly, drawnOnlyReference] = previews;
+    const commentsIn = (preview: HTMLElement) =>
+      (preview.textContent ?? "").split(COMMENT).length - 1;
+    expect(drawnNamed.innerHTML).toBe(drawnNamedReference.innerHTML);
+    expect(commentsIn(drawnNamed), "the comment the server names").toBe(0);
+    expect(commentsIn(drawnUnnamed), "a hit that names none").toBe(1);
+    expect(drawnOnly.innerHTML).toBe(drawnOnlyReference.innerHTML);
+    expect(commentsIn(drawnOnly), "the comment the server does not name").toBe(1);
+    expect(
+      hits.map((hit) => hit.snippet_tree),
+      "each hit's tree reads as it did before"
+    ).toEqual(before);
+  } finally {
+    search.mockRestore();
     view.unmount();
     view.queryClient.clear();
   }

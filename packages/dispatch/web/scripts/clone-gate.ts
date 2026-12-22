@@ -39,19 +39,24 @@
  *     of one fingerprint for a new one at the same total fails. Without it, `--update-baseline`
  *     would record a new copy and the scan would pass it. The base is `--base <rev>` where given;
  *     on CI, by GITHUB_EVENT_NAME, main's commit under a merge group (the merge base of HEAD with
- *     origin's main, which .github/scripts/edited-migrations-base.sh finds and fetches, run from
- *     the repository's root, and not the payload's `merge_group.base_sha`, the head of the group
- *     ahead: a group then holds every entry ahead of it to the ratchet too,
- *     .github/ci-notes/ci.md#the-commit-a-change-is-measured-against), the first parent of a
- *     pull request's merge ref (on `pull_request` or `pull_request_review`), the
- *     commit a `workflow_dispatch` names in ci.yaml's `migration-base` input, read from the event
- *     payload (the bypass check of .github/workflows/main-bypass-check.yaml passes the commit main
- *     pointed at before a push that skipped the merge queue), and HEAD itself on a `schedule` run
- *     and on a `workflow_dispatch` that names none; and on a local run (no GITHUB_EVENT_NAME)
+ *     origin's main, which .github/scripts/edited-migrations-base.sh finds in the history the
+ *     checkout holds, run from the repository's root, and not the payload's
+ *     `merge_group.base_sha`, the head of the group ahead: a group then holds every entry ahead of
+ *     it to the ratchet too), and the same commit on a `workflow_dispatch` of a merge-group ref
+ *     (`refs/heads/gh-readonly-queue/...`), not its `migration-base`, which the base script
+ *     accepts when it is older and which could hold a copy
+ *     main has since removed; the first parent of a pull request's merge ref (on `pull_request` or
+ *     `pull_request_review`), the commit any other `workflow_dispatch` names in ci.yaml's
+ *     `migration-base` input, read from the event payload (the bypass check of
+ *     .github/workflows/main-bypass-check.yaml passes the commit main pointed at before a push that
+ *     skipped the merge queue), and HEAD itself on a `schedule` run and on a `workflow_dispatch`
+ *     that names none; and on a local run (no GITHUB_EVENT_NAME)
  *     `git merge-base HEAD origin/main`. A pull request's or a dispatch's base commit that the
- *     checkout lacks is fetched from origin, one commit deep and without blobs. A base with no
- *     baseline passes. With the no-base fact CI_COMPARISON_KIND=none
- *     (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against) the ratchet compares
+ *     checkout does not hold is refused by name: a CI job's step that runs
+ *     .github/scripts/fetch-main-history.sh after actions/checkout leaves HEAD's and main's whole
+ *     history in the checkout without the files, and the gate makes no fetch of its own; a base
+ *     file such a checkout lacks, git fetches from origin as the ratchet reads it. A base with no
+ *     baseline passes. With the no-base fact CI_COMPARISON_KIND=none the ratchet compares
  *     nothing and says so, and the scan, the marks and the head's own baseline are checked as
  *     ever.
  *
@@ -573,24 +578,16 @@ function marks(files: readonly ScanFile[], fault: Fault): void {
   console.log(`clone marks: ${found} ${MARK_START} marks, ${bare} without a reason`);
 }
 
-/** A commit of the checkout's, or a fetch of it from origin where the checkout lacks it: one
- *  commit deep in a shallow checkout, and in any case without blobs, so it carries its trees and
- *  a blob read later is fetched alone. */
-function fetched(sha: string, what: string): Base {
-  const commit = `${sha}^{commit}`;
-  if (git(["cat-file", "-e", commit]).code === 0) return { sha, what };
-  const shallow = git(["rev-parse", "--is-shallow-repository"]);
-  if (shallow.code !== 0) {
-    return {
-      error: `could not read whether this checkout is shallow: ${said("git rev-parse", shallow)}`,
-    };
-  }
-  const depth = shallow.stdout.trim() === "true" ? ["--depth=1"] : [];
-  const done = git(["fetch", "--no-tags", "--filter=blob:none", ...depth, "origin", sha]);
-  if (done.code !== 0) return { error: `could not fetch ${what}: ${said("git fetch", done)}` };
-  if (git(["cat-file", "-e", commit]).code !== 0)
-    return { error: `origin's fetch did not bring ${what}` };
-  return { sha, what };
+/** A commit the checkout holds, or a refusal naming it. The look runs with lazy fetching off, so
+ *  a partial clone answers with the commits it holds rather than fetching this one from origin. */
+function held(sha: string, what: string): Base {
+  const look = run(["git", "cat-file", "-e", `${sha}^{commit}`], PACKAGE_DIR, {
+    GIT_NO_LAZY_FETCH: "1",
+  });
+  if (look.code === 0) return { sha, what };
+  return {
+    error: `${what} is no commit this checkout holds: a CI job's step that runs .github/scripts/fetch-main-history.sh fetches HEAD's and main's whole history, and the base is a commit of it`,
+  };
 }
 
 function eventPayload(event: string): { path: string; payload: unknown } | { error: string } {
@@ -613,9 +610,9 @@ function headBase(why: string): Base {
 }
 
 /** Main's commit under this merge group: the merge base of HEAD with origin's main, which
- *  BASE_SCRIPT prints, run from the repository's root, once it has fetched main and both
- *  histories deep enough that no newer common commit hides past the fetch. Its messages are
- *  printed as they came; its stdout is the base. */
+ *  BASE_SCRIPT prints, run from the repository's root, out of the history the checkout holds:
+ *  HEAD's whole history and main's at refs/remotes/origin/main. Its messages are printed as they
+ *  came; its stdout is the base. */
 function mergeGroupBase(top: string): Base {
   const what = "main's commit under this merge group";
   const head = git(["rev-parse", "--verify", "HEAD^{commit}"]);
@@ -649,9 +646,16 @@ function baseCommit(given: string | undefined, top: string): Base {
     return { none: "this run has no base (CI_COMPARISON_KIND=none)" };
   }
   if (given !== undefined) {
-    const done = git(["rev-parse", "--verify", "--end-of-options", `${given}^{commit}`]);
+    // Lazy fetching off, as in `held`: a partial clone answers with the commits it holds.
+    const done = run(
+      ["git", "rev-parse", "--verify", "--end-of-options", `${given}^{commit}`],
+      PACKAGE_DIR,
+      { GIT_NO_LAZY_FETCH: "1" }
+    );
     if (done.code !== 0)
-      return { error: `--base ${given} names no commit: ${said("git rev-parse", done)}` };
+      return {
+        error: `--base ${given} names no commit this checkout holds: ${said("git rev-parse", done)}`,
+      };
     return { sha: done.stdout.trim(), what: `--base ${given}` };
   }
   const event = process.env.GITHUB_EVENT_NAME;
@@ -666,9 +670,9 @@ function baseCommit(given: string | undefined, top: string): Base {
   }
   if (event === "merge_group") return mergeGroupBase(top);
   if (event === "pull_request" || event === "pull_request_review") {
-    // The checkout is one commit deep, which grafts HEAD's parents away: `git rev-parse HEAD^1`
-    // answers as if the merge ref had none. The commit object keeps them. A merge ref is a merge
-    // commit, so a HEAD with fewer than two parents is no merge ref.
+    // The parents are read off the commit object, which `git cat-file commit HEAD` prints as it
+    // stands, so they are the merge ref's own however the checkout's refs stand. A merge ref is a
+    // merge commit, so a HEAD with fewer than two parents is no merge ref.
     const what = "the commit GitHub built this pull request's merge ref on";
     const done = git(["cat-file", "commit", "HEAD"]);
     if (done.code !== 0) return { error: `could not read ${what}: ${said("git cat-file", done)}` };
@@ -682,17 +686,19 @@ function baseCommit(given: string | undefined, top: string): Base {
         error: `could not read ${what}: HEAD names ${parents.length} parent(s), so this checkout is not the merge ref GitHub builds a pull request's run on`,
       };
     }
-    return fetched(first, `${what} (${first})`);
+    return held(first, `${what} (${first})`);
   }
   if (event === "schedule") return headBase("a schedule run names no base");
   if (event === "workflow_dispatch") {
+    if (process.env.GITHUB_REF?.startsWith("refs/heads/gh-readonly-queue/"))
+      return mergeGroupBase(top);
     const read = eventPayload(event);
     if ("error" in read) return read;
     const { path, payload } = read;
     if (!isObject(payload)) return { error: `the event payload at ${path} is not a JSON object` };
     const sha = isObject(payload.inputs) ? payload.inputs["migration-base"] : undefined;
     if (typeof sha === "string" && sha !== "") {
-      return fetched(
+      return held(
         sha,
         `the commit main pointed at before the push this dispatch checks (migration-base, ${sha})`
       );

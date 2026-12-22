@@ -40,9 +40,9 @@ func TestCacheKeysExecutableContents(t *testing.T) {
 				t.Fatalf("initial tool produced %d traces, want one", len(first))
 			}
 			if tool.name == "Quint executable" {
-				writeProgram(t, replaced, fmt.Sprintf("#!/bin/sh\n[ \"$1\" = run ] && exit 29\nexec %q \"$@\"\n", installed.binary))
+				replaceProgram(t, replaced, fmt.Sprintf("#!/bin/sh\n[ \"$1\" = run ] && exit 29\nexec %q \"$@\"\n", installed.binary))
 			} else {
-				writeProgram(t, replaced, "#!/bin/sh\nexit 29\n")
+				replaceProgram(t, replaced, "#!/bin/sh\nexit 29\n")
 			}
 			// A replaced file has a new identity, so the next cached call hashes it again.
 			changed := Quint(t)
@@ -108,11 +108,11 @@ func TestEachExecutableIsHashedOncePerProcess(t *testing.T) {
 // Making a runner reads neither executable; only a cached call's key needs their digests.
 func TestQuintWithoutTheCacheReadsNeitherExecutable(t *testing.T) {
 	// Not parallel: it replaces PATH, QUINT_HOME and the cache setting (t.Setenv below).
-	root, err := repoRoot()
+	_, pins, err := repoRoot()
 	if err != nil {
 		t.Fatal(err)
 	}
-	pinned, evaluator, err := readQuintPins(filepath.Join(root, pinsPath))
+	pinned, evaluator, err := readQuintPins(pins)
 	if err != nil {
 		t.Fatal(err)
 	}

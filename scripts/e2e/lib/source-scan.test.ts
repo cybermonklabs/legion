@@ -11,23 +11,24 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 import { libRowBoundMs, rowWaits } from "./row-waits";
-import { buildShfmtIn, controlPlantMark, type ScanAssumptions, scanSources } from "./source-scan";
+import { controlPlantMark, fetchShfmtIn, type ScanAssumptions, scanSources } from "./source-scan";
 
 rowWaits(libRowBoundMs);
 
 const trees = temporaryDirectories("source-scan");
-// The parser is built in this file's own directory, which its afterAll removes: bun test runs no
-// `exit` handler, so a directory of the scan's own would outlive the run.
+// The parser is fetched into this file's own directory, which its afterAll removes: bun test runs
+// no `exit` handler, so a directory of the scan's own would outlive the run. Under Bazel the shfmt
+// tool names the parser in LEGION_TEST_SHFMT, and nothing is fetched.
 const shfmtHome = temporaryDirectory("source-scan-shfmt");
-beforeAll(() => buildShfmtIn(shfmtHome));
-afterAll(() => buildShfmtIn(undefined));
+beforeAll(() => fetchShfmtIn(shfmtHome));
+afterAll(() => fetchShfmtIn(undefined));
 
 interface Plant {
   readonly path: string;
@@ -888,21 +889,100 @@ describe("known limits, each shown as the scan reads it today", () => {
   });
 });
 
-describe("without the parser the scan refuses", () => {
-  // The scan reads shell through shfmt's syntax tree. Where shfmt cannot be built it must fail
-  // naming the build, not pass over every script as one it read.
-  test("a go that cannot build shfmt fails the scan, naming the build", () => {
+describe("the parser", () => {
+  // The scan reads shell through shfmt's syntax tree: the one LEGION_TEST_SHFMT names (the shfmt
+  // tool of bazel/tools/defs.bzl, under Bazel), else the one it fetches. Where it has none it must
+  // fail naming why, not pass over every script as one it read. Each row runs the scan in a process
+  // of its own over a manifest whose shfmt row pins other bytes than its release serves, through
+  // the CI_TOOLS_GITHUB_BASE seam, so any fetch it makes fails: the fetch refuses them, as it
+  // refuses any it cannot verify.
+  const row = process.arch === "arm64" ? "shfmt-aarch64" : "shfmt";
+  function scanWith(declared: (dir: string) => string | undefined, code: string) {
+    const dir = trees();
+    const asset = join(dir, "release", "mvdan", "sh", "releases", "download", "v3.14.1", "shfmt");
+    mkdirSync(dirname(asset), { recursive: true });
+    writeFileSync(asset, "#!/bin/sh\necho 'bytes the row does not pin'\n", { mode: 0o755 });
+    const url = "https://github.com/mvdan/sh/releases/download/v3.14.1/shfmt";
+    const manifest = join(dir, "ci-tools.yaml");
+    writeFileSync(
+      manifest,
+      `registry: ghcr.io/cybermonklabs/legion/ci
+tools:
+  - name: ${row}
+    version: 3.14.1
+    digest: ${"0".repeat(64)}
+    digest_of: the stand-in
+    primary_source: github-release
+    primary: ${url}
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ""
+    max_time: 5
+    mirror_from: ${url}
+    mirror_member: ""
+`
+    );
+    const scan = JSON.stringify(join(import.meta.dir, "source-scan.ts"));
     const run = spawnSync(
       process.execPath,
-      [
-        "-e",
-        `import { scanSources } from ${JSON.stringify(join(import.meta.dir, "source-scan.ts"))}; scanSources("/", []); console.log("scanned");`,
-      ],
-      { env: { ...process.env, SOURCE_SCAN_GO: "/no/such/go" }, encoding: "utf8" }
+      ["-e", `import { parseShellText, scanSources } from ${scan}; ${code}`],
+      {
+        env: {
+          ...process.env,
+          LEGION_TEST_SHFMT: declared(dir),
+          CI_TOOLS_MANIFEST: manifest,
+          CI_TOOLS_AR_GHCR: undefined,
+          CI_TOOLS_GITHUB_BASE: `file://${join(dir, "release")}`,
+        },
+        encoding: "utf8",
+      }
+    );
+    return { dir, run };
+  }
+
+  test("a fetch that cannot get shfmt fails the scan, naming the fetch", () => {
+    const { run } = scanWith(() => undefined, 'scanSources("/", []); console.log("scanned");');
+    expect(run.status).not.toBe(0);
+    expect(run.stdout).not.toContain("scanned");
+    expect(run.stderr).toContain("fetch-ci-tool.sh shfmt ");
+    expect(run.stderr).toContain("the bytes from github-release are not the pinned ones");
+    expect(run.stderr).toContain(
+      `shfmt 3.14.1, the ${row} row of .github/ci-tools.yaml, could not be fetched`
+    );
+  });
+
+  test("control: the shfmt LEGION_TEST_SHFMT names is the parser the scan runs, and nothing is fetched", () => {
+    const { dir, run } = scanWith((dir) => {
+      const standIn = join(dir, "bin", "shfmt");
+      mkdirSync(dirname(standIn), { recursive: true });
+      writeFileSync(
+        standIn,
+        `#!/bin/sh\nprintf '%s\\n' "$*" >>"$0.calls"\ncat >/dev/null\necho '{"Type":"File","StandIn":true}'\n`,
+        { mode: 0o755 }
+      );
+      return standIn;
+    }, 'scanSources("/", []); console.log(JSON.stringify(parseShellText("declared", "echo hi")));');
+    expect(run.stderr).not.toContain("fetch-ci-tool.sh");
+    expect(run.status).toBe(0);
+    expect(JSON.parse(run.stdout)).toEqual({
+      tree: { Type: "File", StandIn: true },
+      text: "echo hi",
+    });
+    expect(readFileSync(join(dir, "bin", "shfmt.calls"), "utf8")).toBe("--to-json -ln bash\n");
+  });
+
+  test("a LEGION_TEST_SHFMT that names no executable file fails the scan, naming the variable", () => {
+    const { dir, run } = scanWith(
+      (dir) => join(dir, "no-shfmt-here"),
+      'scanSources("/", []); console.log("scanned");'
     );
     expect(run.status).not.toBe(0);
     expect(run.stdout).not.toContain("scanned");
-    expect(run.stderr).toContain("go install mvdan.cc/sh/v3/cmd/shfmt@v3.14.1");
+    expect(run.stderr).toContain(
+      `LEGION_TEST_SHFMT names ${join(dir, "no-shfmt-here")}, which is no executable file`
+    );
+    expect(run.stderr).not.toContain("fetch-ci-tool.sh");
   });
 });
 

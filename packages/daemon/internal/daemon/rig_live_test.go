@@ -62,7 +62,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -118,6 +119,14 @@ type rigOptions struct {
 	// stand-in unless the proof points it there before it boots (cfg.DispatchURL,
 	// cfg.DispatchTokenFile).
 	dispatch bool
+	// listenerBinary replaces the pinned listener when the proof tests this checkout's listener.
+	listenerBinary string
+	// listenerEnv configures the listener process for the proof.
+	listenerEnv []string
+	// dispatchTokenFile names Dispatch's identity for calls to this run's listener.
+	dispatchTokenFile string
+	// listenerPublishDeny adds a NATS fault for a proof of a refused listener write.
+	listenerPublishDeny []string
 	// supervising, where set, is handed the supervisor each boot builds and the function that
 	// applies one fact with the workflow's own handlers, once that boot has built both and before
 	// it restores any claim (overrides.supervising): a proof posts an event to a claim's machine
@@ -127,6 +136,15 @@ type rigOptions struct {
 	// headListener builds the listener from this checkout for a proof of an unreleased listener.
 	// The production-pin proofs leave this false.
 	headListener bool
+	// project, where set, is the daemon's project key in place of the random one testConfig
+	// chooses: a proof whose secrets broker the script configures before the driver starts names
+	// the project that broker's exchange entries name.
+	project string
+	// dispatchBinary, where set, is the archived Dispatch the scratch server runs in place of this
+	// checkout's (scratchDispatchOptions.binary), and dispatchEnv settings the server runs with
+	// after the rig's own (scratchDispatchOptions.env), such as a secrets broker of the proof's own.
+	dispatchBinary string
+	dispatchEnv    []string
 }
 
 // rig is one run of the rig.
@@ -145,6 +163,8 @@ type rig struct {
 	front                      *rigFront
 	scratch                    *scratchDispatch
 	standin                    *paneStandin
+	// githubAPI is an optional GitHub server for proofs that complete a phase.
+	githubAPI string
 	// choice is the model the run takes (rigModelFor), and model the selector every pane's turns
 	// go to.
 	choice   rigModel
@@ -162,6 +182,19 @@ type rig struct {
 	// root is the top-level test, whose life the daemon's is: a daemon a step restarts must outlive
 	// that step, which r.t is while it runs.
 	root *testing.T
+	// afterPanes are the cleanups a proof gave cleanupAfterPanes.
+	afterPanes []func()
+}
+
+// cleanupAfterPanes registers cleanup to run once the runtime's cleanup has stopped every pane,
+// where a test's own t.Cleanup runs before it, since startRig registers the runtime's first. A
+// server the panes reach, such as a proof's proxy in front of the daemon, closes there:
+// httptest.Server.Close waits for every request it serves, and a pane's request that nothing
+// answers, held by the proxy or forwarded to the daemon's API socket, which the rig holds after
+// the daemon stopped (apiSocket), ends only when its pane stops. These cleanups run last added,
+// first called, each one even when an earlier one fails or panics.
+func (r *rig) cleanupAfterPanes(cleanup func()) {
+	r.afterPanes = append(r.afterPanes, cleanup)
 }
 
 // startRig builds and starts everything but the daemon: the proof seeds what the daemon holds at
@@ -180,7 +213,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	omp := os.Getenv(liveOmpPathEnv)
 	natsBinary := os.Getenv(rigNATSBinEnv)
 	if natsBinary == "" {
-		t.Fatalf("%s is unset, and scripts/e2e/lib/live-rig.sh names the nats-server it installed there beside %s", rigNATSBinEnv, rigGrantsEnv)
+		t.Fatalf("%s is unset, and scripts/e2e/lib/live-rig.sh names the nats-server it built there beside %s", rigNATSBinEnv, rigGrantsEnv)
 	}
 	if _, err := exec.LookPath(natsBinary); err != nil {
 		t.Fatalf("%s names %s, which is no executable: %v", rigNATSBinEnv, natsBinary, err)
@@ -190,11 +223,12 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		t.Fatalf("%s is %q: it takes %q, which leaves the listener out, or the empty value, which runs every part", rigLeaveOutEnv, leaveOut, rigLeaveOutListener)
 	}
 	grants := readRigGrants(t, os.Getenv(rigGrantsEnv))
-	listenerBinary, listenerRevision := "", testenvoy.PinnedRevision
+	grants.Listener.Publish.Deny = append(grants.Listener.Publish.Deny, opts.listenerPublishDeny...)
+	listenerBinary, listenerRevision := opts.listenerBinary, ""
 	if opts.headListener {
 		listenerBinary, listenerRevision = rigHeadListener(t)
-	} else {
-		listenerBinary = testenvoy.PinnedBinary(t)
+	} else if listenerBinary == "" {
+		listenerBinary, listenerRevision = testenvoy.PinnedBinary(t), testenvoy.PinnedRevision
 	}
 	r := &rig{opts: opts, built: &built{}, root: t}
 	r.evidence = t.TempDir()
@@ -206,6 +240,11 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 
 	r.nats = startRigNATS(t, natsBinary, grants, r.evidence)
 	cfg := workflowConfig(t, r.nats.url)
+	if opts.project != "" {
+		settings := cfg.Projects[cfg.Project]
+		delete(cfg.Projects, cfg.Project)
+		cfg.Project, cfg.Projects[opts.project] = opts.project, settings
+	}
 	r.liveAgentProof = liveAgentProof{liveProof: liveProof{
 		t: t, cfg: cfg, board: newLiveDispatch(t, cfg.Project), records: record.NewStore(), js: r.nats.js,
 	}, omp: omp}
@@ -216,7 +255,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		// the kernel and never answered, so each call a pane or the daemon makes through the front
 		// runs out its own deadline and reads as a listener it cannot reach. A refused dial would
 		// instead be answered by the front itself, with a 502, which is an answer.
-		held, err := testnats.ListenLoopback()
+		held, err := testport.ListenLoopback()
 		if err != nil {
 			t.Fatalf("hold a socket for the left-out listener: %v", err)
 		}
@@ -226,8 +265,13 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		r.cfg.EnvoyTokenFile = filepath.Join(t.TempDir(), "envoy-token")
 		writeProofFile(t, r.cfg.EnvoyTokenFile, r.listenerToken)
 	} else {
+		if opts.headListener || opts.listenerBinary != "" {
+			// A listener of this checkout creates none of the buckets it copies.
+			r.nats.provisionCopiedBuckets()
+		}
 		r.listener = testenvoy.Start(t, listenerBinary, r.nats.url, testenvoy.Options{
 			MachineID: grants.Machine, NATSSeedFile: r.nats.listenerSeedFile, SessionAge: rigSessionAge,
+			Env: opts.listenerEnv,
 		})
 		r.listenerURL, r.listenerToken = r.listener.BaseURL(), r.listener.Token()
 		r.cfg.EnvoyTokenFile = r.listener.TokenFile(t)
@@ -240,7 +284,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if r.st, err = store.Open(ctx, r.cfg.PostgresDSN); err != nil {
+	if r.st, err = testpg.OpenStore(ctx, r.cfg.PostgresDSN); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(r.st.Close)
@@ -251,7 +295,15 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	if opts.dispatch {
 		// The driver runs from a temporary directory, so the checkout is named rather than found
 		// from the working directory.
-		r.scratch = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: r.nats.dispatchURL, root: root})
+		// Scratch Dispatch publishes its outbox as Dispatch's own NATS user (dispatchURL) in every
+		// proof: a comment's mention kept for a role's first holder waits behind the issue's
+		// earlier events until the outbox has published them (mentionCopyHolder in
+		// internal/dispatch/api), so an outbox that cannot publish would hold it for good.
+		var env []string
+		if opts.dispatchTokenFile != "" {
+			env = []string{"ENVOY_URL=" + r.front.url, "ENVOY_ACCOUNT_TOKEN_FILE=" + opts.dispatchTokenFile}
+		}
+		r.scratch = startScratchDispatchOn(t, scratchDispatchOptions{root: root, natsURL: r.nats.dispatchURL, binary: opts.dispatchBinary, env: append(env, opts.dispatchEnv...)})
 	}
 
 	work := t.TempDir()
@@ -272,6 +324,13 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	writeRoleOverlay(t, overlay, r.model)
 
 	r.relay = newRigRelay(t)
+	// Registered before the runtime, so its cleanup has stopped every pane when this runs
+	// (cleanupAfterPanes). Each deferred call runs even when one before it panics or ends the test.
+	t.Cleanup(func() {
+		for _, cleanup := range r.afterPanes {
+			defer cleanup()
+		}
+	})
 	local := newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, r.home, r.profile)
 	local.daemonURL, local.envoyURL, local.natsURLs = r.cfg.DaemonURL, r.front.url, r.cfg.NatsURLs
 	if r.scratch != nil {
@@ -300,6 +359,8 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		health := r.listenerHealth()
 		if opts.headListener {
 			r.note("the listener built from checkout revision %s at %s: %v, session_max_age %v", listenerRevision, r.listenerURL, health["status"], health["session_max_age"])
+		} else if opts.listenerBinary != "" {
+			r.note("the listener supplied by the proof at %s: %v, session_max_age %v", r.listenerURL, health["status"], health["session_max_age"])
 		} else {
 			r.note("the listener: %s (%s) at %s: %v, session_max_age %v, its NATS user holding core.ListenerHostPermissions(%s) of %s (%s)",
 				testenvoy.PinnedRelease, testenvoy.PinnedRevision, r.listenerURL, health["status"], health["session_max_age"],
@@ -317,7 +378,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 // base URL or no key.
 func (r *rig) modelInputs(t *testing.T) rigModelInputs {
 	t.Helper()
-	choice, err := rigModelFor(r.opts.model, os.Getenv(rigModelEnv))
+	choice, err := rigModelFor(r.opts.model)
 	if err != nil {
 		t.Fatalf("the panes' model: %v; %s, through scripts/e2e/lib/live-rig.sh, names it", err, r.opts.script)
 	}
@@ -444,11 +505,11 @@ func (r *rig) seed(seeds ...rigSeed) {
 	}
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, s := range seeds {
-			if err := r.records.PutIssue(ctx, tx, record.Issue{
+			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 				Key: s.issue, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: s.issue,
 				Project: r.cfg.Project, Title: "the rig's issue " + s.issue, Phase: s.phase, Generation: 1, Status: "in_progress",
 				DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true,
-			}); err != nil {
+			}, s.phase); err != nil {
 				return err
 			}
 		}
@@ -549,9 +610,9 @@ func (r *rig) restartDaemon() (stopped, serving time.Time) {
 func (r *rig) overrides() overrides {
 	o := r.rt.daemonOverrides(r.rt)
 	build := o.runtime
-	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source,
+	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
-		rt, err := build(ctx, listener, address, apps, repository, st, cached)
+		rt, err := build(ctx, listener, address, apps, roleApps, repository, st, cached)
 		if err != nil {
 			return nil, err
 		}
@@ -564,6 +625,7 @@ func (r *rig) overrides() overrides {
 	}
 	o.listen = heldSocketListen(r.apiSocket, r.cfg.Port)
 	o.workflowTokens = &workflowTokenRecorder{}
+	o.githubAPI = r.githubAPI
 	o.supervising = r.opts.supervising
 	return o
 }
@@ -690,8 +752,8 @@ func (r *rig) noticesFor(session, kind string) []rigNotice {
 	return notices
 }
 
-// heldClaim is token as the operator's claim listing shows it now, and false while the daemon holds
-// no claim of it: the controller's claim is the daemon's own, made at its keeper's first launch.
+// heldClaim finds token in the operator's inventory, which omits retired claims from closed trees.
+// Use r.d.claim to read one of those claims by token.
 func (r *rig) heldClaim(token claim.Token) (api.OperatorClaim, bool) {
 	for _, held := range r.d.claims() {
 		if held.Token == token {

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/signals"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -92,21 +93,22 @@ type Admission struct {
 	// the count the last committed pass that ran past the pause saw (promoteHolds).
 	catchUpReleases, catchUpPassed uint64
 
-	// owed counts the passes the pass rule owes (Apply's endFact, ReleaseCatchUp), and paid is
-	// the largest owed count a committed pass read when it began (passed): a pass is owed while
-	// owed is above paid, and intake.OwedPass runs it (applyOwedPass). owedByWrite is the owed
-	// count the last owe of a fact that wrote a record admission reads raised (owe): while it is
-	// above paid, that owe stands unpaid, and the pass that pays it judges the block even where
-	// the project's pause stops it (beginPass, Apply's block rule). lastPass is the committed pass
-	// that began last, or the bound of one whose commit's outcome the store could not say
-	// (bounded): the owed pass's rest runs from its end, and its start is what the owed pass
-	// compares with the start of the pass the timer rested from (applyOwedPass, intake.OwedPass's
-	// Since). unsettled is the last pass whose commit's outcome the store could not say
-	// (unsettle), the zero report for none: its report waits for the store, and the
-	// owed pass rests from it until its report, a pass that began after it, or the owed pass that
-	// bounds its end settles it (passed, bounded). owedTimer is the daemon's timer for the owed
-	// pass (UseOwedPassTimer), told of each change; nil, which a test that registers none leaves,
-	// is told nothing.
+	// owed counts the passes the pass rule owes (Apply's endFact, ReleaseCatchUp,
+	// TreeCleanupConfirmed), and paid is the largest owed count a committed pass read when it
+	// began (passed): a pass is owed while owed is above paid, and intake.OwedPass runs it
+	// (applyOwedPass). owedByWrite is the owed count the last owe of a fact that wrote a record
+	// admission reads, or of a tree cleanup's confirmation, which writes the tree's lifecycle,
+	// raised (owe): while it is above paid, that owe stands unpaid, and the pass that pays it
+	// judges the block even where the project's pause stops it (beginPass, Apply's block rule).
+	// lastPass is the committed pass that began last, or the bound of one whose commit's outcome
+	// the store could not say (bounded): the owed pass's rest runs from its end, and its start is
+	// what the owed pass compares with the start of the pass the timer rested from (applyOwedPass,
+	// intake.OwedPass's Since). unsettled is the last pass whose commit's outcome the store could
+	// not say (unsettle), the zero report for none: its report waits for the store, and the owed
+	// pass rests from it until its report, a pass that began after it, or the owed pass that bounds
+	// its end settles it (passed, bounded). owedTimer is the daemon's timer for the owed pass
+	// (UseOwedPassTimer), told of each change; nil, which a test that registers none leaves, is
+	// told nothing.
 	owed, paid  uint64
 	owedByWrite uint64
 	lastPass    PassReport
@@ -376,18 +378,20 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // that pass and runs none (oweWritten): its commit raises the owed count (endFact), and
 // intake.OwedPass, which the daemon's timer applies once a pass is owed and the rest since the
 // last pass has passed, runs the pass, the block judged with it as the block rule below has it
-// (applyOwedPass). A catch-up release owes its pass by itself (ReleaseCatchUp). A task confirmation
-// owes a pass because the supervisor wrote its confirmation outside the fact (applyFact).
+// (applyOwedPass). A catch-up release owes its pass by itself (ReleaseCatchUp), and so does a tree
+// cleanup's confirmation, which commits outside any fact (TreeCleanupConfirmed). A task
+// confirmation owes a pass because the supervisor wrote its confirmation outside the fact
+// (applyFact).
 // These facts run the pass in their own transaction whatever they wrote: the Dispatch consumer's position, whether
 // or not it releases a hold (release), the controller tick, a signal's deadline, a change of the
 // P0 bound and the facts passFact names. These run it in their own transaction where they wrote a
-// record (promoteWritten): a hand-over, and a Dispatch issue fact whose observation sets, changes or
-// removes its issue's parent, re-reads a root's Dispatch chain, or first records a child under a
-// live tree (applyFact). That pass adopts queued roots into a live tree (adoptQueuedRoots), and a
-// later event can move the parent back before an owed pass would run. Every committed pass,
-// timed, synchronous or listing, pays the owed count it read when it began (beginPass, passed),
-// so a pass owed before it began is not owed after it. Any other fact that wrote nothing runs
-// none and owes none.
+// record (promoteWritten): a hand-over, a merge read's answer, and a Dispatch issue fact whose
+// observation sets, changes or removes its issue's parent, re-reads a root's Dispatch chain, or
+// first records a child under a live tree (applyFact). That pass adopts queued roots into a live
+// tree (adoptQueuedRoots), and a later event can move the parent back before an owed pass would
+// run. Every committed pass, timed, synchronous or listing, pays the owed count it read when it
+// began (beginPass, passed), so a pass owed before it began is not owed after it. Any other fact
+// that wrote nothing runs none and owes none.
 //
 // The block rule, which endPass and queueAdmissionBlock refer to. A fact judges the admission
 // block where it took a pass's read or a judgement of the line (last, which every pass that runs
@@ -398,7 +402,7 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // where it exists to judge the block whatever it wrote: the controller tick and the linger
 // deadline. A fact that wrote such a record and ran no pass owes the judgement with the pass (the
 // pass that pays the owe judges it, whether or not the pause stops that pass), so it reads nothing
-// of the project (finalJudgement) under the lock every fact takes (intake.SerializeFacts). Any
+// of the project (finalJudgement) under the barrier every fact holds exclusive (treelock). Any
 // other fact took neither and wrote no record the block reads, so judging it would cost that read
 // for a block no write of its own moved. So neither an owed pass that runs no pass nor a pass the
 // pause stops that pays only the owes of facts that wrote nothing judges the block.
@@ -483,20 +487,20 @@ func (a *operation) endPass(ctx context.Context, tx pgx.Tx, released []string, t
 		}
 	}
 	// A pass's own promotions change the slot holders, and often the line, after the judgement
-	// they were made from, so the decision that judgement read no longer covers them. No later
-	// fact is sure to run a pass that asks for the next read: a fact that ran a pass owes none for
-	// its own writes, and a fact that writes no record owes none at all (the pass rule, Apply). So
-	// the pass asks here, where it admitted an issue and the judgement a reader above took finds
-	// the decision not current. The ask comes after the readers, so it lists the line and the
-	// holders they read. It writes no rank state: the block was taken from this judgement, and a
-	// rank write after it would change what a judgement reads (putRankState). It takes no
-	// judgement of its own either: with the state events on, the block's reader took one after
-	// every pass that admitted, and with them off the pass asks only where a wake took one. The
-	// ask's serial is above that of every ask the pass made before it, and above the one a rank
-	// read's answer reserved (applyRankRead), so it is the ask that stands once the fact commits
-	// (askRank). A pass the project's pause stops admits nothing, so it asks nothing here either
-	// (promoteHolds).
-	if run := a.fact.pass; run != nil && run.admitted > 0 && judged != nil && !judged.judgedFacts.RankCurrent {
+	// they were made from, so the decision that judgement read no longer covers them for the slots
+	// reading (record.LineFacts.RankRefresh). No later fact is sure to run a pass that asks for the
+	// next read: a fact that ran a pass owes none for its own writes, and a fact that writes no
+	// record owes none at all (the pass rule, Apply). So the pass asks here, where it admitted an
+	// issue and the judgement a reader above took finds the decision not current or due a refresh.
+	// The ask comes after the readers, so it lists the line and the holders they read. It writes no
+	// rank state: the block was taken from this judgement, and a rank write after it would change
+	// what a judgement reads (putRankState). It takes no judgement of its own either: with the
+	// state events on, the block's reader took one after every pass that admitted, and with them
+	// off the pass asks only where a wake took one. The ask's serial is above that of every ask the
+	// pass made before it, and above the one a rank read's answer reserved (applyRankRead), so it is
+	// the ask that stands once the fact commits (askRank). A pass the project's pause stops admits
+	// nothing, so it asks nothing here either (promoteHolds).
+	if run := a.fact.pass; run != nil && run.admitted > 0 && judged != nil && (!judged.judgedFacts.RankCurrent || judged.judgedFacts.RankRefresh) {
 		a.askRank(ctx, rankAskOf(a.project, judged))
 	}
 	return nil
@@ -544,11 +548,11 @@ func (a *Admission) queueAdmissionBlock(ctx context.Context, tx pgx.Tx, final fu
 	return nil
 }
 
-// afterCommit runs fn once ctx's transaction commits (store.OnCommit), and at once for a pass
+// afterCommit runs fn once ctx's transaction commits (pg.OnCommit), and at once for a pass
 // outside a commit scope: a test's, which has no commit to wait for.
 func afterCommit(ctx context.Context, fn func()) {
-	if store.CommitScoped(ctx) {
-		store.OnCommit(ctx, fn)
+	if pg.CommitScoped(ctx) {
+		pg.OnCommit(ctx, fn)
 	} else {
 		fn()
 	}
@@ -573,10 +577,10 @@ func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*pass
 	// one line that names the failure and gives its error.
 	if read.slots == nil {
 		unread := read.unread
-		store.OnCommit(ctx, func() { a.log.Warn("admission: slots reading failed", "error", unread) })
+		pg.OnCommit(ctx, func() { a.log.Warn("admission: slots reading failed", "error", unread) })
 	} else {
 		reading := *read.slots
-		store.OnCommit(ctx, func() { a.log.Info("admission: slots reading", "slots", reading) })
+		pg.OnCommit(ctx, func() { a.log.Info("admission: slots reading", "slots", reading) })
 	}
 	_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TickNotice, Held: read.held,
 		Blocked: read.blocked, Silent: read.silent, Slots: read.slots}, a.project, a.now())
@@ -586,16 +590,34 @@ func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*pass
 // OpenFact and SettleFact are the engine's (intake.Settler): admission writes issues through it —
 // a re-admission's new generation, a promotion's starts — so the runs those writes end are settled
 // whichever of the two a fact applies through, once. Every admission holds an engine (New).
+// OpenFact also opens the pass the fact owes this admission (factDebt), afresh for each fact,
+// whatever debt ctx carries: a fact joined inside another, and each fact kept for a pull request
+// and replayed from the ctx of the fact that recorded it, owes its own.
 func (a *Admission) OpenFact(ctx context.Context) context.Context {
-	return a.engine.OpenFact(ctx)
+	return context.WithValue(a.engine.OpenFact(ctx), factDebtKey{a}, &factDebt{})
 }
 
-// SettleFact also restores a slot the workflow owes after settling, before its start is claimable.
-// Like promoteHolds, it grants no slot while the project is paused.
+// SettleFact also restores a slot the workflow owes after settling, before its start is claimable,
+// then adds the pass a start the settle wrote waits for to the fact's debt (oweSettledStarts), and
+// last registers that debt's one owe (settleDebt).
 func (a *Admission) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	if err := a.engine.SettleFact(ctx, tx); err != nil {
 		return err
 	}
+	if err := a.restoreSettledSlots(ctx, tx); err != nil {
+		return err
+	}
+	if err := a.oweSettledStarts(ctx, tx); err != nil {
+		return err
+	}
+	a.settleDebt(ctx, tx)
+	return nil
+}
+
+// restoreSettledSlots restores each slot the workflow owes after its settle (restoreOwedSlots), where
+// the fact may owe one (workflow.SlotOwedInFact). Like promoteHolds, it grants no slot while the
+// project is paused.
+func (a *Admission) restoreSettledSlots(ctx context.Context, tx pgx.Tx) error {
 	if !workflow.SlotOwedInFact(ctx) {
 		return nil
 	}
@@ -611,6 +633,35 @@ func (a *Admission) SettleFact(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	a.logPassMoves(ctx, &moves)
+	return nil
+}
+
+// oweSettledStarts adds to the fact's debt (addDebt) the pass a start the workflow's settle wrote
+// waits for, where that start waits for a slot of an issue that holds none once the settle's slots
+// are restored (workflow.SlotStartsAtSettle, restoreSettledSlots): such a start places its issue
+// in the line (record.Waiting, an owed start), and the fact's pass, which ran before the settle,
+// did not see it. Without the owe the issue would wait for whatever pass came next: a parent back
+// from its children, whose start the workflow core owes at the settle of the pass that brought it
+// back, for the next controller tick. The owe is for a record admission reads (owe's wrote), and
+// is the fact's one owe with its apply's (factDebt). A ctx that carries no debt owes nothing here.
+func (a *Admission) oweSettledStarts(ctx context.Context, tx pgx.Tx) error {
+	started := workflow.SlotStartsAtSettle(ctx)
+	if len(started) == 0 {
+		return nil
+	}
+	if _, ok := ctx.Value(factDebtKey{a}).(*factDebt); !ok {
+		return nil
+	}
+	slots, err := a.store.Slots(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, key := range started {
+		if !slices.ContainsFunc(slots, func(slot record.Slot) bool { return slot.Issue == key }) {
+			a.addDebt(ctx, true)
+			return nil
+		}
+	}
 	return nil
 }
 
@@ -664,6 +715,15 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		return returned, nil, err
 	}
 
+	if read, ok := fact.(intake.MergeRead); ok {
+		// The merge read's answer places a root, an orphan and a child of a tree that does not run
+		// (applyMergeRead), after the workflow saved the merge and placed a child of a live tree.
+		if err := a.applyMergeRead(ctx, tx, read); err != nil {
+			return nil, nil, err
+		}
+		_, returned, err := a.promoteWritten(ctx, tx)
+		return returned, nil, err
+	}
 	observation, ok := fact.(intake.DispatchIssue)
 	if !ok {
 		// A signal's deadline (intake.SignalDeadline) is the timer fact whose pass admits below P0
@@ -711,6 +771,14 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		if err := a.applyObservation(ctx, tx, *stored, observation); err != nil {
 			return nil, nil, err
 		}
+		return a.issuePass(ctx, tx, reparents)
+	}
+	// An unrecorded issue's event at or below the newest issue fact of it the daemon applied
+	// (intake.DispatchIssue.OutdatedBy) shows the issue as Dispatch held it before that fact, so
+	// nothing below runs for it, as nothing of a recorded issue's record moves for its older event
+	// (applyObservation): it records no root, queues no handover, wakes nobody and refreshes no held
+	// summary. Its pass follows the pass rule as any observation's does.
+	if observation.OutdatedBy != 0 {
 		return a.issuePass(ctx, tx, reparents)
 	}
 	handed := observation.HandedOver
@@ -844,9 +912,9 @@ func (a *operation) oweWritten(ctx context.Context) {
 }
 
 // promoteWritten is the pass of a fact the pass rule (Apply) keeps in its own transaction where it
-// wrote a record admission reads (record.RecordsWritten): a hand-over, and a Dispatch issue fact
-// that changes its issue's parent (issuePass). Where it wrote none, the pass a catch-up release
-// owes is owed rather than run (oweWritten), as every other fact owes it.
+// wrote a record admission reads (record.RecordsWritten): a hand-over, a merge read's answer, and a
+// Dispatch issue fact that changes its issue's parent (issuePass). Where it wrote none, the pass a
+// catch-up release owes is owed rather than run (oweWritten), as every other fact owes it.
 func (a *operation) promoteWritten(ctx context.Context, tx pgx.Tx) (int, []string, error) {
 	if !record.RecordsWritten(ctx) {
 		a.oweWritten(ctx)
@@ -872,7 +940,7 @@ func (a *Admission) passCatchUpReleases(ctx context.Context) {
 	a.mu.Lock()
 	seen := a.catchUpReleases
 	a.mu.Unlock()
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		a.catchUpPassed = max(a.catchUpPassed, seen)
@@ -951,7 +1019,8 @@ const todoWakeDelay = 30 * time.Second
 // counting a slot a waiting issue will take as taken. The cap counts the issues the daemon has
 // started, so the line it counts against is a line of issues, children included. A candidate
 // promotion passes over because it waits on an unfinished Dispatch issue (blockers.LineWaitsOn)
-// will take none, and neither will one that already holds a row or whose phase keeps none
+// or on its worker's declared wait (record.LineEntry.WaitingOn) will take none, and neither will
+// one that already holds a row or whose phase keeps none
 // (slotFor), so none of them hides free capacity from the project: the controller hears of the
 // slot and may hand Legion work that can actually run. A candidate already holding a row is no
 // taker: the line carries holders (the kinds record.LineEntry.Holds names), and counting such a
@@ -981,7 +1050,8 @@ func (a *Admission) slotFree(judged *passJudgement) bool {
 	held := record.HoldersOf(issues, own)
 	taking := 0
 	for _, candidate := range judged.line {
-		if len(blockers.LineWaitsOn(judged.rows, candidate)) > 0 || !slotFor(candidate, facts) || rule.StartsOutsideCap(candidate.Issue) {
+		if len(blockers.LineWaitsOn(judged.rows, candidate)) > 0 || candidate.WaitingOn != "" || !slotFor(candidate, facts) ||
+			rule.StartsOutsideCap(candidate.Issue) {
 			continue
 		}
 		taking++
@@ -1008,11 +1078,11 @@ func (a *Admission) slotFree(judged *passJudgement) bool {
 // claim the notice names (record.Notice.Claim, none for the role's own claim). The second is the
 // provider-errors notice: in an outage every claim's turns fail, each claim owes a notice of its
 // own, and the machine tells at exactly the sixth turn in a row, so a notice dropped because
-// another claim's still waited would never be sent. Two claims of one issue, an architect and its
-// worker, or a role's second claim (record.WorkerClaim), are two such claims,
-// which is why the role and the claim are part of the key. The tree-stalled notice is keyed the
-// same way with no role and no claim at all, which keys it by its issue alone: a role and a claim
-// that are empty are terms the pending read leaves out.
+// another claim's still waited would never be sent. Two claims of one issue, an architect and
+// its worker, or a role's second claim (a second agent of the role on its own numbered claim),
+// are two such claims, which is why the role and the claim are part of the key. The tree-stalled
+// notice is keyed the same way with no role and no claim at all, which keys it by its issue alone:
+// a role and a claim that are empty are terms the pending read leaves out.
 //
 // It answers whether it queued a row. Two of its own rules queue nothing and are no error: no
 // controller is registered, and the controller that registers next reads the project's state at
@@ -1080,7 +1150,7 @@ func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key, obs
 	if err := a.enqueue(ctx, tx, key, record.PersonHandoverStatusWrite("todo", observedStatus), a.now()); err != nil {
 		return err
 	}
-	store.OnCommit(ctx, func() { a.log.Info("admission: queued a person's handover", "issue", key, "source", source) })
+	pg.OnCommit(ctx, func() { a.log.Info("admission: queued a person's handover", "issue", key, "source", source) })
 	return nil
 }
 
@@ -1184,7 +1254,7 @@ func (a *Admission) slotsReading(ctx context.Context, tx pgx.Tx, in blockers.Slo
 	if err != nil {
 		return record.SlotsReading{}, err
 	}
-	if in.Claims, err = a.store.HolderClaims(ctx, tx, project); err != nil {
+	if in.Claims, err = a.store.HolderClaims(ctx, tx, project, a.project); err != nil {
 		return record.SlotsReading{}, err
 	}
 	if in.Stranded, err = a.strandedClaims(ctx, tx, project, in.Claims); err != nil {
@@ -1267,47 +1337,16 @@ func (a *Admission) logUnclassified(rows []record.HeldIssue, issues []record.Iss
 	}
 }
 
-// phaseWorker is one candidate of a repair over phase workers: the issue, standing at the phase
-// its step runs as (workflow.IssueAtStep), the root of its tree as the live records hold it, the
-// role of the step, the claim of the agent that works that step, the scope of the step's task and
-// the step's row (workflow.OpenStepWorkers). The entry repair holds a root's own architect in the
-// same shape (rootArchitectOf), with no scope, and with the architect's row now as its row
-// (readSlotHolders).
+// phaseWorker is a repair candidate whose worker and entry come from one stored open run.
 type phaseWorker struct {
 	issue record.Issue
 	root  record.Issue
 	role  claim.Role
 	token claim.Token
-	scope workflow.TaskScope
-	row   record.PhaseRow
+	run   record.Run
+	step  record.RunningStep
 }
 
-// phaseWorkerRoot is the root of issue's tree where issue is a candidate of a repair over phase
-// workers, and whether it is one: it has steps that take work (workflow.OpenStepsOf, which reads
-// the running steps with the issue, so at step the role the plan gives a step), the record shows
-// its work under way, and its tree does not linger. byKey is the project's live records by key,
-// which the tree roots are read from and which the slot repair walks its slots and its issues in
-// accepting, retro or merging through.
-//
-// Its two callers are the repairs over phase workers: the tick's silent list (silentWorkers,
-// through phaseWorkers) and the selection of the roles behind the entry their phases row names
-// (owedEntryRoles, which resumeSlottedWorkers sends). They select their candidates the same way,
-// and name each candidate's workers the same way (phaseWorkersOf), so that the two read one claim
-// alike, and each judges what it selected in a loop of its own, which is where the two differ. A
-// silent claim behind its entry is the one both can name: admission sends it that entry's work
-// (workflow.SendOwedEntry) and so does the silence handler (workflow's repairSilence), and
-// whichever writes first leaves a queued start carrying that entry, which the other's rule reads
-// and passes over (workflow.OwedEntry, and the queued start unpromptedPhaseWorker refuses).
-//
-// A candidate with no work where it stands is passed over, because both repairs are about a
-// worker that is owed a turn, and that candidate has none to start. The gate is unreachable on
-// this release: the step skip above it passes over every issue with no step that takes work —
-// the architect's admitted and accepting, held, awaiting_person, awaiting_children, verifying and
-// done — and merging, the one holder record.AtWork used to answer false for, is a worker's phase
-// now, since its merger makes the merge itself. It is kept so that a phase added later with a
-// worker role of its own, in a state record.AtWork answers false for, is sent nothing by either
-// repair, and so record.AtWork stays the one statement of what work is rather than a second list of
-// phases here.
 func phaseWorkerRoot(issue record.Issue, byKey map[string]record.Issue, facts record.LineFacts) (record.Issue, bool) {
 	if len(workflow.OpenStepsOf(issue)) == 0 || !record.AtWork(issue, facts.Gates[issue.Tree]) {
 		return record.Issue{}, false
@@ -1319,86 +1358,83 @@ func phaseWorkerRoot(issue record.Issue, byKey map[string]record.Issue, facts re
 	return root, true
 }
 
-// phaseWorkersOf is issue, a candidate phaseWorkerRoot selected under root, as candidates of a
-// repair over phase workers: one for each of its steps that take work, with the claim of the
-// worker on that step, the scope of its task and its row (workflow.OpenStepWorkers), over rows and
-// stored, the issue's phases rows and the plan of its run, which each caller reads for every
-// candidate in one statement (record.Store.PhasesOf, PlansOf). A claim that works two of the issue's
-// steps is one candidate, and each candidate's issue stands at the phase its step runs as
-// (workflow.IssueAtStep). An issue whose workers cannot be named — a key that yields no claim
-// token, or a plan that holds no task a running step names — has no run to read, so it is logged
-// with the error and passed over rather than failing the whole fact, as the wait reconcile passes
-// over such a root (workflow's ReconcileAwaiting).
-func (a *Admission) phaseWorkersOf(issue, root record.Issue, rows []record.PhaseRow, stored *record.StoredPlan) []phaseWorker {
-	workers, err := workflow.OpenStepWorkers(issue, stored, rows)
-	if err != nil {
-		a.log.Warn("admission passes over an issue whose steps' workers cannot be named", "issue", issue.Key, "error", err)
-		return nil
+func (a *Admission) phaseWorkersOf(project string, issue, root record.Issue, runs []record.Run) []phaseWorker {
+	var workers []phaseWorker
+	for _, step := range workflow.OpenStepsOf(issue) {
+		run, found := record.RunOfStep(runs, issue.Key, step)
+		if !found {
+			continue
+		}
+		token, ours := run.ClaimOf(project)
+		if !ours || slices.ContainsFunc(workers, func(worker phaseWorker) bool { return worker.token == token }) {
+			continue
+		}
+		step.Role = run.Role
+		if at, ok := run.Phase(); ok {
+			step.Phase = at
+		}
+		workers = append(workers, phaseWorker{issue: issue, root: root, role: run.Role, token: token, run: run, step: step})
 	}
-	candidates := make([]phaseWorker, 0, len(workers))
-	for _, worker := range workers {
-		candidates = append(candidates, phaseWorker{issue: workflow.IssueAtStep(issue, worker.Step), root: root, role: worker.Step.Role,
-			token: worker.Token, scope: worker.Scope, row: worker.Row})
-	}
-	return candidates
+	return workers
 }
 
-// stepReading is the phases rows and the plan of each candidate of a repair over phase workers,
-// read for all of them in one statement each (record.Store.PhasesOf, PlansOf), never a read per
-// candidate: the tick runs over the whole project, and the slot repair on every pass.
+// stepReading batches promotion's task, report and open-run reads across all its members.
 type stepReading struct {
 	rows  map[string][]record.PhaseRow
 	plans map[string]*record.StoredPlan
+	runs  []record.Run
 }
 
-// readSteps reads the phases rows of issues and the plans of those of them that stand at an open
-// step (workflow.OpenStepsOf), the only ones whose workers a plan names (stepReading). No issue
-// reads no rows, and no issue at an open step reads no plan, since neither read is made then.
 func (a *Admission) readSteps(ctx context.Context, tx pgx.Tx, issues []record.Issue) (stepReading, error) {
 	keys := make([]string, 0, len(issues))
-	var stepped []string
 	for _, issue := range issues {
 		keys = append(keys, issue.Key)
-		if len(workflow.OpenStepsOf(issue)) > 0 {
-			stepped = append(stepped, issue.Key)
-		}
 	}
 	rows, err := a.store.PhasesOf(ctx, tx, keys)
 	if err != nil {
-		return stepReading{}, fmt.Errorf("read the phases rows of %d candidates of a repair over phase workers: %w", len(keys), err)
+		return stepReading{}, err
 	}
-	plans, err := a.store.PlansOf(ctx, tx, stepped)
+	plans, err := a.store.PlansOf(ctx, tx, keys)
 	if err != nil {
-		return stepReading{}, fmt.Errorf("read the plans of %d candidates of a repair over phase workers: %w", len(stepped), err)
+		return stepReading{}, err
 	}
-	return stepReading{rows: rows, plans: plans}, nil
+	runs, err := a.store.OpenRuns(ctx, tx, keys)
+	if err != nil {
+		return stepReading{}, err
+	}
+	return stepReading{rows: rows, plans: plans, runs: runs}, nil
 }
 
-// phaseWorkers is, of candidates, every one phaseWorkerRoot selects, as phaseWorkersOf names them,
-// with each worker's run: the candidates of the tick's silent list (silentWorkers). The phases rows
-// and the plans the workers are named from are read over the selected candidates in one statement
-// each (readSteps), and the runs one batched record.RoleRuns call, never a call per candidate,
-// because a tick runs over the whole project.
+func stepRow(rows []record.PhaseRow, step record.RunningStep) record.PhaseRow {
+	row, _ := record.StepRowOf(rows, step.Role, step.Task, step.Place.Position)
+	return row
+}
+
+// phaseWorkers reads all candidates' open runs and claims in batches.
 func (a *Admission) phaseWorkers(ctx context.Context, tx pgx.Tx, candidates []record.Issue,
 	byKey map[string]record.Issue, facts record.LineFacts,
 ) ([]phaseWorker, map[claim.Token]record.RoleRun, error) {
+	project, err := claim.ProjectToken(a.project)
+	if err != nil {
+		return nil, nil, err
+	}
 	type selected struct{ issue, root record.Issue }
 	var chosen []selected
-	var issues []record.Issue
+	var issues []string
 	for _, issue := range candidates {
 		if root, ok := phaseWorkerRoot(issue, byKey, facts); ok {
 			chosen = append(chosen, selected{issue: issue, root: root})
-			issues = append(issues, issue)
+			issues = append(issues, issue.Key)
 		}
 	}
-	steps, err := a.readSteps(ctx, tx, issues)
+	open, err := a.store.OpenRuns(ctx, tx, issues)
 	if err != nil {
 		return nil, nil, err
 	}
 	var workers []phaseWorker
 	var keys []record.RoleRunKey
 	for _, c := range chosen {
-		for _, worker := range a.phaseWorkersOf(c.issue, c.root, steps.rows[c.issue.Key], steps.plans[c.issue.Key]) {
+		for _, worker := range a.phaseWorkersOf(project, c.issue, c.root, open) {
 			workers = append(workers, worker)
 			keys = append(keys, record.RunKey(worker.token, c.issue, worker.role))
 		}
@@ -1432,11 +1468,12 @@ func (a *Admission) rootArchitectOf(project string, issue record.Issue) (phaseWo
 // the tick notice carries it: its process is up and between turns, it holds no task, and either
 // its agent's last recorded step is older than the bound this deployment gives a phase worker
 // (UseWorkerSilence, config.Config.WorkerSilence; workflow.SilentPhaseWorker) or its own
-// session's report of background work has stood past the longer bound
-// (config.Config.WorkerBackground; workflow.BackgroundStalledWorker). The daemon prompts the
-// second kind never, and the list marks it with the moment of that report
-// (record.SilentIssue.BackgroundSince). workflow.PhaseWorkerOwedTurn answers the half of both
-// only the store can answer.
+// session has reported background work running for longer than the longer bound, in a stretch of
+// reports that have each said it runs (config.Config.WorkerBackground;
+// workflow.BackgroundStalledWorker). The daemon prompts the second kind never, and the list marks
+// it with the moment that stretch began (record.SilentIssue.BackgroundSince,
+// record.RoleClaim.ActivityBackgroundSince). workflow.PhaseWorkerOwedTurn answers the half of
+// both only the store can answer.
 //
 // The silence handlers read the same rules over the same record, so the list names the workers
 // the `worker-silent` and `worker-background-stalled` notices to the architects name, with two
@@ -1484,22 +1521,32 @@ func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []recor
 	}
 	now := a.now()
 	var silent []record.SilentIssue
+	// The phases rows of an issue are read once, for the first of its workers a rule names, and
+	// kept for its other workers: nothing in this loop writes them.
+	rowsOf := map[string][]record.PhaseRow{}
 	for _, held := range workers {
 		run := runs[held.token]
 		gate := facts.Gates[held.issue.Tree]
 		// The two rules never both hold: SilentPhaseWorker refuses the claim whose report
 		// names background work, and BackgroundStalledWorker is about that claim alone.
-		stepped := workflow.SilentPhaseWorker(held.issue, held.root, gate, held.role, run, a.workerSilence, now)
-		background := !stepped && workflow.BackgroundStalledWorker(held.issue, held.root, gate, held.role, run, a.workerBackground, now)
+		stepped := workflow.SilentPhaseWorker(held.issue, held.root, gate, held.role, held.step.Phase, run, a.workerSilence, now)
+		background := !stepped && workflow.BackgroundStalledWorker(held.issue, held.root, gate, held.role, held.step.Phase, run, a.workerBackground, now)
 		if !stepped && !background {
 			continue
 		}
 		// A worker owed no turn is left out, as the silence handlers leave it (workflow's
 		// phaseWorkerRecord): a merged root's merger, or a role whose completion of this phase
-		// entry was accepted on its step's row. The rules read no store, so the pull request that
-		// says so is read here, and only for a worker a rule has already named, never for every
-		// issue of the project.
-		owed, err := workflow.PhaseWorkerOwedTurn(ctx, a.store, a.engine.RepositoryRenames(), tx, held.issue, held.row)
+		// entry was accepted on its step's row. The rules read no store, so the pull request and
+		// the step's row (stepRow) that say so are read here, and only for a worker a rule has
+		// already named, never for every issue of the project.
+		rows, read := rowsOf[held.issue.Key]
+		if !read {
+			if rows, err = a.store.Phases(ctx, tx, held.issue.Key); err != nil {
+				return nil, err
+			}
+			rowsOf[held.issue.Key] = rows
+		}
+		owed, err := workflow.PhaseWorkerOwedTurn(ctx, a.store, a.engine.RepositoryRenames(), tx, held.issue, held.step.Phase, stepRow(rows, held.step))
 		if err != nil {
 			return nil, err
 		}
@@ -1512,7 +1559,7 @@ func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []recor
 		entry := record.SilentIssue{Issue: held.issue.Key, Role: held.role, LastStep: lastStep,
 			Silent: now.Sub(lastStep).Round(time.Minute).String()}
 		if background {
-			entry.BackgroundSince = run.Claim.ActivityAt
+			entry.BackgroundSince = run.Claim.ActivityBackgroundSince
 		}
 		silent = append(silent, entry)
 	}
@@ -1523,16 +1570,17 @@ func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []recor
 // Reconcile applies the Dispatch boot listing and retires the previous boot's rank decision
 // before the first pass. It performs no Dispatch I/O itself.
 //
-// The read is a snapshot with no actor on it: in it, a session's own status write during a restart
-// looks exactly like a human's move. Dispatch says how far each issue's event log has run, so a
-// key the listing shows behind that log (record.Issue.Behind) — recorded or not, whatever its
-// listed status — is held back rather than decided on now: the stream still holds those events
-// (or the outbox that would still publish one), and a stale one can still redeliver after this
-// read, unless the Dispatch consumer's position had already Reached target when the caller
-// measured it. Then nothing more is coming for any of it, ever, so every summary applies now
-// instead of holding a key nothing will later release. target and position are the caller's own
-// single measurement of the stream and the Dispatch consumer, taken once for the whole call, not
-// per issue.
+// The read is a snapshot with no actor on it: in the snapshot alone, a session's own status write
+// during a restart looks exactly like a human's move, though the caller can recover who made the
+// status change a summary shows from its issue's event history (internal/daemon's listedWrite).
+// Dispatch says how far each issue's event log has run, so a key the listing shows behind that
+// log (record.Issue.Behind) — recorded or not, whatever its listed status — is held back rather
+// than decided on now: the stream still holds those events (or the outbox that would still
+// publish one), and a stale one can still redeliver after this read, unless the Dispatch
+// consumer's position had already Reached target when the caller measured it. Then nothing more
+// is coming for any of it, ever, so every summary applies now instead of holding a key nothing
+// will later release. target and position are the caller's own single measurement of the stream
+// and the Dispatch consumer, taken once for the whole call, not per issue.
 //
 // The listing reaches admission outside intake.ApplyFact, so each summary takes the store's own
 // rule here as a fact takes it there (storetext.Strings), before anything compares it with a
@@ -1572,7 +1620,7 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 		rankInputs = []rankInput{bootRankInput}
 	} else {
 		for _, s := range summaries {
-			rankInputs = append(rankInputs, issueRankInput(s.Key, s.Seq, s.Status, s.Blockers))
+			rankInputs = append(rankInputs, issueRankInput(s.Key, s.Seq, s.RankRevision, s.Status, s.Blockers))
 		}
 	}
 	if err := op.observeRank(ctx, tx, rankInputs...); err != nil {
@@ -1677,7 +1725,7 @@ func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intak
 			return fmt.Errorf("say why %s is not admitted: %w", observation.Key, err)
 		}
 		if noted {
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				a.log.Info("admission: not admitted; GitHub does not answer for its repository as one Legion's Apps reach", "issue", observation.Key,
 					"resolved", observation.ResolvedRepo, "reason", resolution.Refusal)
 			})
@@ -1690,7 +1738,7 @@ func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intak
 		Project:         a.project,
 		Title:           observation.Title,
 		Parent:          record.ParentOf(observation.Parent),
-		Phase:           phase.Admitted,
+		OwnState:        record.IssueAdmitted,
 		Generation:      1,
 		Status:          "todo",
 		Rank:            observation.Rank,
@@ -1715,7 +1763,7 @@ func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intak
 	}
 	// An issue under a parent of another project is at the top of a tree of its own, and no orphan.
 	if logOrphan && observation.UnderParentOfItsProject() {
-		store.OnCommit(ctx, func() { a.log.Info("admission orphan", "issue", observation.Key, "parent", observation.Parent) })
+		pg.OnCommit(ctx, func() { a.log.Info("admission orphan", "issue", observation.Key, "parent", observation.Parent) })
 	}
 	return nil
 }
@@ -1758,6 +1806,22 @@ func (a *Admission) declaredAssignments() []record.DeclaredExperiment {
 // listing shows behind Dispatch's event log (Reconcile says why) applies nothing either, and
 // applySummary answers summaryHeld for it, for the caller to defer. A stale summary is answered
 // so before it could be held, since no fact the stream still delivers makes it any less stale.
+//
+// A summary that leaves its recorded issue level (summaryLevel) and carries the links of the row
+// it was read from (intake.DispatchIssue.LinksKnown, the issue reconcile's row reads) is applied at
+// once and still answered held. It carries no move whose author a later event must decide, so the
+// record takes its sequence, title, rank and priority now, and TakeRead below takes what that
+// sequence then fences: held unapplied, it would leave the record at its old sequence, and an older
+// event of the issue the stream still delivers, or a replay of one, would move the record back to a
+// status Dispatch has left. The key stays held all the same, so what waits for the consumer to
+// reach the listing's position — its promotion, a re-admitted root's members, a queued root's
+// adoption, a replay of its give-ups — still waits, and the release applies the summary again,
+// which finds the record level.
+//
+// Every other summary is held unapplied, the boot's and a recovery's listing among them: their
+// facts carry no links, so a record moved to the listing's sequence would fence the events the
+// stream still holds and lose the links those events carry. Such a listing's replay window is
+// closed by the replay's own hold check (intake.ReplayHeldError), so it loses nothing by waiting.
 func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.DispatchIssue, live map[string]struct{}, hold bool) (summaryOutcome, error) {
 	stored, err := a.store.Issue(ctx, tx, summary.Key)
 	if err != nil {
@@ -1772,10 +1836,31 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 			return summaryStale, nil
 		}
 	}
+	outcome := summaryApplied
 	if hold && (stored == nil && summary.Seq > 0 || stored != nil && stored.Behind(summary.Seq)) {
-		return summaryHeld, nil
+		if stored == nil || !summary.LinksKnown || !summaryLevel(*stored, summary) {
+			return summaryHeld, nil
+		}
+		outcome = summaryHeld
 	}
-	return summaryApplied, a.applyListed(ctx, tx, summary, stored, live)
+	if err := a.applyListed(ctx, tx, summary, stored, live); err != nil {
+		return summaryApplied, err
+	}
+	if summary.LinksKnown {
+		if err := a.engine.TakeRead(ctx, tx, summary); err != nil {
+			return summaryApplied, fmt.Errorf("take the links of the read of %s: %w", summary.Key, err)
+		}
+	}
+	return outcome, nil
+}
+
+// summaryLevel says whether summary leaves stored, admission's record of its issue, level: it shows
+// the status the record last saw Dispatch show, the record's own status is that status, and it
+// shows the record's legion label and parent. Such a summary moves nothing an event would move:
+// what it can change is the title, the rank, the priority and the sequence.
+func summaryLevel(stored record.Issue, summary intake.DispatchIssue) bool {
+	return summary.Status == stored.DispatchStatus && stored.Status == stored.DispatchStatus &&
+		summary.HandedOver == stored.HandedOver && storetext.Text(summary.Parent) == intake.ParentKey(stored.Parent)
 }
 
 // summaryOutcome is what applySummary did with a summary.
@@ -1861,7 +1946,21 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	}
 	seq := max(stored.LastDispatchSeq, summary.Seq)
 	status := stored.Status
-	if summary.Status != stored.Status && stored.Behind(summary.Seq) {
+	moves := summary.Status != stored.Status
+	// A done Dispatch shows on an issue the record holds closed while Dispatch showed another
+	// status is a move all the same, which ends what its person may end (the engine's closedAgain
+	// and doneOnClosed). It reaches the engine where that move does what it does by who made it
+	// (workflow.Engine.PersonsMoveDecides): there the listing's preparation read who made the done
+	// from the issue's event log (the daemon's listedWrite).
+	if !moves && summary.Status == record.DoneStatus && stored.Phase == phase.Done && stored.DispatchStatus != record.DoneStatus &&
+		stored.Behind(summary.Seq) {
+		decides, err := a.engine.PersonsMoveDecides(ctx, tx, *stored)
+		if err != nil {
+			return fmt.Errorf("read whether a person's done of %s ends what it may end: %w", summary.Key, err)
+		}
+		moves = decides
+	}
+	if moves && stored.Behind(summary.Seq) {
 		// A snapshot that changes a recorded issue's status, strictly newer than what is stored
 		// (record.Issue.Behind), is the fact a live Dispatch event of the same change would carry,
 		// so it runs through the engine's own transition table first — leave/beginLinger out of
@@ -1903,22 +2002,31 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		Title: summary.Title, Parent: summary.Parent, Rank: summary.Rank, Priority: summary.Priority, Resolved: summary.Resolved,
 		Status: status, Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: seq,
 	}
-	if summary.Status == "todo" && handed && stored.Readmittable() {
-		return a.readmit(ctx, tx, *stored, o, false)
+	// An equal-sequence listing can refresh observations, but cannot authorize re-admission.
+	// The event fence still permits an unsequenced listing.
+	if summary.Status == "todo" && handed && stored.Readmittable() && !stored.Outdates(record.EventSeq, summary.Seq) {
+		return a.readmitRequest(ctx, tx, *stored, o, workflow.RequestOf(summary))
 	}
-	// A todo echo of an issue the record shows running is the boot listing catching a status the
-	// daemon itself wrote and Dispatch had not shown yet. Its status is taken only while the
-	// issue's tree is not live: a running tree's member keeps the status the record says, because
-	// the tree is the thing that says the work is under way, and the row the member holds, or does
-	// not hold, says nothing about it: it keeps that row through every phase that keeps one, worked
-	// or not (record.KeepsSlot), holds none in accepting, retro or merging, and gives it back while
-	// it waits on another issue (releaseSlotsForWaits). Its priorities are Dispatch's alone, though,
-	// and the listing can be the one read that carries them: the first boot after Dispatch resolves
-	// priorities lists a member's inherited P0 at the member's own sequence, with no event of the
-	// member's (C1 of dispatch://INFRA-5636). So the echo writes the own and the resolved priority it
-	// shows, and nothing else of the record.
+	// A todo listed for an issue the record shows running, while the issue's tree is live, keeps the
+	// status the record says: the boot listing catching a status the daemon itself wrote and Dispatch
+	// had not shown yet, or a todo whose event the daemon lost, which the engine, run first above,
+	// took no move from. The tree is the thing that says the work is under way, and the row the
+	// member holds, or does not hold, says nothing about it: it keeps that row through every phase
+	// that keeps one, worked or not (record.KeepsSlot), holds none in accepting, retro or merging,
+	// and gives it back while it waits on another issue (releaseSlotsForWaits). A listing newer than
+	// the record carries everything else Dispatch shows, so the record takes it with the status kept:
+	// Dispatch's status, the sequence, the label, the parent and the priorities. Taking the sequence
+	// is what lets the daemon's issue reconcile find the record level with the listing, rather than
+	// reading the issue's log again at every pass. A listing at the record's own sequence takes the
+	// priorities alone, which the listing can be the one read to carry: the first boot after Dispatch
+	// resolves priorities lists a member's inherited P0 at the member's own sequence, with no event of
+	// the member's (C1 of dispatch://INFRA-5636).
 	if summary.Status == "todo" && stored.Status == "in_progress" {
 		if _, running := live[stored.Tree]; running {
+			if stored.Behind(summary.Seq) {
+				o.Status = stored.Status
+				return a.recordObservation(ctx, tx, *stored, o)
+			}
 			if stored.Priority == o.Priority && stored.Resolved == o.Resolved {
 				return nil
 			}
@@ -1929,6 +2037,9 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 			return nil
 		}
 	}
+	if err := a.strandedRequest(ctx, tx, *stored, summary.Status, workflow.RequestOf(summary)); err != nil {
+		return err
+	}
 	return a.recordObservation(ctx, tx, *stored, o)
 }
 
@@ -1938,20 +2049,20 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 //
 // Compare the applied sequence, not dispatch_seq: blockers.Mirror raises it only for an issue fact
 // (an event or a view intake accepted), in the fact's own transaction. Listings and tick reads do
-// not move it. Both callers of applySummary hold the fact lock; intake.settleObserved uses the
-// same sequence for views. A summary without a sequence cannot be ordered.
+// not move it. Both callers of applySummary hold the fact lock; intake.settleObserved holds events
+// of an unrecorded issue to the same sequence by the same rule (record.Outdated), under which a
+// summary is a read: older only below the sequence. A view's zero case differs, as settleObserved
+// says: a summary with no sequence is never outdated (record.Outdated's zero clause), unlike a view
+// in intake.settleObserved, which applies nothing once any issue fact applied.
 //
 // Reconcile returns stale keys so recovery retains them for a later listing. A child's event can
 // record nothing because its parent is not yet recorded, without leaving a recovery note.
 func (a *Admission) unrecordedSummaryStale(ctx context.Context, tx pgx.Tx, summary intake.DispatchIssue) (bool, error) {
-	if summary.Seq <= 0 {
-		return false, nil
-	}
 	applied, err := a.store.DispatchIssueApplied(ctx, tx, summary.Key)
 	if err != nil {
 		return false, fmt.Errorf("read how far the daemon has applied the issue facts of %s: %w", summary.Key, err)
 	}
-	if applied <= summary.Seq {
+	if !record.Outdated(record.ReadSeq, applied, summary.Seq) {
 		return false, nil
 	}
 	a.log.Debug("admission: the listing is older than an issue fact of the issue the daemon applied; it records nothing",
@@ -1987,15 +2098,18 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 			// already under way into a root of its own, and promotion admits such a candidate
 			// whatever its links say (blockers.WaitsOn).
 			if !handover.Cancelled && root != nil && root.LingersAt(handover.Generation) {
-				store.OnCommit(ctx, func() {
+				pg.OnCommit(ctx, func() {
 					a.log.Info("admission hand-over", "issue", stored.Key, "tree", handover.Tree, "linger", handover.Generation)
 				})
-				return a.readmit(ctx, tx, stored, o, stored.CarriesRun())
+				// A handed child at done has no run to carry, and its accepted todo is a request for
+				// new work (D17), which the record decides (readmitHanded). A request its door kept
+				// while it stood todo is the change's (requestOn).
+				return a.readmitHanded(ctx, tx, stored, o, requestOn(stored, observation))
 			}
 		}
 	}
 	if observation.Status == "todo" && handed && stored.Readmittable() {
-		return a.readmit(ctx, tx, stored, o, false)
+		return a.readmitRequest(ctx, tx, stored, o, workflow.RequestOf(observation))
 	}
 	orphan, err := a.orphan(ctx, tx, stored, observation.Status, handed)
 	if err != nil {
@@ -2004,9 +2118,15 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 	if orphan {
 		// An orphan that started a phase is the same work as a hand-over, whoever handed it to
 		// Legion: a child stranded by a root that closed before its hand-over existed carries its
-		// phase, gate and pull request too (record.Issue.CarriesRun).
-		store.OnCommit(ctx, func() { a.log.Info("admission orphan", "issue", stored.Key, "parent", observation.Parent) })
-		return a.readmit(ctx, tx, stored, o, stored.CarriesRun())
+		// phase, gate and pull request too (record.Issue.CarriesRun). One in verifying is the
+		// exception: its work merged, so the todo is a request for new work, and its next change
+		// starts as a root of its own (readmitOrphan). A request its door kept while it stood todo
+		// is the change's (requestOn).
+		pg.OnCommit(ctx, func() { a.log.Info("admission orphan", "issue", stored.Key, "parent", observation.Parent) })
+		return a.readmitOrphan(ctx, tx, stored, o, requestOn(stored, observation))
+	}
+	if err := a.strandedRequest(ctx, tx, stored, observation.Status, workflow.RequestOf(observation)); err != nil {
+		return err
 	}
 	return a.recordObservation(ctx, tx, stored, o)
 }
@@ -2041,7 +2161,7 @@ func (a *Admission) consumeHandover(ctx context.Context, tx pgx.Tx, fact intake.
 	// record stands. The record is not read again after the correction: everything the
 	// re-admission below reads of this copy is the issue's title, rank, parent, chain, sequence
 	// and phase, which the correction writes none of, and the record it writes back names no
-	// repository column at all (record.Store.PutIssue), so the correction stands whatever this
+	// repository column at all (record.Store.PutStanding), so the correction stands whatever this
 	// copy holds of the repository. applySummary corrects the repository the same way and reads
 	// the record again only after an engine transition, which writes the phase, the hold and the
 	// linger that its own copy would put back. The correction is written from what the outbox's
@@ -2071,12 +2191,15 @@ func (a *Admission) consumeHandover(ctx context.Context, tx pgx.Tx, fact intake.
 			return err
 		}
 	}
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		a.log.Info("admission hand-over", "issue", fact.Issue, "tree", fact.Tree, "linger", fact.Generation, "via", "outbox")
 	})
-	return a.readmit(ctx, tx, *stored, observed{
+	o := observed{
 		Title: stored.Title, Parent: deref(stored.Parent), Rank: stored.Rank, Priority: stored.Priority, Resolved: stored.Resolved, Ancestry: stored.Ancestry, Seq: stored.LastDispatchSeq,
-	}, stored.CarriesRun())
+	}
+	// A handed child at done has no run to carry: its accepted todo is a request for new work,
+	// which its record shows (D17).
+	return a.readmitHanded(ctx, tx, *stored, o, workflow.RecordedRequest(*stored))
 }
 
 // orphan says whether an observation makes a recorded child an orphan, admitted as a root of its
@@ -2194,6 +2317,13 @@ func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored rec
 // a root's own todo then finds its tree back in the workflow (no linger, the root at admitted and
 // todo) and stops nothing of it, while a child's leaves the tree it moved out of to stop and close
 // as a report's end would.
+//
+// A re-admission that runs the issue again, every one but a carried orphan's, is the rerun a
+// request takes as today where the work never merged, so the new generation carries each open
+// request of the issue, whatever earlier run carried it (workflow's CarryOpenRequests): the rerun's
+// merge ends them, and the judge of its close starts no change for them. A carried orphan's run goes on where
+// it stood, past its merge where it waits in verifying, so a request kept on it stays a reason the
+// judge of that close takes.
 func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed, carry bool) error {
 	if stored.Generation == ^uint64(0) {
 		return fmt.Errorf("re-admit %s: generation overflows", stored.Key)
@@ -2201,24 +2331,24 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	orphan := carry && !claim.IsTreeRoot(stored.Key, stored.Tree)
 	oldTree, oldGeneration := stored.Tree, stored.Generation
 	oldBinding := stored.LiveSlotBinding()
-	// A member leaving another tree gets that tree's suspend for every role before the member's new
-	// generation is written. The outbox decides whether each claim still stands in the old tree.
+	var gates map[record.DesignStep]record.DesignGate
+	var pulls []record.PullRequest
+	var err error
+	// A member leaving another tree is suspended there and records the tree it left.
+	if orphan {
+		if err := a.engine.PrepareCarriedReviewHistory(ctx, tx, stored); err != nil {
+			return fmt.Errorf("preserve review history of re-admitted orphan %s: %w", stored.Key, err)
+		}
+	}
 	if oldTree != stored.Key {
-		if err := a.engine.StopLeftTree(ctx, tx, stored); err != nil {
+		if gates, err = a.leaveTree(ctx, tx, &stored, orphan); err != nil {
 			return err
 		}
 	}
-	var gates map[record.DesignStep]record.DesignGate
-	var pr *record.PullRequest
-	var err error
 	if orphan {
-		gates, err = a.store.GatesOf(ctx, tx, oldTree)
+		pulls, err = a.store.TaskPullRequests(ctx, tx, stored.Key)
 		if err != nil {
-			return fmt.Errorf("read gate of re-admitted orphan %s: %w", stored.Key, err)
-		}
-		pr, err = a.store.PullRequest(ctx, tx, stored.Key)
-		if err != nil {
-			return fmt.Errorf("read pull request of re-admitted orphan %s: %w", stored.Key, err)
+			return fmt.Errorf("read the pull requests of re-admitted orphan %s: %w", stored.Key, err)
 		}
 	}
 	stored.Project = a.project
@@ -2226,25 +2356,26 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	stored.HandedOver = true
 	stored.Parent = record.ParentOf(o.Parent)
 	stored.Tree = stored.Key
-	// A member leaving another tree, carried or not, is a root of its own from here on: the tree it
-	// left is recorded so nothing adopts it back (workflow's RanAsRoot). A root re-admitting itself
-	// keeps whatever its record says.
-	if oldTree != stored.Key {
-		stored.HandedOverFrom = oldTree
-	}
 	// A root that left another tree, a carried orphan with its run's mark (record.Issue.TakenBack)
 	// among them, stays its own tree (workflow's RanAsRoot) and records no chain to be held under.
 	stored.Ancestry = nil
+	// The wait on open children holds the start of a task of the generation this leaves, owner and
+	// all (record.Issue.ChildrenWait): it goes with that generation on every re-admission, a carried
+	// orphan's among them, whose plan the carry below copies to the new generation with each task
+	// where it stood, so no task of the new generation takes that wait. A carried parent that
+	// waited meets the same admission guard again at the hand-over, after its new plan and tree
+	// are written: any new wait belongs to its carried task at the new generation.
+	carriedWait := stored.ChildrenWait
+	stored.SetChildrenWait(nil)
 	if !orphan {
-		// A new generation starts at admitted with nothing held: the start a parent held in
-		// awaiting_children goes with the generation that held it (record.Issue.ChildrenWait),
-		// as the hold and the wait on a person go. Its first phase waits on its open children
-		// under the children-first rule, as any re-admitted root's does. A task held with the issue
-		// at the generation it leaves runs again where it stands (workflow's ReleaseHeldTasks).
+		// A new generation starts at admitted with nothing held, as the hold and the wait on a
+		// person go. Its first phase waits on its open children under the children-first rule, as
+		// any re-admitted root's does. A task held with the issue at the generation it leaves runs
+		// again where it stands (workflow's ReleaseHeldTasks).
 		if err := a.engine.ReleaseHeldTasks(ctx, tx, stored); err != nil {
 			return fmt.Errorf("release the held tasks of re-admitted %s: %w", stored.Key, err)
 		}
-		stored.Phase, stored.Hold, stored.Awaiting, stored.ChildrenWait = phase.Admitted, nil, nil, nil
+		stored.OwnState, stored.Awaiting = record.IssueAdmitted, nil
 		// Another tree's work arriving without its run: the run it had was that tree's.
 		if !claim.IsTreeRoot(stored.Key, oldTree) {
 			stored.TakenBack = false
@@ -2257,7 +2388,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	}
 	// Every re-admission opens a new run of the tree the issue roots from here on: a root's own
 	// comes back through ClearTreeGeneration below, and a member that leaves its tree starts its
-	// own tree's run at its new generation (record.Postgres.PutIssue). The copy says so too. A next
+	// own tree's run at its new generation (record.Postgres.PutStanding). The copy says so too. A next
 	// change the issue was on is of the generation this leaves, and so is the merger's completion
 	// that change waited for, so both go with it: NextChange names a generation no merge of the new
 	// one can end, and MergerCompletionOwed, which carries no generation, would let the merger
@@ -2276,11 +2407,31 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	stored.Resolved = o.Resolved
 	stored.LingerUntil = nil
 	stored.LastDispatchSeq = o.Seq
-	if err := a.engine.WriteIssue(ctx, tx, stored); err != nil {
+	// The carried run goes on at the step it stood at, so its plan goes with it, each task where it
+	// stood; an orphan that ran before plans has none, and the carry writes nothing. It is carried
+	// before the issue is written at its new generation, because that write reads where the issue
+	// stands from that generation's plan rows (workflow's derivedStanding): with none yet, it would
+	// put the carried run at admitted beside the start its open children hold. The write takes the
+	// copy at its new generation as unheld, so a carried plan with no one task that merges holds the
+	// issue anew there, whose hold begins there, and tells the architect of the tree it is in now
+	// (workflow's putStanding, which begins the plan-sinks hold).
+	written := stored
+	if orphan {
+		if err := a.store.CarryPlan(ctx, tx, stored.Key, oldGeneration, stored.Generation, true); err != nil {
+			return fmt.Errorf("carry the plan to re-admitted orphan %s: %w", stored.Key, err)
+		}
+		written.Phase, written.Hold = phase.Admitted, nil
+	}
+	if err := a.engine.WriteIssue(ctx, tx, written); err != nil {
 		return fmt.Errorf("record re-admission %s: %w", stored.Key, err)
 	}
 	if err := a.engine.EndOpenRetro(ctx, tx, stored, record.RetroEndTodo); err != nil {
 		return fmt.Errorf("end the open retro of re-admitted %s: %w", stored.Key, err)
+	}
+	if !orphan {
+		if err := a.engine.CarryOpenRequests(ctx, tx, stored.Key, stored.Generation); err != nil {
+			return fmt.Errorf("carry the open requests of re-admitted %s: %w", stored.Key, err)
+		}
 	}
 	// The re-admission is a new generation of the tree: this write changes the generation, the
 	// phase, the status and, below, the facts of every issue under the root, which is news of
@@ -2327,21 +2478,14 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	// which nothing draws for. A child out of a tree nothing ever opened has run under nothing, so
 	// the carry writes it nothing and its own first promotion draws it, which the carry decides
 	// from the old tree's lifecycle row. tree_lifecycles is keyed by the normalized project token,
-	// so the carry is handed that token, as promoteHolds reads it.
+	// so the carry is handed that token, as promoteHolds reads it (carryLeftTree).
 	if oldTree != stored.Key {
-		if err := a.store.DeleteHandover(ctx, tx, stored.Key); err != nil {
-			return err
-		}
-		project, err := claim.ProjectToken(a.project)
-		if err != nil {
-			return fmt.Errorf("carry the experiments of re-admitted %s: %w", stored.Key, err)
-		}
-		if _, err := a.store.CarryAssignments(ctx, tx, project, stored.Key, oldTree, a.declaredAssignments()); err != nil {
+		if err := a.carryLeftTree(ctx, tx, stored.Key, oldTree); err != nil {
 			return err
 		}
 	}
 	if orphan {
-		if pr != nil {
+		for _, pr := range pulls {
 			// The carried pull request keeps its CI settlement fence: its Generation is the
 			// listener's generation of the settlement that stands, not the issue's, so a settlement
 			// of its head from before the carry, delivered late or replayed, is as stale after it as
@@ -2349,14 +2493,9 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 			// (record.Store.ClearGeneration), since its replay would put the old fence back; the write
 			// deletes the run's own memory.
 			pr.Run = nil
-			if err := a.store.PutPullRequest(ctx, tx, *pr); err != nil {
-				return fmt.Errorf("carry pull request to re-admitted orphan %s: %w", stored.Key, err)
+			if err := a.store.PutPullRequest(ctx, tx, pr); err != nil {
+				return fmt.Errorf("carry pull request #%d on %s to re-admitted orphan %s: %w", pr.Number, pr.Branch, stored.Key, err)
 			}
-		}
-		// The carried run goes on at the step it stood at, so its plan goes with it, each task
-		// where it stood; an orphan that ran before plans has none, and the carry writes nothing.
-		if err := a.store.CarryPlan(ctx, tx, stored.Key, oldGeneration, stored.Generation, true); err != nil {
-			return fmt.Errorf("carry the plan to re-admitted orphan %s: %w", stored.Key, err)
 		}
 		// Keep all production checks with the carried run without changing their opening times.
 		if err := a.store.CarryProductionChecks(ctx, tx, stored.Key, stored.Tree, oldGeneration, stored.Generation); err != nil {
@@ -2411,49 +2550,49 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		// (record.Store.BaselineTold, which leaves a row already there as it stands), as a tree's
 		// first opening takes its own (workflow's putGateTold). Its architect never saw the versions
 		// the old root's gate approved before, so it is owed no summary of them, and is owed what a
-		// later approval of the carried documents changes.
-		if len(gates) > 0 {
-			// The pairs the orphan itself holds before the carry: a member of a gated tree holds
-			// the copy its hand-over carried to it, and the carry writes the old root's rows over
-			// that.
-			held, err := a.store.GatesOf(ctx, tx, stored.Key)
-			if err != nil {
-				return fmt.Errorf("read the gates of re-admitted orphan %s: %w", stored.Key, err)
-			}
-			for _, gate := range gates {
-				carried, err := a.carriedGate(ctx, tx, stored.Key, gate)
-				if err != nil {
-					return fmt.Errorf("carry gate to re-admitted orphan %s: %w", stored.Key, err)
-				}
-				if carried == nil {
-					continue
-				}
-				if err := a.store.PutGate(ctx, tx, *carried); err != nil {
-					return fmt.Errorf("carry gate to re-admitted orphan %s: %w", stored.Key, err)
-				}
-			}
-			if err := a.store.BaselineTold(ctx, tx, stored.Key, stored.Key, a.now()); err != nil {
-				return fmt.Errorf("take the baseline of re-admitted orphan %s's architect: %w", stored.Key, err)
-			}
-			// The carry binds this issue's steps to the old root's documents, so it moves the pairs
-			// of an orphan that held none and leaves those of one re-admitted onto the same
-			// documents (record.PublishChangedGates); a carry is the one path that gives an issue a
-			// gate without its architect registering anything, so Dispatch hears of it here or
-			// nowhere.
-			if err := record.PublishChangedGates(ctx, a.store, tx, a.engine.GatedSteps(), stored.Key, held, a.now()); err != nil {
-				return fmt.Errorf("publish the gates carried to re-admitted orphan %s: %w", stored.Key, err)
-			}
-		}
-		return a.store.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: stored.Key, Generation: stored.Generation, GateCarried: len(gates) > 0})
-	}
-	// Only the old tree's own root coming back cancels its pending hand-overs; an orphan of that
-	// tree admitted by a person leaves its siblings' fences standing.
-	if claim.IsTreeRoot(stored.Key, oldTree) {
-		if err := a.store.CancelTreeHandovers(ctx, tx, oldTree, oldGeneration); err != nil {
+		// later approval of the carried documents changes (carryGateTo).
+		if err := a.carryGateTo(ctx, tx, stored, gates); err != nil {
 			return err
 		}
-		if err := a.releaseTreeSlots(ctx, tx, stored.Key); err != nil {
-			return fmt.Errorf("record re-admission %s: %w", stored.Key, err)
+		if carriedWait != nil {
+			carried, err := a.store.Issue(ctx, tx, stored.Key)
+			if err != nil {
+				return err
+			}
+			if carried == nil {
+				return fmt.Errorf("hold the carried start of %s: its new generation is not recorded", stored.Key)
+			}
+			scope, role, err := a.engine.TaskStepScope(ctx, tx, *carried, carriedWait.Owner.String())
+			if err != nil {
+				return err
+			}
+			_, err = a.engine.HoldPromotedStart(ctx, tx, scope, role, carriedWait.Task, carriedWait.TaskPull, false, carried.Readmitted())
+			if err != nil {
+				return fmt.Errorf("hold the carried start of %s at generation %d on its open children: %w", stored.Key, stored.Generation, err)
+			}
+		}
+		// The carry ends each wait of a step for its agent with the generation that opened it, so the
+		// start each such wait kept goes on to the new generation here, whole, for the workflow core to
+		// decide again. The issue is read after the hold above, whose new wait on open children may
+		// hold one of those starts.
+		resumed, err := a.store.Issue(ctx, tx, stored.Key)
+		if err != nil {
+			return err
+		}
+		if resumed == nil {
+			return fmt.Errorf("start the carried waits for agents of %s: its new generation is not recorded", stored.Key)
+		}
+		if err := a.engine.StartCarriedAgentWaits(ctx, tx, *resumed, oldGeneration); err != nil {
+			return fmt.Errorf("start the carried waits for agents of re-admitted orphan %s at generation %d: %w", stored.Key, stored.Generation, err)
+		}
+		return nil
+	}
+	// Only the old tree's own root coming back cancels its pending hand-overs and frees its slots
+	// (endTreeGeneration); an orphan of that tree admitted by a person leaves its siblings' fences
+	// standing.
+	if claim.IsTreeRoot(stored.Key, oldTree) {
+		if err := a.endTreeGeneration(ctx, tx, oldTree, oldGeneration); err != nil {
+			return err
 		}
 	}
 	if err := a.keepStaleApproval(ctx, tx, stored.Key); err != nil {
@@ -2712,15 +2851,16 @@ func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record
 }
 
 // releaseSlotsForWaits takes back the row of every issue of this project that holds one and
-// waits on another issue (record.LineFacts.Waits, the pass's own judgement by blockers.waitsOf),
-// and reports the issues it took one from. It is the release for a wait, beside releaseSlots,
-// which frees the row of an issue that needs none at all (record.NeedsSlot): an issue this one
-// frees goes on working and keeps its place in the line, so it takes a row again by itself in
-// that place once the promotion sees its wait end and a row is free (promoteHolds), which is why
-// the two are written apart and why this one marks the issue.
+// waits on another issue or on its worker's declared wait (record.LineFacts.Waits, the pass's own
+// judgement by blockers.waitsOf), and reports the issues it took one from. It is the release for
+// a wait, beside releaseSlots, which frees the row of an issue that needs none at all
+// (record.NeedsSlot): an issue this one frees goes on working and keeps its place in the line, so
+// it takes a row again by itself in that place once the promotion sees its wait end and a row is
+// free (promoteHolds), which is why the two are written apart and why this one marks the issue.
+// The return from a declared wait takes its row whether or not one is free (capHold).
 // The cap counts the issues Legion is working on, and an issue waiting for another issue to
-// finish is not one of them, so its row goes to the line and it stands there for a row of its
-// own again. Nothing else of it moves —
+// finish, or whose worker waits, is not one of them, so its row goes to the line and it stands
+// there for a row of its own again. Nothing else of it moves —
 // no claim is suspended, no phase changes, no Dispatch status is written.
 //
 // The release is one statement an issue (record.Store.ReleaseSlotForWait): the delete of the row
@@ -2757,14 +2897,16 @@ func (a *Admission) releaseSlotsForWaits(ctx context.Context, tx pgx.Tx, issues 
 // anything, which tells the pass to take its shared reads again. It makes three moves and one
 // write, each through the engine, and no other:
 //
-//   - a started parent an open child now holds moves into awaiting_children
-//     (workflow.Engine.StopForChildren): a parent in accepting, one whose start is written and
-//     not delivered, and one whose worker is in the middle of its phase, the three a transition
-//     never meets, since no transition starts them;
-//   - a parent in awaiting_children that an open child still holds keeps each child it finds
-//     open under it on the wait's children (workflow.Engine.KeepWaitChildren), so a child filed
-//     or released during the wait is one the return names if it merged;
-//   - a parent in awaiting_children that no open child holds any longer goes back
+//   - a started parent an open child now holds, and that holds no wait yet, moves into
+//     awaiting_children (workflow.Engine.StopForChildren): a parent in accepting, one whose start
+//     is written and not delivered, and one whose worker is in the middle of its phase, the three
+//     a transition never meets, since no transition starts them;
+//   - a parent that waits (record.Issue.WaitsOnChildren), whether it stands in awaiting_children
+//     or another task's work puts it where that work runs, and that an open child still holds,
+//     keeps each child it finds open under it on the wait's children
+//     (workflow.Engine.KeepWaitChildren), so a child filed or released during the wait is one the
+//     return names if it merged; its other tasks' work is stopped for nothing;
+//   - a parent that waits and that no open child holds any longer sends the wait's owner its start
 //     (workflow.Engine.ReturnFromChildren), on this pass and with nobody acting;
 //   - a parent held before its retro that nothing holds any longer — no issue beneath it in the
 //     workflow, no root that rests on its approval in the workflow, no open Dispatch child — has
@@ -2784,7 +2926,7 @@ func (a *Admission) releaseSlotsForWaits(ctx context.Context, tx pgx.Tx, issues 
 // (held, the pass's own predicate) is read on the first pass after the hold ends, as the promotion
 // reads it. The engine leaves alone a parent held for any other reason, in retro or in merging,
 // whose pull request has merged, or whose phase's role stands on an entry a role's move back raised
-// out of retro or merging (record.PhaseRow.EntryFrom), and a second pass finds a moved parent in
+// out of retro or merging (record.RunEntry.From), and a second pass finds a moved parent in
 // awaiting_children already, so it sends nothing again. The stop leaves a member alone when its
 // tree's return starts the tree's members later in this pass (startsMembersThisPass): that return
 // decides whether to hold a new start or stop a worker already started (startMidPhaseMembers). A
@@ -2800,12 +2942,12 @@ func (a *Admission) childrenWaits(ctx context.Context, tx pgx.Tx, issues []recor
 	// The reads of the parents no longer held before their retro are dropped first, on every pass,
 	// whatever it reads after.
 	pass := a.forgetRetroHeldReads(facts.RetroHolds)
-	// Each move reaches a parent in awaiting_children, one an open child holds, or one held before
-	// its retro, and nothing else, and on most passes there is none: the rest is read for those
-	// alone, in byte order of their keys (SQL's `order by key` may collate otherwise).
+	// Each move reaches a parent that waits on its children, one an open child holds, or one held
+	// before its retro, and nothing else, and on most passes there is none: the rest is read for
+	// those alone, in byte order of their keys (SQL's `order by key` may collate otherwise).
 	var parents []record.Issue
 	for _, issue := range issues {
-		if _, open := facts.StartedParentWaits[issue.Key]; open || issue.Phase == phase.AwaitingChildren || record.HeldForChildren(issue) {
+		if _, open := facts.StartedParentWaits[issue.Key]; open || issue.WaitsOnChildren() || record.HeldForChildren(issue) {
 			parents = append(parents, issue)
 		}
 	}
@@ -2855,12 +2997,12 @@ func (a *Admission) childrenWaits(ctx context.Context, tx pgx.Tx, issues []recor
 				a.rememberHeldRetro(ctx, pass, parent.Key, read)
 			}
 			wrote = wrote || released
-		case parent.Phase == phase.AwaitingChildren && !open:
+		case parent.WaitsOnChildren() && !open:
 			if err := a.engine.ReturnFromChildren(ctx, tx, parent); err != nil {
 				return wrote, fmt.Errorf("take %s back from awaiting_children to the step its return takes: %w", parent.Key, err)
 			}
 			wrote = true
-		case open && parent.Phase == phase.AwaitingChildren:
+		case open && parent.WaitsOnChildren():
 			kept, err := a.engine.KeepWaitChildren(ctx, tx, parent, wait.Open)
 			if err != nil {
 				return wrote, fmt.Errorf("keep the open children of %s's wait: %w", parent.Key, err)
@@ -2911,7 +3053,7 @@ func (r retroHeldRead) same(other retroHeldRead) bool {
 // hold still holds it, so no release can start its retro. The movement keeps the run apart: the
 // move that enters a hold and the release that ends it each write it, so a parent held again is
 // read again. A change beneath it is a write of its tree, whose settle reads it already
-// (workflow's releaseHeldParents).
+// (workflow's settleBeside, the workflow core's releaseHeldRetro).
 func (a *Admission) readsHeldRetro(key string, read retroHeldRead) bool {
 	if read.holds.None() {
 		return true
@@ -2940,12 +3082,12 @@ func (a *Admission) forgetRetroHeldReads(held map[string]record.RetroHolds) uint
 
 // rememberHeldRetro writes read, a read of key's release that left key held, as what the last read
 // of it found, once the pass commits: a pass rolled back told nothing, so its facts stay unread.
-// The write stands behind a fence a late run cannot cross (store.OnCommit): pass is the number of
+// The write stands behind a fence a late run cannot cross (pg.OnCommit): pass is the number of
 // the pass that read key (forgetRetroHeldReads), and the hook writes only while no later pass has
 // begun, so a hook the commit watcher runs after a later pass writes nothing over what that pass
 // read. What it leaves unwritten costs key one more read, which tells nothing twice.
 func (a *Admission) rememberHeldRetro(ctx context.Context, pass uint64, key string, read retroHeldRead) {
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		if a.retroHeldPass == pass {
@@ -3017,7 +3159,7 @@ func (w *passWaits) stop(rest []record.LineEntry) {
 // runs late writes nothing, since the later pass's own hook judges its lines against the memory
 // this one left unwritten.
 func (a *Admission) logWaits(ctx context.Context, waits *passWaits) {
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		if a.waitsPass != waits.pass {
@@ -3056,7 +3198,7 @@ func sameIssues(left, right []string) bool {
 // logSlot logs a slot released or taken once the fact commits: the issue, the slots the project
 // holds after the change, and the cap.
 func (a *Admission) logSlot(ctx context.Context, change, issue string, inUse int) {
-	store.OnCommit(ctx, func() { a.log.Info("admission: slot "+change, "issue", issue, "slots", inUse, "cap", a.cap) })
+	pg.OnCommit(ctx, func() { a.log.Info("admission: slot "+change, "issue", issue, "slots", inUse, "cap", a.cap) })
 }
 
 // grantSlot gives an issue a slot using the next index, and clears its place in the waiting
@@ -3125,19 +3267,20 @@ func (a *Admission) restoreOwedSlots(ctx context.Context, tx pgx.Tx, issues []re
 	return restored, nil
 }
 
-// logOnCommit writes one Info line once the transaction commits (store.OnCommit), for a line that
+// logOnCommit writes one Info line once the transaction commits (pg.OnCommit), for a line that
 // says what the transaction wrote: a pass rolled back writes none, and one retried after a failed
 // commit writes it once.
 func (a *Admission) logOnCommit(ctx context.Context, msg string, args ...any) {
-	store.OnCommit(ctx, func() { a.log.Info(msg, args...) })
+	pg.OnCommit(ctx, func() { a.log.Info(msg, args...) })
 }
 
 // promote gives each issue of the waiting line what its promotion needs — a slot, a tree opened,
 // a first phase started, an architect resumed — in the line's own order, until the cap is full
 // or the line empties, and reports how many candidates it promoted and the slots it released.
-// It grants nothing from the line until a current Dispatch decision orders it, but where Dispatch
-// serves no delivery-rank route: that line takes the order before the reader release
-// (record.LineFacts.RankFallback), and the pass promotes from it and still asks for a decision.
+// It grants a slot only to an entry Dispatch's last decision ranks, in that decision's order
+// (record.LineFacts.RankRanked), and asks for a fresh read where that decision is not current,
+// but where Dispatch serves no delivery-rank route: that line takes the order before the reader
+// release (record.LineFacts.RankFallback), and the pass promotes from it and still asks.
 // Before it promotes any, every admitted root that now waits only on a person enters that wait
 // (workflow's ReconcileAwaiting), every issue that no longer needs its slot gives it back
 // (releaseSlots), and every root left in the workflow that nothing will ever start leaves it
@@ -3394,13 +3537,21 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.tellStalledTrees(ctx, tx, issues, facts, slots, line, dropped, rows, floor, gate); err != nil {
 		return 0, released, err
 	}
+	// Where the decision is not current, the pass asks for a fresh read and still promotes the
+	// entries the last decision ranks, in its order (record.LineFacts.RankRanked): an entry it does
+	// not rank stands behind them and waits for that read, and a changed rank of an entry it
+	// ranks reorders it at that read. Where it is current but read for other holders, other issues
+	// waiting for a slot, or other returned keys or another order of them within a band, the pass
+	// asks for the read the slots reading needs and writes no rank state.
 	if !facts.RankCurrent {
 		if err := a.needRank(ctx, tx, judgement); err != nil {
 			return 0, released, err
 		}
 		if !facts.RankFallback {
-			line = nil
+			line = line[:facts.RankRanked]
 		}
+	} else if facts.RankRefresh {
+		a.askRank(ctx, rankAskOf(a.project, judgement))
 	}
 	if a.cap <= 0 {
 		return 0, released, nil
@@ -3409,8 +3560,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	// once until its issues change and its end once (logWaits, waitsLogged).
 	waits := a.readWaits()
 	if !facts.RankCurrent && !facts.RankFallback {
-		// The rank read holds this line; it has not ended the candidates' waits.
-		waits.stop(judgement.line)
+		// The rank read holds the entries the last decision does not rank; it has not ended their
+		// waits.
+		waits.stop(judgement.line[facts.RankRanked:])
 	}
 	for {
 		// The holders as the cap and the P0 bound count them (record.HoldersOf), which grow with
@@ -3459,6 +3611,12 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				moves.pass(candidate, place, record.PassedWaits)
 				continue
 			}
+			// A candidate whose worker's declared wait still stands is passed over in the same
+			// way: the wait's end (its time, news or new work) owes the pass that promotes it.
+			if candidate.WaitingOn != "" {
+				moves.pass(candidate, place, record.PassedDeclaredWait)
+				continue
+			}
 			// A candidate that already holds a row, or that stands in a phase keeping none,
 			// takes no slot and so is never held by the cap: a root another tree handed to
 			// Legion carrying the phase it ran there opens its tree at once on the row it
@@ -3487,8 +3645,6 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				//
 				// An issue that starts outside the cap is held here by the P0 bound alone, never
 				// by the cap: the bound is set and as many such issues as it allows hold a slot.
-				// It waits first in the line, where its priority places it (record.Waiting), and
-				// the pass says why.
 				if takes && rule.StartsOutsideCap(issue) {
 					a.logOnCommit(ctx, P0BoundRefusalLine, "issue", issue.Key, "p0_holders", held.P0, "p0_bound", boundWords(gate.p0Bound),
 						"other_holders", held.Capped, "cap", a.cap)
@@ -3527,10 +3683,12 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						continue
 					}
 					// The operator opened a tree under this root's key: this root waits until
-					// that tree's cleanup confirms, and the candidates behind it go on.
+					// the operator's close of that tree confirms its cleanup, and the candidates
+					// behind it go on. Its own word says so (record.PassedOperatorTree), apart from
+					// the reserved cleanup above: the operator's close is its next move.
 					if errors.Is(err, treelifecycle.ErrAuthorityHeld) {
 						a.log.Warn("admission waits for its tree's other authority", "issue", issue.Key, "tree", issue.Tree, "error", err)
-						moves.pass(candidate, place, record.PassedTreeCleanup)
+						moves.pass(candidate, place, record.PassedOperatorTree)
 						continue
 					}
 					return admitted, released, fmt.Errorf("open admission lifecycle of %s: %w", issue.Key, err)
@@ -3584,6 +3742,12 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				// the row is claimable the moment it commits, and the grant wakes the issue's
 				// lifecycle lane (the daemon's projectRecords.PutSlot), so the task is delivered
 				// in the same second rather than at the next sweep.
+				// The grant is that task's start, so it is the issue's movement, as the architect
+				// start of a queued root is (record.Store.MarkIssueMoved): a later pass's stall
+				// measure reads the issue from here, not from when its work came back.
+				if err := a.store.MarkIssueMoved(ctx, tx, issue.Key, now); err != nil {
+					return admitted, released, err
+				}
 				a.logOnCommit(ctx, "admission gives a slot back to an issue whose work came back", "issue", issue.Key, "phase", issue.Phase)
 			case record.LineWaitingOnIssue:
 				// The wait is over — a candidate still waiting never reaches here, the skip
@@ -3600,7 +3764,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				// unless a person set it back to todo while it waited: then, like a fresh root,
 				// it is written in_progress.
 				writeInProgress := issue.Status == "todo"
-				issue.Phase, issue.Awaiting = phase.Admitted, nil
+				issue.OwnState, issue.Awaiting = record.IssueAdmitted, nil
 				if writeInProgress {
 					issue.Status = "in_progress"
 				}
@@ -3673,11 +3837,15 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					return admitted, released, err
 				}
 				// A fresh admission hands the architect its tree: what it hands back to a person
-				// afterwards is what it may wait on (workflow's ReconcileAwaiting).
-				if err := a.store.StartHandout(ctx, tx, issue.Key); err != nil {
-					return admitted, released, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
+				// afterwards is what it may wait on (workflow's ReconcileAwaiting). A next change
+				// of the root hands nothing out: its architect's run stands, and the start below
+				// resumes it (D17).
+				if !record.OnNextChange(issue) {
+					if err := a.store.StartHandout(ctx, tx, issue.Key); err != nil {
+						return admitted, released, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
+					}
 				}
-				if err := a.enqueue(ctx, tx, issue.Key, record.IssueBranch{Generation: issue.Generation}, now); err != nil {
+				if err := a.enqueue(ctx, tx, issue.Key, record.IssueBranchOf(issue), now); err != nil {
 					return admitted, released, err
 				}
 				// The architect's start hands it work it was not on: the derivation's first task
@@ -3740,7 +3908,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				return admitted, released, err
 			}
 			if !facts.RankFallback {
-				break
+				line = line[:facts.RankRanked]
 			}
 		}
 	}
@@ -3841,8 +4009,11 @@ func (a *Admission) capLets(entry record.LineEntry, held record.SlotHolders, fac
 }
 
 // capHold is why the cap's half holds entry, the word the pass's record gives for it, and "" where
-// the cap lets it through (capLets). A cap that admits nothing holds every entry. An entry that
-// takes no slot is never held. An entry that starts outside the cap is held by the P0 bound alone
+// the cap lets it through (capLets). An issue that returns from its worker's declared wait
+// (record.LineFacts.DeclaredWaitReturns) is never held: its row went to the line for a wait inside
+// its admitted run, and a return within an admitted run needs no spare slot. A cap that admits
+// nothing holds every other entry. An entry that takes no slot is never held. An entry that
+// starts outside the cap is held by the P0 bound alone
 // (record.PassedP0Bound), at every kind of pass. Any other entry that takes a slot is decided by
 // the rule's own half of admission by signals (record.SlotRule.SignalsLet) where the pass was
 // given a snapshot (UseSignals), which holds it at a tick's pass (record.PassedTick), by a signal
@@ -3850,6 +4021,9 @@ func (a *Admission) capLets(entry record.LineEntry, held record.SlotHolders, fac
 // (record.PassedCap); without one it starts while the holders the cap counts leave a row free. It
 // gives no slot back: a holder is never judged here.
 func (a *Admission) capHold(entry record.LineEntry, held record.SlotHolders, facts record.LineFacts, gate passGate) record.SlotPassedReason {
+	if _, returns := facts.DeclaredWaitReturns[entry.Issue.Key]; returns && entry.Kind == record.LineWaitingOnIssue {
+		return ""
+	}
 	if a.cap <= 0 {
 		return record.PassedCap
 	}
@@ -3922,6 +4096,18 @@ func (a *Admission) ReleaseCatchUp(key string) {
 	if timer != nil {
 		timer.Owe(owed)
 	}
+}
+
+// TreeCleanupConfirmed is intake.CleanupWaiter's: it owes the pass that admits a root waiting for
+// its tree's cleanup (record.PassedTreeCleanup) or for the operator's close of a tree the operator
+// opened under its key (record.PassedOperatorTree), as ReleaseCatchUp owes the pass that decides a
+// released root. The cleanup confirms outside any fact (store.CleanupReservedTree, at the outbox's
+// tree close or the operator's), so no fact's pass rule owes a pass for it, and without this owe
+// the root would wait for whatever pass came next, a controller tick or an entry sweep up to a
+// minute later. The confirmation writes the tree's lifecycle, a record admission reads, so the
+// pass that pays the owe judges the block as the pass of a fact that wrote one does (owe).
+func (a *Admission) TreeCleanupConfirmed() {
+	a.owe(true)
 }
 
 // CatchUpHeld is every key the boot's catch-up still holds, in no order.
@@ -4102,7 +4288,7 @@ func (a *Admission) releaseUnslotted(ctx context.Context, tx pgx.Tx, issues []re
 		if err := a.engine.LeaveUnslotted(ctx, tx, issue); err != nil {
 			return released, fmt.Errorf("release unslotted root %s: %w", issue.Key, err)
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			a.log.Warn("admission: released a root no tree of which runs and nothing would ever start", "issue", issue.Key, "status", issue.Status, "phase", issue.Phase, "generation", issue.Generation,
 				"reason", reason)
 		})
@@ -4133,6 +4319,17 @@ func (a *Admission) Held() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return len(a.pending) > 0
+}
+
+// HoldsIssue reports whether a summary of key waits on the Dispatch consumer: a row of the issue
+// newer than its record that admission applies at the release. The give-up replay asks it, and a
+// replay of an event of such an issue waits for the release (intake.ReplayHeldError), since that
+// event comes from outside the stream order the hold waits for.
+func (a *Admission) HoldsIssue(key string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, held := a.pending[key]
+	return held
 }
 
 // Target is the notification stream position Held's hold is waiting for: the highest target any
@@ -4204,7 +4401,7 @@ func (a *Admission) refreshHeldSummary(observation intake.DispatchIssue) {
 // case the stream never delivers the event that would otherwise have caught it up — before
 // promote decides anything, so a held key is never admitted, or left admitted, on stale
 // information. The in-memory pending set only clears once this call's own transaction has
-// actually committed (store.OnCommit): clearing it any earlier would say a hold is
+// actually committed (pg.OnCommit): clearing it any earlier would say a hold is
 // resolved while a failed commit leaves nothing of this release durable, so the next
 // promote-triggering call would trust an unreleased hold's authority.
 func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.DispatchConsumerPosition) ([]string, error) {
@@ -4236,7 +4433,7 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 			}
 			if outcome == summaryStale {
 				key, listed := summary.Key, summary.Seq
-				store.OnCommit(ctx, func() {
+				pg.OnCommit(ctx, func() {
 					a.log.Info("admission: a held summary is older than an issue fact of the issue the daemon applied after it was held, so its release records nothing; that fact decided the issue",
 						"issue", key, "listed", listed)
 				})
@@ -4248,7 +4445,7 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 	// takes, and it names the count the pass admitted, which the hook reads once the pass is done.
 	var admitted int
 	if caughtUp {
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			a.log.Info("admission: the Dispatch consumer has caught up; releasing held roots",
 				"count", len(releasing), "ack_floor", position.AckFloorStream, "idle", position.Idle, "admitted", admitted)
 		})
@@ -4260,7 +4457,7 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 	if !caughtUp {
 		return returned, nil
 	}
-	store.OnCommit(ctx, func() { a.clearReleased(releasing) })
+	pg.OnCommit(ctx, func() { a.clearReleased(releasing) })
 	return returned, nil
 }
 
@@ -4278,7 +4475,7 @@ func (a *Admission) releasable(position intake.DispatchConsumerPosition) map[str
 // clearReleased clears each key of releasing that pending still holds on the write the release
 // applied. A release's hook can run after a later refresh or a later hold of the same key, on the
 // commit watcher's goroutine when the store could say only later that the release committed
-// (store.OnCommit), and it must not clear what it did not apply: such a key stays held for a
+// (pg.OnCommit), and it must not clear what it did not apply: such a key stays held for a
 // release of its own.
 func (a *Admission) clearReleased(releasing map[string]heldSummary) {
 	a.mu.Lock()
@@ -4486,7 +4683,8 @@ func promotedByEarlierRelease(root record.Issue, holds bool) bool {
 // phase never runs again.
 //
 // The claims are enumerated as every other sweep of them does, over record.Store.IssueClaims (the
-// engine's one read of an issue's claims).
+// engine's one read of an issue's claims), so the claim of a role the deployment defines that has
+// run on the member comes back as a claim of Legion's roles does.
 //
 // A member at admitted is passed over: its first phase is the waiting line's to start. R9
 // (dispatch://INFRA-3320) holds a mid-phase member's start at the root's promotion or at the pass
@@ -4522,19 +4720,12 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 	type roleToken struct {
 		role  claim.Role
 		token claim.Token
-		// owner marks the claim as a phase worker's own, the one workflow.ScopeWorker gives the
-		// step of its task: it takes StartPromotedWorker's start rather than the generic start
-		// the other claims take. Marking it on the token read from the phases rows, rather than
-		// looking the owner up again by role, gives a numbered agent that works the step its own
-		// one start where two claims of one issue hold the role (record.WorkerClaim).
-		owner bool
-		// scope is an owner's: the scope of the task of its step (workflow's PromotedScope), which
-		// its StartPromotedWorker starts on; the zero scope for every other claim.
-		scope workflow.TaskScope
 	}
 	type midPhaseMember struct {
 		issue record.Issue
-		roles []roleToken
+		// Each owner starts its own task. Other claims only regain their sessions.
+		owners []workflow.OpenStepWorker
+		roles  []roleToken
 		// carriedSlot is k12's exemption of the member's carried start, which the root's walk
 		// alone carries.
 		carriedSlot bool
@@ -4544,6 +4735,22 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 	// reading of the claims half of it made.
 	var members []midPhaseMember
 	var keys []record.RoleRunKey
+	// Promotion reads every open step's own row and task scope from the same batched readers
+	// as the entry and silence repairs. The root's parameter replaces its copy in issues.
+	var stepIssues []record.Issue
+	for _, member := range issues {
+		if member.Key != root.Key && member.Tree == root.Tree && !record.OutOfWorkflow(member.Status) &&
+			len(workflow.OpenStepsOf(member)) > 0 {
+			stepIssues = append(stepIssues, member)
+		}
+	}
+	if !record.OutOfWorkflow(root.Status) && len(workflow.OpenStepsOf(root)) > 0 {
+		stepIssues = append(stepIssues, root)
+	}
+	steps, err := a.readSteps(ctx, tx, stepIssues)
+	if err != nil {
+		return err
+	}
 	// The root's own record is taken from the parameter, which is never the staler of the two
 	// (the promotion hands over the root it has just written), and its copy among the records is
 	// passed over. The members are walked in the order of the records and the root after them, so
@@ -4574,62 +4781,29 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			members = append(members, midPhaseMember{issue: member})
 			return nil
 		}
-		// Accepting's role is an architect, which no phase start brings back here: the root's is
-		// promotion's own start, and a child's own comes back below with the member's other roles
-		// that have run. The owners are the roles of the member's steps that take work, read with
-		// the member (workflow.PromotedOwners).
-		owners := workflow.PromotedOwners(member)
-		// Nor is a phase its own terminating fact has already met (workflow.PhaseFinished): a root
-		// whose pull request merged into another issue's branch stands in merging, since that merge
-		// moves nothing (record.PullRequest.MergedIntoIssueBase), until a person closes it, and
-		// giving its merger that phase's task again at every promotion would hand it work the merge
-		// has already done. It is read here, where the
-		// owners are decided, rather than beside the start below, so the member's other roles come
-		// back as they do for any phase with no owner.
-		if len(owners) > 0 {
+		// Accepting's architect comes back with the member's other claims, not with the workers
+		// of steps that take work. Nor is a phase its terminating fact already met started again:
+		// a root whose pull request merged into another issue's branch can still stand in merging
+		// (record.PullRequest.MergedIntoIssueBase), but its merger has no work left.
+		var owners []workflow.OpenStepWorker
+		if len(workflow.OpenStepsOf(member)) > 0 {
 			finished, err := workflow.PhaseFinished(ctx, a.store, a.engine.RepositoryRenames(), tx, member)
 			if err != nil {
 				return err
 			}
-			if finished {
-				owners = nil
-			}
-		}
-		standing := midPhaseMember{issue: member, carriedSlot: carried}
-		// One owner of each role starts (workflow.PromotedOwners), on the scope of the first open
-		// step of that role in task id order (workflow's PromotedScope), whose copy stands in that
-		// task's phase, with the claim of that step (workflow.ScopeWorker, read off the member's
-		// phases rows): the claim the promotion's start names (workflow.Engine.StartPromotedWorker),
-		// which may hold no claims row of its own yet, so it is taken here rather than only from
-		// IssueClaims below. Another task's claim of the role comes back with the stored claims
-		// below. Its token's refusal stays the fact's: the phase's own role is the member's work
-		// rather than a session brought back.
-		ownerClaims := map[claim.Token]bool{}
-		if len(owners) > 0 {
-			rows, err := a.store.Phases(ctx, tx, member.Key)
-			if err != nil {
-				return err
-			}
-			for _, owner := range owners {
-				scope, err := a.engine.PromotedScope(ctx, tx, member, owner)
+			if !finished {
+				owners, err = workflow.OpenStepWorkers(member, steps.plans[member.Key], steps.rows[member.Key], steps.runs)
 				if err != nil {
 					return err
 				}
-				token, err := workflow.ScopeWorker(scope, owner, rows)
-				if err != nil {
-					return err
-				}
-				ownerClaims[token] = true
-				standing.roles = append(standing.roles, roleToken{role: owner, token: token, owner: true, scope: scope})
-				keys = append(keys, record.RunKey(token, member, owner))
 			}
 		}
-		// Every other stored claim of the member comes back with the tree, named by its token with
-		// its stored role (record.Store.IssueClaims): two claims of one issue can hold one role
-		// (record.WorkerClaim), a second agent of a role among them, and each gets one start. An
-		// owner's own claim is already in from the phases above, and the tree's architect is
-		// promotion's own start, with the task that hands it its tree; a member's own architect is
-		// no phase worker and comes back with the rest.
+		standing := midPhaseMember{issue: member, owners: owners, carriedSlot: carried}
+		ownerClaims := make(map[claim.Token]bool, len(owners))
+		for _, owner := range owners {
+			ownerClaims[owner.Token] = true
+			keys = append(keys, record.RunKey(owner.Token, member, owner.Step.Role))
+		}
 		stored, err := a.store.IssueClaims(ctx, tx, project, member.Key)
 		if err != nil {
 			return err
@@ -4678,23 +4852,19 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 	for _, standing := range members {
 		member := standing.issue
 		if member.Key != root.Key {
-			if err := a.enqueue(ctx, tx, member.Key, record.IssueBranch{Generation: member.Generation}, now); err != nil {
+			if err := a.enqueue(ctx, tx, member.Key, record.IssueBranchOf(member), now); err != nil {
 				return err
 			}
 		}
-		// R9 judges the member before any claim of it comes back, as startMidPhaseMembers' doc says.
-		// A phase worker's own claim (roleToken.owner) comes back through StartPromotedWorker and
-		// StopPromotedWorker below rather than the generic start the other claims take: the owner
-		// is the token workflow.ScopeWorker named off the phases rows, so the one a numbered agent
-		// works the step on gets its own start where two claims of one issue hold the role.
+		// Start each step on its own canonical task scope before other claims resume.
 		var held, started bool
 		var err error
-		for _, other := range standing.roles {
-			if !other.owner || held || !workflow.StartFor(runs[other.token], root, member.GenerationOf("start", other.role), member.Phase) {
+		for _, owner := range standing.owners {
+			if held || !workflow.StartFor(runs[owner.Token], root, member.GenerationOf("start", owner.Step.Role), owner.Step.Phase) {
 				continue
 			}
 			started = true
-			if held, err = a.engine.StartPromotedWorker(ctx, tx, other.scope, other.role, standing.carriedSlot, root.Readmitted()); err != nil {
+			if held, err = a.engine.StartPromotedWorker(ctx, tx, owner.Scope, owner.Step.Role, standing.carriedSlot, root.Readmitted()); err != nil {
 				return err
 			}
 		}
@@ -4707,14 +4877,32 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		if held {
 			continue
 		}
+		// The member's step starts again with the tree, whatever the promotion starts of it: a
+		// phase worker's start above is handed to the workflow core, whose entry opens its run at
+		// the fact's settle (StartPromotedWorker), so no run of that task is begun here;
+		// accepting's (whose agent is the owner of the member's acceptance, its own
+		// architect, record.OwnerClaim, which the catch-up at that architect's launch tells the
+		// acceptance), held's (whose hold starts none) and a role workflow.StartFor finds already
+		// started begin it here. The store's run mark decides (workflow's StartStepRecord): a run
+		// still open goes on and gets no second start — the merge step of a member held from
+		// merging, which the linger left open and the hold's retry goes on with. No step starts for
+		// a member R9 moved to awaiting_children above, which never reaches here, nor there for a
+		// member its plan holds, a stopped task or a parent held for its children.
+		if err := a.engine.StartStepRecord(ctx, tx, member); err != nil {
+			return err
+		}
+		// The member's open runs, read once the step's start above wrote its run and only for a
+		// member with a stored claim to bring back.
+		var open []record.Run
+		readOpen := false
 		for _, other := range standing.roles {
 			// No claim row, so the claim has never run: there is no session to bring back and no
 			// task this start could carry, and the one it would make could only ever be woken by a
 			// message. The phase worker's own claim comes back through StartPromotedWorker above.
 			// Each start is the re-admission's, which a person's or the controller's todo made, so
 			// it names the root's re-admission and starts the hour of the claim's failed launches
-			// over once (record.SuperviseRequest.Readmission).
-			if other.owner || runs[other.token].Claim == nil {
+			// over once (record.SuperviseRequest.Readmission). It carries no work of a step.
+			if runs[other.token].Claim == nil {
 				continue
 			}
 			// The row names the claim beside its role by the one rule (record.SuperviseClaimNamed):
@@ -4723,50 +4911,85 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			if err != nil {
 				return err
 			}
-			if err := a.enqueue(ctx, tx, member.Key, record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: other.role, Claim: named,
-				Generation: member.GenerationOf("start", other.role), Phase: member.Phase, Readmission: root.Readmitted()}, now); err != nil {
+			if !readOpen {
+				if open, err = a.store.OpenRuns(ctx, tx, []string{member.Key}); err != nil {
+					return err
+				}
+				readOpen = true
+			}
+			start := record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: other.role, Claim: named,
+				Generation: member.GenerationOf("start", other.role), Readmission: root.Readmitted()}
+			// The start names the phase of the step the member stands at only where the claim runs
+			// that step's open run (standingRunPhase), as the member's own architect runs its
+			// acceptance's: the fence of a start that names a phase asks whether the claim's run of
+			// that phase still stands (record.Store.StepStands), so it holds the start to that run.
+			// Every other start names none, as a wake's start names none (workflow's wakeRow), since
+			// that fence would finish it unrun for a claim that runs no step. The generation fence
+			// holds it to the member's run.
+			start.Phase = standingRunPhase(open, member, other.token, start.Generation)
+			if !workflow.StartFor(runs[other.token], root, start.Generation, start.Phase) {
+				continue
+			}
+			if err := a.enqueue(ctx, tx, member.Key, start, now); err != nil {
 				return err
 			}
-		}
-		// The member's step starts again with the tree, whatever the promotion starts of it: a
-		// phase worker's start above began its run already, and accepting's (whose agent is the
-		// owner of the member's acceptance, its own architect, record.OwnerClaim, which the catch-up
-		// at that architect's launch tells the acceptance), held's (whose hold starts none) and a role workflow.StartFor
-		// finds already started begin it here. The store's run mark decides (workflow's
-		// StartStepRecord): a run still open goes on and gets no second start — the one a start
-		// above began, and the merge step of a member held from merging, which the linger left
-		// open and the hold's retry goes on with. No step starts for a member R9 moved to
-		// awaiting_children above, which never reaches here, nor there for a member its plan
-		// holds, a stopped task or a parent held for its children.
-		if err := a.engine.StartStepRecord(ctx, tx, member); err != nil {
-			return err
 		}
 	}
 	return nil
 }
 
+// standingRunPhase is the phase of the open run that token runs of member at generation, where that
+// run is of the step member stands at (record.StandsAt, read from the run's stored role and place,
+// record.Run.Phase) and its current step is not held (Issue.Running); and "" where token runs no
+// such run. Another task can keep the issue running while this run's own task is held.
+func standingRunPhase(open []record.Run, member record.Issue, token claim.Token, generation uint64) phase.Phase {
+	stands := record.StandsAt(member)
+	if member.Phase != stands {
+		return ""
+	}
+	for _, run := range open {
+		if run.Claim != token || run.Ref.Generation() != generation {
+			continue
+		}
+		if at, ok := run.Phase(); !ok || at != stands {
+			continue
+		}
+		if slices.ContainsFunc(member.Running, func(step record.RunningStep) bool {
+			return !step.Held && step.Place.StepPlace(step.Task) == run.Ref.Place()
+		}) {
+			return stands
+		}
+	}
+	return ""
+}
+
 // owedEntryRole is one role the entry work is owed to: the issue whose current phase it is the
-// role of, or the root whose own architect it is, the phases row the work and the entry are read
-// from, the scope of a phase worker's step's task, which its work is sent on (none for an
-// architect), how the pass sends that work (Send), and the entry that role's claim was last given,
-// which only the log line of the send reads. It stays unexported: the shape of this selection is
-// this package's, and the one question another package asks of it is OwesEntryWork's yes or no.
+// role of, or the root whose own architect it is, the entry the work is of (Entry), what the work
+// and the entry are read from — for a phase worker the open run of its step (Run, record.Run.Entry),
+// for a root's architect its phases row (Row, record.ArchitectRow) — a phase worker's step, on the
+// scope of whose task its work is sent (Step, workflow.Engine.ScopeOfStep; none for an architect),
+// how the pass sends that work (Send), and the entry that role's claim was last given, which only
+// the log line of the send reads. It stays unexported: the shape of this selection is this
+// package's, and the one question another package asks of it is OwesEntryWork's yes or no.
 type owedEntryRole struct {
 	Issue record.Issue
 	Role  claim.Role
+	Entry int64
+	Run   record.Run
 	Row   record.PhaseRow
-	Scope workflow.TaskScope
+	Step  record.RunningStep
 	Send  entrySend
 	Given int64
 }
 
 // entrySend is how the pass sends one owed role its work. The selection decides it once, from the
-// role and the entry its batched read of the phases rows gave (owedOf), and the send reads it
-// once (resumeSlottedWorkers), so the two never weigh the same role apart.
+// role and the entry the reading gave it (owedOf: a phase worker's on its step's open run, a root
+// architect's on its phases row), and the send reads it once (resumeSlottedWorkers), so the two
+// never weigh the same role apart.
 type entrySend int
 
 const (
-	// sendPhaseEntry sends a phase worker the work of the entry its phases row names
+	// sendPhaseEntry sends a phase worker the work of the entry the open run of its step stands on
 	// (workflow.Engine.SendOwedEntry).
 	sendPhaseEntry entrySend = iota
 	// resendArchitectStart sends a root's architect the start of the entry its phases row already
@@ -4779,7 +5002,8 @@ const (
 
 // OwesEntryWork is whether the entry sweep's own pass would do anything for the project, read as
 // every admission pass reads the project (reread) and answered by the two selections that pass
-// itself acts on: a role owed the work of the entry its phases row names (owedEntryRoles), and an
+// itself acts on: a role owed the work of the entry it stands on, a phase worker's on its step's
+// open run and a root architect's on its phases row (owedEntryRoles), and an
 // arm of the stall reading that holds for a root architect the selection holds (readSlotHolders
 // names the three kinds of root it holds), that no mark has told the controller yet, while a
 // controller is registered to be told (architectStalls, record.Store.ArchitectStallsUntold,
@@ -4835,8 +5059,10 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 	return a.store.ArchitectStallsUntold(ctx, tx, stallMarks(stalls))
 }
 
-// owedEntryRoles is every role of an issue at work that is behind the entry its phases row names
-// (workflow.OwedEntry), in the order its candidates are read. It is the selection half of the
+// owedEntryRoles is every role of an issue at work that is behind the entry it stands on
+// (workflow.OwedEntry): a phase worker the entry its step's open run raised (record.Run.Entry), a
+// root architect the entry its phases row names (record.ArchitectRow). They come in the order
+// their candidates are read. It is the selection half of the
 // repair resumeSlottedWorkers sends, and the only statement of which roles are owed that work: a
 // reader asking whether anything is owed asks this rather than restating it, so no second
 // statement can disagree with the pass. Every role of the daemon is inside it, the root architect
@@ -4870,15 +5096,8 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 // size of it on every pass, while the rule asked here costs two map lookups for each issue
 // in accepting, retro or merging, of which a healthy project has a handful.
 //
-// Only the workers of each candidate's steps that take work are read, one for each step, each with
-// its step's claim, scope and row (workflow.OpenStepWorkers, in the selection both repairs over
-// phase workers make, phaseWorkersOf), and a root's own architect (rootArchitectOf), so a role the
-// issue's step has left is no part of the answer: its phases row keeps the entry it was last
-// handed work on, and nothing here would ever send that work again. Each step's worker is weighed
-// against the entry its step's row names and sent that row's work on its step's scope, so where two
-// tasks each stand at a step of one role, each step is repaired by its own claim and row. A step's
-// own worker is held where a worker of that issue has work where it stands (phaseWorkerRoot,
-// record.AtWork).
+// Each selected worker is weighed against its own stored run's entry and work.
+// The root architect retains its own phase-row entry.
 //
 // The per-issue tests of the shared selection (phaseWorkerRoot) bound the phase workers it names,
 // and they are what keeps it from starting a worker the cap has not admitted:
@@ -4931,32 +5150,32 @@ func (a *Admission) owedEntryRoles(ctx context.Context, tx pgx.Tx, issues []reco
 }
 
 // slotHolder is one role of a candidate the rule weighs, an issue holding a slot, one past its
-// review or a root released for a wait: the issue, its tree's root, the role, its claim token and
-// its row (for a phase worker its step's scope and row, for a root's architect its row now), in
-// the shape both selections answer (phaseWorker: phaseWorkersOf and rootArchitectOf), and when
+// review or a root released for a wait: the issue, its root, the claim and its stored step run,
+// in the shape both selections answer (phaseWorkersOf and rootArchitectOf), and when
 // the issue was admitted (record.Slot.AdmittedAt), which the gate arm of the stall reading weighs
-// its bound from (architectStalls). An issue in accepting, retro or merging and a root released for a wait hold
-// no slot and carry the zero time, and that arm reads a root at admitted with no step of its
-// design gate registered alone, which no issue in accepting, retro or merging is, and no released root either:
-// a root at admitted is released only once its design gate has opened (blockers.waitsOf).
+// its bound from (architectStalls). A candidate with no slot carries the zero time. That arm reads
+// only a root at admitted with no step of its design gate registered; a root at admitted is
+// released for a wait only once its design gate has opened (blockers.waitsOf).
 type slotHolder struct {
 	phaseWorker
 	admittedAt time.Time
 }
 
 // slotReading is what one pass reads of the holders its selection names, once: the holders, each
-// with its row, and the run of each holder's role (record.RoleRun). The selection of the owed
-// roles (owedOf) and the stall reading of the roots' architects (architectStalls) both read it, so
-// the pass that sends and then wakes asks the batched statements once.
+// phase worker with the open run of its step, whose entry it stands on (phaseWorker.run), the run of
+// each holder's role (record.RoleRun) and the entry each root's architect row names with the moment
+// it was raised (record.Store.ArchitectEntries). The selection of the owed roles (owedOf) and the
+// stall reading of the roots' architects (architectStalls) both read it, so the pass that sends and
+// then wakes asks the batched statements once.
 type slotReading struct {
-	holders []slotHolder
-	runs    map[claim.Token]record.RoleRun
+	holders    []slotHolder
+	runs       map[claim.Token]record.RoleRun
+	architects map[string]record.PhaseEntry
 }
 
 // readSlotHolders is the reading owedEntryRoles weighs, over its domain: every slot of the
-// project, then each issue of the project in accepting, retro or merging in a tree that runs, then the architect
-// of each root of the project released for a wait in a tree that runs. Only the role of each
-// candidate's current phase is held, and a root's own architect.
+// project, each issue in a slotless phase and each root released for a wait.
+// Every open step has its own worker and run, beside the root architect.
 //
 // Which role of a candidate the rule reaches is two questions, because two roles can stand on
 // one issue. The phase's own worker is held where a worker of that issue has work where it
@@ -4978,17 +5197,20 @@ type slotReading struct {
 //
 // It reads over at most the cap's worth of slotted issues, the handful in accepting, retro or
 // merging and the roots released for a wait, which the cap does not bound, through one batched
-// read of the candidates' phases rows and one of their plans (readSteps): each step's worker,
-// scope and row (phaseWorkersOf), and each root architect's row now (record.PhaseRowOf), the zero
-// row where the record holds no row of the architect, so the candidates are gathered before any is
-// held. Then one batched record.RoleRuns read rather than a read per holder. Each is one statement
-// for the whole pass: every root's architect of the domain is weighed beside its phase's workers on
-// every pass of the project, and a statement a candidate is hundreds of round trips a pass for a
-// project running hundreds of trees (TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld).
+// read of the candidates' architect rows (record.Store.ArchitectEntries): the entry each root's
+// architect row names with the moment it was raised, the zero entry where the record holds no
+// such row; and one batched read of their open runs (record.Store.OpenRuns), whose claims are the
+// claims that work each step and whose starts raised the entry each phase worker stands on
+// (phaseWorkersOf), so the candidates are gathered before any is held. Then one batched
+// record.RoleRuns read rather than a read per holder. Each is one statement for the whole pass:
+// every root's architect of the domain is weighed beside its phase's workers on every pass of the
+// project, and a statement a candidate is hundreds of round trips a pass for a project running
+// hundreds of trees (TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld).
 //
-// architectOf, where it is not "", cuts the reading to that one issue's root architect: its phases
-// rows and plan and the run of its architect's token alone (ArchitectStallArmsOf), so one root's
-// record reads no claim of another slot holder. "" reads every candidate.
+// architectOf, where it is not "", cuts the reading to that one issue's root architect: its
+// architect row's entry and the run of its architect's token alone
+// (ArchitectStallArmsOf), so one root's record reads no claim of another slot holder. "" reads
+// every candidate.
 func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
 	facts record.LineFacts, architectOf string,
 ) (slotReading, error) {
@@ -5048,13 +5270,18 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 	if architectOf != "" {
 		candidates = slices.DeleteFunc(candidates, func(c candidate) bool { return c.issue.Key != architectOf })
 	}
-	weighed := make([]record.Issue, 0, len(candidates))
+	weighed := make([]string, 0, len(candidates))
 	for _, c := range candidates {
-		weighed = append(weighed, c.issue)
+		weighed = append(weighed, c.issue.Key)
 	}
-	steps, err := a.readSteps(ctx, tx, weighed)
-	if err != nil {
-		return slotReading{}, err
+	if read.architects, err = a.store.ArchitectEntries(ctx, tx, weighed); err != nil {
+		return slotReading{}, fmt.Errorf("read the architect entries of %d slot holders: %w", len(weighed), err)
+	}
+	var open []record.Run
+	if architectOf == "" {
+		if open, err = a.store.OpenRuns(ctx, tx, weighed); err != nil {
+			return slotReading{}, fmt.Errorf("read the open runs of %d slot holders: %w", len(weighed), err)
+		}
 	}
 	var keys []record.RoleRunKey
 	hold := func(held phaseWorker, admittedAt time.Time) {
@@ -5064,7 +5291,7 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 	for _, c := range candidates {
 		if !c.architectOnly && architectOf == "" {
 			if root, ok := phaseWorkerRoot(c.issue, byKey, facts); ok {
-				for _, worker := range a.phaseWorkersOf(c.issue, root, steps.rows[c.issue.Key], steps.plans[c.issue.Key]) {
+				for _, worker := range a.phaseWorkersOf(project, c.issue, root, open) {
 					hold(worker, c.admittedAt)
 				}
 			}
@@ -5074,7 +5301,6 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 		// hand-over carried in has both its phase's worker and an architect that has still to
 		// be told the tree is its own.
 		if architect, selected := a.rootArchitectOf(project, c.issue); selected {
-			architect.row = record.PhaseRowOf(steps.rows[c.issue.Key], claim.RoleArchitect)
 			hold(architect, c.admittedAt)
 		}
 	}
@@ -5088,16 +5314,20 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 }
 
 // owedOf is the roles of read that are owed their entry's work: owedEntryRoles' rule, applied to
-// the reading the pass has already made. It decides how each is sent (entrySend) once, here.
+// the reading the pass has already made. It decides how each is sent (entrySend) once, here. A
+// phase worker's entry and phase are its selected step's: the entry the open run raised
+// (phaseWorker.run), and the phase that step runs as, never another task's phase on the issue.
+// A root architect has no executable step: its entry is its own phases row's
+// (slotReading.architects), and its phase remains the issue's.
 func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]owedEntryRole, error) {
 	var owed []owedEntryRole
 	for _, held := range read.holders {
 		run := read.runs[held.token]
-		// Each holder is weighed against the entry its row names: a phase worker's step's row,
-		// whose work it is sent (phaseWorkersOf), and a root architect's row now.
-		row, entry := held.row, record.EntryOfRow(held.row)
+		entry := record.PhaseEntry{Entry: held.run.Entry.Entry, RaisedAt: held.run.StartedAt}
+		current := held.step.Phase
 		send := sendPhaseEntry
 		if held.role == claim.RoleArchitect {
+			entry, current = read.architects[held.issue.Key], held.issue.Phase
 			send = resendArchitectStart
 			// A root architect whose phases row names no entry, beside a claim the daemon holds,
 			// is weighed here though OwedEntry reads nothing as owed of it: that rule compares two
@@ -5110,14 +5340,14 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 				send = raiseArchitectEntry
 			}
 		}
-		if send != raiseArchitectEntry && !workflow.OwedEntry(run, held.root, entry.Entry) {
+		if send != raiseArchitectEntry && !workflow.OwedEntry(run, held.root, held.role, entry.Entry) {
 			continue
 		}
-		if c := run.Claim; c != nil && c.Pending != nil && c.Pending.StillWorked(held.issue.GenerationOf("start", held.role), held.issue.Phase, c.State) {
+		if c := run.Claim; c != nil && c.Pending != nil && c.Pending.StillWorked(held.issue.GenerationOf("start", held.role), current, c.State) {
 			continue
 		}
 		// A claim whose pod the idle rule released has no skip of its own, and the entry rule
-		// above is why: while the entry it was given is the entry its row names, the rule
+		// above is why: while the entry it was given is the entry it stands on, the rule
 		// answers false and the release stands — its turn ended and its process was stopped,
 		// which is the release working rather than a worker that lost its task, and the wake
 		// brings the pod back with the one task that says so (workflow's wakeRow). One below
@@ -5160,7 +5390,20 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 				continue
 			}
 		}
-		owed = append(owed, owedEntryRole{Issue: held.issue, Role: held.role, Row: row, Scope: held.scope, Send: send, Given: workflow.GivenEntry(run)})
+		// A phase worker's work is its run's, which the reading holds already, and it is sent on
+		// the scope of its step's task (Step). A root architect's phases row is read here, once the
+		// architect is owed its entry's work, so a holder owed nothing costs no query of its own.
+		// The whole row is read and carried out of here, so the row whose work is sent is read once
+		// per owed architect, in the transaction the entry above was read in.
+		role := owedEntryRole{Issue: held.issue, Role: held.role, Entry: entry.Entry, Run: held.run, Step: held.step, Send: send, Given: workflow.GivenEntry(run, held.role)}
+		if held.role == claim.RoleArchitect {
+			rows, err := a.store.Phases(ctx, tx, held.issue.Key)
+			if err != nil {
+				return nil, fmt.Errorf("read the phase rows of %s: %w", held.issue.Key, err)
+			}
+			role.Row = record.ArchitectRow(rows)
+		}
+		owed = append(owed, role)
 	}
 	return owed, nil
 }
@@ -5220,8 +5463,9 @@ func (a *Admission) architectServed(ctx context.Context, tx pgx.Tx, root record.
 	return reached, nil
 }
 
-// resumeSlottedWorkers sends every role owedEntryRoles names the work of the entry its phases
-// row names, in the way the selection decided for it (entrySend). A phase worker is sent the task
+// resumeSlottedWorkers sends every role owedEntryRoles names the work of the entry it stands on, a
+// phase worker's on its step's run and a root architect's on its phases row, in the way the
+// selection decided for it (entrySend). A phase worker is sent the task
 // that entry was raised with, at that entry, so no completion in flight is refused for an entry
 // the worker was never given, and the phase's resume task where the record holds no task of that
 // entry (workflow's SendOwedEntry). A root's own architect is sent its start instead, which
@@ -5255,7 +5499,7 @@ func (a *Admission) architectServed(ctx context.Context, tx pgx.Tx, root record.
 // keeps it there, and such roots are the two the derivation writes a first task for, so every such
 // raise raises an entry and sends its work.
 //
-// Every other role is left as it was: a phase worker whose row names no entry is owed none
+// Every other role is left as it was: a phase worker whose run raised no entry is owed none
 // (workflow.OwedEntry), because no transition of its issue has ever handed that role work.
 //
 // The difference it closes is the one the record carries on its own: the transition raises the
@@ -5298,9 +5542,13 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 		sent[root] = true
 	}
 	for _, role := range owed {
+		current := role.Step.Phase
+		if role.Role == claim.RoleArchitect {
+			current = role.Issue.Phase
+		}
 		behind := func() {
-			a.log.Warn("admission: a role was behind the entry its phases row names, so that entry's work is sent again",
-				"issue", role.Issue.Key, "role", role.Role, "phase", role.Issue.Phase, "entry", role.Row.Entry, "given", role.Given)
+			a.log.Warn("admission: a role was behind the entry it stands on, so that entry's work is sent again",
+				"issue", role.Issue.Key, "role", role.Role, "phase", current, "entry", role.Entry, "given", role.Given)
 		}
 		switch role.Send {
 		case raiseArchitectEntry:
@@ -5308,7 +5556,7 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 				return fmt.Errorf("raise the phase entry of the architect of slotted root %s: %w", role.Issue.Key, err)
 			}
 			startedArchitect(role.Issue.Key)
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				a.log.Warn("admission: a root architect's phases row named no entry, so the pass raised one and sent its work",
 					"issue", role.Issue.Key, "role", role.Role, "phase", role.Issue.Phase, "given", role.Given)
 			})
@@ -5317,14 +5565,18 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 				return fmt.Errorf("start the architect of slotted root %s again: %w", role.Issue.Key, err)
 			}
 			startedArchitect(role.Issue.Key)
-			store.OnCommit(ctx, behind)
+			pg.OnCommit(ctx, behind)
 		case sendPhaseEntry:
-			// The worker is sent its step's row's work on the scope of its step's task, with the
-			// claim of that step (phaseWorkersOf, workflow.OpenStepWorkers).
-			if err := a.engine.SendOwedEntry(ctx, tx, role.Scope, role.Role, role.Row); err != nil {
+			// The worker is sent its entry's work on the scope of its step's task
+			// (workflow.Engine.ScopeOfStep), whose worker's claim phaseWorkersOf named.
+			scope, err := a.engine.ScopeOfStep(ctx, tx, role.Issue, role.Step)
+			if err != nil {
+				return err
+			}
+			if err := a.engine.SendOwedEntry(ctx, tx, scope, role.Role, role.Run); err != nil {
 				return fmt.Errorf("start the worker of slotted issue %s again: %w", role.Issue.Key, err)
 			}
-			store.OnCommit(ctx, behind)
+			pg.OnCommit(ctx, behind)
 		}
 	}
 	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, sent)
@@ -5336,7 +5588,8 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 
 // convergeEntries is the entry sweep's whole work (intake.EntrySweep, the fact the daemon's own
 // ticker applies): it reads the project's issues, its slots and its line facts as every pass
-// reads them (reread), sends each role behind the entry its phases row names that entry's work,
+// reads them (reread), sends each role behind the entry it stands on, a phase worker's on its
+// step's run and a root architect's on its phases row, that entry's work,
 // and wakes the controller for each stalled architect no wake has told yet
 // (resumeSlottedWorkers). It promotes nothing — a tick already does that, on a period of its own
 // — so what the sweep adds is that convergence and those wakes, run when no fact of the project
@@ -5361,14 +5614,13 @@ func (a *operation) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 }
 
 // finishFencedStarts is the repair of a held start row that has outlived the fences the outbox
-// would have run it under: its issue has left the workflow, its tree lingers or has left, or the
-// issue has moved past the phase or the generation the row names. The outbox applies those
-// fences when it runs a row, but a row waiting for a slot may never be run at all, and one that
-// could never act would keep its issue in the waiting line for ever and take a slot from work
+// would have run it under: its issue has left the workflow, its tree lingers or has left, or its
+// selected task and actual claim no longer have an open run at the row's phase and generation.
+// The outbox applies those fences when it runs a row, but a row waiting for a slot may never run,
+// and one that could never act would keep its issue in the waiting line for ever and take a slot from work
 // that could use it. Finishing the row deletes it, exactly as the outbox's own fence would. The
-// daemon's store reads the same phase and generation fence where a waiting start silences a
-// backstop (store.PodRecords.WaitsForItsSlot), since a row this repair will finish brings no
-// worker back: a change to this fence changes that one too.
+// record reads the same task/run fence where a waiting start silences a backstop
+// (record.Store.WaitsForItsSlot), since a row this repair will finish brings no worker back.
 //
 // A tree that lingers is read by the absence of its root rather than by its root's deadline: a
 // lingering root is in phase done at a status that is not todo, which is exactly what the
@@ -5379,12 +5631,11 @@ func (a *operation) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 // issue stood in the line's first part with the old row's place and took a slot ahead of its
 // own root.
 //
-// A row the fences keep is weighed once more, against the claim it would start: a stop that
-// outlived the row's own start ends the row too, since the row's retry would otherwise start
-// the stopped worker again the moment a slot came (stopOutlivedStart). The claim a row would
-// start is the claim of its role's worker (record.WorkerClaimOf). The second read is one batched
-// PhaseEntries call and one batched RoleClaims call over the rows the fences kept, and no read at
-// all when they kept none: the rule reads nothing of the queued rows beside those claims.
+// A row the fences keep is weighed once more, against the actual claim its payload starts
+// (record.OwedStart.Claim): a stop that outlived the row's own start ends the row too, since its
+// retry would otherwise start the stopped worker again when a slot came (stopOutlivedStart).
+// OwedStarts projects the shared task/run fence (record.OwedStart.Stands) and that claim from
+// the same payload; one batched RoleClaims call reads those kept claims after the queued rows.
 //
 // It runs before the waiting line is judged, and so before the cap loop hands out any slot
 // (promoteHolds). That is what keeps the line and this repair from disagreeing: the line offers
@@ -5398,23 +5649,16 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 	for _, issue := range issues {
 		byKey[issue.Key] = issue
 	}
-	project, err := claim.ProjectToken(a.project)
-	if err != nil {
-		return false, err
-	}
-	type owedRow struct {
-		owed  record.OwedStart
-		token claim.Token
-	}
 	finished := false
-	kept := make([]owedRow, 0, len(facts.OwedRows))
+	kept := make([]record.OwedStart, 0, len(facts.OwedRows))
+	tokens := make([]claim.Token, 0, len(facts.OwedRows))
 	for _, owed := range facts.OwedRows {
 		issue, recorded := byKey[owed.Issue]
 		root, rooted := byKey[issue.Tree]
 		if recorded && rooted && !record.OutOfWorkflow(issue.Status) && !root.Lingers() &&
-			owed.Generation == issue.Generation && owed.Phase == issue.Phase {
-			// The fences keep this row, so it stands for the stop rule below.
-			kept = append(kept, owedRow{owed: owed})
+			owed.Generation == issue.Generation && owed.Stands {
+			kept = append(kept, owed)
+			tokens = append(tokens, owed.Claim)
 			continue
 		}
 		// No live lease holds the row (record.Store.OwedStarts), so the token it carries is
@@ -5424,8 +5668,11 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		if err := a.store.FinishOutbox(ctx, tx, owed.ID, owed.LeaseToken); err != nil {
 			return finished, fmt.Errorf("finish the start %s owed a worker it can no longer reach: %w", owed.Issue, err)
 		}
+		if err := a.engine.OwedStartFinished(ctx, tx, owed); err != nil {
+			return finished, err
+		}
 		finished = true
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			a.log.Info("admission: finished a held start whose issue has moved past it", "issue", owed.Issue, "row", owed.ID,
 				"role", owed.Role, "phase", owed.Phase, "generation", owed.Generation)
 		})
@@ -5433,48 +5680,22 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 	if len(kept) == 0 {
 		return finished, nil
 	}
-	// The claim each kept row would start is the claim of its role's worker
-	// (record.WorkerClaimOf), read from the rows' phases rows in one statement (the claim
-	// record.WorkerClaim names). A row whose issue and role yield no claim token
-	// has no run to read, as the slot repair's holders have none (resumeSlottedWorkers): it stays
-	// owed and the rule passes over it rather than failing the whole fact.
-	owedIssues := make([]string, 0, len(kept))
-	for _, keptRow := range kept {
-		owedIssues = append(owedIssues, keptRow.owed.Issue)
-	}
-	entries, err := a.store.PhaseEntries(ctx, tx, owedIssues)
-	if err != nil {
-		return finished, fmt.Errorf("read the phases rows of %d held starts: %w", len(owedIssues), err)
-	}
-	weighed := kept[:0]
-	tokens := make([]claim.Token, 0, len(kept))
-	for _, keptRow := range kept {
-		token, err := record.WorkerClaimOf(project, keptRow.owed.Issue, keptRow.owed.Role, entries)
-		if err != nil {
-			continue
-		}
-		keptRow.token = token
-		weighed = append(weighed, keptRow)
-		tokens = append(tokens, token)
-	}
-	kept = weighed
-	if len(tokens) == 0 {
-		return finished, nil
-	}
 	held, err := a.store.RoleClaims(ctx, tx, tokens)
 	if err != nil {
 		return finished, err
 	}
-	for _, keptRow := range kept {
-		owed := keptRow.owed
-		if !stopOutlivedStart(held[keptRow.token], owed) {
+	for _, owed := range kept {
+		if !stopOutlivedStart(held[owed.Claim], owed) {
 			continue
 		}
 		if err := a.store.FinishOutbox(ctx, tx, owed.ID, owed.LeaseToken); err != nil {
 			return finished, fmt.Errorf("finish the start %s owed a stopped worker: %w", owed.Issue, err)
 		}
+		if err := a.engine.OwedStartFinished(ctx, tx, owed); err != nil {
+			return finished, err
+		}
 		finished = true
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			a.log.Info("admission: finished a held start owed a stopped worker", "issue", owed.Issue,
 				"row", owed.ID, "role", owed.Role, "phase", owed.Phase, "generation", owed.Generation)
 		})
@@ -5540,6 +5761,13 @@ func stopOutlivedStart(held *record.RoleClaim, owed record.OwedStart) bool {
 // fields: no live event reopened it, so there is nothing newer to apply, only its own next
 // generation to start.
 //
+// A stranded child's accepted todo is a request for new work (D17): it is routed by the record's
+// decision (workflow's RouteRequest) with the request its record shows (workflow.RecordedRequest).
+// Its work merged: one next change of it starts in place, with no re-entry. That change carries
+// the request its door kept with who asked where one did (strandedRequest, applyMergeRead,
+// workflow's KeepRequest), and otherwise a person's request that names no person. Its request waits
+// for its merge read: it stays as it stands. Otherwise it is re-entered as today.
+//
 // What a child waits on is deliberately not read here either: this re-enters a child whose
 // previous run finished (phase.Done), and Engine.ReenterChild's own entry withholds the start of
 // one that waits on unfinished work.
@@ -5549,6 +5777,20 @@ func (a *Admission) reenterStrandedChildren(ctx context.Context, tx pgx.Tx, cand
 			continue
 		}
 		if child.Status != "todo" || child.Phase != phase.Done {
+			continue
+		}
+		request := workflow.RecordedRequest(child)
+		route, err := a.engine.RouteRequest(ctx, tx, child, request)
+		if err != nil {
+			return fmt.Errorf("route the request of stranded child %s: %w", child.Key, err)
+		}
+		switch route {
+		case workflow.RequestWaits:
+			continue
+		case workflow.RequestStartsChange:
+			if _, err := a.engine.StartRequestedChange(ctx, tx, child.Key, request, workflow.ChangeInPlace(child)); err != nil {
+				return fmt.Errorf("start the next change of stranded child %s: %w", child.Key, err)
+			}
 			continue
 		}
 		if err := a.engine.ReenterChild(ctx, tx, child, workflow.RecordedFact(child)); err != nil {

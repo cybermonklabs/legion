@@ -17,14 +17,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -52,6 +56,8 @@ type readyWorkerRig struct {
 	// engine is the workflow engine the ready's fact is applied through, which composes the task
 	// the phase holder is given again (resumeTaskOf).
 	engine *workflow.Engine
+	// logs is the engine's log, where a ready that queues no task names the rule that decided so.
+	logs *syncBuffer
 }
 
 // newReadyWorkerRig starts the tester of a testing issue and prompts it with the start's task.
@@ -59,7 +65,7 @@ func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -71,30 +77,45 @@ func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	if _, err := st.OpenTreeLifecycle(ctx, "legion", issue.Key, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("admit the tree: %v", err)
 	}
-	token := mustClaimToken(t, issue.Key, claim.RoleTester)
+	var run record.Run
+	var agent planwords.AgentID
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: issue.Key, Index: 0, AdmittedAt: time.Now().UTC()}); err != nil {
 			return err
 		}
-		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: token, Entry: 1, EntryTask: "Test it."})
+		var err error
+		run, err = recordtest.SeedEntry(ctx, tx, records, issue.Key, claim.RoleTester, record.RunEntry{Entry: 1, Task: "Test it."}, time.Time{})
+		if err != nil {
+			return err
+		}
+		stored, err := records.Plan(ctx, tx, issue.Key, run.Ref.Generation())
+		if err != nil {
+			return err
+		}
+		step, _ := record.StepAt(stored.Steps[run.Ref.Task().String()], run.Ref.Place().TaskPlace())
+		agent = step.PlanAgent().ID()
+		return nil
 	}); err != nil {
 		t.Fatalf("give the running tree its admission slot: %v", err)
 	}
+	token := run.Claim
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = st
 	sup.deps.ClaimActivity = st.ClaimActivity
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: pool, records: records}).phaseHolds
-	engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories}, quietLogger())
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
+	logs := &syncBuffer{}
+	engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories}, jsonLogger(logs), workflowtest.Core)
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
-	rig := &readyWorkerRig{t: t, pool: pool, st: st, sup: sup, rt: rt, issue: issue, engine: engine,
+	rig := &readyWorkerRig{t: t, pool: pool, st: st, sup: sup, rt: rt, issue: issue, engine: engine, logs: logs,
 		runner: &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup,
 			trees: st, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), handlers: []intake.Handler{engine},
 			// The outbox reads the clock to lease rows; a minute on runs every row the ready
 			// queued in the same pass. The two times the bound is read from are the supervisor's.
 			now: func() time.Time { return time.Now().Add(time.Minute) },
-			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-			},
+			}},
+			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Now().Add(time.Minute) },
 		},
 	}
 	rig.token = token
@@ -103,7 +124,8 @@ func newReadyWorkerRig(t *testing.T) *readyWorkerRig {
 	// The start that moved the issue into testing: it creates the claim, launches it and hands it
 	// the phase's task, which waits for the agent to be ready.
 	if err := rig.runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree,
-		Role: claim.RoleTester, Generation: issue.Generation, Entry: 1, Phase: phase.Testing, Task: "Test it."}, time.Now())); err != nil {
+		Role: claim.RoleTester, Claim: run.Claim, Generation: issue.Generation, Entry: 1, Phase: phase.Testing, Task: "Test it.",
+		PlanTask: run.Ref.Task().String(), Agent: agent}, time.Now())); err != nil {
 		t.Fatalf("start the tester: %v", err)
 	}
 	machine, found := sup.Machine(rig.token)
@@ -124,6 +146,7 @@ func (r *readyWorkerRig) boot() { r.bootSession("ses-tester") }
 func (r *readyWorkerRig) bootSession(session string) {
 	r.t.Helper()
 	ctx := context.Background()
+	r.follow()
 	generation := r.claim().Generation
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: r.token, Generation: generation},
@@ -194,10 +217,22 @@ func (r *readyWorkerRig) run() {
 	if err := r.runner.RunOnce(context.Background()); err != nil {
 		r.t.Fatalf("run the outbox: %v", err)
 	}
+	r.follow()
 	r.machine.Wait()
 }
 
-func (r *readyWorkerRig) claim() supervise.Claim { return r.machine.Claim() }
+// follow takes the claim's machine the supervisor holds now: a stop retires the claim and the
+// supervisor evicts its machine, and a retry builds another (Supervisor.MachineOf).
+func (r *readyWorkerRig) follow() {
+	if machine, found := r.sup.Machine(r.token); found {
+		r.machine = machine
+	}
+}
+
+func (r *readyWorkerRig) claim() supervise.Claim {
+	r.follow()
+	return r.machine.Claim()
+}
 
 // noCompletedPhase reads the durable record, rather than just the pending task.
 func (r *readyWorkerRig) noCompletedPhase() {
@@ -210,6 +245,21 @@ func (r *readyWorkerRig) noCompletedPhase() {
 		r.t.Fatalf("the tester has completion records in store %+v and memory %+v, want neither",
 			stored.CompletedPhase, r.claim().CompletedPhase)
 	}
+}
+
+// gaveNoTask fails unless the ready of the claim's current launch logged that it queued the worker
+// no task for reason (workflow.ReadyNoTaskLine).
+func (r *readyWorkerRig) gaveNoTask(reason string) {
+	r.t.Helper()
+	launch := r.claim().Generation
+	lines := linesOf(r.t, r.logs, workflow.ReadyNoTaskLine)
+	for _, line := range lines {
+		if line["reason"] == reason && line["launch"] == float64(launch) {
+			return
+		}
+	}
+	r.t.Fatalf("the ready of launch %d logged no line %q with reason %q; its lines of that message: %v",
+		launch, workflow.ReadyNoTaskLine, reason, lines)
 }
 
 // relaunched is how many times the runtime was asked to resume the claim's session, which every
@@ -277,6 +327,9 @@ func TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession(t *testing.T) {
 			if got := len(rig.conn.Prompts()); got != prompts {
 				t.Fatalf("the same session received %d prompts, want %d without a repeated task", got, prompts)
 			}
+			// The worker waits for its plugin's resume reminder, and its ready says why it was
+			// given nothing.
+			rig.gaveNoTask(workflow.ReadyNoTaskCompleted)
 		})
 	}
 }
@@ -329,6 +382,7 @@ func TestAComeBackWithATaskStillPendingGivesNoSecondCopy(t *testing.T) {
 					t.Fatalf("prompt %d carried delivery %s, want every prompt to carry the one task the tester holds, %s", i+1, prompt.DeliveryID, delivered)
 				}
 			}
+			rig.gaveNoTask(workflow.ReadyNoTaskHoldsWork)
 		})
 	}
 }
@@ -420,9 +474,8 @@ func TestANewerPhaseEntryIsDeliveredAfterACompletedTask(t *testing.T) {
 	rig.workTheTask()
 	const newTask = "Test the revised entry."
 	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{
-			Issue: rig.issue.Key, Role: claim.RoleTester, Claim: rig.token, Entry: 2, EntryTask: newTask,
-		})
+		_, err := recordtest.SeedEntry(ctx, tx, record.NewStore(), rig.issue.Key, claim.RoleTester, record.RunEntry{Entry: 2, Task: newTask}, time.Time{})
+		return err
 	}); err != nil {
 		t.Fatalf("raise the tester's entry: %v", err)
 	}
@@ -472,7 +525,7 @@ func bootAfterCompletedTask(t *testing.T, missing, legacy bool) (*readyWorkerRig
 	sup.deps.Store = rig.st
 	sup.deps.ClaimActivity = rig.st.ClaimActivity
 	records := record.NewStore()
-	sup.deps.PhaseHolds = (&workflowRuntime{pool: rig.pool, records: records}).phaseHolds
+	sup.deps.StepStands = (&workflowRuntime{pool: rig.pool, records: records}).stepStands
 	sup.deps.Conns.(*fake.Conns).Register(rig.token, rig.conn)
 	sup.OnDurableState((&workflowRuntime{pool: rig.pool, records: records, handlers: []intake.Handler{rig.engine}, log: quietLogger()}).terminal)
 	if _, err := sup.restore(ctx, []supervise.Claim{saved}); err != nil {

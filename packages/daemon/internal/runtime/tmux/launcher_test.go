@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
+
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
@@ -25,6 +27,7 @@ func ompOnly(invocation string) map[runtime.Backend]Launcher {
 // resumed one carries exactly OMP_SESSION_EXCLUSIVE=1, which holds its Oh My Pi to the session it
 // resumes.
 func TestOmpLauncherLaunchIsInnerCommand(t *testing.T) {
+	t.Parallel()
 	spec := testSpec()
 	const promptFile = "/state/secrets/legion-omp-legion-43-tester-system-prompt.md"
 	prefix := []string{"env", "K=v", "--"}
@@ -49,6 +52,7 @@ func TestOmpLauncherLaunchIsInnerCommand(t *testing.T) {
 // The Oh My Pi launcher passes the model its spec names: a role of the deployment whose settings
 // give a model runs it, not the profile's @default.
 func TestTheOmpLauncherNamesTheSpecsModel(t *testing.T) {
+	t.Parallel()
 	spec := testSpec()
 	spec.Model = "checker-model"
 	inner, _, err := NewOmpLauncher(nil, "/opt/oh-my-pi/18.0.3/omp").Launch(spec, Host{StateDir: "/state", Legion: "/opt/legion"}, "/state/secrets/p-system-prompt.md")
@@ -65,6 +69,7 @@ func TestTheOmpLauncherNamesTheSpecsModel(t *testing.T) {
 // which flattens the `agent/` prefix (getSessionsDir); a Claude Code pane keeps its transcripts in
 // its claim's own projects directory.
 func TestEachLauncherNamesWhereItsPaneKeepsSessions(t *testing.T) {
+	t.Parallel()
 	spec := testSpec()
 	host := Host{StateDir: "/state", Legion: "/opt/legion"}
 	for _, tc := range []struct {
@@ -100,24 +105,25 @@ func TestEachLauncherNamesWhereItsPaneKeepsSessions(t *testing.T) {
 	}
 }
 
-// The live pane's root process, as /proc/<pane pid>/cmdline holds it on a real tmux server: `sh -c`
-// on the pane's whole shell command, with the shim's inner command spliced in. The harness itself
-// is a descendant, never the pane's pid. Every pane's command holds "omp", if only in
-// `--append-system-prompt`; a Claude Code pane's alone holds ` claude-bridge -- ` (its Marker).
+// The live pane's root process, as /proc/<pane pid>/cmdline holds it on a real tmux server: the
+// shim the pane's shell exec'd, whose argv's NUL-separated words hold the inner command. The
+// harness itself is a descendant, never the pane's pid. Every pane's command holds "omp", if only
+// in `--append-system-prompt`; a Claude Code pane's alone holds ` claude-bridge -- ` (its Marker),
+// which reads as its Marker once the words are joined (runsAgent).
 const (
-	livePaneOmp = "/bin/sh\x00-c\x00tmux set-option -w -t \"$TMUX_PANE\" @legion_owner legion-t1 && export PATH=/state/bin:/usr/bin:/bin && " +
-		"cd /state/workspaces/LEGION-1 && /opt/legion/legion worker-shim --connect unix:///state/stream.sock " +
-		"--boot-token-file /state/secrets/legion-t1-legion-1-architect -- /opt/bin/omp --mode rpc " +
-		"--append-system-prompt /state/secrets/legion-t1-legion-1-architect-system-prompt.md\x00"
-	livePaneClaude = "/bin/sh\x00-c\x00tmux set-option -w -t \"$TMUX_PANE\" @legion_owner legion-t1 && export PATH=/state/bin:/usr/bin:/bin && " +
-		"cd /state/workspaces/LEGION-2 && /opt/legion/legion worker-shim --connect unix:///state/stream.sock " +
-		"--boot-token-file /state/secrets/legion-t1-legion-2-implementer -- /opt/legion/legion claude-bridge -- /opt/claude/bin/claude -p " +
-		"--input-format stream-json --output-format stream-json --verbose --replay-user-messages " +
-		"--thinking-display summarized --permission-mode bypassPermissions --strict-mcp-config " +
-		"--mcp-config /state/claude/legion-t1-legion-2-implementer/mcp.json --plugin-dir /opt/claude-envoy --plugin-dir /opt/claude-envoy/legion/roles/implementer/legion " +
-		"--plugin-dir /opt/claude-envoy/legion/roles/implementer/superpowers --plugin-dir /opt/claude-envoy/legion/roles/implementer/compound-engineering " +
-		"--session-id a1917bc9-2989-441e-9eef-c65e0d51bfbf " +
-		"--append-system-prompt-file /state/secrets/legion-t1-legion-2-implementer-system-prompt.md\x00"
+	livePaneOmp = "/opt/legion/legion\x00worker-shim\x00--path\x00/state/bin:/usr/bin:/bin\x00--dir\x00/state/workspaces/LEGION-1\x00" +
+		"--connect\x00unix:///state/stream.sock\x00--boot-token-file\x00/state/secrets/legion-t1-legion-1-architect\x00" +
+		"--\x00/opt/bin/omp\x00--mode\x00rpc\x00" +
+		"--append-system-prompt\x00/state/secrets/legion-t1-legion-1-architect-system-prompt.md\x00"
+	livePaneClaude = "/opt/legion/legion\x00worker-shim\x00--path\x00/state/bin:/usr/bin:/bin\x00--dir\x00/state/workspaces/LEGION-2\x00" +
+		"--connect\x00unix:///state/stream.sock\x00--boot-token-file\x00/state/secrets/legion-t1-legion-2-implementer\x00" +
+		"--\x00/opt/legion/legion\x00claude-bridge\x00--\x00/opt/claude/bin/claude\x00-p\x00" +
+		"--input-format\x00stream-json\x00--output-format\x00stream-json\x00--verbose\x00--replay-user-messages\x00" +
+		"--thinking-display\x00summarized\x00--permission-mode\x00bypassPermissions\x00--strict-mcp-config\x00" +
+		"--mcp-config\x00/state/claude/legion-t1-legion-2-implementer/mcp.json\x00--plugin-dir\x00/opt/claude-envoy\x00--plugin-dir\x00/opt/claude-envoy/legion/roles/implementer/legion\x00" +
+		"--plugin-dir\x00/opt/claude-envoy/legion/roles/implementer/superpowers\x00--plugin-dir\x00/opt/claude-envoy/legion/roles/implementer/compound-engineering\x00" +
+		"--session-id\x00a1917bc9-2989-441e-9eef-c65e0d51bfbf\x00" +
+		"--append-system-prompt-file\x00/state/secrets/legion-t1-legion-2-implementer-system-prompt.md\x00"
 )
 
 // verifyPane's command-line tier accepts a pane holding the marker of a harness the daemon launches,
@@ -125,6 +131,7 @@ const (
 // accepts, as it always has; a daemon with Claude Code's launcher beside it accepts a Claude Code
 // pane too, and a process that merely names claude-bridge is still no agent.
 func TestRunsAgentAcceptsTheConfiguredHarnessesMarkers(t *testing.T) {
+	t.Parallel()
 	runsAgent := func(launchers map[runtime.Backend]Launcher, cmdline string) bool {
 		markers, _ := agentMarkers(launchers)
 		r := &Runtime{markers: markers, readProc: func(string) ([]byte, error) { return []byte(cmdline), nil }}
@@ -167,6 +174,7 @@ func TestRunsAgentAcceptsTheConfiguredHarnessesMarkers(t *testing.T) {
 
 // What a pane that verifies as no agent is said not to run: every configured harness, by name.
 func TestAgentMarkersNameEveryConfiguredHarness(t *testing.T) {
+	t.Parallel()
 	markers, agents := agentMarkers(ompOnly("omp"))
 	if strings.Join(markers, ",") != "omp" || agents != "OMP" {
 		t.Errorf("omp-only = %q, %q", markers, agents)
@@ -183,15 +191,16 @@ func TestAgentMarkersNameEveryConfiguredHarness(t *testing.T) {
 // was recorded for and every sessions directory searched. A launch whose prompt file cannot be
 // read is refused there too, before anything is written.
 func TestLaunchRefusesWhatItsLaunchersCannotRun(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+	if err := testexec.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	rt, err := New(Options{
 		Project: "omp", StateDir: stateDir, StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
-		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=" + bin, "HOME=" + filepath.Join(stateDir, "home")},
+		Conns: fake.NewConns(), Environ: []string{"PATH=" + bin, "HOME=" + filepath.Join(stateDir, "home")}, TmuxPath: filepath.Join(bin, "tmux"),
 		Executable: func() (string, error) { return "/opt/legion", nil },
 	})
 	if err != nil {
@@ -235,10 +244,11 @@ func TestLaunchRefusesWhatItsLaunchersCannotRun(t *testing.T) {
 // New refuses a runtime with no launcher, and one handed a launcher for a backend the tmux runtime
 // does not launch.
 func TestNewRefusesLaunchersItCannotRun(t *testing.T) {
+	t.Parallel()
 	opts := Options{
 		Project: "omp", StateDir: t.TempDir(), StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", StopGrace: time.Second, ProbeInterval: time.Second,
-		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=/usr/bin:/bin"},
+		Conns: fake.NewConns(), Environ: []string{"PATH=/usr/bin:/bin"}, TmuxPath: filepath.Join(t.TempDir(), "tmux"),
 		Executable: func() (string, error) { return "/opt/legion", nil },
 	}
 	if _, err := New(opts); err == nil || err.Error() != "tmux runtime: no launcher" {

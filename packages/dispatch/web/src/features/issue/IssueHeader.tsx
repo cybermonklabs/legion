@@ -60,7 +60,7 @@ import { ApprovalChip } from "../doc/ApprovalChip";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { issueStatuses, openIssueStatuses, statusText } from "../project/board-model";
-import { AgentName, useAgentText } from "../refs/AgentName";
+import { AgentName, useCachedAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference } from "../refs/routes";
@@ -167,7 +167,7 @@ export function IssueHeader({
   const [routeUnread, setRouteUnread] = useState<{ route: string; seq: number } | null>(null);
   const [subscribersOpen, setSubscribersOpen] = useState(false);
   const [referencesOpen, setReferencesOpen] = useState(false);
-  const agentText = useAgentText();
+  const agentText = useCachedAgentText();
   const subscribers = useQuery({
     queryKey: ["subscribers", issue.key],
     queryFn: () => api.getIssueSubscribers(issue.key),
@@ -216,9 +216,9 @@ export function IssueHeader({
     () => null
   );
   // Every status write of the header - the Status pick, Close, Reopen and the palette's rows - goes
-  // through the rule's question (`useIssueStatusMove`): a dry run first for an issue with a
-  // parent or an open child, then the write below, or the question where Dispatch's rule would
-  // refuse it.
+  // through the rule's question (`useIssueStatusMove`): a dry run first for a close of an issue
+  // with an open child, then the write below, or the question where Dispatch's rule would refuse
+  // it.
   const statusMove = useIssueStatusMove(issue);
   // A title, route, parent or close the header shows refused itself, beside its draft; a status
   // pick is a control, so its refusal is the shell's (`PendingWritesIndicator`), and the pick

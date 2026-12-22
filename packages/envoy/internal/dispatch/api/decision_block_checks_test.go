@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -20,9 +20,9 @@ import (
 
 // testDecisionBlockCheck is one entry of an edit's advice.decision_block_checks.
 type testDecisionBlockCheck struct {
-	BlockID     string             `json:"block_id"`
-	Question    string             `json:"question"`
-	Suggestions *model.Suggestions `json:"suggestions"`
+	BlockID     string                    `json:"block_id"`
+	Question    string                    `json:"question"`
+	Suggestions *displaymodel.Suggestions `json:"suggestions"`
 }
 
 // decisionBlockChecksOf reads an edit response's advice.decision_block_checks, and whether the
@@ -83,7 +83,7 @@ func readDecisionBlockRows(t *testing.T, database *store.Store) []decisionBlockR
 }
 
 // suggestedOwnerKeys is the issue each related item of suggestions stands for.
-func suggestedOwnerKeys(suggestions *model.Suggestions) []string {
+func suggestedOwnerKeys(suggestions *displaymodel.Suggestions) []string {
 	if suggestions == nil {
 		return nil
 	}
@@ -319,7 +319,7 @@ func TestDecisionBlockCheckOnAProjectDocumentLeavesTheDocumentOut(t *testing.T) 
 // its record on a connection of its own: every block whose question restates an ask is offered
 // that ask with its state on the item, and every block's check is recorded.
 // On the request's one connection mark, one check's open cursor had the pool refuse another's
-// ask-state read and record (store.ErrNestedAcquire), which dropped the state and the row. Every
+// ask-state read and record (poolguard.ErrNestedAcquire), which dropped the state and the row. Every
 // ask shares a word with every block and carries a long answer, so each check reads every ask's
 // state and its cursor stays open over several network reads, which is when the others collided.
 func TestDecisionBlockChecksEachReadTheirAskStatesAndRecord(t *testing.T) {

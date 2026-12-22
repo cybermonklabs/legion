@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -21,9 +22,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -58,14 +61,14 @@ func newObservedRig(t *testing.T) *observedRig {
 		t.Fatalf("load legion.yaml: %v", err)
 	}
 	r := &observedRig{stateRig: newStateRig(t)}
-	if r.claims, err = store.Open(context.Background(), r.pool.Config().ConnString()); err != nil {
+	if r.claims, err = testpg.OpenStore(context.Background(), r.pool.Config().ConnString()); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(r.claims.Close)
 	r.scoped = projectRecords{Store: r.records, project: cfg.Project}
 	// No design-gate step and no admission cap, as internal/projection's
-	// TestEveryIssueInTheWorkflowHasAPlace projects the fixture this seed records: the fourteen
-	// words of the ladder read the same over these records with nothing promoted.
+	// TestEveryIssueInTheWorkflowHasAPlace projects the fixture this seed records: every word of
+	// the ladder reads the same over these records with nothing promoted.
 	r.src = &source{store: r.claims, records: r.records, project: cfg.Project, projectToken: "legion", runtime: cfg.Runtime.Name,
 		startedAt: observedAt.Add(-time.Hour), now: func() time.Time { return observedAt }, settings: api.SettingsOf(cfg),
 		experiments: cfg.ExperimentsDeclared(), stateRun: stateTestRun,
@@ -99,17 +102,20 @@ func observedClaim(t *testing.T, issue, tree string, role claim.Role, state supe
 }
 
 // seedObserved records the rig's store. Its first part is internal/projection's
-// TestEveryIssueInTheWorkflowHasAPlace over the real store, one issue for each of the fourteen
-// words of admission.held: a member of a closed tree (LEGION-101) and of a parked tree
+// TestEveryIssueInTheWorkflowHasAPlace over the real store. A ready child whose parent awaits
+// merge is in the waiting line (LEGION-173). The held list includes a member of a closed tree
+// (LEGION-101) and of a parked tree
 // (LEGION-111), a root whose label is off (LEGION-120), a root whose Dispatch chain reaches another
 // live root (LEGION-140), a member of a tree whose root waits on a person (LEGION-151), a member
 // under a shut design gate (LEGION-161), a child an unfinished Dispatch link holds (LEGION-171), an
-// issue past its review (LEGION-172, at_work), an issue beneath it (LEGION-173, accepted_ancestor),
+// issue past its review (LEGION-172, at_work),
 // an issue none of the others is true of (LEGION-174), a parent whose own children are still open
 // (LEGION-181), a sub-parent in awaiting_children on its open child (LEGION-186 over LEGION-187,
 // awaiting_children), a parent held before its retro for the child at work beneath it
-// (LEGION-195 over LEGION-196, children_before_retro) and a root whose task was stopped in its
-// merge (LEGION-197, task_stopped). Its second part is a running tree, LEGION-300, whose members
+// (LEGION-195 over LEGION-196, children_before_retro), a root whose task was stopped in its
+// merge (LEGION-197, task_stopped) and a member of a tree whose root's request for new work waits
+// for its merge read (LEGION-199 under LEGION-198, root_merge_read; verifying's close_waits is
+// LEGION-307's, below). Its second part is a running tree, LEGION-300, whose members
 // stand in the phases the first part leaves out — planning, testing, reviewing, step (LEGION-308,
 // a child at the step of a role the deployment defines), accepting, retro, verifying (LEGION-307, a
 // merged child whose close waits for its checks) and held — and its third the phases rows, pull
@@ -144,8 +150,14 @@ func (r *observedRig) seedObserved(t *testing.T) {
 	waitingParent.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: "Continue LEGION-186. Issue: LEGION-186. Phase: implementing.",
 		Reason: "a review asked for changes, while these Dispatch children of LEGION-186 were open: LEGION-187 (todo)", Since: releasedAt}
 	// A child at the step of a role the deployment defines: its task's plan, `implementer
-	// checker`, stands at step 2, so the issue's record reads the checker as its step's role.
+	// checker`, written waiting for its first act, which the seed moves to step 2 with the run the
+	// move into that step opens, so the issue's record reads the checker as its step's role.
 	atStep := observedIssue("LEGION-308", "LEGION-300", "LEGION-300", "in_progress", phase.Step)
+	// A root a person closed and then asked new work of: at done with the status todo, under the
+	// linger its close armed, its request waiting for the read of its earlier merge (the merge_read
+	// row the seed queues below, which the record reads as Issue.MergeReadWaits).
+	readingRoot := observedIssue("LEGION-198", "LEGION-198", "", "todo", phase.Done)
+	readingRoot.LingerUntil = &releasedAt
 	issues := []record.Issue{
 		observedIssue("LEGION-100", "LEGION-100", "", "done", phase.Done),
 		observedIssue("LEGION-101", "LEGION-100", "LEGION-100", "todo", phase.Admitted),
@@ -183,6 +195,8 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		observedIssue("LEGION-307", "LEGION-300", "LEGION-300", "testing", phase.Verifying),
 		held,
 		atStep,
+		readingRoot,
+		observedIssue("LEGION-199", "LEGION-198", "LEGION-198", "todo", phase.Admitted),
 	}
 	approved := 1
 	openGate := func(root string) record.DesignGate {
@@ -191,15 +205,16 @@ func (r *observedRig) seedObserved(t *testing.T) {
 	}
 	rows := []record.PhaseRow{
 		// LEGION-300's architect, implementer and planner rows name claims that stand; its tester
-		// row names a claim that is gone, so it shows nothing.
+		// row names a claim that is gone, so it shows nothing. The architect's entry is its row's;
+		// the implementer's, 4, is its run's (below).
 		{Issue: "LEGION-300", Role: claim.RoleArchitect, Claim: "legion-legion-legion-300-architect", Entry: 2},
 		{Issue: "LEGION-300", Role: claim.RoleImplementer, Claim: "legion-legion-legion-300-implementer", HandoffCommit: "c0ffee",
-			Pass: 2, Rounds: 1, BackwardMoves: map[string]int{"testing": 1}, HandoffRecord: "record-300", HandoffVersion: 3, Entry: 4},
+			Pass: 2, BackwardMoves: map[string]int{"testing": 1}, HandoffRecord: "record-300", HandoffVersion: 3},
 		{Issue: "LEGION-300", Role: claim.RolePlanner, Claim: "legion-legion-legion-300-planner", Pass: 1},
 		{Issue: "LEGION-300", Role: claim.RoleTester, Claim: "legion-legion-legion-300-tester-retired-long-ago"},
 		{Issue: "LEGION-301", Role: claim.RolePlanner, Claim: "legion-legion-legion-301-planner"},
 		{Issue: "LEGION-303", Role: claim.RoleImplementer, Claim: "legion-legion-legion-303-implementer", Pass: 1},
-		{Issue: "LEGION-303", Role: claim.RoleReviewer, Claim: "legion-legion-legion-303-reviewer", Rounds: 2,
+		{Issue: "LEGION-303", Role: claim.RoleReviewer, Claim: "legion-legion-legion-303-reviewer", Pass: 2,
 			Decision: &record.ReviewDecision{State: "approved", Body: "ship it", Head: "head-303"}},
 		{Issue: "LEGION-303", Role: claim.RoleTester},
 		{Issue: "LEGION-150", Role: claim.RoleArchitect, Claim: "legion-legion-legion-150-architect"},
@@ -211,7 +226,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		version := record.PlanVersion{Issue: atStep.Key, Generation: atStep.Generation, Version: 1, ArtifactID: "artifact-plan-308",
 			Source: record.PlanSourceOwner, GivenBy: "legion-legion-legion-300-architect", GivenAt: opened}
 		task := record.PlanTask{Issue: atStep.Key, Generation: atStep.Generation, Task: "a", PlanVersion: 1, BlockText: "Check the widget.",
-			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}
+			State: record.TaskWaiting}
 		steps := []record.PlanStep{
 			{Issue: atStep.Key, Generation: atStep.Generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 			{Issue: atStep.Key, Generation: atStep.Generation, Task: "a", Position: 2, Role: "checker", Type: "testing"},
@@ -219,10 +234,21 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
 			return err
 		}
+		// Each issue stands at its phase on the rows the daemon computes it from (seedIssueAt):
+		// atStep on the plan above, every other working phase on the default plan.
 		for _, issue := range issues {
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
 				return err
 			}
+		}
+		// The running tree's root's implementer stands on entry 4, raised on the run of its step, where a phase
+		// worker's entry is kept (recordtest.SeedEntry).
+		if _, err := recordtest.SeedEntry(ctx, tx, records, "LEGION-300", claim.RoleImplementer, record.RunEntry{Entry: 4}, opened); err != nil {
+			return err
+		}
+		if queued, err := records.QueueMergeRead(ctx, tx, record.MergeRead{Issue: readingRoot.Key, Generation: readingRoot.Generation,
+			Requester: record.RequesterPerson, Request: "more work"}, observedAt); err != nil || !queued {
+			return fmt.Errorf("queue the merge read of %s: queued %t, %w", readingRoot.Key, queued, err)
 		}
 		for _, slot := range []record.Slot{
 			{Issue: "LEGION-150", Index: 0, AdmittedAt: observedAt},
@@ -247,6 +273,9 @@ func (r *observedRig) seedObserved(t *testing.T) {
 			}
 		}
 		for _, tree := range []string{"LEGION-150", "LEGION-160", "LEGION-170", "LEGION-180", "LEGION-185", "LEGION-190", "LEGION-195", "LEGION-197", "LEGION-300"} {
+			if err := testpg.TakeExclusive(ctx, tx); err != nil {
+				return err
+			}
 			if _, err := records.OpenTreeLifecycle(ctx, tx, "legion", tree, treelifecycle.AuthorityWorkflow); err != nil {
 				return err
 			}
@@ -333,12 +362,14 @@ func (r *observedRig) readOnly(t *testing.T, read func(ctx context.Context, tx p
 // Every read of all issues the state route makes in place of a read for each issue answers each
 // issue what that issue's own read answers it, on a store holding an issue in every phase, an
 // issue for every word of admission.held, and phases rows of several roles: AllPhases beside
-// Phases, row for row, in order and in each column AllPhases reads (listedPhases), PullRequestsOf
-// beside PullRequest but for what each pull request remembers of its settled heads, which
-// PullRequestsOf loads none of and the state shows none of (listedPullRequest), and Gates beside
-// GatesOf. An issue with no row is absent from the bulk answer, which reads as the empty answer its
-// own read gives. The seed is held to its own claim first, so the comparison runs over what it
-// says.
+// Phases, row for row, in order and in each column AllPhases reads (listedPhases), and Gates beside
+// GatesOf. Beside them PullRequestsOf, the read of the merge of several issues in one query (admit's
+// tellStalledTrees among its readers), answers what MergePullRequest answers but for what each pull
+// request remembers of its settled heads, which PullRequestsOf loads none of and the state shows
+// none of (listedPullRequest). The state route reads the pull requests through
+// ProjectionPullRequests (projection.Project), over the same query, which this test does not read.
+// An issue with no row is absent from the bulk answer, which reads as the empty answer its own read
+// gives. The seed is held to its own claim first, so the comparison runs over what it says.
 func TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers(t *testing.T) {
 	t.Parallel()
 	r := newObservedRig(t)
@@ -402,17 +433,17 @@ func TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers(t *testing.T) {
 				t.Errorf("%s: AllPhases answers %#v, Phases answers %#v", key, bulk, own)
 			}
 
-			pr, err := r.scoped.PullRequest(ctx, tx, key)
+			pr, err := r.scoped.PullRequestOnBranch(ctx, tx, key, claim.IssueBranch(key))
 			if err != nil {
 				t.Fatalf("read the pull request of %s: %v", key, err)
 			}
 			bulkPR, recorded := pullRequests[key]
 			if pr == nil {
 				if recorded {
-					t.Errorf("%s: PullRequestsOf answers %#v, PullRequest answers none", key, bulkPR)
+					t.Errorf("%s: PullRequestsOf answers %#v, MergePullRequest answers none", key, bulkPR)
 				}
 			} else if withPullRequests++; !recorded || listedPullRequest(t, bulkPR) != listedPullRequest(t, *pr) {
-				t.Errorf("%s: PullRequestsOf answers %#v (%t), PullRequest answers %#v", key, bulkPR, recorded, *pr)
+				t.Errorf("%s: PullRequestsOf answers %#v (%t), MergePullRequest answers %#v", key, bulkPR, recorded, *pr)
 			}
 
 			ownGates, err := r.scoped.GatesOf(ctx, tx, key)
@@ -460,7 +491,7 @@ func listedPhases(rows []record.PhaseRow) []record.PhaseRow {
 	listed := make([]record.PhaseRow, len(rows))
 	for i, row := range rows {
 		listed[i] = record.PhaseRow{Issue: row.Issue, Role: row.Role, Claim: row.Claim, HandoffCommit: row.HandoffCommit,
-			Pass: row.Pass, HandoffRecord: row.HandoffRecord, HandoffVersion: row.HandoffVersion, Rounds: row.Rounds,
+			Pass: row.Pass, HandoffRecord: row.HandoffRecord, HandoffVersion: row.HandoffVersion,
 			BackwardMoves: row.BackwardMoves, Decision: row.Decision, Entry: row.Entry, StepTask: row.StepTask, StepPlace: row.StepPlace}
 	}
 	return listed
@@ -581,8 +612,8 @@ func TestTheObservedViewIsOneSnapshot(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			issue.Phase = to
-			return records.PutIssue(ctx, tx, *issue)
+			_, err = seedIssueAt(ctx, tx, records, *issue, to)
+			return err
 		})
 		var seq int64
 		if err := r.pool.QueryRow(ctx, `select last_seq from state_publication where project = 'LEGION'`).Scan(&seq); err != nil {

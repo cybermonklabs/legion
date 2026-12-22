@@ -119,15 +119,27 @@ func (s conditionalQuestionMapServer) pollAsAgent(t *testing.T, kind, id string,
 
 var qmSQLTablePattern = regexp.MustCompile(`(?i)\b(?:from|join)\s+([a-z_][a-z0-9_]*)`)
 
+// requireOnlyRevisionTablesSQL: a 304 reads the three revision tables in one statement, and
+// nothing else of the question map. Beside it the read makes the one access read every question
+// map makes now, the caller's own projects (access.VisibleProjectsSQL), which decides whether the
+// caller may see the document the tag seals (checkQuestionMapNotModified): a tag of a document
+// whose project the caller no longer reads answers as a missing document, not 304.
 func requireOnlyRevisionTablesSQL(t *testing.T, stmts []storetest.SentStatement, what string) {
 	t.Helper()
-	if len(stmts) != 1 {
+	var revisions []storetest.SentStatement
+	for _, st := range stmts {
+		if !strings.Contains(st.SQL, "visible_projects") && !strings.Contains(st.SQL, "from public.projects") {
+			revisions = append(revisions, st)
+		}
+	}
+	if len(stmts)-len(revisions) > 1 || len(revisions) != 1 {
 		var sqls []string
 		for _, st := range stmts {
 			sqls = append(sqls, st.SQL)
 		}
-		t.Fatalf("%s: 304 sent %d statements, want exactly 1: %q", what, len(stmts), sqls)
+		t.Fatalf("%s: 304 sent %d statements, want the revisions read and at most the caller's project read: %q", what, len(stmts), sqls)
 	}
+	stmts = revisions
 	allowed := map[string]bool{
 		"question_document_revisions": true,
 		"question_owner_revisions":    true,
@@ -777,9 +789,13 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		seedExec(t, db, "other project visibility", `update projects set visibility = 'private', owner = 'alice' where key = 'STAY2'`)
 		require304(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, tagSpecA, "other project access & visibility")
 
-		// 3c. PutGroup removing reader from the one group a private project lists -> stays 304.
+		// 3c. PutGroup removing the reader from the one group a private project lists: the reader
+		// no longer sees the project, so their tag of its document answers as a document that does
+		// not exist does, with no 304 (readQuestionMapWithTag,
+		// TestAQuestionMapTagAnswersAsAMissingDocumentOnceItsReaderLeavesTheProject). The owner's
+		// own tag still answers 304, so the removal moved no revision a tag seals.
 		seedPeople(t, db, "alice@example.com", "bob@example.com")
-		seedExec(t, db, "private project STAY1", `update projects set visibility = 'private', owner = 'alice@example.com' where key = 'STAY1'`)
+		seedExec(t, db, "private project STAY1", `update projects set visibility = 'private', owner = 'alice' where key = 'STAY1'`)
 		ctx := context.Background()
 		if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
 			_, _, err := access.PutGroup(ctx, tx, srv.served.deps.Events, "stay1-team", "alice@example.com", []string{"bob@example.com"}, model.Actor{Kind: "user", ID: "alice@example.com"})
@@ -788,17 +804,22 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 			t.Fatalf("PutGroup add bob: %v", err)
 		}
 		seedExec(t, db, "list stay1-team on STAY1", `insert into project_access (project_key, principal_kind, principal, added_by) values ('STAY1', 'group', 'stay1-team', '{"kind":"user","id":"alice@example.com"}'::jsonb)`)
-		bobPrivTag, bobBefore := requireFreshTag(t, srv, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, "bob before PutGroup removal")
+		bobPrivTag, _ := requireFreshTag(t, srv, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, "bob before PutGroup removal")
+		aliceTag, _ := requireFreshTag(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, "the owner before PutGroup removal")
 		if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
 			_, _, err := access.PutGroup(ctx, tx, srv.served.deps.Events, "stay1-team", "alice@example.com", []string{}, model.Actor{Kind: "user", ID: "alice@example.com"})
 			return err
 		}); err != nil {
 			t.Fatalf("PutGroup remove bob: %v", err)
 		}
-		require304(t, srv, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, bobPrivTag, "PutGroup removes reader from private project's group")
-		_, bobAfter := requireFreshTag(t, srv, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, "bob tagless after PutGroup")
-		if bobBefore.Document != bobAfter.Document || !slices.Equal(bobBefore.Questions, bobAfter.Questions) {
-			t.Fatalf("PutGroup changed tagless map: before=%+v after=%+v", bobBefore, bobAfter)
+		require304(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, aliceTag, "the owner's tag after PutGroup removes another reader")
+		gone := uuid.NewString()
+		removed, _ := srv.poll(t, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, bobPrivTag)
+		missing, _ := srv.poll(t, "bob@example.com", "artifact", gone, bobPrivTag)
+		want := strings.ReplaceAll(missing.Body.String(), gone, issueStayA.PrimaryArtifactID)
+		if removed.Code != missing.Code || removed.Body.String() != want {
+			t.Fatalf("bob's tag of the private project's document after PutGroup removes him answers %d %s, want the answer for a document that does not exist, %d %s",
+				removed.Code, removed.Body.String(), missing.Code, want)
 		}
 
 		// 3d. Non-primary doc of issueStayA moved to issueStayB: unrelated docs & messages of both stay 304, moved doc answers 200.

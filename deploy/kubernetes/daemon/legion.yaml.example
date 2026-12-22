@@ -33,14 +33,14 @@ pod_update_max_open_rounds: 2          # issues holding an open pod-update round
                                        # out for no limit
 pod_update_rounds_per_minute: 1        # pod-update rounds one sweep of the daemon opens; a sweep within 50
                                        # seconds of the last opening opens none. Leave the key out for no limit
-# github_session_rest_budget: 1500     # positive hourly REST allowance per agent session; this default
-#                                      # leaves a third above the busiest measured session-hour.
-#                                      # Every daemon-launched role, including the controller, gets
-#                                      # LEGION_GH_SESSION_REST_BUDGET. Set this key, not pod.env or
-#                                      # pane_env; an operator-run controller uses the built-in default
 controller: operator                   # who runs the controller: operator (legion controller start,
                                        # the default) or daemon (a pod this daemon launches and keeps;
                                        # under runtime: tmux, a pane in a window of its own)
+consumer_names: fixed                  # how the daemon names its durable consumers: fixed (the default,
+                                       # legion-go-<project>-<kind>) or fresh (a new name at each creation,
+                                       # selected by the daemon's intake_consumers table). Set fresh once the
+                                       # operator's consumer-names cutover is done: fixed then stops at its start
+                                       # or at its next NATS reconnect
 # controller_p0: true                  # let the controller make work of this project P0 with its own
 #                                      # Dispatch credential, with no person's token; it needs
 #                                      # dispatch_token_broker: true. Off by default
@@ -82,17 +82,24 @@ worker_wake_burst: 1                   # how many wakes may leave at once before
                                        # back; 1 by default, and a value below 1 is refused
 # worker_silence_minutes: 30           # how long a phase worker that is up, between turns and holding
 #                                      # no task may go with no recorded step before the daemon sends it
-#                                      # its phase's task again; 30 by default, and a value under 16 is
-#                                      # refused, since a healthy worker that says it is waiting stays
-#                                      # quiet for 15 minutes before its own reminder comes again
-# worker_background_hours: 4           # age of a running activity report or a turn/send hold on
-#                                      # working-copy adoption before the daemon tells the architect.
-#                                      # The notice does not release the hold. Default 4.
-#                                      # The value must exceed worker_silence_minutes.
+#                                      # its phase's task again; 30 by default, and a value under 6 is
+#                                      # refused, since a healthy worker that has not completed its phase
+#                                      # stays quiet for 5 minutes before its own reminder comes again
+# worker_background_hours: 4           # how long a session may report background work running in
+#                                      # every report since it began before the daemon tells the
+#                                      # architect. A report that nothing runs ends that count.
+#                                      # Default 4. The value must exceed worker_silence_minutes.
 
 operator_token_file: ./operator-token  # the operator's bearer, in a file only you can read
+# state_token_file: ./state-token      # the read-only bearer Dispatch presents to read this daemon's
+#                                      # state (GET /legion/v1/state); it opens that route, an issue's
+#                                      # record and the issue's pod release records, and no other
+#                                      # route. The same value goes in Dispatch's legionStateTokens
+#                                      # for this project, with this daemon's URL as its stateUrl.
 dispatch_url: https://dispatch.example.com
-dispatch_token_file: ./dispatch-token
+dispatch_token_broker: true           # required beside dispatch_url: the daemon trades its pod identity
+                                      # at the secrets broker for its own Dispatch token, and each role
+                                      # trades its pod's identity for its own (agent_secrets below)
 envoy_url: http://envoy.example.com:9020
 envoy_token_file: ./envoy-token
 nats_urls: [nats://nats.example.com:4222]
@@ -112,6 +119,11 @@ projects:
   #                                    # and what a project that names no key gets) runs the check
   #                                    # as the tester; off opens none. The key decides the checks
   #                                    # opened after a load, never one already open
+  #   review_on_github: approve        # optional: the review this project's reviewer submits on
+  #                                    # GitHub: approve (the default), whose APPROVE or
+  #                                    # REQUEST_CHANGES decides its review round, or comment, a
+  #                                    # COMMENT that decides nothing; this release refuses
+  #                                    # comment until the reviewer's completion carries its verdict
   #   commit_issue_trailer_repos: [acme/widgets] # optional: the repositories whose commits carry
   #                                    # their issue key, as the Dispatch: <KEY> trailer the pane's
   #                                    # jj appends, so a squash landing the branch carries the key.
@@ -278,10 +290,11 @@ projects:
 #     roles: [implementer, tester, reviewer] # hook's own and is named once in the file. on is
 #                                      # the event: work_back, a move to an earlier phase, is the
 #                                      # one event the daemon has. moves are the moves back the
-#                                      # hook counts, each written <from>-<to> of two different
-#                                      # workflow phases (testing-implementing,
-#                                      # reviewing-implementing, merging-implementing, or any
-#                                      # other of the 28 moves back a task's line can make,
+#                                      # hook counts, each written <from>-<to> of two workflow
+#                                      # phases, which differ but in step-step
+#                                      # (testing-implementing, reviewing-implementing,
+#                                      # merging-implementing, or any other of the 41 moves
+#                                      # back a task's line can make,
 #                                      # such as testing-reviewing on a task whose review step
 #                                      # comes before its test step; a move into retro or
 #                                      # merging, or from implementing to a later step, is
@@ -290,9 +303,10 @@ projects:
 #                                      # as well. every is a positive whole number: the hook
 #                                      # fires when the counts of the moves it counts, added up,
 #                                      # are a whole multiple of it. roles are the roles it
-#                                      # writes to, at least one of implementer, tester,
-#                                      # reviewer, planner and merger; the architect is refused,
-#                                      # since the daemon's own wake to an architect is a notice.
+#                                      # writes to, at least one, each implementer, tester,
+#                                      # reviewer, planner, merger or a role of `roles`. The
+#                                      # architect is refused, since the daemon's own wake to an
+#                                      # architect is a notice.
 #                                      # The words are prompt here or prompt_file below, never
 #                                      # both and never neither. Each refusal at load names the
 #                                      # hook by its place in the list and the key at fault, as
@@ -364,7 +378,7 @@ github_apps:
 #                                      # image probe reads every named role's files at boot. The roles
 #                                      # without fallback keep the capability report's model-fallback row
 #                                      # open; record that with capabilities.decided.model-fallback
-#                                      # (docs/kubernetes.md, Operator configuration).
+#                                      # (docs/kubernetes/operator-configuration.md, Operator configuration).
 # worker_stall_backstop_hours:         # the daemon's own backstop under a worker whose turn has
 #   implementer: 6                     # stopped: how long after that role's last recorded step the
 #   controller: 1.5                    # daemon ends the turn that step belongs to, so the task that
@@ -410,14 +424,19 @@ github_apps:
 # is instead (docs/deployment.md, "The runtime.tmux block"):
 # runtime:
 #   tmux:
-#     pane_env: { ELAN_HOME: /opt/elan } # plain variables added to every pane; refused: PATH, a name the
-#                                      # runtime sets, the git identity, a launch secret's _FILE
-#                                      # pointer, a variable that places Oh My Pi's sessions, a provider
-#                                      # key or its _FILE pointer, a credential-shaped name, and a URL
-#                                      # value with a password (a secret reaches a pane as a file,
-#                                      # never as a value on tmux's command line)
-#     pi_config_files: [./overlay.yml] # Oh My Pi overlays every pane names in PI_CONFIG_FILES, in order;
-#                                      # Legion adds none of its own, so these and role_config_files are all
+#     pane_env: { ELAN_HOME: /opt/elan } # plain variables added to every pane; PATH and the four XDG_*
+#                                      # directories are the operator's to set here, and a PATH set
+#                                      # here must lead with <state_dir>/bin, as the daemon's own does;
+#                                      # refused: a name the runtime sets, the git identity, a launch
+#                                      # secret's _FILE pointer, a variable that places Oh My Pi's
+#                                      # sessions, a provider key or its _FILE pointer, a
+#                                      # credential-shaped name, and a URL value with a password (a
+#                                      # secret reaches a pane as a file, never as a value on tmux's
+#                                      # command line)
+#     pi_config_files: [./overlay.yml] # Oh My Pi overlays every pane names first in PI_CONFIG_FILES,
+#                                      # in order. Legion adds none of its own, so only role_config_files
+#                                      # and the config_files of each experiment arm a pane's unit was
+#                                      # drawn into follow them
 #     take_over: kubernetes            # only while moving a project from runtime kubernetes onto this
 #                                      # host: take over the claims its pods held (docs/deployment.md,
 #                                      # "Moving a project onto tmux")
@@ -434,7 +453,7 @@ runtime:
                                        # keeps them in a database — postgres, or cloudsql-iam (each pod signs in
                                        # to Cloud SQL over IAM, as itself or as a service account it impersonates,
                                        # and holds no URL; it takes session_database in place of
-                                       # session_dsn_secret, docs/kubernetes.md "Selecting the store").
+                                       # session_dsn_secret, docs/kubernetes/selecting-the-store.md "Selecting the store").
                                        # pvc and an omitted key are refused: an issue pod's disk is deleted with
                                        # the pod, so a session kept as a file on it would die with it, and the
                                        # next launch would find no session to resume, so the claim would start
@@ -465,7 +484,7 @@ runtime:
     #                                  # daemon only, else refused). cpu and memory are the limits, each
     #                                  # requested in full unless cpu_request or memory_request sets less (at most
     #                                  # the limit): with none set every Legion pod is Guaranteed, and a lower
-    #                                  # request makes that pod Burstable (docs/kubernetes.md, Issue sizing);
+    #                                  # request makes that pod Burstable (docs/kubernetes/issue-sizing-one-reservation-per-pod.md, Issue sizing);
     #                                  # ephemeral_storage is the pod's limit on the node's disk (the image's
     #                                  # content and each role's home and /tmp; the scratch and the caches are on
     #                                  # issue_volume) over ephemeral_storage_request, what the scheduler reserves
@@ -490,7 +509,7 @@ runtime:
     #                                  # The default is storage_class above. The controller's disk
     #                                  # stays on storage_class in either sandbox.
     #     keep_volume: false           # true: a microVM issue pod's volume outlives the pod.
-    #                                  # docs/kubernetes.md, A kept volume on a microVM pod.
+    #                                  # docs/kubernetes/a-kept-volume-on-a-microvm-pod.md, A kept volume on a microVM pod.
     #     metadata:                    # optional: a microVM pod's launcher serves the metadata
     #                                  # server's paths inside the pod. The pod then gets its
     #                                  # Google credential without the node's own address.
@@ -504,7 +523,7 @@ runtime:
     #                                  # always run in gVisor. In a microVM pod the launcher runs
     #                                  # the guest memory watch in place of memory_guard's guard.
     #                                  # Name a runtime_class whose fixed overhead leaves room for
-    #                                  # default_memory: docs/kubernetes.md, Pods in microVMs.
+    #                                  # default_memory: docs/kubernetes/pods-in-microvms.md, Pods in microVMs.
     #                                  # While an issue pod runs in a microVM, scheduling must not
     #                                  # name sandbox.gke.io/runtime: the RuntimeClass places the pod.
     #                                  # A change of type moves the controller's pod at its next
@@ -523,7 +542,7 @@ runtime:
     #                                  # addresses their cache signs, falling back to /tar, and hold no grant.
     #                                  # Create the bucket and the account before setting them; remove both
     #                                  # before rolling back to a daemon that does not know them.
-    #                                  # docs/kubernetes.md, The repository cache, "The bucket".
+    #                                  # docs/kubernetes/the-repository-cache.md, The repository cache, "The bucket".
     # memory_guard:                    # the memory guard in each issue pod's launcher: when the pod's anonymous
     #   issue_pods:                    # memory reaches act_percent (50 to 90) of the container's memory limit and
     #     enabled: true                # the processes it may end hold at least floor_percent (1 to 50) of it, it
@@ -561,9 +580,13 @@ runtime:
     #   min_age_minutes: 15            # min_age_minutes, and stops at the first reading at or below low_percent
     #   interval_seconds: 60           # unless something stops it sooner. These are the defaults. enabled: false
     #                                  # stops each pod's sweeping, and its trimmer then reads and deletes
-    #                                  # nothing until a daemon hands it settings again (docs/kubernetes.md).
+    #                                  # nothing until a daemon hands it settings again (docs/kubernetes/configuration.md).
     kubeconfig: ./kubeconfig           # the daemon's own identity
     context: legion-daemon
+    agent_secrets:                     # the secrets broker every pod enrolls with; dispatch_token_broker
+      url: https://secrets.example.com # needs exchange_audience, the audience of the projected token
+      token_file: /var/run/legion/agent-secrets-token/token # each role trades for its own Dispatch token
+      exchange_audience: legion-broker-exchange
     # plugins:                         # the exact pi-legion/pi-envoy pair a stale-plugin relaunch installs
     #   pi_legion: 9.7.0               # into a kept pod from npm (bun add --exact), in place of the pod's
     #   pi_envoy: 9.6.1                # image's own copies. Each value is an exact version (never a dist-tag
@@ -583,7 +606,7 @@ runtime:
     #                                  # legion-v19.18.1 mounted that overlay with userxattr
     #                                  # (dispatch://INFRA-1262). This example skips the controller and
     #                                  # exits 0 when its install fails, so it stops no role
-    #                                  # (docs/kubernetes.md, Configuration).
+    #                                  # (docs/kubernetes/configuration.md, Configuration).
     #   - /bin/sh
     #   - -c
     #   - |
@@ -626,10 +649,10 @@ runtime:
             sources:
               - service_account_token: {audience: "model-gateway.example.com", expiration_seconds: 3600, path: token}
         # A Secret of your own, each file at mode 0440 rather than Kubernetes' default 0644,
-        # which every user in the pod can read (docs/kubernetes.md, Configuration):
+        # which every user in the pod can read (docs/kubernetes/configuration.md, Configuration):
         # - name: operator-key
         #   secret: {name: legion-operator-key, items: [{key: KEY, path: key}], default_mode: 0440}
-        # An existing network share, mounted into every pod (docs/kubernetes.md, Operator
+        # An existing network share, mounted into every pod (docs/kubernetes/operator-configuration.md, Operator
         # configuration): a PersistentVolumeClaim you made in this namespace, bound to the share
         # (a Filestore instance, an NFS export), or an NFS export the nodes reach. An inline csi
         # volume is not offered: a CSI driver runs outside gVisor's isolation.
@@ -660,8 +683,8 @@ runtime:
 # overlay, read by the image probe) and every pod's reservation (resources above, which the
 # daemon's defaults fill for every pod, so that row is present on every Kubernetes deployment). A
 # gap never stops the daemon; it is yours to close, or to decide here, by name and with the reason,
-# which the report then shows in the gap's place. This example configures no broker, so it decides
-# that one.
-capabilities:
-  decided:
-    secrets: "this example configures no runtime.kubernetes.agent_secrets, so no pod is enrolled with the secrets broker or asks it for a secret"
+# which the report then shows in the gap's place. This example configures the broker above, which
+# dispatch_token_broker needs, so the secrets row is boot's to measure.
+# capabilities:
+#   decided:
+#     secrets: "<why this deployment leaves the secrets broker open>"

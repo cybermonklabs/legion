@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -37,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -201,6 +203,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 	// The person page of the signed-in person, as the visual seed's person row opens it.
 	return map[string]string{
 		"/api/v1/agents":                              "/api/v1/agents",
+		"/api/v1/agents/states":                       "/api/v1/agents/states?id=planner",
 		"/api/v1/agents/{session_id}/messages":        "/api/v1/agents/planner/messages",
 		"/api/v1/artifacts/{id}":                      "/api/v1/artifacts/" + c.spec,
 		"/api/v1/artifacts/{id}/asks":                 "/api/v1/artifacts/" + c.runbook + "/asks",
@@ -231,7 +234,10 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/issues/{key}/summary":                "/api/v1/issues/" + c.issue + "/summary",
 		"/api/v1/me/agent-tokens":                     "/api/v1/me/agent-tokens",
 		"/api/v1/me/agents/state":                     "/api/v1/me/agents/state",
+		"/api/v1/me/agreements":                       "/api/v1/me/agreements?limit=200",
 		"/api/v1/me/answers":                          "/api/v1/me/answers",
+		"/api/v1/me/asks/by-session":                  "/api/v1/me/asks/by-session",
+		"/api/v1/me/asks/waiting-count":               "/api/v1/me/asks/waiting-count",
 		"/api/v1/me/documents/{id}/read":              "/api/v1/me/documents/" + c.spec + "/read",
 		"/api/v1/me/replies":                          "/api/v1/me/replies",
 		"/api/v1/me/state":                            "/api/v1/me/state",
@@ -242,7 +248,9 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/projects/{key}/architecture-sources": "/api/v1/projects/" + c.project + "/architecture-sources",
 		"/api/v1/projects/{key}/artifacts":            "/api/v1/projects/" + c.project + "/artifacts",
 		"/api/v1/projects/{key}/artifacts/{slug}":     "/api/v1/projects/" + c.project + "/artifacts/" + c.runbookSlug,
+		"/api/v1/projects/{key}/asks/waiting-count":   "/api/v1/projects/" + c.project + "/asks/waiting-count",
 		"/api/v1/projects/{key}/legion/daemon":        "/api/v1/projects/" + c.project + "/legion/daemon",
+		"/api/v1/reference-reads":                     shotReferenceReads(c),
 		"/api/v1/reference-targets":                   referenceTargetsOf(c.statements...),
 		"/api/v1/references":                          "/api/v1/references?to=dispatch://" + c.issue,
 		"/api/v1/settings/architecture-sources":       "/api/v1/settings/architecture-sources",
@@ -251,6 +259,20 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/signins":                             "/api/v1/signins",
 		"/api/v1/whoami":                              "/api/v1/whoami",
 	}
+}
+
+// shotReferenceReads is the read of several records the visual pages send for the links they draw
+// (GET /api/v1/reference-reads), naming single reads of the corpus that route answers
+// (referenceReadRoutes): the open ask, the issue's summary, the references to the issue, the
+// spec's question map and the runbook's summary.
+func shotReferenceReads(c shotCorpus) string {
+	return referenceReadsOf("v1",
+		"/api/v1/asks/"+c.ask,
+		"/api/v1/issues/"+c.issue+"/summary",
+		"/api/v1/references?to=dispatch://"+c.issue,
+		"/api/v1/references/questions?id="+c.spec+"&kind=artifact",
+		"/api/v1/projects/"+c.project+"/artifacts/"+c.runbookSlug+"/summary",
+	)
 }
 
 // shotRead reads target as the dashboard does, the person signed in with a session cookie as the
@@ -269,6 +291,26 @@ func shotRead(t *testing.T, handler http.Handler, served *server, statements *sh
 	handler.ServeHTTP(response, request)
 	served.detached.Wait()
 	return response, statements.take()
+}
+
+// requireEveryMemberAnswered fails unless the read of several records target answered one member
+// per single read it names, each 200, since a refused member's handler never ran.
+func requireEveryMemberAnswered(t *testing.T, target string, response *httptest.ResponseRecorder) {
+	t.Helper()
+	_, rawQuery, _ := strings.Cut(target, "?")
+	query, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		t.Fatalf("GET %s: parse the query: %v", target, err)
+	}
+	answer := decodeBody[page[referenceRead]](t, response)
+	if len(answer.Items) != len(query["read"]) {
+		t.Errorf("GET %s: answered %d members, want one per read it names, %d: %s", target, len(answer.Items), len(query["read"]), response.Body.String())
+	}
+	for _, member := range answer.Items {
+		if member.Status != http.StatusOK {
+			t.Errorf("GET %s: the member %s answered status=%d body=%s, want 200: a refused member's handler never ran, so its writes went unchecked", target, member.Read, member.Status, member.Body)
+		}
+	}
 }
 
 // nothingOwed waits until the document service owes no document a settlement, as the visual seed
@@ -305,7 +347,7 @@ const shotPerson = "alice@d.example"
 // a read's.
 func shotSignIn(t *testing.T, database, traced *store.Store) (identity.CookieIdentity, *http.Cookie) {
 	t.Helper()
-	generation, err := store.NewPgSessionStore(database.Pool).EnsureSession(context.Background(), shotPerson)
+	generation, err := peoplestore.NewPgSessionStore(database.Pool).EnsureSession(context.Background(), shotPerson)
 	if err != nil {
 		t.Fatalf("establish %s's session: %v", shotPerson, err)
 	}
@@ -314,7 +356,7 @@ func shotSignIn(t *testing.T, database, traced *store.Store) (identity.CookieIde
 	if err != nil {
 		t.Fatalf("parse the session cookie: %v", err)
 	}
-	return identity.CookieIdentity{SigningKey: testSigningKey, Sessions: store.NewPgSessionStore(traced.Pool)}, cookie
+	return identity.CookieIdentity{SigningKey: testSigningKey, Sessions: peoplestore.NewPgSessionStore(traced.Pool)}, cookie
 }
 
 // asShotPerson is handler for the corpus's own writes, which the package's helpers send as the
@@ -531,7 +573,9 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	}
 	nothingOwed(t, database)
 	// Every display tree the corpus's writes stored goes, so the reads find the cache cold, as a
-	// seed written by psql leaves it, and each read stores the trees it builds.
+	// seed written by psql leaves it, and each read stores the trees it builds. The writes hand
+	// their stores to the server's detached work (storeTreesDetached), which has run first.
+	served.detached.Wait()
 	if _, err := database.Pool.Exec(context.Background(), `delete from text_trees`); err != nil {
 		t.Fatalf("empty the display-tree cache: %v", err)
 	}
@@ -584,6 +628,9 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Errorf("GET %s: status=%d body=%s, want 200: the read must answer for its statements to be its handler's", target, response.Code, response.Body.String())
 			continue
+		}
+		if pattern == "/api/v1/reference-reads" {
+			requireEveryMemberAnswered(t, target, response)
 		}
 		violations, seen := shotWriteViolations(shotReadChannel, "GET "+pattern, ran)
 		for _, violation := range violations {

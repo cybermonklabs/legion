@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -26,6 +28,10 @@ const MaxSummaryBytes = 60_000
 // maxTitleBytes bounds a check run's title, which GitHub shows on one line.
 const maxTitleBytes = 255
 
+// maxCauseRunes bounds the answer a line names for an unread fact (unreadText): the reconcile's
+// log line holds it whole.
+const maxCauseRunes = 200
+
 // headTitle is the title for a head with no queued pull request: a hold names every holder;
 // else the first unread fact or give-way names its reason; else the first pull request that waits
 // gives the title, naming the layer below it in its stack where it waits for that layer, and itself
@@ -33,7 +39,8 @@ const maxTitleBytes = 255
 // one. No wait's title names anything that moves as the queue does, so while a head's conclusion
 // and title stay the same, a change to any figure of its wait (CapWait) patches only the summary
 // and creates no run that wakes a merger. A change of the pull requests at the head can change
-// both its places needed and its title, and a new title gets a new run.
+// both its places needed and its title; a new title with the same conclusion patches a confirmed
+// run too (planPosts), so it creates no run either.
 func headTitle(verdicts []PullRequestVerdict, defaultBranch string, tops []int) string {
 	var holders []int
 	for _, v := range verdicts {
@@ -206,26 +213,48 @@ func queueStaySummary(v HeadVerdict, stays []int) string {
 	return result
 }
 
-// rankText is a rank as a line prints it: "P1, ACME-123", "no priority, ACME-9", "no Dispatch
-// issue", or the fact not read.
+// rankText is a rank as a line prints it: its issue at its board rank, and, where the issue
+// inherits a higher rank from an unfinished issue that waits on it through blocked_by, that issue
+// at its board rank, as in "ACME-3 at board rank V, inheriting the rank of ACME-1 at board rank A,
+// which waits on it through blocked_by"; "no Dispatch issue"; or the fact not read. GitHub shows
+// the run to every reader of the repository, so it names nothing of an issue of a private project,
+// neither its key nor its board rank: "an issue of a private project, inheriting the rank of ACME-1
+// at board rank A, which waits on it through blocked_by" where the pull request's own issue is of
+// one, and "ACME-3 at board rank V, inheriting a higher rank from an unfinished issue that waits on
+// it through blocked_by" where the issue it inherits from is.
 func rankText(r DeliveryRank) string {
+	return rankWords(r, func(b deliveryrank.Base) (string, bool) { return "board rank " + b.Board, !b.Private })
+}
+
+// rankWords is rankText with each place written by place, which answers false for an issue whose
+// place the text must not name, and the text then names nothing of that issue.
+func rankWords(r DeliveryRank, place func(deliveryrank.Base) (string, bool)) string {
 	switch {
 	case !r.Known:
 		return r.Unread + " not read"
 	case !r.HasIssue:
 		return "no Dispatch issue"
-	case r.Priority == nil:
-		return "no priority, " + r.IssueKey
 	}
-	return fmt.Sprintf("P%d, %s", *r.Priority, r.IssueKey)
+	words := "an issue of a private project"
+	if at, named := place(r.Ranked.Own); named {
+		words = r.IssueKey + " at " + at
+	}
+	if !r.Ranked.Inherits() {
+		return words
+	}
+	source := r.Ranked.Effective
+	if at, named := place(source); named {
+		return words + fmt.Sprintf(", inheriting the rank of %s at %s, which waits on it through blocked_by", source.Issue, at)
+	}
+	return words + ", inheriting a higher rank from an unfinished issue that waits on it through blocked_by"
 }
 
 // effectiveRankText is pull request i's rank as a line prints it: its own (rankText), then each
-// ready layer above it in its stack whose rank it also counts at, as in "P3, ACME-3, at the
-// rank of #2 above it".
-func (w *window) effectiveRankText(i int) string {
+// ready layer above it in its stack whose rank it also counts at, as in "ACME-3 at board rank V,
+// at the rank of #2 above it".
+func (w *window) effectiveRankText(i int, ranks []int) string {
 	text := rankText(w.prs[i].Rank)
-	lenders := w.sources[i][1:]
+	lenders := ranks[1:]
 	if len(lenders) == 0 {
 		return text
 	}
@@ -234,15 +263,15 @@ func (w *window) effectiveRankText(i int) string {
 }
 
 // admissionRank is pull request i's effective rank as the pass's log carries it: each rank it
-// counts at (sources), its own first, with its board rank, so the log alone orders two of them.
+// counts at (sources), its own first, each place with its board rank and its issue's creation
+// time, so the log alone orders two of them. Only operators read the log, so it names every issue.
 func (w *window) admissionRank(i int) string {
-	ranks := make([]string, len(w.sources[i]))
-	for k, s := range w.sources[i] {
-		r := w.prs[s].Rank
-		ranks[k] = rankText(r)
-		if r.Known && r.HasIssue && r.BoardRank != "" {
-			ranks[k] += ", board rank " + r.BoardRank
-		}
+	place := func(b deliveryrank.Base) (string, bool) {
+		return "board rank " + b.Board + " made " + b.CreatedAt.UTC().Format(time.RFC3339), true
+	}
+	ranks := make([]string, len(w.sources[i].holds))
+	for k, s := range w.sources[i].holds {
+		ranks[k] = rankWords(w.prs[s].Rank, place)
 		if k > 0 {
 			ranks[k] = fmt.Sprintf("at the rank of #%d above it, %s", w.prs[s].Number, ranks[k])
 		}
@@ -264,11 +293,35 @@ func basisText(r Readiness) string {
 	return "not ready"
 }
 
+// unreadText is v's unread facts as its line names them, in order, each followed by the answer
+// of the read that left it unread where one is recorded (PullRequestVerdict.Causes), on one line
+// and cut at maxCauseRunes.
+func unreadText(v PullRequestVerdict) string {
+	named := make([]string, len(v.Unread))
+	for k, fact := range v.Unread {
+		named[k] = fact
+		cause := strings.Map(func(r rune) rune {
+			if r == '\n' || r == '\r' || r == '\t' {
+				return ' '
+			}
+			return r
+		}, v.Causes[fact])
+		if cause == "" {
+			continue
+		}
+		if head := text.HeadRunes(cause, maxCauseRunes); head != cause {
+			cause = head + "…"
+		}
+		named[k] += " (" + cause + ")"
+	}
+	return strings.Join(named, "; ")
+}
+
 // line is pull request i's line of its head's summary, for its verdict v; tops are the numbers of
 // the head's top ready pull requests, at whose rank the head is judged.
 func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 	p := w.prs[i]
-	name := fmt.Sprintf("#%d (%s; %s)", p.Number, w.effectiveRankText(i), basisText(w.readiness[i]))
+	name := fmt.Sprintf("#%d (%s; %s)", p.Number, w.effectiveRankText(i, w.sources[i].judged), basisText(w.readiness[i]))
 	shared := ""
 	if len(tops) > 0 && !slices.Contains(tops, p.Number) && v.Kind != Queued {
 		others := pullNames(tops, nil)
@@ -289,9 +342,9 @@ func (w *window) line(i int, v PullRequestVerdict, tops []int) string {
 		}
 		return name + ": " + b.String() + shared
 	case NotJudged:
-		return fmt.Sprintf("%s is not judged. Not read: %s.%s", name, strings.Join(v.Unread, "; "), shared)
+		return fmt.Sprintf("%s is not judged. Not read: %s.%s", name, unreadText(v), shared)
 	case GivesWay:
-		return fmt.Sprintf("%s: the window could not judge it, and holds nothing until it can. Not read: %s.%s", name, strings.Join(v.Unread, "; "), shared)
+		return fmt.Sprintf("%s: the window could not judge it, and holds nothing until it can. Not read: %s.%s", name, unreadText(v), shared)
 	case WaitsForCap:
 		return fmt.Sprintf("%s waits for the queue cap: %s.%s", name, capWaitText(v.Wait), shared)
 	case WaitsForLayer:
@@ -314,7 +367,11 @@ func (w *window) heldSentence(p PullRequest, h Holder) string {
 		files = paths.String()
 	}
 	q := w.byNumber(h.Number)
-	holder := fmt.Sprintf("#%d (%s; %s)", h.Number, w.effectiveRankText(q), basisText(w.readiness[q]))
+	basis := basisText(w.readiness[q])
+	if w.inFlight(q) {
+		basis = "in a group the merge bot tests or merges"
+	}
+	holder := fmt.Sprintf("#%d (%s; %s)", h.Number, w.effectiveRankText(q, w.sources[q].holds), basis)
 	change := fmt.Sprintf("#%d would add a conflict to %s in %s.", p.Number, holder, files)
 	if w.headOfNumber(h.Layer) != p.Head {
 		change = fmt.Sprintf("its merge lands #%d, whose change would add a conflict to %s in %s.", h.Layer, holder, files)

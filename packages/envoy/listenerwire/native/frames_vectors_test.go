@@ -161,13 +161,14 @@ func contextIDsOf(headers native.Headers) int {
 // session catch-up frame carrying the read's retention gap, which it gives before its copy, with
 // a refusal of each header alone and of a first sequence other than its own. Each output is
 // byte-equal to the TypeScript twin's, in its field order, and each built frame keeps the bound of
-// the cap its copy's contexts were written under; the largest session frame with no contexts,
-// which carries the retention gap, is exactly SessionServiceFrameHeaderBaseBytes.
+// the cap its copy's contexts were written under; the largest session frame but its
+// Envoy-Session-Contexts line, which carries the retention gap, is exactly
+// SessionServiceFrameHeaderBaseBytes.
 func TestFrameVectors(t *testing.T) {
 	var vectors frameVectors
 	readVectors(t, "frames", &vectors)
 	atLeast(t, "builds", len(vectors.Builds), 23)
-	atLeast(t, "decodes", len(vectors.Decodes), 90)
+	atLeast(t, "decodes", len(vectors.Decodes), 91)
 	atLeast(t, "catch-up gaps", len(vectors.CatchupGaps), 17)
 	atLeast(t, "service frame header bounds", len(vectors.ServiceFrameHeaderBounds), 4)
 	largestRole, largestSession, largestSessionBase := 0, 0, 0
@@ -208,11 +209,12 @@ func TestFrameVectors(t *testing.T) {
 			switch ids {
 			case 0:
 				largestRole = max(largestRole, size)
-				if strings.HasPrefix(in.Stored.Subject, native.SessionMailboxPrefix) {
-					largestSessionBase = max(largestSessionBase, size)
-				}
 			case 64:
 				largestSession = max(largestSession, size)
+			}
+			if ids > 0 {
+				base := slices.DeleteFunc(slices.Clone(headers), func(field native.HeaderField) bool { return field.Name == native.HeaderSessionContexts })
+				largestSessionBase = max(largestSessionBase, encodedSize(t, base))
 			}
 			frame, err := native.DecodeFrame(headers.Map())
 			if err != nil {
@@ -242,7 +244,7 @@ func TestFrameVectors(t *testing.T) {
 	}
 	formula := native.SessionServiceFrameHeaderBaseBytes + len(native.HeaderSessionContexts) + len(": ") + 65*64 - 1 + len("\r\n")
 	if largestSessionBase != native.SessionServiceFrameHeaderBaseBytes {
-		t.Errorf("the largest built session frame of no contexts is %d bytes, want SessionServiceFrameHeaderBaseBytes %d", largestSessionBase, native.SessionServiceFrameHeaderBaseBytes)
+		t.Errorf("the largest built session frame but its %s line is %d bytes, want SessionServiceFrameHeaderBaseBytes %d", native.HeaderSessionContexts, largestSessionBase, native.SessionServiceFrameHeaderBaseBytes)
 	}
 	if bound, err := native.ServiceFrameHeaderMaxBytes(64); err != nil || largestSession != formula || bound != formula || native.SessionServiceFrameHeaderBaseBytes != vectors.SessionServiceFrameHeaderBaseBytes {
 		t.Errorf("the largest built frame of 64 contexts is %d bytes, its bound %d (%v); want both %d", largestSession, bound, err, formula)

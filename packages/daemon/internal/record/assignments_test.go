@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -170,7 +171,7 @@ func TestTheHandOverCarriesTheAssignmentsOfAnOpenedTree(t *testing.T) {
 		}
 		// The trees the carries below read: LEGION-1 was opened, LEGION-6 never was.
 		for _, tree := range []string{"LEGION-1"} {
-			if _, err := treelifecycle.Open(ctx, tx, treeLifecyclesToken, tree, treelifecycle.AuthorityWorkflow); err != nil {
+			if _, err := treelifecycle.Open(testpg.Held(t, ctx), tx, treeLifecyclesToken, tree, treelifecycle.AuthorityWorkflow); err != nil {
 				t.Fatalf("open the tree %s: %v", tree, err)
 			}
 		}
@@ -242,7 +243,7 @@ func TestTheHandOverCarriesTheAssignmentsOfAnOpenedTree(t *testing.T) {
 		}
 
 		// A lifecycle row of another project's tree of the same key is no tree of this project's.
-		if _, err := treelifecycle.Open(ctx, tx, "acmewidgets", "LEGION-6", treelifecycle.AuthorityWorkflow); err != nil {
+		if _, err := treelifecycle.Open(testpg.Held(t, ctx), tx, "acmewidgets", "LEGION-6", treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open another project's tree LEGION-6: %v", err)
 		}
 		elsewhere, err := records.CarryAssignments(ctx, tx, treeLifecyclesToken, "LEGION-4", "LEGION-6", declared)
@@ -293,7 +294,7 @@ func TestTheAssignmentsOfAProjectLeaveEveryOtherProjectsOut(t *testing.T) {
 			issue.Repo, issue.GitHubRepo, issue.DefaultBranch = "sjawhar/legion", "sjawhar/legion", "main"
 			issue.Tree, issue.Title, issue.Phase = issue.Key, issue.Key, phase.Admitted
 			issue.Generation, issue.Status, issue.Rank = 1, "in_progress", "U"
-			must(t, records.PutIssue(ctx, tx, issue))
+			must(t, writeIssue(ctx, tx, records, issue))
 		}
 		for key, drawn := range map[string]Assignment{
 			"AAA-1": {Experiment: "memory", Unit: "tree", Variant: "memory", Mode: "random", DrawnAt: &drawnAt},

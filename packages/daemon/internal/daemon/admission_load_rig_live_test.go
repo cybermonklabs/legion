@@ -43,6 +43,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/hosttool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -51,13 +52,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The driver's inputs, which scripts/e2e/admission-pass-load.sh sets for each arm's run.
@@ -89,8 +94,9 @@ const (
 	// loadSleepPatchEnv is the sha256 of that patch as the script applied it to both arms' trees.
 	loadSleepPatchEnv = "ADMISSION_LOAD_SLEEP_PATCH"
 	// loadTurnPatchEnv is the sha256 of the temporary rig-only patch that logs each fact holding the
-	// fact turn long, as the script applied it to this arm's tree after the sleeps (LOAD_TURN_PATCH),
-	// or none where this arm runs without it.
+	// fact turn long, as the script applied it to this arm's tree after the sleeps (the arm's own
+	// scripts/e2e/admission-pass-load-turn-holder.patch, or LOAD_TURN_PATCH), or none where this arm
+	// runs without it.
 	loadTurnPatchEnv = "ADMISSION_LOAD_TURN_PATCH"
 	// loadTurnHoldLongEnv is how long a fact holds the turn before the turn patch logs it, a Go
 	// duration: 5 s, and 50 ms in a smoke, which the driver hands the daemon as
@@ -112,6 +118,19 @@ const (
 	// loadReportsEnv names the directory holding each arm's reports (base/ and head/), which the
 	// judge reads.
 	loadReportsEnv = "ADMISSION_LOAD_REPORTS"
+	// loadModeEnv is the script's mode (c-keeps-up-9x, say), which sets the stated rates
+	// (loadModeRates).
+	loadModeEnv = "ADMISSION_LOAD_MODE"
+	// loadGitHubMixEnv names the measured GitHub mix scripts/e2e/github_mix.py wrote
+	// (LOAD_GITHUB_MIX_FILE), which c-keeps-up-9x and c-hot-tree require.
+	loadGitHubMixEnv = "ADMISSION_LOAD_GITHUB_MIX_FILE"
+	// loadAckPatchEnv is the sha256 of the rig-only patch that logs each acknowledgement, which
+	// c-hot-tree's daemon runs with (scripts/e2e/admission-pass-load-ack.patch), or none.
+	loadAckPatchEnv = "ADMISSION_LOAD_ACK_PATCH"
+	// loadHotTreeStopEnv set to burst-end is c-hot-tree's stop-before-drain control
+	// (LOAD_HOT_TREE_STOP): the publishers stop with the burst and the daemon stops at once, with no
+	// drain wait.
+	loadHotTreeStopEnv = "ADMISSION_LOAD_HOT_TREE_STOP"
 )
 
 // loadProject is the seeded project, the placeholder the fixtures captured from the rig name.
@@ -119,12 +138,17 @@ const loadProject = "ACME"
 
 // The variables the rig's builds of `legion` read the two sleeps from, Y inside each live records
 // read (the patch's record.liveIssuesSleep) and X inside each pass's read (admit.passReadSleep),
-// and the turn patch its threshold (intake.turnHolderLong).
+// the turn patch its threshold (intake.turnHolderLong), and a hot-tree control's scratch commit
+// the file c-hot-tree writes its burst's start to, RFC 3339 (loadBurstStartFile), once it is known.
 const (
 	loadLiveIssuesSleepDaemonEnv = "LEGION_RIG_LIVE_ISSUES_SLEEP"
 	loadPassReadSleepDaemonEnv   = "LEGION_RIG_PASS_READ_SLEEP"
 	loadTurnHoldLongDaemonEnv    = "LEGION_RIG_TURN_HOLD_LONG"
+	loadBurstStartDaemonEnv      = "LEGION_RIG_BURST_START_FILE"
 )
+
+// loadBurstStartFile is where c-hot-tree writes its burst's start, beside the run's daemon.log.
+func (r *loadRig) loadBurstStartFile() string { return filepath.Join(r.in.out, "burst-start") }
 
 // loadPoolConns is the daemon's pool size, INFRA's: its deployment builds its DSN with
 // pool_max_conns=32, where pgxpool's default is the machine's CPU count.
@@ -136,19 +160,20 @@ const loadPoolConns = 32
 // an hour after that, so a run sees one tick a boot (loadRig.awaitFirstTick).
 const loadControllerWake = time.Hour
 
-// The stated rates of R3: Dispatch issue events, GitHub check settlements and listener wakes a
-// second, and the share of a stated rate a run must reach to count.
-const (
-	loadDispatchRate = 1.0
-	loadGitHubRate   = 0.5
-	loadWakeRate     = 2.0
-	loadRateFloor    = 0.95
-)
+// loadRateFloor is the share of a stated rate a run must reach to count.
+const loadRateFloor = 0.95
 
 // loadInputs is one run's inputs (loadInputsOf).
 type loadInputs struct {
 	legion, arm, standin, contract, out string
-	delay                               time.Duration
+	// mode is the driver's mode (loadModeEnv), and dispatchRate, githubRate and wakeRate its stated
+	// rates a second (loadModeRates), the GitHub rate replaced by the measured mix's where one is
+	// given: nine times it in c-keeps-up-9x, once in c-hot-tree.
+	mode                               string
+	dispatchRate, githubRate, wakeRate float64
+	// githubMix is the measured GitHub mix (loadGitHubMixEnv), nil where none is given.
+	githubMix *loadGitHubMix
+	delay     time.Duration
 	// liveIssuesSleep is Y and passReadSleep X (loadLiveIssuesSleepEnv, loadPassReadSleepEnv), and
 	// turnHoldLong the turn line's threshold (loadTurnHoldLongEnv).
 	liveIssuesSleep, passReadSleep, turnHoldLong time.Duration
@@ -168,6 +193,29 @@ func loadInputsOf(t *testing.T) loadInputs {
 	in := loadInputs{natsURL: os.Getenv(liveNATSURLEnv)}
 	if in.natsURL == "" {
 		t.Skipf("%s is unset; scripts/e2e/admission-pass-load.sh starts the rig's PostgreSQL and nats-server and runs this driver", liveNATSURLEnv)
+	}
+	in.mode = os.Getenv(loadModeEnv)
+	rates := loadModeRates(in.mode)
+	in.dispatchRate, in.githubRate, in.wakeRate = rates.dispatch, rates.github, rates.wake
+	if path := os.Getenv(loadGitHubMixEnv); path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read the GitHub mix %s: %v", path, err)
+		}
+		if in.githubMix, err = readGitHubMix(data); err != nil {
+			t.Fatalf("read the GitHub mix %s: %v", path, err)
+		}
+		switch in.mode {
+		case "c-keeps-up-9x":
+			in.githubRate = 9 * in.githubMix.Rate
+		case "c-hot-tree":
+			in.githubRate = in.githubMix.Rate
+		}
+	} else if in.mode == "c-keeps-up-9x" || in.mode == "c-hot-tree" {
+		t.Fatalf("%s runs the measured GitHub mix: %s is required", in.mode, loadGitHubMixEnv)
+	}
+	if in.githubMix != nil && in.mode != "c-keeps-up-9x" && in.mode != "c-hot-tree" {
+		t.Fatalf("%s names a GitHub mix, which only c-keeps-up-9x and c-hot-tree read; the %q mode runs its own rates", loadGitHubMixEnv, in.mode)
 	}
 	for _, required := range []struct {
 		name string
@@ -264,8 +312,11 @@ type loadIssue struct {
 	rank              string
 	seq               int64
 	pr                int
-	completion        bool
-	session           string
+	// head is the commit at the head of the issue's pull request, one of the seed repository's
+	// commits on legion/<key> (seedRepository), "" for an issue with no pull request.
+	head       string
+	completion bool
+	session    string
 	// blockers is the open issues the root's blocked_by links name: each root of the seeded line
 	// waits on one, so only the roots a step mints compete for the free slots. Every event of the
 	// root carries them unchanged, and nil is an issue that names none.
@@ -493,8 +544,11 @@ type loadRig struct {
 	rng     *rand.Rand
 	board   *liveDispatch
 	notices *noticeListener
-	js      jetstream.JetStream
-	stream  jetstream.Stream
+	// reviews is the reviews the daemon's review submission route creates on GitHub's stand-in.
+	reviews  githubReviews
+	js       jetstream.JetStream
+	stream   jetstream.Stream
+	observer *loadEventObserver
 
 	database string
 	pool     *pgxpool.Pool
@@ -502,6 +556,9 @@ type loadRig struct {
 	proxy    *delayProxy
 
 	home, stateDir, config, logPath, envoyURL string
+	// seedRepo is the repository every issue's repository starts from, and seedSHA the commit its
+	// main stands at (seedRepository).
+	seedRepo, seedSHA string
 	// standinLog is the stand-ins' stderr, which the run's output keeps (standinOMP).
 	standinLog   string
 	env          []string
@@ -528,6 +585,185 @@ type loadRig struct {
 	series map[string]*os.File
 	// reports is each stand-in's report, by its claim token.
 	reports map[string]standinReport
+}
+
+type loadEventRef struct {
+	tree string
+	fact bool
+}
+
+type loadEventObserver struct {
+	mu     sync.Mutex
+	events []loadObservedEvent
+}
+
+func (o *loadEventObserver) add(event loadObservedEvent) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.events = append(o.events, event)
+}
+
+func (o *loadEventObserver) snapshot() []loadObservedEvent {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.Clone(o.events)
+}
+
+// unfinished is how many published envelopes have no completion yet (loadObservedEvent.completed).
+func (o *loadEventObserver) unfinished() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	n := 0
+	for _, event := range o.events {
+		if event.completed().IsZero() {
+			n++
+		}
+	}
+	return n
+}
+
+// loadHotTreeDrain bounds c-hot-tree's wait, after its window, for the envelopes published by the
+// window's end to complete: twelve times the 10 s an other tree's fact may take at p99, so an
+// envelope still unfinished then is not one the window cut short.
+const loadHotTreeDrain = 2 * time.Minute
+
+func (r *loadRig) observeEvents(ctx context.Context) {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		r.observeEventPoll(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// observeEventPoll is one poll of the hot-tree observer. A fact envelope completes at the first
+// poll that finds its processed_events row, which a transaction makes visible only at its commit;
+// the row's processed_at, the transaction's start, is never read here (recordProcessedAt reads it
+// once after the window, as evidence). Each poll asks for at most the 5,000 oldest envelopes still
+// waiting for a row. An envelope with no fact transaction completes at its acknowledgement, which
+// the rig's acknowledgement record names by stream sequence. So does an envelope the rig labels a
+// fact that the daemon acknowledged over 1 s ago with no row, such as a settlement of a pull
+// request no issue records, which the daemon acknowledges with no fact transaction: a row is
+// committed before its envelope is acknowledged, so such a row would already have been found, and
+// the envelope leaves the polled set. Each consumer's acknowledgement floor is recorded as context
+// only: it is the completed prefix, so it lags behind any unfinished earlier message.
+func (r *loadRig) observeEventPoll(ctx context.Context) {
+	polled := time.Now()
+	events := r.observer.snapshot()
+	slices.SortFunc(events, func(a, b loadObservedEvent) int { return a.Published.Compare(b.Published) })
+	var ids []string
+	for _, event := range events {
+		if len(ids) == 5000 {
+			break
+		}
+		if event.Fact && event.Committed.IsZero() && (event.Acknowledged.IsZero() || polled.Sub(event.Acknowledged) < time.Second) {
+			ids = append(ids, event.ID)
+		}
+	}
+	seen := map[string]bool{}
+	if len(ids) != 0 {
+		rows, err := r.pool.Query(ctx, "select source, event_id from processed_events where event_id = any($1)", ids)
+		if err != nil {
+			if ctx.Err() == nil {
+				r.t.Errorf("observe committed events: %v", err)
+			}
+			return
+		}
+		for rows.Next() {
+			var source, id string
+			if err := rows.Scan(&source, &id); err != nil {
+				rows.Close()
+				r.t.Errorf("observe committed events: %v", err)
+				return
+			}
+			seen[source+"\x00"+id] = true
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			r.t.Errorf("observe committed events: %v", err)
+			return
+		}
+	}
+	at := time.Now()
+	acks := make(map[uint64]time.Time)
+	for _, ack := range r.readLog().Acks {
+		if _, ok := acks[ack.Sequence]; !ok {
+			acks[ack.Sequence] = ack.At
+		}
+	}
+	floors := make(map[string]uint64)
+	for n, name := range loadConsumers {
+		consumer, err := r.js.Consumer(ctx, "ENVOY_NOTIFICATIONS", name)
+		if err != nil {
+			continue
+		}
+		info, err := consumer.Info(ctx)
+		if err == nil {
+			floors[[]string{"dispatch", "github", "envoy"}[n]] = info.AckFloor.Stream
+		}
+	}
+	floorAt := time.Now()
+	r.observer.mu.Lock()
+	defer r.observer.mu.Unlock()
+	for n := range r.observer.events {
+		event := &r.observer.events[n]
+		if event.Committed.IsZero() && seen[event.Source+"\x00"+event.ID] {
+			event.Committed = at
+		}
+		if event.Acknowledged.IsZero() {
+			event.Acknowledged = acks[event.Sequence]
+		}
+		if event.Floor.IsZero() && floors[event.Source] >= event.Sequence {
+			event.Floor = floorAt
+		}
+	}
+}
+
+// recordProcessedAt reads, once after the window, the processed_at of every fact envelope's
+// processed_events row onto its ProcessedAt: evidence only, the time its transaction started, so a
+// fact held between its start and its commit shows an early processed_at beside a late completion.
+// It never sets a completion.
+func (r *loadRig) recordProcessedAt(ctx context.Context) {
+	events := r.observer.snapshot()
+	var ids []string
+	for _, event := range events {
+		if event.Fact {
+			ids = append(ids, event.ID)
+		}
+	}
+	rows, err := r.pool.Query(ctx, "select source, event_id, processed_at from processed_events where event_id = any($1)", ids)
+	if err != nil {
+		r.t.Errorf("read the facts' processed_at: %v", err)
+		return
+	}
+	at := map[string]time.Time{}
+	for rows.Next() {
+		var source, id string
+		var processed time.Time
+		if err := rows.Scan(&source, &id, &processed); err != nil {
+			rows.Close()
+			r.t.Errorf("read the facts' processed_at: %v", err)
+			return
+		}
+		at[source+"\x00"+id] = processed
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		r.t.Errorf("read the facts' processed_at: %v", err)
+		return
+	}
+	r.observer.mu.Lock()
+	defer r.observer.mu.Unlock()
+	for n := range r.observer.events {
+		event := &r.observer.events[n]
+		event.ProcessedAt = at[event.Source+"\x00"+event.ID]
+	}
 }
 
 // loadLogTail is the daemon's log read up to offset: every whole line before it, read once, and
@@ -564,6 +800,7 @@ func startLoadRig(t *testing.T, in loadInputs, shape loadShape) *loadRig {
 	r.openDatabase()
 	r.openStream()
 	r.startBoard()
+	r.seedRepo, r.seedSHA = r.seedRepository()
 	r.seedRecords()
 	r.writeConfig()
 	r.seedBootWork()
@@ -572,17 +809,18 @@ func startLoadRig(t *testing.T, in loadInputs, shape loadShape) *loadRig {
 
 // seedBootWork writes what a production daemon's records hold of the boot's own work, with the
 // engine the arm's configuration builds (engineConfig), on the direct connection, never through
-// the delay proxy. The step_starts row of every run the seed stands in, as a production daemon
-// holds one for each run in progress: the engine's own boot pass over the runs no start counted
-// (workflow.Engine.OpenUncountedRuns), in one transaction. And the once-only record of the cutover
-// merger repair (event id cutover-merger-repair:<project>, which a production daemon's
-// processed_events holds since its first boot of that release): the real fact, applied once
-// through the engine, as the daemon's repairCutoverMergers applies it. This engine holds no pod
-// records (Config.Pods), so its repair owes no merger; the daemon's would owe none either, since
-// the repair owes only a merger the idle release suspended and every seeded claim is
-// operator-suspended. Without these records every boot opens a run for each running issue and
-// repairs the whole project, work no production boot does; with them each boot opens none and
-// takes the repair as a duplicate, as a production boot does.
+// the delay proxy. The engine's own boot pass over the runs no start counted
+// (workflow.Engine.OpenUncountedRuns), in one transaction, which opens none: the seed writes the
+// step_starts row of every run it stands in (seedRecords' recordtest.SeedAt), as a production
+// daemon holds one for each run in progress. And the once-only record of the cutover merger repair
+// (event id cutover-merger-repair:<project>, which a production daemon's processed_events holds
+// since its first boot of that release): the real fact, applied once through the engine, as the
+// daemon's repairCutoverMergers applies it. This engine holds no pod records (Config.Pods), so its
+// repair owes no merger; the daemon's would owe none either, since the repair owes only a merger
+// the idle release suspended and every seeded claim is operator-suspended. Without these records
+// every boot opens a run for each running issue and repairs the whole project, work no production
+// boot does; with them each boot opens none and takes the repair as a duplicate, as a production
+// boot does.
 // The boot's other steps up to the consumers' start keep no once-only record: they run at every
 // boot, as production's do.
 func (r *loadRig) seedBootWork() {
@@ -592,8 +830,8 @@ func (r *loadRig) seedBootWork() {
 	if err != nil {
 		t.Fatalf("load the arm's configuration %s: %v", r.config, err)
 	}
-	engine := workflow.New(record.NewStore(), engineConfig(cfg, "", nil), quietLogger())
-	st, err := store.Open(ctx, r.dsnFor(r.in.adminDSN, ""))
+	engine := workflow.New(record.NewStore(), engineConfig(cfg, "", nil), quietLogger(), workflowtest.Core)
+	st, err := testpg.OpenStore(ctx, r.dsnFor(r.in.adminDSN, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -663,7 +901,7 @@ func (r *loadRig) step(name string, body func()) {
 }
 
 // openDatabase creates the arm's database on the PostgreSQL LEGION_TEST_PG_DSN names, by file copy
-// and with JIT off as production's Cloud SQL database has it (docs/testing.md, "A database a Go
+// and with JIT off as production's Cloud SQL database has it (docs/testing/a-database-a-go-test-creates.md, "A database a Go
 // test creates"; the rig's server runs with jit=off too), migrates it with this build's
 // migrations, and opens the delay in front of it for the daemon.
 func (r *loadRig) openDatabase() {
@@ -686,7 +924,7 @@ func (r *loadRig) openDatabase() {
 		t.Fatal(err)
 	}
 	direct := r.dsnFor(r.in.adminDSN, "")
-	st, err := store.Open(ctx, direct)
+	st, err := testpg.OpenStore(ctx, direct)
 	if err != nil {
 		t.Fatalf("open the arm's database: %v", err)
 	}
@@ -735,7 +973,9 @@ func (r *loadRig) startBoard() {
 	for _, i := range r.seed.issues {
 		r.placeOnBoard(i)
 	}
-	server := httptest.NewServer(http.HandlerFunc(r.serveBoard))
+	// A build that refuses the shared bearer is on dispatch_token_broker (writeConfig), and its boot
+	// reads whoami and publishes its controller with the token it trades at the package's broker.
+	server := httptest.NewServer(sharedScratchBroker().answersWhoami(http.HandlerFunc(r.serveBoard)))
 	t.Cleanup(server.Close)
 	r.board.url = server.URL
 	r.notices = newNoticeListener()
@@ -797,11 +1037,15 @@ func (r *loadRig) serveBoard(w http.ResponseWriter, req *http.Request) {
 }
 
 // seedRecords writes every recorded issue of the seed into the arm's database as the daemon holds
-// it at its boot: each slot holder its tree's root with its slot, its lifecycle open, its pull
-// request and its worker's claim, operator-suspended with its session kept (the boot resumes no
-// such claim); a completion root's planner mid-launch with its start's task pending, so the boot
-// starts its stand-in; each running child's implementer operator-suspended; each root of the line
-// in todo. Phase rows match the seeded claims, so the boot owes no entry repair.
+// it at its boot, each past admitted standing at its phase as the workflow leaves it there
+// (recordtest.SeedAt): each slot holder its tree's root with its slot, its lifecycle open, its pull
+// request and its worker's claim on the open run of its step, operator-suspended with its session
+// kept (the boot resumes no such claim); each reviewer's entry on its run (recordtest.SeedEntry),
+// its claim and a completion root's planner's mid-launch, so the boot launches each again, the
+// planner with its start's task pending; each running child's implementer operator-suspended; each
+// parent of running children in awaiting_children, its wait holding its task's start of
+// implementing; each root of the line in todo. Phase rows match the seeded claims, so the boot owes
+// no entry repair.
 func (r *loadRig) seedRecords() {
 	t := r.t
 	ctx := t.Context()
@@ -819,7 +1063,7 @@ func (r *loadRig) seedRecords() {
 	if err := os.MkdirAll(filepath.Join(r.stateDir, "prompts"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(ctx, r.dsnFor(r.in.adminDSN, ""))
+	st, err := testpg.OpenStore(ctx, r.dsnFor(r.in.adminDSN, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -841,14 +1085,29 @@ func (r *loadRig) seedRecords() {
 				Title: i.key, Phase: i.phase, Generation: 1, Status: i.status, DispatchStatus: i.status, Rank: i.rank,
 				LastDispatchSeq: i.seq, HandedOver: i.handed, Priority: priority, Resolved: record.Resolved{Priority: priority, From: i.key, Known: true},
 			}
+			// WriteIssue writes a new issue at admitted. An issue the seed stands at a working phase
+			// (planning, implementing, testing, reviewing) is seeded there with its default plan and
+			// the open run of its place, as the workflow's entry into the phase writes them: the
+			// engine reads a planner or reviewer of an issue at admitted as having no open step, and
+			// gives it no phase task. A parent in awaiting_children is seeded there with its default
+			// plan's one task running at the start its wait holds, the wait's owner
+			// (record.ChildrenWait.Owner, which SeedAt names): the store refuses a wait whose owner is
+			// no task of the issue's generation, and a wait holds its owner's start only where the
+			// owner runs at that start's place (record.Issue.WaitHolds), so a task at no act leaves the
+			// parent standing at admitted.
 			if i.phase == phase.AwaitingChildren {
-				since := time.Now().Add(-time.Hour)
-				issue.ChildrenWaitedAt = &since
-				issue.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: "Continue " + i.key,
-					Reason: "the seeded tree waits for its open children", Since: since}
+				issue.SetChildrenWait(&record.ChildrenWait{Start: phase.Implementing, Task: "Continue " + i.key,
+					Reason: "the seeded tree waits for its open children", Since: time.Now().Add(-time.Hour)})
 			}
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
-				return err
+			switch i.phase {
+			case phase.Admitted:
+				if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
+					return err
+				}
+			default:
+				if _, err := recordtest.SeedAt(ctx, tx, records, issue, i.phase); err != nil {
+					return err
+				}
 			}
 			// What Dispatch says of a blocked root and of its blocker, as the blockers mirror
 			// writes it from an event: the boot listing and every later event say the same.
@@ -859,11 +1118,13 @@ func (r *loadRig) seedRecords() {
 				}
 			}
 			if i.role != "" {
-				row := record.PhaseRow{Issue: i.key, Role: i.role, Claim: r.token(i.key, i.role)}
-				if i.role == claim.RoleReviewer {
-					row.Entry, row.EntryTask, row.EntryRaisedAt = 1, "Review "+i.key, time.Now().Add(-time.Hour)
+				if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: i.key, Role: i.role, Claim: r.token(i.key, i.role)}); err != nil {
+					return err
 				}
-				if err := records.PutPhase(ctx, tx, row); err != nil {
+			}
+			if i.role == claim.RoleReviewer {
+				if _, err := recordtest.SeedEntry(ctx, tx, records, i.key, claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "Review " + i.key},
+					time.Now().Add(-time.Hour)); err != nil {
 					return err
 				}
 			}
@@ -876,7 +1137,7 @@ func (r *loadRig) seedRecords() {
 			slot++
 			if i.pr != 0 && !i.completion {
 				if err := records.PutPullRequest(ctx, tx, record.PullRequest{
-					Issue: i.key, Repo: liveRepo, Number: i.pr, Branch: "legion/" + i.key, HeadSHA: idleRigHead(i.key),
+					Issue: i.key, Repo: liveRepo, Number: i.pr, Branch: "legion/" + i.key, HeadSHA: i.head,
 					HeadUpdatedAt: time.Now().Add(-time.Hour).UTC(), State: record.PullRequestOpen,
 				}); err != nil {
 					return err
@@ -908,7 +1169,11 @@ func (r *loadRig) seedRecords() {
 		if i.role == claim.RoleReviewer {
 			held.GivenEntry, held.ServedEntry = 1, 1
 		}
-		if i.completion {
+		// Each completion root's planner and each reviewer stand in a launch the previous daemon did
+		// not finish, which the boot launches again: the load completes the planners and approves
+		// each reviewer's pull request with the session its stand-in registers, and nothing wakes an
+		// operator-suspended claim, so its stand-in would never register.
+		if i.completion || i.role == claim.RoleReviewer {
 			held.State, held.SuspendedBy, held.Session, held.SessionFile = supervise.StateLaunching, "", "", ""
 			held.BootTokenHash = supervise.HashBootToken("interrupted-" + i.key)
 		}
@@ -950,7 +1215,7 @@ func (r *loadRig) writeConfig() {
 	t := r.t
 	var wrapper string
 	wrapper, r.standinLog = standinOMP(t, r.home, r.in.contract, r.in.standin)
-	seedRepo, seedSHA := r.seedRepository()
+	seedRepo, seedSHA := r.seedRepo, r.seedSHA
 	gitRoot := filepath.Join(r.home, "git")
 	local := filepath.Join(gitRoot, "acme", "widgets")
 	if err := os.MkdirAll(filepath.Dir(local), 0o700); err != nil {
@@ -960,10 +1225,11 @@ func (r *loadRig) writeConfig() {
 	git.Run(r.home, fixturegit.InitBare(local, "main")...)
 	// A full fetch, not --depth=1: git refuses a clone's refs from a shallow origin ("shallow roots
 	// are not allowed to be updated"), so the daemon's `jj git clone` would track no main, and every
-	// launch's workspace would be refused for an untracked main@origin.
-	git.Run(local, "git", "fetch", seedRepo, "refs/heads/main:refs/heads/main")
+	// launch's workspace would be refused for an untracked main@origin. Every branch, so each pull
+	// request's head is a commit the daemon can fetch.
+	git.Run(local, "git", "fetch", seedRepo, "refs/heads/*:refs/heads/*")
 	proxy, ca := loopbackGitHub(t, gitRoot, seedSHA, r.serveGitHub)
-	ln, err := testnats.ListenLoopback()
+	ln, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -991,6 +1257,13 @@ func (r *loadRig) writeConfig() {
 	query := dsn.Query()
 	query.Set("pool_max_conns", strconv.Itoa(loadPoolConns))
 	dsn.RawQuery = query.Encode()
+	// Each arm's build says how its daemon presents itself to Dispatch: a build carrying the boot's
+	// refusal of the shared bearer trades at the package's broker, and an older one keeps the
+	// bearer, which it may not take the broker beside under tmux.
+	broker := ""
+	if archivedRefusesTheSharedBearer(t, r.in.legion) {
+		broker = "dispatch_token_broker: true\n"
+	}
 	body := fmt.Sprintf(`project: %s
 bind: %s
 port: %s
@@ -1000,7 +1273,7 @@ state_dir: %q
 operator_token_file: %q
 dispatch_url: %q
 dispatch_token_file: %q
-envoy_url: %q
+%senvoy_url: %q
 nats_urls: [%q]
 admission_cap: %d
 worker_wakes_per_minute: 0
@@ -1010,24 +1283,31 @@ omp_invocation: %q
 github_apps:
   implement: {app_id: "1", token_command: %q}
   review: {app_id: "2", token_command: %q}
-`, loadProject, host, port, r.base, dsn.String(), r.stateDir, operator, r.board.url, dispatchToken, r.envoyURL,
+`, loadProject, host, port, r.base, dsn.String(), r.stateDir, operator, r.board.url, dispatchToken, broker, r.envoyURL,
 		r.in.natsURL, r.cap, int(loadControllerWake.Seconds()), loadProject, wrapper, app("implement"), app("review"))
 	if err := os.WriteFile(r.config, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r.env = append(archivedDaemonEnv(r.home, r.in.legion, wrapper, proxy, ca),
+	tmuxLinkDir, tmuxPath := hosttool.LinkDir(t, "tmux")
+	r.env = append(archivedDaemonEnv(r.home, r.stateDir, tmuxLinkDir, r.in.legion, wrapper, proxy, ca),
 		loadLiveIssuesSleepDaemonEnv+"="+r.in.liveIssuesSleep.String(), loadPassReadSleepDaemonEnv+"="+r.in.passReadSleep.String(),
-		loadTurnHoldLongDaemonEnv+"="+r.in.turnHoldLong.String())
+		loadTurnHoldLongDaemonEnv+"="+r.in.turnHoldLong.String(), loadBurstStartDaemonEnv+"="+r.loadBurstStartFile())
+	if broker != "" {
+		r.env = sharedScratchBroker().withDaemonIdentity(r.env)
+	}
+	r.note("the %s arm's legion %s: dispatch_token_broker %t", r.in.arm, r.in.legion, broker != "")
 	r.logPath = filepath.Join(r.in.out, "daemon.log")
 	t.Cleanup(func() {
-		cleanup := exec.Command("tmux", "-L", "legion-"+strings.ToLower(loadProject), "kill-server")
+		cleanup := exec.Command(tmuxPath, "-L", "legion-"+strings.ToLower(loadProject), "kill-server")
 		cleanup.Env = r.env
 		_ = cleanup.Run()
 	})
 }
 
 // seedRepository makes the one commit every issue's repository starts from, in a repository of
-// the run's own.
+// the run's own, and one commit on it for each issue's pull request, on legion/<key>: a reviewer's
+// launch reads its pull request's base and head commits from GitHub and fetches both
+// (readReviewBase, workspace.PrepareReviewObjects), so neither may be a made-up ID.
 func (r *loadRig) seedRepository() (string, string) {
 	work := r.t.TempDir()
 	repo := filepath.Join(work, "seed")
@@ -1040,12 +1320,23 @@ func (r *loadRig) seedRepository() (string, string) {
 	tree := git.Run(repo, "git", "write-tree")
 	sha := git.Run(repo, "git", "commit-tree", tree, "-m", "Seed the admission load fixture")
 	git.Run(repo, "git", "update-ref", "refs/heads/main", sha)
+	for _, i := range r.seed.issues {
+		if i.pr == 0 {
+			continue
+		}
+		i.head = git.Run(repo, "git", "commit-tree", tree, "-p", sha, "-m", "The work of "+i.key)
+		git.Run(repo, "git", "update-ref", "refs/heads/legion/"+i.key, i.head)
+	}
 	return repo, sha
 }
 
-// serveGitHub serves the seeded pull requests' real read surfaces. In particular an approval
-// cannot settle while the daemon's merge-state read gets 404, even though its event was applied.
+// serveGitHub serves the seeded pull requests' real read surfaces and the reviews the daemon
+// creates. In particular an approval cannot settle while the daemon's merge-state read gets 404,
+// even though its event was applied.
 func (r *loadRig) serveGitHub(w http.ResponseWriter, req *http.Request) bool {
+	if r.reviews.serve(w, req) {
+		return true
+	}
 	number, pull := strings.CutPrefix(req.URL.Path, "/repos/"+liveRepo+"/pulls/")
 	if !pull || req.Method != http.MethodGet || strings.Contains(number, "/") {
 		return false
@@ -1061,9 +1352,9 @@ func (r *loadRig) serveGitHub(w http.ResponseWriter, req *http.Request) bool {
 	_ = json.NewEncoder(w).Encode(map[string]any{
 		"number": n, "state": "open", "merged": false, "draft": false,
 		"mergeable": true, "mergeable_state": "clean",
-		"head": map[string]any{"ref": "legion/" + issue.key, "sha": idleRigHead(issue.key),
+		"head": map[string]any{"ref": "legion/" + issue.key, "sha": issue.head,
 			"repo": map[string]string{"full_name": liveRepo}},
-		"base":                map[string]any{"ref": "main", "repo": map[string]string{"full_name": liveRepo}},
+		"base":                map[string]any{"ref": "main", "sha": r.seedSHA, "repo": map[string]string{"full_name": liveRepo}},
 		"requested_reviewers": []any{}, "requested_teams": []any{},
 	})
 	return true
@@ -1255,7 +1546,7 @@ func (r *loadRig) count(kind string) {
 
 // publish puts one Envoy envelope on the stream in the fixtures' shape (intake/testdata), and
 // answers its event id.
-func (r *loadRig) publish(kind, subject, source, eventID, summary, payload string) string {
+func (r *loadRig) publish(kind, subject, source, eventID, summary, payload string, observation ...loadEventRef) string {
 	r.t.Helper()
 	now := time.Now()
 	envelope, err := json.Marshal(map[string]any{
@@ -1267,8 +1558,16 @@ func (r *loadRig) publish(kind, subject, source, eventID, summary, payload strin
 	}
 	ctx, cancel := context.WithTimeout(r.t.Context(), 30*time.Second)
 	defer cancel()
-	if _, err := r.js.Publish(ctx, subject, envelope); err != nil {
+	ack, err := r.js.Publish(ctx, subject, envelope)
+	if err != nil {
 		r.t.Fatalf("publish %s: %v", subject, err)
+	}
+	if r.observer != nil {
+		ref := loadEventRef{}
+		if len(observation) != 0 {
+			ref = observation[0]
+		}
+		r.observer.add(loadObservedEvent{ID: eventID, Source: source, Tree: ref.tree, Fact: ref.fact, Sequence: ack.Sequence, Published: now})
 	}
 	r.count(kind)
 	return eventID
@@ -1310,7 +1609,7 @@ func (r *loadRig) publishIssue(i *loadIssue) string {
 		},
 	})
 	return r.publish("dispatch", "notifications.dispatch.issue."+i.key+".issue.updated", "dispatch",
-		eventID, i.key+" issue updated", string(stored))
+		eventID, i.key+" issue updated", string(stored), loadEventRef{tree: cmp.Or(i.tree, i.key), fact: true})
 }
 
 // publishProjectUpdated publishes Dispatch's project.updated event of the project, stored on the
@@ -1329,11 +1628,15 @@ func (r *loadRig) publishProjectUpdated(seq int64) string {
 // publishChecks publishes the CI settlement of holder's pull request at its head, as Envoy relays
 // GitHub's check report (intake/testdata/github/checks.json), settled for the n-th time.
 func (r *loadRig) publishChecks(holder *loadIssue, n int) string {
+	return r.publishChecksID(holder, n, fmt.Sprintf("checks-%s-%d", holder.key, n), "github")
+}
+
+func (r *loadRig) publishChecksID(holder *loadIssue, n int, id, kind string) string {
 	group := func(names ...string) map[string]any {
 		return map[string]any{"count": len(names), "checks": append([]string{}, names...)}
 	}
 	payload, err := json.Marshal(map[string]any{
-		"kind": "checks", "repo": liveRepo, "number": strconv.Itoa(holder.pr), "sha": idleRigHead(holder.key),
+		"kind": "checks", "repo": liveRepo, "number": strconv.Itoa(holder.pr), "sha": holder.head,
 		"check_runs": []map[string]any{{"name": "unit", "id": 73}}, "generation": n,
 		"snapshot": fmt.Sprintf("%s-settled-%d", holder.key, n), "settled_at": time.Now().UnixMilli(),
 		"failed": group(), "passed": group("unit"), "running": group(), "queued": group(), "cancelled": group(), "skipped": group(),
@@ -1343,27 +1646,82 @@ func (r *loadRig) publishChecks(holder *loadIssue, n int) string {
 		r.t.Fatal(err)
 	}
 	subject := fmt.Sprintf("notifications.github.%s.pr.%d.checks", strings.ReplaceAll(liveRepo, "/", "."), holder.pr)
-	return r.publish("github", subject, "github", fmt.Sprintf("checks-%s-%d", holder.key, n),
-		fmt.Sprintf("checks settled on %s#%d", liveRepo, holder.pr), string(payload))
+	return r.publish(kind, subject, "github", id,
+		fmt.Sprintf("checks settled on %s#%d", liveRepo, holder.pr), string(payload), loadEventRef{tree: holder.tree, fact: true})
 }
 
-// publishApproval publishes the review App's approval of reviewer's pull request head, with the
-// Legion footer naming the reviewer's session (intake/testdata/github/review.json's shape).
-func (r *loadRig) publishApproval(reviewer *loadIssue) string {
-	n := strconv.Itoa(reviewer.pr)
-	head := idleRigHead(reviewer.key)
-	payload, err := json.Marshal(map[string]string{
-		"kind": "review", "action": "submitted", "repo": liveRepo, "number": n, "title": reviewer.key, "parent_kind": "pr",
-		"author": "legion-review[bot]", "url": "https://github.com/" + liveRepo + "/pull/" + n + "#review", "state": "approved",
-		"review_id": n, "submitted_at": time.Now().UTC().Format(time.RFC3339), "commit_id": head, "head_sha": head,
-		"body": fmt.Sprintf("Approved: the head is the code this review read.\n\n<!-- legion: {\"session\":%q,\"phase\":\"review\",\"head\":%q,\"entry\":1} -->", reviewer.session, head),
-	})
+func (r *loadRig) publishPush(holder *loadIssue, n int) string {
+	return r.publishBranchPush("legion/"+holder.key, holder.head, n)
+}
+
+func (r *loadRig) publishBasePush(n int) string {
+	return r.publishBranchPush("unrecorded-base", fmt.Sprintf("%040x", n+1), n)
+}
+
+func (r *loadRig) publishBranchPush(branch, head string, n int) string {
+	payload, err := json.Marshal(loadPushPayload(liveRepo, branch, head))
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d.review", strings.ReplaceAll(liveRepo, "/", "."), reviewer.pr)
-	return r.publish("github", subject, "github", "review-"+reviewer.key+"-approved",
-		fmt.Sprintf("review approved on %s#%d", liveRepo, reviewer.pr), string(payload))
+	subject := fmt.Sprintf("notifications.github.%s.push.branch.%s", strings.ReplaceAll(liveRepo, "/", "."), branch)
+	tree := strings.TrimPrefix(branch, "legion/")
+	if tree == branch {
+		tree = ""
+	}
+	return r.publish("github", subject, "github", fmt.Sprintf("push-%d", n), "branch push", string(payload), loadEventRef{tree: tree, fact: true})
+}
+
+// publishGitHubKind publishes one GitHub envelope of a measured mix's kind (loadGitHubMixKinds):
+// a settlement, an issue-branch push or a base push on the seed as the fixed-rate publishers make
+// them, and every other kind on an unrecorded pull request, run, branch or issue
+// (loadMixedGitHubEnvelope), as most of what GitHub sends names.
+func (r *loadRig) publishGitHubKind(kind string, n int) {
+	holder := func() *loadIssue {
+		return r.drawHolder(func(i *loadIssue) bool { return i.pr != 0 && !i.completion })
+	}
+	switch kind {
+	case "settlement":
+		r.publishChecks(holder(), n+1)
+		return
+	case "issue_push":
+		r.publishPush(holder(), n)
+		return
+	case "base_push":
+		r.publishBasePush(n)
+		return
+	}
+	subject, payload, err := loadMixedGitHubEnvelope(kind, n, liveRepo)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.publish("github", subject, "github", fmt.Sprintf("mixed-%s-%d", kind, n), "GitHub "+kind, string(data))
+}
+
+// submitApproval is reviewer's approval of its pull request's head, submitted as its reviewer
+// does, with the session and secret its stand-in reported: a grant, and POST
+// /legion/v1/reviews/submit, which posts the review as the review App at the head the record
+// holds and applies it with its record as the reviewer's.
+func (r *loadRig) submitApproval(reviewer *loadIssue) {
+	r.t.Helper()
+	report := r.standin(r.token(reviewer.key, claim.RoleReviewer))
+	status, body := r.request(http.MethodPost, "/legion/v1/grants", api.GrantRequest{SessionID: report.SessionID, Secret: report.Secret, Tree: reviewer.tree, Issue: reviewer.key})
+	if status != http.StatusOK {
+		r.t.Fatalf("the grant of %s's reviewer = %d %s", reviewer.key, status, body)
+	}
+	var granted api.GrantResponse
+	if err := json.Unmarshal(body, &granted); err != nil {
+		r.t.Fatal(err)
+	}
+	status, body = r.request(http.MethodPost, "/legion/v1/reviews/submit", api.ReviewSubmitRequest{
+		GrantID: granted.GrantID, Event: record.ReviewApprove, Body: "Approved: the head is the code this review read.",
+	})
+	if status != http.StatusOK {
+		r.t.Fatalf("the reviewer's approval of %s#%d = %d %s", liveRepo, reviewer.pr, status, body)
+	}
 }
 
 // publishWake publishes one wake report of the Envoy listener (intake/decode.go's
@@ -1377,7 +1735,11 @@ func (r *loadRig) publishWake(n int, holder *loadIssue) string {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	return r.publish("wake", "notifications.legion.wake", "envoy", fmt.Sprintf("wake-%d-%d", r.boots, n), "listener wake", string(payload))
+	tree := ""
+	if holder != nil {
+		tree = holder.tree
+	}
+	return r.publish("wake", "notifications.legion.wake", "envoy", fmt.Sprintf("wake-%d-%d", r.boots, n), "listener wake", string(payload), loadEventRef{tree: tree, fact: true})
 }
 
 // loadMixOf reads the committed mix of one hour of INFRA's Dispatch events (readLoadMix), from the
@@ -1465,12 +1827,13 @@ func pace(ctx context.Context, rate float64, send func(n int)) {
 	}
 }
 
-// load is the steady load of R3 for window: Dispatch issue events at 1/s by the mix's class shares,
-// GitHub check settlements at 0.5/s on the slot holders' pull requests, the first of every
-// tenth of the window an approval of a reviewer's head while any is left, and listener wakes at
-// 2/s, every other one a role message on a seeded claim; each minute (and at every interval of
-// read) onTick runs; and completions, the completion roots' planners, are spread over the window.
-// It answers when the window has passed and every publisher stopped.
+// load is the steady load of the run's mode for window, at its stated rates (loadInputs): Dispatch
+// issue events by the mix's class shares; GitHub envelopes, either check settlements on the slot
+// holders' pull requests with the first of every tenth of the window an approval of a reviewer's
+// head while any is left, or, with a measured GitHub mix, each envelope of a kind drawn by the
+// mix's shares (publishGitHubKind); and listener wakes, every other one a role message on a seeded
+// claim. Each interval of read onTick runs, and completions, the completion roots' planners, are
+// spread over the window. It answers when the window has passed and every publisher stopped.
 func (r *loadRig) load(window time.Duration, mix loadMix, completions []*loadIssue, read time.Duration, onTick func()) []loadCompletionTiming {
 	ctx, cancel := context.WithTimeout(r.t.Context(), window)
 	defer cancel()
@@ -1495,23 +1858,31 @@ func (r *loadRig) load(window time.Duration, mix loadMix, completions []*loadIss
 		})
 	}
 	run("Dispatch publisher", func() {
-		pace(ctx, loadDispatchRate, func(int) { r.publishIssue(r.drawIssue(r.drawClass(mix))) })
+		pace(ctx, r.in.dispatchRate, func(int) { r.publishIssue(r.drawIssue(r.drawClass(mix))) })
 	})
-	// Only the GitHub publisher takes approvals.
+	// Only the GitHub publisher takes approvals, and only where no measured mix is given: a measured
+	// mix draws each envelope's kind by its shares (loadMixKind).
 	approvals := slices.Clone(r.seed.reviewers)
 	run("GitHub publisher", func() {
-		pace(ctx, loadGitHubRate, func(n int) {
-			if len(approvals) > 0 && n%max(1, int(window.Seconds()*loadGitHubRate/10)) == 0 {
+		pace(ctx, r.in.githubRate, func(n int) {
+			if r.in.githubMix != nil {
+				r.seedMu.Lock()
+				draw := r.rng.Float64()
+				r.seedMu.Unlock()
+				r.publishGitHubKind(loadMixKind(r.in.githubMix.Shares, draw), n)
+				return
+			}
+			if len(approvals) > 0 && n%max(1, int(window.Seconds()*r.in.githubRate/10)) == 0 {
 				reviewer := r.issue(approvals[0])
 				approvals = approvals[1:]
-				r.publishApproval(reviewer)
+				r.submitApproval(reviewer)
 				return
 			}
 			r.publishChecks(r.drawHolder(func(i *loadIssue) bool { return i.pr != 0 && !i.completion }), n+1)
 		})
 	})
 	run("wake publisher", func() {
-		pace(ctx, loadWakeRate, func(n int) {
+		pace(ctx, r.in.wakeRate, func(n int) {
 			var holder *loadIssue
 			if n%2 == 1 {
 				holder = r.drawHolder(func(i *loadIssue) bool { return !i.completion })
@@ -1562,7 +1933,7 @@ func (r *loadRig) load(window time.Duration, mix loadMix, completions []*loadIss
 func (r *loadRig) rates(window time.Duration) []loadRateReading {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	stated := map[string]float64{"dispatch": loadDispatchRate, "github": loadGitHubRate, "wake": loadWakeRate}
+	stated := map[string]float64{"dispatch": r.in.dispatchRate, "github": r.in.githubRate, "wake": r.in.wakeRate}
 	var readings []loadRateReading
 	for _, kind := range []string{"dispatch", "github", "wake"} {
 		sent := r.published[kind]
@@ -1637,14 +2008,14 @@ func (r *loadRig) standin(token claim.Token) standinReport {
 	return report
 }
 
-// complete completes root's planning as its planner does: the planner's handoff record on the
-// board, a grant, and POST /legion/v1/handoff/complete (handoff_records_live_test.go's
-// handoffClaimant.complete), with the session and secret its stand-in reported. It reads the next
-// start's outbox row and the slot's grant from the database as the answer comes.
+// complete completes root's planning as its planner does: a grant, and POST
+// /legion/v1/handoff/complete with its plan report (handoff_records_live_test.go's
+// handoffClaimant.complete), with the session and secret its stand-in reported, which the daemon
+// writes to the board as the plan record. It reads the next start's outbox row and the slot's
+// grant from the database as the answer comes.
 func (r *loadRig) complete(root *loadIssue) loadCompletionTiming {
 	r.t.Helper()
 	report := r.standin(r.token(root.key, claim.RolePlanner))
-	handoff := r.board.handoff(root.key, "plan", report.SessionID)
 	status, body := r.request(http.MethodPost, "/legion/v1/grants", api.GrantRequest{SessionID: report.SessionID, Secret: report.Secret, Tree: root.key, Issue: root.key})
 	if status != http.StatusOK {
 		r.t.Fatalf("the grant of %s's planner = %d %s", root.key, status, body)
@@ -1655,7 +2026,7 @@ func (r *loadRig) complete(root *loadIssue) loadCompletionTiming {
 	}
 	timing := loadCompletionTiming{Issue: root.key, Sent: time.Now()}
 	status, body = r.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
-		GrantID: granted.GrantID, Summary: "The plan is written.", HandoffID: handoff, HandoffVersion: 1,
+		GrantID: granted.GrantID, Summary: "The plan is written.", Report: handoffReport(root.key, report.SessionID, "plan"),
 	})
 	timing.Answered, timing.Status = time.Now(), status
 	if status != http.StatusOK {

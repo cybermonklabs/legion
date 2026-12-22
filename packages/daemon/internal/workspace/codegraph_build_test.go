@@ -107,8 +107,9 @@ func processEnded(pid int) bool {
 // warm-up ends holds neither this test's process nor, in a pod, the shim and its agent. The
 // warm-up says so in one line naming the cap and the peak it read, releases its lease, and leaves
 // the record `memory cap`.
+//
+//nolint:paralleltest // changes codegraphMemoryCap and PATH, and captures os.Stderr.
 func TestWarmCodegraphIndexEndsABuildAtItsMemoryCap(t *testing.T) {
-	// Not parallel: changes codegraphMemoryCap and PATH, and captures os.Stderr.
 	saved := codegraphMemoryCap
 	codegraphMemoryCap = 16 << 20
 	t.Cleanup(func() { codegraphMemoryCap = saved })
@@ -131,7 +132,7 @@ init)
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		warmCodegraphIndexOn(context.Background(), c, procgroup.NoReaper, true, dir, time.Now())
+		warmCodegraphIndexOn(context.Background(), c, procgroup.NoReaper, true, dir, time.Now(), "")
 	}()
 	var standIn, sleeper, group int
 	t.Cleanup(func() {
@@ -204,8 +205,9 @@ init)
 // TestWarmCodegraphIndexBoundsCodegraphsParseWorkers: CodeGraph's parse pool is
 // clamp(max(3, CPUs) − 1, 1, 8) workers unless CODEGRAPH_PARSE_WORKERS says otherwise, and the
 // warm-up's build runs at the count its cap was measured at, whatever CPUs the pod shows.
+//
+//nolint:paralleltest // fakeCodegraphBundle changes the process PATH with t.Setenv.
 func TestWarmCodegraphIndexBoundsCodegraphsParseWorkers(t *testing.T) {
-	// Not parallel: fakeCodegraphBundle changes the process PATH with t.Setenv.
 	scratch := t.TempDir()
 	callLog, seen := filepath.Join(scratch, "calls.log"), filepath.Join(scratch, "init.env")
 	fakeCodegraphBundle(t, callLog, "1.5.0", `status) echo '{"initialized":false}' ;;
@@ -230,8 +232,9 @@ init) env > '`+seen+`' ;;
 // image's environment but what codegraphEnvironment names, so the image's
 // CODEGRAPH_NO_WAL_DEFER=1 reaches its builds only if the warm-up sets it too. An `index` over an
 // existing index is where CodeGraph would otherwise defer its checkpoints and let the log grow.
+//
+//nolint:paralleltest // fakeCodegraphBundle changes the process PATH with t.Setenv.
 func TestWarmCodegraphIndexEnvironmentCarriesNoWalDefer(t *testing.T) {
-	// Not parallel: fakeCodegraphBundle changes the process PATH with t.Setenv.
 	scratch := t.TempDir()
 	callLog, seen := filepath.Join(scratch, "calls.log"), filepath.Join(scratch, "index.env")
 	fakeCodegraphBundle(t, callLog, "1.6.4", `status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
@@ -336,8 +339,9 @@ func warmUpOnce(dir string) {
 // end, the kernel's out-of-memory kill, a shim killed at its stop grace) left its record
 // `running`, and nothing else is building, since this warm-up holds the lease. Its index reads
 // `indexing`, which before was a repair: now the warm-up runs `status` alone and says why.
+//
+//nolint:paralleltest // fakeCodegraphBundle changes PATH, and captureStderr replaces os.Stderr.
 func TestWarmCodegraphIndexDoesNotRepairABuildThatDiedUnseen(t *testing.T) {
-	// Not parallel: fakeCodegraphBundle changes PATH, and captureStderr replaces os.Stderr.
 	callLog := filepath.Join(t.TempDir(), "calls.log")
 	fakeCodegraphBundle(t, callLog, "1.5.0", `status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
 index) exit 0 ;;
@@ -371,8 +375,9 @@ index) exit 0 ;;
 // (codegraphStopSettle) before it reads the end as the build's own, so the stop stays an orderly
 // one: the record is removed, and the next launch's warm-up repairs the index. The fake clock holds
 // the shim's SIGTERM back until the warm-up's wait is armed, the order a stop under load takes.
+//
+//nolint:paralleltest // fakeCodegraphBundle changes PATH, and captureStderr replaces os.Stderr.
 func TestWarmCodegraphIndexRepairsAfterAStopThatReachedTheBuildFirst(t *testing.T) {
-	// Not parallel: fakeCodegraphBundle changes PATH, and captureStderr replaces os.Stderr.
 	callLog := filepath.Join(t.TempDir(), "calls.log")
 	fakeCodegraphBundle(t, callLog, "1.6.4", recordedOutcomeStandIn("kill -TERM $$"))
 	dir := t.TempDir()
@@ -383,7 +388,7 @@ func TestWarmCodegraphIndexRepairsAfterAStopThatReachedTheBuildFirst(t *testing.
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		warmCodegraphIndexOn(ctx, c, procgroup.NoReaper, true, dir, time.Now())
+		warmCodegraphIndexOn(ctx, c, procgroup.NoReaper, true, dir, time.Now(), "")
 	}()
 	// The shim's SIGTERM lands once the build has ended on its own and the warm-up has read that
 	// end: its wait for the context armed, or, with no such wait, the warm-up already returned.
@@ -416,8 +421,9 @@ func TestWarmCodegraphIndexRepairsAfterAStopThatReachedTheBuildFirst(t *testing.
 // TestWarmCodegraphIndexDoesNotRepairABuildASignalEnded: a build a signal ended that the warm-up
 // did not send (the kernel's out-of-memory kill, the launcher's memory guard) is recorded
 // `killed`, and the next warm-up, a new shim's, does not build again.
+//
+//nolint:paralleltest // warmUpTwiceAfterADeath changes codegraphStopSettle, PATH and os.Stderr.
 func TestWarmCodegraphIndexDoesNotRepairABuildASignalEnded(t *testing.T) {
-	// Not parallel: warmUpTwiceAfterADeath changes codegraphStopSettle, PATH and os.Stderr.
 	warmUpTwiceAfterADeath(t, "kill -KILL $$", warmOutcomeKilled, warmUpOnce)
 }
 
@@ -425,14 +431,15 @@ func TestWarmCodegraphIndexDoesNotRepairABuildASignalEnded(t *testing.T) {
 // would time out again, so it is recorded `timed out` and not built again. The bound runs on a
 // fake clock: the stand-in's `init` waits for ever once it has begun, and the test moves the clock
 // past the bound, so the bound alone ends it.
+//
+//nolint:paralleltest // warmUpTwiceAfterADeath changes codegraphStopSettle, PATH and os.Stderr.
 func TestWarmCodegraphIndexDoesNotRepairABuildThatTimedOut(t *testing.T) {
-	// Not parallel: warmUpTwiceAfterADeath changes codegraphStopSettle, PATH and os.Stderr.
 	warmUpTwiceAfterADeath(t, "exec sleep 86400", warmOutcomeTimedOut, func(dir string) {
 		c := clocktest.New(time.Date(2026, 11, 24, 15, 59, 0, 0, time.UTC))
 		returned := make(chan struct{})
 		go func() {
 			defer close(returned)
-			warmCodegraphIndexOn(context.Background(), c, procgroup.NoReaper, true, dir, time.Now())
+			warmCodegraphIndexOn(context.Background(), c, procgroup.NoReaper, true, dir, time.Now(), "")
 		}()
 		testwait.Eventually(t, "the stand-in init to have begun", func() bool {
 			_, err := os.Stat(filepath.Join(dir, ".codegraph", "begun"))
@@ -458,8 +465,9 @@ func noStopSettle(t *testing.T) {
 // recorded `exit N` with its count, and allows one more build at the next warm-up, since an exit
 // can be one that does not repeat (`database is locked`); a second exit in a row holds every later
 // warm-up on the disk, and an exit 0 after the first removes the record (INFRA-5717 R2, spec v12).
+//
+//nolint:paralleltest // noStopSettle changes codegraphStopSettle, and the rows change PATH and os.Stderr.
 func TestWarmCodegraphIndexHoldsASecondNonZeroExit(t *testing.T) {
-	// Not parallel: noStopSettle changes codegraphStopSettle, and the rows change PATH and os.Stderr.
 	noStopSettle(t)
 	for _, tc := range []struct {
 		name, indexEnd string
@@ -509,8 +517,9 @@ index) `+tc.indexEnd+` ;;
 // CodeGraph and one cap in one workspace (warmBuild.sameRun). An exit recorded under another
 // version, another cap, or before the workspace was created holds nothing of the next build's
 // count: one more exit leaves the count at one, and the warm-up after it builds again.
+//
+//nolint:paralleltest // noStopSettle changes codegraphStopSettle, and the rows change PATH.
 func TestWarmCodegraphIndexCountsExitsAnewUnderAnotherRun(t *testing.T) {
-	// Not parallel: noStopSettle changes codegraphStopSettle, and the rows change PATH.
 	noStopSettle(t)
 	for _, tc := range []struct {
 		name, version string
@@ -557,8 +566,9 @@ index) exit 1 ;;
 // (INFRA-5717 spec v12): its build stays in the daemon's process group, CodeGraph picks its own
 // parse pool, and a build that exited non-zero leaves no record, so the next provisioning builds
 // again. A host's workspace never gets the new disk that would let a record go.
+//
+//nolint:paralleltest // fakeCodegraphBundle changes the process PATH with t.Setenv.
 func TestWarmCodegraphIndexInBackgroundRunsAHostsBuildWithoutThePodsGuard(t *testing.T) {
-	// Not parallel: fakeCodegraphBundle changes the process PATH with t.Setenv.
 	scratch := t.TempDir()
 	callLog, seen := filepath.Join(scratch, "calls.log"), filepath.Join(scratch, "init.env")
 	fakeCodegraphBundle(t, callLog, "1.6.4", `status) echo '{"initialized":false}' ;;
@@ -603,8 +613,9 @@ init) { env; echo "PGRP=$(cut -d' ' -f5 /proc/$$/stat)"; } > '`+seen+`'; exit 1 
 // this warm-up can report, is still on the disk for the next one. A build that exits 0 removes
 // it, and so does a build the warm-up's own context ended: an orderly stop is built again at the
 // next launch.
+//
+//nolint:paralleltest // each row calls fakeCodegraphBundle, which changes the process PATH.
 func TestWarmCodegraphIndexWritesItsRecordBeforeTheBuild(t *testing.T) {
-	// Not parallel: each row calls fakeCodegraphBundle, which changes the process PATH.
 	t.Run("a build that exits 0", func(t *testing.T) {
 		scratch := t.TempDir()
 		callLog, seen := filepath.Join(scratch, "calls.log"), filepath.Join(scratch, "seen")
@@ -661,8 +672,9 @@ init) : > '`+begun+`'; exec sleep 30 ;;
 // TestWarmCodegraphIndexClearsItsRecordOnACompleteIndex: an index that is complete needs no build,
 // whoever completed it (an agent's own `codegraph index`, which the record never holds), and the
 // record of an earlier death says nothing of it any longer.
+//
+//nolint:paralleltest // fakeCodegraphBundle changes the process PATH with t.Setenv.
 func TestWarmCodegraphIndexClearsItsRecordOnACompleteIndex(t *testing.T) {
-	// Not parallel: fakeCodegraphBundle changes the process PATH with t.Setenv.
 	callLog := filepath.Join(t.TempDir(), "calls.log")
 	fakeCodegraphBundle(t, callLog, "1.5.0", `status) echo '{"initialized":true,"index":{"state":"complete"}}' ;;
 `)
@@ -682,8 +694,9 @@ func TestWarmCodegraphIndexClearsItsRecordOnACompleteIndex(t *testing.T) {
 // CodeGraph and the cap it died under, since the same build dies again; another CodeGraph, read
 // from the package.json of the image's bundle, or another cap, allows one new attempt. That
 // attempt's own death is recorded under the image's version, and holds the next warm-up.
+//
+//nolint:paralleltest // noStopSettle changes codegraphStopSettle, and the rows change PATH.
 func TestWarmCodegraphIndexRetriesOnceWhenTheCodegraphPinChanged(t *testing.T) {
-	// Not parallel: noStopSettle changes codegraphStopSettle, and the rows change PATH.
 	noStopSettle(t)
 	for _, tc := range []struct {
 		name    string
@@ -721,8 +734,9 @@ index) kill -KILL $$ ;;
 
 // TestWarmCodegraphIndexBuildsAWorkspaceNewerThanItsRecord: a workspace provisioning created after
 // the recorded build started (.jj/legion-created) is not the one that build died in, and is built.
+//
+//nolint:paralleltest // fakeCodegraphBundle changes the process PATH with t.Setenv.
 func TestWarmCodegraphIndexBuildsAWorkspaceNewerThanItsRecord(t *testing.T) {
-	// Not parallel: fakeCodegraphBundle changes the process PATH with t.Setenv.
 	callLog := filepath.Join(t.TempDir(), "calls.log")
 	fakeCodegraphBundle(t, callLog, "1.5.0", `status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
 index) exit 0 ;;
@@ -749,8 +763,9 @@ index) exit 0 ;;
 // TestWarmCodegraphIndexReadsAnUnreadableRecordAsNone: a record the warm-up cannot read or parse
 // (a write cut short, a file an agent put there) holds nothing: the warm-up says so in one line
 // and builds, as it does where no record is at all.
+//
+//nolint:paralleltest // fakeCodegraphBundle changes PATH, and captureStderr replaces os.Stderr.
 func TestWarmCodegraphIndexReadsAnUnreadableRecordAsNone(t *testing.T) {
-	// Not parallel: fakeCodegraphBundle changes PATH, and captureStderr replaces os.Stderr.
 	callLog := filepath.Join(t.TempDir(), "calls.log")
 	fakeCodegraphBundle(t, callLog, "1.5.0", `status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
 index) exit 0 ;;
@@ -801,4 +816,72 @@ func TestAWarmBuildRecordHolds(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestWarmCodegraphIndexNowRepairsOnceForEachDaemon: a build run in a process of its own for a
+// daemon under a pane user (WarmCodegraphIndexNow's repairer) makes the one `codegraph index`
+// repair of a workspace that daemon allows, at the first warm-up that needs one, as indexed does
+// in a daemon's own process: the marker it leaves under `.codegraph/` holds every later build of
+// that daemon's from a repair, and a build for another daemon, one started again, repairs once
+// more. An `init` leaves no marker and is held by none.
+//
+//nolint:paralleltest // fakeCodegraphBundle changes the process PATH with t.Setenv. warmAsItsOwnProcess is one build as `legion worker-shim host warm-codegraph-run` runs it: a process whose indexed holds nothing.
+func TestWarmCodegraphIndexNowRepairsOnceForEachDaemon(t *testing.T) {
+	warmAsItsOwnProcess := func(dir, repairer string) {
+		indexed.Delete(dir)
+		WarmCodegraphIndexNow(context.Background(), procgroup.NoReaper, dir, repairer)
+	}
+	markers := func(t *testing.T, dir string) []string {
+		t.Helper()
+		entries, err := os.ReadDir(filepath.Join(dir, ".codegraph"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), repairMarkerPrefix) {
+				names = append(names, entry.Name())
+			}
+		}
+		return names
+	}
+
+	t.Run("an index left partial", func(t *testing.T) {
+		callLog := filepath.Join(t.TempDir(), "calls.log")
+		fakeCodegraphBundle(t, callLog, "1.5.0", `status) echo '{"initialized":true,"index":{"state":"indexing"}}' ;;
+index) exit 0 ;;
+`)
+		dir := t.TempDir()
+
+		warmAsItsOwnProcess(dir, "DAEMONA")
+		warmAsItsOwnProcess(dir, "DAEMONA")
+		if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "index", "status"}) {
+			t.Fatalf("codegraph calls = %v, want one repair for the daemon and status alone at its second warm-up", calls)
+		}
+		if got := markers(t, dir); !slices.Equal(got, []string{repairMarkerPrefix + "DAEMONA"}) {
+			t.Errorf("the markers under .codegraph are %q, want the one of the daemon that repaired", got)
+		}
+
+		warmAsItsOwnProcess(dir, "DAEMONB")
+		if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "index", "status", "status", "index"}) {
+			t.Fatalf("codegraph calls = %v, want one repair for a daemon started again", calls)
+		}
+	})
+
+	t.Run("a workspace never initialized", func(t *testing.T) {
+		callLog := filepath.Join(t.TempDir(), "calls.log")
+		fakeCodegraphBundle(t, callLog, "1.5.0", `status) echo '{"initialized":false}' ;;
+init) exit 0 ;;
+`)
+		dir := t.TempDir()
+
+		warmAsItsOwnProcess(dir, "DAEMONA")
+		warmAsItsOwnProcess(dir, "DAEMONA")
+		if calls := stubCalls(t, callLog); !slices.Equal(calls, []string{"status", "init", "status", "init"}) {
+			t.Fatalf("codegraph calls = %v, want an init at each warm-up: no repair is spent on one", calls)
+		}
+		if got := markers(t, dir); len(got) != 0 {
+			t.Errorf("the markers under .codegraph are %q, want none after an init", got)
+		}
+	})
 }

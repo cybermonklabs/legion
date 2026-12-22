@@ -92,14 +92,16 @@
 // # Conditional reads
 //
 // Every /api/v2 GET whose answer is JSON, the delivery and Legion rows' and the test hooks' included, is a
-// conditional read (conditional_reads.go, tagAnswers). Its 200 carries a strong ETag, the quoted
-// hex SHA-256 of the bytes sent, so a gzip answer and a plain one carry different tags, and
-// Cache-Control: private, no-cache unless its route sets a Cache-Control of its own.
+// conditional read (conditional_reads.go, tagAnswers), and so is each /api/v1 GET whose row says why
+// it is one too (routeShape.TaggedAtV1; TestTheTagLayerServesTheseV1Reads holds their list). Its 200
+// carries a strong ETag, the quoted hex SHA-256 of the bytes sent, so a gzip answer and a plain one
+// carry different tags, and Cache-Control: private, no-cache unless its route sets a Cache-Control of
+// its own.
 //
-// On /api/v2, If-None-Match is read as RFC 9110 section 13.1.2 reads it: a list of tags compared
-// weakly (W/"x" matches "x"), or *, and a field that does not parse matches nothing. A read whose
-// If-None-Match matches is answered 304 with no body, carrying the ETag, Cache-Control and Vary of
-// the 200 and no Content-Type, Content-Encoding or Content-Length.
+// On /api/v2 and on those /api/v1 reads, If-None-Match is read as RFC 9110 section 13.1.2 reads it:
+// a list of tags compared weakly (W/"x" matches "x"), or *, and a field that does not parse matches
+// nothing. A read whose If-None-Match matches is answered 304 with no body, carrying the ETag,
+// Cache-Control and Vary of the 200 and no Content-Type, Content-Encoding or Content-Length.
 //
 // A route that sets its own ETag keeps it: the comment lists of an issue and of a document and
 // an issue's events read their validators from metadata before they read their rows, an issue's
@@ -117,9 +119,13 @@
 //
 // A row whose answer carries no ETag names why in its shape (routeShape.NoETag).
 //
-// A /api/v1 answer carries none of this: the five list routes keep their own ETags and answer 304
-// only where the first If-None-Match field line is exactly the tag, and a file version keeps its
-// bare stored hash and answers no 304.
+// On a /api/v1 read whose row names TaggedAtV1, a request that sends no If-None-Match is answered
+// the same 200 and the same bytes as before it was a conditional read, with the ETag and the
+// Cache-Control beside them, so a client that keeps no tag reads it as it did.
+//
+// Every other /api/v1 answer carries none of this: the five list routes keep their own ETags and
+// answer 304 only where the first If-None-Match field line is exactly the tag, and a file version
+// keeps its bare stored hash and answers no 304.
 //
 // A version read with its blocks (include=blocks, and /api/v1's blocks=true) gives each block the
 // same id on each read, the id its stored text names or one named from the stored text and the
@@ -166,9 +172,14 @@
 //
 // GET /ws/live admits browser identity, a trusted harness header or a bearer credential.
 //
-// GET /ws/doc/{room} is available when the document service provides a WebSocket handler. It uses
-// the browser’s sign-in cookie or, with IAP, the assertion on the upgrade. It ignores
-// Authorization for admission and rechecks only the browser credential during the connection.
+// GET /ws/doc/{room} is available when the document service provides a WebSocket handler. It
+// admits the browser's sign-in cookie or, with IAP, the assertion on the upgrade, and an access
+// token the secrets broker issued under DPoP, whose connection is read-only for its whole life; it
+// reads no other Authorization header. During the connection it rechecks only the credential that
+// admitted it, once a second, and reads whether that credential still sees the document's project
+// once each fifteen seconds. A room of a document of a project that credential cannot see answers
+// 404 as a room no document has, and an open socket whose credential can no longer see the project
+// closes within fifteen seconds, at the first project read after.
 //
 // # Live socket: subscriptions and close codes
 //
@@ -270,6 +281,9 @@
 // (inclusive) to contracts.LiveSocketMaxAge (exclusive).
 // With DISPATCH_IDENTITY=iap it also uses 4001 and reason credential expired when the assertion
 // on the upgrade expires.
+// A broker-issued token's socket also closes with 4001 and reason credential expired when its
+// check has no broker answer one CredentialCheck past the verifier's kept answer
+// (callerStillResolves and ciphertoken.Verifier.LiveKeptUntil).
 //
 // The socket closes with 1012 on restart, 1008 when the caller no longer resolves and 1013 when
 // the hub queue fills.
@@ -359,6 +373,13 @@
 //
 // It returns {"rooms": [artifact id, ...]} for the rooms this process holds.
 //
+// GET /api/v1/artifacts/_test/schema-rechecks reads the current process.
+//
+// It returns {"passes": n, "closed": n, "live_window_ms": n}: the passes its schema-admission
+// re-check made since it started, the writable document sockets those passes closed, and the live
+// window of the registry that paces them. The re-check reports nowhere else, so a test that needs
+// a pass to have run reads passes and waits for it to rise.
+//
 // POST /api/v1/artifacts/{id}/_test/outside-schema writes the malformed tree used by the
 // end-to-end test.
 //
@@ -394,10 +415,14 @@
 // awareness_clients counts current awareness entries, including tombstones. It is zero without a
 // resident room. docs.maxAwarenessClientsPerRoom sets its limit.
 //
+// flush_released_holds counts the holds of the document's appends that another process's flush
+// query ended before their duration ran out (until_flush below).
+//
 // POST /api/v1/artifacts/{id}/_test/hold-persistence holds browser update appends on this process.
 //
-// The body is {"duration": "<Go duration>"}. Appends wait for that duration from the time of the
-// request.
+// The body is {"duration": "<Go duration>", "until_flush": bool}. Appends wait for that duration
+// from the time of the request. With until_flush they also go once another process's flush query
+// for the document has read their not-yet-stored updates.
 //
 // The route returns 204 after setting the hold or 400 DURATION_INPUT if the duration is invalid or
 // not positive.
@@ -435,7 +460,7 @@
 // POST /api/v1/writes/_test/slow controls a keyed write delay on the current process.
 //
 // The body {method, path, delay_ms} sets or replaces a delay for the exact method and path. A zero
-// delay removes it.
+// delay removes it, and each run still waiting on it goes on to its handler at once.
 //
 // A keyed run for the exact method and path waits after claiming its key. If its context ends
 // first, the hook returns 503 SLOW_WRITE_CUT_OFF and the handler does not run.
@@ -462,6 +487,40 @@
 //
 // With NATS enabled, the process publishes queued messages to the stream and this hook returns 404
 // QUEUED_ON_BUS.
+//
+// POST /api/v1/github/_test/age changes only a durable GitHub timestamp, relative to PostgreSQL's
+// now(), and changes no process's hot cache.
+//
+// The body names kind and that kind's fields. visibility takes repository and age_ms and ages the
+// repository's visibility decision. proof takes repository, github_user_id and age_ms and ages
+// that reader's allowed proofs of the repository. denial takes repository and age_ms and ages the
+// repository's visibility decision if that decision named no visibility; with github_user_id it
+// ages that reader's denied proofs instead.
+//
+// token takes github_user_id and expires_in_ms, which can be negative, and sets the access token
+// expiry of that GitHub user's connected connections. pending_link takes person and age_ms and
+// ages that person's pending link flows. read_claim takes repository and ends the leases of its
+// read claims now.
+//
+// The hook returns 204, or 404 NOTHING_TO_AGE if no row matches. A member the hook does not
+// declare, or one of the wrong JSON type (github_user_id is a string, age_ms and expires_in_ms
+// are integers), returns 400 INVALID_JSON. Another kind, or a field its kind needs that is missing
+// or empty, returns 400 INVALID_BODY, as does a negative age_ms for any kind but token and
+// read_claim, and a github_user_id that is not a positive decimal for proof, for token, or for
+// denial when it names one. The hook ignores the value of a field its kind does not take.
+//
+// GET /api/v1/github/_test/authority reads durable GitHub authority without changing it and reads
+// no hot cache.
+//
+// The query names kind and repository. kind=visibility returns {"validated_at_ms": n}, the epoch
+// milliseconds of the repository's visibility decision. kind=proof also takes github_user_id and
+// returns the same field for that reader's newest allowed proof whose connection and token
+// generations are still the connection's. kind=generation returns {"generation": "<decimal>"},
+// "0" before any invalidation of the repository.
+//
+// A missing visibility or proof returns 404 NOT_FOUND. A missing repository, another kind, or for
+// a proof a github_user_id that is not a positive decimal returns 400 INVALID_QUERY. The answer
+// carries no ETag.
 //
 // # Event payloads and dashboard refresh
 //
@@ -545,6 +604,29 @@
 // seq. It sends no wake or NATS subject. The dashboard refreshes its priorities. On deletion it
 // also refreshes affected issue reads and listings, including work that had the priority or has
 // none.
+//
+// Each write of an access group appends access_group.changed (access.PutGroup, access.DeleteGroup).
+// The payload contains only name and change. The change is created, updated or deleted. The event
+// has no issue or project owner. It has null issue_key, empty project and zero seq. It sends no
+// wake or NATS subject. The dashboard reads every question map again, as it does on
+// project.access_changed.
+//
+// github_repository.invalidated carries repository_ids and every_repository. The delivery intake
+// appends it as the system actor github-events, in the transaction that applies a verified GitHub
+// authority event naming repositories by numeric id or naming every repository. A delivery applied
+// before appends nothing, and an authorization revocation appends no such event.
+//
+// repository_ids lists the numeric GitHub repository ids as decimal strings, the ids the snippet
+// route sends in X-Dispatch-Snippet-Repository-ID. With every_repository: true the event names
+// every repository and repository_ids is empty.
+//
+// The event has no issue or project owner. It has null issue_key, empty project and zero seq. It
+// sends no wake or NATS subject. The live socket's event feed carries it once the transaction
+// commits. The dashboard deletes the GitHub snippet answers it keeps for those repositories, and
+// every kept answer without lines, which names no repository. It withdraws those repositories'
+// drawn snippets and discards a read of them still in flight, whose answer it neither keeps nor
+// draws. It asks for none of them again on a body already open. The event grants no access and
+// changes no document node.
 //
 // references_changed lists targets that readers can refresh by name.
 //

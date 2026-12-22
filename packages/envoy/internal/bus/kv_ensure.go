@@ -9,8 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
+	"weak"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -122,6 +125,14 @@ func namedRequest(request string, err error) error {
 // listener's start, which a signal ends at once, runs under no other; the legion agent registry's
 // retry passes the retry's context, and the webhook redelivery sweep the context of its pass.
 //
+// A bucket a listener copies (CopiedBuckets) is never created here, but on a connection a test
+// fixture marked as its own (CreateCopiedBucketsOn): a missing one is ErrBucketMissing, named for
+// its stream (`KV_envoy_sessions STREAM.INFO: bucket is missing; ...`). A bucket deleted while one
+// of its writers runs must not come back while that writer runs, since a write the deleted bucket
+// acknowledged is in no bucket after it, and its writer was told it landed. The operator creates
+// such a bucket with `envoy-infra buckets create` (CreateMissingCopiedBucket). Every other bucket
+// is created when missing.
+//
 // Its lines, the WARNs of its waits and of a request it sends again, go where the client that owns
 // conn writes, and where slog.Default() points at each line when no client owns it (loggerOwning),
 // and its hang guard and the limits of its reads run on that client's clock, the real one when no
@@ -140,6 +151,51 @@ func EnsureKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamConte
 // (withWaitClock), the real one when it carries none: EnsureKeyValue's is the clock of the client
 // that owns conn.
 func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (KeyValue, error) {
+	mode := openOnly
+	if _, fixture := fixtureConns.Load(weak.Make(conn)); fixture || !slices.Contains(CopiedBuckets(), config.Bucket) {
+		mode = openOrCreate
+	}
+	return openKeyValue(ctx, logger, guard, conn, js, config, mode)
+}
+
+// bucketOpen is what openKeyValue does with a bucket the server holds and with one it does not.
+type bucketOpen int
+
+const (
+	// openOnly opens a bucket the server holds, raising its copies to the deployment's, and
+	// answers one it does not hold ErrBucketMissing: EnsureKeyValue's, for a bucket a listener
+	// copies.
+	openOnly bucketOpen = iota
+	// openOrCreate opens a bucket the server holds, raising its copies, and creates one it does
+	// not: EnsureKeyValue's for every other bucket, and CreateCopiedBucket's.
+	openOrCreate
+	// createOnly creates a bucket the server does not hold. It answers ErrBucketExists when
+	// the lookup or the create's answer finds the stream already there. A cluster's answer without
+	// did_create shows the stream was already there. Another client made it unless this call lost
+	// an earlier create answer (ErrStreamCreateSent). In that case, this call may have made it.
+	// It does not open, raise or update such a bucket.
+	//
+	// Its create is the normal path's up to the create itself (addBucketStream): nats.go's
+	// checks, the account's JetStream info and the STREAM.CREATE. A cluster answers an equal
+	// create as done without did_create when it finds the stream already there. A standalone
+	// server and a context that hides did_create cannot tell the two successful creates apart.
+	// If the configuration differs, JetStream answers "stream name already in use". The normal
+	// path follows that answer as nats.go does, with a read of the stream and an update when the
+	// stream equals the configuration asked for in all but its discard policy and direct get
+	// (createBucketStream, nats.go@v1.55.0 kv.go:534-543); a create-only open sends neither, so it
+	// updates no bucket another client made, whatever configuration a server reports for it.
+	// Following the answer as the normal path does would leave that update unsent only where the
+	// server answers the stream with metadata of its own, as nats-server 2.15.1 does (_nats.ver,
+	// _nats.level, _nats.req.level), which the configuration asked for never carries; a server
+	// that answers with none, as one before 2.11 does, would draw it
+	// (TestCreateMissingCopiedBucketUpdatesNoStreamItsCreateFindsInUse).
+	createOnly
+)
+
+// openKeyValue is EnsureKeyValue, CreateCopiedBucket and CreateMissingCopiedBucket, with guard,
+// the hang guard, and logger, where its lines go: mode says what it does with a bucket the server
+// holds and with one it does not (bucketOpen).
+func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig, mode bucketOpen) (KeyValue, error) {
 	ctx, cancel := hangGuard(ctx, guard)
 	defer cancel()
 	// One run of reads for every read of this open, so a delay one step measured holds for the
@@ -165,7 +221,10 @@ func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duratio
 	}
 	kv, err := lookUpBucket()
 	created, createdElsewhere := false, false
+	var outcome streamCreateOutcome
 	switch {
+	case errors.Is(err, nats.ErrBucketNotFound) && mode == openOnly:
+		err = namedRequest(lookup, ErrBucketMissing)
 	case errors.Is(err, nats.ErrBucketNotFound):
 		// A create the server leaves unanswered is sent again, where an unanswered update is not
 		// (updateStream, internal/bus/stream.go). A second identical create finds the
@@ -182,11 +241,47 @@ func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duratio
 		// That update goes again with the rest of the step where updateStream leaves an
 		// unanswered update alone, because it carries the configuration the stream already holds:
 		// it changes nothing when it lands twice, while the replica or age change updateStream
-		// guards is a write another one can race. A request of the step the server refuses under
-		// the connection's grant ends the step at that send instead (refusedBy): it would be
-		// refused again.
-		_, err = sentAgain(ctx, logger, create, func() (struct{}, error) { return struct{}{}, createBucket(ctx, conn, js, config) })
+		// guards is a write another one can race. A create-only open's step ends at the create
+		// (addBucketStream). A request of the step the server refuses under the connection's grant
+		// ends the step at that send instead (refusedBy): it would be refused again. No request of
+		// the step is sent once ctx has ended, though Bounded has stopped waiting for it.
+		// unread is whether a STREAM.CREATE of this call went out and its answer was never read:
+		// the send ended unanswered (unanswered: nats.ErrTimeout or a deadline) or on a connection
+		// that dropped under it. Such a create may have landed. A send the server answered, with
+		// the stream or with a refusal (an account's stream limit, say), was read, and a refusal
+		// made no stream, so it marks nothing. The flag is atomic: a send Bounded stopped waiting
+		// for runs on, on its own goroutine, after this call has read it.
+		var unread atomic.Bool
+		note := func(sent bool, err error) {
+			if sent && (unanswered(err) || errors.Is(err, nats.ErrConnectionClosed) ||
+				errors.Is(err, nats.ErrConnectionReconnecting) || errors.Is(err, nats.ErrDisconnected)) {
+				unread.Store(true)
+			}
+		}
+		send := func() (streamCreateOutcome, error) {
+			if mode == createOnly {
+				answer, err := addBucketStream(ctx, conn, js, config, mode)
+				note(answer.sent, err)
+				return answer.outcome, err
+			}
+			sent, err := createBucket(ctx, conn, js, config)
+			note(sent, err)
+			return streamCreateUnconfirmed, err
+		}
+		outcome, err = sentAgain(ctx, logger, create, send)
 		switch {
+		case errors.Is(err, nats.ErrStreamNameAlreadyInUse) && mode == createOnly:
+			// Another client made the bucket between this call's lookup and its create, with
+			// another configuration: a create-only open leaves it as it is, and neither waits a
+			// member out for it nor opens it.
+			err = namedRequest(create, fmt.Errorf("%w: another client made it after the lookup: %w", ErrBucketExists, err))
+		case errors.Is(err, ErrBucketExists):
+			if unread.Load() {
+				err = fmt.Errorf("%w: the stream was already there when the create was sent again after a lost answer", err)
+			} else {
+				err = fmt.Errorf("%w: another client made it after the lookup", err)
+			}
+			err = namedRequest(create, err)
 		case err == nil || errors.Is(err, nats.ErrStreamNameAlreadyInUse):
 			// The stream is there, and the member answering may not have applied its create:
 			// the create's answer came from the metadata group. So the bucket is looked up until
@@ -206,13 +301,24 @@ func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duratio
 			// end the start the create above has just carried through.
 			createdElsewhere = err != nil
 			kv, err = awaitBucketApplied(ctx, logger, config.Bucket, BucketMissing, lookUpBucket)
-		case unanswered(err) || ctx.Err() != nil:
-			// No answer, or the wait ended: the server refused nothing, so no setting is named.
+		case unanswered(err) || ctx.Err() != nil || errors.Is(err, ErrNoServerVersion):
+			// No answer, the wait ended, or no server version to choose the stream by: the
+			// server refused nothing, so no setting is named.
 			err = namedRequest(create, err)
 		default:
 			err = namedRequest(create, refusedSettings(err, nil, &nats.StreamConfig{Replicas: config.Replicas}))
 		}
+		// A create this call sent and never read an answer to may have landed, whatever the send
+		// after it answered: a create the server leaves unanswered is sent again, and that send
+		// can end before it sends anything (ErrNoServerVersion). So the failure says the stream
+		// may be there (ErrStreamCreateSent), rather than leave a caller to say nothing was
+		// created. A create the server refused is answered as it is, with no mark.
+		if err != nil && unread.Load() {
+			err = fmt.Errorf("%w: %w", err, ErrStreamCreateSent)
+		}
 		created = err == nil
+	case err == nil && mode == createOnly:
+		err = namedRequest(lookup, ErrBucketExists)
 	case err == nil:
 		// The bucket is there: its stream is read for its copies and its leader, sent again while
 		// the server leaves the read unanswered as the lookup is (nats.go's lookup answers a
@@ -276,23 +382,21 @@ func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duratio
 	if err != nil {
 		return KeyValue{}, err
 	}
+	handle.createConfirmed = outcome == streamCreateConfirmed
 	return handle, nil
 }
 
-// createBucket is the create step of ensureKeyValue: the create of the bucket's stream
-// (createBucketStream) through js, whose requests name their errors (namedJetStream), with the
-// create's own check of the server's version named by conn's state as well (namedOn). That check
-// refuses before anything is sent, as nats.go's create does, and a connection that nats.go is
-// reconnecting reports no version. So the refusal, "nats: key-value requires at least server
-// version 2.6.2", says nothing true then, and the step answers the ErrReconnecting it is. The check
-// is no request of js, so no method of namedRequests names it. The state is read within ctx, the
-// step's context (readWithin).
-func createBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) error {
-	err := createBucketStream(conn, js, config)
-	if errors.Is(err, errKeyValueServerTooOld) {
-		return namedOn(ctx, conn, err)
+// createBucket is the ordinary create step of ensureKeyValue: the create of the bucket's stream
+// (createBucketStream) through js, whose requests name their errors (namedJetStream). The version
+// checks send no request through js, so this step names their errors by conn's state (namedOn)
+// within ctx. A reconnecting connection reports no version, which remains ErrNoServerVersion
+// even when named as ErrReconnecting. The first result reports whether the step sent STREAM.CREATE.
+func createBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (bool, error) {
+	sent, err := createBucketStream(ctx, conn, js, config)
+	if errors.Is(err, ErrNoServerVersion) || errors.Is(err, errKeyValueServerTooOld) {
+		return sent, namedOn(ctx, conn, err)
 	}
-	return err
+	return sent, err
 }
 
 // awaitBucketApplied is awaitApplied for a bucket a start has just created: read, a read of it,
@@ -319,24 +423,21 @@ func streamNotFound(err error) bool {
 	return errors.Is(err, nats.ErrStreamNotFound) || errors.Is(err, jetstream.ErrStreamNotFound)
 }
 
-// raiseReplicas raises the stream of the existing bucket to replicas copies when it has fewer, and
-// returns the copies it had then, 0 when it left the bucket alone: the keeper's raise, made again
-// at its next pass (raiseStream). Its read of the stream is a read of a stream's state, sent again
-// while the server leaves it unanswered, each send up to its read limit, for as long as ctx lasts
-// (readAgain), as updateStream's read after an update is: a cluster that answers no read within
-// the JetStream context's wait has said nothing of the bucket, so a read sent once would log a
-// raise that failed over a question nobody answered. One copy needs no read: every stream has at
-// least one.
-func raiseReplicas(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, bucket string, replicas int) (int, error) {
-	if replicas <= 1 {
-		return 0, nil
-	}
+// readBucketStream is the keeper's read of the stream of bucket before it raises the bucket
+// (keepBuckets), its error naming the raise it was for: `raise KV_<bucket>: ...`. It is a read of
+// a stream's state, sent again while the server leaves it unanswered, each send up to its read
+// limit, for as long as ctx lasts (readAgain), as updateStream's read after an update is: a cluster
+// that answers no read within the JetStream context's wait has said nothing of the bucket, so a
+// read sent once would log a raise that failed over a question nobody answered. The keeper sends
+// it apart from the raise (raiseStream), to know which of the raise's two requests an error is the
+// answer to. The lines of its reads sent again go to logger.
+func readBucketStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, bucket string) (*nats.StreamInfo, error) {
 	stream := "KV_" + bucket
 	info, err := readAgain(ctx, logger, stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(stream) })
 	if err != nil {
-		return 0, fmt.Errorf("raise %s: %w", stream, err)
+		return nil, fmt.Errorf("raise %s: %w", stream, err)
 	}
-	return raiseStream(ctx, logger, js, info, replicas)
+	return info, nil
 }
 
 // raiseStream raises the stream info describes to replicas copies when it has fewer, and returns

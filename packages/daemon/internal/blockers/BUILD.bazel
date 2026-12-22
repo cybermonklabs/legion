@@ -36,16 +36,20 @@ go_test(
     data = [
         "//packages/daemon/internal/intake:all_files",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":blockers"],
-    # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
-    # the test's action holds that server's state, so no pass of it is reused.
-    tags = ["external"],  # keep
+    services = ["postgres"],
+    tags = [
+        "x86_64",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/record",
+        "//packages/daemon/internal/record/recordtest",
         "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",

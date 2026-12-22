@@ -2,7 +2,6 @@ import { beforeAll, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactElement, type ReactNode } from "react";
-
 import { countEngineParses } from "../../__tests__/display-trees";
 import type {
   Artifact,
@@ -35,6 +34,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { usePlainHeadline } from "../refs/plain-text";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { parseNodeReference } from "../refs/routes";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { wordsOf } from "../refs/tree-fragment";
 import { chipName, drawnLine, FIRST_LINE_LIMIT, firstLineOf } from "./first-line";
 import { historyItem } from "./issue-address";
@@ -118,6 +118,7 @@ function issueDetails(artifacts: readonly Artifact[]): IssueDetails {
     artifacts: [...artifacts],
     assignee: null,
     blocked_by: [],
+    needs: [],
     children: [],
     claim: null,
     closed_at: null,
@@ -1374,14 +1375,17 @@ test("an address in code stays as written in a node's line, from a reading and f
   expect(line("d3")).toBe(written);
   // Named, the bare address of an issue reads as its key alone, and the one in code stays as
   // written, by the projection a row's line is drawn with, from the names the page published.
-  const projected = renderHook(() => usePlainHeadline(inline, undefined), {
-    wrapper: publishingNames(
-      new Map([
-        ["dispatch://CORE-2", "Warm the cache"],
-        ["dispatch://CORE-3", "Drain the queue"],
-      ])
-    ),
-  });
+  const projected = renderHook(
+    () => usePlainHeadline(inline, undefined, { taskComments: WHOLE_TEXT }),
+    {
+      wrapper: publishingNames(
+        new Map([
+          ["dispatch://CORE-2", "Warm the cache"],
+          ["dispatch://CORE-3", "Drain the queue"],
+        ])
+      ),
+    }
+  );
   try {
     await waitFor(() =>
       expect(projected.result.current.text?.text).toBe(
@@ -1525,6 +1529,7 @@ const TITLES: readonly (readonly [title: string, line: string, name?: string])[]
 function childIssue(key: string, title: string): IssueChild {
   return {
     active_at: "2026-11-05T00:00:00Z",
+    blockers: [],
     external_links: [],
     key,
     status: "todo",
@@ -1671,6 +1676,7 @@ test("no document is a node, and each typed block and child sits under the issue
       children: [
         {
           active_at: "2026-11-05T00:00:00Z",
+          blockers: [],
           external_links: [],
           key: "CORE-2",
           status: "todo",
@@ -2323,6 +2329,7 @@ test("a question of the issue is drawn among the turns, by the time it was asked
       children: [
         {
           active_at: "2026-11-05T00:00:00Z",
+          blockers: [],
           external_links: [],
           key: "CORE-2",
           status: "todo",
@@ -2681,6 +2688,7 @@ test("an issue with more than a thousand children draws them in order, the conve
     { length: 1001 },
     (_, index): IssueChild => ({
       active_at: "2026-11-05T00:00:00Z",
+      blockers: [],
       external_links: [],
       key: `CORE-${index + 2}`,
       status: "todo",
@@ -3420,6 +3428,52 @@ test("a declined ask is drawn Declined, as the card beside it is", () => {
   expect(nodeStateWord(node?.state ?? "open")).toBe(askResolutionBadge(declining));
 });
 
+// An ask its document's delete withdrew stands in that state, `document_deleted`, apart from one
+// the close of its issue withdrew: the row says what the card says, "Withdrawn: its document was
+// deleted", so a reader knows the document's restore, not the issue's reopen, opens it.
+test("an ask its document's delete withdrew is drawn as withdrawn by the delete, as its card is", () => {
+  const spec = artifact("artifact-spec", SPEC, "spec.md", true);
+  const withdrawing: AskResolution = {
+    actor: { id: "alice", kind: "user" },
+    at: "2026-11-30T10:00:00Z",
+    kind: "document_deleted",
+    reason: "Withdrawn by the delete of notes.md.",
+  };
+  const withdrawn: Ask = {
+    anchor: null,
+    answer: null,
+    author: { id: "planner", kind: "session" },
+    artifact_id: null,
+    asked_of: null,
+    asked_of_at: null,
+    asked_of_by: null,
+    block_artifact: { id: spec.id, primary: true, slug: SPEC },
+    block_id: "q1",
+    created_at: "2026-11-05T00:00:00Z",
+    edited_at: null,
+    id: "ask-1",
+    issue_key: KEY,
+    kind: "question",
+    multiple: false,
+    opened_event_id: 1,
+    options: [],
+    question: "Which width does the tree read at?",
+    resolution: withdrawing,
+    state: "resolved",
+    urgency: "med",
+  };
+  const root = buildIssueTree({
+    asks: [withdrawn],
+    documents: [{ artifactId: spec.id, blocks: [block("q1", "ask")] }],
+    issue: issueDetails([spec]),
+  });
+
+  const node = nodeOf(root, blockNodeId(SPEC, "q1"));
+  expect(node?.state).toBe("document_deleted");
+  expect(nodeStateWord(node?.state ?? "open")).toBe("Withdrawn: its document was deleted");
+  expect(nodeStateWord(node?.state ?? "open")).toBe(askResolutionBadge(withdrawing));
+});
+
 // R8: a plan task that names no requirement it serves and no declaration it attempts is work
 // nobody asked for. A check is held to neither - a check is there to prove a requirement and
 // attempts no declaration at all - so the gap is the plan task's alone.
@@ -4074,9 +4128,12 @@ test("a bare address in a node's line reads as written until it is named, from a
   // Named, the issue's address reads as its key alone, by the projection a row's line is drawn
   // with, from the name the page published.
   const task = nodeOf(planTasks([lines[0][0]], true), blockNodeId("plan-md", "t1"));
-  const projected = renderHook(() => usePlainHeadline(task?.tree, undefined), {
-    wrapper: publishingNames(new Map([["dispatch://CORE-2", "Warm the cache"]])),
-  });
+  const projected = renderHook(
+    () => usePlainHeadline(task?.tree, undefined, { taskComments: WHOLE_TEXT }),
+    {
+      wrapper: publishingNames(new Map([["dispatch://CORE-2", "Warm the cache"]])),
+    }
+  );
   try {
     await waitFor(() =>
       expect(projected.result.current.text?.text).toBe("Do it as CORE-2 says. Then more.")
@@ -4132,7 +4189,9 @@ test("a stored text read to plain words holds the words of the server's reading 
     ["~~gone~~ and ~also~ gone.", "gone and also gone."],
     ["* * *\n\nAfter the rule.", "After the rule."],
   ] as const) {
-    const names = projectedNames(new Map([["stored", { tree: storedReading(stored) }]]));
+    const names = projectedNames(
+      new Map([["stored", { taskComments: WHOLE_TEXT, tree: storedReading(stored) }]])
+    );
     expect(names.get("stored"), stored).toBe(reading);
   }
   expect(
@@ -4189,9 +4248,9 @@ test("the raw words of a reading and of a stored text keep each address as writt
   expect(task === undefined ? "" : nodeLineOf(task)).toBe(reading);
   const tree = storedReading("Do it as **dispatch://CORE-2** says, see <dispatch://CORE-3>.");
   expect(wordsOf(tree)).toBe("Do it as dispatch://CORE-2 says, see dispatch://CORE-3.");
-  expect(projectedNames(new Map([["stored", { tree }]])).get("stored")).toBe(
-    "Do it as CORE-2 says, see CORE-3."
-  );
+  expect(
+    projectedNames(new Map([["stored", { taskComments: WHOLE_TEXT, tree }]])).get("stored")
+  ).toBe("Do it as CORE-2 says, see CORE-3.");
 });
 
 // A span that only looks like an address - a path no route reads, a key in lower case, or the

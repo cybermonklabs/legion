@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/consumernames"
+
 	"github.com/sjawhar/legion/daemon/internal/apifixture"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -98,14 +100,15 @@ var settingsEmitted = map[string]string{
 	"Config.WorkerBackground":                        "worker_background_hours",
 	"Config.PodUpdateMaxOpenRounds":                  "pod_update_max_open_rounds",
 	"Config.PodUpdateRoundsPerMinute":                "pod_update_rounds_per_minute",
-	"Config.ReviewRoundCap":                          "review_round_cap",
 	"Config.ControllerLaunch":                        "controller",
 	"Config.ControllerTurnBound":                     "controller_turn_bound_minutes",
 	"Config.ControllerSessionMaxAge":                 "controller_session_max_age_hours",
+	"Config.ConsumerNames":                           "consumer_names",
 	"Config.Capabilities":                            "capabilities",
 	"Config.WorkerBackends":                          "worker_backends",
 	"Config.RoleConfigFiles":                         "role_config_files",
 	"Config.RolePromptFiles":                         "role_prompt_files (paths only, never the words the files hold)",
+	"Config.Models":                                  "models",
 	"Config.WorkerStallBackstops":                    "worker_stall_backstop_hours",
 	"Config.RepositoryRenames":                       "repository_renames",
 	"Runtime.Name":                                   "runtime.name",
@@ -235,6 +238,7 @@ var settingsExcluded = map[string]string{
 	"ProviderKey.Secret":                 "the source of a credential: a secretsd key or a providers Secret key",
 	"ProviderKey.File":                   "the path of a file holding a credential",
 	"Config.OperatorTokenFile":           "the path of a file holding a credential",
+	"Config.StateTokenFile":              "the path of a file holding a credential",
 	"Config.EnvoyTokenFile":              "the path of a file holding a credential",
 	"Config.NatsNkeySeedFile":            "the path of a file holding a credential",
 	"Config.NatsDaemonNkeySeedFile":      "the path of a file holding a credential",
@@ -244,6 +248,7 @@ var settingsExcluded = map[string]string{
 	"AgentSecretsConfig.TokenFile":       "the path of a file holding a credential: the daemon's own broker login token",
 	"Kubernetes.Kubeconfig":              "the daemon's cluster credential file",
 	"Kubernetes.Context":                 "the context inside the daemon's cluster credential file",
+	"Config.FactScope":                   "the daemon's own write serialization (treelock.UseSerial), which no pod acts on",
 	"Kubernetes.Pod":                     "not a daemon setting: the operator's pod pieces, which every pod reads from its own spec and whose lists are Kubernetes API types with no legion.yaml-shaped rendering",
 	"PodConfig.Env":                      "runtime.kubernetes.pod: the operator's free text, delivered to every pod's spec",
 	"PodConfig.Volumes":                  "runtime.kubernetes.pod: Kubernetes API types naming the operator's Secrets, ConfigMaps, claims and NFS exports",
@@ -251,32 +256,65 @@ var settingsExcluded = map[string]string{
 	"PodConfig.ServiceAccount":           "runtime.kubernetes.pod: the operator's ServiceAccount, which the issue pods run as, and the controller's pod and a cache's pod where their own keys name none, and which each such pod reads from its own spec",
 	"PodConfig.ControllerServiceAccount": "runtime.kubernetes.pod: the operator's ServiceAccount the controller's pod runs as in place of service_account, which that pod reads from its own spec",
 	"Kubernetes.PluginsFromBinary":       "derived: where the settled plugins pair came from, not a setting",
+	"Tmux.PaneUser":                      "runtime.tmux.pane_user: the name of a Unix account on the daemon's own host, which every registered session would read on `GET /legion/v1/state`; no pod and no plugin acts on it, and the panes that run as it are told their user by their own `whoami`",
+	"Config.ConfigFile":                  "derived: the absolute path of the operator's own legion.yaml on the daemon's host, recorded by the loader only where the file holds a key the daemon must later ask about by path (postgres_dsn or an inline private_key, which the pane user's boot probe reads for), and no legion.yaml key names it",
 	"Config.Warnings":                    "not a setting: the loader's own lines for the operator about a key the file still sets and this daemon no longer reads, the warned keys among them (config.warnedKeys), which `legion start` logs and `legion config check` prints",
-	"Project.CommitIssueTrailerRepos":    "a deployment's own repositories, named by a route that authenticates nobody (GET /legion/v1/state)",
-	"Project.WatchedWorkflows":           "a deployment's own repositories and their workflows, named by a route that authenticates nobody (GET /legion/v1/state)",
+	"Project.CommitIssueTrailerRepos":    "a deployment's own repositories, named by a route every registered session reads (GET /legion/v1/state)",
+	"Project.WatchedWorkflows":           "a deployment's own repositories and their workflows, named by a route every registered session reads (GET /legion/v1/state)",
 	"WatchedWorkflow.Repository":         "an entry of projects.<KEY>.watched_workflows, which the settings leave out whole (Project.WatchedWorkflows)",
 	"WatchedWorkflow.File":               "an entry of projects.<KEY>.watched_workflows, which the settings leave out whole (Project.WatchedWorkflows)",
 	"WatchedWorkflow.Events":             "an entry of projects.<KEY>.watched_workflows, which the settings leave out whole (Project.WatchedWorkflows)",
-	"Config.LeakCheck":                   "a deployment's own repository, the one its shared leak check is published from, named by a route that authenticates nobody (GET /legion/v1/state); every role is told the checker beside it by the runtime, and needs no route for it",
+	"Config.LeakCheck":                   "a deployment's own repository, the one its shared leak check is published from, named by a route every registered session reads (GET /legion/v1/state); every role is told the checker beside it by the runtime, and needs no route for it",
 	"Config.PrepushRepositories":         "the push step reads the file; nothing reads it from the state",
 	"Config.StallLimits":                 "derived: the three LEGION_STALL_* numbers this daemon's own environment sets, which it passes to every session; no legion.yaml key names them",
 	"Config.PrivateNameRulesNamedBy":     "derived: which of private_name_rules_file and LEGION_PRIVATE_NAME_RULES_FILE named the rule file, which a refusal of the file at boot names; the settings carry the path under private_name_rules_file either way",
 	"StallLimits.CallBound":              "derived: LEGION_STALL_CALL_BOUND_MS in the daemon's environment, not a legion.yaml key",
 	"StallLimits.CallGrace":              "derived: LEGION_STALL_CALL_GRACE_MS in the daemon's environment, not a legion.yaml key",
 	"StallLimits.Step":                   "derived: LEGION_STALL_STEP_MS in the daemon's environment, not a legion.yaml key",
-	"Hook.Prompt":                        "the words a hook puts in front of its roles, which the deployment writes for its own agents and no pod needs to read from a route that authenticates nobody; `hooks[].prompt_file` carries the path of the file the other form holds them in, as `instructions` carries a path and never its text",
+	"Hook.Prompt":                        "the words a hook puts in front of its roles, which the deployment writes for its own agents and no pod needs to read from a route every registered session reads; `hooks[].prompt_file` carries the path of the file the other form holds them in, as `instructions` carries a path and never its text",
 	"Variant.ConfigFilesField":           "derived: the key an operator wrote the arm's `config_files` under, built by config.Project.ExperimentsDeclared from the project key and the names beside it, which the settings already carry",
 	"Variant.MemoryBlock":                "derived: whether the arm is the `memory` block's rather than the `experiments` key's, set by config.Project.ExperimentsDeclared, which the settings already tell by carrying the block under `memory` and the key under `experiments`",
 	"Config.Revision":                    "not a setting: the commit this binary was built from, which `legion start` sets from cmd/legion's link-time revision and no legion.yaml key names",
 	"Config.GitHubGraphQLShare":          "not shown yet: the pace of the daemon's own GraphQL reads of GitHub, which no pod or plugin reads or acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
-	"Config.GitHubSessionRESTBudget":     "not shown: github_session_rest_budget reaches each role through its runtime-owned LEGION_GH_SESSION_REST_BUDGET, not the state API; no plugin reads this setting from GET /legion/v1/state",
-	"GitHubApps.OneAppForBothRoles":      "not shown: github_apps.one_app_for_both_roles, a test deployment's setting that only the daemon's boot reads (its logins read) and no pod or plugin acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
+	"GitHubApps.OneAppForBothRoles":      "not shown: github_apps.one_app_for_both_roles, a project's switch to one App, which the daemon's boot reads and names in its `legion daemon: github apps` log line and no pod or plugin acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
+	"Project.CommentReviews":             "not shown: projects.<KEY>.review_on_github, which only the daemon's boot reads (its engine and its role prompts) and no pod or plugin acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
 	"Config.ControllerP0":                "not shown: controller_p0, which only the daemon's controller publication to Dispatch reads (publishProjectController) and no pod or plugin acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
-	"Config.GitOrigin":                   "not shown: git_base_url and git_ca_file, the deployment's own git host and the path of its CA bundle, which every process takes from its launch environment and its clone's git config (workspace.GitBaseURLVariable, workspace.GitOriginCASecret), named by a route that authenticates nobody (GET /legion/v1/state) if shown; no pod or plugin reads them from that route",
+	"Config.GitOrigin":                   "not shown: git_base_url and git_ca_file, the deployment's own git host and the path of its CA bundle, which every process takes from its launch environment and its clone's git config (workspace.GitBaseURLVariable, workspace.GitOriginCASecret), named by a route every registered session reads (GET /legion/v1/state) if shown; no pod or plugin reads them from that route",
 
 	// The cache's bucket and the account holding its grant, which no pod but a cache pod reads.
-	"RepositoryCacheConfig.Bucket":         "runtime.kubernetes.repository_cache.bucket: the deployment's own Cloud Storage bucket, named by a route that authenticates nobody (GET /legion/v1/state); the cache pods alone read it, from their own environment, and an issue pod reaches its packs through the addresses its cache signs",
+	"RepositoryCacheConfig.Bucket":         "runtime.kubernetes.repository_cache.bucket: the deployment's own Cloud Storage bucket, named by a route every registered session reads (GET /legion/v1/state); the cache pods alone read it, from their own environment, and an issue pod reaches its packs through the addresses its cache signs",
 	"RepositoryCacheConfig.ServiceAccount": "runtime.kubernetes.repository_cache.service_account: the ServiceAccount the cache pods alone run as, the one holding the bucket's grant, which each cache pod reads from its own spec",
+
+	// The `answers` block and the tmux session database's file, which the loader reads and checks
+	// and no other daemon code reads yet.
+	"Config.Answers":                 "not shown yet: answers, the answer loop's block, which no pod or plugin reads or acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
+	"Answers.RoutesFile":             "not shown yet: answers.routes_file, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"Answers.Providers":              "not shown yet: answers.providers, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"Answers.Prices":                 "not shown yet: answers.prices, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"Answers.ConversationStore":      "not shown yet: answers.conversation_store, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"Answers.Bounds":                 "not shown yet: answers.bounds, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"Answers.WebSearch":              "not shown yet: answers.web_search, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerEndpoint.BaseURL":         "not shown yet: answers.providers.<provider>.base_url, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerEndpoint.Credential":      "the source of a credential: a model provider's key as answers.providers.<provider>.api_key_file or api_key_command names it",
+	"AnswerCredential.File":          "the path of a file holding a credential: answers.providers.<provider>.api_key_file",
+	"AnswerCredential.Command":       "the source of a credential: answers.providers.<provider>.api_key_command, the command that prints a model provider's key",
+	"AnswerPrice.Input":              "not shown yet: answers.prices.<model>.input, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerPrice.Output":             "not shown yet: answers.prices.<model>.output, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerPrice.CacheWrite":         "not shown yet: answers.prices.<model>.cache_write, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerPrice.CacheRead":          "not shown yet: answers.prices.<model>.cache_read, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerBounds.Answer":            "not shown yet: answers.bounds.answer_seconds, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerBounds.ModelCalls":        "not shown yet: answers.bounds.model_calls, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerBounds.OutputTokens":      "not shown yet: answers.bounds.output_tokens, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerBounds.GHCall":            "not shown yet: answers.bounds.gh_seconds, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerBounds.GHOutputChars":     "not shown yet: answers.bounds.gh_output_chars, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerBounds.GHCalls":           "not shown yet: answers.bounds.gh_calls, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerBounds.Concurrent":        "not shown yet: answers.bounds.concurrent, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerBounds.DailyUSD":          "not shown yet: answers.bounds.daily_usd, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerWebSearch.Model":          "not shown yet: answers.web_search.model, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"AnswerWebSearch.PricePerSearch": "not shown yet: answers.web_search.price_per_search, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"ConversationStore.DSNFile":      "the path of a file holding a credential: answers.conversation_store.dsn_file, the file holding the session database's DSN, which carries its password",
+	"ConversationStore.Database":     "not shown yet: answers.conversation_store.user with the instance and database runtime.kubernetes.session_database names, part of the answers block, which the settings leave out whole (Config.Answers)",
+	"Tmux.SessionDSNFile":            "the path of a file holding a credential: runtime.tmux.session_dsn_file, the file holding the session database's DSN, which carries its password",
 
 	// Whether the file sets issue_pods' act share, which the loader reads from issue_pods' block.
 	"MemoryGuardConfig.IssuePodsActPercentSet": "derived: whether runtime.kubernetes.memory_guard.issue_pods.act_percent is set, which the loader settles from issue_pods' block and by which an issue pod launcher whose hello does not say that its guard acts again after a give-up is sent that share or its own default; no legion.yaml key names it, and the settings carry that key",
@@ -285,7 +323,8 @@ var settingsExcluded = map[string]string{
 // Every exported field of every struct the walk reaches (settingsConfigTypes) is named in exactly
 // one of the two tables, and every table row names a field the walk reaches: a new field, on a
 // type the walk already reads or on a nested type the field itself introduces, fails here until
-// someone decides whether an unauthenticated route may carry it.
+// someone decides whether every pod of the project, which reads the state route with its own
+// secret, may read it.
 func TestSettingsOfClassifiesEveryConfigField(t *testing.T) {
 	seen := map[string]bool{}
 	for _, typ := range settingsConfigTypes() {
@@ -415,10 +454,10 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 		"dispatch_url", "projects", "gates", "github_apps", "linger_hours", "production_check_hours",
 		"pod_update_grace_minutes", "stalled_tree_notice_hours", "worker_silence_minutes",
 		"worker_background_hours",
-		"pod_update_max_open_rounds", "pod_update_rounds_per_minute", "review_round_cap",
-		"controller", "controller_turn_bound_minutes", "controller_session_max_age_hours",
+		"pod_update_max_open_rounds", "pod_update_rounds_per_minute",
+		"controller", "controller_turn_bound_minutes", "controller_session_max_age_hours", "consumer_names",
 		"capabilities", "worker_backends", "role_config_files", "repository_renames",
-		"hooks", "roles", "role_types",
+		"hooks", "roles", "role_types", "models",
 	}
 	top := keysOf(t, encoded)
 	assertKeys(t, "settings", top, wantTop)
@@ -531,8 +570,8 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 		t.Errorf("projects.WIDGETS.production_check = %q, want the file's off as the word", got)
 	}
 	// The project that names no `default_steps` shows the steps it runs by default, today's line
-	// up to the owner's acceptance, and the one that names two shows those two, each as the word
-	// the file takes.
+	// up to the owner's acceptance with the tester before the reviewer. The project that names two
+	// steps shows those two, each as the word the file takes.
 	if got, want := settings.Projects["LEGION"].DefaultSteps, []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}; !slices.Equal(got, want) {
 		t.Errorf("projects.LEGION.default_steps = %q, want %q, which a project that names no key runs", got, want)
 	}
@@ -557,6 +596,9 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	}
 	if settings.LingerHours != 1.5 || settings.WorkerStopTimeoutSeconds != 30 || settings.Controller != config.ControllerLaunchDaemon {
 		t.Errorf("linger_hours %v, worker_stop_timeout_seconds %d, controller %q; want 1.5, 30, daemon", settings.LingerHours, settings.WorkerStopTimeoutSeconds, settings.Controller)
+	}
+	if settings.ConsumerNames != consumernames.ModeFresh {
+		t.Errorf("consumer_names = %q, want the file's fresh", settings.ConsumerNames)
 	}
 	controller := settings.Runtime.Kubernetes.Resources.Controller
 	if controller.CPU != "2" || controller.CPURequest != "1" || controller.MemoryRequest != "4Gi" || controller.EphemeralStorage != "10Gi" {
@@ -715,8 +757,8 @@ func TestSettingsOfAMinimalConfigurationResolvesTheDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
-	if settings.ReviewRoundCap != 3 || settings.WorkerBootTimeoutSeconds != 120 {
-		t.Errorf("review_round_cap %d, worker_boot_timeout_seconds %d; want the defaults 3 and 120", settings.ReviewRoundCap, settings.WorkerBootTimeoutSeconds)
+	if settings.WorkerBootTimeoutSeconds != 120 {
+		t.Errorf("worker_boot_timeout_seconds %d; want the default 120", settings.WorkerBootTimeoutSeconds)
 	}
 	if settings.Runtime.Name != "tmux" || settings.Runtime.Kubernetes != nil {
 		t.Errorf("runtime = %+v, want tmux with no kubernetes block", settings.Runtime)
@@ -747,9 +789,9 @@ func TestSettingsOfAMinimalConfigurationResolvesTheDefaults(t *testing.T) {
 		t.Errorf("settings carry the DSN: %s", encoded)
 	}
 
-	set := SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+"review_round_cap: 5\n"))
-	if set.ReviewRoundCap != 5 {
-		t.Errorf("review_round_cap = %d, want the file's 5", set.ReviewRoundCap)
+	set := SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+"worker_boot_timeout_seconds: 90\n"))
+	if set.WorkerBootTimeoutSeconds != 90 {
+		t.Errorf("worker_boot_timeout_seconds = %d, want the file's 90", set.WorkerBootTimeoutSeconds)
 	}
 }
 
@@ -789,6 +831,34 @@ func TestSettingsOfRolePromptFilesShowsPathsNotContents(t *testing.T) {
 	}
 	if bytes.Contains(encoded, []byte(rolePromptFileWords)) {
 		t.Error("settings expose the role prompt file's words")
+	}
+}
+
+// The settings serve the models a role of an owner's plan may name (config.Config.ListedModels)
+// under `models`: the file's `models`, then each model a role of `roles` names that `models` lacks,
+// in the file's order. A deployment whose only model is a role's serves that model, the list the
+// owner is told and register_plan judges a plan by. A file with no such model carries no such key.
+func TestSettingsOfServesTheListedModels(t *testing.T) {
+	const checker = "roles: {checker: {type: testing, prompt_file: checker.md, model: m-two}}\n"
+	for _, tc := range []struct{ name, file, want string }{
+		{name: "the key", file: "models: [m-one]\n", want: `["m-one"]`},
+		{name: "a role's model alone", file: checker, want: `["m-two"]`},
+		{name: "the key, then a role's model", file: "models: [m-one]\n" + checker, want: `["m-one","m-two"]`},
+	} {
+		encoded, err := json.Marshal(SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+tc.file)))
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		if got := string(keysOf(t, encoded)["models"]); got != tc.want {
+			t.Errorf("%s: models = %s, want %s: %s", tc.name, got, tc.want, encoded)
+		}
+	}
+	none, err := json.Marshal(SettingsOf(minimalSettingsConfig(t)))
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if raw, present := keysOf(t, none)["models"]; present {
+		t.Errorf("models = %s for a file that lists none, want absent", raw)
 	}
 }
 
@@ -836,10 +906,11 @@ func TestSettingsListATokenShapedProviderVariableByItsEntry(t *testing.T) {
 }
 
 // The settings show a role's model as written, and a model that holds a token's run in any case
-// (redact.TokenShaped) as its key `roles.<name>.model` alone: the loader takes any string there,
-// a credential pasted where the model goes among them, and the state route serves the settings to
-// any caller. The bytes hold no 8-character piece of either token. The tokens are made up, and
-// joined so that no scanner of this file reads one.
+// (redact.TokenShaped) as its key `roles.<name>.model` alone, on the role and among the listed
+// models (config.Config.ModelsShown): the loader takes any string there, a credential pasted
+// where the model goes among them, and the state route serves the settings to any caller. The
+// bytes hold no 8-character piece of either token. The tokens are made up, and joined so that no
+// scanner of this file reads one.
 func TestSettingsNameATokenShapedRoleModelByItsKey(t *testing.T) {
 	pasted := []string{"sk-ant" + "-api03-" + "Fq7Zm2Xw9Rt4Pvn8Ys3Lgj5Kb6Hc1Nd0", "ghp" + "_" + "Qm4Vt8Lz2Wc6Rk0Jh5Nx3Bd7Gp9Fs1Yu2Ae4Ti"}
 	settings := SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+"roles:\n"+
@@ -852,6 +923,9 @@ func TestSettingsNameATokenShapedRoleModelByItsKey(t *testing.T) {
 	}
 	if want := []string{"roles.checker.model", "roles.audit.model", "critic-model"}; !slices.Equal(models, want) {
 		t.Errorf("settings.roles[].model = %q, want %q", models, want)
+	}
+	if want := []string{"roles.checker.model", "roles.audit.model", "critic-model"}; !slices.Equal(settings.Models, want) {
+		t.Errorf("settings.models = %q, want %q", settings.Models, want)
 	}
 	encoded, err := json.Marshal(settings)
 	if err != nil {
@@ -868,7 +942,7 @@ func TestSettingsNameATokenShapedRoleModelByItsKey(t *testing.T) {
 
 // The deployment's private-name rule file reaches the settings by its path alone, under
 // private_name_rules_file, as `instructions` carries a path and never its text: the rules name the
-// deployment's private names, and the route that carries the settings authenticates nobody. A
+// deployment's private names, and the route that carries the settings every registered session reads. A
 // file that names none carries no key at all, so the shapes the state golden pins do not move.
 func TestSettingsOfNamesThePrivateNameRuleFileByItsPathAlone(t *testing.T) {
 	const path = "/etc/legion/private-names.toml"
@@ -890,7 +964,7 @@ func TestSettingsOfNamesThePrivateNameRuleFileByItsPathAlone(t *testing.T) {
 }
 
 // A project's commit_issue_trailer_repos reaches no `settings`, at any depth: the value names a
-// deployment's own repositories, and the route that carries the block authenticates nobody
+// deployment's own repositories, and every registered session reads the route that carries the block
 // (settingsExcluded). The census above only forces the choice; this pins it, so a later
 // ProjectSettings field would have to be decided here too.
 func TestSettingsOfLeavesOutTheCommitIssueTrailerRepositories(t *testing.T) {
@@ -922,8 +996,8 @@ func TestSettingsOfLeavesOutTheCommitIssueTrailerRepositories(t *testing.T) {
 }
 
 // A project's watched_workflows reaches no `settings`, at any depth, as commit_issue_trailer_repos
-// does not: an entry names a deployment's own repository and its workflow, and the route that
-// carries the block authenticates nobody (settingsExcluded). The list reaches the controller in
+// does not: an entry names a deployment's own repository and its workflow, and every registered session reads
+// the route that carries the block (settingsExcluded). The list reaches the controller in
 // its registration's answer and the controller secret's, which authenticate it.
 func TestSettingsOfLeavesOutTheWatchedWorkflows(t *testing.T) {
 	const repository, file = "acme/watched", "nightly-only.yaml"

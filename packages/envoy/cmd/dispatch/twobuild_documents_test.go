@@ -1,9 +1,10 @@
 //go:build twobuild
 
 // The stored-document half of the two-build suite: each build reading, editing and keeping the
-// references of the other's documents, over the API and the document socket, and the list of
-// terms of The Spec that this build reads after the other build's moves (twobuild_harness_test.go
-// holds the harness both halves start their builds with).
+// references of the other's documents, over the API and the document socket, the list of terms
+// of The Spec that this build reads after the other build's moves, and what the previous build
+// writes to a document this build deleted and leaves of its asks (twobuild_harness_test.go holds
+// the harness both halves start their builds with).
 
 package main
 
@@ -274,8 +275,13 @@ func createDocument(t *testing.T, p *dispatchProcess, project, title, markdown s
 // the document in the request's own transaction.
 func appendParagraph(t *testing.T, p *dispatchProcess, artifactID, paragraph string) {
 	t.Helper()
-	p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits",
-		jsonBody(t, map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": paragraph + "\n"}}}), http.StatusOK)
+	p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", paragraphEdit(t, paragraph), http.StatusOK)
+}
+
+// paragraphEdit is the body of an edit that appends paragraph at the end of a document.
+func paragraphEdit(t *testing.T, paragraph string) string {
+	t.Helper()
+	return jsonBody(t, map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": paragraph + "\n"}}})
 }
 
 // withParagraph is render with paragraph appended as the document's last block.
@@ -545,7 +551,10 @@ func corpusFiles(t *testing.T, dir string) []string {
 // block_refs (requireEachTriggerOwesTheDocument), a row that stops and restarts both processes and
 // so runs last.
 func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
+	// Finish the shared lane template before taking the two slots the running pair needs.
+	dispatchSlots.reserve(t, 2)
 	env := referenceEnv()
 	builds.startPrevious(t, env)
 	builds.startCurrent(t, env)
@@ -578,7 +587,10 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 // under the root, and moves the keeper to a level inside the root. This build's list keeps the
 // definition approved under the root, and its read of the moved issue names that definition.
 func TestAMoveByThePreviousBuildChangesNoDefinitionOfTheListOfTerms(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
+	// The lane template is resolved; reserve the two slots the running pair needs.
+	dispatchSlots.reserve(t, 2)
 	project := uniqueProjectKey(t, "XST")
 	root := project + "-1"
 	builds.startPrevious(t, nil)
@@ -634,11 +646,13 @@ func TestAMoveByThePreviousBuildChangesNoDefinitionOfTheListOfTerms(t *testing.T
 // markdown for the parsers' fixtures, which a server does not have to be able to store.
 var corpusSkipped = map[string]string{
 	"requirements-tasks-and-checks.md":               "its plan tasks and checks point at blocks of a document no project this row creates holds, and a stored block pointer is held to a block the database has (CheckBlockPointers)",
+	"task-form-typed-check.md":                       "its check points at a block of a document no project this row creates holds, and a stored block pointer is held to a block the database has (CheckBlockPointers)",
+	"task-form-typed-plan_task.md":                   "its plan task points at a block of a document no project this row creates holds, and a stored block pointer is held to a block the database has (CheckBlockPointers)",
 	"ask-opening-with-a-list.md":                     "its ask writes its options and no question, which a whole write refuses, whichever build takes it (pmdoc.AskWrittenContentError)",
 	"footnote-definition-ask-opening-with-a-list.md": "its ask writes its options and no question, which a whole write refuses, whichever build takes it (pmdoc.AskWrittenContentError)",
 }
 
-// corpusSkips reports whether this row leaves a corpus document out: by name, for the three
+// corpusSkips reports whether this row leaves a corpus document out: by name, for the five
 // above, or by what the document HOLDS, for the one class a name cannot be trusted for. A
 // document carrying U+0000 is refused by either build at the create (NUL_CHARACTER, decodeJSON),
 // and the corpus gains such documents as the parsers gain fixtures, so this reads the markdown
@@ -871,63 +885,6 @@ func typedBlocksMarkdown(t *testing.T, writer, reader blockManifest) string {
 	return strings.Join(blocks, "\n")
 }
 
-// The typed-block document of the approval-carry row holds a typed block or an attribute only
-// where the writer of the pair may write it for the reader (typedBlocksMarkdown's
-// writerCreatesReaderReads). The manifest here is a small one of its own, apart from the shipped
-// one, and stages two elements as the release that adds an element stages it: the typed block role
-// and the attribute tone of note, read from 13 and created only from 14. mood, read and created
-// from 13, is created at the version that first reads it, and a manifest before 13 declares none of
-// the three. Each pair of versions must write exactly the opening lines it lists. A helper that
-// writes what the writer may not create yet writes role and tone at a writer of 13; one that holds
-// the reader to creating them leaves them out at a reader of 13, which reads them and only edits
-// beside them; and one that asks the reader to declare the type alone writes mood for a reader of
-// 12.
-func TestTheTypedBlockDocumentHoldsWhatTheWriterCreatesAndTheReaderReads(t *testing.T) {
-	t.Parallel()
-	empty := json.RawMessage(`""`)
-	versions := func(since, creatableSince int) elementVersions {
-		return elementVersions{Since: new(since), CreatableSince: new(creatableSince)}
-	}
-	manifest := func(version int) blockManifest {
-		note := manifestType{Name: "note", Content: "paragraph+", Attributes: map[string]manifestAttribute{
-			"title": {Kind: "string", Default: empty},
-		}}
-		if version < 13 {
-			return blockManifest{Version: version, Types: []manifestType{note}}
-		}
-		note.Attributes["mood"] = manifestAttribute{elementVersions: versions(13, 13), Kind: "string", Default: empty}
-		note.Attributes["tone"] = manifestAttribute{elementVersions: versions(13, 14), Kind: "string", Default: empty}
-		role := manifestType{elementVersions: versions(13, 14), Name: "role", Content: "block+", Attributes: map[string]manifestAttribute{
-			"type": {Kind: "string", Default: empty},
-		}}
-		return blockManifest{Version: version, Types: []manifestType{note, role}}
-	}
-	created := []string{":::note{#tb-note mood title}"}
-	staged := []string{":::note{#tb-note mood title tone}", ":::role{#tb-role type}"}
-	for _, pair := range []struct {
-		writer, reader int
-		openers        []string
-	}{
-		{writer: 13, reader: 13, openers: created},
-		{writer: 13, reader: 14, openers: created},
-		{writer: 14, reader: 13, openers: staged},
-		{writer: 14, reader: 14, openers: staged},
-		{writer: 13, reader: 12, openers: []string{":::note{#tb-note title}"}},
-	} {
-		markdown := typedBlocksMarkdown(t, manifest(pair.writer), manifest(pair.reader))
-		var openers []string
-		for line := range strings.Lines(markdown) {
-			if line = strings.TrimSuffix(line, "\n"); strings.HasPrefix(line, ":::") && line != ":::" {
-				openers = append(openers, line)
-			}
-		}
-		if !slices.Equal(openers, pair.openers) {
-			t.Errorf("a writer at version %d and a reader at %d: the typed-block document opens %q, want %q:\n%s",
-				pair.writer, pair.reader, openers, pair.openers, markdown)
-		}
-	}
-}
-
 // servedReview is a review as GET /api/v1/artifacts/{id}/reviews lists it, newest first.
 type servedReview struct {
 	Version int         `json:"version"`
@@ -957,9 +914,10 @@ func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSid
 	// The carried approval is in the approver's name, and its whole actor crosses the builds, the
 	// proven flag included: neither build may lose the mark when it carries the other's review.
 	// Every release from legion-envoy-v30.44.0 on stores model.Actor.Proven (main's #4281), and
-	// no pair the harness makes holds a build older than that: dispatch-two-builds pairs this tree
-	// with the newest release before it, which only moves forward, and dispatch-two-builds-same
-	// pairs it with its own build. So the comparison holds every field of the actor, the flag too.
+	// no pair the harness makes holds a build older than that: dispatch_twobuild_previous_test pairs
+	// this tree with the newest release before it, which only moves forward, and
+	// dispatch_twobuild_same_test pairs it with its own build. So the comparison holds every field
+	// of the actor, the flag too.
 	reviews := testwait.Until(t, fmt.Sprintf("the answer on the %s to the ask block of a version the %s wrote and %s approved (version %d) to carry the approval to the next version",
 		reader.name, writer.name, dispatchTestLogin, approval.Version), func() (withOutput[[]servedReview], bool) {
 		var reviews []servedReview
@@ -978,9 +936,12 @@ func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSid
 // serves that version. This build writes and approves a version holding a decision block, and the
 // previous build's answer to the block writes the next version and carries the approval, as
 // requireApprovalCarriedAcrossBuilds drives it. Where the previous build is this tree's own
-// (dispatch-two-builds-same), its insert names the version itself, and the read is the same.
+// (dispatch_twobuild_same_test), its insert names the version itself, and the read is the same.
 func TestACarriedApprovalIsRecordedAsACarryWhenThePreviousBuildWritesIt(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
+	// The lane template is resolved; reserve the two slots the running pair needs.
+	dispatchSlots.reserve(t, 2)
 	env := referenceEnv()
 	builds.startPrevious(t, env)
 	builds.startCurrent(t, env)
@@ -1062,7 +1023,7 @@ func readReferenceTables(t *testing.T, fixtures string) referenceTables {
 // the dashboard writes it and as its dispatch:// form, a paragraph each. shared holds the forms the
 // reader's own tables hold too - a text row whose body the reader's text table holds, a link whose
 // href its href table holds - and writerOnly the rest, the forms only the writer reads, or nothing
-// where the reader's tables hold every one. Three kinds of text row are left out, each logged:
+// where the reader's tables hold every one. Five kinds of text row are left out, each logged:
 //   - A row that names an origin of its own: its links are references only to a server at that
 //     origin, and both builds serve referenceServerURL here.
 //   - A row that opens a typed block (a line that starts with `:::`): the table holds the opening
@@ -1070,6 +1031,13 @@ func readReferenceTables(t *testing.T, fixtures string) referenceTables {
 //     the block, and the writer's manifest must declare the attribute. The row carries neither,
 //     so the writer refuses it as a document (`typed block "callout" is unclosed at document
 //     level`).
+//   - A row that nests blocks past the bound a document is held to (nestsPastTheBound): the
+//     server refuses such a document whole.
+//   - A row that starts with a byte order mark: a reader drops the one mark a whole text starts
+//     with, and only there, so written as a paragraph after the heading the mark is that
+//     paragraph's first character, and the row is not the form it holds as a body of its own.
+//     Behind such a mark a fence row's closing fence opens a block that nothing closes, which
+//     would swallow every row written after it.
 //   - A row the writer's table lists with no reference (a negative) and the reader's text table
 //     does not hold. A negative both tables hold stays in shared, where each build must read it as
 //     no reference. One only the writer holds is no form only the writer reads, which is what
@@ -1104,6 +1072,8 @@ func referencesMarkdown(t *testing.T, writer, reader string) (shared, writerOnly
 			t.Logf("left out the text row %q: it opens a typed block it does not close", row.Body)
 		case nestsPastTheBound(row.Body):
 			t.Logf("left out the text row %q: it nests blocks past the bound a document is held to", row.Body)
+		case strings.HasPrefix(row.Body, "\ufeff"):
+			t.Logf("left out the text row %q: it starts with a byte order mark, which a reader drops only at the start of a whole text", row.Body)
 		case bodies[row.Body]:
 			both = append(both, row.Body)
 		case len(row.Refs) == 0:
@@ -1610,7 +1580,7 @@ func (b *twoBuilds) rebuildRefsOnPrevious(t *testing.T) string {
 		"HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home,
 		"DATABASE_URL=" + b.databaseURL(t), "DISPATCH_SERVER_URL=" + referenceServerURL,
 	}
-	output, err := cmd.CombinedOutput()
+	output, err := runTwoBuildCommand(t, b.build.executable(), cmd)
 	if err != nil {
 		t.Fatalf("the previous build's rebuild-refs: %v\n%s", err, output)
 	}
@@ -1643,8 +1613,9 @@ func refRowsMoved(got, written []string) (lost, added []string) {
 // so a build whose manifest names its nodes carries it. A reader from before that guard deletes
 // every edge of the source it rewrites, so each edge of a kind it extracts none of is logged as
 // dropped rather than failed: the protection binds from the release after the one that carries it
-// (see "Two builds at once" in the README), and until a build that knows those kinds rewrites the
-// body the edges are gone. The kinds the reader extracts are the kinds its rewrite left a row of.
+// (see "Two builds at once" in docs/site/src/content/docs/dispatch/server/processes.md).
+// The edges are gone until a build that knows those kinds rewrites the body. The kinds the
+// reader extracts are the kinds its rewrite left a row of.
 // It may add rows, but only of a kind that written holds no row of: a kind it extracts and the
 // writer does not, such as `block` from a `#b-` link when the writer is a build before the block
 // graph. A row it adds of a kind the writer wrote means the two builds read one reference form as
@@ -1725,4 +1696,331 @@ func refRowsText(rows []string) string {
 		text.WriteString("\t" + row + "\n")
 	}
 	return text.String()
+}
+
+// ───── document removal and restore ─────────────────────────────────────────
+
+// removalCase is one request of the delete table: what it is, the document or id it names, the
+// header and body it is sent with, the answer the build must give, and what the build leaves of
+// the document: removed (no row of it in any table removalFingerprint reads) or the row as it stood
+// (the same fingerprint as before the request), and whether its delete mark stands after.
+type removalCase struct {
+	what    string
+	id      string
+	header  http.Header
+	body    string
+	status  int
+	code    string
+	removed bool
+	marked  bool
+}
+
+// agentRemovalHeader and agentRemovalBody are a delete an agent sends: the agent token, and the
+// session it acts as.
+const agentRemovalBody = `{"actor":{"kind":"session","id":"two-builds-agent"}}`
+
+func agentRemovalHeader() http.Header {
+	return http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}}
+}
+
+// seedRemovalRow runs statement over the document id through the database both builds serve, as
+// the row a case needs: a comment or an ask that points at an untouched document, or the delete
+// mark a build of the marked delete left.
+func seedRemovalRow(t *testing.T, builds *twoBuilds, what, statement string, args ...any) {
+	t.Helper()
+	if _, err := builds.database.Pool.Exec(context.Background(), statement, args...); err != nil {
+		t.Fatalf("write %s: %v", what, err)
+	}
+}
+
+// removalCases makes, through p, one fresh document for each case of the delete table under the
+// open issue open, the closed issue closed (made here and closed once its document stands) and
+// the project, and answers the table with what the build serving it - this build where current,
+// legion-envoy-v36.7.0 where not - answers each case: only a person removes a document, and only an
+// untouched document of an open issue, whole; everything else is refused with that release's
+// code. The one answer the two builds give differently is the delete of a document a database
+// holds marked deleted, which only a build of the marked delete writes: this build answers it 204
+// and leaves it as it stands, mark and all, and legion-envoy-v36.7.0, which reads no mark, removes
+// the untouched document whole, its mark with it.
+func removalCases(t *testing.T, builds *twoBuilds, p *dispatchProcess, project, open, spec, label string, current bool) []removalCase {
+	t.Helper()
+	person := asUser(dispatchTestLogin)
+	untouched := makeTypedDocument(t, p, label, open, "Untouched by "+label+".md")
+	agents := makeTypedDocument(t, p, label, open, "Asked of an agent by "+label+".md")
+	written, _ := uploadVersionedDocument(t, p, open, "Written by "+label+".md", "# Written\n\nWords somebody wrote.\n")
+	// Two untouched documents that something points at, and nothing else: a comment anchored in
+	// one, and an ask written back as a question block of the other. Each is refused for that alone.
+	commented := makeTypedDocument(t, p, label, open, "Commented by "+label+".md")
+	seedRemovalRow(t, builds, "a comment anchored in "+commented.id, `
+		insert into comments (issue_key, author, body, anchor)
+		values ($1, '{"kind":"user","id":"`+dispatchTestLogin+`"}', 'A remark.', jsonb_build_object('artifact_id', $2::text))
+	`, open, commented.id)
+	asked := makeTypedDocument(t, p, label, open, "Asked by "+label+".md")
+	seedRemovalRow(t, builds, "an ask pointing at "+asked.id, `
+		insert into asks (issue_key, author, question, block_artifact_id, block_id)
+		values ($1, '{"kind":"user","id":"`+dispatchTestLogin+`"}', 'Which way?', $2::uuid, 'q1')
+	`, open, asked.id)
+	marked := makeTypedDocument(t, p, label, open, "Marked by "+label+".md")
+	seedRemovalRow(t, builds, "the delete mark of "+marked.id, `
+		insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
+		values ($1::uuid, now(), '{"kind":"user","id":"bob"}', 1)
+	`, marked.id)
+	closed, _ := createDocument(t, p, project, "A closed issue of "+label, "The spec.\n")
+	closedDocument := makeTypedDocument(t, p, label, closed, "Closed under "+label+".md")
+	p.call(t, http.MethodPatch, "/api/v1/issues/"+closed, `{"status":"done"}`, http.StatusOK)
+	var projectDocument struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	if err := json.Unmarshal(p.call(t, http.MethodPost, "/api/v1/projects/"+project+"/artifacts",
+		jsonBody(t, map[string]string{"name": "Runbook of " + label + ".md"}), http.StatusCreated), &projectDocument); err != nil {
+		t.Fatalf("read the project document %s made: %v", label, err)
+	}
+	return []removalCase{
+		{what: "an agent's delete of an untouched document", id: agents.id, header: agentRemovalHeader(), body: agentRemovalBody,
+			status: http.StatusForbidden, code: "OAUTH_SCOPE_REQUIRED"},
+		{what: "an agent's delete of an id that names nothing", id: "00000000-0000-4000-8000-000000000000", header: agentRemovalHeader(),
+			body: agentRemovalBody, status: http.StatusForbidden, code: "OAUTH_SCOPE_REQUIRED", removed: true},
+		{what: "a closed issue's untouched document", id: closedDocument.id, header: person, status: http.StatusConflict, code: "ISSUE_CLOSED"},
+		{what: "the issue's spec", id: spec, header: person, status: http.StatusConflict, code: "ARTIFACT_NOT_UNTOUCHED"},
+		{what: "a project's document", id: projectDocument.Artifact.ID, header: person, status: http.StatusBadRequest, code: "ARTIFACT_PROJECT_DOCUMENT"},
+		{what: "a written document", id: written, header: person, status: http.StatusConflict, code: "ARTIFACT_NOT_UNTOUCHED"},
+		{what: "an untouched document a comment points at", id: commented.id, header: person, status: http.StatusConflict, code: "ARTIFACT_NOT_UNTOUCHED"},
+		{what: "an untouched document an ask points at", id: asked.id, header: person, status: http.StatusConflict, code: "ARTIFACT_NOT_UNTOUCHED"},
+		{what: "an untouched document a database holds marked deleted", id: marked.id, header: person, status: http.StatusNoContent,
+			removed: !current, marked: current},
+		{what: "an untouched document of an open issue", id: untouched.id, header: person, status: http.StatusNoContent, removed: true},
+	}
+}
+
+// removalFingerprint is what the database holds of the document id, read in one statement: its
+// row's name, slug, kind and owner, the count of its rows in artifact_versions, doc_updates,
+// document_search, comments, asks and artifact_deletions, the count of refs rows written from it,
+// and its delete count. A document no table names reads removedFingerprint.
+func removalFingerprint(t *testing.T, builds *twoBuilds, id string) string {
+	t.Helper()
+	var held string
+	if err := builds.database.Pool.QueryRow(context.Background(), `
+		select concat_ws('|',
+			coalesce((select concat_ws(',', name, slug, kind, issue_key, project_key) from artifacts where id = $1::uuid), ''),
+			(select count(*) from artifact_versions where artifact_id = $1::uuid),
+			(select count(*) from doc_updates where artifact_id = $1::uuid),
+			(select count(*) from document_search where artifact_id = $1::uuid),
+			(select count(*) from comments where anchor->>'artifact_id' = $1::text),
+			(select count(*) from asks where block_artifact_id = $1::uuid),
+			(select count(*) from artifact_deletions where artifact_id = $1::uuid),
+			(select count(*) from refs where from_kind = 'artifact' and from_id = $1::text),
+			coalesce((select delete_count from artifact_deletions where artifact_id = $1::uuid), 0))
+	`, id).Scan(&held); err != nil {
+		t.Fatalf("read what the database holds of document %s: %v", id, err)
+	}
+	return held
+}
+
+// removedFingerprint is removalFingerprint of a document no table names.
+const removedFingerprint = "|0|0|0|0|0|0|0|0"
+
+// requireRemovalAnswers sends each case of the table through p at /api/version and fails the test
+// unless p gives the case's answer and leaves the document as the case says: removed, with no row
+// of it in any table removalFingerprint reads, or exactly as it stood before the request; and its
+// delete mark standing only where the case keeps it.
+func requireRemovalAnswers(t *testing.T, builds *twoBuilds, p *dispatchProcess, version string, cases []removalCase) {
+	t.Helper()
+	for _, c := range cases {
+		before := removalFingerprint(t, builds, c.id)
+		answer := p.send(t, http.MethodDelete, "/api/"+version+"/artifacts/"+c.id, c.body, c.header)
+		if answer.status != c.status || answer.code() != c.code {
+			t.Errorf("the %s answers %s at /api/%s with %s, want %d %s", builds.buildName(p), c.what, version, answer, c.status, c.code)
+			continue
+		}
+		after := removalFingerprint(t, builds, c.id)
+		want := before
+		if c.removed {
+			want = removedFingerprint
+		}
+		if after != want {
+			t.Errorf("after the %s answered %s at /api/%s the database holds %q of it, want %q (before the request: %q)",
+				builds.buildName(p), c.what, version, after, want, before)
+		}
+		if _, markStands := documentRow(t, builds, c.id); markStands != c.marked {
+			t.Errorf("after the %s answered %s at /api/%s its delete mark stands %t, want %t", builds.buildName(p), c.what, version, markStands, c.marked)
+		}
+	}
+}
+
+// requireNoDeletionState fails the test unless the database holds no row of artifact_deletions
+// but those of seeded, the documents the test marked itself as a build of the marked delete marks
+// them, and no artifact.restored event: what a rollback to legion-envoy-v36.7.0, which reads
+// neither, must find. The first count reads a table this tree's migrations made, so a zero is a
+// count and not a missing table.
+func requireNoDeletionState(t *testing.T, builds *twoBuilds, when string, seeded ...string) {
+	t.Helper()
+	var marks, restores int
+	if err := builds.database.Pool.QueryRow(context.Background(), `
+		select (select count(*)::int from artifact_deletions where not (artifact_id::text = any($1::text[]))),
+		       (select count(*)::int from events where type = 'artifact.restored')
+	`, append([]string{}, seeded...)).Scan(&marks, &restores); err != nil {
+		t.Fatalf("count the delete marks and the restores %s: %v", when, err)
+	}
+	if marks != 0 || restores != 0 {
+		t.Errorf("%s the database holds %d rows of artifact_deletions the test did not write and %d artifact.restored events, want none", when, marks, restores)
+	}
+}
+
+// This build answers every delete as legion-envoy-v36.7.0 does and serves no restore, while both
+// builds serve one database. The delete table (removalCases) runs through this build at /api/v1
+// and /api/v2, and through the previous build too where it serves no restore (legion-envoy-v36.7.0,
+// or this tree built as the previous build): each case gets the same status and code from each
+// build; only an untouched document of an open issue is removed, with no row of it left, and its
+// name then takes a new upload through the previous build, which both builds read back
+// (requirePreviousUploadIsNew), and one through this build; every refused document is left
+// exactly as it stood; and no case writes a delete mark. A document a database holds marked
+// deleted is the one case the builds answer differently, as removalCases says. Every restore
+// this build answers is 409 RESTORE_NOT_AVAILABLE and writes nothing, of a live document and of a
+// removed one's id (404 ARTIFACT_NOT_FOUND) alike. The expected answers are legion-envoy-v36.7.0's
+// own, which the previous build gives in the same run where it is that release. Beside a release
+// of the marked delete as the previous build, which answers its deletes otherwise, the table runs
+// through this build alone. The row fails at a build that marks a document instead of removing it,
+// takes a session's delete or a written or pointed-at document's, changes a document it refuses, or
+// restores one.
+func TestTwoBuildsRemoveOnlyAnUntouchedDocumentAndRestoreNone(t *testing.T) {
+	t.Parallel()
+	builds := newTwoBuilds(t)
+	// The lane template is resolved; reserve the two slots the running pair needs.
+	dispatchSlots.reserve(t, 2)
+	builds.startPrevious(t, nil)
+	builds.startCurrent(t, nil)
+	previous, current := builds.previous(), builds.current()
+	project := uniqueProjectKey(t, "DELR")
+	current.createProject(t, project, "Documents two builds remove")
+	open, spec := createDocument(t, current, project, "Documents a delete removes or refuses", "The spec.\n")
+
+	var seeded []string
+	var cases []removalCase
+	removedAt := make(map[string]removalCase, 2)
+	for _, version := range []string{"v1", "v2"} {
+		cases = removalCases(t, builds, current, project, open, spec, builds.currentName()+" at "+version, true)
+		seeded = append(seeded, cases[len(cases)-2].id)
+		requireRemovalAnswers(t, builds, current, version, cases)
+		removedAt[version] = cases[len(cases)-1]
+	}
+	requirePreviousUploadIsNew(t, builds, open, "Untouched by "+builds.currentName()+" at v1.md", removedAt["v1"].id)
+	removed := removedAt["v2"]
+	if again, _ := uploadVersionedDocument(t, current, open, "Untouched by "+builds.currentName()+" at v2.md", "# Again\n\nWritten after the removal.\n"); again == removed.id {
+		t.Errorf("the upload under the removed document's name stored itself as %s, the removed id, want a new document", again)
+	}
+	written := cases[5].id
+	for _, restore := range []struct {
+		what, id string
+		status   int
+		code     string
+	}{
+		{"a live document", written, http.StatusConflict, "RESTORE_NOT_AVAILABLE"},
+		{"a removed document's id", removed.id, http.StatusNotFound, "ARTIFACT_NOT_FOUND"},
+	} {
+		for _, version := range []string{"v1", "v2"} {
+			answer := current.send(t, http.MethodPost, "/api/"+version+"/artifacts/"+restore.id+"/restores", "", asUser(dispatchTestLogin))
+			if answer.status != restore.status || answer.code() != restore.code {
+				t.Errorf("the %s answers the restore of %s at /api/%s with %s, want %d %s", builds.currentName(), restore.what, version, answer, restore.status, restore.code)
+			}
+		}
+	}
+	if text := current.send(t, http.MethodGet, "/api/v1/artifacts/"+removed.id+"/text", "", asUser(dispatchTestLogin)); text.status != http.StatusNotFound || text.code() != "ARTIFACT_TEXT_NOT_FOUND" {
+		t.Errorf("the %s answers the by-id text of the removed document with %s, want 404 ARTIFACT_TEXT_NOT_FOUND", builds.currentName(), text)
+	}
+	requireNoDeletionState(t, builds, "after the "+builds.currentName()+"'s deletes and restores", seeded...)
+
+	// The previous build's answer to the restore of a live document says which build it is: 200
+	// from a release of the marked delete, 409 RESTORE_NOT_AVAILABLE from this tree built as the
+	// previous build, and any other answer from legion-envoy-v36.7.0, which serves no such route.
+	previousIsThisTree := false
+	switch answer := previous.send(t, http.MethodPost, "/api/v1/artifacts/"+written+"/restores", "", asUser(dispatchTestLogin)); answer.status {
+	case http.StatusOK:
+		t.Logf("the %s serves the marked delete and the restore, so it answers its deletes otherwise than legion-envoy-v36.7.0, and the table runs through the %s alone",
+			builds.previousName(), builds.currentName())
+		return
+	case http.StatusConflict:
+		previousIsThisTree = true
+	}
+	for _, version := range []string{"v1", "v2"} {
+		cases := removalCases(t, builds, current, project, open, spec, builds.previousName()+" at "+version, previousIsThisTree)
+		if previousIsThisTree {
+			seeded = append(seeded, cases[len(cases)-2].id)
+		}
+		requireRemovalAnswers(t, builds, previous, version, cases)
+	}
+	requireNoDeletionState(t, builds, "after the "+builds.previousName()+"'s deletes", seeded...)
+}
+
+// requirePreviousUploadIsNew uploads a document through the previous build under name, the name of
+// the document removedID that this build removed from issue, and fails the test unless the upload
+// answers 201 with a new document at version 1, which both builds then read. legion-envoy-v37.0.0
+// and v36.7.0 find an upload's document by its name or slug and read no delete mark, so the upload
+// makes a new document only where the removal left no row of the removed one: beside a build that
+// marks a document deleted instead, it writes the next version of the marked document, under its id.
+func requirePreviousUploadIsNew(t *testing.T, builds *twoBuilds, issue, name, removedID string) {
+	t.Helper()
+	const words = "Written by the previous build after the removal."
+	answer := builds.previous().send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts",
+		documentUpload(t, name, "# Again\n\n"+words+"\n"), asUser(dispatchTestLogin))
+	if answer.status != http.StatusCreated {
+		t.Errorf("the %s answers the upload under the name of the document the %s removed with %s, want 201",
+			builds.previousName(), builds.currentName(), answer)
+		return
+	}
+	id, version, err := uploadedDocument(answer.body)
+	if err != nil || id == "" {
+		t.Errorf("read the %s's upload under the name of the document the %s removed: %v: %s",
+			builds.previousName(), builds.currentName(), err, answer.body)
+		return
+	}
+	if id == removedID || version != 1 {
+		t.Errorf("the %s stored the upload under the name of the document the %s removed as version %d of %s, want version 1 of a new document, not of the removed %s",
+			builds.previousName(), builds.currentName(), version, id, removedID)
+		return
+	}
+	for _, reader := range []*dispatchProcess{builds.previous(), builds.current()} {
+		if text := reader.documentText(t, id); !strings.Contains(text, words) {
+			t.Errorf("the %s reads the document the %s uploaded under the removed document's name as %q, want it to hold %q",
+				builds.buildName(reader), builds.previousName(), text, words)
+		}
+	}
+}
+
+// documentUpload is the JSON upload of markdown under name.
+func documentUpload(t *testing.T, name, markdown string) string {
+	t.Helper()
+	return jsonBody(t, map[string]string{"name": name, "content": markdown})
+}
+
+// uploadVersionedDocument uploads markdown as the issue's document name through p: a new document, or the
+// next version of the document the name finds. It answers the document's id and the number of
+// the version the upload wrote.
+func uploadVersionedDocument(t *testing.T, p *dispatchProcess, issue, name, markdown string) (string, int) {
+	t.Helper()
+	uploaded := p.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", documentUpload(t, name, markdown), http.StatusCreated)
+	id, version, err := uploadedDocument(uploaded)
+	if err != nil || id == "" || version == 0 {
+		t.Fatalf("upload %s to %s: %v: %s", name, issue, err, uploaded)
+	}
+	return id, version
+}
+
+// uploadedDocument reads an upload's answer: the id of the document it wrote and the number of the
+// version it wrote, each zero where the answer names none, and the error of a body that is not
+// JSON of that shape.
+func uploadedDocument(body []byte) (id string, version int, err error) {
+	var answer struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+		Version struct {
+			Number int `json:"number"`
+		} `json:"version"`
+	}
+	if err = json.Unmarshal(body, &answer); err != nil {
+		return "", 0, err
+	}
+	return answer.Artifact.ID, answer.Version.Number, nil
 }

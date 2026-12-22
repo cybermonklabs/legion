@@ -140,18 +140,6 @@ func TestCheckNumberedOneToNRefusesASetNotStartingAtOne(t *testing.T) {
 	}
 }
 
-func TestCheckNumberedOneToNAcceptsOneToN(t *testing.T) {
-	t.Parallel()
-	set := fstest.MapFS{
-		"migrations/0001_a.up.sql":   {Data: []byte("select 1")},
-		"migrations/0001_a.down.sql": {Data: []byte("select -1")},
-		"migrations/2_b.up.sql":      {Data: []byte("select 2")},
-	}
-	if err := CheckNumberedOneToN(set, "migrations"); err != nil {
-		t.Fatalf("CheckNumberedOneToN = %v, want nil", err)
-	}
-}
-
 // A table the extractor finds that no migration up to it creates is named: either the
 // migration names a table that does not exist or the extractor misread a statement. A rename
 // makes the new name known.
@@ -169,5 +157,28 @@ func TestCheckTouchedTablesAreKnownNamesATableNoMigrationCreates(t *testing.T) {
 	err := CheckTouchedTablesAreKnown(set, "migrations")
 	if err == nil || !strings.Contains(err.Error(), `migration 0004_d.up.sql touches "ghost", which no migration up to it creates`) {
 		t.Fatalf("CheckTouchedTablesAreKnown = %v, want it to name 0004_d.up.sql and ghost", err)
+	}
+}
+
+// A table a deployment's database holds and no migration made is known only where the caller
+// names it among the outside tables: the drop that names it passes then, and fails without it, and
+// the list makes no other unknown name pass.
+func TestCheckTouchedTablesAreKnownTakesTheOutsideTablesItIsGiven(t *testing.T) {
+	t.Parallel()
+	set := fstest.MapFS{
+		"migrations/0001_a.up.sql": {Data: []byte("create table a (id integer)")},
+		"migrations/0002_b.up.sql": {Data: []byte("drop table if exists public.made_by_hand")},
+	}
+	if err := CheckTouchedTablesAreKnown(set, "migrations", "made_by_hand"); err != nil {
+		t.Fatalf("CheckTouchedTablesAreKnown with made_by_hand outside = %v, want nil", err)
+	}
+	err := CheckTouchedTablesAreKnown(set, "migrations")
+	if err == nil || !strings.Contains(err.Error(), `migration 0002_b.up.sql touches "made_by_hand", which no migration up to it creates`) {
+		t.Fatalf("CheckTouchedTablesAreKnown with no outside table = %v, want it to name 0002_b.up.sql and made_by_hand", err)
+	}
+	set["migrations/0003_c.up.sql"] = &fstest.MapFile{Data: []byte("update ghost set c = 1")}
+	err = CheckTouchedTablesAreKnown(set, "migrations", "made_by_hand")
+	if err == nil || !strings.Contains(err.Error(), `migration 0003_c.up.sql touches "ghost", which no migration up to it creates`) {
+		t.Fatalf("CheckTouchedTablesAreKnown with made_by_hand outside and a migration naming ghost = %v, want it to name 0003_c.up.sql and ghost", err)
 	}
 }

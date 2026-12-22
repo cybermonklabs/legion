@@ -6,11 +6,12 @@
 # but for the one container --project-access runs (below), no container runtime:
 # cmd/dev-oidc-issuer (the local stand-in for a cluster's ServiceAccount token issuer and for the
 # identity provider a person signs in at), cmd/cipherd on a memory secrets file,
-# internal/testnats/cmd/natsd (one throwaway NATS with JetStream), cmd/listener on that NATS, and
-# cmd/dispatch, the real Dispatch server, pointed at that broker and that listener. It is
-# dev-broker.sh's broker with the two things that script has no room for -- a real Dispatch and a
-# real Envoy listener -- so a session on it gets a broker access token, writes to Dispatch with it
-# and sends an Envoy message, all against the processes production runs.
+# internal/testnats/cmd/natsd (one throwaway NATS with JetStream, given the buckets a listener
+# copies by internal/testnats/cmd/fixturebuckets, since no listener creates one), cmd/listener on
+# that NATS, and cmd/dispatch, the real Dispatch server, pointed at that broker and that listener.
+# It is dev-broker.sh's broker with the two things that script has no room for -- a real Dispatch
+# and a real Envoy listener -- so a session on it gets a broker access token, writes to Dispatch
+# with it and sends an Envoy message, all against the processes production runs.
 #
 # It takes one input, the URL of a Postgres server it may create databases on: --database-url,
 # else LEGION_TEST_PG_DSN (a Legion pod has one), else DATABASE_URL. With none it refuses, naming
@@ -26,13 +27,13 @@
 # --binaries <dir> names a directory that already holds them, built elsewhere: a Legion pod sends
 # a Go build out to the builds farm rather than running it itself. Then it runs those in place of
 # its go build, and needs no go on PATH. It requires each of them in that directory, broker,
-# dev-oidc-issuer, dispatch, listener, agent-secrets, agent-secrets-helper, natsd and natsprobe,
-# and dev-airlock-stands as well under --project-access, each an executable file, and refuses
-# before it creates or starts anything -- no database, no port, no process -- when one is missing
-# or is not, naming each such file. It copies them into this run's own bin directory, where a
-# build would have put them, so everything after that step is the same either way. They must be
-# built from this revision: natsd above all, which this script starts with -claim-for (below), a
-# flag a natsd built before it existed refuses at its start ("flag provided but not defined").
+# dev-oidc-issuer, dispatch, listener, agent-secrets, agent-secrets-helper, natsd, natsprobe and
+# fixturebuckets, and dev-airlock-stands as well under --project-access, each an executable file,
+# and refuses before it creates or starts anything -- no database, no port, no process -- when one
+# is missing or is not, naming each such file. It copies them into this run's own bin directory,
+# where a build would have put them, so everything after that step is the same either way. They
+# must be built from this revision: natsd above all, which this script starts with -claim-for
+# (below), a flag a natsd built before it existed refuses at its start ("flag provided but not defined").
 #
 # With --project-access the broker asks this run's Dispatch whether a project is private and who
 # may see it, and the stack runs the airlock beside it: the broker's own proxy, and
@@ -181,6 +182,8 @@ HELD_PORT="$REPO_ROOT/scripts/e2e/lib/held-port.py"
 # environment, never through a process's arguments (start_with_only, below).
 # shellcheck source-path=SCRIPTDIR source=lib/exec-env.sh
 . "$SCRIPT_DIR/lib/exec-env.sh"
+# shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/host-tools.sh
+. "$REPO_ROOT/scripts/e2e/lib/host-tools.sh"
 
 # The stop's grace and a readiness request's bound when the caller sets neither
 # DEV_STACK_STOP_GRACE_SECONDS nor DEV_STACK_READINESS_REQUEST_SECONDS (usage, below).
@@ -201,7 +204,7 @@ variable to the option for a URL that holds a password: a process's arguments ar
 list for any user of the machine to read, and its environment is not.
 
 With --binaries, run the prebuilt broker, dev-oidc-issuer, dispatch, listener, agent-secrets,
-agent-secrets-helper, natsd and natsprobe in <dir> in place of building them, and
+agent-secrets-helper, natsd, natsprobe and fixturebuckets in <dir> in place of building them, and
 dev-airlock-stands too under --project-access; a directory short of any of them, or holding one
 that is not an executable file, is refused, naming each, before anything is created or started.
 Build them from this revision: a natsd built before -claim-for existed refuses it, and this run
@@ -373,7 +376,8 @@ POSTGRES_QUERY="${BASH_REMATCH[3]:-}"
 # the airlock's stands. ---
 STACK_ENTRIES=(broker=./cmd/cipherd dev-oidc-issuer=./cmd/dev-oidc-issuer dispatch=./cmd/dispatch
   listener=./cmd/listener agent-secrets=./cmd/cipher agent-secrets-helper=./cmd/cipher-helper
-  natsd=./internal/testnats/cmd/natsd natsprobe=./cmd/natsprobe)
+  natsd=./internal/testnats/cmd/natsd natsprobe=./cmd/natsprobe
+  fixturebuckets=./internal/testnats/cmd/fixturebuckets)
 if [ "$PROJECT_ACCESS" = true ]; then
   STACK_ENTRIES+=(dev-airlock-stands=./cmd/dev-proxy-stands)
 fi
@@ -423,6 +427,9 @@ for tool in "${required_tools[@]}"; do
     exit 1
   }
 done
+# The listener and Dispatch start under held-port.py with their settings alone, which give them a
+# HOME of their own or none, so it runs on python3 by its own path (host_tool).
+PYTHON3_BIN="$(host_tool python3)" || exit 1
 
 # --- This run's own directory: every binary, log, token and socket lives under it, so a walk
 # through the stack leaves nothing in the caller's directory. TMPDIR, where a pod keeps the disk
@@ -436,6 +443,8 @@ mkdir -p "$BIN_DIR" "$LOG_DIR" "$WORK_DIR/keys" "$WORK_DIR/dispatch-home"
 ISSUER_LOG="$LOG_DIR/dev-oidc-issuer.log"
 BROKER_LOG="$LOG_DIR/broker.log"
 NATS_LOG="$LOG_DIR/natsd.log"
+NATS_BUCKETS_LOG="$LOG_DIR/natsd-buckets.log"
+FIXTUREBUCKETS_LOG="$LOG_DIR/fixturebuckets.log"
 LISTENER_LOG="$LOG_DIR/listener.log"
 DISPATCH_LOG="$LOG_DIR/dispatch.log"
 KEEPER_LOG="$LOG_DIR/dispatch-port-keeper.log"
@@ -909,11 +918,39 @@ start_natsd() {
   NATS_HOST="${awaited%:*}"
   NATS_PORT="${awaited##*:}"
 }
+# provision_buckets URL gives the natsd at URL every bucket a listener copies, which no listener
+# creates (fixturebuckets), or stops the run naming fixturebuckets' log.
+provision_buckets() {
+  if ! env -i PATH="$PATH" "$BIN_DIR/fixturebuckets" -url "$1" >"$FIXTUREBUCKETS_LOG" 2>&1; then
+    echo "dev-stack: fixturebuckets could not provision $1; see $FIXTUREBUCKETS_LOG" >&2
+    exit 1
+  fi
+}
 echo "dev-stack: starting natsd..." >&2
+# natsd's store holds those buckets before the listener starts. With --callout natsd admits no
+# client but the auth service's own user, and the brokers that run that service start after natsd,
+# so fixturebuckets, which presents no credential, would wait out the authorization timeout and be
+# refused. So with --callout the buckets are made first, by a natsd on the same store without the
+# callout (its log natsd-buckets.log), stopped before the one behind the callout starts and reads
+# them back from the store: both servers place every client in the global account, $G
+# (testnats.CalloutConfig), whose streams the store keeps. Without --callout fixturebuckets
+# provisions the run's one natsd once it serves.
+if [ "$CALLOUT" = true ]; then
+  : >"$NATS_BUCKETS_LOG"
+  env -i PATH="$PATH" "$BIN_DIR/natsd" -claim-for "$$" -p -1 -store_dir "$WORK_DIR/nats-store" >"$NATS_BUCKETS_LOG" 2>&1 &
+  NATS_PID=$!
+  await natsd "$NATS_PID" "$NATS_BUCKETS_LOG" "$NATS_BUCKETS_LOG" 'its client address' nats_address_in
+  NATS_HOST="${awaited%:*}"
+  provision_buckets "nats://$awaited"
+  stop_bounded natsd "$NATS_PID"
+fi
 start_natsd -1 -1
 NATS_URL="nats://$NATS_HOST:$NATS_PORT"
 echo "dev-stack: natsd $NATS_URL" >&2
 callout_after_natsd
+if [ "$CALLOUT" != true ]; then
+  provision_buckets "$NATS_URL"
+fi
 
 # --- The broker, on a memory store holding one agent-tier secret its owner's sessions get
 # without asking, one human-tier secret its owner approves — both owned by the person the issuer
@@ -1048,9 +1085,9 @@ fi
 # start_listener starts it on the keeper's socket and sets LISTENER_PID, and LISTENER_ADDRESS to
 # the address it reported, once its /readyz answers 200: the listener answers that only once its
 # /v1 gate is open and its bus answers (readyzHandler, cmd/listener/starting_gate.go). /healthz is
-# no such word: it answers 200 "starting" from the listener's first answer, while the gate still
-# answers every /v1 request 503 "service starting". So the first start and each restart report a
-# listener whose /v1 serves a send. ---
+# no such word: it answers 200 "starting" from the listener's first answer (its server holds the
+# copied buckets, so no 503 "waiting"), while the gate still answers every /v1 request 503 "service
+# starting". So the first start and each restart report a listener whose /v1 serves a send. ---
 echo "dev-stack: holding a port for the listener..." >&2
 python3 "$HELD_PORT" keep --host 127.0.0.1 --port-file "$LISTENER_KEEPER_PORT_FILE" \
   --socket "$LISTENER_KEEPER_SOCKET" >"$LISTENER_KEEPER_LOG" 2>&1 &
@@ -1085,7 +1122,7 @@ start_listener() {
     listener_passed+=(--pass "${setting%%=*}")
   done
   start_with_only "$LISTENER_LOG" "${listener_settings[@]}" -- \
-    python3 "$HELD_PORT" exec --from "$LISTENER_KEEPER_SOCKET" --fd-env ENVOY_LISTEN_FD \
+    "$PYTHON3_BIN" "$HELD_PORT" exec --from "$LISTENER_KEEPER_SOCKET" --fd-env ENVOY_LISTEN_FD \
     --env 'ENVOY_PUBLIC_URL=http://127.0.0.1:{port}' "${listener_passed[@]}" -- "$BIN_DIR/listener"
   LISTENER_PID=$started_pid
   await listener "$LISTENER_PID" "$LISTENER_LOG" "$LISTENER_LOG" 'its address' listener_addr_in
@@ -1138,7 +1175,7 @@ for setting in "${dispatch_settings[@]}"; do
   dispatch_passed+=(--pass "${setting%%=*}")
 done
 start_with_only "$DISPATCH_LOG" "${dispatch_settings[@]}" -- \
-  python3 "$HELD_PORT" exec --from "$KEEPER_SOCKET" --fd-env DISPATCH_LISTEN_FD "${dispatch_passed[@]}" -- "$BIN_DIR/dispatch"
+  "$PYTHON3_BIN" "$HELD_PORT" exec --from "$KEEPER_SOCKET" --fd-env DISPATCH_LISTEN_FD "${dispatch_passed[@]}" -- "$BIN_DIR/dispatch"
 DISPATCH_PID=$started_pid
 await dispatch "$DISPATCH_PID" "$DISPATCH_LOG" "$DISPATCH_LOG" 'the address it serves on' dispatch_addr_in
 DISPATCH_URL="http://$awaited"

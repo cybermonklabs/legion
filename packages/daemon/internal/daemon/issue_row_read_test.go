@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // The tests of this file read one issue through the daemon's own Dispatch client, over HTTP, from
@@ -58,8 +59,6 @@ func rowOnlyDispatch(t *testing.T, rows map[string]string) *rowOnlyServer {
 		}
 	}))
 	t.Cleanup(server.Close)
-	// The client sends on the server's own transport, whose connections no other test's server
-	// closes as it closes http.DefaultTransport's.
 	reads.client = dispatch.New(server.URL, dispatch.BearerTransport("dispatch-test-token", server.Client().Transport))
 	return reads
 }
@@ -112,7 +111,7 @@ func TestTheBootCatchUpReadsARootsRowWhenItsDetailCannotBeRead(t *testing.T) {
 	pool, w := catchUpRig(t, &catchUpOverHTTP{Client: reads.client, fake: fake}, 0)
 	w.catchUpRootTimeout = 2 * time.Second
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutIssue(ctx, tx, captureRoot(phase.Admitted, nil)); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, captureRoot(phase.Admitted, nil)); err != nil {
 			return err
 		}
 		if err := records.StartHandout(ctx, tx, "CAPTURE-100"); err != nil {
@@ -157,7 +156,7 @@ func TestTheBootCatchUpReadsARootsRowWhenItsDetailCannotBeRead(t *testing.T) {
 // of the issue: the write, and the post of its reason with the read that finds it already posted.
 type statusWriteCalls interface {
 	SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error)
-	PostMessage(ctx context.Context, key, body string) error
+	PostMessage(ctx context.Context, key, body, idempotencyKey string) error
 	MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error)
 }
 
@@ -176,8 +175,8 @@ func (d *statusOverHTTP) SetStatusMarked(ctx context.Context, issue dispatch.Iss
 	return d.SetStatusAt(ctx, issue, status)
 }
 
-func (d *statusOverHTTP) PostMessage(ctx context.Context, key, body string) error {
-	return d.fake.PostMessage(ctx, key, body)
+func (d *statusOverHTTP) PostMessage(ctx context.Context, key, body, idempotencyKey string) error {
+	return d.fake.PostMessage(ctx, key, body, idempotencyKey)
 }
 
 func (d *statusOverHTTP) MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error) {
@@ -212,7 +211,7 @@ func TestAStatusWriteReadsTheIssuesRowWhenItsDetailCannotBeRead(t *testing.T) {
 			// the row is enqueued and leased as the lane leases it; after a refusal the write asks
 			// whether it is still wanted, which reads the issue's record: an issue the daemon keeps
 			// none of is judged by the read alone.
-			runner := &outbox{log: quietLogger(), pool: isolatedOutboxPool(t), records: record.NewStore()}
+			runner := &outbox{log: quietLogger(), pool: isolatedOutboxPool(t), records: record.NewStore(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			if tc.refusedOnce {
 				written, fake = &refusing.outboxDispatch, refusing
 			}

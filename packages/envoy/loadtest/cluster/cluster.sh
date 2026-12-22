@@ -160,10 +160,12 @@
 # overlay_files, registration (the file the overlay edited, or null), renderer_matches and the
 # binary's sha256; up builds the checker before it takes the lock.
 #
-# Prebuilt binaries: a build is heavy work for the pod that drives the copy, so two variables let
+# Prebuilt binaries: a build is heavy work for the pod that drives the copy, so these variables let
 # the caller build elsewhere (a cluster Job) and name the results. LOADTEST_CLUSTER_LOADGEN names a
 # static loadgen, which up copies to the run's loadgen in place of its go build of ./loadtest, and
 # checks before the lock as it checks the one it builds (loadgen_mints).
+# LOADTEST_CLUSTER_FIXTUREBUCKETS names the static fixturebuckets command, which up copies instead
+# of building it to provision the copy's NATS.
 # LOADTEST_CLUSTER_CHECKER names a static envoy-dispatch built from the tree the checker would be
 # built from (above), which up copies in place of build_at_commit and redeploy installs as the
 # checker of the commit it deploys. up refuses, before it creates anything, a variable that names
@@ -184,11 +186,13 @@
 # refused document (artifacts, doc_checkpoints, artifact_versions, doc_updates, doc_snapshots),
 # its issue's events since window_start (issue-events-in-window), and its doc_checkpoints,
 # artifact_versions, doc_updates and doc_snapshots in the template database the step was reset
-# from (start-<table>) go into <step>/stored-order-evidence/<artifact uuid>/ as gzipped CSVs,
-# with version-<n>.md for each mismatched version's stored markdown, through psql \copy to stdout
-# in the Postgres pod, within 600 s; stored-order.json evidence names them. A failed export is
-# reported, never a step failure, and the evidence is never uploaded. collect writes
-# <run>/STORED-ORDER.md.
+# from (start-<table>) go into <step>/stored-order-evidence/<artifact uuid>/ as gzipped CSVs.
+# artifact_version_forms.csv.gz and start-artifact_version_forms.csv.gz hold the same documents'
+# form rows where the respective database has artifact_version_forms. Each mismatched version's
+# version-<n>.md reads through Dispatch's accessor (artifact_version_text, or markdown on older
+# databases). Exports run through psql in the Postgres pod, CSVs through \copy to stdout, within
+# 600 s; stored-order.json evidence names them. A failed export is reported, never a step failure,
+# and the evidence is never uploaded. collect writes <run>/STORED-ORDER.md.
 #
 # Browser typing (step and replay --typing, INFRA-707's race of agent writes and browser typing):
 # INFRA-707's browsertype of --browsertype-commit, refused without it, types into the K
@@ -410,7 +414,7 @@ SESSION_LABEL=theorem.dev/omp-session
 LEGION_REPO=cybermonklabs/legion
 ENVOY_IMAGE_REPO=ghcr.io/cybermonklabs/legion/envoy
 # PostgreSQL 18 with pgvector and pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml).
-PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
+PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
 SOCAT_IMAGE=mirror.gcr.io/alpine/socat:1.8.0.3
 RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
 # Dispatch's identity token at the copy's listener (mint_identity): its audience, the listener's
@@ -1054,6 +1058,7 @@ set_run() {
   RUN_DIR=$CLUSTER_ROOT/$RUN
   STATE=$RUN_DIR/state.json
   LOADGEN=$RUN_DIR/loadgen
+  FIXTUREBUCKETS=$RUN_DIR/fixturebuckets
   STORED_ORDER_BIN=$RUN_DIR/envoy-dispatch
   BROWSERTYPE_BIN=$RUN_DIR/browsertype
 }
@@ -1403,8 +1408,8 @@ find_pod() {
 # running_pod PODS ROLE [NAME]: in PODS (kubectl get pods -o json), a running pod with that role
 # label (and that name), not being deleted; empty when none.
 running_pod() {
-  jq -r --arg label "$ROLE_LABEL" --arg role "$2" --arg name "${3:-}" '[.items[] | select(.metadata.deletionTimestamp == null
-    and .status.phase == "Running" and .metadata.labels[$label] == $role and ($name == "" or .metadata.name == $name))
+  jq -r --arg role_label "$ROLE_LABEL" --arg role "$2" --arg name "${3:-}" '[.items[] | select(.metadata.deletionTimestamp == null
+    and .status.phase == "Running" and .metadata.labels[$role_label] == $role and ($name == "" or .metadata.name == $name))
     | .metadata.name][0] // empty' <<<"$1"
 }
 
@@ -1855,6 +1860,26 @@ wait_dispatch_healthy() {
   done
 }
 
+# wait_notification_stream: a listener's rollout can complete while it is still starting.
+# Dispatch needs the stream itself, so wait for JetStream to answer before scaling Dispatch up.
+wait_notification_stream() {
+  local deadline=$((EPOCHSECONDS + 180)) given=${NATS_BOX_POD:-} NATS_BOX_POD
+  while :; do
+    # A caller's pod (a step's reset looks it up once) is read as it is. Otherwise the pod is found
+    # on each poll, outside the read's redirect, so a failed lookup dies naming why; only the
+    # read's own refusal, while the listener has not made the stream yet, is waited out.
+    NATS_BOX_POD=$given
+    if [ -z "$NATS_BOX_POD" ]; then
+      NATS_BOX_POD=$(find_pod nats-box) || die "kubectl could not list the nats-box pod"
+      [ -n "$NATS_BOX_POD" ] || die "no running nats-box pod in $NS"
+    fi
+    nats_box stream info ENVOY_NOTIFICATIONS --json >/dev/null 2>&1 && return 0
+    ((EPOCHSECONDS < deadline)) ||
+      die "JetStream did not report ENVOY_NOTIFICATIONS within 180 s; kubectl -n $NS logs deployment/listener says why"
+    sleep 3
+  done
+}
+
 # check_stream_replicas: ENVOY_NOTIFICATIONS must run on 3 replicas, else no step starts.
 check_stream_replicas() {
   local info n
@@ -1889,21 +1914,64 @@ kv_replicas_add() {
   obj=$(jq -c --arg b "$1" --arg n "$n" '. + {($b): ($n | tonumber? // .)}' <<<"$obj")
 }
 
+# nats_purge: ENVOY_NOTIFICATIONS, every KV bucket and the fixture's marker stream
+# (internal/bus/bustest's ENVOY_TEST_FIXTURE) removed, so the reset's nats_provision makes the
+# buckets again: fixturebuckets leaves a server that holds the marker as it is.
 nats_purge() {
-  local streams
+  local streams s
   streams=$(nats_box stream ls --names) || die "nats stream ls failed through nats-box"
-  if grep -qx ENVOY_NOTIFICATIONS <<<"$streams"; then
-    nats_box stream rm ENVOY_NOTIFICATIONS -f >/dev/null || die "nats stream rm ENVOY_NOTIFICATIONS failed"
-  fi
+  for s in ENVOY_NOTIFICATIONS ENVOY_TEST_FIXTURE; do
+    if grep -qx "$s" <<<"$streams"; then
+      nats_box stream rm "$s" -f >/dev/null || die "nats stream rm $s failed"
+    fi
+  done
   each_kv_bucket kv_delete
 }
 
 kv_delete() { nats_box kv del "$1" -f >/dev/null || die "nats kv del $1 failed"; }
 
-# start_copy: the listener first, so it creates ENVOY_NOTIFICATIONS on three replicas, then
-# Dispatch, until /healthz reports ok and nats; then the replica check.
+# nats_provision: the buckets a listener copies, made on the copy's NATS on three replicas, since
+# no listener creates one: before up's first start of the listener, and before each
+# reset's, after nats_purge deleted them. fixturebuckets provisions only a server on this
+# machine's loopback, so it reaches NATS through a kubectl port-forward of the nats Service on a
+# local port the kernel chose, which ends with it. The buckets are the copy's, so the lock is read
+# first, as for every write into the copy.
+nats_provision() {
+  local log=$RUN_DIR/logs/nats-provision.log pf port="" deadline rc=0
+  copy_is_ours "the copy's NATS" ||
+    die "refusing to create the KV buckets of the copy's NATS in $NS: the lock does not give this run that NATS (above)"
+  [ -x "$FIXTUREBUCKETS" ] || die "no fixturebuckets at $FIXTUREBUCKETS; cluster.sh up builds it"
+  # The log is made here, before the port-forward starts: the background shell opens it only when
+  # it runs, and the read of the port below, under errexit, stops this script on a missing file.
+  : >"$log"
+  timeout 300 kubectl -n "$NS" port-forward svc/nats :4222 >"$log" 2>&1 &
+  pf=$!
+  deadline=$((EPOCHSECONDS + 60))
+  while :; do
+    port=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9][0-9]*\) -> 4222$/\1/p' "$log")
+    port=${port%%$'\n'*}
+    [ -z "$port" ] || break
+    if ! kill -0 "$pf" 2>/dev/null || ((EPOCHSECONDS >= deadline)); then
+      kill "$pf" 2>/dev/null || true
+      wait "$pf" 2>/dev/null || true
+      die "kubectl port-forward of svc/nats in $NS forwarded no local port within 60 s: $(tr '\n' ' ' <"$log")"
+    fi
+    sleep 0.5
+  done
+  "$FIXTUREBUCKETS" -url "nats://127.0.0.1:$port" -replicas 3 >>"$log" 2>&1 || rc=$?
+  kill "$pf" 2>/dev/null || true
+  wait "$pf" 2>/dev/null || true
+  ((rc == 0)) || die "fixturebuckets could not create the KV buckets of the copy's NATS on 3 replicas: $(tail -n 3 "$log" | tr '\n' ' ')"
+  note "the copy's NATS holds the buckets a listener copies, on 3 replicas (fixturebuckets through a port-forward of svc/nats)"
+}
+
+# start_copy: the buckets a listener copies (nats_provision), then the listener, so it creates
+# ENVOY_NOTIFICATIONS on three replicas, then Dispatch, until /healthz reports ok and nats; then
+# the replica check.
 start_copy() {
+  nats_provision
   scale_to listener 1
+  wait_notification_stream
   scale_to dispatch 1
   wait_dispatch_healthy
   check_stream_replicas
@@ -2534,26 +2602,87 @@ stored_order_csv() {
   fi
 }
 
+# stored_order_probe LABEL SUBJECT DB SQL FILE LEFT: a true-or-false presence read through
+# stored_order_psql, bounded by LEFT seconds. Sets the caller's probe_answer on success; otherwise
+# appends the failure to the caller's errors under LABEL and returns 1. Removes FILE after reading.
+stored_order_probe() {
+  local label=$1 subject=$2 db=$3 sql=$4 file=$5 left=$6 answer rc=0
+  probe_answer=''
+  stored_order_psql "$left" "$file" "$db" "\\pset tuples_only on" "\\pset format unaligned" "$sql" || rc=$?
+  if ((rc != 0)); then
+    errors+=("$label: not exported: reading whether $subject exists failed: $(stored_order_failure "$file" "$rc")")
+    return 1
+  fi
+  answer=$(<"$file")
+  rm -f -- "$file"
+  case $answer in
+    true|false) probe_answer=$answer ;;
+    *)
+      answer=${answer//$'\n'/ }
+      errors+=("$label: not exported: reading whether $subject exists answered '$answer', not true or false")
+      return 1
+      ;;
+  esac
+}
+
+# stored_order_forms FILE DB: the artifact_version_forms rows of stored_order_export's id, through
+# stored_order_csv, only when DB has that table. Reads out and deadline and appends probe failures
+# to errors, naming FILE.gz; a table absent from DB needs no export and is no error.
+stored_order_forms() {
+  local name=$1.gz file=$out/.$1.presence db=$2 left probe_answer
+  left=$((deadline - EPOCHSECONDS))
+  if ((left <= 0)); then
+    errors+=("$name: not exported: the export's $STORED_ORDER_EVIDENCE_SECONDS s ran out")
+    return 0
+  fi
+  stored_order_probe "$name" artifact_version_forms "$db" \
+    "select (to_regclass('public.artifact_version_forms') is not null)::text" "$file" "$left" || return 0
+  if [ "$probe_answer" = true ]; then
+    stored_order_csv "$1" "$db" \
+      "select f.* from artifact_version_forms f join artifact_versions v on v.id = f.version_id where v.artifact_id = '$id' order by v.number"
+  fi
+}
+
 # stored_order_export ID OUT DEADLINE SINCE TEMPLATE VERSION...: one document's rows, each psql call
 # bounded by what is left of DEADLINE (epoch seconds), into OUT as gzipped CSVs (a header line,
 # then every row): from the copy's database dispatch, <table>.csv.gz for each table of
 # STORED_ORDER_TABLES and issue-events-in-window.csv.gz, the events of the document or of its
-# issue created since SINCE (the step's window_start), by seq; version-<n>.md, each mismatched
-# VERSION's stored markdown, byte for byte, when artifact_versions holds one; and from database
-# TEMPLATE, which the step was reset from and so holds the document as it was before the step,
-# start-<table>.csv.gz for each table of STORED_ORDER_START_TABLES (none without TEMPLATE). Prints
-# one JSON object: artifact, files (each exported CSV's row count, by file name), versions (the
+# issue created since SINCE (the step's window_start), by seq; version-<n>.md, the document text
+# of each mismatched VERSION, byte for byte, as Dispatch's accessor reads it from a whole or a
+# delta row, when the version is a document; and from database TEMPLATE, which the step was reset
+# from and so holds the document as it was before the step, start-<table>.csv.gz for each table
+# of STORED_ORDER_START_TABLES (none without TEMPLATE). artifact_version_forms.csv.gz and
+# start-artifact_version_forms.csv.gz hold the form rows of the same versions when the respective
+# database has artifact_version_forms; no start form probe or CSV without TEMPLATE. Prints one
+# JSON object: artifact, files (each exported CSV's row count, by file name), versions (the
 # version-<n>.md written) and, when a part failed, error (each failed part, with why).
 stored_order_export() {
-  local id=$1 out=$2 deadline=$3 since=$4 template=$5 spec table key order file left rc n files='{}' errors=() written=()
+  local id=$1 out=$2 deadline=$3 since=$4 template=$5 spec table key order file left rc n probe_answer what files='{}' errors=() written=()
+  local text=markdown
   shift 5
   mkdir -p -- "$out" || return 1
   for spec in "${STORED_ORDER_TABLES[@]}"; do
     IFS=: read -r table key order <<<"$spec"
     stored_order_csv "$table.csv" dispatch "select * from $table where $key = '$id'${order:+ order by $order}"
   done
+  stored_order_forms artifact_version_forms.csv dispatch
   stored_order_csv issue-events-in-window.csv dispatch \
     "select e.* from events e where (e.artifact_id = '$id' or e.issue_key = (select issue_key from artifacts where id = '$id')) and e.created_at >= '$since' order by e.seq"
+  left=$((deadline - EPOCHSECONDS))
+  if (($# > 0 && left > 0)); then
+    # A version's text is read through Dispatch's accessor, artifact_version_text, which answers
+    # null for a file version. A database an older build migrated has no such function, and every
+    # document version there is whole, so its text is its markdown.
+    file=$out/.text-accessor
+    what="version $1"
+    (($# == 1)) || what="versions $*"
+    if ! stored_order_probe "$what" artifact_version_text dispatch \
+      "select (to_regprocedure('public.artifact_version_text(uuid, integer)') is not null)::text" "$file" "$left"; then
+      set --
+    elif [ "$probe_answer" = true ]; then
+      text="artifact_version_text(artifact_id, number)"
+    fi
+  fi
   for n in "$@"; do
     file=$out/.version-$n.base64
     left=$((deadline - EPOCHSECONDS))
@@ -2562,16 +2691,17 @@ stored_order_export() {
       continue
     fi
     rc=0
-    # No row when the version holds no markdown; base64, so the markdown's bytes come back as stored.
+    # No row for a file version; base64, so the text's bytes come back as stored. OFFSET 0 prevents
+    # flattening the subquery, so the accessor runs once, not again for the null check.
     stored_order_psql "$left" "$file" dispatch "\\pset tuples_only on" "\\pset format unaligned" \
-      "select encode(convert_to(markdown, 'UTF8'), 'base64') from artifact_versions where artifact_id = '$id' and number = $n and markdown is not null" || rc=$?
+      "select t from (select encode(convert_to($text, 'UTF8'), 'base64') as t from artifact_versions where artifact_id = '$id' and number = $n offset 0) s where t is not null" || rc=$?
     if ((rc != 0)); then
       errors+=("version $n: $(stored_order_failure "$file" "$rc")")
     elif [ -s "$file" ]; then
       if base64 -d <"$file" >"$out/version-$n.md"; then
         written+=("$n")
       else
-        errors+=("version $n: its markdown did not decode from base64")
+        errors+=("version $n: its text did not decode from base64")
         rm -f -- "$out/version-$n.md"
       fi
     fi
@@ -2585,6 +2715,9 @@ stored_order_export() {
     fi
     stored_order_csv "start-$table.csv" "$template" "select * from $table where $key = '$id'${order:+ order by $order}"
   done
+  if [ -n "$template" ]; then
+    stored_order_forms start-artifact_version_forms.csv "$template"
+  fi
   jq -nc --arg a "$id" --argjson f "$files" \
     --argjson e "$(printf '%s\n' "${errors[@]}" | jq -Rsc 'split("\n") | map(select(. != ""))')" \
     '{artifact: $a, files: $f, versions: ($ARGS.positional | map(tonumber))} + (if $e == [] then {} else {error: $e} end)' \
@@ -4144,11 +4277,14 @@ replay_prepare_run() {
   replay_prepare_move_ids
   s_restore=$(elapsed_since "$t0")
 
-  # The listener first (it creates ENVOY_NOTIFICATIONS on three replicas), then Dispatch at the
-  # run's commit, which migrates the seed forward before it serves /healthz.
+  # The buckets a listener copies made again on the purged NATS (nats_provision), the listener
+  # first (it creates ENVOY_NOTIFICATIONS on three replicas), then Dispatch at the run's commit,
+  # which migrates the seed forward before it serves /healthz.
   t0=$EPOCHREALTIME
   nats_purge
+  nats_provision
   scale_to listener 1
+  wait_notification_stream
   note "starting Dispatch at $(state .dispatch_commit) on the seed (migration $before); it migrates it forward"
   replay_prepare_start_dispatch 1800
   wait_dispatch_healthy 1800
@@ -4305,9 +4441,28 @@ run_replay_logged() { go_on "replay $1" run_replay "$@"; }
 # ---- collect --------------------------------------------------------------------------------------
 
 # zstd_compress: stdin to stdout as zstd (level 19), through the zstandard wheel at a pinned
-# version; the worker image carries no zstd command.
+# version; the worker image carries no zstd command. A fetch of its own keeps uv from reading the
+# stream, so one that fails leaves it unread, and what it prints goes to stderr, since standard
+# output is the archive. uv bounds only each request it sends (four tries of its 30 s timeout: about
+# 125 s against an index that accepts and never answers), so the fetch is bounded at
+# ZSTD_FETCH_SECONDS in all: a fetch into an empty cache takes about 2 s, and the bound leaves room
+# for a slow index and for one of uv's own retries.
+ZSTD_WHEEL=zstandard==0.23.0
+ZSTD_FETCH_SECONDS=60
 zstd_compress() {
-  uv run -q --with zstandard==0.23.0 --no-project python3 -c \
+  local rc=0 why
+  timeout "$ZSTD_FETCH_SECONDS" uv run -q --with "$ZSTD_WHEEL" --no-project python3 -c 'import zstandard' </dev/null >&2 || rc=$?
+  if ((rc != 0)); then
+    case $rc in
+      124) why="it did not end within $ZSTD_FETCH_SECONDS s" ;;
+      125) why="timeout failed (exit 125, its words above)" ;;
+      126 | 127) why="uv could not be run (exit $rc, the words above say why)" ;;
+      *) why="uv exited $rc (its words above)" ;;
+    esac
+    note "fetching $ZSTD_WHEEL into uv's cache failed: $why"
+    return 1
+  fi
+  uv run -q --offline --with "$ZSTD_WHEEL" --no-project python3 -c \
     'import sys, zstandard; zstandard.ZstdCompressor(level=19, threads=-1).copy_stream(sys.stdin.buffer, sys.stdout.buffer)'
 }
 
@@ -4540,6 +4695,7 @@ up_run() {
   stored_order_args "$commit" "$so_source" "$so_checker"
   prebuilt_valid LOADTEST_CLUSTER_LOADGEN up
   prebuilt_valid LOADTEST_CLUSTER_CHECKER up
+  prebuilt_valid LOADTEST_CLUSTER_FIXTUREBUCKETS up
   if [ -n "$bt_commit" ]; then
     valid commit "$bt_commit" || die "up: --browsertype-commit '$bt_commit' is not a full 40-hex commit sha"
     commit_source browsertype-commit "$bt_commit" packages/envoy/loadtest/browsertype \
@@ -4628,6 +4784,14 @@ up_run() {
   chmod 600 "$STATE"
   start_daemon heartbeat
 
+  if [ -n "${LOADTEST_CLUSTER_FIXTUREBUCKETS:-}" ]; then
+    install -m 755 -- "$LOADTEST_CLUSTER_FIXTUREBUCKETS" "$FIXTUREBUCKETS" ||
+      die "up: copying the prebuilt fixturebuckets $LOADTEST_CLUSTER_FIXTUREBUCKETS (LOADTEST_CLUSTER_FIXTUREBUCKETS) failed"
+  else
+    note "building fixturebuckets (static) into $FIXTUREBUCKETS"
+    (cd -- "$ENVOY_DIR" && CGO_ENABLED=0 go build -o "$FIXTUREBUCKETS" ./internal/testnats/cmd/fixturebuckets) ||
+      die "go build of fixturebuckets failed"
+  fi
   mint_identity
   if [ -n "$bt_commit" ]; then
     # shellcheck disable=SC2016 # $c and $s are jq's variables

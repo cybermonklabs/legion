@@ -1,32 +1,47 @@
 #!/usr/bin/env bash
 # Tests for `check-daemon-api-contract.sh`: each of the six refusals of its header, with a change
 # the rule passes beside each one it refuses; the two bases CI reads, a merge group's (main's commit
-# under the group, which lint's base step hands the check as DAEMON_API_CONTRACT_BASE; a merge
-# group's run without it is refused, and the payload's base_sha, the head of the group ahead, is
-# never read) and a pull request's (the merge ref's first parent, fetched without blobs into a
-# checkout one commit deep, as CI's is); a base, a head or an event the check cannot read; and the
-# no-base fact of a run outside CI, CI_COMPARISON_KIND=none, under which the comparisons with a
-# base refuse nothing and the rules that read HEAD still refuse.
+# under the group, which ci.yaml's targets job finds and with-legion-base.sh hands the check as
+# DAEMON_API_CONTRACT_BASE; a merge group's run without it is refused, and the payload's base_sha,
+# the head of the group ahead, is never read) and a pull request's (the merge ref's first parent,
+# which the checkout holds); a base, a head or an event the check cannot read; and the no-base
+# fact of a run outside CI, CI_COMPARISON_KIND=none, under which the comparisons with a base
+# refuse nothing and the rules that read HEAD still refuse.
 #
 # Each case builds a miniature repository under a temporary directory: a base commit holding two
 # numbered entries, one entry with its fixture, the frozen records, the state goldens, two
 # manifests and a fragment, then a head commit with the case's change. The real script is linked
 # into it, untracked, so the script under test is the file CI runs and the test needs no network.
-# Most cases name the base with DAEMON_API_CONTRACT_BASE; the CI cases clone the miniature over
-# file:// one commit deep, as actions/checkout does, and let the check fetch the base itself.
+# Most cases name the base with DAEMON_API_CONTRACT_BASE; the CI cases run the check in the
+# checkout a job of ci.yaml runs it in: a clone of the miniature one commit deep, as
+# actions/checkout leaves it, with the real .github/scripts/fetch-main-history.sh run in it, as
+# the job's history step does. That checkout holds HEAD's whole history and no file of a commit
+# below HEAD, so one case proves the check reads the base's version.go there, which git fetches
+# from the miniature as the rule reads it, and one gives it a checkout the history step never ran
+# in, whose base is refused by name.
 #
 # The numbers here are the fixtures' own (L is 2): no contract number of this repository is
 # written into this file.
 #
 # Run from anywhere: .github/scripts/check-daemon-api-contract.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_daemon_api_contract_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 check_script="$script_dir/check-daemon-api-contract.sh"
+history_script="$script_dir/fetch-main-history.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# The stand-ins the history step runs beside git: its own pkill and pgrep, after a fetch that does
+# not complete, would kill every git process of the machine the harness runs on, as
+# fetch-main-history.test.sh says, so each finds no process instead.
+history_stubs="$work/history-stubs"
+mkdir -p "$history_stubs"
+for tool in pkill pgrep; do
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$history_stubs/$tool"
+  chmod +x "$history_stubs/$tool"
+done
 
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
@@ -36,11 +51,6 @@ export GIT_AUTHOR_NAME=contract-test GIT_AUTHOR_EMAIL=contract-test@example.inva
 export GIT_COMMITTER_NAME=contract-test GIT_COMMITTER_EMAIL=contract-test@example.invalid
 # The cases with no base set the no-base fact themselves.
 unset CI_COMPARISON_KIND
-
-# colon is the colon of a path:line that the check under test prints. It is built at run
-# time so that this file's text holds no path followed by a colon and a line number, which
-# ci_citations.py refuses wherever it stands under .github.
-colon=':'
 
 api=packages/daemon/internal/api
 fixtures=packages/contracts/fixtures/daemon-api
@@ -151,7 +161,7 @@ commit "$root"
 run_check "$root"
 refused "a numbered entry added"
 check "names the file, the line and the header" \
-  "$(contains "$out" "^::error file=packages/daemon/internal/api/version.go::packages/daemon/internal/api/version.go${colon}10: \`// 3:\` is a numbered entry that the base, DAEMON_API_CONTRACT_BASE (base), does not hold")"
+  "$(contains "$out" "^::error file=packages/daemon/internal/api/version.go::packages/daemon/internal/api/version.go:10: \`// 3:\` is a numbered entry that the base, DAEMON_API_CONTRACT_BASE (base), does not hold")"
 check "says what to do instead" \
   "$(contains "$out" 'a contract change after them is an entry: .scripts/daemon-contract-entry.sh <slug>. writes its file')"
 check "names L" "$(contains "$out" 'The numbered entries end at L = 2')"
@@ -161,7 +171,7 @@ version_go | sed 's|^// 2: |// 3: |' > "$root/$api/version.go"
 commit "$root"
 run_check "$root"
 refused "a numbered entry renumbered"
-check "names the new number" "$(contains "$out" "version.go${colon}7: \`// 3:\` is a numbered entry that the base")"
+check "names the new number" "$(contains "$out" "version.go:7: \`// 3:\` is a numbered entry that the base")"
 # shellcheck disable=SC2016 # the backticks are the refusal's own text, not a substitution
 check "names the number that went" \
   "$(contains "$out" 'the numbered entry `// 2:` (line 7 on the base, DAEMON_API_CONTRACT_BASE (base)) is gone from this file')"
@@ -171,7 +181,7 @@ put "$root" "$api/version.go" "$(version_go '' $'//\n// 2: a second entry at the
 commit "$root"
 run_check "$root"
 refused "a second entry at a number the base holds"
-check "names the second header" "$(contains "$out" "version.go${colon}10: \`// 2:\` is a numbered entry that the base")"
+check "names the second header" "$(contains "$out" "version.go:10: \`// 2:\` is a numbered entry that the base")"
 
 root=$(repository entry-reordered)
 {
@@ -509,22 +519,37 @@ out=$(env -u DAEMON_API_CONTRACT_BASE -u GITHUB_EVENT_NAME "$root/.github/script
 status=$?
 set -e
 check "exits 1" "$(is "$status" 1)"
-check "says what it runs on" "$(contains "$out" "this check runs on a pull request, whose base it reads from the merge ref, or with DAEMON_API_CONTRACT_BASE=<rev>, which the lint job's step \"Find main's commit under this merge group\" hands a merge group, and GITHUB_EVENT_NAME is unset")"
+check "says what it runs on" "$(contains "$out" "this check runs on a pull request, whose base it reads from the merge ref, or with DAEMON_API_CONTRACT_BASE=<rev>, which with-legion-base.sh hands a merge group from the base ci.yaml's targets job finds, and GITHUB_EVENT_NAME is unset")"
 
-# checkout <root> <commit> <name>: what actions/checkout makes of <commit> of the miniature, one
-# commit deep, with the real script linked in. The miniature serves a fetch without blobs and of
-# any commit, as GitHub does. Echoes the checkout's root.
-checkout() {
-  local into="$work/$3"
+# shallow_checkout <root> <commit> <name>: what actions/checkout leaves of <commit> of the
+# miniature, one commit deep, with the real script linked in. The run's ref is a branch of the
+# miniature at that commit, and the miniature serves a filtered fetch and any commit reachable
+# from a ref by its sha, as GitHub does. Echoes the checkout's root.
+shallow_checkout() {
+  local into="$work/$3" branch="checkout/$3"
   git -C "$1" config uploadpack.allowFilter true
-  git -C "$1" config uploadpack.allowAnySHA1InWant true
-  git -c init.defaultBranch=main init -q "$into"
-  git -C "$into" remote add origin "file://$1"
-  git -C "$into" fetch -q --no-tags --depth=1 origin "$2"
-  git -C "$into" checkout -q --detach FETCH_HEAD
+  git -C "$1" config uploadpack.allowReachableSHA1InWant true
+  git -C "$1" branch -f "$branch" "$2"
+  git clone -q --depth=1 --no-tags --single-branch --branch "$branch" "file://$1" "$into"
   mkdir -p "$into/.github/scripts"
   ln -s "$check_script" "$into/.github/scripts/check-daemon-api-contract.sh"
   echo "$into"
+}
+
+# checkout <root> <commit> <name>: that same checkout with the real history step run in it, as
+# every job of ci.yaml that reads history runs it after actions/checkout. It leaves a partial
+# clone holding HEAD's whole history, the base among it, and no file of a commit below HEAD.
+checkout() {
+  local into
+  into=$(shallow_checkout "$@")
+  (cd "$into" && PATH="$history_stubs:$PATH" "$history_script") > /dev/null
+  echo "$into"
+}
+
+# held <checkout> <object>: held or absent, the checkout's own answer; lazy fetching is off, so
+# the look does not fetch the object it asks about.
+held() {
+  if GIT_NO_LAZY_FETCH=1 git -C "$1" cat-file -e "$2" 2> /dev/null; then echo held; else echo absent; fi
 }
 
 # run_event <checkout> <event name>: runs the real script in the checkout as CI runs it, with the
@@ -540,8 +565,9 @@ run_event() {
 # The queue builds the second group on the head of the first, which the second group's payload
 # names as its base_sha. Compared with it, the second group holds its own entry alone, a fragment,
 # and passes; the queue may then land the first entry's numbered entry on the second group's pass.
-# So a merge group's base is main's commit under the group, which lint's base step finds and hands
-# the check as DAEMON_API_CONTRACT_BASE, and the check never reads the payload's base_sha.
+# So a merge group's base is main's commit under the group, which ci.yaml's targets job finds and
+# with-legion-base.sh hands the check as DAEMON_API_CONTRACT_BASE, and the check never reads the
+# payload's base_sha.
 root=$(repository group-behind)
 base=$(git -C "$root" rev-parse base)
 git -C "$root" checkout -q -b gh-readonly-queue/main/pr-1-base
@@ -555,8 +581,8 @@ printf '{"merge_group":{"base_sha":"%s"}}\n' "$ahead" > "$root.json"
 echo "case: a merge group whose run names no DAEMON_API_CONTRACT_BASE is refused, its payload's base_sha, the head of the group ahead, unread"
 run_event "$root" merge_group
 check "exits 1" "$(is "$status" 1)"
-check "names lint's base step" \
-  "$(contains "$out" "this merge_group run names no DAEMON_API_CONTRACT_BASE: a merge group's base is main's commit under the group, which the lint job's step \"Find main's commit under this merge group\" finds")"
+check "names where the base comes from" \
+  "$(contains "$out" "this merge_group run names no DAEMON_API_CONTRACT_BASE: a merge group's base is main's commit under the group, which ci.yaml's targets job finds and with-legion-base.sh hands this check")"
 check "it does not compare with the head of the group ahead" "$(is "$(contains "$out" "($ahead)")" false)"
 check "no traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 
@@ -568,7 +594,7 @@ status=$?
 set -e
 refused "the second group, which lands the first entry's numbered entry too"
 check "it names the numbered entry against main's commit" \
-  "$(contains "$out" "version.go${colon}10: \`// 3:\` is a numbered entry that the base, DAEMON_API_CONTRACT_BASE ($base), does not hold")"
+  "$(contains "$out" "version.go:10: \`// 3:\` is a numbered entry that the base, DAEMON_API_CONTRACT_BASE ($base), does not hold")"
 
 echo "case: a pull request's merge ref, the base branch moved on since GitHub built it"
 root=$(repository pull)
@@ -601,6 +627,37 @@ run_event "$into" pull_request
 check "a checkout that is no merge ref: exits 1" "$(is "$status" 1)"
 check "a checkout that is no merge ref: says so" \
   "$(contains "$out" "HEAD names 1 parent(s), so this checkout is not the merge ref GitHub builds a pull request's run on")"
+
+echo "case: a pull request whose change edits version.go reads the base's file, which the checkout holds no copy of"
+root=$(repository pull-version)
+base=$(git -C "$root" rev-parse base)
+base_version=$(git -C "$root" rev-parse "base:$api/version.go")
+git -C "$root" checkout -q -b topic-version
+put "$root" "$api/version.go" "$(version_go '' $'//\n// 3: a numbered entry added after L.')"
+put "$root" packages/daemon/.changes/unreleased/topic-version.yaml $'kind: Fixed\nbody: A fix that names no number.'
+commit "$root" "the pull request's change, which adds a numbered entry"
+git -C "$root" checkout -q main
+git -C "$root" merge -q --no-ff --no-edit topic-version
+merge_version=$(git -C "$root" rev-parse HEAD)
+into=$(checkout "$root" "$merge_version" pull-version-checkout)
+printf '{"pull_request":{"number":1,"base":{"ref":"main"}}}\n' > "$into.json"
+check "the checkout holds the base commit" "$(is "$(held "$into" "$base^{commit}")" held)"
+check "and no copy of the base's version.go" "$(is "$(held "$into" "$base_version")" absent)"
+run_event "$into" pull_request
+refused "a numbered entry added on a pull request"
+check "it names the entry against the base it read" \
+  "$(contains "$out" "version.go:10: \`// 3:\` is a numbered entry that the base, the commit GitHub built this pull request's merge ref on ($base), does not hold")"
+check "git fetched the base's version.go as the rule read it" "$(is "$(held "$into" "$base_version")" held)"
+
+echo "case: a pull request's checkout that the history step did not run in holds no base, and is refused by name"
+into=$(shallow_checkout "$root" "$merge_version" pull-no-history)
+printf '{"pull_request":{"number":1,"base":{"ref":"main"}}}\n' > "$into.json"
+check "the checkout holds no base commit" "$(is "$(held "$into" "$base^{commit}")" absent)"
+run_event "$into" pull_request
+check "exits 1" "$(is "$status" 1)"
+check "names the base and the step that fetches the history" \
+  "$(contains "$out" "could not read the base, the commit GitHub built this pull request's merge ref on ($base): this checkout holds no such commit, so the step that fetches the history, .github/scripts/fetch-main-history.sh, did not run in it")"
+check "no traceback" "$(is "$(contains "$out" 'Traceback')" false)"
 
 echo "case: no base, a change its base would refuse passes at HEAD, naming the missing base"
 root=$(repository no-base-compared)
@@ -646,15 +703,14 @@ check "exits 1" "$(is "$status" 1)"
 check "names released-contracts.json" \
   "$(contains "$out" "^::error file=$fixtures/released-contracts.json::could not read L at HEAD")"
 
-echo "case: no base in a pull request's merge checkout one commit deep reads no merge ref and fetches nothing"
+echo "case: no base in a pull request's checkout reads no merge ref and asks origin for nothing"
 into=$(checkout "$work/pull" "$merge" no-base-checkout)
 git -C "$into" remote set-url origin "file://$work/gone"
 printf '{"pull_request":{"number":1,"base":{"ref":"main"}}}\n' > "$into.json"
 CI_COMPARISON_KIND=none run_event "$into" pull_request
 check "exits 0 with origin gone" "$(is "$status" 0)"
 check "names no merge ref" "$(is "$(contains "$out" 'merge ref')" false)"
-check "the merge ref's first parent is still absent" \
-  "$(is "$(git -C "$into" cat-file -e "$base^{commit}" 2>/dev/null && echo held || echo absent)" absent)"
+check "it read nothing origin alone holds" "$(is "$(contains "$out" 'could not read')" false)"
 
 echo "case: the no-base fact beside a base, and CI_COMPARISON_KIND of another value, are refused"
 root=$(repository no-base-refusals)

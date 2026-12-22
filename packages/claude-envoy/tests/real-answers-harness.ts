@@ -25,11 +25,7 @@ import { connect, headers, StringCodec } from "nats"
 import { replayStateFile } from "../src/replay-state"
 import { roleStateFile } from "../src/session-identity"
 import { sessionTitleFile } from "../src/session-state"
-import {
-  queuedTakesDirectory,
-  takenMarkerName,
-  takenMessagesDirectory,
-} from "../src/taken-messages"
+import { QUEUED_SUFFIX, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
 
 export type Cleanup = (() => Promise<void>)[]
@@ -514,8 +510,8 @@ export function referenceNats(skip: boolean): () => string {
   return () => server.url
 }
 
-/** Frames exist before resume but none reaches real NATS until release(). `url` is the server
- *  the session's plugin connects to (`referenceNats`). */
+/** Relays frames to the session's subject on `url`, the server the session's plugin connects to
+ *  (`referenceNats`): a held frame reaches NATS only at its `release()`, a `send` at once. */
 export async function heldRelay(session: string, cleanup: Cleanup, url: string) {
   const connection = await connect({ servers: url })
   cleanup.push(() => connection.close())
@@ -545,6 +541,29 @@ export async function heldRelay(session: string, cleanup: Cleanup, url: string) 
           })
         },
       }
+    },
+    /** An Envoy message another session sent this one (`envoy_send`), relayed at once. */
+    async send(body: string) {
+      const id = randomUUID()
+      released.push(id)
+      await sendRelayFrame({
+        connection,
+        newHeaders: headers,
+        sessionID: session,
+        subject: `notifications.agent.${session}`,
+        payload: codec.encode(
+          JSON.stringify({
+            dedupe_key: `agent-${id}`,
+            event_id: `agent-${id}`,
+            issued_at: Date.now(),
+            payload_summary: body,
+            source: "agent",
+            source_session: "real-reference-peer",
+            topic: `notifications.agent.${session}`,
+          }),
+        ),
+        seq: ++seq,
+      })
     },
   }
 }
@@ -582,7 +601,7 @@ export async function sessionStatePaths(
   const pending = [
     userTurnStateFile(stateDirectory, sessionId),
     takenMessagesDirectory(stateDirectory, sessionId),
-    queuedTakesDirectory(stateDirectory, sessionId),
+    join(stateDirectory, "turns", `${encodeURIComponent(sessionId)}${QUEUED_SUFFIX}`),
     replayStateFile(stateDirectory, sessionId),
     roleStateFile(stateDirectory, sessionId),
     sessionTitleFile(stateDirectory, sessionId),
@@ -732,7 +751,9 @@ export async function exerciseRealTakeRetention(options: {
   await sweep("real cleanup after 32 untouched days", turns)
   expect(await pathPresent(turns), "production cleanup removes the turns snapshot").toBe(false)
   expect(await pathPresent(markers), "production cleanup removes the take directory").toBe(false)
-  expect(await pathPresent(queuedTakesDirectory(pluginData, session))).toBe(false)
+  expect(
+    await pathPresent(join(pluginData, "turns", `${encodeURIComponent(session)}${QUEUED_SUFFIX}`)),
+  ).toBe(false)
   // Dispatch caches are intentionally not cleanup's: a new response at the old cut must be
   // filtered by the now-absent take, not inferred from a cached rendering or a native row.
   const after = await read("Fresh old-cut list after untouched-session cleanup.")

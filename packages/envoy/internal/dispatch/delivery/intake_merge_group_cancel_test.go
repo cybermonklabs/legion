@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -111,7 +112,7 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 		logs := captureIntakeLogs(t)
 		natsClient := intakeTestClient(t)
 		intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(),
-			loadedSettingsCache(t, ctx, pool), unrenamed())
+			loadedSettingsCache(t, ctx, pool), NewAttributor())
 		intake.cancels = cancelTestEntries
 		startIntake(t, intake)
 		awaitBoundDurable(t, natsClient)
@@ -182,7 +183,7 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 	t.Run("a repeated delivery adds no event and opens only a failed one again", func(t *testing.T) {
 		t.Parallel()
 		pool, ctx := deliveryTestPool(t)
-		in := &Intake{pool: pool, attributor: unrenamed(), cancels: cancelTestEntries, heldDurable: heldDurable{tuning: tuningFor(t)}}
+		in := &Intake{pool: pool, attributor: NewAttributor(), cancels: cancelTestEntries, heldDurable: heldDurable{tuning: tuningFor(t)}}
 		fields := mergeGroupFields("acme/widgets", "checks_requested", "h1")
 		deliver := func(step string) cancelEventRow {
 			t.Helper()
@@ -250,7 +251,7 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 			}
 		}
 
-		in := &Intake{pool: pool, attributor: unrenamed(), windowRepos: []string{"acme/window"}, cancels: cancelTestEntries,
+		in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{"acme/window"}, cancels: cancelTestEntries,
 			heldDurable: heldDurable{tuning: tuningFor(t)}}
 		if _, err := in.route(ctx, nil, mergeGroupEnvelope(t, "guid-window", mergeGroupFields("acme/window", "checks_requested", "hw"))); err != nil {
 			t.Fatalf("route the window's merge group: %v", err)
@@ -282,7 +283,7 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 		}
 		natsClient := intakeTestClient(t)
 		intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(),
-			loadedSettingsCache(t, ctx, pool), unrenamed())
+			loadedSettingsCache(t, ctx, pool), NewAttributor())
 		intake.cancels = cancelTestEntries
 		startIntake(t, intake)
 		awaitBoundDurable(t, natsClient)
@@ -328,4 +329,105 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 			t.Fatalf("the cancel's events once the envelope was acknowledged = %+v, want its one event", rows)
 		}
 	})
+}
+
+// cancelRunFields is a workflow run payload of repo as the listener writes it (contracts'
+// githubPayload, `case "workflow_run"`): run of the workflow at path, attempt 1, on branch, at
+// status, updated at updated.
+func cancelRunFields(repo, path, branch, event, status string, run int, updated time.Time) map[string]string {
+	action := map[string]string{"queued": "requested", "requested": "requested", "in_progress": "in_progress", "completed": "completed"}[status]
+	return map[string]string{
+		"kind": "workflow", "action": action, "repo": repo, "workflow": "CI", "path": path, "branch": branch, "head_branch": branch,
+		"status": status, "event": event, "run_id": fmt.Sprint(run), "run_attempt": "1", "head_sha": fmt.Sprintf("%040x", run),
+		"updated_at": updated.UTC().Format(time.RFC3339),
+	}
+}
+
+// workflowEnvelope is the envelope the listener publishes of a workflow_run webhook whose delivery
+// GUID is guid, on the topic of the run's workflow file and action.
+func workflowEnvelope(t *testing.T, guid string, fields map[string]string) *contracts.Envelope {
+	t.Helper()
+	envelope := mergeGroupEnvelope(t, guid, fields)
+	owner, name, _ := strings.Cut(strings.ToLower(fields["repo"]), "/")
+	file := strings.ReplaceAll(fields["path"][strings.LastIndex(fields["path"], "/")+1:], ".", "_")
+	envelope.Topic = contracts.GithubSubject(owner, name, "workflow."+file+"."+fields["action"])
+	envelope.PayloadSummary = "workflow " + fields["action"]
+	return envelope
+}
+
+// cancelRuns reads every row of merge_group_cancel_runs as "<repo> <workflow> <attempt> <event>
+// <head_branch> <head_sha> <status> <updated_at>", by run, and the earliest and latest time a row
+// was received.
+func cancelRuns(t *testing.T, ctx context.Context, pool *store.Pool) (map[int64]string, time.Time, time.Time) {
+	t.Helper()
+	rows, err := pool.Query(ctx, `select run_id, repo, workflow, run_attempt, event, head_branch, head_sha, status, updated_at, received_at
+		from merge_group_cancel_runs`)
+	if err != nil {
+		t.Fatalf("read the merge group cancel's runs: %v", err)
+	}
+	defer rows.Close()
+	runs := map[int64]string{}
+	var earliest, latest time.Time
+	for rows.Next() {
+		var (
+			id, attempt                                 int64
+			repo, workflow, event, branch, head, status string
+			updated, received                           time.Time
+		)
+		if err := rows.Scan(&id, &repo, &workflow, &attempt, &event, &branch, &head, &status, &updated, &received); err != nil {
+			t.Fatalf("read the merge group cancel's runs: %v", err)
+		}
+		runs[id] = fmt.Sprintf("%s %s %d %s %s %s %s %s", repo, workflow, attempt, event, branch, head, status, updated.UTC().Format(time.RFC3339))
+		if earliest.IsZero() || received.Before(earliest) {
+			earliest = received
+		}
+		if received.After(latest) {
+			latest = received
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the merge group cancel's runs: %v", err)
+	}
+	return runs, earliest, latest
+}
+
+// The merge-group cancel's intake records each workflow_run envelope of a workflow its entries name
+// on a merge queue branch as its run's row (cancel.RecordRun), under the entry's repository and
+// workflow, the newest state of each run winning, and makes no GitHub request; it records no run of
+// another workflow, of another branch or of another repository.
+func TestMergeGroupCancelIntakeRecordsTheRunsOfItsWorkflows(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	in := &Intake{pool: pool, github: noGitHubRequests(t), attributor: NewAttributor(), cancels: cancelTestEntries,
+		heldDurable: heldDurable{tuning: tuningFor(t)}}
+	queue := "gh-readonly-queue/main/pr-7-" + strings.Repeat("ab", 20)
+	t1, t2 := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC), time.Date(2026, 12, 16, 9, 0, 30, 0, time.UTC)
+	envelopes := map[string]map[string]string{
+		// The payload names the repository in GitHub's spelling; the entry's is recorded.
+		"guid-requested":   cancelRunFields("Acme/Widgets", ".github/workflows/ci.yaml", queue, "merge_group", "requested", 501, t1),
+		"guid-in-progress": cancelRunFields("acme/widgets", ".github/workflows/ci.yaml", queue, "merge_group", "in_progress", 501, t2),
+		"guid-dispatch":    cancelRunFields("acme/widgets", ".github/workflows/ci.yaml", queue, "workflow_dispatch", "queued", 502, t1),
+		"guid-other-file":  cancelRunFields("acme/widgets", ".github/workflows/ci-results.yaml", queue, "merge_group", "requested", 503, t1),
+		"guid-main":        cancelRunFields("acme/widgets", ".github/workflows/ci.yaml", "main", "push", "requested", 504, t1),
+		"guid-other-repo":  cancelRunFields("acme/gadgets", ".github/workflows/ci.yaml", queue, "merge_group", "requested", 505, t1),
+	}
+	before := time.Now()
+	for _, guid := range []string{"guid-requested", "guid-in-progress", "guid-dispatch", "guid-other-file", "guid-main", "guid-other-repo"} {
+		if handled, err := in.route(ctx, nil, workflowEnvelope(t, guid, envelopes[guid])); handled || err != nil {
+			t.Fatalf("route %s = %t, %v; want not handled and no error", guid, handled, err)
+		}
+	}
+	after := time.Now()
+
+	runs, earliest, latest := cancelRuns(t, ctx, pool)
+	want := map[int64]string{
+		501: "acme/widgets ci.yaml 1 merge_group " + queue + " " + fmt.Sprintf("%040x", 501) + " in_progress " + t2.Format(time.RFC3339),
+		502: "acme/widgets ci.yaml 1 workflow_dispatch " + queue + " " + fmt.Sprintf("%040x", 502) + " queued " + t1.Format(time.RFC3339),
+	}
+	if !maps.Equal(runs, want) {
+		t.Fatalf("the cancel's runs = %v, want %v", runs, want)
+	}
+	if earliest.Before(before) || latest.After(after) {
+		t.Fatalf("the runs were received from %s to %s, want between %s and %s", earliest, latest, before, after)
+	}
 }

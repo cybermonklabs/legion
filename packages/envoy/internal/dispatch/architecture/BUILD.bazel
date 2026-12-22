@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The row whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
+# The row whose bound is on time, which runs alone (exclusive-if-local) so nothing else loads its machine.
 # keep
 ALONE = ["TestSyncDeadlineIsRecordedOnTheRow"]
 
@@ -15,7 +15,9 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/architecture",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/githubrate",
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
@@ -27,6 +29,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttrees",
+        "//packages/envoy/poolguard",
         "@com_github_jackc_pgx_v5//:pgx",
         "@org_golang_x_sync//singleflight",
     ],
@@ -40,7 +43,6 @@ go_test(
         "importer_refusers_test.go",
         "importer_supersede_test.go",
         "importer_test.go",
-        "parallel_rule_test.go",
         "push_test.go",
         "ticker_lease_test.go",
         "ticker_test.go",
@@ -54,11 +56,11 @@ go_test(
         "//packages/envoy/scripts:fixtures/github/push.json",  # keep
     ],
     embed = [":architecture"],
-    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = ["external"],  # keep
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/architecture/notes",
@@ -71,7 +73,6 @@ go_test(
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
-        "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/texttrees",
@@ -79,7 +80,8 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
+        "//packages/envoy/testnatsstream",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -93,11 +95,10 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
-    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused. These
-    # tags replace the ones it would take from architecture_test, so they name external again.
+    deadline = 600,
+    # Its own tags, cpu:16 and exclusive-if-local alone; it starts the Postgres server architecture_test's services name.
     tags = [
-        "exclusive",
-        "external",
+        "cpu:16",
+        "exclusive-if-local",
     ],
 )

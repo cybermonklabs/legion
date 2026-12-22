@@ -8,7 +8,8 @@
 #   vm.sh up --config FILE [--run ID] [--loadgen PATH]
 #       Starts every container of the deployment by image digest, each on the machine the
 #       deployment file puts it on, with the CPU and memory limits of the specification below
-#       and nothing silently defaulted, installs loadgen and the stub embedder on the load
+#       and nothing silently defaulted, gives NATS the buckets a listener copies before any
+#       listener starts (nats_provision), installs loadgen and the stub embedder on the load
 #       machine, makes the database cloudsql.database names when the instance does not hold it
 #       yet, and waits until Dispatch answers /healthz. With no --run it makes the run
 #       directory and names the run in <root>/current; with --run it starts the
@@ -165,8 +166,7 @@
 # listener in dispatch://INFRA-1051's later version) and will change again. The file is one JSON
 # object, and vm/deployment.example.json beside this script is one: every key read below, each
 # optional one at the default named below, with placeholder machines, addresses and credentials
-# throughout. Copy that file and edit it; vm.test.sh holds it to this script, so a key added here
-# and not to it fails that test.
+# throughout. Copy that file and edit it.
 #
 # cloudsql.expect is read as it is written: each key is a path into the Cloud SQL Admin API's
 # answer and each value what that path must read, so a change of production's instance is a
@@ -253,9 +253,6 @@
 # cgroup.jsonl, steps/, curves/ and logs/. up names the run in <root>/current, and every
 # later subcommand takes that run unless --run names another.
 #
-# LOADTEST_VM_TUNNEL_SECONDS (default 60; a whole number of seconds above 0, written as at most 18
-# digits with no leading zero) bounds the profiling tunnel: a seam for vm.test.sh alone.
-#
 # A step whose machine is stopped is discarded, never recorded: each machine stops itself 72
 # hours after it starts (R11), and a machine that is gone is not a Dispatch failure. step reads
 # every machine's Compute API status before the reset and again after the load; any one of them
@@ -299,9 +296,8 @@ RUN_SLACK_SECONDS=900
 # How long the stub embedder is given to write its certificate before up gives up on it.
 STUB_EMBED_SECONDS=60
 # How long the step's profiling tunnel is given to answer before the step is refused, and how
-# long between two reads through it. The first is LOADTEST_VM_TUNNEL_SECONDS where it is set, a
-# seam for vm.test.sh alone (the header); no deployment sets it, and unset it is 60.
-TUNNEL_SECONDS=${LOADTEST_VM_TUNNEL_SECONDS:-60}
+# long between two reads through it.
+TUNNEL_SECONDS=60
 TUNNEL_POLL_SECONDS=2
 # The port the tunnel listens on, on the load machine, and the command that opens it there. Both
 # are the deployment file's to change (ports.pprof_tunnel, pprof_tunnel_command): that machine's
@@ -484,7 +480,6 @@ parse() {
     esac
   done
   [ -n "${OPT[config]:-}" ] || die "$CMD: --config is required: name the deployment's JSON file (there is no default; the deployment is dispatch://INFRA-1051's, and nothing of it is named in this script)"
-  [[ $TUNNEL_SECONDS =~ ^[1-9][0-9]{0,17}$ ]] || die "$CMD: LOADTEST_VM_TUNNEL_SECONDS is '$TUNNEL_SECONDS', not a whole number of seconds above 0, written as at most 18 digits with no leading zero"
   CONFIG=$(abs_file --config "${OPT[config]}")
   jq -e . "$CONFIG" >/dev/null 2>&1 || die "$CMD: --config $CONFIG is not readable JSON"
   cfg_load
@@ -786,6 +781,8 @@ remote_root() { cfg_valid path .paths.remote_root; }
 nats_store() { cfg_valid path .paths.nats_store "$(remote_root)/nats"; }
 cert_path() { cfg_valid path .paths.cert "$(remote_root)/stub-embed.pem"; }
 remote_loadgen() { cfg_valid path .paths.remote_loadgen "$(remote_root)/loadgen"; }
+# remote_fixturebuckets: up's copy of fixturebuckets on the NATS machine (nats_provision).
+remote_fixturebuckets() { printf '%s/fixturebuckets\n' "$(remote_root)"; }
 remote_work() { cfg_valid path .paths.remote_work "$(remote_root)/work"; }
 
 # production_seed: the baseline population's own seed on the load machine, beside the loop seed.
@@ -1257,6 +1254,22 @@ container_stop() {
   docker_on "$(container_vm "$role")" rm -f "$role" >/dev/null 2>&1 || true
 }
 
+# nats_provision: the buckets a listener copies, made on NATS before any listener starts on it,
+# since no listener creates one. up runs it once NATS is started, and reset once
+# NATS is started again on its emptied store. fixturebuckets provisions only a server on its own
+# machine's loopback, so it runs on the NATS machine, from the copy up put there, against the
+# port the container publishes on that machine: once a second until NATS takes the connection,
+# for up to a minute.
+nats_provision() {
+  local vm
+  vm=$(container_vm nats)
+  # shellcheck disable=SC2016 # expanded by the NATS machine's sh
+  on_vm "$vm" sh -c 'i=0; until "$1" -url "$2"; do i=$((i + 1)); [ "$i" -lt 60 ] || exit 1; sleep 1; done' \
+    sh "$(remote_fixturebuckets)" "nats://127.0.0.1:$(port_of nats)" >/dev/null ||
+    die "fixturebuckets could not give NATS on the $vm VM the buckets a listener copies"
+  note "NATS on the $vm VM holds the buckets a listener copies (fixturebuckets)"
+}
+
 # ---- the stub embedder --------------------------------------------------------------------------
 
 # stub_embed_start: loadgen stub-embed on the load machine, detached, with its certificate
@@ -1457,6 +1470,19 @@ db_rename() {
 
 # ---- Dispatch -----------------------------------------------------------------------------------
 
+# wait_hub_listener_ready: /readyz returns 200 only once the listener finishes startup on the
+# bus. /healthz alone also answers 200 during startup, before the notification stream exists.
+wait_hub_listener_ready() {
+  local vm url deadline=$((EPOCHSECONDS + HEALTHZ_SECONDS))
+  vm=$(container_vm hub-listener)
+  url="http://127.0.0.1:$(listener_port hub-listener)/readyz"
+  until on_vm_for 15 "$vm" curl -fsS --max-time 5 "$url" >/dev/null 2>&1; do
+    ((EPOCHSECONDS < deadline)) ||
+      die "hub-listener /readyz on the $vm VM did not confirm startup within $HEALTHZ_SECONDS s; check its log before starting Dispatch"
+    sleep "$HEALTHZ_POLL_SECONDS"
+  done
+}
+
 # wait_healthz: poll Dispatch's /healthz until it answers ok, within HEALTHZ_SECONDS. A container
 # that is no longer running never will answer, so each poll reads its state first and refuses at
 # once with the end of its log, rather than spending the whole bound on a question already
@@ -1533,6 +1559,10 @@ loadgen_local() {
 loadgen_bin() {
   printf '%s\n' "${OPT[loadgen]:-$(cfg .paths.loadgen "${LOADTEST_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest}/bin/loadgen")}"
 }
+
+# fixturebuckets_bin: the path of this pod's fixturebuckets, for the copy onto the NATS machine:
+# the one beside loadgen, which stack.sh setup builds into the same directory.
+fixturebuckets_bin() { printf '%s/fixturebuckets\n' "$(dirname -- "$(loadgen_bin)")"; }
 
 # endpoints [PPROF]: every endpoint flag of loadgen seed and run (guard.go), into ENDPOINTS. Each
 # one is the deployment's own, which is what R2 asks and what check reads back. PPROF is the
@@ -1682,9 +1712,12 @@ cmd_up() {
   parse "config run loadgen" "" "$@"
   positional 0 "no positional arguments"
   if [ -n "${OPT[run]:-}" ]; then use_run; else new_run; fi
-  local role vm bin
+  local role vm bin fixturebuckets
   bin=$(loadgen_bin)
   [ -x "$bin" ] || die "up: no loadgen at $bin: build it (packages/envoy/loadtest/stack.sh setup) or name it with --loadgen"
+  fixturebuckets=$(fixturebuckets_bin)
+  [ -x "$fixturebuckets" ] ||
+    die "up: no fixturebuckets at $fixturebuckets, beside loadgen: build both (packages/envoy/loadtest/stack.sh setup)"
   # The way in, before anything is started: no ssh of this script authenticates until the run's
   # key is imported and the OS Login user read (oslogin_ready).
   oslogin_ready
@@ -1698,6 +1731,7 @@ cmd_up() {
   on_vm "$LOAD_VM" mkdir -p -- "$(remote_work)" || die "up: making $(remote_work) on the $LOAD_VM VM failed"
   put_file "$LOAD_VM" "$bin" "$(remote_loadgen)"
   on_vm "$LOAD_VM" chmod 755 "$(remote_loadgen)" || die "chmod of $(remote_loadgen) on the $LOAD_VM VM failed"
+  put_file "$(container_vm nats)" "$fixturebuckets" "$(remote_fixturebuckets)" 755
   # The database Dispatch opens, if the instance does not hold it yet. A new instance ships with
   # the login's own database and no other, and Dispatch exits "database does not exist" rather
   # than making one; its migrations run themselves once it can open it.
@@ -1714,7 +1748,9 @@ cmd_up() {
   # so a Dispatch started before it has nothing to trust and every embed fails.
   stub_embed_start
   for role in "${CONTAINERS[@]%% *}"; do
+    if [ "$role" = dispatch ]; then wait_hub_listener_ready; fi
     container_start "$role"
+    [ "$role" != nats ] || nats_provision
   done
   wait_healthz
   note "up done: ${CONTAINERS[*]%% *} started; run $RUN"
@@ -2121,8 +2157,9 @@ reset_deployment() {
   psql_at postgres "create database $database template $template" >/dev/null ||
     die "create database $database from $template failed"
   steps+=("create database $database template $template")
-  # 4. NATS again on a fresh JetStream store: the store is its machine's disk, so the restart
-  # alone would keep every stream, consumer and KV bucket of the step before. The removal goes
+  # 4. NATS again on a fresh JetStream store, given the buckets a listener copies again
+  # (nats_provision): the store is its machine's disk, so the restart alone would keep every
+  # stream, consumer and KV bucket of the step before. The removal goes
   # through sudo, as every docker call on these machines does, because what is inside the store
   # is the NATS container's: that container runs as root and makes jetstream/ there at mode 700,
   # which the ssh user cannot descend into, so that user's own rm -rf of the store is refused
@@ -2139,6 +2176,8 @@ reset_deployment() {
   steps+=("fresh jetstream store $(nats_store)")
   container_start nats
   steps+=("start nats")
+  nats_provision
+  steps+=("provision nats")
   container_start hub-listener
   steps+=("start hub-listener")
   # 5. the four load listeners and the Dispatch listener.
@@ -2146,7 +2185,10 @@ reset_deployment() {
     container_start "$role"
     steps+=("start $role")
   done
-  # 6. and 7. Dispatch, and the wait on /healthz.
+  # 6. The listener must have provisioned the stream before Dispatch starts.
+  wait_hub_listener_ready
+  steps+=("hub-listener ready")
+  # 7. Dispatch, and the wait on /healthz.
   container_start dispatch
   steps+=("start dispatch")
   wait_healthz
@@ -2933,7 +2975,4 @@ main() {
   esac
 }
 
-# vm.test.sh sources this file for its functions.
-if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
-  main "$@"
-fi
+main "$@"

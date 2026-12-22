@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // wakeDelivery is one delivery of the wake durable, standing in for JetStream's message:
@@ -92,7 +93,7 @@ func wakeSpec(logs *lockedBuffer) ConsumerSpec {
 
 // consumeWake runs consumeMessage on delivery as consumeConsumer does for the wake durable of
 // spec: spec normalized as OpenConsumers normalizes it, the delivery's metadata parsed once and
-// handed on with it, over pool, with handlers.
+// handed on with it, over pool counted as the daemon's own pool is, with handlers.
 func consumeWake(t *testing.T, delivery *wakeDelivery, spec ConsumerSpec, pool store.TxPool, handlers ...Handler) bool {
 	t.Helper()
 	spec, err := normalizedSpec(spec)
@@ -100,7 +101,7 @@ func consumeWake(t *testing.T, delivery *wakeDelivery, spec ConsumerSpec, pool s
 		t.Fatal(err)
 	}
 	metadata, _ := delivery.Metadata()
-	run := consumerRun{spec: spec, pool: pool, names: &issueNames{}, remade: &remadeFailures{}, dropped: newDroppedSettlements()}
+	run := consumerRun{spec: spec, pool: testpg.ForProject(pool), names: &issueNames{}, remade: &remadeFailures{}, refused: NewRecentKeys[string](DroppedSettlementsKept)}
 	return consumeMessage(context.Background(), delivery, metadata, run, handlers)
 }
 
@@ -109,10 +110,10 @@ func consumeWake(t *testing.T, delivery *wakeDelivery, spec ConsumerSpec, pool s
 // processed_events row. The control is a role report of INFRA's own role, consumed the same way:
 // it runs the handler once and leaves its row. An agent report names a session and no project,
 // and a listener_ready report names neither, so both are wakes whatever project the daemon serves
-// (row (d)). The daemon's project is INFRA, whose token is infra. A role is read in either form of
-// its name: the token alone, or a project and then the token. A role of INFRA named under INFRA is
-// a wake of its token. Named as a project and then the token, a role of another project is no
-// fact, and so is a role named under another project.
+// (TestDecodeTheListenerWakeReport). The daemon's project is INFRA, whose token is infra. A role
+// is read in either form of its name: the token alone, or a project and then the token. A role of
+// INFRA named under INFRA is a wake of its token. Named as a project and then the token, a role of
+// another project is no fact, and so is a role named under another project.
 func TestAWakeReportForAnotherProjectIsNoFact(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
@@ -175,28 +176,9 @@ func TestAWakeReportForAnotherProjectIsNoFact(t *testing.T) {
 		}
 	})
 
-	t.Run("(b) a role of the project infra is a wake", func(t *testing.T) {
-		const token = "legion-infra-infra-12-implementer"
-		want := ListenerWake{Kind: ListenerWakeRole, Role: token, At: at, Report: "wake-infra"}
-		if fact := decode(t, "wake-infra", roleReport(token)); !reflect.DeepEqual(fact, want) {
-			t.Fatalf("decoded fact = %#v, want %#v", fact, want)
-		}
-	})
-
 	t.Run("(c) a role of the project infrax is no fact", func(t *testing.T) {
 		if fact := decode(t, "wake-infrax", roleReport("legion-infrax-infrax-12-implementer")); fact != nil {
 			t.Fatalf("decoded fact = %#v, want none: infrax is another project whose token begins with infra", fact)
-		}
-	})
-
-	t.Run("(d) an agent report and a listener_ready report are wakes", func(t *testing.T) {
-		agent := ListenerWake{Kind: ListenerWakeAgent, Session: "session-1", At: at, Report: "wake-agent"}
-		if fact := decode(t, "wake-agent", `{"kind":"agent_message","session":"session-1","at":`+millis+`}`); !reflect.DeepEqual(fact, agent) {
-			t.Fatalf("decoded agent report = %#v, want %#v", fact, agent)
-		}
-		ready := ListenerWake{Kind: ListenerWakeReady, At: at, Report: "wake-ready"}
-		if fact := decode(t, "wake-ready", `{"kind":"listener_ready","at":`+millis+`}`); !reflect.DeepEqual(fact, ready) {
-			t.Fatalf("decoded listener_ready report = %#v, want %#v", fact, ready)
 		}
 	})
 

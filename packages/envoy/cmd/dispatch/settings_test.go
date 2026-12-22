@@ -21,18 +21,22 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testsocks5"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -68,8 +72,18 @@ func TestSettingsTableNamesEachVariableOnce(t *testing.T) {
 		if seen[removed.Name] {
 			t.Errorf("%s is both a settings row and a removed setting", removed.Name)
 		}
+		seen[removed.Name] = true
 		if !name.MatchString(removed.Name) || removed.Replacement == "" {
 			t.Errorf("removed setting %+v, want a variable name and what replaced it", removed)
+		}
+	}
+	for _, retired := range retiredSettings {
+		if seen[retired.Name] {
+			t.Errorf("%s is retired and already listed in the settings table or removed settings", retired.Name)
+		}
+		seen[retired.Name] = true
+		if !name.MatchString(retired.Name) || retired.Replacement == "" {
+			t.Errorf("retired setting %+v, want a variable name and what replaced it", retired)
 		}
 	}
 }
@@ -276,8 +290,9 @@ func rumTestOriginReachesOnlyTheForward(t *testing.T) {
 
 func assertRUMDisabled(t *testing.T, env settingValues, values map[string]string, missing []string, unsupported string) {
 	t.Helper()
-	var logged cmdtest.LockedBuffer
-	restore := logtest.Swap(t, slog.NewJSONHandler(&logged, nil))
+	logged := &logtest.Recorder{}
+	restore := logtest.Swap(t, logged)
+	slog.Info("unrelated background record")
 	boot, err := resolveBootConfig(env)
 	restore()
 	if err != nil || boot.RUM != nil {
@@ -286,26 +301,53 @@ func assertRUMDisabled(t *testing.T, env settingValues, values map[string]string
 	if rumShell(t, boot) != rumShellHTML {
 		t.Error("the dashboard must serve the original shell with RUM disabled")
 	}
-	output := logged.String()
+	records := logged.Records()
 	for name, value := range values {
-		if value := strings.TrimSpace(value); value != "" && strings.Contains(output, value) {
-			t.Errorf("startup warning exposed the value of %s", name)
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		for _, record := range records {
+			if strings.Contains(record.Message, value) {
+				t.Errorf("startup warning exposed the value of %s", name)
+			}
+			record.Attrs(func(attribute slog.Attr) bool {
+				if strings.Contains(attribute.Key, value) || strings.Contains(attribute.Value.Resolve().String(), value) {
+					t.Errorf("startup warning exposed the value of %s", name)
+				}
+				return true
+			})
 		}
 	}
-	lines := logtest.JSONLines(t, output)
+	var warnings []slog.Record
+	for _, record := range records {
+		if record.Message == "dispatch: browser RUM disabled" {
+			warnings = append(warnings, record)
+		}
+	}
 	if len(missing) == 0 && unsupported == "" {
-		if len(lines) != 0 {
+		if len(warnings) != 0 {
 			t.Error("boot logged a warning with no RUM settings or override")
 		}
 		return
 	}
-	if len(lines) != 1 || lines[0][slog.LevelKey] != slog.LevelWarn.String() {
-		t.Fatalf("boot logged %d lines, want one warning", len(lines))
+	if len(warnings) != 1 || warnings[0].Level != slog.LevelWarn {
+		t.Fatalf("boot logged %d RUM records, want one warning", len(warnings))
 	}
-	if got, _ := lines[0]["missing"].(string); got != strings.Join(missing, ", ") {
+	var loggedMissing, loggedUnsupported string
+	warnings[0].Attrs(func(attribute slog.Attr) bool {
+		switch attribute.Key {
+		case "missing":
+			loggedMissing = attribute.Value.String()
+		case "unsupported":
+			loggedUnsupported = attribute.Value.String()
+		}
+		return true
+	})
+	if loggedMissing != strings.Join(missing, ", ") {
 		t.Errorf("the warning did not list exactly these missing settings: %v", missing)
 	}
-	if got, _ := lines[0]["unsupported"].(string); got != unsupported {
+	if loggedUnsupported != unsupported {
 		t.Errorf("the warning did not identify the unsupported setting %q", unsupported)
 	}
 }
@@ -445,17 +487,28 @@ var testSigningKey = auth.SingleSigningKey("signing-key")
 // appContextFor is routes.BuildAppContext as main calls it, with the signing key, the session store
 // and the request identity main builds for boot (requestIdentityFor) filled in, so a request
 // carrying signedIn's cookie is that person's. built.People is a store with no database unless the
-// case's requests record people (dev sign-in, a pool sign-in, header identity). A case that gives no
-// document service (built.Docs) gets one over the router's store, event broker, identity and
-// server URL, which is shut down once t ends.
+// case's requests record people (dev sign-in, a pool sign-in, header identity). The signing key
+// is testSigningKey and the session store holds every session at generation 0 (currentSessions)
+// unless the case gives its own, as a case of a key rotation or of a sign-out's generation does. A
+// case that gives no document service (built.Docs) gets one over the router's store, event broker,
+// identity and server URL, which is shut down once t ends. The identity and the router share one
+// identity cache, as main's do: built.IdentityCache where the case gives one on a clock it moves
+// (signInRouterOn), and otherwise one on the real clock, as main builds it.
 func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions) (*routes.AppContext, error) {
 	t.Helper()
-	built.SigningKey = testSigningKey
-	if built.People == nil {
-		built.People = store.NewPgPeopleStore(nil, built.SigningKey, nil)
+	if built.SigningKey.Empty() {
+		built.SigningKey = testSigningKey
 	}
-	built.Sessions = currentSessions{}
-	built.Identity = requestIdentityFor(boot, built.SigningKey, built.People, built.Sessions, built.SignIn)
+	if built.People == nil {
+		built.People = peoplestore.NewPgPeopleStore(nil, built.SigningKey, nil)
+	}
+	if built.Sessions == nil {
+		built.Sessions = currentSessions{}
+	}
+	if built.IdentityCache == nil {
+		built.IdentityCache = identity.NewCache(clock.Real())
+	}
+	built.Identity = requestIdentityFor(boot, built.SigningKey, built.People, built.Sessions, built.SignIn, built.IdentityCache)
 	options := appContextOptions(boot, built)
 	if options.Docs == nil {
 		if options.Events == nil {
@@ -477,7 +530,7 @@ func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions
 // test can date a confirmation back in SQL (ageConfirmation): the store dates every confirmation
 // by the database's clock.
 type testPeople struct {
-	*store.PgPeopleStore
+	*peoplestore.PgPeopleStore
 	pool *store.Pool
 }
 
@@ -486,7 +539,7 @@ type testPeople struct {
 func peopleStore(t *testing.T) testPeople {
 	t.Helper()
 	pool := storetest.Open(t).Pool
-	return testPeople{PgPeopleStore: store.NewPgPeopleStore(pool, testSigningKey, nil), pool: pool}
+	return testPeople{PgPeopleStore: peoplestore.NewPgPeopleStore(pool, testSigningKey, nil), pool: pool}
 }
 
 // currentSessions is a session store holding every login's session at generation 0, as a fresh
@@ -534,15 +587,25 @@ func signInPool(t *testing.T, clientID, clientSecret string) *oidctest.Issuer {
 }
 
 // signInRouter is the router main serves for boot over people, with the sign-in pool's code flow
-// main builds from boot's DISPATCH_SIGNIN_* settings (signInFlow), and a store of its own, whose
+// main builds from boot's DISPATCH_SIGNIN_* settings (signInFlow), which the test arms with its
+// give-up (docs/testing/a-product-bound-a-test-does-not-measure.md), and a store of its own, whose
 // event log's head GET /auth/whoami answers.
 func signInRouter(t *testing.T, boot bootConfig, people auth.PeopleStore) http.Handler {
 	t.Helper()
-	flow := signInFlow(boot)
+	return signInRouterOn(t, boot, people, nil)
+}
+
+// signInRouterOn is signInRouter whose identity and router keep their entries in cache, a case's
+// own on a clock it moves, so a case that dates a confirmation back by SQL can also move the cache
+// past the entry the confirmation's last read kept (identity.IdentityCacheTTL): what the hour that
+// dating stands for would do. A nil cache is one on the real clock, as main builds it.
+func signInRouterOn(t *testing.T, boot bootConfig, people auth.PeopleStore, cache *identity.Cache) http.Handler {
+	t.Helper()
+	flow := signInFlow(boot, oidc.WithWaitArm(testwait.BoundArm(t)))
 	if flow == nil {
 		t.Fatalf("boot configures no sign-in pool: %+v", boot)
 	}
-	return routerFor(t, boot, routes.AppContextOptions{SignIn: flow, People: people, Store: storetest.Open(t)})
+	return routerFor(t, boot, routes.AppContextOptions{SignIn: flow, People: people, Store: storetest.Open(t), IdentityCache: cache})
 }
 
 // startSignIn answers GET /auth/start from handler: the redirect to the pool's authorization
@@ -675,18 +738,24 @@ func envoyJSON(t *testing.T, values map[string]string) (*config.EnvoyConfig, err
 
 // TestEverySettingReachesItsReader holds every table row to a behavior test registered by the
 // feature that declares it.
+//
+//nolint:paralleltest // its cases replace the process's default logger (logtest.SetDefault) and set environment variables for the whole process (t.Setenv).
 func TestEverySettingReachesItsReader(t *testing.T) {
-	// Not parallel: its cases replace the process's default logger (logtest.SetDefault) and set
-	// environment variables for the whole process (t.Setenv).
 	cases := maps.Clone(settingReaderCases)
-	for _, row := range settings() {
-		test, ok := cases[row.Name]
+	runCase := func(name string) {
+		test, ok := cases[name]
 		if !ok {
-			t.Errorf("%s has no reader case: add one through declareSettingReaderCases in its feature's settings_<feature>_test.go that hands it to its reader through the table", row.Name)
-			continue
+			t.Errorf("%s has no reader case: add one through declareSettingReaderCases in its feature's settings_<feature>_test.go that hands it to its reader through the table", name)
+			return
 		}
-		t.Run(row.Name, test)
-		delete(cases, row.Name)
+		t.Run(name, test)
+		delete(cases, name)
+	}
+	for _, row := range settings() {
+		runCase(row.Name)
+	}
+	for _, retired := range retiredSettings {
+		runCase(retired.Name)
 	}
 	for name := range cases {
 		t.Errorf("a case for %s, which the settings table does not list", name)
@@ -719,33 +788,34 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 	}
 }
 
-// TestAProcessCreatesAStagedElementOnlyWhenTold checks that Dispatch refuses a plan that puts
-// plan_role and a document that puts a check block carrying ci_repo, each of which its manifest
-// stages for the next version, into a document that holds none, unless
-// DISPATCH_TEST_CREATE_STAGED=1: without it, each is refused as an element the build reads but
-// cannot write yet. It is the half of TestEverySettingReachesItsReader's case for that setting that
-// starts Dispatch processes, apart so that it runs beside the other tests: it reads no process
-// environment and no log.
-//
-// A subprocess runs the shipped manifest alone, so this test writes the elements the shipped
-// manifest stages now that stand in a document by themselves: plan_role and check's ci_repo, the
-// two elements it stages. The check keeps the rules of a check CI proves (ci_check set, no run, no
-// when but the default before_merge, and a negative control), so the setting alone decides the
-// answer. It moves to the next staged element at the version that makes them creatable. The hook
-// on a made-up element is pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold. This manifest
-// creates the decision block and plan_task's merges, so each process, with the setting or without
-// it, takes a document that puts a decision, and a plan that puts merges, into a document that
-// holds none.
+// TestAProcessCreatesAStagedElementOnlyWhenTold checks that a real Dispatch process of this build,
+// at block schema 19, creates the five elements the raise to 19 writes, with
+// DISPATCH_TEST_CREATE_STAGED=1 or without it: plan_role, check's ci_repo and branches, and
+// plan_task's size and issue, each in a document of its own that holds none before. The shipped
+// manifest stages nothing, so the setting's reader is shown on a store that stages an element: the
+// test moves plan_role's creatable_since in the store to 20, the version after this build's, as an
+// unrelated later raise would leave it, and the process, which installs its schema from the
+// store's nodes, refuses a plan that puts plan_role into a document that holds none unless the
+// setting is given. It is the half of TestEverySettingReachesItsReader's case for that setting
+// that starts Dispatch processes, apart so that it runs beside the other tests: it reads no process
+// environment and no log. The hook on a made-up element is pmdoc's
+// TestATestProcessCreatesAStagedElementOnlyWhenTold. The check carrying ci_repo keeps the rules of
+// a check CI proves (ci_check set, no run, no when but the default before_merge, and a negative
+// control), so the schema alone decides its answer. Each process also takes a document that puts a
+// decision, and a plan that puts merges, into a document that holds none.
 func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	staged := []struct{ element, name, content string }{
-		{`typed block "plan_role"`, "plan.md", ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n"},
-		{`attribute "ci_repo" of typed block "check"`, "gate.md", "The gate CI proves.\n\n:::check{#gate ci_check=\"go-checks\" ci_repo=\"acme/widgets\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n"},
+	staged := struct{ element, name, content string }{
+		`typed block "plan_role"`, "plan.md", ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n",
 	}
 	created := []struct{ element, name, content string }{
 		{"a decision block", "decision.md", "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n"},
 		{"merges", "merges.md", ":::plan_task{#default merges=\"true\"}\nShip it.\n:::\n"},
+		{"a check block carrying ci_repo", "gate.md", "The gate CI proves.\n\n:::check{#gate ci_check=\"go-checks\" ci_repo=\"acme/widgets\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n"},
+		{"a check block naming branches", "verification.md", ":::check{#part branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n"},
+		{"a plan task carrying size", "sized.md", ":::plan_task{#sized size=\"90\"}\nShip it.\n:::\n"},
+		{"a plan task carrying issue", "assigned.md", ":::plan_task{#assigned issue=\"dispatch://ACME-1\"}\nShip it.\n:::\n"},
 	}
 	for _, run := range []struct {
 		env     map[string]string
@@ -756,27 +826,11 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 		{env: map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, status: http.StatusCreated},
 	} {
 		database := storetest.Open(t)
+		stageThePlanRoleInTheStore(t, database)
 		process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: run.env})
 		process.waitHealthy(t)
 		process.createProject(t, "ACME", "Acme")
-		key, _ := process.createIssueIn(t, "ACME", "Staged elements in documents of their own", "Ship it.")
-		for _, document := range staged {
-			body, err := json.Marshal(map[string]string{"name": document.name, "content": document.content})
-			if err != nil {
-				t.Fatal(err)
-			}
-			answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(body), asUser(dispatchTestLogin))
-			var refused struct {
-				Error string `json:"error"`
-			}
-			refusal := ""
-			if run.refuses {
-				refusal = "this Dispatch build reads " + document.element + " but cannot write it yet"
-			}
-			if err := json.Unmarshal(answer.body, &refused); err != nil || answer.status != run.status || !strings.Contains(refused.Error, refusal) {
-				t.Errorf("%v: the post of a document holding %s answered %s, want %d %q", run.env, document.element, answer, run.status, refusal)
-			}
-		}
+		key, _ := process.createIssueIn(t, "ACME", "Elements of the raise to 19 in documents of their own", "Ship it.")
 		for _, document := range created {
 			body, err := json.Marshal(map[string]string{"name": document.name, "content": document.content})
 			if err != nil {
@@ -786,6 +840,36 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 				t.Errorf("%v: the post of a document that puts %s into a document that holds none answered %s, want %d: this build creates it", run.env, document.element, answer, http.StatusCreated)
 			}
 		}
+		body, err := json.Marshal(map[string]string{"name": staged.name, "content": staged.content})
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(body), asUser(dispatchTestLogin))
+		var refused struct {
+			Error string `json:"error"`
+		}
+		refusal := ""
+		if run.refuses {
+			refusal = "this Dispatch build reads " + staged.element + " but cannot write it yet"
+		}
+		if err := json.Unmarshal(answer.body, &refused); err != nil || answer.status != run.status || !strings.Contains(refused.Error, refusal) {
+			t.Errorf("%v: the post of a document holding %s, which the store stages, answered %s, want %d %q", run.env, staged.element, answer, run.status, refusal)
+		}
+	}
+}
+
+// stageThePlanRoleInTheStore moves plan_role's creatable_since in database's store from 19 to 20,
+// the version after this build's, as an unrelated later raise would leave it: the node's
+// attributes and a later tuple of the value, both by a writer of the test's own. A process started
+// on the store installs its schema from these nodes, so it reads plan_role and creates none.
+func stageThePlanRoleInTheStore(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+update graph_nodes set attributes = jsonb_set(attributes, '{creatable_since}', '20') where kind = 'supertag' and id = 'plan_role';
+insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
+values ('supertag', 'plan_role', 'creatable_since', 'value', '20', now(), '{"kind":"system","id":"staged-setting-test"}'::jsonb, 0, null, true);
+`); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -826,24 +910,27 @@ func TestTheOwnerFallbackGrantsAnOwnerAtBoot(t *testing.T) {
 		t.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK=operator@example.com: STRAY's owner after the boot = %q, %v; want the operator", owner, err)
 	}
 	// The grant is recorded as an operator's grant is: one project.access_changed of
-	// change owner on STRAY, by the fallback's system actor, and the server's record of
-	// it, naming no previous owner and the operator as the owner it left.
+	// change owner on STRAY, by the fallback's system actor, carrying STRAY's visibility and the
+	// delivery-rank revision STRAY holds, and the server's record of it, naming no previous owner
+	// and the operator as the owner it left.
 	var appended, records int
+	var revision int64
 	var actor, payload, recordOwner string
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*), coalesce(max(e.actor->>'kind') || ':' || max(e.actor->>'id'), '<none>'),
 			coalesce(max(e.payload::text), '<none>'), count(c.event_id),
-			coalesce(max(c.principal), '<none>') || '|' || coalesce(max(c.owner), '<none>')
+			coalesce(max(c.principal), '<none>') || '|' || coalesce(max(c.owner), '<none>'),
+			`+store.ProjectRankRevisionOf("'STRAY'")+`
 		from events e left join project_access_changes c on c.event_id = e.id
 		where e.project_key = 'STRAY' and e.type = 'project.access_changed'
-	`).Scan(&appended, &actor, &payload, &records, &recordOwner); err != nil {
+	`).Scan(&appended, &actor, &payload, &records, &recordOwner, &revision); err != nil {
 		t.Fatalf("read STRAY's access events: %v", err)
 	}
-	if appended != 1 || records != 1 || actor != "system:DISPATCH_PROJECT_OWNER_FALLBACK" ||
-		payload != `{"change": "owner", "project": "STRAY"}` || recordOwner != "|operator@example.com" {
+	if want := fmt.Sprintf(`{"change": "owner", "project": "STRAY", "visibility": "public", "rank_revision": %d}`, revision); appended != 1 || records != 1 ||
+		actor != "system:DISPATCH_PROJECT_OWNER_FALLBACK" || payload != want || recordOwner != "|operator@example.com" {
 		t.Errorf("STRAY's grant: %d event(s) by %s carrying %s, %d record(s) %s; want one event of change owner by "+
-			"system:DISPATCH_PROJECT_OWNER_FALLBACK and one record naming no previous owner and the operator",
-			appended, actor, payload, records, recordOwner)
+			"system:DISPATCH_PROJECT_OWNER_FALLBACK carrying %s and one record naming no previous owner and the operator",
+			appended, actor, payload, records, recordOwner, want)
 	}
 }
 
@@ -878,14 +965,15 @@ func TestBootRefusesAnEmptySigningKeyFileWithoutPanicking(t *testing.T) {
 }
 
 // Every setting the document service takes from boot reaches the service main builds
-// (newDocumentService, through documentDeps): boot's seven values, each one distinct, are each
-// found on the dependencies the service is built from.
+// (newDocumentService, through documentDeps): boot's seven values, each duration and count of
+// them distinct and each flag set, are each found on the dependencies the service is built from.
 func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 	t.Parallel()
 	boot := bootConfig{
 		SettleDelay:       11 * time.Second,
 		MarkWait:          12 * time.Second,
 		UnrecordedMarkTTL: 13 * time.Second,
+		RoomQueryDeadline: clock.DeadlineAt(time.Date(2026, time.December, 21, 12, 0, 0, 0, time.UTC), true),
 		EditNoticeQuiet:   14 * time.Second,
 		MaxLiveRooms:      15,
 		MaxDocConnections: 16,
@@ -899,6 +987,7 @@ func TestDocumentDepsCarryEveryBootSetting(t *testing.T) {
 		{"Settle", got.Settle, boot.SettleDelay},
 		{"MarkWait", got.MarkWait, boot.MarkWait},
 		{"UnrecordedMarkTTL", got.UnrecordedMarkTTL, boot.UnrecordedMarkTTL},
+		{"RoomQueryDeadline", got.RoomQueryDeadline, boot.RoomQueryDeadline},
 		{"EditNoticeQuiet", got.EditNoticeQuiet, boot.EditNoticeQuiet},
 		{"MaxLiveRooms", got.MaxLiveRooms, boot.MaxLiveRooms},
 		{"MaxDocConnections", got.MaxDocConnections, boot.MaxDocConnections},

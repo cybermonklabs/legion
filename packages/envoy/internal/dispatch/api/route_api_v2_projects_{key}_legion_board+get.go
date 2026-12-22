@@ -35,8 +35,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"Each card gives its issue key, title, priority, resolved_priority (its own priority, else that of the nearest ancestor with a priority), " +
 			"priority_from (the key of that ancestor, or null for its own priority), phase, phase start time, slot, and roles now in a turn. " +
 			"slot_use is working, between_turns, held_children, held_person, or held_idle. It is null for an issue without its own slot. " +
-			"The card gives blockers and what the issue waits on from a person. waiting identifies ready, slot, blocked, or person, with the time since " +
-			"waiting began and the blocking issues. For a parent in awaiting_children, blocked_by lists the open " +
+			"The card gives blockers, under blocked_by and needs, each the same list, and what the issue waits on from a person. " +
+			"waiting identifies ready, slot, blocked, or person, with the time since waiting began and the blocking issues, under " +
+			"blocked_by and needs too. For a parent in awaiting_children, blocked_by and needs list the open " +
 			"children named by the daemon, not blocker links. The card gives waiting_place, the tree root, and " +
 			"children, the number of unstarted descendants without their own card for which this is the nearest ancestor card. " +
 			"The Legion package defines these rules and the waiting line in SlotUse, CardWaiting, and WaitingLine. The facts consumer uses the same rules. " +
@@ -63,7 +64,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"facts. The header also gives facts_cursor_age_seconds. facts_cursor_age_seconds measures the " +
 			"deployment-wide facts consumer and is null when it has not committed a cursor. If the consumer holds " +
 			"an observation with a timestamp ahead of its pass, the observation cursor's stamp does not advance. " +
-			"The age grows from the last pass that held no such observation. " +
+			"The age grows from the last pass that held no such observation, and from the last pass that read a " +
+			"page: a pass that finds every feed at its head writes no stamp. " +
 			"The header gives p0_holders, the daemon's count of P0 holders, whose slots do not count toward the cap. " +
 			"It is null, not zero, when the daemon's newest recorded state gives no count. " +
 			"404 LEGION_NOT_CONFIGURED when the project names no daemon, 400 INVALID_PROJECT for a key that is not a project key, " +

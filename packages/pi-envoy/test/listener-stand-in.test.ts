@@ -1,10 +1,11 @@
 // The NATS stand-in's own contract with the rows that use it (`./listener-stand-in`): a call that
 // a session makes after its row has ended takes nothing the running row armed.
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import {
   advanceRowGeneration,
   natsStandInConnect,
   natsState,
+  pushNatsStatus,
   resetNatsStandIn,
   rowGeneration,
   runInRow,
@@ -118,6 +119,57 @@ test("a flush parked before its row ended leaves the failure the next row armed 
     expect(natsState.failFlushOnSubject).toBeUndefined();
   } finally {
     parked.resolve();
+    resetNatsStandIn();
+    advanceRowGeneration();
+  }
+});
+
+test("an ended row's connection publishes nothing into the next row, with or without that row's scope", async () => {
+  advanceRowGeneration();
+  resetNatsStandIn();
+  try {
+    // Dialled with no row scope around it, as a session that `extensions/envoy.test.ts` boots.
+    const ended = await natsStandInConnect({ name: "ended-row", servers });
+
+    advanceRowGeneration();
+    const current = rowGeneration;
+    const heard: string[] = [];
+    natsState.onPublish = (subject) => heard.push(subject);
+
+    ended.publish("ended.unscoped");
+    runInRow(current, () => ended.publish("ended.in-the-current-row"));
+    const own = await natsStandInConnect({ name: "current-row", servers });
+    own.publish("current.unexpected");
+
+    // The current row's own publish stays in view, expected or not.
+    expect(heard).toEqual(["current.unexpected"]);
+    expect(natsState.published.map(({ subject }) => subject)).toEqual(["current.unexpected"]);
+  } finally {
+    resetNatsStandIn();
+    advanceRowGeneration();
+  }
+});
+
+test("a reconnect of an ended row tells the next row's status readers nothing", async () => {
+  advanceRowGeneration();
+  resetNatsStandIn();
+  // The reconnect's status push waits on a timer, which Bun's fake clock holds until the row moves
+  // it, once the next row is the current one.
+  jest.useFakeTimers();
+  try {
+    const ended = await natsStandInConnect({ name: "ended-row", servers });
+    // The reconnect runs while its row is the current one.
+    await ended.reconnect();
+
+    advanceRowGeneration();
+    const own = await natsStandInConnect({ name: "current-row", servers });
+    const statuses = own.status()[Symbol.asyncIterator]();
+    jest.advanceTimersByTime(1);
+    pushNatsStatus("current-row-status");
+
+    expect((await statuses.next()).value).toEqual({ type: "current-row-status", data: "" });
+  } finally {
+    jest.useRealTimers();
     resetNatsStandIn();
     advanceRowGeneration();
   }

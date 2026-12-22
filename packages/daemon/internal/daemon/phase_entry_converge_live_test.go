@@ -19,10 +19,10 @@
 // (convergeWakeRate, convergeWakeBurst). The boot's implementer relaunch spends the burst, so the
 // tester's start waits for its paced launch with entry 1's task queued. Before completing, the
 // implementer takes and confirms the initial implementing task the ready repair sends through
-// the worker stream. It keeps that task's turn open. The tester's task stays unsent because it
-// adopts the working copy and another role's turn holds that adoption (supervise's sendPending).
+// the worker stream. It keeps that task's turn open. The tester's agent is in a turn of its own
+// when its claim comes ready, so it answers the send of its task busy, and the task stays unsent.
 //
-// The tester starts its own turn and moves the issue back to implementing. The driver requires
+// The tester moves the issue back to implementing from that turn. The driver requires
 // that implementing entry's pending task and waits for its start row to be consumed. It then
 // holds the issue-lane advisory transaction lock while the implementer pushes a second head and
 // completes, creating testing entry 2. The lock prevents that entry's start from replacing the
@@ -129,9 +129,8 @@ const (
 const convergeEntrySweep = 2 * time.Second
 
 // convergeOwedBound is how long a step waits for a task the daemon sends by itself. It outlasts
-// the longest wait either run can owe: the outbox's own retry backoff, which doubles to a minute
-// and is capped there (record.RetryBackoffMost), for a start row retry after run one's lock is
-// released, and one sweep period for run two.
+// the outbox's longest retry wait (64 seconds under fault.Backoff) for a start row retry after run
+// one's lock is released, and one sweep period for run two.
 const convergeOwedBound = 2 * time.Minute
 
 // phaseEntryConvergeLive is one run of the proof: the booted daemon, the one issue it drives, the
@@ -151,8 +150,9 @@ type phaseEntryConvergeLive struct {
 // a start waiting for its paced launch, a backward move queuing the implementing entry, a
 // held-task completion refused before obsolete work retires unsent and entry 2 is worked,
 // recovery after a lost start row, and the state's two entry numbers.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestAPhaseEntryConvergesOnARunningDaemonLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newPhaseEntryConvergeLive(t)
 	r.step("run1-the-testers-start-waits-for-the-launch-the-pace-holds", r.theStartWaitsForTheLaunch)
@@ -175,9 +175,9 @@ func newPhaseEntryConvergeLive(t *testing.T) *phaseEntryConvergeLive {
 	r.seed()
 	r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = convergeWakeRate, convergeWakeBurst
 	r.boot(func(o *overrides) {
-		// The wall clock, in place of this package's still one (daemon.go's RealClock for a nil
-		// override): the launch the pacing holds runs when its timer fires, and a wake held on a
-		// clock whose timers never fire would never take its turn.
+		// The wall clock, in place of this package's still one (daemon_configuration.go's RealClock
+		// for a nil override): the launch the pacing holds runs when its timer fires, and a wake
+		// held on a clock whose timers never fire would never take its turn.
 		o.clock = nil
 		o.entrySweep = convergeEntrySweep
 	})
@@ -267,10 +267,11 @@ type convergeClaimant struct {
 
 // servedClaimant brings the launched claim of role to ready, as its pane's shim and its agent do:
 // it waits for the launch, dials the worker stream with the launch's boot token, registers the
-// session, serves the connection and reports the claim ready.
-func (r *phaseEntryConvergeLive) servedClaimant(role claim.Role, session string) *convergeClaimant {
+// session, serves the connection and reports the claim ready. inTurn is an agent already in a
+// turn of its own, an Envoy message's, when it reports ready.
+func (r *phaseEntryConvergeLive) servedClaimant(role claim.Role, session string, inTurn bool) *convergeClaimant {
 	r.t.Helper()
-	c := &convergeClaimant{liveSession: r.register(role, session), prompts: make(chan shimwire.Prompt, 8)}
+	c := &convergeClaimant{liveSession: r.register(role, session), prompts: make(chan shimwire.Prompt, 8), turn: inTurn}
 	c.sh.serve(c.serve)
 	c.ready()
 	return c
@@ -278,10 +279,10 @@ func (r *phaseEntryConvergeLive) servedClaimant(role claim.Role, session string)
 
 // serve reads every frame the daemon sends the shim until the connection closes or the test ends
 // it (shim.serve): it answers the protocol negotiation and the state probe (idle, or streaming
-// while a turn runs), and takes each prompt — answering it and starting the turn, as Oh My Pi
-// does — for the step to read. It runs for the claim's whole life, because a step that left the
-// connection unread would have the daemon's own requests time out and the task it was sending wait
-// for a retry.
+// while a turn runs), answers a prompt busy while a turn runs, and takes every other prompt —
+// answering it and starting the turn, as Oh My Pi does — for the step to read. It runs for the
+// claim's whole life, because a step that left the connection unread would have the daemon's own
+// requests time out and the task it was sending wait for a retry.
 func (c *convergeClaimant) serve() {
 	// The reader dialShim read the hello_ack through, which may already hold the frames after it.
 	reader := c.sh.lines
@@ -304,6 +305,13 @@ func (c *convergeClaimant) serve() {
 			data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
 			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
 		case shimwire.Prompt:
+			c.mu.Lock()
+			inTurn := c.turn
+			c.mu.Unlock()
+			if inTurn {
+				c.send(busyAnswer(f))
+				continue
+			}
 			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
 			c.mu.Lock()
 			c.turn, c.prompt = true, f.ID
@@ -325,20 +333,6 @@ func (c *convergeClaimant) send(frame shimwire.Frame) {
 	if err := c.sh.writer.WriteFrame(frame); err != nil {
 		c.p.t.Errorf("send %s for %s: %v", frame.FrameType(), c.token, err)
 	}
-}
-
-// startOwnTurn is the agent beginning a turn of its own, on no prompt of the daemon's, as the
-// tester does before its backward move. It returns once the daemon has recorded the claim working.
-func (c *convergeClaimant) startOwnTurn() {
-	t := c.p.t
-	t.Helper()
-	c.mu.Lock()
-	c.turn, c.prompt = true, ""
-	c.mu.Unlock()
-	c.send(shimwire.AgentStart{})
-	testwait.Eventually(t, fmt.Sprintf("the %s's turn running", c.role), func() bool {
-		return c.p.d.claim(c.token).State == string(supervise.StateWorking)
-	})
 }
 
 // endTurn is the agent finishing its turn: the agent_end, and behind it the prompt's own result,
@@ -400,7 +394,7 @@ func (c *convergeClaimant) drainPrompts() []shimwire.Prompt {
 func (r *phaseEntryConvergeLive) theStartWaitsForTheLaunch() {
 	t := r.t
 	tester := r.token(claim.RoleTester)
-	r.imp = r.servedClaimant(claim.RoleImplementer, "ses_implementer")
+	r.imp = r.servedClaimant(claim.RoleImplementer, "ses_implementer", false)
 	r.note("the implementer is registered and ready on the launch this boot made for the claim the fixture left mid-launch; that launch spent the burst of %d wake(s) a minute in bursts of %d",
 		convergeWakeRate, convergeWakeBurst)
 	// Confirm the ready repair's actual task before completing. An untaken same-phase task
@@ -417,7 +411,7 @@ func (r *phaseEntryConvergeLive) theStartWaitsForTheLaunch() {
 			!working.Pending.ConfirmedAt.IsZero()
 	})
 	r.note("read back: the initial implementing delivery %s reached the worker stream and its task's turn confirmed it", first.DeliveryID)
-	if status, failure := r.imp.complete("implemented it", convergeFirstHead, "", r.imp.handoff("implement")); status != http.StatusOK {
+	if status, failure := r.imp.complete("implemented it", convergeFirstHead, "", r.imp.report("implement")); status != http.StatusOK {
 		t.Fatalf("the implementer's completion = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
 	r.note("drove POST /legion/v1/handoff/complete for the implementer at %s from its initial task's turn, which it goes on in: 200", convergeFirstHead)
@@ -459,29 +453,27 @@ func (r *phaseEntryConvergeLive) theStartWaitsForTheLaunch() {
 		queued.ID, queued.Phase, phaseEntry, givenEntry, waiting.DueAt.UTC().Format(time.RFC3339Nano))
 }
 
-// Check 2 of run one. The paced launch runs while the implementer's initial task's turn keeps
-// the tester's entry-1 task unsent. The tester starts its own turn and moves back to implementing.
-// That entry's task must reach the implementer's claim, still unsent, and its start row must be
-// consumed before check 3 takes the issue-lane lock.
+// Check 2 of run one. The paced launch runs while the implementer's initial task's turn runs. The
+// tester's agent is in a turn of its own when its claim comes ready, so it answers the send of its
+// entry-1 task busy, and the task stays unsent. The tester moves back to implementing from that
+// turn. That entry's task must reach the implementer's claim, still unsent, and its start row must
+// be consumed before check 3 takes the issue-lane lock.
 func (r *phaseEntryConvergeLive) theBackwardMoveQueuesTheImplementingEntry() {
 	t := r.t
 	tester, implementer := r.token(claim.RoleTester), r.token(claim.RoleImplementer)
 	r.awaitLaunch(tester)
 	r.note("the pace let the tester's launch run: the fake runtime started its process")
-	r.test = r.servedClaimant(claim.RoleTester, "ses_tester")
-	time.Sleep(liveSettle)
+	r.test = r.servedClaimant(claim.RoleTester, "ses_tester", true)
+	testwait.Eventually(t, "the tester's agent answered its entry-1 task busy", func() bool {
+		c := r.d.claim(tester)
+		return c.State == string(supervise.StateWorking) && c.Pending != nil && c.Pending.ID == r.queued && c.Pending.DeliveredAt == nil
+	})
 	if sent := r.test.drainPrompts(); len(sent) != 0 {
-		t.Fatalf("the tester was sent %s while the implementer's turn ran, want no task: one that adopts the working copy waits for that turn", sent[0].DeliveryID)
+		t.Fatalf("the tester took %s, want its agent's busy answer: it is in a turn of its own", sent[0].DeliveryID)
 	}
-	ready := r.d.claim(tester)
-	if (ready.State != string(supervise.StateReady) && ready.State != string(supervise.StateIdle)) ||
-		ready.Pending == nil || ready.Pending.ID != r.queued || ready.Pending.DeliveredAt != nil {
-		t.Fatalf("the tester is %s holding %+v, want it ready with the task of entry 1 (%s) held and unsent", ready.State, ready.Pending, r.queued)
-	}
-	r.note("read back over %s: the tester is %s on its own connection, holding delivery %s unsent while the implementer's turn runs", liveSettle, ready.State, r.queued)
+	r.note("read back: the tester is working in a turn of its own and holds delivery %s unsent: its agent answered the send busy", r.queued)
 
-	// The first phase change: the tester's own move back, from a turn of its own.
-	r.test.startOwnTurn()
+	// The first phase change: the tester's own move back, from its turn.
 	if status, failure := r.test.moveBack(phase.Implementing, convergeTesterReason); status != http.StatusOK {
 		t.Fatalf("the tester's backward move to implementing = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
@@ -553,7 +545,7 @@ func (r *phaseEntryConvergeLive) theHeldEntryIsRefusedAndTheCurrentEntryIsWorked
 
 	// The second: the implementer, still in its turn, pushes a head of its own and completes there.
 	r.push(convergeFirstHead, convergeSecondHead, "fix the fault the tests showed")
-	if status, failure := r.imp.complete("fixed the fault the tests showed", convergeSecondHead, "", r.imp.handoff("implement")); status != http.StatusOK {
+	if status, failure := r.imp.complete("fixed the fault the tests showed", convergeSecondHead, "", r.imp.report("implement")); status != http.StatusOK {
 		t.Fatalf("the implementer's second completion = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
 	r.note("drove the implementer's push of %s and GitHub's synchronize of #%d to it, then its completion there, still in its first turn: 200", convergeSecondHead, r.number)
@@ -591,7 +583,7 @@ func (r *phaseEntryConvergeLive) theHeldEntryIsRefusedAndTheCurrentEntryIsWorked
 	r.note("read back under the lock: ServingGeneration=%d, and held task %s is entry %d of generation %d in phase %s, unconfirmed and undelivered",
 		held.ServingGeneration, held.Pending.ID, held.Pending.Entry, held.Pending.Generation, held.Pending.Phase)
 
-	status, failure := r.test.complete("tested the first head", convergeFirstHead, "pass", r.test.handoff("test"))
+	status, failure := r.test.complete("tested the first head", convergeFirstHead, "pass", r.test.report("test"))
 	if status != http.StatusConflict || failure.Code != "HANDOFF_STALE_ENTRY" {
 		t.Fatalf("the old-head completion attributed to held entry 1 = %d %s %s, want 409 HANDOFF_STALE_ENTRY", status, failure.Code, failure.Error)
 	}
@@ -662,7 +654,7 @@ func (r *phaseEntryConvergeLive) theHeldEntryIsRefusedAndTheCurrentEntryIsWorked
 	r.note("read back: the tester was sent %s (%s), and the state reads phaseEntry %d, givenEntry %d",
 		second.DeliveryID, firstLine(second.Message), phaseEntry, givenEntry)
 
-	if status, failure := r.test.complete("tested the fix", convergeSecondHead, "pass", r.test.handoff("test")); status != http.StatusOK {
+	if status, failure := r.test.complete("tested the fix", convergeSecondHead, "pass", r.test.report("test")); status != http.StatusOK {
 		t.Fatalf("the completion of entry 2's work = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
 	r.test.endTurn()
@@ -709,7 +701,7 @@ func (r *phaseEntryConvergeLive) aDeletedStartRowLosesNoWork() {
 
 	// The reviewer, on the start the move to reviewing wrote. Its own backward move is what
 	// raises the implementer's entry, from the turn its review task began.
-	r.rev = r.servedClaimant(claim.RoleReviewer, "ses_reviewer")
+	r.rev = r.servedClaimant(claim.RoleReviewer, "ses_reviewer", false)
 	r.rev.awaitPrompt("the reviewer's task", convergeOwedBound)
 	r.note("the reviewer came up on the start the move to reviewing wrote, and took its task, before the lock below")
 
@@ -805,7 +797,7 @@ func (r *phaseEntryConvergeLive) aDeletedStartRowLosesNoWork() {
 // names from one the daemon has still to reach. No Go unit test reaches that on a booted daemon.
 func (r *phaseEntryConvergeLive) stateCarriesBothNumbers() {
 	t := r.t
-	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, false)
+	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
 	if status != http.StatusOK {
 		t.Fatalf("GET /legion/v1/state = %d %s, want 200", status, body)
 	}

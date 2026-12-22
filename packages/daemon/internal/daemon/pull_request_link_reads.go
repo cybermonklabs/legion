@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -49,9 +50,10 @@ type linkRead struct {
 //     reads in the notice's sentence ("Legion does not serve <repo>: <detail>.").
 //
 // An error is any other failure of the read, which the caller reads again: the outbox row on its
-// backoff, the boot at the next boot and at each change of the issue's links. The link names the
-// repository lowercased; where the pull request's head, in the repository itself, spells it
-// otherwise, GitHub intake hears that spelling too, since the subjects Envoy publishes carry
+// backoff, the boot at the next boot. A change of the issue's links reads only a new link and one
+// refused as unserved or unreadable (workflow's takeLinks), and a failed read refuses nothing. The
+// link names the repository lowercased; where the pull request's head, in the repository itself,
+// spells it otherwise, GitHub intake hears that spelling too, since the subjects Envoy publishes carry
 // GitHub's own and NATS matches them case-sensitively. Where GitHub answers the pull request, its
 // head in the repository it merges into, in a repository the link names by another name, one
 // GitHub renamed with no configured rename, GitHub intake hears that repository too, since GitHub
@@ -81,6 +83,13 @@ func (w *workflowRuntime) readLink(ctx context.Context, issue, repo string, numb
 	if err != nil {
 		return linkRead{}, err
 	}
+	// The stream's position just before the read is the point at which the read records the pull
+	// request (intake.PullRequestLinkReadDone.StreamAt), so the facts intake kept for it apply in
+	// stream order; a position that cannot be read fails the read, which its caller makes again.
+	at, err := w.streamAt(ctx)
+	if err != nil {
+		return linkRead{}, fmt.Errorf("read the stream's position before the read of the linked pull request %s#%d: %w", repo, number, err)
+	}
 	bounded, cancel := context.WithTimeout(ctx, issueRead)
 	defer cancel()
 	var pull githubrest.PullRequest
@@ -101,6 +110,7 @@ func (w *workflowRuntime) readLink(ctx context.Context, issue, repo string, numb
 		w.hearGitHubSpelling(ctx, spelled)
 	}
 	fact, eventID := intake.LinkRead(w.dispatchProject, issue, repo, pull)
+	fact.StreamAt = at
 	return linkRead{fact: fact, eventID: eventID}, nil
 }
 
@@ -263,21 +273,21 @@ func (w *workflowRuntime) loadLinksAtBoot(ctx context.Context) error {
 // linksTaken is workflow.Config.LinksTaken: the whole of an issue's links as the transaction that
 // replaced them wrote them, each of the issue's own repository in the issue's spelling, the
 // spelling the boot loads them in (loadLinksAtBoot). Once that transaction has committed
-// (store.OnCommit, as hearRecorded's is) the decoder's index takes them
+// (pg.OnCommit, as hearRecorded's is) the decoder's index takes them
 // (intake.Consumers.ReplaceLinks) and GitHub intake hears the repository of each, with the
 // repository cache and the live set a recorded issue's repository joins (decision 17): a new link
 // of a pull request in another repository is heard in the same pass, with no restart. A write
 // outside any commit scope changes nothing here; the boot's own set covers it (loadLinksAtBoot,
 // heardRepositories).
 func (w *workflowRuntime) linksTaken(ctx context.Context, issue string, links []record.PullRequestLink) {
-	if !store.CommitScoped(ctx) {
+	if !pg.CommitScoped(ctx) {
 		return
 	}
 	named := make([]intake.PullRequestLink, len(links))
 	for at, link := range links {
 		named[at] = intake.PullRequestLink{Repo: link.Repo, Number: link.Number}
 	}
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		if w.consumers != nil {
 			w.consumers.ReplaceLinks(issue, named)
 		}

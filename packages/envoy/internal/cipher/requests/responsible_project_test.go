@@ -368,8 +368,16 @@ func TestTheReadersOwnRowsAreNotCutByTheClock(t *testing.T) {
 	if cut.Load() == 0 {
 		t.Fatal("the list read every other person's row whole: its clock for them never ran out, so the test is blind")
 	}
-	if now := fake.Now(); !now.After(fallbackEnd) || !now.Before(ownEnd) {
-		t.Fatalf("every other person's row was read %s into the list; want it past the %s clock for those rows and short of the %s one for the reader's own", now.Sub(start), listFallbackBound, listOwnRowsBound)
+	// A read the first clock cuts ends only once the move that fired the clock has reached its
+	// deadline, so the fake is at least there now; short of it, the rows ended for another reason.
+	if now := fake.Now(); now.Before(fallbackEnd) {
+		t.Fatalf("every other person's row was read %s into the list; want the %s clock for those rows to have run out", now.Sub(start), listFallbackBound)
+	}
+	// The move that fired that clock still stands at its deadline until it reaches its target, so
+	// the fake is read once it has.
+	fake.AwaitArmedWhere(t, "the move that ended the first clock to pass that clock's end", func([]time.Time) bool { return fake.Now().After(fallbackEnd) })
+	if now := fake.Now(); !now.Before(ownEnd) {
+		t.Fatalf("every other person's row was read %s into the list; want it short of the %s clock for the reader's own rows", now.Sub(start), listOwnRowsBound)
 	}
 	select {
 	case read := <-ownRead:
@@ -466,17 +474,16 @@ func TestARequestWhoseResponsiblePersonMayNotSeeItWaitsForThoseWhoMay(t *testing
 	})
 }
 
-// TestTheJudgesRefusalReadsNothingOfDispatch: the model judge's refusal of a request it holds is
-// final whatever project the request belongs to, and asks Dispatch nothing, since a refusal grants
-// nothing (applyDecisionAttempt). A request whose reason names a private project's issue is
-// refused (the run's policy and withheld checks refuse before its project check), and so is one
-// whose reason names a public project's issue while Dispatch does not answer. Control: the judge's
-// grant of the private project's request is refused, record.ErrNotApprover, since a grant asks
-// Dispatch again.
+// TestTheJudgesRefusalReadsNothingOfDispatch: the model's refusal of a request the judge holds
+// (DeniedByVerdict) is final whatever project the request belongs to, and asks Dispatch nothing
+// for a request of no tagged secret, since a refusal grants nothing (applyDecisionAttempt). A
+// request whose reason names a private project's issue is refused, and so is one whose reason
+// names a public project's issue while Dispatch does not answer. Control: the judge's grant of the
+// private project's request is refused, record.ErrNotApprover, since a grant asks Dispatch again.
 func TestTheJudgesRefusalReadsNothingOfDispatch(t *testing.T) {
 	t.Parallel()
 	rules := bound(rule("SHARED_KEY", "example"))
-	const why = "the model judge refused this request: SHARED_KEY is withheld from this session. This request will not be granted. Tell whoever gave you this work."
+	const why = "the model judge refused this request: the reason names no rotation the key's owner approved. This request will not be granted. Tell whoever gave you this work."
 	held := func(t *testing.T, reason string) (*Machine, Request) {
 		t.Helper()
 		m, enr, key, _ := newProjectFixture(t, rules, publicTeam)
@@ -499,7 +506,7 @@ func TestTheJudgesRefusalReadsNothingOfDispatch(t *testing.T) {
 			m, req := held(t, c.reason)
 			dispatch := answerFrom(t, m, dispatchRows(publicTeam))
 			dispatch.SetDown(c.down)
-			dec, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny"}, why)
+			dec, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "deny"}, why, m.scopeForDecision(t.Context(), *req.RecordID), DeniedByVerdict)
 			if err != nil || dec.State != "denied" {
 				t.Fatalf("DenyJudged = %+v, %v; want the request denied", dec, err)
 			}
@@ -511,7 +518,7 @@ func TestTheJudgesRefusalReadsNothingOfDispatch(t *testing.T) {
 	t.Run("the judge's grant of a private project's request (control)", func(t *testing.T) {
 		m, req := held(t, "PRIV-12: rotate the deploy key")
 		answerFrom(t, m, dispatchRows(publicTeam))
-		dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"})
+		dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
 		if !errors.Is(err, record.ErrNotApprover) {
 			t.Fatalf("ApplyJudgeDecision = %+v, %v; want record.ErrNotApprover", dec, err)
 		}

@@ -299,6 +299,7 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 			TailnetSecretArn: tailnetSecretArn,
 			LogGroup:         logGroupName,
 			Region:           region,
+			EcsExec:          args.EcsExec,
 		})
 	}).(pulumi.StringOutput)
 	taskArgs := fargateTask{
@@ -334,6 +335,9 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 			},
 		},
 		HealthCheckCustomConfig: servicediscovery.ServiceHealthCheckCustomConfigArgs{
+			//nolint:staticcheck // AWS always uses 1, but the provider sends the custom health check only
+			// when this field is set: without it ECS health stops reaching Cloud Map, and the change
+			// replaces the Cloud Map service of every existing deployment.
 			FailureThreshold: pulumi.Int(1),
 		},
 		Tags: tags(name),
@@ -367,7 +371,6 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 		ServiceRegistries: ecs.ServiceServiceRegistriesArgs{RegistryArn: cloudMap.Arn},
 		Tags:              tags(name),
 	}
-	disableExec(serviceArgs, args.EcsExec)
 	if args.WaitForSteadyState != nil {
 		serviceArgs.WaitForSteadyState = pulumi.Bool(*args.WaitForSteadyState)
 	}

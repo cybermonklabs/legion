@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // seedRun is one run: the database it writes, the plan it writes, and the text source it draws
@@ -20,6 +21,13 @@ type seedRun struct {
 	sizes    sizes
 	out      io.Writer
 	started  time.Time
+
+	// form is the form the database stores a document version in, read once from its catalogue
+	// before the first write (versions.ReadForm): a database seeded with --no-migrate holds the
+	// previous release's schema, which has neither the version form's table nor its functions.
+	// Every read and write of a version's text, here and in the store passes the seed
+	// runs, is written for it.
+	form versions.Form
 
 	plan   *seedPlan
 	random *rand.Rand
@@ -56,8 +64,14 @@ type seedRun struct {
 	// reference_excerpt_owed records them with the statement of the releases between the two
 	// migrations (writeDocument, recordExcerptsBeforeOwed), which writes the freshness and deletes
 	// no owed row, and counts its stale mentions by the rule of a schema with the freshness table
-	// (checkNoOwedWork, staleExcerptCounts), which reads no owed row.
-	searchItems, excerptFreshness, excerptOwed bool
+	// (checkNoOwedWork, staleExcerptCounts), which reads no owed row. taskProgressRules is whether
+	// it carries issue_task_progress_rules (20261209152803), read the same way: one with the table
+	// records each primary document's count with the server's own writer, which stamps it with the
+	// version it read and this build's rule (docs.TaskProgressRule), so the server's reconciliation
+	// counts no seeded issue again (docs.RecordTaskProgress), and one without it with the
+	// statement of the releases before it, which writes the three count columns alone, at the
+	// document's latest version (writeDocument, recordTaskProgressBeforeRules).
+	searchItems, excerptFreshness, excerptOwed, taskProgressRules bool
 
 	// subjects are the named rows the measurements take: filled as the run writes them.
 	subject subjects
@@ -83,21 +97,38 @@ const (
 	batchItems     = 250
 )
 
-// do writes the whole data set and reports it. The order is the order the foreign keys demand:
-// projects, then their architecture and issues, then the priorities the issues of every project
-// advance, then the documents the issues own, then the asks, comments and messages over both,
-// then the events, then the deliveries of a person's words to agent sessions, whose ids follow
-// every event's and whose seqs follow their owners', then the Legion history of the big project,
-// and last the state a server would otherwise have to settle for itself. The priorities answer
-// to no foreign key — a priority belongs to no project — and are written after the issues
-// because the relations they take are stated on issue keys. The Legion history's sessions write
-// their events in the filler log (writeEvents), and its own tables follow the log, whose filing
-// events its stored filings record.
-func (r *seedRun) do(ctx context.Context) error {
+// startDraw lays out the rows and starts the text stream, the same for a write (do) and a search
+// plan (planSearch): the run's random source, the Legion history, the plan, and for the
+// expert-press profile its deliveries and the events they leave room for.
+func (r *seedRun) startDraw() {
 	r.bands = map[string]int{}
 	r.random = rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
+	r.legion = newLegionPlan(r.sizes)
+	r.plan = newPlan(r.sizes, r.legion)
+	if r.sizes.expertPress {
+		r.expertPressDeliveries = r.planDeliveries()
+		required := len(r.plan.asks) + len(r.expertPressDeliveries)
+		r.sizes.TotalEvents = max(r.sizes.TotalEvents, required)
+		r.sizes.Events = r.sizes.TotalEvents - required
+	}
+}
 
-	var err error
+// do writes the whole data set and reports it. It creates projects and their meaning-vector
+// partitions first, before the rows they own and their embeddings. It then writes architecture
+// and issues, then the priorities the issues of every project advance, then the documents they
+// own, then asks, comments and messages over both, the events and deliveries to agent sessions,
+// whose ids follow every event's and whose seqs follow their owners', then the Legion
+// history of the big project, and last the state a server would otherwise have to settle for
+// itself. The priorities answer to no foreign key — a priority belongs to no project — and are
+// written after the issues because the relations they take are stated on issue keys. The Legion
+// history's sessions write their events in the filler log (writeEvents), and its own tables follow
+// the log, whose filing events its stored filings record.
+func (r *seedRun) do(ctx context.Context) error {
+	form, err := versions.ReadForm(ctx, r.database.Pool)
+	if err != nil {
+		return err
+	}
+	r.form = form
 	if r.searchItems, err = schemaCarriesTable(ctx, r.database, "search_items_queue"); err != nil {
 		return err
 	}
@@ -107,16 +138,12 @@ func (r *seedRun) do(ctx context.Context) error {
 	if r.excerptOwed, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_owed"); err != nil {
 		return err
 	}
+	if r.taskProgressRules, err = schemaCarriesTable(ctx, r.database, "issue_task_progress_rules"); err != nil {
+		return err
+	}
 
 	planned := time.Now()
-	r.legion = newLegionPlan(r.sizes)
-	r.plan = newPlan(r.sizes, r.legion)
-	if r.sizes.expertPress {
-		r.expertPressDeliveries = r.planDeliveries()
-		required := len(r.plan.asks) + len(r.expertPressDeliveries)
-		r.sizes.TotalEvents = max(r.sizes.TotalEvents, required)
-		r.sizes.Events = r.sizes.TotalEvents - required
-	}
+	r.startDraw()
 	fmt.Fprintf(r.out, "planned %d issues, %d documents, %d asks, %d comments and %d messages in %s\n",
 		len(r.plan.issues), len(r.plan.documents), len(r.plan.asks), len(r.plan.comments),
 		len(r.plan.messages), time.Since(planned).Round(time.Millisecond))
@@ -130,6 +157,7 @@ func (r *seedRun) do(ctx context.Context) error {
 		run  func(context.Context) error
 	}{
 		{"projects", r.writeProjects},
+		{"meaning vector partitions", r.ensureMeaningVectorPartitions},
 		{"architecture", r.writeArchitecture},
 		{"issues", r.writeIssues},
 		{"issue links", r.writeIssueLinks},
@@ -157,6 +185,17 @@ func (r *seedRun) do(ctx context.Context) error {
 		fmt.Fprintf(r.out, "%s: done in %s\n", step.name, time.Since(started).Round(time.Millisecond))
 	}
 	return r.report(ctx)
+}
+
+// ensureMeaningVectorPartitions creates each seeded project's partition before vectors are
+// written, so the first server pass has no seeded default rows to move or owners to repair.
+// An older schema seeded with --no-migrate may not have the table.
+func (r *seedRun) ensureMeaningVectorPartitions(ctx context.Context) error {
+	present, err := schemaCarriesTable(ctx, r.database, "meaning_vectors")
+	if err != nil || !present {
+		return err
+	}
+	return r.database.EnsureMeaningVectorPartitions(ctx)
 }
 
 // inBatches runs write over [0, total) in transactions of at most size rows, reporting progress

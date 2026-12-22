@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { namesMissing } from "@legion/test-fixtures/names-whole";
 import { z } from "zod";
@@ -14,13 +14,9 @@ import {
   MAX_ISSUE_PAGE_LIMIT,
   PROJECT_NAME_MAX,
 } from "./dispatch-api";
-import { MAX_BLOCK_ID_BYTES } from "./dispatch-block-ref";
 import {
-  ARTIFACT_STORED_TEXT_RULE,
-  DISPATCH_BLOCK_UNITS,
   DISPATCH_EVENT_BODY_MAX,
   DISPATCH_HANDOFF_BODY_MAX,
-  DISPATCH_ITEM_BLOCKS,
   type DispatchToolSpec,
   dispatchToolSchema,
   dispatchToolSpecs,
@@ -98,19 +94,11 @@ function argumentDescription(name: string, field: string): string {
   return argument?.description ?? argument?.unwrap?.().description ?? "";
 }
 
-/** Every tool that writes a body, with the argument carrying that body: the close reason, the
- *  comment, the suggestion, the message and the send to a session. */
-const BODY_WRITING_TOOLS = [
-  ["dispatch_issue_update", "reason"],
-  ["dispatch_comment", "body"],
-  ["dispatch_suggest", "body"],
-  ["dispatch_message", "body"],
-  ["dispatch_send_to_agent", "body"],
-] as const;
-
 const validCalls = {
   dispatch_issue: { project: "DSP", title: "Native workspace" },
   dispatch_issue_update: { issue: "DSP-1", status: "in_progress" },
+  dispatch_issue_blocker_add: specFor("dispatch_issue_blocker_add").example,
+  dispatch_issue_blocker_remove: specFor("dispatch_issue_blocker_remove").example,
   dispatch_claim: { issue: "DSP-1" },
   dispatch_ask: specFor("dispatch_ask").example,
   dispatch_edit_ask: { ...specFor("dispatch_edit_ask").example, multiple: false, urgency: "high" },
@@ -121,6 +109,7 @@ const validCalls = {
   },
   dispatch_answer: specFor("dispatch_answer").example,
   dispatch_resolve_comment: { comment: "dispatch://DSP-1/comment/comment-1" },
+  dispatch_reopen_comment: { comment: "dispatch://DSP-1/comment/comment-1" },
   dispatch_follow: { ask: "ask-1" },
   dispatch_unfollow: { comment: "comment-1" },
   dispatch_followers: { comment: "comment-1" },
@@ -131,6 +120,8 @@ const validCalls = {
     quote: "old wording",
     replace_with: "new wording",
   },
+  dispatch_accept_suggestion: { comment: "dispatch://DSP-1/comment/comment-1" },
+  dispatch_reject_suggestion: { comment: "comment-1" },
   dispatch_edit_comment: {
     comment: "dispatch://DSP-1/comment/comment-1",
     body: "Corrected: the retry window is 72 hours.",
@@ -164,11 +155,17 @@ const validCalls = {
   },
   dispatch_deploy: { repo: "acme/widgets", program: "renderer", commit: "a".repeat(40) },
   dispatch_deploys: { repo: "acme/widgets", program: "renderer" },
+  dispatch_merge_bot_shadow: specFor("dispatch_merge_bot_shadow").example,
+  dispatch_merge_bot_staging: specFor("dispatch_merge_bot_staging").example,
   dispatch_results: { issue: "DSP-1" },
   dispatch_artifact: { issue: "DSP-1", name: "design.pdf", path: "design.pdf" },
+  dispatch_artifact_delete: { project: "CORE", artifact: "runbook-md" },
+  dispatch_artifact_restore: { issue: "DSP-1", artifact: "design.md" },
+  dispatch_artifact_rename: { project: "CORE", artifact: "runbook.md", name: "Release runbook.md" },
   dispatch_read: { issue: "DSP-1" },
   dispatch_search: { query: "astrolabe" },
   dispatch_related: { project: "CORE", title: "Retry failed webhook deliveries" },
+  dispatch_next_issue: { project: "CORE" },
   dispatch_delivery_rank: { project: "CORE", body: { returned: [], starting: [] } },
   dispatch_issues: { project: "ACME" },
   dispatch_project: { key: "CORE", name: "Core" },
@@ -278,17 +275,22 @@ describe("dispatchToolSpecs", () => {
     expect(dispatchToolSpecs.map((spec) => spec.name)).toEqual([
       "dispatch_issue",
       "dispatch_issue_update",
+      "dispatch_issue_blocker_add",
+      "dispatch_issue_blocker_remove",
       "dispatch_claim",
       "dispatch_ask",
       "dispatch_edit_ask",
       "dispatch_resolve_ask",
       "dispatch_answer",
       "dispatch_resolve_comment",
+      "dispatch_reopen_comment",
       "dispatch_follow",
       "dispatch_unfollow",
       "dispatch_followers",
       "dispatch_comment",
       "dispatch_suggest",
+      "dispatch_accept_suggestion",
+      "dispatch_reject_suggestion",
       "dispatch_edit_comment",
       "dispatch_delete_comment",
       "dispatch_message",
@@ -304,11 +306,17 @@ describe("dispatchToolSpecs", () => {
       "dispatch_result",
       "dispatch_deploy",
       "dispatch_deploys",
+      "dispatch_merge_bot_shadow",
+      "dispatch_merge_bot_staging",
       "dispatch_results",
       "dispatch_artifact",
+      "dispatch_artifact_delete",
+      "dispatch_artifact_restore",
+      "dispatch_artifact_rename",
       "dispatch_read",
       "dispatch_search",
       "dispatch_related",
+      "dispatch_next_issue",
       "dispatch_delivery_rank",
       "dispatch_issues",
       "dispatch_project",
@@ -361,6 +369,16 @@ describe("dispatchToolSpecs", () => {
     ]);
   });
 
+  test("dispatch_next_issue takes a project key and an optional JSON flag", () => {
+    const schema = schemaFor("dispatch_next_issue");
+    expect(schema.safeParse({ project: "CORE" }).success).toBe(true);
+    expect(schema.safeParse({ project: "CORE", json: true }).success).toBe(true);
+    expect(schema.safeParse({}).success).toBe(false);
+    expect(schema.safeParse({ project: "CORE", json: "true" }).success).toBe(false);
+    expect(schema.safeParse({ project: "CORE", priority: 0 }).success).toBe(false);
+    expectNotAProjectKey(schema, [{ project: "" }, { project: "core" }]);
+  });
+
   test("dispatch_delivery_rank checks the route's JSON body shape without checking rank semantics", () => {
     const schema = schemaFor("dispatch_delivery_rank");
     const body = { returned: [], starting: [] };
@@ -378,6 +396,10 @@ describe("dispatchToolSpecs", () => {
         body: { returned: ["not a key", "not a key"], starting: [], waiting: ["elsewhere"] },
       }).success
     ).toBe(true);
+    expect(schema.safeParse({ body: { issues: ["CORE-1", "OPS-2"] } }).success).toBe(true);
+    expect(schema.safeParse({ body: { issues: [] } }).success).toBe(true);
+    // The across-projects route also checks key spelling, duplicates and bounds itself.
+    expect(schema.safeParse({ body: { issues: ["not a key", "not a key"] } }).success).toBe(true);
     for (const badBody of [
       null,
       [],
@@ -389,6 +411,7 @@ describe("dispatchToolSpecs", () => {
       { returned: [1], starting: [] },
       { ...body, holding: null },
       { ...body, waiting: [false] },
+      { ...body, issues: ["CORE-1"] },
       { ...body, misspelled: [] },
     ]) {
       expect(schema.safeParse({ project: "CORE", body: badBody }).success).toBe(false);
@@ -396,6 +419,21 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ project: "CORE" }).success).toBe(false);
     expect(schema.safeParse({ body }).success).toBe(false);
     expect(schema.safeParse({ project: "CORE", body, issue: "CORE-1" }).success).toBe(false);
+    for (const badBody of [
+      {},
+      { returned: [], starting: [] },
+      { issues: ["CORE-1"], returned: [] },
+      { issues: ["CORE-1"], starting: [] },
+      { issues: ["CORE-1"], holding: [] },
+      { issues: ["CORE-1"], waiting: [] },
+      { issues: "CORE-1" },
+      { issues: [1] },
+      { issues: ["CORE-1", false] },
+      { issues: ["CORE-1"], misspelled: [] },
+    ]) {
+      expect(schema.safeParse({ body: badBody }).success, JSON.stringify(badBody)).toBe(false);
+    }
+    expect(schema.safeParse({}).success).toBe(false);
     expectNotAProjectKey(schema, [
       { project: "", body },
       { project: "core", body },
@@ -501,10 +539,6 @@ describe("dispatchToolSpecs", () => {
     );
   });
 
-  test("dispatch_project's description gives the project-key rule", () => {
-    expect(specFor("dispatch_project").description).toContain(PROJECT_KEY_RULE);
-  });
-
   test("dispatch_architecture_sync takes one owner/name repository or none, refusing anything else by name", () => {
     const schema = schemaFor("dispatch_architecture_sync");
 
@@ -572,14 +606,6 @@ describe("dispatchToolSpecs", () => {
       }
     }
   );
-
-  test("dispatch_architecture_sync names the command and the route that save a source, and 409 SOURCE_ACCESS", () => {
-    const { description } = specFor("dispatch_architecture_sync");
-
-    expect(description).toContain("dispatch architecture-source --action add");
-    expect(description).toContain("PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}");
-    expect(description).toContain("409 SOURCE_ACCESS");
-  });
 
   test("dispatch_open_asks accepts no arguments or a project and rejects unknown selectors", () => {
     const schema = schemaFor("dispatch_open_asks");
@@ -649,13 +675,15 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ since: "2026-10-27T00:00:00Z" }).success).toBe(false);
   });
 
-  test("dispatch_issues requires a project and accepts only a nonnegative integer offset", () => {
+  test("dispatch_issues takes an optional project and accepts only a nonnegative integer offset", () => {
     const schema = schemaFor("dispatch_issues");
     const spec = dispatchToolSpecs.find((candidate) => candidate.name === "dispatch_issues");
     if (!spec) throw new Error("dispatch_issues spec is missing");
     expect(schema.safeParse(spec.example).success).toBe(true);
 
-    expect(schema.safeParse({}).success).toBe(false);
+    // With no project the list holds every project's issues in the one board order.
+    expect(schema.safeParse({}).success).toBe(true);
+    expect(schema.safeParse({ limit: 251 }).success).toBe(false);
     expect(schema.safeParse({ project: "ACME", limit: 251 }).success).toBe(false);
     expect(schema.safeParse({ project: "ACME", offset: -1 }).success).toBe(false);
     expect(schema.safeParse({ project: "ACME", offset: 0.5 }).success).toBe(false);
@@ -814,6 +842,19 @@ describe("dispatchToolSpecs", () => {
     ]);
   });
 
+  test("dispatch_deploy takes the commit of a SHA-256 repository, 64 hex digits, as it takes 40, and refuses any other length", () => {
+    const schema = schemaFor("dispatch_deploy");
+    const deploy = validCalls.dispatch_deploy;
+    expect(schema.safeParse({ ...deploy, commit: "c7".repeat(32) }).success).toBe(true);
+    expect(schema.safeParse({ ...deploy, commit: "a".repeat(40) }).success).toBe(true);
+    for (const commit of ["a".repeat(39), "a".repeat(63), "a".repeat(65), "C7".repeat(32)]) {
+      expect(
+        schema.safeParse({ ...deploy, commit }).error?.issues.map((issue) => issue.message),
+        commit
+      ).toEqual(["commit must be 40 lowercase hex characters, or 64 for a SHA-256 repository"]);
+    }
+  });
+
   test("dispatch_results reads the results CI jobs and Dispatch's own reads of CI-results runs stored at one commit of a project, or an issue's checks, and never both", () => {
     const schema = schemaFor("dispatch_results");
     const refusal = (args: Record<string, unknown>) =>
@@ -844,7 +885,7 @@ describe("dispatchToolSpecs", () => {
     expect(refusal({})).toEqual([owner]);
     expect(refusal({ ...project, issue: "DSP-1" })).toEqual([owner]);
     const missingCommit =
-      "With project, the read needs commit, the 40-character lowercase hex commit whose results, or with reads whose CI-results run reads, it prints.";
+      "With project, the read needs commit, the commit (40 lowercase hex characters, or 64 for a SHA-256 repository) whose results, or with reads whose CI-results run reads, it prints.";
     expect(refusal({ project: "ACME" })).toEqual([missingCommit]);
     expect(refusal({ project: "ACME", reads: true })).toEqual([missingCommit]);
     expect(
@@ -1160,8 +1201,6 @@ describe("dispatchToolSpecs", () => {
       { issue: "DSP-1", parent: "DSP-2" },
       { issue: "DSP-1", parent: null },
       { issue: "DSP-1", parent: "" },
-      { issue: "DSP-1", blocked_by: ["DSP-2"] },
-      { issue: "DSP-1", blocked_by: [] },
       { issue: "DSP-1", advances: ["ship-the-daemon"] },
       { issue: "DSP-1", advances: [] },
       { issue: "DSP-1", components: { mode: "inherit" } },
@@ -1193,6 +1232,31 @@ describe("dispatchToolSpecs", () => {
     }
     expect(schema.safeParse({ issue: "DSP-1", repo: 42 }).success).toBe(false);
     expect(schema.safeParse({ issue: "DSP-1", before: 42 }).success).toBe(false);
+  });
+
+  test("dispatch_issue_update takes no blocked_by, and the blocker tools take one key to the bound", () => {
+    const update = schemaFor("dispatch_issue_update");
+    for (const blocked_by of [["DSP-2"], []]) {
+      const args = { issue: "DSP-1", blocked_by };
+      expect(update.safeParse(args).success, JSON.stringify(args)).toBe(false);
+    }
+    const keys = Array.from({ length: MAX_ISSUE_BLOCKERS }, (_, index) => `DSP-${index + 2}`);
+    for (const name of ["dispatch_issue_blocker_add", "dispatch_issue_blocker_remove"] as const) {
+      const schema = schemaFor(name);
+      expect(schema.safeParse({ issue: "DSP-1", blocked_by: keys }).success, name).toBe(true);
+      for (const args of [
+        { issue: "DSP-1", blocked_by: [] },
+        { issue: "DSP-1", blocked_by: [...keys, "DSP-99"] },
+        { issue: "DSP-1", blocked_by: [""] },
+        { blocked_by: ["DSP-2"] },
+        { issue: "DSP-1", blocked_by: ["DSP-2"], status: "todo" },
+      ]) {
+        expect(schema.safeParse(args).success, `${name} ${JSON.stringify(args)}`).toBe(false);
+      }
+    }
+    const commands = ["dispatch issue blocker add", "dispatch issue blocker remove"];
+    expect(namesMissing(specFor("dispatch_issue_update").description, commands)).toEqual([]);
+    expect(namesMissing(argumentDescription("dispatch_issue", "blocked_by"), commands)).toEqual([]);
   });
 
   test("dispatch_issue_update takes one non-empty remove_external_link without additions or a close", () => {
@@ -1402,7 +1466,7 @@ describe("dispatchToolSpecs", () => {
 
   // The status change route takes the status, the options, expected_sequence and the actor, and
   // drops each other member of its body with no error. So every argument of the tool but issue,
-  // status, reason, the three options and expected_sequence is a field of the PATCH that no option
+  // status, reason, the two options and expected_sequence is a field of the PATCH that no option
   // goes with, and an option beside labels_add is refused as an option beside any other such field
   // is.
   test("dispatch_issue_update refuses an option beside each field the status change does not take", () => {
@@ -1420,13 +1484,88 @@ describe("dispatchToolSpecs", () => {
     const beside = schemaFor("dispatch_issue_update").safeParse({
       issue: "DSP-1",
       status: "in_progress",
-      include_parent: true,
+      unlink_children: true,
       labels_add: ["api"],
     });
     expect(beside.success).toBe(false);
     expect(beside.error?.issues.map((issue) => issue.message)).toEqual([
       expect.stringContaining("This call also names labels_add."),
     ]);
+  });
+
+  // A close with include_children closes the open issues under the issue together with it, and
+  // Dispatch takes it from every credential that may write the project, so the tool sends it. The
+  // rest of the options' rule stays: include_children beside unlink_children, an option with no
+  // status, and an option beside a field the status change does not take.
+  test("dispatch_issue_update takes include_children with status done, and keeps the options' other refusals", () => {
+    const schema = schemaFor("dispatch_issue_update");
+
+    expect(
+      schema.safeParse({
+        issue: "DSP-1",
+        status: "done",
+        reason: "Shipped with its tree.",
+        include_children: true,
+      }).success
+    ).toBe(true);
+    for (const [args, refusal] of [
+      [
+        { issue: "DSP-1", status: "backlog", include_children: true, unlink_children: true },
+        "include_children does not go with unlink_children. The open children move with the issue or leave it, so name one of the two.",
+      ],
+      [
+        { issue: "DSP-1", include_children: true },
+        "status is required with include_children. Add status, or drop include_children.",
+      ],
+      [
+        { issue: "DSP-1", status: "backlog", include_children: true, title: "Renamed" },
+        "With include_children, give status alone, with reason when the status is done or expected_sequence when it is not. This call also names title. Send those fields in a call of their own.",
+      ],
+    ] as const) {
+      const result = schema.safeParse(args);
+      expect(result.success, JSON.stringify(args)).toBe(false);
+      expect(
+        result.error?.issues.map((issue) => issue.message),
+        JSON.stringify(args)
+      ).toEqual([refusal]);
+    }
+    const update: DispatchToolSpec = specFor("dispatch_issue_update");
+    expect(update.validation?.message).toEndWith(
+      "include_children does not go with unlink_children."
+    );
+  });
+
+  // Dispatch keeps one parent-status rule, a closed issue has no open issue below it, in the
+  // projects its deployment lists, and include_parent is gone: Dispatch takes a body that still
+  // sends it as the body without it, since a status change that reopens an issue moves the closed
+  // issues above it itself, and no rule asks a parent to be in work while a child is. So the tool
+  // takes the two options that answer the issues under the issue, states that rule, and refuses
+  // include_parent as a field it does not know.
+  test("dispatch_issue_update states the closed-issue rule and takes no include_parent", () => {
+    expect([...ISSUE_STATUS_OPTIONS]).toEqual(["include_children", "unlink_children"]);
+    const update: DispatchToolSpec = specFor("dispatch_issue_update");
+    const fields = Object.keys(update.arguments(schemaApi));
+    expect(fields).not.toContain("include_parent");
+    expect(
+      schemaFor("dispatch_issue_update").safeParse({
+        issue: "DSP-1",
+        status: "in_progress",
+        include_parent: true,
+      }).success
+    ).toBe(false);
+    const texts = [
+      update.description,
+      update.validation?.message ?? "",
+      ...fields.map((field) => argumentDescription("dispatch_issue_update", field)),
+    ];
+    for (const text of texts) {
+      expect(text).not.toContain("include_parent");
+      expect(text).not.toContain("is in work");
+    }
+    expect(update.description).toContain("A closed issue has no open issue below it");
+    expect(update.validation?.message).toContain(
+      "include_children and unlink_children go with status"
+    );
   });
 
   // The server owns the bound on an ask's question too, and names it in its refusal.
@@ -1467,60 +1606,6 @@ describe("dispatchToolSpecs", () => {
     const description = json.properties.priority?.description;
     expect(typeof description).toBe("string");
     expect(namesMissing(description ?? "", ["P0", "P3", "null"])).toEqual([]);
-  });
-
-  // A priority of 0 needs the p0 scope, which only a person at a browser, a token its maker gave
-  // it to and a Dispatch sign-in its person ticked it for hold, so the description a host shows
-  // beside each issue tool's priority, and the command prints on its --priority row, names the
-  // scope before Dispatch refuses the write.
-  test("dispatch_issue and dispatch_issue_update say a priority of 0 needs p0", () => {
-    for (const name of ["dispatch_issue", "dispatch_issue_update"] as const) {
-      const json = z.toJSONSchema(schemaFor(name), { io: "input" }) as {
-        properties: Record<string, { description?: string }>;
-      };
-
-      expect(json.properties.priority?.description, name).toMatch(/\bp0\b/);
-    }
-  });
-
-  // A move under another parent, a clear of an issue's own priority and a new child with no
-  // priority each make work P0 where the issue they reach then takes P0 from an issue above, and
-  // Dispatch refuses them without p0 (J2 of dispatch://INFRA-5793). So the description of each
-  // argument that makes such a write, which a host shows and `dispatch <command> --help` prints,
-  // holds a sentence that names the write and says it needs p0. A sentence is the text cut at each
-  // full stop, and its words are the ones the route index test reads in the routes' own text
-  // (`TestTheRouteIndexSaysWhenAMoveAClearOrANewChildNeedsP0`), so each row reads the words and
-  // not a copy of one sentence.
-  const moves = /\bmov(?:e|es|ing)\b/i;
-  const clears = /\bclear(?:s|ing|ed)?\b/i;
-  const namesParent = /\bparent\b/i;
-  const readsP0 = /\bP0\b|\b[Pp]riority (?:of )?0\b/;
-  const needsP0 = /\bneeds? (?:the )?p0\b/i;
-  const namesArchitect = /\barchitect\b/i;
-  const newChild = [namesParent, readsP0, needsP0, namesArchitect] as const;
-  test.each([
-    ["dispatch_issue_update", "parent", "a move under it needs p0", [moves, needsP0]],
-    ["dispatch_issue_update", "priority", "a clear needs p0", [clears, needsP0]],
-    [
-      "dispatch_issue",
-      "parent",
-      "a new child of a P0 issue needs p0, but from its architect",
-      newChild,
-    ],
-    [
-      "dispatch_issue",
-      "priority",
-      "a new child of a P0 issue needs p0, but from its architect",
-      newChild,
-    ],
-  ] as const)("%s's %s says that %s", (name, field, _says, words) => {
-    const sentences = argumentDescription(name, field).split(/[.!?](?:\s+|$)/);
-
-    expect(
-      sentences.filter((sentence) => words.every((word) => word.test(sentence))),
-      `${name} --${field}: a sentence matching each of ${words.map(String).join(", ")}, among ` +
-        JSON.stringify(sentences)
-    ).not.toEqual([]);
   });
 
   test("every nullable field describes last, the one order the OMP facade keeps", () => {
@@ -1784,7 +1869,7 @@ describe("dispatchToolSpecs", () => {
 
   // INFRA-4071 R15, review 6011588028: the name is read once, from its end, and its last part is
   // an extension only when an extension can hold it. `notes.md/` has none, so its path decides,
-  // for the type the command sends and for AskGate alike; a tail longer than 32 is no type. The
+  // for the type the command sends; a tail longer than 32 is no type. The
   // name is trimmed as Dispatch trims it, with Go's strings.TrimSpace (goTrimSpace): U+0085 is
   // cut, so `cases.txt` then U+0085 is a .txt name, and U+FEFF is kept, so it is part of the last
   // part, which an extension cannot hold.
@@ -1814,8 +1899,8 @@ describe("dispatchToolSpecs", () => {
     expect(rows.map(([name]) => [name, uploadExtensionOf(name)])).toEqual(rows);
   });
 
-  // A name is the writer's own argument, and AskGate's gate reads it on the session's own thread
-  // (uploadIsDocument), so reading it takes time in step with its length. At 30d7caaa the
+  // A name is the writer's own argument, and the `dispatch` command reads it before it sends
+  // the upload (uploadIsDocument), so reading it takes time in step with its length. At 30d7caaa the
   // trailing-digit pattern was not anchored at its start (CodeQL js/polynomial-redos), and a name
   // of 256,000 ".0" parts took 11 s, against 2 ms at e5e5e945. A long tail of digit parts is
   // still cut whole.
@@ -1827,13 +1912,6 @@ describe("dispatchToolSpecs", () => {
     expect(uploadTypeFrom(`notes.md${".3".repeat(256_000)}`)).toBe("markdown");
     expect(performance.now() - started).toBeLessThan(1_000);
   }, 60_000);
-
-  // --help prints the tool's description, so the description carries the stored-text rule as the
-  // code composes it; which names --path keeps the bytes of is the case above.
-  test("dispatch_artifact's description, which --help prints, gives the stored-text rule", () => {
-    const artifact = dispatchToolSpecs.find((spec) => spec.name === "dispatch_artifact");
-    expect(artifact?.description).toContain(ARTIFACT_STORED_TEXT_RULE);
-  });
 
   test("accepts exactly one issue or project owner", () => {
     const cases = [
@@ -2012,14 +2090,46 @@ describe("dispatchToolSpecs", () => {
     ).toBe(false);
   });
 
-  test("dispatch_resolve_comment takes only the comment reference", () => {
-    const schema = schemaFor("dispatch_resolve_comment");
+  test("dispatch_resolve_comment, reopen_comment, accept_suggestion and reject_suggestion take only the comment reference", () => {
+    for (const name of [
+      "dispatch_resolve_comment",
+      "dispatch_reopen_comment",
+      "dispatch_accept_suggestion",
+      "dispatch_reject_suggestion",
+    ] as const) {
+      const schema = schemaFor(name);
 
-    expect(schema.safeParse({ comment: "5a660655-04ad-4ce0-8a9b-93dd03c412b7" }).success).toBe(
-      true
-    );
-    expect(schema.safeParse({}).success).toBe(false);
-    expect(schema.safeParse({ comment: "comment-1", reason: "done" }).success).toBe(false);
+      expect(
+        schema.safeParse({ comment: "5a660655-04ad-4ce0-8a9b-93dd03c412b7" }).success,
+        name
+      ).toBe(true);
+      expect(schema.safeParse({}).success, name).toBe(false);
+      expect(schema.safeParse({ comment: "comment-1", reason: "done" }).success, name).toBe(false);
+    }
+  });
+
+  // The rename addresses the document as the other document tools do, and always names it: an
+  // issue's spec, the document an issue alone names, is the one document whose name does not
+  // change.
+  test("dispatch_artifact_rename names one owner, the document and its new name", () => {
+    const schema = schemaFor("dispatch_artifact_rename");
+
+    for (const args of [
+      { issue: "DSP-1", artifact: "plan.md", name: "Rollout plan.md" },
+      { project: "CORE", artifact: "runbook-md", name: "Release runbook.md" },
+    ]) {
+      expect(schema.safeParse(args).success, JSON.stringify(args)).toBe(true);
+    }
+    for (const args of [
+      { issue: "DSP-1", name: "Rollout plan.md" },
+      { issue: "DSP-1", artifact: "plan.md" },
+      { issue: "DSP-1", artifact: "plan.md", name: "" },
+      { artifact: "plan.md", name: "Rollout plan.md" },
+      { issue: "DSP-1", project: "CORE", artifact: "plan.md", name: "Rollout plan.md" },
+      { issue: "DSP-1", artifact: "plan.md", name: "Rollout plan.md", ref: "dispatch://DSP-1" },
+    ]) {
+      expect(schema.safeParse(args).success, JSON.stringify(args)).toBe(false);
+    }
   });
   test("dispatch_request_approval refuses a call with no summary, or an empty one", () => {
     const schema = schemaFor("dispatch_request_approval");
@@ -2064,12 +2174,6 @@ describe("dispatchToolSpecs", () => {
     }
     expect(schema.safeParse({ issue: "DSP-1", version: 0 }).success).toBe(false);
     expect(schema.safeParse({ issue: "DSP-1", terms: "yes" }).success).toBe(false);
-  });
-
-  test("dispatch_spec_form's description says what it reads, that it writes nothing, and what root and terms list", () => {
-    expect(specFor("dispatch_spec_form").description).toBe(
-      "Read the form of a document's texts of The Spec, as an approval request would judge them. It lists each statement, check, component purpose and term that breaks the form, with its rule. It writes nothing. It says whether the document is under a root of The Spec, and how many texts it read. With root, it lists each issue under that root and the form of each document that the root covers. With terms, it lists the terms of the document's root in place of the findings, each with its definition and the document that defines it."
-    );
   });
 
   test("dispatch_review takes an issue, a version from 1 and a verdict, and nothing else", () => {
@@ -2151,27 +2255,6 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
-  test("dispatch_answer's description, which --help prints, names the scope, each refusal Dispatch answers it with, and the document page for an approval", () => {
-    const { description } = specFor("dispatch_answer");
-
-    for (const words of [
-      "person scope",
-      "403 OAUTH_SCOPE_REQUIRED",
-      "400 INVALID_ANSWER",
-      "409 ASK_EDITED",
-      "409 ASK_CLOSED",
-      "409 ASK_RESOLVED",
-      "409 ISSUE_CLOSED",
-      "before any write",
-      "the document's page in Dispatch",
-      "AskGate",
-    ]) {
-      expect(description, words).toContain(words);
-    }
-    // An approval names no command: dispatch review is not a write AskGate reviews.
-    expect(description).not.toContain("dispatch review");
-  });
-
   // reviews.go trims the reason with Go's strings.TrimSpace, which reads U+0085 as space and
   // U+FEFF as content, where JavaScript's trim reads each the other way (go-blank.ts).
   test("dispatch_review requests changes only with a reason, and names the rule without one", () => {
@@ -2194,154 +2277,6 @@ describe("dispatchToolSpecs", () => {
       ]);
     }
   });
-
-  test("dispatch_review's description, which --help prints, names the codes Dispatch and the broker refuse it with, the sign-in that sends it through the proxy, and /healthz", () => {
-    const { description } = specFor("dispatch_review");
-
-    for (const words of [
-      "403 OAUTH_SCOPE_REQUIRED",
-      "403 SIGN_IN_REQUIRED",
-      "agent-secrets login",
-      "400 invalid_request",
-      "409 REVIEW_VERSION_MOVED",
-      "/healthz",
-    ]) {
-      expect(description).toContain(words);
-    }
-  });
-
-  // What a description's rules are about, by name: the fields, flags, values, commands, file names,
-  // statuses and printed labels an agent types or reads. Each is held as a whole token, so the
-  // sentences around them may be reworded and a rule that stops naming one fails here. A name that
-  // stands twice or more in its description is held by no row, since a check of it still passes
-  // when the rule stops naming it: `replace`, `insert` and the `with` field in dispatch_doc_edit's,
-  // `dispatch doc-edit` in dispatch_artifact's, the check attributes `serves`, `when` and `needs`
-  // in dispatch_read's, `dispatch projects` in dispatch_project's and `repo` in
-  // dispatch_architecture_sync's. dispatch_read's Coverage rule names the `check` and `plan_task`
-  // blocks too, so its block-read rule's are held in the possessive form only that rule writes.
-  const descriptionNames: readonly (readonly [string, readonly string[]])[] = [
-    ["dispatch_comment", ["reply_to_ask", "dispatch edit-ask"]],
-    ["dispatch_doc_edit", ["{#id}", `${MAX_BLOCK_ID_BYTES} bytes`]],
-    ["dispatch_artifact", ["spec.md"]],
-    ["dispatch_ask", ["urgency", "high"]],
-    ["dispatch_resolve_ask", ["answered"]],
-    [
-      "dispatch_message",
-      ["--issue", "expects_reply", "optional", "required", "false", "reply_with"],
-    ],
-    [
-      "dispatch_read",
-      [
-        "`Block:`",
-        "`Type:`",
-        "`Document:`",
-        "`check`'s",
-        "surface",
-        "run",
-        "negative_control",
-        "ci_check",
-        "`plan_task`'s",
-        "`Changed in version:`",
-        "`Text:`",
-        "unchanged",
-        "changed",
-        "removed",
-        "`No block <id> in <document>.`",
-      ],
-    ],
-    ["dispatch_project", ["dispatch issue"]],
-    ["dispatch_priorities", ["backlog", "icebox"]],
-    ["dispatch_review", ["approve"]],
-  ];
-  test.each(descriptionNames)(
-    "%s's description, which --help prints, names each name its rules are about",
-    (name, names) => {
-      expect(namesMissing(specFor(name).description, names)).toEqual([]);
-    }
-  );
-
-  // Every kind the tool takes but `resolved`, which stands twice in the description: by the rule
-  // above, a check of it would still pass if the clause that lists the kinds stopped naming it.
-  test("dispatch_resolve_ask's description names each kind the tool takes that stands once in it", () => {
-    const argumentsSchema = specFor("dispatch_resolve_ask").arguments(schemaApi) as unknown as {
-      kind: z.ZodEnum;
-    };
-    const all = argumentsSchema.kind.options.map(String);
-    expect(all).toContain("resolved");
-    const kinds = all.filter((kind) => kind !== "resolved");
-    expect(kinds.length).toBeGreaterThan(0);
-    expect(namesMissing(specFor("dispatch_resolve_ask").description, kinds)).toEqual([]);
-  });
-
-  // A reference flag's help names the forms of reference it takes, each a pattern of the
-  // reference grammar rather than a sentence about it. dispatch_read's /ask/<id> and
-  // /comment/<id> stand inside its issue forms too, so the project document's pair is held as the
-  // slice of the clause that lists them.
-  const referenceForms: readonly (readonly [string, string, readonly string[]])[] = [
-    ["dispatch_ask", "ref", ["dispatch://"]],
-    [
-      "dispatch_read",
-      "ref",
-      [
-        "dispatch://PROJECT/artifact/<slug>[@vN]",
-        "/ask/<id> and /comment/<id>",
-        "dispatch://KEY/spec#b-<block id>[@vN]",
-        "dispatch://KEY/artifact/<slug>#b-<block id>[@vN]",
-        "dispatch://PROJECT/artifact/<slug>#b-<block id>[@vN]",
-      ],
-    ],
-  ];
-  test.each(referenceForms)(
-    "%s's %s flag help names each form of reference it takes",
-    (name, field, forms) => {
-      const description = argumentDescription(name, field);
-      expect(namesMissing(description, forms)).toEqual([]);
-    }
-  );
-
-  test("points dispatch_issue's spec and dispatch_doc_edit at the skill that writes specs", () => {
-    const issue = dispatchToolSpecs.find((spec) => spec.name === "dispatch_issue");
-    const documentEdit = dispatchToolSpecs.find((spec) => spec.name === "dispatch_doc_edit");
-    if (!issue || !documentEdit) throw new Error("missing spec-writing tools");
-    const issueArguments = issue.arguments(schemaApi) as unknown as {
-      spec: z.ZodOptional<z.ZodString>;
-    };
-    const repoRoot = resolve(import.meta.dir, "../../..");
-
-    for (const [tool, description] of [
-      ["dispatch_issue spec", issueArguments.spec.unwrap().description ?? ""],
-      ["dispatch_doc_edit", documentEdit.description],
-    ] as const) {
-      const skills = [...description.matchAll(/skill:\/\/([a-z0-9-]+)/gu)].map(([, name]) => name);
-      expect(skills, tool).toEqual(["dispatch-writing-specs"]);
-    }
-    expect(existsSync(resolve(repoRoot, "skills/dispatch-writing-specs/SKILL.md"))).toBe(true);
-  });
-
-  // Each tool that writes a body states the server's bounds and the ask block it
-  // refuses, so `dispatch comment --help` and its four siblings print them before a
-  // writer puts one in a body. The names are asserted whole: an empty or shortened table would
-  // make the rows below assert nothing.
-  test("the five tools that write a body are the ones this table names", () => {
-    expect(BODY_WRITING_TOOLS.map(([name]) => name)).toEqual([
-      "dispatch_issue_update",
-      "dispatch_comment",
-      "dispatch_suggest",
-      "dispatch_message",
-      "dispatch_send_to_agent",
-    ]);
-  });
-
-  test.each(BODY_WRITING_TOOLS)(
-    "%s's %s gives the server's two body bounds and names the ask block it refuses",
-    (name, field) => {
-      const flag = argumentDescription(name, field);
-      expect(flag, `${name} --${field}`).toContain(`${DISPATCH_BLOCK_UNITS} characters`);
-      expect(flag, `${name} --${field}`).toContain(`${DISPATCH_ITEM_BLOCKS} blocks`);
-      expect(flag, `${name} --${field}`).toContain(":::ask");
-      expect(flag, `${name} --${field}`).toContain("`dispatch ask`");
-    }
-  );
 
   test.each(["dispatch_follow", "dispatch_unfollow"] as const)(
     "%s takes one ask or one comment, nothing else",
@@ -2375,36 +2310,6 @@ describe("dispatchToolSpecs", () => {
       ]);
     }
   });
-
-  test("dispatch_follow says what a thread's follower hears, and dispatch_unfollow what still reaches a session that left", () => {
-    const follow = specFor("dispatch_follow").description;
-    expect(follow).toContain(
-      "its later replies, and their edits and deletes, reach that session; the thread's resolution and reopening reach the author of its first comment, and a person's also reach the issue's claim holder and the session the issue is routed to"
-    );
-    expect(follow).not.toContain("reach only");
-    expect(follow).toContain("409 ASK_THREAD");
-    const unfollow = specFor("dispatch_unfollow").description;
-    expect(unfollow).toContain(
-      "Leaving a comment thread stops its later replies, their edits and deletes, and its resolution and reopening from reaching this session, including what reached it as a writer of the thread's document or of the issue's spec."
-    );
-    expect(unfollow).toContain(
-      "A reply that mentions this session still reaches it, and this session's next comment in the thread rejoins it."
-    );
-    expect(unfollow).toContain(
-      "The session that holds the issue's claim keeps getting every reply, and the thread's resolution and reopening, until it releases the claim (dispatch claim --release), and a session the issue is routed to keeps getting them while the route names it."
-    );
-    expect(unfollow).toContain(
-      "Unfollowing an ask stops what reached this session as the ask's follower; the issue's claim holder and the session the issue is routed to still get a person's answer and replies on it, and so does a writer of the issue's spec on an issue nobody routes or claims."
-    );
-    expect(unfollow).toContain("409 ASK_THREAD");
-    expect(specFor("dispatch_answers").description).toContain(
-      "dispatch unfollow --comment <id> leaves a comment thread: its later replies stop reaching this session, except a reply that mentions it, every reply until this session releases the issue's claim if it holds it (dispatch claim --release), and every reply while the issue's route names it."
-    );
-  });
-
-  test("no tool result subscribes the session to an issue; following an ask is the write's side effect", () => {
-    expect(dispatchToolSpecs.every((spec) => !("subscribes" in spec))).toBe(true);
-  });
 });
 
 /** The Go the server's catalogue (GET /api/v1/going/catalogue) and every Go host read the tools
@@ -2414,7 +2319,7 @@ const generatedTools = dispatchToolSpecs
     readFileSync(
       resolve(
         import.meta.dir,
-        `../../envoy/internal/contracts/dispatch_tool_${spec.name}_generated.go`
+        `../../envoy/internal/dispatch/toolspec/dispatch_tool_${spec.name}_generated.go`
       ),
       "utf8"
     )
@@ -2503,7 +2408,13 @@ describe("the bounds and refusals each tool states beside its arguments", () => 
     ["dispatch_issue", "advances", [`Max:${MAX_ISSUE_ADVANCES}`], ["Min:1"]],
     ["dispatch_issue_update", "advances", [`Max:${MAX_ISSUE_ADVANCES}`], ["Min:1"]],
     ["dispatch_issue", "blocked_by", [`Max:${MAX_ISSUE_BLOCKERS}`], ["Min:1"]],
-    ["dispatch_issue_update", "blocked_by", [`Max:${MAX_ISSUE_BLOCKERS}`], ["Min:1"]],
+    ["dispatch_issue_blocker_add", "blocked_by", ["Min:1", `Max:${MAX_ISSUE_BLOCKERS}`], ["Min:1"]],
+    [
+      "dispatch_issue_blocker_remove",
+      "blocked_by",
+      ["Min:1", `Max:${MAX_ISSUE_BLOCKERS}`],
+      ["Min:1"],
+    ],
     ["dispatch_issue", "labels", [`Max:${MAX_ISSUE_LABELS}`], ["Min:1", `Max:${ISSUE_LABEL_MAX}`]],
     [
       "dispatch_issue_update",

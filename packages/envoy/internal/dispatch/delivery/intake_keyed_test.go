@@ -202,7 +202,7 @@ func TestAPullRequestHeldOnGitHubHoldsBackOnlyItsOwnMessages(t *testing.T) {
 	// GitHub holds pull request 1's fetch while the row stages its next steps, so the handler's own
 	// deadline and the server's redelivery at the ack wait both lie past the run (ackWaitPastTheRun).
 	ackWaitPastTheRun(t)
-	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed()))
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
 	before := deliveryConsumerInfo(t, natsClient).Delivered.Consumer
 
@@ -230,14 +230,16 @@ func TestAPullRequestHeldOnGitHubHoldsBackOnlyItsOwnMessages(t *testing.T) {
 	}
 }
 
-// With the merge window off, every subject but a pull request's own, a workflow run's and a push
-// of a branch's is acknowledged on its subject alone, with no decode: a comment, a mention, a
-// review and the checks of a pull request, a merge group, an issue, a push of a tag and a job
-// event. The pull request's own message is decoded, once. (A window repository's review, checks
-// and merge group are decoded: TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames.)
+// With the merge window off, every subject but a pull request's own, the settlement of its checks,
+// a workflow run's and a push of a branch's is acknowledged on its subject alone, with no decode:
+// a comment, a mention and a review of a pull request, a merge group, an issue, a push of a tag and
+// a job event. The pull request's own message is decoded, once, and so is the settlement of its
+// checks, which marks the issues holding the pull request whatever the window. (A window
+// repository's review and merge group are decoded:
+// TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames.)
+//
+//nolint:paralleltest // the row replaces the package variable decodeEnvelope, which every intake in the process decodes with, so another test's intake would count in decodes.
 func TestSubjectsTheIntakeDoesNotWantAreAcknowledgedWithoutADecode(t *testing.T) {
-	// Not parallel: the row replaces the package variable decodeEnvelope, which every intake in
-	// the process decodes with, so another test's intake would count in decodes.
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	var decodes atomic.Int64
@@ -249,11 +251,11 @@ func TestSubjectsTheIntakeDoesNotWantAreAcknowledgedWithoutADecode(t *testing.T)
 	// Before startIntake, so it is restored only once the intake has stopped.
 	t.Cleanup(func() { decodeEnvelope = decode })
 	natsClient := intakeTestClient(t)
-	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed()))
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
 
 	payload := `{"kind":"comment","action":"created","repo":"acme/widgets","number":"7","author":"octocat"}`
-	for _, kind := range []string{"pr.7.comment", "pr.7.mention", "pr.7.review", "pr.7.checks", "merge_group", "issue.3", "push.tag.v1_0_0", "job.500.completed"} {
+	for _, kind := range []string{"pr.7.comment", "pr.7.mention", "pr.7.review", "merge_group", "issue.3", "push.tag.v1_0_0", "job.500.completed"} {
 		publishGitHubEnvelope(t, natsClient, contracts.GithubSubject("acme", "widgets", kind), payload)
 	}
 	awaitAcknowledged(t, natsClient)
@@ -267,6 +269,13 @@ func TestSubjectsTheIntakeDoesNotWantAreAcknowledgedWithoutADecode(t *testing.T)
 	awaitAcknowledged(t, natsClient)
 	if got := decodes.Load(); got != 1 {
 		t.Fatalf("decoded %d envelopes for one pull request message, want 1", got)
+	}
+
+	publishGitHubEnvelope(t, natsClient, contracts.GithubSubject("acme", "widgets", "pr.7.checks"),
+		settlementPayload("acme/widgets", 7, "5555555555555555555555555555555555555555"))
+	awaitAcknowledged(t, natsClient)
+	if got := decodes.Load(); got != 2 {
+		t.Fatalf("decoded %d envelopes for one pull request message and one settlement of its checks, want 2", got)
 	}
 }
 
@@ -282,7 +291,7 @@ func TestAMessageQueuedBehindItsKeyAtStopIsRedeliveredAtOnce(t *testing.T) {
 	github := fake.newHoldingClient()
 	natsClient := intakeTestClient(t)
 	ackWaitPastTheRun(t)
-	first := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
+	first := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	// The stopping intake's clock is a fake the row never moves, so its stop never gives the held
 	// handler up on its budget (intakeStopBudget): the handler ends only at the release below.
 	first.clock = fakeIntakeClock()
@@ -323,7 +332,7 @@ func TestAMessageQueuedBehindItsKeyAtStopIsRedeliveredAtOnce(t *testing.T) {
 	// The ack wait is a day here (ackWaitPastTheRun), so only the message's hand-back brings it to
 	// the second process inside the run.
 	awaitAckFloor(t, natsClient, firstSeq, "the stopping intake's acknowledgement of the first message")
-	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed()))
+	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitAcknowledged(t, natsClient)
 	if events, want := held.of("1"), []string{"start 1", "end 1", "start 1", "end 1"}; !slices.Equal(events, want) {
 		t.Fatalf("pull request 1's events = %q, want %q: the next process handles the message given back", events, want)
@@ -368,7 +377,7 @@ func TestAHandOverKeepsAPullRequestsMessagesInOrder(t *testing.T) {
 	// The message given back is what must reach the standby, so the server's own redelivery at the
 	// ack wait never comes inside the run (ackWaitPastTheRun).
 	ackWaitPastTheRun(t)
-	first := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
+	first := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	// The stopping intake's clock is a fake the row never moves, so its stop never gives the held
 	// handler up on its budget (intakeStopBudget): the handler ends only at the release below.
 	first.clock = fakeIntakeClock()
@@ -400,7 +409,7 @@ func TestAHandOverKeepsAPullRequestsMessagesInOrder(t *testing.T) {
 	// the fake, which it never does past the take.
 	const triesWhileHeld = 4
 	standbyTuning := copyTuning(tuningFor(t))
-	standby := newIntake(standbyTuning, intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
+	standby := newIntake(standbyTuning, intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	tries := newHoldTries()
 	tries.on(standby)
 	runIntake(t, standby)
@@ -508,7 +517,7 @@ func TestAStoppingIntakeDoesNotWaitOutAGitHubCallThatDoesNotAnswer(t *testing.T)
 	held := holdPullRequestOne(fake)
 	github := fake.newHoldingClient()
 	natsClient := intakeTestClient(t)
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	stopClock := fakeIntakeClock()
 	intake.clock = stopClock
 	stop := runIntake(t, intake)
@@ -569,7 +578,7 @@ func TestABindThatReturnsAfterTheSignalStopsByTheBudgetFromTheSignal(t *testing.
 	// The message given back is what the next process must redo at once, so the server's own
 	// redelivery at the ack wait never comes inside the run (ackWaitPastTheRun).
 	ackWaitPastTheRun(t)
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	stopClock := fakeIntakeClock()
 	intake.clock = stopClock
 	subscribed, bindReturns := make(chan struct{}), make(chan struct{})
@@ -614,7 +623,7 @@ func TestABindThatReturnsAfterTheSignalStopsByTheBudgetFromTheSignal(t *testing.
 		return fmt.Sprintf("pull request 1's events once Run returned = %q, want the held fetch given up", held.of("1"))
 	})
 
-	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed()))
+	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitAcknowledged(t, natsClient)
 	if events, want := held.of("1"), []string{"start 1", "end 1", "start 1", "end 1"}; !slices.Equal(events, want) {
 		t.Fatalf("pull request 1's events = %q, want %q: the next process redoes the message given up", events, want)
@@ -624,9 +633,9 @@ func TestABindThatReturnsAfterTheSignalStopsByTheBudgetFromTheSignal(t *testing.
 // A message NATS has delivered into the client's buffer, but the subscription's callback has not
 // yet routed when the intake stops, is negatively acknowledged rather than handled, and the next
 // process to bind the durable handles it.
+//
+//nolint:paralleltest // the row replaces the package variable decodeEnvelope, which every intake in the process decodes with, so another test's intake would hold its first decode.
 func TestAMessageInTheClientBufferAtStopIsGivenBack(t *testing.T) {
-	// Not parallel: the row replaces the package variable decodeEnvelope, which every intake in
-	// the process decodes with, so another test's intake would hold its first decode.
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	// The first decode, the workflow run's in the callback, waits until unblock: the messages
@@ -652,7 +661,7 @@ func TestAMessageInTheClientBufferAtStopIsGivenBack(t *testing.T) {
 	// own redelivery at the ack wait never comes inside the run: both intakes take a message timeout
 	// past it (ackWaitPastTheRun).
 	ackWaitPastTheRun(t)
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	stopFirst := runIntake(t, intake)
 	release := sync.OnceFunc(func() { close(unblock) })
 	t.Cleanup(release)
@@ -682,7 +691,7 @@ func TestAMessageInTheClientBufferAtStopIsGivenBack(t *testing.T) {
 		t.Fatalf("the stopping intake fetched the buffered pull request: %q", events)
 	}
 
-	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed()))
+	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitAcknowledged(t, natsClient)
 	if events, want := held.of("9"), []string{"start 9", "end 9"}; !slices.Equal(events, want) {
 		t.Fatalf("pull request 9's events = %q, want %q: the next process handles the message given back", events, want)
@@ -710,7 +719,7 @@ func TestAHandlerThatFinishesInsideTheStopIsAcknowledgedAtOnce(t *testing.T) {
 	// make: the JetStream account testnats.URL gives the row is its own, and so are its stream and
 	// durable.
 	natsClient := intakeTestClient(t)
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newHoldingClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newHoldingClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	// The stop has to be waiting for pull request 1's handler still while the counts below are
 	// read, and it is this row that releases that handler: the intake's clock is a fake the row
 	// never moves, so the stop's budget never gives the handler up first.
@@ -782,7 +791,7 @@ func TestAnIntakeSubscribesAtTheDeliverSubjectItIsGiven(t *testing.T) {
 	if _, err := natsClient.JS().AddConsumer(bus.Stream, &wanted); err != nil {
 		t.Fatalf("create the delivery durable: %v", err)
 	}
-	intake := newIntake(tuningFor(t), natsClient, pool, nil, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
+	intake := newIntake(tuningFor(t), natsClient, pool, nil, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	if _, err := intake.subscribe(wanted.DeliverSubject); err != nil {
 		t.Fatalf("subscribe at %s: %v", wanted.DeliverSubject, err)
 	}
@@ -842,7 +851,7 @@ func TestAStoppedIntakeStaysStoppedAcrossAReconnectAndSubscribesAgain(t *testing
 		}
 		return wanted
 	}
-	intake := newIntake(tuningFor(t), natsClient, pool, nil, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
+	intake := newIntake(tuningFor(t), natsClient, pool, nil, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	stoppedDurable := recreate()
 	if _, err := intake.subscribe(stoppedDurable.DeliverSubject); err != nil {
 		t.Fatalf("subscribe: %v", err)
@@ -941,7 +950,7 @@ func TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription(t *test
 	// The next process must be handed the message published during the stop, so the server's own
 	// redelivery at the ack wait never comes inside the run (ackWaitPastTheRun).
 	ackWaitPastTheRun(t)
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	// A fake the row never moves, so the stop never gives the held handler up on its budget: the
 	// handler ends at the release below, and its message is acknowledged rather than handed back.
 	intake.clock = fakeIntakeClock()
@@ -1037,7 +1046,7 @@ func TestAStopAfterTheConnectionWasReplacedDrainsTheRestoredSubscription(t *test
 		}
 	}
 
-	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t, bus.WithLogger(logger)), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed()))
+	runIntake(t, newIntake(tuningFor(t), intakeTestClient(t, bus.WithLogger(logger)), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitAcknowledged(t, natsClient)
 	if events, want := held.of("2"), []string{"start 2", "end 2"}; !slices.Equal(events, want) {
 		t.Fatalf("pull request 2's events = %q, want %q: the next process handles the message published during the stop", events, want)
@@ -1071,12 +1080,13 @@ func intakeKeyWithoutWindow(msg *natsgo.Msg) (string, *contracts.Envelope, bool)
 // envelope or a payload that does not decode, or a payload with no repo -- is wanted, since it
 // cannot be judged, and a pull request or a workflow run is keyed as it was keyed before the rule.
 // A push of a branch is wanted under its subject's repository, whether or not its envelope
-// decodes, and a push of a tag is not wanted at all. A pull request's review and checks are keyed
-// with the pull request, for a repository of the merge window's alone, and a merge group by its
-// repository, for a repository of the merge window's or of a merge-group cancel entry's
-// (TestMergeGroupCancelIntake holds the latter; no row here names a cancel entry): with the window
-// off, or for another repository, those subjects are not wanted, and hold none of the intake's
-// in-flight slots. A mention is not wanted.
+// decodes, and a push of a tag is not wanted at all. The settlement of a pull request's checks is
+// keyed with the pull request in every repository, the window's or not, since it marks the issues
+// holding the pull request; a review is keyed with the pull request, for a repository of the merge
+// window's alone, and a merge group by its repository, for a repository of the merge window's or of
+// a merge-group cancel entry's (TestMergeGroupCancelIntake holds the latter; no row here names a
+// cancel entry): with the window off, or for another repository, those subjects are not wanted,
+// and hold none of the intake's in-flight slots. A mention is not wanted.
 func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1085,6 +1095,11 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 		pushPayload       = `{"kind":"push","repo":"cybermonklabs/legion","ref":"refs/heads/main"}`
 		tagPushPayload    = `{"kind":"push","repo":"cybermonklabs/legion","ref":"refs/tags/v1.0.0"}`
 		mergeGroupPayload = `{"kind":"merge_group","action":"checks_requested","repo":"cybermonklabs/legion","head_sha":"group"}`
+		// checksPayload is the listener's settlement of #42's check runs at one commit
+		// (cistore.Summary), with its groups and its runs, which are no strings.
+		checksPayload = `{"kind":"checks","repo":"cybermonklabs/legion","number":"42","sha":"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",` +
+			`"check_runs":[{"name":"go-checks","id":901,"conclusion":"success"}],"generation":1,` +
+			`"passed":{"count":1,"checks":["go-checks"]},"failed":{"count":0,"checks":[]},"failing_checks":[]}`
 	)
 	for _, tc := range []struct {
 		name     string
@@ -1099,7 +1114,18 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 		windowOff bool
 	}{
 		{name: "a review with the window off", subject: "notifications.github.cybermonklabs.legion.pr.42.review", payload: prPayload, windowOff: true},
-		{name: "the checks of a pull request with the window off", subject: "notifications.github.cybermonklabs.legion.pr.42.checks", payload: prPayload, windowOff: true},
+		{
+			name:    "the checks of a pull request with the window off",
+			subject: "notifications.github.cybermonklabs.legion.pr.42.checks", payload: checksPayload, windowOff: true,
+			key: "pr cybermonklabs/legion#42", wanted: true, envelope: true,
+		},
+		{
+			name:    "the checks of a repository outside the window",
+			subject: "notifications.github.acme.widgets.pr.42.checks", payload: `{"kind":"checks","repo":"acme/widgets","number":"42"}`,
+			key: "pr acme/widgets#42", wanted: true, envelope: true,
+		},
+		{name: "the checks under the repository's former name with the window off", subject: "notifications.github.sjawhar.legion.pr.42.checks", payload: checksPayload, windowOff: true},
+		{name: "a subject past a settlement's", subject: "notifications.github.cybermonklabs.legion.pr.42.checks.more", payload: checksPayload, windowOff: true},
 		{name: "a merge group with the window off", subject: "notifications.github.cybermonklabs.legion.merge_group", payload: mergeGroupPayload, windowOff: true},
 		{
 			name:    "a pull request with the window off",
@@ -1183,7 +1209,7 @@ func TestIntakeKeyWantsOnlyTheSubjectOfTheRepositoryThePayloadNames(t *testing.T
 		},
 		{
 			name:    "the checks of a pull request",
-			subject: "notifications.github.cybermonklabs.legion.pr.42.checks", payload: prPayload,
+			subject: "notifications.github.cybermonklabs.legion.pr.42.checks", payload: checksPayload,
 			key: "pr cybermonklabs/legion#42", wanted: true, envelope: true,
 		},
 		{name: "the review under the repository's former name", subject: "notifications.github.sjawhar.legion.pr.42.review", payload: prPayload},
@@ -1251,7 +1277,7 @@ func TestTheCopyUnderARepositorysFormerNameRunsNoSecondHandler(t *testing.T) {
 		w.WriteHeader(http.StatusInternalServerError)
 	})
 	natsClient := intakeTestClient(t)
-	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed()))
+	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, natsClient)
 
 	id := testID(t)

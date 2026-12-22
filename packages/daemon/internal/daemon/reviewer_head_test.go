@@ -9,16 +9,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // pullRequestHead is the head of an issue's pull request as a test's record holds it: the daemon
@@ -36,7 +42,7 @@ func (p *pullRequestHead) set(head string) {
 	p.head = head
 }
 
-func (p *pullRequestHead) read(context.Context, string) (string, error) {
+func (p *pullRequestHead) read(context.Context, string, claim.Role, claim.Token) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.head, nil
@@ -66,13 +72,13 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: repo, DefaultBranch: "main"}, nil
 		},
-		identity: func(context.Context, claim.Role, ghrepo.Repository) (runtime.GitIdentity, error) {
+		identity: func(context.Context, appauth.AppRole, claim.Role, ghrepo.Repository) (runtime.GitIdentity, error) {
 			return runtime.GitIdentity{Name: "legion-review[bot]", Email: "9+legion-review[bot]@users.noreply.github.com"}, nil
 		},
 		hostWorkspaces:  true,
 		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error { return nil },
-		reviewCommits: func(ctx context.Context, issue string) (string, string, error) {
-			head, err := recorded.read(ctx, issue)
+		reviewCommits: func(ctx context.Context, issue string, role claim.Role, token claim.Token, _ time.Time) (string, string, error) {
+			head, err := recorded.read(ctx, issue, role, token)
 			return head, "", err
 		},
 		prepareReview: func(_ context.Context, _ string, _ ghrepo.Repository, _, _, at string) error {
@@ -86,7 +92,7 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 
 	ctx := context.Background()
 	rt, conns := fake.NewRuntime(), fake.NewConns()
-	sup := newSupervisor(ctx, nil, "legion", t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, nil, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: conns, Store: &outboxClaimStore{}, Specs: builder, Clock: stillClock{}, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
@@ -100,7 +106,7 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
 		Issue: "LEGION-209", Role: claim.RoleReviewer, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatalf("create the reviewer's claim: %v", err)
@@ -156,16 +162,109 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 	}
 }
 
-// headSpecs builds every launch as outboxSpecs does, giving a reviewer the head its record holds
-// at that build, as the daemon's own spec builder does (specs.reviewCommits).
-type headSpecs struct{ recorded *pullRequestHead }
+// A reviewer's claim outlives its step. In merging, a merge-forward request starts a turn at
+// the old launch head; its end must relaunch the same session with the issue's new head and base.
+func TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead(t *testing.T) {
+	t.Parallel()
+	const first = "1111111111111111111111111111111111111111"
+	const second = "2222222222222222222222222222222222222222"
+	const base = "3333333333333333333333333333333333333333"
+	pool := isolatedOutboxPool(t)
+	token := seedMergingReviewer(t, pool, first)
+	ctx := context.Background()
+	github := reviewBasesServer(t, base, openOn(86, "legion/CAPTURE-1", second))
+	w := readRuntime(pool, github, quietLogger())
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("compose the shipped prompts: %v", err)
+	}
+	builder := specs{
+		stateDir: t.TempDir(), project: "legion", prompts: composer, appOwners: noAppOwners,
+		repository: func(context.Context, string) (launchRepository, error) {
+			return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
+		},
+		hostWorkspaces:  true,
+		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error { return nil },
+		reviewCommits:   w.reviewCommits,
+	}
+	rt, conns := fake.NewRuntime(), fake.NewConns()
+	sup := newSupervisor(ctx, nil, "legion", "LEGION", t.TempDir(), quietLogger())
+	sup.deps = supervise.Deps{
+		Runtime: rt, Conns: conns, Store: &outboxClaimStore{}, Specs: builder, Clock: stillClock{}, Log: quietLogger(),
+		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		PluginContract: api.DaemonAPIVersion(),
+		ReviewHead:     w.reviewHead,
+	}
+	t.Cleanup(sup.stop)
+	live := liveClaim(1, token, sup.deps.PluginContract)
+	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", "CAPTURE-1", "CAPTURE-1", claim.RoleReviewer, supervise.StateIdle
+	live.ReviewLaunchHead, live.ReviewLaunchGeneration = first, live.Generation
+	machine, _, err := createPinnedForTest(t, sup, ctx, live, "")
+	if err != nil {
+		t.Fatalf("re-adopt the reviewer past its step: %v", err)
+	}
+	conn := fake.NewConn()
+	conns.Register(token, conn)
+	handle := func(events ...supervise.Event) {
+		t.Helper()
+		for _, ev := range events {
+			if err := machine.Handle(ctx, ev); err != nil {
+				t.Fatalf("handle %T: %v", ev, err)
+			}
+		}
+		machine.Wait()
+	}
+
+	handle(supervise.StreamTurnStart{Claim: token})
+	recordCapture(t, pool, func(pr *record.PullRequest) { pr.HeadSHA = second })
+	handle(supervise.StreamTurnEnd{Claim: token})
+	resumes := rt.CallsOf("Resume")
+	if len(resumes) != 1 {
+		t.Fatalf("the reviewer's turn in merging resumed it %d times; want once at the new head", len(resumes))
+	}
+	launch := resumes[0].Spec
+	if launch.ReviewHead != second || launch.ReviewBase != base || launch.ResumeSessionFile != live.SessionFile {
+		t.Fatalf("the reviewer's relaunch = head %q, base %q, session %q; want %s, %s, %s",
+			launch.ReviewHead, launch.ReviewBase, launch.ResumeSessionFile, second, base, live.SessionFile)
+	}
+	if launch.Env[workspace.ReviewHeadEnv] != second || launch.Env[workspace.ReviewBaseEnv] != base {
+		t.Fatalf("the reviewer's relaunch environment = %+v; want the new head and base", launch.Env)
+	}
+	if sent := conn.Prompts(); len(sent) != 0 {
+		t.Fatalf("the old reviewer process was sent %+v before the relaunch was ready; want nothing", sent)
+	}
+	generation := machine.Claim().Generation
+	handle(supervise.RequestRegister{Claim: token, Generation: generation, Session: live.Session,
+		SessionFile: live.SessionFile, PluginContract: sup.deps.PluginContract},
+		supervise.RequestReady{Claim: token, Generation: generation, Session: live.Session})
+	if holds, err := machine.ReviewHeadHolds(ctx); err != nil || !holds {
+		t.Fatalf("the relaunched reviewer's head holds = %t, %v; want true at the new head", holds, err)
+	}
+	if got := machine.Claim(); got.ReviewLaunchHead != second || got.ReviewLaunchGeneration != got.Generation {
+		t.Fatalf("the reviewer records launch head %q at generation %d; want %s at %d",
+			got.ReviewLaunchHead, got.ReviewLaunchGeneration, second, got.Generation)
+	}
+}
+
+// headSpecs builds every launch as outboxSpecs does, giving a review role the head its record
+// holds at that build, as the daemon's own spec builder does (specs.reviewCommits). commits is the
+// reader of the roles' commit policy, by which the review roles are read
+// (plan.RoleCommits.ReviewsRecordedHead).
+type headSpecs struct {
+	recorded *pullRequestHead
+	commits  stepplan.RoleCommits
+}
 
 func (s headSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
 	spec, err := outboxSpecs{}.SpawnSpec(ctx, c)
-	if err != nil || c.Role != claim.RoleReviewer {
+	if err != nil {
 		return spec, err
 	}
-	spec.ReviewHead, err = s.recorded.read(ctx, c.Issue)
+	if reviews, err := s.commits.ReviewsRecordedHead(ctx, c.Issue, c.Role); err != nil || !reviews {
+		return spec, err
+	}
+	spec.ReviewHead, err = s.recorded.read(ctx, c.Issue, c.Role, c.Token)
 	return spec, err
 }
 
@@ -175,71 +274,228 @@ func (s headSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.Sp
 // the one its record holds, the row publishes nothing and waits, the reviewer is started again at
 // the record's head, and the row publishes once that process is ready. The reviewer here is
 // re-adopted from a row that records no launch head, as an earlier release's launch leaves it
-// (supervise.Claim.ReviewLaunchHead), so it is started again too.
+// (supervise.Claim.ReviewLaunchHead), so it is started again too. A review role the deployment
+// defines is held to the same rule: its process stands at the old head, and it is started again at
+// the record's head before the row publishes.
 func TestAMessageHeldForAReviewerWaitsForAProcessAtTheRecordedHead(t *testing.T) {
 	t.Parallel()
+	testHeldReviewMessageAtHead(t, claim.RoleReviewer, nil)
+}
+
+func TestHeldLandedMessagesWaitForCustomReviewRoleHeads(t *testing.T) {
+	t.Parallel()
+	for _, role := range []claim.Role{"security-reviewer", "critic"} {
+		t.Run(string(role), func(t *testing.T) {
+			t.Parallel()
+			deployment := stepplan.Deployment{Roles: stepplan.BuiltinRoles()}
+			deployment.Roles[string(role)] = stepplan.RoleDef{Name: string(role), Type: stepplan.TypeReview}
+			testHeldReviewMessageAtHead(t, role, deployment.CommitsOf(nil))
+		})
+	}
+}
+
+// planRolesFixture is a deployment and the daemon's reader of a role of a plan (planRoleReader) for
+// a test of a role an issue's plan defines: the deployment is the one a configuration of deployed
+// defines (deployedRoles), Legion's roles and each role of deployed, of its type, and the plan of
+// issue defines each role of planned, of its type, which no other issue's plan defines. Where
+// unread is not nil and holds an error, every read fails with it.
+func planRolesFixture(issue string, deployed, planned map[claim.Role]stepplan.Type, unread *error) (stepplan.Deployment, planRoleReader) {
+	deployment := deployedRoles(deployed).Deployment()
+	return deployment, func(_ context.Context, asked string, role claim.Role) (record.PlanRole, bool, error) {
+		if unread != nil && *unread != nil {
+			return record.PlanRole{}, false, *unread
+		}
+		typ, defined := planned[role]
+		if asked != issue || !defined {
+			return record.PlanRole{}, false, nil
+		}
+		return record.PlanRole{Issue: issue, Role: string(role), Type: typ, Prompt: "# " + string(role)}, true, nil
+	}
+}
+
+// planCriticCommits is the daemon's reader of whether a role commits in its phase (roleCommits)
+// over a deployment that defines critic of the type deployed and the plan of the issue, which
+// defines critic of the type planned (planRolesFixture).
+func planCriticCommits(deployed, planned stepplan.Type) stepplan.RoleCommits {
+	return roleCommits(planRolesFixture("LEGION-208", map[claim.Role]stepplan.Type{"critic": deployed}, map[claim.Role]stepplan.Type{"critic": planned}, nil))
+}
+
+// reviewsOf is whether role is a review role on issue by the reader sup's machines read
+// (supervise.Deps.RoleCommits; no supervisor reads Legion's built-in roles), which every caller of
+// deliverHeld reads once for its attempt (heldMessage.reviews).
+func reviewsOf(t *testing.T, sup *supervisor, issue string, role claim.Role) bool {
+	t.Helper()
+	var commits stepplan.RoleCommits
+	if sup != nil {
+		commits = sup.deps.RoleCommits
+	}
+	reviews, err := commits.ReviewsRecordedHead(t.Context(), issue, role)
+	if err != nil {
+		t.Fatalf("read whether the %s of %s reviews a recorded head: %v", role, issue, err)
+	}
+	return reviews
+}
+
+// A message the daemon holds for a role the issue's plan defines is fenced by the plan's type,
+// which the caller reads for the message's issue through the daemon's reader
+// (supervise.Deps.RoleCommits, heldMessage.reviews): the plan's critic of type review over the
+// deployment's critic of type testing is held as a review role is, its process at the old head
+// started again at the record's head before the row publishes, and the plan's critic of type
+// testing over the deployment's critic of type review is told at once, its process left as it is.
+func TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead(t *testing.T) {
+	t.Parallel()
+	t.Run("the plan's review role over the deployment's testing role", func(t *testing.T) {
+		t.Parallel()
+		testHeldReviewMessageAtHead(t, "critic", planCriticCommits(stepplan.TypeTesting, stepplan.TypeReview))
+	})
+	t.Run("the plan's testing role over the deployment's review role", func(t *testing.T) {
+		t.Parallel()
+		h := newHeldLanding(t, "critic", planCriticCommits(stepplan.TypeReview, stepplan.TypeTesting))
+		if err := h.attempt(); err != nil {
+			t.Fatalf("the attempt to the plan's testing critic = %v, want the message published at once", err)
+		}
+		if _, delivered := h.publisher.snapshot(); len(delivered) != 1 || delivered[0].message != h.held.message {
+			t.Fatalf("delivered %+v, want the message once", delivered)
+		}
+		if resumes := h.rt.CallsOf("Resume"); len(resumes) != 0 {
+			t.Fatalf("the plan's testing critic was resumed %+v, want its process left as it is", resumes)
+		}
+	})
+}
+
+// heldLanding is a merge forward's landed message of the issue held for role, whose claim is idle
+// in a process launched at sha-1 while the record holds sha-2, with what a test reads of it: the
+// built-in reviewer's process is an earlier release's, which records no launch head. commits is
+// the reader of whether a role commits in its phase (nil reads the built-in roles), which the
+// supervisor's machines and the held message read (heldMessage.reviews).
+type heldLanding struct {
+	sup       *supervisor
+	rt        *fake.Runtime
+	publisher *holderPublisher
+	machine   *supervise.Machine
+	live      supervise.Claim
+	held      heldMessage
+	// attempt is one attempt of the outbox to deliver the message, which waits for the machine's
+	// decisions it raised.
+	attempt func() error
+}
+
+// seedRoleStep writes the test issue's plan at generation 1: task a, waiting, of the one step of role,
+// of the type typ. An issue at step stands there only on a plan that names that step, which the
+// issue's seed (runnerOn) then places, opening its run.
+func seedRoleStep(t *testing.T, pool *store.Pool, records record.Store, role claim.Role, typ stepplan.Type) {
+	t.Helper()
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		version := record.PlanVersion{Issue: "LEGION-208", Generation: 1, Version: 1, Source: record.PlanSourceOwner,
+			ArtifactID: "plan-artifact", GivenBy: mustClaimToken(t, "LEGION-208", claim.RoleArchitect), GivenAt: time.Now().UTC()}
+		task := record.PlanTask{Issue: "LEGION-208", Generation: 1, Task: "a", PlanVersion: 1, State: record.TaskWaiting}
+		steps := []record.PlanStep{{Issue: "LEGION-208", Generation: 1, Task: "a", Position: 1, Role: string(role), Type: typ}}
+		return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
+	}); err != nil {
+		t.Fatalf("seed the %s's plan: %v", role, err)
+	}
+}
+
+func newHeldLanding(t *testing.T, role claim.Role, commits stepplan.RoleCommits) heldLanding {
+	t.Helper()
+	at := phase.Reviewing
+	if role != claim.RoleReviewer {
+		at = phase.Step
+	}
 	publisher := &holderPublisher{}
-	runner, sup, _ := runnerIn(t, phase.Reviewing, "in_progress", publisher, quietLogger())
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	if at == phase.Step {
+		typ := stepplan.TypeReview
+		if commits != nil {
+			reviews, err := commits.ReviewsRecordedHead(t.Context(), "LEGION-208", role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reviews {
+				typ = stepplan.TypeTesting
+			}
+		}
+		seedRoleStep(t, pool, records, role, typ)
+	}
+	runner, sup := runnerOn(t, pool, records, at, "in_progress", publisher, quietLogger())
 	recorded := &pullRequestHead{head: "sha-2"}
+	if commits != nil {
+		sup.deps.RoleCommits = commits
+	}
 	sup.deps.ReviewHead = recorded.read
-	sup.deps.Specs = headSpecs{recorded: recorded}
-	rt := sup.deps.Runtime.(*fake.Runtime)
-	conns := sup.deps.Conns.(*fake.Conns)
+	sup.deps.Specs = headSpecs{recorded: recorded, commits: sup.deps.RoleCommits}
 
 	ctx := context.Background()
-	token := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
+	token := mustClaimToken(t, "LEGION-208", role)
 	live := liveClaim(1, token, sup.deps.PluginContract)
-	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", "LEGION-208", "LEGION-208", claim.RoleReviewer, supervise.StateIdle
-	machine, _, err := sup.Create(ctx, live, "")
+	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", "LEGION-208", "LEGION-208", role, supervise.StateIdle
+	if role != claim.RoleReviewer {
+		// A custom role's process records the launch that started it, at the old head. The
+		// built-in control keeps the earlier-release process with no launch record.
+		live.ReviewLaunchHead, live.ReviewLaunchGeneration = "sha-1", live.Generation
+	}
+	machine, _, err := createPinnedForTest(t, sup, ctx, live, "")
 	if err != nil {
-		t.Fatalf("create the re-adopted reviewer's claim: %v", err)
+		t.Fatalf("create the %s's claim: %v", role, err)
 	}
-	conns.Register(token, fake.NewConn())
+	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 
-	payload := record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
-		Base: "main", Phase: phase.Reviewing, PullRequest: 86}
+	payload := record.MergeForwardMessage{Role: role, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
+		Base: "main", Phase: at, PullRequest: 86}
 	row := mustOutboxRow(t, "LEGION-208", payload, time.Now())
-	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: phase.Reviewing}
-	held := heldMessage{issue: issue, token: token, role: claim.RoleReviewer, what: "the merge-forward landed message of LEGION-208",
+	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: at}
+	held := heldMessage{issue: issue, token: token, role: role, what: "the merge-forward landed message of LEGION-208",
 		message: "read what changed since sha-1 and go on at sha-2", attributes: []any{"row", row.ID},
-		claimEnded: "ended", delivered: "delivered"}
-	attempt := func() error {
-		t.Helper()
-		err := runner.deliverHeld(ctx, row, held)
-		machine.Wait()
-		return err
-	}
-	if err := attempt(); !errors.Is(err, wait.ErrWaiting) {
+		claimEnded: "ended", delivered: "delivered", reviews: reviewsOf(t, sup, "LEGION-208", role)}
+	return heldLanding{sup: sup, rt: sup.deps.Runtime.(*fake.Runtime), publisher: publisher, machine: machine, live: live, held: held,
+		attempt: func() error {
+			t.Helper()
+			err := runner.deliverHeld(ctx, row, held)
+			machine.Wait()
+			return err
+		}}
+}
+
+// testHeldReviewMessageAtHead holds a merge forward's landed message for role, a review role by
+// commits (the reader of whether a role commits in its phase; nil reads the built-in roles), whose
+// process stands at the old head (newHeldLanding), and requires the row to wait while the role is
+// started again at the record's head and to publish once that process is ready.
+func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan.RoleCommits) {
+	t.Helper()
+	h := newHeldLanding(t, role, commits)
+	if err := h.attempt(); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the first attempt = %v, want a wait for the reviewer at sha-2", err)
 	}
-	if attempts, _ := publisher.snapshot(); attempts != 0 {
+	if attempts, _ := h.publisher.snapshot(); attempts != 0 {
 		t.Fatalf("the first attempt published %d times to the reviewer at an unknown head, want none", attempts)
 	}
-	resumes := rt.CallsOf("Resume")
+	resumes := h.rt.CallsOf("Resume")
 	if len(resumes) != 1 || resumes[0].Spec.ReviewHead != "sha-2" {
 		t.Fatalf("the reviewer was resumed %+v, want once, at sha-2", resumes)
 	}
-	if err := attempt(); !errors.Is(err, wait.ErrWaiting) {
+	if err := h.attempt(); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the attempt while the reviewer launches = %v, want a wait", err)
 	}
 
-	generation := machine.Claim().Generation
+	ctx := context.Background()
+	generation := h.machine.Claim().Generation
 	for _, ev := range []supervise.Event{
-		supervise.RequestRegister{Claim: token, Generation: generation, Session: live.Session, SessionFile: live.SessionFile, PluginContract: sup.deps.PluginContract},
-		supervise.RequestReady{Claim: token, Generation: generation, Session: live.Session},
+		supervise.RequestRegister{Claim: h.live.Token, Generation: generation, Session: h.live.Session, SessionFile: h.live.SessionFile, PluginContract: h.sup.deps.PluginContract},
+		supervise.RequestReady{Claim: h.live.Token, Generation: generation, Session: h.live.Session},
 	} {
-		if err := machine.Handle(ctx, ev); err != nil {
+		if err := h.machine.Handle(ctx, ev); err != nil {
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	machine.Wait()
-	if err := attempt(); err != nil {
+	h.machine.Wait()
+	if err := h.attempt(); err != nil {
 		t.Fatalf("the attempt once the reviewer is ready at sha-2 = %v, want the message published", err)
 	}
-	if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].message != held.message {
+	if _, delivered := h.publisher.snapshot(); len(delivered) != 1 || delivered[0].message != h.held.message {
 		t.Fatalf("delivered %+v, want the message once", delivered)
 	}
-	if resumes := rt.CallsOf("Resume"); len(resumes) != 1 {
+	if resumes := h.rt.CallsOf("Resume"); len(resumes) != 1 {
 		t.Fatalf("the reviewer was resumed %d times, want once", len(resumes))
 	}
 }

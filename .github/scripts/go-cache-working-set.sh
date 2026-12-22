@@ -17,12 +17,11 @@
 # how large. Go reads a module from the tree it extracted it to; the zip is read only to extract
 # that tree again when it is missing, and by `go mod download` and `go mod verify`. No job that
 # restores these entries runs `go mod verify`, and the one script that ran `go mod download` on a
-# module they hold, packages/envoy/scripts/forced-order.sh (daemon-go's leg 2, envoy-go-race),
+# module they hold, packages/envoy/scripts/forced-order.sh (the forced-order targets),
 # reads that module's tree through `go list -m` instead. The .ziphash, .mod
 # and .info files beside each zip stay: a build checks the .ziphash
 # (cmd/go/internal/modfetch/fetch.go, DownloadDir). A zip does not
-# compress again, so it is stored at its full size (.github/ci-notes/ci-caches.md, "Why the fills
-# delete the module zips", has the measurements).
+# compress again, so it is stored at its full size.
 #
 # Why: a fill restores the newest entry of its family, builds on it and saves the result. Each
 # build adds the objects of every package whose inputs changed since that entry, and nothing
@@ -42,7 +41,7 @@
 #          five days, plus mtimeInterval) so Go's own trim, which can run at the end of any go
 #          command of the build, deletes none of them; then writes its mark, a minute old. One
 #          pair per fill job: no job fills two families, so no restore lands on another build's
-#          files (.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names).
+#          files.
 #   end    deletes every entry the build did not mark or write: an `-a` or `-d` file or directory
 #          in one of the 256 two-hex directories whose time is not newer than the mark, unless a
 #          kept action file names it as its output (a miss whose output another action already

@@ -49,7 +49,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 		}
 		if item.event.IssueKey != nil || item.event.ArtifactID != nil || item.event.ProjectKey != nil {
 			item.owner = "owned"
-			item.item, err = envelope(item.event, item.slug)
+			item.item, err = envelope(item.event, item.slug, nil)
 			if err != nil {
 				break
 			}
@@ -93,7 +93,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 			failures = append(failures, selectErr)
 		}
 		for _, dest := range selected.list {
-			if dest.subject == item.item.Topic {
+			if destinationKey(dest.subject) == ownerTopicKey {
 				answer.Subjects = append(answer.Subjects, dest.subject)
 				continue
 			}

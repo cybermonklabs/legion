@@ -51,9 +51,8 @@ func TestReadSecretPointer(t *testing.T) {
 // The operator bearer buys a controller capability and opens every operator route, so the file
 // holding it is held to what the open file is: a regular file only its owner can read, with a
 // token in it. A group- or other-readable copy is refused naming the path and the mode, and a FIFO
-// is refused rather than waited on: each refusal is waited for with no span of its own
-// (testwait.Receive), so a read that waits on the FIFO fails by name before the test binary's
-// deadline.
+// is refused rather than waited on: each refusal is waited for with testwait.Receive, so a read
+// that waits on the FIFO fails by name before the test binary's deadline.
 func TestReadPrivateSecretPointer(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, contents string, mode os.FileMode) string {
@@ -447,12 +446,13 @@ func TestWriteRolePromptWritesTheWordsAsAParagraphOfTheirOwn(t *testing.T) {
 
 // A write under the state directory that fails at a path of a path's shape names the os error's
 // cause alone (osCause), never the os error's own text: that names the temporary file
-// writeAtomically renames onto the copy, `.<base>.<N>`, whose N, up to 10 random digits, holds a
-// token's run (tokenShaped) wherever it has 8 or more. An instructions copy is named by its path
-// (writeFailure), and a role's prompt copy by its role (WriteRolePrompt), whose refusal a launch
-// logs once while it stands (internal/daemon's instructionsCopy.refused). Each row writes at a path
-// relative to a test's own directory (instructionsDir), a path of a path's shape, onto a copy a
-// directory holding a file stands in, so the rename fails.
+// writeAtomically renames onto the copy, `.<base>.<random text>`, whose 26 characters of
+// crypto/rand text (paneuser's temporaryName) hold a token's run (tokenShaped). An instructions
+// copy is named by its path (writeFailure), and a role's prompt copy by its role
+// (WriteRolePrompt), whose refusal a launch logs once while it stands (internal/daemon's
+// instructionsCopy.refused). Each row writes at a path relative to a test's own directory
+// (instructionsDir), a path of a path's shape, onto a copy a directory holding a file stands in,
+// so the rename fails.
 func TestAFailedWriteAtAPathOfAPathsShapeNamesNoTemporaryFile(t *testing.T) {
 	instructionsDir(t)
 	long := Variant{Name: "long"}

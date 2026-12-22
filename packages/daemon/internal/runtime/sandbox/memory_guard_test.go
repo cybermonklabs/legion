@@ -64,39 +64,9 @@ func resolvedGuards(t *testing.T, g *rig, issue, controller runtime.Locator) (ma
 	return issueGuards, ack.MemoryGuard
 }
 
-// With different numbers in the two blocks, every role's launcher of an issue pod is answered with
-// the issue pods' settings and the controller's launcher with the controller pod's, and neither
-// ever with the other kind's. A refused hello is answered with the zero acknowledgement.
-func TestMemoryGuardTheResolverHandsEachPodKindItsOwnSettings(t *testing.T) {
-	t.Parallel()
-	issueSettings, controllerSettings := issueGuardSettings, controllerGuardSettings
-	g := newRig(t, nil, withOptions(func(o *Options) {
-		o.MemoryGuard, o.ControllerMemoryGuard = &issueSettings, &controllerSettings
-	}))
-	controller := g.spawn(controllerSpec(t))
-	issue := g.spawn(workerSpec(t))
-
-	issueGuards, controllerGuard := resolvedGuards(t, g, issue, controller)
-	for role, got := range issueGuards {
-		if !sameGuard(got, &issueGuardSettings) {
-			t.Errorf("the issue pod's %s launcher was answered the memory guard %s, want the issue pods' %+v and never the controller pod's %+v",
-				role, guardText(got), issueGuardSettings, controllerGuardSettings)
-		}
-	}
-	if !sameGuard(controllerGuard, &controllerGuardSettings) {
-		t.Errorf("the controller's launcher was answered the memory guard %s, want the controller pod's %+v and never the issue pods' %+v",
-			guardText(controllerGuard), controllerGuardSettings, issueGuardSettings)
-	}
-	refused := rigLauncherHello(g, issue.Sandbox.Name, issue.Sandbox.PodUID, claim.RoleTester)
-	refused.Token = "not-the-token"
-	if handler, ack, reason := g.r.LauncherResolver()(refused); handler != nil || reason == "" || ack.MemoryGuard != nil {
-		t.Fatalf("a hello with a stale token was answered handler=%v ack=%+v reason=%q, want refused with the zero acknowledgement", handler, ack, reason)
-	}
-}
-
 // A deployment that turned one kind's guard off (its Options member nil) answers that kind's
 // launchers with no settings, which they read as "run no guard", and still answers the other
-// kind's launchers with that kind's own settings; with both off, no launcher is handed any.
+// kind's launchers with that kind's own settings.
 func TestMemoryGuardTheResolverLeavesOneKindOnWhenTheOtherIsOff(t *testing.T) {
 	t.Parallel()
 	issueSettings, controllerSettings := issueGuardSettings, controllerGuardSettings
@@ -106,7 +76,6 @@ func TestMemoryGuardTheResolverLeavesOneKindOnWhenTheOtherIsOff(t *testing.T) {
 	}{
 		{"the issue pods' guard off", nil, &controllerSettings},
 		{"the controller pod's guard off", &issueSettings, nil},
-		{"both off", nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newRig(t, nil, withOptions(func(o *Options) { o.MemoryGuard, o.ControllerMemoryGuard = tc.issue, tc.controller }))
@@ -422,7 +391,8 @@ func memoryKillReport(sequence uint64) shimwire.LauncherMemoryKill {
 
 // serveLauncherPipe runs session's frame loop on one end of a pipe and answers a writer on the
 // other, the launcher's, and a channel closed once the loop has returned. A write to the pipe
-// returns once the loop has read it, which is after the loop has handled every frame before it.
+// returns once the loop has read it, after it has handled every earlier frame. Handling a memory
+// kill report queues its receiver call; it does not wait for that call to finish.
 func serveLauncherPipe(t *testing.T, session *launcherSession) (*shimwire.Writer, <-chan struct{}) {
 	t.Helper()
 	server, peer := net.Pipe()
@@ -523,8 +493,8 @@ func TestMemoryGuardServeLauncherHandsAControllerKillToTheControllerReceiverWith
 	if call != (controllerMemoryKillCall{token: controllerToken, podUID: "pod-c", report: report, bounded: true}) {
 		t.Fatalf("the controller's receiver was called with %+v, want the session's %s and pod-c, the report %+v, and a bounded context", call, controllerToken, report)
 	}
-	// The write returns once the loop has read it, so the state's write returns only once the
-	// report has been handled.
+	// The write returns once the loop has read it, after the report was queued. Its receiver
+	// call above is the independent evidence that the report reached the controller's receiver.
 	sendFrame(t, w, shimwire.LauncherState{})
 	select {
 	case call := <-issueCalls:

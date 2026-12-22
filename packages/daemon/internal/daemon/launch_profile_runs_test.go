@@ -9,10 +9,11 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -96,6 +98,43 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 			t.Fatalf("the rebuilt launch resumed the legacy session %s", oldSession)
 		}
 		r.wantLaunchRows(planner.token, launchAt(first, "legacy"), launchAt(fresh.Generation, "rebuilt"))
+		r.finish(planner, "plan", plannedRound, phase.Implementing)
+	})
+	// A relaunch on another role profile ends the planner's run at its launch fact (workflow's
+	// splitAtProfile), which waits for no write of the ended launch's final totals. Here that write
+	// is held until the split has ended planning attempt 1 not knowing its calls. Once it lands, the
+	// daemon counts it into that record (supervision.countLateFinal).
+	t.Run("a profile split counts the ended launch's final totals kept after it", func(t *testing.T) {
+		r := newProfileRig(t, map[claim.Role]runtime.Backend{claim.RolePlanner: runtime.BackendClaude})
+		planner, first := r.plannerTakes()
+		kept := make(chan struct{})
+		keep := sync.OnceFunc(func() { close(kept) })
+		t.Cleanup(keep)
+		r.tune = func(o *overrides) {
+			o.beforeKeepFinal = func(stream.FinalTotals) { <-kept }
+		}
+		// The restart boots the daemon with that seam; the planner's first launch now reads as an
+		// earlier release's legacy launch, so its relaunch on rebuilt changes the profile.
+		r.restartWith(func() { r.asLegacyTranscript(planner.token, first) })
+		planner.exit(true)
+		r.relaunchTakes(planner)
+		split := func(answers *[]stepAnswerRead) func(read stepRecordsRead) error {
+			return func(read stepRecordsRead) error {
+				got := read.find("step", 1, 1)
+				switch {
+				case got.ID == "" || read.find("step", 1, 2).ID == "":
+					return errors.New("no profile split: planning has not run twice")
+				case got.EndedAt == nil || got.Result != "stopped":
+					return fmt.Errorf("planning attempt 1 ended %v with result %q, want it stopped at the split", got.EndedAt, got.Result)
+				case !sameAnswers(got.Answers, answers):
+					return fmt.Errorf("planning attempt 1 names the answers %s, want %s", answersText(got.Answers), answersText(answers))
+				}
+				return nil
+			}
+		}
+		r.waitSteps("planning attempt 1 ended at the split, not knowing its calls", split(nil))
+		keep()
+		r.waitSteps("planning attempt 1 counting the ended launch's final totals", split(answerList(answerOf(stepRecordsModel, 1))))
 		r.finish(planner, "plan", plannedRound, phase.Implementing)
 	})
 	t.Run("a Claude Code migration survives a crash before its locator write", func(t *testing.T) {
@@ -218,7 +257,9 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 }
 
 // newProfileRig walks one issue on the whole daemon, with every launch on the current catalog.
-// Claude backends use boot-resolution stand-ins; the fake runtime starts none of them.
+// Claude backends use boot-resolution stand-ins; the fake runtime starts none of them. Their
+// daemon environment is the launcher-first one every tmux boot here reads (tmuxBootEnviron),
+// with the stand-ins after it.
 func newProfileRig(t *testing.T, backends map[claim.Role]runtime.Backend) *stepRecordsRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
@@ -226,7 +267,7 @@ func newProfileRig(t *testing.T, backends map[claim.Role]runtime.Backend) *stepR
 	var environ []string
 	if slices.Contains(proof.cfg.Backends(), runtime.BackendClaude) {
 		tools := t.TempDir()
-		environ = append(os.Environ(), toolEnv("claude")+"="+executable(t, tools, "claude"), toolEnv("bun")+"="+executable(t, tools, "bun"),
+		environ = tmuxBootEnviron(proof.cfg.StateDir, toolEnv("claude")+"="+executable(t, tools, "claude"), toolEnv("bun")+"="+executable(t, tools, "bun"),
 			claudePluginDirEnv+"="+capabilitiestest.ClaudeRoot(t, strconv.Itoa(api.DaemonAPIVersion())))
 	}
 	return newStepRecordsRigOn(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, environ)
@@ -284,9 +325,9 @@ func (r *stepRecordsRig) launchCallOf(token claim.Token, generation uint64) fake
 func (r *stepRecordsRig) wantResumedOn(c *stepClaimant) uint64 {
 	r.t.Helper()
 	spec := lastLaunch(r.t, r.rt, c.token)
-	if call := r.launchCallOf(c.token, spec.Generation); call.Method != "Resume" || spec.ResumeSessionFile != c.sessionFile() || spec.RoleProfile() != "rebuilt" {
+	if call := r.launchCallOf(c.token, spec.Generation); call.Method != "Resume" || spec.ResumeSessionFile != sessionFile(c.session) || spec.RoleProfile() != "rebuilt" {
 		r.t.Fatalf("the relaunch of %s was a %s of file %q on %q; want a rebuilt Resume of %s",
-			c.token, call.Method, spec.ResumeSessionFile, spec.RoleProfile(), c.sessionFile())
+			c.token, call.Method, spec.ResumeSessionFile, spec.RoleProfile(), sessionFile(c.session))
 	}
 	return spec.Generation
 }

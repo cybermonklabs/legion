@@ -5,21 +5,25 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // memoryGuardIssue is the issue whose pod's guard reports the kills below.
@@ -59,16 +63,11 @@ func roleMessageRows(t *testing.T, pool *store.Pool, issue string) []record.Outb
 // memoryGuardIssue in testing, and the claim token of that issue's tester.
 func boundMemoryGuardKills(t *testing.T) (*store.Pool, *memoryGuardKills, claim.Token) {
 	t.Helper()
-	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutIssue(ctx, tx, record.Issue{Key: memoryGuardIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Tree: memoryGuardIssue, Project: "LEGION", Title: memoryGuardIssue, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
-	}); err != nil {
-		t.Fatalf("record %s: %v", memoryGuardIssue, err)
-	}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	putOutboxIssue(t, pool, records, record.Issue{Key: memoryGuardIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: memoryGuardIssue, Project: "LEGION", Title: memoryGuardIssue, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	kills := &memoryGuardKills{}
 	kills.bind(pool, []intake.Handler{engine})
 	token, err := claim.NewToken("legion", memoryGuardIssue, claim.RoleTester)
@@ -115,7 +114,7 @@ func TestMemoryGuardAKillReportedTwiceIsOneNoteOnTheReportingRolesTopic(t *testi
 	}
 
 	publisher := &outboxPublisher{}
-	runner := &outbox{log: quietLogger(), notices: publisher}
+	runner := &outbox{log: quietLogger(), notices: publisher, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	if err := runner.execute(ctx, rows[0]); err != nil {
 		t.Fatalf("run the note's row: %v", err)
 	}
@@ -156,7 +155,7 @@ func TestMemoryGuardAControllerKillReportedTwiceIsOneNoticeOnTheControllersRoleT
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	kills := &memoryGuardKills{}
 	kills.bind(pool, []intake.Handler{engine})
 	token := claim.ControllerToken("legion")
@@ -176,7 +175,7 @@ func TestMemoryGuardAControllerKillReportedTwiceIsOneNoticeOnTheControllersRoleT
 	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 	publisher := &outboxPublisher{}
 	publisher.holds(legionController, "ses_controller")
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, project: "legion", now: time.Now}
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	for run := range 2 {
 		if err := runner.RunOnce(ctx); err != nil {
 			t.Fatalf("run %d: %v", run, err)
@@ -202,7 +201,7 @@ func TestMemoryGuardAControllerKillReportedTwiceIsOneNoticeOnTheControllersRoleT
 }
 
 // A holder the boot never bound refuses a kill of the controller's pod as it refuses an issue
-// pod's, so the launcher session logs the report it drops.
+// pod's, so the runtime logs the failed attempt while it retains the report for retry.
 func TestMemoryGuardAnUnboundHolderRefusesEveryControllerKill(t *testing.T) {
 	t.Parallel()
 	err := (&memoryGuardKills{}).controllerKilled(context.Background(), claim.ControllerToken("legion"), "pod-controller", memoryGuardKill())
@@ -232,7 +231,7 @@ func TestMemoryGuardAKernelKillReachesIntakeWithItsCauseUnderTheSameEventID(t *t
 		t.Fatalf("the outbox holds %d role messages of %s, want the one note of the one kill", len(rows), memoryGuardIssue)
 	}
 	publisher := &outboxPublisher{}
-	runner := &outbox{log: quietLogger(), notices: publisher}
+	runner := &outbox{log: quietLogger(), notices: publisher, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	if err := runner.execute(ctx, rows[0]); err != nil {
 		t.Fatalf("run the note's row: %v", err)
 	}
@@ -243,8 +242,8 @@ func TestMemoryGuardAKernelKillReachesIntakeWithItsCauseUnderTheSameEventID(t *t
 	}
 }
 
-// A holder the boot never bound has no fact path, and says so to the launcher session, which logs
-// the report it drops: a boot that skipped the bind shows in the log rather than nowhere.
+// A holder the boot never bound has no fact path, and says so to the runtime, which logs each
+// failed attempt while it retries: a boot that skipped the bind shows in the log rather than nowhere.
 func TestMemoryGuardAnUnboundHolderRefusesEveryKill(t *testing.T) {
 	t.Parallel()
 	err := (&memoryGuardKills{}).killed(context.Background(), memoryGuardIssue, "legion-legion-legion-209-tester", "pod-209", memoryGuardKill())
@@ -313,6 +312,103 @@ func TestMemoryGuardEachPodKindsSettingsReachTheSandboxRuntime(t *testing.T) {
 			if opts.IssuePodsActPercentSet != tc.wantActSet {
 				t.Errorf("Options.IssuePodsActPercentSet = %t, want %t", opts.IssuePodsActPercentSet, tc.wantActSet)
 			}
+		})
+	}
+}
+
+// memoryKillShutdownRuntime exposes only the runtime's report-worker join. No observation has
+// started when the early-boot stop below reaches it.
+type memoryKillShutdownRuntime struct {
+	*fake.Runtime
+	ctx       context.Context
+	waiting   chan struct{}
+	release   <-chan struct{}
+	cancelled error
+}
+
+func (r *memoryKillShutdownRuntime) WaitMemoryKillReports() {
+	r.cancelled = r.ctx.Err()
+	close(r.waiting)
+	<-r.release
+}
+
+func TestMemoryGuardSupervisionStopWaitsForReportsBeforeObservationWithinTheStopBudget(t *testing.T) {
+	t.Parallel()
+	for _, exceedsBudget := range []bool{false, true} {
+		name := "workers_finish"
+		if exceedsBudget {
+			name = "outer_stop_budget_expires"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				release := make(chan struct{})
+				releaseWorker := sync.OnceFunc(func() { close(release) })
+				defer releaseWorker()
+				rt := &memoryKillShutdownRuntime{Runtime: fake.NewRuntime(), ctx: ctx,
+					waiting: make(chan struct{}), release: release}
+				draining, endDrain := context.WithCancel(context.Background())
+				defer endDrain()
+				stopping, beginStop := context.WithCancel(context.Background())
+				defer beginStop()
+				s := &supervision{
+					cfg: config.Config{Project: "LEGION"}, log: quietLogger(),
+					plan: plan{stopBudget: time.Second}, runtime: rt,
+					supervisor: newSupervisor(ctx, nil, "legion", "LEGION", "", quietLogger()),
+					stream:     &stream.Listener{}, cancel: cancel,
+					draining: draining, endDrain: endDrain, decided: api.NewRouteDecisions(),
+					stopping: stopping, beginStop: beginStop, sessionStops: &sessionStopsInFlight{},
+				}
+				stopped := make(chan struct{})
+				lived := make(chan error, 1)
+				go func() {
+					s.stop()
+					lived <- nil
+					close(stopped)
+				}()
+				select {
+				case <-rt.waiting:
+				case <-stopped:
+					t.Fatal("supervision.stop returned without joining the runtime's report workers")
+				}
+				if rt.cancelled != context.Canceled {
+					t.Fatalf("the runtime context at its worker join = %v, want context.Canceled", rt.cancelled)
+				}
+				for _, call := range rt.Calls() {
+					if call.Method == "Observe" {
+						t.Fatal("observation already started, so this does not cover an early-boot stop")
+					}
+				}
+				returned := make(chan error, 1)
+				go func() { returned <- s.awaitStop(lived, nil, 0) }()
+				synctest.Wait()
+				select {
+				case <-stopped:
+					t.Fatal("supervision.stop returned while report workers were still held")
+				case <-returned:
+					t.Fatal("the outer stop returned before the workers finished or its budget expired")
+				default:
+				}
+				if exceedsBudget {
+					time.Sleep(s.plan.stopBudget)
+					if err := <-returned; err != nil {
+						t.Fatalf("the outer stop at its budget = %v, want nil", err)
+					}
+					select {
+					case <-stopped:
+						t.Fatal("supervision.stop stopped joining workers when only the outer budget expired")
+					default:
+					}
+				}
+				releaseWorker()
+				<-stopped
+				if !exceedsBudget {
+					if err := <-returned; err != nil {
+						t.Fatalf("the outer stop after workers finished = %v, want nil", err)
+					}
+				}
+			})
 		})
 	}
 }

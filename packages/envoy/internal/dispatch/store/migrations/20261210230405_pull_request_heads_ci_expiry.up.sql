@@ -1,0 +1,42 @@
+-- pgmigrate:non-transactional
+-- 20261210230405_pull_request_heads_ci_expiry.up.sql — the index the CI reconcile's read of due
+-- heads takes, built concurrently.
+--
+-- pull_request_heads_ci_expiry on pull_request_heads (ci_record_expires_at, repo, number) holds
+-- exactly the rows the reconcile reads for an expired or unread record: the open rows it has not
+-- given up on at their head (ci_gave_up_sha) that hold a deadline (ci_record_expires_at) or a
+-- stamp of their current head (ci_read_sha = head_sha), by deadline, the columns
+-- 20261206090013_pull_request_heads_ci_record_expires_at adds. Each pass reads at most 500 of
+-- them whose deadline has passed, or that are stamped with no deadline, those with no deadline
+-- first and then the deadline longest passed first (cireconcile's dueHeadsQuery). Through this
+-- index the read reaches the due rows alone, by deadline, and sorts them: the index keeps a null
+-- deadline last, and the read takes those first. A row leaves it when its pull request closes or
+-- merges, or when the reconcile gives its head up.
+--
+-- Built inside 20261206090013's own transaction, it would be built under the ACCESS EXCLUSIVE
+-- lock that migration's alter takes and holds to its commit, so every read and write of
+-- pull_request_heads would wait out the build. So it is built `concurrently`, outside the
+-- runner's transaction, because every delivery of a pull
+-- request's webhook and every read-through of a head writes the table: a concurrent build takes
+-- SHARE UPDATE EXCLUSIVE on pull_request_heads, which no ordinary read or write of the table
+-- waits on; what it costs instead is two passes over the table and a wait for every older
+-- snapshot between them. It is the one statement of this file because pgmigrate admits exactly
+-- one concurrent index build in a non-transactional migration (pgmigrate/nontransactional.go,
+-- concurrentIndex). It is a performance index: no constraint and no later migration depends on
+-- it, and until it is built dueHeadsQuery reads the same rows without it, more slowly.
+--
+-- What a failed build leaves. CREATE INDEX CONCURRENTLY commits its catalog rows before it
+-- scans, so a build that fails, is cancelled or is killed leaves an INVALID index of this name on
+-- pull_request_heads, which the planner ignores for every query and Postgres may still maintain
+-- on each write. The version is recorded only after a build that finished, so the next attempt or
+-- boot runs this migration again, and the runner drops that leftover with DROP INDEX CONCURRENTLY
+-- and builds the index again (pgmigrate/nontransactional.go, ExecNonTransactional and
+-- dropOwnLeftover); IF NOT EXISTS alone would skip the statement over the INVALID index.
+--
+-- Its way back is 20261210230405_pull_request_heads_ci_expiry.down.sql, which an operator runs by
+-- hand: it drops the index concurrently, and the reconcile's read of due heads then reads
+-- pull_request_heads without it.
+create index concurrently if not exists pull_request_heads_ci_expiry
+    on pull_request_heads (ci_record_expires_at, repo, number)
+    where state = 'open' and ci_gave_up_sha is distinct from head_sha
+      and (ci_record_expires_at is not null or ci_read_sha = head_sha);

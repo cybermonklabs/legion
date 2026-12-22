@@ -9,14 +9,16 @@ import (
 )
 
 // PullRequest is one pull request as GitHub answers GET /pulls/{number} and lists it in GET
-// /pulls: its number, state (open or closed), page, body, base branch and repository, head branch,
-// commit and the repository the head lives in (nil when GitHub no longer has it, a deleted fork),
-// when it last changed, when it closed (closed_at, nil while it is open; a merge closes it too),
-// whether and when it merged and its merge commit, and its nullable, lazily computed `mergeable`,
-// which the list leaves out, as it leaves out `merged` (merged_at says it there).
+// /pulls: its number, state (open or closed), whether it is a draft, page, body, base branch and
+// repository, head branch, commit and the repository the head lives in (nil when GitHub no longer
+// has it, a deleted fork), when it last changed, when it closed (closed_at, nil while it is open; a
+// merge closes it too), whether and when it merged and its merge commit, and its nullable, lazily
+// computed `mergeable`, which the list leaves out, as it leaves out `merged` (merged_at says it
+// there).
 type PullRequest struct {
 	Number  int    `json:"number"`
 	State   string `json:"state"`
+	Draft   bool   `json:"draft"`
 	HTMLURL string `json:"html_url"`
 	Body    string `json:"body"`
 	Base    struct {

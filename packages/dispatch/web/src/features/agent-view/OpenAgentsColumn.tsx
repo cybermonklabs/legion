@@ -94,14 +94,18 @@ export function WorkspaceEmptyLine({
   );
 }
 
+/** The row in hand while a reader drags one, portalled to `body` so no box of the list clips it.
+ *  It stands above the Open agents sheet it may be dragged in (`z-50`), in the layer a
+ *  reference's hover card takes (`z-[60]`), which no drag brings up. */
 function OpenAgentDragOverlay(): ReactNode {
   const { active } = useDndContext();
   const sessionId = active?.data.current?.sessionId;
   return createPortal(
-    <DragOverlay dropAnimation={null} zIndex={40}>
+    <DragOverlay dropAnimation={null} zIndex={60}>
       {typeof sessionId === "string" ? (
         <div
           className={`pointer-events-none max-w-60 rounded border p-2 text-sm shadow-lg ${railBorder} ${railBg} ${railText}`}
+          data-testid="open-agent-drag-overlay"
         >
           <AgentName kind="static" sessionId={sessionId} storedTitle={undefined} />
         </div>
@@ -129,7 +133,7 @@ function OpenAgentRow({
   unread: number;
   workspace: AgentWorkspace;
 }): ReactNode {
-  const name = useAgentText().sessionText(sessionId, undefined);
+  const name = useAgentText(sessionId).sessionText(sessionId, undefined);
   const state = useLiveViewState(sessionId);
   const pane = workspace.paneOf(sessionId);
   const active = workspace.activeSession === sessionId;
@@ -524,15 +528,19 @@ export function OpenAgentsColumn({
     );
     body = compact ? (
       <>
+        {/* A modal sheet stands with its backdrop over the page, so nothing of the page can be
+            pressed while it is open: `z-50` is above the selection bar (`z-30`) and the chord
+            indicator (`z-40`), and the status corner, which takes `z-50` too, comes before the
+            sheet in the document, so the sheet is drawn over it. */}
         <div
           aria-hidden="true"
-          className={`fixed inset-0 z-20 xl:hidden ${backdrop50}`}
+          className={`fixed inset-0 z-50 xl:hidden ${backdrop50}`}
           onClick={onSheetClose}
         />
         <aside
           aria-label="Open agents"
           aria-modal="true"
-          className={`fixed inset-y-0 right-0 z-30 flex w-80 max-w-[calc(100vw-2rem)] flex-col border-l p-2 shadow-2xl xl:hidden ${railBorder} ${railBg} ${railText}`}
+          className={`fixed inset-y-0 right-0 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col border-l p-2 shadow-2xl xl:hidden ${railBorder} ${railBg} ${railText}`}
           data-testid="open-agents-sheet"
           ref={dialog.containerRef}
           role="dialog"

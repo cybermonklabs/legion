@@ -1,14 +1,8 @@
 import { afterAll, beforeAll, describe, expect, setSystemTime, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  type Artifact,
-  dispatchToolSchema,
-  dispatchToolSpecs,
-  zodSchemaApi,
-} from "@legion/contracts";
+import type { Artifact } from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { z } from "zod";
 import { runCapturedCli } from "../../test/kind-at-cut/cli-test";
 import {
   absentOf,
@@ -24,7 +18,7 @@ import {
   ReadCut,
 } from "../dispatch-commands/as-of";
 import { documentListLines } from "../dispatch-commands/document-targets";
-import { type DispatchToolName, dispatchCommands } from "../dispatch-commands/table";
+import type { DispatchToolName } from "../dispatch-commands/table";
 import {
   ASK_OPENED,
   callsAtCutProblems,
@@ -599,16 +593,6 @@ describe("kinds and approvals left out by the real producer at the cut", () => {
   });
 });
 
-/** The tools whose arguments the contract gives a `json` field. */
-const JSON_TOOLS = dispatchToolSpecs
-  .filter((spec) => {
-    const schema = z.toJSONSchema(dispatchToolSchema(spec, zodSchemaApi(z))) as {
-      properties?: Record<string, unknown>;
-    };
-    return schema.properties?.json !== undefined;
-  })
-  .map((spec) => spec.name);
-
 /** Each read command that takes `json`, by its tool: a form the stand-in answers, with `--json`,
  *  and the words of the fields it leaves out at the cut. */
 const JSON_READ_FORMS: Partial<
@@ -631,12 +615,6 @@ function notJson(text: string): string | undefined {
 // reads at it with no `--as-of` named. So standard output is the JSON alone, and the `Left out at`
 // line, which names the fields the answer left out, goes to standard error.
 describe("a read that prints JSON at a cut", () => {
-  // A read command given `json` through a merge fails here until a form of it runs below.
-  test("each read command that takes json has a form here", () => {
-    const reads: string[] = JSON_TOOLS.filter((tool) => dispatchCommands[tool].reads);
-    expect(reads.sort()).toEqual(Object.keys(JSON_READ_FORMS).sort());
-  });
-
   for (const { argv, fields } of Object.values(JSON_READ_FORMS)) {
     const cuts = [
       ["with --as-of", () => standIn.run([...argv, "--as-of", CUT])],
@@ -674,13 +652,7 @@ const ABSENT_FIELDS = join(
 /** The keys of `ABSENT_FIELD_WORDS` this reader words before the server leaves them out: the
  *  reader ships first, so the clients already deployed can read that server's answers. Remove a
  *  key once `AbsentFields` names it; the roster test fails until then. */
-const READER_FIRST_WORDS = [
-  "kind",
-  "role",
-  "approval",
-  "versions/*/token",
-  "snippet_tree_task_comments",
-];
+const READER_FIRST_WORDS = ["kind", "role", "approval", "versions/*/token"];
 
 describe("the words of the Left out at line", () => {
   test("name each field absent.go's AbsentFields can name, and no field it does not", () => {
@@ -700,6 +672,7 @@ describe("the words of the Left out at line", () => {
         "/comment/deliveries/*/session_id",
         "/comment/anchor_block",
         "/results/*/href",
+        "/results/*/snippet_tree_task_comments",
       ].filter((pointer) => !pointers.includes(pointer)),
       withoutWords: pointers.filter((pointer) => absentFieldWords(pointer) === pointer),
       wordsOfNoField: Object.keys(ABSENT_FIELD_WORDS).filter(

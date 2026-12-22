@@ -27,41 +27,41 @@ var issueDepthCapSQL = strconv.Itoa(IssueDepthCap)
 
 // IssueAncestors is the parent chain of the issue key, parent first up to the root, read through
 // q: the issues above it on `child_of`, which is issues.parent_key (the graph_edges view's
-// child_of arm). A root issue, an issue no row has, and the empty key answer []. This is the
-// server's one recursive ancestor walk: an issue event's ancestors (api's issueAncestors), a
-// reparent's cycle refusal (api's validateIssueParent, which reads it from the proposed parent),
-// a block pointer's ancestor rule (docs' refuseBlockPointers) and the plan of a status change that
-// passes include_parent (api's readStatusChange) are all this query.
+// child_of arm). A root issue, an issue no row has, and the empty key answer [].
+// Reparenting uses this chain to refuse cycles. A reopen uses it to lock the ancestors it can move.
 //
-// It binds no visibility predicate and takes no acting person, because every caller is a rule of
-// a write - those four, the near-copy gate's exclusion of the new issue's chain and the scope a
-// result's check resolves in - and a rule that skipped an issue it may not see would let a cycle
-// through that issue, route an event short of its root, or leave an ancestor out of work above an
-// issue in work. The status change's plan moves each ancestor that is not in work into work, so
-// that the parent status rule (R24) holds. It names those ancestors to the caller who asked to
-// move them: its dry run and its answer list them. It leaves out an ancestor in a private project
-// that the caller's credential does not name (access.CredentialCovers), and each ancestor above
-// it, which the plan reaches only through it: it does not move those ancestors and names them
-// nowhere, and the parent status rule still judges the private one.
+// It binds no visibility predicate. Skipping a hidden issue could let a cycle through it,
+// route an event short of its root, or leave it closed above an issue that reopened.
+// The caller filters the answer after it has judged the whole chain.
 func IssueAncestors(ctx context.Context, q store.Queryer, key string) ([]string, error) {
 	ancestors := []string{}
 	if key == "" {
 		return ancestors, nil
 	}
-	if err := q.QueryRow(ctx, `
-		with recursive ancestors as (
-			select p.key, p.parent_key, 1 as depth
-			from issues i join issues p on p.key = i.parent_key where i.key = $1
-			union
-			select i.key, i.parent_key, a.depth + 1
-			from issues i join ancestors a on i.key = a.parent_key
-			where a.depth < $2
-		)
-		select coalesce(array_agg(key order by depth), '{}') from ancestors
-	`, key, IssueDepthCap).Scan(&ancestors); err != nil {
+	if err := q.QueryRow(ctx, issueAncestorsStatement, key).Scan(&ancestors); err != nil {
 		return nil, fmt.Errorf("read the ancestors of %s: %w", key, err)
 	}
 	return ancestors, nil
+}
+
+// issueAncestorsStatement is IssueAncestors' read: the walk above the issue $1.
+var issueAncestorsStatement = `select ` + IssueAncestorsTerm(`(select parent_key from issues where key = $1)`)
+
+// IssueAncestorsTerm is IssueAncestors' walk as one SQL expression: the chain above the issue
+// whose parent's key is parent, an expression over the enclosing statement (a correlated column
+// such as i.parent_key, or a subquery), as an array, parent first up to the root, '{}' for a null
+// parent, bounded by IssueDepthCap. A statement that reads many issues splices it once per row, so
+// one statement walks every issue's chain (api's issueEventRowsStatement).
+func IssueAncestorsTerm(parent string) string {
+	return `(with recursive ancestors as (
+			select p.key, p.parent_key, 1 as depth
+			from issues p where p.key = ` + parent + `
+			union
+			select n.key, n.parent_key, a.depth + 1
+			from issues n join ancestors a on n.key = a.parent_key
+			where a.depth < ` + issueDepthCapSQL + `
+		)
+		select coalesce(array_agg(key order by depth), '{}') from ancestors)`
 }
 
 // IssueDescendants is every issue below the issue key on `child_of`, at any status, read through
@@ -98,31 +98,27 @@ func IssueDescendants(ctx context.Context, q store.Queryer, who model.Actor, key
 }
 
 // IssueDescendant is an issue below another one on `child_of`, as IssueDescendantRows reads it:
-// its key, its parent, its status, its depth, 1 for a child of the issue the walk starts at, and
-// its project, which may differ from its parent's.
+// its key, its parent, its status and its depth, 1 for a child of the issue the walk starts at.
 type IssueDescendant struct {
-	Key     string
-	Parent  string
-	Status  string
-	Depth   int
-	Project string
+	Key    string
+	Parent string
+	Status string
+	Depth  int
 }
 
 // IssueDescendantRows is every issue below the issue key on `child_of`, at any status, read
 // through q: its children, their children, and so on, bounded by IssueDepthCap like the ancestor
 // walk above, so the query terminates even if a raced reparent ever commits a cycle. Each row
-// holds the issue's parent, its status, its depth and its project. The rows come nearest first,
+// holds the issue's parent, its status and its depth. The rows come nearest first,
 // and at one depth in the order of their projects and numbers. The key itself is not in the
 // answer. An issue with no child, an issue no row has, and the empty key answer []. The read of a
-// status change's plan (api's readStatusChange) and the check of a move's subtree (api's
-// refuseSpecWriterOfMovedSubtree, spec_writer.go) are this query.
+// status change's plan (api's readStatusChange) is this query.
 //
 // It binds no visibility predicate and takes no acting person, for the reason IssueAncestors
-// gives. Every caller is a rule of a write: the plan of a status change, which moves or unlinks
+// gives. Its caller is a rule of a write: the plan of a status change, which moves or unlinks
 // every open issue under the parent so that the parent status rule (R24) holds, and a plan that
-// skipped an issue it may not see would leave that issue open under a done parent; and the check
-// of a move, which must see every issue of the moved subtree that Legion runs. The plan names the
-// issues it will move or unlink to the caller who asked to move or unlink them: its dry run and
+// skipped an issue it may not see would leave that issue open under a closed parent. The plan names
+// the issues it will move or unlink to the caller who asked to move or unlink them: its dry run and
 // its answer list them. It leaves out an issue in a private project that the caller's credential
 // does not name (access.CredentialCovers), and each issue below it, which the plan reaches only
 // through it: it does not move or unlink those issues and names them nowhere, and the parent
@@ -146,8 +142,8 @@ func IssueDescendantRows(ctx context.Context, q store.Queryer, key string) ([]Is
 // priority with its key, else the priority and the source it resolves to itself
 // (IssuePriorityTerms), and a write that moves what it passes down moves the resolved priority or
 // its source of every one of them and of no other issue below it. It is IssueInheritingDescent
-// from the key's issue, in IssueDescendantRows' rows and order: each issue's parent, its status,
-// its depth and its project, nearest first, so each issue's parent comes before it and its
+// from the key's issue, in IssueDescendantRows' rows and order: each issue's parent, its status
+// and its depth, nearest first, so each issue's parent comes before it and its
 // ancestors follow from the rows before it and the key's own. It is bounded by IssueDepthCap, as
 // that walk is, so the query terminates even if a raced reparent ever commits a cycle; an issue
 // deeper than that is one IssuePriorityTerms' climb never reaches the key's issue from, so the
@@ -212,7 +208,7 @@ func IssueInheritingDescent(term, extraColumns string, seeds ...string) string {
 const (
 	issueDescendantColumns    = `c.parent_key, c.status, c.project_key, c.number`
 	issueDescendantRowsAnswer = `
-		select key, parent_key, status, depth, project_key from descendants
+		select key, parent_key, status, depth from descendants
 		where depth > 0
 		order by depth, project_key, number
 	`
@@ -289,17 +285,18 @@ const (
 // default (api's repoScan.resolve, IssueRepository below). Such a chain is a loop, or one a
 // direct database write made, or one an earlier release's API built: migration 0113 refuses to
 // apply while one exists, but an earlier release left serving after it, against the rollout
-// rule (cmd/dispatch/README.md), can build one again. A paged listing resolves only the issues
+// rule (internal/dispatch/store/README.md), can build one again. A paged listing resolves only the issues
 // of its page, so such a chain fails the page it is on and no other (api/issue_queries.go,
 // issueSummaryQuery).
 //
 // This is the server's one repository-resolution rule. The issue page resolves a page of issues
 // through these terms (api's issue reads), the listing through IssueRepoTermsOn, the same answer
 // read from the one walk its other values share, whose repo_open flag takes this walk's steps
-// (IssueParentInProject, issueRowNoRepo), IssueRepository resolves one key through them, and
-// delivery's attribution splices them over the candidate keys of a pull request to hold its issue
-// to the repository it is in, so the results read and the pull-request head attribution can never
-// disagree with the issue page.
+// (IssueParentInProject, issueRowNoRepo), IssueRepository resolves one key through them,
+// ProjectRepositories every issue of one project, and delivery's attribution splices them over the
+// candidate keys of a pull request to hold its issue to the repository it is in, so the results
+// read, the pull-request head attribution and the repositories a project's credentials may name
+// can never disagree with the issue page.
 var IssueRepoTerms = `repo_chain as (
 		select s.key as start, i.project_key, i.parent_key, i.repo, 0 as depth
 		from subjects s join issues i on i.key = s.key
@@ -496,9 +493,16 @@ func IssueRepository(ctx context.Context, q store.Queryer, key string) (*string,
 		return nil, fmt.Errorf("resolve the repository of %s: %w", key, err)
 	}
 	if tooDeep {
-		return nil, fmt.Errorf("resolve the repository of %s: its parent chain is deeper than %d links or loops", key, IssueDepthCap)
+		return nil, errIssueRepoTooDeep(key)
 	}
 	return resolved, nil
+}
+
+// errIssueRepoTooDeep is the refusal of an issue whose parent chain the repository walk could not
+// finish (IssueRepoTooDeep): such a chain names no answer, and the project's default would be a
+// wrong one.
+func errIssueRepoTooDeep(key string) error {
+	return fmt.Errorf("resolve the repository of %s: its parent chain is deeper than %d links or loops", key, IssueDepthCap)
 }
 
 // IssuePriorityTerms resolve the priority of every issue of `subjects`, the one-column term of

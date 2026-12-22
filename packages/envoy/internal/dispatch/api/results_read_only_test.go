@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -136,7 +134,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		pair, issue := pushed(t)
 		// The claim is made by a writer's read, on every stack: GitHub names no pull request for
 		// either commit yet, so that read claims both (server.commitPulls.Claim, in
-		// comparisonReader.readThroughHead, under the issue's canonical repository name) and
+		// comparisonReader.readThroughHead, under the repository the issue resolves to) and
 		// stores nothing.
 		claimed := pair.writersRead(t, issue, "the writer's read that claims both commits")
 		claimed.calls(t, parityPulls, 2)
@@ -361,12 +359,18 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		pair.each(func(stack *parityStack) {
 			recordMerge(t, stack.rig.database, parityRepo, 53, issue, "integration/x")
 			// The merge's own write stamps the yes it stores for its merge commit with the wall
-			// clock (delivery.UpsertPullRequestHead), so each stack's stamp is its own. Nothing
-			// reads a yes's checked_at, and the row's clock stands in for it, so row 20 can
-			// compare the stacks' rows whole.
+			// clock (delivery.UpsertPullRequestHead), so each stack's stamp is its own. recordMerge
+			// carries no EventAt, so the same write stamps the end of the pull request's open
+			// lifetime, its row's closed_at, with now() too (delivery.writeHeadLifetime). No read of
+			// this row writes either, and the row's clock stands in for both, so row 20 can compare
+			// the stacks' rows whole: a read that wrote either would still leave the stacks apart.
 			if _, err := stack.rig.database.Pool.Exec(context.Background(),
 				`update branch_commits set checked_at = $1 where on_branch`, pair.clock.now()); err != nil {
 				t.Fatalf("set the merge commit's branch answer to the row's clock: %v", err)
+			}
+			if _, err := stack.rig.database.Pool.Exec(context.Background(),
+				`update pull_request_heads set closed_at = $1 where repo = $2 and number = 53`, pair.clock.now(), parityRepo); err != nil {
+				t.Fatalf("set the merged pull request's close to the row's clock: %v", err)
 			}
 		})
 		pair.github.answersCompare(func(base, head string) (int, string) {
@@ -475,11 +479,10 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		pair := newParityPair(t, appKey)
 		issue := pair.issue(t, "ROM", parityBeforeMergeCheck)
 		pair.record(t, issue, "k1", headCommit)
-		// From here GitHub names two pull requests for the result's commit: 61, headed at it and
-		// titled after the issue, which its title attributes; and 62, whose title, body and
-		// branch name no issue, so its commit messages are read, and GitHub refuses that read
-		// for a rate limit. The read-through answers 61's row with the refusal
-		// (delivery.Attributor.ReadCommitPulls), and the writer's read stores that row.
+		// GitHub names two pull requests: 61 at the result's commit, with the issue in its title,
+		// and 62 with no keys. The reader checks 61's commits before accepting its title.
+		// Its empty page keeps 61 attributed. GitHub refuses 62's commit read for a rate limit.
+		// The read-through returns 61 with that refusal, and the writer stores its row.
 		pair.github.answersPulls(func(string) string {
 			return "[" + parityOpenPullTitled(61, headCommit, issue+" the work") + "," +
 				parityOpenPullTitled(62, newHeadCommit, "Tidy the build") + "]"
@@ -488,7 +491,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 
 		read := pair.read(t, issue, "the first read")
 		read.calls(t, parityPulls, 1)
-		read.calls(t, parityPullCommits, 1)
+		read.calls(t, parityPullCommits, 2)
 		// The writer's partial store: the row of 61 and nothing of 62. The read-only read answers
 		// what the writer answers on it.
 		want := map[string]bool{fmt.Sprintf("pull request head %s#61 at %s, base main, open, issue %s", parityRepo, headCommit, issue): true}
@@ -639,10 +642,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		// branch that carries it leaves an empty diff (githubapp.Client.CommitOnBranch). So the result
 		// is at another commit, as at a compare that answers ahead, where row 10's failed read leaves
 		// it unknown.
-		notAvailable, err := os.ReadFile(filepath.Join("..", "githubapp", "testdata", "compare-not-available.json"))
-		if err != nil {
-			t.Fatal(err)
-		}
+		notAvailable := githubtest.ReadFixture(t, "compare-not-available.json")
 		pair := newParityPair(t, appKey)
 		issue := pair.issue(t, "ROR", parityDefaultBranchCheck)
 		pair.github.answersCompare(func(string, string) (int, string) {
@@ -662,15 +662,18 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 			if sha == behindHeadCommit {
 				return parityOpenPull(61, headCommit, issue)
 			}
-			// This answer would move 61 away and add 62 if applied. Attributing 62 also
-			// reads its empty commit-message page, although the entire fetch is discarded.
+			// This answer would move 61 away and add 62 if applied. A title mention does not end
+			// the walk before the commit trailers, so the writer's read pages two empty commit
+			// lists: 61's once, which both fetches' attributions of 61 share through the read's
+			// commit-message memo, whichever fetch reaches it first, and 62's in this fetch,
+			// although the entire fetch is discarded.
 			return "[" + parityOpenPullTitled(61, newHeadCommit, issue+" moved") + "," +
 				parityOpenPullTitled(62, strayCommit, "Tidy the build") + "]"
 		})
 		read := pair.read(t, issue, "the read that discards an attributed fetch")
 		fromPull61(t, pair, read)
 		read.calls(t, parityPulls, 2)
-		read.calls(t, parityPullCommits, 1)
+		read.calls(t, parityPullCommits, 2)
 		want := map[string]bool{fmt.Sprintf("pull request head %s#61 at %s, base main, open, issue %s", parityRepo, headCommit, issue): true}
 		if got := parityRows(t, pair.writer.rig.database); !maps.Equal(got, want) {
 			t.Errorf("the writer left %v, want %v", got, want)
@@ -698,6 +701,104 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		}
 		if got, want := parityInProcess(pair.writer), parityInProcess(serial.writer); got != want {
 			t.Errorf("speculative process state\n%s\nserial state\n%s", got, want)
+		}
+	})
+
+	// Rows 24 to 26 hold the completeness a read-only read lays on the stored rows to the one a
+	// writer's read stores (pull_request_heads.attribution_complete): a complete answer over a row
+	// a read missing a source left, an answer whose commit-message read failed, and the stamp of a
+	// merged row GitHub no longer answers, which keeps the completeness the row holds.
+	t.Run("24 a row at the result's commit written from a read missing a source, which the read-through reads complete", func(t *testing.T) {
+		t.Parallel()
+		pair := newParityPair(t, appKey)
+		issue := pair.issue(t, "ROS", parityBeforeMergeCheck)
+		pair.record(t, issue, "k1", headCommit)
+		// Pull request 61 is stored open at the result's commit, credited to nobody by a write that
+		// could not read every source of its attribution, so its attribution is unread for the
+		// issue. From here GitHub names it titled after the issue.
+		pair.each(func(stack *parityStack) { storeUnattributedHead(t, stack.rig.database, 61, headCommit) })
+		pair.github.answersPulls(func(string) string { return parityOpenPull(61, headCommit, issue) })
+
+		read := pair.read(t, issue, "the read past the row whose attribution is unread")
+		// The read reads the commit through past the row, the complete answer replaces its
+		// attribution, and the result stands at 61's head.
+		standsAtBasis(t, read.writer, "k1", pair.writer.ids[0], fmt.Sprintf("pull request 61 at %.7s", headCommit))
+		if stood := checkOf(t, read.writer, "k1").PassStands; stood.Answer != model.PassStandsYes {
+			t.Errorf("the writer's k1 answers pass_stands %+v, want yes", stood)
+		}
+		read.calls(t, parityPulls, 1)
+		if !parityAttributionComplete(t, pair.writer.rig.database, 61) {
+			t.Error("the writer's read left pull request 61's attribution incomplete, want the complete answer's")
+		}
+	})
+
+	t.Run("25 a read-through whose commit-message read fails leaves the row's attribution unread", func(t *testing.T) {
+		t.Parallel()
+		pair := newParityPair(t, appKey)
+		issue := pair.issue(t, "ROU", parityBeforeMergeCheck)
+		pair.record(t, issue, "k1", headCommit)
+		// From here GitHub names pull request 62 headed at the result's commit, whose title, body
+		// and branch name no issue, so its commit messages are read, and GitHub answers that read
+		// 500.
+		pair.github.answersPulls(func(string) string {
+			return "[" + parityOpenPullTitled(62, headCommit, "Tidy the build") + "]"
+		})
+		pair.each(func(stack *parityStack) {
+			stack.github.intercepts(func(w http.ResponseWriter, r *http.Request, route string) bool {
+				if route != parityPullCommits || r.PathValue("number") != "62" {
+					return false
+				}
+				discoveryServerError.write(w)
+				return true
+			})
+		})
+
+		read := pair.read(t, issue, "the read whose commit-message read fails")
+		// The writer stores 62 credited to nobody from a read missing a source, which may be the
+		// issue's pull request: the result is not known, and neither is the check.
+		stands := standsAt(t, read.writer, "k1", pair.writer.ids[0], "the writer's result at the commit of the row whose attribution is unread",
+			model.CommitUnknown, false)
+		if stands.Reason != model.ReasonReadFailed {
+			t.Errorf("the writer's result is unknown for %q, want %q", stands.Reason, model.ReasonReadFailed)
+		}
+		if stood := checkOf(t, read.writer, "k1").PassStands; stood.Answer != model.PassStandsUnknown || stood.Reason != model.PassStandsReasonReadFailed {
+			t.Errorf("the writer's k1 answers pass_stands %+v, want unknown for %s", stood, model.PassStandsReasonReadFailed)
+		}
+		read.calls(t, parityPulls, 1)
+		read.calls(t, parityPullCommits, 1)
+		if parityAttributionComplete(t, pair.writer.rig.database, 62) {
+			t.Error("the writer's read stored pull request 62's attribution complete, want incomplete")
+		}
+	})
+
+	t.Run("26 a merged row GitHub no longer answers, written from a read missing a source, is stamped and keeps its completeness", func(t *testing.T) {
+		t.Parallel()
+		pair := newParityPair(t, appKey)
+		issue := pair.issue(t, "ROT", parityBeforeMergeCheck)
+		// Pull requests 51 and 52 of the issue merged into main. 51's row, at the result's commit,
+		// was written from a read missing a source, holds no time of its merge, and was judged by
+		// the rule before this build's, so the read refreshes it to order the two; GitHub answers
+		// 404 for it, so the refresh stamps the row (delivery.MarkPullRequestHeadChecked, and a
+		// read-only read's stamp of the row it reads, delivery.Attributor.ReadPullRequestHead).
+		learned := pair.clock.now().Add(-time.Hour)
+		pair.each(func(stack *parityStack) {
+			if _, err := stack.rig.database.Pool.Exec(context.Background(), `
+				insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key,
+					event_at, checked_at, merge_commit_sha, merged_at, attribution_rule, attribution_complete)
+				values ($1, 51, $2, 'legion/work', 'main', 'merged', $3, $5, $5, $6, null, $7, false),
+					($1, 52, $4, 'legion/more', 'main', 'merged', $3, $5, $5, $6, $5, $8, true)
+			`, parityRepo, headCommit, issue, newHeadCommit, learned, mergeCommit,
+				delivery.AttributionRuleVersion-1, delivery.AttributionRuleVersion); err != nil {
+				t.Fatalf("store the merged heads on the stack of %s: %v", stack.who, err)
+			}
+		})
+		pair.record(t, issue, "k1", headCommit)
+
+		read := pair.read(t, issue, "the read that stamps the merged row")
+		read.calls(t, parityPull, 1)
+		standsAtBasis(t, read.writer, "k1", pair.writer.ids[0], fmt.Sprintf("pull request 51 at %.7s", headCommit))
+		if parityAttributionComplete(t, pair.writer.rig.database, 51) {
+			t.Error("the writer's stamp left pull request 51's attribution complete, want the incomplete one its row held")
 		}
 	})
 }
@@ -981,9 +1082,10 @@ func (c *parityClock) set(at time.Time) {
 // compare read's HTTP status and status field, or for a status other than 200 the body GitHub sends
 // with it (200 and diverged until the test sets them), the pull requests of it whose commits GitHub
 // refuses to list for a rate limit (limitsCommitsOf), the check runs it lists at each of its commits
-// (listsRuns), and parityLinkedRepo, which the stand-in holds only once the test gives it one
-// (linksTo). A row changes it through parityScript, which makes each change on the script of every
-// stack.
+// (listsRuns), parityLinkedRepo, which the stand-in holds only once the test gives it one
+// (linksTo), and a test's own intercept, which answers a request in the script's place where it
+// takes one (intercepts). A row changes the script through parityScript, which makes each change
+// on the script of every stack.
 type parityGitHub struct {
 	mu         sync.Mutex
 	unreadable bool
@@ -993,6 +1095,7 @@ type parityGitHub struct {
 	runs       map[string][]map[string]any
 	details    map[int]string
 	linked     *parityLinked
+	intercept  func(w http.ResponseWriter, r *http.Request, route string) bool
 }
 
 // parityLinked is parityLinkedRepo as the script answers it, as linkedGitHub answers each of its
@@ -1062,6 +1165,17 @@ func (g *parityGitHub) loseRepository() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.unreadable = true
+}
+
+// intercepts makes intercept see each request this stand-in serves from now on, with the route
+// the request is served under (parityPulls and its kin), before the script answers it: where
+// intercept returns true it has answered the request itself, a fault, a hold or an answer of a
+// test's own, and the script answers nothing. Every test that sets none is answered by the
+// script alone.
+func (g *parityGitHub) intercepts(intercept func(w http.ResponseWriter, r *http.Request, route string) bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.intercept = intercept
 }
 
 // linksTo makes the stand-in hold parityLinkedRepo as linked says, from now on.
@@ -1168,6 +1282,12 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) strin
 				calls.add(parityLinkedCall(pattern))
 			} else {
 				calls.add(pattern)
+			}
+			script.mu.Lock()
+			intercept := script.intercept
+			script.mu.Unlock()
+			if intercept != nil && intercept(w, r, pattern) {
+				return
 			}
 			serve(w, r)
 		})
@@ -1406,6 +1526,17 @@ type parityStep struct {
 // is appKey (stack).
 func newParityPair(t *testing.T, appKey string) *parityPair {
 	t.Helper()
+	pair := newParityIdentity(t, appKey)
+	pair.writer = pair.stack(t, "the writer's read", parityWriterToken)
+	pair.readOnly = pair.stack(t, "the read-only read", parityReadOnlyToken)
+	return pair
+}
+
+// newParityIdentity is a pair with no stack yet: its clock, its caller, and what every stack's
+// stub broker says of parityWriterToken and of parityReadOnlyToken. A test that reads one stack
+// with both tokens builds that one stack alone from it (stack).
+func newParityIdentity(t *testing.T, appKey string) *parityPair {
+	t.Helper()
 	pair := &parityPair{
 		clock:  &parityClock{at: time.Now().UTC().Truncate(time.Second)},
 		caller: newBrokerCaller(t),
@@ -1415,8 +1546,6 @@ func newParityPair(t *testing.T, appKey string) *parityPair {
 	pair.narrowed = ciphertokentest.NarrowedAnswers(t, pair.caller.jkt, parityTestSession, time.Now().Add(pastTheRun).Unix())["machine-login"]
 	pair.writing = pair.narrowed
 	pair.writing.ProjectScope, pair.writing.Scope = ciphertoken.ProjectScopePerson, ""
-	pair.writer = pair.stack(t, "the writer's read", parityWriterToken)
-	pair.readOnly = pair.stack(t, "the read-only read", parityReadOnlyToken)
 	return pair
 }
 
@@ -1426,10 +1555,17 @@ func newParityPair(t *testing.T, appKey string) *parityPair {
 func (p *parityPair) stack(t *testing.T, who, token string) *parityStack {
 	t.Helper()
 	stack := &parityStack{who: who, token: token, github: &parityGitHub{}, calls: &parityCalls{counts: map[string]int{}}, documentClock: clocktest.New(time.Now())}
+	// A row's GitHub answers a page 502 or 500 on purpose: the read's waits between its tries run on
+	// a fake of their own that moves to each wait as the read arms it (clocktest.Fake.MoveAtEachArm),
+	// so the read asks again at once rather than after githubPageBackoff's seconds, whose spans
+	// delivery's own tests hold (TestAPageRetryWaitsOneThenTwoSecondsOnTheCallersClock).
+	pageWaits := clocktest.New(time.Now())
+	pageWaits.MoveAtEachArm(t)
 	stack.rig = newBrokerTokenRigOn(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: p.appKey},
 		githubAPIBase: parityStandIn(t, stack.github, stack.calls),
 		documentClock: stack.documentClock,
+		pageWaits:     pageWaits,
 	})
 	stack.rig.served.resultsClock = p.clock.now
 	stack.rig.broker.Says(parityWriterToken, p.writing)
@@ -1659,8 +1795,9 @@ func parityInProcess(stack *parityStack) string {
 	return fmt.Sprintf("%+v\n%+v", &stack.rig.served.commitPulls, &stack.rig.served.branches)
 }
 
-// parityStored records every head, branch answer and commit-history answer, whole and ordered,
-// and the event count, so a read-only read cannot hide a write to either kind of cached fact.
+// parityStored records every head, branch answer, commit-history answer and answered commit read
+// (commit_pull_reads), whole and ordered, and the event count, so a read-only read cannot hide a
+// write to any kind of cached fact.
 func parityStored(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var stored string
@@ -1672,6 +1809,8 @@ func parityStored(t *testing.T, database *store.Store) string {
 			select 'branch answer ' || to_jsonb(answer)::text from branch_commits answer
 			union all
 			select 'commit history answer ' || to_jsonb(answer)::text from commit_holds answer
+			union all
+			select 'commit pull read ' || to_jsonb(answer)::text from commit_pull_reads answer
 			union all
 			select count(*)::text || ' events' from events
 		) held
@@ -1826,6 +1965,32 @@ func storeParityHead(t *testing.T, database *store.Store, number int, sha, issue
 	`, parityRepo, number, sha, issueKey, learned); err != nil {
 		t.Fatalf("store the head of %s#%d: %v", parityRepo, number, err)
 	}
+}
+
+// storeUnattributedHead stores the open pull request number of parityRepo with its head at sha,
+// credited to nobody by a write that could not read every source of its attribution
+// (attribution_complete false), with no event time and no read time, as an incomplete write of a
+// pull request no event has told Dispatch of leaves it.
+func storeUnattributedHead(t *testing.T, database *store.Store, number int, sha string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, attribution_complete)
+		values ($1, $2, $3, 'legion/x', 'main', 'open', false)
+	`, parityRepo, number, sha); err != nil {
+		t.Fatalf("store the head of %s#%d: %v", parityRepo, number, err)
+	}
+}
+
+// parityAttributionComplete is whether database stores the attribution of parityRepo's pull
+// request number as read from every source (pull_request_heads.attribution_complete).
+func parityAttributionComplete(t *testing.T, database *store.Store, number int) bool {
+	t.Helper()
+	var complete bool
+	if err := database.Pool.QueryRow(context.Background(),
+		`select attribution_complete from pull_request_heads where repo = $1 and number = $2`, parityRepo, number).Scan(&complete); err != nil {
+		t.Fatalf("read the attribution of %s#%d: %v", parityRepo, number, err)
+	}
+	return complete
 }
 
 // parityRows is every pull_request_heads and branch_commits row database holds, each named by its

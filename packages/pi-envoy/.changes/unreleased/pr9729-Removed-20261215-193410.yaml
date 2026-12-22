@@ -1,0 +1,11 @@
+kind: Removed
+body: |-
+  AskGate is removed. pi-envoy no longer reviews a main agent's `dispatch` writes with a model
+  before they post: it binds no `tool_call` gate for them, keeps no AskGate record for the
+  `dispatch` command, writes no `advisor-gate` entries and no decision records to Dispatch, and
+  reads no `askgate` model role. The `--advisor-rebuttal` override, the `OMP_ASKGATE` settings and
+  the AskGate report scripts are gone. An `askgate` section left in `envoy.json` is now ignored,
+  with no notice or warning.
+time: 2026-12-15T19:34:10Z
+custom:
+  Issue: pr9729

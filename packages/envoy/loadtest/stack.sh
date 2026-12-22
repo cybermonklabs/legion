@@ -3,9 +3,10 @@
 # btree_gin and pg_textsearch 1.5.1, the 1 ms latency proxy toward it, nats-server with JetStream,
 # the Envoy listener and Dispatch, all state kept under LOADTEST_ROOT.
 #
-#   stack.sh setup          build envoy-dispatch, envoy-listener and loadgen into $LOADTEST_ROOT/bin,
-#                           install nats-server (the version packages/envoy/go.mod pins), select an
-#                           installed PostgreSQL 18, initdb, write stack.json. Idempotent: a rerun rebuilds incrementally.
+#   stack.sh setup          build envoy-dispatch, envoy-listener, dev-oidc-issuer, fixturebuckets
+#                           and loadgen into $LOADTEST_ROOT/bin, build nats-server (the version
+#                           packages/envoy/go.mod pins), select an installed PostgreSQL 18, initdb,
+#                           write stack.json. Idempotent: a rerun rebuilds incrementally.
 #                           Writes bin/envoy-dispatch.json, the build's record (below). envoy-dispatch
 #                           alone comes from LOADTEST_DISPATCH_SRC's checkout, or, with
 #                           LOADTEST_DISPATCH_COMMIT=<rev>, from that commit of LOADTEST_SRC (a rev
@@ -98,8 +99,7 @@
 # refused by start, not shared; setup moves a port stack.json recorded inside the machine's
 # ephemeral range to the root's default and refuses one a LOADTEST_*_PORT sets inside it
 # (common.sh: check_ephemeral_ports), which an outbound connection would take from the stack, and
-# start refuses a port inside it (check_port); LOADTEST_PORT_RANGE_FILE reads the range from
-# another file than /proc/sys/net/ipv4/ip_local_port_range, for a test; LOADTEST_PG_PORT,
+# start refuses a port inside it (check_port); LOADTEST_PG_PORT,
 # LOADTEST_PROXY_PORT, LOADTEST_PROXY_STATS_PORT (the proxy's wire counts), LOADTEST_NATS_PORT,
 # LOADTEST_NATS_MONITOR_PORT, LOADTEST_LISTENER_PORT, LOADTEST_DISPATCH_PORT, LOADTEST_PPROF_PORT,
 # LOADTEST_METRICS_PORT and LOADTEST_ENVOY_PROXY_PORT each override their own port, read by setup
@@ -178,6 +178,9 @@ START_ORDER=(postgres proxy nats listener envoy_proxy dispatch)
 # replay-get, replay-prepare and `reset --replay`), their constants and their helpers.
 # shellcheck source=packages/envoy/loadtest/replay.sh
 source "$here/replay.sh"
+# build_nats_server, which setup builds the stack's nats-server with.
+# shellcheck source=scripts/e2e/lib/nats-server.sh
+source "$here/../../../scripts/e2e/lib/nats-server.sh"
 
 # base_env is every stack process's environment: a PATH and a HOME and XDG directories of the
 # stack's own, nothing inherited.
@@ -630,11 +633,13 @@ nats_named() {
   [ "$(curl -fsS --max-time 2 "http://127.0.0.1:$(port nats_monitor)/varz" | jq -r .server_name)" = "$(stack_name)" ]
 }
 
-# start_nats starts NATS on a fresh JetStream store, so every start begins with no streams.
+# start_nats starts NATS on a fresh JetStream store, so every start begins with no streams, and
+# provisions it with the buckets a listener copies, which no listener creates.
 start_nats() {
   running nats && return 0
   check_port nats nats
   check_port nats nats_monitor
+  [ -x "$BIN/fixturebuckets" ] || die "no fixturebuckets binary at $BIN/fixturebuckets; run stack.sh setup first"
   local store=$ROOT/nats/store log=$LOGS/nats.out
   rm -rf -- "$store"
   mkdir -p -- "$store"
@@ -643,6 +648,8 @@ start_nats() {
   wait_for "NATS /varz to name the stack" 30 nats "$log" nats_named
   set_pid nats "$(pid_of nats)"
   note "nats pid $(pid_of nats) on 127.0.0.1:$(port nats), monitor $(port nats_monitor), store $store"
+  "$BIN/fixturebuckets" -url "nats://127.0.0.1:$(port nats)" >"$LOGS/fixturebuckets.out" 2>&1 ||
+    die "fixturebuckets could not provision NATS on 127.0.0.1:$(port nats); see $LOGS/fixturebuckets.out"
 }
 
 # listener_up sends the listener's bearer on curl's standard input, in no command line.
@@ -921,10 +928,11 @@ cmd_setup() {
     note "building envoy-dispatch from $DISPATCH_SRC/packages/envoy into $BIN"
     (cd -- "$DISPATCH_SRC/packages/envoy" && go build -o "$BIN/envoy-dispatch" ./cmd/dispatch)
   fi
-  note "building envoy-listener, dev-oidc-issuer and loadgen from $ENVOY_SRC into $BIN"
+  note "building envoy-listener, dev-oidc-issuer, fixturebuckets and loadgen from $ENVOY_SRC into $BIN"
   (cd -- "$ENVOY_SRC" &&
     go build -o "$BIN/envoy-listener" ./cmd/listener &&
     go build -o "$BIN/dev-oidc-issuer" ./cmd/dev-oidc-issuer &&
+    go build -o "$BIN/fixturebuckets" ./internal/testnats/cmd/fixturebuckets &&
     go build -o "$BIN/loadgen" ./loadtest)
   if [ -z "$commit" ]; then
     local dirty tree=""
@@ -937,17 +945,9 @@ cmd_setup() {
   nats_version=$(awk '$1 == "github.com/nats-io/nats-server/v2" { print $2; exit }' "$ENVOY_SRC/go.mod")
   [ -n "$nats_version" ] || die "$ENVOY_SRC/go.mod pins no github.com/nats-io/nats-server/v2"
   if ! { [ -x "$BIN/nats-server" ] && "$BIN/nats-server" --version | grep -qF "$nats_version"; }; then
-    note "installing nats-server $nats_version into $BIN"
-    # A go build inside the envoy module fails (its main imports a module go.sum lacks), so it is
-    # installed on its own, as scripts/e2e/dispatch-session-settings.sh does: with the toolchain's
-    # own go, under its own GOROOT. mise's go shim replaces a caller's GOBIN when go.set_gobin is
-    # true, and, on mise before 2026.9.0, in any shell `mise activate` set up. Separately, an
-    # activated shell exports mise's Go's GOROOT, whose compiler a newer toolchain's go refuses.
-    local goroot
-    goroot=$(go env GOROOT)
-    GOBIN=$BIN GOROOT=$goroot "$goroot/bin/go" install "github.com/nats-io/nats-server/v2@$nats_version"
+    note "building nats-server $nats_version, the version $ENVOY_SRC/go.mod pins, into $BIN"
+    build_nats_server "$ENVOY_SRC" "$nats_version" "$BIN/nats-server" || die "nats-server $nats_version, the version $ENVOY_SRC/go.mod pins, did not build"
   fi
-  [ -x "$BIN/nats-server" ] || die "no executable nats-server in $BIN after go install"
   note "$("$BIN/nats-server" --version)"
 
   if [ ! -f "$PGDATA/PG_VERSION" ]; then

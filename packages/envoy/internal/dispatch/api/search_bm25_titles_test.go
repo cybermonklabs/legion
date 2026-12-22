@@ -18,10 +18,11 @@ import (
 )
 
 // Where many names score alike, their texts order the title list (searchBM25ReadSQL): of twenty
-// issues titled Orrery and a number, each name two words and so each name's score the same, the
-// one whose text holds the word most leads the answer, though it is the oldest. A title list that
-// took tied names in a scan's order and broke the tie by recency placed it last there, and the
-// newer issues, each in both lists, stood above it.
+// issues titled Orrery and a number, each name the issue's key and its title
+// (store.SearchNameOfIssue), four words of which orrery is one, and so each name's score the same,
+// the one whose text holds the word most leads the answer, though it is the oldest. A title list
+// that took tied names in a scan's order and broke the tie by recency placed it last there, and
+// the newer issues, each in both lists, stood above it.
 func TestTheBestTextLeadsAmongNamesThatScoreAlike(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -42,7 +43,7 @@ func TestTheBestTextLeadsAmongNamesThatScoreAlike(t *testing.T) {
 			if len(body.Results) > 0 {
 				first = body.Results[0].ID
 			}
-			t.Fatalf("keywords_only=%s: q=orrery leads with %q; want %s, whose text holds the word most among twenty issues of one title", mode, first, best.Key)
+			t.Fatalf("keywords_only=%s: q=orrery leads with %q; want %s, whose text holds the word most among twenty issues whose names score alike", mode, first, best.Key)
 		}
 	}
 }
@@ -127,7 +128,8 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 		titled int
 	}{{"orrery gears", 2}, {"orrery", contracts.SearchKindDepth}} {
 		parameters := searchParameters{text: c.q, kinds: issues, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
-		read := bm25ReadAnswerOf(t, ctx, database, bm25ReadOf(parameters), parameters)
+		text, path := bm25ReadOf(t, database, parameters)
+		read := bm25ReadAnswerOf(t, ctx, database, text, path, parameters)
 		titled := 0
 		for _, list := range read.lists {
 			if list == searchListTitle {
@@ -137,16 +139,16 @@ func TestATitleListReadsOnlyTheNamesThatHoldEveryWord(t *testing.T) {
 		if titled != c.titled {
 			t.Errorf("q=%q: the title list holds %d issues; want %d, the names that hold every word up to the depth", c.q, titled, c.titled)
 		}
-		ranked := rankedTitleScansAlone(t, bm25ReadOf(parameters), parameters)
-		old := bm25ReadAnswerOf(t, ctx, database, ranked, parameters)
+		ranked := rankedTitleScansAlone(t, text, parameters)
+		old := bm25ReadAnswerOf(t, ctx, database, ranked, path, parameters)
 		if !slices.Equal(read.lists, old.lists) || !slices.Equal(read.kinds, old.kinds) || !slices.Equal(read.ids, old.ids) ||
 			!slices.EqualFunc(read.written, old.written, time.Time.Equal) {
 			t.Errorf("q=%q answered %v %v; want the ordered title scans' answer %v %v", c.q, read.lists, read.ids, old.lists, old.ids)
 		}
 		name := fmt.Sprintf("q=%q", c.q)
-		requireTitleScansHoldNoNameBack(t, name, explainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", bm25ReadOf(parameters), parameters), titled)
+		requireTitleScansHoldNoNameBack(t, name, explainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", text, path, parameters), titled)
 		if c.titled < contracts.SearchKindDepth {
-			control := explainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", ranked, parameters)
+			control := explainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", ranked, path, parameters)
 			explaintest.RequireControlFails(t, name+" through the ordered title scans alone", "the control",
 				"a title list that reads only the names holding every word from one that reads every name holding any", control,
 				func(tb testing.TB) {
@@ -200,10 +202,10 @@ func rankedTitleScansAlone(t testing.TB, read string, parameters searchParameter
 	return strings.ReplaceAll(strings.ReplaceAll(read, ranked, "true"), few, "false")
 }
 
-// bm25ReadAnswerOf is the answer of read, the text of a bm25 read for parameters, each row's list,
-// kind, id and written time in its order, run as readBM25 runs its read (explainBM25Read), once
-// search_items_queue is drained.
-func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, read string, parameters searchParameters) searchBM25Read {
+// bm25ReadAnswerOf is the answer of read, the text of a bm25 read for parameters on path, each
+// row's list, kind, id and written time in its order, run as readBM25 runs its read
+// (explainBM25Read), once search_items_queue is drained.
+func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, read string, path searchBM25Path, parameters searchParameters) searchBM25Read {
 	t.Helper()
 	drainSearchItems(t, ctx, database)
 	tx, err := database.Pool.Begin(ctx)
@@ -218,7 +220,8 @@ func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, 
 	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
 		t.Fatalf("%s: %v", searchBM25ReadPlanSettings, err)
 	}
-	rows, err := tx.Query(ctx, read, searchBM25ReadArguments(parameters, engine)...)
+	_, names := parameters.bm25Read(path)
+	rows, err := tx.Query(ctx, read, searchBM25ReadArguments(parameters, engine, names)...)
 	if err != nil {
 		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
 	}
@@ -227,4 +230,31 @@ func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, 
 		t.Fatalf("run the bm25 read for %q: %v", parameters.text, err)
 	}
 	return answer
+}
+
+// bm25ReadReplacingOwnerFilter is read, a one-project BM25 read of the present, with each copy of
+// its owner filter (searchBM25OwnerFilter, bound to the read's own viewer) replaced by
+// replace(filter). It fails tb unless read holds the filter and the replacement changes it.
+func bm25ReadReplacingOwnerFilter(tb testing.TB, read string, replace func(filter string) string) string {
+	tb.Helper()
+	filter := searchBM25OwnerFilter(searchOneProject, searchParam(searchBM25ReadParams(searchSince).viewer))
+	if !strings.Contains(read, filter) {
+		tb.Fatal("the BM25 read holds no owner filter to replace")
+	}
+	replaced := replace(filter)
+	if replaced == filter {
+		tb.Fatal("the replacement leaves the BM25 read's owner filter as it is")
+	}
+	return strings.ReplaceAll(read, filter, replaced)
+}
+
+// bm25ReadWithoutOwnerFilter is read with its owner filter replaced by a stub every row passes,
+// the control of a test that the filter keeps a row out. The stub still names the project ($2)
+// and the viewer, which no other part of the read names: the read goes over pgx's simple
+// protocol, which refuses an argument the text does not name.
+func bm25ReadWithoutOwnerFilter(tb testing.TB, read string) string {
+	tb.Helper()
+	return bm25ReadReplacingOwnerFilter(tb, read, func(string) string {
+		return "($2::text is not null and " + searchParam(searchBM25ReadParams(searchSince).viewer) + "::text is not null)"
+	})
 }

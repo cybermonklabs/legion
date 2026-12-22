@@ -15,7 +15,7 @@ Every message the client prints is explained at https://cybermonklabs.github.io/
 - `--reason` is necessary wherever a person or the model judge decides: such a request that carries none is denied whole. A request every name of which is granted at once needs none. Write one sentence the approver can decide on, and name in it the issue you work on.
 - Each key says who decides a request for it, beside the guidance a model judge decides by: `secret show` prints both. Meet that guidance in `--reason`. The judge grants a request or refuses it for good (77); one it cannot decide goes to the key's person.
 - A session that must not block passes `--wait 0s` and reads the decision later: `agent-secrets --help` names the form that reads it.
-  The same command run again (the same names, `--ttl` and `--target`) uses the live grant or joins the waiting request, and asks nobody again.
+  The same command run again (the same names, `--ttl` and `--target`) uses the live grant or joins the waiting request, and asks nobody again. While a request for one of its names waits for a decision, the command waits on that request whatever its `--ttl`, and asks nothing more.
 - A request that waits for a person is already in that person's Dispatch Inbox, with a link to the broker's page that decides it (https://cybermonklabs.github.io/legion/broker/concepts/#approvals).
   Open no Dispatch ask, comment or message that asks them to approve it: each one is a duplicate of that Inbox row. Continue your work, and read the decision later.
 - A GitHub App credential is a profile. `--target ACCOUNT`, or `--target ACCOUNT/REPOSITORY` for each repository of one account, narrows it in a run of that name alone.
@@ -32,10 +32,13 @@ sh -c 'printf "Authorization: Bearer %s" "$LEGION_SLACK_BOT_TOKEN" | curl -sS -H
 ```
 
 In a pod, `gh` refuses `GH_TOKEN`, so call GitHub with `curl` that way, under a GitHub profile such as `GITHUB_READ`.
+Your deployment's instructions can name stores that hold GitHub Actions runs and jobs, and for each the program that reads it, what the store lacks and how many calls a read spends of the GitHub budget of an App's installation, which every session using that installation shares; a read of such a store covers only the days the store holds.
 
 Read the body, not the exit status alone: Slack and many HTTP APIs answer `200` with `"ok": false`.
 Send the body to `jq` straight from `curl` or through `printf '%s'`, never through `echo`, which can turn a `\n` inside a JSON string into a control character.
-Slack's read methods go through `curl` under this client. Every post to Slack is a `slack_post` call, which holds the reply to one thread, to 4,000 characters and to one send.
+Slack's read methods go through `curl` under this client.
+Every post to Slack is a `slack_post` call, limited to one channel or one thread of it.
+Each call permits at most 4,000 characters and one send.
 
 ## The value never reaches your transcript
 
@@ -66,26 +69,15 @@ Your transcript keeps everything a command prints. Each command below is the `<c
 
 ## A secret behind the airlock
 
-A deployment can keep a secret's value back. The name then holds `agent-secrets-placeholder-` and 32 letters and digits, and the broker's proxy, which the run's `HTTPS_PROXY` names, puts the real value into the call to the secret's service. A shape check reads only the placeholder.
-
-- Make every call inside the run's `<command>`. A tool that caches a token across runs, or calls outside the run, stops working.
-- A proxy refusal names why it refused the call, and a retry does not fix it: change what the command sent as the refusal says, or report it with the command and its output. `407` means the grant ended: ask again. `503` means the broker could not read the grant: try the call again.
+A deployment can hold a secret's value back from the command and give it a placeholder, which the broker's proxy replaces in each call to the secret's service: read `skill://agent-secrets/references/airlock.md` when a value fails its shape check or starts with `agent-secrets-placeholder-`, when the proxy that the run's `HTTPS_PROXY` names refuses a call, and before you keep a credential for use after the run.
 
 ## What the exit status means
 
-After a grant the client writes `agent-secrets: <names> from <source>` to stderr, and the status is then the command's own, unless a line `agent-secrets: exec <command>: …` follows it: then the status is 1. Without the grant line the status is the client's:
-
-- **1**: a refusal or a failure that the message names.
-  `UNKNOWN_SECRET` is final: do not ask again, and do not try a name of your own.
-  `PENDING_VALUE` means its owner is storing the value now: ask again in a few minutes.
-  `REQUEST_PENDING` names a waiting request of this session for the same name, whatever its target: ask again once it is decided.
-- **2**: a usage error: no `AGENT_SECRETS_URL`, no `--`, a `--target` refused, or a removed GitHub flag (it names its replacement); or a broker too old to confirm `--target`. Nothing ran.
-- **75**: the request is still undecided when `--wait` runs out, and nothing ran. The message gives the command that reads it.
-- **77**: the request was denied; the message gives the broker's reason when it recorded one. Final: ask for none of it again, and try no name of your own. The exceptions: on a message that says `ask again with --reason`, ask again with `--reason`; on `requester-group-unread`, ask again later.
+Read `skill://agent-secrets/references/exit-status.md` when a run exits with a status other than 0, before you ask again or report it.
 
 ## Where a name comes from
 
-The broker tells a session no names, but where your cloud credential can read the store, the client's `secret list` lists its secrets (`agent-secrets --help`).
+The broker tells a session no names, but where your cloud credential can read the secret store, the client's `secret list` lists its secrets (`agent-secrets --help`).
 Other names, such as a GitHub profile with a `source`, come from your instructions, your role prompt, a skill or the issue you work on.
 Request a secret only to use it for the work in front of you: every request is recorded against your session with its reason, and can reach a person.
 

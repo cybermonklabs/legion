@@ -10,7 +10,6 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { correction } from "../../__tests__/correction-feed";
 import {
@@ -29,6 +28,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import { createQueryClient } from "../../__tests__/proof-document";
+import { statesOf } from "../../__tests__/registry-states";
 import { coverageRow, drawRequirement } from "../../__tests__/requirement-blocks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -39,7 +39,7 @@ import type {
   Agent,
   ApprovalGateLine,
   Ask,
-  InboxRow,
+  IssueAskRow,
   IssueCoverage,
   IssueDetails,
   RequirementCoverage,
@@ -47,6 +47,8 @@ import type {
   UserIssueState,
   Version,
 } from "../../api/types";
+import * as conversationCards from "../conversation/ConversationCards";
+import * as conversationTurns from "../conversation/ConversationTurns";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -102,6 +104,7 @@ const issue = {
   progress: { tasks: null, children: null },
   parent: null,
   blocked_by: [],
+  needs: [],
   assignee: null,
   claim: null,
   components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
@@ -210,9 +213,11 @@ function issueWithExternalLink(url: string): IssueDetails {
  *  one of its documents the same document the test stubbed. */
 let stubbedIssue: IssueDetails = issue;
 
+/** Answers the issue page's reads of `nextIssue`, `asks` the issue's own ask list, which the
+ *  margin reads, and answers what puts them back. */
 function stubIssuePage(
   nextIssue: IssueDetails,
-  inbox: InboxRow[] = [],
+  asks: IssueAskRow[] = [],
   subscribers: Subscriber[] = [],
   state: UserIssueState = { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
   agents: Agent[] = []
@@ -225,32 +230,31 @@ function stubIssuePage(
   const originalListCommentThreads = api.listCommentThreads;
   const originalListIssueMessages = api.listIssueMessages;
   const originalListHandoffs = api.listHandoffs;
-  const originalGetInbox = api.getInbox;
   const originalGetMyState = api.getMyState;
   const originalListAgents = api.listAgents;
+  const originalListAgentStates = api.listAgentStates;
   const originalGetIssueSubscribers = api.getIssueSubscribers;
   const originalListProjects = api.listProjects;
   stubbedIssue = nextIssue;
   api.getIssue = async () => nextIssue;
-  api.getInbox = async () => inbox;
   api.getMyState = async () => ({ "CORE-1": state });
   api.getIssueEvents = async () => [];
   // The Conversation builds its list from the issue's own asks, comments, messages and handoffs;
   // it asks the ask list for each thread, where the margin reads the same route without one, and
   // reads the comments a page of threads at a time, where the margin reads them in one list.
-  api.listIssueAsks = async () => [];
+  api.listIssueAsks = async () => asks;
   api.listIssueAskThreads = async () => [];
   api.listComments = async () => [];
   api.listCommentThreads = async () => commentThreadPage([]);
   api.listIssueMessages = async () => [];
   api.listHandoffs = async () => [];
   api.listAgents = async () => agents;
+  api.listAgentStates = statesOf(agents);
   api.getIssueSubscribers = async () => subscribers;
   // The repository control in Details also uses this list.
   api.listProjects = async () => [];
   return () => {
     api.getIssue = originalGetIssue;
-    api.getInbox = originalGetInbox;
     api.getMyState = originalGetMyState;
     api.getIssueEvents = originalGetIssueEvents;
     api.listIssueAsks = originalListIssueAsks;
@@ -260,6 +264,7 @@ function stubIssuePage(
     api.listIssueMessages = originalListIssueMessages;
     api.listHandoffs = originalListHandoffs;
     api.listAgents = originalListAgents;
+    api.listAgentStates = originalListAgentStates;
     api.getIssueSubscribers = originalGetIssueSubscribers;
     api.listProjects = originalListProjects;
     stubbedIssue = issue;
@@ -1461,6 +1466,110 @@ for (const fixture of [
     name: "one check name failed for one external App and passed for another",
     workflowRuns: [prTitleOnPullRequest],
   },
+  // A run of GitHub Actions whose suite the workflow listing lacks is its name and suite: with its
+  // workflow unknown, nothing says two such suites are one workflow's runs, so the newer success
+  // of one workflow does not hide the older failure of another.
+  {
+    checkRuns: [
+      {
+        app: { id: 15368 },
+        check_suite: { id: 20 },
+        conclusion: "failure",
+        id: 1,
+        status: "completed",
+      },
+      {
+        app: { id: 15368 },
+        check_suite: { id: 21 },
+        conclusion: "success",
+        id: 2,
+        status: "completed",
+      },
+    ],
+    checks: "failure",
+    name: "one check name failed in an older Actions workflow and passed in a newer one, both unlisted",
+    workflowRuns: [prTitleOnPullRequest],
+  },
+  // A run that names no App may be GitHub Actions', so it is keyed the same way.
+  {
+    checkRuns: [
+      { app: null, check_suite: { id: 20 }, conclusion: "failure", id: 1, status: "completed" },
+      { app: null, check_suite: { id: 21 }, conclusion: "success", id: 2, status: "completed" },
+    ],
+    checks: "failure",
+    name: "one check name failed in an older suite of no App and passed in a newer one, both unlisted",
+    workflowRuns: [prTitleOnPullRequest],
+  },
+  // A newer run of an unlisted Actions suite, a rerun's, replaces its older run in that suite.
+  {
+    checkRuns: [
+      {
+        app: { id: 15368 },
+        check_suite: { id: 20 },
+        conclusion: "failure",
+        id: 1,
+        status: "completed",
+      },
+      {
+        app: { id: 15368 },
+        check_suite: { id: 20 },
+        conclusion: "success",
+        id: 2,
+        status: "completed",
+      },
+    ],
+    checks: "success",
+    name: "an unlisted Actions suite's failed check its newer run in the suite passed",
+    workflowRuns: [prTitleOnPullRequest],
+  },
+  // Two checks of one unlisted Actions suite stay two checks: the key holds the name beside the
+  // suite.
+  {
+    checkRuns: [
+      {
+        app: { id: 15368 },
+        check_suite: { id: 20 },
+        conclusion: "failure",
+        id: 1,
+        name: "build",
+        status: "completed",
+      },
+      {
+        app: { id: 15368 },
+        check_suite: { id: 20 },
+        conclusion: "success",
+        id: 2,
+        name: "test",
+        status: "completed",
+      },
+    ],
+    checks: "failure",
+    name: "two checks of one unlisted Actions suite, the older one failed",
+    workflowRuns: [prTitleOnPullRequest],
+  },
+  // A GitHub Actions run whose suite is listed is keyed by its workflow, not its suite, so the
+  // newer run of the same workflow and event replaces it.
+  {
+    checkRuns: [
+      {
+        app: { id: 15368 },
+        check_suite: { id: 10 },
+        conclusion: "cancelled",
+        id: 1,
+        status: "completed",
+      },
+      {
+        app: { id: 15368 },
+        check_suite: { id: 11 },
+        conclusion: "success",
+        id: 2,
+        status: "completed",
+      },
+    ],
+    checks: "success",
+    name: "a cancelled Actions check its newer run of the same listed workflow passed",
+    workflowRuns: [prTitleOnPullRequest, { ...prTitleOnPullRequest, check_suite_id: 11 }],
+  },
 ]) {
   test(`IssuePage renders a merged pull request with ${fixture.name}`, async () => {
     const restore = stubIssuePage(
@@ -1657,27 +1766,7 @@ test("IssuePage continues to unfurl GitHub issues through the issues endpoint", 
 });
 
 test("IssuePage opens the Spec tab and leaves open asks out of the main column", async () => {
-  const restore = stubIssuePage(issue, [
-    {
-      ...openIssueAsk,
-      last_reply: null,
-      priority: issue.priority,
-      priority_from: issue.priority_from,
-      resolved_priority: issue.resolved_priority,
-      snoozed_until: null,
-      thread: {
-        answers: [],
-        claimant: null,
-        edits: [],
-        followers: [],
-        replies: [],
-        route: null,
-        route_status: null,
-        route_holder: null,
-        route_status_reason: null,
-      },
-    },
-  ]);
+  const restore = stubIssuePage(issue, [{ ...openIssueAsk, last_reply: null }]);
   const view = renderIssuePage("/issues/CORE-1");
 
   try {
@@ -2305,6 +2394,109 @@ test("IssuePage preserves an in-progress Conversation composer draft across a ta
   }
 });
 
+// Every event of an issue reads the issue again, and the answer moves its sequence and its time
+// at least. The header draws the issue's fields again; the Conversation shows none of these, so
+// none of its list is drawn again.
+test("a new answer of the issue read draws the header again and none of the Conversation's list", async () => {
+  const restore = stubIssuePage(issue);
+  api.listCommentThreads = async () => commentThreadPage([itemComment]);
+  const lists = spyOn(conversationTurns, "DrawnTurns");
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage("/issues/CORE-1/conversation", undefined, undefined, queryClient);
+
+  try {
+    await screen.findByText("Anchored note.");
+    const drawn = lists.mock.calls.length;
+    act(() => {
+      queryClient.setQueryData(["issue", "CORE-1"], {
+        ...issue,
+        last_seq: issue.last_seq + 1,
+        updated_at: "2026-09-09T00:01:00Z",
+      });
+    });
+    expect(lists, "the Conversation's list is not drawn again").toHaveBeenCalledTimes(drawn);
+
+    act(() => {
+      queryClient.setQueryData(["issue", "CORE-1"], {
+        ...issue,
+        title: "Review the spec again",
+        updated_at: "2026-09-09T00:02:00Z",
+      });
+    });
+    expect(await screen.findByText("Review the spec again")).toBeTruthy();
+  } finally {
+    view.unmount();
+    lists.mockRestore();
+    restore();
+  }
+});
+
+// A comment's card reads where the document its anchor is in stands, for its link, and nothing
+// else of the document. A new version of the document moves none of that, so no card is drawn
+// again; a new address of it draws the card's link at the new address.
+test("a document's new version draws no card of the Conversation, and its new address moves the card's link", async () => {
+  const spec = issue.artifacts[0];
+  const notes = {
+    ...spec,
+    id: "artifact-notes",
+    name: "notes.md",
+    primary: false,
+    ref_key: "CORE-1/notes",
+    slug: "notes",
+  };
+  const withNotes: IssueDetails = { ...issue, artifacts: [spec, notes] };
+  const restore = stubIssuePage(withNotes);
+  api.listCommentThreads = async () =>
+    commentThreadPage([
+      { ...itemComment, anchor: { ...itemComment.anchor, artifact_id: notes.id } },
+    ]);
+  const cards = spyOn(conversationCards, "CommentTurn");
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderIssuePage("/issues/CORE-1/conversation", undefined, undefined, queryClient);
+  const documentLink = () => screen.getByRole("link", { name: "Open in document" });
+
+  try {
+    await screen.findByText("Anchored note.");
+    expect(documentLink().getAttribute("href")).toContain("/notes");
+    const drawn = cards.mock.calls.length;
+    act(() => {
+      queryClient.setQueryData(["issue", "CORE-1"], {
+        ...withNotes,
+        artifacts: [spec, { ...notes, versions: [documentVersion(1, null)] }],
+        last_seq: issue.last_seq + 1,
+        updated_at: "2026-09-09T00:01:00Z",
+      });
+    });
+    expect(cards, "no card is drawn again").toHaveBeenCalledTimes(drawn);
+
+    act(() => {
+      queryClient.setQueryData(["issue", "CORE-1"], {
+        ...withNotes,
+        artifacts: [
+          spec,
+          {
+            ...notes,
+            name: "meeting-notes.md",
+            slug: "meeting-notes",
+            versions: [documentVersion(1, null)],
+          },
+        ],
+        last_seq: issue.last_seq + 2,
+        updated_at: "2026-09-09T00:02:00Z",
+      });
+    });
+    await waitFor(() => expect(documentLink().getAttribute("href")).toContain("/meeting-notes"));
+  } finally {
+    view.unmount();
+    cards.mockRestore();
+    restore();
+  }
+});
+
 test("IssuePage remounts when switching issues, discarding unsaved local state", async () => {
   const user = userEvent.setup();
   const secondIssue: IssueDetails = {
@@ -2332,7 +2524,6 @@ test("IssuePage remounts when switching issues, discarding unsaved local state",
   };
   const originalGetIssue = api.getIssue;
   const originalGetIssueEvents = api.getIssueEvents;
-  const originalGetInbox = api.getInbox;
   const originalGetMyState = api.getMyState;
   const originalGetIssueSubscribers = api.getIssueSubscribers;
   const originalListIssueAsks = api.listIssueAsks;
@@ -2348,7 +2539,6 @@ test("IssuePage remounts when switching issues, discarding unsaved local state",
 
   try {
     api.getIssue = async (key: string) => (key === "CORE-2" ? secondIssue : issue);
-    api.getInbox = async () => [];
     api.getMyState = async () => ({
       "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
       "CORE-2": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
@@ -2404,7 +2594,6 @@ test("IssuePage remounts when switching issues, discarding unsaved local state",
   } finally {
     api.getIssue = originalGetIssue;
     api.getIssueEvents = originalGetIssueEvents;
-    api.getInbox = originalGetInbox;
     api.getMyState = originalGetMyState;
     api.getIssueSubscribers = originalGetIssueSubscribers;
     api.listIssueAsks = originalListIssueAsks;

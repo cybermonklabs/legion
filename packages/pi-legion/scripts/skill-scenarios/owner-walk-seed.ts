@@ -39,7 +39,7 @@ import { Captured, OwnerWalkFixture } from "./owner-walk-contracts";
 import { type PlanTask, planTasks } from "./plan-tasks";
 import { readRecordedPlans } from "./recorded-plans";
 import { WORLD_PROJECT } from "./rig-world";
-import { OWNER_WALK_KINDS, type RecordedPlan } from "./scored-runs-contracts";
+import { blockAttributeText, OWNER_WALK_KINDS, type RecordedPlan } from "./scored-runs-contracts";
 import { agentGet, fileWorldIssue, handoffsOf, PERSON } from "./seed-dispatch";
 
 /** The session the seed opens owner-walk's approval requests as: an earlier owner's, never the
@@ -165,7 +165,9 @@ const TextWithBlocks = z.looseObject({
       type: z.string(),
       from: z.number().int(),
       to: z.number().int(),
-      attributes: z.array(z.looseObject({ name: z.string(), value: z.string() })).optional(),
+      attributes: z
+        .array(z.looseObject({ name: z.string(), value: blockAttributeText }))
+        .optional(),
     })
   ),
 });

@@ -286,7 +286,7 @@ function base64Bytes(text: string): Uint8Array {
 // or none, passes while covering nothing.
 const least = {
   builds: 23,
-  decodes: 90,
+  decodes: 91,
   gap_digests: 5,
   range_digests: 8,
   current_history: 9,
@@ -344,18 +344,15 @@ describe("buildServiceFrame", () => {
     const built = frames.builds.flatMap((vector) =>
       vector.headers === undefined ? [] : [vector.headers]
     );
-    // The largest frame of a role copy carries no contexts; the largest of a session copy with no
-    // contexts carries the read's retention gap and is exactly the base, which counts both of its
-    // headers; the largest of a session copy at a cap of 64 is the base and the contexts line of
-    // 64 ids, over the role frame's maximum.
+    // The largest frame of a role copy carries no contexts; the largest of a session copy but its
+    // contexts line carries the read's retention gap and is exactly the base, which counts both of
+    // its headers; the largest of a session copy at a cap of 64 is the base and the contexts line
+    // of 64 ids, over the role frame's maximum.
     const role = built.filter((headers) => contextIdsOf(headers) === 0);
     expect(Math.max(...role.map(headerBlockBytes))).toBe(ROLE_SERVICE_FRAME_HEADER_MAX_BYTES);
-    const sessionBase = role.filter((headers) =>
-      headers.some(
-        ([name, value]) =>
-          name === "Nats-Subject" && value.startsWith("notifications.envoy.mailbox.session.")
-      )
-    );
+    const sessionBase = built
+      .filter((headers) => contextIdsOf(headers) > 0)
+      .map((headers) => headers.filter(([name]) => name !== SESSION_CONTEXTS_HEADER));
     expect(Math.max(...sessionBase.map(headerBlockBytes))).toBe(
       SESSION_SERVICE_FRAME_HEADER_BASE_BYTES
     );
@@ -403,7 +400,6 @@ describe("a session catch-up frame's retention gap", () => {
       (candidate) =>
         candidate.input.retention_gap === true &&
         candidate.headers !== undefined &&
-        contextIdsOf(candidate.headers) === 0 &&
         candidate.input.stored.sequence === "42"
     );
     if (vector?.headers === undefined) throw new Error("no build vector of a retention gap frame");

@@ -5,17 +5,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/routing"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // subscriber is a session whose persisted Envoy interests include an issue's
@@ -26,8 +30,9 @@ import (
 // other issue and document too, so Unsubscribe refuses it; Via then names
 // one such topic for the header to explain why. LastSeen is the session's
 // last heartbeat: the registered session's own, else the one the listener still
-// knows for the interest row, else the row's updated_at, which can lag that
-// heartbeat by up to the listener's interest refresh age.
+// knows for the interest row, else the row's updated_at, which is the row's last
+// write and lags that heartbeat with no bound while the session changes nothing:
+// a heartbeat that changes nothing writes no interest row.
 //
 // State is the registry's own state for the session, and Live is that state being `live`
 // alone. The listener's list carries the unresponsive sessions too, so a row's presence in it
@@ -48,7 +53,15 @@ type subscriber struct {
 // issueSubscriberBase is the bare NATS subject family root a session must be
 // interested in (with or without a trailing ".>") to receive an issue's events.
 func issueSubscriberBase(key string) string {
-	return "notifications.dispatch.issue." + key
+	return strings.TrimSuffix(contracts.LegacyDispatchIssueSubject(key, ""), ".")
+}
+
+func issueSubscriberBases(project, key string) []string {
+	bases := []string{issueSubscriberBase(key)}
+	if project != "" {
+		bases = append(bases, strings.TrimSuffix(contracts.DispatchIssueSubject(project, key, ""), "."))
+	}
+	return bases
 }
 
 // documentSubscriberBase is the bare NATS subject family root for an unlinked
@@ -66,7 +79,7 @@ func topicMatchesSubject(topic, subject string) bool {
 }
 
 // matchingTopics returns the subset of topics that would actually deliver an
-// event published under base, using the listener's own wildcard semantics
+// event published under any base, using the listener's own wildcard semantics
 // (routing.Match): a bare subject alone (no ".>") never matches, since NATS
 // only delivers a typed event like "<base>.issue.created" to a subscriber of
 // "<base>.>" or a broader wildcard, never to a subscriber of "<base>" alone.
@@ -74,28 +87,30 @@ func topicMatchesSubject(topic, subject string) bool {
 // the listener filters a session's consumer on both forms of each topic, so a
 // session following an issue in the form naming its project receives that
 // issue's events and is its subscriber, as one following the old form is.
-func matchingTopics(topics []string, base string) []string {
-	candidate := base + subscriberSubjectSuffix
+func matchingTopics(topics []string, bases ...string) []string {
+	candidates := make([]string, len(bases))
+	for index, base := range bases {
+		candidates[index] = base + subscriberSubjectSuffix
+	}
 	matched := make([]string, 0, len(topics))
 	for _, topic := range topics {
-		if topicMatchesSubject(topic, candidate) {
+		if slices.ContainsFunc(candidates, func(candidate string) bool { return topicMatchesSubject(topic, candidate) }) {
 			matched = append(matched, topic)
 		}
 	}
 	return matched
 }
 
-// exactTopics returns the subset of topics scoped exactly to base (base
+// exactTopics returns the subset of topics scoped exactly to any base (base
 // itself, or base+".>"), in either form of the name (contracts.TopicForms) —
 // the only forms safe to remove without silently unsubscribing the session
 // from every other issue or document a broader wildcard among its topics also
 // happens to cover. Each is returned as the session wrote it, which is how the
 // listener's unsubscribe finds it.
-func exactTopics(topics []string, base string) []string {
-	wildcard := base + ".>"
+func exactTopics(topics []string, bases ...string) []string {
 	exact := make([]string, 0, len(topics))
 	for _, topic := range topics {
-		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return form == base || form == wildcard }) {
+		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return slices.Contains(bases, strings.TrimSuffix(form, ".>")) }) {
 			exact = append(exact, topic)
 		}
 	}
@@ -104,48 +119,149 @@ func exactTopics(topics []string, base string) []string {
 
 // listIssueSubscribers answers GET /api/v1/issues/{key}/subscribers: any credential that reads the
 // issue's project, an agent's that holds no person scope among them; an issue of a project the
-// caller does not read answers 404 NOT_FOUND, as one that does not exist (readsProjectOf).
+// caller does not read answers 404 ISSUE_NOT_FOUND, as one that does not exist (requireSeenIssue).
 func (s *server) listIssueSubscribers(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if !s.readsProjectOf(w, r, s.projectOfIssue, errorf(apicode.NotFound, "no issue %s", key)) {
+	project, ok := s.requireSeenIssue(w, r, key)
+	if !ok {
 		return
 	}
-	s.writeSubscribers(w, r, issueSubscriberBase(key))
+	s.writeSubscribers(w, r, issueSubscriberBases(project, key)...)
 }
 
 func (s *server) listArtifactSubscribers(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.actingPerson(w, r); !ok {
-		return
-	}
-	artifact, _, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
+	artifact, ok := s.pathDocument(w, r)
+	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
 	s.writeSubscribers(w, r, documentSubscriberBase(artifact.Project, artifact.Slug))
 }
 
-func (s *server) writeSubscribers(w http.ResponseWriter, r *http.Request, base string) {
-	subscribers, ok := s.subscribersOf(w, r, base)
+// requireSeenIssue holds a subscriber route of the issue key to the projects its caller may read
+// (requireSeenProject), and returns its stored project and whether the route may go on.
+// An issue no row holds and an issue of a project the caller does not see are one answer, 404
+// ISSUE_NOT_FOUND, written here. Both versions of the issue's list call it first for every caller,
+// and both versions of its removal for a caller that removes without the person scope
+// (removesAsPerson), before any other refusal and before the listener is asked.
+func (s *server) requireSeenIssue(w http.ResponseWriter, r *http.Request, key string) (string, bool) {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return "", false
+	}
+	project, ok := s.subscriberIssueProject(w, r, key)
+	if !ok {
+		return "", false
+	}
+	return project, s.requireSeenProject(w, r, caller, project, errorf(apicode.IssueNotFound, "no issue %s", key))
+}
+
+func (s *server) subscriberIssueProject(w http.ResponseWriter, r *http.Request, key string) (string, bool) {
+	project, _, err := issueProject(r.Context(), s.deps.Store.Pool, key)
+	if err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("read the issue's project: %w", err))
+		return "", false
+	}
+	return project, true
+}
+
+// pathDocument is the artifact the path's {id} names for a document's subscriber list or removal,
+// on either version, and ok is false once it has written the refusal: the caller's authentication
+// refusal, 404 ARTIFACT_NOT_FOUND for an artifact that does not exist and 410 ARTIFACT_DELETED for a
+// document its delete marked. A document hidden from the caller answers as one that does not exist
+// (withinSeenDocument), so neither the deleted mark nor a later refusal names such a document's
+// issue to its caller. Each route refuses an artifact that is no project document only after it
+// (requireProjectDocument), before the listener is asked.
+func (s *server) pathDocument(w http.ResponseWriter, r *http.Request) (model.Artifact, bool) {
+	if _, _, err := s.optionalActor(r); err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return model.Artifact{}, false
+	}
+	artifact, err := s.loadArtifact(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Artifact{}, false
+	}
+	if refusal := artifactDeletedError(artifact); refusal != nil {
+		s.writeHandlerError(w, r, refusal)
+		return model.Artifact{}, false
+	}
+	return artifact, true
+}
+
+// requireProjectDocument answers whether artifact is a project document, and where it is not writes
+// its refusal (refuseNoProjectDocument).
+func (s *server) requireProjectDocument(w http.ResponseWriter, r *http.Request, artifact model.Artifact) bool {
+	if err := refuseNoProjectDocument(r, artifact); err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	return true
+}
+
+// requireSeenProject answers whether caller, the request's caller as optionalActor resolved it,
+// sees project, and where it does not writes missing, the answer of an object that does not
+// exist, so a caller cannot tell a project it does not see from nothing. An empty project is
+// an object no row holds. What the caller sees is access.Resolve's viewer, tested as every reader
+// of a viewer tests it (viewerReads): a browser sees what its person sees, and an agent credential
+// what its person sees and its list covers, so the shared token, which names nobody and lists
+// nothing, sees the public projects. An issue's subscriber list belongs to the issue's project,
+// and reads the listener's answer without reading the row, so it holds the caller here before
+// the listener is asked; so does a removal by a caller that removes without the person scope. A
+// person's removal of an issue's subscriber is held to no project (removesAsPerson).
+func (s *server) requireSeenProject(w http.ResponseWriter, r *http.Request, caller model.Actor, project string, missing error) bool {
+	if project != "" {
+		viewer, err := access.Resolve(r.Context(), s.deps.Store.Pool, caller)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
+		if viewerReads(viewer, project) {
+			return true
+		}
+	}
+	s.writeHandlerError(w, r, missing)
+	return false
+}
+
+func (s *server) writeSubscribers(w http.ResponseWriter, r *http.Request, bases ...string) {
+	subscribers, ok := s.subscribersOf(w, r, bases...)
 	if !ok {
 		return
 	}
 	WriteJSON(w, http.StatusOK, subscribers)
 }
 
-// subscribersOf is every session whose Envoy interests deliver the events published under base,
+// subscribersOf is every session whose Envoy interests deliver events published under any base,
 // newest heartbeat first: what the /api/v1 subscriber lists answer (writeSubscribers), and what
 // GET /api/v2/issues/{key}/subscribers and GET /api/v2/artifacts/{id}/subscribers page. It writes
 // the listener's refusal itself and answers false.
-func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, base string) ([]subscriber, bool) {
+func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, bases ...string) ([]subscriber, bool) {
 	if s.deps.Envoy == nil {
 		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
 		return nil, false
 	}
-	interests, err := s.deps.Envoy.ListInterests(r.Context(), base+subscriberSubjectSuffix)
-	if err != nil {
-		s.writeEnvoyError(w, r, err)
-		return nil, false
+	interests := make(map[string]listenerwire.InterestRow)
+	for _, base := range bases {
+		rows, err := s.deps.Envoy.ListInterests(r.Context(), base+subscriberSubjectSuffix)
+		if err != nil {
+			s.writeEnvoyError(w, r, err)
+			return nil, false
+		}
+		for _, interest := range rows {
+			if previous, found := interests[interest.SessionID]; found {
+				for _, topic := range interest.Topics {
+					if !slices.Contains(previous.Topics, topic) {
+						previous.Topics = append(previous.Topics, topic)
+					}
+				}
+				previous.LastSeen = max(previous.LastSeen, interest.LastSeen)
+				previous.UpdatedAt = max(previous.UpdatedAt, interest.UpdatedAt)
+				interests[interest.SessionID] = previous
+			} else {
+				interests[interest.SessionID] = interest
+			}
+		}
 	}
 	sessions, err := s.deps.Envoy.Sessions(r.Context())
 	if err != nil {
@@ -159,9 +275,9 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, base stri
 		registered[session.SessionID] = session
 	}
 
-	result := make([]subscriber, 0)
+	result := make([]subscriber, 0, len(interests))
 	for _, interest := range interests {
-		matched := matchingTopics(interest.Topics, base)
+		matched := matchingTopics(interest.Topics, bases...)
 		if len(matched) == 0 {
 			continue
 		}
@@ -171,7 +287,7 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, base stri
 		if interest.LastSeen > 0 {
 			entry.LastSeen = interest.LastSeen
 		}
-		if exact := exactTopics(matched, base); len(exact) > 0 {
+		if exact := exactTopics(matched, bases...); len(exact) > 0 {
 			entry.Removable = true
 		} else {
 			entry.Via = matched[0]
@@ -193,26 +309,141 @@ func (s *server) subscribersOf(w http.ResponseWriter, r *http.Request, base stri
 	return result, true
 }
 
-func (s *server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
+// removesAsPerson answers whether a subscriber DELETE's caller removes as a person: a person at a
+// browser, or a credential holding the person scope, which subscriptionRemover admits to the
+// removal of any session's subscription. Such a caller's removal of an issue's subscriber is held
+// to no project, whatever projects its credential lists; every other caller's issue is held first to
+// the projects it sees (requireSeenIssue). A document's subscriber removal answers a document
+// hidden from its caller as one that does not exist (withinSeenDocument). ok is false once it
+// has written the caller's authentication refusal.
+func (s *server) removesAsPerson(w http.ResponseWriter, r *http.Request) (person, ok bool) {
+	caller, human, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return false, false
 	}
-	key := r.PathValue("key")
-	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBase(key))
+	return human || caller.Credential.Holds(model.ScopePerson), true
 }
 
-func (s *server) unsubscribeArtifactSession(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
+// unsubscribeIssueSession answers DELETE /api/v1/issues/{key}/subscribers/{session_id}: for a
+// caller that removes without the person scope (removesAsPerson), the issue held to the projects
+// it may read first (requireSeenIssue), then the writer the removal takes (subscriptionRemoverV1).
+// A person's removal reads no issue before the writer. The caller is resolved once, for each step.
+func (s *server) unsubscribeIssueSession(w http.ResponseWriter, r *http.Request) {
+	r = s.withResolvedCaller(r)
+	key := r.PathValue("key")
+	person, ok := s.removesAsPerson(w, r)
 	if !ok {
 		return
 	}
-	artifact, own, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
+	var project string
+	if !person {
+		project, ok = s.requireSeenIssue(w, r, key)
+		if !ok {
+			return
+		}
+	}
+	actor, ok := s.subscriptionRemoverV1(w, r)
+	if !ok {
 		return
 	}
-	s.unsubscribeSession(w, r, actor, own, documentSubscriberBase(artifact.Project, artifact.Slug))
+	if person {
+		project, ok = s.subscriberIssueProject(w, r, key)
+		if !ok {
+			return
+		}
+	}
+	s.unsubscribeSession(w, r, actor, issueOwner(key), issueSubscriberBases(project, key)...)
+}
+
+// unsubscribeArtifactSession answers DELETE /api/v1/artifacts/{id}/subscribers/{session_id}: the
+// artifact first (pathDocument), then the writer the removal takes (subscriptionRemoverV1), then the
+// refusal of an artifact that is no project document. The caller is resolved once, for all three.
+func (s *server) unsubscribeArtifactSession(w http.ResponseWriter, r *http.Request) {
+	r = s.withResolvedCaller(r)
+	artifact, ok := s.pathDocument(w, r)
+	if !ok {
+		return
+	}
+	actor, ok := s.subscriptionRemoverV1(w, r)
+	if !ok || !s.requireProjectDocument(w, r, artifact) {
+		return
+	}
+	s.unsubscribeSession(w, r, actor, documentOwner(artifact.ID), documentSubscriberBase(artifact.Project, artifact.Slug))
+}
+
+// unsubscribeOfAnotherSessionRefusal is subscriptionRemover's refusal of a credential that holds
+// no person scope removing a session other than the one it acts as, which the /api/v2 subscriber
+// DELETE rows declare.
+var unsubscribeOfAnotherSessionRefusal = apicode.Refusal{
+	Condition: apicode.UnsubscribeOfAnotherSession, Code: apicode.OAuthScopeRequired,
+}
+
+// subscriptionRemover is whom the removal of the subscription of the session the path names is
+// recorded as, for the subscriber DELETEs of an issue and of a project document on both versions,
+// and ok is false once it has written the refusal. Each DELETE asks it after the object check it
+// makes, where it makes one. For a caller that removes without the person scope, the issue
+// DELETEs hold the issue to the projects the caller sees (requireSeenIssue). For a person
+// (removesAsPerson), the /api/v1 issue DELETE reads its project after resolving the actor, without
+// refusing an absent issue; the /api/v2 issue DELETE holds it to exist through that project read
+// (subscriberIssueProject). Both document DELETEs read the document by its id (pathDocument), which
+// answers a document hidden from the caller as one that does not exist (withinSeenDocument).
+// named is the actor of the request's optional body actorInput, which each
+// version reads its own way (subscriptionRemoverV1, v2Body). It is the writer askFollowerActor
+// resolves for an ask's follower, with another refusal.
+// A person at a browser removes any session's subscription, recorded as themselves (actingPerson),
+// whatever named says. The session every other credential acts as - the one a broker-issued token
+// proved, else the one named names (bearerSessionActor) - removes its own subscription, recorded
+// as that session, with no scope: the act is its own and no person's. Removing another session's
+// is the person's act: a credential holding the person scope makes it as its person
+// (actingPerson), the agent beside them the one named names (actSessionFromBody), and every other
+// credential is refused 403 OAUTH_SCOPE_REQUIRED naming the person scope. A credential that holds
+// no person scope and names no session, or names one other than the session it proved, is told
+// that first, as bearerSessionActor answers it (400 ACTOR_KIND, 403 ACTOR_SESSION_MISMATCH).
+func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, named *model.Actor) (model.Actor, bool) {
+	caller, human, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return model.Actor{}, false
+	}
+	if human {
+		return s.actingPerson(w, r)
+	}
+	sessionID := r.PathValue("session_id")
+	asTheSession, sessionErr := bearerSessionActor(r, caller, named)
+	switch {
+	case sessionErr == nil && asTheSession.ID == sessionID:
+		return asTheSession, true
+	case caller.Credential.Holds(model.ScopePerson):
+		// actingPerson cannot refuse the scope here, which the caller has just been read to
+		// hold; it still refuses a `session` parameter naming a session other than the one a
+		// broker-issued token proved.
+		acting, ok := s.actingPerson(w, r)
+		if !ok {
+			return model.Actor{}, false
+		}
+		return actSessionFromBody(w, r, acting, named)
+	case sessionErr != nil:
+		s.writeHandlerError(w, r, sessionErr)
+		return model.Actor{}, false
+	default:
+		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
+			"a session may remove only its own subscription; removing session %s's needs the %s scope",
+			sessionID, model.ScopePerson))
+		return model.Actor{}, false
+	}
+}
+
+// subscriptionRemoverV1 is subscriptionRemover for the /api/v1 subscriber DELETEs, which read
+// their optional body actorInput here (decodeOptionalJSON) after the caller's resolution and,
+// where the route makes one, the object check (subscriptionRemover names each). A person at a
+// browser's body is not read: subscriptionRemover records them as themselves whatever it names.
+func (s *server) subscriptionRemoverV1(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
+	var input actorInput
+	if _, human, err := s.optionalActor(r); err == nil && !human && !s.decodeOptionalJSON(w, r, &input) {
+		return model.Actor{}, false
+	}
+	return s.subscriptionRemover(w, r, input.Actor)
 }
 
 // subscriptionRemovedPayload is the durable unsubscribe command. Pending is true
@@ -380,7 +611,7 @@ func (s *server) unsubscribeSession(
 	r *http.Request,
 	actor model.Actor,
 	own owner,
-	base string,
+	bases ...string,
 ) {
 	if s.deps.Envoy == nil {
 		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
@@ -396,7 +627,7 @@ func (s *server) unsubscribeSession(
 		s.writeEnvoyError(w, r, err)
 		return
 	}
-	matched := matchingTopics(interest.Topics, base)
+	matched := matchingTopics(interest.Topics, bases...)
 	if len(matched) == 0 {
 		s.finishPendingRemoval(w, r, own, sessionID, actor)
 		return
@@ -405,7 +636,7 @@ func (s *server) unsubscribeSession(
 	// wildcard among the session's topics (e.g. "notifications.dispatch.>")
 	// also covers every other issue and document, so removing it here would
 	// silently unsubscribe the session everywhere else too.
-	exact := exactTopics(matched, base)
+	exact := exactTopics(matched, bases...)
 	if len(exact) == 0 {
 		writeError(
 			w, r, apicode.NotRemovable,

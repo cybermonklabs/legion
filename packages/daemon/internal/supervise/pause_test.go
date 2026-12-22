@@ -5,10 +5,13 @@ package supervise
 // pause's stop through, and the resume's event, each as a double on the package's own harness.
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	goruntime "runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -177,34 +180,43 @@ func (h *harness) owedStopsNow() []PauseStop {
 }
 
 // countedPacer is a pacer over limiter on clock, as the daemon builds its own (internal/daemon's
-// run), and the count of the places joined in it so far. The pacer reads its clock once at each
-// join and once at each turn it gives (wakepace.Pacer's Join and turn), so the joins are the reads
-// less the turns. read, when not nil, is called at each read, before it. A waiting place has drawn
-// no token, so a count of tokens taken, which these tests once read off a wrapped Reserve, is now
-// a count of the places the machines joined: each paced launch that enters the pacing joins one.
+// run), and the count of the places joined in it so far. A join reads the pacer's clock once
+// (wakepace.Pacer's join), so the joins are the reads the join makes (pacerMethod); the pacer also
+// reads its clock at each turn it gives and at a bound a caller sets on a place
+// (wakepace.Place.LetOutBy), which join no place. read, when not nil, is called at each read,
+// before it. A waiting place has drawn no token, so a count of tokens taken, which these tests
+// once read off a wrapped Reserve, is now a count of the places the machines joined: each paced
+// launch that enters the pacing joins one.
 func countedPacer(clock Clock, limiter *wakepace.Limiter, read func()) (*wakepace.Pacer, func() int) {
-	var mu sync.Mutex
-	reads, turns := 0, 0
+	var joins atomic.Int64
 	pacer := wakepace.NewPacer(limiter, func() time.Time {
 		if read != nil {
 			read()
 		}
-		mu.Lock()
-		reads++
-		mu.Unlock()
+		if pacerMethod() == "(*Pacer).join" {
+			joins.Add(1)
+		}
 		return clock.Now()
-	}, func(at time.Time, f func()) {
-		clock.At(at, func() {
-			mu.Lock()
-			turns++
-			mu.Unlock()
-			f()
-		})
-	})
-	return pacer, func() int {
-		mu.Lock()
-		defer mu.Unlock()
-		return reads - turns
+	}, func(at time.Time, f func()) { clock.At(at, f) })
+	return pacer, func() int { return int(joins.Load()) }
+}
+
+// pacerMethod names the method of internal/wakepace that called the clock or timer function a
+// test hands its pacer (wakepace.NewPacer's now and at), read off the stack: "(*Pacer).join" for
+// a join's read of the clock and its arm of the turn its place waits for, "(*Place).LetOutBy" for
+// a bound's, and "" where no frame of the package is on the stack.
+func pacerMethod() string {
+	const pkg = "/internal/wakepace."
+	pcs := make([]uintptr, 16)
+	frames := goruntime.CallersFrames(pcs[:goruntime.Callers(2, pcs)])
+	for {
+		frame, more := frames.Next()
+		if i := strings.LastIndex(frame.Function, pkg); i >= 0 {
+			return frame.Function[i+len(pkg):]
+		}
+		if !more {
+			return ""
+		}
 	}
 }
 
@@ -223,6 +235,7 @@ func countedJoins(h *harness) func() int {
 // past the pause. The turn's end runs the hold, through the stop transaction, with the pause's id
 // and no launch owed — the turn's task is done.
 func TestAPauseHoldOverAWorkingClaimSurvivesAStartAndStopsItAtTheTurnsEnd(t *testing.T) {
+	t.Parallel()
 	h, flag, stops := pauseHarness(t, queuedClaim())
 	h.reach(StateWorking)
 	flag.set(7)
@@ -271,6 +284,7 @@ func TestAPauseHoldOverAWorkingClaimSurvivesAStartAndStopsItAtTheTurnsEnd(t *tes
 // refusal arriving behind it was fenced out: the role lost the task the provider refused (check k1
 // of dispatch://INFRA-3759, role D).
 func TestAPauseHoldWaitsForTheTurnsResultAndKeepsATaskAProviderRefused(t *testing.T) {
+	t.Parallel()
 	h, flag, stops := pauseHarness(t, queuedClaim())
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: providerErrorTaskText})
@@ -312,6 +326,7 @@ func TestAPauseHoldWaitsForTheTurnsResultAndKeepsATaskAProviderRefused(t *testin
 // pause's stop asked again stops it with a launch owed for the task (suspend). That keeps a task
 // main retired at the turn's end.
 func TestAPauseHoldWaitsForTheAnswerOfASendWhoseTurnAlreadyEnded(t *testing.T) {
+	t.Parallel()
 	const providerError = "overloaded_error"
 	// stopAskedAgain has the send's outcome, which the gate releases, bring no result, and then the
 	// pause's stop asked again reach the claim the hold has kept idle with its task.
@@ -411,6 +426,7 @@ func TestAPauseHoldWaitsForTheAnswerOfASendWhoseTurnAlreadyEnded(t *testing.T) {
 // only at that turn, which a wave puts tens of minutes out (decision 4 of dispatch://INFRA-3759: a
 // parked wake with no process is stopped at once; check k1, role E).
 func TestAPauseStopsAClaimWhoseRelaunchWaitsOverItsDeadProcessAtOnce(t *testing.T) {
+	t.Parallel()
 	h, flag, stops := pauseHarness(t, queuedClaim(), pacedDeps(wakeRate))
 	h.must(RequestSpawn{Claim: h.token})
 	h.wantStarts(h.token, 1)
@@ -438,6 +454,7 @@ func TestAPauseStopsAClaimWhoseRelaunchWaitsOverItsDeadProcessAtOnce(t *testing.
 // process runs — and its next decision stops it for the pause, through the stop transaction, with
 // a launch owed.
 func TestALaunchTheGateMeetsWhilePausedRunsNothingAndStopsTheClaimWithALaunchOwed(t *testing.T) {
+	t.Parallel()
 	gated := func(t *testing.T, h *harness, taken func() int, starts int, held ClaimState) {
 		t.Helper()
 		h.wantState(held)
@@ -521,6 +538,84 @@ func TestALaunchTheGateMeetsWhilePausedRunsNothingAndStopsTheClaimWithALaunchOwe
 	})
 }
 
+// The pause's rows beside sessiongone_test.go's
+// TestBootBudgetASuspensionSentWithSessionNotHeldAsksNoHoldAndSendsNoStop: a project pause's
+// stop is no request SuspendSessionNotHeld builds, so it asks the store the hold and sends the
+// clean stop as it always did, both where its request takes a held idle release over (the
+// second takeover of holdSuspension, which sets the hold's word to the taker's) and where the
+// pause's gate builds the stop itself (pauseStopDue). Each row restarts the machine before any
+// suspension is sent or held, as that test's rows do (restartCountingHolds), so the clean stop asks the
+// store first. The restart leaves the working claim's task confirmed with no result recorded, in
+// doubt (restoredDoubtStands), so the pause's held stop waits past the turn's end for the prompt's
+// result (stopWaitsForResult), which the restarted machine's harness does not send for it.
+func TestBootBudgetASuspensionSentWithSessionNotHeldLeavesAPausesStopAskingTheHoldAndStopping(t *testing.T) {
+	t.Parallel()
+	// sessionStopsPaused is pauseHarness whose Envoy clean stops are recorded, as sessionStops
+	// records them.
+	sessionStopsPaused := func(t *testing.T) (*harness, *pauseFlag, *stopTransaction, *[]string) {
+		t.Helper()
+		stopped := &[]string{}
+		h, flag, stops := pauseHarness(t, queuedClaim(), func(d *Deps) {
+			d.SessionGone = func(session string) { *stopped = append(*stopped, session) }
+		})
+		return h, flag, stops, stopped
+	}
+
+	t.Run("the pause's request takes a held idle release over", func(t *testing.T) {
+		h, flag, stops, stopped := sessionStopsPaused(t)
+		h.reach(StateWorking)
+		asks := restartCountingHolds(h, stopped)
+		if err := h.handle(RequestSuspend{Claim: h.token, Reason: "the idle pod was released", By: SuspendedByReleased}); !errors.Is(err, ErrSuspendHeld) {
+			t.Fatalf("the idle release of a claim in a turn = %v, want it held", err)
+		}
+		flag.set(7)
+		if err := h.handle(pauseStop(h.token, 7)); !errors.Is(err, ErrSuspendHeld) {
+			t.Fatalf("the pause's stop of a claim in a turn = %v, want it held", err)
+		}
+		if pause, held := h.heldPause(); !held || pause != 7 {
+			t.Fatalf("the held suspension names pause %d (held %v), want pause 7 to have taken the release over", pause, held)
+		}
+
+		task := h.pending().ID
+		h.mustQuiet(StreamTurnEnd{Claim: h.token})
+
+		h.wantState(StateIdle)
+		if n := asks(); n != 0 || len(*stopped) != 0 {
+			t.Fatalf("the turn's end asked the store a hold %d times and sent clean stops %v, want neither before the prompt's result", n, *stopped)
+		}
+		stops.wantStops(t)
+
+		h.must(StreamPromptResult{Claim: h.token, DeliveryID: task, AgentInvoked: true})
+
+		h.wantState(StateSuspended)
+		wantHoldAskedAndStop(t, asks(), *stopped)
+		stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7}, landed: true})
+	})
+
+	t.Run("the pause's gate stops the claim whose stalled turn's replacement it held", func(t *testing.T) {
+		h, flag, stops, stopped := sessionStopsPaused(t)
+		last, swept := stalledSweep(h)
+		asks := restartCountingHolds(h, stopped)
+		flag.set(7)
+
+		h.must(h.backstopOf(last, swept))
+
+		h.wantState(StateWorking)
+		if !h.armed(TimerPause) {
+			t.Fatal("the gate posted no stop of the claim for its next decision")
+		}
+		if n := asks(); n != 0 || len(*stopped) != 0 {
+			t.Fatalf("the held replacement asked the store a hold %d times and sent clean stops %v, want neither before the gate's stop", n, *stopped)
+		}
+
+		h.advance(0)
+
+		h.wantState(StateSuspended)
+		wantHoldAskedAndStop(t, asks(), *stopped)
+		stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7, LaunchOwed: true}, landed: true})
+	})
+}
+
 // A pause's stop of a restored claim whose record says its process died owes the role the
 // relaunch that death raised. The boot's stop can run before the boot replays the death, so the
 // stop reads the durable charge with the locator rather than only the wake the restart forgot.
@@ -531,6 +626,7 @@ func TestALaunchTheGateMeetsWhilePausedRunsNothingAndStopsTheClaimWithALaunchOwe
 // the hold (suspendAtTimeout); and the row whose recovery read found the process gone is decided
 // where it arrives (holdSuspension, suspendOverADeadProcess, letProcessGoFor).
 func TestAPausesStopOfAClaimWhoseRecordSaysItsProcessDiedOwesItsLaunch(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name     string
 		working  bool
@@ -600,6 +696,7 @@ func TestAPausesStopOfAClaimWhoseRecordSaysItsProcessDiedOwesItsLaunch(t *testin
 // lets the launch out without the pacing: it took its turn and wrote its wake line at the wake
 // gate already (wake.paid, wake.ran).
 func TestALaunchPastThePauseCheckWhenThePauseBeginsStartsNothing(t *testing.T) {
+	t.Parallel()
 	// passed is a harness whose pacing lets every launch out at once — a pacer over a limiter that
 	// paces nothing, which lets every place out at its join — and begins the pause as it lets out
 	// the first launch after arm, past that launch's pause check (reserveWake); taken is the count
@@ -717,6 +814,7 @@ func TestALaunchPastThePauseCheckWhenThePauseBeginsStartsNothing(t *testing.T) {
 // The controller is the one role the pause never holds: its launch runs while the project is
 // paused, and the gate posts no stop of it.
 func TestTheControllersLaunchRunsWhileTheProjectIsPaused(t *testing.T) {
+	t.Parallel()
 	controller := Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, State: StateQueued}
 	h, flag, stops := pauseHarness(t, controller, pacedDeps(wakeRate))
 	flag.set(7)
@@ -735,6 +833,7 @@ func TestTheControllersLaunchRunsWhileTheProjectIsPaused(t *testing.T) {
 // task waits pending and unsent. The resume's event sends it (decision 22), once the flag is
 // cleared.
 func TestNoTaskIsSentWhilePausedButTheControllersAndTheResumeSendsIt(t *testing.T) {
+	t.Parallel()
 	t.Run("a phase worker's task waits for the resume", func(t *testing.T) {
 		h, flag, _ := pauseHarness(t, queuedClaim())
 		h.reach(StateReady)
@@ -746,7 +845,7 @@ func TestNoTaskIsSentWhilePausedButTheControllersAndTheResumeSendsIt(t *testing.
 		if p := h.pending(); !p.ConfirmedAt.IsZero() || p.Task != "implement the plan" {
 			t.Fatalf("the claim holds %+v, want the task pending and unsent", p)
 		}
-		h.must(IssueTurnEnded{Claim: h.token})
+		h.must(StreamTurnEnd{Claim: h.token})
 		h.wantPrompts(0)
 
 		flag.set(0)
@@ -773,6 +872,7 @@ func TestNoTaskIsSentWhilePausedButTheControllersAndTheResumeSendsIt(t *testing.
 // its next decision through the stop transaction, with a launch owed, and its task waits for the
 // resume.
 func TestThePauseHoldsAClaimOfAnotherProjectsIssue(t *testing.T) {
+	t.Parallel()
 	other := func() Claim {
 		c := queuedClaim()
 		c.Token, c.Tree, c.Issue = "legion-legion-other-5-implementer", "OTHER-5", "OTHER-5"
@@ -815,6 +915,7 @@ func TestThePauseHoldsAClaimOfAnotherProjectsIssue(t *testing.T) {
 // claim running, and nothing is stopped or written through the stop transaction. The flag is
 // cleared and the resume's event has not arrived.
 func TestAHoldWhosePauseEndedDoesNotStopItsClaim(t *testing.T) {
+	t.Parallel()
 	t.Run("at the turn's end", func(t *testing.T) {
 		h, flag, stops := pauseHarness(t, queuedClaim())
 		h.reach(StateWorking)
@@ -879,6 +980,7 @@ func TestAHoldWhosePauseEndedDoesNotStopItsClaim(t *testing.T) {
 // rather than held back behind it. Dropped only where a hold fires, the hold refused the one and
 // held back the other.
 func TestAHoldWhosePauseEndedHoldsNothingBack(t *testing.T) {
+	t.Parallel()
 	heldAtReady := func(t *testing.T) (*harness, *stopTransaction) {
 		t.Helper()
 		h, flag, stops := pauseHarness(t, queuedClaim())
@@ -943,6 +1045,7 @@ func TestAHoldWhosePauseEndedHoldsNothingBack(t *testing.T) {
 // first resume's event, arriving after the second pause began, drops nothing of it (decision 22):
 // the turn's end stops the claim for the second pause.
 func TestASecondPauseTakesTheHoldOverAndTheFirstPausesResumeDropsNothing(t *testing.T) {
+	t.Parallel()
 	h, flag, stops := pauseHarness(t, queuedClaim())
 	h.reach(StateWorking)
 	flag.set(1)
@@ -971,6 +1074,7 @@ func TestASecondPauseTakesTheHoldOverAndTheFirstPausesResumeDropsNothing(t *test
 // daemon's, in a turn and in a launch alike (decision 5): the claim is stopped for the daemon's
 // own reason, with no pause's records.
 func TestAPausesRequestKeepsAHeldDaemonSuspensionsSource(t *testing.T) {
+	t.Parallel()
 	linger := RequestSuspend{By: SuspendedByDaemon, Reason: "the tree lingers"}
 
 	t.Run("in a turn", func(t *testing.T) {
@@ -1025,6 +1129,7 @@ func TestAPausesRequestKeepsAHeldDaemonSuspensionsSource(t *testing.T) {
 // A pause's id is the release's to carry, and a pause's: any other source with one, or an id that
 // names no pause, is refused before anything is stopped.
 func TestAPauseStopNamesTheReleasesSourceAndAPausesID(t *testing.T) {
+	t.Parallel()
 	for _, request := range []RequestSuspend{
 		{By: SuspendedByDaemon, Pause: 7},
 		{By: SuspendedByOperator, Pause: 7},
@@ -1052,6 +1157,7 @@ func TestAPauseStopNamesTheReleasesSourceAndAPausesID(t *testing.T) {
 // and no hold of the ended pause is taken. Stopped instead, a role that holds nothing a wake would
 // bring back stays stopped after the resume until its next wake (R4 of dispatch://INFRA-3759).
 func TestAPauseStopWhosePauseHasEndedStopsNothing(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		reach func(*harness)
@@ -1119,6 +1225,7 @@ func (g *cutShortSpawn) Spawn(ctx context.Context, _ runtime.SpawnSpec) (runtime
 // is suspended through the stop transaction owing the launch the stop cut, which the stop
 // transaction launches, since its pause has ended (projectPause.stopTx in internal/daemon).
 func TestAPauseStopThatCutAStartShortIsDecidedThoughItsPauseEnded(t *testing.T) {
+	t.Parallel()
 	spawn := &cutShortSpawn{entered: make(chan struct{}, 1)}
 	h, flag, stops := pauseHarness(t, queuedClaim(), func(d *Deps) {
 		spawn.Runtime = d.Runtime.(*fake.Runtime)
@@ -1149,6 +1256,7 @@ func TestAPauseStopThatCutAStartShortIsDecidedThoughItsPauseEnded(t *testing.T) 
 // repair, a start row's write, and a retirement — and nothing writes the stopped claim without
 // them. The write that lands is the repair, and closes the story as a repair does.
 func TestAFailedPauseStopIsWrittenAgainWithThePausesRecords(t *testing.T) {
+	t.Parallel()
 	failedStop := func(t *testing.T) (*harness, *stopTransaction) {
 		t.Helper()
 		h, flag, stops := pauseHarness(t, queuedClaim())
@@ -1256,6 +1364,7 @@ func TestAFailedPauseStopIsWrittenAgainWithThePausesRecords(t *testing.T) {
 // failed would hold it, on a claim that runs: every write of it while it is owed goes through
 // the stop transaction, which keeps failing until the test lets it land.
 func TestAWriteThatSettlesNoMarkLeavesAPauseStopOwed(t *testing.T) {
+	t.Parallel()
 	owe := func(h *harness) {
 		h.m.mu.Lock()
 		defer h.m.mu.Unlock()
@@ -1279,7 +1388,7 @@ func TestAWriteThatSettlesNoMarkLeavesAPauseStopOwed(t *testing.T) {
 		}
 
 		stops.failNext(0, nil)
-		h.must(IssueTurnEnded{Claim: h.token})
+		h.must(StreamTurnEnd{Claim: h.token})
 
 		calls := stops.made()
 		last := calls[len(calls)-1]
@@ -1317,7 +1426,7 @@ func TestAWriteThatSettlesNoMarkLeavesAPauseStopOwed(t *testing.T) {
 		}
 
 		stops.failNext(0, nil)
-		h.must(IssueTurnEnded{Claim: h.token})
+		h.must(StreamTurnEnd{Claim: h.token})
 
 		calls := stops.made()
 		last := calls[len(calls)-1]
@@ -1328,12 +1437,51 @@ func TestAWriteThatSettlesNoMarkLeavesAPauseStopOwed(t *testing.T) {
 	})
 }
 
+// The delivery a pause's stop writes records what the machine knows of the shim's record of its
+// id (Delivery.ShimRecord), as every other write of a delivery does: the stop's transaction
+// writes the claim's delivery (internal/daemon's stopTx), so a row left with no record would have
+// a daemon built from it credit a turn with news no prompt may have carried (restoredShimCopy).
+// The claim here holds a task whose prompt the shim acknowledged, and a stop the machine owes goes
+// out with the claim write that the turn's start makes.
+func TestAPauseStopsWriteOfTheDeliveryRecordsTheShimsRecordOfItsID(t *testing.T) {
+	t.Parallel()
+	answer := &designNewsAnswer{task: queuedTask, news: []byte(queuedNews)}
+	h, flag, stops := pauseHarness(t, queuedClaim(), func(d *Deps) { d.DesignNews = answer.answer })
+	h.reach(StateReady)
+	h.must(newsStart("outbox:41", 41))
+	h.wantPrompts(1)
+	task := h.pending().ID
+
+	flag.set(7)
+	h.m.mu.Lock()
+	h.m.owedWrite = &owedClaimWrite{stops: []PauseStop{{Pause: 7}}}
+	h.m.mu.Unlock()
+	h.must(StreamTurnStart{Claim: h.token})
+
+	calls := stops.made()
+	if len(calls) != 1 || !calls[0].landed || calls[0].claim.Pending == nil {
+		t.Fatalf("the stop transaction was asked %+v, want one landed call carrying the delivery", stopsOf(calls))
+	}
+	want := ShimRecord{Generation: h.generation(), News: []byte(queuedNews), Known: true}
+	if got := calls[0].claim.Pending.ShimRecord; got.Generation != want.Generation || got.Known != want.Known ||
+		!bytes.Equal(got.News, want.News) {
+		t.Fatalf("the stop's delivery %s recorded %+v, want %+v", task, got, want)
+	}
+	stored, ok := h.store.delivery(h.token)
+	if !ok || stored.ShimRecord.Generation != want.Generation || !stored.ShimRecord.Known ||
+		!bytes.Equal(stored.ShimRecord.News, want.News) {
+		t.Fatalf("the stored delivery after the stop = %+v (held %t), want it recording the shim's record of generation %d carrying the news",
+			stored, ok, want.Generation)
+	}
+}
+
 // A resume that happens while a stop's runtime call runs — the flag cleared and the resume's
 // event posted — still leaves the stopped role its stop transaction (decision 6): with a launch
 // owed where the role holds a task, and with none where it holds none, which is where the daemon
 // arms the role's backstop instead. The resume's event finds nothing of the pause left on the
 // stopped claim.
 func TestAResumeWhileAPauseStopsRuntimeCallRunsStillWritesTheStop(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		task bool
@@ -1395,6 +1543,7 @@ func TestAResumeWhileAPauseStopsRuntimeCallRunsStillWritesTheStop(t *testing.T) 
 // told. One held for a pause that a later pause has followed is stopped for the later one, and the
 // earlier pause's resume touches nothing of it.
 func TestALaunchThePauseGateHeldIsLetOutIntoThePacingOnceItsPauseEnds(t *testing.T) {
+	t.Parallel()
 	gate := func(t *testing.T) (*harness, *pauseFlag, *stopTransaction, func() int, *[]time.Time) {
 		t.Helper()
 		var stamps []time.Time
@@ -1548,6 +1697,7 @@ func TestALaunchThePauseGateHeldIsLetOutIntoThePacingOnceItsPauseEnds(t *testing
 // reserved moment at the park; a place has no moment until it is let out, so the stamp moves to
 // the let-out.
 func TestTheWakeLetOutStampIsTheMomentOfEachLetOut(t *testing.T) {
+	t.Parallel()
 	type stamp struct {
 		token claim.Token
 		at    time.Time
@@ -1611,6 +1761,7 @@ func TestTheWakeLetOutStampIsTheMomentOfEachLetOut(t *testing.T) {
 // reported. A request that launches nothing leaves the wake waiting at its place, and the daemon
 // is told nothing for it.
 func TestAWaitThatEndsWithNoLetOutIsToldAtItsEnd(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var queued int
 	var ended []time.Time

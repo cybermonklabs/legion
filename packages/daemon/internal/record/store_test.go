@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -13,154 +13,40 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 var _ Store = NewStore()
 
-// emptyStore is a store on an empty, unmigrated database of its own, dropped when the test ends.
-// The tests that apply part of the migration set by hand and count what Migrate then applies
-// need one. The record has no in-memory implementation — its transaction and locking semantics
-// are PostgreSQL's — so without LEGION_TEST_PG_DSN there is nothing to run against and the test
-// is skipped (testdb.Database).
-func emptyStore(t *testing.T) *store.Store {
-	t.Helper()
-	st, err := store.Open(context.Background(), testdb.Database(t, "legion_record_test"))
-	if err != nil {
-		t.Fatalf("open the test database: %v", err)
-	}
-	t.Cleanup(st.Close)
-	return st
-}
-
-// migratedStore is a store on a database carrying every migration, cloned from the package's
-// template rather than migrated here. emptyStore stays an empty, unmigrated database: the tests
-// that apply part of the migration set by hand and count what Migrate then applies need one.
-func migratedStore(t *testing.T) *store.Store {
-	t.Helper()
-	return testpg.CloneStore(t, "legion_record_test")
-}
-
-func inTx(t *testing.T, st *store.Store, fn func(pgx.Tx)) {
-	t.Helper()
-	if err := store.Transact(context.Background(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		fn(tx)
-		return nil
-	}); err != nil {
-		t.Fatalf("transaction: %v", err)
-	}
-}
-
-func must(t *testing.T, err error) {
-	t.Helper()
-	if err != nil {
-		t.Fatal(err)
-	}
-}
-
-func issueFixture(key string) Issue {
-	parent := "LEGION-200"
-	return Issue{
-		Key:             key,
-		Tree:            key,
-		Project:         "LEGION",
-		Title:           "Persist every workflow fact",
-		Parent:          &parent,
-		Phase:           phase.Implementing,
-		Generation:      3,
-		Status:          "in_progress",
-		Rank:            "00042U",
-		HandedOver:      true,
-		LastDispatchSeq: 41,
-		Repo:            "acme/widgets",
-		DefaultBranch:   "release/v7.1",
-		GitHubRepo:      "Acme/Widgets",
-	}
-}
-
-// fixtureRunning is the running steps an issue of issueFixture reads back with while it stands in
-// implementing at a generation of no plan rows: the one step of the task default at implementing's
-// place on today's line, worked by the implementer, whose claim its role names (RunningOf). PutIssue
+// fixtureRunning is the running steps an issue of issueFixture reads back with once seedAt seeds it
+// in implementing: the one step of the task default of the default plan at implementing's place on
+// today's line, worked by the implementer, whose agent is named for its role (NameAgents). PutStanding
 // writes nothing of them, and every read of the issue gives them back with it
 // (TestAnIssueReadsEachOfItsRunningSteps holds that read), so a round trip of such an issue wants
-// them beside the fields PutIssue writes.
-var fixtureRunning = []RunningStep{{Task: plan.DefaultTask, Place: TaskPlace{Kind: PlaceStep, Position: 2},
+// them beside the fields PutStanding writes.
+var fixtureRunning = []RunningStep{{Task: plan.DefaultTask, Place: TaskPlace{Kind: PlaceStep, Position: 2}, At: TaskPlace{Kind: PlaceStep, Position: 2},
 	Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: claim.Agent(claim.RoleImplementer), RunsAsAgent: claim.Agent(claim.RoleImplementer)}}
-
-// readIssue reads the record of key through records, failing where none stands: the read that both
-// branch_started_test.go and claim_left_test.go run to watch one column of the issue across writes.
-func readIssue(t *testing.T, st *store.Store, records *Postgres, key string) *Issue {
-	t.Helper()
-	var got *Issue
-	inTx(t, st, func(tx pgx.Tx) {
-		var err error
-		got, err = records.Issue(context.Background(), tx, key)
-		must(t, err)
-	})
-	if got == nil {
-		t.Fatalf("issue %s has no record", key)
-	}
-	return got
-}
-
-// written is got with the movement, the stored wait and the tree's run taken off, after holding it
-// to what PutIssue promises of that column and of the merge: moved_at is not null and no write of
-// the record names it (PutIssue's own carve-out, which keeps a stale copy from writing a movement
-// away), so a row read back always carries the moment it was written, which no fixture can name;
-// and the merge snapshot is no write of PutIssue's either, so a row PutIssue wrote reads none.
-// close_wait is jsonb, so Postgres returns it with its keys reordered, not byte for byte as it was
-// written: it is compared on its own, decoded, where a test writes one. So written checks moved_at
-// and the merge here, once, and takes off only moved_at, close_wait and tree_generation: every
-// comparison below is of the fields PutIssue writes on every write.
-func written(t *testing.T, got *Issue) *Issue {
-	t.Helper()
-	if got == nil {
-		return nil
-	}
-	if got.MovedAt.IsZero() {
-		t.Fatalf("issue %s reads back carrying no movement: moved_at is not null and every row is stamped when it is written", got.Key)
-	}
-	if got.Merge.Merged() {
-		t.Fatalf("issue %s reads back with the merge %+v, want none: PutIssue writes none", got.Key, got.Merge)
-	}
-	// tree_generation is written at the insert, from the record or its generation, and by an update
-	// only where it moves the issue to another tree (TestAWholeTreeRerunRaisesTheTreeGeneration and
-	// TestARootAHandOverMadeStartsItsTreeGenerationAtItsOwn hold it), so it is left out of the
-	// comparisons of the fields PutIssue writes on every write.
-	bare := *got
-	bare.MovedAt, bare.TreeGeneration = time.Time{}, 0
-	bare.CloseWait = nil
-	return &bare
-}
-
-// writtenAll is written over a list of records.
-func writtenAll(t *testing.T, got []Issue) []Issue {
-	t.Helper()
-	bare := make([]Issue, 0, len(got))
-	for _, issue := range got {
-		bare = append(bare, *written(t, &issue))
-	}
-	return bare
-}
 
 // An issue's repository, its default branch and GitHub's spelling of the repository are taken
 // when the daemon first records the issue: the store refuses a record without any of them, or
 // whose GitHub spelling names another repository. A later record of the issue moves none of the
-// three, whatever it carries, because PutIssue names them nowhere in its update: a path that
+// three, whatever it carries, because PutStanding names them nowhere in its update: a path that
 // rebuilt the record from an observation prepared before a correction writes the old repository
 // over nothing. CorrectIssueRepository is the one writer that moves an issue onto another
 // repository, and the one-time rename pass writes a pair's new name beside it
 // (RenameIssueRepository).
-func TestPutIssueRefusesAMissingRepositoryAndMovesNoRecordedOne(t *testing.T) {
+func TestPutStandingRefusesAMissingRepositoryAndMovesNoRecordedOne(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -178,15 +64,15 @@ func TestPutIssueRefusesAMissingRepositoryAndMovesNoRecordedOne(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			issue := issueFixture("LEGION-301")
 			tc.change(&issue)
-			err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return records.PutIssue(ctx, tx, issue) })
+			err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return recordtest.WriteIssue(ctx, tx, records, issue) })
 			if err == nil || err.Error() != tc.want {
-				t.Fatalf("PutIssue = %v, want %q", err, tc.want)
+				t.Fatalf("PutStanding = %v, want %q", err, tc.want)
 			}
 		})
 	}
 
 	recorded := issueFixture("LEGION-302")
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, recorded)) })
+	inTx(t, st, func(tx pgx.Tx) { seedAt(t, tx, recorded, recorded.Phase) })
 	for _, tc := range []struct {
 		name   string
 		change func(*Issue)
@@ -198,8 +84,8 @@ func TestPutIssueRefusesAMissingRepositoryAndMovesNoRecordedOne(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			moved := recorded
 			tc.change(&moved)
-			if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return records.PutIssue(ctx, tx, moved) }); err != nil {
-				t.Fatalf("PutIssue carrying %s = %v, want it recorded: no write of an issue is refused for its repository", tc.name, err)
+			if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return recordtest.WriteIssue(ctx, tx, records, moved) }); err != nil {
+				t.Fatalf("PutStanding carrying %s = %v, want it recorded: no write of an issue is refused for its repository", tc.name, err)
 			}
 		})
 	}
@@ -228,7 +114,7 @@ func TestCorrectIssueRepositoryWritesTheCorrectionAndKeepsTheRepositoryTheIssueL
 	st := migratedStore(t)
 	records := NewStore()
 	at := time.Date(2026, 11, 12, 1, 21, 23, 0, time.UTC)
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, issueFixture("LEGION-601"))) })
+	inTx(t, st, func(tx pgx.Tx) { seedAt(t, tx, issueFixture("LEGION-601"), phase.Implementing) })
 	inTx(t, st, func(tx pgx.Tx) {
 		corrected, err := records.CorrectIssueRepository(ctx, tx, "LEGION-601", "zeta/tools", "main", "Zeta/Tools", at)
 		must(t, err)
@@ -291,7 +177,7 @@ func TestCorrectIssueRepositoryWritesNothingOnARecordWithNoRepository(t *testing
 	st := migratedStore(t)
 	records := NewStore()
 	at := time.Date(2026, 11, 12, 1, 21, 23, 0, time.UTC)
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, issueFixture("LEGION-605"))) })
+	inTx(t, st, func(tx pgx.Tx) { seedAt(t, tx, issueFixture("LEGION-605"), phase.Implementing) })
 	inTx(t, st, func(tx pgx.Tx) {
 		if _, err := tx.Exec(ctx, "update issues set repo = '', default_branch = '', github_repo = '' where key = $1", "LEGION-605"); err != nil {
 			t.Fatal(err)
@@ -316,13 +202,13 @@ func TestCorrectIssueRepositoryWritesNothingOnARecordWithNoRepository(t *testing
 // correction. So the write goes through, everything it carries but the repository is recorded,
 // and the corrected repository stands with the marks of its correction. A refusal of this write
 // would keep a repository a person corrected in Dispatch from ever reaching a running tree.
-func TestPutIssueCarryingTheOldRepositoryLeavesTheCorrectedRepositoryStanding(t *testing.T) {
+func TestPutStandingCarryingTheOldRepositoryLeavesTheCorrectedRepositoryStanding(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
 	at := time.Date(2026, 11, 12, 1, 21, 23, 0, time.UTC)
 	stale := issueFixture("LEGION-602")
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, stale)) })
+	inTx(t, st, func(tx pgx.Tx) { seedAt(t, tx, stale, stale.Phase) })
 	inTx(t, st, func(tx pgx.Tx) {
 		corrected, err := records.CorrectIssueRepository(ctx, tx, "LEGION-602", "zeta/tools", "main", "Zeta/Tools", at)
 		must(t, err)
@@ -331,7 +217,7 @@ func TestPutIssueCarryingTheOldRepositoryLeavesTheCorrectedRepositoryStanding(t 
 		}
 	})
 	stale.Title, stale.LastDispatchSeq = "Persist every workflow fact, corrected", 42
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, stale)) })
+	inTx(t, st, func(tx pgx.Tx) { must(t, recordtest.WriteIssue(ctx, tx, records, stale)) })
 	inTx(t, st, func(tx pgx.Tx) {
 		got, err := records.Issue(ctx, tx, "LEGION-602")
 		must(t, err)
@@ -357,7 +243,7 @@ func TestNoteIssueRepositoryChangeWritesTheWaitingChangeAndClearsIt(t *testing.T
 	st := migratedStore(t)
 	records := NewStore()
 	waiting := RepositoryChange{Pending: "zeta/tools", Reason: "GitHub has not answered for zeta/tools yet"}
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, issueFixture("LEGION-603"))) })
+	inTx(t, st, func(tx pgx.Tx) { seedAt(t, tx, issueFixture("LEGION-603"), phase.Implementing) })
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.NoteIssueRepositoryChange(ctx, tx, "LEGION-603", &waiting))
 		got, err := records.Issue(ctx, tx, "LEGION-603")
@@ -385,7 +271,7 @@ func TestCorrectIssueRepositoryClearsTheWaitingRepositoryChange(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
 	at := time.Date(2026, 11, 12, 1, 21, 23, 0, time.UTC)
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, issueFixture("LEGION-604"))) })
+	inTx(t, st, func(tx pgx.Tx) { seedAt(t, tx, issueFixture("LEGION-604"), phase.Implementing) })
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.NoteIssueRepositoryChange(ctx, tx, "LEGION-604", &RepositoryChange{Pending: "zeta/tools", Reason: "GitHub has not answered for zeta/tools yet"}))
 		corrected, err := records.CorrectIssueRepository(ctx, tx, "LEGION-604", "zeta/tools", "main", "Zeta/Tools", at)
@@ -430,7 +316,7 @@ func TestQueuedRootsUnderListsTheLabelledTodoRootsWhoseChainHoldsTheKey(t *testi
 			issue("LEGION-306", "LEGION-300", "todo", true, "LEGION-400"),
 			issue("LEGION-307", "LEGION-307", "todo", true),
 		} {
-			must(t, records.PutIssue(ctx, tx, recorded))
+			must(t, recordtest.WriteIssue(ctx, tx, records, recorded))
 		}
 	})
 	inTx(t, st, func(tx pgx.Tx) {
@@ -462,7 +348,7 @@ func TestUnfilledIssuesAndFillIssueRepository(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issueFixture("LEGION-401")))
+		seedAt(t, tx, issueFixture("LEGION-401"), phase.Implementing)
 		for _, key := range []string{"LEGION-402", "LEGION-403", "OTHER-404"} {
 			if _, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 				values ($1, $1, split_part($1, '-', 1), $1, 'planning', 1, 'in_progress', 'A', 1)`, key); err != nil {
@@ -508,7 +394,7 @@ func TestUnnamedIssuesAndNameIssueRepository(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issueFixture("LEGION-501")))
+		seedAt(t, tx, issueFixture("LEGION-501"), phase.Implementing)
 		for _, key := range []string{"LEGION-502", "OTHER-503"} {
 			if _, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, default_branch)
 				values ($1, $1, split_part($1, '-', 1), $1, 'planning', 1, 'in_progress', 'A', 1, 'acme/widgets', 'main')`, key); err != nil {
@@ -582,7 +468,7 @@ func TestStackedCheckWaitsReadOnlyTheProjectsWaits(t *testing.T) {
 		for at, issue := range []Issue{issueFixture("LEGION-208"), {Key: "OTHER-1", Tree: "OTHER-1", Project: "OTHER",
 			Repo: repo, GitHubRepo: repo, DefaultBranch: "main", Title: "another project",
 			Phase: phase.Done, Generation: 1, Status: DoneStatus, Rank: "A"}} {
-			must(t, records.PutIssue(ctx, tx, issue))
+			seedAt(t, tx, issue, issue.Phase)
 			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: repo, Number: 43 + at,
 				Branch: "legion/" + issue.Key, Base: base, State: PullRequestMerged, MergedAt: after}))
 			must(t, records.SetStackedCheckWait(ctx, tx, issue.Key, "legion/"+issue.Key, base, after))
@@ -606,7 +492,7 @@ func TestAForwardReadRoundTripsIndependentlyOfTheAsk(t *testing.T) {
 	records := NewStore()
 	issue := issueFixture("LEGION-208")
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 	})
 	pending := ForwardRead{ForwardMergeRead: ForwardMergeRead{ID: "obs-store", Generation: issue.Generation,
 		Repo: "acme/widgets", Number: 42, BaseBranch: "main", From: "approved", Head: "pushed"}}
@@ -635,7 +521,7 @@ func TestAForwardReadRoundTripsIndependentlyOfTheAsk(t *testing.T) {
 				must(t, records.PutPullRequest(ctx, tx, pr))
 			})
 			inTx(t, st, func(tx pgx.Tx) {
-				got, err := records.PullRequest(ctx, tx, issue.Key)
+				got, err := records.PullRequestByNumber(ctx, tx, pr.Repo, pr.Number)
 				must(t, err)
 				if got == nil || !reflect.DeepEqual(got.ForwardRead, tc.read) || !reflect.DeepEqual(got.MergeForward, tc.ask) {
 					t.Fatalf("stored pull request = %+v, want read %+v and ask %+v independently", got, tc.read, tc.ask)
@@ -671,7 +557,7 @@ func TestAForwardReadRoundTripsIndependentlyOfTheAsk(t *testing.T) {
 				must(t, tc.clear(tx))
 			})
 			inTx(t, st, func(tx pgx.Tx) {
-				got, err := records.PullRequest(ctx, tx, issue.Key)
+				got, err := records.PullRequestByNumber(ctx, tx, pr.Repo, pr.Number)
 				must(t, err)
 				if got == nil || got.ForwardRead != nil || got.MergeForward != nil {
 					t.Fatalf("after %s the pull request = %+v, want the open row with neither read nor ask", tc.name, got)
@@ -794,16 +680,15 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		},
 	}
 	phase := PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "legion-208-implementer", HandoffCommit: "aabbcc",
-		HandoffRecord: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", HandoffVersion: 3, Pass: 3, Rounds: 2, Verdict: "pass",
-		// The counts of two kinds of move and the cap the row told for read back as they were
-		// written: the map keeps a count for each pair it holds, and nothing of either is lost to
-		// the column the other rides in.
-		BackwardMoves: map[string]int{"testing-implementing": 2, "reviewing-implementing": 1}, CapTold: 3, StepTask: "a", StepPlace: 2}
+		HandoffRecord: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", HandoffVersion: 3, Pass: 3, Verdict: "pass",
+		// The counts of two kinds of move read back as they were written: the map keeps a count
+		// for each pair it holds.
+		BackwardMoves: map[string]int{"testing-implementing": 2, "reviewing-implementing": 1}, StepTask: "a", StepPlace: 2}
 	gate := DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "artifact-208", LatestVersion: 7, ApprovedVersion: &approved}
 	slot := Slot{Issue: issue.Key, Index: 0, AdmittedAt: updatedAt}
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		seedAt(t, tx, issue, issue.Phase)
 		must(t, records.PutPhase(ctx, tx, phase))
 		must(t, records.PutPullRequest(ctx, tx, pr))
 		must(t, records.PutGate(ctx, tx, gate))
@@ -813,7 +698,7 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 	// close_wait is jsonb, read back with its keys reordered, so `written` takes it off the record
 	// the struct comparisons check: take it off the fixture too, and compare the wait decoded.
 	issue.CloseWait = nil
-	// Every read of the issue gives it back with the running step of its phase, which PutIssue
+	// Every read of the issue gives it back with the running step of its phase, which PutStanding
 	// writes nothing of (fixtureRunning).
 	want := issue
 	want.Running = fixtureRunning
@@ -826,7 +711,7 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		if !gotWait.Entered.Equal(wait.Entered) || len(gotWait.Withdrawn) != len(wait.Withdrawn) ||
 			gotWait.Withdrawn[0].ID != wait.Withdrawn[0].ID || gotWait.Withdrawn[0].Text != wait.Withdrawn[0].Text ||
 			gotWait.Withdrawn[0].Reason != wait.Withdrawn[0].Reason || !gotWait.Withdrawn[0].At.Equal(wait.Withdrawn[0].At) {
-			t.Fatalf("the stored wait = %+v, want %+v: close_wait reads back the object PutIssue wrote", gotWait, wait)
+			t.Fatalf("the stored wait = %+v, want %+v: close_wait reads back the object PutStanding wrote", gotWait, wait)
 		}
 		if !reflect.DeepEqual(written(t, gotIssue), &want) {
 			t.Fatalf("issue = %#v, want %#v", gotIssue, want)
@@ -841,7 +726,7 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		if !reflect.DeepEqual(phases, []PhaseRow{phase}) {
 			t.Fatalf("phases = %#v, want %#v", phases, []PhaseRow{phase})
 		}
-		gotPR, err := records.PullRequest(ctx, tx, issue.Key)
+		gotPR, err := records.PullRequestOnBranch(ctx, tx, issue.Key, claim.IssueBranch(issue.Key))
 		must(t, err)
 		if !samePullRequest(*gotPR, pr) {
 			t.Fatalf("pull request = %#v, want %#v", gotPR, pr)
@@ -896,7 +781,7 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		}
 	})
 
-	// PutIssue names none of the merge_* columns, so a merge snapshot written onto the row by hand
+	// PutStanding names none of the merge_* columns, so a merge snapshot written onto the row by hand
 	// survives a whole new record of the issue and reads back through scanIssue. Write the six
 	// columns by raw SQL, each of the four text ones apart, and read the snapshot back: a swap of
 	// two of them (merge_head, merge_sha, merge_base, merge_repo) in issueColumns or scanIssue
@@ -928,10 +813,10 @@ func TestARowFromBeforeRepeatsReadsAsMovesNotPushed(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
 	issue := issueFixture("LEGION-208")
-	pr := PullRequest{Issue: issue.Key, Repo: "sjawhar/legion", Number: 1243, Branch: "legion/LEGION-208", HeadSHA: "b1", State: PullRequestOpen,
+	pr := PullRequest{Issue: issue.Key, Repo: issue.GitHubRepo, Number: 1243, Branch: "legion/LEGION-208", HeadSHA: "b1", State: PullRequestOpen,
 		Failing: []string{}, Cancelled: []string{}, Run: &HeadRun{Anchor: Judgement{HeadSHA: "a0"}, Steps: []RunStep{{Head: "b1"}}}}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		seedAt(t, tx, issue, issue.Phase)
 		must(t, records.PutPullRequest(ctx, tx, pr))
 		_, err := tx.Exec(ctx, `update pull_requests set head_moves = '[{"before":"9f","sha":"a0"},{"before":"a0","sha":"b1"}]'::jsonb,
 			head_run = '{"anchor":{"headSha":"a0","failing":[],"cancelled":[],"checkRuns":null,"required":null,"workflows":null,"moves":[{"before":"9f","sha":"a0"}]},"pushes":[],"steps":[{"head":"b1"}]}'::jsonb
@@ -939,7 +824,7 @@ func TestARowFromBeforeRepeatsReadsAsMovesNotPushed(t *testing.T) {
 		must(t, err)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		got, err := records.PullRequest(ctx, tx, issue.Key)
+		got, err := records.PullRequestOnBranch(ctx, tx, issue.Key, claim.IssueBranch(issue.Key))
 		must(t, err)
 		if want := []Move{{Before: "9f", SHA: "a0"}, {Before: "a0", SHA: "b1"}}; !reflect.DeepEqual(got.Moves, want) {
 			t.Fatalf("moves = %#v, want %#v", got.Moves, want)
@@ -961,7 +846,7 @@ func TestAPullRequestKeepsASkippedRunAndItsWordThroughTheStore(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
 	issue := issueFixture("LEGION-208")
-	pr := PullRequest{Issue: issue.Key, Repo: "sjawhar/legion", Number: 1243, Branch: "legion/LEGION-208", HeadSHA: "b1", CheckedHead: "b1",
+	pr := PullRequest{Issue: issue.Key, Repo: issue.GitHubRepo, Number: 1243, Branch: "legion/LEGION-208", HeadSHA: "b1", CheckedHead: "b1",
 		State: PullRequestOpen, Failing: []string{}, Cancelled: []string{}, Generation: 2, Snapshot: "snapshot-2",
 		Statuses: []CommitStatus{}, Pushes: []ClassifiedPush{}, Moves: []Move{},
 		CheckRuns: []AttemptRun{
@@ -975,11 +860,11 @@ func TestAPullRequestKeepsASkippedRunAndItsWordThroughTheStore(t *testing.T) {
 					{Name: "lint", ID: 110, GitHubConclusion: "success"},
 				}}}}}}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		seedAt(t, tx, issue, issue.Phase)
 		must(t, records.PutPullRequest(ctx, tx, pr))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		got, err := records.PullRequest(ctx, tx, issue.Key)
+		got, err := records.PullRequestOnBranch(ctx, tx, issue.Key, claim.IssueBranch(issue.Key))
 		must(t, err)
 		if got == nil || !samePullRequest(*got, pr) {
 			t.Fatalf("pull request = %#v, want %#v: the skipped run and each word read back whole", got, pr)
@@ -994,7 +879,7 @@ func TestAPullRequestKeepsASkippedRunAndItsWordThroughTheStore(t *testing.T) {
 		must(t, err)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		got, err := records.PullRequest(ctx, tx, issue.Key)
+		got, err := records.PullRequestOnBranch(ctx, tx, issue.Key, claim.IssueBranch(issue.Key))
 		must(t, err)
 		want := pr
 		want.CheckRuns = []AttemptRun{{Name: "docs", ID: 117, Head: "b1", Conclusion: RunSucceeded}, {Name: "lint", ID: 110, Head: "b1", Conclusion: RunSucceeded}}
@@ -1008,7 +893,7 @@ func TestAPullRequestKeepsASkippedRunAndItsWordThroughTheStore(t *testing.T) {
 }
 
 // The mark that an issue has stood in a phase of its own is what promotion reads when a tree that
-// ran comes up again on a later pass, long after its run, so it has to survive the write: PutIssue
+// ran comes up again on a later pass, long after its run, so it has to survive the write: PutStanding
 // stores it and Issue, like every read behind issueColumns, gives it back. The store keeps
 // whatever the record says, both ways — the workflow never clears the mark, but a record written
 // without it, as every issue that never ran is, must read back without it.
@@ -1020,7 +905,7 @@ func TestStoreRoundTripsATreeTakenBack(t *testing.T) {
 	taken.Phase, taken.Status, taken.TakenBack = phase.Admitted, "todo", true
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, taken))
+		must(t, recordtest.WriteIssue(ctx, tx, records, taken))
 		got, err := records.Issue(ctx, tx, taken.Key)
 		must(t, err)
 		if !reflect.DeepEqual(written(t, got), &taken) {
@@ -1036,7 +921,7 @@ func TestStoreRoundTripsATreeTakenBack(t *testing.T) {
 	cleared := taken
 	cleared.TakenBack = false
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, cleared))
+		must(t, recordtest.WriteIssue(ctx, tx, records, cleared))
 		got, err := records.Issue(ctx, tx, cleared.Key)
 		must(t, err)
 		if !reflect.DeepEqual(written(t, got), &cleared) {
@@ -1046,7 +931,7 @@ func TestStoreRoundTripsATreeTakenBack(t *testing.T) {
 }
 
 // The tree a root left is what keeps it its own tree on every later pass of the admission sweep
-// and every release of children (workflow's RanAsRoot), so PutIssue stores it and every read
+// and every release of children (workflow's RanAsRoot), so PutStanding stores it and every read
 // behind issueColumns gives it back.
 func TestStoreRoundTripsTheTreeARootLeft(t *testing.T) {
 	ctx := context.Background()
@@ -1056,7 +941,7 @@ func TestStoreRoundTripsTheTreeARootLeft(t *testing.T) {
 	left.Phase, left.Status, left.HandedOverFrom = phase.Admitted, "todo", "LEGION-200"
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, left))
+		must(t, recordtest.WriteIssue(ctx, tx, records, left))
 		got, err := records.Issue(ctx, tx, left.Key)
 		must(t, err)
 		if !reflect.DeepEqual(written(t, got), &left) {
@@ -1093,7 +978,7 @@ func TestGateRoundTripsTheReviewsItRecords(t *testing.T) {
 	stray := DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "artifact-209", LatestVersion: 5, ApprovedMark: EventMark{Seq: 15}, ToldChangesReason: "no version", ToldChangesMark: EventMark{Seq: 16}}
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		read := func() *DesignGate {
 			t.Helper()
 			got, err := records.GatesOf(ctx, tx, issue.Key)
@@ -1139,28 +1024,30 @@ func TestGateRoundTripsTheReviewsItRecords(t *testing.T) {
 
 // ClaimSession is the session claims records for the token (the workflow reads it for the
 // reviewer's claim to tell the reviewer's own review-App session from another's by the Legion
-// footer each carries). An unknown token answers "" and no error.
+// footer each carries) and the agent whose session it is (claims.session_agent, which a step's
+// entry reads to tell another agent's session from its own). An unknown token answers "", "" and
+// no error.
 func TestClaimSessionAnswersTheSeededSessionOrEmpty(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
 		_, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-			values ($1, $2, $3, $4, $5, 0, $6, '', $7, 0, 0, 0, 0)`,
-			"review-claim", "LEGION", "LEGION-208", "LEGION-208", string(claim.RoleReviewer), "ses-reviewer", string(supervise.StateWorking))
+			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, session_agent)
+			values ($1, $2, $3, $4, $5, 0, $6, '', $7, 0, 0, 0, 0, $8)`,
+			"review-claim", "LEGION", "LEGION-208", "LEGION-208", string(claim.RoleReviewer), "ses-reviewer", string(supervise.StateWorking), "key:b")
 		must(t, err)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		got, err := records.ClaimSession(ctx, tx, "review-claim")
+		got, agent, err := records.ClaimSession(ctx, tx, "review-claim")
 		must(t, err)
-		if got != "ses-reviewer" {
-			t.Fatalf("ClaimSession(review-claim) = %q, want ses-reviewer", got)
+		if got != "ses-reviewer" || agent != "key:b" {
+			t.Fatalf("ClaimSession(review-claim) = %q, %q, want ses-reviewer, key:b", got, agent)
 		}
-		got, err = records.ClaimSession(ctx, tx, "no-such-claim")
+		got, agent, err = records.ClaimSession(ctx, tx, "no-such-claim")
 		must(t, err)
-		if got != "" {
-			t.Fatalf("ClaimSession(no-such-claim) = %q, want \"\"", got)
+		if got != "" || agent != "" {
+			t.Fatalf("ClaimSession(no-such-claim) = %q, %q, want \"\", \"\"", got, agent)
 		}
 	})
 }
@@ -1256,7 +1143,7 @@ func TestStoreRoundTripsLingerStateAndRefusesHeldFromHeld(t *testing.T) {
 	lingering.Hold = &hold
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, lingering))
+		seedAt(t, tx, lingering, phase.Held)
 		got, err := records.Issue(ctx, tx, lingering.Key)
 		must(t, err)
 		if got == nil || got.LingerUntil == nil || !got.LingerUntil.Equal(until) || got.Hold == nil || *got.Hold != hold {
@@ -1270,7 +1157,7 @@ func TestStoreRoundTripsLingerStateAndRefusesHeldFromHeld(t *testing.T) {
 	want := cleared
 	want.Running = fixtureRunning
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, cleared))
+		seedAt(t, tx, cleared, cleared.Phase)
 		got, err := records.Issue(ctx, tx, cleared.Key)
 		must(t, err)
 		if !reflect.DeepEqual(written(t, got), &want) {
@@ -1281,10 +1168,10 @@ func TestStoreRoundTripsLingerStateAndRefusesHeldFromHeld(t *testing.T) {
 	invalid := issueFixture("LEGION-211")
 	invalid.Hold = &Hold{From: phase.Held}
 	err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutIssue(ctx, tx, invalid)
+		return records.PutStanding(ctx, tx, invalid, PhaseCopy{Phase: phase.Held, Hold: invalid.Hold})
 	})
 	if err == nil {
-		t.Fatal("PutIssue accepted held_from=held")
+		t.Fatal("PutStanding accepted held_from=held")
 	}
 }
 
@@ -1298,7 +1185,7 @@ func TestAWriteThatEndsAHoldEndsItsReasonWhateverWritesIt(t *testing.T) {
 	issue := issueFixture("LEGION-212")
 	issue.Phase, issue.Hold = phase.Held, &Hold{From: phase.Implementing, Reason: HoldEscalated}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		seedAt(t, tx, issue, issue.Phase)
 		for _, write := range []string{
 			"update issues set phase = 'implementing', held_from = null where key = $1",
 			"update issues set phase = 'held', held_from = 'implementing' where key = $1",
@@ -1315,10 +1202,12 @@ func TestAWriteThatEndsAHoldEndsItsReasonWhateverWritesIt(t *testing.T) {
 	})
 }
 
-// samePullRequest compares every field pullRequestColumns selects, and what the pull request
-// remembers of its settled heads, its own and its head run's, which pull_request_settled_heads
-// holds, and nothing else: a field the store writes and reads that this passes over is a field
-// TestStoreRoundTripsEveryRecord cannot fail for, however the store treats it. The fields of
+// samePullRequest compares every field pullRequestColumns selects but draft, draft_at and
+// draft_changed_at, and what the pull request remembers of its settled heads, its own and its head
+// run's, which pull_request_settled_heads holds, and nothing else: a field the store writes and
+// reads that this passes over is a field TestStoreRoundTripsEveryRecord cannot fail for, however
+// the store treats it. The three draft columns are written by SetPullRequestDraft alone, never by
+// PutPullRequest, and TestPullRequestDraftObservationsAreFencedAndSurviveOtherWrites round-trips them. The fields of
 // record.PullRequest that no column of that list holds - the attempt counts, the required sets
 // and the head's own counted mark, which PutPullRequest writes its own literals for - are left out
 // for that same reason: the store round-trips none of them.
@@ -1377,10 +1266,10 @@ func TestStoreRoundTripsProductionChecksAndListsTheOpenOnesByTree(t *testing.T) 
 		LastWakeKind: "check wake", LastWakeDetail: "the tester's own wake", LastWakeAt: &lastWoke,
 		WakeAt: &wakeAt, Last: true, FailedLooks: 1,
 		LookID: "LOOKIDOFLOOKTWOOFTHECHECK", LookIDLook: 2, LookIDOpenedAt: opened, OpenedGeneration: 5,
-		// relook_seq and generation are read into their own fields and compared by
-		// sameProductionCheck, so each must stand apart from the other and from zero: a swap of the
-		// two, here or in scanProductionCheck, reads this check back wrong.
-		RelookSeq: 9, Generation: 7,
+		// relook_seq, result_floor and generation are read into their own fields and compared by
+		// sameProductionCheck, so each must stand apart from the others and from zero: a swap of
+		// any two, here or in scanProductionCheck, reads this check back wrong.
+		RelookSeq: 9, ResultFloor: 13, Generation: 7,
 	}
 	// done still owes the close-wait-no-result judgement of two closes, each with its own time,
 	// outcome, generation, merge commit and entry into verifying, and neither at the close the check
@@ -1398,7 +1287,7 @@ func TestStoreRoundTripsProductionChecksAndListsTheOpenOnesByTree(t *testing.T) 
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range []Issue{root, child, other} {
-			must(t, records.PutIssue(ctx, tx, issue))
+			seedAt(t, tx, issue, issue.Phase)
 		}
 		must(t, records.PutProductionCheck(ctx, tx, ProductionCheck{Issue: root.Key, Project: "LEGION", Tree: root.Key, Repo: "sjawhar/legion", Number: 1300, Role: claim.RoleImplementer, OpenedAt: opened, BoundAt: opened,
 			LookID: "LOOKIDOFTHEFIRSTWRITE", LookIDLook: 1, LookIDOpenedAt: opened.Add(-time.Hour), OpenedGeneration: 4}))
@@ -1438,39 +1327,41 @@ func TestStoreRoundTripsProductionChecksAndListsTheOpenOnesByTree(t *testing.T) 
 			t.Fatalf("open production checks of %s = %+v, want none: its one check is closed", other.Key, ofOther)
 		}
 	})
+	// A floor only rises: a write of a copy that holds a lower floor, as one read before a report
+	// would, keeps the stored floor, and every other field it writes stands. fresh, which no
+	// closing report reached, reads 0, the unknown floor of a row an older release wrote.
+	stale := woken
+	stale.ResultFloor, stale.FailedLooks = 4, 2
+	raised := fresh
+	raised.ResultFloor = 21
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.PutProductionCheck(ctx, tx, stale))
+		must(t, records.PutProductionCheck(ctx, tx, raised))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		kept := stale
+		kept.ResultFloor = woken.ResultFloor
+		for _, want := range []ProductionCheck{kept, raised} {
+			got, err := records.ProductionCheckAt(ctx, tx, want.Issue, want.OpenedAt)
+			must(t, err)
+			if !sameProductionCheck(got, want) {
+				t.Fatalf("production check of %s after a write of floor %d = %+v, want %+v", want.Issue, want.ResultFloor, got, want)
+			}
+		}
+	})
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		negative := fresh
+		negative.ResultFloor = -1
+		return records.PutProductionCheck(ctx, tx, negative)
+	}); err == nil || !strings.Contains(err.Error(), "result floor -1 is negative") {
+		t.Fatalf("PutProductionCheck with a negative result floor = %v, want it refused before the write", err)
+	}
 	refused := done
 	refused.Outcome = "shrug"
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return records.PutProductionCheck(ctx, tx, refused) }); err == nil || !strings.Contains(err.Error(), "check constraint") {
 		t.Fatalf("PutProductionCheck with outcome %q = %v, want the check constraint to refuse it", refused.Outcome, err)
 	}
 }
-
-func sameProductionCheck(got *ProductionCheck, want ProductionCheck) bool {
-	return got != nil && got.Issue == want.Issue && got.Project == want.Project && got.Tree == want.Tree && got.Repo == want.Repo &&
-		got.Number == want.Number && got.MergeSHA == want.MergeSHA && got.OpenedAt.Equal(want.OpenedAt) && got.BoundAt.Equal(want.BoundAt) &&
-		got.Role == want.Role && got.Looks == want.Looks && got.LookOpen == want.LookOpen && sameInstant(got.LookWakeAt, want.LookWakeAt) &&
-		got.LastWakeKind == want.LastWakeKind && got.LastWakeDetail == want.LastWakeDetail && sameInstant(got.LastWakeAt, want.LastWakeAt) &&
-		sameInstant(got.WakeAt, want.WakeAt) && got.Last == want.Last &&
-		sameInstant(got.ClosedAt, want.ClosedAt) && got.Outcome == want.Outcome && got.FailedLooks == want.FailedLooks &&
-		got.LookID == want.LookID && got.LookIDLook == want.LookIDLook && got.LookIDOpenedAt.Equal(want.LookIDOpenedAt) &&
-		got.OpenedGeneration == want.OpenedGeneration && got.RelookSeq == want.RelookSeq && got.Generation == want.Generation && got.Task == want.Task &&
-		slices.EqualFunc(got.OwedCloses, want.OwedCloses, func(got, want OwedClose) bool {
-			return got.ClosedAt.Equal(want.ClosedAt) && got.Outcome == want.Outcome && got.Generation == want.Generation &&
-				got.MergeSHA == want.MergeSHA && got.Entered.Equal(want.Entered)
-		})
-}
-
-// sameInstant is whether two optional times are both absent or name the same instant.
-func sameInstant(got, want *time.Time) bool {
-	if got == nil || want == nil {
-		return got == nil && want == nil
-	}
-	return got.Equal(*want)
-}
-
-// forgetNothing is the forget a clear of a generation is required to be handed (KeptForget),
-// for a test whose issues keep no decision and queue no request: it has nothing to delete.
-var forgetNothing KeptForget = func(context.Context, pgx.Tx, string, KeptDecisions, []QueuedChanges) error { return nil }
 
 // Each step a role runs has a row of its own: the phases row is keyed by the issue, the role and
 // the step, so a later step of the role, or the implementer's retro at place 0, leaves the earlier
@@ -1483,15 +1374,15 @@ func TestTwoStepsOfOneRoleKeepTwoRows(t *testing.T) {
 	records := NewStore()
 	issue := issueFixture("LEGION-292")
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		seedAt(t, tx, issue, issue.Phase)
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "a", StepTask: "t", StepPlace: 0,
-			HandoffCommit: "retro-head", Entry: 3}))
+			HandoffCommit: "retro-head"}))
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "a", StepTask: "t", StepPlace: 1,
-			HandoffRecord: "implement-record-1", HandoffVersion: 1, Entry: 1}))
+			HandoffRecord: "implement-record-1", HandoffVersion: 1}))
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleReviewer, Claim: "r", StepTask: "t", StepPlace: 2,
-			HandoffRecord: "review-record", HandoffVersion: 1, Entry: 2}))
+			HandoffRecord: "review-record", HandoffVersion: 1}))
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "a", StepTask: "t", StepPlace: 1,
-			HandoffRecord: "implement-record-1", HandoffVersion: 1, Entry: 1, Verdict: "pass"}))
+			HandoffRecord: "implement-record-1", HandoffVersion: 1, Verdict: "pass"}))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		rows, err := records.Phases(ctx, tx, issue.Key)
@@ -1515,11 +1406,40 @@ func TestTwoStepsOfOneRoleKeepTwoRows(t *testing.T) {
 	})
 }
 
+// raiseFoldEntries raises the entries the fold tests' rows of issue's task stand on: the
+// implementer's on its runs, the start of its step 1 raising 1 and its retro's 3, as the move into
+// the retro raises it above the step before; and the reviewer's on its rows, level on 2, as a
+// release before this one raised a phase worker's entry on its row (PhaseRowsEntry), which no write
+// of this release makes (PutPhase).
+func raiseFoldEntries(t *testing.T, tx pgx.Tx, issue Issue, task string) {
+	t.Helper()
+	for _, raised := range []struct {
+		place StepPlace
+		entry int64
+	}{{stepOf(task, 1), 1}, {StepPlace{Task: task, Kind: PlaceRetro}, 3}} {
+		startEntryRun(t, tx, issue, raised.place, "implementer", raised.entry, planGivenAt.Add(time.Duration(raised.entry)*time.Minute))
+	}
+	_, err := tx.Exec(context.Background(), `update phases set entry = 2 where issue = $1 and role = $2`, issue.Key, string(claim.RoleReviewer))
+	must(t, err)
+}
+
+// foldedEntry is the entry row's role stands on, the number its next raise rises above: the
+// highest of the row's own, which a release before this one raised there, and the highest the
+// role's runs among runs raised (RoleEntryRun).
+func foldedEntry(row PhaseRow, runs []Run) int64 {
+	run, _ := RoleEntryRun(runs, row.Issue, row.Role)
+	return max(run.Entry.Entry, row.Entry)
+}
+
 // A new generation clears the step each row ran, so the rows of one role's steps would share one
-// key: the clear folds them first, keeping the row PhaseRowOf picks, the highest entry and of two
-// on one entry the later step, which holds the number the role's next entry rises above, and then
-// clears its step and its report. The other rows are the last generation's steps, whose reports go
-// with the generation. A tree's new generation folds the rows of each of its issues the same way.
+// key: the clear folds them first, keeping the role's row now (RoleRowNowRun, rowNowOrder), the row of
+// the step whose run raised the role's highest entry, the number the role's next entry rises
+// above, and where the role's runs raised none above the entry a release before this one raised on
+// its rows, the row of that entry, of two on one entry the later step; and then clears its step
+// and its report. The implementer's runs raised its entries here, its retro's above its step's,
+// and the reviewer's two rows stand level on the entry a release before raised on each
+// (raiseFoldEntries). The other rows are the last generation's steps, whose reports go with the
+// generation. A tree's new generation folds the rows of each of its issues the same way.
 func TestANewGenerationFoldsTheRowsOfARole(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1543,19 +1463,23 @@ func TestANewGenerationFoldsTheRowsOfARole(t *testing.T) {
 			records := NewStore()
 			issue := issueFixture(tc.key)
 			inTx(t, st, func(tx pgx.Tx) {
-				must(t, records.PutIssue(ctx, tx, issue))
+				putLine(t, tx, issue, "t", claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester, claim.RoleReviewer)
+				seeded := seedAt(t, tx, issue, issue.Phase)
 				for _, row := range []PhaseRow{
-					{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "a", StepTask: "t", StepPlace: 1, HandoffRecord: "implement-1", Entry: 1},
-					{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "a", StepTask: "t", StepPlace: 0, HandoffCommit: "retro", Entry: 3},
-					{Issue: issue.Key, Role: claim.RoleReviewer, Claim: "r-2", StepTask: "t", StepPlace: 2, HandoffRecord: "review", Entry: 2},
-					{Issue: issue.Key, Role: claim.RoleReviewer, Claim: "r-4", StepTask: "t", StepPlace: 4, HandoffRecord: "review", Entry: 2},
+					{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "a-1", StepTask: "t", StepPlace: 1, HandoffRecord: "implement-1"},
+					{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "a", StepTask: "t", StepPlace: 0, HandoffCommit: "retro"},
+					{Issue: issue.Key, Role: claim.RoleReviewer, Claim: "r-2", StepTask: "t", StepPlace: 2, HandoffRecord: "review"},
+					{Issue: issue.Key, Role: claim.RoleReviewer, Claim: "r-4", StepTask: "t", StepPlace: 4, HandoffRecord: "review"},
 				} {
 					must(t, records.PutPhase(ctx, tx, row))
 				}
+				raiseFoldEntries(t, tx, seeded, "t")
 				must(t, tc.clear(tx, issue))
 			})
 			inTx(t, st, func(tx pgx.Tx) {
 				rows, err := records.Phases(ctx, tx, issue.Key)
+				must(t, err)
+				runs, err := records.EntryRuns(ctx, tx, []string{issue.Key})
 				must(t, err)
 				type kept struct {
 					claim claim.Token
@@ -1566,7 +1490,7 @@ func TestANewGenerationFoldsTheRowsOfARole(t *testing.T) {
 					if row.StepTask != "" || row.StepPlace != 0 || row.Completed() {
 						t.Fatalf("the %s row after the clear = %#v, want no step and no report", row.Role, row)
 					}
-					got[row.Role] = append(got[row.Role], kept{row.Claim, row.Entry})
+					got[row.Role] = append(got[row.Role], kept{row.Claim, foldedEntry(row, runs)})
 				}
 				want := map[claim.Role][]kept{claim.RoleImplementer: {{"a", 3}}, claim.RoleReviewer: {{"r-4", 2}}}
 				if !reflect.DeepEqual(got, want) {
@@ -1577,44 +1501,52 @@ func TestANewGenerationFoldsTheRowsOfARole(t *testing.T) {
 	}
 }
 
-// A pass over many issues reads each role's row as PhaseRowOf reads it from one issue's rows, the
-// row with the highest entry, whichever row the statement reads last: here the implementer's row
-// of step 1, raised above its retro's row by a move back out of the retro, and the claim of the
-// role's worker is that row's (WorkerClaimOf).
-func TestPhaseEntriesReadARolesRowNow(t *testing.T) {
+// A pass over many issues reads each role's entry as a reader of one issue reads it
+// (RoleEntryRun): the run whose start raised the role's highest entry, of the runs of every place
+// of the issues (EntryRuns, one statement for many issues), whichever place's run the statement
+// reads last and whichever run started first. Here it is the implementer's run of step 1, raised
+// above its retro's run by a move back out of the retro, of two issues whose two runs started in
+// each order.
+func TestEntryRunsReadARolesEntryNow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
-	issue := issueFixture("LEGION-295")
 	const first, retro claim.Token = "legion-legion-legion-295-implementer", "legion-legion-legion-295-reviewer"
-	for _, order := range [][]int{{1, 0}, {0, 1}} {
-		inTx(t, st, func(tx pgx.Tx) {
-			must(t, records.PutIssue(ctx, tx, issue))
-			for _, place := range order {
-				row := PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: first, StepTask: "t", StepPlace: 1, Entry: 4}
+	orders := []struct {
+		key   string
+		order []int
+	}{{"LEGION-295", []int{1, 0}}, {"LEGION-305", []int{0, 1}}}
+	inTx(t, st, func(tx pgx.Tx) {
+		keys := make([]string, 0, len(orders))
+		for _, tc := range orders {
+			issue := issueFixture(tc.key)
+			putLine(t, tx, issue, "t", claim.RoleImplementer, claim.RoleReviewer)
+			seeded := seedAt(t, tx, issue, issue.Phase)
+			for i, place := range tc.order {
+				at, token, entry := stepOf("t", 1), first, int64(4)
 				if place == 0 {
-					row = PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: retro, StepTask: "t", StepPlace: 0, Entry: 3}
+					at, token, entry = StepPlace{Task: "t", Kind: PlaceRetro}, retro, 3
 				}
-				must(t, records.PutPhase(ctx, tx, row))
+				startEntryRun(t, tx, seeded, at, token, entry, planGivenAt.Add(time.Duration(i)*time.Minute))
 			}
-			entries, err := records.PhaseEntries(ctx, tx, []string{issue.Key})
-			must(t, err)
-			if got := entries[PhaseRole{Issue: issue.Key, Role: claim.RoleImplementer}]; got.Entry != 4 || got.Claim != first {
-				t.Fatalf("written in place order %v, PhaseEntries(implementer) = %+v, want step 1's row at entry 4", order, got)
+			keys = append(keys, tc.key)
+		}
+		runs, err := records.EntryRuns(ctx, tx, keys)
+		must(t, err)
+		for _, tc := range orders {
+			got, ran := RoleEntryRun(runs, tc.key, claim.RoleImplementer)
+			if !ran || got.Entry.Entry != 4 || got.Ref.Kind() != PlaceStep || got.Ref.Position() != 1 || got.Claim != first {
+				t.Fatalf("started in place order %v, RoleEntryRun(%s's implementer) = the run %+v at entry %d under %s (%t), want step 1's run at entry 4",
+					tc.order, tc.key, got.Ref, got.Entry.Entry, got.Claim, ran)
 			}
-			if got, err := WorkerClaimOf("legion", issue.Key, claim.RoleImplementer, entries); err != nil || got != first {
-				t.Fatalf("written in place order %v, WorkerClaimOf(implementer) = %q, %v, want %q", order, got, err, first)
-			}
-			_, err = tx.Exec(ctx, "delete from phases where issue = $1", issue.Key)
-			must(t, err)
-		})
-	}
+		}
+	})
 }
 
-// The reviewer's row keeps the commit its newest recorded review read (PhaseRow.ReviewedHead),
-// which the task of a later review round names. A row the release before wrote names no such
-// column and reads back with none. A new generation clears it with the rest of the generation's
+// A row keeps the current agent's reviewed head and every agent's per-place review history.
+// Both round-trip through PutPhase and Phases. A row the release before wrote names no history
+// column and reads an empty map. A new generation clears both with the generation's other
 // facts, for one issue (ClearGeneration: the rerun of a child, an adoption) and for a whole tree
 // (ClearTreeGeneration: the re-admission of a root), so the first review of a new generation is
 // told no commit. The issue keeps no decision, so the forget each clear is required to be handed
@@ -1622,13 +1554,20 @@ func TestPhaseEntriesReadARolesRowNow(t *testing.T) {
 func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 	ctx := context.Background()
 	const reviewed = "aaa111"
+	history := map[claim.Token]ReviewRead{
+		"legion-legion-legion-288-reviewer":   {Head: reviewed, Entry: 2},
+		"legion-legion-legion-288-reviewer-2": {Head: "bbb222", Entry: 5},
+	}
 	reviewerOf := func(t *testing.T, st *store.Store, issue string) PhaseRow {
 		t.Helper()
 		var row PhaseRow
 		inTx(t, st, func(tx pgx.Tx) {
 			rows, err := NewStore().Phases(ctx, tx, issue)
 			must(t, err)
-			row = PhaseRowOf(rows, claim.RoleReviewer)
+			var found RowFound
+			if row, found = StepRowOf(rows, claim.RoleReviewer, "", 0); found == NoRowOfTheStep {
+				row = PhaseRow{}
+			}
 		})
 		if row.Role != claim.RoleReviewer {
 			t.Fatalf("%s holds no reviewer's row, want the one the test wrote", issue)
@@ -1638,9 +1577,9 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 	writeReviewer := func(t *testing.T, st *store.Store, issue Issue) {
 		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) {
-			must(t, NewStore().PutIssue(ctx, tx, issue))
+			seedAt(t, tx, issue, issue.Phase)
 			must(t, NewStore().PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleReviewer, Claim: "reviewer",
-				Decision: &ReviewDecision{State: "changes_requested", Head: reviewed}, ReviewedHead: reviewed}))
+				Decision: &ReviewDecision{State: "changes_requested", Head: reviewed}, ReviewedHead: reviewed, Reviews: history}))
 		})
 	}
 
@@ -1651,16 +1590,28 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 		if got := reviewerOf(t, st, issue.Key).ReviewedHead; got != reviewed {
 			t.Fatalf("the reviewer's row reads the reviewed commit %q, want %q as it was written", got, reviewed)
 		}
+		if got := reviewerOf(t, st, issue.Key).Reviews; !reflect.DeepEqual(got, history) {
+			t.Fatalf("the row reads review history %v, want %v as written", got, history)
+		}
+		replacement := map[claim.Token]ReviewRead{"legion-legion-legion-288-reviewer": {Head: "ccc333", Entry: 9}}
+		row := reviewerOf(t, st, issue.Key)
+		row.Reviews = replacement
+		inTx(t, st, func(tx pgx.Tx) {
+			must(t, NewStore().PutPhase(ctx, tx, row))
+		})
+		if got := reviewerOf(t, st, issue.Key).Reviews; !reflect.DeepEqual(got, replacement) {
+			t.Fatalf("the updated row reads review history %v, want %v", got, replacement)
+		}
 	})
 
 	t.Run("a row the release before wrote reads none", func(t *testing.T) {
 		st := migratedStore(t)
 		issue := issueFixture("LEGION-289")
 		inTx(t, st, func(tx pgx.Tx) {
-			must(t, NewStore().PutIssue(ctx, tx, issue))
+			seedAt(t, tx, issue, issue.Phase)
 			// The release before names each column it writes, and reviewed_head is none of them.
-			_, err := tx.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, decision)
-				values ($1, 'reviewer', 'reviewer', '', 0, '', '{"state": "approved", "head": "bbb222"}')`, issue.Key)
+			_, err := tx.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, verdict, decision)
+				values ($1, 'reviewer', 'reviewer', '', '', '{"state": "approved", "head": "bbb222"}')`, issue.Key)
 			must(t, err)
 		})
 		row := reviewerOf(t, st, issue.Key)
@@ -1669,6 +1620,9 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 		}
 		if row.ReviewedHead != "" {
 			t.Fatalf("the reviewer's row the release before wrote reads the reviewed commit %q, want none", row.ReviewedHead)
+		}
+		if row.Reviews != nil {
+			t.Fatalf("the earlier release's row reads review history %v, want nil", row.Reviews)
 		}
 	})
 
@@ -1685,6 +1639,9 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 			_, err := NewStore().ClearTreeGeneration(ctx, tx, issue.Tree, issue.Generation, forgetNothing)
 			return err
 		}},
+		{name: "a next change clears it", key: "LEGION-292", clear: func(tx pgx.Tx, issue Issue) error {
+			return NewStore().ClearChangeGeneration(ctx, tx, issue.Key, issue.Generation)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
@@ -1693,9 +1650,15 @@ func TestAPhaseRowKeepsTheReviewedCommitUntilANewGeneration(t *testing.T) {
 			if got := reviewerOf(t, st, issue.Key).ReviewedHead; got != reviewed {
 				t.Fatalf("before the clear the reviewer's row reads the reviewed commit %q, want %q: the clear would prove nothing", got, reviewed)
 			}
+			if got := reviewerOf(t, st, issue.Key).Reviews; !reflect.DeepEqual(got, history) {
+				t.Fatalf("before the clear the review history is %v, want %v", got, history)
+			}
 			inTx(t, st, func(tx pgx.Tx) { must(t, tc.clear(tx, issue)) })
 			if got := reviewerOf(t, st, issue.Key).ReviewedHead; got != "" {
 				t.Fatalf("after the clear the reviewer's row reads the reviewed commit %q, want none: it was the generation's that ended", got)
+			}
+			if got := reviewerOf(t, st, issue.Key).Reviews; got != nil {
+				t.Fatalf("after the clear the review history is %v, want nil", got)
 			}
 		})
 	}
@@ -1719,29 +1682,6 @@ func TestMarkProcessedIsIdempotent(t *testing.T) {
 			t.Fatal("second event was fresh, want deduplicated")
 		}
 	})
-}
-
-// outboxKeys names rows for comparison: `kind:issue`, with a supervise row's op or a status
-// write's status after it.
-func outboxKeys(rows []OutboxRow) []string {
-	keys := []string{}
-	for _, row := range rows {
-		key := string(row.Kind) + ":" + row.Issue
-		var payload struct {
-			Op     string `json:"op"`
-			Status string `json:"status"`
-		}
-		if json.Unmarshal(row.Payload, &payload) == nil {
-			switch row.Kind {
-			case OutboxKindSupervise:
-				key += ":" + payload.Op
-			case OutboxKindDispatchStatus:
-				key += ":" + payload.Status
-			}
-		}
-		keys = append(keys, key)
-	}
-	return keys
 }
 
 // claimEachDue is what a lane does with project's outbox at now: lists the rows it may run and
@@ -3161,7 +3101,7 @@ func TestRecordMigrationAppliesOverAPopulatedStageTwoDatabase(t *testing.T) {
 	if applied != len(all)-3 {
 		t.Fatalf("migrations applied = %d, want every one after the Stage 2 three (%d)", applied, len(all)-3)
 	}
-	claims, err := st.EveryClaimOfProject(ctx, stageTwo.Project)
+	claims, err := testpg.ClaimSnapshot(ctx, st, stageTwo.Project)
 	must(t, err)
 	if len(claims) != 1 || claims[0].Token != stageTwo.Token {
 		t.Fatalf("Stage 2 claim after record migration = %#v, want %#v", claims, stageTwo)
@@ -3199,9 +3139,11 @@ func TestReviewOrderMigrationCarriesTheReviewersMarkToThePullRequest(t *testing.
 				reconciled, pushes, head_counted, planned_red, state)
 				values ('LEGION-208', 'sjawhar/legion', 42, 'legion/LEGION-208', 'head', now(), 'webhook', '', '[]', '[]',
 				0, 0, '[]', 0, '', false, '[]', '', false, 'open')`,
-			`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, last_handoff, decision, review_seen)
-				values ('LEGION-208', 'reviewer', 'review-claim', '', 0, '', '',
-				'{"state": "approved", "body": "ship it", "head": "head", "id": 12}', 12)`,
+			// The phases table of that schema holds the review round count (dropped by
+			// 20261217084908), not null with no default, so the row names it.
+			`insert into phases (issue, role, claim, handoff_commit, verdict, last_handoff, decision, review_seen, rounds)
+				values ('LEGION-208', 'reviewer', 'review-claim', '', '', '',
+				'{"state": "approved", "body": "ship it", "head": "head", "id": 12}', 12, 0)`,
 		} {
 			_, err := tx.Exec(ctx, statement)
 			must(t, err)
@@ -3212,7 +3154,7 @@ func TestReviewOrderMigrationCarriesTheReviewersMarkToThePullRequest(t *testing.
 	must(t, err)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
-		pr, err := records.PullRequest(ctx, tx, "LEGION-208")
+		pr, err := records.PullRequestOnBranch(ctx, tx, "LEGION-208", claim.IssueBranch("LEGION-208"))
 		must(t, err)
 		if pr == nil || pr.ReviewSeen.ID != 12 || !pr.ReviewSeen.SubmittedAt.IsZero() {
 			t.Fatalf("pull request after 0019 = %+v, want the reviewer's mark 12 with no submission time", pr)
@@ -3280,12 +3222,12 @@ func TestCheckedHeadMigrationKeepsARecordedVerdictStandingForItsHead(t *testing.
 	_, err = st.Migrate(ctx)
 	must(t, err)
 	inTx(t, st, func(tx pgx.Tx) {
-		pr, err := NewStore().PullRequest(ctx, tx, "LEGION-208")
+		pr, err := NewStore().PullRequestOnBranch(ctx, tx, "LEGION-208", claim.IssueBranch("LEGION-208"))
 		must(t, err)
 		if pr == nil || pr.CheckedHead != "head" || len(pr.CheckRuns) != 1 {
 			t.Fatalf("pull request after 0028 = %+v, want checked head \"head\" with its settlement", pr)
 		}
-		unsettled, err := NewStore().PullRequest(ctx, tx, "LEGION-209")
+		unsettled, err := NewStore().PullRequestOnBranch(ctx, tx, "LEGION-209", claim.IssueBranch("LEGION-209"))
 		must(t, err)
 		if unsettled == nil || unsettled.CheckedHead != "" {
 			t.Fatalf("never-settled pull request after 0028 = %+v, want no checked head", unsettled)
@@ -3420,6 +3362,103 @@ func TestRoleRunsReadsEachRowForTheClaimItStandsFor(t *testing.T) {
 	})
 }
 
+// Two claims hold the implementer's role of an issue holding a slot: the role's own and a keyed
+// agent's, both idle. The read of the slot holders' roles reads a queued start for the claim it
+// stands for (SuperviseRequest.ClaimOf), as RoleRuns reads a row: a start that names the keyed
+// claim is on that claim's way alone, one that names no claim is on the own claim's way alone,
+// and one that names a claim the record holds no row of yet is read on its own, as that claim's
+// issue, role and start, with neither claim beside it on its way. Each claim is read once, two
+// starts that name it on two roles included: a keyed agent's claim takes the role of each step
+// it runs.
+func TestHolderClaimsReadsEachStartForTheClaimItStandsFor(t *testing.T) {
+	ctx := context.Background()
+	records := NewStore()
+	issue := issueFixture("LEGION-208")
+	const (
+		own        = claim.Token("legion-legion-legion-208-implementer")
+		keyed      = claim.Token("legion-legion-legion-208-implementer-2")
+		unrecorded = claim.Token("legion-legion-legion-208-implementer-3")
+	)
+	for _, tc := range []struct {
+		name  string
+		named claim.Token
+		// tester says a second start names the same claim on the tester's role.
+		tester bool
+	}{
+		{name: "a start that names the keyed claim", named: keyed},
+		{name: "a start that names no claim"},
+		{name: "a start that names a claim the record holds no row of", named: unrecorded},
+		{name: "two starts that name the keyed claim on two roles", named: keyed, tester: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := migratedStore(t)
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, recordtest.WriteIssue(ctx, tx, records, issue))
+				must(t, records.PutSlot(ctx, tx, Slot{Issue: issue.Key, AdmittedAt: time.Now()}))
+			})
+			for _, token := range []claim.Token{own, keyed} {
+				must(t, st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+					Role: claim.RoleImplementer, Generation: issue.Generation, State: supervise.StateIdle}))
+			}
+			var queued time.Time
+			inTx(t, st, func(tx pgx.Tx) {
+				starts := []SuperviseRequest{{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
+					Generation: issue.Generation, Phase: phase.Implementing, Claim: tc.named}}
+				if tc.tester {
+					starts = append(starts, SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester,
+						Generation: issue.Generation, Phase: phase.Testing, Claim: tc.named})
+				}
+				for _, start := range starts {
+					row, err := NewOutboxRow(issue.Key, start, time.Now())
+					must(t, err)
+					must(t, records.Enqueue(ctx, tx, row))
+				}
+				must(t, tx.QueryRow(ctx, "select min(created_at) from outbox where kind = $1", string(OutboxKindSupervise)).Scan(&queued))
+			})
+			var read []HolderClaim
+			inTx(t, st, func(tx pgx.Tx) {
+				var err error
+				read, err = records.HolderClaims(ctx, tx, "legion", "LEGION")
+				must(t, err)
+			})
+			// stands is the claim the start stands for: the one it names, else the role's own.
+			stands := tc.named
+			if stands == "" {
+				stands = own
+			}
+			byToken := make(map[claim.Token]HolderClaim, len(read))
+			for _, held := range read {
+				if _, twice := byToken[held.Token]; twice {
+					t.Fatalf("HolderClaims read %q twice: %+v", held.Token, read)
+				}
+				byToken[held.Token] = held
+			}
+			for _, token := range []claim.Token{own, keyed} {
+				held, found := byToken[token]
+				switch {
+				case !found:
+					t.Errorf("HolderClaims read no row of the claim %s", token)
+				case token == stands && !held.StartQueuedAt.Equal(queued):
+					t.Errorf("the claim %s, which the start stands for, reads it queued at %v, want %v", token, held.StartQueuedAt, queued)
+				case token != stands && !held.StartQueuedAt.IsZero():
+					t.Errorf("the claim %s reads a start queued at %v, want none: the start stands for %s", token, held.StartQueuedAt, stands)
+				}
+			}
+			rows := 2
+			if stands == unrecorded {
+				rows = 3
+				if held := byToken[""]; held.Issue != issue.Key || held.Role != claim.RoleImplementer || !held.StartQueuedAt.Equal(queued) {
+					t.Errorf("the start of %s, a claim the record holds no row of, reads %+v, want %s's implementer start queued at %v",
+						stands, held, issue.Key, queued)
+				}
+			}
+			if len(read) != rows {
+				t.Errorf("HolderClaims read %d rows, want %d: %+v", len(read), rows, read)
+			}
+		})
+	}
+}
+
 // RoleClaims reads the claims of the tokens it is given and nothing else: RoleRuns' second
 // statement without its first. The undecodable supervise row of the same issue is the witness
 // that no row is read at all — RoleRuns fails that very role's run on it — and a token no claim
@@ -3511,7 +3550,7 @@ func TestAParkedDecisionKeepsTheNewestPerRefAndIsForgottenOnlyWhereItWasNamed(t 
 	t0 := time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)
 	spec, ask := "dispatch://LEGION-210/spec", "dispatch://LEGION-210/ask/a"
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issueFixture("LEGION-210")))
+		seedAt(t, tx, issueFixture("LEGION-210"), phase.Implementing)
 	})
 	for _, decision := range []ParkedDecision{
 		{Issue: "LEGION-210", Ref: ask, Decision: DecisionAskAnswered, Actor: "user:alice", At: t0},
@@ -3581,7 +3620,7 @@ func TestAReadmittedApprovalIsKeptUntilTheStartThatNamedItIsDelivered(t *testing
 	st := migratedStore(t)
 	records := NewStore()
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issueFixture("LEGION-211")))
+		seedAt(t, tx, issueFixture("LEGION-211"), phase.Implementing)
 		approved, latest, err := records.ReadmittedApproval(ctx, tx, "LEGION-211")
 		must(t, err)
 		if approved != 0 || latest != 0 {
@@ -3633,7 +3672,7 @@ func TestThePullRequestReadsFindTheRowInAnySpelling(t *testing.T) {
 		HeadSHA: "b1c2d3", HeadUpdatedAt: time.Date(2026, 9, 22, 14, 12, 13, 0, time.UTC),
 		Generation: int64(issue.Generation), State: PullRequestOpen}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		seedAt(t, tx, issue, issue.Phase)
 		must(t, records.PutPullRequest(ctx, tx, pr))
 	})
 	for _, name := range []string{"sjawhar/legion", "SJAWHAR/Legion", "sjawhar/LEGION"} {
@@ -3669,16 +3708,6 @@ func TestThePullRequestReadsFindTheRowInAnySpelling(t *testing.T) {
 	})
 }
 
-// rowsText is each row query answers in tx, as text, in the query's order.
-func rowsText(t *testing.T, tx pgx.Tx, query string, args ...any) []string {
-	t.Helper()
-	rows, err := tx.Query(context.Background(), query, args...)
-	must(t, err)
-	all, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	must(t, err)
-	return all
-}
-
 // The merge snapshot is the record of the issue's merge: PutMergeSnapshot writes it (save the
 // missing fields of an incomplete one, which CompleteMergeSnapshot fills), and nothing else of the
 // record moves it. It stands
@@ -3704,7 +3733,7 @@ func TestEveryClearKeepsTheMergeSnapshot(t *testing.T) {
 		return *got
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		seedAt(t, tx, issue, issue.Phase)
 		written, err := records.PutMergeSnapshot(ctx, tx, issue.Key, merge)
 		if err != nil || !written {
 			t.Fatalf("record the merge = %t, %v, want it written", written, err)
@@ -3726,10 +3755,10 @@ func TestEveryClearKeepsTheMergeSnapshot(t *testing.T) {
 			return err
 		}},
 		{"ClearChangeGeneration", func(tx pgx.Tx) error { return records.ClearChangeGeneration(ctx, tx, issue.Key, issue.Generation) }},
-		{"a PutIssue of a whole new record", func(tx pgx.Tx) error {
+		{"a PutStanding of a whole new record", func(tx pgx.Tx) error {
 			fresh := issueFixture(issue.Key)
 			fresh.Parent, fresh.Generation, fresh.Phase, fresh.Status = nil, 9, "admitted", "todo"
-			return records.PutIssue(ctx, tx, fresh)
+			return recordtest.WriteIssue(ctx, tx, records, fresh)
 		}},
 		{"a PutMergeSnapshot of an older merge", func(tx pgx.Tx) error {
 			older := Merge{Number: 40, Head: strings.Repeat("c", 40), SHA: strings.Repeat("d", 40), Base: "main", Repo: issue.Repo,
@@ -3781,7 +3810,7 @@ func TestTheCurrentPullRequestsMergeIsTakenUnderARenamedRepository(t *testing.T)
 	earlier := Merge{Number: 41, Head: strings.Repeat("a", 40), SHA: strings.Repeat("b", 40), Base: "main", Repo: issue.Repo, MergedAt: mergedAt}
 	renamed := Merge{Number: 42, Head: strings.Repeat("c", 40), SHA: strings.Repeat("d", 40), Base: "main", Repo: "acme/renamed-widgets"}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		seedAt(t, tx, issue, issue.Phase)
 		written, err := records.PutMergeSnapshot(ctx, tx, issue.Key, earlier)
 		if err != nil || !written {
 			t.Fatalf("record the earlier merge = %t, %v, want it written", written, err)
@@ -3826,8 +3855,8 @@ func TestFillNextChangeStartHeadGuardsTheStartMerge(t *testing.T) {
 	withoutStart.Parent = nil
 	seed := withStart.NextChangeStart
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, withStart))
-		must(t, records.PutIssue(ctx, tx, withoutStart))
+		seedAt(t, tx, withStart, withStart.Phase)
+		seedAt(t, tx, withoutStart, withoutStart.Phase)
 	})
 	fill := func(name, key string, number int, head string, wantWritten bool) {
 		t.Helper()
@@ -3903,7 +3932,7 @@ func TestPutNextChangeStartReplacesTheStartMergeWhole(t *testing.T) {
 	issue.Parent = nil
 	issue.NextChange = issue.Generation
 	issue.NextChangeStart = Merge{Number: 41, Base: "main"}
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, issue)) })
+	inTx(t, st, func(tx pgx.Tx) { must(t, recordtest.WriteIssue(ctx, tx, records, issue)) })
 	before := readIssue(t, st, records, issue.Key)
 	if before.NextChangeStart != issue.NextChangeStart {
 		t.Fatalf("premise: the recorded start merge = %+v, want %+v", before.NextChangeStart, issue.NextChangeStart)
@@ -3977,7 +4006,7 @@ func TestCompleteMergeSnapshotFillsOnlyTheEmptyFields(t *testing.T) {
 	seed := Merge{Number: 41, SHA: sha, Base: "main", Repo: partial.Repo, MergedAt: mergedAt}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range []Issue{partial, empty, confirmed} {
-			must(t, records.PutIssue(ctx, tx, issue))
+			must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		}
 		written, err := records.PutMergeSnapshot(ctx, tx, partial.Key, seed)
 		if err != nil || !written {
@@ -4115,7 +4144,7 @@ func TestAClearKeepsTheMergeOfARowItDeletes(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
 			issue := issueFixture("ACME-1")
 			issue.Project, issue.Tree, issue.Parent, issue.Phase, issue.Status, issue.Repo = "ACME", "ACME-1", nil, phase.Done, "done", "acme/widgets"
-			must(t, records.PutIssue(ctx, tx, issue))
+			seedAt(t, tx, issue, issue.Phase)
 			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-1", Repo: "acme/widgets", Number: 41, Branch: "legion/ACME-1", Base: "main",
 				HeadSHA: head, HeadUpdatedAt: at, MergeSHA: sha, State: state, MergedAt: rowMergedAt}))
 		})
@@ -4238,9 +4267,9 @@ func TestTheConfirmationIsUsedOnce(t *testing.T) {
 		kept        bool
 	}{
 		{name: "no write between", kept: true},
-		{name: "a PutIssue of its whole record", kept: true, write: func(tx pgx.Tx, issue Issue) error {
+		{name: "a PutStanding of its whole record", kept: true, write: func(tx pgx.Tx, issue Issue) error {
 			issue.Rank = "00099U"
-			return records.PutIssue(ctx, tx, issue)
+			return recordtest.WriteIssue(ctx, tx, records, issue)
 		}},
 		{name: "a PutMergeSnapshot", write: func(tx pgx.Tx, issue Issue) error {
 			_, err := records.PutMergeSnapshot(ctx, tx, issue.Key, merge)
@@ -4271,7 +4300,7 @@ func TestTheConfirmationIsUsedOnce(t *testing.T) {
 			issue := issueFixture(fmt.Sprintf("ACME-%d", i+1))
 			issue.Project, issue.Tree, issue.Parent, issue.Phase, issue.Status = "ACME", issue.Key, nil, phase.Done, "done"
 			inTx(t, st, func(tx pgx.Tx) {
-				must(t, records.PutIssue(ctx, tx, issue))
+				seedAt(t, tx, issue, issue.Phase)
 				if tc.seed != nil {
 					must(t, tc.seed(tx, issue))
 				}
@@ -4301,7 +4330,7 @@ func TestTheConfirmationIsUsedOnce(t *testing.T) {
 }
 
 // changeGenerationSeed records a tree root and its child, each with a merged pull request, an
-// implementer's phases row with its handoff and rounds, an architect's phases row, a spec gate,
+// implementer's phases row with its handoff and pass, an architect's phases row, a spec gate,
 // and a holder's told row, and the root an architect's told row: what a next change of either
 // meets.
 func changeGenerationSeed(t *testing.T, tx pgx.Tx, root, child Issue, at time.Time) {
@@ -4309,13 +4338,13 @@ func changeGenerationSeed(t *testing.T, tx pgx.Tx, root, child Issue, at time.Ti
 	ctx := context.Background()
 	records := NewStore()
 	for i, issue := range []Issue{root, child} {
-		must(t, records.PutIssue(ctx, tx, issue))
+		seedAt(t, tx, issue, issue.Phase)
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 40 + i, Branch: "legion/" + issue.Key,
 			HeadSHA: "head-" + issue.Key, HeadUpdatedAt: at.Add(time.Duration(i) * time.Minute), State: PullRequestMerged}))
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: claim.Token("implementer-" + issue.Key),
-			HandoffCommit: "handoff-" + issue.Key, Pass: 2, Rounds: 3, Verdict: "pass", Summary: "the work"}))
+			HandoffCommit: "handoff-" + issue.Key, Pass: 2, Verdict: "pass", Summary: "the work"}))
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleArchitect, Claim: claim.Token("architect-" + issue.Key),
-			Entry: 4, EntryTask: "Decompose the tree. Issue: " + issue.Key + ".", Rounds: 1}))
+			Entry: 4, EntryTask: "Decompose the tree. Issue: " + issue.Key + "."}))
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "doc-" + issue.Key,
 			LatestVersion: 3, ApprovedVersion: new(3)}))
 		must(t, records.RaiseTold(ctx, tx, issue.Key, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 3}), at))
@@ -4325,7 +4354,7 @@ func changeGenerationSeed(t *testing.T, tx pgx.Tx, root, child Issue, at time.Ti
 
 // A next change of an issue clears the facts of the generation it leaves and keeps the gate:
 // the merged pull request goes, with its clock kept in cleared_pull_requests, and the implementer's
-// handoff and rounds go, while the design gate's rows and what the holders took of the gate stay,
+// handoff goes, while the design gate's rows and what the holders took of the gate stay,
 // so the change asks no person for a new approval and owes nobody news. For a tree root, the tree's
 // architect's phases row and its told row stay whole too: the architect runs on the tree's
 // generation, which a next change leaves. A child's own architect runs on the child's generation,
@@ -4342,7 +4371,7 @@ func TestAChangeGenerationKeepsTheGate(t *testing.T) {
 	parent := root.Key
 	child.Parent = &parent
 	const kept = `select table_name || ' ' || row_text from (
-			select 'phases' as table_name, issue, row(issue, role, claim, handoff_commit, pass, rounds, verdict, summary, entry, entry_task)::text as row_text from phases
+			select 'phases' as table_name, issue, row(issue, role, claim, handoff_commit, pass, verdict, summary, entry, entry_task)::text as row_text from phases
 			union all select 'design_gates', issue, row(issue, step, artifact_id, latest_version, approved_version)::text from design_gates
 			union all select 'design_news_told', issue, row(issue, audience, versions)::text from design_news_told
 			union all select 'pull_requests', issue, row(issue, repo, number, state)::text from pull_requests) facts
@@ -4379,9 +4408,9 @@ func TestAChangeGenerationKeepsTheGate(t *testing.T) {
 					switch {
 					case strings.HasPrefix(row, "pull_requests "):
 					case strings.HasPrefix(row, "phases ") && strings.Contains(row, ",implementer,"):
-						want = append(want, "phases ("+tc.cleared.Key+`,implementer,implementer-`+tc.cleared.Key+`,"",2,0,"","",0,"")`)
+						want = append(want, "phases ("+tc.cleared.Key+`,implementer,implementer-`+tc.cleared.Key+`,"",2,"","",0,"")`)
 					case strings.HasPrefix(row, "phases ") && strings.Contains(row, ",architect,") && !tc.architectKept:
-						want = append(want, "phases ("+tc.cleared.Key+`,architect,architect-`+tc.cleared.Key+`,"",0,0,"","",4,"")`)
+						want = append(want, "phases ("+tc.cleared.Key+`,architect,architect-`+tc.cleared.Key+`,"",0,"","",4,"")`)
 					default:
 						want = append(want, row)
 					}
@@ -4404,8 +4433,10 @@ func TestAChangeGenerationKeepsTheGate(t *testing.T) {
 // A next change clears the step each phases row of the issue ran (ClearChangeGeneration), and a
 // role keeps a row for each step it ran, the implementer one for its retro beside its step's, so
 // the cleared rows of one role would share one key: the clear folds the rows of each role it
-// clears first, keeping the row PhaseRowOf picks, the highest entry and of two on one entry the
-// later step, and then clears its step and its report, as a new generation's clear does
+// clears first, keeping the role's row now (RoleRowNowRun, rowNowOrder), the row of the step whose run
+// raised its highest entry, and where its runs raised none above the entry a release before raised
+// on its rows, the row of that entry, of two on one entry the later step (raiseFoldEntries); and
+// then clears its step and its report, as a new generation's clear does
 // (TestANewGenerationFoldsTheRowsOfARole). A tree root's architect runs on the tree's generation,
 // which the change leaves, so the clear keeps every row of it as it stands, each with its step
 // and its report; a child's own architect runs on the child's generation, and its rows fold as
@@ -4443,27 +4474,36 @@ func TestANextChangeFoldsTheRowsOfEachRoleItClears(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
 			inTx(t, st, func(tx pgx.Tx) {
-				must(t, records.PutIssue(ctx, tx, root))
-				must(t, records.PutIssue(ctx, tx, child))
-				for _, row := range []PhaseRow{
-					{Role: claim.RoleImplementer, Claim: "implementer", StepTask: "t", StepPlace: 1, HandoffRecord: "implement-1", Entry: 1},
-					{Role: claim.RoleImplementer, Claim: "implementer", StepTask: "t", StepPlace: 0, HandoffCommit: "retro", Entry: 3},
-					{Role: claim.RoleReviewer, Claim: "reviewer-2", StepTask: "t", StepPlace: 2, HandoffRecord: "review", Entry: 2},
-					{Role: claim.RoleReviewer, Claim: "reviewer-4", StepTask: "t", StepPlace: 4, HandoffRecord: "review", Entry: 2},
-					{Role: claim.RoleArchitect, Claim: "architect-5", StepTask: "t", StepPlace: 5, HandoffRecord: "owner-step", Entry: 4},
-					{Role: claim.RoleArchitect, Claim: "architect-6", StepTask: "t", StepPlace: 6, HandoffRecord: "owner-step", Entry: 5},
-				} {
-					row.Issue = tc.cleared.Key
-					must(t, records.PutPhase(ctx, tx, row))
+				for _, issue := range []Issue{root, child} {
+					if issue.Key != tc.cleared.Key {
+						seedAt(t, tx, issue, issue.Phase)
+						continue
+					}
+					putLine(t, tx, issue, "t", claim.RoleImplementer, claim.RoleReviewer, claim.RoleTester, claim.RoleReviewer)
+					seeded := seedAt(t, tx, issue, issue.Phase)
+					for _, row := range []PhaseRow{
+						{Role: claim.RoleImplementer, Claim: "implementer-1", StepTask: "t", StepPlace: 1, HandoffRecord: "implement-1"},
+						{Role: claim.RoleImplementer, Claim: "implementer", StepTask: "t", StepPlace: 0, HandoffCommit: "retro"},
+						{Role: claim.RoleReviewer, Claim: "reviewer-2", StepTask: "t", StepPlace: 2, HandoffRecord: "review"},
+						{Role: claim.RoleReviewer, Claim: "reviewer-4", StepTask: "t", StepPlace: 4, HandoffRecord: "review"},
+						{Role: claim.RoleArchitect, Claim: "architect-5", StepTask: "t", StepPlace: 5, HandoffRecord: "owner-step", Entry: 4},
+						{Role: claim.RoleArchitect, Claim: "architect-6", StepTask: "t", StepPlace: 6, HandoffRecord: "owner-step", Entry: 5},
+					} {
+						row.Issue = issue.Key
+						must(t, records.PutPhase(ctx, tx, row))
+					}
+					raiseFoldEntries(t, tx, seeded, "t")
 				}
 				must(t, records.ClearChangeGeneration(ctx, tx, tc.cleared.Key, tc.cleared.Generation))
 			})
 			inTx(t, st, func(tx pgx.Tx) {
 				rows, err := records.Phases(ctx, tx, tc.cleared.Key)
 				must(t, err)
+				runs, err := records.EntryRuns(ctx, tx, []string{tc.cleared.Key})
+				must(t, err)
 				got := map[claim.Role][]kept{}
 				for _, row := range rows {
-					got[row.Role] = append(got[row.Role], kept{row.Claim, row.StepTask, row.StepPlace, row.Entry, row.Completed()})
+					got[row.Role] = append(got[row.Role], kept{row.Claim, row.StepTask, row.StepPlace, foldedEntry(row, runs), row.Completed()})
 				}
 				want := map[claim.Role][]kept{claim.RoleArchitect: tc.architect}
 				for role, rows := range folded {
@@ -4504,7 +4544,7 @@ func TestEveryClearRecordsTheClockTheSameWay(t *testing.T) {
 		for _, key := range []string{"ACME-1", "ACME-2", "ACME-3"} {
 			issue := issueFixture(key)
 			issue.Parent = nil
-			must(t, records.PutIssue(ctx, tx, issue))
+			seedAt(t, tx, issue, issue.Phase)
 		}
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-1", Repo: repo, Number: 42, Branch: "legion/ACME-1",
 			HeadSHA: "head-1", HeadUpdatedAt: clockOfA, State: PullRequestClosed}))
@@ -4586,4 +4626,44 @@ func TestEveryClearRecordsTheClockTheSameWay(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A standing merge read is read beside, rather than in place of, an issue's running steps.
+func TestIssueReadsPendingMergeReadBesideRunningSteps(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture("LEGION-300")
+	other := issueFixture("LEGION-301")
+	inTx(t, st, func(tx pgx.Tx) {
+		seedAt(t, tx, issue, issue.Phase)
+		seedAt(t, tx, other, other.Phase)
+		before, err := records.Issue(ctx, tx, issue.Key)
+		must(t, err)
+		if before.MergeReadWaits || len(before.Running) == 0 {
+			t.Fatalf("before queueing, issue reads wait=%t, running=%+v; want no wait and a running step", before.MergeReadWaits, before.Running)
+		}
+		queued, err := records.QueueMergeRead(ctx, tx, MergeRead{Issue: issue.Key, Generation: issue.Generation,
+			Requester: RequesterPerson, Request: "new work"}, time.Now())
+		if err != nil || !queued {
+			t.Fatalf("queue merge read = %t, %v, want queued", queued, err)
+		}
+		after, err := records.Issue(ctx, tx, issue.Key)
+		must(t, err)
+		if !after.MergeReadWaits || !reflect.DeepEqual(after.Running, before.Running) ||
+			!reflect.DeepEqual(after.JoinedReviewTasks, before.JoinedReviewTasks) {
+			t.Fatalf("with merge read, issue = %+v, want wait and unchanged running and joined steps", after)
+		}
+		unrelated, err := records.Issue(ctx, tx, other.Key)
+		must(t, err)
+		if unrelated.MergeReadWaits {
+			t.Fatal("the other issue reads a merge wait, want none")
+		}
+		must(t, records.CancelMergeRead(ctx, tx, issue.Key))
+		cleared, err := records.Issue(ctx, tx, issue.Key)
+		must(t, err)
+		if cleared.MergeReadWaits || !reflect.DeepEqual(cleared.Running, before.Running) {
+			t.Fatalf("after cancelling, issue = %+v, want no wait and unchanged running steps", cleared)
+		}
+	})
 }

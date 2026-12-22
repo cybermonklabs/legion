@@ -6,6 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
+import { capitalClasses } from "../../__tests__/sentence-case";
 import { AGENT_LIST_REFILLING, ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, AskFollower, Subscriber } from "../../api/types";
@@ -30,7 +31,7 @@ function agent(sessionId: string, title: string): Agent {
 }
 
 test("AskRecipients names the count in its heading and lists every session at once, with no fold", async () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
@@ -58,7 +59,7 @@ test("AskRecipients names the count in its heading and lists every session at on
     expect(screen.getByRole("list", { name: "Followers" })).toBeTruthy();
   } finally {
     view.unmount();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
     getIssueSubscribers.mockRestore();
   }
 });
@@ -88,6 +89,21 @@ test("AskRecipients names followers by registry title, else by shortened id, wit
     expect(stopped.dataset.agentState).toBe("not-running");
     expect(within(stopped).getByRole("img", { name: "Not running" })).toBeTruthy();
     expect(within(stopped).getByRole("link", { name: "session:fedcba98…" })).toBeTruthy();
+  } finally {
+    page.unmount();
+  }
+});
+
+// The card's heading ("Reaches 2", or "Recipients" before the count) is drawn as written, as
+// the Inbox's other headings are, not in capitals.
+test("AskRecipients' heading shows its words as written, not in capitals", async () => {
+  const page = await renderRecipients({});
+  try {
+    const heading = within(screen.getByRole("region", { name: "Recipients" })).getByRole(
+      "heading",
+      { name: /^(?:Reaches \d|Recipients)/ }
+    );
+    expect(capitalClasses(heading)).toEqual([]);
   } finally {
     page.unmount();
   }
@@ -398,7 +414,7 @@ test("offline, an Unsubscribe's hold through the read after its write ends at th
 // read is out, a count would be of the followers alone and grow once the read answers. An ask whose
 // owner has no subscribers to read counts at once.
 test("AskRecipients draws no Reaches count while the subscriber read is out, and counts at once with none to read", async () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
   const held = Promise.withResolvers<Subscriber[]>();
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockImplementation(
     () => held.promise
@@ -452,7 +468,7 @@ test("AskRecipients draws no Reaches count while the subscriber read is out, and
     }
   } finally {
     held.resolve([]);
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
     getIssueSubscribers.mockRestore();
     getArtifactSubscribers.mockRestore();
   }
@@ -555,7 +571,7 @@ test("AskRecipients reads a project document's subscribers for a document-owned 
 });
 
 test("AskRecipients never asks for subscribers unless the signed-in principal is a user", async () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockResolvedValue([]);
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -583,13 +599,13 @@ test("AskRecipients never asks for subscribers unless the signed-in principal is
     );
     expect(heading.textContent).toBe("Reaches 2");
     // The followers' names read the agent registry as the list draws them; once that read has
-    // begun, the card's fetches have all started, and the one needing the `person` scope is not
-    // among them.
-    await waitFor(() => expect(listAgents).toHaveBeenCalled());
+    // begun, the card's fetches have all started, and the subscriber read, which the card makes
+    // only once the sign-in read says the principal is a person, is not among them.
+    await waitFor(() => expect(listAgentStates).toHaveBeenCalled());
     expect(getIssueSubscribers).not.toHaveBeenCalled();
   } finally {
     view.unmount();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
     getIssueSubscribers.mockRestore();
   }
 });
@@ -808,7 +824,12 @@ test("AskRecipients still counts a session route's session when its reach is unk
     ).toBe(routed);
     expect(within(row).getByText("via route")).toBeTruthy();
     expect(within(row).getByText("Route reach unknown")).toBeTruthy();
-    await waitFor(() => expect(page.queryClient.getQueryState(["agents"])?.status).toBe("error"));
+    await waitFor(() =>
+      expect(
+        page.queryClient.getQueryCache().find({ exact: false, queryKey: ["agent-states"] })?.state
+          .status
+      ).toBe("error")
+    );
     expect(within(row).getByRole("img", { name: "Running state unknown" })).toBeTruthy();
     expect(within(row).queryByRole("img", { name: "Not running" })).not.toBeInTheDocument();
     expect(within(row).queryByTestId("issue-route-unreachable")).not.toBeInTheDocument();

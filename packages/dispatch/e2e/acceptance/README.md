@@ -28,7 +28,7 @@ carries: a comment and a message of 48,000 characters taken and read back whole,
 32,001 characters refused by name, and `dispatch limits` (A8); a passage only at the end of a block
 longer than 32,000 characters found by meaning and a one-line ask option found by its text, each
 hit naming the block (A9, skipped with one `SKIP:` line on a server with no embedder); and a
-question of 2,001 characters taken by `dispatch ask` and by a document's ask block (A14).
+question of 2,001 characters stored through the server's ask route and a document's ask block (A14).
 Each passing check prints `PASS: <section> <what>`; the first
 failure prints `FAIL: <section> <what>: <observed>` and exits 1. Its inputs:
 
@@ -75,6 +75,26 @@ Against `bun run dispatch:local`:
 DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
   COMPONENT_SOURCE=fixture FAKE_GITHUB_PORT=9022 DEV_SIGNIN_LOGIN=alice \
   bash packages/dispatch/e2e/acceptance/block-graph.sh
+```
+
+`e2e/acceptance/file-views.sh` uploads each file of `e2e/fixtures/file-kinds/` to a new issue of a
+running server, as an agent, under the type `e2e/fixtures/file-kinds/types.tsv` declares for it,
+reads each one back through its version address byte for byte, and prints `PAGE <name> <address>`
+for each file's page, so a person opens on that server each view of an uploaded file
+(INFRA-3895). Each check line names the check of INFRA-3895's `verification.md` that `types.tsv`
+names for the file. Its inputs are `DISPATCH_URL`, the bearer (`DISPATCH_TOKEN` or
+`DISPATCH_TOKEN_FILE`), `PROJECT`, and two optional ones:
+
+- `KEEP=1` leaves the issue, `File views acceptance <UTC minute>`, open for a person to read its
+  pages; unset, the script closes it on exit, also when a check fails.
+- `RECORDER`, the address written in place of `__RECORDER__` in a fixture that holds it; such a
+  fixture with `RECORDER` unset is a `FAIL`.
+
+Against `bun run dispatch:local`:
+
+```bash
+DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE KEEP=1 \
+  bash packages/dispatch/e2e/acceptance/file-views.sh
 ```
 
 `e2e/acceptance/verification.sh` drives the verification rules the same way, through the HTTP API
@@ -130,9 +150,9 @@ Every other check runs either way, the `result` section's two refusals among the
 Dispatch stores, as a result's role, the role its recording session holds on the issue, so the
 script gives its own session the tester role of each issue it records a result on, through
 `PUT /api/v1/issues/{key}/role-holders` as the Legion daemon of `PROJECT` (`hold_roles` in
-`e2e/acceptance/lib.sh`). The shared bearer may write that only on a server with
-`DISPATCH_LEGION_STATUS_SCOPE` off and a `PROJECT` with proven sessions off, as on the local
-harness; elsewhere the write is refused `403` and the run fails there.
+`e2e/acceptance/lib.sh`). The shared bearer may write that only on a `PROJECT` with proven
+sessions off, as on the local harness; elsewhere the write is refused `403` and the run fails
+there.
 
 It writes four issues in `PROJECT` — a root with a spec, a Verification document and a plan, a
 child of it, a sibling in another tree and one more whose spec and Verification document are
@@ -217,6 +237,61 @@ DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
   bash packages/dispatch/e2e/acceptance/ci-check.sh
 ```
 
+`e2e/acceptance/results-commit-pulls.sh` drives the GitHub reads of the results read as an operator reads them: the commit-pulls requests (`GET /repos/{o}/{r}/commits/{sha}/pulls`) that real `envoy-dispatch` processes send for each result commit, across two processes over one database and a restart, while a real signed `pull_request` delivery moves a head, and the commit reads of a repeated deploy record.
+It starts the two fakes `e2e/run-server.sh` needs, `packages/envoy`'s `natsd` (`lib-processes.sh`'s `start_nats`) and the real `envoy-listener` over it (`start_ci_listener`), seeds the fake GitHub with `acme/widgets` and `acme/forked`, a fork, and boots process A over the run's empty database.
+Through A it writes two projects, an issue in each whose `verification.md` holds one `before_merge` check, and passes of that check at ten commits.
+It then posts a signed `pull_request` delivery through the listener (`post_github_webhook`) and waits until the intake has written the head and recorded its effect in `applied_deliveries`, the fact by which a server knows it hears GitHub's `pull_request` events.
+It makes one result commit a commit GitHub no longer holds, clears the fake's counts and boots process B.
+Its header names each pull request, commit and row.
+Its inputs are `DATABASE_URL` (an empty database on this machine that the run created and may drop), and optionally `DISPATCH_E2E_SERVER_BIN` (the `envoy-dispatch` every process serves, default `$TMPDIR/bin/envoy-dispatch`; the fakes, `natsd` and the listener are always this tree's), `DEV_SIGNIN_LOGIN` (the projects' default assignee, default `alice`) and `RESULTS_COMMIT_PULLS_EVIDENCE_DIR`.
+From the repository root:
+
+```bash
+go -C packages/envoy build -o "$TMPDIR/bin/envoy-dispatch" ./cmd/dispatch
+createdb -h 127.0.0.1 -U postgres results_commit_pulls
+DATABASE_URL=postgres://postgres@127.0.0.1:5432/results_commit_pulls?sslmode=disable \
+  RESULTS_COMMIT_PULLS_EVIDENCE_DIR="$TMPDIR/results-commit-pulls" \
+  bash packages/dispatch/e2e/acceptance/results-commit-pulls.sh
+```
+
+Its rows are:
+
+- `first-read-holds`: process A's first reads ask GitHub once for each result commit; an answer that names no pull request headed at its commit is held for 12 to 24 hours (the row reads a span of 11 h 50 min to 24 h), the fork's answers and the one naming another repository's pull request keep an hour or five minutes, and every result stands `other_commit`.
+
+- `other-process-asks-nothing`: process B's read asks nothing.
+
+- `no-pull-request-past-the-claim`: past the claim's five minutes, neither process asks again about the commit GitHub named no pull request for, nor about the one it no longer holds, whose result still stands `other_commit`.
+
+- `fork-keeps-the-span`: the fork's commit that GitHub named no pull request for is asked again once its five minutes end, the control that the counts see a read asked again.
+
+- `head-write-ends-the-hold`: a signed delivery that writes a closed head at a held commit deletes its hold, the next read asks once, and its answer is held again.
+
+- `head-at-commit-is-a-basis`: a signed delivery that writes the issue's open head at a held commit deletes its hold, and the result stands `at_basis` with no ask.
+
+- `restart-asks-nothing`: once both processes stop, process C asks nothing about the held commits.
+
+- `deploy-repeat`: a repeated deploy record, with no generation and with one, answers `200` and reads its commit from GitHub once in all.
+
+Each row prints `== <row>`, then `ok <row>` or `FAIL <row> at <assertion>`, with a line for each assertion that failed.
+Every row runs, whatever an earlier row did, and the driver exits 1 after the last row where any failed.
+The evidence directory gets `commits.txt` (each commit's name and sha), `requests-<row>.json` (the fake's `GET /__fixture/requests` after each row), `holds-<row>.txt` (the `commit_pull_reads` rows with each span, after each row), `metrics-<process>-<row>.txt` (each live process's `envoy_dispatch_github_requests_total` lines, the counter an operator reads, which no row asserts), and `process-a.log`, `process-b.log`, `process-c.log`, `listener.log` and `nats.log`.
+
+Four negative controls show what the rows can and cannot see:
+
+1. ME1: `DISPATCH_E2E_SERVER_BIN` set to an `envoy-dispatch` built from a commit before the held answers, the driver and the rig this tree's.
+   It fails at `first-read-holds` (`held`: that build keeps an hour and five minutes), `no-pull-request-past-the-claim`, `head-write-ends-the-hold` (`ended` and `asked-once-more`: that build deletes no hold, and its hour still holds), `head-at-commit-is-a-basis` (`ended`) and `deploy-repeat`.
+   It is `ok` at `other-process-asks-nothing`, `fork-keeps-the-span` and `restart-asks-nothing`; the last passes within that build's hour, so it guards and does not discriminate.
+
+2. ME2: this tree's server with no `endCommitPullReads` call in `upsertPullRequestHeadInTx`.
+   It fails at `head-write-ends-the-hold` and `head-at-commit-is-a-basis` (`ended`).
+
+3. ME3: this tree's server with `holdsUntilHeadMoves` taking `PullRequestEventsArrive` as false.
+   It fails at `first-read-holds`, `no-pull-request-past-the-claim` and `head-write-ends-the-hold` (`held-again`: the new answer keeps the hour).
+
+4. ME4: this tree's server with `CommitPullHeldUntil` taking the hash as nanoseconds (`time.Duration(h) % (CommitPullHeldMost/2)`), which ends every hold within about 4 s of 12 hours.
+   It is `ok` at every row: a held span of 11 h 50 min to 24 h cannot tell one end from another, so the driver does not check how the ends spread.
+   `TestAHeldAnswerEndsAtItsBackstop` in the delivery package does.
+
 `e2e/acceptance/block-coverage.sh` takes the first three inputs, with `PROJECT` optional (unset,
 every project), and only reads. For every document it can list (each project's documents and each
 issue's documents), it counts the document as not indexed when `GET /api/v1/artifacts/{id}/blocks`
@@ -234,9 +309,9 @@ adds role-less sessions, one of them stopped, and a role's holder to and puts ba
 optional. Its delivery checks need the server to have a bus: `bun run dispatch:local` leaves NATS
 off, and without `DISPATCH_E2E_NATS_URLS` (which `e2e/run-server.sh` hands the server as its
 `NATS_URLS`) the publisher writes no `delivered_to` tuple and those checks wait out their 30 s
-poll. Start a JetStream NATS of your own (`nats-server -js`) and name it when you start the
-instance, `DISPATCH_E2E_NATS_URLS=nats://127.0.0.1:<port> bun run dispatch:local`; then, against
-it:
+poll. Start a JetStream NATS of your own and provision `ENVOY_NOTIFICATIONS` with the listener or
+`natsd -envoy-stream`, as `e2e/README.md` says. Name that bus when you start the instance:
+`DISPATCH_E2E_NATS_URLS=nats://127.0.0.1:<port> bun run dispatch:local`. Then, against it:
 
 ```bash
 DATABASE_URL=postgres://dispatch@127.0.0.1:5433/dispatch_e2e FAKE_ENVOY_PORT=9023 \
@@ -510,6 +585,30 @@ DISPATCH_URL=https://dispatch.internal.example DISPATCH_TOKEN_FILE=<file holding
 `cd packages/dispatch && bun test e2e/__tests__/priorities-production.test.ts` runs it against
 stand-ins of `curl`, `gh`, `gcloud`, `sleep` and `date` that reach nothing past the host.
 
+`e2e/acceptance/model-aid-timing.sh` reads in production how soon Rewrite and Define showed people their words, by build, for each aid a file of `e2e/acceptance/model-aid-timing.d/` names (`<aid>.env`: the aid's value in the page's RUM action and in the server's run record, the run record's outcome of a run whose words were stored, and how many shown presses make an after window ready, 10 for Rewrite and 5 for Define).
+Its mode `visible` reads the page's RUM action `dispatch.model-aid` with `pup rum events` in the RUM environment `RUM_ENV`, split by its `web_build`; its mode `server` reads the run records, the lines `msg="dispatch: model aid run"` of Dispatch's container logs, with `gcloud logging read` in `LOGGING_PROJECT`, split by their `build`.
+`AFTER_BUILD` names the after window's builds and `BEFORE_BUILD` the before window's, each one build or several split by commas, and `BEFORE_BUILD` may be `none`; each read covers the last `DAYS` days (30 unless set), and `AID` reads one aid alone.
+For each aid and window it prints one line with the count of each outcome, the failed share and the p50 and p90 of each time, a p90 being the value at rank ceil(0.9 n), the largest where there are fewer than 10 values, and the line says so; a failed or abandoned press enters no time.
+It exits 0 when every after window it read is ready, 3 when one is not, with when to read again, and 2 with `UNKNOWN` and what it could not read when an input is unset, a read fails or the RUM answer is cut short.
+From the repository root:
+
+```bash
+RUM_ENV=<RUM environment> AFTER_BUILD=<entry chunk path> BEFORE_BUILD=none AID=rewrite \
+  bash packages/dispatch/e2e/acceptance/model-aid-timing.sh visible
+LOGGING_PROJECT=<project> AFTER_BUILD=<server commit> BEFORE_BUILD=none AID=rewrite \
+  bash packages/dispatch/e2e/acceptance/model-aid-timing.sh server
+```
+
+`FIXTURE`, where set, names a directory of saved answers it reads in place of the network; `cd packages/dispatch && bun test e2e/__tests__/model-aid-timing.test.ts` runs it over the five of `e2e/acceptance/model-aid-timing.fixture/`, whose figures are worked out by hand.
+
+`e2e/acceptance/page-weight-rum.sh` reads in production on which pages people's browsers fetched a JavaScript file whose name matches `FILES`, for each view path group of `VIEWS`, with `pup rum aggregate` over `FROM` to `TO`; `packages/dispatch/README.md`, "Page weight", gives its inputs and exit codes.
+From the repository root:
+
+```bash
+DISPATCH_RUM_APPLICATION_ID=<the deployment's setting> FILES='^(Margin|ThreadCard)-' VIEWS='/settings,/agents' \
+  bash packages/dispatch/e2e/acceptance/page-weight-rum.sh --expect-none
+```
+
 `e2e/acceptance/stores-moved-staging.sh` is the driver of the check `c-stores-moved-staging`.
 It checks the machine-readable clauses from one completed `staging.yaml` run, its jobs, and its `staging-test-stores-moved-<run id>` artifact.
 This verifier serves exactly `STAGING_TEST_NAME=stores-moved`, not arbitrary staging tests.
@@ -764,20 +863,22 @@ It holds the steps `priority-page-lab.sh` judges its browser run's loads with:
 Every driver sources it, most of them directly, except those the list after "These drivers source
 none of it" names.
 `answer-attribute-removal.sh`, `answered-decisions.sh`, `decision-nodes.sh` and
-`restore-redirects.sh` source `lib-baseline.sh` beside it, and `lens-schema.sh` and
-`node-visibility-census.sh` source it through `lib-processes.sh`, which sources `lib-baseline.sh`,
-which sources `lib.sh`.
+`restore-redirects.sh` source `lib-baseline.sh` beside it, and `lens-schema.sh`,
+`node-visibility-census.sh` and `results-commit-pulls.sh` source it through `lib-processes.sh`,
+which sources `lib-baseline.sh`, which sources `lib.sh`.
 These drivers source none of it:
 `document-roundtrip.sh` and `omp-roundtrip.sh` check with functions of their own,
 `outside-path-reach.sh` is handed to a person as one file (below), `outside-edge-refusals.sh`
 is one file that sources nothing (below), and the outside agent's legs, `outside-agent-public.sh`,
 `outside-agent-tailnet.sh` and `outside-agent-codex.sh`, source `outside-agent-lib.sh`, since
 `outside-agent-lib.sh` is written for bash 3.2, as the public leg is, and `lib.sh` is not (it runs
-`declare -A` and `mapfile`).
+`declare -A` and `mapfile`); `outside-agent-codex.sh` sources `outside-agent-codex-install.sh`
+too, the Codex release it pins and its install, which `scripts/e2e/envoy-session-delivery.sh`
+shares.
 `with-harness.sh` is no driver and sources none of it, and a file another script of the directory
 sources, such as `lib-baseline.sh`, `lib-processes.sh`, `seed-decisions.sh`,
-`node-visibility-census-lib.sh` or `outside-agent-lib.sh`, is a file a driver sources, not a
-driver.
+`node-visibility-census-lib.sh`, `outside-agent-lib.sh` or `outside-agent-codex-install.sh`, is a
+file a driver sources, not a driver.
 `e2e/acceptance/node-projects.sh`, which sources it directly, is the driver of the check
 `c-a-node-projects`.
 
@@ -884,8 +985,8 @@ the two runs that need a network dropping TEST-NET-1, which skip with the reason
 network refuses that address at once, and `outside-path-reach-tmout.test.ts` for a list on a pipe,
 a named pipe or a process substitution under an inherited `TMOUT`. Each row carries its own
 timeout. The row of `outside-path-reach-input.test.ts` that runs the script under zsh skips where
-zsh is missing, so a local run needs zsh for that row; CI's `dispatch-ui-harness` job (in
-`.github/workflows/ci-job-dispatch-ui.yaml`), which runs that file, installs it.
+zsh is missing, so a local run needs zsh for that row; ci.yaml's test-arm64 legs, which run that
+file in //packages/dispatch:bun_test_harness_cached, install it.
 
 `e2e/acceptance/outside-edge-refusals.sh` is the HTTPS refusal check of an outside edge: it asks the
 edge's one IPv4 address, on 443, for each path and Host the edge must not forward, and reads
@@ -918,6 +1019,7 @@ They stay out of stdout and stderr in all three browser runs: owner-command, alr
 The grants probe is read only from an existing service holder's own metadata, before and after the run, and no run reads a full member's list of credential grants.
 Three holder-contract families carry the mixed grants case: they reject every unsafe or changed holder read and keep each driver row's verdict.
 When no grant has both no operator and no approver, the workflow gets no `grants_probe_id`: probing a grant that names either could revoke a person's credential.
+One more case runs the tailnet leg under a `TMPDIR` of 120 bytes or more: the stand-in helper, as the Go helper does, refuses a socket path past 107 bytes, and the leg's helper rows still pass, since the leg makes its scratch directory under `/tmp` when its sockets would not fit under `TMPDIR`.
 That file gives every leg it runs a `HOME` and a `TMPDIR` under its scratch root.
 `memoryRoot` selects that root: writable, executable tmpfs with enough free space, else `tmpdir()`.
 It checks free space without reserving it.

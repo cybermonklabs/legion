@@ -1,19 +1,66 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+_SOURCE_WALK = ["TestEveryTypeThatStringsCleansHasNoUnexportedStringField"]
 
 go_library(
     name = "storetext",
     srcs = [
+        "live_read.go",
+        "shown_claims.go",
         "storetext.go",
         "strings.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/store/storetext",
     visibility = ["//packages/daemon:__subpackages__"],
-    deps = ["//packages/daemon/internal/redact"],
+    deps = [
+        "//packages/daemon/internal/redact",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
 )
 
 go_test(
     name = "storetext_test",
-    srcs = ["storetext_test.go"],
+    srcs = [
+        "storetext_test.go",
+        "strings_callers_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(_SOURCE_WALK),
+    ],  # keep
+    deadline = 900,  # keep
     embed = [":storetext"],
-    deps = ["//packages/daemon/internal/redact"],
+    tags = ["x86_64"],
+    deps = [
+        "//packages/daemon/internal/redact",
+        "//packages/envoy/testcheckout",
+        "@org_golang_x_tools//go/packages",
+    ],
+)
+
+# The type walk loads every package of the daemon module and everything it imports from source
+# with the declared go and module proxy (the go tool, with //:go_work), in the tree of the files
+# declared here (source_tree, testcheckout): //packages/daemon:tree, every file under
+# packages/daemon, and //packages/envoy:go_tree, the Envoy sources the daemon imports. So it runs in
+# the sandbox, which denies it the network, and its passes are cached. Its own tags, not
+# storetext_test's: no x86_64, so it runs in test-arm64 beside pg_source_walk_test.
+# resources:memory: its processes held 1,528 MB at once (run 50601219288's test-arm64 (7), its
+# leg's `ci-leg: machine` line at 08:30:30Z), with a tenth more (INFRA-6469).
+# keep
+go_test_part(
+    name = "storetext_source_walk_test",
+    of = "storetext_test",
+    args = [
+        "-test.run",
+        anchored(_SOURCE_WALK),
+    ],
+    data = [
+        "//packages/daemon:tree",
+        "//packages/envoy:go_tree",
+    ],
+    tags = ["resources:memory:1700"],
+    tools = [
+        "go",
+        "source_tree",
+    ],
 )

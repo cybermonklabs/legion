@@ -4,7 +4,7 @@ legion claims close	--claim string	--config string	--json bool	--operator-token-
 legion claims compact	--claim string	--config string	--json bool	--operator-token-file string	--port int	--wait duration
 legion claims deliver	--claim string	--config string	--json bool	--operator-token-file string	--port int	--task string	--wait duration
 legion claims forget-session	--claim string	--config string	--json bool	--operator-token-file string	--port int	--session string	--wait duration
-legion claims list	--config string	--json bool	--operator-token-file string	--port int	--wait duration
+legion claims list	--config string	--issue string	--json bool	--operator-token-file string	--port int	--wait duration
 legion claims release-names	--claim string	--config string	--json bool	--operator-token-file string	--port int	--wait duration
 legion claims resume	--claim string	--config string	--json bool	--operator-token-file string	--port int	--wait duration
 legion claims retry	--claim string	--config string	--failed bool	--fresh-session bool	--json bool	--operator-token-file string	--port int	--wait duration
@@ -37,6 +37,7 @@ legion launcher	hidden	--connect string	--metadata-identity-provider string	--me
 legion launcher pack-refs	hidden	--clone string	--fixed-root string	--home string	--home-mounts string	--microvm bool	--reviews-dir string	--roles-dir string	--status-fd int
 legion launcher role-init	hidden	--fixed-root string	--generation uint64	--home string	--home-mounts string	--microvm bool	--role string	--roles-dir string	--status-fd int
 legion launcher volume-trim-delete	hidden	--fixed-root string	--home string	--home-mounts string	--microvm bool	--roles-dir string
+legion launcher watchman	hidden	--fixed-root string	--home string	--home-mounts string	--microvm bool	--roles-dir string	--state-dir string	--workspace string
 legion launcher workspace-read	hidden	--all-heads bool	--budget-ms int64	--fixed-root string	--home string	--home-mounts string	--issue string	--merged-head stringArray	--microvm bool	--roles-dir string	--workspace string
 legion leak-check	hidden
 legion leak-check credentials	hidden
@@ -53,6 +54,7 @@ legion project pause	--config string	--json bool	--operator-token-file string	--
 legion project resume	--config string	--json bool	--operator-token-file string	--port int
 legion project set-p0-bound	--bound int	--config string	--json bool	--none bool	--operator-token-file string	--port int	--reason string
 legion rank-readers	--config string	--dispatch-token-file string	--dispatch-url string	--since string
+legion reopened-report	--config string	--issue stringArray
 legion restart
 legion review-read
 legion review-read diff
@@ -66,7 +68,9 @@ legion status
 legion stop	--config string
 legion tree-waits	--compare string	--pr string
 legion version	--contracts bool
-legion worker-shim	hidden	--agent-secrets-bin string	--agent-secrets-key-dir string	--boot-token-file string	--connect string	--pod-safety bool	--pod-token-file string	--provider-env-dir string	--reap-orphans bool	--stop-grace duration	--warm-codegraph bool
+legion worker-shim	hidden	--agent-secrets-bin string	--agent-secrets-key-dir string	--boot-token-file string	--connect string	--dir string	--path string	--pod-safety bool	--pod-token-file string	--provider-env-dir string	--reap-orphans bool	--stop-grace duration	--warm-codegraph bool
+legion worker-shim host	hidden
+legion working-copy	--base string	--branch string	--merged-head string
 legion workspace-init	hidden
 legion workspace-init cache	hidden	--listen string	--refresh duration	--repo string	--root string
 legion workspace-init provision	hidden	--credential-helper string	--default-branch string	--issue string	--repo string	--root string

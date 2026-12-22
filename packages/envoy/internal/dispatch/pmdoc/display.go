@@ -13,6 +13,8 @@ import (
 	extensionast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/util"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // DisplayMode is which of a stored text's three readings for display ReadForDisplay makes: a
@@ -100,6 +102,13 @@ const (
 // maxNesting or maxTypedNesting: the guard declines the opener, which is then the paragraph text
 // the browser's tokenizer reads it as, so there is no refusal left to answer.
 //
+// A U+FEFF the text starts with, a byte order mark, is dropped before anything else is read, as
+// the browser's reader drops it (micromark's preprocess) and Parse does (parseMarkdown), so a
+// text that starts with it is shown exactly as the same text without it: front matter behind it
+// is front matter, and its first line opens the block it would open at the text's start. It is
+// dropped once, from the whole text, and never from a block the read reads on its own
+// (displayBlockByBlock), which stands inside the text; a second U+FEFF after it is text.
+//
 // The text is read with line feeds alone (LineFeeds), as every write of caller text is, since a
 // text stored before that was true of a message or a comment still holds the carriage returns it
 // was sent with. CR LF and a lone carriage return each end a line for the browser's reader
@@ -150,15 +159,23 @@ func displayModeSteps(doc *Node, mode DisplayMode) *Node {
 // read of where a text draws code (readDisplayPlaces) goes through it too, in the mode of the tree
 // its reader is shown, so that read is of the trees ReadForDisplay draws.
 func readForDisplay(markdown string, mode DisplayMode, visit displayVisitor) *Node {
-	return displayDocument(nulAsReplacement(LineFeeds(markdown)), mode, visit)
+	unmarked, _ := text.WithoutLeadingMark(markdown)
+	return displayDocument(nulAsReplacement(LineFeeds(unmarked)), mode, visit)
 }
 
 // displayVisitor is handed, by the display read (displayDocument), where what it draws stands in
-// the text it reads, which is the text as ReadForDisplay writes it (LineFeeds, nulAsReplacement).
+// the text it reads, which is the text as ReadForDisplay writes it (text.WithoutLeadingMark,
+// LineFeeds, nulAsReplacement).
 type displayVisitor interface {
 	// spans is where the body starts in the text, past the front matter, and the body's top-level
 	// blocks, each a span of the body (displaySpans), handed before any tree is drawn.
 	spans(body int, spans []textRange)
+	// parsed is a tree displayRoot read, root, from body, which starts at offset in the body: the
+	// whole body, or one of its spans read on its own (displayBlockByBlock). It is handed before
+	// displayChildren draws and converts that tree, so a visitor may take inline nodes out of it
+	// there, as the read that leaves task-form comments out of a cut's tree does (hidingRead);
+	// every other visitor leaves it as it is.
+	parsed(root ast.Node, body []byte, offset int)
 	// drawn is a tree displayChildren drew and took, root, read from body, which starts at offset
 	// in the body: the whole body, or one of its spans read on its own (displayBlockByBlock).
 	drawn(root ast.Node, body []byte, offset int)
@@ -170,9 +187,10 @@ type displayVisitor interface {
 // unvisitedDisplay is the visitor of a display read whose places nothing reads.
 type unvisitedDisplay struct{}
 
-func (unvisitedDisplay) spans(int, []textRange)      {}
-func (unvisitedDisplay) drawn(ast.Node, []byte, int) {}
-func (unvisitedDisplay) literal()                    {}
+func (unvisitedDisplay) spans(int, []textRange)       {}
+func (unvisitedDisplay) parsed(ast.Node, []byte, int) {}
+func (unvisitedDisplay) drawn(ast.Node, []byte, int)  {}
+func (unvisitedDisplay) literal()                     {}
 
 // displayReader is blockReader with the two directive readings the browser's read-only engine
 // has. Its typed-block parser opens every `:::name[label]{attributes}` container the browser's
@@ -219,6 +237,7 @@ func displayDocument(markdown string, mode DisplayMode, visit displayVisitor) (d
 	}
 	spans := displaySpans(body, root)
 	visit.spans(rest, spans)
+	visit.parsed(root, body, 0)
 	children, err := displayChildren(body, root, context, mode)
 	if err == nil {
 		visit.drawn(root, body, 0)
@@ -333,6 +352,7 @@ func displayBlockByBlock(body []byte, spans []textRange, mode DisplayMode, visit
 // body (displayDocument).
 func displaySpanNodes(part []byte, offset int, budget *WriteBudget, mode DisplayMode, visit displayVisitor) []*Node {
 	if root, context, err := displayRoot(part, false, budget); err == nil {
+		visit.parsed(root, part, offset)
 		if children, err := displayChildren(part, root, context, mode); err == nil {
 			visit.drawn(root, part, offset)
 			return children
@@ -613,7 +633,8 @@ func drawDisplayHTML(parent ast.Node, block *ast.HTMLBlock, source []byte, mode 
 // (proof-editor's block-schema.ts), which knows the name and reads every attribute the type
 // declares. Unlike typedDirectiveRefusal it asks nothing of where the directive stands, since a
 // reader is shown the block a browser draws, and that engine draws an unclosed directive as the
-// typed block it opened. An attribute the markdown never carries is dropped, as there.
+// typed block it opened. An attribute the markdown never carries is dropped, as there. A display
+// reads a stored document, so it reads each value as parseStoredTypedAttributeValue does.
 func displayTypedValues(directive *typedDirective) (Attrs, bool) {
 	typ, known := typedBlock(directive.Name)
 	if !known {
@@ -632,7 +653,7 @@ func displayTypedValues(directive *typedDirective) (Attrs, bool) {
 		if !definition.InMarkdown() {
 			continue
 		}
-		value, err := parseTypedAttributeValue(directive.Name, name, definition, raw)
+		value, err := parseStoredTypedAttributeValue(directive.Name, name, definition, raw)
 		if err != nil {
 			return Attrs{}, false
 		}

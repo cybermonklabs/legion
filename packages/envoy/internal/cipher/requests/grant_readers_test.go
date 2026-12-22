@@ -27,16 +27,20 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The statements below are main's (mainProxyGrantsOfEnrollmentQuery with the code's tie-break
-// added to its order by), and GrantsForApprover's own (frozenGrantsForApproverQuery), frozen as
-// literals with their expiry tests, grantAndEnrollmentLive("g", "e"), credentialColumns and
-// holdsForItsSession written out, so a later edit of a helper cannot move the oracle. Both
-// select the issuer columns the code reads (e.issuer, and enr.issuer through credentialColumns),
-// so their rows compare with the code's.
+// The statements below are frozen as literals with their expiry tests,
+// grantAndEnrollmentLive("g", "e"), credentialColumnsOf("enr") and holdsForItsSession written
+// out, so a later edit of a helper cannot move the oracle. They select the issuer and login
+// service columns the code reads (e.issuer and e's service, and enr's through
+// credentialColumnsOf), so their rows compare with the code's.
 
-// mainLiveGrantsQuery is LiveGrants' statement on main.
-const mainLiveGrantsQuery = `select id, request_id, approver, expires_at from grants g
-		where enrollment_id=$1 and revoked_at is null and (g.expires_at is null or g.expires_at > now()) order by expires_at nulls last, created_at`
+// mainLiveGrantsQuery is LiveGrants' statement: the grant and its enrollment both live, and the
+// grant's expiry judged again at the time it reads the row.
+const mainLiveGrantsQuery = `select g.id, g.request_id, g.approver, g.expires_at from grants g
+		join enrollments e on e.id=g.enrollment_id
+		where g.enrollment_id=$1 and g.revoked_at is null and (g.expires_at is null or g.expires_at > now())
+		and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
+		and (g.expires_at is null or g.expires_at > clock_timestamp())
+		order by g.expires_at nulls last, g.created_at`
 
 // mainProxyGrantsOfEnrollmentQuery is ProxyGrantsOfEnrollment's statement on main, with e.issuer
 // among its columns, and p.name and p.slot after g.id in its order by, as the statement orders
@@ -55,12 +59,13 @@ const mainProxyGrantsOfEnrollmentQuery = `select g.id, g.request_id, g.expires_a
 
 // frozenGrantsForApproverQuery is GrantsForApprover's statement, which selects a person's grants
 // by three relationships alone: the grant's approver is $1, the person, or one of $2, the person's
-// group approvers, or its enrollment records $1 as its operator. It selects e.issuer and
-// enr.issuer among its columns. grantsForApproverQuery is the same text; grants_live_expiry is the
+// group approvers, or its enrollment records $1 as its operator. It selects e.issuer, enr.issuer
+// and the service of each enrollment's login among its columns, which decide whom a person's pod
+// of a role namespace acts for. grantsForApproverQuery is the same text; grants_live_expiry is the
 // index that serves its expiry test.
 const frozenGrantsForApproverQuery = `select g.id, r.record_id, e.kind, e.runtime_id, coalesce(e.operator,''), e.slot, coalesce(g.approver,''), coalesce(r.decided_by,''), g.expires_at, g.created_at,
 		coalesce((select array_agg(rs.name order by rs.name) from request_secrets rs where rs.request_id=r.id and rs.decision<>'deny'), '{}'),
-		coalesce(e.projects, '{}'), e.subject, e.issuer, r.reason, coalesce(enr.kind, ''), enr.operator, enr.subject, enr.issuer, coalesce(enr.projects, '{}')
+		coalesce(e.projects, '{}'), e.subject, e.issuer, (select c.service from launcher_credentials c where c.id = e.launcher_credential_id), r.reason, coalesce(enr.kind, ''), enr.operator, enr.subject, enr.issuer, coalesce(enr.projects, '{}'), (select c.service from launcher_credentials c where c.id = enr.launcher_credential_id)
 		from grants g
 		join requests r on r.id=g.request_id
 		join enrollments e on e.id=g.enrollment_id
@@ -357,6 +362,9 @@ func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 	}
 	recordEveryOtherRequest(t, ctx, pool, holder, other, fixtureOperator)
 	recordEveryOtherRequest(t, ctx, pool, movedFrom, movedFrom, otherPerson)
+	if _, err := pool.Exec(ctx, `update requests set decision_detail = 'fixture denial detail' where state = 'denied'`); err != nil {
+		t.Fatalf("seed denial detail: %v", err)
+	}
 	if _, err := pool.Exec(ctx, `update requests set judge_until = now() + interval '1 hour' where enrollment_id = $1 and state = 'pending' and lifetime_seconds is null`, holder); err != nil {
 		t.Fatalf("hold the holder's pending requests for the judge: %v", err)
 	}
@@ -430,17 +438,23 @@ func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 	// rather than read from grantUnexpiredIndexed, so the controls below find it only in a statement
 	// that writes the index's own text.
 	const expiry = " and coalesce(g.expires_at, 'infinity'::timestamptz) > now()"
+	// Compare the original Get columns against main's frozen statement, not against a projection
+	// derived from its column names. Check the new metadata against seeded values separately.
+	const originalGetColumns = `select id, state, enrollment_id, lifetime_seconds, decided_at, decided_by, detail, record_id, approver, grant_id, judge_deciding from (`
+	const originalGetAliases = `) as r(id, state, enrollment_id, lifetime_seconds, decided_at, decided_by, detail, record_id, approver, grant_id, judge_deciding)`
 	readers := []struct {
 		grantReader
 		calls []grantReaderCall
 	}{
 		{grantReader{"LiveGrants", mainLiveGrantsQuery, liveGrantsQuery, false,
-			grantReaderControl{"without_expiry_adds_expired_grants", expiry, ""}}, liveCalls},
+			grantReaderControl{"without_expiry_adds_expired_grants",
+				expiry + " and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at) and (g.expires_at is null or g.expires_at > clock_timestamp())",
+				" and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)"}}, liveCalls},
 		{grantReader{"ProxyGrantsOfEnrollment", mainProxyGrantsOfEnrollmentQuery, proxyGrantsOfEnrollmentQuery, false,
 			grantReaderControl{"without_expiry_adds_expired_grants", expiry, ""}}, proxyCalls},
 		{grantReader{"GrantsForApprover", frozenGrantsForApproverQuery, grantsForApproverQuery, false,
 			grantReaderControl{"without_expiry_adds_expired_grants", " and (g.expires_at is null or g.expires_at > now())", ""}}, approverCalls},
-		{grantReader{"Get", mainGetRequestQuery, getRequestQuery, false,
+		{grantReader{"Get", mainGetRequestQuery, originalGetColumns + getRequestQuery + originalGetAliases, false,
 			grantReaderControl{"without_revoked_test_answers_revoked_grants", " and g.revoked_at is null limit 1", " limit 1"}}, getCalls},
 		{grantReader{"withhold read", mainWithholdReadQuery, withholdReadQuery, true,
 			grantReaderControl{"without_expiry_adds_expired_grants_names", expiry, ""}}, withholdReadCalls},
@@ -464,6 +478,36 @@ func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 			}
 		})
 	}
+	t.Run("GetRequester", func(t *testing.T) {
+		const reason = "fixture requester reason"
+		created := origin.Truncate(time.Microsecond)
+		for _, tc := range []struct {
+			name, enrollmentSession, requestSession string
+			want                                    *string
+		}{
+			{"enrollment takes precedence", "fixture-enrollment-session", "fixture-body-session", new("fixture-enrollment-session")},
+			{"body is the fallback", "", "fixture-body-session", new("fixture-body-session")},
+			{"neither names a session", "", "", nil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, err := pool.Exec(ctx, `update enrollments set session_id = nullif($2, '') where id = $1`, holder, tc.enrollmentSession); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pool.Exec(ctx, `update requests set session_id = nullif($2, ''), reason = $3, created_at = $4 where id = $1`, holderRequest, tc.requestSession, reason, created); err != nil {
+					t.Fatal(err)
+				}
+				got, err := m.Get(ctx, holderRequest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if (got.SessionID == nil) != (tc.want == nil) || deref(got.SessionID) != deref(tc.want) ||
+					got.Reason != reason || !got.CreatedAt.Equal(created) {
+					t.Errorf("Get requester = (%q, %q, %v), want (%q, %q, %v)",
+						deref(got.SessionID), got.Reason, got.CreatedAt, deref(tc.want), reason, created)
+				}
+			})
+		}
+	})
 }
 
 // withholdFrom withholds name from enrollmentID, as a withhold writes it.

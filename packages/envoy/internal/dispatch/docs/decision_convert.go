@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // planSections reads tree, the decisions document as its live write holds it, into what this
@@ -139,7 +140,9 @@ func (r *issueRestore) planSections(ctx context.Context, tree *pmdoc.Node) (map[
 // A section whose body, the blocks that move taken out, still holds an ask block - one the
 // document's block index does not hold yet, which no move takes - is left where it is: a
 // conversion of it would take that block out of the document and write it nowhere (R6, R8). The
-// next pass, once the index holds the block, moves it and converts the section.
+// next pass, once the index holds the block, moves it and converts the section. So is a section
+// about one answered ask whose block a deleted document of the issue holds, until that document's
+// restore (planRestating): the step writes nothing into a deleted document (readState).
 //
 // A restore alone converts only a section that holds a block it moves, so no section is left
 // holding nothing but its heading, and it writes no decision, since only the conversion's case
@@ -229,6 +232,12 @@ func (r *issueRestore) planSection(ctx context.Context, converted *convertedSect
 func (r *issueRestore) planRestating(ctx context.Context, converted *convertedSection, ask string, body []*pmdoc.Node, unplaced unplacedSection) error {
 	document, blockID, stands := r.askBlockOf(ask)
 	if !stands {
+		// A deleted document's blocks stand again at its restore, so the section waits for it
+		// here, unconverted: a decision made of it now would read the ask's block as gone.
+		if row := r.rows[ask]; row.BlockArtifactID != nil && r.deleted[*row.BlockArtifactID] {
+			converted.fate = r.leftUnlessRestoring(unplaced.held)
+			return nil
+		}
 		unplaced.cause = unplacedNoBlock
 		return r.planUnplaced(ctx, converted, body, unplaced)
 	}
@@ -405,7 +414,7 @@ func (r *issueRestore) planDecision(ctx context.Context, converted *convertedSec
 		attrs.Block[shapedAttribute] = r.specPointers(converted.links)
 	}
 	heading := &pmdoc.Node{Type: "paragraph", Children: section.heading.Children}
-	decision, err := parsedTypedBlock(decisionNode(attrs, heading, words), decisionType)
+	decision, err := parsedTypedBlock(decisionNode(attrs, heading, words))
 	leftOut := false
 	if err != nil {
 		words, leftOut = holdableWords(attrs, heading, words)
@@ -426,7 +435,7 @@ func (r *issueRestore) planDecision(ctx context.Context, converted *convertedSec
 			refs.BlockRef(r.decisions.address, section.headingID())+"@v"+strconv.Itoa(version)+"."))
 	}
 	if len(closing) > 0 {
-		decision, err = parsedTypedBlock(decisionNode(attrs, heading, append(slices.Clone(words), closing...)), decisionType)
+		decision, err = parsedTypedBlock(decisionNode(attrs, heading, append(slices.Clone(words), closing...)))
 	}
 	if err != nil {
 		return fmt.Errorf("write the section %q of the decisions document of %s as a decision: %w", section.title, r.issue, err)
@@ -450,7 +459,7 @@ func decisionNode(attrs pmdoc.Attrs, heading *pmdoc.Node, words []*pmdoc.Node) *
 func holdableWords(attrs pmdoc.Attrs, heading *pmdoc.Node, words []*pmdoc.Node) ([]*pmdoc.Node, bool) {
 	var kept []*pmdoc.Node
 	for _, block := range words {
-		if _, err := parsedTypedBlock(decisionNode(attrs, heading, []*pmdoc.Node{block}), decisionType); err == nil {
+		if _, err := parsedTypedBlock(decisionNode(attrs, heading, []*pmdoc.Node{block})); err == nil {
 			kept = append(kept, block)
 		}
 	}
@@ -596,7 +605,7 @@ func readingOf(body []*pmdoc.Node) (*pmdoc.Node, error) {
 	holder, err := parsedTypedBlock(&pmdoc.Node{
 		Type: decisionType, Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(uuid.NewString())},
 		Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "holder"}}}, reading},
-	}, decisionType)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -612,13 +621,13 @@ func readingOf(body []*pmdoc.Node) (*pmdoc.Node, error) {
 // kept for one release: decisions-step
 const readingType = "reading"
 
-// parsedTypedBlock is node, a typed block of typ built here, as the document's own markdown
-// pipeline makes it (parsedBlockBody): rendered and read back, so it carries the attributes and
-// the inner block ids a parse gives rather than ones a hand-built node invents, with its own id,
-// which its markdown writes, kept.
+// parsedTypedBlock is node, a typed block built here, as the document's own markdown pipeline
+// makes it (parsedBlockBody): rendered and read back, so it carries the attributes and the inner
+// block ids a parse gives rather than ones a hand-built node invents, with its own id, which its
+// markdown writes, kept.
 //
 // kept for one release: decisions-step
-func parsedTypedBlock(node *pmdoc.Node, typ string) (*pmdoc.Node, error) {
+func parsedTypedBlock(node *pmdoc.Node) (*pmdoc.Node, error) {
 	parsed, refusal, err := parsedBlockBody([]*pmdoc.Node{node}, pmdoc.NewWriteBudget())
 	if err != nil {
 		return nil, err
@@ -626,8 +635,8 @@ func parsedTypedBlock(node *pmdoc.Node, typ string) (*pmdoc.Node, error) {
 	if refusal != "" {
 		return nil, errors.New(refusal)
 	}
-	if len(parsed) != 1 || parsed[0].Type != typ {
-		return nil, fmt.Errorf("the %s block does not read back as one %s block", typ, typ)
+	if len(parsed) != 1 || parsed[0].Type != node.Type {
+		return nil, fmt.Errorf("the %s block does not read back as one %s block", node.Type, node.Type)
 	}
 	return parsed[0], nil
 }
@@ -794,11 +803,14 @@ type keptElsewhere struct {
 // that text as the section's text now, both alone (pmdoc.FragmentReadsAs). markdown is this
 // build's rendering of the document, which the section's key and whether it stands alone now are
 // read from by the same cut; a section that has no cut there matches by its sum alone. A version
-// the parser refuses, one that holds no such text - the heading changed since, or a block left the
-// section after that version - a section that does not stand alone then or now, kept text that
-// reads otherwise alone, and kept text or text now that holds `[^` leave the Keep unmatched, as a
-// version this renderer version stored does. The versions are read in one query, which reads
-// none this renderer version stored, and closed before any is cut.
+// the parser refuses, or that declares a schema version this build does not read
+// (pmdoc.AdmitDeclared, before any cut of it), one that holds no such text - the heading changed
+// since, or a block left the section after that version - a section that does not stand alone
+// then or now, kept text that reads otherwise alone, and kept text or text now that holds `[^`
+// leave the Keep unmatched, as a version this renderer version stored does. The versions are read
+// in one query, each one's text through the accessor (versions.TextOf) with the schema version it
+// declares (versions.SchemaVersionOf, 0 for none), which reads none this renderer version stored,
+// and closed before any is cut.
 //
 // kept for one release: decisions-step
 func (r *issueRestore) keptAcrossRenderers(ctx context.Context, markdown string, waiting []keptElsewhere) error {
@@ -828,7 +840,7 @@ func (r *issueRestore) keptAcrossRenderers(ctx context.Context, markdown string,
 		return nil
 	}
 	rows, err := r.tx.Query(ctx, `
-		select number, coalesce(markdown, '') from artifact_versions
+		select number, coalesce(`+versions.TextOf("")+`, ''), coalesce(`+versions.SchemaVersionOf("")+`, 0) from artifact_versions
 		where artifact_id = $1::uuid and number = any($2::int[]) and renderer_version is distinct from $3
 	`, r.decisions.id, slices.Sorted(maps.Keys(numbers)), pmdoc.RendererVersion)
 	if err != nil {
@@ -837,16 +849,20 @@ func (r *issueRestore) keptAcrossRenderers(ctx context.Context, markdown string,
 	type storedVersion struct {
 		number   int
 		markdown string
+		declared int
 	}
 	stored, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (storedVersion, error) {
 		var version storedVersion
-		err := row.Scan(&version.number, &version.markdown)
+		err := row.Scan(&version.number, &version.markdown, &version.declared)
 		return version, err
 	})
 	if err != nil {
 		return fmt.Errorf("read the versions the Keeps of the decisions document of %s name: %w", r.issue, err)
 	}
 	for _, version := range stored {
+		if pmdoc.AdmitDeclared(version.declared) != nil {
+			continue
+		}
 		cuts, read := decisionCuts(version.markdown)
 		if !read {
 			continue

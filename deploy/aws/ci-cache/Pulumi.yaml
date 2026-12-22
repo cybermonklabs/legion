@@ -1,10 +1,10 @@
-# The S3 bucket behind Legion CI's Bazel remote cache, its access-log bucket, the cost allocation
-# tag that names both on the bill, the roles that GitHub Actions jobs and Legion's check pods
-# assume to reach them, and the four Actions secrets that name them.
+# An S3 bucket that no CI job uses (CI's Bazel remote cache is R2, deploy/cloudflare/ci-cache), its
+# access-log bucket, the cost allocation tag that names both on the bill, and the roles that GitHub
+# Actions jobs and Legion's check pods may assume to reach them.
 # README.md in this directory says how to run it.
 name: legion-ci-cache
 runtime: yaml
-description: Legion CI's Bazel remote cache bucket, its IAM roles and its Actions secrets.
+description: An S3 bucket for Legion CI's Bazel remote cache that no job uses, and its IAM roles.
 
 # State lives in an S3 bucket of the owner's AWS account, named by PULUMI_BACKEND_URL (README.md,
 # "State and secrets"), so this public file names no bucket of that account.
@@ -26,7 +26,6 @@ config:
 
 variables:
   region: us-east-1
-  repository: legion
   # GitHub's OIDC subject for this repository: it holds the owner's and the repository's numeric
   # ids, since the repository sets use_immutable_subject
   # (GET /repos/cybermonklabs/legion/actions/oidc/customization/sub).
@@ -50,13 +49,6 @@ resources:
           managed-by: pulumi/legion-ci-cache
     options:
       version: 7.55.0
-
-  github:
-    type: pulumi:providers:github
-    properties:
-      owner: cybermonklabs
-    options:
-      version: 6.15.1
 
   # The bucket. Versioning stays off and it has no bucket policy: each reader and writer gets in
   # through a role below.
@@ -213,46 +205,20 @@ resources:
     options:
       provider: ${aws}
 
-  # The ac/, cas/ and scratch/ rules delete an object by its prefix alone, whatever its tags, since
-  # the objects bazel-remote writes carry none. The index/ rule deletes only a row the upload job
-  # tagged legion-expire=yes, so no rule deletes the index row of a failure outside scratch/. Days
-  # count from an object's creation.
+  # No job reads the bucket, and S3 bills each GB it holds, so every object expires one day after
+  # its creation, whatever its prefix or tags, and an upload left incomplete is aborted after one
+  # day.
   cache-lifecycle:
     type: aws:s3:BucketLifecycleConfiguration
     properties:
       bucket: ${cache.id}
       rules:
-        - id: expire-ac
-          status: Enabled
-          filter:
-            prefix: ac/
-          expiration:
-            days: 30
-        - id: expire-cas
-          status: Enabled
-          filter:
-            prefix: cas/
-          expiration:
-            days: 31
-        - id: expire-index-pass
-          status: Enabled
-          filter:
-            and:
-              prefix: index/
-              tags:
-                legion-expire: "yes"
-          expiration:
-            days: 45
-        - id: expire-scratch
-          status: Enabled
-          filter:
-            prefix: scratch/
-          expiration:
-            days: 7
-        - id: abort-multipart
+        - id: expire-all
           status: Enabled
           filter:
             prefix: ""
+          expiration:
+            days: 1
           abortIncompleteMultipartUpload:
             daysAfterInitiation: 1
     options:
@@ -267,13 +233,11 @@ resources:
     options:
       provider: ${aws}
 
-  # The one role of this repository's CI cache. The jobs of ci.yaml, and of the workflows it calls
-  # (the ci-job-*.yaml files, docs-site.yaml, dispatch-browser.yaml and worker-image.yaml), read
-  # and write the bucket with it on every event and ref of this repository: the bazel-remote that
-  # .github/actions/setup-bazel starts sends the bucket what each job's Bazel builds. A job inside a
-  # called workflow carries the called file's job_workflow_ref, and ci.yaml keeps its shards in
-  # called files to stay under GitHub's size limit for a workflow file. A fork's run gets no secret
-  # and no OIDC token. cache-upload.yaml at main keeps its place until that uploader is removed.
+  # The role that may read and write the bucket. This stack writes no Actions secret, so no workflow
+  # holds its ARN and no job assumes it. A branch whose setup-bazel reads only the S3 secrets finds
+  # them empty and starts no remote cache. The trust admits ci.yaml, docs-site.yaml,
+  # dispatch-browser.yaml, worker-image.yaml and cache-upload.yaml at main. A fork's run gets no
+  # OIDC token.
   writer:
     type: aws:iam:Role
     properties:
@@ -296,7 +260,6 @@ resources:
                   "token.actions.githubusercontent.com:sub": "${subjectPrefix}:*"
                   "token.actions.githubusercontent.com:job_workflow_ref":
                     - cybermonklabs/legion/.github/workflows/ci.yaml@*
-                    - cybermonklabs/legion/.github/workflows/ci-job-*.yaml@*
                     - cybermonklabs/legion/.github/workflows/docs-site.yaml@*
                     - cybermonklabs/legion/.github/workflows/dispatch-browser.yaml@*
                     - cybermonklabs/legion/.github/workflows/worker-image.yaml@*
@@ -327,8 +290,7 @@ resources:
     options:
       provider: ${aws}
 
-  # A read-only role. No workflow reads its secret, LEGION_CACHE_READER_ROLE, so no job assumes it;
-  # it stays, with that secret, until a later change removes both. Its trust admits the same CI
+  # A read-only role. No workflow holds its ARN, so no job assumes it. Its trust admits the same CI
   # workflows as the writer's, without cache-upload.yaml, on this repository's pull requests, merge
   # groups, main, scratch/ branches and the merge bot's automation/merge-bot/ staging branches.
   reader:
@@ -358,7 +320,6 @@ resources:
                     - ${subjectPrefix}:ref:refs/heads/automation/merge-bot/*
                   "token.actions.githubusercontent.com:job_workflow_ref":
                     - cybermonklabs/legion/.github/workflows/ci.yaml@*
-                    - cybermonklabs/legion/.github/workflows/ci-job-*.yaml@*
                     - cybermonklabs/legion/.github/workflows/docs-site.yaml@*
                     - cybermonklabs/legion/.github/workflows/dispatch-browser.yaml@*
                     - cybermonklabs/legion/.github/workflows/worker-image.yaml@*
@@ -477,46 +438,6 @@ resources:
               Resource: "*"
     options:
       provider: ${aws}
-
-  # The Actions secrets that ci.yaml's jobs and cache-upload.yaml read, all but
-  # LEGION_CACHE_READER_ROLE (the reader role above). They are secrets, not variables:
-  # GitHub masks a secret's value in this public repository's run logs and prints a variable's in
-  # plain text, and these values name the account, the bucket and the roles.
-  secret-bucket:
-    type: github:ActionsSecret
-    properties:
-      repository: ${repository}
-      secretName: LEGION_CACHE_BUCKET
-      value: ${cache.bucket}
-    options:
-      provider: ${github}
-
-  secret-region:
-    type: github:ActionsSecret
-    properties:
-      repository: ${repository}
-      secretName: LEGION_CACHE_REGION
-      value: ${region}
-    options:
-      provider: ${github}
-
-  secret-reader-role:
-    type: github:ActionsSecret
-    properties:
-      repository: ${repository}
-      secretName: LEGION_CACHE_READER_ROLE
-      value: ${reader.arn}
-    options:
-      provider: ${github}
-
-  secret-writer-role:
-    type: github:ActionsSecret
-    properties:
-      repository: ${repository}
-      secretName: LEGION_CACHE_WRITER_ROLE
-      value: ${writer.arn}
-    options:
-      provider: ${github}
 
 outputs:
   bucket: ${cache.bucket}

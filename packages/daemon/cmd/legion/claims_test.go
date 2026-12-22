@@ -91,21 +91,29 @@ func (s *memoryClaims) Machine(token legionclaim.Token) (*supervise.Machine, boo
 	return m, ok
 }
 
-func (s *memoryClaims) Create(ctx context.Context, c supervise.Claim, _ string) (*supervise.Machine, bool, error) {
+func (s *memoryClaims) MachineOf(_ context.Context, token legionclaim.Token) (*supervise.Machine, func(), bool, error) {
+	m, ok := s.Machine(token)
+	if !ok {
+		return nil, nil, false, nil
+	}
+	return m, func() {}, true, nil
+}
+
+func (s *memoryClaims) Create(ctx context.Context, c supervise.Claim, _ string) (*supervise.Machine, func(), bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if m, ok := s.machines[c.Token]; ok {
-		return m, false, nil
+		return m, func() {}, false, nil
 	}
 	if err := s.deps.Store.PutClaim(ctx, c); err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	m, err := supervise.NewMachine(s.ctx, s.deps, c)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	s.machines[c.Token] = m
-	return m, true, nil
+	return m, func() {}, true, nil
 }
 
 // supervised is every claim the machines hold, in token order: the daemon's whole list, which each
@@ -142,11 +150,11 @@ func (s *memoryClaims) firstSupervisedWhere(keep func(supervise.Claim) bool) (su
 	return supervise.Claim{}, false, nil
 }
 
-func (s *memoryClaims) EveryClaimOfProject(context.Context) ([]supervise.Claim, error) {
+func (s *memoryClaims) ShownClaims(context.Context) ([]supervise.Claim, error) {
 	return s.supervised(), nil
 }
 
-func (s *memoryClaims) ClaimsPage(_ context.Context, after legionclaim.Token, limit int) ([]supervise.Claim, bool, error) {
+func (s *memoryClaims) ShownClaimsPage(_ context.Context, after legionclaim.Token, limit int) ([]supervise.Claim, bool, error) {
 	page := s.supervisedWhere(func(c supervise.Claim) bool { return c.Token > after })
 	if len(page) > limit {
 		return page[:limit], true, nil
@@ -181,6 +189,11 @@ func (s *memoryClaims) Step(_ context.Context, token legionclaim.Token) (supervi
 func (s *memoryClaims) PutClaim(_ context.Context, c supervise.Claim) error {
 	s.rowsMu.Lock()
 	defer s.rowsMu.Unlock()
+	held := s.rows[c.Token].PodReplacement
+	c.PodReplacement = supervise.PodReplacementHold{}
+	if held.Matches(c.Locator) {
+		c.PodReplacement = held
+	}
 	c.BootTokenHash = slices.Clone(c.BootTokenHash)
 	s.rows[c.Token] = c
 	return nil
@@ -195,6 +208,31 @@ func (s *memoryClaims) AdmitClaim(ctx context.Context, c supervise.Claim) (super
 }
 
 func (s *memoryClaims) CheckLaunch(context.Context, supervise.Claim) error { return nil }
+
+func (s *memoryClaims) HoldPodReplacement(_ context.Context, token legionclaim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
+	s.rowsMu.Lock()
+	defer s.rowsMu.Unlock()
+	c, found := s.rows[token]
+	if !found || !hold.Matches(c.Locator) ||
+		(!opened.IsZero() && (c.UpdateRound != round || c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(opened))) ||
+		(c.PodReplacement != (supervise.PodReplacementHold{}) && c.PodReplacement != hold) {
+		return false, nil
+	}
+	c.PodReplacement = hold
+	s.rows[token] = c
+	return true, nil
+}
+
+func (s *memoryClaims) ReleasePodReplacement(_ context.Context, token legionclaim.Token, hold supervise.PodReplacementHold) error {
+	s.rowsMu.Lock()
+	defer s.rowsMu.Unlock()
+	c := s.rows[token]
+	if c.PodReplacement == hold && hold.Matches(c.Locator) {
+		c.PodReplacement = supervise.PodReplacementHold{}
+		s.rows[token] = c
+	}
+	return nil
+}
 
 func (s *memoryClaims) PutDelivery(context.Context, legionclaim.Token, supervise.Delivery) error {
 	return nil
@@ -261,10 +299,10 @@ func (s *memoryClaims) CleanupReservedTree(ctx context.Context, _, tree string, 
 
 // seenRequest is one request that reached the daemon, and what the daemon answered it.
 type seenRequest struct {
-	method, path, authorization, contentType string
-	body                                     []byte
-	status                                   int
-	answer                                   []byte
+	method, path, query, authorization, contentType string
+	body                                            []byte
+	status                                          int
+	answer                                          []byte
 }
 
 // recordingDaemon is a daemon's HTTP handler served on a loopback port, with every request that
@@ -292,7 +330,7 @@ func serveRecorded(t *testing.T, handler http.Handler) *recordingDaemon {
 		handler.ServeHTTP(recorder, r)
 		d.mu.Lock()
 		d.seen = append(d.seen, seenRequest{
-			method: r.Method, path: r.URL.Path, authorization: r.Header.Get("Authorization"),
+			method: r.Method, path: r.URL.Path, query: r.URL.RawQuery, authorization: r.Header.Get("Authorization"),
 			contentType: r.Header.Get("Content-Type"), body: body, status: recorder.Code, answer: recorder.Body.Bytes(),
 		})
 		d.mu.Unlock()
@@ -830,6 +868,28 @@ func TestClaimsListPrintsOneLinePerClaim(t *testing.T) {
 	}
 }
 
+func TestClaimsListFiltersByIssue(t *testing.T) {
+	t.Parallel()
+	d := newOperatorDaemon(t)
+	d.succeed(d.spawnArgs()...)
+	worker := append(append([]string{"spawn"}, d.reach()...), "--tree", "LEGION-208", "--issue", "LEGION-209",
+		"--role", "implementer", "--prompt-file", writeFile(t, "implementer.md", "Implement."))
+	d.succeed(worker...)
+	out := d.succeed(append([]string{"list", "--json", "--issue", "LEGION-209"}, d.reach()...)...)
+	seen := d.lastOperatorRequest()
+	wantOperatorRequest(t, seen, http.MethodGet, "/legion/v1/operator/claims")
+	if seen.query != "issue=LEGION-209" {
+		t.Fatalf("query = %q, want issue=LEGION-209", seen.query)
+	}
+	var answer api.OperatorClaims
+	if err := json.Unmarshal([]byte(out), &answer); err != nil {
+		t.Fatal(err)
+	}
+	if len(answer.Claims) != 1 || answer.Claims[0].Issue != "LEGION-209" {
+		t.Fatalf("claims = %+v, want only LEGION-209", answer.Claims)
+	}
+}
+
 // The listing ends with one line for what the daemon's last pod-update sweep decided
 // (api.PodUpdateRounds): the project's two limits, the issues holding a round under them, and the
 // issues each limit held back. No claim row says either half — an issue a limit held back is
@@ -958,6 +1018,71 @@ func TestAWorkerReportedHeadIsPrintedQuoted(t *testing.T) {
 	}
 }
 
+func TestStateSummariesNameEveryClaimOfARole(t *testing.T) {
+	t.Parallel()
+	const first = "legion-legion-legion-209-implementer"
+	const second = "legion-legion-legion-209-implementer-2"
+	var issue api.Issue
+	err := json.Unmarshal([]byte(`{
+		"key":"LEGION-209",
+		"claims":{
+			"`+first+`":{"role":"implementer","claim":{"state":"working","updateRound":"pod:round","step":{"tool":"bash","callId":"one","startedAt":"2026-12-01T00:00:00Z"}}},
+			"`+second+`":{"role":"implementer","claim":{"state":"working","updateRound":"pod:round","step":{"tool":"bash","callId":"two","startedAt":"2026-12-01T00:00:00Z"}}}
+		}
+	}`), &issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issues := map[string]api.Issue{"LEGION-209": issue}
+	wantRounds := "open update rounds: 1 — LEGION-209 on pod:round: implementer " + first + ", implementer " + second
+	wantCalls := "agents in a tool call: 2 — LEGION-209 implementer " + first +
+		` "bash one since 2026-12-01T00:00:00Z"; LEGION-209 implementer ` + second +
+		` "bash two since 2026-12-01T00:00:00Z"`
+	if got := roundsSummary(issues); got != wantRounds {
+		t.Errorf("round summary = %q, want %q", got, wantRounds)
+	}
+	if got := openCallsSummary(issues); got != wantCalls {
+		t.Errorf("call summary = %q, want %q", got, wantCalls)
+	}
+	delete(issue.Claims, legionclaim.Token(first))
+	issues["LEGION-209"] = issue
+	if roundsSummary(issues) == wantRounds || openCallsSummary(issues) == wantCalls {
+		t.Error("the second-only summary matched both claims")
+	}
+}
+
+func TestStateSummariesUseLegacyClaimsOnlyWithoutTokenEntries(t *testing.T) {
+	t.Parallel()
+	var issues map[string]api.Issue
+	err := json.Unmarshal([]byte(`{
+		"LEGION-208": {
+			"claims": {},
+			"workers": {"tester":{"claim":{"state":"working","updateRound":"pod:legacy","step":{"tool":"bash","callId":"legacy","startedAt":"2026-12-01T00:00:00Z"}}}}
+		},
+		"LEGION-209": {
+			"claims": {"legion-legion-legion-209-implementer":{"role":"implementer","claim":{"state":"working","updateRound":"pod:current","step":{"tool":"bash","callId":"current","startedAt":"2026-12-01T00:00:00Z"}}}},
+			"workers": {"implementer":{"claim":{"state":"working","updateRound":"pod:current","step":{"tool":"bash","callId":"current","startedAt":"2026-12-01T00:00:00Z"}}}}
+		}
+	}`), &issues)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if issues["LEGION-208"].Claims == nil {
+		t.Fatal("the fixture must decode an empty, non-nil claim map")
+	}
+	if worker := issues["LEGION-209"].Workers[legionclaim.RoleImplementer].Claim; worker.UpdateRound == "" || worker.Step == nil {
+		t.Fatal("the fixture must decode the duplicate legacy claim's round and call")
+	}
+	wantRounds := "open update rounds: 2 — LEGION-208 on pod:legacy: tester; LEGION-209 on pod:current: implementer legion-legion-legion-209-implementer"
+	if got := roundsSummary(issues); got != wantRounds {
+		t.Errorf("round summary = %q, want %q", got, wantRounds)
+	}
+	wantCalls := `agents in a tool call: 2 — LEGION-208 tester "bash legacy since 2026-12-01T00:00:00Z"; LEGION-209 implementer legion-legion-legion-209-implementer "bash current since 2026-12-01T00:00:00Z"`
+	if got := openCallsSummary(issues); got != wantCalls {
+		t.Errorf("call summary = %q, want %q", got, wantCalls)
+	}
+}
+
 // A daemon that supervises no claim prints the pod-update line and nothing else: what the sweep
 // decided is a fact of the project rather than of any claim, and an operator served no line at all
 // could not tell a daemon that holds no issue back from a binary too old to know the limits.
@@ -1023,7 +1148,7 @@ func TestClaimsPrintsTheDaemonsRefusalAndFails(t *testing.T) {
 				return append(args, "--tree", "LEGION-208", "--issue", "LEGION-210", "--role", "controller",
 					"--prompt-file", writeFile(d.t, "controller.md", "Control."))
 			},
-			want: `the daemon answered 400 Bad Request: role "controller" is not one of architect, planner, implementer, tester, reviewer, merger`,
+			want: `the daemon answered 400 Bad Request: role "controller" is not one of architect, planner, implementer, tester, reviewer, merger, or a role of this deployment`,
 		},
 		{
 			name: "a bearer the daemon does not hold",

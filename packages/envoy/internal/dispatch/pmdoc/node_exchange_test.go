@@ -15,6 +15,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // The tests of the exchange form (ExchangeFormat). Two kinds of document go through it: every
@@ -227,8 +229,8 @@ const exchangeDelimiterText = "Ünïcödé “q” \"quoted\" & <b> \\ ::::dispa
 
 // exchangeHeldValues is the values the schema fixture holds attribute, of the typed block named
 // block, in: every choice of an enum, both bools, an empty and a marked-up string, an empty list and
-// a full one, zero, hours with minutes and the largest whole minutes for a minutes attribute, and
-// for an actor, a timestamp or an ask, values of that kind's form.
+// a full one, the least, a middle and the most whole minutes for a minutes attribute, and for an
+// actor, a timestamp or an ask, values of that kind's form.
 func exchangeHeldValues(t *testing.T, block string, attribute BlockAttribute) []any {
 	t.Helper()
 	switch attribute.Kind {
@@ -254,9 +256,11 @@ func exchangeHeldValues(t *testing.T, block string, attribute BlockAttribute) []
 		}
 		return []any{[]string{}, []string{"dispatch://CORE-1/spec#b-r1", "dispatch://CORE-1/artifact/plan-md#b-t1"}}
 	case BlockAttributeMinutes:
-		return []any{float64(0), float64(90), float64(maxWholeMinutes)}
+		return []any{float64(1), float64(90), float64(contracts.MinutesAttributeMax)}
 	case BlockAttributeAsk:
 		return []any{"dispatch://CORE-1/ask/0b6f4c0e-3d1a-4f5e-9a7b-2c8d1e0f3a4b"}
+	case BlockAttributeIssue:
+		return []any{"dispatch://ACME-2"}
 	}
 	t.Fatalf("attribute %q of %s is of kind %q, which the schema fixture holds no value of", attribute.Name, block, attribute.Kind)
 	return nil
@@ -632,6 +636,10 @@ func TestExchangePreservesAllIdentifiedStructuralNodes(t *testing.T) {
 		t.Parallel()
 		exchanged := map[string]bool{}
 		for _, named := range trees {
+			if holdsTextblockLedByHTML(named.tree) {
+				requireBlockHTMLRefusal(t, named.name, renderExchangeForTest(t, named.tree))
+				continue
+			}
 			_, read := roundTripExchange(t, named.name, named.tree)
 			Walk(read.Doc, func(node *Node) bool {
 				exchanged[node.Type] = true
@@ -967,6 +975,40 @@ func TestExchangeRenderParseRenderIsByteStable(t *testing.T) {
 				t.Errorf("%s: a refused exchange returns a tree", row.name)
 			}
 		}
+
+		// Two trees of a textblock that starts with an html atom write one exchange, which the
+		// reader cannot read back as either tree without misreading the other, and refuses as a
+		// block of HTML: A, the atom `<div>`, a hard break and the text `WORDS`, and B, one atom
+		// holding the two lines A writes; C, the comment `<!-- -->` alone, and D, the same comment
+		// split across the atom `<!--` and the text ` -->`.
+		atom := func(value string) *Node {
+			return &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}}
+		}
+		words := func(value string) *Node { return &Node{Type: "text", Text: value} }
+		hardBreak := &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}
+		paragraph := func(children ...*Node) *Node {
+			return &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Attrs: Attrs{BlockID: Some("p")}, Children: children}}}
+		}
+		for _, pair := range []struct {
+			name          string
+			first, second *Node
+		}{
+			{"A and B", paragraph(atom("<div>"), hardBreak, words("WORDS")), paragraph(atom("<div>\\\nWORDS"))},
+			{"C and D", paragraph(atom("<!-- -->")), paragraph(atom("<!--"), words(" -->"))},
+		} {
+			exchange := renderExchangeForTest(t, pair.first)
+			if other := renderExchangeForTest(t, pair.second); other != exchange {
+				t.Errorf("%s write two exchanges, so the pair shares no body: %s", pair.name, firstDifferentLine(exchange, other))
+				continue
+			}
+			read, err := ParseExchange(exchange, exchangeTestHeader.Document, NewWriteBudget())
+			if !errors.Is(err, ErrBlockHTML) || !strings.Contains(err.Error(), "block HTML is not accepted by Proof") {
+				t.Errorf("%s: ParseExchange of the exchange both write = %v, want the refusal of block HTML", pair.name, err)
+			}
+			if read.Doc != nil || read.Revisions != nil {
+				t.Errorf("%s: the exchange both write reads back as a tree, which one of the two is not", pair.name)
+			}
+		}
 	})
 
 	t.Run("render refusals", func(t *testing.T) {
@@ -1113,28 +1155,35 @@ func TestExchangeMetadataIsDataNotAuthority(t *testing.T) {
 			}
 		}
 	})
+}
 
-	// A staged element this build reads but may not create is read from an exchange as the tree
-	// holds it; the write path, not the codec, refuses to create it.
-	t.Run("a staged element is data, and creating it is the writer's", func(t *testing.T) {
-		t.Parallel()
-		minted := 0
-		doc, err := ParseWithBlockIDs(":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\nProbe the change.\n:::\n\n:::check{#k1 ci_repo=\"acme/widgets\"}\nRuns in CI.\n:::\n", func() string {
-			minted++
-			return fmt.Sprintf("b-%d", minted)
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, read := roundTripExchange(t, "the staged elements", doc)
-		canonical, err := Render(read.Doc)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := ParseForWrite(canonical, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "cannot write it yet") {
-			t.Errorf("a write of the staged elements read from an exchange: ParseForWrite = %v, want the refusal of an element this build cannot write yet", err)
-		}
+// An element a build reads but may not create is read from an exchange as the tree holds it; the
+// write path, not the codec, refuses to create it. A build of 18 reads plan_role and check's
+// ci_repo and creates neither, which version 19 creates.
+//
+//nolint:paralleltest // it installs the process-wide manifest of the build before the raise to 19.
+func TestAStagedElementOfAnExchangeIsDataAndCreatingItIsTheWriters(t *testing.T) {
+	restore, err := UseManifestForTest(manifestAsOf(t, 18))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restore)
+	minted := 0
+	doc, err := ParseWithBlockIDs(":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\nProbe the change.\n:::\n\n:::check{#k1 ci_repo=\"acme/widgets\"}\nRuns in CI.\n:::\n", func() string {
+		minted++
+		return fmt.Sprintf("b-%d", minted)
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, read := roundTripExchange(t, "the staged elements", doc)
+	canonical, err := Render(read.Doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseForWrite(canonical, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "cannot write it yet") {
+		t.Errorf("a write of the staged elements read from an exchange: ParseForWrite = %v, want the refusal of an element this build cannot write yet", err)
+	}
 }
 
 // Each row's weight is what ParseExchange charges its exchange, counted by hand from the weights
@@ -1288,7 +1337,9 @@ func TestExchangeSpendsTheWriteBudgetOnceForEachBlockAndInlineNode(t *testing.T)
 // RenderExchange leaves the tree it writes as it was, so the tree's canonical rendering after an
 // exchange is the one before it; the exchange read back renders to that canonical Markdown and
 // those block offsets; and neither reader reads the other's form. That the canonical rendering's
-// bytes are those of a build without the exchange is held by the rendering's own pinned tests.
+// bytes are those of a build without the exchange is held by the rendering's own pinned tests. The
+// exchange of a file holding a textblock that starts with an html atom opening a block of HTML
+// (holdsTextblockLedByHTML) is held to its refusal rather than read back.
 func TestCanonicalRenderingIsUnchangedByExchangeSupport(t *testing.T) {
 	t.Parallel()
 	for _, named := range engineTrees(t) {
@@ -1310,16 +1361,20 @@ func TestCanonicalRenderingIsUnchangedByExchangeSupport(t *testing.T) {
 			if again != markdown || !reflect.DeepEqual(againOffsets, offsets) {
 				t.Errorf("the canonical rendering after an exchange differs from the one before it")
 			}
-			read := parseExchangeForTest(t, exchange)
-			readMarkdown, readOffsets, err := RenderWithBlockOffsets(read.Doc)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if readMarkdown != markdown {
-				t.Errorf("the canonical rendering of the exchange read back differs:\n got: %q\nwant: %q", readMarkdown, markdown)
-			}
-			if !reflect.DeepEqual(readOffsets, offsets) {
-				t.Errorf("the block offsets of the exchange read back differ:\n got: %+v\nwant: %+v", readOffsets, offsets)
+			if holdsTextblockLedByHTML(named.tree) {
+				requireBlockHTMLRefusal(t, named.name, exchange)
+			} else {
+				read := parseExchangeForTest(t, exchange)
+				readMarkdown, readOffsets, err := RenderWithBlockOffsets(read.Doc)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if readMarkdown != markdown {
+					t.Errorf("the canonical rendering of the exchange read back differs:\n got: %q\nwant: %q", readMarkdown, markdown)
+				}
+				if !reflect.DeepEqual(readOffsets, offsets) {
+					t.Errorf("the block offsets of the exchange read back differ:\n got: %+v\nwant: %+v", readOffsets, offsets)
+				}
 			}
 			// Neither reader reads the other's form: the default parser refuses an exchange, whose
 			// delimiter lines are no typed block's, and the exchange's reader refuses canonical
@@ -1331,6 +1386,54 @@ func TestCanonicalRenderingIsUnchangedByExchangeSupport(t *testing.T) {
 				t.Errorf("ParseExchange of canonical Markdown = %v, want ErrExchangeFormat", err)
 			}
 		})
+	}
+}
+
+// holdsTextblockLedByHTML reports whether tree, a corpus file's, holds a textblock whose first
+// child is an html atom that opens a block of HTML (ruledTextblockLead), whose exchange this build
+// refuses for a defect of the exchange's written form. The exchange writes a textblock's inline
+// content as the canonical rendering writes a paragraph, so the atom stands at the start of the
+// textblock's body, where the block reader takes it as a block of HTML and refuses it
+// (ErrBlockHTML). The reader cannot read such a body back instead: a textblock holding more nodes
+// writes the same body, as the pairs of TestExchangeRenderParseRenderIsByteStable's refusals show,
+// and only a change of the written form can tell the two apart. So each such file is held to
+// the refusal (requireBlockHTMLRefusal) and every other file to its round trip; deleting the exchange
+// removes this rule.
+func holdsTextblockLedByHTML(tree *Node) bool {
+	held := false
+	Walk(tree, func(node *Node) bool {
+		held = exchangeBodyOf(node.Type) == exchangeInlineBody && len(node.Children) > 0 && ruledTextblockLead(node.Children[0])
+		return !held
+	})
+	return held
+}
+
+// ruledTextblockLead reports whether first, a textblock's first child, makes the textblock one
+// holdsTextblockLedByHTML names: an html atom whose value, alone at the start of a line, the block
+// reader refuses as a block of HTML. An atom that opens no such block, such as a complete tag a
+// tab stands in, which a lone line holds as a paragraph's inline HTML to both readers, reads back
+// from its body as at main.
+func ruledTextblockLead(first *Node) bool {
+	if first.Type != "html" {
+		return false
+	}
+	_, err := Parse(attrsOf[HTMLAttrs](first.Attrs.Core).Value.Value() + "\n")
+	return errors.Is(err, ErrBlockHTML)
+}
+
+// requireBlockHTMLRefusal fails t unless ParseExchange refuses exchange, the exchange of the
+// corpus file name, which holdsTextblockLedByHTML names, with the refusal of block HTML and
+// returns nothing it read.
+func requireBlockHTMLRefusal(t *testing.T, name, exchange string) {
+	t.Helper()
+	read, err := ParseExchange(exchange, exchangeTestHeader.Document, NewWriteBudget())
+	switch {
+	case err == nil:
+		t.Errorf("%s: the exchange reads it back: the rule no longer holds, remove it (holdsTextblockLedByHTML)", name)
+	case !errors.Is(err, ErrBlockHTML) || !strings.Contains(err.Error(), "block HTML is not accepted by Proof"):
+		t.Errorf("%s: ParseExchange = %v, want the refusal of a textblock that starts with an html atom opening a block of HTML, %q", name, err, "block HTML is not accepted by Proof")
+	case read.Doc != nil || read.Revisions != nil:
+		t.Errorf("%s: a refused exchange returns a tree or revisions", name)
 	}
 }
 

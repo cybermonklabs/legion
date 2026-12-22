@@ -22,8 +22,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // reportingClaim is a claim of this project in state, on a tmux pane at incarnation "4242:1".
@@ -347,7 +347,7 @@ func redactionBranches(t *testing.T) []redactionBranch {
 // branch's row open on its redacted text.
 func wantStateRedacted(t *testing.T, d *daemon, issue string, branches []redactionBranch) {
 	t.Helper()
-	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, false)
+	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
 	if status != http.StatusOK {
 		t.Fatalf("GET the state = %d; body %s", status, body)
 	}
@@ -375,10 +375,10 @@ func wantStateRedacted(t *testing.T, d *daemon, issue string, branches []redacti
 	}
 }
 
-// GET /legion/v1/state answers anyone who reaches the daemon's port, a worker pod included, so a
-// session's report reaches it redacted whatever the session sent: here a ready carries each
-// upstream text a check quotes as it came, credential and all, as a plugin from before its own
-// redaction, or a pod the daemon cannot trust, would send it.
+// GET /legion/v1/state answers every registered role of the project with its own secret, a worker
+// pod included, so a session's report reaches it redacted whatever the session sent: here a ready
+// carries each upstream text a check quotes as it came, credential and all, as a plugin from
+// before its own redaction, or a pod the daemon cannot trust, would send it.
 func TestStateShowsWhatASessionReportedRedacted(t *testing.T) {
 	t.Parallel()
 	branches := redactionBranches(t)
@@ -425,7 +425,7 @@ func TestStateShowsAStoredReportRedactedAfterARestart(t *testing.T) {
 	for _, branch := range branches {
 		raw.Rows = append(raw.Rows, capabilities.Row{Name: capabilities.Name(branch.Row), Detail: branch.Upstream})
 	}
-	st, err := store.Open(context.Background(), cfg.PostgresDSN)
+	st, err := testpg.OpenStore(context.Background(), cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}

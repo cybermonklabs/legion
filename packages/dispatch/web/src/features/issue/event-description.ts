@@ -1,11 +1,12 @@
 import type {
   BlockInvalidEventPayload,
+  CheckStateChangedEventPayload,
   CommentDeliveryEventPayload,
   IssueEventPayload,
   IssuePullRequestClosedEventPayload,
   MessageDeliveryEventPayload,
 } from "@legion/contracts";
-import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
+import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
 import type { DispatchEvent } from "../../api/types";
 import {
   askQuestionProse,
@@ -16,6 +17,7 @@ import {
 import { capabilityLabel } from "../conversation/delivery";
 import type { AgentPart } from "../refs/AgentName";
 import { type DeletablePost, postDeletion } from "../refs/post-marks";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { inheritedPriorityWords, issuePriority } from "./issue-priority";
 
@@ -70,6 +72,63 @@ export function blockInvalidDescription(payload: BlockInvalidEventPayload): stri
   return `marked decision ${payload.block_id} malformed: ${payload.reason}`;
 }
 
+/** A `check.state_changed` reason's words: why a check's state at the head is not yes. */
+const CHECK_STATE_REASON_WORDS: Readonly<
+  Record<Exclude<CheckStateChangedEventPayload["reason"], "">, string>
+> = {
+  fail: "a fail counts",
+  no_result: "no result counts",
+  pass_and_fail: "a pass and a fail count at one commit",
+  read_failed: "a read did not answer",
+};
+
+/** A `check.state_changed` CI case's words: where the CI job of a check CI proves stands at the
+ *  head. */
+const CHECK_CI_CASE_WORDS: Readonly<
+  Record<Exclude<CheckStateChangedEventPayload["ci_case"], "">, string>
+> = {
+  success: "its CI run passed",
+  failure: "its CI run failed",
+  timed_out: "its CI run timed out",
+  action_required: "its CI run needs an action",
+  startup_failure: "its CI run failed to start",
+  stale: "its CI run went stale",
+  neutral: "its CI run ended neutral",
+  skipped: "its CI run was skipped",
+  cancelled: "its CI run was cancelled",
+  job_recorded: "its CI job recorded a result of its own",
+  not_completed: "its CI run has not completed",
+  absent: "no CI run of its name that can prove it is on the head",
+  no_head: "no head to read CI at",
+  github_unreadable: "GitHub did not answer",
+  read_failed: "a read of CI did not answer",
+  not_started: "the read of CI had not started",
+};
+
+/** A `check.state_changed`'s words, in the Pinned tab and the Activity tab alike: the state of
+ *  one check at one head, with the reason a state other than yes gives and the CI case of a check
+ *  CI proves, or, in the set form, which names no check, the checks the head has. The head is
+ *  named with the pull requests whose head it is, each as `repo#number`. A check with no state
+ *  reads as one. */
+export function checkStateSentence(payload: CheckStateChangedEventPayload): string {
+  const head =
+    payload.pull_requests.length === 0
+      ? payload.head
+      : `${payload.head} of ${payload.pull_requests.map((number) => `${payload.repo}#${number}`).join(", ")}`;
+  if (payload.check === null) {
+    return payload.checks.length === 0
+      ? `head ${head} has no check`
+      : `head ${head} has the checks ${payload.checks.join(", ")}`;
+  }
+  if (payload.state === null) return `check ${payload.check} has no state at ${head}`;
+  const why = [
+    payload.reason === "" ? "" : CHECK_STATE_REASON_WORDS[payload.reason],
+    payload.ci_case === "" ? "" : CHECK_CI_CASE_WORDS[payload.ci_case],
+  ].filter((words) => words !== "");
+  const reason = why.length === 0 ? "" : ` (${why.join("; ")})`;
+  return `check ${payload.check} reads ${payload.state}${reason} at ${head}`;
+}
+
 /** Why Dispatch closed the pull request, in the pinned event and the Activity tab. */
 export function pullRequestCloseLine(
   { repo, number, url, rule, since }: IssuePullRequestClosedEventPayload,
@@ -87,7 +146,7 @@ export function pullRequestCloseLine(
   const label = pullRequest.replace(/[()[\]\\*_`~&<>!]/gu, "\\$&");
   return [
     `${verb} pull request `,
-    { prose: `[${label}](${url})`, source: undefined, tree: undefined },
+    { prose: `[${label}](${url})`, source: undefined, taskComments: WHOLE_TEXT, tree: undefined },
     `: ${reason}`,
   ];
 }
@@ -124,6 +183,14 @@ function deliveryReceipt(
 }
 
 function describe(event: DispatchEvent): string | SentencePart[] {
+  // The issue's events are read as this build's union with no check of the type (`getIssueEvents`
+  // in `api/client.ts`), so an event of a type a later build of Dispatch added reaches here too. It
+  // reads as its type, as the server wrote it; the switch below answers every type this build
+  // knows, and `never` holds it to the union.
+  const type: string = event.type;
+  if (!isEventType(type)) {
+    return `Event recorded: ${type}`;
+  }
   switch (event.type) {
     case "project.created":
       return `Project created: ${event.payload.name}`;
@@ -163,12 +230,16 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return "Thread read";
     case "decision.kept":
       return "Kept a decision";
+    case "github_repository.invalidated":
+      return "GitHub snippet authority invalidated";
     case "priority.updated":
       return `Priority ${event.payload.change}: ${event.payload.id}`;
     case "references.published":
       return `References published from version ${event.payload.version}`;
     case "project.access_changed":
       return `Access changed: ${event.payload.change.replace("_", " ")}`;
+    case "access_group.changed":
+      return `Access group ${event.payload.change}: ${event.payload.name}`;
     case "project.controller_changed":
       return event.payload.session === null ? "Controller cleared" : "Controller registered";
     case "ask.resolved":
@@ -279,6 +350,12 @@ function describe(event: DispatchEvent): string | SentencePart[] {
         : `Roles given: ${event.payload.holders.map((holder) => `${holder.role} ${holder.session}`).join(", ")}`;
     case "deploy.recorded":
       return `Recorded a deploy of ${event.payload.program} in ${event.payload.repo} at ${event.payload.commit}, deployed ${event.payload.deployed_at}.`;
+    case "deploy.written":
+      return `Wrote the deploy of ${event.payload.program} in ${event.payload.repo} at ${event.payload.commit}, deployed ${event.payload.deployed_at}.`;
+    case "merge_bot.group_recorded":
+      return `Recorded a merge bot group of ${event.payload.repo}: ${event.payload.members.length} pull requests, ${event.payload.waits.length} waiting for a lower layer`;
+    case "merge_window.stack_lending_changed":
+      return `Changed the stack lending of ${event.payload.repo}: ${event.payload.lending.length} lending`;
     case "handoff.recorded":
       return `Recorded the ${event.payload.phase} handoff, version ${event.payload.version}`;
     case "artifact.created":
@@ -287,6 +364,8 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `Renamed ${event.payload.previous_name} to ${event.payload.artifact.name}`;
     case "artifact.removed":
       return `Removed ${event.payload.artifact.name}`;
+    case "artifact.restored":
+      return `Restored ${event.payload.artifact.name}`;
     case "document.retired":
       return `Retired ${event.payload.name}`;
     case "artifact.approved":
@@ -342,8 +421,16 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       // The reason is shown as the characters it is, as the result it withdraws is: the reading
       // list's `check-retraction-reason` (`DISPATCH_READING_SURFACES`).
       return `Check ${event.payload.check_block_id}'s result at ${event.payload.commit_sha} was retracted: ${event.payload.reason}`;
-    case "issue.pull_request_attribution_changed":
-      return `Pull request ${event.payload.repo}#${event.payload.number} moved from ${event.payload.from ?? "no issue"} to ${event.payload.to ?? "no issue"}, decided by ${event.payload.source}`;
+    case "check.state_changed": {
+      const sentence = checkStateSentence(event.payload);
+      return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`;
+    }
+    case "issue.pull_request_attribution_changed": {
+      const { repo, number, from, to, source, reason } = event.payload;
+      // The reason is drawn as characters: the reading list's
+      // `attribution-move-reason` (`DISPATCH_READING_SURFACES`).
+      return `Pull request ${repo}#${number} moved from ${from ?? "no issue"} to ${to ?? "no issue"}, decided by ${source}${reason ? `: ${reason}` : ""}`;
+    }
     case "issue.pull_request_closed":
       return pullRequestCloseLine(event.payload, "Closed");
     // Dispatch's outbox writes it, as a system actor, when an event's copy for a role reached no
@@ -355,6 +442,12 @@ function describe(event: DispatchEvent): string | SentencePart[] {
         ? `${kept} for an hour and no session took it`
         : `${kept} and Envoy no longer held it to keep again`;
     }
+    // A record of a run is a row of the event log no issue owns, so no issue's events list holds
+    // one and no line of the log reads it. The case answers `never`, in the words a type this build
+    // does not know reads in.
+    case "step.recorded":
+    case "plan.recorded":
+      return `Event recorded: ${event.type}`;
   }
   return event satisfies never;
 }

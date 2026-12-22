@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# Writes script_verdicts.json: .github/scripts/priority-conflicts.sh's answer for each method case
-# of origin.sh against each approved or queued priority head, read from the script's own output,
-# in the shape the lint job's Biome formatter keeps.
+# Writes script_verdicts.json: the answer of CI's former priority check,
+# .github/scripts/priority-conflicts.sh, for each method case of origin.sh against each queued
+# priority head, read from the script's own output, in the shape the lint job's Biome formatter
+# keeps. CI no longer runs that check, so the script and the gh-read.sh it sources are read from
+# `commit`, a commit of main that holds them.
 #
-# Run from anywhere, after `bun install`: it formats its output with the Biome that bun.lock pins.
+# Run from anywhere in a clone that holds `commit`, after `bun install`: it formats its output with
+# the Biome that bun.lock pins.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(git -C "$here" rev-parse --show-toplevel)
-script="$root/.github/scripts/priority-conflicts.sh"
+commit=0ba29150f1a6c816d40dc334862d9d62fc20564a
 biome="$root/node_modules/.bin/biome"
 if [ ! -x "$biome" ]; then
   echo "gen-script-verdicts: $biome is missing, so this script cannot format its output with the Biome bun.lock pins; run bun install first" >&2
@@ -15,7 +18,11 @@ if [ ! -x "$biome" ]; then
 fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/bin" "$work/temp"
+mkdir -p "$work/bin" "$work/temp" "$work/script"
+script="$work/script/priority-conflicts.sh"
+for file in priority-conflicts.sh gh-read.sh; do
+  git -C "$root" show "$commit:.github/scripts/$file" > "$work/script/$file"
+done
 # The fixture itself is shared with NewOrigin; no verdict logic is shared.
 bash "$here/origin.sh" "$work" > "$work/commits"
 declare -A sha
@@ -28,13 +35,12 @@ cat "$SCRIPT_VERDICT_PAGE"
 GH
 chmod +x "$work/bin/gh"
 printf '{"pull_request":{"number":20,"base":{"ref":"main"}}}' > "$work/event.json"
-commit=$(git -C "$root" rev-parse HEAD)
 about="priority-conflicts.sh at $commit; bash packages/envoy/internal/dispatch/mergewindow/testdata/gen-script-verdicts.sh"
 cases=(m_conflict m_new m_far m_apart m_inside m_moved m_shared m_rename m_samename m_shortedit m_shortsame m_shortinside m_literal m_binedit m_binary m_binsame m_file m_dep)
 protected=(p11 p12 p14 p15 p16 p17 p18 p19 p40 p41 p50 p60)
 for case in "${cases[@]}"; do
   for p in "${protected[@]}"; do
-    jq -n --arg head "${sha[$p]}" --argjson number "${p#p}" '{data:{repository:{pullRequests:{pageInfo:{hasNextPage:false,endCursor:null},nodes:[{number:$number,title:"fixture",headRefOid:$head,reviewDecision:"APPROVED",isInMergeQueue:false}]}}}}' > "$work/page.json"
+    jq -n --arg head "${sha[$p]}" --argjson number "${p#p}" '{data:{repository:{pullRequests:{pageInfo:{hasNextPage:false,endCursor:null},nodes:[{number:$number,title:"fixture",headRefOid:$head,isInMergeQueue:true}]}}}}' > "$work/page.json"
     status=0
     env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE PATH="$work/bin:$PATH" \
       SCRIPT_VERDICT_PAGE="$work/page.json" GH_TOKEN=fixture GH_RETRY_SECONDS=0 \

@@ -26,10 +26,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // awaitingDispatch is the Dispatch a boot catch-up reads: the issue, the design document's
@@ -180,7 +184,7 @@ func catchUpRigLogging(t *testing.T, client dispatch.Client, cap int, log *slog.
 func catchUpRigOn(t *testing.T, pool *store.Pool, client dispatch.Client, cap int, log *slog.Logger) *workflowRuntime {
 	t.Helper()
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: catchUpClock}, log)
+	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: catchUpClock}, log, workflowtest.Core)
 	admission := admit.New(records, engine, cap, "CAPTURE", log)
 	return &workflowRuntime{pool: pool, records: records, dispatch: client, dispatchProject: "CAPTURE", engine: engine, admission: admission,
 		gatedSteps: config.DesignGateRootIssues.Steps(),
@@ -205,7 +209,7 @@ func bootCatchUp(t *testing.T, w *workflowRuntime) error {
 func seedCatchUp(t *testing.T, pool *store.Pool, put func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error) {
 	t.Helper()
 	ctx := context.Background()
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error { return put(ctx, tx, record.NewStore()) }); err != nil {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error { return put(ctx, tx, record.NewStore()) }); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 }
@@ -237,7 +241,7 @@ func catchUpAwaitingRoot(t *testing.T, waiting record.Awaiting, gate *record.Des
 	pool, w := catchUpRig(t, client, 0)
 	root := captureRoot(phase.AwaitingPerson, &waiting)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutIssue(ctx, tx, root); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {
 			return err
 		}
 		if err := records.StartHandout(ctx, tx, root.Key); err != nil {
@@ -266,7 +270,7 @@ func TestCatchUpReadsAnAdmittedRootsAsksFromItsLastHandout(t *testing.T) {
 	client := &awaitingDispatch{issue: dispatch.Issue{Key: "CAPTURE-100", LastSeq: 9}, events: []json.RawMessage{askOpened(9, "ask-q")}}
 	pool, w := catchUpRig(t, client, 0)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutIssue(ctx, tx, captureRoot(phase.Admitted, nil)); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, captureRoot(phase.Admitted, nil)); err != nil {
 			return err
 		}
 		if err := records.StartHandout(ctx, tx, "CAPTURE-100"); err != nil {
@@ -341,9 +345,9 @@ func waitingRoots(t *testing.T, pool *store.Pool, keys ...string) {
 	t.Helper()
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		for i, key := range keys {
-			if err := records.PutIssue(ctx, tx, record.Issue{Key: key, Tree: key, Project: "CAPTURE", Title: key, Phase: phase.AwaitingPerson,
+			if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Tree: key, Project: "CAPTURE", Title: key, Phase: phase.AwaitingPerson,
 				Generation: 1, Status: "in_progress", Rank: string(rune('A' + i)), HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main",
-				GitHubRepo: "acme/widgets", Awaiting: &record.Awaiting{Ask: "ask-" + key}}); err != nil {
+				GitHubRepo: "acme/widgets", Awaiting: &record.Awaiting{Ask: "ask-" + key}}, phase.AwaitingPerson); err != nil {
 				return err
 			}
 		}
@@ -641,7 +645,8 @@ func TestCatchUpAwaitingStopsTheStartOnATLSFailureOfDispatch(t *testing.T) {
 }
 
 // boundedCatchUpEvents holds event-window reads until their contexts end, after the independent
-// approval read has returned its configured refusal. arrived observes each held read.
+// approval read has returned its configured refusal, and so each page read of the catch-up of check
+// states (EventsPage). arrived observes each held read.
 type boundedCatchUpEvents struct {
 	refusingEvents
 	arrived chan struct{}
@@ -669,13 +674,29 @@ func (d *boundedCatchUpEvents) EventsAfter(ctx context.Context, key string, afte
 	return nil, ctx.Err()
 }
 
+// EventsPage holds a page read of the catch-up of check states as EventsAfter holds the event
+// window, and at its end returns refusal, where it is set, as a TLS failure of Dispatch's transport
+// met as the read's deadline passed.
+func (d *boundedCatchUpEvents) EventsPage(ctx context.Context, key string, _ int64) (dispatch.EventPage, error) {
+	select {
+	case d.arrived <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	if d.refusal != nil {
+		return dispatch.EventPage{}, fmt.Errorf("call Dispatch GET /api/v1/issues/%s/events: %w", key, d.refusal)
+	}
+	return dispatch.EventPage{}, ctx.Err()
+}
+
 func (d *boundedCatchUpEvents) Approval(ctx context.Context, artifactID string) (dispatch.Approval, error) {
 	d.approvalReads++
 	return d.refusingEvents.Approval(ctx, artifactID)
 }
 
 // boundedCatchUpRig holds one root whose event-window read waits on its context, with a gate
-// whose independent approval read returns approval when it is set.
+// whose independent approval read returns approval when it is set. The catch-up of check states
+// reads the same root's log, and its page read waits on its context too.
 func boundedCatchUpRig(t *testing.T, approval error, log *slog.Logger) (*workflowRuntime, *boundedCatchUpEvents) {
 	t.Helper()
 	client := &boundedCatchUpEvents{arrived: make(chan struct{}, 1)}
@@ -762,6 +783,83 @@ func TestCatchUpAttemptRetriesOnlyItsOwnBound(t *testing.T) {
 			}
 			if held := w.admission.CatchUpHeld(); !slices.Equal(held, []string{"CAPTURE-2"}) {
 				t.Fatalf("roots still held = %v, want CAPTURE-2", held)
+			}
+		})
+	}
+}
+
+// The catch-up of check states classifies its attempt's own bound as the roots' catch-up does
+// (catchUpAttemptOf). It reads the log of the rig's root, which is not done and does not linger,
+// and the stand-in holds that page read until the read's context ends. When the attempt's own
+// deadline passes there while the daemon runs, the attempt fails as transient, a
+// *dispatch.TransientError that dispatch.Unreachable reads as Dispatch not answering, so the boot's
+// readiness retry runs it again and it reads on after the last event it applied. A TLS refusal
+// joined with that deadline is returned unchanged, and refuses the boot; the daemon's own deadline
+// is returned as it is, not transient. Control: with the probe's attempt the bare
+// catchUpCheckStates, the attempt's own bound returns the bare deadline,
+// for which dispatch.Unreachable is false, and readinessAttempt returns it as a refusal that stops
+// the boot.
+func TestCheckStatesAttemptRetriesOnlyItsOwnBound(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		tls            bool
+		parentDeadline bool
+	}{
+		{name: "its own bound"},
+		{name: "a TLS refusal joined with its own deadline", tls: true},
+		{name: "its parent's bound", parentDeadline: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, client := boundedCatchUpRig(t, nil, quietLogger())
+			if tc.tls {
+				client.refusal = dispatchTLSAlert()
+			}
+			parent := testwait.Context(t)
+			var attempt context.Context
+			var pass func(error)
+			var cancelAttempt context.CancelFunc
+			if tc.parentDeadline {
+				var cancelParent context.CancelFunc
+				parent, pass, cancelParent = testwait.StandInDeadline(parent)
+				defer cancelParent()
+				attempt, cancelAttempt = context.WithCancel(parent)
+			} else {
+				attempt, pass, cancelAttempt = testwait.StandInDeadline(parent)
+			}
+			defer cancelAttempt()
+			ended := make(chan struct{})
+			go func() {
+				defer close(ended)
+				select {
+				case <-client.arrived:
+					pass(nil)
+				case <-attempt.Done():
+				}
+			}()
+			err := w.checkStatesAttempt(parent)(attempt)
+			cancelAttempt()
+			<-ended
+			var transient *dispatch.TransientError
+			switch {
+			case tc.parentDeadline:
+				if !errors.Is(parent.Err(), context.DeadlineExceeded) ||
+					!errors.Is(err, context.DeadlineExceeded) || dispatch.Unreachable(err) || errors.As(err, &transient) {
+					t.Fatalf("check-states catch-up error = %v with parent error %v, want the parent's deadline, not a transient", err, parent.Err())
+				}
+			case tc.tls:
+				if !dispatch.TransportRefusal(err) || dispatch.Unreachable(err) || !errors.Is(err, client.refusal) ||
+					!errors.Is(err, context.DeadlineExceeded) || errors.As(err, &transient) {
+					t.Fatalf("check-states catch-up error = %v, want the TLS refusal joined with the deadline, unchanged and not marked transient", err)
+				}
+			default:
+				if !dispatch.Unreachable(err) || !errors.As(err, &transient) || !errors.Is(err, context.DeadlineExceeded) ||
+					!strings.Contains(err.Error(), "the catch-up attempt reached its own bound while the daemon runs") {
+					t.Fatalf("check-states catch-up error = %v, want the attempt's own bound marked transient", err)
+				}
+			}
+			if !tc.parentDeadline && parent.Err() != nil {
+				t.Fatalf("the daemon's context ended: %v", parent.Err())
 			}
 		})
 	}
@@ -1016,7 +1114,7 @@ func TestCatchUpAwaitingRecoversSuccessiveReviewsAtOneVersion(t *testing.T) {
 			next := func() int64 { seq++; return seq }
 			root := captureRoot(phase.AwaitingPerson, &record.Awaiting{GateVersion: 4, Artifact: "artifact-root", Since: record.EventMark{Seq: next()}})
 			seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-				if err := records.PutIssue(ctx, tx, root); err != nil {
+				if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {
 					return err
 				}
 				if err := records.SetCaughtUp(ctx, tx, root.Key, seq); err != nil {
@@ -1032,7 +1130,8 @@ func TestCatchUpAwaitingRecoversSuccessiveReviewsAtOneVersion(t *testing.T) {
 				again := *readIssue(t, pool, root.Key)
 				again.Awaiting = &record.Awaiting{GateVersion: 4, Artifact: "artifact-root", Since: record.EventMark{Seq: next()}}
 				seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-					return records.PutIssue(ctx, tx, again)
+					_, err := seedIssueAt(ctx, tx, records, again, phase.AwaitingPerson)
+					return err
 				})
 			}
 			// Each catch-up is another boot's: a boot's own retries keep the roots it finished
@@ -1096,7 +1195,7 @@ func TestCatchUpAppliesTheApprovalOfANewerVersion(t *testing.T) {
 	client := &awaitingDispatch{issue: dispatch.Issue{Key: "CAPTURE-100", LastSeq: 20}, events: []json.RawMessage{specVersion(19, 4), specApproved(20, 4)}}
 	pool, w := catchUpRig(t, client, 1)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutIssue(ctx, tx, captureRoot(phase.AwaitingPerson, &record.Awaiting{GateVersion: 3, Artifact: "artifact-root", Since: record.EventMark{Seq: 10}})); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, captureRoot(phase.AwaitingPerson, &record.Awaiting{GateVersion: 3, Artifact: "artifact-root", Since: record.EventMark{Seq: 10}}), phase.AwaitingPerson); err != nil {
 			return err
 		}
 		// The root's tree was opened when it was admitted: that row, not a slot, is what says
@@ -1214,7 +1313,7 @@ func captureNotices(t *testing.T, pool *store.Pool) []string {
 func slottedCapture(t *testing.T, pool *store.Pool, gate *record.DesignGate, cursor *int64) {
 	t.Helper()
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutIssue(ctx, tx, captureRoot(phase.Admitted, nil)); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, captureRoot(phase.Admitted, nil)); err != nil {
 			return err
 		}
 		if err := records.StartHandout(ctx, tx, "CAPTURE-100"); err != nil {
@@ -1226,7 +1325,7 @@ func slottedCapture(t *testing.T, pool *store.Pool, gate *record.DesignGate, cur
 		if err := openTreeTx(ctx, tx, "CAPTURE", "CAPTURE-100"); err != nil {
 			return err
 		}
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-200", Tree: "CAPTURE-200", Project: "CAPTURE", Title: "next", Phase: phase.Admitted,
+		if err := recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: "CAPTURE-200", Tree: "CAPTURE-200", Project: "CAPTURE", Title: "next", Phase: phase.Admitted,
 			Generation: 1, Status: "todo", Rank: "B", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", LastDispatchSeq: 1}); err != nil {
 			return err
 		}
@@ -1362,7 +1461,7 @@ func TestTheCatchUpReadsNoRootThatLeftTheWorkflow(t *testing.T) {
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		parked := captureRoot(phase.Admitted, nil)
 		parked.Status, parked.DispatchStatus = "backlog", "backlog"
-		return records.PutIssue(ctx, tx, parked)
+		return recordtest.WriteIssue(ctx, tx, records, parked)
 	})
 	if err := bootCatchUp(t, w); err != nil {
 		t.Fatalf("catch up: %v", err)
@@ -1492,7 +1591,7 @@ func TestADelayedRegistrationDoesNotStrandARootAcrossASeedAndABoot(t *testing.T)
 	}
 	pool, w := catchUpRig(t, client, 1)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutIssue(ctx, tx, captureRoot(phase.Admitted, nil)); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, captureRoot(phase.Admitted, nil)); err != nil {
 			return err
 		}
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: "CAPTURE-100", Index: 0, AdmittedAt: time.Now()}); err != nil {
@@ -1504,7 +1603,7 @@ func TestADelayedRegistrationDoesNotStrandARootAcrossASeedAndABoot(t *testing.T)
 		return records.PutGate(ctx, tx, record.DesignGate{Issue: "CAPTURE-100", ArtifactID: "artifact-root", LatestVersion: 3})
 	})
 	ctx := context.Background()
-	runner := &outbox{pool: pool, records: w.records, dispatch: client, handlers: w.handlers, now: time.Now}
+	runner := &outbox{pool: pool, records: w.records, dispatch: client, handlers: w.handlers, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	// A version-3 seed queued earlier reads the version-4 review before the registration's own,
 	// older read applies.
 	if err := runner.seedGate(ctx, record.OutboxRow{Issue: "CAPTURE-100"}, record.GateSeed{ArtifactID: "artifact-root", Version: 3, Generation: 1}); err != nil {
@@ -1539,12 +1638,12 @@ func TestAGateSeedAnswersAGateWaitOnlyWhenTheRequestIsWithTheAgent(t *testing.T)
 	client := &awaitingDispatch{approval: dispatch.Approval{State: "awaiting", LatestVersion: 5, AskID: "ask-approval", WaitingOn: "human"}}
 	pool, w := catchUpRig(t, client, 0)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutIssue(ctx, tx, captureRoot(phase.AwaitingPerson, &record.Awaiting{GateVersion: 4, Artifact: "artifact-root", Since: record.EventMark{Seq: 10}})); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, captureRoot(phase.AwaitingPerson, &record.Awaiting{GateVersion: 4, Artifact: "artifact-root", Since: record.EventMark{Seq: 10}}), phase.AwaitingPerson); err != nil {
 			return err
 		}
 		return records.PutGate(ctx, tx, record.DesignGate{Issue: "CAPTURE-100", ArtifactID: "artifact-root", LatestVersion: 4})
 	})
-	runner := &outbox{pool: pool, records: w.records, dispatch: client, handlers: w.handlers, now: time.Now}
+	runner := &outbox{pool: pool, records: w.records, dispatch: client, handlers: w.handlers, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	seed := func() {
 		t.Helper()
 		if err := runner.seedGate(context.Background(), record.OutboxRow{Issue: "CAPTURE-100"}, record.GateSeed{ArtifactID: "artifact-root", Version: 4, Generation: 1}); err != nil {
@@ -1590,7 +1689,7 @@ func TestARootRecordedBeforeTheCursorGetsOneAtItsFirstHandout(t *testing.T) {
 	client := &awaitingDispatch{issue: dispatch.Issue{Key: "CAPTURE-100", LastSeq: 9}, events: window}
 	pool, w := catchUpRig(t, client, 1)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutIssue(ctx, tx, captureRoot(phase.Admitted, nil)); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, captureRoot(phase.Admitted, nil)); err != nil {
 			return err
 		}
 		// The row predates migration 0058; then this release admits the root.
@@ -1606,7 +1705,7 @@ func TestARootRecordedBeforeTheCursorGetsOneAtItsFirstHandout(t *testing.T) {
 		if err := openTreeTx(ctx, tx, "CAPTURE", "CAPTURE-100"); err != nil {
 			return err
 		}
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-200", Tree: "CAPTURE-200", Project: "CAPTURE", Title: "next", Phase: phase.Admitted,
+		if err := recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: "CAPTURE-200", Tree: "CAPTURE-200", Project: "CAPTURE", Title: "next", Phase: phase.Admitted,
 			Generation: 1, Status: "todo", Rank: "B", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", LastDispatchSeq: 1}); err != nil {
 			return err
 		}
@@ -1639,11 +1738,16 @@ func TestAReadmittedRootsCatchUpReadsFromItsReadmission(t *testing.T) {
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		root := captureRoot(phase.Done, nil)
 		root.Status, root.DispatchStatus, root.LingerUntil = "done", "done", &lingers
-		if err := records.PutIssue(ctx, tx, root); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {
 			return err
 		}
 		// Generation 1 was caught up through 10 at some boot.
-		return records.SetCaughtUp(ctx, tx, root.Key, 10)
+		if err := records.SetCaughtUp(ctx, tx, root.Key, 10); err != nil {
+			return err
+		}
+		// The root closed with no merge in its record: a person's confirmation that its work never
+		// merged (D17) is what lets the todo below take today's re-admission.
+		return records.ConfirmNeverMerged(ctx, tx, root.Key)
 	})
 	applyFact(t, pool, "dispatch", "reopen", intake.DispatchIssue{Key: "CAPTURE-100", ResolvedRepo: "acme/widgets",
 		Seq: readmittedAt, Type: "issue.updated", Status: "todo", Title: "root", Rank: "A", HandedOver: true}, w.handlers...)
@@ -1896,7 +2000,7 @@ func TestAnEventThatFailsAtEveryBootLeavesTheNextBootOnlyItsOwnApply(t *testing.
 		t.Fatalf("open the counted pool: %v", err)
 	}
 	t.Cleanup(counted.Close)
-	w.pool, w.caughtUp, w.bootID = store.NewPool(counted), nil, "boot-2"
+	w.pool, w.caughtUp, w.bootID = testpg.ForProject(counted).(*store.Pool), nil, "boot-2"
 	if err := bootCatchUp(t, w); err != nil {
 		t.Fatalf("second boot's catch-up: %v", err)
 	}

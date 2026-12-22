@@ -25,15 +25,19 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 		{"DISPATCH_TEST_MARK_WAIT", &boot.MarkWait},
 		{"DISPATCH_TEST_UNRECORDED_MARK_TTL", &boot.UnrecordedMarkTTL},
 		{"DISPATCH_TEST_ROUTE_ROSTER_TTL", &boot.RouteRosterTTL},
+		{"DISPATCH_TEST_CREDENTIAL_CHECK", &boot.CredentialCheck},
 		{"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW", &boot.ListenerTakeoverWindow},
 		{"DISPATCH_TEST_DEFINE_BOUND", &boot.DefineBound},
 		{"DISPATCH_TEST_HORIZON_STALL_AFTER", &boot.HorizonStallAfter},
 		{"DISPATCH_TEST_HORIZON_WARN_EVERY", &boot.HorizonWarnEvery},
 		{"DISPATCH_TEST_EDIT_NOTICE_QUIET", &boot.EditNoticeQuiet},
 		{"DISPATCH_TEST_CI_RECONCILE_INTERVAL", &boot.CIReconcileInterval},
+		// kept for one release: decisions-step
+		{"DISPATCH_TEST_DECISIONS_STEP_INTERVAL", &boot.DecisionsStepInterval},
 		{"DISPATCH_TEST_REDELIVERY_INTERVAL", &boot.RedeliveryInterval},
 		{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", &boot.DeliveryReconcileInterval},
 		{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", &boot.MaintenanceSweepInterval},
+		{"DISPATCH_TEST_HNSW_FREEZE_INTERVAL", &boot.HNSWFreezeInterval},
 		{"DISPATCH_TEST_PROCESS_HEARTBEAT", &boot.ProcessHeartbeat},
 		{"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT", &boot.CoverageFillTimeout},
 		{"DISPATCH_TEST_COVERAGE_FILL_BACKOFF", &boot.CoverageFillBackoff},
@@ -53,7 +57,30 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 			return bootConfig{}, err
 		}
 	}
+	if boot.HNSWFreezeInterval > time.Hour {
+		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_INTERVAL=%q (expected at most 1h)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_HNSW_FREEZE_INTERVAL")))
+	}
+	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD")); raw != "" {
+		if !boot.TestHooksEnabled {
+			return bootConfig{}, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_HNSW_FREEZE_THRESHOLD")
+		}
+		value, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || value <= 0 || strings.TrimLeft(raw, "0123456789") != "" {
+			return bootConfig{}, fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD=%q (expected a positive int64 age)", raw)
+		}
+		boot.HNSWFreezeThreshold = value
+	}
 	if err := testHookDeadline(env, "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", boot.TestHooksEnabled, &boot.CIReconcilePassDeadline); err != nil {
+		return bootConfig{}, err
+	}
+	if err := testHookDeadline(env, "DISPATCH_TEST_INTAKE_TAKE_DEADLINE", boot.TestHooksEnabled, &boot.IntakeTakeDeadline); err != nil {
+		return bootConfig{}, err
+	}
+	if err := testHookDeadline(env, "DISPATCH_TEST_ROOM_QUERY_DEADLINE", boot.TestHooksEnabled, &boot.RoomQueryDeadline); err != nil {
+		return bootConfig{}, err
+	}
+	if err := testHookDeadline(env, "DISPATCH_TEST_ENVOY_CALL_DEADLINE", boot.TestHooksEnabled, &boot.EnvoyCallDeadline); err != nil {
 		return bootConfig{}, err
 	}
 	if boot.CoverageFillBackoff > embedqueue.CoverageFirstBackoff {
@@ -111,6 +138,14 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 		return bootConfig{}, err
 	}
 	boot.PoolBudget = budget
+	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_GOING_FROZEN_SEARCH")); raw != "" {
+		if !boot.TestHooksEnabled {
+			return bootConfig{}, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_GOING_FROZEN_SEARCH")
+		}
+		if boot.GoingFrozenSearch, err = api.LoadGoingFrozenSearch(raw); err != nil {
+			return bootConfig{}, fmt.Errorf("DISPATCH_TEST_GOING_FROZEN_SEARCH=%q: %w", raw, err)
+		}
+	}
 	return boot, nil
 }
 

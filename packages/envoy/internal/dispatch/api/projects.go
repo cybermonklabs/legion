@@ -9,9 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // projectListQuery counts every project's open asks in one grouped read, in place of a subquery
@@ -22,27 +22,31 @@ import (
 // the two in one transaction (asks.Settle), so they differ only inside a roll's window, between a
 // process of the release before writing an answer state to the row alone and the decisions step's
 // catch-up tick that states it on the node; R3 holds the reads that show an answer to the node,
-// and a count shows none.
+// and a count shows none. It reads each project's rank revision through one joined read too
+// (store.ProjectRankRevisionJoin).
 const projectListQuery = `
 		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions,
-			p.created_at, ` + deliveryrank.SettingColumn + ` as rank_order
-		from projects p` + deliveryrank.SettingJoin + projectOpenAsksJoin + `
+			p.created_at, ` + store.ProjectRankRevisionColumn + ` as rank_revision
+		from projects p` + projectOpenAsksJoin + store.ProjectRankRevisionJoin + `
 		order by p.key
 	`
 
 // projectOpenAsksJoin joins each project row `p` to its open asks' count, open_asks.total, in one
 // grouped read: an ask belongs to the project of its issue, else of its document, as the inbox
 // reads it, and a project with no open ask has no row of that count, which a coalesce reads as 0.
-// GET /api/v1/projects and the /api/v2 reads of projects (projectV2Query) read the count through
-// it alike.
+// An ask of a project document its delete marked is not counted, as the project's lists leave
+// that document out. GET /api/v1/projects and the /api/v2 reads of projects (projectV2Query) read
+// the count through it alike.
 const projectOpenAsksJoin = `
 		left join (
 			select coalesce(i.project_key, ar.project_key) as project_key, count(*) as total
 			from asks a
 			left join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
+			left join artifact_deletions ar_deletion on ar_deletion.artifact_id = ar.id
 			where a.state = 'open'
 			  and (i.key is null or i.closed_at is null)
+			  and (ar.id is null or ar_deletion.deleted_at is null)
 			group by coalesce(i.project_key, ar.project_key)
 		) open_asks on open_asks.project_key = p.key`
 
@@ -57,7 +61,7 @@ const projectRowQuery = `select * from (` + projectListQuery + `) listed where l
 func scanListedProject(row pgx.Row) (model.Project, error) {
 	var project model.Project
 	if err := row.Scan(&project.Key, &project.Name, &project.OpenAsks, &project.GatedSteps,
-		&project.DefaultRepo, &project.ProvenSessions, &project.CreatedAt, &project.RankOrder); err != nil {
+		&project.DefaultRepo, &project.ProvenSessions, &project.CreatedAt, &project.RankRevision); err != nil {
 		return model.Project{}, err
 	}
 	// kept for one release: check-narrowings
@@ -147,7 +151,7 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	}
 	// Any bearer writes a name into the project list every dashboard reads, and no route renames a
 	// project, so a name is capped as an issue title is and shows a reader what it says.
-	if length := itemblocks.Units16(input.Name); length > contracts.ProjectNameMax {
+	if length := text.Units16(input.Name); length > contracts.ProjectNameMax {
 		capExceeded(w, r, "name", length, contracts.ProjectNameMax)
 		return createdProject{}, false
 	}
@@ -198,12 +202,12 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	}
 	defer tx.Rollback(r.Context())
 	var created createdProject
+	var visibility string
 	if err := tx.QueryRow(r.Context(), `
 		insert into projects (key, name, default_assignee) values ($1, $2, $3)
-		returning key, name, gated_steps, default_repo, proven_sessions, default_assignee, created_at
+		returning key, name, gated_steps, default_repo, proven_sessions, default_assignee, created_at, visibility
 	`, input.Key, input.Name, projectDefault).Scan(
-		&created.Key, &created.Name, &created.GatedSteps, &created.DefaultRepo, &created.ProvenSessions,
-		&created.DefaultAssignee, &created.CreatedAt); err != nil {
+		&created.Key, &created.Name, &created.GatedSteps, &created.DefaultRepo, &created.ProvenSessions, &created.DefaultAssignee, &created.CreatedAt, &visibility); err != nil {
 		if isUniqueViolation(err) {
 			writeError(w, r, apicode.ProjectExists, "a project with this key already exists")
 			return createdProject{}, false
@@ -212,14 +216,12 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		return createdProject{}, false
 	}
 	// The project's row of project_rank_orders is inserted in the create's transaction, so a create
-	// whose row fails leaves no project and no event. The answer and project.created read the
-	// setting off the row the insert returns, through the one expression of it
-	// (deliveryrank.SettingColumn), not through a join: a statement's other parts read its one
-	// snapshot, which does not hold a row the statement inserts. The table has no foreign key, so a
-	// row stored by hand for a key no project held refuses the create.
-	if err := tx.QueryRow(r.Context(), `
-		insert into `+deliveryrank.SettingTable+` (project_key) values ($1)
-		returning `+deliveryrank.SettingColumn, created.Key).Scan(&created.RankOrder); err != nil {
+	// whose row fails leaves no project and no event. The row names only the key; of this
+	// release's reads, only the delivery-rank cutover's check (deliveryRankCutoverMade) takes it,
+	// so the table stays until the release after the one that stops reading and writing it. The
+	// table has no foreign key, so a row stored by hand for a key no project held refuses the
+	// create.
+	if _, err := tx.Exec(r.Context(), `insert into project_rank_orders (project_key) values ($1)`, created.Key); err != nil {
 		if isUniqueViolation(err) {
 			writeError(w, r, apicode.ProjectExists, "a delivery-rank setting is already stored for this key, which no project held")
 			return createdProject{}, false
@@ -227,10 +229,18 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
 	}
-	event, err := s.appendEvent(r.Context(), tx, projectOwner(created.Key).event("project.created", actor, created.Project))
+	// project.created's row carries the project's visibility after the create, which Legion's event
+	// store reads (model.ProjectCreatedPayload); the answer carries none, as a project read does.
+	event, err := s.appendEvent(r.Context(), tx, projectOwner(created.Key).event("project.created", actor,
+		model.ProjectCreatedPayload{Project: created.Project, Visibility: visibility}))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
+	}
+	// The answer carries the rank revision project.created stored, which the broker read in the
+	// event's own statement, as a project read answers it.
+	if payload, ok := event.Payload.(model.ProjectCreatedPayload); ok {
+		created.RankRevision = payload.RankRevision
 	}
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)

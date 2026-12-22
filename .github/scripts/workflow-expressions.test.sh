@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # Retained expression/matrix reader regressions and real ci.yaml workflow-field behaviors
-# (concurrency, scope step refusals/admission, specialized outputs, and base/MIGRATION_BASE handoff)
-# evaluated directly through workflow_expressions.py over actual .github/workflows/ci.yaml.
+# (concurrency, and the targets job's base step and its MIGRATION_BASE handoff, run through
+# edited-migrations-base.sh over a fixture git remote) evaluated directly through
+# workflow_expressions.py over actual .github/workflows/ci.yaml. Which jobs each route starts is
+# ci-route.test.sh's.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
+import copy
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -15,7 +19,7 @@ import unittest
 import yaml
 
 sys.path.insert(0, sys.argv[1])
-from workflow_expressions import (Evaluator, Refused, Skipped, Succeeded, Unknown, evaluated_env, input_enabled,
+from workflow_expressions import (Evaluator, Refused, Skipped, Unknown, evaluated_env, input_enabled,
                                   interpolate, matrix_rows, resolved_matrix, runs, truthy)
 
 SCRIPTS = Path(sys.argv[1])
@@ -26,7 +30,8 @@ CI_DOC = yaml.safe_load(CI_TEXT)
 
 OLD_SHA = "1111111111111111111111111111111111111111"
 NEW_SHA = "2222222222222222222222222222222222222222"
-MERGE_BASE = "3333333333333333333333333333333333333333"
+HEAD_SHA = "3333333333333333333333333333333333333333"
+HELD = "merge-window:held"
 EVENT_BASE = "4444444444444444444444444444444444444444"
 NAMED_BASE = "5555555555555555555555555555555555555555"
 GROUP_AHEAD = "6666666666666666666666666666666666666666"
@@ -55,7 +60,8 @@ def dispatch_inputs(document, event, given=None):
 
 
 def make_context(document, event, *, ref=None, sha=OLD_SHA, run_id="46000000001", pr_number=1,
-                 pull_base=EVENT_BASE, group_base=GROUP_AHEAD, inputs=None, steps=None):
+                 pull_base=EVENT_BASE, group_base=GROUP_AHEAD, inputs=None, steps=None, head_sha=HEAD_SHA,
+                 label=None):
     if ref is None:
         ref = {"pull_request": f"refs/pull/{pr_number}/merge",
                "merge_group": f"refs/heads/gh-readonly-queue/main/pr-{pr_number}-{sha}",
@@ -68,9 +74,12 @@ def make_context(document, event, *, ref=None, sha=OLD_SHA, run_id="46000000001"
             "sha": sha,
             "run_id": str(run_id),
             "run_attempt": "1",
+            # An event that carries no label reads github.event.label.name as null, as GitHub does.
             "event": {
-                "pull_request": {"number": pr_number, "draft": False, "base": {"sha": pull_base}},
+                "pull_request": {"number": pr_number, "draft": False, "base": {"sha": pull_base},
+                                 "head": {"sha": head_sha}},
                 "merge_group": {"base_sha": group_base},
+                "label": {"name": label},
             },
         },
         "inputs": dispatch_inputs(document, event, inputs),
@@ -86,73 +95,20 @@ def eval_concurrency(document, event, **kwargs):
     return group, cancel
 
 
-def parse_github_output(path):
-    outputs = {}
-    if path.exists():
-        for line in path.read_text().splitlines():
-            if "=" in line:
-                key, value = line.split("=", 1)
-                outputs[key] = value
-    return outputs
+BASE_STEP = "Find the commit this run's change is measured against"
+HISTORY_STEP = "Fetch HEAD's and main's history, without their files"
 
 
-def run_changes_prefix(document, event, *, base_sha=MERGE_BASE, select_outputs=None, **kwargs):
-    """Execute ci.yaml's actual ref and scope shell steps in workflow order and evaluate base,
-    select env, and changes outputs through workflow_expressions.Evaluator."""
-    changes = document["jobs"]["changes"]
-    step_list = changes["steps"]
-    steps_ctx = {step["id"]: Skipped() for step in step_list if step.get("id")}
-    ctx = make_context(document, event, steps=steps_ctx, **kwargs)
-    base_ran = False
-    base_env = None
-    select_env = None
+def targets_steps(document):
+    return document["jobs"]["targets"]["steps"]
 
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp_path = Path(tmp)
-        for step in step_list:
-            step_id = step.get("id")
-            evaluator = Evaluator(ctx)
-            if not runs(step, evaluator, f"changes step {step.get('name', step_id)}"):
-                if step_id:
-                    steps_ctx[step_id] = Skipped()
-                continue
-            if step_id in ("ref", "scope"):
-                out_file = tmp_path / f"{step_id}.out"
-                out_file.write_text("")
-                env = {
-                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-                    "GITHUB_EVENT_NAME": ctx["github"]["event_name"],
-                    "GITHUB_REF": ctx["github"]["ref"],
-                    "GITHUB_SHA": ctx["github"]["sha"],
-                    "GITHUB_OUTPUT": str(out_file),
-                }
-                env.update(evaluated_env(step, evaluator))
-                proc = subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
-                if proc.returncode != 0:
-                    return {"refused": True, "step": step_id, "returncode": proc.returncode,
-                            "stderr": proc.stderr, "stdout": proc.stdout}
-                steps_ctx[step_id] = {"outcome": "success", "outputs": parse_github_output(out_file)}
-            elif step_id == "base":
-                base_ran = True
-                base_env = evaluated_env(step, evaluator)
-                steps_ctx["base"] = {"outcome": "success", "outputs": {"sha": base_sha}}
-            elif step_id == "select":
-                select_env = evaluated_env(step, evaluator)
-                steps_ctx["select"] = {"outcome": "success", "outputs": dict(select_outputs or {})}
 
-    outputs = {}
-    final_eval = Evaluator(ctx)
-    for name in ("ref_is_main", "pull_request", "base", "test", "envoy_go", "envoy_go_race_docs",
-                 "dispatch_two_builds", "dispatch_two_builds_go", "formal_models"):
-        outputs[name] = interpolate(changes["outputs"][name], final_eval)
-    return {
-        "refused": False,
-        "steps": steps_ctx,
-        "base_ran": base_ran,
-        "base_env": base_env,
-        "select_env": select_env,
-        "outputs": outputs,
-    }
+def base_step_env(document, event, **kwargs):
+    """Whether ci.yaml's targets job runs its base step over this event, and the env that step
+    hands edited-migrations-base.sh, evaluated through workflow_expressions.Evaluator."""
+    step = next(step for step in targets_steps(document) if step.get("name") == BASE_STEP)
+    evaluator = Evaluator(make_context(document, event, **kwargs))
+    return runs(step, evaluator, BASE_STEP), evaluated_env(step, evaluator)
 
 
 def clean_git_env(home_dir):
@@ -171,15 +127,6 @@ def clean_git_env(home_dir):
 
 
 class Expressions(unittest.TestCase):
-    def test_real_go_event_environment(self):
-        action = yaml.safe_load((REPO / ".github/actions/bazel-test/action.yml").read_text())
-        step = next(step for step in action["runs"]["steps"]
-                    if step.get("name") == "Keep each Go test target's test2json events")
-        evaluator = Evaluator({"runner": {"temp": "/runner/temp"},
-                               "inputs": {"job": "daemon-go", "unit": "legs", "leg": "2"}})
-        self.assertEqual(evaluated_env(step, evaluator),
-                         {"LEG": "2", "OUT": "/runner/temp/bazel-test/daemon-go-legs-2", "UNIT": "legs"})
-
     def test_interpolation_preserves_native_types(self):
         evaluator = Evaluator({})
         for expression, expected in [("${{ false }}", False), ("${{ 2.5 }}", 2.5),
@@ -204,6 +151,14 @@ class Expressions(unittest.TestCase):
             with self.assertRaises(Refused):
                 evaluator.evaluate(expression)
 
+    def test_repository_variables_read_as_given_or_unset(self):
+        self.assertEqual(Evaluator({}).evaluate("vars.QUALITY_REPORT"), "")
+        self.assertTrue(Evaluator({}).evaluate("vars.QUALITY_REPORT != 'off'"))
+        given = Evaluator({"vars": {"QUALITY_REPORT": "off"}})
+        self.assertEqual(given.evaluate("vars.quality_report"), "off")
+        self.assertFalse(given.evaluate("vars.QUALITY_REPORT != 'off'"))
+        self.assertEqual(given.evaluate("vars.OTHER"), "")
+
     def test_matrix_and_cache_switch_values(self):
         evaluator = Evaluator({"matrix": {"job": "lint", "leg": 2}})
         self.assertEqual(interpolate("${{ matrix.job }}-${{ matrix.leg }}", evaluator), "lint-2")
@@ -224,53 +179,148 @@ class Expressions(unittest.TestCase):
         with self.assertRaises(Refused):
             Evaluator({}).evaluate("unmodelled.context")
 
+    def test_starts_with_as_github_reads_it(self):
+        evaluator = Evaluator({"github": {"ref": "refs/heads/force-march/train-7"}})
+        # A match, and the same match whatever the case of either side.
+        self.assertIs(evaluator.evaluate("startsWith(github.ref, 'refs/heads/force-march/')"), True)
+        self.assertIs(evaluator.evaluate("startsWith(github.ref, 'REFS/Heads/Force-March/')"), True)
+        self.assertIs(Evaluator({"github": {"ref": "REFS/HEADS/FORCE-MARCH/x"}}).evaluate(
+            "startsWith(github.ref, 'refs/heads/force-march/')"), True)
+        # A non-match: a prefix of the prefix is not enough, and neither is the text elsewhere.
+        self.assertIs(evaluator.evaluate("startsWith(github.ref, 'refs/heads/force-march/train-7/')"), False)
+        self.assertIs(evaluator.evaluate("startsWith('refs/heads/x-force-march/', 'refs/heads/force-march/')"), False)
+        # Primitives are cast as GitHub writes them: null as nothing, a number with no fraction
+        # as its digits, a boolean as true or false.
+        self.assertIs(evaluator.evaluate("startsWith(null, '')"), True)
+        self.assertIs(evaluator.evaluate("startsWith(null, 'refs')"), False)
+        self.assertIs(evaluator.evaluate("startsWith('refs', null)"), True)
+        self.assertIs(evaluator.evaluate("startsWith(12, 1)"), True)
+        self.assertIs(evaluator.evaluate("startsWith(12, '2')"), False)
+        self.assertIs(evaluator.evaluate("startsWith(1.5, '1.')"), True)
+        self.assertIs(evaluator.evaluate("startsWith(true, 'TR')"), True)
+        # An array or an object on either side is false, never an error.
+        self.assertIs(evaluator.evaluate("startsWith(fromJSON('[\"refs\"]'), 'refs')"), False)
+        self.assertIs(evaluator.evaluate("startsWith('refs', fromJSON('{}'))"), False)
+        for expression in ("startsWith(github.ref)", "startsWith(github.ref, 'a', 'b')"):
+            with self.assertRaises(Refused):
+                evaluator.evaluate(expression)
+
+    def test_triggering_actor_is_read_and_compared(self):
+        allowed = "github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'"
+        for actor, expected in (("sjawhar", True), ("sjawhar-agent[bot]", True), ("SJAWHAR", True),
+                                ("someone-else", False), ("sjawhar-agent", False), ("", False)):
+            evaluator = Evaluator({"github": {"triggering_actor": actor}})
+            self.assertEqual(evaluator.evaluate("github.triggering_actor"), actor)
+            self.assertIs(evaluator.evaluate(allowed), expected, actor)
+        # The context is modelled: a fixture that leaves it out is unresolved, not empty.
+        with self.assertRaises(Refused):
+            Evaluator({"github": {}}).evaluate("github.triggering_actor == 'sjawhar'")
+        # Its neighbours stay outside the modelled contexts.
+        with self.assertRaises(Refused):
+            Evaluator({"github": {"actor": "sjawhar"}}).evaluate("github.actor == 'sjawhar'")
+
+    def test_the_pull_request_gate_contexts_are_read(self):
+        context = {"github": {"event": {"action": "labeled", "label": {"name": HELD},
+                                        "pull_request": {"head": {"sha": HEAD_SHA}}}}}
+        evaluator = Evaluator(context)
+        self.assertEqual(evaluator.evaluate("github.event.action"), "labeled")
+        self.assertIs(evaluator.evaluate(f"github.event.label.name == '{HELD}'"), True)
+        self.assertEqual(evaluator.evaluate("github.event.pull_request.head.sha"), HEAD_SHA)
+        self.assertIsNone(Evaluator({"github": {"event": {"label": {"name": None}}}}).evaluate("github.event.label.name"))
+        # The contexts are modelled: a fixture that leaves one out is unresolved, not empty.
+        for expression in ("github.event.action", "github.event.label.name", "github.event.pull_request.head.sha"):
+            with self.assertRaises(Refused):
+                Evaluator({"github": {"event": {"pull_request": {}}}}).evaluate(expression)
+        # Their neighbours stay outside the modelled contexts.
+        with self.assertRaises(Refused):
+            Evaluator(context).evaluate("github.event.label.color")
+
 
 class RealCiWorkflowBehaviors(unittest.TestCase):
+    def test_run_name_titles_a_keyed_dispatch_alone(self):
+        # `legion gh` finds a keyed dispatch's run by the request_id its title holds
+        # (recoverDispatch in packages/daemon/cmd/legion/gh_relay_dispatch.go). Every other run,
+        # the merge bot's staging push among them (the bot binds that run by its branch), keeps the
+        # title GitHub gives it.
+        request = "0123456789abcdef"
+        staging = "refs/heads/automation/merge-bot/019404f0-0000-7000-8000-000000000001/1"
+        def title(event, ref, inputs):
+            return interpolate(CI_DOC["run-name"], Evaluator(make_context(CI_DOC, event, ref=ref, inputs=inputs)))
+        for name, event, ref, inputs, want in (
+            ("a keyed agent dispatch", "workflow_dispatch", "refs/heads/feature", {"request_id": request}, "CI · " + request),
+            ("a plain dispatch", "workflow_dispatch", "refs/heads/feature", {}, ""),
+            ("the merge bot's staging push", "push", staging, {}, ""),
+        ):
+            with self.subTest(name):
+                self.assertEqual(want, title(event, ref, inputs))
+        self.assertNotIn("merge-bot", CI_DOC["run-name"])
+        # recoverDispatch binds a run whose title holds the attempt's id, and ghDeclaresRequestID
+        # keys a workflow only where request_id is a string input its run-name carries.
+        self.assertIn(request, title("workflow_dispatch", "refs/heads/feature", {"request_id": request}))
+        self.assertIn("inputs.request_id", CI_DOC["run-name"])
+        self.assertEqual("string", CI_DOC.get("on", CI_DOC.get(True))["workflow_dispatch"]["inputs"]["request_id"]["type"])
+
     def test_ci_concurrency_by_event_and_broken_copy_controls(self):
-        self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42), ("ci-42", True))
+        self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42), (f"ci-42-{HEAD_SHA}", True))
+        # A pull request's runs group by head, so a newer head's run never waits on an older head's,
+        # and a run of any label's labeled or unlabeled event joins its head's group, the hold's
+        # too, and cancels the older run there, which did the same work.
+        self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42, head_sha=NEW_SHA),
+                         (f"ci-42-{NEW_SHA}", True))
+        self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42, label=HELD),
+                         (f"ci-42-{HEAD_SHA}", True))
+        self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42, label="ci-refresh"),
+                         (f"ci-42-{HEAD_SHA}", True))
         self.assertEqual(eval_concurrency(CI_DOC, "merge_group", sha=OLD_SHA), (f"ci-{OLD_SHA}", False))
-        self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/main", sha=OLD_SHA),
-                         (f"ci-{OLD_SHA}", False))
-        self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/main", sha=NEW_SHA),
-                         (f"ci-{NEW_SHA}", False))
+        for sha in (OLD_SHA, NEW_SHA):
+            self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/main", sha=sha),
+                             (f"ci-{sha}", False))
         # GitHub expression comparison is case-insensitive on refs/heads/Main.
         self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/Main", sha=OLD_SHA),
                          (f"ci-{OLD_SHA}", False))
-        self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/feature", sha=OLD_SHA),
-                         ("ci-refs/heads/feature", True))
-        self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/feature", sha=NEW_SHA),
-                         ("ci-refs/heads/feature", True))
-        self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/other", sha=OLD_SHA),
-                         ("ci-refs/heads/other", True))
-        self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/tags/v1", sha=OLD_SHA),
-                         ("ci-refs/tags/v1", True))
-        self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/feature",
-                                          sha=OLD_SHA, run_id="7654321", inputs={"formal-models-deep": True}),
-                         ("ci-formal-models-deep-7654321", False))
+        for ref in ("refs/heads/feature", "refs/heads/force-march/train", "refs/tags/v1"):
+            for sha in (OLD_SHA, NEW_SHA):
+                self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref=ref, sha=sha), (f"ci-{ref}", True))
         self.assertEqual(eval_concurrency(CI_DOC, "schedule", sha=OLD_SHA, run_id="46000000001"),
                          ("ci-schedule-46000000001", False))
         self.assertEqual(eval_concurrency(CI_DOC, "schedule", sha=OLD_SHA, run_id="46000000002"),
                          ("ci-schedule-46000000002", False))
+        # A named job's dispatch has a group of its own, so the named dispatches of one head, one per
+        # test job, run beside each other and a newer one of the same job cancels the older.
+        for job in ("test-arm64", "test-x86_64"):
+            self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/feature",
+                                              inputs={"job": job, "fresh": True}),
+                             (f"ci-refs/heads/feature-{job}", True))
+        self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/main", sha=OLD_SHA,
+                                          inputs={"job": "test-browser"}), (f"ci-{OLD_SHA}-test-browser", False))
         for ref in ("refs/tags/legion-envoy-v1.2.3", "refs/heads/feature"):
             self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref=ref, sha=OLD_SHA,
-                                              inputs={"two-builds-previous": ""}),
-                             (f"ci-{ref}", True))
+                                              inputs={"two-builds-previous": ""}), (f"ci-{ref}", True))
             for sha in (OLD_SHA, NEW_SHA):
                 self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref=ref, sha=sha,
                                                   inputs={"two-builds-previous": OLD_SHA}),
                                  (f"ci-{ref}-{OLD_SHA}", True))
             self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref=ref, sha=OLD_SHA,
-                                              inputs={"two-builds-previous": NEW_SHA}),
-                             (f"ci-{ref}-{NEW_SHA}", True))
-        self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/main", sha=OLD_SHA,
-                                          inputs={"two-builds-previous": NEW_SHA}),
-                         (f"ci-{OLD_SHA}-{NEW_SHA}", False))
+                                              inputs={"two-builds-previous": NEW_SHA}), (f"ci-{ref}-{NEW_SHA}", True))
 
         # Negative broken-copy controls against real ci.yaml concurrency expressions.
-        no_prev = mutate_ci(("}}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}", "}}"))
+        # A group of the pull request's number alone would put every head in one group.
+        number_only = mutate_ci(("format('{0}-{1}', github.event.pull_request.number, github.event.pull_request.draft && "
+                                 "format('{0}-draft', github.event.pull_request.head.sha) || github.event.pull_request.head.sha)",
+                                 "github.event.pull_request.number"))
+        self.assertEqual(eval_concurrency(number_only, "pull_request", pr_number=42, head_sha=NEW_SHA)[0], "ci-42")
+        # A pull request's run that did not cancel the older run of its head would leave two runs
+        # of the same work running.
+        no_cancel = mutate_ci(("cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'",
+                               "cancel-in-progress: ${{ github.event_name == 'workflow_dispatch'"))
+        self.assertIs(eval_concurrency(no_cancel, "pull_request", pr_number=42, label="ci-refresh")[1], False)
+        no_prev = mutate_ci(("${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}", ""))
         self.assertEqual(eval_concurrency(no_prev, "workflow_dispatch", ref="refs/tags/legion-envoy-v1.2.3",
                                           inputs={"two-builds-previous": NEW_SHA}),
                          ("ci-refs/tags/legion-envoy-v1.2.3", True))
+        no_job = mutate_ci(("${{ inputs.job && '-' || '' }}${{ inputs.job }}", ""))
+        self.assertEqual(eval_concurrency(no_job, "workflow_dispatch", ref="refs/heads/feature",
+                                          inputs={"job": "test-arm64"}), ("ci-refs/heads/feature", True))
         no_dispatch = mutate_ci(("github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || ", ""))
         self.assertEqual(eval_concurrency(no_dispatch, "workflow_dispatch", ref="refs/heads/feature", sha=OLD_SHA)[0],
                          f"ci-{OLD_SHA}")
@@ -278,167 +328,118 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         self.assertEqual(eval_concurrency(no_schedule, "schedule", sha=OLD_SHA, run_id="46000000001"),
                          (f"ci-{OLD_SHA}", False))
 
-    def test_scope_step_admission_refusals_and_broken_copy_controls(self):
-        all_false = {"dispatch_two_builds": "false", "dispatch_two_builds_go": "false", "formal_models": "false"}
-        empty_scope = {"two_builds_alone": "", "formal_models_deep": ""}
-        # A dispatch of main names the commit main pointed at before the push it tests.
-        on_main = run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/heads/main",
-                                     inputs={"migration-base": NAMED_BASE}, select_outputs=all_false)
-        self.assertFalse(on_main["refused"])
-        self.assertEqual(on_main["steps"]["scope"]["outputs"], empty_scope)
-        self.assertEqual(on_main["outputs"]["ref_is_main"], "true")
-        self.assertEqual(on_main["outputs"]["pull_request"], "")
-        self.assertEqual(on_main["outputs"]["test"], "true")
-        # Without it the scope step refuses the run, naming the input, before the base step runs.
-        main_missing = run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/heads/main")
-        self.assertTrue(main_missing["refused"])
-        self.assertEqual(main_missing["step"], "scope")
-        self.assertIn("::error::a dispatch of main must name migration-base", main_missing["stderr"])
-
-        on_schedule = run_changes_prefix(CI_DOC, "schedule", select_outputs=all_false)
-        self.assertFalse(on_schedule["refused"])
-        self.assertEqual(on_schedule["steps"]["scope"]["outputs"], empty_scope)
-        self.assertEqual(on_schedule["outputs"]["ref_is_main"], "true")
-        self.assertEqual(on_schedule["outputs"]["envoy_go"], "true")
-
-        for ref, inputs in (("refs/heads/feature", None), ("refs/heads/feature", {"every-job": True}),
-                            ("refs/tags/main", None), ("refs/tags/v1", None)):
-            ordinary = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref, inputs=inputs, select_outputs=all_false)
-            self.assertFalse(ordinary["refused"], (ref, inputs))
-            self.assertEqual(ordinary["steps"]["scope"]["outputs"], empty_scope, (ref, inputs))
-            self.assertEqual(ordinary["outputs"]["ref_is_main"], "false")
-
-        on_pr = run_changes_prefix(CI_DOC, "pull_request", select_outputs=all_false)
-        self.assertEqual(on_pr["steps"]["scope"]["outputs"], empty_scope)
-        self.assertEqual(on_pr["outputs"]["pull_request"], "true")
-        self.assertEqual(on_pr["outputs"]["envoy_go_race_docs"], "true")
-
-        # Specialized two-builds-previous mode on tag and branch suppresses native fallbacks and turns on both two-build outputs.
-        for ref in ("refs/tags/legion-envoy-v1.2.3", "refs/heads/feature"):
-            two = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref,
-                                     inputs={"two-builds-previous": OLD_SHA}, select_outputs=all_false)
-            self.assertFalse(two["refused"])
-            self.assertEqual(two["steps"]["scope"]["outputs"], {"two_builds_alone": "true", "formal_models_deep": ""})
-            self.assertEqual(two["outputs"]["dispatch_two_builds"], "true")
-            self.assertEqual(two["outputs"]["dispatch_two_builds_go"], "true")
-            for native in ("test", "envoy_go", "envoy_go_race_docs"):
-                self.assertEqual(two["outputs"][native], "false")
-            self.assertTrue(two["base_ran"])
-        # Empty two-builds-previous on a tag stays an ordinary tag dispatch.
-        empty_two = run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/tags/v1",
-                                       inputs={"two-builds-previous": ""}, select_outputs=all_false)
-        self.assertEqual(empty_two["steps"]["scope"]["outputs"], empty_scope)
-        # Refused combinations for two-builds-previous.
-        for ref, inputs in (("refs/heads/main", {"two-builds-previous": OLD_SHA, "migration-base": NAMED_BASE}),
-                            ("refs/heads/feature", {"two-builds-previous": OLD_SHA, "every-job": True})):
-            refused = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref, inputs=inputs)
-            self.assertTrue(refused["refused"])
-            self.assertEqual(refused["step"], "scope")
-            self.assertIn("::error::two-builds-previous runs the two-build job alone", refused["stderr"])
-
-        # Specialized formal-models-deep mode on branch and main skips base (so main needs no
-        # migration-base), suppresses native fallbacks, turns on formal_models.
-        for ref in ("refs/heads/feature", "refs/heads/main"):
-            deep = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref,
-                                      inputs={"formal-models-deep": True}, select_outputs=all_false)
-            self.assertFalse(deep["refused"])
-            self.assertEqual(deep["steps"]["scope"]["outputs"], {"two_builds_alone": "", "formal_models_deep": "true"})
-            self.assertFalse(deep["base_ran"])
-            self.assertEqual(deep["select_env"]["BASE"], "")
-            self.assertEqual(deep["outputs"]["formal_models"], "true")
-            for native in ("test", "envoy_go", "envoy_go_race_docs"):
-                self.assertEqual(deep["outputs"][native], "false")
-        # Refused combinations for formal-models-deep.
-        for ref, inputs in (("refs/tags/v1", {"formal-models-deep": True}),
-                            ("refs/heads/feature", {"formal-models-deep": True, "every-job": True}),
-                            ("refs/heads/feature", {"formal-models-deep": True, "two-builds-previous": OLD_SHA})):
-            refused = run_changes_prefix(CI_DOC, "workflow_dispatch", ref=ref, inputs=inputs)
-            self.assertTrue(refused["refused"])
-            self.assertEqual(refused["step"], "scope")
-            self.assertIn("::error::formal-models-deep runs alone", refused["stderr"])
-
-        # Negative broken-copy controls against the real scope step and specialized outputs.
-        no_refusal = mutate_ci(('[ "$IS_MAIN" = true ] && [ -z "$d" ] && [ -z "$MIGRATION_BASE" ]', 'false'))
-        self.assertFalse(run_changes_prefix(no_refusal, "workflow_dispatch", ref="refs/heads/main")["refused"])
-        no_input = mutate_ci(("          MIGRATION_BASE: ${{ inputs.migration-base }}\n        run: |\n          [ \"$GITHUB_EVENT_NAME\" = workflow_dispatch ] && [ -n \"$TWO_BUILDS_PREVIOUS\" ]",
-                              "        run: |\n          [ \"$GITHUB_EVENT_NAME\" = workflow_dispatch ] && [ -n \"$TWO_BUILDS_PREVIOUS\" ]"))
-        self.assertTrue(run_changes_prefix(no_input, "workflow_dispatch", ref="refs/heads/main",
-                                           inputs={"migration-base": NAMED_BASE})["refused"])
-        deep_refused = mutate_ci(('[ "$IS_MAIN" = true ] && [ -z "$d" ] && [ -z "$MIGRATION_BASE" ]',
-                                  '[ "$IS_MAIN" = true ] && [ -z "$MIGRATION_BASE" ]'))
-        self.assertTrue(run_changes_prefix(deep_refused, "workflow_dispatch", ref="refs/heads/main",
-                                           inputs={"formal-models-deep": True})["refused"])
-        branch_refused = mutate_ci(('[ "$IS_MAIN" = true ] && [ -z "$d" ] && [ -z "$MIGRATION_BASE" ]',
-                                    '[ -z "$d" ] && [ -z "$MIGRATION_BASE" ]'))
-        self.assertTrue(run_changes_prefix(branch_refused, "workflow_dispatch", ref="refs/heads/feature")["refused"])
-        two_writes_false = mutate_ci(('[ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=', '[ -n "$TWO_BUILDS_PREVIOUS" ] && t=true || t=false'))
-        self.assertEqual(run_changes_prefix(two_writes_false, "pull_request", select_outputs=all_false)["outputs"]["test"], "false")
-        no_go_term = mutate_ci(("steps.scope.outputs.two_builds_alone && 'true' || steps.select.outputs.dispatch_two_builds_go",
-                                "steps.select.outputs.dispatch_two_builds_go"))
-        self.assertEqual(run_changes_prefix(no_go_term, "workflow_dispatch", ref="refs/tags/legion-envoy-v1.2.3",
-                                            inputs={"two-builds-previous": OLD_SHA}, select_outputs=all_false)["outputs"]["dispatch_two_builds_go"], "false")
-
-    def test_comparison_base_and_real_migration_base_handoff(self):
-        # Every non-deep event runs base before select and hands steps.base.outputs.sha to select's BASE
-        # rather than pull_request.base.sha or merge_group.base_sha.
-        for event, kwargs in (
-            ("pull_request", {"pull_base": EVENT_BASE}),
-            ("merge_group", {"group_base": GROUP_AHEAD}),
-            ("schedule", {}),
-            ("workflow_dispatch", {"ref": "refs/heads/feature"}),
-            ("workflow_dispatch", {"ref": "refs/heads/main", "inputs": {"migration-base": NAMED_BASE}}),
-            ("workflow_dispatch", {"ref": "refs/tags/v1"}),
+    def test_the_base_step_runs_on_every_route_and_hands_on_migration_base(self):
+        staging_ref = "refs/heads/automation/merge-bot/0193b6c4-1111-7000-8000-000000000001/1"
+        for event, kwargs, migration_base in (
+            ("pull_request", {"pull_base": EVENT_BASE}, ""),
+            ("merge_group", {"group_base": GROUP_AHEAD}, ""),
+            ("push", {"ref": staging_ref}, ""),
+            ("schedule", {}, ""),
+            ("workflow_dispatch", {"ref": "refs/heads/feature"}, ""),
+            ("workflow_dispatch", {"ref": "refs/heads/feature", "inputs": {"migration-base": NAMED_BASE}}, NAMED_BASE),
+            ("workflow_dispatch", {"ref": "refs/heads/main", "inputs": {"migration-base": NAMED_BASE}}, NAMED_BASE),
+            ("workflow_dispatch", {"ref": "refs/tags/v1", "inputs": {"two-builds-previous": OLD_SHA}}, ""),
+            ("workflow_dispatch", {"ref": "refs/heads/feature", "inputs": {"job": "test-arm64"}}, ""),
         ):
-            ran = run_changes_prefix(CI_DOC, event, base_sha=MERGE_BASE, **kwargs)
-            self.assertFalse(ran["refused"])
-            self.assertTrue(ran["base_ran"], event)
-            self.assertEqual(ran["select_env"]["BASE"], MERGE_BASE, event)
-            self.assertEqual(ran["outputs"]["base"], MERGE_BASE, event)
+            ran, env = base_step_env(CI_DOC, event, **kwargs)
+            self.assertTrue(ran, (event, kwargs))
+            self.assertEqual(set(env), {"MIGRATION_BASE"}, (event, kwargs))
+            self.assertEqual(env["MIGRATION_BASE"], migration_base, (event, kwargs))
+        # The changelog warning and the legs (through the ci-targets artifact, which holds this
+        # directory) read targets' base.txt. The report uses the same base writer in pr-title, so
+        # no selection dependency delays it and neither job chooses a base.
+        names = [step.get("name") for step in targets_steps(CI_DOC)]
+        base_at = names.index(BASE_STEP)
+        step = targets_steps(CI_DOC)[base_at]
+        self.assertIn('> "$RUNNER_TEMP/ci-targets/base.txt"', step["run"])
+        reader = "Warn about added changelog fragments"
+        self.assertGreater(names.index(reader), base_at, reader)
+        self.assertIn("$RUNNER_TEMP/ci-targets/base.txt", targets_steps(CI_DOC)[names.index(reader)]["run"], reader)
+        upload = targets_steps(CI_DOC)[names.index("Keep the selection for the legs and ci-ok")]
+        self.assertGreater(names.index("Keep the selection for the legs and ci-ok"), base_at)
+        self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/ci-targets")
+        self.assertLess(names.index("Refuse a run no route admits"), base_at)
+        self.assertNotIn("pull_request.base.sha", CI_TEXT)
+        self.assertNotIn("merge_group.base_sha", CI_TEXT)
+        report_steps = CI_DOC["jobs"]["pr-title"]["steps"]
+        report_base = next(step for step in report_steps if "edited-migrations-base.sh" in str(step.get("run", "")))
+        report = next(step for step in report_steps if "quality/quality report" in str(step.get("run", "")))
+        self.assertLess(report_steps.index(report_base), report_steps.index(report))
+        self.assertIn('.github/scripts/edited-migrations-base.sh > "$RUNNER_TEMP/base.txt"', report_base["run"])
+        self.assertIn('BASE=$(cat "$RUNNER_TEMP/base.txt")', report["run"])
+        for event in ("pull_request", "merge_group", "schedule", "workflow_dispatch"):
+            self.assertEqual(runs(report_base, Evaluator(make_context(CI_DOC, event)), "quality base"),
+                             event == "pull_request")
+        # Broken copy: a base step skipped on a dispatch would leave the dispatch's legs no base.
+        skipped = mutate_ci((f"      - name: {BASE_STEP}\n", f"      - name: {BASE_STEP}\n        if: github.event_name != 'workflow_dispatch'\n"))
+        self.assertFalse(base_step_env(skipped, "workflow_dispatch", ref="refs/heads/main")[0])
 
-        # MIGRATION_BASE handoff from ci.yaml's base step env.
-        branch_named = run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/heads/feature",
-                                          inputs={"migration-base": NAMED_BASE})
-        self.assertEqual(branch_named["base_env"]["MIGRATION_BASE"], NAMED_BASE)
-        branch_plain = run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/heads/feature")
-        self.assertEqual(branch_plain["base_env"]["MIGRATION_BASE"], "")
-        pr_run = run_changes_prefix(CI_DOC, "pull_request")
-        self.assertEqual(pr_run["base_env"]["MIGRATION_BASE"], "")
+        # Every job that reads history runs the one history step after its checkout and before
+        # the reader: the base writer in targets, the text check and the report's base writer in
+        # pr-title, the graph checks in build's leg 1 on a pull request, and `ci-leg.sh validate`
+        # in each test job, which reads the base in the leg's own checkout. The scripts refuse a
+        # shallow repository, so a job that lost this step would fail rather than fetch history of
+        # its own.
+        def step_index(steps, matches, what):
+            found = [at for at, step in enumerate(steps) if matches(step)]
+            self.assertEqual(len(found), 1, f"{what}: {len(found)} steps match")
+            return found[0]
 
-        # Broken-copy negative controls on base step order, condition, and BASE/MIGRATION_BASE expressions.
-        event_pr_base = mutate_ci(("BASE: ${{ steps.base.outputs.sha }}",
-                                   "BASE: ${{ github.event.pull_request.base.sha || steps.base.outputs.sha }}"))
-        self.assertEqual(run_changes_prefix(event_pr_base, "pull_request", base_sha=MERGE_BASE,
-                                            pull_base=EVENT_BASE)["select_env"]["BASE"], EVENT_BASE)
-        event_mg_base = mutate_ci(("BASE: ${{ steps.base.outputs.sha }}",
-                                   "BASE: ${{ github.event.merge_group.base_sha || steps.base.outputs.sha }}"))
-        self.assertEqual(run_changes_prefix(event_mg_base, "merge_group", base_sha=MERGE_BASE,
-                                            group_base=GROUP_AHEAD)["select_env"]["BASE"], GROUP_AHEAD)
-        base_always = mutate_ci(("        if: ${{ !steps.scope.outputs.formal_models_deep }}\n", ""))
-        self.assertTrue(run_changes_prefix(base_always, "workflow_dispatch", ref="refs/heads/main",
-                                           inputs={"formal-models-deep": True})["base_ran"])
-        reordered = yaml.safe_load(CI_TEXT)
-        steps = reordered["jobs"]["changes"]["steps"]
-        base_idx = next(i for i, s in enumerate(steps) if s.get("id") == "base")
-        select_idx = next(i for i, s in enumerate(steps) if s.get("id") == "select")
-        base_step_obj = steps.pop(base_idx)
-        steps.insert(select_idx, base_step_obj)
-        self.assertEqual(run_changes_prefix(reordered, "workflow_dispatch", ref="refs/heads/feature",
-                                            base_sha=MERGE_BASE)["select_env"]["BASE"], "")
+        def named(name):
+            return lambda step: step.get("name") == name
+
+        def runs_text(text):
+            return lambda step: text in str(step.get("run", ""))
+
+        def uses_checkout(step):
+            return str(step.get("uses", "")).startswith("actions/checkout@")
+
+        history_readers = {
+            "targets": [runs_text("edited-migrations-base.sh")],
+            "pr-title": [runs_text("pr-title-check.sh"), runs_text("edited-migrations-base.sh")],
+            "build": [runs_text("graph-checks.sh")],
+            "test-arm64": [runs_text("ci-leg.sh validate")],
+            "test-x86_64": [runs_text("ci-leg.sh validate")],
+            "test-browser": [runs_text("ci-leg.sh validate")],
+        }
+        for job, readers in history_readers.items():
+            steps = CI_DOC["jobs"][job]["steps"]
+            fetch_at = step_index(steps, named(HISTORY_STEP), f"{job}: the history step")
+            self.assertEqual(steps[fetch_at]["run"], ".github/scripts/fetch-main-history.sh", job)
+            self.assertGreater(fetch_at, step_index(steps, uses_checkout, f"{job}: its checkout"), job)
+            for reader in readers:
+                self.assertLess(fetch_at, step_index(steps, reader, f"{job}: a history reader"), job)
+        # No other job fetches history, and no step of a run runs that script under another name:
+        # ci-ok and private-names read the head's files alone.
+        ran_by = [(job, step.get("name")) for job, document in CI_DOC["jobs"].items()
+                  for step in document.get("steps", []) or []
+                  if "fetch-main-history.sh" in str(step.get("run", ""))]
+        self.assertEqual(sorted(ran_by), sorted((job, HISTORY_STEP) for job in history_readers))
 
         # Real execution of edited-migrations-base.sh fed the exact env evaluated from ci.yaml's base step.
         no_mig_doc = mutate_ci((
-            "        env:\n          MIGRATION_BASE: ${{ inputs.migration-base }}\n        run: |\n          sha=$(.github/scripts/edited-migrations-base.sh)",
-            "        run: |\n          sha=$(.github/scripts/edited-migrations-base.sh)",
+            "        env:\n          MIGRATION_BASE: ${{ inputs.migration-base }}\n        run: .github/scripts/edited-migrations-base.sh",
+            "        run: .github/scripts/edited-migrations-base.sh",
         ))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             env = clean_git_env(root / "home")
             (root / "home").mkdir()
+            # The history step's own pkill and pgrep, after a fetch that does not complete, would
+            # kill every git process of the machine the harness runs on
+            # (fetch-main-history.test.sh), so stand-ins that find no process come first on its PATH.
+            stubs = root / "history-stubs"
+            stubs.mkdir()
+            for tool in ("pkill", "pgrep"):
+                (stubs / tool).write_text("#!/usr/bin/env bash\nexit 1\n")
+                (stubs / tool).chmod(0o755)
+            history_env = {**env, "PATH": f"{stubs}:{env.get('PATH', os.environ.get('PATH', ''))}"}
             origin = root / "origin.git"
             builder = root / "builder"
             subprocess.run(["git", "init", "--bare", "-b", "main", str(origin)], env=env, check=True, capture_output=True)
-            subprocess.run(["git", "-C", str(origin), "config", "uploadpack.allowAnySHA1InWant", "true"],
-                           env=env, check=True, capture_output=True)
+            for setting in ("uploadpack.allowAnySHA1InWant", "uploadpack.allowFilter"):
+                subprocess.run(["git", "-C", str(origin), "config", setting, "true"],
+                               env=env, check=True, capture_output=True)
             subprocess.run(["git", "clone", str(origin), str(builder)], env=env, check=True, capture_output=True)
             subprocess.run(["git", "-C", str(builder), "checkout", "-B", "main"], env=env, check=True, capture_output=True)
 
@@ -473,9 +474,15 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             subprocess.run(["git", "-C", str(builder), "push", "origin", f"{mg_head}:refs/heads/gh-readonly-queue/main/pr-1"],
                            env=env, check=True, capture_output=True)
 
-            def run_base_script(doc, name, event, ref, sha, *, inputs=None):
-                step_res = run_changes_prefix(doc, event, ref=ref, sha=sha, inputs=inputs)
-                self.assertTrue(step_res["base_ran"])
+            def run_base_script(doc, name, event, ref, sha, *, inputs=None, step=None, history=True):
+                """The base script in the repository its job runs it in: a checkout one commit
+                deep, with the history step run in it unless a case drops that step."""
+                if step is None:
+                    ran, step_env = base_step_env(doc, event, ref=ref, sha=sha, inputs=inputs)
+                else:
+                    evaluator = Evaluator(make_context(doc, event, ref=ref, sha=sha, inputs=inputs))
+                    ran, step_env = runs(step, evaluator, name), evaluated_env(step, evaluator)
+                self.assertTrue(ran)
                 clone = root / f"clone-{name}"
                 subprocess.run(["git", "init", str(clone)], env=env, check=True, capture_output=True)
                 subprocess.run(["git", "-C", str(clone), "remote", "add", "origin", f"file://{origin}"],
@@ -484,8 +491,10 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
                                env=env, check=True, capture_output=True)
                 subprocess.run(["git", "-C", str(clone), "checkout", "--detach", "FETCH_HEAD"],
                                env=env, check=True, capture_output=True)
-                run_env = {**env, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "GITHUB_SHA": sha,
-                           **step_res["base_env"]}
+                if history:
+                    subprocess.run(["bash", str(SCRIPTS / "fetch-main-history.sh")],
+                                   cwd=str(clone), env=history_env, check=True, capture_output=True)
+                run_env = {**env, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "GITHUB_SHA": sha, **step_env}
                 return subprocess.run(["bash", str(SCRIPTS / "edited-migrations-base.sh")],
                                       cwd=str(clone), env=run_env, capture_output=True, text=True)
 
@@ -505,264 +514,89 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
                                          inputs={"migration-base": c1})
             self.assertEqual((main_named.returncode, main_named.stdout.strip()), (0, c1), main_named.stderr)
 
-            # The script still refuses a dispatch of main with no migration-base, but the scope step
-            # refuses it first (test_scope_step_admission_refusals_and_broken_copy_controls).
-            self.assertTrue(run_changes_prefix(CI_DOC, "workflow_dispatch", ref="refs/heads/main", sha=c3)["refused"])
+            # A dispatch of main that names no migration-base has no base: the script refuses it, and
+            # with it the targets job, so no leg starts.
+            main_missing = run_base_script(CI_DOC, "main-missing", "workflow_dispatch", "refs/heads/main", c3)
+            self.assertEqual(main_missing.returncode, 2, main_missing.stderr)
 
             pr = run_base_script(CI_DOC, "pr", "pull_request", "refs/pull/1/merge", pr_merge)
             self.assertEqual((pr.returncode, pr.stdout.strip()), (0, c3), pr.stderr)
+            report_pr = run_base_script(CI_DOC, "quality-pr", "pull_request", "refs/pull/1/merge",
+                                        pr_merge, step=report_base)
+            self.assertEqual((report_pr.returncode, report_pr.stdout.strip()), (0, c3), report_pr.stderr)
 
             mg = run_base_script(CI_DOC, "mg", "merge_group", "refs/heads/gh-readonly-queue/main/pr-1", mg_head)
             self.assertEqual((mg.returncode, mg.stdout.strip()), (0, c3), mg.stderr)
 
-
-class RetainedCallerAdmission(unittest.TestCase):
-    def test_native_fallbacks_and_scheduled_browser_use_actual_router_conditions(self):
-        callers = {"test": "test", "envoy-go": "envoy_go", "envoy-go-race-docs": "envoy_go_race_docs"}
-        for event in ("pull_request", "merge_group", "schedule", "workflow_dispatch"):
-            for graph_answer in ("false", "true"):
-                with self.subTest(event=event, graph_answer=graph_answer):
-                    given = {"migration-base": NAMED_BASE} if event == "workflow_dispatch" else None
-                    prefix = run_changes_prefix(CI_DOC, event, inputs=given, select_outputs={
-                        output: graph_answer for output in callers.values()})
-                    ctx = make_context(CI_DOC, event)
-                    ctx["needs"] = {"changes": {"result": "success", "outputs": prefix["outputs"]}}
-                    for caller, output in callers.items():
-                        self.assertEqual(prefix["outputs"][output], "true")
-                        self.assertTrue(runs(CI_DOC["jobs"][caller], Evaluator(ctx), caller))
-
-        for event, expected in (("pull_request", True), ("schedule", True),
-                                ("merge_group", False), ("workflow_dispatch", False)):
-            ctx = make_context(CI_DOC, event)
-            ctx["needs"] = {"changes": {"result": "success", "outputs": {
-                "pull_request": interpolate(CI_DOC["jobs"]["changes"]["outputs"]["pull_request"], Evaluator(ctx)),
-                "dispatch_browser_pr": "true",
-            }}}
-            self.assertEqual(runs(CI_DOC["jobs"]["dispatch-browser-pr"], Evaluator(ctx), "PR browser"), expected)
-            if event == "schedule":
-                ctx["github"]["run_attempt"] = "2"
-                self.assertTrue(runs(CI_DOC["jobs"]["dispatch-browser-pr"], Evaluator(ctx), "scheduled retry"))
-            ctx["needs"]["changes"]["outputs"]["dispatch_browser_pr"] = "false"
-            self.assertFalse(runs(CI_DOC["jobs"]["dispatch-browser-pr"], Evaluator(ctx), "unselected PR browser"))
+            # A job that lost its history step leaves actions/checkout's one-commit tree, and
+            # the writer refuses it by name rather than fetching the history itself.
+            no_history = run_base_script(CI_DOC, "pr-no-history", "pull_request", "refs/pull/1/merge",
+                                         pr_merge, history=False)
+            self.assertEqual(no_history.returncode, 2, no_history.stdout)
+            self.assertIn("this repository is shallow", no_history.stderr)
+            self.assertIn("fetch-main-history.sh", no_history.stderr)
+            self.assertEqual(no_history.stdout.strip(), "")
 
 
-FAIL_OPEN = "fromJSON(inputs.ci-ok-changes || '{}').result != 'success'"
+class StagingVerdictNames(unittest.TestCase):
+    """The verdict jobs ci.yaml runs on the merge bot's staging push, by the names GitHub gives
+    them there: the merge bot reads ci-ok by the name its judge holds (ready.go's CIOKCheck) and
+    skips the run's private-names by the name it holds (PrivateNamesCheck); merge-bot-check's
+    staging check reads ci-ok by its stagingVerdict; and the runtime stand-in's jobs.json lists them
+    as ci.yaml names them. None can read a job ci.yaml does not run on that push (pr-title skips
+    it)."""
 
+    BOT = REPO / "packages/envoy/internal/dispatch/mergebot/ready.go"
+    CHECKER = REPO / "packages/envoy/cmd/merge-bot-check/staging.go"
+    STAND_IN = REPO / "packages/envoy/cmd/dispatch/testdata/merge-bot-runtime/jobs.json"
+    # The bot pushes each staging to its own branch.
+    REF = "refs/heads/automation/merge-bot/019b0234-1234-7000-8000-000000000001/1"
+    VERDICTS = ("ci-ok", "pr-title", "private-names")
 
-def workflow_text(name):
-    return (REPO / ".github/workflows" / name).read_text()
-
-
-def broken_workflow(name, old, new):
-    text = workflow_text(name)
-    if text.count(old) != 1:
-        raise AssertionError(f"expected one match for {old!r} in {name}, found {text.count(old)}")
-    return yaml.safe_load(text.replace(old, new, 1))
-
-
-def called_context(event, inputs):
-    return {"github": {"event_name": event, "run_attempt": "1"}, "inputs": inputs}
-
-
-def changes_input(result, units=None):
-    outputs = {} if units is None else {"bazel_units": json.dumps(units)}
-    return json.dumps({"result": result, "outputs": outputs})
-
-
-class RetainedStepGates(unittest.TestCase):
-    """The step gates and fail-open sub-jobs of the called workflows, read through the same
-    reader as the changes job: each runs on the answer it reads, and on a failed `changes`."""
-
-    def gated_steps(self, document, job, condition):
-        steps = [step for step in document["jobs"][job]["steps"] if step.get("if") == condition]
-        return steps
-
-    NOTICES = "inputs.changes-result != 'success' || inputs.go_notices == 'true'"
-
-    def lint_notices(self, document, positions):
-        steps = document["jobs"]["lint"]["steps"]
-        verdicts = {}
-        for result, answer in (("success", "true"), ("success", "false"), ("failure", "false"), ("cancelled", "false")):
-            ctx = called_context("merge_group", {"changes-result": result, "go_notices": answer})
-            verdicts[(result, answer)] = tuple(runs(steps[i], Evaluator(ctx), steps[i].get("name", "go_notices step"))
-                                               for i in positions)
-        return verdicts
-
-    def test_go_notices_steps_run_on_the_answer_and_on_a_failed_changes(self):
-        document = yaml.safe_load(workflow_text("ci-job-lint.yaml"))
-        positions = [i for i, step in enumerate(document["jobs"]["lint"]["steps"]) if step.get("if") == self.NOTICES]
-        self.assertEqual(len(positions), 4)
-        expected = {("success", "true"): (True,) * 4, ("success", "false"): (False,) * 4,
-                    ("failure", "false"): (True,) * 4, ("cancelled", "false"): (True,) * 4}
-        self.assertEqual(self.lint_notices(document, positions), expected)
-        # Broken copy: the notices step that dropped the fail-open term skips when changes failed.
-        broken = broken_workflow("ci-job-lint.yaml",
-                                 f"        if: {self.NOTICES}\n        run: .github/scripts/harness-pool.sh start go-release-notices",
-                                 "        if: inputs.go_notices == 'true'\n        run: .github/scripts/harness-pool.sh start go-release-notices")
-        self.assertNotEqual(self.lint_notices(broken, positions), expected)
-        self.assertEqual(self.lint_notices(broken, positions)[("failure", "false")], (True, False, True, True))
-
-    def test_two_build_go_step_runs_on_its_answer(self):
-        document = yaml.safe_load(workflow_text("ci-job-dispatch-two-builds.yaml"))
-        condition = "inputs.dispatch_two_builds_go == 'true'"
-        jobs = [job for job, body in document["jobs"].items()
-                if any(step.get("if") == condition for step in body.get("steps") or [])]
-        self.assertEqual(len(jobs), 1)
-        steps = self.gated_steps(document, jobs[0], condition)
-        self.assertEqual(len(steps), 1)
-        for answer, expected in (("true", True), ("false", False), ("", False)):
-            ctx = called_context("merge_group", {"dispatch_two_builds_go": answer})
-            self.assertEqual(runs(steps[0], Evaluator(ctx), "two-build Go step"), expected, answer)
-        # Broken copy: a gate that reads any non-empty answer runs the step on 'false'.
-        broken = broken_workflow("ci-job-dispatch-two-builds.yaml", f"        if: {condition}\n        env:",
-                                 "        if: inputs.dispatch_two_builds_go != ''\n        env:")
-        step = [s for s in broken["jobs"][jobs[0]]["steps"] if s.get("name") == steps[0].get("name")][0]
-        self.assertTrue(runs(step, Evaluator(called_context("merge_group", {"dispatch_two_builds_go": "false"})),
-                             "broken two-build Go step"))
-
-    def daemon_go(self, document, event, changes):
-        ctx = called_context(event, {"ci-ok-changes": changes})
-        seen = {}
-        for job in ("daemon-go-legs", "daemon-go-race-legs", "daemon-go-race-rest"):
-            body = document["jobs"][job]
-            if not runs(body, Evaluator(ctx), job):
-                seen[job] = None
-                continue
-            matrix = (body.get("strategy") or {}).get("matrix")
-            if matrix is None:
-                fail_open = [step for step in body["steps"] if FAIL_OPEN in str(step.get("if", ""))]
-                seen[job] = tuple(runs(step, Evaluator(ctx), step.get("name", job)) for step in fail_open)
-            else:
-                try:
-                    rows, unresolved = resolved_matrix(matrix, Evaluator(ctx))
-                except Refused as error:
-                    seen[job] = ("refused", str(error))
-                    continue
-                seen[job] = ("unresolved",) if unresolved else tuple(row["leg"] for row in rows)
-        return seen
-
-    def test_fail_open_daemon_go_sub_jobs_and_legs(self):
-        document = yaml.safe_load(workflow_text("ci-job-daemon-go.yaml"))
-        rest_steps = [step for step in document["jobs"]["daemon-go-race-rest"]["steps"] if FAIL_OPEN in str(step.get("if", ""))]
-        self.assertGreaterEqual(len(rest_steps), 5)
-        failed = self.daemon_go(document, "merge_group", changes_input("failure"))
-        self.assertEqual(failed, {"daemon-go-legs": (1, 2, 3), "daemon-go-race-legs": (1, 2, 3),
-                                  "daemon-go-race-rest": (True,) * len(rest_steps)})
-        no_units = self.daemon_go(document, "merge_group", changes_input("success", {}))
-        self.assertEqual(no_units, {"daemon-go-legs": None, "daemon-go-race-legs": None, "daemon-go-race-rest": None})
-        reached = self.daemon_go(document, "merge_group", changes_input("success", {"daemon-go": {"legs": [2], "race-daemon": [3], "race": [1]}}))
-        self.assertEqual(reached["daemon-go-legs"], (2,))
-        self.assertEqual(reached["daemon-go-race-legs"], (3,))
-        self.assertIsNotNone(reached["daemon-go-race-rest"])
-        # A pull request whose changes failed runs the fast second leg alone; the race jobs skip.
-        pr_failed = self.daemon_go(document, "pull_request", changes_input("failure"))
-        self.assertEqual(pr_failed, {"daemon-go-legs": (2,), "daemon-go-race-legs": None, "daemon-go-race-rest": None})
-        # Broken copies: the legs fallback and the job's fail-open term.
-        no_legs = broken_workflow("ci-job-daemon-go.yaml",
-                                  "|| (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' && fromJSON('[1, 2, 3]') || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs']) }}",
-                                  "|| fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs'] }}")
-        self.assertNotEqual(self.daemon_go(no_legs, "merge_group", changes_input("failure"))["daemon-go-legs"], (1, 2, 3))
-        no_race_term = broken_workflow("ci-job-daemon-go.yaml",
-                                       "    if: github.event_name != 'pull_request' && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race-daemon'] != null)",
-                                       "    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race-daemon'] != null")
-        self.assertIsNone(self.daemon_go(no_race_term, "merge_group", changes_input("failure"))["daemon-go-race-legs"])
-
-    def test_fail_open_text_checks_sub_job(self):
-        document = yaml.safe_load(workflow_text("ci-job-text-checks.yaml"))
-        job = document["jobs"]["text-checks"]
-        for changes, expected in ((changes_input("failure"), True), (changes_input("success", {}), False),
-                                  (changes_input("success", {"text-checks": {"text-checks": [1]}}), True)):
-            ctx = called_context("merge_group", {"ci-ok-changes": changes})
-            self.assertEqual(runs(job, Evaluator(ctx), "text-checks"), expected, changes)
-        broken = broken_workflow("ci-job-text-checks.yaml",
-                                 "    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || ",
-                                 "    if: ")
-        self.assertFalse(runs(broken["jobs"]["text-checks"],
-                              Evaluator(called_context("merge_group", {"ci-ok-changes": changes_input("failure")})),
-                              "broken text-checks"))
-
-
-class BrowserProducerAdmission(unittest.TestCase):
     @classmethod
-    def setUpClass(cls):
-        cls.path = REPO / ".github/workflows/dispatch-browser.yaml"
-        cls.document = yaml.safe_load(cls.path.read_text())
+    def named(cls, document):
+        """Each verdict job ci.yaml runs on the bot's attempt-1 push, by its name there."""
+        context = make_context(document, "push", ref=cls.REF)
+        context["github"]["triggering_actor"] = "merge-bot[bot]"
+        # The gate runs on pull requests alone, so on the push ci-ok's name reads its skipped
+        # outputs, each empty.
+        context["needs"] = {"gate": {"result": "skipped", "outputs": {}}}
+        evaluator = Evaluator(context)
+        return {job: interpolate(document["jobs"][job].get("name", job), evaluator)
+                for job in cls.VERDICTS if job in document["jobs"] and runs(document["jobs"][job], evaluator, job)}
 
-    def context(self, lane, unit=None, *, direct=False):
-        caller = "dispatch-browser-pr" if lane == "pull-request" else "dispatch-browser"
-        units = {caller: {unit: [1]}} if unit else {}
-        return {
-            "github": {"event_name": "pull_request" if lane == "pull-request" else "merge_group"},
-            "inputs": {"job": caller, "lane": lane,
-                       "ci-ok-changes": "" if direct else json.dumps({"result": "success", "outputs": {"bazel_units": json.dumps(units)}})},
-            "needs": {name: {"result": "success", "outputs": {}} for name in self.document["jobs"]},
-            "steps": Succeeded(),
-        }
+    def bot(self):
+        """The names the bot's judge reads, by the job they name: CIOKCheck and PrivateNamesCheck."""
+        text = self.BOT.read_text()
+        gates = {}
+        for job, constant in (("ci-ok", "CIOKCheck"), ("private-names", "PrivateNamesCheck")):
+            found = re.search(rf'^const {constant}\s*=\s*"([^"]+)"', text, re.M)
+            if found:
+                gates[job] = found.group(1)
+        return gates
 
-    def admitted(self, document, context):
-        return {name for name, job in document["jobs"].items()
-                if runs(job, Evaluator(context), f"browser job {name}")}
+    def checker(self):
+        found = re.search(r'^\s*stagingVerdict\s*=\s*"([^"]+)"', self.CHECKER.read_text(), re.M)
+        return found.group(1) if found else None
 
-    def test_each_consumer_keeps_only_its_producers_and_merge(self):
-        for lane, unit, expected in (
-            ("pull-request", None, set()),
-            ("pull-request", "ask-card", {"dashboard", "ask-card"}),
-            ("pull-request", "embedder", {"dashboard", "embedder"}),
-            ("pull-request", "shard", {"binaries", "dashboard", "shard", "merge"}),
-            ("pull-request", "references", {"binaries", "dashboard", "shard", "merge-references"}),
-            ("full", "visual", {"dashboard", "visual"}),
-            ("full", "multiprocess", {"dashboard", "multiprocess"}),
-            ("full", "alone", {"binaries", "dashboard", "alone", "merge"}),
-            ("full", "shard", {"binaries", "dashboard", "shard", "merge"}),
-            ("full", "embedder", {"dashboard", "embedder"}),
-            ("full", "references", set()),
-            ("full", "ask-card", set()),
-            ("pull-request", "alone", set()),
-        ):
-            with self.subTest(lane=lane, unit=unit):
-                self.assertEqual(self.admitted(self.document, self.context(lane, unit)), expected)
-        for lane, expected in (
-            ("pull-request", {"binaries", "dashboard", "shard", "embedder", "ask-card", "merge"}),
-            ("full", {"binaries", "dashboard", "shard", "alone", "multiprocess", "embedder", "visual", "merge"}),
-        ):
-            self.assertEqual(self.admitted(self.document, self.context(lane, direct=True)), expected)
+    def stand_in(self):
+        return set(json.loads(self.STAND_IN.read_text()))
 
-    def test_references_keep_their_step_but_not_normal_shard_artifacts(self):
-        steps = self.document["jobs"]["shard"]["steps"]
-        normal = [step for step in steps if (step.get("with") or {}).get("unit") == "shard"]
-        uploads = [step for step in steps if str(step.get("uses", "")).startswith("actions/upload-artifact@")
-                   and "references-" not in str((step.get("with") or {}).get("name", ""))]
-        record = next(step for step in steps if step.get("name") == "What the run left behind")
-        reference = next(step for step in steps if step.get("id") == "references")
-        self.assertEqual(len(normal), 2)
-        self.assertEqual(len(uploads), 3)
-        refs = self.context("pull-request", "references")
-        self.assertTrue(runs(reference, Evaluator(refs), "reference browser step"))
-        self.assertFalse(any(runs(step, Evaluator(refs), "normal shard step") for step in normal))
-        self.assertFalse(any(runs(step, Evaluator(refs), "normal upload") for step in uploads))
-        self.assertFalse(runs(record, Evaluator(refs), "normal record"))
-        shards = self.context("pull-request", "shard")
-        self.assertEqual(sum(runs(step, Evaluator(shards), "normal shard step") for step in normal), 1)
-        self.assertTrue(all(runs(step, Evaluator(shards), "normal upload") for step in uploads))
+    def test_the_bot_reads_ci_yamls_verdict_jobs_by_their_names_on_its_push(self):
+        named = self.named(CI_DOC)
+        self.assertEqual(set(named), {"ci-ok", "private-names"})
+        self.assertEqual(self.bot(), named, "the bot's judge")
+        self.assertEqual(self.checker(), named["ci-ok"], "merge-bot-check's staging verdict")
+        self.assertLessEqual(set(named.values()), self.stand_in(), "the runtime stand-in's jobs")
+        self.assertNotIn("pr-title", self.stand_in(), "the runtime stand-in lists a job ci.yaml skips on the push")
 
-    def test_missing_producer_and_widened_merge_controls(self):
-        units = "fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]"
-        no_dashboard = yaml.safe_load(self.path.read_text())
-        gate = no_dashboard["jobs"]["dashboard"]["if"]
-        old = f"{units}['references'] != null || {units}['ask-card'] != null"
-        self.assertEqual(gate.count(old), 1)
-        no_dashboard["jobs"]["dashboard"]["if"] = gate.replace(old, f"{units}['references'] != null")
-        admitted = self.admitted(no_dashboard, self.context("pull-request", "ask-card"))
-        self.assertNotIn("dashboard", admitted)
-        self.assertIn("ask-card", admitted)
-        no_selection = yaml.safe_load(self.path.read_text())
-        gate = no_selection["jobs"]["merge"]["if"]
-        old = f"(needs.shard.result != 'skipped' && (inputs.ci-ok-changes == '' || {units}['shard'] != null))"
-        self.assertEqual(gate.count(old), 1)
-        no_selection["jobs"]["merge"]["if"] = gate.replace(old, "needs.shard.result != 'skipped'")
-        refs = self.context("pull-request", "references")
-        self.assertNotIn("merge", self.admitted(self.document, refs))
-        self.assertIn("merge", self.admitted(no_selection, refs))
+    def test_a_verdict_job_ci_yaml_changes_is_caught(self):
+        # A verdict renamed on the push.
+        renamed = mutate_ci(("'private-names' || github.event_name == 'schedule'", "'private-names (push)' || github.event_name == 'schedule'"))
+        self.assertNotEqual(self.bot(), self.named(renamed))
+        # pr-title run on the push: the bot would then read a pull request's title check on no pull request.
+        on_push = mutate_ci(("    if: github.event_name != 'workflow_dispatch' && github.event_name != 'push'\n", ""))
+        self.assertIn("pr-title", self.named(on_push))
 
 
 unittest.main(argv=[sys.argv[0]], verbosity=2)

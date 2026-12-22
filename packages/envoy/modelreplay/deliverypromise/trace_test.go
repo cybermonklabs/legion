@@ -16,20 +16,27 @@ import (
 // writes, is one that reached the outcome.
 const model = "tests/models/delivery-promise/delivery_promise.qnt"
 
-// outcomes names each trace module of the model, the profile it starts from and the outcome
-// its trace ends in: a delivered message and each kind of explicit gap.
-var outcomes = []struct{ module, profile, outcome string }{
-	{"deliveredTrace", "window", "delivered"},
-	{"retentionTrace", "absence", "retention"},
-	{"storeLossTrace", "restore", "store_loss"},
-	{"contextRetiredTrace", "absence", "context_retired"},
-	{"repositoryWithheldTrace", "authority", "repository_withheld"},
+// outcomes names each trace module of the model, the profile it starts from, the outcome its
+// trace ends in and the actions it takes, in this order, before it stops: a delivered message,
+// each kind of explicit gap, and delivery after an owner's restart and restore, including the
+// forced restart after the restore rolls back a fence or the owner key and stops the owner.
+var outcomes = []struct {
+	module, profile, outcome string
+	takes                    []string
+}{
+	{"deliveredTrace", "window", "delivered", nil},
+	{"retentionTrace", "absence", "retention", nil},
+	{"storeLossTrace", "restore", "store_loss", nil},
+	{"contextRetiredTrace", "absence", "context_retired", nil},
+	{"repositoryWithheldTrace", "authority", "repository_withheld", nil},
+	{"restartTrace", "restartRestore", "delivered", []string{"restartOwner", "restore", "rebuildStep"}},
+	{"forcedRestartTrace", "restartRestore", "delivered", []string{"restartOwner", "restore", "restartOwner", "rebuildStep"}},
 }
 
 func TestEachOutcomeTraceDecodes(t *testing.T) {
 	quint := modelreplay.Quint(t)
 	for _, want := range outcomes {
-		t.Run(want.outcome, func(t *testing.T) {
+		t.Run(want.module, func(t *testing.T) {
 			opts := modelreplay.RunOptions{Main: model, Module: want.module, Seed: "0x51a7", Traces: 1, Samples: 300, Steps: 60}
 			t.Logf("Quint trace module=%s seed=%s, traces=%d, samples=%d, steps=%d",
 				opts.Module, opts.Seed, opts.Traces, opts.Samples, opts.Steps)
@@ -37,7 +44,7 @@ func TestEachOutcomeTraceDecodes(t *testing.T) {
 			if len(traces) != opts.Traces {
 				t.Fatalf("read %d traces, want %d", len(traces), opts.Traces)
 			}
-			stopped := -1
+			stopped, took := -1, 0
 			modelreplay.Replay(t, traces[0], func(state modelreplay.State) error {
 				if state.Index == 0 && state.Action != "init" {
 					return fmt.Errorf("first action %q, want init", state.Action)
@@ -53,6 +60,9 @@ func TestEachOutcomeTraceDecodes(t *testing.T) {
 				if err != nil {
 					return err
 				}
+				if took < len(want.takes) && state.Action == want.takes[took] {
+					took++
+				}
 				switch {
 				case state.Action == "stutter" && stopped < 0:
 					stopped = state.Index
@@ -66,6 +76,9 @@ func TestEachOutcomeTraceDecodes(t *testing.T) {
 			})
 			if stopped < 0 {
 				t.Fatalf("%s never reached a settled state with a message whose outcome is %q", traces[0].Name, want.outcome)
+			}
+			if took < len(want.takes) {
+				t.Fatalf("%s stopped at state %d before it took %q, action %d of %q", traces[0].Name, stopped, want.takes[took], took+1, want.takes)
 			}
 			t.Logf("%s: settled with outcome %q at state %d of %d", traces[0].Name, want.outcome, stopped, len(traces[0].States))
 		})

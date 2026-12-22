@@ -7,8 +7,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -28,7 +29,10 @@ import (
 // working plugin always finishes first.
 //
 // Three claims are passed over. A role whose bound is 0 is switched off by the deployment and is
-// never read again. A claim in no turn has no turn to end: a claim's record is never cleared, so
+// never read again. A role the plan in force of the claim's issue defines takes none of the
+// settings the deployment keys by its name, so it runs under the bound of a role the file names
+// none for, whatever the file names for a deployment role of that name (stallBackstopOf). A
+// claim in no turn has no turn to end: a claim's record is never cleared, so
 // the step of a turn that ended hours ago still stands on an idle claim, and reading it would end
 // a turn nobody is in. A claim in an update round is the round's to carry: the round replaces
 // that process with its pod once every worker of the pod has answered, no turn runs and no
@@ -57,16 +61,61 @@ func (s *supervision) backstopStalledTurns(ctx context.Context, claims []supervi
 		if ctx.Err() != nil {
 			return
 		}
-		bound := s.cfg.StallBackstopFor(c.Role)
-		if bound <= 0 || c.State != supervise.StateWorking || c.UpdateRound != "" {
+		if c.State != supervise.StateWorking || c.UpdateRound != "" {
 			continue
 		}
 		last := c.Step.LastStep()
-		if last.IsZero() || !last.Add(bound).Before(now) {
+		if last.IsZero() {
+			continue
+		}
+		// Either the deployment's named bound or the unnamed bound can apply. A claim still
+		// within every positive candidate needs no plan read; a disabled candidate stalls none.
+		named := s.cfg.StallBackstopFor(c.Role)
+		unnamed := s.cfg.UnnamedStallBackstopFor(c.Role)
+		if (named <= 0 || !last.Add(named).Before(now)) && (unnamed <= 0 || !last.Add(unnamed).Before(now)) {
+			continue
+		}
+		bound, err := s.stallBackstopOf(ctx, c)
+		if err != nil {
+			// A read that fails because ctx ended, the daemon stopping, says nothing of the store,
+			// and the sweep ends at the next claim.
+			if ctx.Err() == nil {
+				s.log.Warn("supervision: the stall backstop could not read the plan of the claim's issue, so the claim is judged again at the next sweep",
+					"claim", c.Token, "error", err)
+			}
+			continue
+		}
+		if bound <= 0 {
+			continue
+		}
+		if !last.Add(bound).Before(now) {
 			continue
 		}
 		s.supervisor.post(c.Token, supervise.StallBackstop{Claim: c.Token, Bound: bound, Deadline: last.Add(bound), Step: c.Step})
 	}
+}
+
+// stallBackstopOf is the backstop bound of c's role (config.Config.StallBackstopFor). A role the
+// plan in force of c's issue defines takes none of the settings the deployment keys by its name
+// (stepplan.Overrides, of the one rule every reader of a role asks), so where
+// `worker_stall_backstop_hours` names a bound for a deployment role of that name, such a claim runs
+// under the bound of a role the file names none for (config.Config.UnnamedStallBackstopFor). The
+// plan is read for such a name alone: a role of Legion's, a role the file names no bound for and a
+// claim of no issue read none, and neither does a supervision with no reader of the plan (planRole
+// nil). A read that fails is the error.
+func (s *supervision) stallBackstopOf(ctx context.Context, c supervise.Claim) (time.Duration, error) {
+	bound, named := s.cfg.WorkerStallBackstops[c.Role]
+	if !named {
+		return s.cfg.UnnamedStallBackstopFor(c.Role), nil
+	}
+	_, planned, err := s.planRole.of(ctx, c.Issue, c.Role)
+	if err != nil {
+		return 0, err
+	}
+	if stepplan.Overrides(string(c.Role), planned) {
+		return s.cfg.UnnamedStallBackstopFor(c.Role), nil
+	}
+	return bound, nil
 }
 
 // stallNoticeBudget bounds the write of one owner's notice, which is made outside the sweep on a
@@ -89,8 +138,8 @@ const stallNoticeBudget = 30 * time.Second
 func (s *supervision) stallBackstopped(c supervise.Claim, stop supervise.StallBackstopStop) {
 	go func() {
 		// This goroutine runs beside the machine that started it and every other, so it takes a
-		// hold mark of its own (store.ForConcurrentWorker).
-		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(context.Background()), stallNoticeBudget)
+		// hold mark of its own (pg.Worker).
+		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), stallNoticeBudget)
 		defer cancel()
 		if !s.tellStallBackstopped(ctx, c, stop) {
 			s.oweStallNotice(c, stop)
@@ -267,24 +316,9 @@ const stallBackstopNotice = "worker-stalled"
 // the relaunch that worked on its second try reaches its owner with a failure to its name.
 //
 // Those three derived clauses are the whole of what this notice says about the stalled process,
-// about the stalled turn and about the charge. A row of stallBackstopEnds words none of them,
-// and what holds every row to that is read from the notice itself rather than from the rows:
-// the daemon's own words are taken out of the rendered text, and what is left, which is the
-// row's own words and nothing else, must contain none of the names the test lists for any of
-// those three subjects (stallRecordInWords,
-// TestTheRowsOwnWordsSayNothingOfTheSubjectsTheDaemonDerives). That
-// is a list of names, so a row that speaks of a subject by pronoun, or by a name the list
-// lacks, passes it; the rows are reviewed constants, and the test's own comment states the gap.
+// about the stalled turn and about the charge. A row of stallBackstopEnds words none of them.
 func stallBackstopRecord(c supervise.Claim, stop supervise.StallBackstopStop, silent time.Duration) string {
-	return stallRecordInWords(c, stop, silent, stallBackstopEnd(stop.End))
-}
-
-// stallRecordInWords is that notice written from the words it is handed rather than from the
-// ones its end carries, which is the seam the property above reads it through: the same notice
-// written from no words at all is every word of it the daemon derived, so what the two differ
-// by is the row's own words and nothing else, and no part of the notice can be mistaken for
-// the other side.
-func stallRecordInWords(c supervise.Claim, stop supervise.StallBackstopStop, silent time.Duration, words stallEndWords) string {
+	words := stallBackstopEnd(stop.End)
 	call := "the daemon saw no call of this turn"
 	if stop.Step.CallID != "" {
 		call = fmt.Sprintf("the last call the daemon saw was %s (%s), which started at %s and has not ended",
@@ -487,10 +521,8 @@ func stallChargeClause(stop supervise.StallBackstopStop) string {
 // process was stopped, however plainly its end let that process go, and not that the turn was
 // ended: the runtime can refuse a stop and the machine goes on anyway (supervise's endHeld,
 // stopPrevious), so both subjects belong to the clauses the daemon derives from the machine's
-// own record of the stop (stallTurnClause, stallStopClause, stallProcessFate). A row that names
-// either of them by a name the property lists is a row the property fails
-// (TestTheRowsOwnWordsSayNothingOfTheSubjectsTheDaemonDerives), so each row below says what
-// the daemon did to the launch, the session, the claim or the task, and leaves those two
+// own record of the stop (stallTurnClause, stallStopClause, stallProcessFate). So each row below
+// says what the daemon did to the launch, the session, the claim or the task, and leaves those two
 // subjects to the daemon's own sentences.
 //
 // No row says what the claim was charged either, for the same reason: a start the runtime

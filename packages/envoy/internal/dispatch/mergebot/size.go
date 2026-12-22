@@ -1,0 +1,60 @@
+package mergebot
+
+import (
+	"fmt"
+	"maps"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// GroupSizes holds each repository's configured maximum group size N.
+// ParseGroupSizes requires an entry for every repository whose bot is enabled.
+type GroupSizes map[string]int
+
+// MaxStagedGroupSize is the largest N of a repository that stages: a stack's unit takes a group
+// to N plus half of N (Build), which then stays within the staging worker's 64 members.
+const MaxStagedGroupSize = 43
+
+// ParseGroupSizes reads comma-separated owner/name=<N> entries. Names are trimmed,
+// lowercased, in repos and unique; N is from 1 through PostgreSQL integer's maximum,
+// 2147483647. Stage, drain and land sizes are at most MaxStagedGroupSize.
+// A blank setting is allowed only when every repository's bot is off.
+func ParseGroupSizes(raw string, repos []string, modes Modes) (GroupSizes, error) {
+	var sizes GroupSizes
+	if strings.TrimSpace(raw) != "" {
+		sizes = GroupSizes{}
+		for _, entry := range strings.Split(raw, ",") {
+			entry = strings.TrimSpace(entry)
+			name, value, ok := strings.Cut(entry, "=")
+			if !ok {
+				return nil, fmt.Errorf("entry %q: want owner/name=<N>", entry)
+			}
+			repo := strings.ToLower(strings.TrimSpace(name))
+			n, err := strconv.Atoi(strings.TrimSpace(value))
+			mode := modes.Of(repo)
+			if (mode == ModeStage || finishesLanding(mode)) && (err != nil || n < 1 || n > MaxStagedGroupSize) {
+				return nil, fmt.Errorf("%s is in %s mode: N must be a whole number from 1 through %d", repo, mode, MaxStagedGroupSize)
+			}
+			switch {
+			case err != nil || n < 1:
+				return nil, fmt.Errorf("entry %q: N must be a whole number of at least 1", entry)
+			case n > math.MaxInt32:
+				return nil, fmt.Errorf("entry %q: N must be at most %d", entry, math.MaxInt32)
+			case !slices.Contains(repos, repo):
+				return nil, fmt.Errorf("entry %q: %s is not one of the merge window's repositories", entry, repo)
+			}
+			if _, named := sizes[repo]; named {
+				return nil, fmt.Errorf("entry %q: %s is named twice", entry, repo)
+			}
+			sizes[repo] = n
+		}
+	}
+	for _, repo := range slices.Sorted(maps.Keys(modes)) {
+		if mode := modes.Of(repo); mode != ModeOff && sizes[repo] == 0 {
+			return nil, fmt.Errorf("%s is in %s mode but has no group size N", repo, mode)
+		}
+	}
+	return sizes, nil
+}

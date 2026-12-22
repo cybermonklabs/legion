@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
@@ -117,6 +118,54 @@ func TestARegistrationWritesTheKnownSessionRecordWithTheRegisteredTopics(t *test
 	}
 	if got := knownMatchedIDs(rig.known, team); !slices.Equal(got, []string{"ses_registered"}) {
 		t.Errorf("MatchEach of the team topic = %v, want the session just registered", got)
+	}
+}
+
+// A registration whose 30-day record write the bucket refuses, with the bucket there, is never
+// read as the bucket missing: it is answered the store's own refusal, 413 for a record past the
+// bucket's message size, as a first registration's refused write is
+// (TestAFirstRegistrationWhoseRecordTheBucketRefusesIsAnsweredTheStoresRefusal), and not 200 with
+// the warning that the known-session bucket is not open, which a bucket deleted under the store
+// answers (TestAListenerWhoseKnownSessionBucketWasDeletedUnderItServesAndHandsNothingOver). The
+// bucket takes no write (its stream's largest message is one byte), so the registration's
+// admission reads the record at the bucket's leader (session.KnownSessions.AdmitRegistration) and
+// only its write fails, after the entry, the interests and the consumer have landed, which stand.
+// A store that reads a refused write as a missing bucket (session's knownBucketGone) answers it
+// 200 with that warning and fails this test. So does a registration that answers every failed
+// write the bus-unavailable 503, or a failed write 200 with a WARN: a refused write that leaves
+// no record is the store's refusal, since a 200 would tell the session it is registered with no
+// record of it.
+func TestARegistrationWhoseRecordWriteFailsWithTheBucketThereIsNotReadAsTheBucketMissing(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_record_refused"
+	rig := newKnownSessionRig(t)
+	js := rig.harness.client.JS()
+	info, err := js.StreamInfo("KV_" + bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatalf("read the known-session bucket's stream: %v", err)
+	}
+	info.Config.MaxMsgSize = 1
+	if _, err := js.UpdateStream(&info.Config); err != nil {
+		t.Fatalf("make the known-session stream take no write: %v", err)
+	}
+	if _, err := rig.known.AdmitRegistration(t.Context(), sessionID, "", nil, nil); err != nil {
+		t.Fatalf("control: a registration's admission over the bucket that takes no write = %v; the case needs the read to stand and the write alone to fail", err)
+	}
+
+	recorder := httptest.NewRecorder()
+	rig.mux.ServeHTTP(recorder, postJSON("/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-"+sessionID)))
+	if recorder.Code != http.StatusRequestEntityTooLarge || strings.Contains(recorder.Body.String(), knownBucketNotOpenWarning) {
+		t.Errorf("the registration whose record write the bucket refused answered %d %s; want the store's own refusal, 413, and not the warning that the bucket is not open",
+			recorder.Code, recorder.Body.String())
+	}
+	if _, found, err := rig.known.Read(t.Context(), sessionID); err != nil || found {
+		t.Fatalf("control: the store's record of the registration after its write = found %t, %v; the case needs a write that stored nothing, with the bucket answering reads", found, err)
+	}
+	if _, err := js.StreamInfo("KV_" + bus.KnownSessionBucket); err != nil {
+		t.Fatalf("control: the known-session bucket is not there, so this test says nothing about a write that failed with it there: %v", err)
+	}
+	if _, ok := rig.harness.registry.CachedInterest(sessionID); !ok {
+		t.Error("the refused registration's interest row did not stand: what it stored before its record write is not undone")
 	}
 }
 
@@ -302,31 +351,6 @@ func TestRemovingASessionsInterestsThroughTheAdminRouteEmptiesItsRecord(t *testi
 	}
 }
 
-// A listener with no known-session store - one whose connection gave no JetStream context, which
-// runs on a nil store - answers a registration and a clean stop 200: the routes that write a
-// record carry no check of their own for the store. The listener's client is newSessionConsumerRig's
-// with its own timers held to the give-up (bus.WithClock(heldToTheGiveUp(t))), its start's hang
-// guard (startGuardAtGiveUp) among them, and the routes held so too, so neither the registration
-// nor the stop ends at a bound on the machine's clock.
-func TestTheRoutesServeAListenerWithNoKnownSessionStore(t *testing.T) {
-	t.Parallel()
-	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
-		bus.WithClock(heldToTheGiveUp(t)))
-	if err != nil {
-		t.Fatalf("connect the listener: %v", err)
-	}
-	t.Cleanup(client.Close)
-	rig := newSessionConsumerRigOn(t, client, url)
-	budgetsUntilTheDeadline(t, rig.deps)
-	rig.deps.clock = heldToTheGiveUp(t)
-	if rig.deps.known != nil {
-		t.Fatal("the deps hold a known-session store, so this test is not the listener without one")
-	}
-	rig.subscribe(t, consumerRegistration("ses_degraded", "e", "notifications.team.deploy-squad"))
-	rig.deregister(t, "ses_degraded", "")
-}
-
 // deniedBucketOpenWait is the wait the bucket-open row gives the store's one request for the
 // bucket in place of the 2 s production wait, nats.go's own MaxWait in the test's process, set
 // per client. The server drops that request, so it ends at whatever wait it is given, and the row
@@ -356,6 +380,7 @@ func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)
 	}
+	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	storeLog := &cmdtest.LockedBuffer{}
 	known, err := session.OpenKnownSessions(t.Context(), client.Conn, session.WithKnownSessionReplicas(1),
@@ -386,7 +411,7 @@ func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing
 	if _, recorded := known.Get("ses_sender"); recorded {
 		t.Error("a store whose bucket is not open answered a record")
 	}
-	if err := known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: "ses_sender"}); err != nil {
+	if err := known.RecordWithin(testwait.Context(t), session.KnownSession{SessionID: "ses_sender"}, nil); err != nil {
 		t.Errorf("a write to a store whose bucket is not open answered %v, want nil: it writes nothing and fails nothing", err)
 	}
 }

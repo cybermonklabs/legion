@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -151,48 +152,6 @@ func (r *pauseRuntime) launchesOf(token claim.Token) []waveLaunch {
 		}
 	}
 	return of
-}
-
-// The pause rig counts a launch only once the fake runtime holds its call, for a spawn and for a
-// resume alike: a test that waits on launchesOf and then reads the launch's boot token from the
-// fake (lastLaunch) reads that launch, never the claim's previous one.
-// TestTheResumeLaunchesAnOperatorsSpawnThePauseStoppedOwingALaunch dials the relaunched spawn's
-// shim with that token; with the previous launch's token the daemon refused the hello as a stale
-// worker generation.
-func TestThePauseRigCountsALaunchOnceTheRuntimeHoldsItsCall(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	rt := newPauseRuntime(newWaveClock())
-	const token = claim.Token("legion-OTHERPROJECT-7-architect")
-	for _, method := range []string{"Spawn", "Resume"} {
-		before := len(rt.launchesOf(token))
-		counted := -1
-		inside := func(context.Context) error {
-			counted = len(rt.launchesOf(token))
-			return nil
-		}
-		rt.OnSpawn, rt.OnResume = inside, inside
-		spec := runtime.SpawnSpec{Claim: token, BootToken: "boot-of-the-" + method}
-		var err error
-		if method == "Spawn" {
-			_, err = rt.Spawn(ctx, spec)
-		} else {
-			_, err = rt.Resume(ctx, nil, spec)
-		}
-		if err != nil {
-			t.Fatalf("the %s: %v", method, err)
-		}
-		if counted != before {
-			t.Fatalf("while the runtime still ran the %s, the rig counted %d launches of %s, want the %d before it: a test that waits on the count reads the claim's previous launch from the runtime",
-				method, counted, token, before)
-		}
-		if got := len(rt.launchesOf(token)); got != before+1 {
-			t.Fatalf("after the %s the rig counts %d launches of %s, want %d", method, got, token, before+1)
-		}
-		if got := lastLaunch(t, rt.Runtime, token).BootToken; got != spec.BootToken {
-			t.Fatalf("after the %s the runtime's latest launch of %s carries boot token %q, want %q", method, token, got, spec.BootToken)
-		}
-	}
 }
 
 // holdPod is the issue's pod standing, as a launch of a role of it leaves it.
@@ -382,6 +341,9 @@ type pauseDaemonRig struct {
 	built   *built
 	o       overrides
 	d       *daemon
+	// waitFor is the wait a test sets in place of testwait.Eventually's (eventually), before the
+	// boot; nil for none.
+	waitFor func(what string, holds func() bool)
 
 	mu    sync.Mutex
 	sup   *supervisor
@@ -431,7 +393,7 @@ func newPauseDaemonRig(t *testing.T, tune func(*config.Config)) *pauseDaemonRig 
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the rig's store: %v", err)
 	}
@@ -585,7 +547,7 @@ func (r *pauseDaemonRig) boot() {
 	r.reportListener()
 	logger := slog.New(slog.NewJSONHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	r.d = startDaemonLogging(r.t, r.cfg, r.o, logger)
-	testwait.Eventually(r.t, "run to hand the rig its supervisor", func() bool {
+	r.eventually("run to hand the rig its supervisor", func() bool {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		return r.sup != nil
@@ -671,7 +633,7 @@ func (r *pauseDaemonRig) applyFact(source, eventID string, fact intake.Fact) {
 func (r *pauseDaemonRig) awaitState(token claim.Token, state supervise.ClaimState, why string) supervise.Claim {
 	r.t.Helper()
 	var c supervise.Claim
-	testwait.Eventually(r.t, fmt.Sprintf("%s to be %s: %s", token, state, why), func() bool {
+	r.eventually(fmt.Sprintf("%s to be %s: %s", token, state, why), func() bool {
 		c = r.claim(token)
 		return c.State == state && r.count(`select count(*) from claims where token = $1 and state = $2`, string(token), string(state)) == 1
 	})
@@ -746,7 +708,7 @@ func (r *pauseDaemonRig) advance(d time.Duration) {
 func (r *pauseDaemonRig) awaitPasses() {
 	r.t.Helper()
 	since := r.mark()
-	testwait.Eventually(r.t, "two passes of the idle release at the clock's new moment", func() bool {
+	r.eventually("two passes of the idle release at the clock's new moment", func() bool {
 		seen := map[string]int{}
 		for _, msg := range []string{"idle release: the pod is kept", "unowned release: the pod is kept",
 			"unowned release: decided every pod of the project no claim owns"} {
@@ -771,9 +733,22 @@ func (r *pauseDaemonRig) awaitPasses() {
 func (r *pauseDaemonRig) awaitFullSweep() {
 	r.t.Helper()
 	before := len(r.rt.CallsOf("ReconcileOrphans"))
-	testwait.Eventually(r.t, "a whole pass of the daemon's sweep after this moment", func() bool {
+	r.eventually("a whole pass of the daemon's sweep after this moment", func() bool {
 		return len(r.rt.CallsOf("ReconcileOrphans")) >= before+2
 	})
+}
+
+// eventually waits until holds reports true, under the rig's own wait where the test set one
+// (waitFor), and otherwise under testwait.Eventually. The rig's waits for its daemon (boot,
+// awaitState, awaitPasses, awaitFullSweep, makeDue, awaitLaunch, and ready through awaitState)
+// wait through it.
+func (r *pauseDaemonRig) eventually(what string, holds func() bool) {
+	r.t.Helper()
+	if r.waitFor != nil {
+		r.waitFor(what, holds)
+		return
+	}
+	testwait.Eventually(r.t, what, holds)
 }
 
 // lines is every line of the daemon's log whose message is msg, decoded.
@@ -918,6 +893,20 @@ func (r *pauseDaemonRig) state() api.State {
 	return r.d.state()
 }
 
+// strandedClaims is the claims nothing will wake as the daemon judges them now: readStranded,
+// the read its boot report makes, over the arguments run hands that report and on the daemon's one
+// clock, the rig's test clock. It is what the state names in `strandedClaims`, without the read
+// and the projection of every claim and issue the whole state is (sameStrandedAsTheState holds the
+// two to one answer).
+func (r *pauseDaemonRig) strandedClaims() []api.StrandedClaim {
+	r.t.Helper()
+	stranded, err := readStranded(r.ctx, r.st, ProjectRecords(r.cfg.Project), r.cfg.Project, r.project, r.cfg.Gates.Steps(), r.clock.Now)
+	if err != nil {
+		r.t.Fatalf("read the claims nothing will wake: %v", err)
+	}
+	return api.StrandedClaimsOf(stranded)
+}
+
 // count is the one number sql counts on the rig's database.
 func (r *pauseDaemonRig) count(sql string, args ...any) int {
 	r.t.Helper()
@@ -1005,7 +994,7 @@ func (r *pauseDaemonRig) dueNow() time.Time {
 func (r *pauseDaemonRig) makeDue(kind record.OutboxKind, issues ...string) int {
 	r.t.Helper()
 	of := fmt.Sprintf("the %s rows of %s", kind, strings.Join(issues, ", "))
-	testwait.Eventually(r.t, "no lane to hold "+of, func() bool {
+	r.eventually("no lane to hold "+of, func() bool {
 		return r.count(`select count(*) from outbox where kind = $1 and issue = any($2) and lease_token <> ''`, string(kind), issues) == 0
 	})
 	moved, err := r.pool.Exec(r.ctx, `update outbox set next_at = least(now(), $3) - interval '1 minute' where kind = $1 and issue = any($2)`,

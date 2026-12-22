@@ -10,8 +10,8 @@ The one Bun package that does not is the fixture package itself, whose tests imp
 - Take a temporary directory from `@legion/test-fixtures/temporary-directories`, never from an `mkdtemp` with a cleanup of your own.
   One directory for a whole file or `describe` is `temporaryDirectory(prefix)`:
   call it at the test file's module scope, or in the body of a `describe`, never inside a test body.
-  It reserves the path at the call and returns it, and registers the `beforeAll` that makes the directory and the `afterAll` that removes it where it is called;
-  with `{ removeInBackground: true }` the `afterAll` hands the directory to a removal in a process of its own and does not wait for it, so no removal runs under Bun's 5 s default hook limit, which a slow disk's removal of a large tree (a stack's built binaries) can outlast.
+  It reserves the path at the call and returns it, and registers the `beforeAll` that makes the directory and the `afterAll` that removes it where it is called.
+  The `afterAll` waits for the removal, so the directory is gone before the `bun test` process ends: nothing runs at that end to wait for a removal still running, and a Bazel target with `tmpdir_left_empty` lists the process's `TMPDIR` as soon as it exits and fails on what is there (`bazel/bun/runner.sh`).
   A directory per test is `temporaryDirectories(prefix)`, registered in those same two places, which returns a maker that makes a directory at each call and removes every one of them in its `afterEach`.
   Call that maker from a test body or a `beforeEach`, never from a `beforeAll`:
   it makes its directory at the call, and its `afterEach` removes it after the scope's first row, so one a `beforeAll` made is gone for every later row.
@@ -22,7 +22,7 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   So anything a file creates, sets or writes at module scope or in a `describe` body survives a filtered run, and a directory must be made where the hooks run.
   Write into a reserved directory from a test body, or from a hook registered below the reservation, since nothing is at the path until that `beforeAll` has run and Bun runs a scope's hooks in the order they were registered.
   A `describe` whose rows are each `.skip` runs both its `beforeAll` and its `afterAll`, so a directory reserved in its body is made and removed as usual;
-  `describe.skipIf(true)` runs neither, so that directory is never made (`packages/test-fixtures/src/temporary-directories.test.ts` holds both, and `filtered-run.test.ts` runs a file under a filter that selects nothing and reads its `TMPDIR` afterwards).
+  `describe.skipIf(true)` runs neither, so that directory is never made.
   The fixture's own module body registers no hook, and cannot:
   Bun evaluates an imported module once per process, so a hook there would take the scope of whichever test file imported the fixture first, and every other file's directories would outlive their tests.
 
@@ -30,7 +30,7 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   it reserves one root, and makes it and points `TMPDIR` at it in a `beforeAll` whose `afterAll` puts the name back and removes the root.
   Anything staged under that root is staged in a hook too, since the name holds the caller's value until that `beforeAll` has run.
   Both forms take `root`, the directory the temporary one is made in, for a test that needs another filesystem, such as `/dev/shm` for a rename that must cross one.
-  `memoryRoot({ need })` names `/dev/shm` where it is a tmpfs that allows exec, this process may write in and search it, and it has `need` bytes free (0 unless given), else `tmpdir()`:
+  `memoryRoot({ need })` (`@legion/test-fixtures/memory-root`, which Node also loads) names `/dev/shm` where it is a tmpfs that allows exec, this process may write in and search it, and it has `need` bytes free (0 unless given), else `tmpdir()`:
   a suite that makes or removes many entries inside one row's or hook's time takes it as `root`, so a busy shared disk does not set that time.
   A suite that holds much there gives `need`:
   the most one run holds at once, times the runs that may share the host, because a tmpfs is often small (a Kubernetes pod's is 64 MiB), keeps what a stopped run never removed, and fails a write past its end with ENOSPC.
@@ -43,8 +43,10 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   Passing `{ from: import.meta.dir }` adds the caller's package's `.cache/test-tmp` fallback before `/tmp`.
   It refuses the filesystem root and any candidate whose path or real path holds `?` or `\`, verifies it by making and removing a probe directory, and returns its real path.
   `{ outsideRepository: true }` omits the package cache and also refuses any root whose real path is inside the repository, including a symlink into it.
-  Move only module paths to this root.
-  Keep non-module paths such as `HOME`, `TMPDIR` and configuration files under the suite's ordinary base so a dirty `TMPDIR` still exercises quoting.
+  A directory a Bun process watches with `fs.watch` goes there too:
+  Bun 1.4.4's `fs.watch` reads a `\` as a separator and fails with `ENOENT` on any path holding one, whether given as `.`, an absolute path, a `Buffer` or a file URL (`packages/pi-envoy/scripts/role-takeover/claude-client.test.ts` puts its MCP peer's state directory there).
+  Move only those paths to this root.
+  Keep the other paths, such as `HOME`, `TMPDIR` and configuration files, under the suite's ordinary base so a dirty `TMPDIR` still exercises quoting.
 
 - Put a variable back with `restoreEnvironment` or `captureEnvironment` (`@legion/test-fixtures/environment`), which set and delete the names themselves.
   A name that held no value is captured as unset and the restore deletes it again;
@@ -90,7 +92,7 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   Take the root from `socketRoot(what, refusal)` (`@legion/test-fixtures/socket-root`): it answers `tmpdir()` when the suite's longest socket path fits under a directory made there, and `/tmp` otherwise, which it says once on stderr; `refusal` measures that path, `mkdtemp`'s six random characters included, and `socketPathRefusal(path)` is the refusal for a socket with no bound of its own.
   A directory per test is `temporaryDirectories(prefix, { root })`, which names it `<prefix>-XXXXXX` (`packages/claude-envoy/tests/legion-inbox.test.ts`, `packages/pi-envoy/extensions/tmux-place-omp.test.ts`).
   `temporaryTmpdir` takes no `root`, and `temporaryDirectory`'s name holds eight random characters where the refusal counts `mkdtemp`'s six, so a socket goes under neither.
-  claude-envoy's mod socket has a smaller bound, 100 bytes (`MOD_SOCKET_PATH_MAX_BYTES`): take its base from `modSocketScratch(prefix)` (`packages/claude-envoy/tests/mod-socket-scratch.ts`), which measures it with the product's own `resolveModSocketPath`, and read the session's socket through `sessionModSocket`, whose error carries the reason a session has none.
+  claude-envoy's mod socket has a smaller bound, 100 bytes (`MOD_SOCKET_PATH_MAX_BYTES`): take its base from `modSocketScratch(prefix)` (`packages/claude-envoy/tests/mod-socket-scratch.ts`), or `modSocketScratch(prefix, "HOME")` for a home whose `.claude` holds it, which measures it with the product's own `resolveModSocketPath`, and read the session's socket through `sessionModSocket`, whose error carries the reason a session has none.
   `modSocketScratch` is an exception to the first rule, an `mkdtemp` its caller removes, because suites call it from a shared server start (`reopen-server.ts`) and from a `beforeAll` (`mod.test.ts`), where a maker of `temporaryDirectories`, made at a test file's own module scope and never called from a `beforeAll`, cannot serve.
   Before you call such a suite done, run it under a `TMPDIR` of about 100 bytes, which leaves no socket path under a directory made there inside 107 bytes, so the suite runs on `socketRoot`'s fallback to `/tmp`.
 
@@ -103,8 +105,9 @@ The one Bun package that does not is the fixture package itself, whose tests imp
 - A suite that needs a program this host may not have skips with that program's name.
   Call `skipWithout("docker")` once, at the file's module scope, and hand the answer to every `describe.skipIf` and `test.skipIf` of the file:
   it prints one line naming the missing programs and the file whose tests did not run (`@legion/test-fixtures/host-tools`), and a call per test would print that line per test.
-  A suite that needs a service does the same with the variable that names it, and makes a database of its own rather than reading the one it finds (`LEGION_TEST_PG_DSN`, `packages/dispatch/e2e/__tests__/psql-session.test.ts`).
-  One that needs both builds the two halves into a single list and prints one line, rather than calling `skipWithout` beside a warning of its own, so a host that has neither reads one line naming both (`hostTool` with the variable, in that file and in `harness-stacks.test.ts`).
+  A suite that needs a service gates on the variable that names it with `hostGate`'s `reason`, and makes a database of its own rather than reading the one it finds (`LEGION_TEST_PG_DSN`, `packages/dispatch/e2e/__tests__/psql-session.test.ts`):
+  outside CI its rows skip, and under `GITHUB_ACTIONS` they fail naming the variable, since the CI target that runs them starts the server (`services`, `bazel/go/services.bzl`) and a skip there would be a pass the remote cache keeps.
+  One that needs a program too, such as psql, keeps `skipWithout` for the program and `hostGate` for the service (`harness-stacks.test.ts`, `migration-tables.test.ts`).
 
 - A test under `scripts/e2e/lib` gates on a host program with `hostGate` from the same module instead, declaring its gated rows with the gate's own `test` and `describe`:
   outside CI each gated row skips as with `skipWithout`, naming the program, and under `GITHUB_ACTIONS` each fails by its own name, naming the program, since the job that runs those tests carries every program they need, and a skip there would be a green job with the proof gone (`skipOutsideCI` in `packages/daemon/internal/launcher/rolenamespace_test.go` is the same rule).
@@ -125,7 +128,7 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   a non-interactive shell can set no trap for a signal it was started ignoring (`startsIgnoring` in `packages/daemon/internal/daemon/foreground_test.go`), and a shell started ignoring SIGHUP survives the hangup it sends itself (`ghHangupProbe` in `packages/daemon/cmd/legion/gh_test.go`).
   A row that cannot run because the test process itself was started with its signal ignored is a machine the row cannot run on too:
   it prints one `signal probe:` line either way, skips outside CI and fails under `GITHUB_ACTIONS`, whose runner starts `go test` with every signal at its default (`requireStartedAtDefault` in the same file).
-  A skip there would leave `go test` green with nothing proved, since CI runs it without `-v`.
+  A skip there would leave `go test` green with nothing proved.
 
 - A Go test of `packages/daemon` that reads the kernel's list of locks, `/proc/locks`, to see a process wait on a flock calls `testkernel.RequireFlockList(t)` right after its `t.Parallel()`, before it provisions anything or starts a child (`TestTheStoreLockOfACloneWaitsForTheClonesLockAcrossProcesses` in `packages/daemon/internal/daemon`), and reads the list with `testwait.WaitsOnAFlock`.
   gVisor, the pod's kernel and the build cluster's `build` class, has no such file, so the probe skips the test there and fails it under `GITHUB_ACTIONS`, whose runners have it; a build Job runs it on a class with no gVisor.
@@ -144,11 +147,18 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   The server binds port 0 and the caller reads the port from what the server reports (natsd's `-p -1 -m -1`, the listener's `PORT=0`, a broker's `*_LISTEN_ADDR` of `127.0.0.1:0`, `moto_server -p 0`, `python3 -u -m http.server 0`, `Bun.serve({ port: 0 })`), or takes a socket the caller holds (`start_held` in `scripts/e2e/lib/rig.sh`), or listens on a unix socket in a directory of the run's own and on no TCP port, as the Dispatch e2e harness's Postgres does in both providers (`packages/dispatch/e2e/harness-postgres.ts`).
   A URL a server must hold before it binds names a front bound first and pointed at the port the server reports (`dev-airlock-stands front`, as `packages/envoy/scripts/dev-broker.sh` and `lib/project-access-stack.sh` run it).
   A port a process names as closed for its whole life is held bound and never listening (`holdRefusedPort` in `@legion/test-fixtures/refused-port`, which the outside-path-reach tests' `closedPort` takes), and a broker that must refuse and later answer at one address is a listener the row holds from its start, which drops each connection until it relays to the broker (`heldBrokerAddress` in `packages/claude-envoy/tests/channel-nats.test.ts`).
+  A row that needs a port every connection to is refused holds one the same way, bound and never listening, for as long as the row dials it (`refusingOrigin` in `@legion/test-fixtures/refused-port`, called inside the row, so a hold that fails fails that row alone):
+  the port of a server the test stopped is free for any other process to take, and port 1 is refused only while nothing on the machine listens there, which a privileged process, or any process of a container whose `ip_unprivileged_port_start` is 0, can.
+  For the same reason a row that checks a port was let go reads the socket itself, never a bind of the port: by its inode, in `/proc/net/tcp` and in each holder's `/proc/<pid>/fd` (`packages/envoy/internal/sockettest` for the Go tests of `packages/envoy`), or, for a socket that is bound and never listens, which `/proc/net/tcp` does not list, by the descriptor that held it.
 
-- Give a Bun process the test starts under a HOME of its own `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`, unless the row tests that cache.
+- Give a Bun process the test starts under a HOME of its own `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`, unless the row tests that cache or the process is a `dispatch` command a Playwright run of `packages/dispatch/e2e` starts (below).
   Where neither that variable nor `XDG_CACHE_HOME` names another place, Bun keeps its transpiler cache under HOME, so a child in an empty HOME writes a file and a rename for each module it caches (Bun caches only files above a size floor) before its own code runs: 282 for claude-envoy's channel server.
   Each is a directory-entry operation on the disk the HOME is on, and on a shared disk under load they made such a start take tens of seconds.
   With "0" the child transpiles as before and writes nothing (`NO_TRANSPILER_CACHE` in `packages/claude-envoy/tests/transpiler-cache.ts`).
+  The `dispatch` command processes of one Playwright run share one cache directory instead: `globalSetup` makes it under the temporary directory and names it in `DISPATCH_E2E_CLI_TRANSPILER_CACHE`, `runDispatch` hands it to each command as `BUN_RUNTIME_TRANSPILER_CACHE_PATH`, and the run's end removes it (`packages/dispatch/e2e/cli-transpiler-cache.ts`).
+  The HOME of each row stays private to that row: the command still reads its configuration and its state from there alone.
+  The cache follows the content of each file, since an entry is a module's compiled code found by its source, so it holds no state, and a start after an edit compiles the edited file again and runs no stale code.
+  So a run compiles each module of the command once rather than once for each row, and writes nothing into a row's HOME.
 
 - Two caches stay where their tool puts them, under the user's cache directory, and this is the one rule here that holds only under a condition.
   Oh My Pi's native modules, about 125 MiB a pin, are hardlinked into each test's fresh HOME from one copy per binary at `$XDG_CACHE_HOME/legion/test-omp-natives`, or `$HOME/.cache/legion/test-omp-natives` where `XDG_CACHE_HOME` is unset (`nativesCacheRoot` in `packages/pi-shared/test/omp-natives.ts`);
@@ -156,7 +166,7 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   Where the test's `TMPDIR` is on another filesystem than that cache, as on a dev box whose `TMPDIR` is on a data disk, `link(2)` fails with `EXDEV` and both sides' `linkTree` puts a symlink to the cached file in the HOME instead:
   the pin loads its native through it and writes nothing there, so the result of a test does not depend on where the machine puts the two.
   The Go build and module caches of the `go run` and the `go test -c` in `goInDaemonModule` (`packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts`) stay for the same reason:
-  CI's `pi-legion` job restores `~/.cache/go-build` and `~/go/pkg/mod`, keyed `go-daemon-<runner os>-<runner arch>-go<version>`, before it runs that scenario (`.github/workflows/ci-job-pi-legion.yaml`).
+  CI's `test-x86_64` legs, which run the pi-legion suite, restore `~/.cache/go-build` and `~/go/pkg/mod`, keyed `go-daemon-<runner os>-<runner arch>-go<version>`, before any test runs (`.github/workflows/ci.yaml`).
   The condition is the rename: `fillNativesCache` in `packages/pi-shared/test/omp-natives.ts` renames a directory inside the cache root.
   A directory rename under `$HOME` panicked the gVisor sandbox of a Legion pod and killed every role in it.
   Since legion-v19.18.1 each role's home overlay is mounted with `userxattr`, and the rename no longer does (`homeOverlayOptions` in `packages/daemon/internal/launcher/roleinit_linux.go`).

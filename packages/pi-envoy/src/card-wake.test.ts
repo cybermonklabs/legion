@@ -13,7 +13,6 @@ import {
 } from "../test/card-wake-host";
 import {
   type CardDelivery,
-  type CardWake,
   STARTUP_CARD_CAP_MS,
   STARTUP_TURN_CAP_MS,
   STARTUP_TURN_POLL_MS,
@@ -146,11 +145,11 @@ describe("the host state a card's details carry", () => {
   });
 });
 
-// The host folds an aside left over when a run settles into the context with no turn while an
-// interrupt's latch is set or plan mode is on: the record's `message_end` reaches the extension and
-// the host persists it as a `custom_message` entry, and no run reads it. The wake is one message
-// for such cards, decided by the branch's order, because the host does not order a fold's
-// `message_end` against the extension's `agent_end`.
+// The host can fold an aside left over when a run settles into the context with no turn (the
+// module's doc says when): the record's `message_end` reaches the extension and the host persists
+// it as a `custom_message` entry, and no run reads it. The wake is one message for such cards,
+// decided by the branch's order, because the host does not order a fold's `message_end` against
+// the extension's `agent_end`.
 describe("a card the host folds into the context with no turn", () => {
   for (const order of ["before", "after"] as const) {
     test(`wakes the session once for a card folded ${order} the run's agent_end`, async () => {
@@ -220,43 +219,27 @@ describe("a card the host folds into the context with no turn", () => {
     expect(host.sent).toEqual([]);
   });
 
-  test("sends no wake for a card folded after a user interrupt", async () => {
-    const host = cardWakeHarness();
-    host.run();
-    const card = host.card("after-interrupt");
-    host.message(host.reply(interrupted));
-    host.end();
-    host.fold(card);
-    await host.fire();
+  // An interrupt holds nothing back: a card the host folded after the run's last reply wakes the
+  // session at once, whichever abort ended the run.
+  for (const [by, reply] of [
+    ["a user interrupt", interrupted],
+    [
+      "an abort that was not the user's",
+      { stopReason: "aborted", errorMessage: "Request was aborted" },
+    ],
+  ] as const) {
+    test(`wakes the session for a card folded after ${by}`, async () => {
+      const host = cardWakeHarness();
+      host.run();
+      const card = host.card("after-abort");
+      host.message(host.reply(reply));
+      host.end();
+      host.fold(card);
+      await host.fire();
 
-    expect(host.sent).toEqual([]);
-  });
-
-  test("sends no wake for a card folded after an interrupted auto-compaction", async () => {
-    const host = cardWakeHarness();
-    host.run();
-    const card = host.card("after-compaction");
-    host.message(host.reply());
-    host.wake.autoCompactionEnd({ aborted: true });
-    host.fold(card);
-    host.end();
-    await host.fire();
-
-    expect(host.sent).toEqual([]);
-  });
-
-  test("sends no wake for a card folded after an interrupt during a retry's backoff", async () => {
-    const host = cardWakeHarness();
-    host.run();
-    const card = host.card("after-retry");
-    host.message(host.reply({ stopReason: "error", errorMessage: "overloaded" }));
-    host.wake.autoRetryEnd({ success: false, finalError: "Retry cancelled" });
-    host.end();
-    host.fold(card);
-    await host.fire();
-
-    expect(host.sent).toEqual([]);
-  });
+      expect(host.sent).toEqual([wakeMessage(oneCard)]);
+    });
+  }
 
   test("sends no wake when a run starts between the fold and the check", async () => {
     const host = cardWakeHarness();
@@ -280,24 +263,46 @@ describe("a card the host folds into the context with no turn", () => {
     expect(host.sent).toEqual([]);
   });
 
-  // An Esc while the host sets up a prompt shows to no extension and leaves the host busy at the
-  // check with no run: the cards that check found are that interrupt's to keep folded, and a later
-  // idle check counts only the cards seen since.
-  test("counts only the card seen after a check found the host busy", async () => {
+  // A host busy at the check with no run is setting a prompt up or settling after one. The check
+  // looks again a poll later: a run that started since reads the card, and a host idle with no
+  // run since (the person interrupted that prompt's setup) wakes for it.
+  test("wakes for a folded card once a prompt's setup that found the host busy ends with no run", async () => {
     const host = cardWakeHarness();
     host.run();
-    const before = host.card("before-busy-check");
-    const after = host.card("after-busy-check");
+    const card = host.card("before-setup");
     host.message(host.reply());
     host.end();
-    host.fold(before);
+    host.fold(card);
     host.setIdle(false);
     await host.fire();
-    host.fold(after);
+    expect(host.sent).toEqual([]);
+    const poll = host.delays.at(-1) ?? 0;
+    expect(poll).toBeGreaterThan(0);
+
+    host.setIdle(true);
+    host.advance(poll);
+    await host.fire();
+    expect(host.sent).toEqual([wakeMessage(oneCard)]);
+  });
+
+  test("leaves a folded card to the run a prompt's setup that found the host busy starts", async () => {
+    const host = cardWakeHarness();
+    host.run();
+    const card = host.card("before-run");
+    host.message(host.reply());
+    host.end();
+    host.fold(card);
+    host.setIdle(false);
     await host.fire();
 
-    expect(host.sent).toHaveLength(1);
-    expect(contentOf(host.sent[0])).toContain("1 Envoy message ");
+    host.run();
+    host.advance(host.delays.at(-1) ?? 0);
+    await host.fire();
+    host.message(host.reply());
+    host.setIdle(true);
+    host.end();
+    await host.fire();
+    expect(host.sent).toEqual([]);
   });
 
   test("sends no wake on a host that reports no idle state", async () => {
@@ -334,43 +339,6 @@ describe("a card the host folds into the context with no turn", () => {
     await host.fire();
 
     expect(host.sent).toEqual([]);
-  });
-
-  test("wakes the session for a card folded after an abort that was not the user's", async () => {
-    const host = cardWakeHarness();
-    const aborted = { stopReason: "aborted", errorMessage: "Request was aborted" };
-    host.run();
-    const card = host.card("other-abort");
-    host.message(host.reply(aborted));
-    host.end();
-    host.fold(card);
-    await host.fire();
-
-    expect(host.sent).toHaveLength(1);
-  });
-
-  test("wakes the session again once a run starts after an interrupt", async () => {
-    const host = cardWakeHarness();
-    await host.endStartup();
-    host.run();
-    host.message(host.reply(interrupted));
-    host.end();
-    host.setIdle(true);
-    // A card reaching the idle session starts a run of its own, which reads it.
-    const idleCard = host.card("idle-card");
-    host.setIdle(false);
-    host.run();
-    host.message(idleCard.message);
-    await host.fire();
-    host.message(host.reply());
-    // A card that lands after that run's last step folds with no turn under the latch the
-    // interrupt set, which that run did not clear.
-    const folded = host.card("folded-later");
-    host.fold(folded);
-    host.end();
-    await host.fire();
-
-    expect(host.sent).toHaveLength(1);
   });
 });
 
@@ -476,20 +444,6 @@ describe("in the startup phase", () => {
     await host.fire();
     expect(host.sent).toHaveLength(1);
     expect(contentOf(host.sent[0])).toContain("2 Envoy messages");
-  });
-
-  test("wakes for a startup card after an interrupted run", async () => {
-    const host = cardWakeHarness();
-    host.run();
-    host.message(host.reply(interrupted));
-    host.end();
-    host.setIdle(true);
-    const card = host.card("startup-after-interrupt");
-    expect(card.delivery).toMatchObject(followUp);
-    host.message(card.message);
-    await host.fire();
-
-    expect(host.sent).toHaveLength(1);
   });
 
   test("sends a card on a host that reports no idle state as an aside that starts a turn", () => {
@@ -803,70 +757,42 @@ describe("while the start-turn mark names the session", () => {
     expect(host.sent).toEqual([]);
   });
 
-  // An interrupt of the start turn keeps the startup cards it owes folded until the person's next
-  // turn: a wake after it would start the turn the person stopped. Extensions see the interrupt as
-  // the start turn's aborted reply (Esc, RPC `abort`), an aborted post-run auto-compaction, or a
-  // retry cancelled in its backoff, each before the run's `agent_end`.
-  for (const by of [
-    "an Esc or an RPC abort",
-    "an aborted auto-compaction",
-    "a retry cancelled in its backoff",
-  ] as const) {
-    for (const mode of ["tui", "rpc"] as const) {
-      test(`sends no wake for an owed startup card when ${by} ends the start turn (${mode}), and the next run reads it with none after`, async () => {
-        const host = cardWakeHarness({ mode });
-        // The operator's controller in a terminal marks its start unsent at `session_start`; the
-        // daemon's in RPC mode marks it sent before the daemon's prompt.
-        if (mode === "tui") host.markUnsent();
-        else host.markSent(host.clock());
-        host.setIdle(true);
-        const card = host.card(`owed-${mode}`);
-        expect(card.delivery).toMatchObject(followUp);
-        host.message(card.message);
-        await host.fire();
-        expect(host.sent).toEqual([]);
+  // An interrupt of the start turn holds back none of the startup cards it owes: the start turn's
+  // aborted reply ran the start procedure, not the cards, so the check at its end wakes for them.
+  for (const mode of ["tui", "rpc"] as const) {
+    test(`wakes for an owed startup card when an interrupt ends the start turn (${mode})`, async () => {
+      const host = cardWakeHarness({ mode });
+      // The operator's controller in a terminal marks its start unsent at `session_start`; the
+      // daemon's in RPC mode marks it sent before the daemon's prompt.
+      if (mode === "tui") host.markUnsent();
+      else host.markSent(host.clock());
+      host.setIdle(true);
+      const card = host.card(`owed-${mode}`);
+      expect(card.delivery).toMatchObject(followUp);
+      host.message(card.message);
+      await host.fire();
+      expect(host.sent).toEqual([]);
 
-        if (mode === "tui") host.markSent(host.clock());
-        host.setIdle(false);
-        host.run();
-        host.clearMark();
-        host.message({ role: "user", content: "start" });
-        if (by === "an Esc or an RPC abort") {
-          host.message(host.reply(interrupted));
-        } else if (by === "an aborted auto-compaction") {
-          host.message(host.reply());
-          host.wake.autoCompactionEnd({ aborted: true });
-        } else {
-          host.message(host.reply({ stopReason: "error", errorMessage: "overloaded" }));
-          host.wake.autoRetryEnd({ success: false, finalError: "Retry cancelled" });
-        }
-        host.setIdle(true);
-        host.end();
-        await host.fire();
-        expect(host.sent).toEqual([]);
-
-        // The person's next turn reads the folded card; no stale check wakes for it later.
-        host.setIdle(false);
-        host.run();
-        host.message({ role: "user", content: "typed" });
-        host.message(host.reply());
-        host.setIdle(true);
-        host.end();
-        await host.fire();
-        host.advance(STARTUP_TURN_CAP_MS);
-        await host.fire();
-        expect(host.sent).toEqual([]);
-      });
-    }
+      if (mode === "tui") host.markSent(host.clock());
+      host.setIdle(false);
+      host.run();
+      host.clearMark();
+      host.message({ role: "user", content: "start" });
+      host.message(host.reply(interrupted));
+      host.setIdle(true);
+      host.end();
+      await host.fire();
+      expect(host.sent).toEqual([wakeMessage(oneCard)]);
+    });
   }
 });
 
-// While the host sets up a prompt (busy, before its run's `agent_start`: the usage preflight,
-// `before_agent_start` handlers, pi-envoy's own open-asks read) an interrupt leaves no sign an
-// extension sees: no loop runs, so no aborted assistant message comes. The host still folds the
-// queued card under its latch, and a wake would start the turn the person stopped.
+// A card sent while the host sets up a prompt (busy, before its run's `agent_start`: the usage
+// preflight, `before_agent_start` handlers, pi-envoy's own open-asks read) is the prompt's run's to
+// read, or the host starts the turn its `triggerTurn` asks for once it settles: the wake leaves it
+// alone.
 describe("a card sent while the host sets up a prompt", () => {
-  test("gets no wake when the prompt is interrupted before its run starts", async () => {
+  test("gets no wake when the host folds it before a run starts", async () => {
     const host = cardWakeHarness();
     await host.endStartup();
     const card = host.card("setup");
@@ -901,12 +827,12 @@ describe("a card sent while the host sets up a prompt", () => {
     expect(host.sent).toEqual([]);
   });
 
-  // A switch to a new or resumed session (`agent-session.ts` `newSession` 18058-18060,
-  // `switchSession` 20160-20161, at the pinned tag) and a manual or extension compaction
-  // (`session-maintenance.ts` 1588-1589 at the pinned tag) disconnect the host from the agent
+  // A switch to a new or resumed session (`agent-session.ts` `newSession` 17963-17965,
+  // `switchSession` 20097-20098, at the pinned tag) and a manual or extension compaction
+  // (`session-maintenance.ts` 1625-1626 at the pinned tag) disconnect the host from the agent
   // before they abort a running run, so that run's `agent_end` never reaches an extension, and
   // the abort leaves the host idle at the `session_switch` or `session_compact` after it
-  // (`agent-session.ts` 17960-17986 at the pinned tag). A run the host drops with
+  // (`agent-session.ts` 17865-17891 at the pinned tag). A run the host drops with
   // neither (a switch or a compaction that fails after its abort) is over by the next prompt sent
   // from idle, whose `input` event finds the host idle. The extension tells the wake of each such
   // event (`noteIfIdle`), and a host idle there has no run, whatever the switch's reason. Each row
@@ -965,54 +891,26 @@ describe("a card sent while the host sets up a prompt", () => {
   });
 
   // A whole-session fork neither disconnects the agent nor aborts the run (`agent-session.ts`
-  // `fork`, 18205-18306 at the pinned tag), an automatic compaction runs while the host is busy
+  // `fork`, 18110-18214 at the pinned tag), an automatic compaction runs while the host is busy
   // with the run (between its steps, or in its post-run maintenance), and a steer typed into a
-  // running turn finds it busy too: the run goes on, and its cards keep their wake.
-  // A compaction between a run's steps hands its
-  // `session_compact` and its `auto_compaction_end` to extensions detached, so the end can reach
-  // the wake first. Each row is one event, run on a host of its own.
+  // running turn finds it busy too: each reaches the wake as one event that finds the host busy,
+  // the run goes on, and its cards keep their wake.
   test("leaves a card sent in a run its wake after an event that found the host busy", async () => {
-    const events = [
-      ["a fork", (event) => event(false)],
-      ["a steer typed into the run", (event) => event(false)],
-      [
-        "an automatic compaction",
-        (event, wake) => {
-          event(false);
-          wake.autoCompactionEnd({ aborted: false });
-        },
-      ],
-      [
-        "an automatic compaction whose end arrives first",
-        (event, wake) => {
-          wake.autoCompactionEnd({ aborted: false });
-          event(false);
-        },
-      ],
-    ] as const satisfies readonly (readonly [
-      string,
-      (event: (idle: boolean) => void, wake: CardWake) => void,
-    ])[];
-    const wakes: Record<string, number> = {};
-    for (const [name, during] of events) {
-      const host = cardWakeHarness();
-      await host.endStartup();
-      host.run();
-      during(host.event, host.wake);
-      const card = host.card("after-run-goes-on");
-      host.message(host.reply());
-      host.fold(card);
-      host.end();
-      await host.fire();
-      wakes[name] = host.sent.length;
-    }
+    const host = cardWakeHarness();
+    await host.endStartup();
+    host.run();
+    host.event(false);
+    const card = host.card("after-run-goes-on");
+    host.message(host.reply());
+    host.fold(card);
+    host.end();
+    await host.fire();
 
-    expect(wakes).toEqual(Object.fromEntries(events.map(([name]) => [name, 1])));
+    expect(host.sent).toHaveLength(1);
   });
 
   // A card that lands in a run's post-run maintenance or auto-compaction (after its last step,
-  // before the extension's `agent_end`) is that run's, and a fold under an earlier interrupt's
-  // latch still gets its wake.
+  // before the extension's `agent_end`) is that run's, and its fold gets the wake.
   test("leaves a card sent in a run's post-run phase its wake", async () => {
     const host = cardWakeHarness();
     await host.endStartup();

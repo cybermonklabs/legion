@@ -226,10 +226,9 @@ func TestAReadOfABlockedHeadAsksForItsRollup(t *testing.T) {
 func TestAReadOfATechnicallyReviewedConflictAsksForItsRollup(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
-	captureInTesting(t, pool)
+	seedCapture(t, pool, phase.Reviewing, "needs_review")
 	ctx := context.Background()
-	if _, err := pool.Exec(ctx, `update issues set phase = 'reviewing', status = 'needs_review' where key = 'CAPTURE-1';
-		update pull_requests set conflicting_head = head_sha where issue = 'CAPTURE-1'`); err != nil {
+	if _, err := pool.Exec(ctx, `update pull_requests set conflicting_head = head_sha where issue = 'CAPTURE-1'`); err != nil {
 		t.Fatal(err)
 	}
 	records := record.NewStore()

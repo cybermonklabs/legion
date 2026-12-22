@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // newProjectDocument creates one document that a project holds and no issue does, in a project
@@ -50,7 +51,7 @@ func (d parentDocument) indexWhole(t *testing.T, number int, version typedVersio
 		if err != nil {
 			return graphstore.Uncaused{}, err
 		}
-		_, won, write, err := IndexBlocks(ctx, tx, d.artifact, number, record.at, version.markdown, version.blocks, version.located, version.pointers, text.Origins{}, facts)
+		_, won, write, err := IndexBlocks(ctx, tx, versions.HeadForm, d.artifact, number, record.at, version.markdown, version.blocks, version.located, version.pointers, text.Origins{}, facts)
 		if err == nil && !won {
 			err = fmt.Errorf("version %d of %s lost the revision fence", number, d.refKey)
 		}
@@ -203,7 +204,7 @@ func TestTheReferencesReadListsOnlyMentionsAndDeclaredPointers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the graph out of %s: %v", decisions.refKey, err)
 	}
-	if !slices.ContainsFunc(edges, func(edge model.GraphEdge) bool {
+	if !slices.ContainsFunc(edges, func(edge Edge) bool {
 		return edge.Kind == graphstore.TupleDecidedBy && edge.Node.Kind == graphstore.KindPerson && edge.Node.ID == "alice"
 	}) {
 		var listed []string

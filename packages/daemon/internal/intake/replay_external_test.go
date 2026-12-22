@@ -13,16 +13,15 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // An old event of a child the daemon has never recorded, given up and replayed long after,
@@ -39,26 +38,7 @@ func TestAReplayOfAnUnrecordedChildsOldEventRecordsItAsDispatchShowsItNow(t *tes
 	ctx := context.Background()
 	pool := testpg.ClonePool(t, "legion_intake_replay_test")
 	records := record.NewStore()
-	token, err := claim.ProjectToken(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The root's tree runs: its record, the slot its work holds and its open lifecycle, as
-	// promotion writes them, so a todo child under it is recorded into it.
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: root, Tree: root, Project: project, Title: "the root", Phase: phase.Implementing,
-			Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "M", HandedOver: true, LastDispatchSeq: 1,
-			Repo: repo, DefaultBranch: "main", GitHubRepo: repo}); err != nil {
-			return err
-		}
-		if err := records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Now()}); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, 'workflow')`, token, root)
-		return err
-	}); err != nil {
-		t.Fatalf("seed the running tree of %s: %v", root, err)
-	}
+	seedRunningTree(t, pool, project, root, repo)
 
 	// The event Dispatch wrote at sequence 3, given up and kept whole; Dispatch has run to 9 since,
 	// and the child's title changed.
@@ -108,8 +88,8 @@ func TestAReplayOfAnUnrecordedChildsOldEventRecordsItAsDispatchShowsItNow(t *tes
 			return view, nil
 		}}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(records, workflow.Config{Project: project, Repositories: redeliveredRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, log)
-	giveUps, err := intake.NewGiveUps(intake.Records{Pool: pool, Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }},
+	engine := workflow.New(records, workflow.Config{Project: project, Repositories: redeliveredRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+	giveUps, err := intake.NewGiveUps(intake.Records{Pool: testpg.ForProject(pool), Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }},
 		blockers.NewMirror(records, project), engine, admit.New(records, engine, 10, project, log))
 	if err != nil {
 		t.Fatalf("NewGiveUps: %v", err)
@@ -125,13 +105,7 @@ func TestAReplayOfAnUnrecordedChildsOldEventRecordsItAsDispatchShowsItNow(t *tes
 		t.Fatalf("the replay prepared the event %d times, want once, as a live delivery prepares it", calls)
 	}
 
-	var recorded *record.Issue
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		recorded, err = records.Issue(ctx, tx, child)
-		return err
-	}); err != nil {
-		t.Fatalf("read %s: %v", child, err)
-	}
+	recorded := issueOf(t, pool, child)
 	if recorded == nil {
 		t.Fatalf("%s is not recorded after the replay, want it recorded under %s's running tree", child, root)
 	}

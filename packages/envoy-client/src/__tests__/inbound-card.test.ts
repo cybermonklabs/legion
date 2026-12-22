@@ -179,6 +179,57 @@ describe("readInboundCard", () => {
     );
   });
 
+  // The card's `dispatch` block records who wrote the event and the issue it is on, as the
+  // renderer took them off the event at delivery: a session by its id and the title it stamped.
+  test("reads a Dispatch event's actor and the issue it is on", () => {
+    const direct = readInboundCard(dispatchMessage("Hi."));
+    expect(direct?.dispatchActor).toEqual({ id: "alice", kind: "user" });
+    expect(direct?.dispatchOwner).toBeUndefined();
+
+    const actor = {
+      id: sender,
+      kind: "session",
+      origin: { cwd: "/work", session_title: "Architect" },
+    };
+    const onIssue = readInboundCard(
+      card({
+        source: "dispatch",
+        source_session: sender,
+        payload: JSON.stringify({
+          event: {
+            actor,
+            issue_key: "ACME-1",
+            payload: {
+              author: actor,
+              body: "Ship the fix.",
+              created_at: "2026-11-22T13:30:50Z",
+              deliveries: [],
+              id: "55555555-5555-4555-8555-555555555555",
+              in_reply_to: null,
+              issue_key: "ACME-1",
+              target: `session:${reader}`,
+            },
+            type: "message.created",
+          },
+          delivery: { attempt: 1, mode: "steer" },
+        }),
+      })
+    );
+    expect(onIssue?.words?.text).toBe("Ship the fix.");
+    expect(onIssue?.dispatchActor).toEqual({
+      id: sender,
+      kind: "session",
+      origin: { session_title: "Architect" },
+    });
+    expect(onIssue?.dispatchOwner).toBe("ACME-1");
+  });
+
+  test("reads no Dispatch actor from a card that brings no Dispatch event", () => {
+    const read = readInboundCard(card({ source_session: sender, payload_summary: "Hi." }));
+    expect(read?.dispatchActor).toBeUndefined();
+    expect(read?.dispatchOwner).toBeUndefined();
+  });
+
   test("reads the body of the contract's targeted delivery fixture", () => {
     const payload = readFileSync(
       new URL("../../../contracts/fixtures/dispatch-targeted-delivery.json", import.meta.url),
@@ -209,6 +260,8 @@ describe("readInboundCard", () => {
     expect(read).toEqual({
       bodyNote: undefined,
       dispatch: true,
+      dispatchActor: { id: "alice", kind: "user" },
+      dispatchOwner: "ACME-1",
       from: "dispatch",
       note: undefined,
       words: undefined,

@@ -19,6 +19,17 @@ type HeldReason string
 // The words of C1. The order they are read in is the order of the ladder's own body and
 // is written there alone; this block is the vocabulary, one constant per word.
 const (
+	// HeldRootMergeRead is an issue of a tree whose root's request for new work waits for the
+	// daemon's read of its earlier merge (Issue.MergeReadWaits, with the root's status todo, which
+	// the read's apply keys on): the root stands at done, under the linger its close armed, and no
+	// queued root (QueuedRoot), so nothing of its tree opens and none of its members a
+	// re-admission owed their return is started before the read places the root, or, where the
+	// read ended unread or stopped, before a person ends the wait: a link of the merged pull
+	// request on the root, or its backlog and then todo (the merge-unread notice names both). It
+	// stands first, above tree_closed and design_gate, which are also true of such an issue (the
+	// first while the root's linger still runs, the second once it has run out, since the
+	// re-admission cleared the gate) and name neither the read nor the person's act.
+	HeldRootMergeRead HeldReason = "root_merge_read"
 	// HeldTreeClosed is an issue of a tree whose root has finished or lingers after its close, or a
 	// member of a tree whose re-admitted root waits in the line, its design gate open, for the
 	// promotion that opens its tree again (reopensAtPromotion): the daemon starts no issue of such a
@@ -51,9 +62,6 @@ const (
 	// HeldChildrenFirst is a parent whose own Dispatch children are still open: none of its own
 	// work starts while they stand open (LineFacts.ChildWaits).
 	HeldChildrenFirst HeldReason = "children_first"
-	// HeldAcceptedAncestor is an issue beneath an ancestor the daemon has already accepted:
-	// nothing of it starts while that ancestor stands in retro or merging (HeldUnderAccepted).
-	HeldAcceptedAncestor HeldReason = "accepted_ancestor"
 	// HeldChildrenBeforeRetro is a parent whose task's last step is not the owner's acceptance,
 	// held before its retro while a hold on its acceptance holds it (HoldForChildren,
 	// HeldForChildren): issues beneath it whose work has still to happen (WorkBeneath), roots that
@@ -79,11 +87,12 @@ const (
 	// HeldCloseWaits is an issue whose pull request merged and whose close waits
 	// (record.Issue.CloseWait): for a check of its goal, its production check, a reported defect, an
 	// open next change, or an issue beneath it, which is why it stands in phase.Verifying. No role
-	// works that phase (phase.RoleFor) and it keeps no slot (PhaseKeepsSlot), and the record holds
-	// it in the workflow, so a parent's close and a root's close wait for it. No issue holds it, so
-	// heldBy is empty. The close itself ends the hold (workflow's judgeClose). It stands below every
-	// word that speaks of the issue's tree, a Dispatch link or an ancestor, each of which holds the
-	// issue whatever its own phase, and above at_work and unclassified, which it read before it had
+	// works that phase (no place of a task's line runs as it) and it keeps no slot
+	// (PhaseKeepsSlot), and the record holds it in the workflow, so a parent's close and a root's
+	// close wait for it. No issue holds it, so heldBy is empty. The close itself ends the hold
+	// (workflow's judgeClose). It stands below every word that speaks of the issue's tree, a
+	// Dispatch link or an ancestor, each of which holds the issue whatever its own phase, and above
+	// at_work and unclassified, which it read before it had
 	// a word of its own: at_work's sentence, that the issue's workers run, is false of a merged
 	// issue no role works. `why` serves its close's sentence (projection's closeWaitReason), which
 	// names the first thing the close waits for.
@@ -119,6 +128,7 @@ const (
 // words that test requires of the table; a word added there is added here and to
 // `LEGION_HELD_REASONS` in `packages/contracts/src/legion-api.ts`.
 var HeldReasons = []HeldReason{
+	HeldRootMergeRead,
 	HeldTreeClosed,
 	HeldTreeParked,
 	HeldLabelOff,
@@ -128,7 +138,6 @@ var HeldReasons = []HeldReason{
 	HeldDesignGate,
 	HeldDispatchBlocker,
 	HeldChildrenFirst,
-	HeldAcceptedAncestor,
 	HeldChildrenBeforeRetro,
 	HeldTaskStopped,
 	HeldCloseWaits,
@@ -148,9 +157,9 @@ func HeldBefore(word, other HeldReason) bool {
 
 // HeldIssue is one issue the daemon's record holds in the workflow that stands in neither the
 // active set nor the waiting line: its key, the one word for why (HeldReason) and the issues that
-// hold it. It is declared here, below every reader, as BlockedIssue is declared in outbox.go, so
-// the state's admission.held and the controller's tick notice carry one shape rather than two
-// that could drift.
+// hold it. It is declared here, below every reader, as BlockedIssue is declared in
+// outbox_notices.go, so the state's admission.held and the controller's tick notice carry one shape
+// rather than two that could drift.
 //
 // heldBy is absent where no issue holds the one that waits — a root whose label is off, an issue
 // whose task was stopped, or an issue none of the other words is true of — so the field carries
@@ -176,10 +185,6 @@ type HeldFacts struct {
 	// such set, and the word must be read against the same trees the line's own ancestry hold
 	// is read against.
 	Live map[string]struct{}
-	// Chain is the records the accepted-ancestor walk reads, chainOf(ByKey, LineFacts.Parents):
-	// the pass's one chain (passChain), the same map Waiting walks, so the word and the hold that
-	// caused it answer alike about one chain.
-	Chain map[string]Issue
 	// Facts is the pass's own facts, for the gates, the Dispatch blockers, the children-first
 	// rows and the moment the pass read the record (LineFacts.Now), which the tree_closed word
 	// reads a root's linger against.
@@ -334,21 +339,24 @@ func retroHeldBy(issue Issue, facts LineFacts) []string {
 //
 // Status is the daemon's own status field throughout, never DispatchStatus: it is what
 // OutOfWorkflow reads, and what the linger's hand-over of a closed tree's members reads, so a
-// word that says a tree is closed and a release that acts on it agree. The linger the first word
+// word that says a tree is closed and a release that acts on it agree. The linger tree_closed
 // reads is the one still running at the moment the pass read the record (Lingering,
 // LineFacts.Now), never Issue.Lingers, which stays true for ever once a deadline was armed: every
-// park arms one (workflow's beginLinger) and nothing but a re-admission clears it, so the broader
-// reading would give every parked tree's member tree_closed and leave tree_parked unreachable.
+// park arms one (workflow's beginLinger) and nothing but a re-admission or a request on the root
+// clears it (admit's readmit and continueChange), so the broader reading would give every parked
+// tree's member tree_closed and leave tree_parked unreachable.
 func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	root, recorded := facts.treeRoot(issue.Tree)
-	// Each of these is read where its own word is, and not before it: the ancestry scan, the
-	// chain walk and the two map reads cost nothing for an issue an earlier word answers for,
-	// which on a project of hundreds of records is most of them.
+	// Each of these is read where its own word is, and not before it: the ancestry scan and
+	// the two map reads cost nothing for an issue an earlier word answers for, which on a
+	// project of hundreds of records is most of them.
 	switch {
+	case recorded && root.MergeReadWaits && root.Status == "todo":
+		return HeldRootMergeRead, []string{issue.Tree}
 	case recorded && (root.Status == DoneStatus || Lingering(root, facts.Facts.Now) ||
 		(!claim.IsTreeRoot(issue.Key, issue.Tree) && reopensAtPromotion(root, facts.Facts))):
 		return HeldTreeClosed, []string{issue.Tree}
-	case recorded && (root.Status == "backlog" || root.Status == "icebox"):
+	case recorded && ParkedPastLinger(root, facts.Facts.Now):
 		return HeldTreeParked, []string{issue.Tree}
 	case claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.HandedOver:
 		return HeldLabelOff, nil
@@ -386,12 +394,6 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	}
 	if children := facts.Facts.ChildWaits[issue.Key]; len(children.Open) > 0 {
 		return HeldChildrenFirst, openChildren(children)
-	}
-	// The ancestor is read through the rule that holds such an issue where it stands
-	// (acceptedAncestorHolding, which HeldUnderAccepted answers yes or no with), so the word
-	// and the hold that caused it name one ancestor and the chain is walked once.
-	if accepted := acceptedAncestorHolding(issue, facts.Chain); accepted != "" {
-		return HeldAcceptedAncestor, []string{accepted}
 	}
 	// The two holds an owner's plan makes stand here, below every word above, each of which holds
 	// the issue whatever its own hold is, and above at_work and unclassified (each word's doc says
@@ -439,19 +441,14 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 // line already hold them, and a deferral the other loop went on to place is dropped here. The
 // first row dropped holds for a key is the one kept, so an issue two loops passed over keeps the
 // word of the first site that left it behind. A candidate dropped names nowhere reads the ladder
-// here (HeldReasonOf) over the same facts the drop sites read — the pass's one chain (passChain),
-// one queuedRoots and one liveRoots, as Waiting makes them — which is what gives an issue the pass
-// never saw as a candidate its place, the unclassified row of C2 among them.
+// here (HeldReasonOf) over the same facts the drop sites read.
 //
 // The rows are sorted by issue key, which gives the state's body and the tick's notice a stable
 // order.
 func HeldList(issues []Issue, slots []Slot, line []LineEntry, dropped []HeldIssue, facts LineFacts) []HeldIssue {
-	pass := passOver(issues, facts)
-	queued := queuedRoots(issues, facts)
 	held := HeldFacts{
-		ByKey: pass.own(),
-		Live:  liveRoots(issues, facts, queued),
-		Chain: pass.chain(),
+		ByKey: passOver(issues, facts).own(),
+		Live:  LiveRoots(issues, facts),
 		Facts: facts,
 	}
 	placed := make(map[string]struct{}, len(slots)+len(line))

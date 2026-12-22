@@ -37,17 +37,8 @@ func init() {
 
 const provisioningTokenFileEnv = "LEGION_PROVISIONING_TOKEN_FILE"
 
-// provisioningHelper is the one-shot credential: a git credential helper that answers `get` with
-// the token. git asks it for https://github.com alone (the helper is
-// credential.https://github.com.helper, set after a reset of every helper configured before it),
-// so a remote rewritten to another scheme, host, or port gets nothing, and no askpass is asked in
-// its place. A credentialed fetch of an issue's clone reads that clone's own configuration, which
-// the issue's agents write: the tmux runtime's shared clone, and a Kubernetes issue pod's clone,
-// which workspace-init fills on the issue's volume. So there the scope is defence, not a boundary
-// (config.go). One example of what it leaves open: an http.proxy the tree wrote with
-// http.sslVerify off still sees the token on its way to github.com. It is an example, not the whole
-// list. The repository cache's Fetch reads a configuration that holds only keys it writes itself
-// (cacheConfigKeys).
+// The helper stays scoped to GitHub even when an operator's route asks Git to send the
+// credential elsewhere. The scope does not fence the clone's other settings, such as a proxy.
 const provisioningHelper = `#!/bin/sh
 [ "$1" = get ] || exit 0
 printf 'username=x-access-token\npassword=%s\n' "$(cat "$LEGION_PROVISIONING_TOKEN_FILE")"
@@ -56,18 +47,21 @@ printf 'username=x-access-token\npassword=%s\n' "$(cat "$LEGION_PROVISIONING_TOK
 // remote is how a clone or fetch reaches the repository: its environment, one-shot credential
 // directory and token, ordinary tmux branches, optional Kubernetes issue-pod fill state, the
 // provision's step clock (Request.Steps), which Provision hands it once it opened the source and
-// the issue pod's fill begins each of its steps on (nil, the tmux runtime's, logs nothing), and the
-// origin it reaches (Request.Origin), whose CA pair env carries where the origin names a bundle
-// (GitOrigin.trust).
+// the issue pod's fill begins each of its steps on, and the origin it reaches (Request.Origin),
+// whose CA pair env carries where the origin names a bundle (GitOrigin.trust).
 type remote struct {
-	env      []string
-	dir      string
-	token    string
-	branches []string
-	issue    *issuePod
-	steps    *Steps
-	origin   GitOrigin
+	env       []string
+	dir       string
+	token     string
+	branches  []string
+	issue     *issuePod
+	stepClock Steps
+	origin    GitOrigin
 }
+
+// steps is the provision's step clock, and one that times nothing where this remote carries
+// none, as a remote a test of this package builds by hand does.
+func (r remote) steps() Steps { return StepsOf(r.stepClock) }
 
 // scrub is text with the credential's token replaced by ***, so that nothing a run under the
 // credential returns carries it, wherever git echoed it. A transfer from GitHub that rewrites the
@@ -80,16 +74,8 @@ func (r remote) scrub(text string) string {
 	return strings.ReplaceAll(text, r.token, "***")
 }
 
-// newProvisioningCredential ports workspace.ts's createProvisioningCredential, the one-shot
-// credential. The Go daemon keeps the token in a 0600 file under parent, so the processes it is
-// handed to receive only a file pointer and never a secret environment value. GIT_ASKPASS is set
-// empty, which git reads as no askpass at all — neither core.askPass nor SSH_ASKPASS — and terminal
-// prompts are off. parent is the operator's root, not a role's: the tmux daemon's state directory
-// (FromGitHub), or a pod's TMPDIR (ForIssuePod in workspace-init's provision, Fetch in the
-// repository cache), either of which may be reached through a symlink. It is resolved once here, so
-// the credential directory is made, and removed (rolefile.RemoveTree, which refuses a parent that is
-// a link), under the directory the operator's link names, and no link below it is followed. The
-// helper is a program git runs by its path, so programfile.Write writes it.
+// The token stays out of the environment; parent is an operator-owned directory, possibly
+// reached through a symlink that must be resolved before cleanup can safely remove its child.
 func newProvisioningCredential(parent, token string) (remote, error) {
 	if token == "" {
 		return remote{}, errors.New("workspace provisioning token is required")
@@ -122,16 +108,16 @@ func newProvisioningCredential(parent, token string) (remote, error) {
 	return remote{
 		dir:   directory,
 		token: token,
-		env: []string{
+		env: appendGitConfig([]string{
 			"GIT_ASKPASS=",
 			"GIT_TERMINAL_PROMPT=0",
 			provisioningTokenFileEnv + "=" + tokenFile,
-			"GIT_CONFIG_COUNT=2",
-			"GIT_CONFIG_KEY_0=credential.helper",
-			"GIT_CONFIG_VALUE_0=",
-			"GIT_CONFIG_KEY_1=credential.https://github.com.helper",
-			"GIT_CONFIG_VALUE_1=!" + shellprefix.Literal(helper),
-		},
+		}, 0, [][2]string{
+			{"credential.helper", ""},
+			// A pod role's GitHub helper must not substitute a different lease.
+			{"credential.https://github.com.helper", ""},
+			{"credential.https://github.com.helper", "!" + shellprefix.Literal(helper)},
+		}),
 	}, nil
 }
 
@@ -354,7 +340,7 @@ func ensureRepoClone(ctx context.Context, run Runner, clock Clock, cloneDir, rem
 	}
 	// From here the clone is made: an issue pod's fill stages it (clone-stage) and then fills it,
 	// each of its steps begun where it starts.
-	source.steps.Begin("clone-stage")
+	source.steps().Begin("clone-stage")
 	if exists {
 		if err := rolefile.RemoveTree(cloneDir); err != nil {
 			return fmt.Errorf("remove incomplete clone %s: %w", cloneDir, err)
@@ -427,7 +413,7 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 		var err error
 		stream, err = StreamCache(ctx, run, CacheStream{
 			Repo: issue.repository, URL: issue.cacheURL, Token: issue.cacheToken,
-			Log: issue.log, Clock: issue.clock, Bound: issue.bound, Steps: source.steps, Start: issue.start,
+			Log: issue.log, Clock: issue.clock, Bound: issue.bound, Steps: source.steps(), Start: issue.start,
 		}, gitDir)
 		logCacheSource(issue.log, stream)
 		if err != nil {
@@ -441,19 +427,28 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 	}
 	// Cache readiness, streaming, verification and GitHub each have their own bounds.
 	// Only the Jujutsu setup below spends this clone budget.
-	source.steps.Begin("jj-init")
+	source.steps().Begin("jj-init")
 	steps.deadline = steps.clock.Now().Add(steps.bound)
+	// The clone has no files. Importing its populated HEAD before clearing the sparse patterns
+	// makes jj record a deletion of every tracked path, only for the abandon below to undo it.
+	// Keep HEAD unborn until the clone excludes every path from its working copy.
+	if _, err := CacheGit(ctx, run, gitDir, "symbolic-ref", "HEAD", strings.TrimPrefix(rootHeadRef, "ref: ")); err != nil {
+		return err
+	}
 	if err := steps.run(ctx, run, []string{"jj", "git", "init", "--colocate", temporary}, nil); err != nil {
 		return err
 	}
-	source.steps.Begin("jj-clone-working-copy")
+	source.steps().Begin("jj-clone-working-copy")
 	if err := steps.runIn(ctx, run, temporary, []string{"jj", "sparse", "set", "--clear", "--color=never", "-R", temporary}, nil); err != nil {
+		return err
+	}
+	if _, err := CacheGit(ctx, run, gitDir, "symbolic-ref", "HEAD", "refs/heads/"+defaults[0]); err != nil {
 		return err
 	}
 	if err := steps.runIn(ctx, run, temporary, []string{"jj", "abandon", "@", "--color=never", "-R", temporary}, nil); err != nil {
 		return err
 	}
-	source.steps.Begin("jj-track")
+	source.steps().Begin("jj-track")
 	for _, branch := range defaults {
 		track, err := onClone(temporary, "bookmark", "track", originRow(branch))
 		if err != nil {
@@ -484,8 +479,12 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 // SHA-256 the fill computed of it, which matched the manifest's, for a reader to compare with the
 // bucket's own listing; or `source=/tar reason=<why the bucket was not used>`, `/packs is not
 // served` for a cache with no bucket or of a release before it. A reason is one line, and names no
-// signed address, query, token or ref's contents (StreamReport.TarReason). A report that chose no
-// source says nothing.
+// signed address, query, token or ref's contents (StreamReport.TarReason). A fill that took the
+// history /tar vouched for adds `history=<digest> checked whole by the repository cache`, the
+// digest it held its clone to (StreamReport.VouchedHistory), since no `git fsck` ran in the pod;
+// one whose clone held another history than the one vouched for adds `history=<vouched> vouched
+// for, the clone holds <digest, or why it could not read it>: git fsck checked it`
+// (StreamReport.VouchMissed). A report that chose no source says nothing.
 func logCacheSource(log func(string), stream StreamReport) {
 	switch stream.Source {
 	case SourceBucket:
@@ -495,6 +494,12 @@ func logCacheSource(log func(string), stream StreamReport) {
 		}
 	case SourceTar:
 		log("source=/tar reason=" + strings.Join(strings.Fields(stream.TarReason), " "))
+		switch {
+		case stream.VouchedHistory != "":
+			log("history=" + stream.VouchedHistory + " checked whole by the repository cache")
+		case stream.VouchMissed != "":
+			log("history=" + strings.Join(strings.Fields(stream.VouchMissed), " ") + ": git fsck checked it")
+		}
 	}
 }
 
@@ -506,7 +511,7 @@ func logCacheSource(log func(string), stream StreamReport) {
 // the fetch, and ref-pruning, the local branches, the refs a fresh clone drops and origin/HEAD.
 func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remote, fresh bool) (int64, int, []string, error) {
 	issue := source.issue
-	source.steps.Begin("github-delta")
+	source.steps().Begin("github-delta")
 	gitDir := filepath.Join(cloneDir, ".git")
 	request := FetchRequest{Repo: issue.repository, Origin: source.origin, Log: issue.log, Clock: issue.clock, Bound: issue.bound}
 	held := newFetchCredential(source, issue.token)
@@ -547,7 +552,7 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 	if err != nil {
 		return 0, 0, nil, err
 	}
-	source.steps.Begin("ref-pruning")
+	source.steps().Begin("ref-pruning")
 	if err := setIssueHeads(ctx, run, gitDir, defaults); err != nil {
 		return 0, 0, nil, err
 	}

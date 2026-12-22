@@ -3,8 +3,9 @@ import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts/dispatch-ap
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import { projectIssuesQueryKey } from "../../api/queries";
 import type { Agent, IssueClaim, IssueSummary } from "../../api/types";
@@ -48,6 +49,7 @@ function issue(overrides: Partial<IssueSummary> = {}): IssueSummary {
     progress: { tasks: null, children: null },
     parent: null,
     blocked_by: [],
+    needs: [],
     primary_artifact_id: "artifact-1",
     assignee: null,
     claim: null,
@@ -66,9 +68,11 @@ function issue(overrides: Partial<IssueSummary> = {}): IssueSummary {
   };
 }
 
-function renderFilters(initialEntry = "/projects/CORE") {
+/** The filters over `listed`, the issues they judge, whose claim holders the registry read
+ *  names while the Unclaimed filter is on. */
+function renderFilters(initialEntry = "/projects/CORE", listed: readonly IssueSummary[] = []) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return renderHook(() => useIssueFilters(), {
+  return renderHook(() => useIssueFilters(listed), {
     wrapper: ({ children }: { children: ReactNode }) =>
       createElement(
         MemoryRouter,
@@ -142,14 +146,67 @@ test("matches applies needs-you, unread and search but never status", () => {
   }
 });
 
+// The Board's search box says "Search by key or title" (`IssueBoard.tsx`), so a word found only
+// in another field - a label, the assignee - narrows the Board to nothing.
+test("the Board's search matches an issue's key and title alone", () => {
+  const hook = renderFilters("/projects/CORE?q=ship");
+  try {
+    const { matches } = hook.result.current;
+    const quiet = issue({ key: "CORE-2", title: "Quiet work" });
+    expect(matches({ ...quiet, title: "Ship the work" }, 0)).toBe(true);
+    expect(matches({ ...quiet, key: "SHIP-1" }, 0)).toBe(true);
+    expect(matches({ ...quiet, labels: ["ship"] }, 0)).toBe(false);
+    expect(matches({ ...quiet, assignee: "ship" }, 0)).toBe(false);
+  } finally {
+    hook.unmount();
+  }
+});
+
+test("Roots only keeps the issues with no parent and lives in the address as roots=1", () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const hook = renderHook(() => ({ filters: useIssueFilters(), location: useLocation() }), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(
+        MemoryRouter,
+        { initialEntries: ["/projects/CORE?q=work&roots=1"] },
+        createElement(QueryClientProvider, { client }, children)
+      ),
+  });
+  try {
+    const root = issue({ key: "CORE-1" });
+    const child = issue({ key: "CORE-2", parent: "CORE-1" });
+    expect(hook.result.current.filters.roots).toBe(true);
+    expect(hook.result.current.filters.activeFilterCount).toBe(2);
+    expect(hook.result.current.filters.activeFilters.map((filter) => filter.label)).toEqual([
+      "Search: work",
+      "Roots only",
+    ]);
+    expect(hook.result.current.filters.matches(root, 0)).toBe(true);
+    expect(hook.result.current.filters.matches(child, 0)).toBe(false);
+    // The other narrowings still apply to a root.
+    expect(hook.result.current.filters.matches({ ...root, title: "Quiet" }, 0)).toBe(false);
+
+    act(() => hook.result.current.filters.activeFilters[1]?.remove());
+    expect(hook.result.current.filters.roots).toBe(false);
+    expect(hook.result.current.location.search).toBe("?q=work");
+    expect(hook.result.current.filters.matches(child, 0)).toBe(true);
+
+    act(() => hook.result.current.filters.setRoots(true));
+    expect(hook.result.current.location.search).toBe("?q=work&roots=1");
+    expect(hook.result.current.filters.matches(child, 0)).toBe(false);
+  } finally {
+    hook.unmount();
+  }
+});
+
 // An agent looking for work asks for the issues nobody is working. A claim held by a running
 // session hides the issue; a claim whose session the registry no longer lists does not, because
 // that is exactly the claim the server hands to the next agent that asks for it.
 test("unclaimed keeps the issues nobody is working, a lapsed holder's included", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([agent("session-one")]);
-  const hook = renderFilters("/projects/CORE?unclaimed=1");
+  const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([agent("session-one")]));
   const running: IssueClaim["actor"] = { kind: "session", id: "session-one" };
   const ended: IssueClaim["actor"] = { kind: "session", id: "session-gone" };
+  const hook = renderFilters("/projects/CORE?unclaimed=1", [heldBy(running), heldBy(ended)]);
   try {
     expect(hook.result.current.unclaimed).toBe(true);
     expect(hook.result.current.activeFilterCount).toBe(1);
@@ -181,18 +238,20 @@ test("unclaimed holds an unresponsive holder's issue back until its claim is tak
     last_seen: lastSeen,
     state: "unresponsive",
   });
-  const agents = spyOn(api, "listAgents").mockResolvedValue([
-    quiet(Date.now() - (ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS - 60_000)),
-  ]);
-  const held = renderFilters("/projects/CORE?unclaimed=1");
+  const agents = spyOn(api, "listAgentStates").mockImplementation(
+    statesOf([quiet(Date.now() - (ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS - 60_000))])
+  );
+  const held = renderFilters("/projects/CORE?unclaimed=1", [heldBy(stalled)]);
   try {
     await waitFor(() => expect(held.result.current.unclaimedUnchecked).toBeUndefined());
     expect(held.result.current.matches(heldBy(stalled), 0)).toBe(false);
   } finally {
     held.unmount();
   }
-  agents.mockResolvedValue([quiet(Date.now() - (ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS + 60_000))]);
-  const takeable = renderFilters("/projects/CORE?unclaimed=1");
+  agents.mockImplementation(
+    statesOf([quiet(Date.now() - (ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS + 60_000))])
+  );
+  const takeable = renderFilters("/projects/CORE?unclaimed=1", [heldBy(stalled)]);
   try {
     await waitFor(() => expect(takeable.result.current.matches(heldBy(stalled), 0)).toBe(true));
   } finally {

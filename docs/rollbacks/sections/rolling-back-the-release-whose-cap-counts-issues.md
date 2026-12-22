@@ -10,7 +10,7 @@ Its cap also counts the child slots this migration wrote, so it admits nothing u
 No column has to be undone by hand: the earlier release ignores the two new columns and reads the `slots` and `tree_lifecycles` rows it knows.
 The outbox is the one thing that does, and it is undone the same way whether or not a dump is restored, since a dump taken before the upgrade carries no row of this release's shape while one taken after it carries them all ("The outbox rows the earlier release refuses" below).
 
-With no dump, block A of the way back in the header of `20261103183833_issue_slots.up.sql` puts the slots back in the shape the earlier release reads: run it with the daemon stopped, in its place among [the ways back of the rollback](../../kubernetes.md#the-ways-back-a-rollback-runs), before the earlier image is pinned.
+With no dump, block A of the way back in the header of `20261103183833_issue_slots.up.sql` puts the slots back in the shape the earlier release reads: run it with the daemon stopped, in its place among [the ways back of the rollback](../../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), before the earlier image is pinned.
 
 Read the count block A's insert wrote against the deployment's `admissionCap` before starting the earlier image: it writes a row per running root whatever the cap, as this release's own migration does, and the earlier release's cap loop drains the surplus as trees finish rather than refusing to boot.
 Set `admissionCap` back to the value it had before the upgrade in the same change that pins the earlier image, since this release's value counts issues and the earlier one's counts trees.
@@ -34,7 +34,7 @@ Block B deletes the `children-first` notices, and the way back in the header of 
 A start that was waiting for its issue's slot loses the mark that held it unclaimable, so the earlier release claims it as soon as it is due and delivers its task: that worker starts under the earlier release's own cap, which counts the trees holding a slot and not the issues at work, and block A keeps that cap honest.
 A phase worker's start is one row, so nothing stands beside it to bring the session back on its own: the row the earlier release claims starts the worker and delivers that worker's task.
 A row still carrying `relaunch` is the task-less half of a pair a daemon that ran before INFRA-1573 wrote, and stripped of both marks it is an ordinary start of the same role carrying no task, which brings the claim back and delivers nothing, so for a claim that holds no task of its own that pair starts one worker and hands it one task between them.
-One case hands that worker the same task twice: the architect's or the operator's retry of a held phase, whose start carries `ResumeTask` nowhere (`restart` → `started`, `internal/workflow/effects.go`), where the claim failed still holding the task of the phase being retried.
+One case hands that worker the same task twice: the architect's or the operator's retry of a held phase, whose start carries `ResumeTask` nowhere (`restart` in `internal/workflow/effects_resumes.go` → `started` in `internal/workflow/effects_start_requests.go`), where the claim failed still holding the task of the phase being retried.
 The earlier release retries that failed claim as a plain start does, and the retry sends it the task it kept.
 The start row then fails the earlier release's guard against a second copy, which holds only for a row marked `ResumeTask` or a claim still failed (`internal/daemon/outbox.go` on that release), so the row's own copy waits while the kept task is pending and is delivered after it, a second prompt for the phase the worker is already on.
 It is one worker still, told the same work twice, and no other part of the rollback turns on it.
@@ -43,6 +43,6 @@ A deleted `waiting-for-slot` notice is told to nobody either, and the whole of i
 The mark beside the root's answer (`awaiting_slot_notice_at`) is left where it stands, which is safe on either release and is `store/migrations/20261108055000_awaiting_slot_notice.up.sql`'s own subject.
 
 **Every daemon sharing the database moves together.**
-Several projects' daemons can share one database ([Daemon-launched controller](../../kubernetes.md#daemon-launched-controller), step 3), and `issues`, `slots` and `tree_lifecycles` are one table each for all of them: this migration's inserts act on every project's rows, not only on the project of the daemon that ran it.
+Several projects' daemons can share one database ([Daemon-launched controller](../../kubernetes/daemon-launched-controller.md#daemon-launched-controller), step 3), and `issues`, `slots` and `tree_lifecycles` are one table each for all of them: this migration's inserts act on every project's rows, not only on the project of the daemon that ran it.
 So a daemon left on the earlier release counts the new child slots of its own project against its cap and admits nothing until they drain.
 Upgrade, and roll back, every daemon of one database in the same change.

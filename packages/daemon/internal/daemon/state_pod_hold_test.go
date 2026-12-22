@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -35,7 +36,7 @@ type servedHold struct {
 // an absent key is a hold the state does not show only where the issue it belongs to is there.
 func servedHolds(t *testing.T, server *httptest.Server, keys ...string) map[string]*servedHold {
 	t.Helper()
-	response, err := (&http.Client{Timeout: 30 * time.Second}).Get(server.URL + "/legion/v1/state")
+	response, err := operatorGet(context.Background(), &http.Client{Timeout: 30 * time.Second}, server.URL+"/legion/v1/state")
 	if err != nil {
 		t.Fatalf("GET the state: %v", err)
 	}
@@ -89,7 +90,7 @@ func TestTheStateNamesAPodsStandingHold(t *testing.T) {
 	putPreviousRun(t, cfg, run)
 
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -107,7 +108,7 @@ func TestTheStateNamesAPodsStandingHold(t *testing.T) {
 		reports:    func() map[claim.Token]capabilities.Report { return nil },
 	}
 	server := httptest.NewServer(api.NewServer("127.0.0.1", 0, api.Options{
-		State: view, StateTransactions: st.Pool(), Log: quietLogger(),
+		State: view, StateTransactions: st.Pool(), OperatorToken: testOperatorToken, Log: quietLogger(),
 	}).Handler)
 	t.Cleanup(server.Close)
 

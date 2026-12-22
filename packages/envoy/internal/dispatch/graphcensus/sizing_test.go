@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -28,8 +29,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -156,7 +157,11 @@ func readBacklog(t *testing.T, database *store.Store) BlockIndexBacklog {
 		t.Fatalf("begin the read of the backlog: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	backlog, err := readBlockIndexBacklog(ctx, tx)
+	form, err := versions.ReadForm(ctx, tx)
+	if err != nil {
+		t.Fatalf("read the database's version form: %v", err)
+	}
+	backlog, err := readBlockIndexBacklog(ctx, tx, form)
 	if err != nil {
 		t.Fatalf("read the block-index backlog: %v", err)
 	}
@@ -485,11 +490,16 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 			('CORE-1', 6, 'ask.asked_of', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $2::text), false, now()),
 			('CORE-1', 7, 'ask.follower_added', '{"kind":"session","id":"ses_sized"}',
 			 jsonb_build_object('ask_id', $2::text, 'session_id', 'ses_sized'), false, now()),
-			-- The removal of an untouched scratch document, which states its node gone.
+			-- The removal of an untouched scratch document by a release before this one, whose row
+			-- went with it and whose node the release or the orphan sweep states gone.
 			('CORE-1', 8, 'artifact.removed', '{"kind":"user","id":"alice"}',
 			 jsonb_build_object('artifact', jsonb_build_object('id', $3::text)), false, now()),
+			-- An artifact.removed of the document as this build's delete appends one, whose row
+			-- stays: nothing states its node gone, and the term artifact_removed does not count it.
+			('CORE-1', 9, 'artifact.removed', '{"kind":"user","id":"alice"}',
+			 jsonb_build_object('artifact', jsonb_build_object('id', $4::text)), false, now()),
 			-- A settlement's flag of a block of the spec that fails the strict read.
-			('CORE-1', 9, 'block.invalid', '{"kind":"user","id":"alice"}',
+			('CORE-1', 10, 'block.invalid', '{"kind":"user","id":"alice"}',
 			 jsonb_build_object('artifact_id', $4::text, 'block_id', 'box'), false, now())
 	`, message, "6a0e5d4c-3b2a-4f19-8e7d-6c5b4a392817", "7b1f6e5d-4c3b-4a20-9f8e-7d6c5b4a3928", document); err != nil {
 		t.Fatalf("write the events: %v", err)
@@ -700,8 +710,8 @@ func compareWritten(a, b writtenKind) int {
 }
 
 // The drives of the store's writers over the history seedSizedHistory wrote, each named by the
-// site of the register of the store's writers it drives (lockstep.StoreWriteCallSites), and by
-// what it drives that site over where the test drives one site twice.
+// site of the register of the store's writers it drives (graphstoretest.StoreWriteCallSites), and
+// by what it drives that site over where the test drives one site twice.
 const (
 	archiveIndexDrive  = "refs/blocks.go#Queue, over the archive's three versions"
 	blockBatchDrive    = "graphcensus/backfill_blocks.go#writeBlockBatch"
@@ -869,8 +879,8 @@ func seededDrives(database *store.Store) []StoreDrive {
 		Counts: map[StoredKind][]string{{graphstore.KindComment, graphstore.AttributeProject}: {"comment"}},
 	}, {
 		// The block-index tick's sweep of a document a build before this one removed, stating
-		// nothing: the node it leaves standing behind no row, stated gone as this build's removal
-		// states it, which the term artifact_removed counts.
+		// nothing: the node it leaves standing behind no row, stated gone as a release whose
+		// removal states the node gone states it, which the term artifact_removed counts.
 		Name: orphanSweepDrive, Sites: []string{"graphcensus/orphans.go#StateOrphanedGone"},
 		Database: database,
 		Ready: func(t *testing.T) {
@@ -987,7 +997,7 @@ func writeTheStore(t *testing.T, database *store.Store) (map[writtenKind]int64, 
 			wrote[drive.Name] = strings.Join(kinds, ", ")
 		}
 	}
-	for _, site := range slices.Sorted(maps.Keys(lockstep.StoreWriteCallSites())) {
+	for _, site := range slices.Sorted(maps.Keys(graphstoretest.StoreWriteCallSites())) {
 		for _, drive := range drives {
 			if slices.Contains(drive.Sites, site) {
 				t.Logf("store writer %s, run by the drive %s, which appended %s", site, drive.Name, wrote[drive.Name])
@@ -1018,24 +1028,24 @@ func indexTheArchive(t *testing.T, database *store.Store) {
 		number             int
 		at                 time.Time
 	}
-	var versions []version
+	var archived []version
 	for rows.Next() {
 		var read version
 		if err := rows.Scan(&read.artifact, &read.number, &read.markdown, &read.at); err != nil {
 			t.Fatalf("read a version of the archive: %v", err)
 		}
-		versions = append(versions, read)
+		archived = append(archived, read)
 	}
-	if err := rows.Err(); err != nil || len(versions) == 0 {
-		t.Fatalf("read the archive's versions: %d of them, %v", len(versions), err)
+	if err := rows.Err(); err != nil || len(archived) == 0 {
+		t.Fatalf("read the archive's versions: %d of them, %v", len(archived), err)
 	}
-	for _, version := range versions {
+	for _, version := range archived {
 		_, blocks := renderedBlocks(t, version.markdown)
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the index of version %d: %v", version.number, err)
 		}
-		_, won, write, err := refs.IndexBlocks(ctx, tx, version.artifact, version.number, version.at, version.markdown,
+		_, won, write, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, version.artifact, version.number, version.at, version.markdown,
 			blocks, text.ExtractAt(version.markdown, text.NewOrigins(sizedServerURL)), nil, text.NewOrigins(sizedServerURL), refs.TypedFacts{})
 		if err == nil && !won {
 			err = fmt.Errorf("the pass lost the revision fence, so it wrote nothing")
@@ -1304,6 +1314,54 @@ func TestTheSizingRunsOnADatabaseWithNoStore(t *testing.T) {
 	}
 	if was, now := sizedTerms(t, before), sizedTerms(t, after); len(now) == 0 || fmt.Sprint(was) != fmt.Sprint(now) {
 		t.Errorf("with the store taken out the sizing reads %+v, want what it read with the store there, %+v", now, was)
+	}
+}
+
+// owedDocumentsLine is the sizing's count of the documents owed a block index.
+var owedDocumentsLine = regexp.MustCompile(`(?m)^census: sizing backlog owed_documents=(\d+) `)
+
+// The sizing reads a database the version form's migrations have not reached. It migrates nothing
+// (`census --store --sizing`, cmd/dispatch's README), so it can read the database the release
+// before left: one that holds the block index's mark and none of the columns and functions that
+// give a document version its form, where a statement written for this release's schema fails on
+// a column that is not there. So the sizing reads the form from the catalogue (versions.ReadForm)
+// and writes its two reads of a version for it: the replay of the moved parents, which reads each
+// version's text, and the dates of the backlog, which reads which versions hold document text.
+//
+// The test seeds one history on a database this tree's runner migrated with every migration but
+// the three of the version form (storetest.OpenBeforeVersionForm) and on one it migrated whole.
+// The sizing passes on both, and reads on the first what it reads on the second: the same terms,
+// the three versions of the document replayed and none unreadable, and the same documents owed.
+func TestTheSizingReadsADatabaseBeforeTheVersionForm(t *testing.T) {
+	ctx := context.Background()
+	before, head := storetest.OpenBeforeVersionForm(t), storetest.Open(t)
+	for _, c := range []struct {
+		name     string
+		database *store.Store
+		formed   bool
+	}{{"the database before the version form", before, false}, {"the database migrated whole", head, true}} {
+		form, err := versions.ReadForm(ctx, c.database.Pool)
+		if err != nil {
+			t.Fatalf("read the form of %s: %v", c.name, err)
+		}
+		if form.HasTextForm() != c.formed {
+			t.Fatalf("%s holds the version form's table: %t, want %t: the test proves nothing of the other schema", c.name, form.HasTextForm(), c.formed)
+		}
+		seedSizedHistory(t, c.database)
+	}
+	was, now := sizingCensus(t, before), sizingCensus(t, head)
+	wasTerms, nowTerms := sizedTerms(t, was), sizedTerms(t, now)
+	if len(wasTerms) == 0 || fmt.Sprint(wasTerms) != fmt.Sprint(nowTerms) {
+		t.Errorf("before the version form the sizing reads the terms %+v, want what it reads on the database migrated whole, %+v", wasTerms, nowTerms)
+	}
+	if replayed := wasTerms[movedParents]; replayed.read != 3 || replayed.unreadable != 0 {
+		t.Errorf("before the version form the replay read %d version(s), %d of them unreadable, want the document's 3 versions and none unreadable:\n%s",
+			replayed.read, replayed.unreadable, was)
+	}
+	wasOwed, nowOwed := owedDocumentsLine.FindStringSubmatch(was), owedDocumentsLine.FindStringSubmatch(now)
+	if wasOwed == nil || nowOwed == nil || wasOwed[1] == "0" || wasOwed[1] != nowOwed[1] {
+		t.Errorf("before the version form the sizing counts the owed documents %v, want a count above 0 and the one the database migrated whole reads, %v:\n%s",
+			wasOwed, nowOwed, was)
 	}
 }
 

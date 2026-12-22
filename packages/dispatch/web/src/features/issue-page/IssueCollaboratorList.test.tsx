@@ -6,13 +6,14 @@ import userEvent from "@testing-library/user-event";
 import { createRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import type { Agent, IssueCollaboratorAgent, IssueCollaborators } from "../../api/types";
 import { collaboratorSections } from "../issue/CollaboratorsTab";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { IssueCollaboratorList } from "./IssueCollaboratorList";
-import { PROPERTY_LABELS } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";
+import { PROPERTY_LABELS } from "./property-labels";
 import { failRefreshOverHeld } from "./refresh-over-held-fixture";
 import { SHOW_MORE, showMoreName } from "./show-more-fixture";
 
@@ -82,7 +83,7 @@ function renderCollaborators(
 ) {
   const read = spyOn(api, "getIssueCollaborators").mockResolvedValue(collaborators);
   if (firstFailure !== undefined) read.mockRejectedValueOnce(firstFailure);
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([...agents]);
+  const states = spyOn(api, "listAgentStates").mockImplementation(statesOf([...agents]));
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const owner = createRef<HTMLButtonElement>();
   const view = render(
@@ -102,7 +103,7 @@ function renderCollaborators(
     restore: () => {
       view.unmount();
       read.mockRestore();
-      listAgents.mockRestore();
+      states.mockRestore();
     },
   };
 }

@@ -75,7 +75,7 @@ func quietReconcilePass(t *testing.T, prs int) []string {
 		t.Fatalf("seed the run: %v", err)
 	}
 	jobSuccess := DeliveryJobConclusionSuccess
-	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, []DeliveryRunJob{{
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, nil, []DeliveryRunJob{{
 		Repo: "acme/widgets", RunID: 700, Name: "widgets-release / widgets-release", StartedAt: &merged, CompletedAt: &completed, Conclusion: &jobSuccess,
 	}}, true); err != nil {
 		t.Fatalf("seed the job: %v", err)
@@ -87,12 +87,12 @@ func quietReconcilePass(t *testing.T, prs int) []string {
 	})
 	noRuns(t, fake)
 	github := fake.newTestClient()
-	NewReconcile(pool, github, events.NewBroker(), unrenamed()).runOnce(ctx)
+	NewReconcile(pool, github, events.NewBroker(), NewAttributor()).runOnce(ctx)
 
 	before := timelineRows(t, ctx, pool)
 	changesBefore := latestChange(t, ctx, pool)
 	recorder := &storetest.StatementRecorder{}
-	NewReconcile(storetest.Traced(t, pool, recorder, nil), github, events.NewBroker(), unrenamed()).runOnce(ctx)
+	NewReconcile(storetest.Traced(t, pool, recorder, nil), github, events.NewBroker(), NewAttributor()).runOnce(ctx)
 
 	settings, err := GetSettings(ctx, pool)
 	if err != nil {

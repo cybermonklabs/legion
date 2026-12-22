@@ -9,10 +9,10 @@ import (
 	"sort"
 	"strings"
 	"unicode"
-	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // Range is a half-open ProseMirror position range.
@@ -314,7 +314,7 @@ func (f *QuoteFinder) FindListItem(quote string, occurrence *int) (Range, Spelli
 // choose is the match quote's matches resolve to: the one the occurrence names, the only one, or
 // the one nearest near; otherwise the miss or the ambiguity Find answers.
 func (f *QuoteFinder) choose(quote string, matches []quoteMatch, occurrence, near *int) (quoteMatch, error) {
-	doc, text := f.doc, f.text
+	doc := f.doc
 	if len(matches) == 0 {
 		return quoteMatch{}, quoteNotFound(doc, quote)
 	}
@@ -349,7 +349,7 @@ func (f *QuoteFinder) choose(quote string, matches []quoteMatch, occurrence, nea
 	for _, match := range matches {
 		candidates = append(candidates, Candidate{
 			Range:   match.Range,
-			Context: context16(text.value, max(0, match.textFrom-40), min(len16(text.value), match.textTo+40)),
+			Context: context16(f.text.value, max(0, match.textFrom-40), min(text.Units16(f.text.value), match.textTo+40)),
 		})
 	}
 	return quoteMatch{}, &ErrTargetAmbiguous{Target: quote, Candidates: candidates}
@@ -696,12 +696,17 @@ type textForms struct {
 	normalized     []rune
 	spans          []range16
 	normalizedDone bool
+	// doc is the tree the text was read from, and endSpaces the white space each of its
+	// textblocks ends its text with, read from doc at the first quote that asks (endSpaces).
+	doc           *Node
+	endSpaces     []Range
+	endSpacesDone bool
 }
 
 // units16 is value encoded as UTF-16 units, computed on first use.
 func (t flattenedText) units16() []uint16 {
 	if !t.forms.unitsDone {
-		t.forms.units = utf16.Encode([]rune(t.value))
+		t.forms.units = text.Encode16(t.value)
 		t.forms.unitsDone = true
 	}
 	return t.forms.units
@@ -717,14 +722,80 @@ func (t flattenedText) normalizedForm() ([]rune, []range16) {
 	return t.forms.normalized, t.forms.spans
 }
 
+// endSpaces is textblockEndSpaces(doc), computed on first use: only a quote ending in white space
+// reads it (throughEndSpace).
+func (t flattenedText) endSpaces() []Range {
+	if !t.forms.endSpacesDone {
+		t.forms.endSpaces = textblockEndSpaces(t.forms.doc)
+		t.forms.endSpacesDone = true
+	}
+	return t.forms.endSpaces
+}
+
+// textblockEndSpaces is, for each textblock of doc whose text ends in white space, the range of
+// that white space, from where the run of it ending the textblock's last text runs begins to the
+// end of the textblock's content, in document order. A hard break, an image or any other inline
+// node at a textblock's end ends no text, so the white space before it is no end space.
+func textblockEndSpaces(doc *Node) []Range {
+	var spaces []Range
+	walk(doc, func(node *Node, _ []int, pos, end int) bool {
+		if !isTextblock(node.Type) {
+			return true
+		}
+		from := end - 1
+		for index := len(node.Children) - 1; index >= 0 && node.Children[index].Type == "text"; index-- {
+			value := node.Children[index].Text
+			kept := strings.TrimRightFunc(value, unicode.IsSpace)
+			from -= text.Units16(value[len(kept):])
+			if kept != "" {
+				break
+			}
+		}
+		if from < end-1 {
+			spaces = append(spaces, Range{From: from, To: end - 1})
+		}
+		return true
+	})
+	return spaces
+}
+
+// throughEndSpace is matches with each one carried over the white space that ends its textblock's
+// text, where only that white space follows the match in the textblock. Its caller is a matcher
+// whose quote ends in white space, written as a space or as a character reference such as the
+// `&#32;` doc-read prints for a space at a block's end: the normalized and markdown matchers
+// compare the quote without its trailing white space (normalizedRanges), so their match stopped
+// before the space the textblock ends with, and a replace or a delete by it left that space
+// behind. Where a word, a hard break or an image follows the match in its textblock, the match is
+// as the matcher made it.
+func (t flattenedText) throughEndSpace(matches []quoteMatch) []quoteMatch {
+	if len(matches) == 0 {
+		return matches
+	}
+	spaces := t.endSpaces()
+	for index, match := range matches {
+		// The end spaces are disjoint and in document order, so the only one that can hold the
+		// match's end is the last to start at or before it.
+		at := sort.Search(len(spaces), func(index int) bool { return spaces[index].From > match.To }) - 1
+		if at < 0 || match.To >= spaces[at].To {
+			continue
+		}
+		// Each unit of that white space is one position of text runs that touch, which the
+		// flattened text holds with no space of its own between them, so the text index moves as
+		// the position does.
+		matches[index].textTo += spaces[at].To - match.To
+		matches[index].To = spaces[at].To
+	}
+	return matches
+}
+
 // flattenedTextSize is how much buildFlattenedText's second pass appends over doc: units is how
 // many UTF-16 units it writes, which is one positions entry and one marks entry each, and bytes is
 // how many bytes the builder holds. It walks the document once more (Walk), measuring no node and
 // allocating nothing, which costs less than the doubling the appends pay for without it.
 //
 // Per text node the count is exact. nulAsReplacement writes each U+0000 as U+FFFD, three bytes in
-// place of one but one UTF-16 unit either way, so only the byte count moves for it; len16 counts
-// the units of the text as it stands, replaced or not.
+// place of one but one UTF-16 unit either way, so only the byte count moves for it; text.Units16
+// counts the units of the text as it stands, replaced or not.
 //
 // The gaps are counted high: the second pass writes a space, one position and one mark only
 // between two text nodes whose ProseMirror ranges do not touch, and this counts one gap for every
@@ -742,7 +813,7 @@ func flattenedTextSize(doc *Node) (units, bytes int) {
 			return true
 		}
 		texts++
-		units += len16(node.Text)
+		units += text.Units16(node.Text)
 		bytes += len(node.Text) + 2*strings.Count(node.Text, "\x00")
 		return true
 	})
@@ -782,10 +853,7 @@ func buildFlattenedText(doc *Node, links bool) flattenedText {
 		// here too; both are one UTF-16 unit, so no position moves.
 		for _, char := range nulAsReplacement(node.Text) {
 			out.WriteRune(char)
-			width := 1
-			if char > 0xffff {
-				width = 2
-			}
+			width := text.RuneUnits16(char)
 			for offset := range width {
 				positions = append(positions, pos+offset)
 				marks = append(marks, markup)
@@ -798,7 +866,7 @@ func buildFlattenedText(doc *Node, links bool) flattenedText {
 		lastEnd = end
 		return true
 	})
-	return flattenedText{value: out.String(), positions: positions, marks: marks, links: linked, forms: &textForms{}}
+	return flattenedText{value: out.String(), positions: positions, marks: marks, links: linked, forms: &textForms{doc: doc}}
 }
 
 // linkOf is the URL and the title of the link among marks, and none where none is a link.
@@ -935,14 +1003,14 @@ var (
 	writtenCascade = quoteCascade[:2]
 )
 
-func exactQuoteMatches(text flattenedText, quote string) []quoteMatch {
-	needle := utf16.Encode([]rune(quote))
+func exactQuoteMatches(flat flattenedText, quote string) []quoteMatch {
+	needle := text.Encode16(quote)
 	var matches []quoteMatch
-	for _, offset := range findAllUnits(text.units16(), needle) {
+	for _, offset := range findAllUnits(flat.units16(), needle) {
 		matches = append(matches, quoteMatch{
 			Range: Range{
-				From: text.positions[offset],
-				To:   text.positions[offset+len(needle)-1] + 1,
+				From: flat.positions[offset],
+				To:   flat.positions[offset+len(needle)-1] + 1,
 			},
 			textFrom: offset,
 			textTo:   offset + len(needle),
@@ -976,6 +1044,9 @@ func normalizedQuoteMatches(text flattenedText, quote string) []quoteMatch {
 			textTo:   to,
 		})
 	}
+	if unicode.IsSpace(lastRune(quote)) {
+		return text.throughEndSpace(matches)
+	}
 	return matches
 }
 
@@ -984,24 +1055,49 @@ func markdownQuoteMatches(text flattenedText, quote string) []quoteMatch {
 	if !marked {
 		return nil
 	}
-	return normalizedMarkdownQuoteMatches(text, &rendered)
+	matches := normalizedMarkdownQuoteMatches(text, &rendered)
+	// A paragraph's parse drops the plain white space ending the quote and keeps what a
+	// character reference there decodes to, so either is the quote ending in white space.
+	if unicode.IsSpace(lastRune(quote)) || unicode.IsSpace(lastRune(rendered.value)) {
+		return text.throughEndSpace(matches)
+	}
+	return matches
 }
 
 // renderedMarkdownQuote is quote read as markdown, when its text and inline markup differ from
-// quote's own. A quote matches by its text, which a short table row's padded cells do not hold, so
-// its tables are read only while they need no padding (quoteBudget), and a quote each
-// operation of an edit batch resolves costs no padded cell. A quote that makes more elements than
-// a write may is refused before goldmark builds the rest of it, and reads as no markdown.
+// quote's own and it holds inline markup or a character reference: a block as doc-read prints it
+// can hold a reference and no mark, such as the `&#32;` ending its text, and only its markdown
+// reading holds the character the reference names. A quote matches by its text, which a short
+// table row's padded cells do not hold, so its tables are read only while they need no padding
+// (quoteBudget), and a quote each operation of an edit batch resolves costs no padded cell. A
+// quote that makes more elements than a write may is refused before goldmark builds the rest of
+// it, and reads as no markdown. A quote is a piece of the text it is found in, so a U+FEFF it
+// starts with is text (keepLeadingMark).
 func renderedMarkdownQuote(quote string) (flattenedText, bool) {
-	parsed, err := parseStamped(quote, quoteBudget())
+	parsed, err := parseStamped(quote, keepLeadingMark, quoteBudget())
 	if err != nil {
 		return flattenedText{}, false
 	}
 	rendered := buildFlattenedText(parsed, true)
-	if rendered.value == quote || !hasInlineMarkup(rendered.marks) {
+	if rendered.value == quote || !hasInlineMarkup(rendered.marks) && !holdsCharacterReference(quote) {
 		return flattenedText{}, false
 	}
 	return rendered, true
+}
+
+// holdsCharacterReference reports whether value holds a character reference the parser decodes
+// (characterReferenceAt).
+func holdsCharacterReference(value string) bool {
+	for offset := 0; ; {
+		at := strings.IndexByte(value[offset:], '&')
+		if at < 0 {
+			return false
+		}
+		if _, _, ok := characterReferenceAt(value, offset+at); ok {
+			return true
+		}
+		offset += at + 1
+	}
 }
 
 func hasInlineMarkup(marks []inlineMarkup) bool {
@@ -1269,7 +1365,7 @@ func normalizedRanges(value string) ([]rune, []range16) {
 	inWhitespace := false
 	whitespace := range16{}
 	for _, value := range []rune(value) {
-		width := len16(string(value))
+		width := text.RuneUnits16(value)
 		if unicode.IsSpace(value) {
 			if !inWhitespace {
 				whitespace = range16{from: unitOffset, to: unitOffset + width}
@@ -1730,7 +1826,7 @@ func yFragmentLocations(frag *crdt.YXmlFragment, textblock string, depth, pos in
 				}
 				// Outside located children no position is read, so their widths go uncounted.
 				if locations != nil {
-					width := len16(value)
+					width := text.Units16(value)
 					*locations = append(*locations, textLocation{pos: pos, end: pos + width})
 					pos += width
 				}
@@ -1797,11 +1893,11 @@ func Unmark(txn *crdt.Transaction, frag *crdt.YXmlFragment, markType, id string)
 			}
 			for attributeName, attributeValue := range operation.Attributes {
 				if yattrToMarkName(attributeName) == markType && markAttributeID(markType, attributeValue) == id {
-					span.text.Format(txn, offset, len16(value), crdt.Attributes{attributeName: nil})
+					span.text.Format(txn, offset, text.Units16(value), crdt.Attributes{attributeName: nil})
 					found = true
 				}
 			}
-			offset += len16(value)
+			offset += text.Units16(value)
 		}
 	}
 	if !found {

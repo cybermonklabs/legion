@@ -23,7 +23,7 @@ import {
 } from "./api";
 import { cliSession, runDispatch } from "./dispatch-cli";
 import { expiredCredentialRequest, setPendingCredentialRequests } from "./fake-broker-helpers";
-import { askCard, inboxRow } from "./inbox-pane";
+import { answerEntries, askCard, DONE, inboxRow, pressChangeAnswer } from "./inbox-pane";
 import { agentRowId, isThreadRow, replyRowId } from "./inbox-threads";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { expect, type Locator, type Page, test } from "./test";
@@ -336,11 +336,14 @@ async function seedInbox(): Promise<SeededInbox> {
   };
 }
 
-// @pr: Sign-in and tokens: `dispatch inbox` under a person's own token lists what the page lists, and every act it makes is theirs.
-test("dispatch inbox under the person's own token lists the Inbox page's own rows, and every act the token makes is the person's with their agent beside it @pr", async ({
+// SLOW(>=2s): it seeds seven issues, six asks, an approval request, a document, two credential
+// requests, a reply thread and an answered message, mints a token on Settings, runs the real
+// `dispatch inbox` in a fresh `bun` process, then makes five writes under the token around eight
+// loads of Settings, the Inbox, the answers page, the Agents page and two issues.
+test("dispatch inbox under the person's own token lists the Inbox page's own rows, and every act the token makes is the person's with their agent beside it", async ({
   browser,
 }) => {
-  // Cold `bun` starts for the command, a seeded workspace and a page of its own.
+  // Fresh `bun` processes for the command, a seeded workspace and a page of its own.
   test.setTimeout(240_000);
   const seeded = await seedInbox();
   const home = mkdtempSync(join(tmpdir(), "dispatch-inbox-cli-"));
@@ -352,12 +355,14 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
     // spec's own rather than whatever the project's device leaves.
     await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
 
-    // The person mints the token on the Settings page. The form holds both scopes unless the
-    // reader clears one, and step 6 below reads those boxes; what proves this token holds both
-    // is what it goes on to do with them.
+    // The person mints the token on the Settings page. The New token dialog holds both scopes
+    // unless the reader clears one, and step 6 below reads those boxes; what proves this token
+    // holds both is what it goes on to do with them.
     await page.goto("/settings");
-    await page.getByLabel("Token label").fill("Inbox reader");
     await page.getByRole("button", { name: "New token" }).click();
+    const newToken = page.getByRole("dialog", { name: "New token" });
+    await newToken.getByLabel("Label", { exact: true }).fill("Inbox reader");
+    await newToken.getByRole("button", { name: "Create token" }).click();
     // textContent waits for the code element to attach, and an element's text is never null,
     // so the check below only narrows the type.
     const token = await page.getByRole("status").locator("code").first().textContent();
@@ -408,7 +413,7 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
 
     await page.goto("/");
     await expect(inboxRow(page, seeded.ordinaryAsk)).toBeVisible();
-    const later = page.getByRole("button", { name: /^Later \(\d+\)$/ });
+    const later = page.getByRole("button", { name: /^Snoozed \(\d+\)$/ });
     await later.click();
     await expect(later).toHaveAttribute("aria-expanded", "true");
     await expect(inboxRow(page, seeded.deferredAsk)).toBeVisible();
@@ -466,16 +471,20 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
     await expect(card).toContainText(`Answered by ${actingThrough}`);
     await expect(card).toContainText("Read DISPATCH_INBOX_FLAG.");
 
-    // The answers page says the same of it. Its rows are the person's own list, so no row names
-    // its answerer; the card a row's Change answer opens is the ask's own, and that card names
-    // the person with the agent beside them. The card opens on the form seeded with the answer,
+    // Done says the same of it. The token holds `approve`, so the answered ask's row names the
+    // agent that answered through it (R2 of dispatch://INFRA-8121/spec); the card its Change
+    // answer opens is the ask's own, which names the person with the agent beside them, and the
+    // record under the card holds the answer. The card opens on the form seeded with the answer,
     // and Cancel leaves it on the record it would have replaced.
-    await page.goto("/answers");
-    const answerRow = page.locator(`[data-answer-row="${seeded.ordinaryAsk}"]`);
-    await expect(answerRow).toContainText("Read DISPATCH_INBOX_FLAG.");
-    await answerRow.getByRole("button", { name: "Change answer" }).click();
-    const answerCard = page.locator(`[data-answer-card="${seeded.ordinaryAsk}"]`);
+    await page.goto(DONE);
+    await expect(inboxRow(page, seeded.ordinaryAsk).locator("[data-done-token]")).toContainText(
+      "answered through your token"
+    );
+    const answerCard = await pressChangeAnswer(page, seeded.ordinaryAsk);
     await expect(answerCard.getByLabel("Your answer")).toHaveValue("Read DISPATCH_INBOX_FLAG.");
+    await expect(answerEntries(page, seeded.ordinaryAsk, "answer")).toContainText(
+      "Read DISPATCH_INBOX_FLAG."
+    );
     await answerCard.getByRole("button", { name: "Cancel" }).click();
     await expect(answerCard).toContainText(`Answered by ${actingThrough}`);
 
@@ -511,20 +520,33 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
     await expect(conversation).toContainText("Pause the backfill until the flag lands.");
     await expect(conversation).toContainText(actingThrough);
 
-    // 6. The Approve box on the token's own row is what lets it settle an approval. Cleared, the
-    // approval request is refused for want of the scope; ticked again, the same answer lands.
+    // 6. The Approve box of the token's own Edit dialog is what lets it settle an approval.
+    // Cleared, the approval request is refused for want of the scope; ticked again, the same
+    // answer lands.
     await page.goto("/settings");
     // What the page offers a new token: both boxes, which is what the token above was minted
     // with and what every act it made rested on.
-    await expect(page.getByLabel("Act as you (new token)")).toBeChecked();
-    await expect(page.getByLabel("Approve and control credentials (new token)")).toBeChecked();
-    // The box follows the write rather than the press (`AgentTokensSection.tsx`), so the press is
-    // a click and the state is read once the server has answered it.
-    const tokenApprove = page.getByLabel("Approve and control credentials (Inbox reader)");
+    await page.getByRole("button", { name: "New token" }).click();
+    await expect(newToken.getByLabel("Act as you (new token)")).toBeChecked();
+    await expect(newToken.getByLabel("Approve and control credentials (new token)")).toBeChecked();
+    await newToken.getByRole("button", { name: "Cancel" }).click();
+    // The token's labels follow the write rather than the press (`AgentTokensSection.tsx`), so
+    // they are read once the server has answered the dialog's Save.
+    const tokenScopes = page
+      .getByRole("list", { exact: true, name: "Scopes of Inbox reader" })
+      .getByRole("listitem");
+    await expect(tokenScopes).toHaveText(["Act as you", "Approve"]);
+    const editToken = page.getByRole("button", { exact: true, name: "Edit Inbox reader" });
+    const edit = page.getByRole("dialog", { name: "Edit Inbox reader" });
+    const tokenApprove = edit.getByLabel("Approve and control credentials (Inbox reader)");
+    await editToken.click();
     await expect(tokenApprove).toBeChecked();
     await tokenApprove.click();
     await expect(tokenApprove).not.toBeChecked();
-    await expect(page.getByLabel("Act as you (Inbox reader)")).toBeChecked();
+    await expect(edit.getByLabel("Act as you (Inbox reader)")).toBeChecked();
+    await edit.getByRole("button", { name: "Save" }).click();
+    await expect(edit).toHaveCount(0);
+    await expect(tokenScopes).toHaveText(["Act as you"]);
 
     const approvalBody = { expected_edited_at: null, selected: ["Approve"] };
     const refused = await withToken(
@@ -542,10 +564,14 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
     expect((await getAsk(seeded.approvalAsk, { login: "alice" })).ask.state).toBe("open");
 
     await page.reload();
-    const tokenApproveAgain = page.getByLabel("Approve and control credentials (Inbox reader)");
-    await expect(tokenApproveAgain).not.toBeChecked();
-    await tokenApproveAgain.click();
-    await expect(tokenApproveAgain).toBeChecked();
+    await expect(tokenScopes).toHaveText(["Act as you"]);
+    await editToken.click();
+    await expect(tokenApprove).not.toBeChecked();
+    await tokenApprove.click();
+    await expect(tokenApprove).toBeChecked();
+    await edit.getByRole("button", { name: "Save" }).click();
+    await expect(edit).toHaveCount(0);
+    await expect(tokenScopes).toHaveText(["Act as you", "Approve"]);
     const approvedNow = await withToken(
       `/api/v1/asks/${seeded.approvalAsk}/answer`,
       token,
@@ -563,7 +589,7 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
 test("dispatch inbox lists the reader's unread threads, the page's own thread rows: the thread an agent wrote in and the message a session answered, each with its owner, its replier and its age", async ({
   browser,
 }) => {
-  // A cold `bun` start for the command, a seeded workspace and a page of its own.
+  // A fresh `bun` process for the command, a seeded workspace and a page of its own.
   test.setTimeout(240_000);
   await seedInbox();
   const home = mkdtempSync(join(tmpdir(), "dispatch-inbox-cli-threads-"));

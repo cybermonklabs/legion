@@ -14,8 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The daemon's own close — the done a merge writes, and the done an architect's close_root writes
@@ -44,7 +46,7 @@ func TestTheDaemonsOwnCloseLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t 
 			setDispatchStatus(t, baseURL, issue, "in_progress")
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger())
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 			tc.close(t, pool, records, engine, issue, baseURL)
 
 			// A person leaves a comment while the row is between its read and its write: the
@@ -55,7 +57,7 @@ func TestTheDaemonsOwnCloseLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t 
 				dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{"body": "any news?"}, nil)
 			}}
 			runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client,
-				handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger()}
+				handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			if err := runner.RunOnce(context.Background()); err != nil {
 				t.Fatalf("run the close: %v", err)
 			}
@@ -84,7 +86,7 @@ func TestAReopenedIssueKeepsTheStatusThePersonGaveItAndTheCloseWritesNothing(t *
 	setDispatchStatus(t, baseURL, issue, "in_progress")
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	mergeClosesTheIssue(t, pool, records, engine, issue, baseURL)
 
 	reopenTheIssue(t, pool, records, issue)
@@ -94,7 +96,7 @@ func TestAReopenedIssueKeepsTheStatusThePersonGaveItAndTheCloseWritesNothing(t *
 		dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{"body": "reopening this"}, nil)
 	}}
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client,
-		handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger()}
+		handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the close of the reopened issue: %v", err)
 	}
@@ -144,7 +146,7 @@ func TestACloseWhoseAttemptFailedWritesNothingOverAReopen(t *testing.T) {
 	setDispatchStatus(t, baseURL, issue, "in_progress")
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	mergeClosesTheIssue(t, pool, records, engine, issue, baseURL)
 
 	// The attempt that failed: Dispatch answered 5xx, so the row wrote nothing and waits. The run
@@ -153,7 +155,7 @@ func TestACloseWhoseAttemptFailedWritesNothingOverAReopen(t *testing.T) {
 	// the row it left and from the client it reached.
 	failing := &failingStatus{Client: dispatch.New(baseURL, dispatch.BearerTransport(token, nil))}
 	first := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: failing,
-		handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger()}
+		handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	if err := first.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the first attempt: %v", err)
 	}
@@ -176,7 +178,7 @@ func TestACloseWhoseAttemptFailedWritesNothingOverAReopen(t *testing.T) {
 	}
 
 	restarted := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(baseURL, dispatch.BearerTransport(token, nil)),
-		handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger()}
+		handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	if err := restarted.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the close after the restart: %v", err)
 	}
@@ -197,7 +199,8 @@ func reopenTheIssue(t *testing.T, pool *store.Pool, records record.Store, issue 
 	reopened.Generation, reopened.Phase, reopened.Status = reopened.Generation+1, phase.Implementing, "in_progress"
 	reopened.LingerUntil = nil
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutIssue(context.Background(), tx, reopened)
+		_, err := seedIssueAt(ctx, tx, records, reopened, phase.Implementing)
+		return err
 	}); err != nil {
 		t.Fatalf("reopen the issue: %v", err)
 	}
@@ -212,9 +215,9 @@ func mergeClosesTheIssue(t *testing.T, pool *store.Pool, records record.Store, e
 	t.Helper()
 	ctx := context.Background()
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main",
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Tree: issue, Project: "LEGION", Title: issue, Phase: phase.Merging, Generation: 1,
-			Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, Rank: "U"}); err != nil {
+			Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, Rank: "U"}, phase.Merging); err != nil {
 			return err
 		}
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue,
@@ -252,9 +255,10 @@ func architectClosesTheRoot(t *testing.T, pool *store.Pool, records record.Store
 	t.Helper()
 	ctx := context.Background()
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutIssue(ctx, tx, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main",
+		return recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Tree: issue, Project: "LEGION", Title: issue, Phase: phase.Admitted, Generation: 1,
 			Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, Rank: "U"})
+
 	}); err != nil {
 		t.Fatalf("seed the admitted root: %v", err)
 	}

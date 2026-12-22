@@ -293,7 +293,7 @@ func textblockLine(node ast.Node, source []byte) int {
 // nestingError is markdown nested past a bound: a block nestingGuard refused, opened inside
 // maxNesting blocks or, typed, a typed block opened inside maxTypedNesting typed blocks; or a
 // textblock's inline marks past maxInlineNesting (inlineNesting). line counts from 0 in the source
-// the parser read, and parseUnstamped moves it to count from 0 in what the caller wrote.
+// the parser read, and parseMarkdown moves it to count from 0 in what the caller wrote.
 type nestingError struct {
 	line   int
 	inline bool
@@ -391,7 +391,9 @@ const maxNodeAttrNesting = ygoValueNesting
 // another: ygo stores a mark as one value, the map of its attributes, so each attribute's value
 // nests one level less than ygo allows that map. ygo decodes a mark a client sends from JSON, as
 // deep as encoding/json reads, so without this bound a mark alone could take the document token
-// past what it encodes, and writing it back through ygo would panic.
+// past what it encodes, and writing it back through ygo would panic. The editor drops an imported
+// mark past this bound before it reaches Yjs (maxMarkAttrNesting, proof-editor's
+// editor/schema/refused-marks.ts).
 const maxMarkAttrNesting = ygoValueNesting - 1
 
 func attrNestingError(kind, typ string, limit int, block BlockValues, carried carriedAttrs) error {

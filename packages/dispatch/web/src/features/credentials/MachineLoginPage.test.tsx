@@ -264,6 +264,46 @@ test("a Dispatch sign-in shows its asked scopes and sends the ticked subset", as
   }
 });
 
+test("a Dispatch sign-in requesting only issue-create offers and approves only Create issues", async () => {
+  const user = userEvent.setup();
+  const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(
+    machineRecord({ dispatch_scopes: ["issue-create"] })
+  );
+  const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
+  const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockResolvedValue({
+    credential_id: "cred-9",
+    state: "approved",
+  });
+
+  try {
+    renderPage();
+    await user.click(screen.getByLabelText("Code shown on the machine"));
+    await user.paste("abcd1234");
+    await user.click(screen.getByRole("button", { name: "Look up" }));
+
+    const createIssues = await screen.findByRole<HTMLInputElement>("checkbox", {
+      name: "Create issues",
+    });
+    expect(createIssues.checked).toBe(true);
+    expect(screen.queryByRole("checkbox", { name: "Act as you" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Set P0" })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() =>
+      expect(approveCredentialRecord).toHaveBeenCalledWith(
+        "req-2",
+        { code: "ABCD-1234", scopes: ["issue-create"] },
+        keyedAttempt
+      )
+    );
+  } finally {
+    cleanup();
+    lookupMachineCredential.mockRestore();
+    getMachineLogins.mockRestore();
+    approveCredentialRecord.mockRestore();
+  }
+});
+
 test("an approved Dispatch sign-in names the scopes Approve sent, not the ones it asked", async () => {
   const user = userEvent.setup();
   const record = machineRecord({ dispatch_scopes: ["person"] });
@@ -333,7 +373,7 @@ test("an approval still out keeps the scopes its press sent, whatever the boxes 
   const record = machineRecord({ dispatch_scopes: ["person"] });
   const lookupMachineCredential = spyOn(api, "lookupMachineCredential").mockResolvedValue(record);
   const getMachineLogins = spyOn(api, "getMachineLogins").mockResolvedValue({ credentials: [] });
-  // Held, and given inside `act` after the press, as docs/testing.md ("The act rule of a Dispatch
+  // Held, and given inside `act` after the press, as docs/testing/the-act-rule-of-a-dispatch-unit-test.md ("The act rule of a Dispatch
   // unit test") says.
   const decided = Promise.withResolvers<DecisionResponse>();
   const approveCredentialRecord = spyOn(api, "approveCredentialRecord").mockReturnValue(
@@ -678,7 +718,7 @@ const dropped = () => new NetworkError("/api/v1/credential-requests", new TypeEr
 
 /** The page over `queryClient`, on the held clock, with the code looked up when `answerLookup`
  *  is given: it answers the lookup the press of Look up sent, inside `act` once that press is
- *  out, as docs/testing.md ("The act rule of a Dispatch unit test") says. */
+ *  out, as docs/testing/the-act-rule-of-a-dispatch-unit-test.md ("The act rule of a Dispatch unit test") says. */
 async function stoppedPage(
   queryClient: QueryClient,
   answerLookup?: (record: RecordResponse) => void

@@ -207,8 +207,8 @@ func roomURL(base *url.URL, artifact string) string {
 	return room.String()
 }
 
-// typePeer connects one peer, waits until it holds the room's document, and types until ctx ends,
-// recording what it did in r.
+// typePeer connects one peer, authenticates it at the schema version, waits until it holds the
+// room's document, and types until ctx ends, recording what it did in r.
 func typePeer(ctx context.Context, cfg config, room string, header http.Header, random *rand.Rand, r *result) {
 	connectCtx, cancelConnect := context.WithTimeout(ctx, cfg.connectTimeout)
 	defer cancelConnect()
@@ -218,6 +218,15 @@ func typePeer(ctx context.Context, cfg config, room string, header http.Header, 
 		return
 	}
 	defer peer.Close()
+	scope, err := peer.Authenticate(strconv.Itoa(pmdoc.SchemaVersion()), cfg.connectTimeout)
+	if err != nil {
+		r.err = fmt.Errorf("authenticate with the room: %w", err)
+		return
+	}
+	if scope != "read-write" {
+		r.err = fmt.Errorf("the room admitted the peer %q, want read-write", scope)
+		return
+	}
 	if err := peer.AskForDocument(); err != nil {
 		r.err = fmt.Errorf("ask for the room's document: %w", err)
 		return
@@ -310,18 +319,8 @@ func word(random *rand.Rand, n int) string {
 	return string(letters)
 }
 
-// paragraphTexts is every text directly inside a paragraph element anywhere in fragment's tree
-// (top level, lists, quotes, cells), in document order. Callers hold the document's transaction.
-func paragraphTexts(fragment *crdt.YXmlFragment) []*crdt.YXmlText {
-	var texts []*crdt.YXmlText
-	for _, paragraph := range paragraphs(fragment) {
-		texts = append(texts, paragraph...)
-	}
-	return texts
-}
-
-// editableTexts is paragraphTexts without the texts of a paragraph whose whole text, read now,
-// holds one of protect. Callers hold the document's transaction.
+// editableTexts is every text in a paragraph whose whole text, read now, holds none of protect.
+// Callers hold the document's transaction.
 func editableTexts(fragment *crdt.YXmlFragment, protect []string) []*crdt.YXmlText {
 	var texts []*crdt.YXmlText
 	for _, paragraph := range paragraphs(fragment) {

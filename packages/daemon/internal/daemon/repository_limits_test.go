@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -417,11 +418,7 @@ func TestARecordedDefaultBranchIsHeldOnlyForTheRepositoryTheRecordNames(t *testi
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := projectRecords{Store: record.NewStore(), project: "LEGION"}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutIssue(ctx, tx, doneOn("LEGION-1", "LEGION", "Old/Widgets", "main"))
-	}); err != nil {
-		t.Fatal(err)
-	}
+	putOutboxIssue(t, pool, records, doneOn("LEGION-1", "LEGION", "Old/Widgets", "main"))
 	renames := ghrepo.MustRenames(ghrepo.MustRename("old/widgets", "New/Widgets"))
 	for _, tc := range []struct {
 		name string
@@ -486,7 +483,7 @@ func TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				for _, key := range []string{"LEGION-7", "LEGION-9"} {
 					if _, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-						values ($1, $1, 'LEGION', $1, 'planning', 1, 'in_progress', 'A', 1)`, key); err != nil {
+						values ($1, $1, 'LEGION', $1, 'admitted', 1, 'in_progress', 'A', 1)`, key); err != nil {
 						return err
 					}
 				}
@@ -506,13 +503,15 @@ func TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt
 			var published [][]ghrepo.Repository
 			w := &workflowRuntime{pool: pool, records: projectRecords{Store: record.NewStore(), project: "LEGION"}, repositories: newRepositories("LEGION", ghrepo.Renames{}),
 				dispatch:        &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-7", ResolvedRepo: "zeta/tools"}, {Key: "LEGION-9", ResolvedRepo: "acme/widgets"}}},
-				dispatchProject: "LEGION", stateDir: t.TempDir(), heardWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), log: slog.New(slog.NewJSONHandler(logs, nil)),
+				dispatchProject: "LEGION", stateDir: t.TempDir(), acts: ownActs{}, heardWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), log: slog.New(slog.NewJSONHandler(logs, nil)),
 				defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now),
 				setRepositories: func(_ context.Context, repos []ghrepo.Repository) error {
 					published = append(published, repos)
 					return nil
 				}}
-			left, err := backfillRepositories(ctx, w.pool, w.records, w.dispatch, "LEGION", w.stateDir, w.defaultBranches, ghrepo.Renames{}, productionRepositoryReads(), w.log)
+			left, err := backfillRepositories(ctx, repositoryBackfill{
+				pool: w.pool, records: w.records, client: w.dispatch, project: "LEGION", stateDir: w.stateDir, acts: ownActs{}, named: w.defaultBranches, reads: productionRepositoryReads(), log: w.log,
+			})
 			if err != nil || !left {
 				t.Fatalf("backfill = left %v, %v; want LEGION-7 left and the boot going on", left, err)
 			}
@@ -569,7 +568,7 @@ func TestTheFirstJobReadsTheRecordsRepositoriesRepositoryReadsAtATime(t *testing
 		for index := range repositoryReads + 4 {
 			repo := "acme/r" + strconv.Itoa(index)
 			named[repo], repos = repo+"@main", append(repos, repo)
-			if err := w.records.PutIssue(ctx, tx, doneOn(fmt.Sprintf("LEGION-%d", index+1), "LEGION", repo, "main")); err != nil {
+			if _, err := seedIssueAt(ctx, tx, w.records, doneOn(fmt.Sprintf("LEGION-%d", index+1), "LEGION", repo, "main"), phase.Done); err != nil {
 				return err
 			}
 		}
@@ -632,7 +631,7 @@ func listedAs(key, status, repo string) map[string]any {
 func recordBeforeBoot(t *testing.T, cfg config.Config, issues ...record.Issue) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -642,7 +641,7 @@ func recordBeforeBoot(t *testing.T, cfg config.Config, issues ...record.Issue) {
 	}
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range issues {
-			if err := record.NewStore().PutIssue(ctx, tx, issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, record.NewStore(), issue, issue.Phase); err != nil {
 				return err
 			}
 		}

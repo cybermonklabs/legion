@@ -90,50 +90,16 @@ export async function span(ms: number, why: string, ...extra: never[]): Promise<
 }
 
 /**
- * Holds the test for `ms`, for the reason `why`, and fails, naming `what` and the value, when
- * `events` yields within it; a source that ends without yielding is quiet. `quiet` iterates
- * `events` itself and ends that iteration when it returns, so it takes a source of its own: an
- * iterator that hands a value to quiet hands it to no one else.
- */
-export async function quiet<T>(
-  what: string,
-  events: AsyncIterable<T>,
-  ms: number,
-  why: string,
-  ...extra: never[]
-): Promise<void> {
-  refuseExtra("quiet(what, events, ms, why)", extra);
-  requireSpan("quiet", ms, why);
-  const deadline = begin("quiet", what);
-  refuseSpanPastDeadline("quiet", ms, why, deadline);
-  const iterator = events[Symbol.asyncIterator]();
-  const spanEnds = Promise.withResolvers<undefined>();
-  const timer = setTimeout(spanEnds.resolve, ms, undefined);
-  try {
-    const first = await Promise.race([iterator.next(), spanEnds.promise]);
-    if (first !== undefined && first.done !== true) {
-      throw new Error(
-        `quiet: ${what} happened within the ${ms} ms span (${why}): ${Bun.inspect(first.value)}`
-      );
-    }
-  } finally {
-    clearTimeout(timer);
-    // Not awaited: an async generator suspended in the read above runs its `return` only after
-    // that read settles, which a quiet source may never do.
-    void iterator.return?.();
-  }
-}
-
-/**
  * Milliseconds left before the current deadline, 0 once it has passed, and at most the longest
  * delay a timer takes, so it can be handed to one: under `bun test --timeout 0` there is no
- * deadline, and that is what it returns.
+ * deadline, and that is what it returns. Between two readings that no mark and no row guard
+ * separate, it never rises: with no row-deadline preload it is the guard less the margin at every
+ * reading (`Deadline`'s `left`).
  */
 export function timeLeft(...extra: never[]): number {
   refuseExtra("timeLeft()", extra);
   refuseFakeTimers("timeLeft");
-  const now = performance.now();
-  return Math.min(LONGEST_TIMER_MS, Math.max(0, deadlineFor(now, "timeLeft").at - now));
+  return Math.min(LONGEST_TIMER_MS, Math.max(0, deadlineFor(performance.now(), "timeLeft").left));
 }
 
 function isTruthy<T>(value: T): value is Truthy<T> {

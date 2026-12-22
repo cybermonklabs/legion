@@ -15,15 +15,16 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// factCommitMatch is the SQL every fact's transaction sends (SerializeFacts), which each fault is
+// factCommitMatch is the SQL every fact's transaction sends (the barrier's exclusive take), which each fault is
 // armed on.
-const factCommitMatch = "legion.apply_fact"
+const factCommitMatch = "legion_take_exclusive"
 
 // factFaultRig is one cloned database reached two ways: direct, which observes what committed,
 // and faulted, through a proxy whose armed fault holds or cuts one transaction's commit. Both pools
@@ -31,6 +32,7 @@ const factCommitMatch = "legion.apply_fact"
 type factFaultRig struct {
 	direct  *pgxpool.Pool
 	faulted *pgxpool.Pool
+	counted *store.Pool
 	fault   *testdb.CommitFault
 }
 
@@ -39,6 +41,7 @@ func newFactFaultRig(t *testing.T) *factFaultRig {
 	dsn := testpg.Clone(t, "legion_intake_test")
 	proxied, fault := testdb.CommitFaults(t, dsn)
 	rig := &factFaultRig{direct: openFactPool(t, dsn), faulted: openFactPool(t, proxied), fault: fault}
+	rig.counted = testpg.ForProject(rig.faulted).(*store.Pool)
 	createWrites(t, rig.direct)
 	return rig
 }
@@ -59,7 +62,7 @@ func hooked(ran *atomic.Int32) Handler {
 		if _, err := writeHandler("first", nil).Apply(ctx, tx, fact); err != nil {
 			return Result{}, err
 		}
-		store.OnCommit(ctx, func() { ran.Add(1) })
+		pg.OnCommit(ctx, func() { ran.Add(1) })
 		return Result{}, nil
 	})
 }
@@ -75,7 +78,7 @@ type applied struct {
 func (r *factFaultRig) apply(ctx context.Context, eventID string, ran *atomic.Int32) <-chan applied {
 	done := make(chan applied, 1)
 	go func() {
-		result, err := ApplyFact(ctx, r.faulted, "dispatch", eventID, DispatchIssue{Key: "LEGION-208"}, hooked(ran))
+		result, err := ApplyFact(ctx, r.counted, "dispatch", eventID, DispatchIssue{Key: "LEGION-208"}, hooked(ran))
 		done <- applied{result: result, err: err}
 	}()
 	return done
@@ -128,7 +131,7 @@ func lostReplyAfterTheCancel(t *testing.T, eventID string, hold time.Duration) {
 		t.Errorf("the fact's hook ran %d times, want once: its commit landed", n)
 	}
 
-	retry, err := ApplyFact(context.Background(), rig.faulted, "dispatch", eventID, DispatchIssue{Key: "LEGION-208"}, hooked(&ran))
+	retry, err := ApplyFact(context.Background(), rig.counted, "dispatch", eventID, DispatchIssue{Key: "LEGION-208"}, hooked(&ran))
 	if err != nil {
 		t.Fatalf("the retry = %v, want nil", err)
 	}
@@ -143,8 +146,8 @@ func lostReplyAfterTheCancel(t *testing.T, eventID string, hold time.Duration) {
 	}
 }
 
+//nolint:paralleltest // its cancel has to land inside the commit reply's 300 ms hold, a margin the load of tests beside it can eat.
 func TestAFactWhoseCommitReplyComesAfterTheCancelIsAppliedAndRunsItsHooks(t *testing.T) {
-	// Not parallel: its cancel has to land inside the commit reply's 300 ms hold, a margin the load of tests beside it can eat.
 	lostReplyAfterTheCancel(t, "event-reply-after-the-cancel", 300*time.Millisecond)
 }
 
@@ -172,7 +175,7 @@ func TestAFactCutBeforeItsCommitRunsNoHookAndItsRetryApplies(t *testing.T) {
 		t.Errorf("%d writes committed, want none", n)
 	}
 
-	retry, err := ApplyFact(context.Background(), rig.faulted, "dispatch", "event-cut-before-commit", DispatchIssue{Key: "LEGION-208"}, hooked(&ran))
+	retry, err := ApplyFact(context.Background(), rig.counted, "dispatch", "event-cut-before-commit", DispatchIssue{Key: "LEGION-208"}, hooked(&ran))
 	if err != nil {
 		t.Fatalf("the retry = %v, want nil", err)
 	}
@@ -196,19 +199,19 @@ func TestAFactWhoseOutcomeTheStoreCannotSayRunsItsHooksOnceItCan(t *testing.T) {
 	done := rig.apply(context.Background(), "event-outcome-unknown", &ran)
 	testdb.Met(t, fired)
 	got := waitApplied(t, done)
-	if !errors.Is(got.err, store.ErrCommitOutcomeUnknown) {
-		t.Fatalf("the fact whose commit landed while the store refused = %v, want store.ErrCommitOutcomeUnknown", got.err)
+	if !errors.Is(got.err, pg.ErrCommitOutcomeUnknown) {
+		t.Fatalf("the fact whose commit landed while the store refused = %v, want pg.ErrCommitOutcomeUnknown", got.err)
 	}
 	if n := ran.Load(); n != 0 {
 		t.Fatalf("the fact's hook ran %d times before the store could say it committed, want none", n)
 	}
-	if _, err := ApplyFact(context.Background(), rig.faulted, "dispatch", "event-outcome-unknown", DispatchIssue{Key: "LEGION-208"}, hooked(&ran)); err == nil {
+	if _, err := ApplyFact(context.Background(), rig.counted, "dispatch", "event-outcome-unknown", DispatchIssue{Key: "LEGION-208"}, hooked(&ran)); err == nil {
 		t.Fatal("the retry while the store refuses = nil, want an error")
 	}
 
 	rig.fault.Refuse(false)
 	testwait.Eventually(t, "the fact's hook to run once the store says it committed", func() bool { return ran.Load() == 1 })
-	retry, err := ApplyFact(context.Background(), rig.faulted, "dispatch", "event-outcome-unknown", DispatchIssue{Key: "LEGION-208"}, hooked(&ran))
+	retry, err := ApplyFact(context.Background(), rig.counted, "dispatch", "event-outcome-unknown", DispatchIssue{Key: "LEGION-208"}, hooked(&ran))
 	if err != nil {
 		t.Fatalf("the retry once the store answers = %v, want nil", err)
 	}
@@ -224,38 +227,39 @@ func TestAFactWhoseOutcomeTheStoreCannotSayRunsItsHooksOnceItCan(t *testing.T) {
 }
 
 // A fact whose commit's outcome the store cannot say runs the hooks it registered for that case
-// (store.OnCommitOutcomeUnknown) while it still holds its pool's fact turn, before ApplyFact
-// returns, and hands the turn on as ApplyFact returns, while its commit hooks still wait for the
-// store's answer: what such a hook records is there for the next fact to read under the fact lock,
-// and the next fact does not wait for the store.
+// (pg.OnCommitOutcomeUnknown) while it still holds its pool's fact gate, before ApplyFact returns,
+// and releases the gate as ApplyFact returns, while its commit hooks still wait for the store's
+// answer: what such a hook records is there for the next fact to read under the barrier, and the
+// next fact does not wait for the store.
 func TestAFactWhoseOutcomeIsUnknownRunsItsUncertaintyHooksBeforeItHandsItsTurnOn(t *testing.T) {
 	t.Parallel()
 	rig := newFactFaultRig(t)
-	pool := store.NewPool(rig.faulted)
+	pool := rig.counted
 	var ran, unsure atomic.Int32
 	var heldTurn atomic.Bool
 	handler := handlerFunc(func(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
 		if _, err := hooked(&ran).Apply(ctx, tx, fact); err != nil {
 			return Result{}, err
 		}
-		store.OnCommitOutcomeUnknown(ctx, func() {
+		pg.OnCommitOutcomeUnknown(ctx, func() {
 			unsure.Add(1)
 			taking, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 			defer cancel()
-			release, err := pool.FactTurn(taking)
+			release, err := pool.FactGate(taking, true)
 			if err == nil {
 				release()
 			}
 			heldTurn.Store(err != nil)
 		})
+
 		return Result{}, nil
 	})
 
 	fired := rig.fault.Cut(factCommitMatch, testdb.CutAfterCommitRefusing)
 	_, err := ApplyFact(context.Background(), pool, "dispatch", "event-outcome-unknown", DispatchIssue{Key: "LEGION-208"}, handler)
 	testdb.Met(t, fired)
-	if !errors.Is(err, store.ErrCommitOutcomeUnknown) {
-		t.Fatalf("the fact whose commit landed while the store refused = %v, want store.ErrCommitOutcomeUnknown", err)
+	if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
+		t.Fatalf("the fact whose commit landed while the store refused = %v, want pg.ErrCommitOutcomeUnknown", err)
 	}
 	if n := unsure.Load(); n != 1 {
 		t.Fatalf("the fact's uncertainty hook ran %d times before ApplyFact returned, want once", n)
@@ -265,7 +269,7 @@ func TestAFactWhoseOutcomeIsUnknownRunsItsUncertaintyHooksBeforeItHandsItsTurnOn
 	}
 	taking, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, 10*time.Second, time.Second))
 	defer cancel()
-	release, err := pool.FactTurn(taking)
+	release, err := pool.FactGate(taking, true)
 	if err != nil {
 		t.Fatalf("the next fact's turn after ApplyFact returned: %v, want it free while the store cannot say the outcome", err)
 	}

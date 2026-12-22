@@ -5,7 +5,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -22,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -72,21 +72,23 @@ func (g *checkWakeGitHub) read() []string {
 	return append([]string(nil), g.paths...)
 }
 
-// checkWakeDispatch is a Dispatch that lists no issues; every other call is unavailable, as a
-// Dispatch whose dependencies are down answers, and is not what these tests are about.
-func checkWakeDispatch(t *testing.T) string {
+// checkWakeDispatch is a Dispatch that answers the calls every boot makes (dispatchBoard's whoami
+// of the daemon's broker credential, servedBootCall) and lists no issues; every other call is
+// unavailable, as a Dispatch whose dependencies are down answers, and is not what these tests are
+// about. A board that answered no whoami would hold the boot of a daemon on dispatch_token_broker,
+// which workflowConfig's is, in its credential probe until the test's wait for /healthz ran out.
+func checkWakeDispatch(t *testing.T, project string) string {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
+	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case servedBootCall(t, w, r, project):
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
+			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `[]`)
 		default:
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		}
-	}))
-	t.Cleanup(server.Close)
-	return server.URL
+	})
 }
 
 // checkWakeRig is a daemon over a closed root of its project whose tree lingers for another hour,
@@ -113,7 +115,7 @@ func newCheckWakeRig(t *testing.T) *checkWakeRig {
 	natsURL := workflowNATS(t)
 	cfg := workflowConfig(t, natsURL)
 	cfg.PostgresDSN = pool.Config().ConnString()
-	cfg.DispatchURL = checkWakeDispatch(t)
+	cfg.DispatchURL = checkWakeDispatch(t, cfg.Project)
 	// The daemon refuses to boot without Envoy's notification stream; no test of this rig
 	// publishes to it.
 	workflowJetStream(t, natsURL)
@@ -132,14 +134,14 @@ func newCheckWakeRig(t *testing.T) *checkWakeRig {
 		rt: fake.NewRuntime(), built: &built{}, records: record.NewStore(), pool: pool, logs: &syncBuffer{}}
 
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := rig.records.PutIssue(ctx, tx, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: cfg.Project, Tree: root, Title: "Closed root", Phase: phase.Done,
-			Generation: 1, Status: "done", HandedOver: true, Rank: "U", LingerUntil: &until}); err != nil {
+		if _, err := seedIssueAt(ctx, tx, rig.records, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Project: cfg.Project, Tree: root, Title: "Closed root", Phase: phase.Done,
+			Generation: 1, Status: "done", HandedOver: true, Rank: "U", LingerUntil: &until}, phase.Done); err != nil {
 			return err
 		}
 		return rig.records.PutProductionCheck(ctx, tx, record.ProductionCheck{
@@ -173,10 +175,10 @@ func (rig *checkWakeRig) boot(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, rig.cfg, slog.New(slog.NewJSONHandler(rig.logs, nil)), overrides{
+		done <- run(ctx, rig.cfg, slog.New(slog.NewJSONHandler(rig.logs, nil)), bootEnviron(rig.cfg, overrides{
 			listen: heldListen, runtime: fakeRuntime(rig.rt, rig.built).runtime, clock: stillClock{},
 			workflowTokens: &workflowTokenRecorder{}, githubAPI: rig.github.url, owedRest: testOwedPassRest,
-		})
+		}))
 	}()
 	t.Cleanup(func() {
 		cancel()

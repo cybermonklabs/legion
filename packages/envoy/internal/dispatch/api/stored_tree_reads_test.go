@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -20,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // unshownTexts counts the texts unshownText has made, so each one differs from every text this
@@ -56,8 +56,18 @@ func storedBodyTreeOf(t *testing.T, database *store.Store, text string) (json.Ra
 
 // storedTreeIn is storedTreeOf in one named mode: a past version's tree is stored in the version
 // mode, a body's in the body mode and every other in the latest one, and one text's modes are rows
-// of their own.
+// of their own. It asks once the work the servers on database run past their requests has ended
+// (awaitQuietDatabase): a write and a read each hand the store of their trees to that work
+// (storeTreesDetached), so what either stored is in the table only once that work has run.
 func storedTreeIn(t *testing.T, database *store.Store, mode pmdoc.DisplayMode, text string) (json.RawMessage, bool) {
+	t.Helper()
+	awaitQuietDatabase(t, database, false)
+	return tableTreeIn(t, database, mode, text)
+}
+
+// tableTreeIn is storedTreeIn without the wait: the tree the table holds of text in mode as it
+// stands, for a test that holds the stores of trees (beforeTreeStore) while it asks.
+func tableTreeIn(t *testing.T, database *store.Store, mode pmdoc.DisplayMode, text string) (json.RawMessage, bool) {
 	t.Helper()
 	key := texttrees.Key{Sum: pmdoc.TextSum(text), Mode: mode}
 	stored, err := texttrees.New(database.Pool).ReadKeys(context.Background(), []texttrees.Key{key})
@@ -106,9 +116,9 @@ func commentingIssue(t *testing.T, handler http.Handler, project, body string) s
 // stands in exactly the state a restart leaves every text in. The body below is written by this
 // test alone and made unshown (unshownText), and the write that stored its tree read it through
 // pmdoc.DisplayTreeToStore, which fills no cache.
+//
+//nolint:paralleltest // it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built, across its reads, and a parallel test's read moves that count too.
 func TestACommentListAfterARestartMakesNoDisplayTree(t *testing.T) {
-	// Not parallel: it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees
-	// built, across its reads, and a parallel test's read moves that count too.
 	handler, database := newTestHandlerWithStore(t)
 	commentBody := unshownText("The **restart** read's own body: stored once, read back as bytes.")
 	key := commentingIssue(t, handler, "RSTRT", commentBody)
@@ -128,12 +138,15 @@ func TestACommentListAfterARestartMakesNoDisplayTree(t *testing.T) {
 // by the request that answered it; the next read of that text builds nothing. The rows are
 // dropped after the write to stand for a text written before there was a table, which is what
 // every text on the server is until the backfill reaches it.
+//
+//nolint:paralleltest // it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built, across its reads, and a parallel test's read moves that count too.
 func TestAReadOfAnUnstoredTextBuildsItsTreeAndStoresIt(t *testing.T) {
-	// Not parallel: it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees
-	// built, across its reads, and a parallel test's read moves that count too.
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	commentBody := unshownText("A body *no* row holds a tree of yet, read the long way.")
 	key := commentingIssue(t, handler, "UNSTR", commentBody)
+	// The write hands the store of its tree to the server's background work, which runs before
+	// the rows go.
+	awaitBackgroundWrites(t, served)
 	if _, err := database.Pool.Exec(context.Background(), `delete from text_trees`); err != nil {
 		t.Fatalf("drop the stored trees: %v", err)
 	}
@@ -166,9 +179,9 @@ func TestAReadOfAnUnstoredTextBuildsItsTreeAndStoresIt(t *testing.T) {
 // A tree stored at another display parser version is never served: the reading the stored bytes
 // hold is not the reading this build makes, so the read builds its own and stores it beside the
 // row it would not take (texttrees.Table.ReadKeys keys by pmdoc.DisplayTreeVersionNow).
+//
+//nolint:paralleltest // it moves the process's display parser version (pmdoc.SetDisplayTreeVersionForTest) and counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built.
 func TestAReadOfATreeStoredAtAnotherVersionBuildsItsOwn(t *testing.T) {
-	// Not parallel: it moves the process's display parser version (pmdoc.SetDisplayTreeVersionForTest)
-	// and counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built.
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	commentBody := unshownText("A body whose stored tree another **parser** version read.")
 	key := commentingIssue(t, handler, "OLDVR", commentBody)
@@ -219,9 +232,12 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 		// The caller's identity is resolved on the untraced pool, so the count is the read's own
 		// statements and not the sign-in lookup every request makes.
 		identity: headerIdentity(database),
-		// A settlement of the document is database work of its own on the same pool; a delay no
-		// test run reaches keeps it out of the count.
-		settle: time.Hour,
+		// The document's settlement is database work of its own on the same pool, which this test
+		// never needs. Armed pastTheRun out, it does not run beside the read, and the quiet wait
+		// below, which counts an armed settlement due before its deadline, does not wait for it.
+		// An hour's delay can be due before that deadline under a -timeout over an hour, as the
+		// race targets' 70-minute deadline is, and the wait then waits the hour out.
+		settle: pastTheRun,
 	})
 	bodies := []string{
 		unshownText("The **first** of several bodies this list answers."),
@@ -238,6 +254,9 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 			t.Fatalf("create the comment %q: status=%d body=%s", body, created.Code, created.Body.String())
 		}
 	}
+	// The writes hand the stores of their trees to the server's background work, which has run
+	// before the read is counted.
+	awaitQuietDatabase(t, database, false)
 	counter.take()
 
 	response := countedTreesRead(t, handler, "/api/v1/issues/"+issue.Key+"/comments")
@@ -262,7 +281,7 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 
 // A read inside a read-only transaction stores nothing and reads nothing: it holds a pooled
 // connection already, and a second one taken while one is held is the deadlock
-// store.ErrNestedAcquire refuses (docs loads a document and compacts it inside such a
+// poolguard.ErrNestedAcquire refuses (docs loads a document and compacts it inside such a
 // transaction). Every text is read where it stands, and the shaping answers its trees as it
 // always did. Outside the transaction the same store writes, which is what makes the skip the
 // held connection's doing and not the text's.
@@ -272,7 +291,7 @@ func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {
 	served := directServer(deps)
 	const body = "A body shaped inside a **read-only** transaction."
 
-	held := store.WithTransactionTracking(context.Background())
+	held := poolguard.WithTransactionTracking(context.Background())
 	tx, err := database.Pool.BeginTx(held, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatalf("open the read-only transaction: %v", err)
@@ -292,6 +311,7 @@ func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {
 	}
 
 	served.storeBodyDisplayTrees(context.Background(), "the same texts outside it", body)
+	served.detached.Wait()
 	if _, stored := storedBodyTreeOf(t, database, body); !stored {
 		t.Errorf("the same store outside the transaction stored no tree of %q", body)
 	}
@@ -302,9 +322,9 @@ func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {
 // markdown where it does not, storing what it read. The two arms are two sends, because the
 // first read leaves its body's tree in this process's display cache, which stands in front of
 // the table for every later read of that text.
+//
+//nolint:paralleltest // it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees built, across its reads, and a parallel test's read moves that count too.
 func TestABroadcastReadTakesItsStoredTreeAndStoresAMiss(t *testing.T) {
-	// Not parallel: it counts pmdoc.DisplayTreeBuilds, the whole process's count of display trees
-	// built, across its reads, and a parallel test's read moves that count too.
 	storedBody := unshownText("The **deploy** is held: send status, please.")
 	unstoredBody := unshownText("The *rollback* is rehearsed: carry on, all of you.")
 	listener, _ := newBroadcastListener(t, broadcastSessions)
@@ -352,8 +372,7 @@ func TestABroadcastReadTakesItsStoredTreeAndStoresAMiss(t *testing.T) {
 }
 
 // A past version is read in the version mode, which keeps the attributes the server wrote, and
-// no write stores that mode: the first read of a version is where its tree reaches the table,
-// and the latest mode's row of the same text is a row of its own.
+// no write stores that mode: the first read of a version is where its tree reaches the table.
 func TestAVersionsDisplayTreeIsStoredOnItsFirstRead(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -374,9 +393,6 @@ func TestAVersionsDisplayTreeIsStoredOnItsFirstRead(t *testing.T) {
 	}
 	if want := sameShape(t, pmdoc.DisplayJSON(version.Markdown, pmdoc.DisplayVersion)); !bytes.Equal(sameShape(t, stored), want) {
 		t.Errorf("the stored version tree is\n\t%s\nwant the version mode's reading\n\t%s", stored, want)
-	}
-	if _, latest := storedTreeIn(t, database, pmdoc.DisplayLatest, version.Markdown); !latest {
-		t.Errorf("the version write stored no latest-mode tree of %q, which the document's own reads answer", version.Markdown)
 	}
 }
 

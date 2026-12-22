@@ -19,12 +19,17 @@ The header of `lib/source-scan.ts` lists each rule.
 
 ## What it needs
 
-The scan builds its parser, `shfmt`, with `go install mvdan.cc/sh/v3/cmd/shfmt@v3.14.1`, once per build directory, and builds it again where that directory has changed or the binary is gone.
-A test file names its own `temporaryDirectory` to the scan in a `beforeAll` (`buildShfmtIn`), and its `afterAll` removes it, since `bun test` runs no `exit` handler; any other caller gets a directory of the scan's own, which the process's exit removes, or the scan removes at once when the build fails.
-So `bun run test:e2e-lib` (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`), where `lib/source-scan.test.ts` and `lib/start-settings.test.ts` use the scan, needs `go` on `PATH` (`SOURCE_SCAN_GO` names another binary) and the Go module proxy, or a module cache that already holds that version.
-Go checks the module against its checksum database, and the build runs with `GOTOOLCHAIN=local`.
-Where it cannot build `shfmt`, the scan throws, naming the `go install` command and why it failed, and every row that scans fails by that name.
-In the Bazel layout, `//scripts/e2e/lib:bun_test` runs outside the sandbox with the host's Go, and holds the shell libraries of other packages that the e2e scripts source: `packages/envoy/scripts/lib/exec-env.sh`, which `lib/rig.sh` sources at its first start with settings, and `packages/pi-envoy/scripts/role-takeover/clients.sh`.
+`//scripts/e2e/lib:bun_test` supplies `shfmt` as a Bazel tool in `LEGION_TEST_SHFMT`.
+The scan uses that executable without fetching from the network.
+An invalid path fails the scan.
+
+Without `LEGION_TEST_SHFMT`, the scan fetches `shfmt` through `.github/scripts/fetch-ci-tool.sh`.
+The `shfmt` row of `.github/ci-tools.yaml` (`shfmt-aarch64` on arm64) pins the release and its SHA-256 digest.
+The fetch needs `curl`, `python3`, and the GitHub release or its registry mirror.
+A failed fetch fails the scan.
+
+The scan reuses the binary in the same directory until it is removed.
+A test file can supply its own temporary directory with `fetchShfmtIn`; otherwise the scan makes one and removes it at exit or when a fetch fails.
 
 ## The start scan
 
@@ -34,7 +39,7 @@ Its rows are of three kinds.
 - The first group drives `lib/rig.sh`'s `start_with_settings`, and `start_held` with `--setting`, with a sentinel password.
   It reads, for each, every argument vector of the chain (a `python3` and an `env` first on `PATH` record theirs and exec the real programs), the live `/proc/<pid>/cmdline` of the service and of what it started, and the service's own `/proc/<pid>/environ`.
   The service must hold the password in its environment, and no other of the driver's, and no argument vector may hold it.
-  The service writes its pid last, from the program it then waits in, and execs nothing after it: a pid written before an exec could be read while that exec's environment still reads empty (`untilExecDone`, [`lib/own-group.ts`](./own-group.md#libown-groupts)).
+  The service writes its pid last, from the program it then waits in, and execs nothing after it: a pid written before an exec could be read while that exec's environment still reads empty.
   The same two starts written with `env -i NAME=value` in their arguments (after `start_process`, or after the `--` of `start_held`) are the controls, which must leak the sentinel, so a clean reading is known to mean something.
   The rows run on Linux with `bash`, `python3`, `env`, `sleep` and `mkfifo`, and a host without them fails each by name under `GITHUB_ACTIONS` and skips outside it.
 
@@ -54,6 +59,9 @@ A secret-named literal `NAME=` followed by an expansion is a finding, including 
 A setting whose value is written wholly as literal text is not a finding, whether that value is empty or not: the repository holds it already.
 A write of an empty `NAME=` still carries the name, since a later join can give it its value.
 A variable, array or function argument carries the findings and unread words of every write the reader sees, and each argument that expands it reports the carrier (`NAME (through $x)`) or the unread word.
+A function's argument is read by its position: `$N` carries what each call gives at position N, and `${@:K}` what each call gives at K and past it.
+A call's word at or past one that may make no word or more than one stands at no known position, so it is read at every position.
+`$@`, `$*` and the last argument `${!#}` carry every argument, and so does every argument of a function that moves its arguments with `shift` or `set`.
 One word reader serves both writes and process arguments.
 The writes include assignments, declarations (`typeset` included), `for` variables, `${x:=word}`, `${x=word}`, `read`, `mapfile`, `readarray`, `printf -v`, `set --`, namerefs and function arguments.
 The reader parses builtin option clusters to find the variables that `read`, `mapfile` and `readarray` fill.
@@ -77,7 +85,7 @@ A word of a settings channel goes to the service's environment alone, so the rea
 | `exec_with_env K=V… -- COMMAND…` | each word before `--` is exported | `packages/envoy/scripts/lib/exec-env.sh:50-56`, the export at `:111` |
 | `start_held` and `start_kept NAME … --setting K=V… -- COMMAND…` | the word after each `--setting` before `--` is exported | `lib/rig.sh:222-225`, `:291-293`, `_held_exec` at `:238-247`, `:267` |
 | `setting_flags K=V…` | each word becomes a `--setting` value of the array `setting_flags` | `lib/rig.sh:190-194` |
-| `isolated_exec KEEP K=V… -- COMMAND…` | each word before `--` is exported | `envoy-session-delivery.sh:607-617`, the export at `:614` |
+| `isolated_exec KEEP K=V… -- COMMAND…` | each word before `--` is exported | `envoy-session-delivery.sh:888-898`, the export at `:895` |
 | `isolated K=V… -- COMMAND…` | each word before `--` is exported | `nats-callout-sessions.sh:559-568`, the export at `:563` |
 
 A command is a settings channel only when the scan finds exactly one definition of its name, in the file the table cites.
@@ -100,6 +108,7 @@ It refuses expansion-built setting names, including names built in a write, and 
 It refuses `eval`, prompt expansion (`@P`), escape decoding (`@E`), replacements that write an `=` or can join one to a secret-named name, and words with more than 64 texts.
 A secret-named name followed by an expansion that can supply its `=` is refused, including a name a variable holds and an array's `[*]` join with IFS.
 An indirect expansion it cannot name, `$_` and `BASH_REMATCH` are unread, in writes as well as arguments.
+An indirect expansion of a function's own argument, `${!N}`, is the variable that argument names where every call of the function gives it as a variable's name in literal text, no earlier word of the call may make no word or more than one, the function moves no argument, and its name is no other word of a scanned file, where a command the reader cannot place could run it: `psql_env LEGION_TEST_PG_DSN …` reads `${!1}` as `$LEGION_TEST_PG_DSN`.
 A tainted write or declaration with an unread target, an unread nameref target, or unread builtin options is refused.
 A declaration option that may be `-n` makes the declared nameref's target unread.
 A simple-command `coproc` is refused because shfmt can represent its argument settings as prefix assignments.
@@ -110,7 +119,8 @@ Behind a runner word the reader cannot place, such as an option it cannot read o
 
 A row matches every real-tree refusal to its named exception by file, unread word and reason, not line.
 The reason either explains why no secret-named setting reaches process arguments or identifies a value outside this `NAME=` rule.
-In particular, `psql_env` gives psql a DSN that may carry a password; that argument is not a `NAME=value` setting, and this check does not make that leak safe.
+A DSN in a process's arguments is not a `NAME=value` setting, so this check does not find one that holds a password.
+`psql_env` gives psql its DSN without the password, which goes in `PGPASSWORD` for that command alone (`packages/envoy/scripts/lib/pg-url.sh`).
 A new refusal or an exception no longer refused fails the row.
 Another row compares each complete finding, its carrier included, with the [no-credential list](#secret-named-settings-whose-value-is-no-credential); a new carrier at a listed line fails it too.
 The source scan reads scripts in name order.
@@ -152,11 +162,10 @@ The row that asks for no finding matches this table by file and finding, not by 
 | Site | Name | Why the value is no credential |
 | --- | --- | --- |
 | `scripts/e2e/claude-backend-tmux.sh:500` | `GH_TOKEN (through $run_gh)` | The word is wrapper-script text (`GH_TOKEN="$<var>" exec gh "$@"`), not a token: `run_gh` (`:497`) holds that text, which `single_quoted` quotes for `:499`'s bare `printf`. |
-| `scripts/e2e/pack-memory-probe.sh:530` | `JJ_RANDOMNESS_SEED (through $label)` | The reader combines a function's positional arguments, so `label` carries the seed too; callers give `measure` fixed test randomness seeds, not credentials. |
-| `scripts/e2e/pack-memory-probe.sh:530` | `JJ_RANDOMNESS_SEED (through $@)` | `measure` gives its arguments to `python3 "$peak"`; its callers supply fixed test randomness seeds. |
-| `scripts/e2e/pack-memory-probe.sh:1498` | `JJ_RANDOMNESS_SEED` | `$seed` is `shim_rows`'s fifth argument (`:1493`), which its two callers give as `104` (`:1530`) and `203` (`:1635`). |
-| `scripts/e2e/pack-memory-probe.sh:1501` | `JJ_RANDOMNESS_SEED` | `$((seed + 1))`, one past the fixed seed of `:1498`. |
-| `scripts/e2e/pack-memory-probe.sh:1731` | `JJ_RANDOMNESS_SEED` | `$((300 + n))`, where `n` counts the provision steps from `0` (`:1700`, `:1722`). |
+| `scripts/e2e/pack-memory-probe.sh:476` | `JJ_RANDOMNESS_SEED (through $label)` | `measure` shifts its arguments, so the reader reads them together and `label` carries the seed too; callers give `measure` fixed test randomness seeds, not credentials. |
+| `scripts/e2e/pack-memory-probe.sh:476` | `JJ_RANDOMNESS_SEED (through $@)` | `measure` gives its arguments to `python3 "$peak"`; its callers supply fixed test randomness seeds. |
+| `scripts/e2e/pack-memory-probe.sh:1512` | `JJ_RANDOMNESS_SEED` | `$((300 + n))`, where `n` counts the provision steps from `0` (`:1481`, `:1503`). |
+| `scripts/e2e/lib/pane-user-box.sh:276` | `LEGION_E2E_PG_DSN` | The value is `postgres://<daemon user>@127.0.0.1:5432/<daemon user>`, the loopback address of the cluster that `pane_user_box_provision` makes in its throwaway container, with a user and a database and no password; the daemon's password is only in that user's `~/.pgpass` (`:234`), and `pane_user_box_become_the_daemon_user` passes the URL through `sudo … env`, whose arguments carry a name across sudo's environment reset. |
 
 ## The line reader
 

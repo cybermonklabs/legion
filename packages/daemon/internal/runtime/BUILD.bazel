@@ -6,6 +6,7 @@ go_library(
         "backend.go",
         "conn.go",
         "drift.go",
+        "gateway_class.go",
         "leakcheck.go",
         "locator.go",
         "outcome.go",
@@ -25,8 +26,11 @@ go_library(
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/ompdirs",
+        "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/shimwire",
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/pgdsn",
     ],
 )
 
@@ -42,6 +46,7 @@ go_test(
         "paneenv_test.go",
         "podlacks_test.go",
         "runtime_test.go",
+        "secretfiles_paneuser_test.go",
         "secretfiles_test.go",
         "secretname_test.go",
         "spawnspec_test.go",
@@ -49,12 +54,15 @@ go_test(
         "systemprompt_test.go",
         "variant_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":runtime"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/podsafety",
     ],
 )

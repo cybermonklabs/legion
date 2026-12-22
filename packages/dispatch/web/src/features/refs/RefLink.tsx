@@ -12,6 +12,8 @@ import { createContext, type ReactNode, useContext, useLayoutEffect, useState } 
 import { dispatchOrigins, hereHref } from "../../api/origins";
 import { StatusGlyph } from "../../components/StatusGlyph";
 import { borderDefault } from "../../theme/shell-classes";
+import { isDocumentBlock } from "./block-reference";
+import type { TextExtent } from "./code-ranges";
 import { issueReferenceName } from "./issue-reference-name";
 import { isPartyRoute } from "./party-references";
 import { useReferenceHref, useReferenceLabel, useReferenceTarget } from "./reference-target";
@@ -129,7 +131,10 @@ export interface ReferenceLinking {
  * version the server does not serve) is dropped, leaving the title alone, so a stale or
  * hand-written reference never shows a broken-image glyph. When its element (`anchor`) is a
  * link, its href follows `useReferenceHref`, which a pinned block of a spec resolves only once
- * its issue's summary is read. */
+ * its issue's summary is read. Where its drawn words end in "…" - a title cut to fit, as a long
+ * question's is - and the text right after it starts with a full stop, the sentence draws one
+ * stop, the "…": the "." is taken out of that text while the words end so, and put back once
+ * they no longer do. */
 export function RefLink({
   address,
   anchor,
@@ -157,10 +162,14 @@ export function RefLink({
 }): ReactNode {
   const target = useReferenceTarget(route, { text: false });
   const { known, missing, picture, status, title } = target;
-  // A link whose words its author wrote keeps them, so it reads no label and makes none of the
-  // reads a citation names a post by; every other reads by the naming rule (`useReferenceLabel`),
-  // a post as its citation only where its words are its address.
-  const label = useReferenceLabel(reads === "words" ? undefined : route, target, address);
+  // Worded links keep their author's words and make no citation reads. A block of a deleted
+  // document also shows the deletion beside those words.
+  const documentBlock = isDocumentBlock(route);
+  const label = useReferenceLabel(
+    reads === "words" && !documentBlock ? undefined : route,
+    target,
+    address
+  );
   // A reference opening no page of this dashboard - a person, whom nothing shows (R5), and any
   // path the gate refuses - gets no href: its element stays no link.
   const href = useReferenceHref(route);
@@ -175,9 +184,6 @@ export function RefLink({
     }
     return unlinkMissingReference(anchor);
   }, [anchor, missing]);
-  // The address that failed, not a flag: a plain reference names the latest version, so a version
-  // uploaded since gets its own load instead of inheriting the last one's failure.
-  const [failedPicture, setFailedPicture] = useState<string>();
   // Until the target answers, for an issue the reader cannot read, for a target that does not
   // exist and for a link whose words its author wrote, the words the author wrote stand. An
   // issue is the issue's own address or a tab of its page (`issueOfRoute`); a link to it whose
@@ -198,11 +204,32 @@ export function RefLink({
           label: reads === "words" ? undefined : issueReferenceName(issueKey, status, title),
           status,
         };
+  const drawnText =
+    reads === "words" || missing
+      ? text
+      : reads === "mention"
+        ? mentionDrawn({ known, title: label.text }, shortForm(route))
+        : issueKey !== undefined
+          ? (issue?.key ?? text)
+          : (label.text ?? text);
+  const endsInEllipsis = (drawnText ?? text).endsWith("…");
+  useLayoutEffect(() => {
+    const after = anchor?.nextSibling;
+    // One full stop, not the "..." of an ellipsis the author typed after the link.
+    if (!endsInEllipsis || !(after instanceof Text) || !/^\.(?!\.)/u.test(after.data)) {
+      return;
+    }
+    after.deleteData(0, 1);
+    return () => after.insertData(0, ".");
+  }, [anchor, endsInEllipsis]);
+  // The address that failed, not a flag: a plain reference names the latest version, so a version
+  // uploaded since gets its own load instead of inheriting the last one's failure.
+  const [failedPicture, setFailedPicture] = useState<string>();
   const named =
     reads === "words" || missing
       ? undefined
       : reads === "mention"
-        ? mentionDrawn({ known, title: label.text }, shortForm(route))
+        ? drawnText
         : issueKey !== undefined
           ? issue?.key
           : label.text === undefined
@@ -229,6 +256,16 @@ export function RefLink({
           />{" "}
         </>
       )}
+      {reads === "words" &&
+      documentBlock &&
+      !missing &&
+      label.deleted &&
+      label.text !== undefined ? (
+        <>
+          {drawnName(label.text, true)}
+          {" · "}
+        </>
+      ) : null}
       <IssueMarked issue={issue}>
         {wordsKept ? null : named === undefined ? (
           markedWords(text, marked)
@@ -569,8 +606,16 @@ function linkRunReferences(
  * A reference a search mark falls in is linked first (`linkMarkedReferences`), since a reference
  * a search split is no longer one text node for this pass to read; its link holds the server's
  * marks where the server put them.
+ *
+ * Parsed text nodes are pieces of their document. A literal paint holds the source in
+ * one text node instead, so its caller supplies that source's extent: a whole source's leading
+ * U+FEFF is a byte order mark, not a character against which a bare key cannot start.
  */
-export function linkifyDispatchRefs(root: HTMLElement, linking: ReferenceLinking): void {
+export function linkifyDispatchRefs(
+  root: HTMLElement,
+  linking: ReferenceLinking,
+  extent: TextExtent = {}
+): void {
   const { cited, facts } = linking;
   if (cited.size === 0) {
     return;
@@ -585,7 +630,7 @@ export function linkifyDispatchRefs(root: HTMLElement, linking: ReferenceLinking
   }
   for (const textNode of candidates) {
     const value = textNode.data;
-    const found = readTextReferences(value, facts).references.filter((reference) =>
+    const found = readTextReferences(value, facts, extent).references.filter((reference) =>
       linksReference(reference, cited)
     );
     if (found.length === 0) {

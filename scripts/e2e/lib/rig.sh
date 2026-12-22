@@ -34,36 +34,38 @@
 # launches run with HOME relocated to the run's own isolated home (make_omp_home,
 # lib/omp-home.sh), which hides mise's global config from the dotfiles jj shim: it searches PATH
 # for mise's own shim first and, under a HOME mise has no pin for, gets handed the call straight
-# back — jj is unusable inside a pane until this is worked around. A caller prepends this
-# directory to the daemon's own PATH before launching it, so the daemon and every pane it spawns
-# use it: `PATH="$(real_bin_path "$work/realbin" gh jj tmux):$PATH"`. PATH reaches every pane
-# (paneEnvAllowList, packages/daemon/internal/runtime/tmux/environment.go). gh still needs this
+# back — jj is unusable inside a pane until this is worked around. A caller puts this directory on
+# the daemon's own PATH behind the daemon's launcher directory, which must lead it (legion_path),
+# so the daemon and every pane it spawns use it:
+# `PATH="$(legion_path "$state_dir" "$(real_bin_path "$work/realbin" gh jj tmux):$PATH")"`. PATH reaches
+# every pane, which inherits the daemon's own environment less the names Legion owns
+# (PaneEnvironment, packages/daemon/internal/runtime/tmux/environment.go). gh still needs this
 # directory too: resolveTools runs in the daemon's own process, under the same relocated HOME, and
 # the dotfiles gh shim hits mise's own shim-recursion guard there the same way jj's shim loops —
 # without this, the daemon itself has no real gh to resolve at all. A pane's own gh is the daemon's
-# wrapper (legion gh, LEGION_GH_PATH), which resolves "the real gh" by walking its own PATH the
-# same way (resolveTools, packages/daemon/internal/daemon/tools.go) — so this directory's gh is
-# what LEGION_GH_PATH ends up naming, one step removed from a pane's own PATH lookup, not instead
-# of it. jj has no such wrapper and keeps resolving through this directory directly. tmux needs it
-# for the daemon itself: the tmux runtime looks tmux up on the pane PATH at boot and runs it with
-# the pane environment's allow-list alone, which moves the XDG directories under the state
-# directory. Run from a directory under the operator's real HOME, a dotfiles or mise shim's tmux
-# then finds that HOME's mise config as a parent directory's config with no trust record and exits
-# with status 1. The daemon's boot reads that as a failed scrub of its private server's environment,
-# so boot refuses.
+# wrapper (legion gh, LEGION_GH_PATH), which resolves "the real gh" by walking its own PATH past
+# the launcher directory (resolveTools, packages/daemon/internal/daemon/tools.go) — so this
+# directory's gh is what LEGION_GH_PATH ends up naming, one step removed from a pane's own PATH
+# lookup, not instead of it. jj has no such wrapper and keeps resolving through this directory
+# directly. tmux needs it for the daemon itself: the daemon runs the tmux LEGION_TMUX_PATH names,
+# else the first tmux on its own PATH past the launcher directory, and it runs it with the pane
+# environment, which carries the run's own relocated HOME. Run from a directory under the
+# operator's real HOME, a dotfiles or mise shim's tmux then finds that HOME's mise config as a
+# parent directory's config with no trust record and exits with status 1. The daemon's boot reads
+# that as a failed scrub of its private server's environment, so boot refuses.
 # Where mise pins no NAME, as on a host whose mise pins none of these tools, such as a Legion issue
 # pod, DEST/NAME links to the first NAME on PATH that is the program itself (first_native,
 # lib/process-tree.sh). Such a host's real binaries are on PATH behind wrapper scripts of the same
-# name (a pod's /opt/legion/bin/gh and jj), and a script first on the daemon's PATH is what this
-# directory keeps from it: boot refuses a gh that is a script (RefuseScriptGH,
-# packages/daemon/internal/daemon/tools.go). mise pins no NAME where `mise which NAME` fails saying
-# "NAME is not a mise bin" and `mise ls --current --missing` names no pin mise has not installed:
-# mise (2026.8.12) says the same words for a pin it has not installed, which may be NAME's. Every
-# other failure of `mise which NAME`, as under a config mise does not trust or cannot read, stops
-# the run naming NAME and mise's own words, and so does a pin not installed, with no link made: a
-# host whose mise pins NAME never takes another NAME. mise's stderr goes to $work/real-bin-path.err,
-# never into a link, whose target is what mise prints on stdout. It fails, naming both reasons,
-# where mise pins no NAME and no NAME on PATH is the program itself.
+# name (a pod's /opt/legion/bin/gh and jj), and a script first on the daemon's PATH past its
+# launcher directory is what this directory keeps from it: boot refuses a gh that is a script
+# (RefuseScriptGH, packages/daemon/internal/daemon/tools.go). mise pins no NAME where `mise which
+# NAME` fails saying "NAME is not a mise bin" and `mise ls --current --missing` names no pin mise
+# has not installed: mise (2026.8.12) says the same words for a pin it has not installed, which may
+# be NAME's. Every other failure of `mise which NAME`, as under a config mise does not trust or
+# cannot read, stops the run naming NAME and mise's own words, and so does a pin not installed,
+# with no link made: a host whose mise pins NAME never takes another NAME. mise's stderr goes to
+# $work/real-bin-path.err, never into a link, whose target is what mise prints on stdout. It fails,
+# naming both reasons, where mise pins no NAME and no NAME on PATH is the program itself.
 real_bin_path() {
   local dest=$1 name target said missing
   shift
@@ -84,6 +86,21 @@ real_bin_path() {
     ln -sfn "$target" "$dest/$name"
   done
   printf '%s\n' "$dest"
+}
+
+# legion_path STATE_DIR [PATH] prints the PATH a daemon whose `state_dir` is STATE_DIR starts
+# under: the launcher directory under it, `<state_dir>/bin`, and then PATH, the caller's own $PATH
+# where it names none. A tmux daemon's boot refuses a PATH that does not lead with that directory,
+# and so does `legion config check` (tmux.CheckLauncherFirst,
+# packages/daemon/internal/runtime/tmux/launcherpath.go): every pane's gh, git and jj are the
+# wrappers the daemon writes there, and an agent finds them on PATH. The directory need not exist
+# yet — the first boot of a deployment writes it — so this makes nothing.
+#
+# A `runtime.tmux.pane_env` PATH is held to the same rule, so a proof that writes one writes it
+# from here too. Every other entry is kept as it is, this run's real binaries among them
+# (real_bin_path), which stay ahead of the machine's own.
+legion_path() {
+  printf '%s\n' "$1/bin:${2-$PATH}"
 }
 
 # until_true SECONDS DESCRIPTION COMMAND... — all synchronization has a bounded named wait. It
@@ -277,11 +294,20 @@ _held_exec() {
 # port to another process. Between two servers the port still listens and nothing answers: the
 # kernel queues a connection until the next server accepts it, so every poll of a kept port carries
 # a timeout (curl --max-time) and takes the timeout for down.
+#
+# The keeper's unix socket lives in a short directory of its own under /tmp, as rig_keeper_socket
+# records by keeper name, not in $work: a unix socket path holds at most 107 bytes, and a long
+# TMPDIR puts $work past it (a gVisor pod's TMPDIR is 54 bytes, so $work/<name>.sock was refused
+# with "AF_UNIX path too long"). The keeper removes that directory as it stops (held-port.py
+# --remove-socket-dir), so the caller's cleanup, which stops it, cleans it up as well.
+declare -gA rig_keeper_socket=()
 keep_port() {
-  local _name=$1 _port_var=$2
-  rm -f "$work/$_name.port" "$work/$_name.sock"
+  local _name=$1 _port_var=$2 _dir
+  _dir=$(mktemp -d /tmp/rig-keep.XXXXXX) || fail "keep_port: no directory under /tmp for $_name's socket"
+  rig_keeper_socket[$_name]=$_dir/socket
+  rm -f "$work/$_name.port"
   start_process "$_name" python3 "$root/scripts/e2e/lib/held-port.py" keep --port-file "$work/$_name.port" \
-    --socket "$work/$_name.sock"
+    --socket "$_dir/socket" --remove-socket-dir
   await_port_file "$_name" "$work/$_name.port" "$_port_var"
 }
 
@@ -289,7 +315,8 @@ keep_port() {
 # the service NAME, as start_held does and with the same settings, on a copy of the socket the
 # keeper KEEPER (keep_port) holds.
 start_kept() {
-  _held_exec start_kept "$1" "$3" --from "$work/$2.sock" "${@:4}"
+  [ -n "${rig_keeper_socket[$2]:-}" ] || fail "start_kept $1: no keeper named $2 (keep_port $2 first)"
+  _held_exec start_kept "$1" "$3" --from "${rig_keeper_socket[$2]}" "${@:4}"
 }
 
 # lib/report-port.sh holds report_port, which reads the port a process that bound port 0 itself
@@ -314,22 +341,22 @@ port_answers() {
   (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
 }
 
-# listening_holders PORT prints, one per line in order, the pid of every process holding the one
-# socket that listens on 127.0.0.1:PORT, where every service of a rig listens (held-port.py's
-# default host, port_answers' address): its inode from the LISTEN row (state 0A) of /proc/net/tcp
-# whose local address is 127.0.0.1:PORT, and each process of `${proc_root:-/proc}` with a
-# descriptor naming socket:[<inode>] (the host's /proc, unless a test points proc_root at a proc
-# root of its own, scripts/e2e/lib/proc-root.ts). A socket on the same port of another address is
-# none of it: the kernel's bind of port 0 on 127.0.0.1 hands out a port another process already
-# listens on at another loopback address, as a Go test of this box does on a random 127.x.y.z, and
-# a count of every row with that port read two sockets and failed. The table writes an address as
-# the hexadecimal of its 32 bits in the host's byte order: 127.0.0.1 is 0100007F on a little-endian
-# host and 7F000001 on a big-endian one, and the other spelling is 1.0.0.127 there, an address a
-# socket can hold too (IP_FREEBIND), so each call reads the order (od of the bytes 01 00 as one
-# 16-bit word) and takes the one spelling. It fails with 1 when no socket listens on
-# 127.0.0.1:PORT, or more than one does, and with 2, saying why, when /proc/net/tcp cannot be read,
-# so an unread table is never read as a port nothing listens on, when od does not tell the byte
-# order, and when the proc root lists no process at all.
+# listening_holders PORT [HOST] prints, one per line in order, the pid of every process holding the
+# one socket that listens on HOST:PORT. HOST defaults to 127.0.0.1 (held-port.py's default host,
+# port_answers' address) and must be dotted 127.a.b.c with decimal octets in 0..255. It reads the
+# inode from the LISTEN row (state 0A) of /proc/net/tcp whose local address is HOST:PORT, and each
+# process of `${proc_root:-/proc}` with a descriptor naming socket:[<inode>] (the host's /proc,
+# unless a test points proc_root at a proc root of its own, scripts/e2e/lib/proc-root.ts).
+# A socket on the same port of another address is none of it: the kernel's bind of port 0 on
+# 127.0.0.1 hands out a port another process already listens on at another loopback address, as a
+# Go test of this box does on a random 127.x.y.z, and a count of every row with that port read two
+# sockets and failed. The table writes an address as the hexadecimal of its 32 bits in the host's
+# byte order: 127.0.0.1 is 0100007F on a little-endian host and 7F000001 on a big-endian one, and
+# the other spelling is 1.0.0.127 there, an address a socket can hold too (IP_FREEBIND), so each
+# call reads the order (od of the bytes 01 00 as one 16-bit word) and takes the one spelling.
+# It fails with 1 when no socket listens on HOST:PORT, or more than one does, and with 2, saying
+# why, when HOST is invalid, /proc/net/tcp cannot be read (never read as a port nothing listens
+# on), od does not tell the byte order, or the proc root lists no process at all.
 # The shell's glob hands the <pid>/fd entries to find on stdin (-files0-from -), never as its
 # arguments: as arguments, past ARG_MAX (about 80,000 processes), find could not start, and the
 # `|| true` this had turned that E2BIG into no holder at all. An fd directory this user may not read
@@ -337,28 +364,35 @@ port_answers() {
 # complaint of the walk's (proc_walk_complaint) prints and fails with 2.
 listening_holders() {
   local proc=${proc_root:-/proc} inodes err status=0 complaint holder order loopback listing
+  local host=${2-127.0.0.1} o1 o2 o3 o4
   local -a holders=() entries=()
+  IFS=. read -r o1 o2 o3 o4 <<<"$host"
+  if [[ ! "$host" =~ ^127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] ||
+    ((10#$o2 > 255 || 10#$o3 > 255 || 10#$o4 > 255)); then
+    echo "listening_holders: '$host' is not a loopback IPv4 address with decimal octets in 0..255" >&2
+    return 2
+  fi
   [ -r /proc/net/tcp ] || {
-    echo "listening_holders: /proc/net/tcp cannot be read, so the socket listening on 127.0.0.1:$1 was not looked for" >&2
+    echo "listening_holders: /proc/net/tcp cannot be read, so the socket listening on $host:$1 was not looked for" >&2
     return 2
   }
   order=$(printf '\1\0' | od -An -tx2)
   case "$order" in
-    *0001*) loopback=0100007F ;;
-    *0100*) loopback=7F000001 ;;
+    *0001*) loopback=$(printf '%02X%02X%02X%02X' "$((10#$o4))" "$((10#$o3))" "$((10#$o2))" "$((10#$o1))") ;;
+    *0100*) loopback=$(printf '%02X%02X%02X%02X' "$((10#$o1))" "$((10#$o2))" "$((10#$o3))" "$((10#$o4))") ;;
     *)
-      echo "listening_holders: od read the bytes 01 00 as '$order', not this host's byte order, so the socket listening on 127.0.0.1:$1 was not looked for" >&2
+      echo "listening_holders: od read the bytes 01 00 as '$order', not this host's byte order, so the socket listening on $host:$1 was not looked for" >&2
       return 2
       ;;
   esac
   inodes=$(awk -v address="$loopback:$(printf '%04X' "$1")" \
     '$4 == "0A" && $2 == address { print $10 }' /proc/net/tcp) || {
-    echo "listening_holders: awk could not read /proc/net/tcp, so the socket listening on 127.0.0.1:$1 was not looked for" >&2
+    echo "listening_holders: awk could not read /proc/net/tcp, so the socket listening on $host:$1 was not looked for" >&2
     return 2
   }
   case "$inodes" in
     '' | *[!0-9]*)
-      echo "listening_holders: $(wc -w <<<"$inodes") sockets listen on 127.0.0.1:$1, not one" >&2
+      echo "listening_holders: $(wc -w <<<"$inodes") sockets listen on $host:$1, not one" >&2
       return 1
       ;;
   esac
@@ -451,6 +485,19 @@ start_process() {
   printf -v "${name}_pid" '%s' "$!"
   set +m
   record_start "$!" || started_at[$!]=gone
+}
+
+# provision_fixture_buckets BIN URL [LOG] runs BIN, a build of envoy's fixturebuckets command, on
+# the run's own NATS server at URL, which then holds every bucket a listener copies: no listener
+# creates one, so a run provisions its server after it starts and before any listener
+# does. Its output goes to LOG, or its standard output nowhere without one, and a failure fails the
+# run naming URL, and LOG when there is one.
+provision_fixture_buckets() {
+  if [ -n "${3:-}" ]; then
+    "$1" -url "$2" >"$3" 2>&1 || fail "fixturebuckets could not provision $2 with the buckets a listener copies; see $3"
+  else
+    "$1" -url "$2" >/dev/null || fail "fixturebuckets could not provision $2 with the buckets a listener copies"
+  fi
 }
 
 # shellcheck source-path=SCRIPTDIR source-path=SCRIPTDIR/lib source=process-tree.sh

@@ -22,11 +22,11 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -153,20 +153,13 @@ func (s *server) legionProject(w http.ResponseWriter, r *http.Request) (string, 
 }
 
 // legionStateURL is the daemon base URL a setting may hold, trimmed, or the refusal that names
-// what is wrong with it. The rule is the one Dispatch holds DISPATCH_AGENT_SECRETS_URL to: an
-// absolute http(s) URL with a host and no path, carrying no user, password, query or fragment,
-// since every call this server makes to the daemon is that base with a fixed path after it.
+// what is wrong with it: statetoken.StateURL's rule, the one each daemon URL Dispatch takes is held
+// to, so DISPATCH_LEGION_STATE_TOKEN_URLS binds a project's read-only bearer to a URL written as
+// the setting stores it.
 func legionStateURL(raw string) (string, string) {
-	trimmed := strings.TrimSuffix(strings.TrimSpace(raw), "/")
-	if trimmed == "" {
-		return "", "state_url is required"
+	stateURL, refusal := statetoken.StateURL(raw)
+	if refusal != "" {
+		return "", "state_url " + refusal
 	}
-	parsed, err := url.Parse(trimmed)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || parsed.Path != "" {
-		return "", "state_url must be an absolute http(s) URL with a host and no path"
-	}
-	if parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
-		return "", "state_url must carry no user, password, query or fragment"
-	}
-	return trimmed, ""
+	return stateURL, ""
 }

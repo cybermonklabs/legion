@@ -505,7 +505,7 @@ func TestArtifactRoutesResolveUUIDsAndIssueScopedSlugs(t *testing.T) {
 	} {
 		t.Run("invalid UUID "+route.name, func(t *testing.T) {
 			response := dispatchRequest(t, handler, route.method, "/api/v1/artifacts/"+upload.Artifact.Slug+route.suffix, route.body, "alice")
-			if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"ARTIFACT_NOT_FOUND"`) {
+			if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"`+notFoundCodeOf(route.suffix)+`"`) {
 				t.Fatalf("invalid UUID %s: status=%d body=%s", route.name, response.Code, response.Body.String())
 			}
 		})
@@ -759,8 +759,8 @@ func TestDocumentRoutesRejectAmbiguousFilenameWithSlugChoices(t *testing.T) {
 // An upload whose name is an existing artifact's slug on the same owner is that artifact's next
 // version, for an issue's, a project's and an agent's conversation's uploads alike. Minting a
 // second artifact there (`plan-md-2`, named `plan-md`) would leave `plan-md` naming two documents,
-// one by its slug and one by its name, and a removal takes only a document that holds nothing
-// (removeArtifact), so once either held writing the two would stand for good.
+// one by its slug and one by its name, and a document an upload made holds a version, which no
+// route removes (removeArtifact takes only an untouched document), so the two would stand for good.
 func TestAnUploadNamedAfterAnArtifactsSlugIsItsNextVersion(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
@@ -1033,11 +1033,22 @@ func TestArtifactIDRoutesValidateBeforeDatabaseUse(t *testing.T) {
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			response := dispatchRequest(t, mux, route.method, "/api/v1/artifacts/not-a-uuid"+route.suffix, route.body, "alice")
-			if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"ARTIFACT_NOT_FOUND"`) {
+			if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"`+notFoundCodeOf(route.suffix)+`"`) {
 				t.Fatalf("invalid UUID %s: status=%d body=%s", route.name, response.Code, response.Body.String())
 			}
 		})
 	}
+}
+
+// notFoundCodeOf is the code a route under /api/v1/artifacts/{id} answers an id that names no
+// document with: ARTIFACT_TEXT_NOT_FOUND from the text read, whose ARTIFACT_NOT_FOUND a page of
+// legion-envoy-v36.7.0 reads as an order to delete its saved typing (getArtifactText), and
+// ARTIFACT_NOT_FOUND from every other.
+func notFoundCodeOf(suffix string) string {
+	if suffix == "/text" {
+		return "ARTIFACT_TEXT_NOT_FOUND"
+	}
+	return "ARTIFACT_NOT_FOUND"
 }
 
 // sentUpload is what a test upload's sender reads back: its answer, and whether the server read
@@ -1086,7 +1097,7 @@ func sendNamedUpload(t *testing.T, handler http.Handler, path, key, name, conten
 // upload of four megabytes after this one, which spools in its turn and would be answered 500
 // rather than the replay it asserts. Go's own restore, which t.Setenv registers, comes too late
 // for that, since it runs when the test ends; the absent case goes through fixtureenv.Unset
-// rather than a bare os.Unsetenv, which docs/testing.md refuses.
+// rather than a bare os.Unsetenv, which docs/testing/unix-sockets-in-go-tests.md refuses.
 func unspooled(t *testing.T, send func()) {
 	t.Helper()
 	previous, had := os.LookupEnv("TMPDIR")
@@ -1125,9 +1136,9 @@ func issueArtifactCount(t *testing.T, database *store.Store, issueKey string) in
 // issue's 20 MB upload was written out in full only to be refused. The body is read off the
 // connection and discarded before the refusal (drainBeforeAnswer). Nothing is stored and no key is
 // claimed.
+//
+//nolint:paralleltest // it sets the environment variable TMPDIR of the whole process (t.Setenv in unspooled).
 func TestAnUploadToAClosedIssueIsRefusedBeforeItsBodyIsSpooled(t *testing.T) {
-	// Not parallel: it sets the environment variable TMPDIR of the whole process (t.Setenv in
-	// unspooled).
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
 	issue := createArtifactIssue(t, handler)
 	closeArtifactIssue(t, handler, issue.Key)
@@ -1279,9 +1290,9 @@ func (s *heldFileStore) Put(ctx context.Context, sha, mime string, body []byte) 
 // decides, under the issue's lock, whether the upload lands, and once it has answered the repeat is
 // given that answer. Here the first request reaches the issue after the close, so its answer, and
 // the repeat's, is its own 409 ISSUE_CLOSED.
+//
+//nolint:paralleltest // it sets the environment variable TMPDIR of the whole process (t.Setenv in unspooled).
 func TestARepeatOfAnUploadStillRunningWaitsForItsAnswerAfterTheIssueCloses(t *testing.T) {
-	// Not parallel: it sets the environment variable TMPDIR of the whole process (t.Setenv in
-	// unspooled).
 	held := &heldFileStore{Memory: filestest.NewMemory(), reached: make(chan struct{})}
 	handler, database, _ := newTestServer(t, testServerOptions{files: held})
 	release, releaseOnce := heldUntilReleased(t)
@@ -1328,9 +1339,9 @@ func TestARepeatOfAnUploadStillRunningWaitsForItsAnswerAfterTheIssueCloses(t *te
 // upload and is still running is KEY_IN_FLIGHT, unspooled; if it died before its answer was
 // kept, the layer replays the stored version once it has read the repeat's digest. Each case
 // lands an upload, closes the issue, and rewrites the key's row into the state it names.
+//
+//nolint:paralleltest // it sets the environment variable TMPDIR of the whole process (t.Setenv in unspooled).
 func TestAClosedIssueRefusesAnUploadOnlyWhereItsHandlerWouldRun(t *testing.T) {
-	// Not parallel: it sets the environment variable TMPDIR of the whole process (t.Setenv in
-	// unspooled).
 	for _, state := range []struct {
 		name      string
 		set       string

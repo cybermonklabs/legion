@@ -3,18 +3,23 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, devices, type Project, type ReporterDescription } from "@playwright/test";
 import { baseUrl } from "./api";
+import { heldFromHostNetwork } from "./chromium-network";
 import {
   askCardPicturesProject,
   askCardPicturesVariable,
   busSpecPattern,
-  clockFileOnCommandLine,
   clockProjectNames,
   clockSpecPattern,
   multiprocessSpecs,
+  nestingLayoutProjectName,
+  nestingLayoutSpecs,
   projectsOnCommandLine,
   stubProjectNames,
   stubSpecs,
   tagged,
+  timingFileWithoutProject,
+  verifiedGithubSpecs,
+  viewAckTimingSpecPattern,
 } from "./configurations";
 import { expectTimeout } from "./expect-timeout";
 import { binaryB, harnessProcessCount } from "./harness-processes";
@@ -26,7 +31,7 @@ import { stubSelection } from "./stub/selection";
 
 // Plain-HTTP origin and proxy specs run only in the plain-HTTP project because their first
 // assertion fails on loopback by design (e2e/README.md, "The Playwright configuration").
-const plainHttpSpecs = /plain-http-(origin|proxy)\.e2e\.ts/;
+const plainHttpSpecs = /plain-http-(origin|proxy)\.e2e\.ts$/;
 // Matches whole-word title tags so `iphone`, `webkit` and `firefox` run only rows tagged for them
 // without matching longer tokens (e2e/README.md, "The Playwright configuration").
 const phoneTagged = tagged("phone");
@@ -41,6 +46,8 @@ const webkitTagged = tagged("webkit");
 const firefoxTagged = tagged("firefox");
 // Isolates the OIDC multiprocess sign-in spec because it runs only under `DISPATCH_E2E_SIGNIN=oidc`
 // while other multiprocess specs use dev sign-in (e2e/README.md, "The Playwright configuration").
+// The GitHub account, snippet and shared-cache specs (`verifiedGithubSpecs`) run there too and in
+// no other project, since each needs a verified issuer and subject beside two processes.
 const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
 // The one spec that reads a pair of builds (e2e/two-builds.multiprocess.e2e.ts): it runs only in a
 // run that names a build B of its own, `DISPATCH_E2E_WEB_DIST_B` or `DISPATCH_E2E_BINARY_B` (whose
@@ -49,6 +56,14 @@ const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
 // `webDistOf` reads it, so an empty value names no B there either.
 const twoBuildsSpecs = /\/two-builds\.multiprocess\.e2e\.ts$/;
 const namesBuildB = binaryB !== undefined || Boolean(process.env.DISPATCH_E2E_WEB_DIST_B);
+// The two-process witness file (e2e/concurrent-witness.multiprocess.e2e.ts), whose rows outside
+// witness mode take about 48 s each: it runs only in a run that names it,
+// `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, or in witness mode, `DISPATCH_E2E_WITNESS=1`
+// (e2e/witness/rows.ts reads the same value), so the other two-process runs do not wait on it
+// (e2e/README.md, "The Playwright configuration").
+const twoProcessWitnessSpecs = /\/concurrent-witness\.multiprocess\.e2e\.ts$/;
+const namesTwoProcessWitness =
+  process.env.DISPATCH_E2E_TWO_PROCESS_WITNESS === "1" || process.env.DISPATCH_E2E_WITNESS === "1";
 if (harnessProcessCount === 2 && process.env.PLAYWRIGHT_BASE_URL) {
   throw new Error(
     "DISPATCH_E2E_PROCESSES=2 runs against two Dispatch servers of this run's own behind the " +
@@ -79,13 +94,22 @@ const stub = stubSelection({
   projects: stubProjectNames,
 });
 
-// Fails at load when a wall-clock spec is filtered with no project, printing the `--workers=1`
-// command because `-alone` projects are non-default (e2e/README.md, "The Playwright configuration").
-const clockFile = clockFileOnCommandLine(process.argv);
-if (clockFile !== undefined) {
+// Fails at load when a timing file lacks its project, printing the explicit one-worker command
+// for that non-default project, the one its kind names (e2e/README.md, "The Playwright
+// configuration").
+const timingFile = timingFileWithoutProject(process.argv);
+if (timingFile !== undefined) {
+  const { file, kind } = timingFile;
+  if (kind === "view-switch") {
+    throw new Error(
+      `bun run e2e -- --project=chromium-view-ack-timing ${file} --workers=1\n` +
+        "\nView-switch timings run only in chromium-view-ack-timing, a non-default project " +
+        "outside CI and bun run e2e:clock. Select it explicitly with --project=<name>."
+    );
+  }
   throw new Error(
-    `bun run e2e -- --project=chromium-alone ${clockFile} --workers=1\n` +
-      `\nThat is how ${clockFile} is run, and this command named no project. The wall-clock ` +
+    `bun run e2e -- --project=chromium-alone ${file} --workers=1\n` +
+      `\nThat is how ${file} is run, and this command named no project. The wall-clock ` +
       `projects - ${clockProjectNames.join(", ")} - are out of the default selection, because ` +
       "their rows are read from the wall clock and need the machine to themselves, so no run " +
       "that names no project holds a row of that file, whatever Playwright then does with the " +
@@ -118,13 +142,16 @@ const actionTimeout = 45_000;
 const multiprocessProjects = [
   {
     name: "chromium",
-    testMatch: harnessSignIn === "oidc" ? signInSpecs : multiprocessSpecs,
+    testMatch: harnessSignIn === "oidc" ? [signInSpecs, verifiedGithubSpecs] : multiprocessSpecs,
     testIgnore:
       harnessSignIn === "oidc"
         ? undefined
-        : namesBuildB
-          ? signInSpecs
-          : [signInSpecs, twoBuildsSpecs],
+        : [
+            signInSpecs,
+            verifiedGithubSpecs,
+            ...(namesBuildB ? [] : [twoBuildsSpecs]),
+            ...(namesTwoProcessWitness ? [] : [twoProcessWitnessSpecs]),
+          ],
     use: { ...devices["Desktop Chrome"] },
     retries: 0,
   },
@@ -152,17 +179,21 @@ const layoutRuleSpecs = /\/layout-rule\.stub\.e2e\.ts$/;
 // timing, bus or visual projects (e2e/README.md, "The Playwright configuration").
 const parallelProjects = [
   // Desktop Chromium runs every general spec and skips phone-only, WebKit-only, bus, clock,
-  // visual, multiprocess and stub rows (e2e/README.md, "The Playwright configuration").
+  // visual, multiprocess, stub and nesting-layout rows (e2e/README.md, "The Playwright
+  // configuration").
   {
     name: "chromium",
     testIgnore: [
       plainHttpSpecs,
       multiprocessSpecs,
+      verifiedGithubSpecs,
       clockSpecPattern,
+      viewAckTimingSpecPattern,
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
       stubSpecs,
+      nestingLayoutSpecs,
     ],
     grepInvert: [phoneOnlyTagged, webkitPhoneDeliveryRow],
     use: { ...devices["Desktop Chrome"] },
@@ -172,11 +203,14 @@ const parallelProjects = [
     testIgnore: [
       plainHttpSpecs,
       multiprocessSpecs,
+      verifiedGithubSpecs,
       clockSpecPattern,
+      viewAckTimingSpecPattern,
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
       stubSpecs,
+      nestingLayoutSpecs,
     ],
     grep: phoneRowTagged,
     use: { ...devices["iPhone 13"], browserName: "chromium" as const },
@@ -188,11 +222,14 @@ const parallelProjects = [
     testIgnore: [
       plainHttpSpecs,
       multiprocessSpecs,
+      verifiedGithubSpecs,
       clockSpecPattern,
+      viewAckTimingSpecPattern,
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
       stubSpecs,
+      nestingLayoutSpecs,
     ],
     grep: webkitTagged,
     use: { ...devices["Desktop Safari"] },
@@ -234,11 +271,14 @@ const parallelProjects = [
     testIgnore: [
       plainHttpSpecs,
       multiprocessSpecs,
+      verifiedGithubSpecs,
       clockSpecPattern,
+      viewAckTimingSpecPattern,
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
       stubSpecs,
+      nestingLayoutSpecs,
     ],
     grep: firefoxTagged,
     use: { ...devices["Desktop Firefox"] },
@@ -247,7 +287,7 @@ const parallelProjects = [
   // OR tag cannot widen the project (e2e/README.md, "The Playwright configuration").
   {
     name: "firefox-download-navigation",
-    testMatch: /shell\.e2e\.ts/,
+    testMatch: /shell\.e2e\.ts$/,
     grep: /a chunk that fails after a Download link was followed reloads the page/,
     use: { ...devices["Desktop Firefox"] },
   },
@@ -264,7 +304,7 @@ const parallelProjects = [
   // to test the renewed-lease fallback (e2e/README.md, "The Playwright configuration").
   {
     name: "chromium-plain-http-sign-out",
-    testMatch: /keyed-writes\.e2e\.ts/,
+    testMatch: /keyed-writes\.e2e\.ts$/,
     grep: /a sign-out/,
     use: {
       ...devices["Desktop Chrome"],
@@ -273,6 +313,16 @@ const parallelProjects = [
     },
   },
 ] satisfies Project[];
+
+// The complete nesting-layout specs in a project of their own, in the default selection so the
+// duplicate-row and no-browser listings still read them; the regular shards name their projects
+// and omit it (e2e/README.md, "The Playwright configuration").
+const nestingLayoutProject = {
+  name: nestingLayoutProjectName,
+  testMatch: nestingLayoutSpecs,
+  use: { ...devices["Desktop Chrome"] },
+  retries: 0,
+} satisfies Project;
 
 /** Wall-clock projects with `default: false`, `workers: 1` and `retries: 0` so timing rows run
  * alone without retrying past regressions (e2e/README.md, "The Playwright configuration"). */
@@ -288,7 +338,7 @@ const aloneProjects = [
   {
     name: "firefox-alone",
     default: false,
-    testMatch: /heavy-bodies\.e2e\.ts/,
+    testMatch: /heavy-bodies\.e2e\.ts$/,
     grepInvert: readersPlaceRows,
     use: { ...devices["Desktop Firefox"] },
     workers: 1,
@@ -297,8 +347,22 @@ const aloneProjects = [
   {
     name: "webkit-alone",
     default: false,
-    testMatch: /heavy-bodies\.e2e\.ts/,
+    testMatch: /heavy-bodies\.e2e\.ts$/,
     use: { ...devices["Desktop Safari"] },
+    workers: 1,
+    retries: 0,
+  },
+] satisfies Project[];
+
+/** Non-default view-switch timing project, outside CI and `bun run e2e:clock`, one row at a
+ * time with no retry (e2e/README.md, "The Playwright configuration"). */
+const viewAckTimingProjects = [
+  {
+    name: "chromium-view-ack-timing",
+    default: false,
+    testMatch: viewAckTimingSpecPattern,
+    // Trace snapshots serialize the DOM on the page's main thread around actions and expects.
+    use: { ...devices["Desktop Chrome"], trace: "off" },
     workers: 1,
     retries: 0,
   },
@@ -334,6 +398,10 @@ const visualProjects = [
     use: {
       ...devices["Desktop Chrome"],
       launchOptions: VISUAL_CAPTURE,
+      // UTC: the zone the pinned image's Chromium drew every baseline in, named so that the day
+      // the page heads its events with is the day `e2e/visual-seed.ts` keeps the corpus on
+      // (e2e/visual-day.ts). Every context a row makes takes it, as it takes the viewport.
+      timezoneId: "UTC",
       viewport: { height: 800, width: 1280 },
     },
     workers: 1,
@@ -348,6 +416,7 @@ const visualProjects = [
       ...devices["iPhone 13"],
       browserName: "chromium" as const,
       launchOptions: VISUAL_CAPTURE,
+      timezoneId: "UTC",
     },
     workers: 1,
     retries: 0,
@@ -421,8 +490,12 @@ const stubProjects = [
 ] satisfies Project[];
 
 export default defineConfig({
+  // Playwright fills CI metadata separately from Git capture; a reused shard report must not
+  // claim the commit or run that populated the cache.
+  captureGitInfo: { commit: false, diff: false },
+  metadata: process.env.DISPATCH_E2E_LEG_ROWS_DIR ? { ci: {} } : undefined,
   testDir: ".",
-  testMatch: /.*\.e2e\.ts/,
+  testMatch: /\.e2e\.ts$/,
   // Default ignore list for projects without their own `testIgnore` so stubbed specs run only in
   // the stub projects, whose own `testIgnore` leaves `stubSpecs` out (e2e/README.md, "The
   // Playwright configuration").
@@ -459,6 +532,26 @@ export default defineConfig({
           ] as const,
         ]
       : []),
+    // e2e/sealed-browser-run.sh sets PLAYWRIGHT_BLOB_OUTPUT_NAME (and _DIR) for an alone target, whose
+    // blob report the browser row reader reads (e2e/tools/dispatch-browser-target-rows.ts). A run with
+    // a --reporter of its own names `blob` there instead (e2e/README.md, reporter:).
+    ...(process.env.PLAYWRIGHT_BLOB_OUTPUT_NAME ? [["blob"] as const] : []),
+    // The daily flaky-test reading (tools/bazelci/results) reads each case of a browser target from
+    // the JUnit report Bazel names test.xml ($XML_OUTPUT_FILE, set only for a test action): a case
+    // is its file and its title with its project, and each failed try before its last is a
+    // flakyFailure, flakyError, rerunFailure or rerunError of it.
+    ...(process.env.XML_OUTPUT_FILE
+      ? [
+          [
+            "junit",
+            {
+              outputFile: process.env.XML_OUTPUT_FILE,
+              includeProjectInTestName: true,
+              includeRetries: true,
+            },
+          ] as const,
+        ]
+      : []),
   ] satisfies ReporterDescription[],
   timeout: testTimeout,
   expect: { timeout: expectTimeout },
@@ -467,9 +560,18 @@ export default defineConfig({
     actionTimeout,
     baseURL: baseUrl,
     headless: true,
-    // Retains the first failed attempt's trace so flaky CI rows keep failure evidence instead of
-    // a passing retry's trace (e2e/README.md, "The Playwright configuration").
-    trace: "retain-on-first-failure",
+    // Retains the first failed attempt's trace, without the screencast or DOM snapshots that every
+    // row would pay to record, so flaky CI rows keep failure evidence instead of a passing retry's
+    // trace (e2e/README.md, "The Playwright configuration").
+    trace: {
+      mode: "retain-on-first-failure",
+      screenshots: false,
+      snapshots: false,
+      sources: true,
+    },
+    // Keeps a picture of each page open when a failed row's context closes, the view of the page
+    // the trace leaves out (e2e/README.md, "The Playwright configuration").
+    screenshot: "only-on-failure",
   },
   // Declares setup and teardown hooks on every run so the hooks themselves decide when to start
   // or skip stacks (e2e/README.md, "The Playwright configuration").
@@ -492,17 +594,22 @@ export default defineConfig({
         },
   // Omits stub projects on deployed runs via `stub.declared` so projects and `webServer` stay
   // aligned and deployed runs test the target (e2e/README.md, "The Playwright configuration").
-  projects:
+  // Every Chromium project preloads e2e/chromium-netlink.c, so no change of the host's network
+  // fails a page's request (`heldFromHostNetwork`, e2e/chromium-network.ts).
+  projects: heldFromHostNetwork(
     harnessProcessCount === 2
       ? multiprocessProjects
       : [
           ...parallelProjects,
+          nestingLayoutProject,
           ...aloneProjects,
+          ...viewAckTimingProjects,
           ...busProjects,
           // Declares both visual projects on every run so `row-configurations.test.ts` checks
           // them for duplicate keys (e2e/README.md, "The Playwright configuration").
           ...visualProjects,
           ...picturesProjects,
           ...(stub.declared ? stubProjects : []),
-        ],
+        ]
+  ),
 });

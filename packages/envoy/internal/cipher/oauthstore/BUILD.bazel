@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "approve_grants.go",
         "client.go",
+        "delegation.go",
         "exchange.go",
         "minted.go",
         "result_grants.go",
@@ -34,20 +35,25 @@ go_test(
     name = "oauthstore_test",
     srcs = [
         "access_lifetime_test.go",
+        "delegation_test.go",
         "exchange_test.go",
         "export_test.go",
         "pod_session_test.go",
+        "refresh_sweep_test.go",
         "result_grants_test.go",
+        "session_actor_test.go",
         "store_test.go",
     ],
+    # After its tests pass, the database-skip count over this run's log.
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
     embed = [":oauthstore"],
-    # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = ["external"],  # keep
+    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/explaintest",
         "//packages/envoy/testpool",
         "@com_authelia_provider_oauth2//:oauth2",
         "@com_authelia_provider_oauth2//handler/rfc8693",

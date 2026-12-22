@@ -2,8 +2,10 @@
 # shellcheck disable=SC2016,SC2317 # Bun code uses literal template syntax; cleanup is trap-invoked
 # e2e-local.sh — Runs the local Envoy webhook, delivery, and renderer acceptance path.
 #
-# Builds and starts a NATS server of its own (internal/testnats/cmd/natsd) and the
-# listener, then leaves evidence in out/e2e/.
+# Starts a NATS server of its own (internal/testnats/cmd/natsd) and the listener, building them
+# unless --binaries supplies their prebuilt directory, then leaves evidence in out/e2e/.
+# Before its other sends, it reads the stored startup, role and agent wakes, the
+# unknown-project counter and the refusal of a publish to a project wake subject.
 # ENVOY_CI_DEBOUNCE=250ms keeps this bounded acceptance run responsive while retaining the
 # production settle logic.
 #
@@ -95,7 +97,8 @@ fi
 
 usage() {
   cat <<'EOF'
-Usage: e2e-local.sh [--help]
+Usage: e2e-local.sh [--binaries DIR] [--help]
+       e2e-local.sh --merge-state [e2e-merge-state.sh option...]
 
 Boot a throwaway NATS and the local Envoy listener, submit signed public GitHub
 fixtures plus three direct messages to a session that takes them from its own
@@ -109,14 +112,32 @@ has lapsed is kept the same way and reaches that holder once it claims the role
 again, and a role a live session holds still answers 200 — prove what a clean
 stop comes to: a session that registers again with no resume point is offered
 the stored message it already took, which only a client's own ledger drops —
-and write raw and rendered acceptance evidence to
+prove that project wakes are stored on shared and project subjects, unknown
+projects wake only the shared subject and are counted, and project wake
+publishes are refused — and write raw and rendered acceptance evidence to
 packages/envoy/out/e2e/. NATS is a server of this checkout's own build
 (internal/testnats/cmd/natsd), so no container runtime is needed.
+
+--merge-state runs e2e-merge-state.sh beside this script instead: the same
+stack with envoy-dispatch's merge-state reader and a GitHub stand-in, proving
+that a session subscribed to a pull request's topics is told once when a push
+makes its head conflict with its base. It needs LEGION_TEST_PG_DSN.
 EOF
 }
 
+binaries_dir=""
 case "${1:-}" in
   "") ;;
+  --merge-state)
+    exec bash "$(dirname "${BASH_SOURCE[0]}")/e2e-merge-state.sh" "${@:2}"
+    ;;
+  --binaries)
+    if [[ $# != 2 || ! -d "$2" ]]; then
+      printf 'ERR: --binaries needs a directory containing listener, natsd and fixturebuckets.\n' >&2
+      exit 2
+    fi
+    binaries_dir="$(cd "$2" && pwd)"
+    ;;
   --help|-h)
     usage
     exit 0
@@ -204,6 +225,7 @@ readonly subscriber_log_file="${out_dir}/subscriber.log"
 readonly nats_log_file="${out_dir}/nats.log"
 readonly listener_binary="${out_dir}/listener"
 readonly nats_binary="${out_dir}/natsd"
+readonly fixturebuckets_binary="${out_dir}/fixturebuckets"
 readonly nats_store_dir="${out_dir}/nats-store"
 readonly lock_file="${out_dir}/run.lock"
 readonly session_ready_fifo="${out_dir}/session-ready.fifo"
@@ -213,6 +235,13 @@ readonly bus_down_response_file="${out_dir}/bus-down-send-response.json"
 readonly bus_down_headers_file="${out_dir}/bus-down-send-headers.txt"
 readonly bus_down_result_file="${out_dir}/bus-down-send-result.txt"
 readonly bus_down_client_file="${out_dir}/bus-down-client-error.json"
+
+# Stored-wake evidence is separate from the core capture, which starts after this section so its
+# first envelope remains the direct message the renderer assertions below read.
+readonly wake_stream_file="${out_dir}/wake-stream.jsonl"
+readonly wake_http_file="${out_dir}/wake-http.jsonl"
+readonly wake_start_metrics_file="${out_dir}/wake-metrics-start.txt"
+readonly wake_unknown_metrics_file="${out_dir}/wake-metrics-unknown.txt"
 
 # The no-cursor window's own evidence: the frames its session takes, the resume point its stand-in
 # keeps and the window never sends, and the answers to its registration, its send, its clean stop
@@ -260,7 +289,11 @@ cleanup() {
   exit "$rc"
 }
 
-for command in bun curl flock go jq openssl; do
+commands=(bun curl flock jq openssl)
+if [[ -z "$binaries_dir" ]]; then
+  commands+=(go)
+fi
+for command in "${commands[@]}"; do
   command -v "$command" >/dev/null || {
     printf 'ERR: required command is unavailable: %s\n' "$command" >&2
     exit 3
@@ -291,12 +324,13 @@ rm -f "$envelopes_file" "$session_frames_file" "$session_offers_file" "$session_
   "$lapsed_role_claim_response_file" "$lapsed_registry_response_file" "$lapsed_role_response_file" "$lapsed_role_lookup_response_file" "$lapsed_role_reclaim_response_file" \
   "$keep_false_role_response_file" \
   "$absent_session_response_file" "$bus_down_response_file" "$bus_down_headers_file" "$bus_down_result_file" "$bus_down_client_file" \
+  "$wake_stream_file" "$wake_http_file" "$wake_start_metrics_file" "$wake_unknown_metrics_file" \
   "$registry_session_response_file" "$registry_missing_response_file" \
   "$nocursor_frames_file" "$nocursor_offers_file" "$nocursor_cursor_file" "${nocursor_cursor_file}.tmp" \
   "$nocursor_subscribe_response_file" "$nocursor_send_response_file" "$nocursor_registry_response_file" \
   "$nocursor_relaunch_response_file" "$nocursor_session_log_file" "$nocursor_ready_fifo" \
   "$listener_log_file" "$stream_listener_log_file" "$session_log_file" "$subscriber_log_file" "$nats_log_file" \
-  "$listener_binary" "$nats_binary" "$session_ready_fifo" "$subscriber_ready_fifo"
+  "$listener_binary" "$nats_binary" "$fixturebuckets_binary" "$session_ready_fifo" "$subscriber_ready_fifo"
 rm -rf "$nats_store_dir"
 : >"$envelopes_file"
 : >"$resume_records_file"
@@ -317,12 +351,20 @@ rm -rf "$nats_store_dir"
 : >"$nocursor_session_log_file"
 mkfifo "$session_ready_fifo" "$subscriber_ready_fifo" "$nocursor_ready_fifo"
 
-printf 'building listener and NATS server\n'
-(
-  cd "$envoy_dir"
-  go build -o "$listener_binary" ./cmd/listener
-  go build -o "$nats_binary" ./internal/testnats/cmd/natsd
-)
+if [[ -n "$binaries_dir" ]]; then
+  printf 'using prebuilt listener, NATS server and fixturebuckets\n'
+  cp "$binaries_dir/listener" "$listener_binary"
+  cp "$binaries_dir/natsd" "$nats_binary"
+  cp "$binaries_dir/fixturebuckets" "$fixturebuckets_binary"
+else
+  printf 'building listener, NATS server and fixturebuckets\n'
+  (
+    cd "$envoy_dir"
+    go build -o "$listener_binary" ./cmd/listener
+    go build -o "$nats_binary" ./internal/testnats/cmd/natsd
+    go build -o "$fixturebuckets_binary" ./internal/testnats/cmd/fixturebuckets
+  )
+fi
 
 printf 'starting NATS\n'
 "$nats_binary" -p "${E2E_NATS_PORT:--1}" -store_dir "$nats_store_dir" >"$nats_log_file" 2>&1 &
@@ -386,6 +428,11 @@ wait_for_nats
 readonly nats_url
 printf 'NATS: %s\n' "$nats_url"
 
+# No listener creates a bucket it copies: this run's own server is given them before
+# the listener starts on it.
+printf 'provisioning NATS with the buckets a listener copies\n'
+"$fixturebuckets_binary" -url "$nats_url"
+
 # start_listener LOG starts the listener, its log in LOG, and sets listener_pid to it. The verdict
 # App is 2, an App no fixture names, so the listener still records the check suites of App 1
 # (check-suite-first.json, check-suite-second.json) rather than leaving them out as the verdict
@@ -411,10 +458,10 @@ start_listener() {
 make_session_bucket() {
   local sentinel
   sentinel="$(
-    cd "$repo_root"
+    cd "$repo_root/scripts"
     exec env E2E_NATS_URL="$nats_url" bun -e '
       import { connect } from "nats";
-      import { createSessionBucket } from "./scripts/e2e/lib/nats-stream.ts";
+      import { createSessionBucket } from "./e2e/lib/nats-stream.ts";
 
       const connection = await connect({ servers: process.env.E2E_NATS_URL, name: "envoy-e2e-session-bucket" });
       const state = await createSessionBucket(connection, "ENVOY_NOTIFICATIONS", 30);
@@ -493,6 +540,212 @@ wait_for_health() {
 printf 'waiting for listener health\n'
 wait_for_health
 
+# Stored wakes, before any other send can change the starting subjects or counter. Like
+# wait_for_acks_settled, this helper opens its own NATS connection and asks JetStream directly.
+# The core capture below misses listener_ready and sees duplicate publishes the stream drops,
+# so neither it nor listener log counts can prove these five steps.
+printf 'checking stored project and shared wakes\n'
+(
+  cd "$repo_root/scripts"
+  E2E_NATS_URL="$nats_url" E2E_LISTENER_URL="$listener_url" \
+    E2E_WAKE_STREAM_FILE="$wake_stream_file" E2E_WAKE_HTTP_FILE="$wake_http_file" \
+    E2E_WAKE_START_METRICS_FILE="$wake_start_metrics_file" \
+    E2E_WAKE_UNKNOWN_METRICS_FILE="$wake_unknown_metrics_file" bun -e '
+    import assert from "node:assert/strict";
+    import { appendFileSync, writeFileSync } from "node:fs";
+    import { isDeepStrictEqual } from "node:util";
+    import { connect, StringCodec } from "nats";
+
+    const baseURL = process.env.E2E_LISTENER_URL;
+    const streamFile = process.env.E2E_WAKE_STREAM_FILE;
+    const httpFile = process.env.E2E_WAKE_HTTP_FILE;
+    const shared = "notifications.legion.wake";
+    const project = "notifications.legion.acme.wake";
+    const role = "legion-acme-acme-1-reviewer";
+    const knownProjectSession = "ses_e2e_wake_acme";
+    const unknownProjectSession = "ses_e2e_wake_unknown";
+    const codec = StringCodec();
+    const connection = await connect({
+      servers: process.env.E2E_NATS_URL,
+      name: "envoy-e2e-stored-wakes",
+      timeout: 2000,
+    });
+    let step;
+
+    const requestJSON = async (method, path, body) => {
+      const response = await fetch(`${baseURL}${path}`, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(5000),
+      });
+      const text = await response.text();
+      appendFileSync(httpFile, `${JSON.stringify({ step, method, path, status: response.status, body: text })}\n`);
+      return { status: response.status, body: JSON.parse(text) };
+    };
+    const api = async (subject, body, deadline) => {
+      const remaining = deadline - Date.now();
+      assert(remaining > 0, `stored wakes step ${step}: stream read exceeded its 15 s bound`);
+      const reply = await connection.request(subject, codec.encode(JSON.stringify(body)), {
+        timeout: Math.min(2000, remaining),
+      });
+      const answer = JSON.parse(codec.decode(reply.data));
+      assert(!answer.error, `stored wakes step ${step}: ${subject} refused: ${JSON.stringify(answer.error)}`);
+      return answer;
+    };
+    const readStored = async (deadline = Date.now() + 15000) => {
+      const info = await api("$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", {
+        subjects_filter: "notifications.legion.>",
+      }, deadline);
+      const counts = info.state.subjects ?? {};
+      const messages = {};
+      for (const subject of Object.keys(counts)) {
+        const stored = await api("$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", {
+          last_by_subj: subject,
+        }, deadline);
+        const envelope = JSON.parse(Buffer.from(stored.message.data, "base64").toString("utf8"));
+        assert.equal(stored.message.subject, subject, `stored wakes step ${step}: wrong stored subject`);
+        assert.equal(envelope.topic, subject, `stored wakes step ${step}: envelope topic differs from stored subject`);
+        messages[subject] = { ...stored, envelope };
+      }
+      const snapshot = { step, info, counts, messages };
+      appendFileSync(streamFile, `${JSON.stringify(snapshot)}\n`);
+      return snapshot;
+    };
+    const waitForStored = async (matches) => {
+      const deadline = Date.now() + 15000;
+      let last;
+      while (Date.now() < deadline) {
+        last = await readStored(deadline);
+        if (matches(last)) return last;
+        await Bun.sleep(Math.min(100, Math.max(0, deadline - Date.now())));
+      }
+      throw new Error(`stored wakes step ${step}: expected wake not stored within 15 s; last read: ${JSON.stringify(last)}`);
+    };
+    const hasReport = (snapshot, subject, expected) => {
+      const envelope = snapshot.messages[subject]?.envelope;
+      if (!envelope || envelope.source !== "envoy" || !envelope.event_id) return false;
+      const report = JSON.parse(envelope.payload);
+      return Object.entries(expected).every(([key, value]) => report[key] === value);
+    };
+    const sameCounts = (snapshot, expected) => isDeepStrictEqual(snapshot.counts, expected);
+    const assertPair = (snapshot) => {
+      assert.deepStrictEqual(
+        { ...snapshot.messages[shared].envelope, topic: project },
+        snapshot.messages[project].envelope,
+        `stored wakes step ${step}: the shared and project envelopes differ beyond topic`,
+      );
+    };
+    const readCounter = async (file) => {
+      const response = await fetch(`${baseURL}/metrics`, { signal: AbortSignal.timeout(5000) });
+      const text = await response.text();
+      writeFileSync(file, text);
+      assert.equal(response.status, 200, `stored wakes step ${step}: /metrics HTTP status`);
+      const samples = text.split("\n").filter((line) =>
+        line.startsWith("envoy_listener_wakes_without_project_total{") &&
+        line.includes(`kind="agent_message"`) && line.includes(`cause="no_entry"`));
+      assert.equal(samples.length, 1, `stored wakes step ${step}: expected one agent_message/no_entry counter series`);
+      const value = Number(samples[0].trim().split(/\s+/).at(-1));
+      assert(Number.isInteger(value) && value >= 0, `stored wakes step ${step}: invalid counter sample ${samples[0]}`);
+      return value;
+    };
+
+    try {
+      step = 1;
+      console.log("case: stored wakes step 1 — retained listener_ready and starting counter");
+      await waitForStored((snapshot) =>
+        sameCounts(snapshot, { [shared]: 1 }) &&
+        hasReport(snapshot, shared, { kind: "listener_ready" }));
+      const initialCounter = await readCounter(process.env.E2E_WAKE_START_METRICS_FILE);
+      assert.equal(initialCounter, 0, "stored wakes step 1: agent_message/no_entry must start at zero");
+      console.log("PASS: stored wakes step 1 — listener_ready is shared-only; agent_message/no_entry starts at 0");
+
+      step = 2;
+      console.log("case: stored wakes step 2 — unheld role with keep false");
+      const unheld = await requestJSON("POST", "/v1/messages/publish", {
+        topic: `notifications.role.${role}`,
+        source_session: "e2e-wake-sender",
+        message: "Stored role wake acceptance.",
+        keep: false,
+      });
+      assert.equal(unheld.status, 404, "stored wakes step 2: unheld role HTTP status");
+      assert.equal(unheld.body.reason, "unclaimed", "stored wakes step 2: role must be unheld");
+      const roleWake = await waitForStored((snapshot) =>
+        sameCounts(snapshot, { [shared]: 2, [project]: 1 }) &&
+        hasReport(snapshot, shared, { kind: "role_message", role }) &&
+        hasReport(snapshot, project, { kind: "role_message", role }));
+      assertPair(roleWake);
+      console.log("PASS: stored wakes step 2 — role wake stored on shared and acme subjects, equal except topic");
+
+      step = 3;
+      console.log("case: stored wakes step 3 — registry project with no answering daemon or session record");
+      // This writes only the Legion entry: no project answering record, session registration or
+      // known-session record has been written to this fresh server for either target.
+      const entry = await requestJSON("PUT", `/v1/legion/agents/sessions/${knownProjectSession}`, {
+        session_id: knownProjectSession,
+        legion_project: "acme",
+        issue: "ACME-1",
+        role: "reviewer",
+        role_token: role,
+        title: "Stored agent wake acceptance",
+        harness: "omp",
+        started_at: new Date().toISOString(),
+      });
+      assert.equal(entry.status, 200, "stored wakes step 3: registry PUT HTTP status");
+      const registered = await requestJSON("GET", `/v1/legion/agents/sessions/${knownProjectSession}`);
+      assert.equal(registered.status, 200, "stored wakes step 3: registry GET HTTP status");
+      assert.equal(registered.body.legion_project, "acme", "stored wakes step 3: registry project");
+      assert.equal(registered.body.answering, false, "stored wakes step 3: project must not answer");
+      assert.equal(registered.body.live, false, "stored wakes step 3: session must not be registered");
+      const send = await requestJSON("POST", "/v1/messages/send", {
+        source: "agent", source_session: "e2e-wake-sender",
+        target_session: knownProjectSession, message: "Stored agent wake acceptance.",
+      });
+      assert.equal(send.status, 404, "stored wakes step 3: unregistered session send HTTP status");
+      const agentWake = await waitForStored((snapshot) =>
+        sameCounts(snapshot, { [shared]: 3, [project]: 2 }) &&
+        hasReport(snapshot, shared, { kind: "agent_message", session: knownProjectSession }) &&
+        hasReport(snapshot, project, { kind: "agent_message", session: knownProjectSession }));
+      assertPair(agentWake);
+      console.log("PASS: stored wakes step 3 — agent wake uses its registry project; copies equal except topic");
+
+      step = 4;
+      console.log("case: stored wakes step 4 — never-seen session with no registry entry");
+      const unknown = await requestJSON("POST", "/v1/messages/send", {
+        source: "agent", source_session: "e2e-wake-sender",
+        target_session: unknownProjectSession, message: "Stored unknown-project wake acceptance.",
+      });
+      assert.equal(unknown.status, 404, "stored wakes step 4: never-seen session send HTTP status");
+      const unknownWake = await waitForStored((snapshot) =>
+        sameCounts(snapshot, { [shared]: 4, [project]: 2 }) &&
+        hasReport(snapshot, shared, { kind: "agent_message", session: unknownProjectSession }));
+      assert.deepStrictEqual(unknownWake.messages[project], agentWake.messages[project],
+        "stored wakes step 4: unknown project changed the stored project wake");
+      const finalCounter = await readCounter(process.env.E2E_WAKE_UNKNOWN_METRICS_FILE);
+      assert.equal(finalCounter, initialCounter + 1, "stored wakes step 4: agent_message/no_entry must rise by one");
+      console.log("PASS: stored wakes step 4 — unknown-project wake is shared-only; agent_message/no_entry rose from 0 to 1");
+
+      step = 5;
+      console.log("case: stored wakes step 5 — publish route refuses the project wake subject");
+      const refused = await requestJSON("POST", "/v1/messages/publish", {
+        topic: project, source_session: "e2e-wake-sender", message: "Refused project wake acceptance.",
+      });
+      // Read even a wrongly accepted publish, so the control keeps its stored-message evidence.
+      const afterRefusal = await readStored();
+      assert.equal(refused.status, 400, "stored wakes step 5: project wake publish HTTP status");
+      assert(typeof refused.body.error === "string" && refused.body.error.includes(project),
+        "stored wakes step 5: refusal must name the project wake subject");
+      assert.deepStrictEqual(afterRefusal.counts, unknownWake.counts,
+        "stored wakes step 5: a refused publish changed the stored subject counts");
+      assert.deepStrictEqual(afterRefusal.messages, unknownWake.messages,
+        "stored wakes step 5: a refused publish changed a stored wake");
+      console.log("PASS: stored wakes step 5 — HTTP 400 names the project subject; no new wake stored");
+    } finally {
+      await connection.close();
+    }
+  '
+)
+
 # The session: a NATS consumer stand-in, which is what every shipped plugin is. The listener opens
 # no connection to a session at all, so the session takes each stored message of its agent subject
 # and its followed topics as a relay frame of its own durable consumer, on the deliver subject
@@ -520,7 +773,7 @@ start_session_standin() {
   local offers_file=$6
   local ready
   (
-    cd "$repo_root"
+    cd "$repo_root/scripts"
     exec env E2E_NATS_URL="$nats_url" E2E_SESSION_FRAMES_FILE="$frames_file" \
       E2E_SESSION_CURSOR_FILE="$cursor_file" E2E_SESSION_OFFERS_FILE="$offers_file" \
       E2E_SESSION_ID="$standin_session_id" bun -e '
@@ -608,7 +861,7 @@ start_session_standin "$session_id" "$session_frames_file" "$session_cursor_file
 session_pid=$standin_pid
 
 (
-  cd "$repo_root"
+  cd "$repo_root/scripts"
   exec env E2E_NATS_URL="$nats_url" E2E_ENVELOPES_FILE="$envelopes_file" E2E_RESUME_RECORDS_FILE="$resume_records_file" bun -e '
     import { appendFileSync } from "node:fs";
     import { connect, StringCodec } from "nats";
@@ -837,11 +1090,11 @@ wait_for_acks_settled() {
     exit 1
   fi
   settled="$(
-    cd "$repo_root"
+    cd "$repo_root/scripts"
     exec env E2E_NATS_URL="$nats_url" E2E_SESSION_ID="$settle_session_id" E2E_TARGET_SEQ="$target" \
       E2E_CONSUMER_NAMES="$consumer_names" bun -e '
       import { connect, StringCodec } from "nats";
-      import { readCurrent } from "./scripts/e2e/lib/nats-stream.ts";
+      import { readCurrent } from "./e2e/lib/nats-stream.ts";
 
       const url = process.env.E2E_NATS_URL;
       const sessionID = process.env.E2E_SESSION_ID;
@@ -1905,11 +2158,11 @@ fi
 printf 'bus-down send: HTTP %s in %s seconds\n' "$bus_down_status" "$bus_down_seconds"
 
 # The same refusal through the client a session actually sends with. It retries a >= 500 answer
-# once, after 250 ms (packages/envoy-client/src/transport.ts), so two refusals and one wait are
-# expected here; what has to hold is that the send ends in a named refusal rather than in a
-# timeout, which is why this asserts what was thrown and never how long it took. A 5xx may follow
-# a stored copy, so the client reports the send as not confirmed delivered, naming the key a resend
-# reuses, with the listener's 503 as its last answer.
+# once, after a uniform random wait of 125–250 ms (packages/envoy-client/src/transport.ts), so two
+# refusals and one wait are expected here; what has to hold is that the send ends in a named refusal
+# rather than in a timeout, which is why this asserts what was thrown and never how long it took.
+# A 5xx may follow a stored copy, so the client reports the send as not confirmed delivered, naming
+# the key a resend reuses, with the listener's 503 as its last answer.
 printf 'sending through the real client with the bus down\n'
 (
   cd "$repo_root/packages/envoy-client"

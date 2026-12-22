@@ -31,7 +31,7 @@ import {
   stubDeviceLoginBroker,
   writeDeviceLoginFile,
 } from "../../test/device-logins";
-import { sentAs } from "../../test/refusal-corpus";
+import { sentAs, sentWithCode } from "../../test/refusal-corpus";
 import {
   DeviceLoginIdentity,
   deviceLoginHost,
@@ -246,14 +246,15 @@ test("a Dispatch sign-in's request answered 400 invalid_scope in unknown words s
   expect(signIn?.message).toBe(
     `the secrets broker refused this Dispatch sign-in: HTTP 400 invalid_scope: ${sentence}`
   );
-  for (const hint of [
-    "DISPATCH_SIGNIN_OFF: this broker serves no Dispatch sign-in: BROKER_DISPATCH_SIGNIN is off",
-    "is not consentable; a Dispatch sign-in may approve only person, p0",
+  for (const description of [
+    sentAs(
+      "DISPATCH_SIGNIN_OFF: this broker serves no Dispatch sign-in: BROKER_DISPATCH_SIGNIN is off"
+    ),
+    sentWithCode("SCOPE_NOT_CONSENTABLE"),
   ]) {
-    const description = sentAs(hint);
     const known = await refusalOf("invalid_scope", ["person"], description);
-    expect(known, hint).toBeInstanceOf(BrokerRefusedError);
-    expect(known?.message, hint).toBe(
+    expect(known, description).toBeInstanceOf(BrokerRefusedError);
+    expect(known?.message, description).toBe(
       `the secrets broker refused this Dispatch sign-in: HTTP 400 invalid_scope: ${description}`
     );
   }
@@ -1435,7 +1436,7 @@ test("a trade refused for its session or its projects is not refreshed and trade
     [
       "invalid_grant",
       sentAs(
-        "belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last 30 days. Ask under a name of your own."
+        "belongs to another identity: the one the broker's configuration fixes it for. Ask under a name of your own."
       ),
     ],
     // A restricted member's machine login naming no project or several, which the broker's

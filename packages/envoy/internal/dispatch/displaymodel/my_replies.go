@@ -8,7 +8,7 @@ import (
 
 // MyReplyRow is one thread the caller is reading in the Inbox: a Reply row - an ask's thread, a
 // comment thread by its root, or an issue message thread by its root, which somebody else has
-// written in - or an Agent row, one of the caller's one-off messages to an agent session with a
+// written in - or an Agent row, one of the caller's direct messages to an agent session with a
 // reply from that session. Ref is the SPA route of the thread's root, never the reply's; for an
 // Agent row it is the session's live view.
 type MyReplyRow struct {
@@ -24,7 +24,7 @@ type MyReplyRow struct {
 	Issue    *model.OpenAskIssue    `json:"issue,omitempty"`
 	Document *model.OpenAskDocument `json:"document,omitempty"`
 	// ApprovalGate is present only for issue threads in the Inbox and Dismissed states.
-	ApprovalGate []model.ApprovalGateLine `json:"approval_gate,omitempty"`
+	ApprovalGate []ApprovalGateLine `json:"approval_gate,omitempty"`
 	// Priority is the owning issue's coarse priority, absent on a row with no issue or none set.
 	Priority *int `json:"priority,omitempty"`
 	// ResolvedPriority and PriorityFrom are the owning issue's (Issue's), null on a row with no
@@ -39,18 +39,25 @@ type MyReplyRow struct {
 	// through the one renderer every body is drawn with, so without the tree beside it the
 	// browser would parse the line itself (web/src/features/inbox/ThreadTitle.tsx). The tree
 	// stands on this row rather than on a read shape of its own because no event payload
-	// carries a reply row: this shape is the replies read's alone.
-	Subject     string      `json:"subject"`
-	SubjectTree DisplayTree `json:"subject_tree,omitempty"`
+	// carries a reply row: this shape is the replies read's alone. SubjectPiece is whether
+	// Subject is read as a piece of the root's text, a U+FEFF it starts with being its first
+	// character, rather than as the whole text it starts (refs.FirstLine): the rule the line was
+	// cut by, carried to the read of SubjectTree, which reads a piece through
+	// pmdoc.PieceMarkdown. The replies read sends it only beside SubjectTree, so the page reads
+	// the line's references by the rule the tree was read by, and a caller that asked for no
+	// trees reads the bytes it read before (readMyReplies).
+	Subject      string      `json:"subject"`
+	SubjectPiece bool        `json:"subject_piece,omitempty" description:"True where subject is a piece of the root's text rather than its start, so a U+FEFF it starts with is its first character, as subject_tree reads it. Absent where subject starts the root's text, whose one leading U+FEFF is a byte order mark. Sent only beside subject_tree, for a caller that sent Dispatch-Trees: 1."`
+	SubjectTree  DisplayTree `json:"subject_tree,omitempty"`
 	// EditedAt is the time the author of the thread's root post last edited it, absent on a root
 	// never edited. An ask's thread has no such root and never carries it.
 	EditedAt *time.Time `json:"edited_at,omitempty"`
 	// DeletedAt and DeletedBy mark a thread whose root post its author deleted: Subject is then
 	// empty, and the row says that the post is deleted rather than showing an empty line. An
 	// ask's thread has no such root and never carries them.
-	DeletedAt *time.Time         `json:"deleted_at,omitempty"`
-	DeletedBy *model.Actor       `json:"deleted_by,omitempty"`
-	Reply     model.MyReplyReply `json:"reply"`
+	DeletedAt *time.Time   `json:"deleted_at,omitempty"`
+	DeletedBy *model.Actor `json:"deleted_by,omitempty"`
+	Reply     MyReplyReply `json:"reply"`
 	// RootAuthor is the actor who wrote the thread's root, in the shape of Reply.Author and as it
 	// is stored: an ask's asker, a comment thread's root comment's author or a message thread's
 	// root message's author, so a root the Legion daemon wrote reads as its session,
@@ -84,6 +91,25 @@ type MyReplyRow struct {
 	// still goes out. What a dismissal of an Agent row carries instead is the reply it drew and
 	// the ids it drew as unread (api/inbox_dismiss.go).
 	Version *int64 `json:"version,omitempty"`
+}
+
+// MyReplyReply is the newest write someone else made in a thread on the Replies page: a reply (a
+// comment or a message), or the ask's answer, whose ID is the ask's, whose author is the answerer
+// and whose first line is the answer's options and text. DeletedAt and DeletedBy mark a reply
+// its author deleted, whose FirstLine is then empty.
+//
+// FirstLineTree is that line read as the document a reader is shown, present only for a caller
+// that sent `Dispatch-Trees: 1`: the Inbox draws the line through the one renderer every body is
+// drawn with, as it draws the row's subject (MyReplyRow.SubjectTree).
+type MyReplyReply struct {
+	ID            string       `json:"id"`
+	Kind          string       `json:"kind"`
+	Author        model.Actor  `json:"author"`
+	FirstLine     string       `json:"first_line"`
+	FirstLineTree DisplayTree  `json:"first_line_tree,omitempty"`
+	CreatedAt     time.Time    `json:"created_at"`
+	DeletedAt     *time.Time   `json:"deleted_at,omitempty"`
+	DeletedBy     *model.Actor `json:"deleted_by,omitempty"`
 }
 
 // MyRepliesResponse is the caller's Inbox threads in one state's own order, and how many there are

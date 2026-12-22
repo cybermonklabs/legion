@@ -78,6 +78,15 @@ type Cache interface {
 	CompleteRead(read Read)
 }
 
+// ScanEnd is a Cache that is told when the current read's scan has ended, its whole snapshot
+// delivered: a record Apply takes after EndScan, and before CompleteRead, was stored while the
+// read waited for its consumer to deliver the newest record of its keys (completeRead), a write
+// made during the read and not one its scan found. It is called as the other hooks are, and only
+// for a scan that ended at its nil; a scan the idle wait ended completes nothing.
+type ScanEnd interface {
+	EndScan(read Read)
+}
+
 // Read names one read of the bucket: the watcher generation that reads it, as the cache sees it.
 type Read struct {
 	// Epoch counts the bucket's incarnations the watcher has read: it moves only when a watch
@@ -132,6 +141,11 @@ type Watcher struct {
 	// scanIdle is how long a read's scan may deliver nothing before the read ends as timed out
 	// (idleExpired): ScanIdleTimeout unless WithRereadBackoff or WithScanIdleTimeout replaced it.
 	scanIdle time.Duration
+	// rereadWait is how long the watcher waits before it reads its bucket again after a timed-out
+	// scan, a re-read that failed to start, or a read whose stream could not be confirmed:
+	// rereadDelay unless WithRereadDelay replaced it, and a re-read backoff's wait in its place
+	// (armReread).
+	rereadWait time.Duration
 	// rereadBackoff is how long each re-read waits (WithRereadBackoff), the zero value for the fixed
 	// delays; rereads counts the re-reads armed since the last read that completed, under mu.
 	rereadBackoff Backoff
@@ -224,10 +238,11 @@ type Watcher struct {
 	// confirming counts the reads of the bucket's stream in flight (confirmStream), and confirmDone,
 	// made when the count rises from 0, is closed when it falls back to 0: a record the gate holds,
 	// and a probe that finds a read in flight, wait on it rather than send a read of their own
-	// (confirmation, probe). attemptedAt is when the latest of those reads ended, whatever it found,
-	// on now: the gate sends no read of its own within the probe interval after it. unreadSince is
-	// when the first of an unbroken run of reads that got no answer was sent, zero once one answers
-	// or a watch installs (unread).
+	// (confirmation, probe). End waits on it too, within its context after it waits for its stops.
+	// attemptedAt is when the latest of those reads ended, whatever it found, on now: the gate sends
+	// no read of its own within the probe interval after it. unreadSince is when the first of an
+	// unbroken run of reads that got no answer was sent, zero once one answers or a watch installs
+	// (unread).
 	confirming  int
 	confirmDone chan struct{}
 	attemptedAt time.Time
@@ -237,14 +252,14 @@ type Watcher struct {
 	bound time.Duration
 	// applied is the highest stream sequence the current read has applied since its watch
 	// installed: the highest Entry.Revision the current watcher handed to Cache.Apply
-	// (applyCurrent), and the read's own LastSeq once it completed (completeRead). Every install
+	// (applyCurrent), and the read's own LastSeq once it completed (finishRead). Every install
 	// starts it again at 0, so only the current read's own progress counts: a record the replaced
-	// watcher delivered past this read's stream read is one the read can sweep until the current
-	// watcher delivers it again, and a recreated bucket's stream numbers from 1. A replaced
-	// generation's deliveries and completion are dropped after the install (applyCurrent,
-	// completes). appliedChanged is created when a WaitCaughtUp waiter blocks, and closed and
-	// cleared whenever applied moves or a read installs, so steady-state Apply calls allocate
-	// nothing.
+	// watcher delivered past this read's stream read counts only once the current watcher delivers
+	// it again, which a read waits for before it completes (completeRead), and a recreated bucket's
+	// stream numbers from 1. A replaced generation's deliveries and completion are dropped after
+	// the install (applyCurrent, completes). appliedChanged is created when a WaitCaughtUp waiter
+	// blocks, and closed and cleared whenever applied moves or a read installs, so steady-state
+	// Apply calls allocate nothing.
 	applied        uint64
 	appliedChanged chan struct{}
 	// streamReads counts the reads of the bucket's stream that this watcher's watches began, each
@@ -258,8 +273,11 @@ type Watcher struct {
 	completedOnce bool
 	following     bool
 	staleSince    time.Time
-	// reading is set while the current generation's read is under way: installed, its scan not yet
-	// ended, and nothing has taken from it the right to complete (Check, Disconnected). Start sets
+	// reading is set while the current generation's read is under way: installed, not yet ended -
+	// its scan's end and any wait past it for its consumer (completeRead's settle) - and nothing has
+	// taken from it the right to complete: a stream read that found the bucket recreated or deleted,
+	// a Check that found a recreate, or a Disconnected (each through stopFollowing), a re-read armed
+	// in its place (readAgainLater), or the watcher's own end (recordEnd). Start sets
 	// it before it arms the first watch, which is a read under way from the moment it is ordered:
 	// until that watch installs its own read or fails, the copy is one a Rewatch would repair
 	// nothing of, and NeedsRead must not report it.
@@ -293,8 +311,10 @@ type Watcher struct {
 // lines and its terminal error ("<name> watcher stopped"). Every watcher it installs is a read of
 // the whole bucket (Cache): the cache keeps its entries through the read and removes what the read
 // did not find only once it completes. New watches nothing until Start. kv is a bus.KeyValue, the
-// handle bus.EnsureKeyValue opens, and each Rewatch opens its replacement with bus.OpenKeyValue,
-// so every handle the store reads and writes through checks its keys.
+// handle bus.EnsureKeyValue (or bus.OpenKeyValueWaiting) opens, and each Rewatch opens its
+// replacement with bus.OpenKeyValue, or with bus.OpenKeyValueWaiting at the same wait for a handle
+// that has one (bus.KeyValue.DefaultWait), so every handle the store reads and writes through
+// checks its keys.
 func New(name string, kv bus.KeyValue, cache Cache, options ...Option) *Watcher {
 	w := &Watcher{
 		name:            name,
@@ -306,6 +326,7 @@ func New(name string, kv bus.KeyValue, cache Cache, options ...Option) *Watcher 
 		staleBound:      defaultStaleBound,
 		probeInterval:   streamProbeInterval,
 		scanIdle:        ScanIdleTimeout,
+		rereadWait:      rereadDelay,
 		ready:           make(chan struct{}),
 		completeChanged: make(chan struct{}),
 		first:           kv,
@@ -399,13 +420,21 @@ func (w *Watcher) Start() {
 // delete, which nats.go gives no context, are waited for only until it ends (bus.OpenKeyValue,
 // watch). So a move on a connection that drops ends at the drop; the watcher a move installs does
 // not end with ctx (watch). The legacy lookup of the bucket's open and the legacy handle the move
-// installs use the watcher's request wait as their JetStream MaxWait (WithRequestWait).
+// installs use the watcher's request wait as their JetStream MaxWait (WithRequestWait). A handle
+// opened with a default wait for its jetstream requests (bus.OpenKeyValueWaiting, read back by
+// bus.KeyValue.DefaultWait) is opened again with the same wait, so a write with no deadline of its
+// own waits as long after the move as before it.
 func (w *Watcher) Rewatch(ctx context.Context, conn *nats.Conn) error {
-	js, err := conn.JetStream(nats.MaxWait(w.requestWait))
+	js, err := bus.JetStreamOn(conn, nats.MaxWait(w.requestWait))
 	if err != nil {
 		return fmt.Errorf("open %s JetStream: %w", w.name, err)
 	}
-	kv, err := bus.OpenKeyValue(ctx, conn, js, w.bucket)
+	var kv bus.KeyValue
+	if wait := w.KV().DefaultWait(); wait > 0 {
+		kv, err = bus.OpenKeyValueWaiting(ctx, conn, js, w.bucket, wait)
+	} else {
+		kv, err = bus.OpenKeyValue(ctx, conn, js, w.bucket)
+	}
 	if err != nil {
 		return fmt.Errorf("open %s KV bucket: %w", w.name, err)
 	}
@@ -418,6 +447,12 @@ func (w *Watcher) Rewatch(ctx context.Context, conn *nats.Conn) error {
 // Name is the watcher's name, as passed to New, which labels its log lines and terminal error.
 func (w *Watcher) Name() string {
 	return w.name
+}
+
+// RequestWait is the JetStream MaxWait of the legacy lookup and the legacy handle a Rewatch opens
+// (WithRequestWait, defaultRequestWait unless set).
+func (w *Watcher) RequestWait() time.Duration {
+	return w.requestWait
 }
 
 // KV is the bucket handle the store reads and writes through.
@@ -461,9 +496,10 @@ func (w *Watcher) Err() error {
 	return w.err
 }
 
-// Ready reports whether the cache is ready: the current watcher's scan ended (complete or timed
-// out) or the watcher ended on its own, or the first start failed with no watcher current. It is
-// the one-shot release of a startup's warm-up, not whether the copy can be served (Servable).
+// Ready reports whether the cache is ready: the current watcher's read ended (its scan timed out,
+// or the read completed or completed nothing: readEnded) or the
+// watcher ended on its own, or the first start failed with no watcher current. It is the one-shot
+// release of a startup's warm-up, not whether the copy can be served (Servable).
 func (w *Watcher) Ready() bool {
 	select {
 	case <-w.ready:
@@ -505,13 +541,15 @@ func (w *Watcher) WaitReady(ctx context.Context) error {
 // that context ends and parks a goroutine on it until then (bus.KeyValue.WatchKeys), so it is
 // cancelled once the watcher is stopped or has ended, never before. Its create request is bounded
 // by the request wait of the bus client that owns kv's connection where that client set one, on
-// its clock, and otherwise by nats.go itself, since the context carries no deadline (WatchKeys);
-// that wait ends the create alone, never the watcher it built. The create is bounded by run too:
-// the stream read is made under run, and a run that ends while the create is in flight cancels
-// the watcher's context, which ends the create; a watcher the create still returned then is
-// discarded as an overtaken one is. A create that fails is the watch's error, as a failed stream
-// read is. A run that ends after the create returned leaves the watcher's context alone
-// (context.AfterFunc's stop), so the watcher never ends with the hook run that installed it.
+// its clock, else by the wait kv was opened with (bus.OpenKeyValueWaiting,
+// bus.KeyValue.DefaultWait) on the same clock, and otherwise by nats.go itself, since the context
+// carries no deadline (WatchKeys); that wait ends the create alone, never the watcher it built.
+// The create is bounded by run too: the stream read is made under run, and a run that ends while
+// the create is in flight cancels the watcher's context, which ends the create; a watcher the
+// create still returned then is discarded as an overtaken one is. A create that fails is the
+// watch's error, as a failed stream read is. A run that ends after the create returned leaves the
+// watcher's context alone (context.AfterFunc's stop), so the watcher never ends with the hook run
+// that installed it.
 func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) error {
 	w.mu.Lock()
 	stopped := w.stopped
@@ -530,8 +568,9 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 		return nil
 	}
 	defer w.watchDone()
-	// The warm-up's cost as the caller waiting on readiness sees it: the stream read and the
-	// watcher's create request are part of it, not just the entries that follow.
+	// The warm-up's cost from the stream read and the watcher's create request to the scan's end,
+	// not just the entries that follow; a read that then waits for its newest record releases
+	// readiness only once that wait ends (readEnded), after the warm-up line.
 	started := time.Now()
 	sent := w.now()
 	state, err := kv.ReadStreamState(run)
@@ -613,7 +652,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	// A new read begins: the copy stops following until it completes. No wake here (WaitComplete):
 	// a waiter still blocked has read err == nil, not stopped and a copy it cannot serve, and this
 	// switch leaves the copy no more servable than it found it, so there is nothing it would read
-	// differently. The replacement's own read ends that wait, through completeRead's wake.
+	// differently. The replacement's own read ends that wait, through finishRead's wake.
 	w.stopFollowing()
 	w.reading = true
 	w.readDisconnects = disconnects
@@ -639,11 +678,11 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	if previous != nil {
 		// Its consume goes on reading it until it closes. Stop reports a consumer the server has
 		// lost to its caller, never at ERROR. Stop deletes the consumer nats.go created for the
-		// previous watcher, a request that takes no context, so it is waited for only until run
-		// ends: a reconnect hook's run whose connection drops while that delete is unanswered ends
-		// at the drop rather than at the request's own bound, and the stop goes on by itself
-		// (TestAWatchsRunDoesNotWaitOutThePreviousWatchersDelete). A run that does not end waits
-		// for it, so a caller that returns from a live Rewatch has the previous watcher stopped.
+		// previous watcher, a request that takes no context. Its stop ends at the watcher's
+		// connection loss (bus.KeyWatcher.Stop), and this wait also ends when run ends: a reconnect
+		// hook's run can end at a drop while the delete is unanswered
+		// (TestAWatchsRunDoesNotWaitOutThePreviousWatchersDelete). The underlying delete goes on
+		// by itself. Otherwise a live Rewatch waits until the previous watcher is stopped.
 		stopped := make(chan struct{})
 		go func() {
 			_ = previous.stop()
@@ -660,20 +699,25 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 
 // consume feeds the cache what the watcher of generation delivers, as the read read, and reads it
 // until nats.go closes its updates, whether or not it is still current. The first nil ends the
-// read's scan: a complete scan completes the read (completeRead). A scan that delivers nothing for
+// read's scan: a complete scan completes the read (completeRead), at once, or once the consumer has
+// delivered the records stored while the read scanned (settle). A scan that delivers nothing for
 // the idle timeout, counted from since (when its idle wait was armed) and then from its last entry,
 // ends as timed out instead (idleExpired, signalled on idle by the scan's idle wait): the read
-// completes nothing and is read again (readAgainLater). Until the re-read replaces it, the watcher
-// goes on applying what it delivers, its scan's nil included as nothing more than a late marker; a
-// watcher with a re-read backoff retires it at once instead (retire). A watcher that ends before its
-// scan's nil completes nothing either: the cache removes nothing for a read it cannot vouch for. A
-// record delivered after the read completed waits for a read of the bucket's stream when the latest
-// confirmation of it is too old to vouch for the record (applyCurrent). While the scan is under way,
-// a watcher given a hook (WithBeforeApply) first hands it the read of each entry, and the entry is
-// the scan's last from the moment the hook returns.
+// completes nothing and is read again (readAgainLater), and so is a read whose consumer delivers
+// nothing for the idle timeout while it waits for those records. Until the re-read replaces it, the
+// watcher goes on applying what it delivers, its scan's nil included as nothing more than a late
+// marker; a watcher with a re-read backoff retires it at once instead (retire). A watcher that ends
+// before its scan's nil completes nothing either: the cache removes nothing for a read it cannot
+// vouch for. A record delivered after the read completed waits for a read of the bucket's stream
+// when the latest confirmation of it is too old to vouch for the record (applyCurrent). While the
+// scan is under way, a watcher given a hook (WithBeforeApply) first hands it the read of each
+// entry, and the entry is the scan's last from the moment the hook returns.
 func (w *Watcher) consume(sub *subscription, generation uint64, read Read, started time.Time, idle chan struct{}, since time.Time) {
 	var scan KeyScan
 	scanning := true
+	// settle is the stream sequence the read waits for its consumer to deliver a record at or past
+	// before it completes, once its scan has ended; 0 while it waits for none (completeRead).
+	var settle uint64
 	last := since
 	updates := sub.watcher.Updates()
 	for {
@@ -686,9 +730,14 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 			}
 			delivered = entry
 		case <-idle:
-			if scanning && w.idleExpired(generation, last, idle) {
+			switch {
+			case scanning && w.idleExpired(generation, last, idle):
 				scanning = false
-				w.endScan(generation, read, scan, started, true)
+				settle = w.endScan(generation, read, scan, started, true, idle)
+			case settle != 0 && w.idleExpired(generation, last, idle):
+				settle = 0
+				w.readAgainLater(generation, unsettledCause)
+				w.readEnded(generation)
 			}
 			continue
 		}
@@ -699,7 +748,11 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 			// the scan's end -- one that came after its idle wait ended it -- says nothing more.
 			if scanning {
 				scanning = false
-				w.endScan(generation, read, scan, started, false)
+				// A wait the read arms past its scan's end (completeRead) is measured from here,
+				// recorded before the wait is armed, so its first expiry is measured from the
+				// scan's end and never from a time after the wait was armed.
+				last = w.now()
+				settle = w.endScan(generation, read, scan, started, false, idle)
 			}
 			continue
 		}
@@ -712,17 +765,29 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 			last = w.now()
 		}
 		w.applyCurrent(entry, generation, read)
+		if settle != 0 {
+			last = w.now()
+			// The consumer delivers in stream order, so a record at or past settle means it has
+			// delivered every record of its keys stored up to settle, or a later record of its key.
+			if entry.Revision >= settle {
+				settle = 0
+				w.finishWaitedRead(generation, read)
+				w.readEnded(generation)
+			}
+		}
 	}
 }
 
 // endScan ends generation's scan, which delivered scan, at its nil or, when timedOut, at its idle
-// wait. The current generation's scan disarms that wait, logs its warm-up line and releases
-// readiness. A complete scan completes the read (completeRead). A timed-out one is logged and
-// never recorded as the watcher's error: the watcher has not ended -- its subscription runs on, or,
-// with a re-read backoff, is retired until the re-read (retire) -- so Err(), Ping(), /healthz and
-// the self-health rebuild must not read it as dead, and the watcher reads the bucket again itself
-// (readAgainLater).
-func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started time.Time, timedOut bool) {
+// wait. The current generation's scan disarms that wait and logs its warm-up line. A complete
+// scan completes the read (completeRead), and returns the stream sequence the read still waits
+// for its consumer to reach, which completeRead armed idle for, or 0; a read that waits for none
+// releases readiness now (readEnded), and one that waits does once its wait ends. A
+// timed-out one is logged and never recorded as the watcher's error: the watcher has not ended --
+// its subscription runs on, or, with a re-read backoff, is retired until the re-read (retire) -- so
+// Err(), Ping(), /healthz and the self-health rebuild must not read it as dead, and the watcher
+// reads the bucket again itself (readAgainLater).
+func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started time.Time, timedOut bool, idle chan<- struct{}) uint64 {
 	w.mu.Lock()
 	current := generation == w.generation
 	if current {
@@ -732,11 +797,26 @@ func (w *Watcher) endScan(generation uint64, read Read, scan KeyScan, started ti
 	if current {
 		w.logWarmUp(scan, time.Since(started), timedOut)
 	}
+	var settle uint64
 	if timedOut {
 		w.readAgainLater(generation, timedOutCause)
 	} else {
-		w.completeRead(generation, read)
+		w.tellScanEnded(generation, read)
+		settle = w.completeRead(generation, read, idle)
 	}
+	if settle == 0 {
+		w.readEnded(generation)
+	}
+	return settle
+}
+
+// readEnded releases readiness once generation's read has ended, while it is still current: its
+// scan timed out, it completed, or it completed nothing - read again, or, for a deleted bucket or a
+// disconnect, left until the bucket returns or the connection does. A read that waits past its
+// scan's end for its consumer (completeRead's settle) ends only once that wait does, so a caller
+// that writes and then waits for readiness (WaitReady), as a listener's start does, finds a copy the
+// read has completed, or one that is plainly not following, never one a read is still filling.
+func (w *Watcher) readEnded(generation uint64) {
 	if w.current(generation) {
 		w.signalReady()
 	}
@@ -849,77 +929,10 @@ func (w *Watcher) clearIdleArm() {
 	w.idleTimer = nil
 }
 
-// completeRead completes generation's read, whose scan delivered every record. While the read may
-// complete, it first reads the bucket's stream, outside the locks (confirmStream): nats.go's ordered
-// consumer can move onto a bucket recreated during the scan and end the scan with records of two
-// streams, so a read is complete only of the stream it was installed on. Another stream, or none,
-// stops the copy following and completes nothing, and the new bucket is read again; a stream read
-// that fails completes nothing and is read again (readAgainLater), as a timed-out scan is. Then,
-// under applyMu, so no other hook runs between the check and the state write, it checks the read
-// may still complete (completes), has the cache sweep what the read did not find (CompleteRead),
-// and only then records that the copy follows its bucket, so expiry that waits on following
-// resumes only after the sweep. A recreate found, or a disconnect, between the sweep and the state
-// write skips the write: the read did deliver every record of the stream it read, so its sweep
-// stands, and the copy stays not following until the next read. A read that completes arms the
-// generation's scheduled read (WithScheduledRead), so its wait counts from this completion, and
-// starts the re-read backoff again (WithRereadBackoff).
-func (w *Watcher) completeRead(generation uint64, read Read) {
-	w.mu.RLock()
-	completes := w.completes(generation)
-	w.mu.RUnlock()
-	if completes {
-		switch w.confirmStream(generation) {
-		case streamReplaced:
-			return
-		case streamUnread:
-			w.readAgainLater(generation, unconfirmedCause)
-			return
-		}
-	}
-	w.applyMu.Lock()
-	defer w.applyMu.Unlock()
-	w.mu.Lock()
-	completes = w.completes(generation)
-	// The read stays under way across CompleteRead: that call is the cache's own work, it is made
-	// with mu released, and a reader asking in between would otherwise find a copy that neither
-	// follows its bucket nor is being read - a copy NeedsRead reports, and the listener's
-	// self-health check rebuilds (cmd/listener/main.go, errCacheNeedsRead), while nothing at all
-	// is wrong with it. A read that cannot complete ends here instead, and clears it now.
-	if !completes && generation == w.generation {
-		w.reading = false
-	}
-	w.mu.Unlock()
-	if !completes {
-		return
-	}
-	w.cache.CompleteRead(read)
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if generation == w.generation {
-		w.reading = false
-	}
-	if w.completes(generation) {
-		w.following = true
-		w.completedOnce = true
-		w.staleSince = time.Time{}
-		w.advanceApplied(read.Epoch, read.LastSeq)
-		w.rereads = 0
-		w.armScheduledRead(generation)
-		// The copy can be served now, so a caller waiting for one (WaitComplete) is released.
-		w.wakeComplete()
-	}
-}
-
-// completes reports, under mu, whether generation's read may complete: it is still the current
-// one, the watcher is not stopped, no terminal error is recorded (its own end, or a recreate Check
-// found), and no disconnect came since its watch began.
-func (w *Watcher) completes(generation uint64) bool {
-	return generation == w.generation && !w.stopped && w.err == nil && w.disconnects == w.readDisconnects
-}
-
 // logWarmUp logs the line that says what one read's scan cost: the cache, the bucket, how long it
 // took, the live keys the scan delivered, the delete markers it streamed past to find them, and how
-// it ended, so a restart's own log names what a slow readiness spent. Every read logs
+// it ended, so a restart's own log names what a slow scan spent; it is logged at the scan's end,
+// before any wait for the newest record that readiness also waits for. Every read logs
 // one, so a re-read after a timed-out scan or a recreate is in the log too. The two counts are
 // disjoint, as the role restore line's are: a marker is not a key the cache keeps, and one total of
 // both reads as keys the warm-up failed to apply.

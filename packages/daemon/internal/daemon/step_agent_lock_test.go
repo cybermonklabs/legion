@@ -7,19 +7,21 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // The engine reads a step's agent inside a fact's transaction, which holds the fact lock
-// (intake.SerializeFacts), while the supervisor's Create holds its own lock across the store's
+// (the project barrier), while the supervisor's Create holds its own lock across the store's
 // AdmitClaim, which waits on that same fact lock. PostgreSQL cannot see the Go lock, so a read of
 // the agent that waited on it would hold the fact's transaction until the store's
 // idle-in-transaction timeout ended it, and every caller of the supervisor's lock would wait with
@@ -33,7 +35,7 @@ func TestTheReadOfAStepsAgentWaitsOnNoCreateThatWaitsOnTheFactLock(t *testing.T)
 	putOutboxIssue(t, pool, record.NewStore(), record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Planning, Generation: 1,
 		Status: "in_progress", Rank: "U"})
-	sup := newSupervisor(ctx, st, "legion", t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: fake.NewRuntime(), Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
@@ -46,17 +48,17 @@ func TestTheReadOfAStepsAgentWaitsOnNoCreateThatWaitsOnTheFactLock(t *testing.T)
 	w.attach(&supervision{supervisor: sup, log: quietLogger()})
 	planner := mustClaimToken(t, "LEGION-208", claim.RolePlanner)
 
-	fact, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	fact, err := pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer fact.Rollback(ctx)
-	if err := intake.SerializeFacts(ctx, fact); err != nil {
-		t.Fatalf("take the fact lock: %v", err)
+	if err := testpg.TakeExclusive(ctx, fact); err != nil {
+		t.Fatalf("take the project barrier: %v", err)
 	}
 	created := make(chan error, 1)
 	go func() {
-		_, _, err := sup.Create(ctx, supervise.Claim{Token: planner, Project: "legion", Tree: "LEGION-208", TreeEpoch: 1,
+		_, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: "LEGION-208", TreeEpoch: 1,
 			Issue: "LEGION-208", Role: claim.RolePlanner, Generation: 1, State: supervise.StateSuspended,
 			SuspendedBy: supervise.SuspendedByDaemon, Session: "ses-planner"}, "")
 		created <- err
@@ -122,7 +124,7 @@ func stepAgentRig(t *testing.T) (*store.Pool, *store.Store, *supervisor, *workfl
 		GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Planning, Generation: 1,
 		Status: "in_progress", Rank: "U"})
 	counted := &countingHolds{Store: st}
-	sup := newSupervisor(ctx, st, "legion", t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: fake.NewRuntime(), Conns: fake.NewConns(), Store: counted, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
@@ -171,19 +173,19 @@ func TestAStepsAgentNamesNoSessionItsClaimDoesNotHold(t *testing.T) {
 		role    claim.Role
 		session string
 	}{{tester, claim.RoleTester, "ses_taken"}, {reviewer, claim.RoleReviewer, "ses_own"}} {
-		if _, _, err := sup.Create(ctx, supervise.Claim{Token: c.token, Project: "legion", Tree: "LEGION-208", TreeEpoch: 1,
+		if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: c.token, Project: "legion", Tree: "LEGION-208", TreeEpoch: 1,
 			Issue: "LEGION-208", Role: c.role, Generation: 1, State: supervise.StateSuspended,
 			SuspendedBy: supervise.SuspendedByOperator, Session: c.session}, ""); err != nil {
 			t.Fatalf("create %s recording %s: %v", c.token, c.session, err)
 		}
 	}
-	fact, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	fact, err := pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer fact.Rollback(ctx)
-	if err := intake.SerializeFacts(ctx, fact); err != nil {
-		t.Fatalf("take the fact lock: %v", err)
+	if err := testpg.TakeExclusive(ctx, fact); err != nil {
+		t.Fatalf("take the project barrier: %v", err)
 	}
 	if got := w.stepAgent(ctx, fact, tester); got != (workflow.StepAgent{}) {
 		t.Fatalf("the step agent of %s, recording ses_taken, which %s holds = %+v, want no session", tester, holder, got)
@@ -208,18 +210,18 @@ func TestTheReadOfAStepsAgentWritesNoHoldUnderTheFactLock(t *testing.T) {
 	if _, err := st.HoldSessions(ctx, "legion", planner, supervise.RecordedHolds("ses-planner", "")); err != nil {
 		t.Fatalf("hold ses-planner for %s: %v", planner, err)
 	}
-	if _, _, err := sup.Create(ctx, supervise.Claim{Token: planner, Project: "legion", Tree: "LEGION-208", TreeEpoch: 1,
+	if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: planner, Project: "legion", Tree: "LEGION-208", TreeEpoch: 1,
 		Issue: "LEGION-208", Role: claim.RolePlanner, Generation: 1, State: supervise.StateSuspended,
 		SuspendedBy: supervise.SuspendedByOperator, Session: "ses-planner"}, ""); err != nil {
 		t.Fatalf("create the planner: %v", err)
 	}
-	fact, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	fact, err := pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer fact.Rollback(ctx)
-	if err := intake.SerializeFacts(ctx, fact); err != nil {
-		t.Fatalf("take the fact lock: %v", err)
+	if err := testpg.TakeExclusive(ctx, fact); err != nil {
+		t.Fatalf("take the project barrier: %v", err)
 	}
 	before := counted.holds.Load()
 	start := time.Now()

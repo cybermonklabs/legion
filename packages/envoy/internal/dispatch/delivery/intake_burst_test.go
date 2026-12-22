@@ -33,9 +33,10 @@ func withLatency(latency time.Duration, next http.Handler) http.Handler {
 
 // startIntakesForBurst calls StartIntakes with the arguments every build's StartIntakes takes
 // first, and after them the zero value of any it takes (the settings wake, which leaves the
-// settings read once, and the pushes) but its Attributor, which is the package tests' own with no
-// rename pair (unrenamed): the intake reads every repository through it, so a nil one fails the
-// first pull request. The call through reflect keeps the file compiling against either signature.
+// settings read once, and the pushes) but its Attributor, one NewAttributor builds: the intake
+// reads every repository through it, so a nil one fails the first pull request. A variadic last
+// parameter (StartIntakes' options) is left out, so the call takes none. The call through reflect
+// keeps the file compiling against either signature.
 func startIntakesForBurst(t *testing.T, ctx context.Context, connect func(string) (*bus.Client, error), args ...any) func() {
 	t.Helper()
 	start := reflect.ValueOf(StartIntakes)
@@ -43,8 +44,12 @@ func startIntakesForBurst(t *testing.T, ctx context.Context, connect func(string
 	for _, arg := range args {
 		in = append(in, reflect.ValueOf(arg))
 	}
-	attributor := reflect.ValueOf(unrenamed())
-	for i := len(in); i < start.Type().NumIn(); i++ {
+	attributor := reflect.ValueOf(NewAttributor())
+	fixed := start.Type().NumIn()
+	if start.Type().IsVariadic() {
+		fixed--
+	}
+	for i := len(in); i < fixed; i++ {
 		if start.Type().In(i) == attributor.Type() {
 			in = append(in, attributor)
 			continue
@@ -61,9 +66,9 @@ func startIntakesForBurst(t *testing.T, ctx context.Context, connect func(string
 // TestIntakeBurstOfMergedPullRequests publishes 20 merged pull requests, each its own, and logs how
 // long the intake took to acknowledge them all with 200 ms added to every GitHub call. Run with
 // DISPATCH_INTAKE_BURST=1.
+//
+//nolint:paralleltest // a measurement of how long the intake takes, which the package's other tests running beside it would lengthen.
 func TestIntakeBurstOfMergedPullRequests(t *testing.T) {
-	// Not parallel: a measurement of how long the intake takes, which the package's other tests
-	// running beside it would lengthen.
 	if os.Getenv("DISPATCH_INTAKE_BURST") != "1" {
 		t.Skip("a measurement: set DISPATCH_INTAKE_BURST=1 to run it")
 	}

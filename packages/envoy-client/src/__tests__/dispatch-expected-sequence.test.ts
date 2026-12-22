@@ -48,7 +48,7 @@ const ISSUE = {
   title: "Widget",
   status: "todo",
   parent: null,
-  blocked_by: [] as string[],
+  labels: [] as string[],
   last_seq: 9,
 };
 
@@ -169,7 +169,15 @@ const server = Bun.serve({
       requests.push({ method: request.method, path: pathname, body });
       if (pathname === "/api/v1/issues/ACME-1" && request.method === "GET") {
         const { key, title, status } = CHILD;
-        const child = { key, title, status, subtree_done: 0, subtree_total: 0, external_links: [] };
+        const child = {
+          key,
+          title,
+          status,
+          subtree_done: 0,
+          subtree_total: 0,
+          external_links: [],
+          blockers: [],
+        };
         const answer = routeAnswer("GET /api/v1/issues/{key}", {
           ...storedIssue,
           children: [{ ...child, active_at: "2026-01-01T00:00:01Z" }],
@@ -274,23 +282,23 @@ function bodyOf(method: string, path: string): Record<string, unknown> {
   return (matching[0] as Recorded).body as Record<string, unknown>;
 }
 
-const BLOCKED_BY = ["--blocked-by", "ACME-2", "--blocked-by", "ACME-3"];
+const LABELS = ["--label", "web", "--label", "api"];
 
 describe("issue-update --expected-sequence", () => {
-  test("fences the PATCH that replaces blocked_by on the sequence given", async () => {
-    const { code, stdout } = await run([...BLOCKED_BY, "--expected-sequence", "7"]);
+  test("fences the PATCH that replaces the labels on the sequence given", async () => {
+    const { code, stdout } = await run([...LABELS, "--expected-sequence", "7"]);
 
     expect(code, stdout).toBe(0);
     expect(made()).toEqual(["GET /api/v1/issues/ACME-1", "PATCH /api/v1/issues/ACME-1"]);
     const patch = bodyOf("PATCH", "/api/v1/issues/ACME-1");
-    expect(patch.blocked_by).toEqual(["ACME-2", "ACME-3"]);
+    expect(patch.labels).toEqual(["web", "api"]);
     expect(patch.expected_sequence).toBe(7);
   });
 
   test("a write the issue moved past ends with ISSUE_CHANGED and exit 1", async () => {
     changedSince = true;
 
-    const { code, stdout } = await run([...BLOCKED_BY, "--expected-sequence", "7"]);
+    const { code, stdout } = await run([...LABELS, "--expected-sequence", "7"]);
 
     expect(code, stdout).toBe(1);
     expect(stdout).toContain(`${ISSUE_CHANGED.code}: ${ISSUE_CHANGED.error}`);
@@ -298,20 +306,20 @@ describe("issue-update --expected-sequence", () => {
   });
 
   test("without the flag the PATCH carries no sequence", async () => {
-    const { code, stdout } = await run(BLOCKED_BY);
+    const { code, stdout } = await run(LABELS);
 
     expect(code, stdout).toBe(0);
     const patch = bodyOf("PATCH", "/api/v1/issues/ACME-1");
-    expect(patch.blocked_by).toEqual(["ACME-2", "ACME-3"]);
+    expect(patch.labels).toEqual(["web", "api"]);
     expect(Object.keys(patch)).not.toContain("expected_sequence");
   });
 
-  test("fences a clear of blocked_by too", async () => {
-    const { code, stdout } = await run(["--clear-blocked-by", "--expected-sequence", "7"]);
+  test("fences a clear of the labels too", async () => {
+    const { code, stdout } = await run(["--clear-labels", "--expected-sequence", "7"]);
 
     expect(code, stdout).toBe(0);
     const patch = bodyOf("PATCH", "/api/v1/issues/ACME-1");
-    expect(patch.blocked_by).toEqual([]);
+    expect(patch.labels).toEqual([]);
     expect(patch.expected_sequence).toBe(7);
   });
 
@@ -393,7 +401,7 @@ describe("issue-update --expected-sequence", () => {
 
   test("a value that is no whole number from 1 sends nothing", async () => {
     for (const value of ["0", "-1", "1.5", "x"]) {
-      const { code, stdout } = await run(["--blocked-by", "ACME-2", "--expected-sequence", value]);
+      const { code, stdout } = await run(["--label", "web", "--expected-sequence", value]);
 
       expect(code, `${value}: ${stdout}`).toBe(2);
       expect(made(), value).toEqual([]);
@@ -521,7 +529,6 @@ describe("issue-update --remove-external-link", () => {
       ["--status", "done", "--reason", "Closing."],
       ["--status", "in_progress", "--include-children"],
       ["--status", "in_progress", "--unlink-children"],
-      ["--status", "in_progress", "--include-parent"],
     ]) {
       const { code, stdout } = await run(["--remove-external-link", REMOVED_URL, ...fields]);
 

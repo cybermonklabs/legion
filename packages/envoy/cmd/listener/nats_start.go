@@ -32,18 +32,19 @@ import (
 const listenerCredentialWait = 180 * time.Second
 
 // natsStart is the listener's start on NATS as its probe routes report it: its connects, the main
-// client's (Phase 5, connectListenerBus), an owning client's or, on an edge listener, the client
-// bus.Connect returns, then the role lane's (startRoleLane) and the session-consumer connection's
-// (startSessionDelivery), each on a connection of its own and each ending the start when it fails.
-// wait is the credential wait of the whole start, counted from began, the first connect's first
-// try (options), and refusal the last refusal of the credential a connect is waiting out: nil
-// before the first refusal and from the moment that connect gets in (admitted), whatever the step
-// it belongs to does after. clock is the clock the start counts its bound by, and on which an edge
-// listener's read of the stream arms its deadline (edgeStreamPresent), and extra the options each
-// of its connects takes after its wait: clock.Real and none in main's start (newNATSStart). A test
-// of the start gives it a clocktest.Fake and the environment its nkey seed is in (heldStart), and
-// hands the same fake to each connect (bus.WithStartClock), so it reads and moves past each wait
-// the start asks for, and the read's deadline.
+// client's (Phase 5, connectListenerBus), an owning client's or, on an edge or a host's listener,
+// the client bus.Connect returns, then the role lane's (startRoleLane) and the session-consumer
+// connection's (startSessionDelivery), each on a connection of its own and each ending the start
+// when it fails. wait is the credential wait of the whole start, counted from began, the first
+// connect's first try (options), and refusal the last refusal of the credential a connect is
+// waiting out: nil before the first refusal and from the moment that connect gets in (admitted),
+// whatever the step it belongs to does after. clock is the clock the start counts its bound by, and
+// on which an edge or a host's listener's read of the stream arms its deadline
+// (streamReader.present), and extra the options each of its connects takes after its wait:
+// clock.Real and none in main's start (newNATSStart). A test of the start gives it a
+// clocktest.Fake and the environment its nkey seed is in (heldStart), and hands the same fake to
+// each connect (bus.WithStartClock), so it reads and moves past each wait the start asks for, and
+// the read's deadline.
 type natsStart struct {
 	wait    time.Duration
 	once    sync.Once
@@ -182,10 +183,10 @@ func (s *natsStart) healthz(next http.Handler, issuers func(*listenerwire.Health
 //
 // /healthz is always reachable, before NATS setup as well as after it: start's answer while the
 // start waits out a refusal of the credential (natsStart.healthz), and healthzHandler's otherwise,
-// over deps, and before deps is set over the client starting holds once it connects, whose
-// selection state a fresh naming mode's start reports (startingSelectionHealth). Every answer
-// carries what issuers sets, the identity token issuers' fields (issuerHealthFields), which never
-// decide its status.
+// over deps and the copied buckets the listener last found missing, and before deps is set over
+// the client starting holds once it connects, whose selection state a fresh naming mode's start
+// reports (startingSelectionHealth). Every answer carries the identity token issuer fields
+// (issuerHealthFields), which never decide its status.
 //
 // /livez answers 204 and touches nothing: no flush to NATS, no cache ping and no read of the
 // durable consumer. It says only that the process answers, for the startup and liveness probes,
@@ -193,7 +194,7 @@ func (s *natsStart) healthz(next http.Handler, issuers func(*listenerwire.Health
 // whose credential is refused waits for the hub to admit it, and a restart would only drop its
 // warm caches. /healthz stays the readiness route, the one that reads the bus, because its HTTP
 // status is what tells a starting pod from a serving one.
-func registerProbeRoutes(mux *http.ServeMux, deps *atomic.Pointer[listenerDeps], starting *atomic.Pointer[bus.Client], start *natsStart, issuers func(*listenerwire.Health)) {
-	mux.Handle("/healthz", start.healthz(healthzHandler(deps, starting, issuers), issuers))
+func registerProbeRoutes(mux *http.ServeMux, deps *atomic.Pointer[listenerDeps], missing *missingBuckets, starting *atomic.Pointer[bus.Client], start *natsStart, issuers func(*listenerwire.Health)) {
+	mux.Handle("/healthz", start.healthz(healthzHandler(deps, missing, starting, issuers), issuers))
 	mux.HandleFunc("/livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 }

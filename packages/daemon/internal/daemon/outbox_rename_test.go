@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"slices"
@@ -68,7 +67,7 @@ func renamedRepositories(served []string, renames ghrepo.Renames) *repositories 
 func renameOutbox(t *testing.T, pool *store.Pool, records record.Store, api string, served []string, renames ghrepo.Renames) *outbox {
 	t.Helper()
 	return &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, tokens: roleTokens{},
-		project: "legion", githubAPI: api, repositories: renamedRepositories(served, renames), now: time.Now}
+		project: "legion", githubAPI: api, repositories: renamedRepositories(served, renames), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 }
 
 // renameGitHub is GitHub as a transferred repository's calls reach it: every REST path and every
@@ -178,10 +177,9 @@ func (t identityTokens) Token(ctx context.Context, role appauth.AppRole, owner s
 // installation that holds the repository now: the record keeps sjawhar/legion, and under the
 // configured pair with cybermonklabs served the lease is cybermonklabs', which is the half the
 // old owner cannot supply — the installation covering a transferred repository is the new
-// owner's, so without this a launch and a working-copy adoption of such a tree both fail. Both
-// of identity's callers, a launch's spec (specs.SpawnSpec) and a working copy's adoption
-// (adoptIdentity), hand it the recorded repository and leave the owner to it. With no pair
-// configured the same record is minted for sjawhar, as it always was.
+// owner's, so without this every launch of such a tree fails. A launch's spec (specs.SpawnSpec)
+// hands identityAs the recorded repository and leaves the owner to it. With no pair configured the
+// same record is minted for sjawhar, as it always was.
 func TestTheGitIdentityOfATreeRecordedBeforeAConfiguredRenameIsMintedForTheOwnerGitHubServes(t *testing.T) {
 	t.Parallel()
 	recorded := ghrepo.MustParse("sjawhar/legion")
@@ -191,40 +189,11 @@ func TestTheGitIdentityOfATreeRecordedBeforeAConfiguredRenameIsMintedForTheOwner
 			w := &workflowRuntime{tokens: identityTokens{}, repositories: renamedRepositories(tc.served, tc.renames)}
 			want := runtime.GitIdentity{Name: "legion-implement[bot] of " + owner, Email: owner + "@users.noreply.github.com"}
 
-			launch, err := w.identity(context.Background(), claim.RoleImplementer, recorded)
+			launch, err := w.identityAs(context.Background(), appauth.Implement, claim.RoleImplementer, recorded)
 			if err != nil || launch != want {
 				t.Fatalf("the identity of a launch on %s = %+v, %v; want %+v", recorded, launch, err, want)
 			}
-			adopt := adoptIdentity(w.identity, func(context.Context, string) (ghrepo.Repository, string, error) {
-				return recorded, "main", nil
-			})
-			adopted, err := adopt(context.Background(), claim.RoleImplementer, "LEGION-208")
-			if err != nil || adopted != want {
-				t.Fatalf("the identity of an adoption of %s = %+v, %v; want %+v", recorded, adopted, err, want)
-			}
 		})
-	}
-}
-
-// A role the deployment defines commits as the bot of the App its github_app setting names: the
-// checker, set to implement, commits as the implement App's bot and the critic, which names
-// review, as the review App's. A role nothing defines gets no identity: its identity is
-// appauth.ErrRoleNotDefined.
-func TestTheGitIdentityOfADeploymentRoleIsItsAppsBot(t *testing.T) {
-	t.Parallel()
-	recorded := ghrepo.MustParse("sjawhar/legion")
-	tc := transferStates[0]
-	owner := ghrepo.MustParse(tc.want).Owner()
-	apps := appauth.DeploymentApps{"checker": appauth.Implement, "critic": appauth.Review}
-	w := &workflowRuntime{tokens: identityTokens{}, repositories: renamedRepositories(tc.served, tc.renames), deployed: apps}
-	for role, app := range map[claim.Role]string{"checker": "implement", "critic": "review"} {
-		want := runtime.GitIdentity{Name: "legion-" + app + "[bot] of " + owner, Email: owner + "@users.noreply.github.com"}
-		if got, err := w.identity(context.Background(), role, recorded); err != nil || got != want {
-			t.Errorf("the identity of %s = %+v, %v; want %+v", role, got, err, want)
-		}
-	}
-	if got, err := w.identity(context.Background(), "ghost", recorded); !errors.Is(err, appauth.ErrRoleNotDefined) {
-		t.Errorf("the identity of ghost = %+v, %v; want an error that is appauth.ErrRoleNotDefined", got, err)
 	}
 }
 

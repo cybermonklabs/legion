@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // The form of The Spec (R49) and its list of terms (R50) as the server holds them. A setting names
@@ -35,11 +36,12 @@ import (
 // changes the list too, and takes the same lock before it appends its event
 // (lockSpecTermsOfMove), and the list reads that event. Two calls read findings and refuse
 // nothing: the read route (getArtifactSpecForm) and the restore of a reopen and of the repair pass
-// (prepareRestoration), which judges a request at the versions it names once the reopen ends and
-// leaves a broken approval request resolved rather than open it again (docs.WriteRestoredAsks,
-// which only it calls, writes the others open). Every route that opens an approval request or
-// answers one reaches one of these calls; TestOnlyTheFormGateOpensOrAnswersAPersonsApproval holds
-// the code to that census, and to NewSpecForm as the one setter of the gate.
+// (prepareRestoration), whose approval requests openRestoredRequests judges, at the versions each
+// names once a reopen ends, leaving a broken one resolved rather than open it again
+// (docs.WriteRestoredAsks, which only that restore calls, writes the others open). Every route that
+// opens an approval request or answers one reaches one of these calls; the code-rule analyzer
+// formgate (internal/lint/formgate) holds the code to that census, and to NewSpecForm as the one
+// setter of the gate.
 //
 // One way past the gate stays open, and it is known: an approval given before the setting named
 // the root, or while the issue stood outside it, never passed the gate, and a reparent out of a
@@ -106,7 +108,7 @@ func parseSpecRoots(raw string) ([]string, error) {
 	var roots []string
 	for item := range strings.SplitSeq(raw, ",") {
 		key := strings.TrimSpace(item)
-		if !issueKeyPattern.MatchString(key) {
+		if !text.IsIssueKey(key) {
 			return nil, fmt.Errorf("invalid DISPATCH_SPEC_ROOTS %q (expected issue keys separated by commas)", raw)
 		}
 		if !slices.Contains(roots, key) {
@@ -577,15 +579,16 @@ type requestTerm struct {
 
 // read reads document's named version and its texts, and under a root keeps each definition
 // under Terms that it holds (defined), with its place as the list names one. A version that the
-// parser refuses (specform.UnreadableError) holds no text: it is one finding of its document,
+// parser refuses (specform.UnreadableError), or that declares a schema version this build does
+// not read (specform.ExtractStoredDocument), holds no text: it is one finding of its document,
 // kept in unreadable, so the judgment that names it refuses it, with its way out: a new version
 // of the document.
 func (j *specFormJudge) read(ctx context.Context, document *specFormDocument) (specform.Extracted, error) {
-	markdown, err := specFormMarkdown(ctx, j.q, document.artifact, document.version)
+	markdown, declared, err := specFormMarkdown(ctx, j.q, document.artifact, document.version)
 	if err != nil {
 		return specform.Extracted{}, err
 	}
-	extracted, err := specform.ExtractDocument(document.artifact.Name, document.version, markdown)
+	extracted, err := specform.ExtractStoredDocument(document.artifact.Name, document.version, markdown, declared)
 	if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
 		document.unreadable = &specFormFinding{
 			Document: document.artifact.Name, ArtifactID: document.artifact.ID, Version: document.version, Finding: unreadable.Finding(),
@@ -709,27 +712,28 @@ func (j *specFormJudge) baseContext(ctx context.Context) (specform.Context, erro
 	return *j.base, nil
 }
 
-// specFormMarkdown is the markdown of version of artifact as q sees it. When q is a transaction
-// whose writes a ledger queues and version is the one it queued and has not written yet - the
-// version a carry judges inside the version write that makes it (docs.FormGate) - that is the
-// queued markdown (docs.QueuedVersionMarkdown), which no read of artifact_versions sees until the
-// write phase has run; otherwise it is the stored row's. A version the document does not have is
-// 404 VERSION_NOT_FOUND.
-func specFormMarkdown(ctx context.Context, q queryer, artifact model.Artifact, version int) (string, error) {
+// specFormMarkdown is the markdown of version of artifact as q sees it, with the schema version
+// that version declares. When q is a transaction whose writes a ledger queues and version is the
+// one it queued and has not written yet - the version a carry judges inside the version write that
+// makes it (docs.FormGate) - that is the queued markdown (docs.QueuedVersionMarkdown), which no
+// read of artifact_versions sees until the write phase has run, and which this build wrote, so it
+// declares nothing that a read refuses; otherwise it is the stored row's text (versions.Text), the
+// empty text for a file version, and the schema version the row declares, 0 for none. A version
+// the document does not have is 404 VERSION_NOT_FOUND.
+func specFormMarkdown(ctx context.Context, q queryer, artifact model.Artifact, version int) (string, int, error) {
 	if tx, ok := q.(pgx.Tx); ok {
 		if markdown, queued := docs.QueuedVersionMarkdown(ctx, tx, artifact.ID, version); queued {
-			return markdown, nil
+			return markdown, 0, nil
 		}
 	}
-	var markdown string
-	err := q.QueryRow(ctx, `select coalesce(markdown, '') from artifact_versions where artifact_id = $1 and number = $2`, artifact.ID, version).Scan(&markdown)
+	stored, err := versions.Text(ctx, q, artifact.ID, version)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", errorf(apicode.VersionNotFound, "%s has no version %d", artifact.Name, version)
+		return "", 0, errorf(apicode.VersionNotFound, "%s has no version %d", artifact.Name, version)
 	}
 	if err != nil {
-		return "", fmt.Errorf("read version %d of %s: %w", version, artifact.Name, err)
+		return "", 0, fmt.Errorf("read version %d of %s: %w", version, artifact.Name, err)
 	}
-	return markdown, nil
+	return stored.Text, stored.SchemaVersion, nil
 }
 
 // specFormStrings is the one text column query selects, row by row.

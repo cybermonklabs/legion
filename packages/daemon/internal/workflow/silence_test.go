@@ -18,13 +18,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The issue every case of this file stands on, the role that works its phase, and the phase
-// entry its phase row already names with the work that entry was raised with. The role is the
-// tester of an issue in testing, which is the shape the incident this work was filed for was
-// read in (dispatch://INFRA-3163). The entry is above 1 so that a start that wrote some other
-// number than the row's reads as a failure.
+// entry its run already names with the work that entry was raised with. The role is the tester of
+// an issue in testing, which is the shape the incident this work was filed for was read in.
+// The entry is above 1 so that a start that wrote some other number than
+// the run's reads as a failure.
 const (
 	silenceIssue     = "LEGION-209"
 	silenceEntry     = 3
@@ -45,10 +46,10 @@ type silenceRecord struct {
 	// generation is the issue's, which the fact's own generation is held against.
 	generation uint64
 	lingers    bool
-	// entry is the entry the phase row names (record.PhaseRow.Entry) and entryTask the work it
-	// was raised with; given is the entry the claim was last given work of (claims.given_entry,
-	// record.RoleClaim.GivenEntry). A given equal to entry is a claim level with its row, one
-	// under it a claim behind it (OwedEntry).
+	// entry is the entry the run of the role's step names (record.RunEntry.Entry), 0 for none, and
+	// entryTask the work it was raised with; given is the entry the claim was last given work of
+	// (claims.given_entry, record.RoleClaim.GivenEntry). A given equal to entry is a claim level
+	// with its run, one under it a claim behind it (OwedEntry).
 	entry     int64
 	entryTask string
 	given     int64
@@ -56,7 +57,6 @@ type silenceRecord struct {
 	// phase entry, zero for a row that carries none (record.PhaseRow.CompletedAt).
 	completedAt time.Time
 	state       supervise.ClaimState
-	updateRound string
 	// stepped is the moment the claim's agent last stepped as the record holds it, zero for the
 	// silenceStep() every fact of these cases names: the moment the sweep read.
 	stepped time.Time
@@ -69,15 +69,17 @@ type silenceRecord struct {
 	// reported is the moment the claim's own session last read what it was doing, zero for a
 	// session that has reported nothing, and background whether that reading found background
 	// work of the session's own still running (record.RoleClaim's ActivityAt and
-	// ActivityBackground).
+	// ActivityBackground). since is when the stretch of reports that each said such work runs
+	// began, zero where the newest report says nothing runs (ActivityBackgroundSince).
 	reported   time.Time
 	background bool
+	since      time.Time
 }
 
 // aSilentTester is the record of a tester nothing will prompt: an issue in testing at work, a
 // claim up and between turns holding no task, in no update round, with no supervise row of its
-// own, and a phase row naming the entry that claim was last given the work of, so the claim is
-// level with its row.
+// own, and the run of its step naming the entry that claim was last given the work of, so the
+// claim is level with its run.
 func aSilentTester() silenceRecord {
 	return silenceRecord{phase: phase.Testing, generation: 1, entry: silenceEntry, entryTask: silenceEntryTask,
 		given: silenceEntry, state: supervise.StateReady}
@@ -97,15 +99,20 @@ func silenceToken(t *testing.T, role claim.Role) claim.Token {
 	return token
 }
 
-// seedSilence writes rec as the store holds it: the issue, the admission slot its phase keeps
+// seedSilence writes rec as the store holds it: the issue standing at its phase (seedAt; held,
+// from testing, the phase of the role these cases read), the admission slot its phase keeps
 // (record.KeepsSlot: none in accepting, retro or merging) and its open tree, the role's phase row
-// with the completion it carries, the claim with the moment its agent last stepped, the task it
-// holds and the start already queued for it.
+// with the completion it carries, the entry on the run of the role's step (seedEntry: the open
+// run the seed left, which the silence repair reads, record.RunOfStep), the claim with the moment
+// its agent last stepped, the task it holds and the start already queued for it.
 func seedSilence(t *testing.T, pool *pgxpool.Pool, rec silenceRecord) record.Issue {
 	t.Helper()
 	issue := record.Issue{Key: silenceIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: silenceIssue, Project: "LEGION", Title: "a worker that stopped taking turns", Phase: rec.phase,
 		Generation: rec.generation, Status: "in_progress", Rank: "U"}
+	if rec.phase == phase.Held {
+		issue.Hold = &record.Hold{From: phase.Testing}
+	}
 	if rec.lingers {
 		until := silenceClock().Add(time.Hour)
 		issue.LingerUntil = &until
@@ -113,33 +120,40 @@ func seedSilence(t *testing.T, pool *pgxpool.Pool, rec silenceRecord) record.Iss
 	if rec.unrecorded {
 		return issue
 	}
-	seedIssue(t, pool, issue)
+	seedAt(t, pool, issue, rec.phase)
 	if record.KeepsSlot(issue) {
 		seedSlot(t, pool, record.Slot{Issue: silenceIssue, Index: 0, AdmittedAt: silenceClock()})
 	} else {
 		seedTreeLifecycle(t, pool, silenceIssue)
 	}
 	token := silenceToken(t, claim.RoleTester)
-	seedPhase(t, pool, record.PhaseRow{Issue: silenceIssue, Role: claim.RoleTester, Claim: token,
-		Entry: rec.entry, EntryTask: rec.entryTask, EntryRaisedAt: silenceStep(), CompletedAt: rec.completedAt})
+	seedPhase(t, pool, record.PhaseRow{Issue: silenceIssue, Role: claim.RoleTester, Claim: token, CompletedAt: rec.completedAt})
+	if rec.entry > 0 {
+		seedEntry(t, pool, silenceIssue, claim.RoleTester, record.RunEntry{Entry: rec.entry, Task: rec.entryTask}, silenceStep())
+	}
 	stepped := rec.stepped
 	if stepped.IsZero() {
 		stepped = silenceStep()
 	}
 	// The activity columns are the claim's own session's report, which the store writes through
 	// a call of its own (PutClaimActivity) and the rules read back with the run: a null
-	// activity_at is a session that has reported nothing.
-	var reported *time.Time
+	// activity_at is a session that has reported nothing, and a null activity_background_since a
+	// newest report that says nothing runs.
+	var reported, since *time.Time
 	if !rec.reported.IsZero() {
 		at := rec.reported
 		reported = &at
 	}
+	if !rec.since.IsZero() {
+		at := rec.since
+		since = &at
+	}
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, update_round, step_at, activity_at, activity_background, given_entry,
+		state, update_round, step_at, activity_at, activity_background, activity_background_since, given_entry,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, $2, $3, $3, 'tester', $4, 'ses', '/sessions/ses.jsonl', $5, $6, $7, $8, $9, $10, 0, 0, 0, 0)`,
-		string(token), "legion", silenceIssue, int64(rec.generation), string(rec.state), rec.updateRound, stepped,
-		reported, rec.background, rec.given); err != nil {
+		values ($1, $2, $3, $3, 'tester', $4, 'ses', '/sessions/ses.jsonl', $5, '', $6, $7, $8, $9, $10, 0, 0, 0, 0)`,
+		string(token), "legion", silenceIssue, int64(rec.generation), string(rec.state), stepped,
+		reported, rec.background, since, rec.given); err != nil {
 		t.Fatalf("seed the tester's claim of %s: %v", silenceIssue, err)
 	}
 	if rec.holdsTask {
@@ -178,7 +192,7 @@ func silenceStep() time.Time { return silenceClock().Add(-2 * time.Hour) }
 // moment of the last step are the fact's identity.
 func applySilence(t *testing.T, pool *pgxpool.Pool, engine *Engine, fact intake.WorkerSilent) error {
 	t.Helper()
-	_, err := intake.ApplyFact(t.Context(), pool, "supervise", silenceEventID(t, fact), fact, engine)
+	_, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", silenceEventID(t, fact), fact, engine)
 	return err
 }
 
@@ -192,40 +206,44 @@ func aSilenceOf(role claim.Role, generation uint64) intake.WorkerSilent {
 	return intake.WorkerSilent{Issue: silenceIssue, Role: role, Generation: generation, LastStep: silenceStep(), Bound: silenceBound}
 }
 
-// silenceReport is the moment the stalled claim's session last reported background work of its
-// own: five hours before the clock, which is past the background bound of every case, where
+// silenceSince is when the stalled claim's session first reported its background work running:
+// five hours before the clock, which is past the background bound of every case, where
 // silenceStep is two hours before it. The two differ because a hung job freezes both and only
-// the report says what the worker is waiting on.
-func silenceReport() time.Time { return silenceClock().Add(-5 * time.Hour) }
+// the report says what the worker is waiting on. silenceReport is that session's newest report,
+// ten minutes before the clock: a session reports at every turn's end and on each change of what
+// it reads, so its newest report says nothing of how long the work has run.
+func silenceSince() time.Time { return silenceClock().Add(-5 * time.Hour) }
 
-// aStalledTester is the record of a tester waiting on background work that has stood too long:
-// the silent tester above, with its own session reporting background work running since
-// silenceReport. Every structural term is the silent one's, since the daemon tells of exactly
-// the worker the silence repair must leave alone.
+func silenceReport() time.Time { return silenceClock().Add(-10 * time.Minute) }
+
+// aStalledTester is the record of a tester waiting on background work that has run too long: the
+// silent tester above, with its own session reporting background work running in every report
+// since silenceSince, the newest at silenceReport. Every structural term is the silent one's,
+// since the daemon tells of exactly the worker the silence repair must leave alone.
 func aStalledTester() silenceRecord {
 	rec := aSilentTester()
-	rec.reported, rec.background = silenceReport(), true
+	rec.reported, rec.background, rec.since = silenceReport(), true, silenceSince()
 	return rec
 }
 
-// applyBackground applies one standing report of background work, as the sweep writes it: the
-// claim token and the moment of that report are the fact's identity.
+// applyBackground applies one stretch of background work, as the sweep writes it: the claim token
+// and the moment that stretch began are the fact's identity.
 func applyBackground(t *testing.T, pool *pgxpool.Pool, engine *Engine, fact intake.WorkerBackgroundStalled) error {
 	t.Helper()
-	_, err := intake.ApplyFact(t.Context(), pool, "supervise", backgroundEventID(t, fact), fact, engine)
+	_, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", backgroundEventID(t, fact), fact, engine)
 	return err
 }
 
 func backgroundEventID(t *testing.T, fact intake.WorkerBackgroundStalled) string {
 	t.Helper()
-	return fmt.Sprintf("worker-background:%s:%s", silenceToken(t, fact.Role), fact.ReportedAt.UTC().Format(time.RFC3339Nano))
+	return fmt.Sprintf("worker-background:%s:%s", silenceToken(t, fact.Role), fact.Since.UTC().Format(time.RFC3339Nano))
 }
 
-// aStandingReportOf is the fact the sweep writes for role: the moment of the report it read, the
-// kinds the session named in it, and the bound it judged that moment against.
+// aStandingReportOf is the fact the sweep writes for role: the moment the stretch it read began,
+// the kinds the session named in its newest report, and the bound it judged that moment against.
 func aStandingReportOf(role claim.Role, generation uint64) intake.WorkerBackgroundStalled {
 	return intake.WorkerBackgroundStalled{Issue: silenceIssue, Role: role, Generation: generation,
-		ReportedAt: silenceReport(), Kinds: []string{"async-job"}, Bound: backgroundBound}
+		Since: silenceSince(), Kinds: []string{"async-job"}, Bound: backgroundBound}
 }
 
 // silenceSuperviseRow is one supervise row of the issue as the outbox holds it, with its entry,
@@ -312,7 +330,7 @@ func TestASilentWorkerIsSentItsPhasesTaskAgainOnTheEntryItsRowNames(t *testing.T
 	if notices[0].Role != claim.RoleTester || notices[0].Phase != phase.Testing {
 		t.Errorf("the notice names role %q and phase %q, want the tester of testing", notices[0].Role, notices[0].Phase)
 	}
-	namesTheSilence(t, notices[0].Reason, fmt.Sprintf("wrote the start row that sends the phase's task again, on phase entry %d its phase row names", silenceEntry), "")
+	namesTheSilence(t, notices[0].Reason, fmt.Sprintf("phase entry %d", silenceEntry), "")
 	if rows := noticeRows(t, pool); len(rows) != 1 {
 		t.Fatalf("the notice rows = %d, want the architect's one: the project's controller is told this fact on its own periodic wake", len(rows))
 	}
@@ -320,8 +338,8 @@ func TestASilentWorkerIsSentItsPhasesTaskAgainOnTheEntryItsRowNames(t *testing.T
 
 // Every reading that says there is nothing to do leaves the record exactly as it stood: no
 // supervise row of the handler's and no notice at all. Each row changes one term of the told
-// case above, and together they are R6 of dispatch://INFRA-3163, the workers the daemon must
-// not prompt.
+// case above; the claim's state and its update round are the rule's own rows in
+// silent_phase_worker_test.go.
 func TestASilenceTheRecordAnswersForChangesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -371,11 +389,6 @@ func TestASilenceTheRecordAnswersForChangesNothing(t *testing.T) {
 			rec.queuedStart = true
 			return rec
 		}()},
-		{name: "the claim is in an update round", rec: func() silenceRecord {
-			rec := aSilentTester()
-			rec.updateRound = "round-1"
-			return rec
-		}()},
 		{name: "the issue is accepting", rec: func() silenceRecord {
 			rec := aSilentTester()
 			rec.phase = phase.Accepting
@@ -389,21 +402,6 @@ func TestASilenceTheRecordAnswersForChangesNothing(t *testing.T) {
 		{name: "the role does not work the issue's phase", rec: func() silenceRecord {
 			rec := aSilentTester()
 			rec.phase = phase.Implementing
-			return rec
-		}()},
-		{name: "the claim is suspended", rec: func() silenceRecord {
-			rec := aSilentTester()
-			rec.state = supervise.StateSuspended
-			return rec
-		}()},
-		{name: "the claim has failed", rec: func() silenceRecord {
-			rec := aSilentTester()
-			rec.state = supervise.StateFailed
-			return rec
-		}()},
-		{name: "the claim is retired", rec: func() silenceRecord {
-			rec := aSilentTester()
-			rec.state = supervise.StateRetired
 			return rec
 		}()},
 		{name: "the tree lingers", rec: func() silenceRecord {
@@ -501,12 +499,14 @@ func TestAStartRowTheStoreRefusesWritesNoNoticeAndLeavesTheFactUnapplied(t *test
 	}
 }
 
-// A worker whose own session reports background work that has stood past the bound is named to
-// its architect, once, and sent nothing at all: no start row, no task, nothing. The notice
-// carries the record the daemon read — the issue, the role, the phase, the kinds the session
-// named and how long its report has stood — and says plainly that nothing was sent and nothing
-// will be. That is R6 of dispatch://INFRA-3163: nothing can tell a background job that hung
-// from a long one, so the daemon tells and the architect decides.
+// A worker whose own session has reported background work running for longer than the bound is
+// named to its architect, once, and sent nothing at all: no start row, no task, nothing. The
+// notice carries the record the daemon read — the issue, the role, the phase, the kinds the
+// session named, and since when and for how long it has reported the work running — and says
+// plainly that nothing was sent and nothing will be. That is R6 of dispatch://INFRA-3163: nothing
+// can tell a background job that hung from a long one, so the daemon tells and the architect
+// decides. Its session's newest report is ten minutes old, as one that reports at every turn's
+// end leaves it, and the notice counts from the first report of the stretch all the same.
 func TestAStalledBackgroundWorkerIsToldToItsArchitectAndSentNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -528,7 +528,7 @@ func TestAStalledBackgroundWorkerIsToldToItsArchitectAndSentNothing(t *testing.T
 		t.Errorf("the notice names role %q and phase %q, want the tester of testing", notices[0].Role, notices[0].Phase)
 	}
 	for _, part := range []string{silenceIssue, string(claim.RoleTester), string(phase.Testing), "async-job",
-		silenceReport().Format(time.RFC3339), "5h0m0s",
+		silenceSince().Format(time.RFC3339), "5h0m0s",
 		"sent that worker nothing and will send it nothing for this"} {
 		if !strings.Contains(notices[0].Reason, part) {
 			t.Errorf("the notice's reason %q names no %q, which the architect needs to act on it", notices[0].Reason, part)
@@ -539,24 +539,26 @@ func TestAStalledBackgroundWorkerIsToldToItsArchitectAndSentNothing(t *testing.T
 	}
 }
 
-// The report moved between the sweep's read and this apply: the job the fact names ended and the
-// session reported another reading, which stands for no time at all yet. The record's own report
-// is what the architect would be told about, so this fact writes nothing and the standing of the
-// new reading is for the fact the sweep mints under its own moment to carry.
-func TestAStandingReportTheSessionHasReplacedChangesNothing(t *testing.T) {
+// The stretch moved between the sweep's read and this apply: the work the fact names stopped, the
+// session said so, and it reported work running again, a stretch that began after the one the
+// fact names. The record's own stretch is what the architect would be told about, so this fact
+// writes nothing, and the standing of the new stretch is for the fact the sweep mints under its
+// own start to carry.
+func TestABackgroundStretchTheSessionHasBegunAgainChangesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		rec  silenceRecord
 	}{
-		{name: "the session reported again after the moment the fact names", rec: func() silenceRecord {
+		{name: "the new stretch began after the moment the fact names", rec: func() silenceRecord {
 			rec := aStalledTester()
-			rec.reported = silenceClock().Add(-time.Minute)
+			rec.since = silenceClock().Add(-time.Minute)
+			rec.reported = rec.since
 			return rec
 		}()},
-		{name: "the session reported again at a moment still past the bound", rec: func() silenceRecord {
+		{name: "the new stretch began at a moment still past the bound", rec: func() silenceRecord {
 			rec := aStalledTester()
-			rec.reported = silenceClock().Add(-4*time.Hour - time.Minute)
+			rec.since = silenceClock().Add(-4*time.Hour - time.Minute)
 			return rec
 		}()},
 	} {
@@ -570,7 +572,7 @@ func TestAStandingReportTheSessionHasReplacedChangesNothing(t *testing.T) {
 			}
 
 			if rows := noticeRows(t, pool); len(rows) != 0 {
-				t.Errorf("the notice rows = %+v, want none: the report this fact names is not the one the record holds", rows)
+				t.Errorf("the notice rows = %+v, want none: the stretch this fact names is not the one the record holds", rows)
 			}
 			if got := silenceSuperviseRows(t, pool); len(got) != 0 {
 				t.Errorf("the supervise rows of %s = %+v, want none", silenceIssue, got)
@@ -589,25 +591,26 @@ func TestABackgroundReportTheRecordAnswersForChangesNothing(t *testing.T) {
 		rec  silenceRecord
 		fact func(silenceRecord) intake.WorkerBackgroundStalled
 	}{
-		// The work ended: the session's latest reading says nothing of its own is running, and
-		// the worker is the silence handler's to judge from here, not this one's.
+		// The work ended: the session's latest reading says nothing of its own is running, which
+		// ends the stretch too (store's PutClaimActivity), and the worker is the silence
+		// handler's to judge from here, not this one's.
 		{name: "the session reports no background work running", rec: func() silenceRecord {
 			rec := aStalledTester()
-			rec.background = false
+			rec.background, rec.since = false, time.Time{}
 			return rec
 		}()},
 		{name: "the session has reported nothing at all", rec: func() silenceRecord {
 			rec := aStalledTester()
-			rec.reported, rec.background = time.Time{}, false
+			rec.reported, rec.background, rec.since = time.Time{}, false, time.Time{}
 			return rec
 		}()},
-		{name: "the report is inside the bound", rec: func() silenceRecord {
+		{name: "the stretch began inside the bound", rec: func() silenceRecord {
 			rec := aStalledTester()
-			rec.reported = silenceClock().Add(-3 * time.Hour)
+			rec.since = silenceClock().Add(-3 * time.Hour)
 			return rec
 		}(), fact: func(rec silenceRecord) intake.WorkerBackgroundStalled {
 			fact := aStandingReportOf(claim.RoleTester, rec.generation)
-			fact.ReportedAt = rec.reported
+			fact.Since = rec.since
 			return fact
 		}},
 		// One structural term stands for all of them: both handlers read the record through
@@ -646,8 +649,8 @@ func TestABackgroundReportTheRecordAnswersForChangesNothing(t *testing.T) {
 
 // A notice the store refuses leaves the fact unapplied, as a refused start row does for a
 // silence: the notice and the mark that the fact was applied are one transaction
-// (intake.ApplyFact), so the next sweep reads the same standing report and applies the identical
-// fact, which is the retry. The report does not move while the job hangs, so a fact marked
+// (intake.ApplyFact), so the next sweep reads the same stretch and applies the identical fact,
+// which is the retry. The stretch's start does not move while the job hangs, so a fact marked
 // applied over a failed write would be the last word on that job for ever.
 func TestANoticeTheStoreRefusesLeavesTheBackgroundFactUnapplied(t *testing.T) {
 	t.Parallel()
@@ -668,6 +671,117 @@ func TestANoticeTheStoreRefusesLeavesTheBackgroundFactUnapplied(t *testing.T) {
 	}
 	if applied[backgroundEventID(t, fact)] {
 		t.Errorf("the fact is recorded as applied, so the next sweep's identical fact would be skipped and this architect would never be told")
+	}
+}
+
+// The fact's identity is the start of the stretch it names (internal/daemon's
+// workerBackgroundEventID), which no later report of the same work moves, so a fact spent on a
+// refusal is the last word on that stretch: the next sweep's identical fact is skipped. The first
+// apply past the bound here finds the tester not tellable, holding a task it still works or with a
+// start queued for it. The fact is left unspent, and once the task or the start is gone the same
+// fact, under the same id the sweep mints again, tells the architect once and is spent. This is
+// the review probe of #11082, with its two controls.
+//
+// The controls: with no refusal, the first apply tells. Refused, then applied under a fresh id once
+// the task is gone, it tells too: what a same-id retry lacks is the id, not a tellable worker. And
+// a stretch that ended before the retry, as the session said nothing runs, tells nobody and is
+// spent, since a stretch that began again is a later fact's.
+func TestARefusedBackgroundStretchIsJudgedAgainUnderItsOwnID(t *testing.T) {
+	t.Parallel()
+	token := silenceToken(t, claim.RoleTester)
+	dropTask := func(t *testing.T, pool *pgxpool.Pool) {
+		t.Helper()
+		if _, err := pool.Exec(t.Context(), `delete from pending_task_deliveries where claim_token = $1`, string(token)); err != nil {
+			t.Fatalf("take the tester's task back: %v", err)
+		}
+	}
+	dropStart := func(t *testing.T, pool *pgxpool.Pool) {
+		t.Helper()
+		if _, err := pool.Exec(t.Context(), `delete from outbox where kind = 'supervise' and issue = $1`, silenceIssue); err != nil {
+			t.Fatalf("run the tester's queued start: %v", err)
+		}
+	}
+	holdsTask := func() silenceRecord {
+		rec := aStalledTester()
+		rec.holdsTask = true
+		return rec
+	}
+	for _, tc := range []struct {
+		name string
+		rec  func() silenceRecord
+		// clear ends the refusal between the two applies, nil for a case with no refusal, which
+		// applies once.
+		clear func(*testing.T, *pgxpool.Pool)
+		// control marks a case that holds at the base too, so its first apply's standing is not
+		// asserted.
+		control, freshID, ends bool
+	}{
+		{name: "control: the first apply finds the worker unprompted", rec: aStalledTester, control: true},
+		{name: "holding a task, then the same id once it is gone", rec: holdsTask, clear: dropTask},
+		{name: "with a start queued, then the same id once it has run", rec: func() silenceRecord {
+			rec := aStalledTester()
+			rec.queuedStart = true
+			return rec
+		}, clear: dropStart},
+		{name: "control: holding a task, then a fresh id once it is gone", rec: holdsTask, clear: dropTask, control: true, freshID: true},
+		{name: "control: holding a task, its stretch ended before the retry", rec: holdsTask, clear: dropTask, control: true, ends: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			seedSilence(t, pool, tc.rec())
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			fact := aStandingReportOf(claim.RoleTester, 1)
+			id := backgroundEventID(t, fact)
+			apply := func(id string) {
+				t.Helper()
+				if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", id, fact, engine); err != nil {
+					t.Fatalf("apply the stretch under %s: %v", id, err)
+				}
+			}
+			applied := func(id string) bool {
+				t.Helper()
+				got, err := intake.Applied(t.Context(), pool, "supervise", []string{id})
+				if err != nil {
+					t.Fatalf("read which facts are applied: %v", err)
+				}
+				return got[id]
+			}
+
+			if tc.clear != nil {
+				apply(id)
+				if rows := noticeRows(t, pool); len(rows) != 0 {
+					t.Fatalf("the notice rows = %+v while the tester is not tellable, want none", rows)
+				}
+				if !tc.control && applied(id) {
+					t.Fatalf("the fact is applied after a refusal while its stretch stands, so the next sweep's identical fact is skipped and this stretch is never told")
+				}
+				tc.clear(t, pool)
+				if tc.ends {
+					if _, err := pool.Exec(t.Context(), `update claims set activity_at = $2, activity_background = false,
+						activity_background_since = null, activity_kinds = '' where token = $1`, string(token), silenceClock().Add(-time.Minute)); err != nil {
+						t.Fatalf("report that nothing of the tester runs: %v", err)
+					}
+				}
+			}
+			if tc.freshID {
+				id += ":again"
+			}
+			apply(id)
+
+			want := 1
+			if tc.ends {
+				want = 0
+			}
+			if notices := noticesOfKind(t, pool, silenceIssue, record.WorkerBackgroundStalledNotice); len(notices) != want ||
+				want == 1 && !strings.Contains(notices[0].Reason, silenceSince().Format(time.RFC3339)) {
+				t.Fatalf("the %s notices = %+v, want %d of the stretch that began at %s",
+					record.WorkerBackgroundStalledNotice, notices, want, silenceSince().Format(time.RFC3339))
+			}
+			if !applied(id) {
+				t.Fatalf("the fact under %s is unapplied after its last apply, want it spent: the stretch is told, or it has ended", id)
+			}
+		})
 	}
 }
 
@@ -705,7 +819,7 @@ func giveTheSlotBack(t *testing.T, pool *pgxpool.Pool, key string, at time.Time)
 // the moment of the last step are its identity, under an id of its own beside the repair's.
 func applyWaitNotice(t *testing.T, pool *pgxpool.Pool, engine *Engine, fact intake.WorkerSilent) error {
 	t.Helper()
-	_, err := intake.ApplyFact(t.Context(), pool, "supervise", waitNoticeEventID(t, fact), fact, engine)
+	_, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", waitNoticeEventID(t, fact), fact, engine)
 	return err
 }
 

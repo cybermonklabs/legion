@@ -38,11 +38,12 @@ var updateGolden = flag.Bool("update", false, "rewrite the golden fixtures this 
 // TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds reads it from this file's source
 // (apiSettings) for state.json and the other fixtures whose seeds load it, and
 // state-narrowed-repositories.json (TestStateNarrowedRepositoriesGolden) is written from
-// populatedState, which reads state.json back. Every key the loader models is set but `roles` and
-// `role_types`, which settings_test.go appends to this file where it pins them (the populated
-// seed adds its checker to `roles` after it loads this file, internal/daemon's
-// populatedDeployment), and every value a credential, its source or its file could be is a
-// planted fixture a test can look for in the wire bytes (a PEM that is no key, a DSN password that
+// populatedState, which reads state.json back. Every key the loader models is set but `roles`,
+// `role_types` and `models`: settings_test.go appends the first two to this file where it pins
+// them (the populated seed adds its checker to `roles` after it loads this file, internal/daemon's
+// populatedDeployment), and pins `models` over minimalSettingsFile (TestSettingsOfServesTheListedModels);
+// and every value a credential, its source or its file could be is a planted fixture a test can
+// look for in the wire bytes (a PEM that is no key, a DSN password that
 // opens nothing, `*_file` paths, the kubeconfig, the session DSN secret's key, each provider key's
 // store key, the pod's env values, volume, Secret and ServiceAccount names, userinfo on `envoy_url`
 // and the first `nats_urls` entry, which the settings mask, and userinfo and a query on
@@ -118,8 +119,8 @@ worker_silence_minutes: 45
 worker_background_hours: 6
 pod_update_max_open_rounds: 6
 pod_update_rounds_per_minute: 2
-review_round_cap: 4
 controller: daemon
+consumer_names: fresh
 worker_backends: {tester: omp}
 repository_renames:
   - {from: acme/widgets-legacy, to: acme/widgets}
@@ -545,7 +546,7 @@ func TestRegisterResponseGolden(t *testing.T) {
 }
 
 // The ready request is what the plugin posts once its session can be prompted, and again carrying
-// the capability report the session measured at an idle tick of the 5 s interval it already runs
+// the capability report the session measured at an idle tick of its 5 s capability interval
 // (LEGION-663, INFRA-927): the one request body of the claim routes the contract pins, since the
 // report is the one with a shape of its own.
 func TestReadyRequestGolden(t *testing.T) {
@@ -898,7 +899,7 @@ func TestTask310RouteGoldens(t *testing.T) {
 	})
 	golden(t, "fresh-session.json", FreshSessionResponse{})
 	golden(t, "compact.json", CompactResponse{Reason: "Nothing to hand off (already compacted)"})
-	golden(t, "agent-stop.json", AgentActionResponse{State: string(supervise.StateRetired)})
+	golden(t, "agent-stop.json", AgentActionResponse{State: string(supervise.StateRetired), Claim: "legion-legion-legion-209-implementer"})
 	// The controller's retry of a failed tester whose phase's start waits for its issue's slot
 	// (dispatch://INFRA-5649 R1): the claim stays failed, and the sentence names the wait.
 	golden(t, "agent-retry.json", AgentActionResponse{
@@ -916,11 +917,13 @@ func TestTask310RouteGoldens(t *testing.T) {
 	golden(t, "signoff.json", SignOffResponse{})
 	golden(t, "root-close.json", EmptyResponse{})
 	golden(t, "child-rerun.json", EmptyResponse{})
+	golden(t, "review-assign.json", EmptyResponse{})
 }
 
 // The two routes of the owner's plan (contract 219) each have a fixture, named for its route as
-// the routes above are. register_plan answers the plan it took, each task with the steps its block
-// names as the plan writes them (registeredPlan), and stop_task answers the empty object of a
+// the routes above are. register_plan answers the plan it took, the tasks its version added and
+// each task with the steps its block names as the plan writes them and the tasks it needs
+// (registeredPlan), and stop_task answers the empty object of a
 // fact route. `@legion/contracts` parses both, so a field the daemon adds to either is caught
 // there.
 func TestOwnerPlanRouteGoldens(t *testing.T) {
@@ -931,7 +934,7 @@ func TestOwnerPlanRouteGoldens(t *testing.T) {
 			ID:    "a",
 			Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}},
 		}},
-	}, []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer}})})
+	}, []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer}}, []string{"a"})})
 	golden(t, "task-stop.json", EmptyResponse{})
 }
 

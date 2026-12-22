@@ -3,12 +3,14 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "identity",
     srcs = [
+        "cache.go",
         "domain_rule.go",
         "group_rule.go",
         "iap.go",
         "identity.go",
         "membership.go",
         "person.go",
+        "principal.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/identity",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -27,6 +29,8 @@ go_test(
     name = "identity_test",
     srcs = [
         "bootlog_test.go",
+        "cache_test.go",
+        "credential_writer_census_test.go",
         "group_rule_fold_test.go",
         "iap_test.go",
         "identity_test.go",
@@ -34,16 +38,21 @@ go_test(
         "membership_database_test.go",
         "membership_test.go",
         "person_test.go",
+        "principal_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        # The credential-writer census reads the command and Dispatch source trees.
+        "//packages/envoy:go_tree",  # keep
     ],
     embed = [":identity"],
-    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = ["external"],  # keep
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",

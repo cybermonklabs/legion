@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -33,20 +34,32 @@ import (
 // database default sets does not end it: the build's settings set both to 0 (pgmigrate's
 // indexBuildSettings). So the boot builds them before it serves only where search_items is small,
 // and otherwise a background task of the serving process builds them
-// (cmd/dispatch/startup_search_indexes.go), and a search of the present refuses until all eleven
-// are valid (SearchIndexesReady, api's searchIndexesReady).
+// (cmd/dispatch/startup_search_indexes.go). Under load the background build can take over an hour,
+// 3.6 to 5 times the idle-host time. A search of the present answers meanwhile from the indexes
+// that are valid (MissingSearchIndexes, api's searchIndexesMissing), marked degraded
+// indexes_building.
 
-// SearchIndex is one index a search of the present reads on search_items: its name, and the
-// statement that builds it concurrently, whose IF NOT EXISTS skips an index already built.
+// SearchIndex names an index and its concurrent-build statement template. A bm25 index's
+// template holds searchBM25ConfigMarker where its text_config goes, and only the builder
+// (buildSearchIndexes) replaces it with the configuration search_items_bm25_config() names.
 type SearchIndex struct {
 	Name      string
 	Statement string
 }
 
-// searchIndexes are the eleven indexes, in the order BuildSearchIndexes builds them: the partial
-// indexes the scans read, one a kind, first, so the indexes a search reads most directly are
-// built soonest; then the two over every kind, whose statistics alone the read scores on; then
-// the GIN index the count reads; and last the btree index of each kind's newest items.
+// searchIndexes are the eleven indexes, in the order BuildSearchIndexes builds them, which is the
+// order a search of the present gets them back in while they build: each step makes the search it
+// answers fuller (api's searchBM25ReadSQL reads each one only once it is valid), and the cheapest
+// steps come first. The btree index of each kind's newest items, seconds to build, so a query of
+// conditions alone answers at once; the three over the names, seconds, so the title list finds
+// issues and documents by their titles from the first minute; the five over one kind's text, the
+// small kinds first and the documents' last (on the fast host the asks' and the messages' took
+// seconds, the issues' 36.5 s, the comments' 105.6 s, the documents' 350.0 s), each kind's body
+// list answering once its own is built; the GIN index the count reads (98.6 s), until which the
+// count is that of the hits found; and last the bm25 index over every kind's text (498.6 s), until
+// which the read scores each candidate on its own kind's index rather than on every kind's.
+// No two of them build at once: CREATE INDEX CONCURRENTLY takes SHARE UPDATE EXCLUSIVE, which
+// conflicts with itself, so a second build on search_items waits for the first.
 //
 // The five over the text of one kind (search_items_bm25_<kind>). The body list holds the best
 // contracts.SearchKindDepth matches of each kind the search asks for. One index over every kind
@@ -55,9 +68,11 @@ type SearchIndex struct {
 // words, reading 100 asks through it read and dropped 72,400 other rows and took 440 ms, where the
 // asks' own index answers them in its first 100. Each index is partial on its kind, so a query
 // names it by name, as a partial bm25 index needs (to_bm25query's second argument), and repeats
-// its predicate. Its scores are on its own kind's corpus statistics, so the read orders the five
-// lists' hits together by their scores on search_items_bm25, the index over every kind
-// (searchBM25ReadSQL). An unfiltered search scans that index for candidate scores.
+// its predicate. Its scores are on its own kind's corpus statistics, so a read of these indexes
+// (api's narrow path, searchBM25Narrow) orders the five lists' hits together by the scores of
+// their texts on search_items_bm25, the index over every kind (searchBM25ReadSQL). A search whose
+// narrowing passes most of what a scan hands back reads each kind through search_items_bm25
+// instead (api's wide path, searchBM25Wide, chosen by searchBM25PathFor).
 //
 // The two over the names of issues and of documents (search_items_name_bm25_<kind>), which the
 // title list reads for those kinds, as the body list reads one index a kind. An issue's title and
@@ -70,15 +85,20 @@ type SearchIndex struct {
 // together by their scores on search_items_name_bm25, the index over every name.
 //
 // search_items_bm25, over every item's text, and search_items_name_bm25, over every non-empty
-// name, let the read compare scores across kinds. An unfiltered search scans the text index for
-// candidate scores. A Boolean scan of the name index finds the few matching names.
-// Each index covers the column concatenated with an empty string, not the column itself. The
-// per-kind candidate scans order by `s.text <@>` and name a kind's partial index. pg_textsearch
-// refuses a statement whose planner chose another bm25 index of the same column (SQLSTATE 42809).
-// The score scan orders by the indexed text expression. The API's searchBM25ReadSQL decides when
-// it runs and when to score a candidate from text instead.
-// The configuration of every bm25 index is 'english', the one every search column is built with; k1
-// and b are pg_textsearch's defaults, 1.2 and 0.75.
+// name, are what the read scores every candidate on, so the scores of an issue, a document and a
+// comment compare. Each indexes its column concatenated with the empty string, not the column: a
+// kind's ordered scan of its own index orders by `s.text <@>` and names its kind's partial index,
+// and pg_textsearch refuses a statement whose planner chose another bm25 index of the same column
+// (SQLSTATE 42809, "query specifies index ... but planner chose index ..."). So no ordered scan of
+// `s.text` can choose these, and scoring a text on one reads its statistics all the same: 300 items
+// scored on it and on an index of the column answered the same scores. The wide read's ordered scan
+// of each kind orders by the text concatenated with the empty string, and so reads search_items_bm25
+// and takes each candidate's score from it, scoring the scan's first candidates again from their
+// text on it (api's searchBM25RescoreDepth); no scan orders by the name's, and the title list reads
+// search_items_name_bm25 only by a Boolean scan (`@@`) of that concatenated name, which finds the
+// names that hold every word of a query where they are few (api's searchBM25EveryWordNames).
+// The configuration of every bm25 index is 'english', the one every search column is built with;
+// k1 and b are pg_textsearch's defaults, 1.2 and 0.75.
 //
 // search_items_search, the GIN index of search_items' vector, which search's count of its matches
 // reads (api/search_bm25.go, searchBM25Totals). The bm25 indexes answer the best matches in score
@@ -106,45 +126,45 @@ type SearchIndex struct {
 // worker, the settings the migration runner gives a concurrent build, since BuildSearchIndexes
 // builds through the runner's own ExecNonTransactional.
 var searchIndexes = []SearchIndex{
-	{"search_items_bm25_issue", `create index concurrently if not exists search_items_bm25_issue
-    on search_items using bm25 (text)
-    with (text_config = 'english')
-    where kind = 'issue';`},
-	{"search_items_bm25_document", `create index concurrently if not exists search_items_bm25_document
-    on search_items using bm25 (text)
-    with (text_config = 'english')
-    where kind = 'document';`},
-	{"search_items_bm25_comment", `create index concurrently if not exists search_items_bm25_comment
-    on search_items using bm25 (text)
-    with (text_config = 'english')
-    where kind = 'comment';`},
-	{"search_items_bm25_ask", `create index concurrently if not exists search_items_bm25_ask
-    on search_items using bm25 (text)
-    with (text_config = 'english')
-    where kind = 'ask';`},
-	{"search_items_bm25_message", `create index concurrently if not exists search_items_bm25_message
-    on search_items using bm25 (text)
-    with (text_config = 'english')
-    where kind = 'message';`},
+	{"search_items_kind_written_at", `create index concurrently if not exists search_items_kind_written_at
+    on search_items (kind, written_at desc, id);`},
 	{"search_items_name_bm25_issue", `create index concurrently if not exists search_items_name_bm25_issue
     on search_items using bm25 (name)
-    with (text_config = 'english')
+    with (text_config = __dispatch_bm25_config__)
     where kind = 'issue' and name <> '';`},
 	{"search_items_name_bm25_document", `create index concurrently if not exists search_items_name_bm25_document
     on search_items using bm25 (name)
-    with (text_config = 'english')
+    with (text_config = __dispatch_bm25_config__)
     where kind = 'document' and name <> '';`},
-	{"search_items_bm25", `create index concurrently if not exists search_items_bm25
-    on search_items using bm25 ((text || ''))
-    with (text_config = 'english');`},
 	{"search_items_name_bm25", `create index concurrently if not exists search_items_name_bm25
     on search_items using bm25 ((name || ''))
-    with (text_config = 'english')
+    with (text_config = __dispatch_bm25_config__)
     where name <> '';`},
+	{"search_items_bm25_ask", `create index concurrently if not exists search_items_bm25_ask
+    on search_items using bm25 (text)
+    with (text_config = __dispatch_bm25_config__)
+    where kind = 'ask';`},
+	{"search_items_bm25_message", `create index concurrently if not exists search_items_bm25_message
+    on search_items using bm25 (text)
+    with (text_config = __dispatch_bm25_config__)
+    where kind = 'message';`},
+	{"search_items_bm25_issue", `create index concurrently if not exists search_items_bm25_issue
+    on search_items using bm25 (text)
+    with (text_config = __dispatch_bm25_config__)
+    where kind = 'issue';`},
+	{"search_items_bm25_comment", `create index concurrently if not exists search_items_bm25_comment
+    on search_items using bm25 (text)
+    with (text_config = __dispatch_bm25_config__)
+    where kind = 'comment';`},
+	{"search_items_bm25_document", `create index concurrently if not exists search_items_bm25_document
+    on search_items using bm25 (text)
+    with (text_config = __dispatch_bm25_config__)
+    where kind = 'document';`},
 	{"search_items_search", `create index concurrently if not exists search_items_search
     on search_items using gin (search) with (fastupdate = off);`},
-	{"search_items_kind_written_at", `create index concurrently if not exists search_items_kind_written_at
-    on search_items (kind, written_at desc, id);`},
+	{"search_items_bm25", `create index concurrently if not exists search_items_bm25
+    on search_items using bm25 ((text || ''))
+    with (text_config = __dispatch_bm25_config__);`},
 }
 
 // SearchIndexes is every index BuildSearchIndexes builds, in the order it builds them, for a test
@@ -153,6 +173,14 @@ var searchIndexes = []SearchIndex{
 func SearchIndexes() []SearchIndex {
 	return slices.Clone(searchIndexes)
 }
+
+// CREATE INDEX reloptions accept literals, not expressions. The builder replaces this
+// token with the schema-qualified literal read from search_items_bm25_config().
+const searchBM25ConfigMarker = "__dispatch_bm25_config__"
+
+const searchBM25ConfigLiteralSQL = `select quote_literal(format('%I.%I', n.nspname, c.cfgname))
+	from pg_ts_config c join pg_namespace n on n.oid = c.cfgnamespace
+	where c.oid = search_items_bm25_config()`
 
 // SearchIndexLockKey is the session-level advisory key BuildSearchIndexes holds, on the one
 // connection its builds run on, for as long as it builds: "SRCHIDXB" as a 64-bit key, which no
@@ -174,27 +202,82 @@ const searchIndexKeyName = "the search index build's advisory lock"
 
 // searchIndexBuildOutlivedLine is the INFO line buildOutlivingContext writes where ctx ended once
 // the build's statement was sent and the build runs on, with the index and the build's backend.
-const searchIndexBuildOutlivedLine = "dispatch: the search index build runs on past this process's stop; its backend finishes the index and then frees the build's advisory lock"
+const searchIndexBuildOutlivedLine = "dispatch: the index build runs on past this process's stop; its backend finishes the index and then frees the build's advisory lock"
 
 // searchIndexOutlivedBuildFailedLine is the ERROR line logOutlivedBuildEnd writes where a build
 // that ran on past ctx's end failed, while the process still runs, and the catalog reads its index
 // not valid, with the index, the build's backend and the error.
-const searchIndexOutlivedBuildFailedLine = "dispatch: the search index build that ran on past this process's stop failed, and the index is not valid; the next build builds it again"
+const searchIndexOutlivedBuildFailedLine = "dispatch: the index build that ran on past this process's stop failed, and the index is not valid; the next build builds it again"
 
 // searchIndexOutlivedBuildEndedLine is the WARN line logOutlivedBuildEnd writes where a build that
 // ran on past ctx's end answered an error, while the process still runs, and the catalog reads its
 // index valid: the error came after the build, as a failed restore of the session's settings does.
-const searchIndexOutlivedBuildEndedLine = "dispatch: the search index build that ran on past this process's stop built the index, then ended with an error"
+const searchIndexOutlivedBuildEndedLine = "dispatch: the index build that ran on past this process's stop built the index, then ended with an error"
 
 // searchIndexOutlivedBuildUnreadLine is the ERROR line logOutlivedBuildEnd writes where a build
 // that ran on past ctx's end answered an error, while the process still runs, and the catalog's
 // state of its index could not be read, with that read's error beside the build's.
-const searchIndexOutlivedBuildUnreadLine = "dispatch: the search index build that ran on past this process's stop ended with an error, and the index's state could not be read"
+const searchIndexOutlivedBuildUnreadLine = "dispatch: the index build that ran on past this process's stop ended with an error, and the index's state could not be read"
+
+// searchIndexBM25RepackLine is the ERROR line buildSearchIndexes writes after it builds a bm25
+// index over a search_items that held a row when the call's first bm25 build began, or as it
+// leaves such a build to run on past ctx's end (no later call logs it, since the next finds the
+// index valid), with the index, the defect (searchBM25HOTRootDefect) and the repack's README
+// section (searchBM25RepackProcedure). Such a build records each HOT-updated row under its chain's
+// root, so where a root's line pointer comes after the row's live version on its page, the
+// index's documents are out of CTID order; pg_textsearch 1.5.1 merges segments as if they were in
+// that order, and its multi-word scoring then leaves a query word out of some rows' scores. A
+// repack rebuilds every index over a heap with no HOT chains; a REINDEX reads the same heap and
+// does not.
+const searchIndexBM25RepackLine = "dispatch: built a bm25 index over rows of search_items; until search_items is repacked, a segment merge can leave a query word out of some rows' multi-word scores"
+
+// searchBM25HOTRootDefect is the pg_textsearch defect searchIndexBM25RepackLine names: the
+// project's name, then the title of its report for the project.
+const searchBM25HOTRootDefect = "pg_textsearch: Multi-term scores leave out a term after a merge when the index was built over HOT-updated rows"
+
+// searchBM25RepackProcedure is the README section that gives the repack's command and its rules.
+const searchBM25RepackProcedure = "packages/envoy/internal/dispatch/store/README.md#repacking-search_items-after-a-bm25-index-build"
 
 // BuildSearchIndexes builds each of searchIndexes that is not yet valid, in order, and answers the
 // names of those it built (buildSearchIndexes).
 func (s *Store) BuildSearchIndexes(ctx context.Context) ([]string, error) {
 	return s.buildSearchIndexes(ctx, searchIndexes)
+}
+
+// acquireIndexBuildSession takes a shared-pool connection and tries the session advisory key.
+// If the key is held it returns held; otherwise it pins the session and disables client connection
+// checks so a sent build can outlive its caller. The caller releases the key and closes the
+// connection with finishIndexBuildSession, unless a build outlives it.
+func (s *Store) acquireIndexBuildSession(ctx context.Context, key int64, held error) (*pgxpool.Conn, error) {
+	pooled, err := s.Pool.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	conn := pooled.Conn()
+	var granted bool
+	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1)`, pgx.QueryExecModeExec, key).Scan(&granted); err != nil {
+		closeAndDrop(ctx, pooled, s.lockTimeout())
+		return nil, fmt.Errorf("take index build lock: %w", err)
+	}
+	if !granted {
+		pooled.Release()
+		return nil, held
+	}
+	if err := s.locking.PinSession(ctx, conn); err != nil {
+		return nil, errors.Join(err, s.freeKeyThenClose(ctx, pooled, key, "the index build lock"))
+	}
+	if _, err := conn.Exec(ctx, `set client_connection_check_interval = 0`); err != nil {
+		return nil, errors.Join(err, s.freeKeyThenClose(ctx, pooled, key, "the index build lock"))
+	}
+	return pooled, nil
+}
+
+// finishIndexBuildSession releases the key, closes the connection, and diagnoses a lock timeout.
+// It joins any key-release error with the build error.
+func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Conn, key int64, keyName string, err error) error {
+	keyErr := s.freeKeyThenClose(ctx, pooled, key, keyName)
+	pgmigrate.DiagnoseLockTimeout(ctx, err)
+	return errors.Join(err, keyErr)
 }
 
 // buildSearchIndexes builds each of indexes, each an index on search_items, that is not yet valid,
@@ -214,16 +297,18 @@ func (s *Store) BuildSearchIndexes(ctx context.Context) ([]string, error) {
 // whatever a role or database default sets: with a check, Postgres ends a statement whose client
 // has gone, and the build is to outlive its client (below).
 //
-// For each index it reads the catalog (searchIndexState): one valid and ready is skipped; any other
+// For each index it reads the catalog (searchIndexStateOn): one valid and ready is skipped; any other
 // is built through the migration runner's own path for a concurrent build
 // (pgmigrate.Locking.ExecNonTransactionalOutlivingCancel), which gives the session the runner's
 // build settings, each stated with its reason beside pgmigrate's indexBuildSettings, bounds each
 // lock wait by pgmigrate.IndexBuildLockTimeout, and first drops an INVALID index of the same name
 // on search_items with DROP INDEX CONCURRENTLY:
 // the leftover of a build that failed, which IF NOT EXISTS would skip over. It logs each build's
-// start, and its end with how long it took. A build that fails releases the key and connection,
-// diagnoses any timed-out wait, then returns its error with the names built before it; the next call
-// drops the INVALID index it left and builds it again.
+// start, and its end with how long it took, and after a bm25 build over a search_items that held a
+// row when its first bm25 build began (or as it leaves such a build to run on past ctx's end),
+// searchIndexBM25RepackLine at ERROR. A build that fails releases the key and connection,
+// diagnoses any timed-out wait, then returns its error with the names built before it; the next
+// call drops the INVALID index it left and builds it again.
 //
 // It frees the key before it closes the connection, so the key is free when it returns; a try
 // another session's key refused takes nothing, so its connection goes back to the pool. Where ctx
@@ -237,22 +322,11 @@ func (s *Store) BuildSearchIndexes(ctx context.Context) ([]string, error) {
 // first comment names: the next process finds the key held until the backend has finished, and
 // then the index built.
 func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (built []string, err error) {
-	pooled, err := s.Pool.Acquire(ctx)
+	pooled, err := s.acquireIndexBuildSession(ctx, SearchIndexLockKey, ErrSearchIndexBuildHeld)
 	if err != nil {
-		return nil, fmt.Errorf("take a connection for the search index build: %w", err)
+		return nil, err
 	}
 	conn := pooled.Conn()
-	var granted bool
-	if err := conn.QueryRow(ctx, "select pg_try_advisory_lock($1)", pgx.QueryExecModeExec, SearchIndexLockKey).Scan(&granted); err != nil {
-		// As the migration runner's failed lock (inMigrationLockTx): the key may have been
-		// granted, and no unlock can tell, so the close alone ends it.
-		s.closeAndDrop(ctx, pooled)
-		return nil, fmt.Errorf("try the search index build's advisory lock: %w", err)
-	}
-	if !granted {
-		pooled.Release()
-		return nil, ErrSearchIndexBuildHeld
-	}
 	// A build that outlives ctx keeps the connection, and with it the key, until it has ended.
 	var outlived bool
 	var failedIndex string
@@ -260,37 +334,52 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		if outlived {
 			return
 		}
-		keyErr := s.freeKeyThenClose(ctx, pooled, SearchIndexLockKey, searchIndexKeyName)
+		err = s.finishIndexBuildSession(ctx, pooled, SearchIndexLockKey, searchIndexKeyName, err)
 		if failedIndex != "" {
-			pgmigrate.DiagnoseLockTimeout(ctx, err)
 			err = fmt.Errorf("build the search index %s: %w", failedIndex, err)
 		}
-		if keyErr != nil {
-			err = errors.Join(err, keyErr)
-		}
 	}()
-	if err := s.locking.PinSession(ctx, conn); err != nil {
-		return nil, fmt.Errorf("pin the search index build's session: %w", err)
-	}
-	if _, err := conn.Exec(ctx, "set client_connection_check_interval = 0"); err != nil {
-		return nil, fmt.Errorf("turn off the search index build's client connection check: %w", err)
-	}
 	locking := s.locking
 	locking.WatchConn = s.searchIndexWatchConn
+	var configLiteral string
+	// heldRows is whether search_items held a row when the first bm25 build of this call began,
+	// read once, before that build (searchIndexBM25RepackLine).
+	var heldRows, readRows bool
 	for _, index := range indexes {
-		state, err := searchIndexState(ctx, conn, index.Name)
+		state, err := searchIndexStateOn(ctx, conn, "search_items", index.Name)
 		if err != nil {
 			return built, err
 		}
 		if state == searchIndexValid {
 			continue
 		}
+		bm25 := strings.Contains(index.Statement, searchBM25ConfigMarker)
+		if bm25 {
+			if configLiteral == "" {
+				if err := conn.QueryRow(ctx, searchBM25ConfigLiteralSQL).Scan(&configLiteral); err != nil {
+					return built, fmt.Errorf("resolve search index text configuration: %w", err)
+				}
+			}
+			index.Statement = strings.ReplaceAll(index.Statement, searchBM25ConfigMarker, configLiteral)
+			if !readRows {
+				if err := conn.QueryRow(ctx, `select exists (select from search_items)`).Scan(&heldRows); err != nil {
+					return built, fmt.Errorf("read whether search_items holds rows: %w", err)
+				}
+				readRows = true
+			}
+		}
 		started := time.Now()
 		slog.Info("dispatch: building a search index", "index", index.Name, "leftover", state == searchIndexLeftover)
 		var buildErr error
-		outlived, buildErr = s.buildOutlivingContext(ctx, pooled, locking, index)
+		outlived, buildErr = s.buildOutlivingContext(ctx, pooled, index.Name, "search_items", func(sent func()) error {
+			migration := pgmigrate.Migration{Name: "search index " + index.Name, SQL: index.Statement, NonTransactional: true}
+			return locking.ExecNonTransactionalOutlivingCancel(ctx, conn, migration, nil, sent)
+		})
 		if buildErr != nil {
 			if outlived {
+				if bm25 && heldRows {
+					slog.Error(searchIndexBM25RepackLine, "index", index.Name, "defect", searchBM25HOTRootDefect, "procedure", searchBM25RepackProcedure)
+				}
 				return built, fmt.Errorf("build the search index %s: %w", index.Name, buildErr)
 			}
 			failedIndex = index.Name
@@ -298,14 +387,16 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		}
 		slog.Info("dispatch: built a search index", "index", index.Name, "took", time.Since(started).String())
 		built = append(built, index.Name)
+		if bm25 && heldRows {
+			slog.Error(searchIndexBM25RepackLine, "index", index.Name, "defect", searchBM25HOTRootDefect, "procedure", searchBM25RepackProcedure)
+		}
 	}
 	return built, nil
 }
 
-// buildOutlivingContext builds index on pooled's connection
-// (locking.ExecNonTransactionalOutlivingCancel) and answers its error. Until the build's CREATE
-// INDEX CONCURRENTLY is sent, every step runs on ctx, so ctx's end ends the call, and it waits for
-// that end and answers it. Where ctx ends once the statement is sent, it leaves the build to run
+// buildOutlivingContext executes a concurrent index operation on pooled's connection.
+// Until its statement is sent, every step runs on ctx, so ctx's end ends the call.
+// Where ctx ends once the statement is sent, it leaves the build to run
 // on: it takes the connection out of the pool, logs searchIndexBuildOutlivedLine, and answers at
 // once, outlived true, with ctx's error.
 //
@@ -322,22 +413,19 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 // shutdown does, ends that goroutine with it, and the kernel closes the socket, which sends
 // Postgres no CancelRequest.
 // Postgres learns of the close only when it reads from the client or writes to it:
-// client_connection_check_interval at 0 (buildSearchIndexes) has it read nothing, and
+// client_connection_check_interval at 0 (acquireIndexBuildSession) has it read nothing, and
 // client_min_messages at error (pgmigrate's indexBuildSettings) has the build send no NOTICE or
 // WARNING, so its first write is the build's answer, once the index is valid and committed. The
 // backend then ends, freeing the key. The build is still lost in the cases the package's first
 // comment names. Until the backend ends, the process holds one connection outside the pool, past
 // ConnectionsPerProcess, as Pool.Close's detachStoppedPasses lets a stopped lease pass hold one:
 // only once ctx has ended, which is the process stopping.
-func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn, locking pgmigrate.Locking, index SearchIndex) (outlived bool, err error) {
+func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn, name, table string, exec func(func()) error) (outlived bool, err error) {
 	conn := pooled.Conn()
 	backend := conn.PgConn().PID()
-	build := pgmigrate.Migration{Name: "search index " + index.Name, SQL: index.Statement, NonTransactional: true}
 	sent := make(chan struct{})
 	done := make(chan error, 1)
-	go func() {
-		done <- locking.ExecNonTransactionalOutlivingCancel(ctx, conn, build, nil, func() { close(sent) })
-	}()
+	go func() { done <- exec(func() { close(sent) }) }()
 	select {
 	case err := <-done:
 		return false, err
@@ -355,7 +443,7 @@ func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn,
 	default:
 	}
 	pooled.Hijack()
-	slog.Info(searchIndexBuildOutlivedLine, "index", index.Name, "pid", backend)
+	slog.Info(searchIndexBuildOutlivedLine, "index", name, "pid", backend)
 	go func() {
 		err := <-done
 		closing, cancel := context.WithTimeout(context.Background(), s.lockTimeout())
@@ -363,7 +451,7 @@ func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn,
 		cancel()
 		if err != nil {
 			pgmigrate.DiagnoseLockTimeout(context.Background(), err)
-			s.logOutlivedBuildEnd(index.Name, backend, err)
+			s.logOutlivedBuildEnd(name, table, backend, err)
 		}
 	}()
 	return true, ctx.Err()
@@ -374,12 +462,12 @@ func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn,
 // after it, such as a failed restore of the session's settings (pgmigrate's ExecNonTransactional),
 // so it reads the catalog's state of the index before it names it, on a connection of the shared
 // pool, since the build's own may be what failed, within the store's lockTimeout.
-func (s *Store) logOutlivedBuildEnd(name string, backend uint32, buildErr error) {
+func (s *Store) logOutlivedBuildEnd(name, table string, backend uint32, buildErr error) {
 	reading, cancel := context.WithTimeout(context.Background(), s.lockTimeout())
 	defer cancel()
 	var state searchIndexCondition
 	err := s.Pool.AcquireFunc(reading, func(pooled *pgxpool.Conn) (err error) {
-		state, err = searchIndexState(reading, pooled.Conn(), name)
+		state, err = searchIndexStateOn(reading, pooled.Conn(), table, name)
 		return err
 	})
 	switch {
@@ -392,7 +480,7 @@ func (s *Store) logOutlivedBuildEnd(name string, backend uint32, buildErr error)
 	}
 }
 
-// searchIndexWatchConn is where BuildSearchIndexes' lock watch, and a holder's diagnosis after a
+// searchIndexWatchConn is where an index build's lock watch, and a holder's diagnosis after a
 // timed-out wait, take the connection they read on (pgmigrate.Locking.WatchConn): a second
 // connection of the shared pool, beside the one the builds run on. The connection the watch dials
 // otherwise is outside every pool ConnectionsPerProcess counts, opened at the watch's first
@@ -404,8 +492,8 @@ func (s *Store) logOutlivedBuildEnd(name string, backend uint32, buildErr error)
 // as failed (pgmigrate.LockTimeoutError's WatchErr) and tries again at its next, and the build goes
 // on, since it never waits for its watch: so the second connection cannot close the cycle
 // ErrNestedAcquire refuses. The build waits only for the diagnosis, which that same bound ends, and
-// no caller of the pool waits for the build, whose SHARE UPDATE EXCLUSIVE no read or write of
-// search_items waits on. The release gives the connection back once the watch or the diagnosis has
+// no caller of the pool waits for the build's SHARE UPDATE EXCLUSIVE lock to read or write its
+// table. The release gives the connection back once the watch or the diagnosis has
 // closed it, so the pool drops it: closeAndDrop's protocol, which ends the builds' own connection
 // too, with the close pgmigrate's own.
 func (s *Store) searchIndexWatchConn(ctx context.Context) (*pgx.Conn, func(), error) {
@@ -413,21 +501,21 @@ func (s *Store) searchIndexWatchConn(ctx context.Context) (*pgx.Conn, func(), er
 	defer cancel()
 	pooled, err := s.Pool.Acquire(waiting)
 	if err != nil {
-		return nil, nil, fmt.Errorf("take a connection of the shared pool for the search index build's lock watch: %w", err)
+		return nil, nil, fmt.Errorf("take a connection of the shared pool for the index build's lock watch: %w", err)
 	}
 	return pooled.Conn(), pooled.Release, nil
 }
 
-// searchIndexCondition is what the catalog holds of one of searchIndexes.
+// searchIndexCondition is the catalog condition of an index on a given table.
 type searchIndexCondition int
 
 const (
-	// searchIndexMissing: no index of the name on search_items.
+	// searchIndexMissing: no index of the name on the table.
 	searchIndexMissing searchIndexCondition = iota
-	// searchIndexLeftover: an index of the name on search_items that is not valid, ready and live:
+	// searchIndexLeftover: an index of the name on the table that is not valid, ready and live:
 	// the leftover of a build that failed, was killed or still runs.
 	searchIndexLeftover
-	// searchIndexValid: an index of the name on search_items that a search can read.
+	// searchIndexValid: an index of the name on the table that is valid, ready and live.
 	searchIndexValid
 )
 
@@ -436,39 +524,71 @@ const (
 // finished, and DROP INDEX CONCURRENTLY sets false first.
 const searchIndexReadable = `i.indisvalid and i.indisready and i.indislive`
 
-// searchIndexState reads the catalog's condition of the index name on search_items.
-func searchIndexState(ctx context.Context, conn *pgx.Conn, name string) (searchIndexCondition, error) {
+// searchIndexStateOn reads an index's catalog condition on the given table.
+func searchIndexStateOn(ctx context.Context, conn *pgx.Conn, table, name string) (searchIndexCondition, error) {
 	var readable bool
 	err := conn.QueryRow(ctx, `select `+searchIndexReadable+`
 		from pg_index i join pg_class c on c.oid = i.indexrelid
-		where i.indrelid = 'search_items'::regclass and c.relname = $1`, name).Scan(&readable)
+		where i.indrelid = $1::regclass and c.relname = $2`, table, name).Scan(&readable)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return searchIndexMissing, nil
 	case err != nil:
-		return searchIndexMissing, fmt.Errorf("read the catalog's state of the search index %s: %w", name, err)
+		return searchIndexMissing, fmt.Errorf("read the catalog's state of index %s: %w", name, err)
 	case readable:
 		return searchIndexValid, nil
 	}
 	return searchIndexLeftover, nil
 }
 
-// SearchIndexesReady reads, in one statement of the catalog, whether every one of searchIndexes
-// exists on search_items, valid, ready and live, which is when a search of the present can read
-// them (api's searchIndexesReady).
-func (s *Store) SearchIndexesReady(ctx context.Context) (bool, error) {
+// SearchIndexSet is a set of searchIndexes, one bit for each, at its place in searchIndexes: the
+// indexes MissingSearchIndexes reads missing or not valid, which a search of the present reads
+// around, and the zero set where every one is built.
+type SearchIndexSet uint32
+
+// searchIndexBit is the bit of the index name in a SearchIndexSet, and 0 for a name that is none of
+// searchIndexes.
+func searchIndexBit(name string) SearchIndexSet {
+	at := slices.IndexFunc(searchIndexes, func(index SearchIndex) bool { return index.Name == name })
+	if at < 0 {
+		return 0
+	}
+	return 1 << at
+}
+
+// Has is whether the set holds the index name, one of searchIndexes; no set holds another name.
+func (set SearchIndexSet) Has(name string) bool {
+	return set&searchIndexBit(name) != 0
+}
+
+// MissingSearchIndexes reads, in one statement of the catalog, which of searchIndexes are not on
+// search_items valid, ready and live, which is when a search of the present can read them: none
+// where every one is built (the zero set), and every one where search_items is not there. A
+// search of the present reads around the ones it answers (api's searchIndexesMissing).
+func (s *Store) MissingSearchIndexes(ctx context.Context) (SearchIndexSet, error) {
 	names := make([]string, len(searchIndexes))
 	for i, index := range searchIndexes {
 		names[i] = index.Name
 	}
-	var ready bool
-	if err := s.Pool.QueryRow(ctx, `select count(*) = $2
+	var valid []string
+	if err := s.Pool.QueryRow(ctx, `select coalesce(array_agg(c.relname::text), '{}')
 		from pg_index i join pg_class c on c.oid = i.indexrelid
 		where i.indrelid = to_regclass('search_items') and c.relname = any($1::text[]) and `+searchIndexReadable,
-		names, len(names)).Scan(&ready); err != nil {
-		return false, fmt.Errorf("read whether the search indexes are built: %w", err)
+		names).Scan(&valid); err != nil {
+		return 0, fmt.Errorf("read which search indexes are built: %w", err)
 	}
-	return ready, nil
+	missing := SearchIndexSet(1)<<len(searchIndexes) - 1
+	for _, name := range valid {
+		missing &^= searchIndexBit(name)
+	}
+	return missing, nil
+}
+
+// SearchIndexesReady is whether every one of searchIndexes is on search_items valid, ready and
+// live (MissingSearchIndexes answers none), which ends the background build's task.
+func (s *Store) SearchIndexesReady(ctx context.Context) (bool, error) {
+	missing, err := s.MissingSearchIndexes(ctx)
+	return missing == 0 && err == nil, err
 }
 
 // SearchItemsSize is pg_total_relation_size of search_items: its heap, its TOAST and every index

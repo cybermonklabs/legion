@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -106,11 +107,11 @@ func newLiveProofOn(t *testing.T, natsURL string) liveProof {
 }
 
 // newLiveProofWith is newLiveProofOn that creates the stream the daemon's intake consumes only
-// where createStream is set, and migrates the store only where migrate is set: a run whose
-// Dispatch publishes its events on natsURL (a scratch Dispatch with its events on) reconciles the
-// stream itself, and one created beside it by another configuration is refused; and a run that
-// upgrades a store an earlier release migrated builds that store itself, which the daemon's boot
-// then migrates.
+// where createStream is set, and migrates the store only where migrate is set: a run that starts a
+// scratch Dispatch on natsURL gets the stream from startScratchDispatchOn, which provisions it
+// through testnatsstream.Provision, and a create here with another configuration after that start
+// is refused; a run that upgrades a store an earlier release migrated builds that store itself,
+// which the daemon's boot then migrates.
 func newLiveProofWith(t *testing.T, natsURL string, createStream, migrate bool) liveProof {
 	t.Helper()
 	cfg := workflowConfig(t, natsURL)
@@ -121,7 +122,7 @@ func newLiveProofWith(t *testing.T, natsURL string, createStream, migrate bool) 
 }
 
 // newLiveProofWithConfig is newLiveProofWith over cfg, a configuration its caller built, such as
-// one with a store of its own: the stream it creates or keeps is on cfg's first broker.
+// one with a store of its own: any stream it creates is on cfg's first broker.
 func newLiveProofWithConfig(t *testing.T, cfg config.Config, createStream, migrate bool) liveProof {
 	t.Helper()
 	p := liveProof{t: t, cfg: cfg, board: newLiveDispatch(t, cfg.Project), notices: newNoticeListener(), records: record.NewStore()}
@@ -139,7 +140,7 @@ func newLiveProofWithConfig(t *testing.T, cfg config.Config, createStream, migra
 		testnats.CreateStream(t, p.js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 	}
 	ctx := context.Background()
-	if p.st, err = store.Open(ctx, p.cfg.PostgresDSN); err != nil {
+	if p.st, err = testpg.OpenStore(ctx, p.cfg.PostgresDSN); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(p.st.Close)
@@ -221,9 +222,22 @@ func (p *liveProof) githubSubjectPrefix() string {
 // publishDispatch, which numbers it as Dispatch does.
 func (p *liveProof) publish(subject, source, eventID, payload string) string {
 	p.t.Helper()
-	eventID = p.cfg.Project + "-" + eventID
-	p.publishEnvelope(subject, source, eventID, payload)
+	eventID, err := p.tryPublish(subject, source, eventID, payload)
+	if err != nil {
+		p.t.Fatal(err)
+	}
 	return eventID
+}
+
+// tryPublish is publish answering what kept its envelope off the stream rather than ending the
+// test: a fake's HTTP handler, which runs off the test's goroutine, where a test may not end,
+// publishes the event its service sends through it (tasksRig.openPull).
+func (p *liveProof) tryPublish(subject, source, eventID, payload string) (string, error) {
+	eventID = p.cfg.Project + "-" + eventID
+	if err := p.putEnvelope(subject, source, eventID, payload); err != nil {
+		return "", err
+	}
+	return eventID, nil
 }
 
 // publishDispatch puts Dispatch's event on the stream the daemon consumes as Dispatch's publisher
@@ -241,18 +255,38 @@ func (p *liveProof) publishDispatch(subject string, event map[string]any) string
 // consumes, under eventID as it is.
 func (p *liveProof) publishEnvelope(subject, source, eventID, payload string) {
 	p.t.Helper()
+	if err := p.putEnvelope(subject, source, eventID, payload); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+// publishEnvelopeOn publishes through js and reports any failure to the test.
+func publishEnvelopeOn(t testing.TB, js jetstream.JetStream, subject, source, eventID, payload string) {
+	t.Helper()
+	if err := putEnvelopeOn(js, subject, source, eventID, payload); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// putEnvelope answers failures instead of ending the test, including in HTTP handlers.
+func (p *liveProof) putEnvelope(subject, source, eventID, payload string) error {
+	return putEnvelopeOn(p.js, subject, source, eventID, payload)
+}
+
+func putEnvelopeOn(js jetstream.JetStream, subject, source, eventID, payload string) error {
 	envelope, err := json.Marshal(map[string]any{
 		"event_id": eventID, "source": source, "source_event_id": eventID, "topic": subject, "dedupe_key": eventID,
 		"issued_at": time.Now().UnixMilli(), "payload_summary": subject, "payload": payload, "trace_id": eventID,
 	})
 	if err != nil {
-		p.t.Fatalf("encode the %s envelope: %v", subject, err)
+		return fmt.Errorf("encode the %s envelope: %w", subject, err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := p.js.Publish(ctx, subject, envelope); err != nil {
-		p.t.Fatalf("publish %s: %v", subject, err)
+	if _, err := js.Publish(ctx, subject, envelope); err != nil {
+		return fmt.Errorf("publish %s: %w", subject, err)
 	}
+	return nil
 }
 
 // publishMergeOf publishes GitHub's merge of the pull request numbered number, issue's, at head
@@ -275,15 +309,18 @@ func (p *liveProof) publishMergeOf(number int, issue, head, base string) string 
 // livePullRequestEvent is one GitHub event of a pull request as a live proof publishes it: its
 // action, the pull request numbered number from issue's branch into base, titled title, at head,
 // GitHub's clock of it (updated), for a "closed" event that merged it, the merge commit (merge, ""
-// for any other event), and, for a synchronize made by a named account, that account (sender) and
-// the head the move left (before), both "" for an event that names no sender, as Envoy's relay
-// named none before it relayed one.
+// for any other event) and GitHub's merged_at of that merge, which the daemon's merge snapshot
+// keeps as the time a close waits since (mergedAt, zero for an event that carries none), and, for
+// a synchronize made by a named account, that account (sender) and the head the move left
+// (before), both "" for an event that names no sender, as Envoy's relay named none before it
+// relayed one.
 type livePullRequestEvent struct {
 	action                   string
 	number                   int
 	issue, head, base, title string
 	updated                  time.Time
 	merge                    string
+	mergedAt                 time.Time
 	before, sender           string
 }
 
@@ -301,6 +338,9 @@ func (p *liveProof) publishPullRequest(event livePullRequestEvent, eventID strin
 	}
 	if event.merge != "" {
 		fields["merged"], fields["merge_commit_sha"] = "true", event.merge
+	}
+	if !event.mergedAt.IsZero() {
+		fields["merged_at"] = event.mergedAt.Format(time.RFC3339)
 	}
 	if event.sender != "" {
 		fields["before"], fields["sender"] = event.before, event.sender

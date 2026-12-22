@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
@@ -14,7 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"golang.org/x/sys/unix"
 )
 
@@ -26,11 +27,11 @@ import (
 // runs before its next reading after a kill, costs no more than the scan of any other.
 const classifierArgsBytes = 4096
 
-// Process is one process as the guard's scan read it: its parent, start time and resident pages
-// from `/proc/<pid>/stat`, its executable from the `exe` link, its arguments from `cmdline` and its
-// PID namespace from the `ns/pid` link. A classifier knows a process by these alone: its place in
-// the tree first, then its executable and its arguments, so a program that copies a name is not
-// taken for the process it copies.
+// Process is one process as the guard's scan read it: its parent, start time, resident pages and
+// CPU time from `/proc/<pid>/stat`, its executable from the `exe` link, its arguments from
+// `cmdline` and its PID namespace from the `ns/pid` link. A classifier knows a process by these
+// alone: its place in the tree first, then its executable and its arguments, so a program that
+// copies a name is not taken for the process it copies.
 type Process struct {
 	PID  int
 	PPID int
@@ -41,6 +42,11 @@ type Process struct {
 	// them; 0 where the stat holds no rss that parses. The guest watch sizes a process by it, and
 	// the guard by its smaps instead.
 	Resident uint64
+	// cpuTicks is the process's CPU time over all its threads, user and system, its stat's utime
+	// plus stime (fields 14 and 15), in clock ticks (clockTick). cpuRead is whether both parsed, so
+	// a CPU time the stat does not give is unknown and never 0.
+	cpuTicks uint64
+	cpuRead  bool
 	// Name is the command name between the parentheses of stat, which can hold spaces and `)`: the
 	// name a line gives a process whose `exe` link the scan could not read (processName).
 	Name string
@@ -139,7 +145,7 @@ func Scan(proc string) (*Table, error) {
 		}
 		p, err := readProcess(proc, pid, cmdline)
 		if err != nil {
-			if p == nil && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, errExited)) {
+			if p == nil && (fault.ProcScanClass(err) == fault.Gone || errors.Is(err, errExited)) {
 				continue
 			}
 			t.unread[pid] = err
@@ -169,15 +175,10 @@ func (t *Table) linkChildren() {
 var errExited = errors.New("the process has exited")
 
 // readProcess reads one process's stat, exe, ns/pid and cmdline, the last into the start of buf
-// and no further. A process whose stat reads it exited (exited) answers errExited, and
-// nothing more of it is read: what its other files answer differs by kernel, and a zombie's exe
-// link answers ENOENT on Linux and EACCES under gVisor, measured in a gVisor pod on 2026-11-14,
-// where the scan counted unread a pool worker the guard had just ended and its parent had not
-// reaped. Otherwise it answers the process with an error when stat was read and exe or ns/pid was
-// not, with any error, ENOENT among them (unreadOrEnded), so the caller keeps the process in the
-// tree and counts it unread, unless the process has ended since its stat was read, for which it
-// answers no process. A caller leaves out a pid it answers no process for with fs.ErrNotExist or
-// errExited, and counts unread a pid it answers any other error for. The arguments are best read:
+// and no further. It returns errExited without reading further when stat shows the process
+// has exited. If a later exe or ns/pid read fails, unreadOrEnded checks whether the process
+// exited in the meantime. A caller omits a PID when no process and a Gone error or errExited
+// come back, and counts every other error as unread. The arguments are best read:
 // a process that shows none is still a process.
 func readProcess(proc string, pid int, buf []byte) (*Process, error) {
 	dir := filepath.Join(proc, strconv.Itoa(pid))
@@ -210,18 +211,13 @@ func readProcess(proc string, pid int, buf []byte) (*Process, error) {
 	return p, nil
 }
 
-// unreadOrEnded is what readProcess answers for p, at dir, whose file what could not be read
-// after its stat was, with err, whatever err is. A process that has ended since its stat was read
-// (endedSince) is left out of the scan: it answers err where err is fs.ErrNotExist, and errExited
-// otherwise, either of which the callers (scan, startedSince) take for a process that holds no
-// memory. Every other process answers p with the error that counts it unread, ENOENT among them:
-// on Linux the exited leader of a process whose other threads run answers ENOENT on its exe, its
-// memory map cleared, while those threads hold all of the process's memory, and a scan that took
-// that ENOENT for the process's end dropped a live process with nothing logged (INFRA-3531 plan
-// version 31). The guard never ends a process it counts unread, and its stopped line names it.
+// unreadOrEnded checks whether p has ended since its stat was read. If so, it keeps the
+// original error when ProcScan classifies it as Gone, or returns errExited otherwise.
+// If the process has not ended, it keeps p in the tree and counts the failed read as unread.
+// The guard never ends a process it counts unread, and its stopped line names it.
 func unreadOrEnded(dir string, p *Process, what string, err error) (*Process, error) {
 	if endedSince(dir, p.StartTime) {
-		if errors.Is(err, fs.ErrNotExist) {
+		if fault.ProcScanClass(err) == fault.Gone {
 			return nil, err
 		}
 		return nil, errExited
@@ -231,17 +227,12 @@ func unreadOrEnded(dir string, p *Process, what string, err error) (*Process, er
 
 // endedSince is whether the process at dir, whose stat read the start time start, has ended
 // since: its stat is gone, reads another start time (a process that took its pid), or reads it
-// exited (exited), state Z or X with no thread left. A read of a process's exe or ns/pid that
-// fails, with any error, asks it before the process counts unread (unreadOrEnded), and so does a
-// read of its smaps that fails with anything but fs.ErrNotExist (assess), since a process can exit
-// between the read of its stat and that later read, and under gVisor a zombie answers that read
-// with EACCES (readProcess), which would count unread a process that has simply ended. A stat that
-// cannot be read for another reason, or does not parse, shows nothing ended, and the process counts
-// unread.
+// exited (exited), state Z or X with no thread left. An unreadable stat that ProcScan does
+// not classify as Gone, or a stat that does not parse, is not evidence of exit.
 func endedSince(dir string, start uint64) bool {
 	stat, err := os.ReadFile(filepath.Join(dir, "stat"))
 	if err != nil {
-		return errors.Is(err, fs.ErrNotExist)
+		return fault.ProcScanClass(err) == fault.Gone
 	}
 	p, err := parseStat(stat)
 	if err != nil {
@@ -272,18 +263,27 @@ func threadsLeft(dir string) bool {
 }
 
 // statStartField is the index of starttime (stat's field 22) among the fields after the command
-// name's closing parenthesis, which begin at field 3 (state), and statResidentField the index of
-// rss (field 24), the resident pages.
+// name's closing parenthesis, which begin at field 3 (state), statResidentField the index of
+// rss (field 24), the resident pages, and statUserField and statSystemField those of utime and
+// stime (fields 14 and 15), the CPU time in user and in kernel mode.
 const (
+	statUserField     = 14 - 3
+	statSystemField   = 15 - 3
 	statStartField    = 22 - 3
 	statResidentField = 24 - 3
 )
 
+// clockTick is the unit of stat's CPU times: USER_HZ, which sysconf(_SC_CLK_TCK) answers, a
+// hundredth of a second on Linux and under gVisor alike. The kernel fixes it for user space
+// whatever its own HZ, and neither Go's standard library nor golang.org/x/sys reads it.
+const clockTick = 10 * time.Millisecond
+
 // parseStat reads a `/proc/<pid>/stat` line: the command name between the first `(` and the last
-// `)`, and the state, the parent, the start time and the resident pages among the fields after that
-// last `)`, the resident pages 0 where the stat holds none that parses. The name is the one field a
-// process chooses, and it can hold spaces and parentheses of its own (`(omp daemon brok)`), so
-// nothing after the first `(` is split until the last `)`.
+// `)`, and the state, the parent, the CPU time, the start time and the resident pages among the
+// fields after that last `)`, the resident pages 0 where the stat holds none that parses and the
+// CPU time unread where either of its fields does not parse. The name is the one field a process
+// chooses, and it can hold spaces and parentheses of its own (`(omp daemon brok)`), so nothing
+// after the first `(` is split until the last `)`.
 func parseStat(stat []byte) (*Process, error) {
 	open, end := bytes.IndexByte(stat, '('), bytes.LastIndexByte(stat, ')')
 	if open < 0 || end < open {
@@ -306,6 +306,11 @@ func parseStat(stat []byte) (*Process, error) {
 		if resident, err := strconv.ParseUint(fields[statResidentField], 10, 64); err == nil {
 			p.Resident = resident
 		}
+	}
+	utime, userErr := strconv.ParseUint(fields[statUserField], 10, 64)
+	stime, systemErr := strconv.ParseUint(fields[statSystemField], 10, 64)
+	if userErr == nil && systemErr == nil {
+		p.cpuTicks, p.cpuRead = utime+stime, true
 	}
 	return p, nil
 }

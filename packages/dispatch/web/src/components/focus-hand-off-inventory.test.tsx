@@ -12,7 +12,6 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { disarm } from "../__tests__/armed-press";
 import { layOutBar, layOutLine } from "../__tests__/chips-line";
 import { DEPLOY_NAMES, DEPLOY_NOUN } from "../__tests__/deploy-table";
@@ -24,6 +23,7 @@ import {
   installFakeLiveSockets,
   snapshotFrame,
 } from "../__tests__/live-socket-harness";
+import { answerRegistry } from "../__tests__/registry-states";
 import { installResizeObserver } from "../__tests__/scroll-box";
 import { ApiError, api } from "../api/client";
 import type {
@@ -61,10 +61,10 @@ import { useTableLayout } from "./table-layout";
 // answered it before it had a hand-off. Each case draws the real component, makes one press of one
 // of its controls through the event path a reader's press takes - a click, a pick, or a key the
 // press acts at - and reads the hand-off at once: nothing of that control's was armed before the
-// press, and the press armed it. A press whose control arms nothing fails here. The pages' members
-// are drawn on the pages themselves, in the shell's main content, as their own test files draw
-// them, and their cases at the end of this file also follow the press to where its commit hands
-// the focus.
+// press, and the press armed it, unless the case names an exception. DisplayMenu choices that
+// close the panel arm nothing. The pages' members are drawn on the pages themselves, in the
+// shell's main content, as their own test files draw them, and their cases at the end of this file
+// also follow the press to where its commit hands the focus.
 
 /** Puts back what a case replaced, after it. */
 const restores: (() => void)[] = [];
@@ -123,7 +123,6 @@ function FilterRow({ names }: { readonly names: readonly string[] }): ReactNode 
       trigger={{
         children: () => <p>The fields.</p>,
         count: on.length,
-        label: "Filter",
         onOpenChange: setFilterOpen,
         open: filterOpen,
         stacked: true,
@@ -322,10 +321,17 @@ test("PanelTrigger: a control in the panel arms the panel's hand-off", async () 
 });
 
 /** The display menu at a row's end, which draws its panel through `PanelTrigger`. */
-function ViewMenu(): ReactNode {
+function ViewMenu({
+  closeOnChoice = false,
+  onChoice = () => undefined,
+}: {
+  readonly closeOnChoice?: boolean;
+  readonly onChoice?: (value: string) => void;
+}): ReactNode {
   const [open, setOpen] = useState(false);
   return (
     <DisplayMenu
+      closeOnChoice={closeOnChoice}
       label="View"
       onOpenChange={setOpen}
       open={open}
@@ -333,7 +339,8 @@ function ViewMenu(): ReactNode {
         {
           id: "sort",
           label: "Sort by",
-          onChange: () => undefined,
+          onChange: onChoice,
+          onChosenPress: onChoice,
           options: [
             { label: "Newest first", value: "newest" },
             { label: "Urgency", value: "urgency" },
@@ -351,6 +358,31 @@ test("DisplayMenu: a choice in its panel, made through PanelTrigger, arms the pa
   await user.click(screen.getByRole("button", { name: "View" }));
   expectArms(screen.getByRole("radio", { name: "Newest first" }));
 });
+
+test.each(["pointer", "Enter", "Space", "ArrowUp"] as const)(
+  "DisplayMenu: a closeOnChoice choice does not arm the panel's hand-off: %s",
+  async (press) => {
+    const user = userEvent.setup();
+    const choices: { armed: boolean; value: string }[] = [];
+    const noteChoice = (value: string) => {
+      const panel = screen.getByRole("dialog", { name: "View" });
+      choices.push({ armed: causedByReader(panel), value });
+    };
+    draw(<ViewMenu closeOnChoice onChoice={noteChoice} />);
+    await user.click(screen.getByRole("button", { name: "View" }));
+    const panel = screen.getByRole("dialog", { name: "View" });
+    expect(causedByReader(panel)).toBe(false);
+    if (press === "pointer") {
+      await user.click(screen.getByRole("radio", { name: "Newest first" }));
+    } else if (press === "Enter") {
+      act(() => screen.getByRole("radio", { name: "Newest first" }).focus());
+      await user.keyboard("{Enter}");
+    } else {
+      await user.keyboard(press === "Space" ? " " : "{ArrowUp}");
+    }
+    expect(choices).toEqual([{ armed: false, value: press === "Space" ? "urgency" : "newest" }]);
+  }
+);
 
 /** Three rows of a list, each carrying the row marker and its mark, and the bar over them with
  *  Clear selection, as `SelectionBar.test.tsx`'s marked table draws them. */
@@ -550,12 +582,9 @@ const AGENTS = [
   },
 ] satisfies Agent[];
 
-/** The Agents page, its reads answered as `AgentsPage.test.tsx` answers them, and its list's
- *  region once the agents are listed. */
 async function drawAgents(): Promise<HTMLElement> {
   answering(
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue(AGENTS),
     spyOn(api, "listAgentMessages").mockResolvedValue([]),
     spyOn(api, "listIssues").mockResolvedValue([]),
@@ -808,6 +837,7 @@ function issue(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary
     labels: [],
     parent: null,
     blocked_by: [],
+    needs: [],
     assignee: null,
     claim: null,
     components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
@@ -849,13 +879,15 @@ function savedIssue(key: string): Issue {
  *  in the shell's main content. `open` answers the listing of the open issues alone in place of
  *  `issues`, as a read the case holds out. */
 function drawList(issues: IssueSummary[], search = "", open?: Promise<IssueSummary[]>): void {
+  const registry = answerRegistry([]);
   answering(
     spyOn(api, "listIssues").mockImplementation(async (options = {}) => {
       if (options.open && open) return open;
       return issues.filter((each) => !options.open || each.status !== "done");
     }),
     spyOn(api, "getMyState").mockResolvedValue({}),
-    spyOn(api, "listAgents").mockResolvedValue([]),
+    registry.listAgents,
+    registry.listAgentStates,
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" })
   );
   // The unit DOM lays nothing out: the box the rows scroll in gets a window's height.
@@ -934,9 +966,8 @@ async function duplicateEpicList(user: UserEvent): Promise<HTMLElement> {
     }),
     spyOn(api, "send").mockResolvedValue(savedIssue("CORE-1"))
   );
-  // On the backlog: main's parent-status rule (bcc5d7e66d) needs no epic in work for it, so the
-  // create is the action's first write, with no question before it.
-  drawList([issue("CORE-1", { status: "backlog" })]);
+  // New epic asks no question before its create, so the create is the action's first write.
+  drawList([issue("CORE-1")]);
   await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
   await user.click(screen.getByRole("button", { name: "New epic from these" }));
   const dialog = await screen.findByRole("dialog", { name: /epic/i });

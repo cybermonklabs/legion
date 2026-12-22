@@ -15,6 +15,7 @@ import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { dangerText } from "../../theme/shell-classes";
+import { ConfirmDialog } from "../project/ConfirmDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
 import { refreshOwnerArtifacts } from "./ArtifactUpload";
@@ -24,12 +25,16 @@ import { TitleForm } from "./TitleForm";
  *  and its title is part of what is read. */
 export const CLOSED_ISSUE_RENAME_REFUSAL = "This issue is closed. Reopen it to correct the title.";
 
-/** Why a closed issue takes no removal. One sentence covers both ways to the control: the row in
+/** Why a closed issue takes no delete. One sentence covers both ways to the control: the row in
  *  the issue's document list, and the document's own page. */
-export const CLOSED_ISSUE_REMOVE_REFUSAL =
-  "This issue is closed. Reopen it to remove this document.";
+export const CLOSED_ISSUE_DELETE_REFUSAL =
+  "This issue is closed. Reopen it to delete this document.";
 
-/** What the Artifacts tab says when its list read failed, and what a removal's row says before
+/** What the delete's dialog says of a removal: it is for good, and promises no restore. */
+const REMOVAL_IS_PERMANENT =
+  "Removal is permanent: Dispatch keeps no copy of this document, and nothing brings it back.";
+
+/** What the Artifacts tab says when its list read failed, and what a delete's row says before
  *  why the list read after it has not settled. */
 export const ARTIFACTS_NOT_LOADED = "Could not load artifacts.";
 
@@ -44,12 +49,13 @@ function artifactOwner(artifact: Artifact): ArtifactOwner {
 }
 
 /**
- * Refreshes every read that shows the document's title or its row, so a correction and a removal
- * both land on the open page with no reload: its owner's document list and, for an issue, the
- * issue read the artifact page's header draws from; the document's own read; and the project
- * document page, which reads it by `project/slug`. The slug does not move with a correction, so
- * the same keys name the document after it. Answers when the owner's document list has been read
- * again, or has failed to be (`refreshOwnerArtifacts`).
+ * Refreshes every read that shows the document's title or its row, so a correction and a delete
+ * land on the open page with no reload: its owner's document list, its deleted documents among
+ * them (`DeletedDocumentRoute`), and, for an issue, the issue read the artifact page's header
+ * draws from; the document's own read; and the project document page, which reads it by
+ * `project/slug`. The slug does not move with a correction, so the same keys name the document
+ * after it. Answers when the owner's document list has been read again, or has failed to be
+ * (`refreshOwnerArtifacts`).
  *
  * The live stream refreshes the same reads from the event the write appends
  * (`api/event-refresh.ts`), which is how one reader's correction reaches another's page; this is
@@ -174,11 +180,13 @@ export function CorrectTitle({
 }
 
 /**
- * Whether a removal of `artifact` is offered at all. Dispatch removes a document of an issue that
- * plays no role and is not the issue's spec, and refuses every other artifact whatever state it
- * is in: a file or an image by its kind, the spec because it is the spec, and a plan or a
- * Verification document because it plays a role (`artifactIsUntouched`). A press that is always
- * refused is offered nowhere, so both hosts of the control read this.
+ * Whether a delete of `artifact` is offered at all. Dispatch removes a document of an issue that
+ * plays no role and is not the issue's spec, and refuses every other artifact whatever state it is
+ * in: a file or an image by its kind, a project's document (`400 ARTIFACT_PROJECT_DOCUMENT`), and
+ * the spec and a plan or a Verification document, because the issue cannot do without them
+ * (`409 ARTIFACT_NOT_UNTOUCHED`). A press that is always refused is offered nowhere, so every host
+ * of the control reads this. On a closed issue the control is offered and refused
+ * (`CLOSED_ISSUE_DELETE_REFUSAL`).
  */
 export function removalIsOffered(artifact: Artifact): boolean {
   return (
@@ -202,26 +210,30 @@ export function correctionIsOffered(artifact: Artifact): boolean {
 }
 
 /**
- * The control that removes a document, on its row in the issue's document list and on its own
- * page. It asks for no confirmation: Dispatch removes only a document that holds nothing and that
- * nothing names, and refuses every other one with a sentence that names the test it failed, which
- * is shown here, where the person pressed.
+ * The control that deletes a document, on its row in its issue's document list and on its own
+ * page: a `Delete` button that opens one dialog, which names the document and says that the
+ * removal is permanent, with Cancel, which sends nothing, and Delete. Dispatch removes only a
+ * document no one has written in, read, reviewed, asked on or linked, and nothing brings it back.
+ * A refusal is the server's own sentence - a document that is not untouched
+ * (`409 ARTIFACT_NOT_UNTOUCHED`), or no line to Dispatch - shown in the dialog, which stays open
+ * on it, Delete there its Retry, and the document stays. A closed issue's control is refused with
+ * `refusal`, as Dispatch would refuse it (`409 ISSUE_CLOSED`).
  *
- * It holds the removal it made - `Removing…`, a refusal and its Retry, and why the list read after
+ * It holds the delete it made - `Deleting…`, a refusal and its Retry, and why the list read after
  * it has not settled - so it is drawn for one document alone, and each host keys it by the
  * document: the issue's document list keys the row it sits in (`ArtifactRow`), and the page's
  * header, which the issue's page draws for one document after another, keys the control itself
  * (`ArtifactHeader`).
  *
- * Every removal of an issue's document reads that issue's one document list again, so every
- * Remove of the issue takes that list's one hold (`useListReadBound`), whichever host draws it: a
- * later removal forgets why an earlier one's read had not settled, whichever document's it was,
- * and this control says why that read has not settled only where its own document's removal made
- * the latest one. A removal is offered for an issue's document alone (`removalIsOffered`).
+ * Every delete of an issue's document reads that issue's one document list again, so every Delete
+ * of the issue takes that list's one hold (`useListReadBound`), whichever host draws it: a later
+ * delete forgets why an earlier one's read had not settled, whichever document's it was, and this
+ * control says why that read has not settled only where its own document's delete made the latest
+ * one. The dialog stays open, its Delete held, through that read, and closes once it settles.
  *
- * `onRemoved` is the host's own way back from the page of a document that has gone, handed the
- * document the removal was of. It is called when the removal lands, by when the reader may have
- * left that document's page.
+ * `onRemoved` is the host's own way back from the page of a document that was removed, handed the
+ * document the delete was of. It is called when the delete lands, by when the reader may have left
+ * that document's page.
  */
 export function RemoveDocument({
   artifact,
@@ -234,69 +246,82 @@ export function RemoveDocument({
 }): ReactNode {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
+  const [confirming, setConfirming] = useState(false);
   const [unsettledOf, holdThrough] = useListReadBound(["artifacts", artifact.issue_key]);
   const remove = useKeyedWrite({
     inline: true,
-    // The press carries the document it removes: the indicator names it, and the route takes its
+    // The press carries the document it deletes: the indicator names it, and the route takes its
     // id from the press rather than from the render the write runs under.
-    label: ({ name }: Artifact) => `Remove ${name}`,
-    // A removal made again after one that landed finds no document (`404 ARTIFACT_NOT_FOUND`),
-    // which is the removal done (`removedEvenIfGone`): it lands as a `204` does (`onSuccess`), and
+    label: ({ name }: Artifact) => `Delete ${name}`,
+    // A delete made again after one that landed finds no document (`404 ARTIFACT_NOT_FOUND`),
+    // which is the delete done (`removedEvenIfGone`): it lands as a `204` does (`onSuccess`), and
     // no refusal is shown.
     method: "DELETE",
     write: ({ id }, bounds) =>
       removedEvenIfGone(api.deleteArtifact(id, bounds), isArtifactNotFound),
     onSettled: () => submitGuard.release(),
-    // Pending, and the button held, through the read of the document list that takes the row
-    // away, so the button keeps the reader's focus until the row goes. That read settles either
-    // way, and a failed one lets the button go. A read that has not settled by the request
+    // Pending, and the dialog's Delete held, through the read of the document list that takes the
+    // row away, so the dialog keeps the reader's focus until the row goes. That read settles either
+    // way, and a failed one lets the dialog go. A read that has not settled by the request
     // deadline (`REQUEST_DEADLINE_MS`) - one paused while the browser is offline - lets it go
     // then, and the control says why the list is not read yet (`useListReadBound`) until it
-    // settles or another removal makes the next one. The hold is the press's the removal began
+    // settles or another delete makes the next one. The hold is the press's the delete began
     // under (`pressOfWrite`).
     onMutate: pressOfWrite,
     onSuccess: (_result, removed, press: WritePress) => {
       // The read waits on a fetch the network had already paused, which that deadline ends too.
       const list = waitingForPausedReads(queryClient, () => refreshArtifact(queryClient, removed));
       onRemoved?.(removed);
-      return holdThrough(removed.id, list, press);
+      return holdThrough(removed.id, list, press).finally(() => setConfirming(false));
     },
   });
   const unsettled = unsettledOf(artifact.id);
-  // A removal the reader stopped may have been made, and Remove is its Retry (`onPress`). A list
+  // A delete the reader stopped may have been made, and the dialog's Delete is its Retry. A list
   // read that has not settled is said in the words the Artifacts tab says for one that failed.
   const problem = remove.isError
     ? endedStopped(remove)
-      ? stoppedWriteNote(`the removal of “${(remove.variables ?? artifact).name}”`, "made", {
-          again: "Remove",
+      ? stoppedWriteNote(`the delete of “${(remove.variables ?? artifact).name}”`, "made", {
+          again: "Delete",
           method: remove.method,
           stopped: remove.error,
         })
-      : apiErrorMessage(remove.error, "Could not remove the document.")
+      : apiErrorMessage(remove.error, "Could not delete the document.")
     : unsettled === undefined
       ? undefined
       : `${ARTIFACTS_NOT_LOADED} ${unsettled}.`;
+  const busy = remove.isPending ? "Deleting…" : undefined;
 
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
       <RefusableButton
-        busy={remove.isPending ? "Removing…" : undefined}
+        busy={busy}
         look="secondary-compact"
-        // A press of Remove while its refusal is on screen is the Retry of the press that refusal
-        // is about (`retry`). Where the reader stopped that removal and it had landed, the Retry
-        // finds no document, which `write` takes for the removal done.
-        onPress={() =>
-          submitGuard.guard(() => (remove.isError ? remove.retry() : remove.mutate(artifact)))
-        }
+        onPress={() => setConfirming(true)}
         refusal={refusal}
       >
-        Remove
+        Delete
       </RefusableButton>
-      {problem === undefined ? null : (
+      {problem === undefined || confirming ? null : (
         <p className={`text-sm ${dangerText}`} role="alert">
           {problem}
         </p>
       )}
+      {confirming ? (
+        <ConfirmDialog
+          body={REMOVAL_IS_PERMANENT}
+          busyLabel={busy}
+          confirmLabel="Delete"
+          onCancel={() => setConfirming(false)}
+          // A press of Delete while a refusal is on screen is the Retry of the press that refusal
+          // is about (`retry`). Where the reader stopped that delete and it had landed, the Retry
+          // finds no document, which `write` takes for the delete done.
+          onConfirm={() =>
+            submitGuard.guard(() => (remove.isError ? remove.retry() : remove.mutate(artifact)))
+          }
+          problem={problem}
+          title={`Delete ${artifact.name}?`}
+        />
+      ) : null}
     </div>
   );
 }

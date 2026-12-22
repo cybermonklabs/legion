@@ -41,6 +41,7 @@ const issue: Issue = {
   number: 1,
   parent: null,
   blocked_by: [],
+  needs: [],
   plan_artifact_id: "",
   decisions_artifact_id: "",
   primary_artifact_id: "artifact-1",
@@ -62,6 +63,7 @@ const summary: IssueSummary = {
   advances_revision: 0,
   assignee: null,
   blocked_by: [],
+  needs: [],
   claim: null,
   components: issue.components,
   key: issue.key,
@@ -784,7 +786,7 @@ test("RepoControl shows the item for an issue whose project has no default repos
 // A failed read of the project list costs the reader the suggestion and nothing else: the item
 // shows, with the failure and a Retry beside its trigger, and the read is offered again.
 test("RepoControl shows a failed project list read with a retry instead of hiding the item", async () => {
-  const { listProjects, unmount, user } = renderControl(
+  const { listProjects, queryClient, unmount, user } = renderControl(
     { repo: null, resolvedRepo: null },
     projects,
     { failFirstRead: true }
@@ -797,6 +799,9 @@ test("RepoControl shows a failed project list read with a retry instead of hidin
     await waitFor(() =>
       expect(screen.queryByText("Could not load projects.")).not.toBeInTheDocument()
     );
+    // The failure goes as the read Retry asks again starts, so the list is read once that read
+    // has answered and the project's default repository is in it.
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(rows(await openList(user, REPOSITORY))).toEqual(["✓Inherit", "acme/widgets"]);
     expect(screen.getByText("No repository", { selector: badge })).toBeTruthy();
   } finally {

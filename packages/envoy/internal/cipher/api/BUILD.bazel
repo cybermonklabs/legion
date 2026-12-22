@@ -5,6 +5,8 @@ go_library(
     srcs = [
         "detached.go",
         "edge.go",
+        "handlers_app_operations.go",
+        "handlers_containers.go",
         "handlers_enroll.go",
         "handlers_grantlog.go",
         "handlers_introspect.go",
@@ -36,6 +38,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/answer",
+        "//packages/envoy/internal/cipher/appops",
         "//packages/envoy/internal/cipher/approval",
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/exchange",
@@ -47,6 +50,7 @@ go_library(
         "//packages/envoy/internal/cipher/oauth",
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/podperson",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/proof",
@@ -77,12 +81,16 @@ go_test(
         "account_limit_test.go",
         "airlock_test.go",
         "api_test.go",
+        "app_operations_test.go",
         "approver_group_test.go",
         "bound_ended_test.go",
         "caller_timeout_test.go",
         "carried_decode_test.go",
         "carried_test.go",
         "client_address_test.go",
+        "daemon_delegation_lifecycle_test.go",
+        "daemon_delegation_refusals_test.go",
+        "daemon_delegation_trade_test.go",
         "detached_test.go",
         "dispatch_signin_test.go",
         "edge_limits_test.go",
@@ -96,6 +104,7 @@ go_test(
         "expired_requests_test.go",
         "github_app_field_test.go",
         "grantlog_test.go",
+        "handlers_containers_test.go",
         "handlers_operator_test.go",
         "handlers_secrets_test.go",
         "health_cache_test.go",
@@ -123,7 +132,6 @@ go_test(
         "oauth_login_test.go",
         "oauth_routes_test.go",
         "other_issuer_test.go",
-        "parallel_rule_test.go",
         "person_pod_machine_logins_test.go",
         "person_pod_projects_test.go",
         "person_pod_routes_test.go",
@@ -132,6 +140,7 @@ go_test(
         "pod_registrars_test.go",
         "pod_sessions_test.go",
         "pod_slots_test.go",
+        "policy_stale_test.go",
         "profile_test.go",
         "project_access_unavailable_test.go",
         "project_repositories_kind_test.go",
@@ -144,13 +153,19 @@ go_test(
         "request_detail_test.go",
         "request_owner_test.go",
         "request_responsible_test.go",
+        "request_session_test.go",
         "request_wait_test.go",
         "reread_replicas_test.go",
+        "reread_revision_test.go",
         "restricted_approver_test.go",
         "revoke_refusal_test.go",
+        "roster_unavailable_test.go",
         "route_bound_stall_test.go",
         "route_bounds_test.go",
         "routes_table_test.go",
+        "self_listing_export_test.go",
+        "self_listing_test.go",
+        "service_caller_test.go",
         "session_binding_test.go",
         "session_held_test.go",
         "session_hidden_ids_test.go",
@@ -163,29 +178,29 @@ go_test(
         "store_settings_test.go",
         "target_test.go",
         "testmain_test.go",
+        "token_login_roster_limiter_test.go",
         "token_login_test.go",
         "unchanged_paths_test.go",
         "unreadable_key_set_answers_test.go",
         "unreadable_key_set_test.go",
     ],
-    # The store-form row whose passes envoy-go's skips unit counts is api_backend_count_test's.
+    # The store-form row whose passes are counted on each backend is api_backend_count_test's.
     args = [
         "-test.skip",
         anchored(["TestSettingsNameTheGoogleExchangeAudienceOnEitherStore"]),
     ],  # keep
+    # After its tests pass, the database-skip count over this run's log.
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]),
     embed = [":api"],
-    # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    # api_backend_count_test takes these tags.
-    tags = ["external"],  # keep
-    # The database skip counter's harness compiles this package's tests (go_srcs of
-    # //packages/envoy/scripts:database_skips_go_srcs).
-    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
+    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
+        "//packages/envoy/cipherappops",
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
+        "//packages/envoy/internal/cipher/appops",
         "//packages/envoy/internal/cipher/approval",
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/config",
@@ -197,12 +212,15 @@ go_test(
         "//packages/envoy/internal/cipher/identity/boot",
         "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/identity/kubernetes",
+        "//packages/envoy/internal/cipher/kmssign/kmssigntest",
         "//packages/envoy/internal/cipher/leasetime",
         "//packages/envoy/internal/cipher/machine",
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cipher/oauth",
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/podperson",
+        "//packages/envoy/internal/cipher/podperson/podpersontest",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
         "//packages/envoy/internal/cipher/projectaccess",
@@ -233,17 +251,19 @@ go_test(
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
         "@com_authelia_provider_oauth2//:oauth2",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@org_golang_google_grpc//codes",
         "@org_golang_x_oauth2//:oauth2",
     ],
 )
 
+# After its tests pass, the store-form count over this run's log: the test must pass on every store
+# of the registry (check).
 # keep
 go_test_part(
     name = "api_backend_count_test",
@@ -252,6 +272,10 @@ go_test_part(
         "-test.run",
         anchored(["TestSettingsNameTheGoogleExchangeAudienceOnEitherStore"]),
     ],
+    check = "//packages/envoy/scripts:backend_count_check",  # keep
+    deadline = 900,
+    # Its tests read no server, so it starts none of api_test's.
+    services = [],
 )
 
 # Files the tests of other packages read, each named in the data of that test, or of the

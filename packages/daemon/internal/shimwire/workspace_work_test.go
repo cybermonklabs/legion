@@ -26,7 +26,7 @@ func TestAWorkspaceWorkReadingFitsOneLineAndDecodesWhole(t *testing.T) {
 		},
 		"a reading with no work": WorkspaceWorkResult{ID: "read-2", OK: true, Head: strings.Repeat("b", 40)},
 		"a refusal": WorkspaceWorkResult{
-			ID: "read-3", Error: "Command timed out after 30 s (ran 30.0 s): jj log\n" + strings.Repeat("Error: the working copy is stale\n", 64),
+			ID: "read-3", Error: "Command timed out after 30 s (30.0 s since its budget began, 30.0 s of them in this command): jj log\n" + strings.Repeat("Error: the working copy is stale\n", 64),
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -108,6 +108,35 @@ func TestAWorkspaceWorkFrameCrossesBetweenEndsBuiltBeforeAndAfterMergedHeads(t *
 	}
 	if err := got.(WorkspaceWork).Validate(); err != nil {
 		t.Fatalf("a line from a daemon built before mergedHeads: %v", err)
+	}
+}
+
+// A new reader may answer an old daemon, whose JSON decoder ignores fields it does not know. The
+// new daemon must distinguish an old reader's absent affirmation from a new reader's affirmation.
+func TestAWorkspaceWorkAnswerCrossesOldAndNewReaders(t *testing.T) {
+	const head = "f2f134541b30dfa5160a5d1ce5e17b76c967c661"
+	type oldAnswer struct {
+		ID      string `json:"id"`
+		OK      bool   `json:"ok"`
+		Head    string `json:"head"`
+		Changed bool   `json:"changed"`
+		Count   int    `json:"count"`
+	}
+	current := WorkspaceWorkResult{ID: "read", OK: true, Head: head, SideHeads: true}
+	line, err := json.Marshal(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var old oldAnswer
+	if err := json.Unmarshal(line, &old); err != nil || old.ID != "read" || !old.OK || old.Head != head {
+		t.Fatalf("old decoder read %s as %+v, %v", line, old, err)
+	}
+	frame, err := Decode([]byte(`{"type":"workspace-work-result","id":"old","ok":true,"head":"` + head + `"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer := frame.(WorkspaceWorkResult); answer.SideHeads || answer.AllHeads {
+		t.Fatalf("old answer acquired a scope affirmation: %+v", answer)
 	}
 }
 

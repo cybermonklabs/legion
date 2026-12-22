@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"sync"
 	"testing"
 	"time"
 
@@ -10,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -82,7 +82,7 @@ func TestAStartWrittenOverAnOwedRowStillReachesTheWorker(t *testing.T) {
 	// (supervise.Claim.GivenEntry and ServedEntry), and the row that gave it recorded as the
 	// start it last ran (StartedBy) and as one whose task it has queued, so no retry of that row
 	// prompts it again.
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1, Session: "ses-implementer",
 		SessionFile: "/tmp/implementer.jsonl", LastStartRow: owedRow, DeliveredRows: []int64{owedRow},
 		GivenEntry: firstEntry, ServedEntry: firstEntry, ServingGeneration: issue.Generation,
@@ -92,13 +92,17 @@ func TestAStartWrittenOverAnOwedRowStillReachesTheWorker(t *testing.T) {
 	}
 
 	// The phase is entered again: its transition raises the implementer's entry and writes that
-	// entry's task on the role's phases row (workflow.Engine.enter), and writes the start the one
-	// way the engine writes one (workflow.Engine.started), both in its own transaction.
+	// entry's task on the run its start opens (workflow.Engine.enter, recordtest.SeedEntry), and
+	// writes the start the one way the engine writes one (workflow.Engine.started), both in its own
+	// transaction.
 	next := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
 		Generation: issue.Generation, Phase: issue.Phase, Task: nextTask, Entry: nextEntry}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: token,
-			Entry: nextEntry, EntryTask: nextTask, EntryRaisedAt: clock}); err != nil {
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: token}); err != nil {
+			return err
+		}
+		if _, err := recordtest.SeedEntry(ctx, tx, records, issue.Key, claim.RoleImplementer,
+			record.RunEntry{Entry: nextEntry, Task: nextTask}, clock); err != nil {
 			return err
 		}
 		return workflow.StartOrOwe(ctx, tx, records, issue.Key, next, clock)
@@ -111,10 +115,12 @@ func TestAStartWrittenOverAnOwedRowStillReachesTheWorker(t *testing.T) {
 
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: func() time.Time { return clock },
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+			},
 		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the start of the phase entered again: %v", err)

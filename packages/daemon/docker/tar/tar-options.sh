@@ -198,7 +198,7 @@ t -xf root.tar -C owned --no-same-owner || fail "tar -xf --no-same-owner exited 
 [ "$(stat -c %u:%g owned/a.txt)" = "$(id -u):$(id -g)" ] || fail "the extracted file is owned by $(stat -c %u:%g owned/a.txt), not by $(id -u):$(id -g)"
 pass "the extracted files are the caller's, though the archive says 0/0"
 
-# --exclude, and --ignore-case with it: docs/kubernetes.md (the workspace copy,
+# --exclude, and --ignore-case with it: docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md (the workspace copy,
 # `tar --hard-dereference --ignore-case --exclude=.git --exclude=.jj --exclude=./.codegraph`),
 # packages/envoy/scripts/airlock-check.sh (`--exclude=./out`).
 option '--exclude'
@@ -228,7 +228,7 @@ t -tf lit.tar > lit.list || fail "tar -tf lit.tar exited $?"
 grep -Eqx '\./calls|\./a\*' lit.list && fail "lit.tar holds an excluded name: $(tr '\n' ' ' < lit.list)"
 pass "./calls and the file named a* are absent, and ./sub/calls and ./ab stay (without --anchored, sub/calls drops ./sub/calls)"
 
-# --hard-dereference: docs/kubernetes.md, packages/pi-legion/scripts/skill-scenarios/rig.sh.
+# --hard-dereference: docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md, packages/pi-legion/scripts/skill-scenarios/rig.sh.
 option '--hard-dereference'
 mkdir hard hout
 printf 'linked\n' > hard/a
@@ -243,12 +243,24 @@ t -xf deref.tar -C hout || fail "tar -xf deref.tar exited $?"
 pass "a hard link is stored as a second file"
 
 # --one-top-level=envoy: packages/envoy/scripts/airlock-mutants.sh
-# (`tar -C … -cf - . | tar -C … -xf - --one-top-level=envoy`).
+# (`tar -C … -cf - . | tar -C … -xf - --one-top-level=envoy`). A hard link member's target must
+# land under envoy/ too (CVE-2026-18508): a tar without that fix links envoy/d/b to the d/a beside
+# envoy/, outside the folder the option names. The pair sits in a folder because tar opens a link
+# target's folder with openat2, which this gate answers with ENOSYS, and opens none for a name
+# with no folder part. d/a is named before d/b so that d/b is the member stored as the link.
 option '--one-top-level'
-mkdir top
+mkdir top toplink toplink/d nest nest/d
 t -C src -cf - . | t -C top -xf - --one-top-level=envoy || fail "tar -xf - --one-top-level=envoy exited $?"
 same_tree src top/envoy || fail "top/envoy does not hold src's tree: $(cd top && find . | tr '\n' ' ')"
-pass "the members land under envoy/"
+printf 'nested\n' > nest/d/a
+ln nest/d/a nest/d/b
+t -cf nested.tar -C nest d/a d/b || fail "tar -cf nested.tar exited $?"
+t -tvf nested.tar | grep -q '^h.* d/b link to d/a$' || fail "d/b is not stored as a link to d/a: the case shows nothing"
+printf 'decoy\n' > toplink/d/a
+t -C toplink -xf nested.tar --one-top-level=envoy || fail "tar -xf nested.tar --one-top-level=envoy exited $?"
+{ [ "$(stat -c %i toplink/envoy/d/b)" = "$(stat -c %i toplink/envoy/d/a)" ] && cmp -s toplink/envoy/d/b nest/d/a && [ "$(stat -c %h toplink/d/a)" = 1 ]; } ||
+  fail "envoy/d/b is no hard link of envoy/d/a with d/a's bytes, or the d/a beside envoy/ was linked: $(cd toplink && find . -type f -exec stat -c '%n inode %i links %h' {} + | sort | tr '\n' ' ')"
+pass "the members land under envoy/, and a nested hard link's target does too (the d/a beside envoy/ stays unlinked)"
 
 # --sort=name: packages/envoy/scripts/lib/daemon-release-gate-harness.sh (`tar -czf - --sort=name`).
 option '--sort'

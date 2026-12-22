@@ -26,9 +26,12 @@ import (
 	"time"
 )
 
-// The paths of Dispatch's access routes, as projectaccess and projectrepos ask them.
+// The paths of Dispatch's access routes, as projectaccess and projectrepos ask them. The
+// repository answer is served at /api/v2 alone, as Dispatch serves it, so a client asking it at
+// /api/v1 is answered 404.
 const (
 	projectPath        = "/api/v1/access/projects/"
+	repositoriesPath   = "/api/v2/access/projects/"
 	repositoriesSuffix = "/repositories"
 	personPath         = "/api/v1/access/person"
 )
@@ -45,9 +48,9 @@ type Row struct {
 	Owner string
 	// Listed are the lowercase logins the project's access list names.
 	Listed []string
-	// Repositories are the "owner/name" repositories Dispatch maps to the project. No answer of
-	// this stand-in carries them, as no answer of Dispatch does; a test sets them to show the
-	// repository answer never answers this list.
+	// Repositories are "owner/name" repositories a test gives the project beside Resolved. No
+	// answer of this stand-in carries them, as no answer of Dispatch carries such a list; a test
+	// sets them to show the repository answer never answers this list.
 	Repositories []string
 	// Resolved are the "owner/name" repositories the project's issues resolve to, which the
 	// repository answer carries, sorted.
@@ -251,7 +254,7 @@ func (s *Server) SetRow(key string, row Row) {
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.calls++
-	projectRoute := strings.HasPrefix(r.URL.Path, projectPath)
+	projectRoute := strings.HasPrefix(r.URL.Path, projectPath) || strings.HasPrefix(r.URL.Path, repositoriesPath)
 	if projectRoute {
 		s.projectCalls++
 	}
@@ -284,7 +287,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	person := r.URL.Query().Get("person")
 	key, project := strings.CutPrefix(r.URL.Path, projectPath)
-	key, repositories := strings.CutSuffix(key, repositoriesSuffix)
+	repositoriesKey, repositories := strings.CutPrefix(r.URL.Path, repositoriesPath)
+	if repositories {
+		repositoriesKey, repositories = strings.CutSuffix(repositoriesKey, repositoriesSuffix)
+	}
 	switch {
 	case r.URL.Path == personPath:
 		if person == "" {
@@ -297,18 +303,21 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			answer["not_held_until"] = until.UTC().Format(time.RFC3339Nano)
 		}
 		writeJSON(w, http.StatusOK, answer)
+	case repositories:
+		row, held := s.row(repositoriesKey)
+		if !held || repositoriesKey == "" || strings.Contains(repositoriesKey, "/") {
+			writeJSON(w, http.StatusNotFound, map[string]any{"code": "PROJECT_NOT_FOUND", "error": "no such project"})
+			return
+		}
+		// Dispatch's repository answer: the project and the list its issues resolve to, sorted
+		// byte-wise, [] for none. No answer carries the list Repositories holds.
+		resolved := append([]string{}, row.Resolved...)
+		slices.Sort(resolved)
+		writeJSON(w, http.StatusOK, map[string]any{"project": repositoriesKey, "repositories": resolved})
 	case project:
 		row, held := s.row(key)
 		if !held || key == "" || strings.Contains(key, "/") {
 			writeJSON(w, http.StatusNotFound, map[string]any{"code": "PROJECT_NOT_FOUND", "error": "no such project"})
-			return
-		}
-		if repositories {
-			// Dispatch's repository answer: the project and the list its issues resolve to,
-			// sorted byte-wise, [] for none. No answer carries the mapped list.
-			resolved := append([]string{}, row.Resolved...)
-			slices.Sort(resolved)
-			writeJSON(w, http.StatusOK, map[string]any{"project": key, "repositories": resolved})
 			return
 		}
 		answer := map[string]any{

@@ -12,12 +12,22 @@ The Legion daemon's implementation is the reference: `CompareAttemptSets`, `Clas
   `generation`: the listener record's state version.
   `snapshot`: the record's hash.
 
-- Each `check_runs` entry is `{name, id, conclusion}`.
+- Each `check_runs` entry is `{name, id, conclusion, app_id}`.
   `conclusion` is GitHub's own word for that run (`success`, `skipped`, `neutral`, `timed_out` and the rest, and a word GitHub adds later), absent where the record holds none and from every entry a listener of an earlier release sends.
+  `app_id` is the id of the GitHub App that posted the run. It is absent where the record names none and from every entry a listener of an earlier release sends.
   Show a check by its word, and order and decide by the ids and the status groups.
   The `skipped` group names each check whose run GitHub concluded `skipped` or `neutral`; neither proves a pass.
   A `skipped` run ran nothing on the commit, and a `neutral` run ran and proved nothing: read the word to tell them apart.
   A listener of an earlier release puts a `neutral` run in `passed`.
+
+- `concluded_runs`, left out where there is none: for each check whose `check_runs` run GitHub concluded `skipped`, the newest older run of that name that concluded otherwise, as `{name, id, conclusion, group}`.
+  `group` is the group that run would be in (`passed`, `failed`, `cancelled`, or `skipped` for a `neutral` run).
+  A listener of an earlier release sends none.
+
+- `check_runs_by_app`: the newest run of each check name by each App, as `{name, id, conclusion, app_id}`, sorted by name and then by `app_id`.
+  Use this field to judge the runs a base branch's rules pin to specific Apps (`integration_id`). Require a passing run from each named App. A newer run from another App can hide a named App's run in `check_runs`.
+  Use `check_runs` when `check_runs_by_app` is absent. A listener omits the field when it would repeat `check_runs`. An earlier listener sends none.
+  Keep the highest id for each name and App across every settlement, even one that is stale by the attempt set.
 
 - A head publishes only when at least one check has a positive run id.
   A legacy check without one is in the status groups and `failing_checks`, never in `check_runs`.
@@ -49,7 +59,7 @@ Compare the check-run ids of the names both attempt sets share; a name only the 
   with a different `snapshot`, drop it as a conflict, since only a recreated record reuses a generation.
 
 - Order two statuses of one context by `created_at`, and keep the later.
-  A settlement that is otherwise stale, a duplicate or a conflict still applies a status entry with a later `created_at`, and changes nothing else.
+  A settlement that is otherwise stale, a duplicate or a conflict still applies a status entry with a later `created_at`. It does not move the attempt set. The per-App run history is separate.
 
 ## Apply a live settlement
 
@@ -58,6 +68,12 @@ Compare the check-run ids of the names both attempt sets share; a name only the 
 
 - A known failure among the names it leaves out stands.
   The head is red while any check-run failure remains, or while a status you keep is `failure` or `error`.
+
+- A run GitHub concluded `skipped` ran nothing, so it says nothing of what its check came to.
+  Keep, beside the fence, each check's newest run that was not `skipped`: its id and its verdict, from `check_runs` or `concluded_runs`, whichever has the higher id.
+  That run decides the check while its newest run is `skipped`, and an older run reported later, in either field, changes nothing.
+  A `neutral` run is a verdict its job chose, and decides.
+  Keep the skipped run in the fence all the same: a newer settlement is still ordered by the highest id, and GitHub's branch protection takes a skipped required check as passing.
 
 - Keep commit statuses apart from check-run failures, because a status has no check run: a check run with a status's name cannot retire that status.
 

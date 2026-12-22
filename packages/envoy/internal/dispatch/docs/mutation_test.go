@@ -19,7 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A write outside Join would reach no transaction to weigh it in and no ledger to record it, so
@@ -112,10 +114,10 @@ func TestSeedTextStoresTreeAndReturnsCanonicalMarkdown(t *testing.T) {
 	if err := ledger.Commit(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if canonical != "## Database\n\nUse SQLite\n" {
-		t.Fatalf("canonical = %q", canonical)
+	if canonical.Markdown != "## Database\n\nUse SQLite\n" {
+		t.Fatalf("canonical.Markdown = %q", canonical.Markdown)
 	}
-	if got, err := service.Text(context.Background(), artifactID); err != nil || got != canonical {
+	if got, err := service.Text(context.Background(), artifactID); err != nil || got != canonical.Markdown {
 		t.Fatalf("Text = %q (%v)", got, err)
 	}
 	loaded, err := service.persistence.Load(context.Background(), artifactID)
@@ -377,6 +379,41 @@ func TestClosedIssueRejectsLiveEditsAndNamedVersions(t *testing.T) {
 		t.Fatalf("version closed document error = %v, want ErrIssueClosed", err)
 	}
 	waitForDocumentText(t, service, artifactID, "before\n")
+}
+
+// A live write's fork read takes the issue's state from the read beside the document owner's
+// lock rather than reading it again (allowWriteInject), and still refuses what an injection into
+// the room refuses: a room whose record reads its issue closed (roomClosed). Here a browser opens
+// the document once its issue has closed, so the room's load records the issue closed, and the
+// issue reopens without this process hearing it: the owner's read finds the issue open while the
+// room's record still reads it closed, and the edit is refused for the closed issue. Once the
+// room hears the reopen, the same edit is taken.
+func TestALiveWriteIsRefusedWhileItsRoomsRecordReadsItsIssueClosedThoughTheOwnersReadFindsItOpen(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before")
+	service, server := newTestServiceInstance(t, database)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "before")
+	waitForLandedAppends(t, service, artifactID)
+	if err := service.Evict(context.Background(), artifactID); err != nil {
+		t.Fatalf("evict the room the seed loaded: %v", err)
+	}
+	writeIssueClosed(t, database, "DOC-1", true)
+	connectWithScope(t, server.URL, artifactID, "alice", "readonly", "before\n")
+	requireRecordClosed(t, service, artifactID)
+	writeIssueClosed(t, database, "DOC-1", false)
+
+	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	edit := []model.EditOp{{Op: "replace", Find: "before", With: "after"}}
+	if _, err := joinedApplyOps(service, artifactID, edit, actor, nil); !errors.Is(err, ErrIssueClosed) {
+		t.Fatalf("edit of a document whose room's record reads its issue closed, the issue open again = %v, want ErrIssueClosed", err)
+	}
+	service.issueOpenChanged(poolguard.WithTransactionTracking(context.Background()), "DOC-1")
+	if _, err := joinedApplyOps(service, artifactID, edit, actor, nil); err != nil {
+		t.Fatalf("edit once the room heard the reopen: %v", err)
+	}
+	waitForDocumentText(t, service, artifactID, "after\n")
 }
 
 // A closed issue still takes a comment, so its document still takes the comment's anchor under
@@ -1239,5 +1276,31 @@ func TestVersionWritersReportChangedReferenceTargets(t *testing.T) {
 	}
 	if !reflect.DeepEqual(named.Changes.Targets, want) {
 		t.Fatalf("named version changes = %#v, want %#v", named.Changes.Targets, want)
+	}
+}
+
+// VersionOf builds the version the accessor's Metadata describes, field for field, its authors
+// decoded from the JSON the row stores, and refuses authors that decode to no list of actors with
+// the decode's error.
+func TestVersionOfBuildsTheVersionTheAccessorsMetadataDescribes(t *testing.T) {
+	t.Parallel()
+	summary, mime, sha, size := "checkpoint", "text/markdown", "ab12", 7
+	createdAt := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	version, err := VersionOf(versions.Metadata{
+		Number: 3, Named: true, Summary: &summary, Authors: json.RawMessage(`[{"id": "alice", "kind": "user"}]`),
+		CreatedAt: createdAt, MIME: &mime, SHA256: &sha, Size: &size,
+	})
+	want := model.Version{
+		Number: 3, Named: true, Summary: &summary, Authors: []model.Actor{{Kind: "user", ID: "alice"}},
+		CreatedAt: createdAt, Size: &size, MIME: &mime, SHA256: &sha,
+	}
+	if err != nil || !reflect.DeepEqual(version, want) {
+		t.Errorf("VersionOf = %#v, %v, want %#v", version, err, want)
+	}
+
+	version, err = VersionOf(versions.Metadata{Number: 4, Authors: json.RawMessage(`{"kind": "user"}`)})
+	var typeErr *json.UnmarshalTypeError
+	if !errors.As(err, &typeErr) || err.Error() != "decode version authors: "+typeErr.Error() || !reflect.DeepEqual(version, model.Version{}) {
+		t.Errorf("VersionOf of authors that are no list = %#v, %v, want no version and the decode's error after %q", version, err, "decode version authors: ")
 	}
 }

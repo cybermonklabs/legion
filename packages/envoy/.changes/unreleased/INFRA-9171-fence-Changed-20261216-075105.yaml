@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A `test` handoff waits for no check state, as in `legion-envoy-v37.0.0`. This release stores no
+  `check_states_serial`, so the wait would guard nothing, while its refusal, `503
+  CHECK_STATES_UNSETTLED`, which the keyed layer keeps under the request's `Idempotency-Key`, would
+  leave a handoff unrecorded that `legion-envoy-v37.0.0` records: that release's clients ask again
+  under the same key after every 5xx. A release that appends `check.state_changed` and stores the
+  serial again restores the wait with them.
+time: 2026-12-16T07:51:05.162897108Z
+custom:
+    Issue: INFRA-9171

@@ -1,44 +1,31 @@
 package shimwire
 
 import (
-	"fmt"
-	"unicode/utf8"
-
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
 // MaxAnswerErrorBytes is the most of a refusal's reason that a one-line answer to the daemon
-// carries: the answer to `workspace-work` (AnswerWorkspaceWork) and the shim's answers to
-// `adopt-working-copy` and to `start-at-branch`. A failed command's reason holds all of jj's
-// standard error (workspace.RunCommand), which has no bound of its own. Such an answer goes out as
-// one line, and the writer refuses a line over MaxFrameBytes: the outbox then closes the
-// connection and sends that line first again at each reconnect, so the role's stream stays down
-// (ASVS v5.0.0-15.2.2). A cut reason keeps its start, which names the command, its exit and jj's
-// first words, and its end, where workspace.RunCommand puts the note it adds to a failure
+// carries: the answer to `workspace-work` (AnswerWorkspaceWork). A failed command's reason holds
+// all of jj's standard error (workspace.RunCommand), which has no bound of its own. Such an answer
+// goes out as one line, and the writer refuses a line over MaxFrameBytes: the outbox then closes
+// the connection and sends that line first again at each reconnect, so the role's stream stays
+// down (ASVS v5.0.0-15.2.2). A cut reason keeps its start, which names the command, its exit and
+// jj's first words, and its end, where workspace.RunCommand puts the note it adds to a failure
 // (workspace.StaleGitLockNote, which tells the role what to do about a git lock). The daemon names
 // the reason on its log lines, and for the read in the message on the issue too, which a short
-// reason keeps readable.
+// reason keeps readable. The daemon cuts every refusal a pane's shim answers to this same bound,
+// which paneuser.LineKept is defined as, so the daemon's cut of a reason the shim cut leaves it
+// as it is.
 const MaxAnswerErrorBytes = 4 << 10
 
-// CutAnswerError is reason as a one-line answer carries it: with any credential a URL in it names
-// taken out (redact.URLCredentials), all of it when it is at most MaxAnswerErrorBytes, and otherwise
-// its first and its last half of that bound, each cut where a UTF-8 character starts, with a line
-// between them that says how many bytes were cut there and how long the reason was.
+// CutAnswerError is reason as a one-line answer carries it (redact.Ends): with any credential a
+// URL in it names taken out (redact.URLCredentials), all of it when that is at most
+// MaxAnswerErrorBytes, and otherwise its start and its end, each cut where a UTF-8 character
+// starts, with ` [<n> bytes cut] ` between them naming the bytes left out there, at most
+// MaxAnswerErrorBytes in all. A shim built before this cut writes a longer mark of its own on a
+// line between the two ends; the daemon's cut then keeps that answer's two ends in turn.
 func CutAnswerError(reason string) string {
-	reason = redact.URLCredentials(reason)
-	if len(reason) <= MaxAnswerErrorBytes {
-		return reason
-	}
-	head := MaxAnswerErrorBytes / 2
-	for head > 0 && !utf8.RuneStart(reason[head]) {
-		head--
-	}
-	tail := len(reason) - MaxAnswerErrorBytes/2
-	for tail < len(reason) && !utf8.RuneStart(reason[tail]) {
-		tail++
-	}
-	return fmt.Sprintf("%s\n[%d bytes of this error were cut here. The error had %d bytes.]\n%s",
-		reason[:head], tail-head, len(reason), reason[tail:])
+	return redact.Ends(reason, MaxAnswerErrorBytes)
 }
 
 // AnswerWorkspaceWork is the one answer to a `workspace-work` request, whichever process makes the
@@ -63,7 +50,7 @@ func AnswerWorkspaceWork(request WorkspaceWork, read func() (head string, change
 		result.OK, result.Error = false, CutAnswerError(err.Error())
 		return result, nil
 	}
-	result.Head, result.Changed, result.Count = head, changed, len(work)
+	result.Head, result.Changed, result.Count, result.SideHeads = head, changed, len(work), true
 	result.Commits = work[:min(len(work), MaxWorkspaceWorkCommits)]
 	return result, nil
 }

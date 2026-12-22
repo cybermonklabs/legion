@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
 
 go_library(
     name = "presence",
@@ -43,4 +45,14 @@ go_test(
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_stretchr_testify//require",
     ],
+)
+
+# The tests of presence_test's //go:build natslive files, in its build with that tag. Each
+# starts its NATS server in the test process (internal/testnats), on localhost.
+# keep
+go_tagged_test(
+    name = "presence_natslive_test",
+    of = "presence_test",
+    deadline = 600,
+    tag = "natslive",
 )

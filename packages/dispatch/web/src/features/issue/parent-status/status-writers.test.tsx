@@ -28,7 +28,6 @@ import type {
   IssueDetails,
   IssueSummary,
   StatusChangeAnswer,
-  StatusChangeInput,
   UpdateIssueInput,
   UserIssueState,
 } from "../../../api/types";
@@ -44,19 +43,22 @@ import { issuePriority } from "../issue-priority";
 import { useIssuePriority } from "../useIssuePriority";
 import { answerStatusChanges, type StatusChangeAnswerer } from "./status-change-fixtures";
 
-// The inventory of every control of the page that writes an issue's status (INFRA-4731's plan,
-// "Lists named before code"): each one, moving an issue with a parent or an open child, sends the
-// rule's dry run before any write. A writer added to the page joins this list. The dry run is held,
-// so what each case reads is the one request the move sent before it could write anything.
+// The inventory of every control of the page that writes an issue's status. Only a close can be
+// refused (a closed issue has no open issue below it), so each control that closes an issue with an
+// open child sends the rule's dry run before any write. Each control that writes another status
+// sends its write with no dry run. A writer
+// added to the page joins one of these lists. Every request is held, so what each case reads is
+// the first request its move sent.
 
 const openChild: IssueChild = {
   active_at: "2026-09-09T00:00:00Z",
+  blockers: [],
   external_links: [],
   key: "CORE-2",
   status: "todo",
   subtree_done: 0,
   subtree_total: 1,
-  title: "Child in work",
+  title: "Open child",
 };
 
 const issue: IssueDetails = {
@@ -84,6 +86,7 @@ const issue: IssueDetails = {
   progress: { tasks: null, children: { done: 0, total: 1 } },
   parent: null,
   blocked_by: [],
+  needs: [],
   assignee: null,
   claim: null,
   components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
@@ -101,11 +104,11 @@ const issue: IssueDetails = {
   priority_from: null,
   resolved_priority: null,
   rank: "U",
-  title: "Parent with a child in work",
+  title: "Parent with an open child",
   updated_at: "2026-09-09T00:00:00Z",
 };
 
-/** The same issue closed, under a parent: a reopen under a parent is a move the rule judges. */
+/** The same issue closed, under a parent, as a reopen finds it: Dispatch refuses no reopen. */
 const closedChild: IssueDetails = {
   ...issue,
   children: [],
@@ -133,29 +136,30 @@ interface Writes {
   readonly statusChanges: Mock<StatusChangeAnswerer>;
 }
 
-/** Every request of the route, the dry run held, and every PATCH, which no case may reach. */
+/** Every request of the route and every PATCH, each held. */
 function answerWrites(): Writes {
   const statusChanges = answerStatusChanges().mockImplementation(
     () => new Promise<StatusChangeAnswer>(() => {})
   );
-  const patches = answerIssuePatches();
+  const patches = answerIssuePatches().mockImplementation(() => new Promise<Issue>(() => {}));
   return { patches, statusChanges };
 }
 
-/** The move's dry run went out, with `options` beside its status, and nothing was written before
- *  it. */
-async function expectDryRunFirst(
-  writes: Writes,
-  key: string,
-  status: string,
-  options: Omit<StatusChangeInput, "status"> = {}
-): Promise<void> {
+/** The move's dry run of `status` went out, with no option, and nothing was written before it. */
+async function expectDryRunFirst(writes: Writes, key: string, status: string): Promise<void> {
   await waitFor(() => expect(writes.statusChanges).toHaveBeenCalledTimes(1));
-  expect(writes.statusChanges.mock.calls[0]?.slice(0, 2)).toEqual([
-    key,
-    { dry_run: true, status, ...options },
-  ]);
+  expect(writes.statusChanges.mock.calls[0]?.slice(0, 2)).toEqual([key, { dry_run: true, status }]);
   expect(writes.patches).not.toHaveBeenCalled();
+}
+
+/** The move's PATCH of `status` went out, and no request of the route went before it. */
+async function expectWriteWithNoDryRun(writes: Writes, key: string, status: string): Promise<void> {
+  await waitFor(() => expect(writes.patches).toHaveBeenCalledTimes(1));
+  expect(writes.patches.mock.calls[0]?.slice(0, 2)).toEqual([
+    key,
+    expect.objectContaining({ status }),
+  ]);
+  expect(writes.statusChanges).not.toHaveBeenCalled();
 }
 
 function Header({ shown }: { shown: IssueDetails }): ReactNode {
@@ -336,15 +340,19 @@ async function dropInColumn(article: HTMLElement, status: string): Promise<void>
 }
 
 /** The project's issues table over `list`, at the address's `search`, with the reads it makes
- *  answered and any create refused: no case may reach one. */
+ *  answered and each create held. Answers the listing's spy and the table's query client, so a
+ *  case can change what the next read of the listing finds. Its cleanup clears the page's
+ *  `localStorage`, as `IssuesTable.test.tsx` does after each row: New epic records its action
+ *  there at its held create, and an action left over refuses the next row's (`canBegin`). */
 function renderTable(list: IssueSummary[], search = "") {
+  const listIssues = spyOn(api, "listIssues").mockResolvedValue(list);
   const reads = [
-    spyOn(api, "listIssues").mockResolvedValue(list),
+    listIssues,
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "listAgents").mockResolvedValue([]),
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
   ];
-  const create = spyOn(api, "createIssue").mockRejectedValue(new Error("Unexpected create"));
+  const create = spyOn(api, "createIssue").mockImplementation(() => new Promise<Issue>(() => {}));
   // The unit DOM has no layout: the table's scroll box gets the height a browser would give it,
   // so its rows are drawn.
   const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
@@ -354,9 +362,10 @@ function renderTable(list: IssueSummary[], search = "") {
       return this.dataset.testid === "issues-table-scroll" ? 600 : (height?.get?.call(this) ?? 0);
     },
   });
+  const client = signedIn();
   const view = render(
     <MemoryRouter initialEntries={[`/projects/CORE/issues${search}`]}>
-      <QueryClientProvider client={signedIn()}>
+      <QueryClientProvider client={client}>
         <KeymapProvider>
           <IssuesTable listing={{ project: "CORE" }} />
         </KeymapProvider>
@@ -364,36 +373,20 @@ function renderTable(list: IssueSummary[], search = "") {
     </MemoryRouter>
   );
   return {
+    client,
     create,
+    listIssues,
     cleanup: () => {
       view.unmount();
       for (const read of [...reads, create]) read.mockRestore();
       if (height) Object.defineProperty(HTMLElement.prototype, "clientHeight", height);
       else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+      localStorage.clear();
     },
   };
 }
 
-describe("every status writer of the page asks", () => {
-  test("the header's status select", async () => {
-    const writes = answerWrites();
-    const user = userEvent.setup();
-    const cleanup = renderHeader(issue);
-    try {
-      // An open issue's Status offers no Done, so the move is to Backlog, which a parent with a
-      // child in work cannot take either. The Status is the shared single pick (INFRA-3135's R3),
-      // whose trigger shows the status the question is checking.
-      await screen.findByRole("button", { name: pickNamed("Status") });
-      await pick(user, "Status", "Backlog");
-      await expectDryRunFirst(writes, "CORE-1", "backlog");
-      expect(screen.getByRole("button", { name: pickNamed("Status") }).textContent).toContain(
-        "Backlog"
-      );
-    } finally {
-      cleanup();
-    }
-  });
-
+describe("every close of the page sends the rule's dry run first", () => {
   test("the header's Close", async () => {
     const writes = answerWrites();
     const user = userEvent.setup();
@@ -406,41 +399,23 @@ describe("every status writer of the page asks", () => {
     }
   });
 
-  test("the header's Reopen", async () => {
+  // Close is held (`heldPress`), never disabled, while the rule's question checks the move: the
+  // pressed button keeps the keyboard focus, and a second press, by key or pointer, sends nothing.
+  test("the header's Close issue, held while its question checks, keeps the focus and sends nothing more", async () => {
     const writes = answerWrites();
     const user = userEvent.setup();
-    const cleanup = renderHeader(closedChild);
+    const cleanup = renderHeader(issue);
     try {
-      await user.click(await screen.findByRole("button", { name: "Reopen issue" }));
-      await expectDryRunFirst(writes, "CORE-1", "backlog");
+      const pressed = await screen.findByRole("button", { name: "Close issue" });
+      await pressHeld(user, pressed, {
+        name: "Close issue",
+        sent: () => writes.statusChanges.mock.calls.length,
+      });
+      expect(writes.patches).not.toHaveBeenCalled();
     } finally {
       cleanup();
     }
   });
-
-  // INFRA-3135: Close and Reopen are held (`heldPress`), never disabled, while the rule's question
-  // checks the move: the pressed button keeps the keyboard focus, and a second press, by key or
-  // pointer, sends nothing.
-  for (const [name, shown] of [
-    ["Close issue", issue],
-    ["Reopen issue", closedChild],
-  ] as const) {
-    test(`the header's ${name}, held while its question checks, keeps the focus and sends nothing more`, async () => {
-      const writes = answerWrites();
-      const user = userEvent.setup();
-      const cleanup = renderHeader(shown);
-      try {
-        const pressed = await screen.findByRole("button", { name });
-        await pressHeld(user, pressed, {
-          name,
-          sent: () => writes.statusChanges.mock.calls.length,
-        });
-        expect(writes.patches).not.toHaveBeenCalled();
-      } finally {
-        cleanup();
-      }
-    });
-  }
 
   test("the palette's Close issue", async () => {
     const writes = answerWrites();
@@ -449,31 +424,6 @@ describe("every status writer of the page asks", () => {
       await screen.findByRole("button", { name: "Close issue" });
       await act(async () => paletteRow("Close issue").run());
       await expectDryRunFirst(writes, "CORE-1", "done");
-    } finally {
-      cleanup();
-    }
-  });
-
-  test("the palette's Reopen issue", async () => {
-    const writes = answerWrites();
-    const cleanup = renderHeader(closedChild);
-    try {
-      await screen.findByRole("button", { name: "Reopen issue" });
-      await act(async () => paletteRow("Reopen issue").run());
-      await expectDryRunFirst(writes, "CORE-1", "backlog");
-    } finally {
-      cleanup();
-    }
-  });
-
-  test("the new issue page's status select", async () => {
-    const writes = answerWrites();
-    const user = userEvent.setup();
-    const cleanup = renderOutlineHeader(issue);
-    try {
-      await user.selectOptions(await screen.findByRole("combobox", { name: "Status" }), "backlog");
-      await expectDryRunFirst(writes, "CORE-1", "backlog");
-      expect(screen.getByRole("combobox", { name: "Status" })).toHaveValue("backlog");
     } finally {
       cleanup();
     }
@@ -492,19 +442,6 @@ describe("every status writer of the page asks", () => {
     }
   });
 
-  test("the new issue page's Reopen", async () => {
-    const writes = answerWrites();
-    const user = userEvent.setup();
-    const cleanup = renderOutlineHeader(closedChild);
-    try {
-      await user.click(await screen.findByRole("button", { name: "Issue actions" }));
-      await user.click(screen.getByRole("button", { name: "Reopen into Backlog" }));
-      await expectDryRunFirst(writes, "CORE-1", "backlog");
-    } finally {
-      cleanup();
-    }
-  });
-
   test("the new issue page's palette Close issue", async () => {
     const writes = answerWrites();
     const cleanup = renderOutlineHeader(issue);
@@ -512,18 +449,6 @@ describe("every status writer of the page asks", () => {
       await screen.findByRole("button", { name: "Issue actions" });
       await act(async () => paletteRow("Close issue").run());
       await expectDryRunFirst(writes, "CORE-1", "done");
-    } finally {
-      cleanup();
-    }
-  });
-
-  test("the new issue page's palette Reopen issue", async () => {
-    const writes = answerWrites();
-    const cleanup = renderOutlineHeader(closedChild);
-    try {
-      await screen.findByRole("button", { name: "Issue actions" });
-      await act(async () => paletteRow("Reopen issue").run());
-      await expectDryRunFirst(writes, "CORE-1", "backlog");
     } finally {
       cleanup();
     }
@@ -570,22 +495,6 @@ describe("every status writer of the page asks", () => {
     }
   });
 
-  test("the board's Shift+H", async () => {
-    const writes = answerWrites();
-    const user = userEvent.setup();
-    const cleanup = renderBoard([card({ status: "todo" })]);
-    try {
-      const board = await screen.findByRole("region", { name: "Project board" });
-      const article = within(board).getByRole("article", { name: /^CORE-1 / });
-      act(() => article.focus());
-      // Back to Backlog, which a parent with a child in work cannot take.
-      await user.keyboard("{Shift>}H{/Shift}");
-      await expectDryRunFirst(writes, "CORE-1", "backlog");
-    } finally {
-      cleanup();
-    }
-  });
-
   test("the board's lane move", async () => {
     const writes = answerWrites();
     const user = userEvent.setup();
@@ -601,9 +510,143 @@ describe("every status writer of the page asks", () => {
     }
   });
 
-  // The issues table's parent writers ask before any write: each moves an issue in work under an
-  // epic that is not in work, which Dispatch's rule needs in work first (D12).
-  test("the issues table's New epic, over an issue in work, before its create", async () => {
+  // The issues table's one status write is the reopen of a done epic before it moves an open issue
+  // under it: Dispatch refuses an open issue under a closed one. The epic closes once it is
+  // picked, since the table's Move to epic offers no closed epic; the table then sends the
+  // reopen's dry run before any write.
+  test("the issues table's Move to epic, to an epic closed since it was picked", async () => {
+    const writes = answerWrites();
+    const user = userEvent.setup();
+    const moving = card({ key: "CORE-3", parent: null });
+    const { cleanup, client, listIssues } = renderTable([
+      moving,
+      card({ key: "CORE-9", labels: ["epic"], status: "backlog", title: "Platform" }),
+    ]);
+    try {
+      await user.click(await screen.findByRole("checkbox", { name: "Select CORE-3" }));
+      const trigger = screen.getByRole("button", { name: pickNamed("Move to epic") });
+      // The selection bar's Move to epic is the shared single pick, which names each epic by its
+      // title, and Move commits the pick.
+      await pick(user, "Move to epic", "Platform");
+      listIssues.mockResolvedValue([
+        moving,
+        card({
+          closed_at: "2026-09-10T00:00:00Z",
+          key: "CORE-9",
+          labels: ["epic"],
+          status: "done",
+          title: "Platform",
+        }),
+      ]);
+      await act(() => client.invalidateQueries({ queryKey: ["issues"] }));
+      await user.click(trigger);
+      await waitFor(() => expect(screen.queryByRole("option", { name: "Platform" })).toBeNull());
+      await user.keyboard("{Escape}");
+      await user.click(screen.getByRole("button", { name: "Move" }));
+      await expectDryRunFirst(writes, "CORE-9", "in_progress");
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+describe("every other status write of the page sends its write with no dry run", () => {
+  test("the header's status select", async () => {
+    const writes = answerWrites();
+    const user = userEvent.setup();
+    const cleanup = renderHeader(issue);
+    try {
+      // An open issue's Status offers no Done, so the move is to Backlog: a parent with an open
+      // child takes it. The Status is the shared single pick.
+      await screen.findByRole("button", { name: pickNamed("Status") });
+      await pick(user, "Status", "Backlog");
+      await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("the header's Reopen", async () => {
+    const writes = answerWrites();
+    const user = userEvent.setup();
+    const cleanup = renderHeader(closedChild);
+    try {
+      await user.click(await screen.findByRole("button", { name: "Reopen issue" }));
+      await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("the palette's Reopen issue", async () => {
+    const writes = answerWrites();
+    const cleanup = renderHeader(closedChild);
+    try {
+      await screen.findByRole("button", { name: "Reopen issue" });
+      await act(async () => paletteRow("Reopen issue").run());
+      await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("the new issue page's status select", async () => {
+    const writes = answerWrites();
+    const user = userEvent.setup();
+    const cleanup = renderOutlineHeader(issue);
+    try {
+      await user.selectOptions(await screen.findByRole("combobox", { name: "Status" }), "backlog");
+      await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("the new issue page's Reopen", async () => {
+    const writes = answerWrites();
+    const user = userEvent.setup();
+    const cleanup = renderOutlineHeader(closedChild);
+    try {
+      await user.click(await screen.findByRole("button", { name: "Issue actions" }));
+      await user.click(screen.getByRole("button", { name: "Reopen into Backlog" }));
+      await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("the new issue page's palette Reopen issue", async () => {
+    const writes = answerWrites();
+    const cleanup = renderOutlineHeader(closedChild);
+    try {
+      await screen.findByRole("button", { name: "Issue actions" });
+      await act(async () => paletteRow("Reopen issue").run());
+      await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("the board's Shift+H", async () => {
+    const writes = answerWrites();
+    const user = userEvent.setup();
+    const cleanup = renderBoard([card({ status: "todo" })]);
+    try {
+      const board = await screen.findByRole("region", { name: "Project board" });
+      const article = within(board).getByRole("article", { name: /^CORE-1 / });
+      act(() => article.focus());
+      // Back to Backlog, which a parent with an open child takes.
+      await user.keyboard("{Shift>}H{/Shift}");
+      await expectWriteWithNoDryRun(writes, "CORE-1", "backlog");
+    } finally {
+      cleanup();
+    }
+  });
+
+  // The issues table's parent writers move open issues under an open epic, whatever their
+  // statuses: nothing needs the epic in a status of its own, so none of them writes or checks a
+  // status first.
+  test("the issues table's New epic, over an issue in progress", async () => {
     const writes = answerWrites();
     const user = userEvent.setup();
     const { cleanup, create } = renderTable([card({ key: "CORE-3", parent: null })]);
@@ -613,17 +656,15 @@ describe("every status writer of the page asks", () => {
       const naming = await screen.findByRole("dialog", { name: "Name the new epic" });
       await user.type(within(naming).getByRole("textbox", { name: "Name" }), "Platform");
       await user.click(within(naming).getByRole("button", { name: "Create epic" }));
-      // A new epic is no issue yet, so it asks with no dry run.
-      await screen.findByRole("dialog", { name: "Move “Platform” into work too?" });
-      expect(create).not.toHaveBeenCalled();
+      await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+      expect(screen.queryByRole("dialog")).toBeNull();
       expect(writes.statusChanges).not.toHaveBeenCalled();
-      expect(writes.patches).not.toHaveBeenCalled();
     } finally {
       cleanup();
     }
   });
 
-  test("the issues table's Move to epic, of an issue in work to an epic on the backlog", async () => {
+  test("the issues table's Move to epic, of an issue in progress to an epic on the backlog", async () => {
     const writes = answerWrites();
     const user = userEvent.setup();
     const { cleanup } = renderTable([
@@ -632,17 +673,17 @@ describe("every status writer of the page asks", () => {
     ]);
     try {
       await user.click(await screen.findByRole("checkbox", { name: "Select CORE-3" }));
-      // The selection bar's Move to epic is the shared single pick, which names each epic by its
-      // title, and Move commits the pick (INFRA-3135's R3).
       await pick(user, "Move to epic", "Platform");
       await user.click(screen.getByRole("button", { name: "Move" }));
-      await expectDryRunFirst(writes, "CORE-9", "in_progress", { include_parent: true });
+      await waitFor(() => expect(writes.patches).toHaveBeenCalledTimes(1));
+      expect(writes.patches.mock.calls[0]?.slice(0, 2)).toEqual(["CORE-3", { parent: "CORE-9" }]);
+      expect(writes.statusChanges).not.toHaveBeenCalled();
     } finally {
       cleanup();
     }
   });
 
-  test("the issues table's Merge, of an epic holding an issue in work into an epic on the backlog", async () => {
+  test("the issues table's Merge, of an epic holding an issue in progress into an epic on the backlog", async () => {
     const writes = answerWrites();
     const user = userEvent.setup();
     const { cleanup } = renderTable(
@@ -660,7 +701,10 @@ describe("every status writer of the page asks", () => {
       // The shared single pick, which names each epic by its title (INFRA-3135's R3).
       await pick(user, "Merge into another epic", "Target");
       await user.click(screen.getByRole("button", { name: "Merge…" }));
-      await expectDryRunFirst(writes, "CORE-2", "in_progress", { include_parent: true });
+      // A merge closes its source, so it asks its own question, and only that one.
+      await screen.findByRole("dialog", { name: "Merge this epic?" });
+      expect(writes.statusChanges).not.toHaveBeenCalled();
+      expect(writes.patches).not.toHaveBeenCalled();
     } finally {
       cleanup();
     }

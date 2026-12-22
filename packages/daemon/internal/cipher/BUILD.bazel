@@ -12,10 +12,10 @@ go_library(
     deps = [
         "//packages/daemon/internal/clock",
         "//packages/daemon/internal/redact",
-        "//packages/daemon/internal/tlsalert",
         "//packages/daemon/internal/wakepace",
         "//packages/envoy/fileerr",
         "//packages/envoy/httpoutage",
+        "//packages/envoy/tlsalert",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",
     ],
@@ -34,10 +34,12 @@ go_test(
     # keySetOutage reads the broker's answers through an unreadable key set by relative path
     # (keySetAnswersFile).
     data = ["//packages/envoy/internal/cipher/api:testdata/unreadable-key-set-answers.json"],  # keep
+    deadline = 900,  # keep
     embed = [":cipher"],
-    # Its tests use the Postgres server BROKER_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = ["external"],  # keep
+    services = ["postgres"],
+    tags = [
+        "x86_64",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/testlog",

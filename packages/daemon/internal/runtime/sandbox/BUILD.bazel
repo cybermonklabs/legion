@@ -1,14 +1,19 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
+
+# gazelle:build_tags e2e
 
 go_library(
     name = "sandbox",
     srcs = [
         "addresses.go",
         "busy.go",
+        "claude_plugins.go",
         "cleanup.go",
         "clients.go",
         "drift.go",
         "end_reading.go",
+        "gateway_class.go",
         "ghcredential.go",
         "gitorigin.go",
         "install.go",
@@ -17,10 +22,13 @@ go_library(
         "launcher_auth.go",
         "leak_check.go",
         "manifest.go",
+        "memory_kill_queue.go",
         "names.go",
         "observe.go",
         "operatorpod.go",
+        "origin_held.go",
         "plugins.go",
+        "podcontract.go",
         "podimage.go",
         "podkind.go",
         "probe.go",
@@ -28,6 +36,7 @@ go_library(
         "reap_guard.go",
         "relaunch.go",
         "repocache.go",
+        "retire_rules.go",
         "sandbox.go",
         "types.go",
         "watch.go",
@@ -42,12 +51,14 @@ go_library(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/clock",
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/launcher",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/ompdirs",
         "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/promptrefs",
         "//packages/daemon/internal/redact",
@@ -59,7 +70,6 @@ go_library(
         "//packages/daemon/internal/stream",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/workspace",
-        "//packages/envoy/httpoutage",
         "//packages/envoy/natsurl",
         "@com_github_google_uuid//:uuid",
         "@io_k8s_api//core/v1:core",
@@ -78,6 +88,7 @@ go_library(
         "@io_k8s_apimachinery//pkg/watch",
         "@io_k8s_client_go//dynamic",
         "@io_k8s_client_go//kubernetes",
+        "@io_k8s_client_go//kubernetes/scheme",
         "@io_k8s_client_go//kubernetes/typed/core/v1:core",
         "@io_k8s_client_go//rest",
         "@io_k8s_client_go//tools/cache",
@@ -97,9 +108,11 @@ go_test(
         "boundary_test.go",
         "busy_test.go",
         "claims_reads_test.go",
+        "claude_plugins_test.go",
         "cleanup_test.go",
         "client_rate_test.go",
         "comparison_rows_test.go",
+        "controller_owner_upgrade_test.go",
         "controller_test.go",
         "deployment_roles_test.go",
         "dispatch_broker_test.go",
@@ -109,10 +122,12 @@ go_test(
         "drift_launch_env_test.go",
         "drift_launch_test.go",
         "drift_test.go",
-        "eviction_doc_test.go",
         "exchange_identity_test.go",
         "experiments_test.go",
         "fixture_env_test.go",
+        "gateway_class_launch_test.go",
+        "gateway_class_template_test.go",
+        "gateway_class_write_test.go",
         "ghcredential_test.go",
         "ghmanaged_test.go",
         "ghrefused_test.go",
@@ -131,6 +146,7 @@ go_test(
         "launch_baseline_test.go",
         "launch_bound_test.go",
         "launch_credential_test.go",
+        "launch_failing_cache_test.go",
         "launch_session_test.go",
         "launch_took_test.go",
         "launcher_rebind_test.go",
@@ -147,7 +163,6 @@ go_test(
         "live_app_test.go",
         "live_cache_pure_test.go",
         "live_cache_test.go",
-        "live_cache_unit_test.go",
         "live_displaced_test.go",
         "live_install_test.go",
         "live_lifecycle_test.go",
@@ -158,7 +173,6 @@ go_test(
         "live_previous_test.go",
         "live_secrets_pure_test.go",
         "live_secrets_test.go",
-        "live_secrets_unit_test.go",
         "live_sessions_test.go",
         "live_setup_pure_test.go",
         "live_setup_test.go",
@@ -167,7 +181,9 @@ go_test(
         "long_prompt_test.go",
         "main_test.go",
         "manifest_test.go",
+        "memory_guard_retry_control_test.go",
         "memory_guard_test.go",
+        "memory_kill_queue_test.go",
         "memory_test.go",
         "merged_heads_pod_test.go",
         "model_omp_test.go",
@@ -176,10 +192,13 @@ go_test(
         "omp_session_test.go",
         "one_container_test.go",
         "operatorpod_test.go",
+        "origin_held_test.go",
         "out_of_memory_test.go",
         "overlay_holding_test.go",
         "plain_cause_test.go",
+        "plan_inventory_test.go",
         "plan_read_test.go",
+        "plan_role_app_test.go",
         "plugins_test.go",
         "pod_end_boot_test.go",
         "pod_end_reading_test.go",
@@ -191,13 +210,13 @@ go_test(
         "probe_test.go",
         "prober_test.go",
         "reap_guard_test.go",
-        "reclaim_doc_test.go",
         "refresh_overtaken_test.go",
         "relaunch_test.go",
         "repocache_test.go",
         "restage_test.go",
         "resume_by_id_test.go",
         "resume_directory_test.go",
+        "retire_rules_test.go",
         "reviewer_launch_test.go",
         "rig_test.go",
         "roleconfig_test.go",
@@ -209,7 +228,6 @@ go_test(
         "slot_test.go",
         "spendattrs_test.go",
         "suspend_unconnected_test.go",
-        "task_branch_pod_test.go",
         "testpg_disk_test.go",
         "trimmer_lists_test.go",
         "uv_link_mode_uv_test.go",
@@ -219,29 +237,44 @@ go_test(
         "workspace_read_claim_test.go",
         "workspace_work_test.go",
     ],
+    # After its tests pass, the memory-guard-kill-retry proof over this run's test.xml (check).
+    check = ":memory_guard_kill_retry_check",  # keep
     data = glob(["testdata/**"]) + [
         "//:deploy/kubernetes/operator-route/pod.yml",  # keep
         "//packages/contracts:fixtures/dispatch-public-url.json",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon:files_docker_claude_code_all",  # keep
-        "//packages/daemon:legion_go_srcs",  # keep
+        "//packages/daemon/cmd/legion",  # keep
     ],
+    deadline = 900,  # keep
     embed = [":sandbox"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    env = {
+        "LEGION_TEST_SANDBOX_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
+    },  # keep
+    services = ["postgres"],  # keep
+    # resources:memory: its processes held 1,859 MB at once (run 50601219288's test-x86_64 (10),
+    # its leg's `ci-leg: machine` line at 08:34:56Z), with a tenth more (INFRA-6469).
     tags = [
-        "no-sandbox",
-        "requires-network",
+        "resources:memory:2100",
+        "x86_64",
+    ],  # keep
+    tools = [
+        "jj",
+        "omp",
+        "uv",
     ],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
         "//packages/daemon/internal/bootprobe",
+        "//packages/daemon/internal/capabilities/capabilitiestest",
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/execfile",
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghbranch",
@@ -250,7 +283,9 @@ go_test(
         "//packages/daemon/internal/githubrest",
         "//packages/daemon/internal/launcher",
         "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/modelfake",
         "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/promptrefs",
@@ -268,17 +303,17 @@ go_test(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/supervise/supervisetest",
         "//packages/daemon/internal/testbin",
-        "//packages/daemon/internal/testdoc",
+        "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testport",
+        "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/testcheckout",
-        "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@in_gopkg_evanphx_json_patch_v4//:json-patch_v4",
@@ -308,4 +343,15 @@ go_test(
         "@io_k8s_client_go//tools/clientcmd",
         "@io_k8s_client_go//util/flowcontrol",
     ],
+)
+
+# The check sandbox_test runs after its tests pass (its `check`, bazel/go/defs.bzl): the
+# memory-guard-kill-retry proof, over the test's own test.xml. memory-guard-kill-retry.json
+# declares its required cases, which cover a memory guard's kill that its receiver refuses: tried
+# again in order while the launcher's other frames are served, dropped when no receiver can take
+# it, and logged lost after 24 hours or at a daemon stop.
+# keep
+required_cases_check(
+    name = "memory_guard_kill_retry_check",
+    cases = "memory-guard-kill-retry.json",
 )

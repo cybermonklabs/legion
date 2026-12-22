@@ -17,14 +17,16 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // waitForPushWorkers returns once nothing of importer's runs: no push worker and no flight. A
@@ -179,9 +181,9 @@ func TestAPushImportsEveryEnabledSourceOfItsRepositoryAndBranch(t *testing.T) {
 // (Importer.running, whose Begin Close's stop refuses) keeps every worker out without it. The
 // push is not dropped silently: Pushed logs one WARN line naming its repository and branch, and
 // no project, since it read no source.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through capturePushLogs).
 func TestAPushAfterCloseStartsNothing(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
-	// capturePushLogs).
 	fake := &fakeSource{t: t, files: validFiles()}
 	importer, _ := newImporterFixture(t, fake)
 	logged := capturePushLogs(t)
@@ -202,6 +204,78 @@ func TestAPushAfterCloseStartsNothing(t *testing.T) {
 	pushWarning(t, logged, pushAfterCloseMessage, map[string]any{"repo": archRepo, "branch": "main"})
 }
 
+// A push that reaches an importer whose Close has begun leaves its source due at the next pass of
+// any process, although the source's last sync succeeded a moment before and a delivery intake
+// holds its durable: GitHub saw the delivery succeed and the intake acknowledges the envelope, so
+// no redelivery brings the push back. The source is imported by one process, whose importer then
+// closes and is handed the push; a second process then reads the source at its pass. It fails
+// where a dropped push leaves the source covered for syncCover.
+func TestAPushAfterCloseLeavesItsSourceDueAtTheNextPass(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fake := &fakeSource{t: t, files: validFiles()}
+	importer, database := newImporterFixture(t, fake)
+	holdPushIntake(t, database, false)
+	syncAll(ctx, importer)
+	importer.Close()
+	if err := importer.Pushed(ctx, archRepo, "main"); err != nil {
+		t.Fatalf("Pushed after Close answered %v; want nil", err)
+	}
+
+	next := NewImporter(database, importer.github, events.NewBroker())
+	t.Cleanup(next.Close)
+	next.PushIntakeHold = delivery.PushIntakeHold()
+	installations, heads := fake.lookups()
+	syncAll(ctx, next)
+	if moreInstallations, moreHeads := fake.lookups(); moreInstallations-installations != 1 || moreHeads-heads != 1 {
+		t.Fatalf("the next process's pass looked up %d installations and %d heads; want 1 of each: the push this importer dropped as it closed is not one the source's last sync covers",
+			moreInstallations-installations, moreHeads-heads)
+	}
+}
+
+// A push whose worker the count refuses, because Close began after Pushed read the sources, leaves
+// its source due at the next pass of any process, although the source's last sync succeeded a
+// moment before and a delivery intake holds its durable: Pushed marks the source, as it does for
+// a push that finds Close already begun. The importer reads through a pool of its own whose tracer
+// runs Close as the first statement naming architecture_sources ends, Pushed's read of the sources
+// (storetest.CommitBetweenReads), so recordPush finds the count closed, starts no worker and
+// imports nothing. A second process's pass then reads the source. It fails where Pushed leaves the
+// source covered after a push it refused.
+func TestAPushWhoseWorkerCloseRefusedLeavesItsSourceDue(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fake := &fakeSource{t: t, files: validFiles()}
+	next, database := newImporterFixture(t, fake)
+	holdPushIntake(t, database, false)
+	syncAll(ctx, next)
+	closing := storetest.NewCommitBetweenReads("architecture_sources")
+	importer := NewImporter(storetest.TracedStore(t, database, closing), next.github, events.NewBroker())
+	t.Cleanup(importer.Close)
+	installations, heads := fake.lookups()
+
+	closing.Arm(importer.Close)
+	if err := importer.Pushed(ctx, archRepo, "main"); err != nil {
+		t.Fatalf("Pushed answered %v; want nil", err)
+	}
+	if !closing.Fired() {
+		t.Fatal("Close did not begin as Pushed's read of the sources ended; the test reaches no refused push")
+	}
+	waitForPushWorkers(t, importer)
+	if left := pendingPushes(importer); left != 0 {
+		t.Fatalf("%d sources hold pushes after a push Close refused; want none", left)
+	}
+	if moreInstallations, moreHeads := fake.lookups(); moreInstallations != installations || moreHeads != heads {
+		t.Fatalf("a push Close refused cost %d installation lookups and %d head lookups; want none: no worker starts",
+			moreInstallations-installations, moreHeads-heads)
+	}
+
+	syncAll(ctx, next)
+	if moreInstallations, moreHeads := fake.lookups(); moreInstallations-installations != 1 || moreHeads-heads != 1 {
+		t.Fatalf("the next process's pass looked up %d installations and %d heads; want 1 of each: the push Close refused is not one the source's last sync covers",
+			moreInstallations-installations, moreHeads-heads)
+	}
+}
+
 // A push worker that Close stops says which pushes no import covered. Its push's import is held
 // after its head lookup, and Close cancels i.owner, which ends the held read and the worker's wait
 // on that import alike: syncAfter answers the worker the zero time it answers once its context is
@@ -210,14 +284,16 @@ func TestAPushAfterCloseStartsNothing(t *testing.T) {
 // short, which this test does not need, and which
 // TestCoverPushesLetsNoAnswerCloseMayHaveCutShortCoverAPush holds. The worker, returning on the
 // process's stop, logs one WARN line naming the source, its branch and the one push, which the
-// next process's five-minute import repairs, and no line of a failed import
-// (importAfterPushFailedMessage), since the error syncAfter answered it is the stop's own. Close
-// waits for the worker, so the lines are logged once Close has returned. It fails where
-// importPushes logs the failure line of an import the stop cut short.
+// next process's five-minute import repairs, since the worker marks the source for it
+// (readAtNextPass), and no line of a failed import (importAfterPushFailedMessage), since the error
+// syncAfter answered it is the stop's own. Close waits for the worker, so the lines are logged
+// and the mark written once Close has returned. It fails where importPushes logs the failure line
+// of an import the stop cut short, or leaves the source covered by its last sync.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through capturePushLogs).
 func TestAPushWorkerStoppedByCloseSaysWhichPushesNoImportCovered(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
-	// capturePushLogs).
 	fake, importer, database, before := movedSource(t)
+	holdPushIntake(t, database, false)
 	logged := capturePushLogs(t)
 
 	if err := importer.Pushed(context.Background(), archRepo, "main"); err != nil {
@@ -228,16 +304,7 @@ func TestAPushWorkerStoppedByCloseSaysWhichPushesNoImportCovered(t *testing.T) {
 		t.Fatalf("the push's import held in its blob read cost %d head lookups; want 1: it looked the head up before the hold", heads-before)
 	}
 	// Close ends the held read by cancelling its request, and waits for the worker.
-	closed := make(chan struct{})
-	go func() {
-		importer.Close()
-		close(closed)
-	}()
-	select {
-	case <-closed:
-	case <-time.After(30 * time.Second):
-		t.Fatal("Close did not return within 30s of a push's import held in its blob read; want it to end the import and wait for the worker")
-	}
+	testwait.Returns(t, "Close to return after ending the push's held import and waiting for its worker", importer.Close)
 
 	if left := pendingPushes(importer); left != 0 {
 		t.Fatalf("%d sources hold pushes after Close; want none", left)
@@ -247,6 +314,9 @@ func TestAPushWorkerStoppedByCloseSaysWhichPushesNoImportCovered(t *testing.T) {
 	}
 	pushWarning(t, logged, pushesUncoveredMessage,
 		map[string]any{"project": "CORE", "repo": archRepo, "branch": "main", "pushes": float64(1)})
+	if sources, err := importer.scheduledSources(context.Background()); err != nil || len(sources) != 1 || !sources[0].due {
+		t.Fatalf("after Close the schedule is %v (err %v); want the pushed source due, which its last sync does not cover", sources, err)
+	}
 	if imported := logged.Lines(importedAfterPushMessage); imported != "" {
 		t.Fatalf("the log names an import after the push; want none, since Close cut it short:\n%s", imported)
 	}
@@ -263,9 +333,9 @@ func TestAPushWorkerStoppedByCloseSaysWhichPushesNoImportCovered(t *testing.T) {
 // (coverPushes), so the worker returns with no push left and logs no line of uncovered pushes.
 // The failure is on the source row too, as the five-minute import's failures are. It fails where
 // importPushes logs no failure line for an import that failed while the process ran.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through capturePushLogs).
 func TestAPushWhoseImportFailsWhileTheProcessRunsSaysSo(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
-	// capturePushLogs).
 	fake := &fakeSource{t: t, files: validFiles(), branchMissing: true}
 	importer, database := newImporterFixture(t, fake)
 	logged := capturePushLogs(t)
@@ -288,6 +358,45 @@ func TestAPushWhoseImportFailsWhileTheProcessRunsSaysSo(t *testing.T) {
 		map[string]any{"project": "CORE", "repo": archRepo, "branch": "main", "pushes": float64(1)})
 	if uncovered := logged.Lines(pushesUncoveredMessage); uncovered != "" {
 		t.Fatalf("the log names pushes no import covered; want none, since the process did not stop:\n%s", uncovered)
+	}
+}
+
+// A push whose import fails on a database error, which records nothing on the source row, leaves
+// the source due at the next pass, although its last sync succeeded a moment before and a delivery
+// intake holds its durable: the intake acknowledged the push before the import ran. A trigger of
+// the test's own database refuses the write of an import's failure (recordFailure), and the fake
+// answers the branch's head as GitHub answers a branch it does not have, so the push's import
+// answers the trigger's error and the row still records the import before it. It fails where a
+// push whose import recorded nothing leaves the source covered for syncCover.
+func TestAPushWhoseImportFailsOnTheDatabaseLeavesItsSourceDue(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fake := &fakeSource{t: t, files: validFiles()}
+	importer, database := newImporterFixture(t, fake)
+	holdPushIntake(t, database, false)
+	syncAll(ctx, importer)
+	if _, err := database.Pool.Exec(ctx, `
+		create function refuse_import_failures() returns trigger language plpgsql as $$
+		begin
+			raise exception 'the test refuses the write of an import failure';
+		end $$;
+		create trigger refuse_import_failures before update on architecture_sources
+			for each row when (new.last_error is not null) execute function refuse_import_failures();
+	`); err != nil {
+		t.Fatalf("make the database refuse the write of an import failure: %v", err)
+	}
+	// No request to the fake is in flight once the pass has returned.
+	fake.branchMissing = true
+	pushImport(t, importer)
+	if recorded := recordedImport(t, database); recorded != fake.commit {
+		t.Fatalf("after the push's import failed on the database the source records %s; want %s, the import before the push", recorded, fake.commit)
+	}
+
+	installations, heads := fake.lookups()
+	syncAll(ctx, importer)
+	if moreInstallations, moreHeads := fake.lookups(); moreInstallations-installations != 1 || moreHeads-heads != 1 {
+		t.Fatalf("the pass after the push's failed import looked up %d installations and %d heads; want 1 of each: an import that recorded nothing covers no push",
+			moreInstallations-installations, moreHeads-heads)
 	}
 }
 
@@ -350,9 +459,9 @@ func TestCoverPushesLetsNoAnswerCloseMayHaveCutShortCoverAPush(t *testing.T) {
 // and repository and the push's branch. Pushed checks Close before it reads a source, so the test
 // calls recordPush itself, as a Pushed that Close began behind, once it had read the sources,
 // would. It fails where recordPush drops such a push with no line.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through capturePushLogs).
 func TestARefusedBeginSaysThePushIsDropped(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault, through
-	// capturePushLogs).
 	importer := NewImporter(nil, nil, nil)
 	logged := capturePushLogs(t)
 	importer.Close()
@@ -370,8 +479,8 @@ func TestARefusedBeginSaysThePushIsDropped(t *testing.T) {
 // starts a worker of its own. When every worker has returned, no push is newer than the last
 // import's head lookup, and no source still holds a push. Each round ends with the worker's
 // return, and the pushers of the round are still pushing as it nears it. The race half of this
-// check needs a `CGO_ENABLED=1 go test -race` run of this test, which CI does not make: the
-// envoy-go-race job does not test this package.
+// check needs a `CGO_ENABLED=1 go test -race` run of this test, which CI does not make:
+// //packages/envoy/internal/dispatch/architecture:architecture_test sets no race = "on".
 func TestAPushDuringAWorkersLastLookIsNotLost(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -423,11 +532,15 @@ const pushFixture = "../../../scripts/fixtures/github/push.json"
 
 // pushBus is the way a push of GitHub's reaches the importer in the server: a NATS server, the
 // delivery intakes (delivery.StartIntakes), which hand each push of a branch to the importer, and
-// a publisher that owns the notification stream, as Envoy's webhook does.
+// a bus.Connect publisher on the stream bustest.ProvisionStream provisions. It publishes each
+// push as Envoy's webhook does.
 type pushBus struct {
 	publisher *bus.Client
 	// sent counts the pushes published so far; it numbers each push's delivery id.
 	sent int
+	// stop stops the intakes and returns once they have stopped, their holds released; the test's
+	// cleanup calls it too, and a second call returns once the first has (delivery.StartIntakes).
+	stop func()
 }
 
 // startPushBus starts a NATS server of the test's own and the real intakes on it, with importer
@@ -443,7 +556,8 @@ type pushBus struct {
 func startPushBus(t *testing.T, importer *Importer, database *store.Store) *pushBus {
 	t.Helper()
 	_, natsURL := testnats.Start(t)
-	publisher, err := bus.ConnectOwningStream([]string{natsURL})
+	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	publisher, err := bus.Connect([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -459,16 +573,17 @@ func startPushBus(t *testing.T, importer *Importer, database *store.Store) *push
 	ctx, cancel := context.WithCancel(t.Context())
 	stop, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, leases, importer.github, events.NewBroker(), nil, importer, delivery.NewAttributor(refs.Renames{}), nil, nil)
+	}, database.Pool, leases, importer.github, events.NewBroker(), nil, importer, delivery.NewAttributor(), nil, nil, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
 	}
-	t.Cleanup(func() {
+	stopIntakes := func() {
 		cancel()
 		stop()
-	})
-	pushes := &pushBus{publisher: publisher}
+	}
+	t.Cleanup(stopIntakes)
+	pushes := &pushBus{publisher: publisher, stop: stopIntakes}
 	testwait.UntilPolling(t, 50*time.Millisecond, "the delivery intake to bind its durable", func() (string, bool) {
 		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 		return pushes.durable(), err == nil && info.PushBound
@@ -688,4 +803,32 @@ func TestAPushToAComponentSourceStartsItsImport(t *testing.T) {
 			t.Fatalf("after the imports the source records %s; want %s, the branch's head", recorded, commitTwo)
 		}
 	})
+}
+
+// A pass leaves out a source synced a moment before only while a process's delivery intake holds
+// its durable: before the intake has taken its hold the pass reads the source, while the intake
+// delivers it reads nothing, and once the intake has stopped, which releases its hold, it reads the
+// source again. The intakes are the server's own (startPushBus), so the hold the pass looks for is
+// the one the delivery intake takes. It fails where the pass skips a synced source while no intake
+// holds its durable, or reads it while one does.
+func TestAPassSkipsASyncedSourceOnlyWhileTheDeliveryIntakeHoldsItsDurable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fake := &fakeSource{t: t, files: validFiles()}
+	importer, database := newImporterFixture(t, fake)
+	passReads := func(when string, want int) {
+		t.Helper()
+		installations, heads := fake.lookups()
+		syncAll(ctx, importer)
+		if moreInstallations, moreHeads := fake.lookups(); moreInstallations-installations != want || moreHeads-heads != want {
+			t.Fatalf("%s, the pass looked up %d installations and %d heads; want %d of each",
+				when, moreInstallations-installations, moreHeads-heads, want)
+		}
+	}
+	syncAll(ctx, importer)
+	passReads("before the delivery intake took its hold", 1)
+	pushes := startPushBus(t, importer, database)
+	passReads("while the delivery intake holds its durable", 0)
+	pushes.stop()
+	passReads("once the delivery intake has stopped", 1)
 }

@@ -1,4 +1,4 @@
-import { PROJECT_KEY_PATTERN } from "./dispatch-tools";
+import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
 import {
   AGENT_INPUT_CUT_SUBJECT,
   ENVOY_AUTHORITY_PASS_SUBJECT,
@@ -107,6 +107,12 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   },
   {
     family: "notifications.dispatch.project.>",
+    read: (rest) => ({ project: projectOfToken(rest[0]) }),
+  },
+  // The Legion records of a run of an issue (`dispatchRecordSubject`), named under the issue's
+  // project before its key.
+  {
+    family: "notifications.dispatch.record.>",
     read: (rest) => ({ project: projectOfToken(rest[0]) }),
   },
   { family: "notifications.dispatch.server.>", read: none },

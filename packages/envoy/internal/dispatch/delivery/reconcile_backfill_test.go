@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -29,7 +30,7 @@ func backfillRun(id int64, created time.Time) map[string]any {
 
 // backfillFake is GitHub's run listing and jobs endpoint for the deploy workflow, as GitHub serves
 // them: a created=A..B window's runs newest first, perPage at a time keyed on the request's page
-// (GitHub's page size, not the client's: workflowRunsPageSize is a constant a test cannot shrink),
+// (GitHub's page size, not the page size of githubapp.Client.ListWorkflowRuns, which a test cannot shrink),
 // with the window's whole count as total_count. It records every listing request's window and page
 // and every jobs request, and refuses a listing request with a rate limit while limit says so.
 type backfillFake struct {
@@ -96,6 +97,9 @@ func (f *backfillFake) list(w http.ResponseWriter, r *http.Request) {
 	})
 	start := min((page-1)*f.perPage, len(inWindow))
 	end := min(start+f.perPage, len(inWindow))
+	if end < len(inWindow) {
+		githubtest.LinkNextPage(w, r, page+1)
+	}
 	mustEncode(f.t, w, map[string]any{"total_count": len(inWindow), "workflow_runs": inWindow[start:end]})
 }
 
@@ -192,7 +196,7 @@ func TestBackfillRunsAdvancesOneFinishedHourAtATime(t *testing.T) {
 	}
 	fake, github := newBackfillFake(t, runs, 2)
 	fake.limit = func(created string, page int) bool { return created == hourWindow(hourB) && page == 2 }
-	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor())
 	now := hourA.Add(3 * time.Hour)
 	startBackfill(t, reconcile, hourA, now)
 
@@ -270,7 +274,7 @@ func TestBackfillRunsKeepsItsFailuresOutOfTheHealthState(t *testing.T) {
 	github.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fpr-checks.yml/runs", func(w http.ResponseWriter, r *http.Request) {
 		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
 	})
-	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor())
 	// The pass runs at a moment the row names, on a whole second, so each stamp it writes reads
 	// back exactly.
 	pass := time.Now().UTC().Truncate(time.Second)
@@ -305,7 +309,7 @@ func TestBackfillRunsStartsFromTheBackfillWindow(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	fake, github := newBackfillFake(t, nil, 10)
-	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor())
 	now := time.Date(2026, 9, 30, 12, 0, 0, 0, time.UTC)
 
 	reconcile.backfillDeploys(t, now)
@@ -330,7 +334,7 @@ func TestBackfillRunsWalksAtMostTwentyFourWindowsAPass(t *testing.T) {
 		runs = append(runs, backfillRun(int64(1000+hour), start.Add(time.Duration(hour)*time.Hour+10*time.Minute)))
 	}
 	fake, github := newBackfillFake(t, runs, 10)
-	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor())
 	now := start.Add(30 * time.Hour)
 	startBackfill(t, reconcile, start, now)
 
@@ -475,7 +479,7 @@ func TestBackfillProgressIsNotRecreatedAfterASettingsChange(t *testing.T) {
 	}
 
 	_, github := newBackfillFake(t, nil, 10)
-	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor())
 	later := first.Add(2 * time.Hour)
 	reconcile.backfillDeploys(t, later)
 	_, beganAt, found := deployBackfill(t, reconcile)
@@ -503,14 +507,14 @@ func TestBackfillRunsListsJobsOnlyForRunsWithoutStoredJobs(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed run %d: %v", id, err)
 		}
-		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, []DeliveryRunJob{{
+		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, nil, []DeliveryRunJob{{
 			Repo: "acme/widgets", RunID: id, Name: "build", CompletedAt: &completed, Conclusion: new(DeliveryJobConclusionSuccess),
 		}}, true); err != nil {
 			t.Fatalf("seed run %d's jobs: %v", id, err)
 		}
 	}
 	fake, github := newBackfillFake(t, runs, 10)
-	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor())
 	startBackfill(t, reconcile, hourA, hourA.Add(time.Hour))
 
 	reconcile.backfillDeploys(t, hourA.Add(time.Hour))
@@ -549,12 +553,12 @@ func TestBackfillRunsLeavesTheRegularStepAlone(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed run %d: %v", id, err)
 		}
-		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, []DeliveryRunJob{{Repo: "acme/widgets", RunID: id, Name: "build", CompletedAt: &completed}}, true); err != nil {
+		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, nil, []DeliveryRunJob{{Repo: "acme/widgets", RunID: id, Name: "build", CompletedAt: &completed}}, true); err != nil {
 			t.Fatalf("seed run %d's jobs: %v", id, err)
 		}
 	}
 	fake, github := newBackfillFake(t, runs, 10)
-	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor())
 
 	reconcile.backfillDeploys(t, now)
 	if calls := fake.listingCalls(); len(calls) != 0 {
@@ -608,7 +612,7 @@ func TestCreatedAtBackfillFillsDeployRunsAfterTheRunsBackfillFinished(t *testing
 		t.Fatalf("start the created_at backfill: %v", err)
 	}
 	fake, github := newBackfillFake(t, []map[string]any{served}, 10)
-	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), unrenamed())
+	reconcile := NewReconcile(pool, github.newTestClient(), events.NewBroker(), NewAttributor())
 
 	reconcile.backfillDeploys(t, hourA.Add(time.Hour))
 	if calls := fake.listingCalls(); len(calls) != 0 {

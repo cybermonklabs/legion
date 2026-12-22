@@ -19,11 +19,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The copy of Dispatch's issues holds each issue's labels and its rank from every reading that
@@ -268,7 +270,7 @@ func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 func copyRuntime(t *testing.T, pool *store.Pool, board *copyBoard, slots int) *workflowRuntime {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -277,8 +279,8 @@ func copyRuntime(t *testing.T, pool *store.Pool, board *copyBoard, slots int) *w
 	cfg := config.Config{Project: "CAPTURE", DispatchURL: dispatchBoard(t, board.serve(t)), AdmissionCap: slots,
 		Projects: map[string]config.Project{"CAPTURE": {}}}
 	tokens := loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"}
-	w, err := openWorkflow(ctx, cfg, st, "project-id", dispatch.BearerTransport(workflowDispatchToken, nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
-		appauth.NewInstalled(), slog.New(slog.NewTextHandler(io.Discard, nil)), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil)
+	w, err := openWorkflow(ctx, cfg, st, stateTestRun, "project-id", sharedScratchBroker().daemonTransport(cfg.Project, nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
+		appauth.NewInstalled(), slog.New(slog.NewTextHandler(io.Discard, nil)), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, coredaemon.Limits{})
 	if err != nil {
 		t.Fatalf("open the workflow: %v", err)
 	}
@@ -287,10 +289,11 @@ func copyRuntime(t *testing.T, pool *store.Pool, board *copyBoard, slots int) *w
 }
 
 // copyBoard is Dispatch as a copyRuntime reads it, through the daemon's own client: the calls
-// every boot makes (servedBootCall), the project's listing, and each issue it serves by key, to the
-// daemon's read of that issue's row (dispatch.Client.IssueRow) and to the daemon's status write on
-// it, which it answers with the issue as the write leaves it. A test fills it before the runtime
-// reads it and never changes it after. Any other request fails the test.
+// every boot makes (servedBootCall), the project's listing, an empty event-log page for each
+// listed issue, and each issue it serves by key, to the daemon's read of that issue's row
+// (dispatch.Client.IssueRow) and to the daemon's status write on it, which it answers with the
+// issue as the write leaves it. A test fills it before the runtime reads it and never changes it
+// after. Any other request fails the test.
 type copyBoard struct {
 	listing []map[string]any
 	issues  map[string]map[string]any
@@ -309,6 +312,10 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 		switch issue := b.issues[key]; {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
 			body = b.listing
+		case r.Method == http.MethodGet && !v2 && strings.HasSuffix(key, "/events") &&
+			slices.ContainsFunc(b.listing, func(row map[string]any) bool { return row["key"] == strings.TrimSuffix(key, "/events") }):
+			// An empty page supplies no new status-change authority for a listed issue.
+			body = []json.RawMessage{}
 		case r.Method == http.MethodGet && v2 && r.URL.RawQuery == "exclude=artifacts" && issue != nil:
 			body = issue
 		case r.Method == http.MethodPatch && !v2 && issue != nil:
@@ -333,9 +340,9 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 	}
 }
 
-// boardSummary is key as Dispatch's listing serves it (model.IssueSummary) at seq: in status,
-// carrying labels and rank, waiting on blockedBy, under no parent, claimed by nobody, and on the
-// project's one repository.
+// boardSummary is key as Dispatch's listing serves it (displaymodel.IssueSummary) at seq: in
+// status, carrying labels and rank, waiting on blockedBy, under no parent, claimed by nobody, and
+// on the project's one repository.
 func boardSummary(key, status string, seq int64, labels []string, rank string, blockedBy ...string) map[string]any {
 	return map[string]any{"key": key, "title": key, "status": status, "rank": rank, "labels": labels, "parent": nil,
 		"blocked_by": append([]string{}, blockedBy...), "last_seq": seq, "claim": nil, "resolved_repo": "acme/widgets"}

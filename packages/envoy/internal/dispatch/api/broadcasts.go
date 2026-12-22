@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A broadcast is one human's message to many sessions. It is a grouping over the targeted
@@ -50,7 +51,7 @@ import (
 
 // broadcastDeliveryWorkers is how many recipients are delivered to at once, once the create
 // request has already answered. Each worker takes a tracking context of its own
-// (store.ForConcurrentRead): the pool's one-connection guard is per context, so workers sharing
+// (poolguard.ForConcurrentRead): the pool's one-connection guard is per context, so workers sharing
 // one would both trip it and race on its flag. Four keeps a large send's wall time down without
 // holding more than four of the shared pool's connections for one broadcast.
 const broadcastDeliveryWorkers = 4
@@ -266,15 +267,18 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 	}
 	sending := detachedFrom(r.Context())
 	s.detached.Go(func() { s.deliverBroadcast(sending, sends, delivery, actor) })
-	// The send's own answer carries the body it has just stored the tree of, so it is read where
-	// it stands rather than from the table.
+	// The send's own answer carries the body whose tree it stores, so it is read where it stands
+	// rather than from the table.
 	shapeBuilt(wantsDisplayTrees(r), created.attachTrees)
 	WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: created, Excluded: excluded})
 }
 
 // validateBroadcastInput checks one send's shape and returns its recipients, in the order the
 // caller listed them and with the duplicates a multi-select can produce removed: a session
-// named twice is one recipient, not two messages.
+// named twice is one recipient, not two messages. A session id outside a session route's grammar
+// (model.ParseRoute: letters, digits, '-' and '_') is refused by name: each recipient's message
+// targets `session:<id>`, which Dispatch takes for no other id, though the listener registers a
+// session under one such as priv=held.
 func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]string, error) {
 	if strings.TrimSpace(body) == "" {
 		return nil, errorf(apicode.InvalidMessage, "message body is required")
@@ -294,6 +298,10 @@ func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]strin
 		}
 		if _, duplicate := seen[trimmed]; duplicate {
 			continue
+		}
+		if _, err := model.ParseRoute("session:" + trimmed); err != nil {
+			return nil, errorf(apicode.BroadcastInput,
+				"session_ids holds %q, which is no session id Dispatch sends to: letters, digits, '-' and '_' only", trimmed)
 		}
 		seen[trimmed] = struct{}{}
 		requested = append(requested, trimmed)
@@ -593,7 +601,7 @@ func (s *server) writeBroadcast(
 // resumeOwedDeliveries), or a repeat under the send's key (sendOwedBroadcastRecipients), resumes
 // once the claim lease has passed.
 func (s *server) deliverBroadcast(ctx context.Context, sends []broadcastSend, delivery string, actor model.Actor) {
-	// A hold mark of this delivery's own (store.ForConcurrentWorker), as hardening: nothing sets
+	// A hold mark of this delivery's own (poolguard.ForConcurrentWorker), as hardening: nothing sets
 	// the request's mark during a delivery today. ctx is the request's, detached from its
 	// cancellation but not from its mark, and the request goroutine lives on past the hand-off -
 	// it writes its JSON, records the answer and releases the key (settleRequestKey,
@@ -601,11 +609,11 @@ func (s *server) deliverBroadcast(ctx context.Context, sends []broadcastSend, de
 	// never sets it; only Pool.Query, whose cursor holds its connection, and Pool.Begin do. Were
 	// that bookkeeping to move into a transaction, or a handler to read through Pool.Query after
 	// the hand-off, the shared mark would refuse a worker's ForConcurrentRead below
-	// (store.ErrNestedAcquire) and leave that recipient's send to the delivery sweep. Both callers
+	// (poolguard.ErrNestedAcquire) and leave that recipient's send to the delivery sweep. Both callers
 	// hand the delivery over with no connection of their own held - the create's transaction
 	// committed before it detached, and a repeat's reads are closed before it resumes anyone -
 	// which is what a mark of its own needs.
-	ctx = store.ForConcurrentWorker(ctx)
+	ctx = poolguard.ForConcurrentWorker(ctx)
 	workers := min(broadcastDeliveryWorkers, len(sends))
 	pending := make(chan broadcastSend)
 	var wait sync.WaitGroup
@@ -615,9 +623,9 @@ func (s *server) deliverBroadcast(ctx context.Context, sends []broadcastSend, de
 			defer wait.Done()
 			for send := range pending {
 				// A mark of this worker's own: workers sharing one would refuse each other a
-				// connection (store.ErrNestedAcquire), and nothing but this delivery's own
+				// connection (poolguard.ErrNestedAcquire), and nothing but this delivery's own
 				// workers holds the mark it runs on.
-				sending, err := store.ForConcurrentRead(ctx)
+				sending, err := poolguard.ForConcurrentRead(ctx)
 				if err != nil {
 					slog.Error("dispatch: broadcast delivery",
 						"message", send.message.ID, "target", messageTarget(send.message.Target), "error", err)

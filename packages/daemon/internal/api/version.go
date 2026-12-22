@@ -8,7 +8,7 @@ package api
 // `pod_update_rounds_per_minute`. A project's pause can still hold the opening.
 // A pod recorded above this daemon's own contract, after a pin
 // moved back, gets no floor kind. The rule for raising the floor is below.
-func DaemonAPIFloor() int { return entryNumber(reviewerOwnCloneContract) }
+func DaemonAPIFloor() int { return entryNumber(oneCallCompletionContract) }
 
 // DaemonAPIFirstFloor is the first floor, the contract of the change that began the record
 // (dispatch://INFRA-4754): a pod that records no contract was made by a daemon before that change
@@ -422,9 +422,8 @@ const DaemonAPIFirstFloor = 293
 // not renumbered with it: one added after the numbered series takes the UTC moment it was
 // created as its version, 14 digits YYYYMMDDHHMMSS, which sort above the numbered series, so two
 // branches open at once cannot claim one version and the file keeps the name it was written
-// with. A rollback that deletes the row a migration recorded, as the one in docs/kubernetes.md
-// does with `delete from schema_version where version = 54`, names that version, which for a
-// migration written since is its 14-digit timestamp.)
+// with. When a rollback deletes a row from schema_version, it names the version the migration
+// recorded, which for a migration written since is its 14-digit timestamp.)
 //
 // 40: a root whose architect asked a person a question and handed the turn back gives its
 // admission slot up in the new phase `awaiting_person`, and its strict state issue view gains
@@ -519,7 +518,9 @@ const DaemonAPIFirstFloor = 293
 // worker's completion of its current file-backed phase names one; store migration 20261101144900_handoff_records keeps it
 // on the phase row. A 44 plugin posts a commit and no record, which this daemon refuses, and its
 // strict reader refuses a state carrying `handoffRecord`, so the boot gate and `legion
-// probe-image` refuse the mixed pair. (This branch took 40 and store migration 0055; main then
+// probe-image` refuse the mixed pair. Entry 20261218082828 (one-call-completion) moves the write
+// into the completion: the completion carries `report`, the daemon writes the record under the
+// claim's session, and the read-back, its refusals, `HANDOFF_NOT_NEW` and `handoffId` go. (This branch took 40 and store migration 0055; main then
 // landed `awaiting_person` at 40 with store migrations 0055 to 0058, and `issue_ancestry` as store
 // migration 0059, so this change took 41 and store migration 0060; main then landed
 // `pull_request_head_move_starts` as store migration 0060 at 40, so this change took store
@@ -1123,7 +1124,7 @@ const DaemonAPIFirstFloor = 293
 // `wakesWaiting` tells the refresh of a fleet from the launches that start a tree's work; the
 // relaunch a stale registration raises keeps `launch`, being one claim's own launch. That half
 // needs no shaping of its own, because the schema leaves `kind` an unconstrained string, and
-// every reader of the kinds — `packages/contracts/src/legion-api.ts`, `docs/kubernetes.md`, the
+// every reader of the kinds — `packages/contracts/src/legion-api.ts`, `docs/kubernetes/contract-discipline.md`, the
 // two site guides and `scripts/wake-windows.py` — names the new one. This change adds no store
 // migration. (This entry has taken four numbers, each read the same way and each recorded here
 // rather than in a memory: 60 when the base carried 59; 69 at the forward merge of 2026-11-11
@@ -1398,6 +1399,9 @@ const DaemonAPIFirstFloor = 293
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
+// Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
+// contract; its frozen record omitted the key.
+//
 // 87: INFRA-3219 (cybermonklabs/legion) -- a claim whose launch the runtime refused because the
 // shared public leak check could not be installed in the role's pod says so in a field of its
 // own: `leakCheckCause` on `api.ClaimView` (every claim view of `GET /legion/v1/state`, and so
@@ -1429,6 +1433,9 @@ const DaemonAPIFirstFloor = 293
 // `generation`, `name`, `namespace` and `podUid`, `issues.*.architect.updateReasons`, and
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
+//
+// Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
+// contract; its frozen record omitted the key.
 //
 // 94: INFRA-2800 (cybermonklabs/legion) -- a phase entry is a numbered fact of the record, and
 // each issue of `GET /legion/v1/state` carries the two numbers that say whether its role holds
@@ -1501,6 +1508,9 @@ const DaemonAPIFirstFloor = 293
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
+// Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
+// contract; its frozen record omitted the key.
+//
 // 98: INFRA-3107 -- `GET /legion/v1/state` carries `admission.held`, every issue the daemon's
 // record holds in the workflow that stands in neither `admission.active` nor `admission.waiting`:
 // the issue's key, the one word for why nothing of it runs (`record.HeldReason`, a closed list of
@@ -1549,6 +1559,9 @@ const DaemonAPIFirstFloor = 293
 // `generation`, `name`, `namespace` and `podUid`, `issues.*.architect.updateReasons`, and
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
+//
+// Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
+// contract; its frozen record omitted the key.
 //
 // 104: INFRA-3161 -- the two claim recoveries read the claim's process, and `fresh_session`
 // reaches a claim stored working that no process stands behind. Such a claim was refused
@@ -1604,6 +1617,9 @@ const DaemonAPIFirstFloor = 293
 // `generation`, `name`, `namespace` and `podUid`, `issues.*.architect.updateReasons`, and
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
+//
+// Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
+// contract; its frozen record omitted the key.
 //
 // 111: dispatch://INFRA-2560 -- every issue record of `GET /legion/v1/state` that stands in a
 // live tree gains that tree's quiet time: `treeMovedAt`, the newest movement the daemon has
@@ -1730,6 +1746,9 @@ const DaemonAPIFirstFloor = 293
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
+// Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
+// contract; its frozen record omitted the key.
+//
 // 123: INFRA-3146 (cybermonklabs/legion) -- a phase completion names the head its evidence is
 // about, and the completion route judges that head rather than which phase entry the turn began
 // under. Every file-backed handoff record now carries `head`, the commit the work it reports was
@@ -1774,6 +1793,9 @@ const DaemonAPIFirstFloor = 293
 // `generation`, `name`, `namespace` and `podUid`, `issues.*.architect.updateReasons`, and
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
+//
+// Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
+// contract; its frozen record omitted the key.
 //
 // 132: INFRA-3036 (cybermonklabs/legion) -- the waiting line's `kind` (`api.WaitingLineView`) on
 // `GET /legion/v1/state` gains a fifth word, `waiting_on_issue`: an issue the daemon has started
@@ -1866,6 +1888,9 @@ const DaemonAPIFirstFloor = 293
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
+// Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
+// contract; its frozen record omitted the key.
+//
 // 133: dispatch://INFRA-3027 -- the issue record of `GET /legion/v1/state` gains `mergeWait`, what
 // the issue's review round waits on from GitHub (api.MergeWaitView, which projection's
 // mergeWaitView builds for exactly the rounds classify.RoundWaitsOnMergeState names — the one rule
@@ -1927,6 +1952,9 @@ const DaemonAPIFirstFloor = 293
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
+// Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
+// contract; its frozen record omitted the key.
+//
 // 137: INFRA-3621 (cybermonklabs/legion) -- a pod's `legion launcher` may be told
 // `--session-impersonate-service-account <email>`, a fourth session flag after the three that name
 // the Cloud SQL session database (`sessionProxyAccountFlag` after `sessionProxyFlagNames`,
@@ -1949,6 +1977,9 @@ const DaemonAPIFirstFloor = 293
 // `generation`, `name`, `namespace` and `podUid`, `issues.*.architect.updateReasons`, and
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
+//
+// Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
+// contract; its frozen record omitted the key.
 //
 // 141: INFRA-2566 -- the experiments each issue was drawn for on `GET /legion/v1/state`. Every
 // issue record of the state gains `assignments`, the experiment answers that apply to it: one
@@ -2003,7 +2034,7 @@ const DaemonAPIFirstFloor = 293
 // back-fills from the four `issues.memory_*` columns; those columns stay in the schema, are
 // written by nothing from this release on, are read by nothing this release's daemon runs but
 // that migration's back-fill, and by the copy by hand an operator runs on a roll forward
-// (`docs/kubernetes.md`), and a later release drops them.
+// (`docs/kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md`), and a later release drops them.
 // (This entry took 60 when the base carried 59, 73 at the forward merge of 2026-11-11 that
 // brought main in, 74 at the push that followed, 86 at the forward merge of 2026-11-12 that
 // brought main in at 9009dc1d, 87 at the push after it, 90 at the push after that, 93 at the
@@ -2065,6 +2096,9 @@ const DaemonAPIFirstFloor = 293
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
+// Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
+// contract; its frozen record omitted the key.
+//
 // 144: dispatch://INFRA-3557 -- the memory guard in an issue pod's launcher, which is two shapes of
 // the launcher wire. The daemon's answer to a launcher's hello carries the settings the guard runs
 // by, as one optional member of `shimwire.LauncherHelloAck` (`memoryGuard`: `actPercent`,
@@ -2099,7 +2133,7 @@ const DaemonAPIFirstFloor = 293
 // carries it as `settings.runtime.kubernetes.memory_guard`, and the plugin parses that block loosely
 // (35 above), so a later legion.yaml key changes no strictly parsed shape and bumps nothing, as 111
 // says of `stalled_tree_notice_hours`. An earlier loader refuses the key by name, so a file that
-// sets it takes the block out before an earlier image is pinned (docs/kubernetes.md, "Rolling back
+// sets it takes the block out before an earlier image is pinned (docs/rollbacks/sections/rolling-back-below-the-release-that-guards-an-issue-pods-memory.md, "Rolling back
 // below the release that guards an issue pod's memory").
 //
 // Two other changes touch the same frame: dispatch://INFRA-3531, the guard of the controller's pod,
@@ -2127,6 +2161,9 @@ const DaemonAPIFirstFloor = 293
 // `generation`, `name`, `namespace` and `podUid`, `issues.*.architect.updateReasons`, and
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
+//
+// Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
+// contract; its frozen record omitted the key.
 //
 // 146: INFRA-2614 (cybermonklabs/legion) -- a root's architect is a role the record states work
 // for, so the two keys contract 94 added carry a root: `phase.RoleFor` answers the architect for
@@ -2275,6 +2312,9 @@ const DaemonAPIFirstFloor = 293
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
+// Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
+// contract; its frozen record omitted the key.
+//
 // 151: dispatch://INFRA-3729 -- issue pods in GKE Sandbox microVMs, which is four shapes of the
 // launcher wire and one of the state. The launcher's command line gains `--microvm` and, with
 // `runtime.kubernetes.sandbox.microvm.metadata` set, `--metadata-workload-pool` and
@@ -2306,8 +2346,7 @@ const DaemonAPIFirstFloor = 293
 // out; the guard's report is those bytes too, since `cause` is left out when empty.
 //
 // An earlier loader refuses the `runtime.kubernetes.sandbox` key by name, so a file that sets it
-// takes the block out before an earlier image is pinned (docs/kubernetes.md, "Issue pods in
-// microVMs").
+// takes the block out before an earlier image is pinned (docs/kubernetes/pods-in-microvms.md).
 // (This change took 151, the lowest number above main's 144 that no open pull request declared,
 // read on 2026-11-15 in each open head's own copy of this file: #3659 holds 145, #3711
 // 146, #4017 147, #4049 and #3519 148, #2731 149 and #3730 150. It keeps 151 at the forward merge
@@ -2323,6 +2362,9 @@ const DaemonAPIFirstFloor = 293
 // `generation`, `name`, `namespace` and `podUid`, `issues.*.architect.updateReasons`, and
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
+//
+// Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
+// contract; its frozen record omitted the key.
 //
 // 152: INFRA-2543 -- the GitHub App installation, and no longer the project's Dispatch repository
 // mapping, decides which repositories a project works in, so the `repositories` block of
@@ -2434,6 +2476,9 @@ const DaemonAPIFirstFloor = 293
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
+// Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
+// contract; its frozen record omitted the key.
+//
 // 160: INFRA-2009 -- the cache trimmer in an issue pod's launcher process, which is two shapes of
 // the launcher wire and one member of `GET /legion/v1/state`. The daemon's answer to a
 // launcher's hello carries the settings the trimmer runs by, as one optional member of
@@ -2497,7 +2542,7 @@ const DaemonAPIFirstFloor = 293
 // same way. No migration of an earlier release deletes these rows, so the rollback is an
 // operator's: one statement with the daemon stopped, and a `runtime.kubernetes.volume_trim`
 // block taken out of `legion.yaml`, since an earlier loader refuses that key by name, both
-// written down where an operator reads them (docs/kubernetes.md, "Rolling back below the release
+// written down where an operator reads them (docs/rollbacks/sections/rolling-back-below-the-release-that-trims-an-issue-pods-volume.md, "Rolling back below the release
 // that trims an issue pod's volume").
 // (The base carried 64 at the read that first chose a number for this change, 2026-11-11, and
 // 65 was declared by three open pull requests then and 66 by a fourth, so it took 67 and held
@@ -2607,6 +2652,9 @@ const DaemonAPIFirstFloor = 293
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
+// Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
+// contract; its frozen record omitted the key.
+//
 // 168: the completion that ends the retro rates the plan the issue ran. `POST
 // /legion/v1/handoff/complete` (`api.HandoffCompleteRequest`, contracts'
 // `LegionHandoffCompleteRequest`) takes two optional fields: `planRating`, a whole number from 1
@@ -2650,6 +2698,9 @@ const DaemonAPIFirstFloor = 293
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
+// Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
+// contract; its frozen record omitted the key.
+//
 // 178: INFRA-3759 (cybermonklabs/legion) -- the project pause. Four routes: the controller's `POST
 // /legion/v1/project/pause` (`{grantId, reason}`) and `POST /legion/v1/project/resume`
 // (`{grantId}`), which take a controller grant and refuse any other with 403 `CONTROLLER_REQUIRED`,
@@ -2688,6 +2739,9 @@ const DaemonAPIFirstFloor = 293
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
 //
+// Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
+// contract; its frozen record omitted the key.
+//
 // 188: #4543 -- no wire shape changes. Entry 64's prose no longer names one deployment's spend
 // collector or its attribute prefix: it says that a spend row can be grouped by issue only when a
 // deployment's collector keeps `legion.issue` and `legion.role`. Every route, the state, and the
@@ -2702,6 +2756,9 @@ const DaemonAPIFirstFloor = 293
 // `generation`, `name`, `namespace` and `podUid`, `issues.*.architect.updateReasons`, and
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
+//
+// Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
+// contract; its frozen record omitted the key.
 //
 // 189: a pod's launcher resumes a session named by its id alone (dispatch://INFRA-4108). A claim
 // can record a session and no file of it: the issue close of every release from `legion-v18.0.1`
@@ -2749,6 +2806,9 @@ const DaemonAPIFirstFloor = 293
 // `generation`, `name`, `namespace` and `podUid`, `issues.*.architect.updateReasons`, and
 // `issues.*.architect.updateRound` in the state answer at this contract and the record left them
 // out.
+//
+// Correction: the state answer serves `issues.*.workers.*.claim.lastTurnStart` at this
+// contract; its frozen record omitted the key.
 //
 // 193: dispatch://INFRA-2694 -- the daemon shapes every answer down to the contract the caller's
 // own plugin speaks, and reads every request an older plugin still sends, so a roll that replaces
@@ -3058,6 +3118,10 @@ const DaemonAPIFirstFloor = 293
 // `architect.updateRound` in the issue-record answer at this contract and the records left them
 // out.
 //
+// Correction: the state and issue-record answers serve
+// `issues.*.workers.*.claim.lastTurnStart` and `workers.*.claim.lastTurnStart` respectively;
+// their frozen records omitted those keys.
+//
 // 199: INFRA-4605 (cybermonklabs/legion) -- a pod's `legion launcher` may be told
 // `--session-writer-audience <audience>`, a fifth session flag after
 // `--session-impersonate-service-account` (`sessionWriterAudienceFlag` after
@@ -3095,7 +3159,7 @@ const DaemonAPIFirstFloor = 293
 // round, the controller's pod at its next launch). The writer pool, its provider and the
 // account's grant to the pool's principal stay until then, since a pod that carries the flag
 // exchanges the writer token until it is replaced. Only once no launcher command carries the flag
-// is the daemon rolled back below 199 (docs/kubernetes.md, "Selecting the store"). A deployment
+// is the daemon rolled back below 199 (docs/kubernetes/selecting-the-store.md, "Selecting the store"). A deployment
 // that sets no writer audience renders no fifth flag, and its launcher reads no
 // `agentExecutable`, so its pods carry the command they carried before. (The
 // number was first read at 2026-11-19T10:30Z-10:34Z as 170, the lowest above main's 160 (46795520,
@@ -3152,6 +3216,10 @@ const DaemonAPIFirstFloor = 293
 // `container`, `generation`, `name`, `namespace` and `podUid`, `architect.updateReasons`, and
 // `architect.updateRound` in the issue-record answer at this contract and the records left them
 // out.
+//
+// Correction: the state and issue-record answers serve
+// `issues.*.workers.*.claim.lastTurnStart` and `workers.*.claim.lastTurnStart` respectively;
+// their frozen records omitted those keys.
 //
 // 202: INFRA-4401 -- the daemon reads no repository mapping from Dispatch, and the `repositories`
 // block of `GET /legion/v1/state` becomes the repositories the project's live records name, read
@@ -3213,6 +3281,10 @@ const DaemonAPIFirstFloor = 293
 // `architect.updateRound` in the issue-record answer at this contract and the records left them
 // out.
 //
+// Correction: the state and issue-record answers serve
+// `issues.*.workers.*.claim.lastTurnStart` and `workers.*.claim.lastTurnStart` respectively;
+// their frozen records omitted those keys.
+//
 // 205: dispatch://INFRA-3178 -- the owning architect moves a child out of the workflow by its own
 // status write in Dispatch, and the operation that made that move through the daemon goes. The
 // daemon takes the owning architect's done, backlog, icebox or triage on a child of its tree as it
@@ -3259,6 +3331,10 @@ const DaemonAPIFirstFloor = 293
 // `container`, `generation`, `name`, `namespace` and `podUid`, `architect.updateReasons`, and
 // `architect.updateRound` in the issue-record answer at this contract and the records left them
 // out.
+//
+// Correction: the state and issue-record answers serve
+// `issues.*.workers.*.claim.lastTurnStart` and `workers.*.claim.lastTurnStart` respectively;
+// their frozen records omitted those keys.
 //
 // 213: INFRA-4036 (cybermonklabs/legion) -- the deployment's capability report on `GET
 // /legion/v1/state` gains a row, `repository-cache-room`, and with it a third word of a capability
@@ -3345,6 +3421,10 @@ const DaemonAPIFirstFloor = 293
 // `architect.updateRound` in the issue-record answer at this contract and the records left them
 // out.
 //
+// Correction: the state and issue-record answers serve
+// `issues.*.workers.*.claim.lastTurnStart` and `workers.*.claim.lastTurnStart` respectively;
+// their frozen records omitted those keys.
+//
 // 217: dispatch://INFRA-3531 and dispatch://INFRA-4567, two changes that reach main together as
 // cybermonklabs/legion#4273, into whose branch #4485 merged, so they take one number. First,
 // dispatch://INFRA-3531 -- the memory guard in the launcher of the project controller's pod,
@@ -3373,7 +3453,7 @@ const DaemonAPIFirstFloor = 293
 // sends no report on that connection (manager.openMemoryReports). An earlier daemon does not know
 // the notice kind: it refuses an unsent outbox row of kind `memory-guard-kill` and tries that row
 // again for ever, so a rollback below this release deletes those rows first, and takes
-// `controller_pod` out of the file, which an earlier loader refuses by name (docs/kubernetes.md,
+// `controller_pod` out of the file, which an earlier loader refuses by name (docs/rollbacks/sections/rolling-back-below-the-release-that-guards-the-controllers-pods-memory.md,
 // "Rolling back below the release that guards the controller's pod's memory"). The plugin reads no
 // notice kind, and the key is no part of this number, for 144's reason.
 //
@@ -3451,7 +3531,7 @@ const DaemonAPIFirstFloor = 293
 // line of its own, and the controller is told nothing. That daemon records the controller's
 // gVisor shape alone, so its next launch that installs nothing rebuilds the controller in gVisor,
 // for the recorded shape's `sandbox` member or for the pod's image. The rollback:
-// docs/kubernetes.md, "Rolling back" in "Pods in microVMs", says the controller returns to gVisor
+// docs/kubernetes/pods-in-microvms.md, "Rolling back" in "Pods in microVMs", says the controller returns to gVisor
 // at that launch, and that suspending and resuming its claim does it at once where the launch at
 // the resume installs nothing.
 // (This change took 167 against the base's 155, 169 at the forward merge of 2026-11-19 that
@@ -3514,6 +3594,10 @@ const DaemonAPIFirstFloor = 293
 // `architect.updateRound` in the issue-record answer at this contract and the records left them
 // out.
 //
+// Correction: the state and issue-record answers serve
+// `issues.*.workers.*.claim.lastTurnStart` and `workers.*.claim.lastTurnStart` respectively;
+// their frozen records omitted those keys.
+//
 // 219: the owner of an issue gives Legion a plan with one task, and the plan picks which of
 // today's steps run. Two architect routes are new. `POST /legion/v1/plans/register`
 // (`api.PlanRegisterRequest`: `grantId`, `issue`, `artifactId`, `version` from 1) reads that
@@ -3544,8 +3628,8 @@ const DaemonAPIFirstFloor = 293
 // fails no step, a production check's report included, `400 RETURN_TO_NEEDS_FAIL`
 // (`api.returnToRefusal`); the workflow refuses a step it may not name, one that is not earlier in
 // the task, `409 RETURN_REFUSED`. For
-// an issue whose task was stopped the completion route may also answer `409 TASK_STOPPED` to a
-// late completion of the step the stop ended, and `retry_or_escalate` and
+// an issue whose task was stopped the completion route answers a late completion of the step the
+// stop ended `409 HANDOFF_NOT_CURRENT_PHASE`, and `retry_or_escalate` and
 // `legion claims retry` answer `409 TASK_STOPPED` or `409 HELD_FOR_CHILDREN` on a hold of one of
 // the two new reasons; only this release writes plan rows and those reasons, so no issue a release
 // before ran gets the new answers. `readBody` refuses an unknown field, so a plugin sending
@@ -3623,6 +3707,10 @@ const DaemonAPIFirstFloor = 293
 // `architect.updateRound` in the issue-record answer at this contract and the records left them
 // out.
 //
+// Correction: the state and issue-record answers serve
+// `issues.*.workers.*.claim.lastTurnStart` and `workers.*.claim.lastTurnStart` respectively;
+// their frozen records omitted those keys.
+//
 // 220: an experiment sets how each new issue is done. `POST /legion/v1/plans/register` and `POST
 // /legion/v1/tasks/stop` answer `409 PLAN_NOT_TAKEN` for a recorded issue that an experiment drew
 // into an arm whose `plan` is `default`: a code and a sentence that names the issue's variant and
@@ -3665,6 +3753,10 @@ const DaemonAPIFirstFloor = 293
 // `container`, `generation`, `name`, `namespace` and `podUid`, `architect.updateReasons`, and
 // `architect.updateRound` in the issue-record answer at this contract and the records left them
 // out.
+//
+// Correction: the state and issue-record answers serve
+// `issues.*.workers.*.claim.lastTurnStart` and `workers.*.claim.lastTurnStart` respectively;
+// their frozen records omitted those keys.
 //
 // 228: INFRA-1575 -- the intake gives up on a message whose handling keeps failing, keeps it
 // whole, tells the controller, and lets the operator or the controller replay it or discard it.
@@ -3787,6 +3879,10 @@ const DaemonAPIFirstFloor = 293
 // `architect.updateRound` in the issue-record answer at this contract and the records left them
 // out.
 //
+// Correction: the state and issue-record answers serve
+// `issues.*.workers.*.claim.lastTurnStart` and `workers.*.claim.lastTurnStart` respectively;
+// their frozen records omitted those keys.
+//
 // 232: dispatch://INFRA-4508 -- `POST /legion/v1/claims/turn-outcome` takes two optional fields.
 // `httpStatus` is the HTTP status the provider refused the turn with, from 100 to 599, where the
 // producer's provider library gives one (Oh My Pi's `errorStatus` on the refused assistant
@@ -3821,6 +3917,10 @@ const DaemonAPIFirstFloor = 293
 // `container`, `generation`, `name`, `namespace` and `podUid`, `architect.updateReasons`, and
 // `architect.updateRound` in the issue-record answer at this contract and the records left them
 // out.
+//
+// Correction: the state and issue-record answers serve
+// `issues.*.workers.*.claim.lastTurnStart` and `workers.*.claim.lastTurnStart` respectively;
+// their frozen records omitted those keys.
 //
 // 246: each issue of `GET /legion/v1/state` (and the issue record, which is one issue of that
 // body) carries `podHold`, the standing hold of the issue's pod: why the
@@ -3873,6 +3973,10 @@ const DaemonAPIFirstFloor = 293
 // `architect.updateRound` in the issue-record answer at this contract and the records left them
 // out.
 //
+// Correction: the state and issue-record answers serve
+// `issues.*.workers.*.claim.lastTurnStart` and `workers.*.claim.lastTurnStart` respectively;
+// their frozen records omitted those keys.
+//
 // 250: the admission waiting line is ordered by Dispatch priority first. `GET /legion/v1/state`
 // and `GET /legion/v1/issues/{key}/record` gain two keys: each issue the workflow records carries
 // `priority`, its own Dispatch priority as Dispatch sends it, a number from 0 for P0 to 3 for P3
@@ -3905,6 +4009,10 @@ const DaemonAPIFirstFloor = 293
 // `container`, `generation`, `name`, `namespace` and `podUid`, `architect.updateReasons`, and
 // `architect.updateRound` in the issue-record answer at this contract and the records left them
 // out.
+//
+// Correction: the state and issue-record answers serve
+// `issues.*.workers.*.claim.lastTurnStart` and `workers.*.claim.lastTurnStart` respectively;
+// their frozen records omitted those keys.
 //
 // 256: #5349 -- each claim view of `GET /legion/v1/state` and of `GET
 // /legion/v1/issues/{key}/record` gains two keys: `lastDeathAt` beside `lastDeathCause` and
@@ -3950,6 +4058,10 @@ const DaemonAPIFirstFloor = 293
 // `container`, `generation`, `name`, `namespace` and `podUid`, `architect.updateReasons`, and
 // `architect.updateRound` in the issue-record answer at this contract and the records left them
 // out.
+//
+// Correction: the state and issue-record answers serve
+// `issues.*.workers.*.claim.lastTurnStart` and `workers.*.claim.lastTurnStart` respectively;
+// their frozen records omitted those keys.
 //
 // 275: dispatch://INFRA-4425 -- under `dispatch_token_broker` a role trades its pod's exchange
 // identity at the secrets broker for a Dispatch token of its own session, and the daemon names
@@ -4043,6 +4155,10 @@ const DaemonAPIFirstFloor = 293
 // `container`, `generation`, `name`, `namespace` and `podUid`, `architect.updateReasons`, and
 // `architect.updateRound` in the issue-record answer at this contract and the records left them
 // out.
+//
+// Correction: the state and issue-record answers serve
+// `issues.*.workers.*.claim.lastTurnStart` and `workers.*.claim.lastTurnStart` respectively;
+// their frozen records omitted those keys.
 //
 // Each change after LastNumberedContract is an entry of its own file, and takes no number here
 // (contracts.go).

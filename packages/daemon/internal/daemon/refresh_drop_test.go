@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"sync"
@@ -76,7 +77,7 @@ func TestARefreshPassTheStopHaltsGivesBackEveryCreditItCouldNotPost(t *testing.T
 			}
 		}}
 
-	s.refreshStalePlugins(s.claims, "sweep")
+	s.refreshStalePlugins(context.Background(), s.claims, "sweep")
 
 	if admitted != rate {
 		t.Fatalf("the pass admitted %d claims, want the rate, %d: every claim is stale and idle, so the gate grants each one",
@@ -93,8 +94,9 @@ func TestARefreshPassTheStopHaltsGivesBackEveryCreditItCouldNotPost(t *testing.T
 // drops what it still holds (supervisor.halt, inbox.close), so a credited post waiting there
 // reaches no machine, and the post is that credit's one holder until a machine decides it.
 //
-// Each machine's feed is held inside a first event that carries no fact (an IssueTurnEnded) until
-// the halt has closed its inbox, so every post the pass makes after it waits in that inbox.
+// Each machine's feed is held inside a first event that carries no fact (a prompt retry's timer
+// that no task armed, which the machine's fence drops) until the halt has closed its inbox, so
+// every post the pass makes after it waits in that inbox.
 //
 // The negative control is the release of a dropped post's credit removed from inbox.close: the
 // gate then holds the rate's worth of credits nothing will ever give back, and grants none.
@@ -109,7 +111,7 @@ func TestAStopAfterTheRefreshPassDeliveredItsPostsGivesBackEveryCreditTheyCarry(
 	letGo := func() { letGoOnce.Do(func() { close(hold) }) }
 	t.Cleanup(letGo)
 	sup.beforeDecision = func(_ claim.Token, ev supervise.Event) {
-		if _, first := ev.(supervise.IssueTurnEnded); first {
+		if timer, first := ev.(supervise.Timer); first && timer.Kind == supervise.TimerPromptRetry {
 			holding.Done()
 			<-hold
 		}
@@ -119,7 +121,7 @@ func TestAStopAfterTheRefreshPassDeliveredItsPostsGivesBackEveryCreditTheyCarry(
 		t.Fatalf("restore: %v", err)
 	}
 	for _, c := range claims {
-		if !sup.post(c.Token, supervise.IssueTurnEnded{Claim: c.Token}) {
+		if !sup.post(c.Token, supervise.Timer{Claim: c.Token, Kind: supervise.TimerPromptRetry}) {
 			t.Fatalf("the event that holds %s's feed was not delivered", c.Token)
 		}
 	}
@@ -128,7 +130,7 @@ func TestAStopAfterTheRefreshPassDeliveredItsPostsGivesBackEveryCreditTheyCarry(
 	gate := supervise.NewRefreshGate(rate)
 	s := &supervision{log: quietLogger(), supervisor: sup, claims: claims, plan: plan{pluginRelaunchable: true},
 		refreshGate: gate}
-	s.refreshStalePlugins(s.claims, "sweep")
+	s.refreshStalePlugins(context.Background(), s.claims, "sweep")
 	if credit := gate.Admit(); credit != nil {
 		credit.Release()
 		t.Fatalf("the gate still grants after the pass, want its %d credits out on the posts waiting in the inboxes", rate)
@@ -215,7 +217,7 @@ func TestARefreshPassSpendsNoCreditOnAClaimThatLeftTheLaneSinceItsSnapshot(t *te
 					admitted = append(admitted, token)
 				}}
 
-			s.refreshStalePlugins(snapshot, "sweep")
+			s.refreshStalePlugins(context.Background(), snapshot, "sweep")
 
 			if !slices.Equal(admitted, []claim.Token{second}) {
 				t.Fatalf("the pass admitted %v, want only %s: %s is %s now, so the gate's one credit goes to the idle claim after it",

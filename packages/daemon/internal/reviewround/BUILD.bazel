@@ -10,5 +10,7 @@ go_library(
 go_test(
     name = "reviewround_test",
     srcs = ["reviewround_test.go"],
+    deadline = 900,  # keep
     embed = [":reviewround"],
+    tags = ["x86_64"],
 )

@@ -233,7 +233,8 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // this test, each named beside asOfSyntheticProjectShare, and the busy issues of
 // asOfSyntheticCorpus.busyIssue. The corpus is written as production's log, into corpus.events,
 // and the present tables are derived from it and the keyword table filled as
-// TestAsOfCostOnACorpusCopy derives and fills its copy (deriveAsOfCorpus, fillTextVersionsPast).
+// TestAsOfCostOnACorpusCopy derives and fills its copy (deriveAsOfCorpus, fillTextVersionsPast),
+// and so is search_items, which a search of the present reads (fillAsOfSearchItems).
 // Each window of embeddings is one row, embedded after its item last changed, with every HNSW
 // index of embeddings (asOfSyntheticVectorIndexes) dropped while the rows load and built again
 // after.
@@ -252,8 +253,10 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // With the two, a job that restarts PostgreSQL between runs times one query at one cut in each
 // process, its first run on cold shared buffers; the corpus's newest event is read only when it is
 // timed. The test migrates the database. A database that holds the corpus already (its
-// embeddings) is timed as it stands, with no build, so a second run after a restart of Postgres
-// reads cold shared buffers; a database that holds an event log and no embedding is a build that
+// embeddings) is timed with no build of the corpus, so a second run after a restart of Postgres
+// reads cold shared buffers; only fillAsOfSearchItems runs first, which fills and indexes
+// search_items where an earlier run left it empty and otherwise leaves it as it stands. A database
+// that holds an event log and no embedding is a build that
 // stopped, which the test refuses: make a new one. It is gated on DISPATCH_ASOF_SYNTHETIC_URL, so
 // CI never runs it, and it fails no bound.
 //
@@ -262,11 +265,9 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // DISPATCH_ASOF_SYNTHETIC_URL names a database the operator makes for it, this test alone reads
 // the variable, no workflow or test command of the repository sets it, and a read stopped at
 // asOfCostCap is a row of the record, never a failure.
+//
+//nolint:paralleltest // it times reads with a wall clock, and the clock, the cores and Postgres's shared buffers are the whole process's and server's, which the package's parallel tests use at the same time. It runs only where DISPATCH_ASOF_SYNTHETIC_URL is set, which CI never sets, and the marker holds all the same.
 func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
-	// Not parallel: it times reads with a wall clock, and the clock, the cores and Postgres's shared
-	// buffers are the whole process's and server's, which the package's parallel tests use at the
-	// same time. It runs only where DISPATCH_ASOF_SYNTHETIC_URL is set, which CI never sets, and the
-	// marker holds all the same.
 	databaseURL := os.Getenv(asOfSyntheticURLEnv)
 	if databaseURL == "" {
 		t.Skip(asOfSyntheticURLEnv + " must name an empty database on a server with pgvector " +
@@ -292,17 +293,19 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 	}
 	testcleanup.Add(t, database.Pool.Close)
 	database = storetest.Reopened(t, database, asOfJITOff)
-	asOfSyntheticCheckQueries(t, database, queries)
+	if err := asOfSyntheticCheckQueries(t.Context(), database, queries); err != nil {
+		t.Fatal(err)
+	}
 	started := time.Now()
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the synthetic corpus's database: %v", err)
 	}
-	// The present searches the test times read the search indexes, which a boot builds after its
-	// migrations (store.BuildSearchIndexes).
-	if _, err := database.BuildSearchIndexes(ctx); err != nil {
-		t.Fatalf("build the search indexes on the synthetic corpus's database: %v", err)
+	// Migration 0072 builds the all-kind graph, which a server of this release drops once it
+	// serves (store.RetireIndexes), so the corpus is timed without it, as production runs.
+	if _, err := database.RetireIndexes(ctx); err != nil {
+		t.Fatalf("retire the retired indexes of the synthetic corpus's database: %v", err)
 	}
-	steps := []string{fmt.Sprintf("migration and search indexes %v", time.Since(started).Round(time.Millisecond))}
+	steps := []string{fmt.Sprintf("migration and retirement %v", time.Since(started).Round(time.Millisecond))}
 
 	var embedded, logged, indexed bool
 	if err := database.Pool.QueryRow(ctx, `
@@ -319,7 +322,7 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 			t.Fatalf("read how many windows the corpus holds: %v", err)
 		}
 		t.Logf("the database holds the synthetic corpus already (about %.0f windows embedded): no step of its build runs, "+
-			"and the reads are timed on it as it stands", windows)
+			"and the reads are timed on it once fillAsOfSearchItems has checked its search_items", windows)
 		steps = append(steps, "the corpus's build skipped: an earlier run built it")
 		if !indexed {
 			t.Logf("a vector index is missing (a build that stopped while it built the indexes): building each missing one")
@@ -333,6 +336,7 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 		t.Logf("building the synthetic corpus at scale %v: %+v", scale, counts)
 		steps = append(steps, buildAsOfSyntheticCorpus(t, database, counts, memory, workers)...)
 	}
+	steps = append(steps, fillAsOfSearchItems(t, database).steps...)
 
 	cuts, heading := timed.fixed, ""
 	if timed.newest {
@@ -419,31 +423,39 @@ func asOfSyntheticOneCut(value string) (asOfSyntheticCuts, error) {
 	return asOfSyntheticCuts{fixed: []asof.Cut{cut}}, nil
 }
 
-// asOfSyntheticCheckQueries fails the test when one of queries shares a lexeme with a text of the
-// corpus, as a keyword leg could then match it and the time would not be the meaning arms' alone.
+// asOfSyntheticCheckQueries answers an error naming each of queries that shares a lexeme with a
+// text of the corpus, as a keyword leg could then match it and the time would not be the meaning
+// arms' alone; the test fails on it before the build.
 // One statement, which reads no table, asks PostgreSQL for the lexemes of each query's
 // to_tsvector('english', ...) that to_tsvector('english', ...) of the corpus's words holds: each
-// word of the vocabulary (asOfSyntheticItems, the words the corpus is drawn with) and the key of
+// word of the vocabulary (asOfSyntheticItems, the words the corpus is drawn with), the key of
 // every project a build at any scale can make (asOfSyntheticProjectKeys over the whole vocabulary,
-// whose first keys are a build's).
+// whose first keys are a build's), and the names and slugs of the documents of kind doc as
+// makeDocuments writes them: each spec's asOfSyntheticSpecName and asOfSyntheticSpecSlug, and each
+// other one's phrase of the vocabulary with asOfSyntheticDocExtension after its last word, which
+// the parser reads as one lexeme.
 //
 // What the keyword legs read of the corpus is an issue's key, its title and its spec, a comment's
 // or a message's body, and an ask's question, its options and its answer, in the present tables
-// and in search_text_versions alike. Every title, body, question, option and answer is words of
-// the vocabulary joined by spaces, a question ending in a question mark, and every spec is empty,
-// as no event holds a document's text. An issue's key is its project's key, a hyphen and its
-// number. A project's key is the first six letters of a word of the vocabulary upper-cased, the
-// whole word for a word of five letters: made of the vocabulary's letters, as token of the plan's
-// snapshot token is, so a plan query could share its lexeme, and the check covers the keys.
-// It does not cover an issue's number, nor its key and number together, which only a query that
-// holds a digit can share. The rest of what the corpus writes, the names of its projects and
-// documents, its people's ids, its uuids and hashes, and the text of its windows, no keyword leg
-// reads.
-func asOfSyntheticCheckQueries(t *testing.T, database *store.Store, queries []string) {
-	t.Helper()
+// and in search_text_versions alike, and, in search_items, which a search of the present reads, a
+// document of kind doc's name and slug, in its text and in its name (store.SearchNameOfDocument).
+// Every title, body, question, option and answer is words of the vocabulary joined by spaces, a
+// question ending in a question mark, and every spec is empty, as no event holds a document's
+// text. An issue's key is its project's key, a hyphen and its number. A project's key is the first
+// six letters of a word of the vocabulary upper-cased, the whole word for a word of five letters:
+// made of the vocabulary's letters, as token of the plan's snapshot token is, so a plan query could
+// share its lexeme, and the check covers the keys. It does not cover an issue's number, nor its key
+// and number together, which only a query that holds a digit can share. The rest of what the
+// corpus writes, the names of its projects, of its files and of its images, its people's ids, its
+// uuids and hashes, and the text of its windows, no keyword leg reads.
+func asOfSyntheticCheckQueries(ctx context.Context, database *store.Store, queries []string) error {
 	_, words := asOfSyntheticItems()
-	text := strings.Join(slices.Concat(words, asOfSyntheticProjectKeys(words, len(words))), " ")
-	rows, err := database.Pool.Query(t.Context(), `
+	documents := []string{asOfSyntheticSpecName, asOfSyntheticSpecSlug, store.SearchNameOfDocument(asOfSyntheticSpecName, asOfSyntheticSpecSlug)}
+	for _, word := range words {
+		documents = append(documents, word+asOfSyntheticDocExtension)
+	}
+	text := strings.Join(slices.Concat(words, asOfSyntheticProjectKeys(words, len(words)), documents), " ")
+	rows, err := database.Pool.Query(ctx, `
 		with corpus as (select array(select l.lexeme from unnest(to_tsvector('english', $2::text)) l) as lexemes)
 		select q.query, shared.lexemes
 		  from unnest($1::text[]) with ordinality as q (query, n)
@@ -453,7 +465,7 @@ func asOfSyntheticCheckQueries(t *testing.T, database *store.Store, queries []st
 		 where cardinality(shared.lexemes) > 0
 		 order by q.n`, queries, text)
 	if err != nil {
-		t.Fatalf("read the lexemes the queries share with the corpus: %v", err)
+		return fmt.Errorf("read the lexemes the queries share with the corpus: %w", err)
 	}
 	defer rows.Close()
 	var shared []string
@@ -461,15 +473,36 @@ func asOfSyntheticCheckQueries(t *testing.T, database *store.Store, queries []st
 		var query string
 		var lexemes []string
 		if err := rows.Scan(&query, &lexemes); err != nil {
-			t.Fatalf("scan the lexemes a query shares with the corpus: %v", err)
+			return fmt.Errorf("scan the lexemes a query shares with the corpus: %w", err)
 		}
 		shared = append(shared, fmt.Sprintf("the query %q shares %s", query, strings.Join(lexemes, ", ")))
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read the lexemes the queries share with the corpus: %v", err)
+		return fmt.Errorf("read the lexemes the queries share with the corpus: %w", err)
 	}
 	if len(shared) > 0 {
-		t.Fatalf("a query shares a lexeme with a text of the corpus, so a keyword leg could match it: %s", strings.Join(shared, "; "))
+		return fmt.Errorf("a query shares a lexeme with a text of the corpus, so a keyword leg could match it: %s", strings.Join(shared, "; "))
+	}
+	return nil
+}
+
+// asOfSyntheticCheckQueries passes the measurement's own queries and refuses a query that shares a
+// lexeme only with a document's name or slug, which search_items holds in its text and its name:
+// a spec's name and slug, and another document of kind doc's name, a word of the vocabulary with
+// asOfSyntheticDocExtension after it, which the parser reads as one lexeme. Each is a query a
+// keyword leg of the present would match, so the measurement would not time the meaning arms alone.
+func TestAsOfSyntheticCheckRefusesADocumentsNameAndSlug(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	if err := asOfSyntheticCheckQueries(t.Context(), database, asOfSyntheticQueries); err != nil {
+		t.Fatalf("the measurement's own queries: %v; want them passed", err)
+	}
+	_, words := asOfSyntheticItems()
+	for _, query := range []string{asOfSyntheticSpecSlug, asOfSyntheticSpecName, words[0] + asOfSyntheticDocExtension} {
+		err := asOfSyntheticCheckQueries(t.Context(), database, []string{query})
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("the query %q shares ", query)) {
+			t.Errorf("q=%q answered %v; want the lexeme it shares with a document's name or slug", query, err)
+		}
 	}
 }
 
@@ -515,8 +548,9 @@ func asOfSyntheticUnit(random *rand.Rand, components []float64) {
 
 // buildAsOfSyntheticCorpus builds the corpus of counts in an empty, migrated database: it writes
 // the event log into corpus.events, derives the present tables from it, fills the keyword table to
-// its newest event, loads the embeddings and builds each of asOfSyntheticVectorIndexes. It answers the time of each
-// step.
+// its newest event, loads the embeddings, copies their vectors into meaning_vectors by the boot's
+// fill rather than one trigger call for each row the load writes (withMeaningVectorsFilledAfter),
+// and builds each of asOfSyntheticVectorIndexes. It answers the time of each step.
 func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, memory string, workers int) []string {
 	t.Helper()
 	ctx := t.Context()
@@ -558,17 +592,19 @@ func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSy
 
 	started = time.Now()
 	dropAsOfSyntheticVectorIndexes(t, database)
-	windows := corpus.loadEmbeddings(t, database)
+	var windows int
+	withMeaningVectorsFilledAfter(t, ctx, database, func() { windows = corpus.loadEmbeddings(t, database) })
 	steps = append(steps, fmt.Sprintf("load %v (%d windows)", time.Since(started).Round(time.Millisecond), windows))
 	return append(steps, asOfSyntheticFinish(t, database, memory, workers)...)
 }
 
-// asOfSyntheticVectorIndexes is every HNSW index of embeddings: embeddings_cosine, which holds
-// every kind's vectors, and the index of each kind's vectors alone that search's issue, ask and
-// message arms read (searchMeaningArmIndexes). The load drops each, so no row is inserted into a
-// graph one at a time, and asOfSyntheticFinish builds each again.
+// asOfSyntheticVectorIndexes is every HNSW index of embeddings that this release keeps: the index
+// of each kind's vectors alone that search's issue, ask and message arms read
+// (searchMeaningArmIndexes). The all-kind graph embeddings_cosine is retired (store.RetiredIndexes)
+// and stands on no database a test opens. The load drops each, so no row is inserted into a graph
+// one at a time, and asOfSyntheticFinish builds each again.
 var asOfSyntheticVectorIndexes = []string{
-	"embeddings_cosine", "embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block",
+	"embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block",
 }
 
 // dropAsOfSyntheticVectorIndexes drops each of asOfSyntheticVectorIndexes before a bulk load of
@@ -1013,6 +1049,15 @@ func (c *asOfSyntheticCorpus) makeIssues() {
 	c.issueOrder = c.random.Perm(len(c.issues))
 }
 
+// asOfSyntheticSpecName and asOfSyntheticSpecSlug are the name and the slug of every issue's spec,
+// and asOfSyntheticDocExtension the extension of every other document of kind doc's name: what
+// makeDocuments writes, and what asOfSyntheticCheckQueries holds a query to.
+const (
+	asOfSyntheticSpecName     = "spec.md"
+	asOfSyntheticSpecSlug     = "spec"
+	asOfSyntheticDocExtension = ".md"
+)
+
 // makeDocuments makes each issue's spec, its primary document, which its issue.created names and
 // no artifact.created does; then the documents, files and images and their artifact.created,
 // one in asOfSyntheticProjectShare of each a project's; then the versions after the first of the
@@ -1021,14 +1066,14 @@ func (c *asOfSyntheticCorpus) makeIssues() {
 func (c *asOfSyntheticCorpus) makeDocuments() {
 	for index, issue := range c.issues {
 		c.documents = append(c.documents, asOfSyntheticDocument{
-			id: issue.spec, kind: "doc", name: "spec.md", slug: "spec", issue: index, project: issue.project,
+			id: issue.spec, kind: "doc", name: asOfSyntheticSpecName, slug: asOfSyntheticSpecSlug, issue: index, project: issue.project,
 			created: issue.created, text: issue.created, primary: true, version: 1,
 		})
 	}
 	for _, made := range []struct {
 		kind, extension string
 		count           int
-	}{{"doc", ".md", c.counts.documents}, {"file", ".pdf", c.counts.files}, {"image", ".png", c.counts.images}} {
+	}{{"doc", asOfSyntheticDocExtension, c.counts.documents}, {"file", ".pdf", c.counts.files}, {"image", ".png", c.counts.images}} {
 		for number := range made.count {
 			base := asOfSyntheticPhrase(c.random, c.words, 1, 3)
 			document := asOfSyntheticDocument{
@@ -1450,11 +1495,11 @@ type asOfSyntheticWindowKind struct {
 	window func(owner, number int, random *rand.Rand) asOfSyntheticWindow
 }
 
-// windowKinds is the windows of each kind the arms read, spread evenly over the items of that kind:
+// windowKinds is the corpus's windows of each indexed kind, spread evenly over the items of that kind:
 // the i-th window of a kind is the item i modulo the items' count, so each item holds as many as
 // any other, give or take one, and an issue holds one. A window's id is the shape the indexer
-// writes and the arms parse: an issue's key; a document's id and the id of the block the window
-// starts at; an item's owner key (refs.ItemKind.WindowOwnerKey) and the part it starts at.
+// writes: an issue's key; a document's id and the id of the block the window starts at; an item's
+// owner key (refs.ItemKind.WindowOwnerKey) and the part it starts at.
 func (c *asOfSyntheticCorpus) windowKinds() []asOfSyntheticWindowKind {
 	documents := c.documentsOfKindDoc()
 	item := func(kind refs.ItemKind, post asOfSyntheticPost, number int) asOfSyntheticWindow {

@@ -16,10 +16,15 @@ var _ = declareRow(func(s *server) routeRow {
 			"the owner's plan that Legion takes. source is owner, with the document artifact_id and the version " +
 			"of it Legion took, or default, the default steps of an issue whose owner gave no plan or whose " +
 			"experiment's group takes none from its owner, with neither; each task's id is unique in the plan and " +
-			"its steps are each a role or role:key, the role one a step record's role takes, since each run of the " +
+			"its steps are each a role or role:key, or such steps joined by + that run together (tester+reviewer), " +
+			"each step at a place of its own, the role one a step record's role takes, since each run of the " +
 			"step is a record of that role; its needs are the ids of the tasks of the plan it needs, [] for none, and " +
-			"a task written without needs answers them null, as not recorded. source, artifact_id, version and tasks are one fact: a write whose " +
-			"version is above the one the plan holds replaces all, and every other write leaves them, a " +
+			"a task written without needs answers them null, as not recorded; its attesters are the steps of the plan " +
+			"that attest its work, each {task, place}, the attesting task and the step's place in it from 1, [] for " +
+			"none required, and a task written without attesters answers them null, as not recorded. source, " +
+			"artifact_id, version and tasks are one fact: a write whose version is above the one the plan holds " +
+			"replaces all, and so does a write at that version whose tasks carry attesters where none of the plan's " +
+			"tasks carries any; every other write leaves them, a " +
 			"default plan counting as version 0, so a write that arrives late, twice or out of order changes " +
 			"nothing; the generation is the first write's. A body every member of which the plan holds as sent " +
 			"answers the plan and writes nothing. The write makes the plan whatever id it names, so no plan is " +
@@ -30,10 +35,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"acts for no person, such as the shared token, can name the session of the issue's project's daemon; a " +
 			"credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, " +
 			"is 403 STEP_WRITER whatever session it names. A broker token that proves the session of the issue's " +
-			"project's daemon writes only while it holds legion-status. A closed issue takes it too, and no write appends an issue event. Answers 200 the plan " +
+			"project's daemon writes only while it holds legion-status. " + planEventText + " Answers 200 the plan " +
 			"as it stands after the write, artifact_id " +
-			"and version null for a default plan. A value outside its form, a need that names no task of the plan " +
-			"among them, is 400 PLAN_INPUT naming the field, a " +
+			"and version null for a default plan. A value outside its form, a need or an attester that names no task " +
+			"of the plan, an attester's place below 1 and an attester named twice among them, is 400 PLAN_INPUT naming the field, a " +
 			"step whose role a step record refuses naming the step and its role, and an id whose plan is another " +
 			"issue's 409 PLAN_OTHER_ISSUE; 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  s.putIssuePlanV2,

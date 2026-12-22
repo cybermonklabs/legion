@@ -24,8 +24,24 @@ export interface InboundCard {
   /** The card's `note`: that its body names a session other than its sender
    *  (`body names session <id>; the sender is <id>`). */
   readonly note: string | undefined;
-  /** The card's `body_note`: that the event carried its body in part, or not at all. */
+  /** The card's `body_note`: that the event carried its body in part, or not at all; or, on a card
+   *  rendered with the body read whole (`renderWithWholeBody`), the mark of an edit or a delete
+   *  since the event (`WholeBody`'s `mark`). */
   readonly bodyNote: string | undefined;
+  /** Who wrote the Dispatch event the card brings, as its `dispatch` block records them: the
+   *  actor's id and kind, and for a session the title it stamped, which is all of the actor's
+   *  origin the card keeps. Undefined on a card that brings no Dispatch event, and on one whose
+   *  actor has no such id and kind. */
+  readonly dispatchActor?:
+    | {
+        readonly id: string;
+        readonly kind: string;
+        readonly origin?: { readonly session_title: string };
+      }
+    | undefined;
+  /** The issue or document the Dispatch event is on, as its `dispatch` block names it; undefined
+   *  for an event on neither, such as a direct message to the session. */
+  readonly dispatchOwner?: string | undefined;
   /** An Envoy message's `message` where its sender sent an object, as the card lays it out: the
    *  payload of a structured message, such as a Legion notice. Undefined on a card whose message
    *  is text or absent, and on a Dispatch event. Any session can send an object, so a host reads
@@ -97,6 +113,11 @@ export function readInboundCard(text: string): InboundCard | undefined {
   }
   const note = fieldOf(envoy, "note");
   const bodyNote = fieldOf(envoy, "body_note");
+  const actor = fieldOf(dispatch, "actor");
+  const actorId = fieldOf(actor, "id");
+  const actorKind = fieldOf(actor, "kind");
+  const sessionTitle = fieldOf(fieldOf(actor, "origin"), "session_title");
+  const owner = fieldOf(dispatch, "owner");
   return {
     bodyNote: typeof bodyNote === "string" ? bodyNote : undefined,
     dispatch: dispatch !== undefined,
@@ -108,5 +129,14 @@ export function readInboundCard(text: string): InboundCard | undefined {
         ? (message as Readonly<Record<string, unknown>>)
         : undefined,
     summary: typeof summary === "string" ? summary : undefined,
+    ...(typeof actorId === "string" &&
+      typeof actorKind === "string" && {
+        dispatchActor: {
+          id: actorId,
+          kind: actorKind,
+          ...(typeof sessionTitle === "string" && { origin: { session_title: sessionTitle } }),
+        },
+      }),
+    ...(typeof owner === "string" && { dispatchOwner: owner }),
   };
 }

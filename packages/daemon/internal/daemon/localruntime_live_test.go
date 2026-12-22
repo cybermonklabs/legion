@@ -68,12 +68,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // localStopGrace is how long a stop waits for a child to end after the shutdown frame and then
@@ -207,7 +209,7 @@ func newLocalRuntime(t *testing.T, stateDir, legion, omp, home, profile string) 
 // what else its daemon needs to the overrides this answers.
 func (r *localRuntime) daemonOverrides(rt runtime.Runtime) overrides {
 	return overrides{
-		runtime: func(_ context.Context, listener *stream.Listener, address string, _ appauth.Source,
+		runtime: func(_ context.Context, listener *stream.Listener, address string, _ appauth.Source, _ appauth.RoleApps,
 			_ func(context.Context, string) (ghrepo.Repository, string, error), _ *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
 			r.conns, r.stream = listener, address
 			return rt, nil
@@ -415,10 +417,15 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 
 	// The daemon's own controller works on no issue, so it runs in a window and a working
 	// directory of its own, named as the tmux runtime names them (its controllerWindow): a locator
-	// whose window is empty is one the store refuses to read back.
-	window, workDir := strings.ToLower(spec.Issue), r.workDir(spec.Issue)
-	if spec.Role == claim.RoleController {
-		window, workDir = "controller", filepath.Join(r.stateDir, "controller")
+	// whose window is empty is one the store refuses to read back. Every other pane runs in the
+	// issue's workspace that the tmux runtime gives it (tmux.WorkspaceDir).
+	window, workDir := "controller", filepath.Join(r.stateDir, "controller")
+	if spec.Role != claim.RoleController {
+		dir, err := tmux.WorkspaceDir(r.stateDir, spec.Repository, spec.Issue)
+		if err != nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: its working directory: %w", spec.Claim, err)
+		}
+		window, workDir = strings.ToLower(spec.Issue), dir
 	}
 	if err := os.MkdirAll(workDir, 0o700); err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: make its working directory: %w", spec.Claim, err)
@@ -429,14 +436,14 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 		others = r.secretFiles(r.stateDir, spec)
 	}
 	files := append([]runtime.SecretFile{boot}, others...)
-	if err := runtime.WriteSecretFiles(r.stateDir, files); err != nil {
+	if err := runtime.WriteSecretFiles(r.stateDir, files, paneuser.Modes{}); err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
 	prompt, err := runtime.ComposePrompt(spec.Prompt)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
-	promptFile, err := runtime.WriteSystemPrompt(r.stateDir, string(spec.Claim), prompt)
+	promptFile, err := runtime.WriteSystemPrompt(r.stateDir, string(spec.Claim), prompt, paneuser.Modes{})
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
@@ -447,6 +454,14 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 	}, files)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+	}
+	// This runtime makes each claim's working directory itself, as a pod does
+	// (ProvisionsWorkspaces), so the daemon leaves a review role's recorded commits to it as it
+	// leaves them to the Sandbox runtime (specs' reviewerEnvironment runs for a host workspace
+	// alone). It tells them as a pod tells them (sandbox's agentEnv), so the legion tool's
+	// submit_review sends the head the pane reviews (LEGION_REVIEW_HEAD).
+	if spec.ReviewHead != "" {
+		variables = append(variables, workspace.ReviewHeadEnv+"="+spec.ReviewHead, workspace.ReviewBaseEnv+"="+spec.ReviewBase)
 	}
 
 	argv, pairs, err := r.agentCommand(spec, boot, promptFile)
@@ -584,10 +599,21 @@ func (r *localRuntime) agentCommand(spec runtime.SpawnSpec, bootToken runtime.Se
 	return []string{"sh", "-c", command}, pairs, nil
 }
 
-// workDir is the working directory of every pane of issue, which launch makes: the roles of one
-// issue share it, as they share the issue's jj workspace in a pod.
-func (r *localRuntime) workDir(issue string) string {
-	return filepath.Join(r.stateDir, "workspaces", issue)
+// workDir is the working directory launch gives every pane of issue in repository (owner/name),
+// the issue's workspace that the tmux runtime starts each of its panes in (tmux.WorkspaceDir): the
+// roles of one issue share it, as they share the issue's jj workspace in a pod. A proof makes it
+// ready before the first launch.
+func (r *localRuntime) workDir(repository, issue string) string {
+	r.t.Helper()
+	repo, err := ghrepo.Parse("the proof's repository", repository)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	dir, err := tmux.WorkspaceDir(r.stateDir, repo, issue)
+	if err != nil {
+		r.t.Fatalf("the workspace of %s in %s: %v", issue, repository, err)
+	}
+	return dir
 }
 
 // paneEnvironment is the child's whole environment. It holds the variables a pane is told, and
@@ -749,7 +775,11 @@ func (r *localRuntime) observation(loc runtime.Locator) runtime.Observation {
 }
 
 // Observe is the periodic sweep: every tracked process reported every interval, plus the Gone each
-// Wait goroutine reports the moment its child ends.
+// Wait goroutine reports the moment its child ends. The channel it returns closes when ctx ends,
+// as runtime.Runtime's Observe says: the daemon's stop waits for the goroutine that reads it
+// (supervision.stop), and a channel that never closed would run every stop out to its whole budget
+// (stopBudget). Reports go to the runtime's own buffer (obs), which outlives each call, so a daemon
+// the rig restarts reads what the stopped one left unread.
 func (r *localRuntime) Observe(ctx context.Context) (<-chan runtime.Observation, error) {
 	go func() {
 		ticker := time.NewTicker(localObserveInterval)
@@ -771,7 +801,23 @@ func (r *localRuntime) Observe(ctx context.Context) (<-chan runtime.Observation,
 			}
 		}
 	}()
-	return r.obs, nil
+	out := make(chan runtime.Observation)
+	go func() {
+		defer close(out)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case o := <-r.obs:
+				select {
+				case out <- o:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+	return out, nil
 }
 
 // report puts one observation on the channel, dropping it when nothing is reading: an observation
@@ -822,18 +868,6 @@ func (r *localRuntime) ReconcileOrphans(ctx context.Context, known []runtime.Kno
 		r.forget(loc.Claim)
 	}
 	return nil
-}
-
-// AdoptWorkingCopy is nothing to do: this proof's workers commit nothing, and their working
-// directory is no jj workspace.
-func (r *localRuntime) AdoptWorkingCopy(context.Context, runtime.Locator, runtime.GitIdentity, string) error {
-	return nil
-}
-
-// StartAtBranch is nothing to do, for the reason AdoptWorkingCopy is: this proof's working
-// directory is no jj workspace, and no next change of its issue is started.
-func (r *localRuntime) StartAtBranch(context.Context, runtime.Locator, runtime.StartAt) (runtime.StartedAt, error) {
-	return runtime.StartedAt{}, nil
 }
 
 // ProvisionsWorkspaces answers true, as the Sandbox runtime does, so the daemon clones no

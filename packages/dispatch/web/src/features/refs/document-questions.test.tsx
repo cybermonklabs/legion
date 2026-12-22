@@ -3,11 +3,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { ApiError, api } from "../../api/client";
 import type { AskRead, ReferenceQuestions } from "../../api/types";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
+import { WHOLE_TEXT } from "./task-comments";
 import type { TextSource } from "./text-references";
 
 /**
@@ -109,7 +109,13 @@ test("a `#id` naming a copied question block names the ask it was copied from", 
     questions: [{ ask: "ask-9", block_id: "q2", reference: "dispatch://CORE-7/ask/ask-9" }],
   });
   const view = render(
-    withQueries(<MarkdownBody markdown="See #q2 for the rollout." source={documentText} />)
+    withQueries(
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown="See #q2 for the rollout."
+        source={documentText}
+      />
+    )
   );
 
   try {
@@ -128,7 +134,13 @@ test("a `#id` whose block the document's latest version no longer declares stays
     questions: [{ ask: "ask-3", block_id: "q5", reference: "dispatch://CORE-1/ask/ask-3" }],
   });
   const view = render(
-    withQueries(<MarkdownBody markdown="See #q2 for the rollout." source={documentText} />)
+    withQueries(
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown="See #q2 for the rollout."
+        source={documentText}
+      />
+    )
   );
 
   try {
@@ -151,7 +163,9 @@ test("a comment's `#id` resolves against the document it is anchored to, not its
   });
   const source: TextSource = { id: "comment-1", issue: "CORE-1", kind: "comment" };
   const view = render(
-    withQueries(<MarkdownBody markdown="Holding on #q2 for now." source={source} />)
+    withQueries(
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown="Holding on #q2 for now." source={source} />
+    )
   );
 
   try {
@@ -172,8 +186,12 @@ test("two texts of one source read the question map once", async () => {
   const view = render(
     withQueries(
       <>
-        <MarkdownBody markdown="See #q2 for the rollout." source={documentText} />
-        <MarkdownBody markdown="And #q2 again." source={documentText} />
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown="See #q2 for the rollout."
+          source={documentText}
+        />
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown="And #q2 again." source={documentText} />
       </>
     )
   );
@@ -191,10 +209,57 @@ test("two texts of one source read the question map once", async () => {
   }
 });
 
+// An ask block's ask names the document its block stands on (`block_artifact`), the first
+// document the server scopes an ask's text to (`refs.ScopeOf`), so a `#id` in its text reads that
+// document's map, under the key every text of the document reads it by, and never the ask's own:
+// a document whose ask blocks write `#id`s costs that document's one read, not one each.
+test("a `#id` in the text of an ask whose document the page holds reads that document's map alone", async () => {
+  const getReferenceQuestions = spyQuestions({
+    document: "doc-1",
+    questions: [{ ask: "ask-2", block_id: "q2", reference: "dispatch://CORE-1/ask/ask-2" }],
+  });
+  const blocks: TextSource[] = ["ask-1", "ask-3"].map((id) => ({
+    document: "doc-1",
+    id,
+    issue: "CORE-1",
+    kind: "ask",
+  }));
+  const view = render(
+    withQueries(
+      blocks.map((source) => (
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          key={source.id}
+          markdown="Or as #q2 says."
+          source={source}
+        />
+      ))
+    )
+  );
+
+  try {
+    await waitFor(() =>
+      expect(linked(view.container)).toEqual([
+        "dispatch://CORE-1/ask/ask-2",
+        "dispatch://CORE-1/ask/ask-2",
+      ])
+    );
+    expect(getReferenceQuestions.mock.calls).toEqual([["artifact", "doc-1"]]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a body that writes no `#id` reads no question map", async () => {
   const getReferenceQuestions = spyQuestions({ document: "doc-1", questions: [] });
   const view = render(
-    withQueries(<MarkdownBody markdown="The rollout starts on Monday." source={documentText} />)
+    withQueries(
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown="The rollout starts on Monday."
+        source={documentText}
+      />
+    )
   );
 
   try {
@@ -213,7 +278,14 @@ test("a source whose text belongs to no document leaves its `#id` as plain text"
   const source: TextSource = { id: "message-1", issue: "CORE-1", kind: "message" };
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
-    withQueries(<MarkdownBody markdown="See #q2 for the rollout." source={source} />, queryClient)
+    withQueries(
+      <MarkdownBody
+        taskComments={WHOLE_TEXT}
+        markdown="See #q2 for the rollout."
+        source={source}
+      />,
+      queryClient
+    )
   );
 
   try {

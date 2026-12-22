@@ -18,9 +18,11 @@ go_library(
         "//packages/daemon/internal/classify",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/treelifecycle",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -30,7 +32,9 @@ go_test(
     srcs = [
         "admission_block_test.go",
         "assignments_test.go",
+        "attestation_test.go",
         "awaiting_children_placement_test.go",
+        "blocked_cycle_test.go",
         "branch_refused_test.go",
         "close_wait_pull_requests_test.go",
         "close_wait_test.go",
@@ -39,11 +43,16 @@ go_test(
         "held_triaged_root_test.go",
         "held_unrecorded_root_test.go",
         "intake_giveups_test.go",
+        "main_test.go",
+        "operator_hold_reason_test.go",
         "phase_entries_test.go",
         "project_row_now_test.go",
         "project_test.go",
         "recordfields_test.go",
+        "role_entries_test.go",
         "slots_reading_test.go",
+        "tasks_test.go",
+        "waiting_line_fresh_read_test.go",
         "waiting_line_parts_test.go",
         "waiting_line_priority_reason_test.go",
         "waiting_line_reason_test.go",
@@ -52,10 +61,12 @@ go_test(
         "why_next_change_start_test.go",
         "why_state_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":projection"],
-    # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
-    # the test's action holds that server's state, so no pass of it is reused.
-    tags = ["external"],  # keep
+    services = ["postgres"],
+    tags = [
+        "x86_64",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",
@@ -64,13 +75,19 @@ go_test(
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/pods",
         "//packages/daemon/internal/record",
+        "//packages/daemon/internal/record/recordtest",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/wakepace",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

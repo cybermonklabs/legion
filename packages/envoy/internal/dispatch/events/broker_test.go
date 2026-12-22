@@ -138,6 +138,30 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 			event: model.Event{Type: "artifact.version", Actor: agent, Payload: map[string]any{"version": map[string]any{"named": true}}},
 			quiet: false,
 		},
+		// A check state a release that withheld check.state_changed stored before the settler
+		// started is quiet, and so is a state of no result the settler marks quiet from the row it
+		// replaces; a change of a check's state is not, a state of no result its payload does not
+		// mark among them.
+		{
+			name:  "a check state of the backlog",
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: model.CheckStateChangedEventPayload{Issue: "T-1", Quiet: true}},
+			quiet: true,
+		},
+		{
+			name:  "that check state as the outbox scanned it",
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: map[string]any{"issue": "T-1", "quiet": true}},
+			quiet: true,
+		},
+		{
+			name:  "a change of a check's state to no result, with no quiet mark",
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: model.CheckStateChangedEventPayload{Issue: "T-1", Check: new("k1"), State: new("no"), Reason: "no_result"}},
+			quiet: false,
+		},
+		{
+			name:  "that change as the outbox scanned it",
+			event: model.Event{Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, Payload: map[string]any{"issue": "T-1", "check": "k1", "state": "no", "reason": "no_result"}},
+			quiet: false,
+		},
 	}
 	for _, resolved := range []struct {
 		changed []string
@@ -175,6 +199,40 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 			wantNotify := !tc.quiet && tc.event.Actor.Kind == "user"
 			if got := broker.Notify(tc.event); got != wantNotify {
 				t.Fatalf("Notify(%s by %s) = %t, want %t", tc.event.Type, tc.event.Actor.Kind, got, wantNotify)
+			}
+		})
+	}
+}
+
+// On a closed issue, a document's delete rewrites each ask the close withdrew to document_deleted,
+// and its restore rewrites each back to withdrawn, each with an ask.resolved by the person who
+// deleted or restored it, marked quiet (model.AskEventPayload.Quiet): the ask was closed and stays
+// closed. That event is quiet and wakes nobody, in the typed payload the append holds and in the
+// map the outbox decodes. The same resolution not marked quiet is a person's close of an open ask,
+// which wakes the route.
+func TestAQuietAskResolutionWakesNobody(t *testing.T) {
+	t.Parallel()
+	broker := NewBroker()
+	person := model.Actor{Kind: "user", ID: "alice"}
+	resolution := &model.AskResolution{Kind: model.AskResolutionDocumentDeleted, Reason: "Withdrawn by the delete of design.md.", Actor: person}
+	resolved := model.Ask{ID: "ask-1", State: "resolved", Resolution: resolution}
+	for _, tc := range []struct {
+		name    string
+		payload any
+		quiet   bool
+	}{
+		{name: "a closed ask's rewrite", payload: model.AskEventPayload{Ask: resolved, Quiet: true, ThreadLogins: []string{}}, quiet: true},
+		{name: "that rewrite as the outbox scanned it", payload: map[string]any{"id": "ask-1", "state": "resolved", "quiet": true, "thread_logins": []any{}}, quiet: true},
+		{name: "a person's close of an open ask", payload: model.AskEventPayload{Ask: resolved}, quiet: false},
+		{name: "that close as the outbox scanned it", payload: map[string]any{"id": "ask-1", "state": "resolved"}, quiet: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			event := model.Event{Type: "ask.resolved", Actor: person, Payload: tc.payload}
+			if got := Quiet(event); got != tc.quiet {
+				t.Fatalf("Quiet = %t, want %t", got, tc.quiet)
+			}
+			if got := broker.Notify(event); got == tc.quiet {
+				t.Fatalf("Notify = %t, want %t", got, !tc.quiet)
 			}
 		})
 	}
@@ -746,9 +804,9 @@ func issueUpdated(key string) model.Event {
 // A write on one issue must never wait for an open write on another: Append locks only its
 // owner's row (Broker.Append). The second write here must commit while the first is still open,
 // and its own backend must never queue behind a lock the first holds.
+//
+//nolint:paralleltest // the second write must commit within its 5 s deadline, and load could hold a correct write past it.
 func TestAppendsOnDifferentIssuesDoNotWaitForEachOther(t *testing.T) {
-	// Not parallel: the second write must commit within its 5 s deadline, and load could hold a
-	// correct write past it.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedEventOwners(t, database)

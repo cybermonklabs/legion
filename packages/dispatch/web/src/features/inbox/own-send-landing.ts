@@ -46,7 +46,8 @@ interface InboxOwnSend {
    *  read of the Inbox has not settled here yet, or the list does not draw that read yet. A later
    *  live press keeps its own refusal. */
   readonly settling: (press: AskPress) => boolean;
-  readonly onAskSendStart: (press: AskPress) => void;
+  /** `takesRow`: the write takes its row out of the Inbox, as an Answer does; a Reply keeps it. */
+  readonly onAskSendStart: (press: AskPress, takesRow: boolean) => void;
   readonly onAskSendRefused: (press: AskPress) => void;
   readonly onAskSendLanded: (press: AskPress, readBack: Promise<void>) => void;
   /** The press the reader's own composer Send on `thread` went out under (`HeldSend.focus`) while
@@ -145,6 +146,9 @@ interface SendMark {
    *  undefined for an ask's Answer or Reply, whose form keeps its own press
    *  (`AskSendMark.press`). */
   readonly press?: WritePress;
+  /** Whether the write takes its row out of the Inbox: an Answer or a decline does, a Reply keeps
+   *  its thread. */
+  readonly takesRow: boolean;
   settledAt: number | undefined;
 }
 
@@ -189,8 +193,14 @@ export function useInboxOwnSend({
   /** The host's `InboxOwnSend.viewStop`. */
   viewStop: () => HTMLElement | null;
 }) {
-  const pendingAsks = useRef(new Map<string, { ask: AskSendMark; rows: readonly string[] }>());
+  const pendingAsks = useRef(
+    new Map<string, { ask: AskSendMark; rows: readonly string[]; takesRow: boolean }>()
+  );
   const sentHere = useRef(new Map<string, SendMark>());
+  /** The rows whose ask Send of the reader's Dispatch refused, until their next press: an ask's
+   *  Reply or Answer leaves its words in the card's own box, which the row must keep to show
+   *  them with the refusal (`replyUnderWay` in `Inbox.tsx`). */
+  const refusedHere = useRef(new Set<string>());
   /** The rows of the reader's own Send still out that the list has held past a live read that
    *  left them out (`holdPastRead`). */
   const heldPastRead = useRef(new Set<string>());
@@ -229,18 +239,25 @@ export function useInboxOwnSend({
    *  back selection hand-off. A read can settle while a pointer's travel or press over the list
    *  still draws the older one or holds back the first read (`useMotionHold`): the form or the
    *  composer's box goes in the commit that hands selection on, while its press is still live
-   *  (`useHeldThroughAnswer`), and its hand-off finds the row gone (`landAfterOwnSend`). The
+   *  (`useHeldThroughAnswer`), and where its Send took the row, its hand-off finds the row gone
+   *  (`landAfterOwnSend`). The
    *  composer's press is kept from the answer on, not only once the
    *  read settles: a hold begun then would begin in that commit's passive effects, which can run
-   *  after the read's own hold has let the press end (`focus-place.ts`'s `afterComponents`). A
+   *  after the read's own hold has let the press end (`after-components.ts`'s `afterComponents`). A
    *  mark that keeps nothing goes a commit later (`afterSelection`). */
   const keepsSend = (id: string, mark: SendMark): boolean =>
     mark.settledAt === undefined ||
     !noNewerPress(mark.ask) ||
     (!readsAdopted && (inInbox(id) || id === shownId));
 
-  const markSent = (id: string, readBack: Promise<void>, ask?: AskSendMark, press?: WritePress) => {
-    const mark: SendMark = { ask, press, settledAt: undefined };
+  const markSent = (
+    id: string,
+    readBack: Promise<void>,
+    takesRow: boolean,
+    ask?: AskSendMark,
+    press?: WritePress
+  ) => {
+    const mark: SendMark = { ask, press, settledAt: undefined, takesRow };
     sentHere.current.set(id, mark);
     const settled = () => {
       if (sentHere.current.get(id) !== mark) return;
@@ -264,9 +281,11 @@ export function useInboxOwnSend({
     const askId =
       row.kind === "ask"
         ? row.ask.id
-        : row.thread.kind === "ask"
-          ? row.thread.thread_id
-          : undefined;
+        : row.kind === "answered"
+          ? row.answered.id
+          : row.thread.kind === "ask"
+            ? row.thread.thread_id
+            : undefined;
     if (askId !== undefined && pendingAsks.current.has(askId)) return true;
     const send =
       row.kind === "thread" && row.thread.kind !== "ask" ? activeComposer(id) : undefined;
@@ -275,8 +294,10 @@ export function useInboxOwnSend({
     return mark !== undefined && (mark.settledAt === undefined || !readsAdopted);
   };
 
-  const onAskSendStart = (press: AskPress) => {
+  const onAskSendStart = (press: AskPress, takesRow: boolean) => {
     const { id } = press.ask;
+    refusedHere.current.delete(id);
+    refusedHere.current.delete(askReplyRow(id));
     const subject = retained();
     const rows: string[] = [];
     const askThread = (row: InboxListRow | undefined) =>
@@ -288,32 +309,47 @@ export function useInboxOwnSend({
       rows.push(id);
     }
     if (askThread(subject) || threads.some(askThread)) rows.push(askReplyRow(id));
+    // Done's answered row can change its id while this send is out, so its landing must reach
+    // both the ask's id and its dismissed thread's id, including one not listed at the press.
+    const answered = (row: InboxListRow | undefined) =>
+      row?.kind === "answered" && row.answered.id === id;
+    if (
+      answered(subject) ||
+      threads.some(answered) ||
+      presented.current.some(({ row }) => answered(row))
+    ) {
+      if (!rows.includes(id)) rows.push(id);
+      const reply = askReplyRow(id);
+      if (!rows.includes(reply)) rows.push(reply);
+    }
     if (rows.length === 0) return;
     // The earlier pending press this one replaces no longer reaches its rows when it answers.
     for (const row of pendingAsks.current.get(id)?.rows ?? []) heldPastRead.current.delete(row);
-    pendingAsks.current.set(id, { ask: markAsk(id, press), rows });
+    pendingAsks.current.set(id, { ask: markAsk(id, press), rows, takesRow });
     for (const row of rows) {
       sentHere.current.delete(row);
       heldPastRead.current.delete(row);
     }
   };
-  const onAskSendRefused = (press: AskPress) => {
-    const pending = pendingAsks.current.get(press.ask.id);
-    if (pending?.ask.press !== press) return;
-    pendingAsks.current.delete(press.ask.id);
-    for (const row of pending.rows) heldPastRead.current.delete(row);
-    release();
-  };
-  const onAskSendLanded = (press: AskPress, readBack: Promise<void>) => {
+  // An ask's press ends once, refused or landed: it gives up its pending rows, each row's hold
+  // past the read goes, and `settle` says what the row keeps of the press.
+  const endAskSend = (
+    press: AskPress,
+    settle: (row: string, pending: { ask: AskSendMark; takesRow: boolean }) => void
+  ) => {
     const pending = pendingAsks.current.get(press.ask.id);
     if (pending?.ask.press !== press) return;
     pendingAsks.current.delete(press.ask.id);
     for (const row of pending.rows) {
       heldPastRead.current.delete(row);
-      markSent(row, readBack, pending.ask);
+      settle(row, pending);
     }
     release();
   };
+  const onAskSendRefused = (press: AskPress) =>
+    endAskSend(press, (row) => refusedHere.current.add(row));
+  const onAskSendLanded = (press: AskPress, readBack: Promise<void>) =>
+    endAskSend(press, (row, pending) => markSent(row, readBack, pending.takesRow, pending.ask));
 
   useHeldSendOutcomes((outcome) => {
     const id = inboxThreadSentBy(outcome.send.mutationKey);
@@ -328,7 +364,7 @@ export function useInboxOwnSend({
       ? subject
       : (threads.find(matches) ?? presented.current.find(({ row }) => matches(row))?.row);
     if (row === undefined) return;
-    markSent(rowId(row), readBack, undefined, outcome.send.focus ?? null);
+    markSent(rowId(row), readBack, false, undefined, outcome.send.focus ?? null);
     release();
   });
 
@@ -342,11 +378,46 @@ export function useInboxOwnSend({
     const composer = activeComposer(id);
     return composer === undefined ? undefined : composer.status !== "refused";
   };
-  const leaving = (id: string): boolean => {
-    const out = ownSendOut(id);
-    if (out !== undefined) return out && !heldPastRead.current.has(id) && shownId === id;
+  /** Row `id`'s own Send as the list reads it, from one lookup of each record: whether the row
+   *  may follow a read that leaves it out (`leaving`), and whether it does because that Send takes
+   *  its row out of the Inbox (`took`). A Reply keeps its thread, so a read that leaves the thread
+   *  out while its Reply is out comes from another write, such as a Dismiss in another tab, and
+   *  is no loss of the reader's. A composer send takes no row while it is active. */
+  const sendOf = (id: string): { readonly leaving: boolean; readonly took: boolean } => {
+    const shown = !heldPastRead.current.has(id) && shownId === id;
+    const pending = pendingAsks.current.get(askOfRow(id));
+    if (pending?.rows.includes(id) === true && noNewerPress(pending.ask)) {
+      return { leaving: shown, took: shown && pending.takesRow };
+    }
+    const composer = activeComposer(id);
+    if (composer !== undefined) {
+      return { leaving: shown && composer.status !== "refused", took: false };
+    }
     const mark = sentHere.current.get(id);
-    return mark !== undefined && noNewerPress(mark.ask);
+    const marked = mark !== undefined && noNewerPress(mark.ask);
+    return { leaving: marked, took: marked && mark?.takesRow === true };
+  };
+  const leaving = (id: string): boolean => sendOf(id).leaving;
+  /** Whether the read that leaves row `id` out is its own Send's doing (`sendOf`). */
+  const tookRow = (id: string): boolean => sendOf(id).took;
+  /** Whether a Reply of the reader's is out on row `id`: a Send that keeps its row, as an ask's
+   *  Reply still pending or a composer's send still active and not refused. A read that leaves the
+   *  row out meanwhile is another write's doing, such as a Dismiss in another tab. */
+  const replyOut = (id: string): boolean => {
+    const pending = pendingAsks.current.get(askOfRow(id));
+    if (pending?.rows.includes(id) === true && noNewerPress(pending.ask)) return !pending.takesRow;
+    const composer = activeComposer(id);
+    return composer !== undefined && composer.status !== "refused";
+  };
+  /** Whether the last ask Send of the reader's on row `id` was refused and no press of theirs has
+   *  followed it (`refusedHere`). The ask's card holds the words it handed back. */
+  const askSendRefused = (id: string): boolean => refusedHere.current.has(id);
+  /** Whether a composer Send of the reader's on row `id` has landed here (`markSent`, whose mark
+   *  names no ask): a composer its landing closes takes its own form away, while an Answer's or a
+   *  Reply's form goes with its own answer only where the Send took the row (`tookRow`). */
+  const composerLanded = (id: string): boolean => {
+    const mark = sentHere.current.get(id);
+    return mark !== undefined && mark.ask === undefined;
   };
   return {
     /** Decline and pane-head review move the selection at the write answer, not at a read. */
@@ -354,6 +425,7 @@ export function useInboxOwnSend({
       sentHere.current.set(id, {
         ask: markAsk(id),
         settledAt: renders.current,
+        takesRow: true,
       });
       release();
     },
@@ -368,6 +440,9 @@ export function useInboxOwnSend({
     /** During a write, only the pane or view keeping its form lets the list row follow a live
      *  read, and only while the list has not held that row past a read (`heldPastRead`). */
     leaving,
+    askSendRefused,
+    replyOut,
+    tookRow,
     /** The list holds row `id` though the read no longer lists it. While the row's own Send is
      *  out, that Send no longer lets the row follow a read until the write answers
      *  (`heldPastRead`). */
@@ -379,7 +454,9 @@ export function useInboxOwnSend({
       return {
         canLand: (form) => {
           const id = form.closest(ROW_SELECTOR)?.getAttribute(ROW_ATTRIBUTE) ?? paneId;
-          return id !== undefined && leaving(id);
+          if (id === undefined) return false;
+          const send = sendOf(id);
+          return send.took || (send.leaving && inInbox(id) && composerLanded(id));
         },
         // The form stays while its mark keeps its Send (`keepsSend`).
         settling: (press) => {
@@ -457,38 +534,33 @@ export function landWhereRowStood(
 
 /** The one rule for a focus that a leave took with what held it, once the commit that takes the
  *  row away draws neither a reading column nor a reading view stop and the list holds no row.
- *  Where the reader caused the loss and the focus is lost (`focusLost`), it lands on the list's own
- *  stop, the last place `landWhereRowStood` lands on. The reader caused it where their press is
- *  armed at what lost the focus (`causedByReader` of `lost`), or where their own write took the
- *  row away (`readerWrite`): their Dismiss, Move to Inbox, snooze, Assign to me or hand-on
- *  (`leftByReader` in `Inbox.tsx`), or their own Answer, whose record stays armed from the press
- *  until the first read after its write is adopted (`useInboxOwnSend`'s `leaving` and `landed`).
- *  A Reply keeps its row, but its record is armed for the same time, so a row that another write
- *  takes away while it is armed counts as the reader's too. A loss with nothing of the reader's
- *  armed, as a live read that takes the last row away once the own Send's read is in, leaves the
- *  focus on the body and scrolls nothing (`focus-place.ts`). Its hand-offs: a form an own Send
- *  took away with no row around it (`landAfterOwnSend`), the reading column's or view's own
- *  hand-off, and the hand-off of a focused list row (both in `Inbox.tsx`). */
-export function focusEmptyList(
-  list: HTMLElement | null,
-  lost: Element,
-  readerWrite: boolean
-): void {
-  if (
-    list !== null &&
-    focusLost() &&
-    (readerWrite || causedByReader(lost)) &&
-    list.querySelector(ROW_SELECTOR) === null
-  ) {
+ *  Where a recorded act of the reader's took the row (`readerLoss`) and the focus is lost
+ *  (`focusLost`), it lands on the list's own stop, the last place `landWhereRowStood` lands on.
+ *  The records are the reader's own Answer, whose record stays from the press until the first
+ *  read after its write is adopted (`useInboxOwnSend`'s `tookRow`), and their Dismiss, Move to
+ *  Inbox, snooze, Assign to me, hand-on, question back or review while it is out or once it
+ *  landed (`takenByReader` in `Inbox.tsx`). A Reply keeps its row, and a refused write takes
+ *  none, so a row that another write takes away while either is out is no loss of the reader's,
+ *  whatever press of theirs is live: a press is no record. Such a loss, as a live read that takes
+ *  the last row away, leaves the focus on the body and scrolls nothing (`focus-place.ts`). Its
+ *  hand-offs: a form an own Send took away with no row around it (`landAfterOwnSend`), the
+ *  reading column's or view's own hand-off, and the hand-off of a focused list row (both in
+ *  `Inbox.tsx`). */
+export function focusEmptyList(list: HTMLElement | null, readerLoss: boolean): void {
+  if (list !== null && focusLost() && readerLoss && list.querySelector(ROW_SELECTOR) === null) {
     focusOwnStop(list);
   }
 }
 
-/** Lands, once the commit is in, the focus the reader's own Send took away with its form; a focus
- *  already placed elsewhere is never taken back. A form in a list's row hands it to its own row
- *  while that row stays, else where the row stood (`landWhereRowStood`), by the list's old
- *  ordinal. A form with no row around it, in the reading view or the reading column, reads the
- *  page as it is drawn then (`viewStop`):
+/** Lands, once the commit is in, the focus the reader's own Send took away with its form
+ *  (`canLand`): where that Send took the row (`tookRow`), or, while the row stays in the Inbox,
+ *  where a composer Send of theirs has landed, whose landing can close its composer
+ *  (`composerLanded`). A Reply keeps its form, so a Reply's form that goes while the Reply is out
+ *  went for another reason, such as another session reopening the ask, and its loss moves nothing.
+ *  A focus already placed elsewhere is never taken back. A form in a list's row hands it to its
+ *  own row while that row stays, else where the row stood (`landWhereRowStood`), by the list's old
+ *  ordinal. A form with no row around it, in the reading view or the reading column, reads the page
+ *  as it is drawn then (`viewStop`):
  *
  *  - below 1280 px, a reading view drawn then takes it at its own stop: the commit that takes the
  *    open row off the list draws no view, and where the selection is handed on to another row,
@@ -509,7 +581,7 @@ function landAfterOwnSend(
     queueMicrotask(() => {
       if (!focusLost()) return;
       const stop = viewStop();
-      if (stop?.matches(`[${LIST_ATTRIBUTE}]`)) focusEmptyList(stop, lost, true);
+      if (stop?.matches(`[${LIST_ATTRIBUTE}]`)) focusEmptyList(stop, true);
       else stop?.focus({ preventScroll: true });
     });
     return;

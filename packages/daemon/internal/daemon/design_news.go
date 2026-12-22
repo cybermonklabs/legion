@@ -13,9 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -24,7 +26,7 @@ import (
 // with the last error, and a question of the review history is recorded unread with it
 // (record.DesignHistoryUnread). A failure Dispatch may stop giving is ridden out on the row's
 // backoff, and a run of three, with about three seconds of backoff between the first and the last
-// (record.RetryBackoff), is no longer a moment's fault. Recording it is what lets the news go,
+// (fault.Backoff), is no longer a moment's fault. Recording it is what lets the news go,
 // naming why the change list, or the version the holder last took, could not be read, and what
 // releases a merger held for it (mergerWaitsForTheDesignGate). An unread history is still asked
 // again by every later reconcile, since a read that failed says nothing about the document, and
@@ -56,7 +58,7 @@ const designChangesAttempts = 3
 //     next reconcile asks the history again, nothing being told from the unread row while that
 //     one is pending (readNewsRecorded). So every read this row makes ends within its bounded
 //     attempts, and a merger held for the news is released then (mergerWaitsForTheDesignGate).
-//  4. In one transaction under the fact lock (intake.SerializeFacts), it settles each owed member
+//  4. In one transaction under the project barrier held exclusive, it settles each owed member
 //     (settleNews).
 //  5. In that same transaction, it settles the tree root's architect row, and queues the root
 //     architect's news-only start when that row is owed.
@@ -451,14 +453,9 @@ func (n newsRecorded) change(item record.NewsItem) (workflow.NewsChange, bool) {
 //
 //   - a row whose every pair changed ask blocks alone or nothing at all, and that owes no
 //     opening, has its versions raised directly (record.Store.RaiseTold), and nothing is sent;
-//   - otherwise an agent's news goes by a news-only start (record.SuperviseRequest.News), queued
-//     on the member's issue for the role of its running step. The start goes to the claim that
-//     works that step (record.PhaseHolder, record.WorkerClaim), named on the row if it is not the
-//     role's own token (record.SuperviseClaimNamed). No start is queued if one is already queued
-//     for that claim, if its worker has an untaken task (record.HoldsUntakenTask), or if a
-//     news-only start may not reach the claim (record.RecordedClaimTakesNews): none, behind the
-//     entry its phases row names — owed its phase start, which carries the news — retired, failed,
-//     or suspended by the operator or the controller. The start that brings its agent back tells it;
+//   - otherwise an agent's news goes by a news-only start to the claim of its stored run
+//     (record.PhaseHolder, record.Run.Claim). A queued start, an untaken task, an owed entry,
+//     or a claim that cannot take news leaves the news for the start that brings it back;
 //   - a member in accepting is held by the architect that owns it (record.NewsClaims.HolderOf, the
 //     owner walk over the architect claims the record holds: its own architect while that claim
 //     holds its role, else the nearest one above it whose claim does, else the tree root's), and
@@ -478,7 +475,7 @@ func (n newsRecorded) change(item record.NewsItem) (workflow.NewsChange, bool) {
 // holder is owed nothing (record.OwedNews), so nothing is queued for it. Each start reads again,
 // when it runs, what it carries and whether it may reach its claim (the start executor's
 // newsForStart and newsOnlyRefusal), since the record can move before then. The lines that say
-// what the settlement queued and raised are hooks of its commit (store.OnCommit), so a settlement
+// what the settlement queued and raised are hooks of its commit (pg.OnCommit), so a settlement
 // that rolls back says nothing, and one whose commit reply is lost says it once the store says it
 // committed.
 func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree string) error {
@@ -552,7 +549,7 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 			starts = append(starts, owners[owner])
 		}
 		for _, start := range starts {
-			if record.NewsStartQueued(start.Run) || record.HoldsUntakenTask(start.Run.Claim) || !record.RecordedClaimTakesNews(start.Run.Claim, start.Entry) {
+			if record.NewsStartQueued(start.Run) || record.HoldsUntakenTask(start.Run.Claim) || !record.RecordedClaimTakesNews(start.Run.Claim, start.Role, start.Entry) {
 				continue
 			}
 			request := record.SuperviseRequest{Op: "start", Tree: start.Issue.Tree, Role: start.Role,
@@ -576,7 +573,7 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 			}
 			queued = append(queued, start)
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			for _, start := range queued {
 				r.log.Info("outbox design_changes queued a news-only start", "row", row.ID, "tree", tree, "issue", start.Issue.Key,
 					"role", start.Role)
@@ -593,10 +590,11 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 }
 
 // startNews is what a start carries of news of the approved design (newsForStart): the task it
-// delivers — the start's own text, a blank line, then the news — the news itself as the delivery
+// delivers — the start's own text, a blank line, then the news, and the daemon's sentences of a
+// review round last where the task ends with them (renderNews) — the news itself as the delivery
 // carries it (record.DeliveryNews, encoded; nil where nothing is attached), whether the news says
-// anything a task of its own is worth (newsAtSend.says), and whether the task ends with the
-// daemon's two sentences of a reviewer's review round (roundNamed, which the delivery carries as
+// anything a task of its own is worth (newsAtSend.says), and whether the task is named with those
+// sentences as the workflow names it (roundNamed, which the delivery carries as
 // supervise.RequestDeliver.RoundNamed).
 type startNews struct {
 	task       string
@@ -616,15 +614,14 @@ type startNews struct {
 // with its review history unread carries that history's reason and time
 // (record.DeliveryNewsItem.HistoryUnread), so every later send of the task tells it as attached,
 // whatever a reconcile does before then (carriedChange). The task is the start's own text
-// (record.DeliveryNews.Task), a blank line, then the news; a start that carries nothing delivers
-// its own text.
+// (record.DeliveryNews.Task), a blank line, then the news, with the daemon's sentences of a review
+// round after the news where the task ends with them (renderNews); a start that carries nothing
+// delivers its own text.
 //
-// A start of the reviewer queued for news alone carries no task, so the workflow's queue named
-// no round on it. Where it carries news, its task is named here, in the same read: the daemon's
-// two sentences of the round, read from the phase the issue stands in and the reviewer's row
-// (workflow.ReviewerTask), which the news goes before and which the delivery then carries as
-// named, so the claim's send adds no second pair (supervise's Delivery.message). A record that
-// holds no reviewed commit or no entry's task names `none` for it, as the queue does.
+// A news-only start names its round from its selected stored run (workflow.RoundTask), after the
+// news. The built-in reviewer gets the commit and entry sentences. A custom review-type step of
+// the deployment or plan gets its own previous reviewed commit, or another agent's review named
+// as such. RoundNamed keeps the claim's send from adding them again.
 func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, token claim.Token) (startNews, error) {
 	carried := record.DeliveryNews{Task: payload.Task}
 	sent := renderedNews{task: payload.Task}
@@ -640,8 +637,8 @@ func (r *outbox) newsForStart(ctx context.Context, issue record.Issue, payload r
 		if carried.Empty() {
 			return nil
 		}
-		if payload.News && payload.Role == claim.RoleReviewer && !roundNamed {
-			if carried.Task, err = workflow.ReviewerTask(ctx, tx, r.records, issue.Key, carried.Task); err != nil {
+		if payload.News && workflow.NamesTheRound(payload.Role) && !roundNamed {
+			if carried.Task, err = workflow.RoundTask(ctx, tx, r.records, issue.Key, &payload); err != nil {
 				return err
 			}
 			roundNamed = true
@@ -810,14 +807,11 @@ func (w *workflowRuntime) queueOwedDesignNews(ctx context.Context) error {
 }
 
 // queueDesignNews queues the reconcile of each of trees' news (record.QueueDesignNews), in one
-// transaction serialized with every fact (intake.SerializeFacts), which every writer of that row
+// transaction under the project barrier held exclusive, as every fact runs, which every writer of that row
 // takes so that none queues a second beside one still to run. The lanes are woken as it commits.
 func (w *workflowRuntime) queueDesignNews(ctx context.Context, trees []string) error {
 	now := time.Now().UTC()
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("serialize the queue with every fact: %w", err)
-		}
+	if err := store.TransactScoped(ctx, w.pool, "queue design news", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, tree := range trees {
 			if err := record.QueueDesignNews(ctx, w.records, tx, tree, now); err != nil {
 				return err

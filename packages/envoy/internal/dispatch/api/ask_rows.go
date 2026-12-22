@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -89,26 +90,10 @@ end`
 // (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql), so every question
 // reaches a person.
 //
-// Six reads share it. One is askReadColumns below, the column list every ask read selects: the
-// Inbox's rows (api/inbox.go), one ask, an issue's ask list, a document's ask list (api/asks.go)
-// and the decisions read (api/decisions.go). The other five write it into a statement of their
-// own: the Inbox read's person filter (?assignee=, listInbox in api/inbox.go), the author's read
-// behind `dispatch open-asks` (the active CTE of listOpenAsks in api/asks.go), the open ask the
-// Replies list leaves out, since the Inbox already lists it (myRepliesOwner in api/replies.go),
-// the read the hand-on route takes before it writes, which is whom the question waited on
-// until then (putAskAskedOf in api/ask_asked_of.go), and the person a write that opens a
-// question answers with (askWaitingOnPerson below).
-//
-// It names the ask a, its issue i and its project p, so every query reading it joins all three
-// the way askReadFrom does, the ask's own document among them: a question owned by an issue has
-// no document row and one owned by a document has no issue row, so the project is reached
-// through coalesce(i.project_key, ar.project_key). A query that reads the expression without
-// those joins fails at run time rather than at compile time, which is why
-// TestOneExpressionDecidesWhoWaits drives the routes behind the reads and
-// TestTheWriteNamesThePerson the writes behind askWaitingOnPerson; the joins themselves are
-// askedOfPersonJoins below, which every statement reading the expression builds its FROM clause
-// from - the Inbox's person filter through askReadFrom, as it sits in the statement that
-// selects askReadColumns.
+// The expression requires the ask as a, its issue as i and its project as p. Build those joins
+// from askedOfPersonJoins: an issue-owned ask has no document row and a document-owned ask has no
+// issue row, so the project must be reached through coalesce(i.project_key, ar.project_key).
+// A missing join fails only at run time.
 //
 // It compares with = rather than wrapping either column in lower(btrim(...)): asks.asked_of,
 // issues.assignee and projects.default_assignee all hold what model.CanonicalLogin returns, so
@@ -116,29 +101,26 @@ end`
 // issues.assignee (store/migrations/0034_issue_assignee.up.sql:6) serves a filter on it.
 const askedOfPersonExpression = `coalesce(a.asked_of, i.assignee, p.default_assignee)`
 
+const askOwnerProject = "coalesce(i.project_key, ar.project_key)"
+
+// askProjectVisible checks the project of ask a, joined to its issue i and artifact ar.
+// A stored conversation-file ask keeps its visibility without a session ownership record.
+func askProjectVisible(viewer string) string {
+	return `(case when ` + askOwnerProject + ` is null then ar.session_id is not null
+		else ` + access.ProjectClause(askOwnerProject, viewer) + ` end)`
+}
+
 // ownerProjectJoin attaches the projects row as p for a row already joined to its issue as i and
 // its document as ar. Both askedOfPersonJoins and projectOfComment (api/project_scope.go) append
 // it so the join has one spelling across the module.
 const ownerProjectJoin = `
 	left join projects p on p.key = coalesce(i.project_key, ar.project_key)`
 
-// askedOfPersonJoins are the three tables askedOfPersonExpression reads beside the ask aliased
-// a: its issue as i, its own document as ar, and the project of whichever of the two owns it as
-// p. Six FROM clauses carry them - askReadFrom and askWaitingOnPerson below, the active CTE of
-// listOpenAsks (api/asks.go), the not-exists subquery of myRepliesOwner (api/replies.go), the
-// read putAskAskedOf takes before it writes (api/ask_asked_of.go) and projectOfAsk
-// (api/project_scope.go) - and each builds them from this one text, so the rule and the tables
-// it names move together. The six clauses serve seven reads: askReadFrom serves two of them,
-// askReadColumns and the Inbox's person filter, which share one statement, and each other clause
-// serves one. TestOneExpressionDecidesWhoWaits holds them to this one spelling as it holds the
-// expression to its own.
+// askedOfPersonJoins keeps the aliases required by askedOfPersonExpression in one SQL fragment.
 //
-// Each is an outer join: a question owned by an issue has no document row and one owned by a
-// document has no issue row, and the constraint asks_one_owner (migration 0009) guarantees
-// exactly one of the two, so the coalesce names the project either way - the shape this
-// repository already reads a question's project through (api/inbox.go, api/asks.go,
-// projectListQuery in api/projects.go). The leading newline makes it a block a caller appends
-// to its own `from <table> a`, whatever that caller indents its statement by.
+// Each is an outer join: an issue-owned ask has no document row and a document-owned ask has no
+// issue row. The asks_one_owner constraint guarantees exactly one owner, so coalesce reaches the
+// project either way. The leading newline lets callers append the fragment to `from <table> a`.
 const askedOfPersonJoins = `
 	left join issues i on i.key = a.issue_key
 	left join artifacts ar on ar.id = a.artifact_id` + ownerProjectJoin
@@ -206,15 +188,10 @@ func askWaitingOnPerson(ctx context.Context, q queryer, owner owner, askedOf *st
 var askReadColumns = askRowColumns + `, lr.author, lr.created_at, ` + waitingOnExpression +
 	` as waiting_on, ` + askedOfPersonExpression + ` as waiting_on_person, ` + asks.NodeAnswerColumn("a") + ` as node_answer`
 
-// askOpenOf is how a statement that reads open asks across owners - the Inbox (listInbox), the
-// asks the Replies list leaves out for it (myRepliesOwner), a session's or a project's open asks
-// (listOpenAsks) and the open approval requests of a list of documents
-// (openApprovalAsksStatement) - picks the open ask aliased ask: its row's state open, which the
-// partial index asks_open (0001) holds, so the index picks the candidates out of every ask
-// stored, and its node's state open (asks.NodeStateOf), which decides (R3). An ask its node holds
-// anything but open is never picked. The two agree outside a roll; inside its window the row is
-// the newer of the two, written by a process of the release before and not yet stated on the node
-// by the decisions step's catch-up, so an ask that process answered is left out until then.
+// askOpenOf checks both the row and node state. The row predicate uses the asks_open partial
+// index to select candidates; the node state decides whether the ask is open. During a rolling
+// release, an older process can answer an ask on its row before catch-up updates the node, so
+// the row predicate must also exclude answered asks.
 func askOpenOf(ask string) string {
 	return ask + `.state = '` + asks.StateOpen + `' and ` + asks.NodeStateOf(ask) + ` = '` + asks.StateOpen + `'`
 }
@@ -235,6 +212,33 @@ func askOpenOf(ask string) string {
 // ask's vector, a migration of its own.
 func askSearchTextOf(ask string) string {
 	return ask + `.question || ' ' || ask_search_suffix(` + ask + `.options, ` + asks.NodeAnswerJSONOf(ask) + `)`
+}
+
+// askSearchPiecesOf uses the same fields, null rules and joining spaces as askSearchTextOf.
+// Separators are pieces of their own, so joining fields cannot manufacture a task or comment.
+// The pmdoc reader verifies their byte-for-byte concatenation against txt.text before using them.
+func askSearchPiecesOf(ask string) string {
+	return `(with answer as (select ` + asks.NodeAnswerJSONOf(ask) + ` as value),
+	options as (
+	  select value, ord from jsonb_array_elements(case when jsonb_typeof(` + ask + `.options) = 'array' then ` + ask + `.options else '[]'::jsonb end) with ordinality as o(value, ord)
+	), selected as (
+	  select s.value, row_number() over (order by s.ord) as ord
+	  from answer, jsonb_array_elements_text(case when jsonb_typeof(answer.value->'selected') = 'array' then answer.value->'selected' else '[]'::jsonb end) with ordinality as s(value, ord)
+	  where s.value is not null
+	), pieces as (
+	  select 0 as section, 0::bigint as n, 0 as part, ` + ask + `.question as value
+	  union all select 1, 0, 0, ' '
+	  union all select 2, ord, 0, case when ord > 1 then ' ' else '' end from options
+	  union all select 2, ord, 1, value->>'label' from options
+	  union all select 2, ord, 2, case when value->>'label' is not null and value->>'description' is not null then ' ' else '' end from options
+	  union all select 2, ord, 3, value->>'description' from options
+	  union all select 3, 0, 0, ' '
+	  union all select 4, 0, 0, coalesce(value->>'text', '') from answer
+	  union all select 5, 0, 0, ' '
+	  union all select 6, ord, 0, case when ord > 1 then ' ' else '' end from selected
+	  union all select 6, ord, 1, value from selected
+	)
+	select array_agg(value order by section, n, part) from pieces where value is not null)`
 }
 
 // askReadFrom is askRowFrom with the three joins askedOfPersonExpression reads beside the ask
@@ -297,17 +301,22 @@ func scanAskRow(row pgx.Row, extra ...any) (model.Ask, error) {
 	return ask, nil
 }
 
-// attachAskBacklinkCounts reads every listed ask's inbound graph-edge count in one query. The
-// count is nullable on model.Ask because mutation responses do not pay for it; list and detail
-// readers always set it, including zero. An ask's own clarification replies are inbound edges
-// too (`graph_edges`' `replies_to` arm), and the card renders that thread inline directly
-// below the count, so they are not what "referenced by" counts.
+// attachAskBacklinkCounts reads every listed ask's inbound graph-edge count in one statement
+// (refs.QueueAskBacklinkCounts). The count is nullable on model.Ask because mutation responses do
+// not pay for it; list and detail readers always set it, including zero. An ask's own
+// clarification replies are inbound edges too (`graph_edges`' `replies_to` arm), and the card
+// renders that thread inline directly below the count, so they are not what "referenced by"
+// counts.
 func attachAskBacklinkCounts(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
 	if len(asks) == 0 {
 		return nil
 	}
-	counts, err := refs.BacklinkCounts(ctx, q, who, "ask", distinctAskIDs(asks), refs.AskBacklinkExclusions)
-	if err != nil {
+	counts := map[string]int{}
+	batch := &pgx.Batch{}
+	if err := refs.QueueAskBacklinkCounts(ctx, batch, who, distinctAskIDs(asks), counts); err != nil {
+		return err
+	}
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return err
 	}
 	applyAskBacklinkCounts(asks, counts)
@@ -315,8 +324,8 @@ func attachAskBacklinkCounts(ctx context.Context, q queryer, who model.Actor, as
 }
 
 // applyAskBacklinkCounts stamps each ask with its count, zero included, from what the count
-// query answered: attachAskBacklinkCounts for one ask, and queueAskDetails for every list of
-// asks.
+// query answered: attachAskReadFields for one ask, attachAskBacklinkCounts for the Decisions
+// page's asks, and queueAskDetails for every other list of asks.
 func applyAskBacklinkCounts(asks []*model.Ask, counts map[string]int) {
 	for _, ask := range asks {
 		count := counts[ask.ID]
@@ -343,10 +352,7 @@ func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		return func() error { return applyOpenedEventIDs(asks, openedEventIDs) }
 	}
-	counts := map[string]int{}
-	partIDs := make([]refs.AskIDs, len(asks))
-	countsErr := refs.QueueBacklinkCounts(ctx, b, who, "ask", askIDs, refs.AskBacklinkExclusions, counts)
-	refs.QueueAskPartIDs(b, asks, partIDs)
+	applyCountsAndParts, countsErr := queueAskCountsAndParts(ctx, b, who, asks, askIDs)
 	return func() error {
 		if countsErr != nil {
 			return countsErr
@@ -354,10 +360,25 @@ func queueAskDetails(ctx context.Context, b *pgx.Batch, who model.Actor, asks []
 		if err := applyOpenedEventIDs(asks, openedEventIDs); err != nil {
 			return err
 		}
-		applyAskBacklinkCounts(asks, counts)
-		applyAskPartIDs(asks, partIDs)
+		applyCountsAndParts()
 		return nil
 	}
+}
+
+// queueAskCountsAndParts queues in b each ask's inbound graph-edge count and then the part ids of
+// its options and of its answer with its part revision, and returns the apply that stamps both
+// once the batch is closed, with the count's refusal: the read of one ask (attachAskReadFields)
+// and a list's batch (queueAskDetails) both queue them here. A refused count queues nothing of its
+// own, and the part ids are queued all the same.
+func queueAskCountsAndParts(ctx context.Context, b *pgx.Batch, who model.Actor, asks []*model.Ask, askIDs []string) (func(), error) {
+	counts := map[string]int{}
+	partIDs := make([]refs.AskIDs, len(asks))
+	err := refs.QueueAskBacklinkCounts(ctx, b, who, askIDs, counts)
+	refs.QueueAskPartIDs(b, asks, partIDs)
+	return func() {
+		applyAskBacklinkCounts(asks, counts)
+		applyAskPartIDs(asks, partIDs)
+	}, err
 }
 
 // queueAskReadDetails is queueAskDetails for a read of asks a person is shown - the Inbox's rows,
@@ -411,32 +432,12 @@ func sendAskDetails(ctx context.Context, q queryer, who model.Actor, asks []*mod
 	return apply()
 }
 
-// attachAskPartIDs reads, in one query over `ask_blocks`, the part id of every listed ask's
-// options and answer and the ask's current part revision (`refs.AskPartIDs`), so every read
-// that shows an ask's options shows the reference of each: `dispatch://<key>/ask/<id>#b-<part
-// id>`, pinned to the ask's `revision` with `@v<N>`. It is read beside attachAskBacklinkCounts,
-// which every list and detail read of an ask already pays for, and never by a write, whose
-// answer carries no id. A list of asks reads the same ids in its own batch instead
-// (queueAskDetails, over refs.QueueAskPartIDs).
-//
-// Which option or answer each stored part stands for, and what an ask the index has not reached
-// or an option no part stands for carries, is refs.AskPartIDs'.
-func attachAskPartIDs(ctx context.Context, q queryer, asks []*model.Ask) error {
-	if len(asks) == 0 {
-		return nil
-	}
-	partIDs, err := refs.AskPartIDs(ctx, q, asks)
-	if err != nil {
-		return err
-	}
-	applyAskPartIDs(asks, partIDs)
-	return nil
-}
-
-// applyAskPartIDs stamps each ask with the ids read for it, in the asks' own order: the part id
-// of each of its options and of its answer, and the revision its parts have reached. Both halves
-// of the read end here - attachAskPartIDs for one ask or a read of its own, queueAskDetails for
-// a list read in a batch.
+// applyAskPartIDs stamps each ask with the ids read for it over `ask_blocks`
+// (refs.QueueAskPartIDs), in the asks' own order: the part id of each of its options and of its
+// answer, and the revision its parts have reached, so every read that shows an ask's options
+// shows the reference of each: `dispatch://<key>/ask/<id>#b-<part id>`, pinned to the ask's
+// `revision` with `@v<N>`. A write reads none, since its answer carries no id. The read of one
+// ask (attachAskReadFields) and a list read's batch (queueAskDetails) both end here.
 func applyAskPartIDs(asks []*model.Ask, partIDs []refs.AskIDs) {
 	for index, ask := range asks {
 		ask.Revision = partIDs[index].Revision
@@ -449,21 +450,34 @@ func applyAskPartIDs(asks []*model.Ask, partIDs []refs.AskIDs) {
 	}
 }
 
-// attachAskReadFields is what the read of one ask (getAsk) attaches beyond its row: its inbound
-// graph-edge count (attachAskBacklinkCounts) and the part ids of its options and of its answer
-// with its part revision (attachAskPartIDs). A write attaches none. That read takes the ask's
-// rewrite from the statement that reads its edits (loadAskEditsAndRewrite). A list of asks reads
-// the same fields and the rewrite, with their identity events, in one batch instead
-// (queueAskReadDetails, loadAskReadDetails). A read at a cut reads none of them, as
-// queueAskReadDetails reads none.
+// attachAskReadFields is what the read of one ask (getAsk) attaches beyond its row, in one batch:
+// its inbound graph-edge count and the part ids of its options and of its answer with its part
+// revision. A write attaches none. That read takes the ask's rewrite from the statement that reads
+// its edits (loadAskEditsAndRewrite). A list of asks reads the same fields and the rewrite, with
+// their identity events, in one batch instead (queueAskReadDetails, loadAskReadDetails). A read at
+// a cut reads none of them, as queueAskReadDetails reads none.
+//
+// The count unions every arm that can point at an ask, so planning it costs several times running
+// it, and PostgreSQL plans a prepared statement afresh for each of a connection's first five runs.
+// refs holds the count's generic plan and its custom one to the same bound of buffers read, for
+// six asks cited at most three times each under statistics taken before the store held any block
+// (backlink_count_statement_test.go), so the batch takes the generic plan from the first run, for
+// the batch's own implicit transaction alone (queueLocalSetting).
 func attachAskReadFields(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
-	if _, atCut := asof.CutFrom(ctx); atCut {
+	if _, atCut := asof.CutFrom(ctx); atCut || len(asks) == 0 {
 		return nil
 	}
-	if err := attachAskBacklinkCounts(ctx, q, who, asks); err != nil {
+	batch := &pgx.Batch{}
+	queueLocalSetting(batch, "plan_cache_mode", "force_generic_plan")
+	apply, err := queueAskCountsAndParts(ctx, batch, who, asks, distinctAskIDs(asks))
+	if err != nil {
 		return err
 	}
-	return attachAskPartIDs(ctx, q, asks)
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
+		return err
+	}
+	apply()
+	return nil
 }
 
 func (s *server) loadAskAnchorArtifact(

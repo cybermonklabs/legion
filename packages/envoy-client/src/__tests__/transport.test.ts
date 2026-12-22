@@ -10,14 +10,15 @@ import {
   MINTED_DEDUPE_KEY_PATTERN,
 } from "@legion/contracts";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
-import { turn } from "@legion/test-fixtures/fake-clock";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import envelopeWithoutRole from "../../../contracts/fixtures/envelope-without-role.json";
 import noInterestsFixture from "../../../contracts/fixtures/envoy-session-no-interests.json";
 import { delivered } from "../../test/delivered";
 import { consumerDelivery } from "../../test/subscribe-answer";
 import { bearerCredential, type RequestCredential } from "../bearer";
-import { createConsumerDelivery, type RelayReply } from "../consumer-delivery";
+import { type ConsumerDeliveryOptions, createConsumerDelivery } from "../consumer-delivery";
 import { DedupeIdentitySchema, renderInbound } from "../delivery";
 import { createDeliveryLedger, type FailureNotice } from "../delivery-ledger";
 import { subscriptionRemovedTopics } from "../dispatch-subscribe";
@@ -26,7 +27,7 @@ import {
   inboundUnavailable,
   inboundUnavailableNoticeText,
 } from "../inbound-outage";
-import { machineID } from "../machine";
+import { machineID, machineLabel } from "../machine";
 import { RelayHeader } from "../relay-frame";
 import { registerWithRelay } from "../relay-registration";
 import type { TmuxPlace } from "../tmux-place";
@@ -148,9 +149,40 @@ describe("EnvoyClient", () => {
       delivery: DELIVERY_REQUEST,
       client_instance_id: "0f8c2b1a4d6e7f90",
       host: machineID(),
+      machine_label: machineLabel(),
       plugin: "@sjawhar/pi-envoy",
       plugin_version: "11.0.0",
     });
+  });
+
+  test("posts both wire subjects for a configured short team wildcard", async () => {
+    const recorded = recordFetch([
+      jsonResponse({
+        session_id: "ses_sender",
+        machine_id: "host-a",
+        dir: "/work",
+        topics: ["notifications.team.bridge", "notifications.team.bridge.>"],
+        delivery: CONSUMER,
+      }),
+    ]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+
+    await client.subscribe({
+      sessionID: "ses_sender",
+      directory: "/work",
+      topics: ["team.bridge.>"],
+      port: 0,
+      title: "Envoy QA",
+      driving: true,
+      delivery: DELIVERY_REQUEST,
+      plugin: PLUGIN,
+    });
+
+    expect(recorded.requests).toHaveLength(1);
+    expect(await recorded.requests[0]?.json()).toHaveProperty("topics", [
+      "notifications.team.bridge",
+      "notifications.team.bridge.>",
+    ]);
   });
 
   test("a subscription without a client instance id carries no client_instance_id", async () => {
@@ -188,9 +220,51 @@ describe("EnvoyClient", () => {
       driving: true,
       delivery: DELIVERY_REQUEST,
       host: machineID(),
+      machine_label: machineLabel(),
       plugin: "@sjawhar/pi-envoy",
       plugin_version: "11.0.0",
     });
+  });
+
+  test("a subscription carries the launch's machine label beside its host, and no key without one", async () => {
+    const interest = {
+      session_id: "ses_sender",
+      machine_id: "host-a",
+      dir: "/work",
+      topics: ["notifications.agent.ses_sender"],
+      delivery: CONSUMER,
+    };
+    const recorded = recordFetch([jsonResponse(interest), jsonResponse(interest)]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+    const register = () =>
+      client.subscribe({
+        sessionID: "ses_sender",
+        directory: "/work",
+        topics: ["notifications.agent.ses_sender"],
+        port: 0,
+        title: "Envoy QA",
+        driving: true,
+        delivery: DELIVERY_REQUEST,
+        plugin: PLUGIN,
+      });
+    const saved = process.env.ENVOY_MACHINE_LABEL;
+    try {
+      process.env.ENVOY_MACHINE_LABEL = "example-devpods";
+      await register();
+      delete process.env.ENVOY_MACHINE_LABEL;
+      await register();
+    } finally {
+      if (saved === undefined) delete process.env.ENVOY_MACHINE_LABEL;
+      else process.env.ENVOY_MACHINE_LABEL = saved;
+    }
+
+    expect(recorded.requests).toHaveLength(2);
+    const [labelled, unlabelled] = (await Promise.all(
+      recorded.requests.map((request) => request.json())
+    )) as Record<string, unknown>[];
+    expect(labelled?.machine_label).toBe("example-devpods");
+    expect(labelled?.host).toBe(machineID());
+    expect(Object.hasOwn(unlabelled ?? {}, "machine_label")).toBe(false);
   });
 
   test("a subscription carries the session's tmux place, and no key when it has none", async () => {
@@ -380,6 +454,42 @@ describe("EnvoyClient", () => {
     });
     await client.unsubscribe({ sessionID: "ses_sender", topics: [wildcard] });
 
+    expect(await recorded.requests[0]?.json()).toMatchObject({ topics: [base, wildcard] });
+    expect(await recorded.requests[1]?.json()).toEqual({
+      session_id: "ses_sender",
+      topics: [base, wildcard],
+    });
+  });
+
+  test("sends a short GitHub topic in its registered form for subscribe and unsubscribe", async () => {
+    const short = "github.acme.widgets.pr.7.>";
+    const wildcard = "notifications.github.acme.widgets.pr.7.>";
+    const base = "notifications.github.acme.widgets.pr.7";
+    const recorded = recordFetch([
+      jsonResponse({
+        session_id: "ses_sender",
+        machine_id: "host-a",
+        dir: "/work",
+        topics: [base, wildcard],
+        delivery: CONSUMER,
+      }),
+      new Response("ok"),
+    ]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+
+    const interest = await client.subscribe({
+      sessionID: "ses_sender",
+      directory: "/work",
+      topics: [short],
+      port: 0,
+      title: "",
+      driving: true,
+      delivery: DELIVERY_REQUEST,
+      plugin: PLUGIN,
+    });
+    await client.unsubscribe({ sessionID: "ses_sender", topics: [short] });
+
+    expect(interest.topics).toEqual([base, wildcard]);
     expect(await recorded.requests[0]?.json()).toMatchObject({ topics: [base, wildcard] });
     expect(await recorded.requests[1]?.json()).toEqual({
       session_id: "ses_sender",
@@ -1384,9 +1494,12 @@ describe("EnvoyClient", () => {
     }
   );
 
+  // The budget is read on `performance.now()` and waited out on `setTimeout`, both of which Bun's
+  // fake clock holds, and the stand-in refuses in promise jobs alone: so the row moves the clock to
+  // a millisecond before the budget ends and reads the claim still trying, then onto its end.
   test("unanswered claims stop at the thirty-second retry budget", async () => {
+    jest.useFakeTimers();
     let calls = 0;
-    const started = performance.now();
     const client = createEnvoyClient({
       baseUrl: "http://listener",
       fetch: async () => {
@@ -1394,18 +1507,33 @@ describe("EnvoyClient", () => {
         throw new Error("connection reset");
       },
     });
-    await expect(
-      client.setRole({
+    let outcome: unknown = "still trying";
+    void client
+      .setRole({
         sessionID: "ses_worker",
         role: "controller",
         retryUnansweredConditionally: true,
       })
-    ).rejects.toThrow();
+      .then(
+        () => {
+          outcome = "claimed";
+        },
+        (error: unknown) => {
+          outcome = error;
+        }
+      );
+    // Each retry is asked in the turn after its wait ends, so the clock moves a millisecond a turn.
+    for (let elapsed = 0; elapsed < 29_999; elapsed += 1) {
+      await turn();
+      jest.advanceTimersByTime(1);
+    }
+    await turn();
+    expect(outcome).toBe("still trying");
+    jest.advanceTimersByTime(1);
+    await turn();
+    expect(outcome).toBeInstanceOf(Error);
     expect(calls).toBeGreaterThan(4);
-    const elapsed = performance.now() - started;
-    expect(elapsed).toBeGreaterThanOrEqual(30_000);
-    expect(elapsed).toBeLessThan(40_000);
-  }, 45_000);
+  });
 
   test("a soft claim keeps its predecessor rule first and conditions a lost-answer retry", async () => {
     for (const takeover of [false, true]) {
@@ -1479,6 +1607,10 @@ describe("EnvoyClient", () => {
   });
 
   test("a lost claim survives a listener refusing connections for three seconds", async () => {
+    // The refusals end on `Date.now()` and the retries wait on `setTimeout`, both held by Bun's fake
+    // clock, which moves a millisecond a turn, since each retry is asked in the turn after its wait.
+    useRowGuard(10_000);
+    jest.useFakeTimers();
     const paths: string[] = [];
     const started = Date.now();
     const client = createEnvoyClient({
@@ -1497,12 +1629,25 @@ describe("EnvoyClient", () => {
         });
       },
     });
-    const result = await client.setRole({
-      sessionID: "ses_worker",
-      role: "controller",
-      retryUnansweredConditionally: true,
+    let outcome: unknown;
+    void client
+      .setRole({
+        sessionID: "ses_worker",
+        role: "controller",
+        retryUnansweredConditionally: true,
+      })
+      .then(
+        (result) => {
+          outcome = result;
+        },
+        (error: unknown) => {
+          outcome = error;
+        }
+      );
+    await turnsUntil("the claim to settle", () => outcome !== undefined, {
+      each: () => jest.advanceTimersByTime(1),
     });
-    expect(result.claimed).toBe(true);
+    expect(outcome).toMatchObject({ claimed: true });
     expect(Date.now() - started).toBeGreaterThanOrEqual(3_000);
     expect(paths[0]).toBe("/v1/roles/set");
     expect(paths.slice(1).every((path) => path === "/v1/roles/set-if-holder")).toBe(true);
@@ -2655,25 +2800,36 @@ describe("EnvoyClient", () => {
 
   // A refused connection, or a name that does not resolve, reached no listener, so nothing was
   // stored: the send is refused, in the transport's own words, never "may or may not have
-  // arrived" with a resend to make.
-  test("a send to a listener that refuses its connection on every attempt is refused, not unconfirmed", async () => {
-    let calls = 0;
-    const client = createEnvoyClient({
-      baseUrl: "http://listener",
-      fetch: (async () => {
-        calls += 1;
-        throw Object.assign(new TypeError("Unable to connect"), { code: "ECONNREFUSED" });
-      }) as unknown as typeof fetch,
-    });
-    const error = await client
-      .send({ sourceSessionID: "ses_source", targetSessionID: "ses_target", message: "hello" })
-      .catch((caught: unknown) => caught);
-    expect(calls).toBe(2);
-    expect(error).not.toBeInstanceOf(EnvoySendUnconfirmedError);
-    expect((error as Error).message).toBe(
-      "POST http://listener/v1/messages/send got no answer: ECONNREFUSED"
-    );
-  });
+  // arrived" with a resend to make. Bun 1.4 rejects the fetch with a TypeError (`ECONNREFUSED`),
+  // and Bun 1.3 with a plain Error: `ConnectionRefused` for a refused port, and for a name that
+  // does not resolve `ConnectionRefused` and `FailedToOpenSocket` on alternate lookups (measured on
+  // Bun 1.4.4 and 1.3.14).
+  test.each([
+    ["Bun 1.4", TypeError, ["ECONNREFUSED", "ECONNREFUSED"]],
+    ["Bun 1.3", Error, ["ConnectionRefused", "ConnectionRefused"]],
+    ["Bun 1.3, a name that does not resolve", Error, ["ConnectionRefused", "FailedToOpenSocket"]],
+  ] as const)(
+    "a send to a listener that refuses its connection on every attempt (%s) is refused, not unconfirmed",
+    async (_, Thrown, codes) => {
+      let calls = 0;
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: (async () => {
+          const code = codes[calls % codes.length];
+          calls += 1;
+          throw Object.assign(new Thrown("Unable to connect"), { code });
+        }) as unknown as typeof fetch,
+      });
+      const error = await client
+        .send({ sourceSessionID: "ses_source", targetSessionID: "ses_target", message: "hello" })
+        .catch((caught: unknown) => caught);
+      expect(calls).toBe(2);
+      expect(error).not.toBeInstanceOf(EnvoySendUnconfirmedError);
+      expect((error as Error).message).toBe(
+        `POST http://listener/v1/messages/send got no answer: ${codes[1]}`
+      );
+    }
+  );
 
   test("a send whose 2xx answer does not parse is not confirmed delivered", async () => {
     const recorded = recordFetch([new Response("{", { status: 200 })]);
@@ -3352,6 +3508,98 @@ describe("EnvoyClient", () => {
     }
   );
 
+  test("spreads the retries of 1,000 sessions that fail one call together over the retry window", async () => {
+    jest.useFakeTimers();
+    let seed = 0x8474;
+    const retryDraw = () => {
+      seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+      return seed / 0x1_0000_0000;
+    };
+    const sessions = Array.from({ length: 1_000 }, (_, index) => {
+      const attempts: number[] = [];
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        retryDraw,
+        fetch: async () => {
+          attempts.push(Date.now());
+          return new Response(attempts.length === 1 ? "down" : "ok", {
+            status: attempts.length === 1 ? 503 : 200,
+          });
+        },
+      });
+      return {
+        attempts,
+        call: client.unsubscribe({ sessionID: `ses_${index}`, topics: [] }),
+      };
+    });
+    await turn();
+    expect(new Set(sessions.map(({ attempts }) => attempts[0])).size).toBe(1);
+    expect(sessions.every(({ attempts }) => attempts.length === 1)).toBe(true);
+
+    // Promise continuations run between milliseconds, so each retry records its own start,
+    // not the end of one advance over the whole window.
+    for (let elapsed = 0; elapsed < LISTENER_CALL_RETRY_DELAY_MS; elapsed += 1) {
+      jest.advanceTimersByTime(1);
+      await turn();
+    }
+    const milliseconds = new Map<number, number>();
+    for (const { attempts } of sessions) {
+      expect(attempts).toHaveLength(2);
+      const [first, second] = attempts;
+      if (first === undefined || second === undefined) throw new Error("both attempts must start");
+      const delay = second - first;
+      expect(delay).toBeGreaterThanOrEqual(125);
+      expect(delay).toBeLessThanOrEqual(LISTENER_CALL_RETRY_DELAY_MS);
+      milliseconds.set(delay, (milliseconds.get(delay) ?? 0) + 1);
+    }
+    expect(milliseconds.size).toBeGreaterThanOrEqual(100);
+    expect(Math.max(...milliseconds.values())).toBeLessThanOrEqual(20);
+    await Promise.all(sessions.map(({ call }) => call));
+  });
+
+  test("draws each retry's wait across its window", async () => {
+    jest.useFakeTimers();
+    const draws = [0, 0.5, 1, ...Array.from({ length: 101 }, (_, index) => index / 100)];
+    let draw = 0;
+    const retryDraw = jest.fn(() => draw);
+    const attempts: number[] = [];
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      retryDraw,
+      fetch: async () => {
+        attempts.push(Date.now());
+        return new Response(attempts.length === 1 ? "down" : "ok", {
+          status: attempts.length === 1 ? 503 : 200,
+        });
+      },
+    });
+
+    for (const [index, value] of draws.entries()) {
+      draw = value;
+      attempts.length = 0;
+      const call = client.unsubscribe({ sessionID: "ses_sender", topics: [] });
+      await turn();
+      expect(attempts).toHaveLength(1);
+      for (
+        let elapsed = 0;
+        elapsed < LISTENER_CALL_RETRY_DELAY_MS && attempts.length === 1;
+        elapsed += 1
+      ) {
+        jest.advanceTimersByTime(1);
+        await turn();
+      }
+      const [first, second] = attempts;
+      const wait = first === undefined || second === undefined ? undefined : second - first;
+      const expected = [125, 188, 250][index];
+      if (expected !== undefined) expect({ draw, wait }).toEqual({ draw, wait: expected });
+      expect(attempts).toHaveLength(2);
+      expect(wait).toBeGreaterThanOrEqual(125);
+      expect(wait).toBeLessThanOrEqual(LISTENER_CALL_RETRY_DELAY_MS);
+      await call;
+    }
+    expect(retryDraw).toHaveBeenCalledTimes(draws.length);
+  });
+
   // The deadline is AbortSignal.timeout's, which Bun's fake timers hold as they hold every timer
   // (measured on Bun 1.4.4), so the row moves the fake clock and reads that each attempt gave up
   // at the 50 ms its configuration names. Nothing answers the request, so a client left on its own
@@ -3362,6 +3610,7 @@ describe("EnvoyClient", () => {
     const client = createEnvoyClient({
       baseUrl: "http://listener",
       timeoutMs: 50,
+      retryDraw: () => 1,
       fetch: async (_input, init) => {
         const signal = init?.signal;
         if (signal === undefined || signal === null) throw new Error("no deadline was set");
@@ -3608,17 +3857,20 @@ describe("an envelope that carries the role field", () => {
     expect(EnvelopeSchema.parse(withRole)).toEqual(withRole);
   });
 
-  // Commit 9d258a95ea added `role` to `EnvelopeSchema` and changed nothing else in it, so the
-  // schema without that key is the one every build released before it parses with, and the one a
-  // send's and a publish's answer extend there (`EnvelopeResponseSchema`, `PublishResponseSchema`).
-  // `z.object` strips a key it does not name, and `.extend` keeps that.
-  test("released builds (EnvelopeSchema before the field): the field is dropped, and every other field reads as before", () => {
-    const released = EnvelopeSchema.omit({ role: true });
+  // Commit 9d258a95ea added `role` to `EnvelopeSchema`, and `source_dedupe_key` came after it, so
+  // the schema without those two keys is the one every build released before `role` parses with,
+  // and the one a send's and a publish's answer extend there (`EnvelopeResponseSchema`,
+  // `PublishResponseSchema`). `z.object` strips a key it does not name, and `.extend` keeps that.
+  test("released builds (EnvelopeSchema before role): role and source_dedupe_key are dropped, and every other field reads as before", () => {
+    const released = EnvelopeSchema.omit({ role: true, source_dedupe_key: true });
     const read = released.parse(withRole);
+    const { source_dedupe_key, ...withoutEither } = withoutRole;
 
+    expect(source_dedupe_key).toBeDefined();
     expect("role" in read).toBe(false);
+    expect("source_dedupe_key" in read).toBe(false);
     expect(read).toEqual(released.parse(withoutRole));
-    expect(read).toEqual(withoutRole);
+    expect(read).toEqual(withoutEither);
   });
 
   /** What a send's answer adds to the envelope it echoes (`sendResponse`, `cmd/listener/api.go`). */
@@ -3735,7 +3987,7 @@ describe("an envelope that carries the role field", () => {
   test("the relay's repeat check (consumer-delivery.ts parseIdentity, DedupeIdentitySchema): a frame with the field is looked up under the identity it has without it", () => {
     const lookedUp = (envelope: object) => {
       const asked: unknown[] = [];
-      const replies: RelayReply[] = [];
+      const replies: Array<Parameters<ConsumerDeliveryOptions["publish"]>[1]> = [];
       const delivery = createConsumerDelivery({
         sessionID: SESSION,
         host: {

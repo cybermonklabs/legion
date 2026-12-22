@@ -21,10 +21,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -60,8 +62,8 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	o := fakeRuntime(rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.controllerFirstWake = time.Hour
-	// The test reads the daemon's timer for the owed admission pass (the wait before failed's tree
-	// is written says why).
+	// The wait before failed's tree is written reads what admission owes and has paid of the owed
+	// pass from the workflow runtime's owed-pass timer.
 	var passes *owedPassTimer
 	o.owedPasses = func(timer *owedPassTimer) { passes = timer }
 	d := startDaemon(t, cfg, o)
@@ -96,7 +98,7 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	if err != nil {
 		t.Fatalf("open the daemon's database: %v", err)
 	}
-	pool := store.NewPool(raw)
+	pool := testpg.ForProject(raw).(*store.Pool)
 	t.Cleanup(pool.Close)
 	// Each issue's tree is admitted: its record, the slot its work holds and its open lifecycle are
 	// written in one transaction, as promotion writes them. The lifecycle is what says the tree
@@ -107,11 +109,11 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	// across the shared database, so each tree takes the next free one.
 	runningTree := func(issue string, authority treelifecycle.Authority) {
 		t.Helper()
-		if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 			records := record.NewStore()
-			if err := records.PutIssue(context.Background(), tx, record.Issue{
+			if _, err := seedIssueAt(ctx, tx, records, record.Issue{
 				Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: issue, Project: cfg.Project, Title: "held", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U",
-			}); err != nil {
+			}, phase.Planning); err != nil {
 				return err
 			}
 			taken, err := records.Slots(context.Background(), tx)
@@ -125,7 +127,10 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 			if err := records.PutSlot(context.Background(), tx, record.Slot{Issue: issue, Index: index, AdmittedAt: time.Now()}); err != nil {
 				return err
 			}
-			_, err = records.OpenTreeLifecycle(context.Background(), tx, token, issue, authority)
+			if err := testpg.TakeExclusive(ctx, tx); err != nil {
+				return err
+			}
+			_, err = records.OpenTreeLifecycle(ctx, tx, token, issue, authority)
 			return err
 		}); err != nil {
 			t.Fatalf("record the running tree %s: %v", issue, err)
@@ -168,7 +173,7 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	}
 	limit := supervise.Limits{LaunchFailures: cfg.LaunchFailureLimit,
 		PromptFailures: cfg.PromptFailureLimit, PromptRetires: cfg.PromptRetireLimit}
-	want := record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Failure: &record.NoticeFailure{
+	want := record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Summary: "task default, step 1", Failure: &record.NoticeFailure{
 		Cause:          string(supervise.CauseLaunchRefused),
 		Detail:         "launch failures ran out: pane launch failed",
 		LaunchFailures: record.FailureBudget{Count: limit.LaunchFailures, Limit: limit.LaunchFailures},
@@ -192,21 +197,14 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	// pass would take failed out of the workflow as a slot holder it does not run and queue the
 	// release of its claim; one that came before the architect's failure would also park the root,
 	// whose failure then writes no controller copy (workflow's claimFailed). The steps below run no
-	// pass and no controller tick runs (above), which leaves two passes the hold above can still
-	// start. The first is the pass it owes: a fact that writes a record admission reads and runs no
-	// pass of its own owes one (admit's Admission.Apply), which the daemon's timer runs one rest
-	// after the last pass ended (wakeForOwedPasses), and under load that rest can outlast every wait
-	// above. So the test first waits until the timer has heard every owed pass paid. The second is
-	// the rank reader: its answer to a read that a pass asked for, the owed pass's among them, is a
-	// pass of its own (admit's passFact), which owes none. So the test then waits until no read is
-	// out, which the state shows as a rank with no unread reason.
-	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
-		passes.mu.Lock()
-		defer passes.mu.Unlock()
-		return passes.owed <= passes.paid
-	}) {
-		t.Fatalf("the daemon still owes an admission pass before the tree of %s is written", failed)
-	}
+	// pass and no controller tick runs (above), which leaves two sources of one. The rank reader's
+	// answer to a read that a pass asked for is a pass of its own (admit's passFact). The timed
+	// owed pass (intake.OwedPass, which the daemon's wakeForOwedPasses applies) runs the pass that a
+	// fact of the steps above owed and ran none of (admit's pass rule, Apply), up to one rest after
+	// that fact. So the test first waits until no read is out, which the state shows as a rank with
+	// no unread reason, and admission owes no pass, which the daemon's owed-pass timer shows as an
+	// owed count not above the count paid.
+	//
 	// A pass asks for a read only where it finds the line's rank not current (admit's needRank,
 	// from promoteHolds), and needRank writes the unread reason into the stored rank state in the
 	// pass's own transaction before the ask is published on its commit (askRank). Only the
@@ -217,8 +215,26 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	// admissionRank). No unread therefore says that every read asked has been answered and its
 	// fact applied, and that a pass over the records as they stand asks for none. The board's
 	// decision has no hidden inputs (testrank.Decision), so no expiry, itself a pass, follows it.
-	settled(t, d, "answer every delivery rank read it asked for", func(s api.State) bool {
-		return s.Admission.Rank != nil && s.Admission.Rank.Unread == nil
+	//
+	// An owed pass can ask for a read, and a read's pass pays the owed count it reads, so the wait
+	// reads the timer, then the state, then the timer again, and holds only where the count paid is
+	// the same at both timer reads and nothing is owed at the second. The owed count only grows, so
+	// nothing was owed at the first timer read either. A pass that paid an owe between the timer
+	// reads would have raised the count paid, and only a pass asks for a read, so the first read's
+	// pass after the state read answers a read that was out at it, which the state shows. settled
+	// reads the state before it calls its predicate, so the timer read that ends one poll is the
+	// first timer read of the next.
+	owedAndPaid := func() (owed, paid uint64) {
+		passes.mu.Lock()
+		defer passes.mu.Unlock()
+		return passes.owed, passes.paid
+	}
+	_, paidBefore := owedAndPaid()
+	settled(t, d, "answer every delivery rank read it asked for and pay every admission pass it owes", func(s api.State) bool {
+		owed, paid := owedAndPaid()
+		quiet := paid == paidBefore && owed <= paid && s.Admission.Rank != nil && s.Admission.Rank.Unread == nil
+		paidBefore = paid
+		return quiet
 	})
 	runningTree(failed, treelifecycle.AuthorityOperator)
 	died := "worker-died on " + failed

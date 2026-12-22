@@ -22,23 +22,28 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // goingMutatingRoutesWithNoTool is every write of the served table no action of the catalogue
 // performs. Nearly all of them are the catalogue's gap and this tree's follow-up work: an
-// operation the bar cannot yet propose. The writes of the tools goingToolsLeftOut names are not,
-// nor are the document header's review route and the command bar's own report of an opened hit,
-// and their rows say why.
+// operation the bar cannot yet propose. The writes of the tools goingToolsLeftOut names,
+// dispatch_api aside, are not, nor are the document header's review route and the command bar's
+// own report of an opened hit, and their rows say why.
 // TestTheMutatingRoutesNoToolSpecNames holds the list to the table, so a write added later is
 // named here or in goingToolRoutes and never silently missing.
 var goingMutatingRoutesWithNoTool = []string{
-	"DELETE /api/v1/artifacts/{id}",
 	"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}",
 	"DELETE /api/v1/delivery/session-groups/{id}",
 	"DELETE /api/v1/issues/{key}/subscribers/{session_id}",
 	"DELETE /api/v1/me/agent-tokens/{id}",
 	"DELETE /api/v1/me/asks/{id}/snooze",
+	// Settings' Disconnect GitHub, which ends the signed-in person's own GitHub account link and
+	// revokes the access token it holds. goingToolRoutes gives it no row on purpose: only that
+	// person ends their own link, and the loop that proposes operations on Dispatch's graph must
+	// never propose that. Keep it here; never give it a row.
+	"DELETE /api/v1/me/github-account",
 	"DELETE /api/v1/priorities/{id}",
 	// The architecture sources setting's two writes, which dispatch_architecture_source performs.
 	// goingToolRoutes gives neither a row on purpose: each names which repositories' architecture
@@ -56,6 +61,8 @@ var goingMutatingRoutesWithNoTool = []string{
 	// holds, and the loop that proposes operations on Dispatch's graph must never propose that.
 	// Keep both here; never give either a row.
 	"DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}",
+	// dispatch_artifact_rename's rename. goingToolRoutes gives it no row on purpose, for the reason
+	// goingToolsLeftOut gives. Keep it here; never give it a row.
 	"PATCH /api/v1/artifacts/{id}",
 	"PATCH /api/v1/delivery/session-groups/{id}",
 	"PATCH /api/v1/me/agent-tokens/{id}",
@@ -79,9 +86,12 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/asks/{id}/decline",
 	"POST /api/v1/asks/{id}/rewrites",
 	"POST /api/v1/broadcasts",
+	// dispatch_accept_suggestion's accept, kept here for the reason the rename above is.
 	"POST /api/v1/comments/{id}/accept",
 	"POST /api/v1/comments/{id}/deliveries",
+	// dispatch_reject_suggestion's reject, kept here for the reason the rename above is.
 	"POST /api/v1/comments/{id}/reject",
+	// dispatch_reopen_comment's reopen, kept here for the reason the rename above is.
 	"POST /api/v1/comments/{id}/reopen",
 	"POST /api/v1/comments/{id}/reply",
 	"POST /api/v1/credential-grants/{id}/revoke",
@@ -90,6 +100,9 @@ var goingMutatingRoutesWithNoTool = []string{
 	"POST /api/v1/credential-requests/{id}/deny",
 	"POST /api/v1/credential-requests/{id}/dismiss",
 	"POST /api/v1/definitions",
+	// A read sent as a POST: it answers the delivery rank of issues of several projects and
+	// writes nothing, so no tool of the catalogue performs it.
+	"POST /api/v1/delivery-rank",
 	"POST /api/v1/delivery/session-groups",
 	"POST /api/v1/going/requests",
 	// The pre-mortem conversion dispatch_premortem_convert performs: it retires a document once,
@@ -139,7 +152,13 @@ var goingMutatingRoutesWithNoTool = []string{
 	// opens a hit, so no tool of the catalogue performs it.
 	"POST /api/v1/search-records/{id}/opened-hits",
 	"POST /api/v1/signins/{id}/revoke",
+	// A person's agree mark, kept here for the reason the answer above is: a mark is the person's
+	// own word that an answer given for them was right, which no proposed operation may give.
+	"PUT /api/v1/asks/{id}/agreement",
 	"PUT /api/v1/asks/{id}/asked-of",
+	// The Legion daemon's attestation record, which its session alone writes, as it alone writes the
+	// step records below: no agent's command makes it.
+	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
 	"PUT /api/v1/issues/{key}/design-gates",
 	"PUT /api/v1/issues/{key}/plans/{id}",
 	"PUT /api/v1/issues/{key}/role-holders",
@@ -183,9 +202,9 @@ func withThrowawayToolRoutes(t *testing.T, tool string, rows ...goingToolRoute) 
 // TestTheCatalogueIsTheDispatchToolsThatWrite: the catalogue is the mutating tool specs and
 // nothing else — each entry carries that spec's own description and its own argument schema,
 // unchanged — and every row an entry names is a write of the table the server mounts.
+//
+//nolint:paralleltest // it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every server of the package reads at Register.
 func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
-	// Not parallel: it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every
-	// server of the package reads at Register.
 	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
 	catalogue, err := buildGoingCatalogue(routes, apiV1)
 	if err != nil {
@@ -197,8 +216,8 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 		t.Fatalf("the catalogue holds %d actions, want the %d tool specs that write", len(actions), len(goingToolRoutes))
 	}
 
-	specs := make(map[string]contracts.DispatchTool, len(contracts.DispatchTools))
-	for _, spec := range contracts.DispatchTools {
+	specs := make(map[string]toolspec.DispatchTool, len(toolspec.DispatchTools))
+	for _, spec := range toolspec.DispatchTools {
 		specs[spec.Name] = spec
 	}
 	mutating := mutatingRoutes(routes, apiV1)
@@ -281,7 +300,7 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 func TestTheCatalogueLeavesOutEachToolItsListNames(t *testing.T) {
 	t.Parallel()
 	specs := map[string]bool{}
-	for _, spec := range contracts.DispatchTools {
+	for _, spec := range toolspec.DispatchTools {
 		specs[spec.Name] = true
 	}
 	description := goingCatalogueDescription()
@@ -452,7 +471,7 @@ func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testin
 	// Each option of the status change is the argument that picks its route: the PATCH takes no
 	// option and would drop it. A status change with no option still takes the PATCH.
 	t.Run("an option of the status change picks its route, and a call with none the PATCH", func(t *testing.T) {
-		for _, option := range []string{optionIncludeChildren, optionUnlinkChildren, optionIncludeParent} {
+		for _, option := range []string{optionIncludeChildren, optionUnlinkChildren} {
 			doer := &countingDoer{}
 			caller := GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
 			arguments := map[string]any{"issue": "INFRA-1042", "status": "in_progress", option: true}
@@ -618,9 +637,9 @@ func TestAGoingCallerNamesItsRunOnEveryWriteItMakes(t *testing.T) {
 // verbs write, and a name in neither edge family — the global relation names
 // (model.GraphEdgeKinds) and the `block[]` attributes of the typed blocks (pmdoc.LinkKinds) — is
 // refused, so no entry can promise an edge the graph has no kind for.
+//
+//nolint:paralleltest // it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every server of the package reads at Register.
 func TestAGoingRelationOutsideBothEdgeFamiliesFails(t *testing.T) {
-	// Not parallel: it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every
-	// server of the package reads at Register.
 	families := edgeFamilies()
 	for _, relation := range append(slices.Clone(model.GraphEdgeKinds), pmdoc.LinkKinds()...) {
 		if !slices.Contains(families, relation) {
@@ -665,7 +684,7 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 				continue
 			}
 			want := ""
-			for _, tool := range contracts.DispatchTools {
+			for _, tool := range toolspec.DispatchTools {
 				if tool.Name == action.Action {
 					want = tool.Description
 				}
@@ -724,11 +743,13 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 // answer its /api/v1 rows under /api/v2 (each v1 row's Successor), no more and no fewer; a /api/v1
 // row that names no Successor has
 // no /api/v2 route to answer it and must be on the awaiting list (testdata/v1-awaiting-v2-routes.txt);
+// a row one /api/v2 row file serves at both versions, as the restore of a document is, is a /api/v1
+// row whose successor is its own /api/v2 mount;
 // the /api/v2 catalogue builds on the served table, and a /api/v2 row naming a route of /api/v1, or
 // fixing a body member the tool takes as an argument, fails the build.
+//
+//nolint:paralleltest // its subtests add a tool's rows to goingToolRoutesV2, the table every server of the package reads at Register.
 func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
-	// Not parallel: its subtests add a tool's rows to goingToolRoutesV2, the table every server of
-	// the package reads at Register.
 	served := &server{}
 	routes := served.routes()
 	declared := map[string]bool{}
@@ -738,6 +759,13 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 		declared[name] = true
 		if row.Successor.Method != "" {
 			successors[name] = row.Successor.Method + " /api/v2" + row.Successor.Pattern
+		}
+	}
+	for _, row := range served.routeRows() {
+		if row.Versions == bothVersions {
+			name := row.Method + " /api/v1" + row.Pattern
+			declared[name] = true
+			successors[name] = row.Method + " /api/v2" + row.Pattern
 		}
 	}
 	awaiting := readAwaitingV2Routes(t)

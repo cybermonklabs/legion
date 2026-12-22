@@ -6,7 +6,8 @@
 // `routeAnswer` is the answer a test's fake Dispatch serves for a keyed write: its route's least
 // answer with the members the test names, held to the route's schema, so a stub answers what
 // Dispatch can answer and fails the test that serves it on the commit that changes the route's
-// answer. The other packages' tests take it as `@legion/envoy-client/test/route-answers`.
+// answer. `src/__tests__/route-answers.test.ts` tests both. The other packages' tests take it as
+// `@legion/envoy-client/test/route-answers`.
 import { readFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020";
 

@@ -13,6 +13,7 @@ import (
 // The control (the pull request records the run): RecordedHolds without the `.` and `..` check
 // holds the base names `..` and `.`.
 func TestASessionFileEndingInDotNamesNoFileName(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		file string
 		want []Hold

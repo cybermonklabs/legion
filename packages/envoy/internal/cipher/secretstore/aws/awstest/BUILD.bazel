@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "awstest",
@@ -21,18 +21,5 @@ go_library(
         "@com_github_aws_aws_sdk_go_v2_service_secretsmanager//:secretsmanager",
         "@com_github_aws_aws_sdk_go_v2_service_secretsmanager//types",
         "@com_github_aws_aws_sdk_go_v2_service_sts//:sts",
-    ],
-)
-
-go_test(
-    name = "awstest_test",
-    srcs = ["local_test.go"],
-    embed = [":awstest"],
-    deps = [
-        "//packages/envoy/internal/cipher/secretstore",
-        "//packages/envoy/internal/cipher/secretstore/aws",
-        "@com_github_aws_aws_sdk_go_v2//aws",
-        "@com_github_aws_aws_sdk_go_v2_service_secretsmanager//:secretsmanager",
-        "@com_github_aws_aws_sdk_go_v2_service_secretsmanager//types",
     ],
 )

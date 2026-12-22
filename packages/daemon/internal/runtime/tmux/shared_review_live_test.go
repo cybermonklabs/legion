@@ -24,10 +24,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/hosttool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
@@ -40,6 +43,7 @@ import (
 const sharedReviewEvidenceEnv = "LEGION_E2E_REVIEW_EVIDENCE"
 
 func TestSharedReviewerInTmuxLive(t *testing.T) {
+	t.Parallel()
 	evidence := os.Getenv(sharedReviewEvidenceEnv)
 	source := os.Getenv("LEGION_E2E_REVIEW_SOURCE")
 	if evidence == "" || len(source) != 40 {
@@ -121,6 +125,7 @@ type sharedReviewProof struct {
 	t                       *testing.T
 	r                       *rig
 	fixture, evidence       string
+	python                  string
 	source, git, base, head string
 	ws                      workspace.Workspace
 	f                       fixturegit.Runner
@@ -137,8 +142,22 @@ func newSharedReviewProof(t *testing.T, fixture, evidence, source, control strin
 			opts.Launchers[runtime.BackendOmp] = NewOmpLauncher([]string{"/bin/sh", "-c", `cd "$1" && shift && exec "$@"`, "neutral-reviewer", neutral}, ordinary.invocation)
 		})
 	}
+	// proof.sh starts python3 by name under the rig's HOME.
+	pythonLinkDir, python := hosttool.LinkDir(t, "python3")
+	paneDirs := []string{pythonLinkDir, rigPathMarker}
+	// The reviewer-git-filter control puts the old reviewer's git filter there too, right behind
+	// the launcher directory, so the pane's git wrapper runs the filter as the first git it finds
+	// after itself.
+	filter := ""
+	if control == "reviewer-git-filter" {
+		filter = filepath.Join(evidence, "fixture-reviewer-filter")
+		paneDirs = slices.Insert(paneDirs, 0, filter)
+	}
+	adjust = append(adjust, func(opts *Options) {
+		opts.PaneEnv = map[string]string{"PATH": rigPaneEnvPath(opts.StateDir, paneDirs...)}
+	})
 	r := newRig(t, adjust...)
-	p := &sharedReviewProof{t: t, r: r, fixture: fixture, evidence: evidence, source: source,
+	p := &sharedReviewProof{t: t, r: r, fixture: fixture, evidence: evidence, python: python, source: source,
 		git: fixturegit.CompiledGit(t), f: fixturegit.Isolated(t, t.TempDir()), control: control}
 	var err error
 	p.ws, err = workspace.Location(r.stateDir, ghrepo.MustParse("acme/widgets"), "LEGION-15")
@@ -147,6 +166,15 @@ func newSharedReviewProof(t *testing.T, fixture, evidence, source, control strin
 	}
 	for _, dir := range []string{p.ws.Clone, filepath.Dir(p.ws.Dir), evidence} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if filter != "" {
+		if err := os.MkdirAll(filter, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		body := "#!/bin/sh\nfor arg do\n  if [ \"$arg\" = --ext-diff ]; then\n    echo 'reviewer git: --ext-diff is not permitted' >&2\n    exit 97\n  fi\ndone\nexec " + shellprefix.Word(p.git) + " \"$@\"\n"
+		if err := execfile.Write(filepath.Join(filter, "git"), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -174,24 +202,15 @@ func (p *sharedReviewProof) spec(head string) runtime.SpawnSpec {
 	spec.Env[workspace.ReviewHeadEnv], spec.Env[workspace.ReviewBaseEnv] = head, p.base
 	spec.Env[workspace.ReviewGitExecEnv] = p.git
 	spec.Env["TMPDIR"] = p.r.dir
-	if p.control == "reviewer-git-filter" {
-		bin := filepath.Join(p.evidence, "fixture-reviewer-filter")
-		if err := os.MkdirAll(bin, 0o755); err != nil {
-			p.t.Fatal(err)
-		}
-		body := "#!/bin/sh\nfor arg do\n  if [ \"$arg\" = --ext-diff ]; then\n    echo 'reviewer git: --ext-diff is not permitted' >&2\n    exit 97\n  fi\ndone\nexec " + shellprefix.Word(p.git) + " \"$@\"\n"
-		if err := execfile.Write(filepath.Join(bin, "git"), []byte(body), 0o755); err != nil {
-			p.t.Fatal(err)
-		}
-		spec.Env["PATH"] = bin + ":" + spec.Env["PATH"]
-	}
 	return spec
 }
 
 func (p *sharedReviewProof) spawn() (sharedReviewLaunch, runtime.Locator, claim.RegisterRequest) {
 	p.t.Helper()
 	spec := p.spec(p.head)
-	if err := workerbin.Install(p.r.stateDir, p.r.legion, spec.Env["PATH"]); err != nil {
+	// The launcher directory's wrappers are installed over the PATH the reviewer's pane gets, so
+	// the git wrapper runs the first git that PATH holds after them, as the pane's own does.
+	if err := workerbin.Install(p.r.stateDir, p.r.legion, p.r.rt.paneLaunchPath(), paneuser.Modes{}); err != nil {
 		p.t.Fatal(err)
 	}
 	loc, err := p.r.rt.Spawn(testwait.Context(p.t), spec)
@@ -253,7 +272,7 @@ func (p *sharedReviewProof) observe(stage string, launch sharedReviewLaunch, ses
 
 func (p *sharedReviewProof) verify(mode, stage string, args ...string) {
 	p.t.Helper()
-	argv := append([]string{"python3", filepath.Join(p.fixture, "verify.py"), mode, filepath.Join(p.evidence, stage)}, args...)
+	argv := append([]string{p.python, filepath.Join(p.fixture, "verify.py"), mode, filepath.Join(p.evidence, stage)}, args...)
 	result := sharedReviewCommand(p.t, p.ws.Dir, p.f.Env, argv...)
 	if err := os.WriteFile(filepath.Join(p.evidence, stage+"-verifier.log"), []byte(result.stdout+result.stderr), 0o644); err != nil {
 		p.t.Fatal(err)
@@ -290,8 +309,9 @@ func (r sharedReviewRun) ok(t *testing.T, what string) sharedReviewRun {
 	return r
 }
 
-// sharedReviewCommand runs argv in dir under env alone, in a process group killed at the test's
-// deadline. In particular, it never substitutes the test harness environment for the agent's.
+// sharedReviewCommand runs argv in dir under env alone, in a process group killed when its
+// testwait.Context ends. In particular, it never substitutes the test harness environment for the
+// agent's.
 func sharedReviewCommand(t *testing.T, dir string, env []string, argv ...string) sharedReviewRun {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -304,7 +324,7 @@ func sharedReviewCommand(t *testing.T, dir string, env []string, argv ...string)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	if ctx.Err() != nil {
-		t.Fatalf("%q in %s did not return before the test's deadline: %s", argv, dir, stderr.String())
+		t.Fatalf("%q in %s did not return before its testwait bound expired: %s", argv, dir, stderr.String())
 	}
 	code := 0
 	if err != nil {
@@ -420,7 +440,7 @@ func resumeDirectoryProof(t *testing.T, fixture, evidence, source, omp, recorded
 	x, w := physicalDir(t, x), physicalDir(t, p.ws.Dir)
 	id := newSessionID(t)
 	recorder := p.r.newRuntime(realOmp(omp, recordSession(x, id)))
-	if err := workerbin.Install(p.r.stateDir, p.r.legion, spec.Env["PATH"]); err != nil {
+	if err := workerbin.Install(p.r.stateDir, p.r.legion, recorder.paneLaunchPath(), paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	loc, err := recorder.Spawn(testwait.Context(t), spec)
@@ -487,9 +507,9 @@ func resumeDirectoryProof(t *testing.T, fixture, evidence, source, omp, recorded
 }
 
 // realOmpSpec is the reviewer's launch at the recorded commit as spec builds it, also told
-// AWS_EC2_METADATA_DISABLED, as testbin.OMPEnviron tells every real-binary run: the pane's
-// allow-list drops it from the daemon's environment, and without it a real Oh My Pi may ask an
-// instance metadata service for a credential.
+// AWS_EC2_METADATA_DISABLED, as testbin.OMPEnviron tells every real-binary run: a pane holds it
+// only where the daemon's environment does, which here is this test process's own, and without it
+// a real Oh My Pi may ask an instance metadata service for a credential.
 func (p *sharedReviewProof) realOmpSpec() runtime.SpawnSpec {
 	p.t.Helper()
 	spec := p.spec(p.head)

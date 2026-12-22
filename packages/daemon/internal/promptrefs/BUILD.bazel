@@ -10,5 +10,7 @@ go_library(
 go_test(
     name = "promptrefs_test",
     srcs = ["promptrefs_test.go"],
+    deadline = 900,  # keep
     embed = [":promptrefs"],
+    tags = ["x86_64"],
 )

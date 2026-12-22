@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // slotsReadingSaid is a slots reading as its JSON reads, which is how the tick notice carries it
@@ -124,7 +125,7 @@ func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 	// The state's own reading over the same records, read through internal/projection.
 	var stated *record.SlotsReading
 	inTx(t, pool, func(tx pgx.Tx) {
-		claims, err := records.EveryClaimOfProjectTx(context.Background(), tx, acmeProjectToken(t))
+		claims, err := testpg.ClaimSnapshotTx(context.Background(), records, tx, acmeProjectToken(t))
 		if err != nil {
 			t.Fatalf("read the claims: %v", err)
 		}
@@ -155,7 +156,7 @@ type unreadHolderClaims struct {
 	reads int
 }
 
-func (s *unreadHolderClaims) HolderClaims(ctx context.Context, tx pgx.Tx, _ string) ([]record.HolderClaim, error) {
+func (s *unreadHolderClaims) HolderClaims(ctx context.Context, tx pgx.Tx, _, _ string) ([]record.HolderClaim, error) {
 	s.reads++
 	var quotient int
 	if err := tx.QueryRow(ctx, "select 1/0").Scan(&quotient); err != nil {
@@ -192,7 +193,7 @@ func TestATickWhoseSlotsReadingFailsStillPromotesAndWakesTheController(t *testin
 	seedWaiting(t, pool, "LEGION-212", "D")
 	seedFixtureRank(t, pool, admission)
 
-	if _, err := intake.ApplyFact(context.Background(), pool, "controller", "tick-unread", intake.ControllerTick{}, engineStub{}, admission); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "controller", "tick-unread", intake.ControllerTick{}, engineStub{}, admission); err != nil {
 		t.Fatalf("the tick whose slots reading failed = %v, want its fact to commit as it would without the reading", err)
 	}
 	if unread.reads != 1 {

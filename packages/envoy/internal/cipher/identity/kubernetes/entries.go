@@ -1,6 +1,18 @@
 package kubernetes
 
-import "github.com/sjawhar/envoy/internal/cipher/exchange"
+import (
+	"regexp"
+
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
+)
+
+// podNameShape is a Kubernetes object name, a DNS subdomain (RFC 1123), as Kubernetes' own
+// dns1123SubdomainFmt writes it (k8s.io/apimachinery/pkg/util/validation): one or more labels of
+// lowercase letters, digits and -, each beginning and ending in a letter or digit, joined by dots.
+var podNameShape = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
+
+// PodNameForm reports whether name is a name a pod may have: podNameShape, at most 253 bytes.
+func PodNameForm(name string) bool { return len(name) <= 253 && podNameShape.MatchString(name) }
 
 // AccountEntry lists one Kubernetes service account and what a pod running as it may write.
 // Account is required. Person is required of an entry that names a project, and Job and Person
@@ -30,6 +42,12 @@ type AccountEntry struct {
 	// other caller. oauthwire.LegionDaemonSessionPrefix + Project makes the entry a Legion
 	// daemon's own (exchange.Claims.LegionStatus).
 	Session string
+	// IssueCreatePod is the signed name of the one pod eligible for oauthwire.ScopeIssueCreate
+	// among the pods sharing this account, or empty for none (BROKER_EXCHANGE_ISSUE_CREATE_PODS).
+	// The exchange grants the scope only when the pod proves its registered key and does not
+	// narrow the token to reading. The entry names one Project and a Person, carries no Job,
+	// and fixes no Session.
+	IssueCreatePod string
 	// Issuers is the names, in BROKER_K8S_OIDC_ISSUER, of the issuers whose tokens the exchange
 	// takes for this account: those the entry names, or the list's first issuer alone where it
 	// names none. The empty name is the one issuer of a list written as one bare URL.

@@ -57,14 +57,19 @@ type routeShape struct {
 	// Response is a zero value of the Go type the success answer carries: nil for a route that
 	// answers no body, and nil with Opaque set for one whose bytes Dispatch does not model.
 	Response any
+	// Headers declares string-valued headers on the success response, by name and description.
+	// The description states when a conditional header is present.
+	Headers map[string]string
 	// Nullable is a route whose success answer is Response or the JSON literal `null`, which is
 	// a shape of the answer rather than a second answer: OpenAPI keys a response on its status,
 	// and both arms are the same status.
 	Nullable bool
 	// Also are the route's other answers, each at a status of its own: the second success of a
-	// route that answers 200 or 201 by state, and the 304 of a /api/v1 conditional read. The
-	// emitter declares the 304 of each /api/v2 read the conditional-read layer serves itself
-	// (apiRoute.tagsItsAnswers), so no /api/v2 row names one here.
+	// route that answers 200 or 201 by state, and the 304 of a /api/v1 read that answers its own
+	// (answerNotModified). The emitter declares the 304 of each read the conditional-read layer
+	// serves itself (apiRoute.tagsItsAnswers) where its success is JSON at 200: each /api/v2 GET
+	// and each /api/v1 GET whose row names TaggedAtV1, but one that names NoETag. So no such row
+	// needs to name one here.
 	Also []routeAnswer
 	// Request is a zero value of the request body's Go type, nil for a route that takes none.
 	Request any
@@ -101,14 +106,23 @@ type routeShape struct {
 	// OpaqueRequest is why this route's body carries no schema, for a route that reads the bytes
 	// whole rather than modelling them; empty for every other route, and never beside Request.
 	OpaqueRequest string
-	// NoETag is why this route's answer carries no ETag, for a /api/v2 GET whose JSON answer the
-	// conditional-read layer would otherwise tag with the hash of its bytes (tagAnswers): an answer
-	// that holds a time moving on every read, which no tag would ever match again, or a read a
-	// decision keeps from conditional reads. Empty for every other route, whose JSON answer at
-	// /api/v2 carries an ETag and answers 304. It stands here rather than in a list of its own so
-	// that the reason is stated once, under the row, and the mount and the OpenAPI document read
-	// the same fact (apiRoute.tagsItsAnswers).
+	// NoETag is why this route's answer carries no ETag, for a GET whose JSON answer the
+	// conditional-read layer would otherwise tag with the hash of its bytes (tagAnswers), at
+	// /api/v2 and, where TaggedAtV1 names a reason, at /api/v1: an answer that holds a time moving
+	// on every read, which no tag would ever match again, or a read a decision keeps from
+	// conditional reads. Empty for every other route, whose JSON answer at /api/v2 carries an ETag
+	// and answers 304. It stands here rather than in a list of its own so that the reason is
+	// stated once, under the row, and the mount and the OpenAPI document read the same fact
+	// (apiRoute.tagsItsAnswers).
 	NoETag string
+	// TaggedAtV1 is why this route's /api/v1 mount is a conditional read too, for a GET whose
+	// JSON answer at /api/v1 the conditional-read layer then tags with the hash of its bytes and
+	// answers 304 to that tag, as it does at /api/v2 (tagAnswers): a list that pages read again
+	// and again while it is unchanged. The bytes of the answer stay what they were; the ETag and
+	// the Cache-Control are added beside them. Empty for every other route, whose /api/v1 answer
+	// keeps its own headers. Like NoETag, the mount and the OpenAPI document read it through
+	// apiRoute.tagsItsAnswers, and NoETag wins where a row names both.
+	TaggedAtV1 string
 }
 
 // --- the query-parameter structs -------------------------------------------------------------
@@ -135,6 +149,15 @@ type asOfQuery struct {
 	AsOf string `query:"as_of"`
 }
 
+// issueArtifactsQuery is GET /api/v1/issues/{key}/artifacts's query.
+type issueArtifactsQuery struct {
+	// IncludeDeleted, `true`, lists the issue's deleted documents too, each with its deleted_at
+	// and deleted_by; any value but true or false is 400.
+	IncludeDeleted bool `query:"include_deleted"`
+	// AsOf is the cut the route answers as of (asOfQuery).
+	AsOf string `query:"as_of"`
+}
+
 // issueReadQuery is GET /api/v1/issues/{key}'s query.
 type issueReadQuery struct {
 	// AsOf is the cut the route answers as of (asOfQuery).
@@ -149,6 +172,9 @@ type issueReadQuery struct {
 type projectArtifactsQuery struct {
 	// Unlinked, `true`, lists only the project's documents that belong to no issue.
 	Unlinked bool `query:"unlinked"`
+	// IncludeDeleted, `true`, lists the deleted documents too, each with its deleted_at and
+	// deleted_by; it may be given beside unlinked, and any value but true or false is 400.
+	IncludeDeleted bool `query:"include_deleted"`
 	// AsOf is the cut the route answers as of (asOfQuery).
 	AsOf string `query:"as_of"`
 }
@@ -224,8 +250,8 @@ type deliveryWindowQuery struct {
 
 // issueResultsQuery is GET /api/v1/issues/{key}/results's query.
 type issueResultsQuery struct {
-	// At replaces what every check of the issue is compared with by this one commit, 40
-	// lowercase hex characters; any other value is 400 INVALID_QUERY. The only read of GitHub it
+	// At replaces what every check of the issue is compared with by this one commit, a whole
+	// commit id (commitid.Valid); any other value is 400 INVALID_QUERY. The only read of GitHub it
 	// leaves is the check runs of a check CI proves, read at each open pull request head, or with
 	// none open the final head of the newest merged one.
 	At string `query:"at"`
@@ -244,6 +270,9 @@ type deliveryPipelineQuery struct {
 
 // issueListQuery is GET /api/v1/issues's query: the filters and the offset page.
 type issueListQuery struct {
+	// Order is status, each route's default (the lifecycle status, then rank, creation time and
+	// key), or rank, the one board order across every project (issuelist.SortRank).
+	Order string `query:"order" enum:"status,rank"`
 	// Pinned, `true`, lists the caller's pinned issues; it needs the person scope, the pins
 	// being one person's.
 	Pinned bool `query:"pinned"`
@@ -443,6 +472,18 @@ type myAnswersQuery struct {
 	Offset int `query:"offset"`
 }
 
+// myAgreementsQuery is GET /api/v1/me/agreements's query: the asks it narrows the caller's marks
+// to, and the page (answers.go's parseMyAnswersPage, as GET /api/v1/me/answers reads it).
+type myAgreementsQuery struct {
+	// Ask is one comma list of at most 200 ask ids; an absent one reads every ask, and a list
+	// given twice, past 200 ids or holding an item that is no ask id is 400 INVALID_QUERY.
+	Ask string `query:"ask"`
+	// Limit is the page size, 1 to 200, default 50.
+	Limit int `query:"limit"`
+	// Offset is where the page starts.
+	Offset int `query:"offset"`
+}
+
 // myRepliesQuery is GET /api/v1/me/replies's query: the kinds of row and the state it reads
 // them in, the page that state takes, and the one thread owner it may be narrowed to.
 type myRepliesQuery struct {
@@ -468,9 +509,9 @@ type myRepliesQuery struct {
 
 // searchRouteQuery is GET /api/v1/search's query. The name carries `route` because
 // search_request.go already has a searchReading of its own (readSearchQuery), the parsed query a
-// search runs on. It names the four
-// members every build of the server has served. The handler still reads the other five on this
-// route, for a page served by a release before this one, and those five are declared on
+// search runs on. It names the four members every build of the server has served. The handler
+// still reads the other six on this route, for a page served by a release before this one, and
+// those six are declared on
 // GET /api/v1/search/results (searchResultsRouteQuery), the path a caller asks them of. It does
 // not name as_of, for the same reason: the handler reads a cut on this route too (asOfGate), and
 // a caller sends a search at a cut to GET /api/v1/search/results.
@@ -556,8 +597,12 @@ type sessionAnswersQuery struct {
 	Since string `query:"since"`
 	// MaxChars bounds how much of each item's text the answer carries.
 	MaxChars int `query:"max_chars"`
-	// CommandOutcomes includes failed accepted commands only for readers that can mark them.
+	// CommandOutcomes includes failed accepted commands only for readers that can mark commands.
 	CommandOutcomes bool `query:"command_outcomes"`
+	// After is the cursor of an earlier read of the present
+	// (displaymodel.SessionAnswersResponse.Cursor): the read answers what changed since it
+	// (displaymodel.SessionAnswersChanges), and takes no Since and no MaxChars.
+	After string `query:"after"`
 	// AsOf is the cut the route answers as of (asOfQuery). At a cut the window counts from the
 	// cut: an absent Since is 72 hours before the cut, one more than 7 days before the cut is
 	// 400 INVALID_QUERY, and one after the cut answers no items.

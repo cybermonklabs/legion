@@ -9,8 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // carryCase is one kind of difference between an approved version and a later one that carries
@@ -19,7 +19,7 @@ import (
 // such changes alone are the same once both are taken through it. neutral reads the tree beside
 // what carryNewestApproval read of the two versions (carryInput): the ask blocks whose asks the
 // approver answered since the approval, each ask block of the version whose ask holds an answer,
-// the check blocks of A that hold neither mark (checkMarksCase), the asks the restore returned,
+// the marks each check block of A holds (checkMarksCase), the asks the restore returned,
 // and what the decisions step's write added (decisionStepCases); approved says whether the tree
 // is the approved version's, A's, or the new one's, N's, since the check marks, the restore and
 // the conversion take out of each only what changed in it.
@@ -73,14 +73,14 @@ var attributeRemovalCase = carryCase{
 }
 
 // checkMarksCase is the rule that an edit that only adds a check's marks does not reword the check:
-// a check block the approved version holds with neither of its marks (subject and program) gains one or
-// both, and Dispatch and Legion read the check as the approved one. It takes the marks off each
-// check block of N whose block of the same id in A holds neither (withoutGainedCheckMarks), and
-// nothing off A. A check block whose approved block holds a mark keeps its marks, and every other
-// block, a check's words and its other attributes are left as they are, so a mark changed, or
+// a check block gains subject or program where its approved block lacked that mark, and keeps
+// each mark the approved block held. Dispatch and Legion read the check as the approved one.
+// It takes off each gained mark of a check block of N whose block of the same id in A lacked it
+// (withoutGainedCheckMarks), and nothing off A. Every mark A held stays in the comparison, as do
+// every other block, a check's words and its other attributes, so a mark changed or removed, or
 // anything changed beside the marks gained, still differs.
 var checkMarksCase = carryCase{
-	change: "the marks its check blocks gained, subject or program, where the approved blocks held neither",
+	change: "the marks its check blocks gained, subject or program, that the approved blocks lacked",
 	neutral: func(tree *pmdoc.Node, input carryInput, approved bool) (*pmdoc.Node, bool) {
 		if approved {
 			return tree, false
@@ -284,68 +284,100 @@ func withoutAskServerAttributes(tree *pmdoc.Node) (*pmdoc.Node, bool) {
 	})
 }
 
-// withoutGainedCheckMarks is checkMarksCase's neutral of version, N's tree: a copy of it with the
-// subject and program taken off each check block whose block of the same id in approved, A's
-// tree, is a check block holding neither (unmarkedCheckIDs), and whether any block held one.
-// Each container on the way and each such block is a fresh node; every other node is the tree's
-// own, which nothing here changes (withBlocksOfTypeChanged).
+// withoutGainedCheckMarks is checkMarksCase's neutral of version, N's tree: a copy of it with each
+// check block's subject or program taken off only where the block of the same id in approved,
+// A's tree, lacked that mark (approvedCheckMarks), and whether it took any off. A block holds a
+// mark where it holds the attribute, an empty program included (checkMarksOf). A block with no
+// approved check block of the same id, or whose approved block held both marks, stays as it is,
+// and each mark A held stays in the comparison. Each container on the way and each block it took
+// a mark off is a fresh node; every other node is the tree's own, which nothing here changes
+// (withBlocksOfTypeChanged).
 func withoutGainedCheckMarks(version, approved *pmdoc.Node) (*pmdoc.Node, bool) {
-	unmarked := unmarkedCheckIDs(approved)
-	if len(unmarked) == 0 {
+	blocks := approvedCheckMarks(approved)
+	if len(blocks) == 0 {
 		return version, false
 	}
 	return withBlocksOfTypeChanged(version, func(typeName string) bool { return typeName == "check" }, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
-		check := CheckBlockOf(node)
-		if _, wasUnmarked := unmarked[check.BlockID]; !wasUnmarked || !checkBlockMarked(check) {
+		earlier, exists := blocks[node.ID()]
+		if !exists {
+			return node, false
+		}
+		now := checkMarksOf(node)
+		gainedSubject := !earlier.subject && now.subject
+		gainedProgram := !earlier.program && now.program
+		if !gainedSubject && !gainedProgram {
 			return node, false
 		}
 		shown := *node
 		shown.Attrs.Block = maps.Clone(node.Attrs.Block)
 		view := pmdoc.CheckOf(&shown)
-		view.ClearSubject()
-		view.ClearProgram()
+		if gainedSubject {
+			view.ClearSubject()
+		}
+		if gainedProgram {
+			view.ClearProgram()
+		}
 		return &shown, true
 	})
 }
 
-// unmarkedCheckIDs is the id of every check block of tree that holds neither mark
-// (checkBlockMarked), nil where it holds none.
-func unmarkedCheckIDs(tree *pmdoc.Node) map[string]struct{} {
-	var ids map[string]struct{}
+// checkMarks records whether a check block holds each mark, subject and program (checkMarksOf).
+type checkMarks struct {
+	subject bool
+	program bool
+}
+
+// checkMarksOf reads which marks node, a check block, holds: a mark is held where the block holds
+// the attribute, whatever its value, an empty program included. A mark the node holds as null is
+// none, as the renderer writes no null mark (pmdoc's nullReadsAbsent). This is how the daemon's
+// sameCheckBlock reads a mark, so Dispatch and Legion read a check that gains a mark the same way.
+func checkMarksOf(node *pmdoc.Node) checkMarks {
+	view := pmdoc.CheckOf(node)
+	_, subject := view.Subject()
+	_, program := view.Program()
+	return checkMarks{subject: subject, program: program}
+}
+
+// approvedCheckMarks reads which marks each check block of tree holds (checkMarksOf), by id, so
+// withoutGainedCheckMarks takes off only marks that block lacked. It leaves out a block that holds
+// both marks, which can gain neither. It returns nil where no check block of tree lacks a mark,
+// and withoutGainedCheckMarks returns version as it is.
+func approvedCheckMarks(tree *pmdoc.Node) map[string]checkMarks {
+	var blocks map[string]checkMarks
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if node.Type != "check" {
 			return true
 		}
-		check := CheckBlockOf(node)
-		if checkBlockMarked(check) {
+		marks := checkMarksOf(node)
+		if marks.subject && marks.program {
 			return true
 		}
-		if ids == nil {
-			ids = map[string]struct{}{}
+		if blocks == nil {
+			blocks = map[string]checkMarks{}
 		}
-		ids[check.BlockID] = struct{}{}
+		blocks[node.ID()] = marks
 		return true
 	})
-	return ids
+	return blocks
 }
 
-// holdsCheckMark reports whether tree holds a check block that holds a mark (checkBlockMarked),
-// the one thing checkMarksCase takes out of N.
+// holdsCheckMark reports whether tree holds a check block that holds a mark, an empty program
+// included (checkBlockMarked), as every mark checkMarksCase takes out of N must be one its check
+// block holds.
 func holdsCheckMark(tree *pmdoc.Node) bool {
 	held := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		held = node.Type == "check" && checkBlockMarked(CheckBlockOf(node))
+		held = node.Type == "check" && checkBlockMarked(node)
 		return !held
 	})
 	return held
 }
 
-// checkBlockMarked reports whether check, a check block as every reader of its attributes reads
-// it (CheckBlockOf), holds either mark: a subject or a program it names. A mark its node holds as
-// null names none, as the renderer writes no null mark (pmdoc's nullReadsAbsent), so a stored
-// version holds none.
-func checkBlockMarked(check displaymodel.CheckBlock) bool {
-	return check.Subject != "" || check.Program != ""
+// checkBlockMarked reports whether node, a check block, holds either mark, subject or program, as
+// checkMarksOf reads a mark.
+func checkBlockMarked(node *pmdoc.Node) bool {
+	marks := checkMarksOf(node)
+	return marks.subject || marks.program
 }
 
 // withoutReadings is readingCase's neutral: a copy of tree with the readings left out that each
@@ -537,25 +569,26 @@ func (input carryInput) neutral(cases []carryCase, skipped []bool) (approved, ve
 // turn across it (changesAskAttributesAlone): R10's.
 var turnCases = []carryCase{attributeRemovalCase}
 
-// changesAskAttributesAlone reports whether the version number of artifactID, written as markdown
-// from tree, differs from its stored version earlier in the server-owned attributes of its ask
-// blocks alone, by the test R10's case makes for the carry: every ask block of the version agrees
-// with its node (asksAgreeWithTheirNodes), and the two texts, earlier's as stored, or as this build
-// renders it where another renderer version stored it or none stamped it, and this version's, are
-// byte for byte the same once the eight attributes are taken off every ask block of each
-// (carryVerdictOver with attributeRemovalCase alone), every block id earlier holds still standing.
-// It is MoveApprovalAsk's keep-turn rule beside restoresApprovedText: the version a person's
-// answer, resolve or decline writes, or a reopen's settlement, changes no more than that when the
-// answer, resolve, decline or reopen is that version's whole change. Text a person was editing in
-// the browser and settled into the same version makes this false, and the request goes back to its
-// agent. A nil tree is markdown's read-back, parsed here; a version holding no ask block differs in
-// no ask attribute. Its reads run where it is called, and its lines go to the logger of the service
-// whose ledger ctx holds (Ledger.logger), as the move that calls it holds no service
-// (MoveApprovalAsk).
-func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, markdown string, tree *pmdoc.Node) (bool, error) {
+// changesAskAttributesAlone reports whether the version number of artifactID, written as
+// stored.Text from tree, differs from its stored version earlier in the server-owned attributes of
+// its ask blocks alone, by the test R10's case makes for the carry: every ask block of the version
+// agrees with its node (asksAgreeWithTheirNodes), and the two texts, earlier's as stored, or as
+// this build renders it where another renderer version stored it or none stamped it, and this
+// version's, are byte for byte the same once the eight attributes are taken off every ask block of
+// each (carryVerdictOver with attributeRemovalCase alone), every block id earlier holds still
+// standing. It is MoveApprovalAsk's keep-turn rule beside restoresApprovedText: the version a
+// person's answer, resolve or decline writes, or a reopen's settlement, changes no more than that
+// when the answer, resolve, decline or reopen is that version's whole change. Text a person was
+// editing in the browser and settled into the same version makes this false, and the request goes
+// back to its agent. A nil tree is stored's read-back, read here (versions.Stored.Tree), which
+// admits it first by the schema version it declares, 0 for a markdown that is no stored version's
+// or declares none; a version holding no ask block differs in no ask attribute. Its reads run
+// where it is called, and its lines go to the logger of the service whose ledger ctx holds
+// (Ledger.logger), as the move that calls it holds no service (MoveApprovalAsk).
+func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, stored versions.Stored, tree *pmdoc.Node) (bool, error) {
 	logger := ledgerFrom(ctx).logger()
 	if tree == nil {
-		parsed, err := pmdoc.ParseRendering(markdown)
+		parsed, err := stored.Tree()
 		if err != nil {
 			return false, skipUnreadableVersion(logger, artifactID, number, err)
 		}

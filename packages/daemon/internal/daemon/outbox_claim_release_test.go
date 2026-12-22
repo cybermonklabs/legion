@@ -14,10 +14,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -81,6 +84,11 @@ func (d *claimReleaseDispatch) ReleaseClaim(_ context.Context, key string) error
 		return nil
 	}
 	return d.answer(len(d.released) - 1)
+}
+
+// SetStatusAtKeyed is this stand-in's own SetStatusAt too, for the same reason SetStatusAt is.
+func (d *claimReleaseDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
 }
 
 // SetStatusAt is the write the outbox's status row makes in this release (record.StatusWrite's
@@ -162,7 +170,7 @@ func newClaimReleaseRig(t *testing.T, shown dispatch.Issue, forbidden bool, answ
 	client := &claimReleaseDispatch{outboxDispatch: &outboxDispatch{}, t: t, shown: shown, forbidden: forbidden, answer: answer}
 	rig := &claimReleaseRig{t: t, pool: pool, client: client, clock: microClock(), logs: logs}
 	rig.runner = &outbox{pool: pool, dispatchProject: "LEGION", project: "LEGION", records: records, dispatch: client,
-		log: slog.New(slog.NewJSONHandler(logs, nil)), now: rig.clock.Now}
+		log: slog.New(slog.NewJSONHandler(logs, nil)), now: rig.clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: rig.clock.Now}
 	putOutboxIssue(t, pool, records, claimReleaseRoot())
 	seedSessionClaim(t, pool, "architect-claim", "LEGION", claimTree, claimTree, claimTreeSession)
 	seedSessionClaim(t, pool, "other-tree-claim", "LEGION", "LEGION-9", "LEGION-9", "ses-elsewhere")
@@ -186,7 +194,10 @@ func openTreeUnderOperator(t *testing.T, pool *store.Pool) {
 	if err != nil {
 		t.Fatalf("the project token of LEGION: %v", err)
 	}
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
 		_, err := record.NewStore().OpenTreeLifecycle(ctx, tx, token, claimTree, treelifecycle.AuthorityOperator)
 		return err
 	}); err != nil {
@@ -507,9 +518,9 @@ var claimReleaseShapes = []claimReleaseShape{
 // whatever its shape, is ridden out and the next attempt releases the claim. A wait records
 // nothing, and a release leaves no entry.
 func testReleaseClaimAnswers(t *testing.T) {
-	// A claim release's backoff climbs to record.RetryBackoffMost, so one advance of the cap brings
+	// A claim release's backoff climbs to fault.BackoffMost, so one advance of the cap brings
 	// every attempt but the one the hour ends on due again.
-	const capped = record.RetryBackoffMost
+	const capped = fault.BackoffMost
 	for _, shape := range claimReleaseShapes {
 		for _, tc := range []struct {
 			name string
@@ -654,12 +665,12 @@ func testReleaseClaimLane(t *testing.T) {
 		shown:  dispatch.Issue{Status: "backlog", Claim: sessionClaim(claimTreeSession)},
 		answer: func(int) error { return claimConflict(dispatch.IssueClaimed) }}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", dispatch: client,
-		notices: publisher, supervisor: sup, project: "legion"}
+		notices: publisher, supervisor: sup, project: "legion", owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runner.records = wakingRecords(runner)
 	runLanes(t, runner, clock)
 
 	commitRows(t, pool, runner.records, "release", mustOutboxRow(t, claimIssue, record.ClaimRelease{}, clock.Now()))
-	backoff := record.RetryBackoff(0)
+	backoff := fault.Backoff(0)
 	testwait.Eventually(t, "the release waited on its holder and its lane armed the backoff", func() bool {
 		live, _ := clock.armed(backoff)
 		return live == 1 && len(client.releases()) == 1
@@ -667,7 +678,7 @@ func testReleaseClaimLane(t *testing.T) {
 
 	commitRows(t, pool, runner.records, "board",
 		mustOutboxRow(t, claimIssue, record.OrdinaryStatusWrite("icebox", "backlog", ""), clock.Now()),
-		mustOutboxRow(t, claimIssue, record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}, clock.Now()))
+		mustOutboxRow(t, claimIssue, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, clock.Now()))
 	testwait.Eventually(t, "the status write and the notice ran while the release waited", func() bool {
 		_, delivered := publisher.snapshot()
 		return len(client.statusWrites()) == 1 && len(delivered) == 1

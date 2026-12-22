@@ -5,6 +5,7 @@ import type {
   AskEditWithTrees,
   AskResolution,
   AskWithTrees,
+  TextRewrite,
 } from "./dispatch-api.generated";
 import { ASK_TURNS } from "./dispatch-api-constants";
 import {
@@ -22,7 +23,7 @@ import {
 } from "./dispatch-api-documents";
 import { type IssueRouteReach, issueFields } from "./dispatch-api-issues";
 import { referenceChangesFields, threadLoginsFields } from "./dispatch-api-refs";
-import { ASK_URGENCIES } from "./dispatch-tools";
+import { ASK_URGENCIES } from "./dispatch-tools-constants";
 
 /**
  * The ask: the row every ask read answers with, the lists it appears in, and the payloads of
@@ -98,10 +99,14 @@ export const AskAnswerSchema = z.strictObject(askAnswerFields).readonly();
 
 export const askResolutionFields = {
   /** `withdrawn` is written by the server alone, when the ask's issue is closed; no caller can
-   *  resolve an ask with it, and reopening the issue opens the ask again. `declined` is a
-   *  person's own act, written by `POST /api/v1/asks/{id}/decline` alone: they chose not to
-   *  answer the question, so the ask closes with no answer. */
-  kind: z.enum(["retracted", "resolved", "withdrawn", "declined"]),
+   *  resolve an ask with it, and reopening the issue opens the ask again. `document_deleted` is
+   *  written by the server alone too, when the delete of the ask's document withdraws it: the
+   *  document's open block asks and open approval requests, and on a closed issue the asks of the
+   *  document the close withdrew. The document's restore opens each ask resolved so, or makes it
+   *  `withdrawn` on a closed issue, for the reopen; the issue's reopen leaves it closed.
+   *  `declined` is a person's own act, written by `POST /api/v1/asks/{id}/decline` alone: they
+   *  chose not to answer the question, so the ask closes with no answer. */
+  kind: z.enum(["retracted", "resolved", "withdrawn", "document_deleted", "declined"]),
   reason: z.string(),
   /** What Dispatch wrote beside a decline for the asking agent, kept apart from `reason`, which
    *  is the person's own note. Written on a `declined` resolution alone. */
@@ -271,10 +276,14 @@ export const AskSchema = z.strictObject(askFields).readonly();
  *  (`AskWithTrees`) with each shaped field back to the shape the bus payload carries. One family,
  *  so an `Ask` is an `AskWithTrees` wherever one is wanted and the zod schemas above stay the
  *  reading of a frame rather than a second spelling of the row. */
-export type Ask = Omit<AskWithTrees, "question_tree" | "options" | "answer" | "resolution"> & {
+export type Ask = Omit<
+  AskWithTrees,
+  "question_tree" | "options" | "answer" | "resolution" | "rewrite"
+> & {
   readonly options: AskOption[] | null;
   readonly answer: AskAnswer | null;
   readonly resolution?: AskResolution;
+  readonly rewrite?: TextRewrite;
 };
 
 /** Whom besides the followers a person's answer and replies on an ask reach, as every ask read
@@ -324,7 +333,15 @@ export const askScopeFields = {
  *  restores a decision block it retracted: the ask returns to the state it had, and no one answered
  *  anything new. A restore the release before Dispatch kept the mark writes - every one already in
  *  the event log, and one written during a rollout or an image rollback - carries no mark, so a
- *  missing `restored` does not prove an event is a new answer. `thread_logins` (the ask's own
+ *  missing `restored` does not prove an event is a new answer. `quiet` is true on an
+ *  `ask.resolved` that records a change of an already closed ask's resolution that no one is told
+ *  of: on a closed issue, an earlier build's delete of a document rewrote each ask the close
+ *  withdrew to `document_deleted`, and that build's restore rewrote each such ask back to
+ *  `withdrawn`; this Dispatch writes neither. The ask stays
+ *  closed, and the event is there so a read at a past time reads the resolution the live read
+ *  does: it carries `notify: false`, and reaches no route, claimant, author or follower. Absent on
+ *  every other `ask.resolved` and on every other `ask.*` event but `ask.edited`, whose own `quiet`
+ *  (`WrittenAskEditEventPayloadSchema`) marks a version move. `thread_logins` (the ask's own
  *  thread) is carried by `ask.opened`, `ask.answered` and `ask.resolved`; on `ask.asked_of` it
  *  is the two people the hand-on moved the ask between instead, since no reader of the thread
  *  changes list there. */
@@ -333,6 +350,7 @@ export const askEventPayloadFields = {
   ...referenceChangesFields,
   ...threadLoginsFields,
   restored: z.boolean().optional(),
+  quiet: z.boolean().optional(),
   ...askScopeFields,
 };
 
@@ -388,8 +406,11 @@ export const WrittenAskEditEventPayloadSchema = z
      *  person's Rewrite), who asked for it and why, whether it read the asking session's answer to
      *  Dispatch's side question (`agent_answer`), and the message that keeps that question and its
      *  answer on the session's own conversation (`question_message`, absent where none was sent).
-     *  `previous` holds the original wording; the edit is Dispatch's own. Absent on every other
-     *  edit. This key replaces the read-only `rewrite` of the ask row, which no payload carries. */
+     *  `previous` holds the wording the edit replaced; the edit is Dispatch's own. On a refine, the
+     *  edit that writes a rewrite that read the agent's answer over the run's first rewrite,
+     *  `original` holds the wording before that first rewrite, the agent's own. Absent on every
+     *  other edit. This key replaces the read-only `rewrite` of the ask row, which no payload
+     *  carries. */
     rewrite: z
       .strictObject({
         by: z.enum(TEXT_REWRITE_BY),
@@ -397,6 +418,7 @@ export const WrittenAskEditEventPayloadSchema = z
         reason: z.string(),
         agent_answer: z.boolean().optional(),
         question_message: z.string().optional(),
+        original: TextWordingSchema.optional(),
       })
       .optional(),
   })

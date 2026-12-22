@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +12,9 @@ import (
 	"path/filepath"
 	"strings"
 )
+
+// supportedProfiles are the profiles a manifest may name, as `profiles` prints them.
+var supportedProfiles = []string{"kept-go-v9", "race-api-976", "same-suite-v1", "runs-recorded-v1", "ci-reading-v18", "ci-reading-v23", "kept-bun-v1"}
 
 type readerPin struct {
 	Profile  string `json:"profile"`
@@ -42,6 +46,21 @@ var racePins = []readerPin{
 	{Profile: "race-api-976", Version: "976cd88e15921d426577d38402f347fe4b63d36b", Filename: "go_legs_groups.py", SHA256: "c84060a4658139cf49ccefb53c9da2e6f87acab82ea5062ec722c5d1915dcbb3", Source: "https://github.com/cybermonklabs/legion/blob/976cd88e15921d426577d38402f347fe4b63d36b/.github/scripts/go_legs_groups.py"},
 }
 
+//go:embed pinned/bun_test_reports.py
+var bunReports []byte
+
+//go:embed pinned/bun_test_record.py
+var bunRecord []byte
+
+// bunPins are the Bun reader and the record module it imports, in the order writeBunReader writes
+// bunReports and bunRecord. Each copy is the .github/scripts file of the same tree, not of a fixed
+// commit, so a command built from a commit runs that commit's reader;
+// TestBunReaderCopiesAreTheTreesScripts fails CI when a copy or its hash differs from its script.
+var bunPins = []readerPin{
+	{Profile: "kept-bun-v1", Version: "same-tree", Filename: "bun_test_reports.py", SHA256: "b193d678b4250d6c8e2d47b85e51671a696b539b6ecb9ce1387105ce13b5ae38", Source: ".github/scripts/bun_test_reports.py"},
+	{Profile: "kept-bun-v1", Version: "same-tree", Filename: "bun_test_record.py", SHA256: "2e00ade4cf4c525e081d4e1baa9b29b5f21849c7c5c334420c6686c17f6b11bf", Source: ".github/scripts/bun_test_record.py"},
+}
+
 // readerOptions are the fixed typed options of the kept comparator. Base and Head are the
 // provider's own derived report paths, never manifest input.
 type readerOptions struct {
@@ -54,8 +73,9 @@ func readerArguments(profile string, o readerOptions) ([]string, error) {
 	if profile != "kept-go-v9" {
 		return nil, fmt.Errorf("unsupported reader profile %q", profile)
 	}
-	if len(o.Packages) == 0 || len(o.Base) == 0 || len(o.Head) == 0 {
-		return nil, fmt.Errorf("%s needs packages and nonempty base and head reports", profile)
+	// The base side is empty only when the provider found every package absent at the base.
+	if len(o.Packages) == 0 || len(o.Head) == 0 {
+		return nil, fmt.Errorf("%s needs packages and nonempty head reports", profile)
 	}
 	seen := make(map[string]bool, len(o.Packages))
 	for _, p := range o.Packages {
@@ -120,6 +140,25 @@ func writePrivate(name string, content []byte) error {
 	return errors.Join(err, f.Close())
 }
 
+// writeModel writes a native profile's model and its report lines, and answers the profile's exit
+// status: 0 only when nothing failed.
+func writeModel(output, kind, name string, model any, lines []string, failed int, record *invocation) (int, error) {
+	content, err := json.MarshalIndent(model, "", "  ")
+	if err != nil {
+		return -1, err
+	}
+	path := filepath.Join(output, name)
+	report := []byte(strings.Join(lines, "\n") + "\n")
+	if err := errors.Join(writePrivate(path, append(content, '\n')), writePrivate(filepath.Join(output, "report.txt"), report)); err != nil {
+		return -1, err
+	}
+	status := 0
+	if failed > 0 {
+		status = 1
+	}
+	return status, record.inventory(kind, "", name, path)
+}
+
 func childEnv(extra ...string) []string {
 	base := os.Environ()
 	env := make([]string, 0, len(base)+len(extra))
@@ -130,6 +169,19 @@ func childEnv(extra ...string) []string {
 		env = append(env, kv)
 	}
 	return append(env, extra...)
+}
+
+// readerExit gives a reader's exit status and launch error from its run's error. A normal exit,
+// zero or not, is data; any other end is an error of running the label.
+func readerExit(ctx context.Context, err error, label string) (int, error) {
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return 0, nil
+	case errors.As(err, &exit) && exit.ExitCode() >= 0:
+		return exit.ExitCode(), nil
+	}
+	return -1, fmt.Errorf("run %s: %w", label, errors.Join(err, ctx.Err()))
 }
 
 // A normal reader exit is data, not a launch error: the comparator's exit 1 stays intact.
@@ -173,15 +225,7 @@ func runPinnedReader(ctx context.Context, profile string, o readerOptions, scrip
 		cmd := exec.CommandContext(ctx, "python3", append([]string{"-I", scriptPath}, args...)...)
 		cmd.Dir, cmd.Stdout, cmd.Stderr = outputDir, out, stderr
 		cmd.Env = childEnv()
-		err = cmd.Run()
-		var exit *exec.ExitError
-		if err == nil {
-			status = 0
-		} else if errors.As(err, &exit) && exit.ExitCode() >= 0 {
-			status, err = exit.ExitCode(), nil
-		} else {
-			err = fmt.Errorf("run %s: %w", profile, errors.Join(err, ctx.Err()))
-		}
+		status, err = readerExit(ctx, cmd.Run(), profile)
 	}
 	return status, errors.Join(err, out.Close(), stderr.Close())
 }

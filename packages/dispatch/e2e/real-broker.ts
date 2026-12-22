@@ -3,6 +3,7 @@
 // secrets file holds, the seeding step that puts pending requests on it as pods would, and the
 // issuer's control of who the next sign-in is.
 import { execFile } from "node:child_process";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -25,11 +26,18 @@ export const aliceBrokerLogin = "alice@example.com";
 export const bobBrokerLogin = "bob@example.com";
 export const aliceSecret = "ALICE_DEPLOY_KEY";
 
-/** The seeding command run-broker.sh builds beside the broker
- *  (packages/envoy/internal/cipher/ciphertest/requestseed). */
-const requestseed = fileURLToPath(
-  new URL("../../envoy/out/dispatch-e2e-broker/requestseed", import.meta.url)
-);
+/** The seeding command (packages/envoy/internal/cipher/ciphertest/requestseed) beside the broker
+ *  run-broker.sh runs: in the directory DISPATCH_E2E_BROKER_BIN_DIR names when it is set, taken
+ *  against this process's directory as run-broker.sh takes it against its own, and else in
+ *  packages/envoy/out/dispatch-e2e-broker, where run-broker.sh builds it. */
+function requestseedPath(): string {
+  const given = process.env.DISPATCH_E2E_BROKER_BIN_DIR ?? "";
+  if (given !== "") return resolve(given, "requestseed");
+  return join(
+    fileURLToPath(new URL("../../envoy/out/dispatch-e2e-broker", import.meta.url)),
+    "requestseed"
+  );
+}
 
 /** A pending request the seeding step made, with the record it waits on and that record's page. */
 export interface SeededRequest {
@@ -51,7 +59,7 @@ async function requestSeed(
   command: "ask" | "state" | "withdraw",
   options: readonly string[]
 ): Promise<string> {
-  const { stdout } = await execFileAsync(requestseed, [
+  const { stdout } = await execFileAsync(requestseedPath(), [
     command,
     "--broker",
     realBrokerOrigin(),

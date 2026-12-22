@@ -1,10 +1,15 @@
 package cistore
 
 import (
+	"cmp"
+	"maps"
 	"slices"
 	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // category buckets a check into one of the rollup groups.
@@ -50,6 +55,24 @@ func classify(c Check) category {
 		return catQueued
 	default:
 		return catQueued
+	}
+}
+
+// name is the name of c's group in a settlement (Summary).
+func (c category) name() string {
+	switch c {
+	case catPassed:
+		return "passed"
+	case catFailed:
+		return "failed"
+	case catRunning:
+		return "running"
+	case catQueued:
+		return "queued"
+	case catCancelled:
+		return "cancelled"
+	default:
+		return "skipped"
 	}
 }
 
@@ -102,10 +125,38 @@ type Summary struct {
 	// generation does not order two statuses of one context across such a record: each entry's
 	// created_at does, as it orders them in the record (statusMayReplace).
 	Statuses []StatusRef `json:"statuses,omitempty"`
+	// ConcludedRuns names each check whose own run concluded skipped while its record keeps an
+	// older run of its name that concluded otherwise (Check.Concluded), sorted by name. It is left
+	// out when no check keeps one, so every other head settles in the bytes of the release before
+	// the field. check_runs, the groups and failing_checks name each check's own run as they did
+	// before, so a consumer of the release before, which ignores the field, decides as it did.
+	ConcludedRuns []ConcludedRunRef `json:"concluded_runs,omitempty"`
+	// CheckRunsByApp names the newest run of each check name by each App that the record holds
+	// (State.ChecksByApp beside State.Checks), sorted by name and then by App id, each as
+	// check_runs names a run. A base branch's rules can take a required check from one App alone,
+	// and check_runs names a check by its newest run, which can be another App's, so a consumer
+	// that judges such a rule reads that App's run here. It is left out where it would name the
+	// runs of check_runs alone, as on a head where every check has runs of one App, so such a head
+	// settles in the bytes of the release before the field; a consumer then reads check_runs as
+	// each App's newest runs. check_runs, the groups and failing_checks are as without it, each
+	// name once, so a consumer of the release before, which ignores the field, decides as it did.
+	CheckRunsByApp []CheckRunRef `json:"check_runs_by_app,omitempty"`
 }
 
-// CheckRunRef names one check, its latest GitHub check-run id, and GitHub's own conclusion of
-// that run.
+// ConcludedRunRef names a check's concluded run (Check.Concluded): the check's name, the run's id,
+// GitHub's conclusion word of that run, and the name of the group the listener's rule (classify)
+// puts that run in, which a consumer decides by as it decides by the groups: passed, failed,
+// cancelled, or skipped for a neutral run, which classify groups skipped and which is no skipped
+// run here (concludes).
+type ConcludedRunRef struct {
+	Name       string `json:"name"`
+	ID         uint64 `json:"id"`
+	Conclusion string `json:"conclusion"`
+	Group      string `json:"group"`
+}
+
+// CheckRunRef names one check, its latest GitHub check-run id, GitHub's own conclusion of that
+// run, and the App that posted it.
 type CheckRunRef struct {
 	Name string `json:"name"`
 	ID   uint64 `json:"id"`
@@ -114,6 +165,66 @@ type CheckRunRef struct {
 	// the check by GitHub's own word, and left out when the record holds none, as for a run that
 	// has not completed. It decides no group: the groups stay the listener's rule (classify).
 	Conclusion string `json:"conclusion,omitempty"`
+	// AppID is the id of the GitHub App that posted the run (Check.AppID), and is left out where
+	// the record names none or one that is no App id (contracts.IsGithubAppID). A base branch's
+	// rules can require a check from one App, so a consumer that judges such a rule needs it. The
+	// snapshot (State.Hash) leaves it out, so it settles nothing by itself.
+	AppID uint64 `json:"app_id,omitempty"`
+}
+
+// checkAppID is the App id a check's record names, as CheckRunRef.AppID carries it: 0 for none.
+func checkAppID(check Check) uint64 {
+	return appIDNumber(check.AppID)
+}
+
+// appIDNumber is app, an App id as the record keeps it, as CheckRunRef.AppID carries it: 0 for
+// none, and for one that is no App id (contracts.IsGithubAppID).
+func appIDNumber(app string) uint64 {
+	if !contracts.IsGithubAppID(app) {
+		return 0
+	}
+	id, err := strconv.ParseUint(app, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return id
+}
+
+// checkRunsByApp is the newest run of each check name by each App that s holds, as
+// Summary.CheckRunsByApp names them: runs, s's check_runs, and the runs of other Apps that s keeps
+// beside them (State.ChecksByApp), sorted by name and then by App id, nil where that names no run
+// beyond runs. Of two runs of one name whose Apps give one App id, as two that name none do, the
+// higher id stands.
+func checkRunsByApp(s State, runs []CheckRunRef) []CheckRunRef {
+	if len(s.ChecksByApp) == 0 {
+		return nil
+	}
+	type key struct {
+		name string
+		app  uint64
+	}
+	newest := make(map[key]CheckRunRef, len(runs))
+	keep := func(ref CheckRunRef) {
+		if held, found := newest[key{ref.Name, ref.AppID}]; !found || ref.ID > held.ID {
+			newest[key{ref.Name, ref.AppID}] = ref
+		}
+	}
+	for _, ref := range runs {
+		keep(ref)
+	}
+	for name, byApp := range s.ChecksByApp {
+		for app, run := range byApp {
+			keep(CheckRunRef{Name: name, ID: uint64(run.CheckRunID), Conclusion: run.Conclusion, AppID: appIDNumber(app)})
+		}
+	}
+	if len(newest) == len(runs) {
+		return nil
+	}
+	refs := slices.Collect(maps.Values(newest))
+	slices.SortFunc(refs, func(a, b CheckRunRef) int {
+		return cmp.Or(strings.Compare(a.Name, b.Name), cmp.Compare(a.AppID, b.AppID))
+	})
+	return refs
 }
 
 // StatusRef names one commit status, its state (success, failure or error) and GitHub's
@@ -140,18 +251,23 @@ func SummaryOf(s State) Summary {
 	groups := map[category][]string{}
 	failingChecks := make([]FailingCheck, 0)
 	checkRuns := make([]CheckRunRef, 0)
+	var concludedRuns []ConcludedRunRef
 	for key, check := range s.Checks {
 		name := check.Name
 		if name == "" {
 			name = key
 		}
 		if check.CheckRunID > 0 {
-			checkRuns = append(checkRuns, CheckRunRef{Name: name, ID: uint64(check.CheckRunID), Conclusion: check.Conclusion})
+			checkRuns = append(checkRuns, CheckRunRef{Name: name, ID: uint64(check.CheckRunID), Conclusion: check.Conclusion, AppID: checkAppID(check)})
 		}
 		category := classify(check)
 		groups[category] = append(groups[category], name)
 		if category == catFailed {
 			failingChecks = append(failingChecks, FailingCheck{Name: name, URL: check.URL})
+		}
+		if check.Status == "completed" && cievidence.Conclusion(check.Conclusion).RanNothing() && check.Concluded != (ConcludedRun{}) {
+			concluded := Check{Status: "completed", Conclusion: check.Concluded.Conclusion}
+			concludedRuns = append(concludedRuns, ConcludedRunRef{Name: name, ID: uint64(check.Concluded.CheckRunID), Conclusion: check.Concluded.Conclusion, Group: classify(concluded).name()})
 		}
 	}
 	sort.Slice(failingChecks, func(i, j int) bool {
@@ -161,6 +277,7 @@ func SummaryOf(s State) Summary {
 		return failingChecks[i].Name < failingChecks[j].Name
 	})
 	sort.Slice(checkRuns, func(i, j int) bool { return checkRuns[i].Name < checkRuns[j].Name })
+	sort.Slice(concludedRuns, func(i, j int) bool { return concludedRuns[i].Name < concludedRuns[j].Name })
 	failed := group(groups[catFailed])
 	sum := Summary{
 		Kind:          "checks",
@@ -177,7 +294,9 @@ func SummaryOf(s State) Summary {
 		Cancelled:     group(groups[catCancelled]),
 		Skipped:       group(groups[catSkipped]),
 		FailingChecks: failingChecks,
+		ConcludedRuns: concludedRuns,
 	}
+	sum.CheckRunsByApp = checkRunsByApp(s, checkRuns)
 	if contexts := statusContexts(s.Statuses); contexts != nil {
 		sum.Statuses = make([]StatusRef, len(contexts))
 		for i, name := range contexts {

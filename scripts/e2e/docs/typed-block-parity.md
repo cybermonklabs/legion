@@ -23,7 +23,7 @@ Each item below names an input and its default, then what it means.
 - `DATABASE_URL` — required
 
   a scratch PostgreSQL database with `pgvector` available, on `127.0.0.1`, `localhost` or `::1`: [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) asks libpq which host the DSN names, and the run refuses every other answer.
-  The run empties its `public` schema with [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `empty_public_schema` before the server migrates it: every table, view, routine and type goes, and the extensions stay.
+  The run empties its `public` schema with [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `empty_public_schema` before the server migrates it: every table, view, sequence, routine and type goes, and the extensions stay.
   In a Legion pod, a database that `createdb` makes on the server `LEGION_TEST_PG_DSN` names holds `vector`, so it serves.
   The run leaves what it wrote there for inspection
 
@@ -75,7 +75,7 @@ removed when the run passes or an evidence directory is named, kept (without the
 The server is stopped on any exit.
 
 **Negative control.**
-Built from the pull request's base commit, `8d2eb38266121b187acf5710b430b5fb2e18a838`, and run against this checkout's strict reader, the server answers otherwise on all 135 `R1:` rows and on the one `Mixed:` row, 136 in all, and on no other row.
+Built from the commit this change starts from, and run against this checkout's strict reader, the server answers otherwise on all 135 `R1:` rows and on the one `Mixed:` row, 136 in all, and on no other row.
 The base server refuses each of those rows as a malformed directive (`typed block directives use :::name{...}; ...`), except the `R1:` row in a quote, which it stores.
 This checkout's strict reader reads the 128 `R1:` rows within the nesting bound whose opening opens a typed block, refuses the four `R1:` rows inside 32 typed blocks at that bound, refuses the three `R1:` rows whose opening continues a paragraph four columns in (two at depth 0 and the one in a quote) as an opening that continues a paragraph, and refuses the `Mixed:` row with the footnote definition's reason.
 The two control rows of an opening that continues a paragraph four columns in, at depth 0 and in a quote, agree: the base server and this checkout's strict reader both refuse them as an opening that continues a paragraph, naming the same line and quoting the same opening.
@@ -85,7 +85,7 @@ So each of the 136 rows prints `DISAGREE`, and the run exits 1:
 mkdir -p "$TMPDIR/base-src"
 git --git-dir=<the checkout's git directory> archive 8d2eb38266121b187acf5710b430b5fb2e18a838 packages/envoy |
   tar -x -C "$TMPDIR/base-src"
-go -C "$TMPDIR/base-src/packages/envoy" build -o "$TMPDIR/envoy-dispatch-base" ./cmd/dispatch
+go -C "$TMPDIR/base-src/packages/envoy" build -tags testhooks -o "$TMPDIR/envoy-dispatch-base" ./cmd/dispatch
 DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-base" bash scripts/e2e/typed-block-parity.sh
 # → DISAGREE | R1: a typed opening then two spaces, as the document's first line, inside 0 typed
 #   blocks | server refuses (…): … | strict reader reads …

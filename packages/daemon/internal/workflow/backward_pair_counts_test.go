@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
@@ -19,53 +18,48 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// workBackEngine is the engine the work-back proofs drive: the review round cap and the hooks
-// each proof configures, and the review App's login, since a review that requests changes is one
-// of the moves back they make.
-func workBackEngine(reviewRoundCap int, hooks ...Hook) *Engine {
+// workBackEngine is the engine the work-back proofs drive: the hooks each proof configures, and
+// the review App's login, since a review that requests changes is one of the moves back they make.
+func workBackEngine(hooks ...Hook) *Engine {
 	return New(record.NewStore(), Config{
-		Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: reviewRoundCap,
+		Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
 		Linger: time.Hour, ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp,
 		Repositories: testRepositories, Hooks: hooks,
 		Clock: func() time.Time { return time.Date(2026, 9, 25, 0, 0, 0, 0, time.UTC) },
-	}, nil)
+	}, nil, testCore)
 }
 
-// seedWorkBackIssue puts the issue in implementing with an open pull request at head, and the
-// implementer's row the counts are kept on, which is what every move back below starts from.
+// seedWorkBackIssue puts the issue in implementing with an open pull request at head and the
+// implementer's phases row naming its own claim, the claim of its step's run (seedAt). Every move
+// back below starts there; this fixture's counts are kept on its one plan task.
 func seedWorkBackIssue(t *testing.T, pool *pgxpool.Pool, head string) {
 	t.Helper()
 	standsIn(t, pool, phase.Implementing, "in_progress")
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 		Number: 42, Branch: "legion/LEGION-208", HeadSHA: head})
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)})
 }
 
-// backwardMoves is the implementer row's count of the issue's moves back, each under the
-// "<from>-<to>" pair it was made by (record.PhaseRow.BackwardMoves).
+// backwardMoves is the count of the issue's moves back, each under the "<from>-<to>" pair it was
+// made by, on its one task where the workflow keeps them (record.ReturnCounts.BackwardMoves,
+// returnCountsOf).
 func backwardMoves(t *testing.T, pool *pgxpool.Pool) map[string]int {
 	t.Helper()
-	var encoded []byte
-	if err := pool.QueryRow(context.Background(),
-		"select backward_moves from phases where issue = 'LEGION-208' and role = 'implementer'").Scan(&encoded); err != nil {
-		t.Fatalf("read the implementer's backward moves: %v", err)
-	}
-	moves := map[string]int{}
-	if err := json.Unmarshal(encoded, &moves); err != nil {
-		t.Fatalf("decode the implementer's backward moves %s: %v", encoded, err)
-	}
-	return moves
+	return returnCountsOf(t, pool, "LEGION-208").BackwardMoves
 }
 
-// testerFails is the tester's fail of the round named, which sends the work back from testing.
-// The tester's row is seeded afresh each time because the transition before it cleared the
-// handoff the completion writes (clearHandoff).
+// testerFails is the tester's fail of the round named, which sends the work back from testing,
+// under the tester's own claim, the claim of its step's run (seedAt): once a move back into
+// testing has raised the tester's entry, its row stands on its step, and only that run's claim
+// reports the step. The tester's row is seeded afresh each time because the transition before it
+// cleared the handoff the completion writes (clearHandoff).
 func testerFails(t *testing.T, pool *pgxpool.Pool, engine *Engine, round string) {
 	t.Helper()
+	tester := wakeTokenOf(t, "LEGION-208", claim.RoleTester)
 	standsIn(t, pool, phase.Testing, "testing")
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester})
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-		Role: claim.RoleTester, Claim: "test-claim", Summary: "the fix is not in", Verdict: "fail",
+		Role: claim.RoleTester, Claim: tester, Summary: "the fix is not in", Verdict: "fail",
 		HandoffRecord: "test-" + round, HandoffVersion: 1})
 }
 
@@ -76,7 +70,7 @@ func testerFails(t *testing.T, pool *pgxpool.Pool, engine *Engine, round string)
 func reviewerRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, round, head string) {
 	t.Helper()
 	standsIn(t, pool, phase.Reviewing, "needs_review")
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim",
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
 		HandoffCommit: "review-" + round})
 	reviewAppRequestsChanges(t, pool, engine, round, head)
 }
@@ -90,7 +84,7 @@ func reviewAppRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, 
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 	applyRefusingNothing(t, pool, engine, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42,
 		State: "changes_requested", CommitID: head, HeadSHA: head, Author: testReviewApp,
-		Body: reviewBody("the round "+round+" findings", head)})
+		Body: "the round " + round + " findings", Submitted: reviewerSubmitted(head)})
 }
 
 // architectMovesBack is the architect's own move of the issue out of accepting, the one phase it
@@ -142,12 +136,13 @@ func asksMergeAfterTechnicalReview(t *testing.T, pool *pgxpool.Pool, engine *Eng
 		t.Fatalf("the record holds %q conflicting, want %q: the merge request is asked of a confirmed conflict", held, head)
 	}
 	standsIn(t, pool, phase.Reviewing, "needs_review")
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim"})
+	reviewer := wakeTokenOf(t, "LEGION-208", claim.RoleReviewer)
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewer})
 	var reads []PullRequestKey
 	reading := engine.cfg
 	reading.ReadMergeState = func(pr PullRequestKey) { reads = append(reads, pr) }
-	applyRefusingNothing(t, pool, New(engine.store, reading, engine.log), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-		Role: claim.RoleReviewer, Claim: "review-claim", Summary: "technical review finished; the required ci cannot run on the conflicting head",
+	applyRefusingNothing(t, pool, New(engine.store, reading, engine.log, testCore), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
+		Role: claim.RoleReviewer, Claim: reviewer, Summary: "technical review finished; the required ci cannot run on the conflicting head",
 		Commit: head, HandoffRecord: "review-" + round, HandoffVersion: 1})
 	if !slices.Equal(reads, []PullRequestKey{{Repo: "sjawhar/legion", Number: 42}}) {
 		t.Fatalf("the technical review at %s asked for reads of %v, want one read of sjawhar/legion#42", head, reads)
@@ -182,17 +177,12 @@ func asksMergeAfterTechnicalReview(t *testing.T, pool *pgxpool.Pool, engine *Eng
 // the read after it asked the implementer to merge main forward (asksMergeAfterTechnicalReview).
 // It raises no pair (recordPass). The pass still rises because the phase completion key uses it.
 //
-// The review rounds review_round_cap bounds are counted apart from the pairs, and only a review
-// that requested changes opens one (recordRound): of the five moves here the two reviews' are the
-// only rounds, and the one made while the merge request is open is a conflict round, which the cap
-// does not count.
+// A review that requests changes sends the work back as any other move does, and the daemon
+// counts no review rounds of its own.
 func TestEveryBackwardMoveIsCountedByItsPair(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	// The cap is set above every round this proof opens: what it posts is another test's subject
-	// (TestArchitectNoticesFollowCountedRounds), and a cap reached here would say nothing about the
-	// counts.
-	engine := workBackEngine(50)
+	engine := workBackEngine()
 	seedWorkBackIssue(t, pool, headOne)
 
 	testerFails(t, pool, engine, "1")
@@ -222,9 +212,6 @@ func TestEveryBackwardMoveIsCountedByItsPair(t *testing.T) {
 	if pass := implementerPass(t, pool); pass != 4 {
 		t.Fatalf("after the four moves back the implementer's row counts %d passes, want 4: every move back raises the pass, whatever kind it is", pass)
 	}
-	if rounds, conflicts := implementerRounds(t, pool), implementerConflictRounds(t, pool); rounds != 1 || conflicts != 0 {
-		t.Fatalf("after the four moves back the implementer's row counts %d review rounds of which %d conflict rounds, want the one review's round and no conflict round: a round is a review that requested changes alone (recordRound), and none of these was made at a conflicting head", rounds, conflicts)
-	}
 
 	marksConflicting(t, pool, engine, headOne)
 	asksMergeAfterTechnicalReview(t, pool, engine, "2", headOne)
@@ -232,9 +219,6 @@ func TestEveryBackwardMoveIsCountedByItsPair(t *testing.T) {
 
 	if pass := implementerPass(t, pool); pass != 5 {
 		t.Fatalf("after the request for changes made while the merge request is open the implementer's row counts %d passes, want 5: the pass rises on a move no pair counts, since the completion key is built from it", pass)
-	}
-	if rounds, conflicts := implementerRounds(t, pool), implementerConflictRounds(t, pool); rounds != 2 || conflicts != 1 {
-		t.Fatalf("after the request for changes made while the merge request is open the implementer's row counts %d review rounds of which %d conflict rounds, want the two reviews' rounds of which 1: the open merge request excuses the second from the cap (recordRound)", rounds, conflicts)
 	}
 	conflicted := backwardMoves(t, pool)
 	if conflicted["reviewing-implementing"] != 1 {
@@ -260,17 +244,14 @@ func reviewerMovesBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, to phas
 		Reason: "the change needs another pass first"})
 }
 
-// A move back out of reviewing is a review round only when a review requested changes
-// (TriggerReviewRejected, recordRound). The other moves back from reviewing are the reviewer's own
-// backward moves (TriggerBackward, request_backward_move), one to each phase before reviewing in
-// today's line: planning, implementing and testing (backwardRows). Each counts a pass and its own
-// pair (recordPass), and none counts a review round, so none is counted against review_round_cap:
-// with a cap of 1, three such moves leave no round, no conflict round, no cap mark and no pr-blocked
-// notice.
-func TestAReviewersOwnMoveBackCountsItsPairAndNoReviewRound(t *testing.T) {
+// A move back out of reviewing counts its pair whoever makes it: a review that requested changes
+// (TriggerReviewRejected), and the reviewer's own backward moves (TriggerBackward,
+// request_backward_move), one to each phase before reviewing in today's line: planning,
+// implementing and testing (backwardRows). Each counts a pass and its own pair (recordPass).
+func TestAReviewersOwnMoveBackCountsItsPair(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	engine := workBackEngine(1)
+	engine := workBackEngine()
 	seedWorkBackIssue(t, pool, headOne)
 
 	reviewerMovesBack(t, pool, engine, phase.Testing)
@@ -282,15 +263,6 @@ func TestAReviewersOwnMoveBackCountsItsPairAndNoReviewRound(t *testing.T) {
 	}
 	if pass := implementerPass(t, pool); pass != 3 {
 		t.Fatalf("after the reviewer's three moves back the implementer's row counts %d passes, want 3", pass)
-	}
-	if rounds, conflicts := implementerRounds(t, pool), implementerConflictRounds(t, pool); rounds != 0 || conflicts != 0 {
-		t.Fatalf("after the reviewer's three moves back the implementer's row counts %d review rounds of which %d conflict rounds, want none: only a review that requested changes opens a round", rounds, conflicts)
-	}
-	if counts := taskCounts(t, pool, engine, "LEGION-208", 1); counts.CapTold != 0 {
-		t.Fatalf("the cap mark after the reviewer's three moves back = %d, want 0: no round reached review_round_cap 1", counts.CapTold)
-	}
-	if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 0 {
-		t.Fatalf("the pr-blocked notices = %+v, want none: no move back reached review_round_cap", notices)
 	}
 }
 
@@ -319,9 +291,9 @@ func testerMovesBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, key strin
 // `implementer reviewer tester`, the reviewer's approval moves the task on from reviewing to
 // testing and counts nothing, though testing comes before reviewing in phase.Order, and the
 // tester's move back to reviewing is a move back of the task and counts its pair, testing-reviewing,
-// and a pass. The tester's fail after it adds its own pair. The twin: an issue with no plan rows
-// walks today's line, where the tester's pass into reviewing counts nothing and the reviewer's
-// move back to testing counts reviewing-testing.
+// and a pass. The tester's fail after it adds its own pair. The twin: an issue on today's plan
+// (seedWorkBackIssue) walks today's line, where the tester's pass into reviewing counts nothing and
+// the reviewer's move back to testing counts reviewing-testing.
 func TestAReturnInAnyOrderCountsItsPair(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -345,17 +317,17 @@ func TestAReturnInAnyOrderCountsItsPair(t *testing.T) {
 		t.Fatalf("after the tester's fail the task counts %+v, want pass 2, testing-reviewing 1 and testing-implementing 1", counts)
 	}
 
-	// The twin: an issue with no plan rows counts by today's line.
+	// The twin: an issue on today's plan counts by today's line.
 	todays := migratedPool(t)
 	seedWorkBackIssue(t, todays, headOne)
 	move(t, todays, engine, "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	move(t, todays, engine, "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 	if moves := backwardMoves(t, todays); len(moves) != 0 {
-		t.Fatalf("with no plan rows the tester's pass into reviewing counted %v, want nothing", moves)
+		t.Fatalf("on today's plan the tester's pass into reviewing counted %v, want nothing", moves)
 	}
 	applyRefusingNothing(t, todays, engine, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleReviewer, To: phase.Testing, Reason: "test it again"})
 	if moves := backwardMoves(t, todays); !maps.Equal(moves, map[string]int{"reviewing-testing": 1}) {
-		t.Fatalf("with no plan rows the reviewer's move back to testing counted %v, want reviewing-testing 1", moves)
+		t.Fatalf("on today's plan the reviewer's move back to testing counted %v, want reviewing-testing 1", moves)
 	}
 }
 

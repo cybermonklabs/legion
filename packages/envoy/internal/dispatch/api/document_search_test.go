@@ -72,14 +72,16 @@ func (s documentSearchStatement) oracleArgs() []any {
 	return s.arguments
 }
 
-// documentSearchSeen is the acting credential and the caller's viewer every statement of this
-// build binds last (refs.VisibilityArg, access.VisibilityArgument): these reads act for a
-// credential that proves no author, which is what a read of a corpus holding no author-private
-// node answers for anyone, and for the server's viewer, which sees every project. Search's own
-// two statements take them from searchQueryArguments; the related-item check's four are bound by
-// hand here, as the check binds them.
+// documentSearchSeen is the acting credential, the caller's viewer and the snippet-origin flag and
+// cut every statement of this build binds after its own parameters (refs.VisibilityArg,
+// access.VisibilityArgument, appendSearchOrigins): these reads act for a credential that proves no
+// author, which is what a read of a corpus holding no author-private node answers for anyone, for
+// the server's viewer, which sees every project, and request no display trees. Search's own two
+// statements take them from searchQueryArguments; the related-item check's four are bound by hand
+// here, as the check binds them.
 func documentSearchSeen() []any {
-	return []any{refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(everyProjectViewer)}
+	return appendSearchOrigins(context.Background(),
+		[]any{refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(everyProjectViewer)}, false)
 }
 
 // documentSearchFixture is the corpus of R1's plan and equality tests: one project whose
@@ -174,9 +176,7 @@ func newDocumentSearchFixture(t *testing.T) documentSearchFixture {
 	}
 
 	processAllPending(t, database, embedder)
-	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
-		t.Fatalf("analyze the fixture: %v", err)
-	}
+	drainThenAnalyze(t, ctx, database, "analyze")
 	return documentSearchFixture{
 		handler: handler, database: database, embedder: embedder,
 		project: "DOCS", issueKey: issue.Key, spec: issue.PrimaryArtifactID, notes: notes.ID, atlas: atlas.ID,
@@ -202,7 +202,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 	ctx := context.Background()
 	present := searchKinds(0).statements()
 	searchArguments := presentKeywordArguments(t, ctx, f.database, subject)
-	meaningArguments := searchMeaningQueryArguments(subject, queryVector(), f.embedder.Identity())
+	meaningArguments := searchMeaningQueryArguments(ctx, subject, queryVector(), f.embedder.Identity())
 	relatedKeyword, relatedMeaning := f.relatedArguments()
 	documents := []string{f.notes, f.atlas}
 	return []documentSearchStatement{
@@ -224,7 +224,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 			// Main's own meaning statement at 497581c7, written out whole (search_oracle_test.go):
 			// the older main's meaning arms read the whole-text rows this release deletes, for the
 			// reason document_search_oracle_test.go gives. It binds main's own eighteen parameters,
-			// without the caller's viewer.
+			// without the caller's viewer or the snippet-origin flag and cut.
 			oracle:          mainAt4975SearchQueryMeaningScoped,
 			arguments:       presentSearchArguments(t, ctx, f.database, subject, meaningArguments),
 			oracleArguments: mainAt4975Arguments(meaningArguments, true),
@@ -244,7 +244,7 @@ func (f documentSearchFixture) statements(t *testing.T) []documentSearchStatemen
 			statement:       relatedMeaningScopedQuery,
 			oracle:          mainAt4975RelatedMeaningScopedQuery,
 			arguments:       slices.Concat(relatedMeaning, documentSearchSeen()),
-			oracleArguments: withoutViewer(slices.Concat(relatedMeaning, documentSearchSeen())),
+			oracleArguments: withoutViewer(searchArgumentsWithoutOrigins(slices.Concat(relatedMeaning, documentSearchSeen()))),
 			holds:           documents,
 		},
 		{
@@ -329,10 +329,10 @@ func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
 //
 // A search of the present matches no document through document_search:
 // its bm25 read ranks search_items, every kind's item in one table, and its statement joins the
-// read's answer to artifacts. So search's two statements are held to that instead: the bm25 read
-// reaches search_items through an ordered scan of each of its bm25 indexes, and the statement
-// reads no search_items row but through search_items_search, which the capped count reads, and
-// tests no tsquery against artifact_versions.
+// read's answer to artifacts. So search's three statements are held to that instead
+// (requirePresentSearchReads): the bm25 read reaches search_items through an ordered scan of each
+// of its bm25 indexes, the capped count through search_items_search alone, and the statement reads
+// no search_items row but by key or word, and tests no tsquery against artifact_versions.
 //
 // The related-item check's two statements are read in both shapes, since both are statements
 // production runs: the plain pair, and the pair whose kinds CTE filters the owners the check
@@ -346,12 +346,8 @@ func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
 		t.Run(statement.name, func(t *testing.T) {
 			plan := planWithoutSeqScans(t, fixture.database, statement.statement, statement.arguments...)
 			if statement.present != nil {
-				requireBM25ReadThroughItsIndexes(t, statement.name,
-					bm25ReadPlan(t, context.Background(), fixture.database, *statement.present, "set local enable_seqscan = off"),
-					statement.present.kinds.candidateKinds())
-				if requireSearchItemsReadThroughTheCount(t, statement.name, plan) == 0 {
-					t.Errorf("%s reads search_items nowhere, so its count reads no match:\n%s", statement.name, explaintest.Outline(t, plan))
-				}
+				requirePresentSearchReads(t, context.Background(), fixture.database, statement.name, *statement.present, plan,
+					"set local enable_seqscan = off")
 			} else {
 				firstKeys.RequireIndexKeyed(t, plan, documentSearchIndex, statement.name, explaintest.CondRequired)
 			}
@@ -381,15 +377,16 @@ func TestMainsDocumentArmSearchesNoDocumentSearchIndex(t *testing.T) {
 	}
 }
 
-func TestDocumentSearchPlanSeparatesIndependentSubplans(t *testing.T) {
+func TestDocumentSearchPlanTracksVersionSubplans(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		plan string
 		want int
 	}{
-		{"unrelated subplan", `{"Node Type":"Bitmap Heap Scan","Relation Name":"search_items","Recheck Cond":"search @@ q","Plans":[{"Parent Relationship":"SubPlan","Node Type":"Index Scan","Relation Name":"artifact_versions"}]}`, 0},
-		{"unrelated initplan", `{"Node Type":"Bitmap Heap Scan","Relation Name":"search_items","Recheck Cond":"search @@ q","Plans":[{"Parent Relationship":"InitPlan","Node Type":"Index Scan","Relation Name":"artifact_versions"}]}`, 0},
+		{"parent reading subplan", `{"Node Type":"Result","Filter":"(SubPlan 1) @@ q","Plans":[{"Parent Relationship":"SubPlan","Node Type":"Index Scan","Relation Name":"artifact_versions","Subplan Name":"SubPlan 1"}]}`, 1},
+		{"parent reading initplan", `{"Node Type":"Result","Filter":"$0 @@ q","Plans":[{"Parent Relationship":"InitPlan","Node Type":"Index Scan","Relation Name":"artifact_versions","Subplan Name":"InitPlan 1 (returns $0)"}]}`, 1},
+		{"other relation", `{"Node Type":"Bitmap Heap Scan","Relation Name":"search_items","Recheck Cond":"search @@ q","Plans":[{"Parent Relationship":"SubPlan","Node Type":"Index Scan","Relation Name":"documents"}]}`, 0},
 		{"version scan inside subplan", `{"Node Type":"Seq Scan","Relation Name":"search_items","Plans":[{"Parent Relationship":"SubPlan","Node Type":"Seq Scan","Relation Name":"artifact_versions","Filter":"search @@ q"}]}`, 1},
 		{"version scan", `{"Node Type":"Seq Scan","Relation Name":"artifact_versions","Filter":"search @@ q"}`, 1},
 		{"version join", `{"Node Type":"Nested Loop","Join Filter":"v.search @@ q","Plans":[{"Parent Relationship":"Inner","Node Type":"Index Scan","Relation Name":"artifact_versions"}]}`, 1},
@@ -467,14 +464,13 @@ func TestEveryDocumentArmAnswersWhatMainsStatementDoes(t *testing.T) {
 // plan assertions above; the question here is a different one - whether any read of one named
 // relation tests a tsquery - so it reads the conditions no index scan carries too.
 type documentSearchPlanNode struct {
-	NodeType           string                   `json:"Node Type"`
-	ParentRelationship string                   `json:"Parent Relationship"`
-	Relation           string                   `json:"Relation Name"`
-	IndexCond          string                   `json:"Index Cond"`
-	RecheckCond        string                   `json:"Recheck Cond"`
-	Filter             string                   `json:"Filter"`
-	JoinFilter         string                   `json:"Join Filter"`
-	Plans              []documentSearchPlanNode `json:"Plans"`
+	NodeType    string                   `json:"Node Type"`
+	Relation    string                   `json:"Relation Name"`
+	IndexCond   string                   `json:"Index Cond"`
+	RecheckCond string                   `json:"Recheck Cond"`
+	Filter      string                   `json:"Filter"`
+	JoinFilter  string                   `json:"Join Filter"`
+	Plans       []documentSearchPlanNode `json:"Plans"`
 }
 
 // artifactVersionsTestingATSQuery names every node of the plan that tests a tsquery (@@) over a
@@ -507,14 +503,13 @@ func artifactVersionsTestingATSQuery(t *testing.T, planJSON json.RawMessage) []s
 	return matched
 }
 
-// readsRelation reports whether node or its input tree reads relation. A subplan or initplan
-// is a separate query: a condition on the parent does not apply to the subplan's rows.
+// readsRelation reports whether node or its input tree reads relation.
 func readsRelation(node documentSearchPlanNode, relation string) bool {
 	if node.Relation == relation {
 		return true
 	}
 	for _, child := range node.Plans {
-		if child.ParentRelationship != "SubPlan" && child.ParentRelationship != "InitPlan" && readsRelation(child, relation) {
+		if readsRelation(child, relation) {
 			return true
 		}
 	}
@@ -538,7 +533,7 @@ func documentSearchRows(t *testing.T, ctx context.Context, database *store.Store
 }
 
 // runSearchStatement runs statement bound to arguments in a transaction of its own under
-// settings, as the route runs a search's statement in the scan it opens (beginSearchRead), and
+// settings, as the route runs a search's statement in the scan it opens (beginKeywordRead, beginMeaningRead), and
 // hands each row to read, in the order the statement answers them.
 func runSearchStatement(t *testing.T, ctx context.Context, database *store.Store, statement string, arguments []any, settings []string, read func(pgx.CollectableRow) error) {
 	t.Helper()
@@ -547,6 +542,13 @@ func runSearchStatement(t *testing.T, ctx context.Context, database *store.Store
 		t.Fatalf("begin the statement's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	runSearchStatementIn(t, ctx, tx, statement, arguments, settings, read)
+}
+
+// runSearchStatementIn is runSearchStatement's work in tx, a transaction its caller holds: it runs
+// settings, then statement bound to arguments, and hands each row to read.
+func runSearchStatementIn(t *testing.T, ctx context.Context, tx pgx.Tx, statement string, arguments []any, settings []string, read func(pgx.CollectableRow) error) {
+	t.Helper()
 	for _, setting := range settings {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)

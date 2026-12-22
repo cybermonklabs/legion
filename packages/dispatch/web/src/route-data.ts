@@ -35,6 +35,10 @@ export interface RouteEntry {
    *  lib/browser-timings.ts, which app.tsx holds this value to); a route with none is not timed
    *  as a screen. */
   readonly screen?: string;
+  /** The route's first screen draws Markdown, so the shell starts the Markdown engine's load
+   *  before the first render when it is the first route (`main.tsx`) and after the first paint of
+   *  a move to it (`app.tsx`); every other route downloads none of the engine. */
+  readonly markdown?: true;
 }
 
 export const ROUTES = [
@@ -44,13 +48,23 @@ export const ROUTES = [
     module: "inbox-page.tsx",
     component: "InboxPage",
     load: "eager",
+    markdown: true,
     screen: "inbox",
   },
   {
     id: "answers",
     paths: ["/answers"],
-    module: "features/answers/AnswersPage.tsx",
-    component: "AnswersPage",
+    module: "route-redirect.tsx",
+    component: "RouteRedirect",
+    load: "eager",
+    redirectTo: "/?show=done",
+    screen: "inbox",
+  },
+  {
+    id: "unsent-edits",
+    paths: ["/unsent-edits", "/unsent-edits/:artifactId"],
+    module: "features/kept-edits/KeptEditsPage.tsx",
+    component: "KeptEditsPage",
     load: "lazy",
   },
   {
@@ -78,6 +92,7 @@ export const ROUTES = [
     module: "features/agents/BroadcastsPage.tsx",
     component: "BroadcastsPage",
     load: "lazy",
+    markdown: true,
   },
   {
     id: "broadcast",
@@ -85,6 +100,7 @@ export const ROUTES = [
     module: "features/agents/BroadcastPage.tsx",
     component: "BroadcastPage",
     load: "lazy",
+    markdown: true,
   },
   {
     id: "agent-live",
@@ -92,6 +108,7 @@ export const ROUTES = [
     module: "features/agent-view/MountedLiveViews.tsx",
     component: "LiveViewRoute",
     load: "eager",
+    markdown: true,
     screen: "live",
   },
   {
@@ -121,6 +138,7 @@ export const ROUTES = [
     module: "features/issue-page/IssuePage.tsx",
     component: "IssuePage",
     load: "lazy",
+    markdown: true,
     screen: "issue",
   },
   {
@@ -129,6 +147,7 @@ export const ROUTES = [
     module: "features/priorities/PrioritiesPage.tsx",
     component: "PrioritiesPage",
     load: "lazy",
+    markdown: true,
   },
   {
     id: "priority",
@@ -155,6 +174,7 @@ export const ROUTES = [
     module: "features/document/DocumentPage.tsx",
     component: "DocumentPage",
     load: "lazy",
+    markdown: true,
   },
   {
     id: "machine-login",
@@ -190,6 +210,7 @@ export const ROUTES = [
     module: "features/people/PersonPage.tsx",
     component: "PersonPage",
     load: "lazy",
+    markdown: true,
   },
   {
     id: "not-found",

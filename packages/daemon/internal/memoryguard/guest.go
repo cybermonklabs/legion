@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -112,7 +112,7 @@ import (
 // as role-init's is above, so there the launcher sets SessionDrain to its stop grace and a second
 // more (controllerSessionDrain, packages/daemon/internal/launcher/memoryguard.go). The launcher's
 // classifier counts every direct child of the shim as a session process, by its place in the tree,
-// the agent and the shim's other children (the secrets renewer, the working copy's adoption, the
+// the agent and the shim's other children (the secrets renewer, the jj of a workspace read, the
 // CodeGraph warm-up) alike, which costs kills left unnamed, and a wrong name only within the rule's
 // one limit (below). A session process that shows the kill before it leaves, as an agent the kernel
 // killed does while it is a zombie its shim has not reaped, is named as any process is, unless the
@@ -137,19 +137,20 @@ import (
 // unnamed line, with the pod's memory at its first rise, and no role is told of them.
 //
 // The rule has one documented limit, where a pass can name a process in a kernel victim's place
-// or leave the victim's kill unnamed. docs/kubernetes.md ("What the sign does not show") is its
+// or leave the victim's kill unnamed. docs/kubernetes/memory-in-a-microvm-pod.md ("What the sign does not show") is its
 // one statement: its class, its known cases and the SIGKILL senders of a microVM pod. This
 // package's comments, and the launcher's, refer to that statement and do not repeat it.
 //
 // Each killed process has the guard's own endedLine, with its resident size at the last scan whose
 // snapshot came before the pass that showed its kill and the pod's memory at the burst's first
 // rise, the kernel as its rule and its sizes (ruleKernel, sizesKernel: the kernel chose it, by
-// sizes of its own), no parent's size taken off (less_parent=0) and no read at the mark
-// (new_read=-), and a Kill to the sink with its role, "" for a process of no role, the watch's id
-// and its own sequence from 1, as the guard's kills have (writeKill), and Cause
-// shimwire.MemoryKillCauseKernel, or shimwire.MemoryKillCauseKernelProtected for a process the
-// classifier protected: one of the processes that run the role's session, whose end the role is
-// told of in its own words.
+// sizes of its own), no parent's size taken off (less_parent=0), no read at the mark (new_read=-),
+// and no warm-up set and no first kill (warm_up=- first=-), since no decision of the guard's chose
+// it and the watch ignores Class.WarmUp, and a Kill to the sink with its role, ""
+// for a process of no role, the watch's id and its own sequence from 1, as the guard's kills have
+// (writeKill), and Cause shimwire.MemoryKillCauseKernel, or shimwire.MemoryKillCauseKernelProtected
+// for a process the classifier protected: one of the processes that run the role's session, whose
+// end the role is told of in its own words.
 //
 // The hour. Each hour from its start, one line gives the cgroup's usage, its working set (the usage
 // less the inactive file pages, cAdvisor's figure), each with its high and when, memory.stat's
@@ -872,7 +873,7 @@ func (g *Guest) sessionEnded(role string) bool {
 func (g *Guest) gone(w *watched) bool {
 	start, err := ReadStartTime(g.proc, w.key.pid)
 	if err != nil {
-		return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH)
+		return fault.ProcError(fault.ProcAlive, err).Class == fault.Gone
 	}
 	return start != w.key.start
 }
@@ -927,7 +928,7 @@ func (g *Guest) report(w *watched) {
 			ReadingBytes: m.reading, CounterBytes: m.counter, LimitBytes: m.limit, At: g.riseAt, Cause: cause,
 		},
 		Role: w.class.Role, Rule: ruleKernel, Sizes: sizesKernel,
-	}, m.shmem)
+	}, m.shmem, true)
 	g.owed++
 }
 
@@ -1041,7 +1042,7 @@ func (g *Guest) writeOwed(now time.Time) {
 // writeProcesses writes one processes line (guestProcessesLine) of trigger, for the hour that
 // starts at window, from a read made now: the cgroup's usage and limit first, then every process
 // the pod shows, each by its status (sizeAll), which the line names and sums as the
-// guard's processes line does (processesFieldsOf). Each read is made as its line is written, so no
+// guard's processes line does (processesLineOf). Each read is made as its line is written, so no
 // read is left out and left_out is 0. A watch that reads no /proc (watching) reads no process, and
 // a list of /proc that fails here gives none, as the guard's scan does; the watch's next look of
 // /proc turns its processes off where that list fails too.
@@ -1054,9 +1055,8 @@ func (g *Guest) writeProcesses(trigger string, window, now time.Time) {
 			ps, unread = g.sizeAll(t)
 		}
 	}
-	f := processesFieldsOf(ps)
-	g.logf(guestProcessesLine, trigger, stamp(window), stamp(now), reading, limit,
-		f.named, f.restCount, f.restBytes, unread, 0, f.noRole, f.roles, f.list)
+	head := fmt.Sprintf(guestProcessesLine, trigger, stamp(window), stamp(now), reading, limit)
+	g.logf("%s", processesLineOf(head, ps, unread, 0))
 }
 
 // sizeAll is every process of t as the watch's processes line counts it, with the classifier's
@@ -1083,7 +1083,8 @@ func (g *Guest) sizeAll(t *Table) (ps []scannedProcess, unread int) {
 			unread++
 			continue
 		}
-		ps = append(ps, scannedProcess{key: procKey{pid: pid, start: p.StartTime}, class: classes[pid], size: size, executable: processName(p)})
+		ps = append(ps, scannedProcess{key: procKey{pid: pid, start: p.StartTime}, class: classes[pid], size: size, executable: processName(p),
+			cpuTicks: p.cpuTicks, cpuRead: p.cpuRead})
 	}
 	unread += t.unlistedUnread()
 	rankScanned(ps)

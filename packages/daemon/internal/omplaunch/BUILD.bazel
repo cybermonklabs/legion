@@ -18,7 +18,9 @@ go_test(
         "childenv_test.go",
         "omplaunch_test.go",
     ],
+    deadline = 900,  # keep
     embed = [":omplaunch"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/envlisting",
         "//packages/daemon/internal/runtime/shellprefix",

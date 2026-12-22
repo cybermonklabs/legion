@@ -34,14 +34,11 @@ function card(props: {
   onRetry?: (delivery: "aside" | "btw" | "steer") => void;
   targetName?: string;
 }) {
-  const capabilities = props.capabilities ?? ["aside", "btw", "steer"];
   return (
     <ul>
       <TargetedMessageCard
         body={<p>Ship it.</p>}
-        canAside={capabilities.includes("aside")}
-        canBtw={capabilities.includes("btw")}
-        canSteer={capabilities.includes("steer")}
+        capabilities={{ judged: props.capabilities ?? ["aside", "btw", "steer"] }}
         deleted={props.deleted ?? null}
         deliveries={props.attempts}
         header={null}

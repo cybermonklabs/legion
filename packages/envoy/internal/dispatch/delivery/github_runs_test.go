@@ -72,6 +72,7 @@ func TestListWorkflowRunsAsksForATokenPerPage(t *testing.T) {
 		switch r.URL.Query().Get("page") {
 		case "1":
 			outlive()
+			githubtest.LinkNextPage(w, r, 2)
 			mustEncode(t, w, map[string]any{"total_count": 15, "workflow_runs": repeatRunItems(10, 1)})
 		default:
 			mustEncode(t, w, map[string]any{"total_count": 15, "workflow_runs": repeatRunItems(5, 11)})
@@ -84,6 +85,41 @@ func TestListWorkflowRunsAsksForATokenPerPage(t *testing.T) {
 	}
 	if len(runs) != 15 || expired.Load() != 0 {
 		t.Fatalf("listed %d runs, want 15; %d requests carried an expired token, want none", len(runs), expired.Load())
+	}
+}
+
+// TestAPageItsCallerRefusesMintsNoToken: beforePage runs before a page's installation token is
+// minted, so a caller that ends the walk before a page, as the CI reconcile's pass does at its
+// bound, sends no mint for that page. Each page here mints its own token, as a walk that outlasts
+// a token's life does.
+func TestAPageItsCallerRefusesMintsNoToken(t *testing.T) {
+	t.Parallel()
+	fake := newFakeGitHub(t)
+	refuse, _, outlive := expiringTokens(t, fake)
+	fake.handle("GET /repos/acme/widgets/actions/workflows/deploy.yml/runs", func(w http.ResponseWriter, r *http.Request) {
+		if refuse(w, r) {
+			return
+		}
+		outlive()
+		githubtest.LinkNextPage(w, r, 2)
+		mustEncode(t, w, map[string]any{"total_count": 15, "workflow_runs": repeatRunItems(10, 1)})
+	})
+	bound := errors.New("the pass is at its bound")
+	pages := 0
+	err := ListWorkflowRuns(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", "deploy.yml",
+		time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC), githubResultCap,
+		func() error {
+			pages++
+			if pages > 1 {
+				return bound
+			}
+			return nil
+		}, func(time.Time, []FetchedRun) error { return nil })
+	if !errors.Is(err, bound) || pages != 2 {
+		t.Fatalf("ListWorkflowRuns = %v after %d calls of beforePage, want the refusal of page 2", err, pages)
+	}
+	if mints := fake.tokenMints.Load(); mints != 1 {
+		t.Fatalf("minted %d installation tokens, want 1: the page the caller refused minted one", mints)
 	}
 }
 
@@ -100,6 +136,7 @@ func TestListWorkflowRunJobsAsksForATokenPerPage(t *testing.T) {
 		switch r.URL.Query().Get("page") {
 		case "1":
 			outlive()
+			githubtest.LinkNextPage(w, r, 2)
 			mustEncode(t, w, map[string]any{"total_count": runJobsPageSize + 5, "jobs": repeatJobItems(runJobsPageSize)})
 		default:
 			mustEncode(t, w, map[string]any{"total_count": runJobsPageSize + 5, "jobs": repeatJobItems(5)})
@@ -215,6 +252,7 @@ func TestListWorkflowRunsPaginatesAcrossPages(t *testing.T) {
 		pagesSeen = append(pagesSeen, page)
 		switch page {
 		case "1":
+			githubtest.LinkNextPage(w, r, 2)
 			mustEncode(t, w, map[string]any{"total_count": 120, "workflow_runs": repeatRunItems(100, 1)})
 		case "2":
 			mustEncode(t, w, map[string]any{"total_count": 120, "workflow_runs": repeatRunItems(20, 101)})
@@ -333,6 +371,49 @@ func TestListWorkflowRunsUpstream500IsWrapped(t *testing.T) {
 	}
 }
 
+// TestListWorkflowEventRunsAsksGitHubForThatEventAlone: the read of one event's runs names the
+// event and the creation range to GitHub, and answers every run GitHub lists in it. A listing that
+// sent no event would answer the workflow's pull-request and push runs beside its merge-group runs.
+func TestListWorkflowEventRunsAsksGitHubForThatEventAlone(t *testing.T) {
+	t.Parallel()
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/actions/workflows/ci.yaml/runs", func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		if query.Get("event") != "merge_group" || query.Get("created") != "2024-01-01T00:00:00Z..2024-01-01T23:59:59Z" {
+			t.Errorf("runs request event=%q created=%q, want merge_group over the day", query.Get("event"), query.Get("created"))
+		}
+		mustEncode(t, w, map[string]any{"total_count": 2, "workflow_runs": repeatRunItems(2, 41)})
+	})
+	runs, err := ListWorkflowEventRuns(t.Context(), fake.newTestClient(), "acme", "widgets", "ci.yaml", "merge_group",
+		time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 1, 1, 23, 59, 59, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("ListWorkflowEventRuns: %v", err)
+	}
+	if len(runs) != 2 || runs[0].RunID != 41 || runs[1].RunID != 42 {
+		t.Fatalf("runs = %+v, want runs 41 and 42", runs)
+	}
+}
+
+// TestListWorkflowEventRunsRefusesAWindowGitHubListsShort: a window whose pages end before the
+// runs GitHub named for it is refused, naming how many of them it listed, rather than answered
+// with the part it holds. GitHub names 15 runs here and its second page holds none.
+func TestListWorkflowEventRunsRefusesAWindowGitHubListsShort(t *testing.T) {
+	t.Parallel()
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/actions/workflows/ci.yaml/runs", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") == "1" {
+			mustEncode(t, w, map[string]any{"total_count": 15, "workflow_runs": repeatRunItems(10, 1)})
+			return
+		}
+		mustEncode(t, w, map[string]any{"total_count": 15, "workflow_runs": []map[string]any{}})
+	})
+	runs, err := ListWorkflowEventRuns(t.Context(), fake.newTestClient(), "acme", "widgets", "ci.yaml", "merge_group",
+		time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 1, 1, 23, 59, 59, 0, time.UTC))
+	if err == nil || !strings.Contains(err.Error(), "10 of the 15 runs") || runs != nil {
+		t.Fatalf("ListWorkflowEventRuns over a short listing = %d runs, %v; want no runs and an error naming 10 of the 15 runs", len(runs), err)
+	}
+}
+
 func TestListWorkflowRunJobsMapsEveryField(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)
@@ -343,8 +424,8 @@ func TestListWorkflowRunJobsMapsEveryField(t *testing.T) {
 		mustEncode(t, w, map[string]any{
 			"total_count": 2,
 			"jobs": []map[string]any{
-				{"name": "build", "conclusion": "success", "started_at": "2024-01-01T00:00:00Z", "completed_at": "2024-01-01T00:05:00Z", "steps": []map[string]any{{"name": "Run ./.github/actions/apply", "conclusion": "success", "number": 3}}},
-				{"name": "deploy", "conclusion": "skipped", "started_at": nil, "completed_at": nil},
+				{"name": "build", "status": "completed", "conclusion": "success", "started_at": "2024-01-01T00:00:00Z", "completed_at": "2024-01-01T00:05:00Z", "steps": []map[string]any{{"name": "Run ./.github/actions/apply", "status": "completed", "conclusion": "success", "number": 3}}},
+				{"name": "deploy", "status": "queued", "conclusion": "skipped", "started_at": nil, "completed_at": nil},
 			},
 		})
 	})
@@ -357,16 +438,16 @@ func TestListWorkflowRunJobsMapsEveryField(t *testing.T) {
 	if len(jobs) != 2 {
 		t.Fatalf("len(jobs) = %d, want 2", len(jobs))
 	}
-	if jobs[0].Name != "build" || jobs[0].Conclusion == nil || *jobs[0].Conclusion != "success" {
+	if jobs[0].Name != "build" || jobs[0].Status != "completed" || jobs[0].Conclusion == nil || *jobs[0].Conclusion != "success" {
 		t.Fatalf("jobs[0] = %+v", jobs[0])
 	}
 	if jobs[0].StartedAt == nil || !jobs[0].StartedAt.Equal(*ptrTime("2024-01-01T00:00:00Z")) {
 		t.Fatalf("jobs[0].StartedAt = %v", jobs[0].StartedAt)
 	}
-	if len(jobs[0].Steps) != 1 || jobs[0].Steps[0].Name != "Run ./.github/actions/apply" || jobs[0].Steps[0].Conclusion == nil || *jobs[0].Steps[0].Conclusion != "success" {
+	if len(jobs[0].Steps) != 1 || jobs[0].Steps[0].Name != "Run ./.github/actions/apply" || jobs[0].Steps[0].Status != "completed" || jobs[0].Steps[0].Conclusion == nil || *jobs[0].Steps[0].Conclusion != "success" {
 		t.Fatalf("jobs[0].Steps = %+v, want its apply step with success", jobs[0].Steps)
 	}
-	if jobs[1].Name != "deploy" || jobs[1].Conclusion == nil || *jobs[1].Conclusion != "skipped" {
+	if jobs[1].Name != "deploy" || jobs[1].Status != "queued" || jobs[1].Conclusion == nil || *jobs[1].Conclusion != "skipped" {
 		t.Fatalf("jobs[1] = %+v", jobs[1])
 	}
 	if jobs[1].StartedAt != nil || jobs[1].CompletedAt != nil {
@@ -411,6 +492,7 @@ func TestListWorkflowRunJobsPaginatesAcrossPages(t *testing.T) {
 		pagesSeen = append(pagesSeen, page)
 		switch page {
 		case "1":
+			githubtest.LinkNextPage(w, r, 2)
 			mustEncode(t, w, map[string]any{"total_count": 110, "jobs": repeatJobItems(100)})
 		case "2":
 			mustEncode(t, w, map[string]any{"total_count": 110, "jobs": repeatJobItems(10)})
@@ -698,6 +780,8 @@ func TestListWorkflowRunArtifactsReadsEveryPageOfTheName(t *testing.T) {
 		}
 		if page == 2 {
 			artifacts[0]["expired"], artifacts[0]["digest"], artifacts[0]["workflow_run"] = true, nil, nil
+		} else {
+			githubtest.LinkNextPage(w, r, 2)
 		}
 		mustEncode(t, w, map[string]any{"total_count": artifactsPageSize + 1, "artifacts": artifacts})
 	})
@@ -779,6 +863,7 @@ func TestRunReadsOfACIResultsRunRefuseAListingShortOfItsTotal(t *testing.T) {
 				items := []map[string]any{}
 				if page, err := strconv.Atoi(r.URL.Query().Get("page")); err == nil && page <= short.full {
 					items = read.full
+					githubtest.LinkNextPage(w, r, page+1)
 				}
 				mustEncode(t, w, map[string]any{"total_count": short.total, read.key: items})
 			})
@@ -821,6 +906,7 @@ func TestRunReadsOfACIResultsRunRefuseAListingWhoseTotalChanges(t *testing.T) {
 			fake.handle("GET /repos/acme/widgets/actions/runs/7"+read.route, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Query().Get("page") {
 				case "1":
+					githubtest.LinkNextPage(w, r, 2)
 					mustEncode(t, w, map[string]any{"total_count": change.first, read.key: read.full})
 				case "2":
 					mustEncode(t, w, map[string]any{"total_count": change.second, read.key: read.full[:1]})

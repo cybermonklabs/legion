@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -14,33 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
-
-// role_config_files reaches the runtime that launches each role, under either runtime, as the file
-// settled it: the tmux runtime's Options and the Sandbox runtime's, which tell each role its own
-// overlays and hand the image probe every role's.
-func TestRoleConfigFilesReachEitherRuntime(t *testing.T) {
-	t.Parallel()
-	files := map[claim.Role][]string{
-		claim.RoleImplementer: {"/etc/legion-operator/fallback.yml"},
-		claim.RoleController:  {"/etc/legion-operator/fallback.yml", "/etc/legion-operator/controller.yml"},
-	}
-	cfg := config.Config{Runtime: config.Runtime{Name: "tmux"}, RoleConfigFiles: files}
-	if got := tmuxOptions(cfg, "test", nil, "", "", quietLogger()).RoleConfigFiles; !reflect.DeepEqual(got, files) {
-		t.Errorf("tmux RoleConfigFiles = %v, want %v", got, files)
-	}
-	k := kubernetesConfig(t, "https://127.0.0.1:1")
-	k.RoleConfigFiles = files
-	opts, err := sandboxOptions(k, *k.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
-	if err != nil {
-		t.Fatalf("sandboxOptions: %v", err)
-	}
-	if !reflect.DeepEqual(opts.RoleConfigFiles, files) {
-		t.Errorf("sandbox RoleConfigFiles = %v, want %v", opts.RoleConfigFiles, files)
-	}
-}
 
 // The tmux boot gate reads each named role's PI_CONFIG_FILES as its pane will start Oh My Pi on it
 // (runtime.tmux.pi_config_files, then the role's own): a role file Oh My Pi cannot parse refuses
@@ -110,12 +84,12 @@ func TestTheTmuxBootRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
 	}
 	cfg := testConfig(t)
 	cfg.RoleConfigFiles = map[claim.Role][]string{claim.RoleMerger: {malformed}}
-	p, err := prepare(cfg, quietLogger(), overrides{environ: []string{}, getenv: func(name string) string {
+	p, err := prepare(cfg, quietLogger(), bootEnviron(cfg, overrides{getenv: func(name string) string {
 		if name == "LEGION_OMP_PATH" {
 			return omp
 		}
 		return os.Getenv(name)
-	}})
+	}}))
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
 	}

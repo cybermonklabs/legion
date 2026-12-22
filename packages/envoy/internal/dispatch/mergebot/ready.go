@@ -1,0 +1,214 @@
+package mergebot
+
+import (
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+)
+
+// CIOKCheck is the name of the check run that reports the whole of a head's CI
+// (.github/workflows/ci.yaml), which main's ruleset requires today; the bot requires it at a head
+// while the ruleset does, and reads it as the verdict of its own push runs.
+const CIOKCheck = "ci-ok"
+
+const PrivateNamesCheck = "private-names"
+
+// LegionVerificationCheck is the check that carries an issue's design gate once the base's ruleset
+// requires it; until then the bot reads the gate's published verdict itself (Bot.readIssue).
+const LegionVerificationCheck = "Legion verification"
+
+// IssueResults is what the caller read of one pull request's Dispatch issue: its planned owner
+// acceptance and its Verification document's before_merge checks (api.GateReader.ResultsAt).
+// Read means the reads succeeded, including a Git-history proof where needed. A check whose
+// answer at this head is a read that failed (read_failed) leaves Read false, and Failing names it
+// as well: whether the bot would take the pull request is not known. AcceptanceRequired
+// means the newest plan has an acceptance:owner step; AcceptancePassed means every such step's
+// newest run passed at this head or at an earlier head with a proved clean-base-merge-only suffix.
+// A passed run without its full end commit proves no head. No plan or no such step requires none.
+// Failing names each before_merge check whose pass does not stand at this head, by its block id.
+// NoBranchNoResult names those of Failing that name no branch and whose answer at this head is no
+// result, with no CI side, or, for a check CI proves, a ci-ok run that proves no check (the ci case
+// absent), while no check of the issue names branches: the owner's interim keeps no pull request
+// out for them (Ready). The gate's answer still fails them, as the results route does.
+// A pull request with no Dispatch issue has Read true, AcceptanceRequired false and no failing
+// check. After-merge checks are not read. A group exposes fixed reasons, not these issue-owned ids.
+// CIHeads is the number of heads the read selected for the issue's checks CI proves, 0 where it
+// has none: a read that listed GitHub's check runs listed each of them once, and the gate's read
+// at a head lists none, so the bot's log line counts the listing the snapshot spared. A read that
+// fails after its read at the head answers them alone with its error. No readiness rule reads it.
+// DesignGateNotOpen is the stage- and land-mode design gate read before those results
+// (Bot.readIssue): set, it leaves the results unread. A gate read that fails does not set it:
+// readIssue answers the read's error instead.
+// StaleHead and UnreadableCIRepo say why the gate fails a check no result could pass, so the bot's
+// log names what an operator fixes (Bot.readIssue); no readiness rule reads them, and the interim
+// waives none of the checks they fail. StaleHead is set where the bot asked at a head that is not
+// the pull request's stored open head and a check applies there: every applicable check fails.
+// UnreadableCIRepo names each applicable check whose `ci_repo` Dispatch cannot read as
+// owner/repo, with the value it holds: such a check fails at every pull request.
+type IssueResults struct {
+	Read               bool
+	AcceptanceRequired bool
+	AcceptancePassed   bool
+	Failing            []string
+	NoBranchNoResult   []string
+	CIHeads            int
+	DesignGateNotOpen  bool
+	StaleHead          *StaleHead
+	UnreadableCIRepo   []UnreadableCIRepo
+}
+
+// StaleHead is the pull request's head Dispatch stores (Stored) beside the head the bot asked at
+// (Asked), where they differ or the stored pull request is no longer open.
+type StaleHead struct {
+	Stored, Asked string
+}
+
+// UnreadableCIRepo is a check, by its block id, and the `ci_repo` value Dispatch cannot read.
+type UnreadableCIRepo struct {
+	Check, Value string
+}
+
+// Readiness is Ready's answer: whether the bot takes the pull request into a group, and, where it
+// does not, the code of the one fact that keeps it out, with the check that code names (Check,
+// for LeftOutCheckNotPassed) or the fact not read (Fact, one of the LeftOutFact names, for
+// LeftOutFactNotRead), as the group's record gives them (LeftOut). Ready answers
+// LeftOutWaitsForLayer for the window's own wait for a lower layer, and Build names that layer
+// (LeftOut.Behind) from the window's verdict.
+type Readiness struct {
+	Ready  bool
+	Reason LeftOutReason
+	Check  string
+	Fact   string
+}
+
+// Ready decides whether the bot takes pr at its current head and admission pass.
+// It requires the snapshot's ruleset checks (mergewindow.RequiredHeadChecks), at a stacked head as
+// at any other, each that apps, the Apps the rules take each required check from alone
+// (mergewindow.BranchRules.CheckApps), pins to an App from a run of that App alone.
+// Every fact is read at the head the pull request has now; nothing a tree writes is a fact here.
+// The first fact that does not hold is the answer's code:
+//
+//   - The repository's default branch was read (LeftOutFactDefaultBranch).
+//   - Its tree has not turned it back into a draft (LeftOutDraft), and the window frees it at this
+//     pass (admission.Kind is mergewindow.Free): those two are the explicit holds, and the bot
+//     keeps no store of holds of its own. A head the window holds is
+//     LeftOutHeld, one that waits for a place in the queue LeftOutWaitsForCap, one that waits for
+//     a lower layer of its stack LeftOutWaitsForLayer, and one the window did not judge, or did
+//     not answer in any other way, LeftOutNotJudged. A pull request in the merge queue is no part
+//     of the window's admission list.
+//   - Its delivery rank was read (LeftOutFactRank): a rank not read has no place in the order,
+//     and names no issue whose results the bot could read.
+//   - Its queue place was read (LeftOutFactQueue): a pull request whose place was not read may be
+//     in the merge queue already (mergewindow.QueuePlaceUnread), and the window frees one such so
+//     it keeps its verdict.
+//   - The window's own approval rule holds at the head (mergewindow.ApprovalReadiness), in the
+//     window's order: the state was read at the head (LeftOutFactState), GitHub does not answer
+//     it CONFLICTING (LeftOutNotMergeable), the base's pull_request rules turn on no parameter
+//     the rule does not enforce (LeftOutFactNotRead, the parameter in Fact), the reviews were
+//     read (LeftOutFactReviews), as many approvals as those rules require and one by an owner of
+//     each file it changes at the head that has owners stand, each approving the head or an
+//     earlier head of it (LeftOutNotApproved; LeftOutFactCodeOwners where its owners were not
+//     read), or the trusted approval check passed at the head in check mode. An unread approval
+//     check is LeftOutFactApprovalCheck. The checks were read (LeftOutFactChecks), and no
+//     required check failed there (LeftOutCIOKNotPassed for ci-ok, LeftOutCheckNotPassed with its
+//     name for any other). The queued basis of mergewindow.Ready is no part of it.
+//   - GitHub answers that its merge adds no conflict (mergewindow.MergeableYes): an UNKNOWN
+//     answer, and a head GitHub has not answered, are not that answer (LeftOutNotMergeable).
+//   - Its checks were read at this head (LeftOutFactChecks), and a success stands there for each
+//     check main's ruleset requires (mergewindow.RequiredHeadChecks): ci-ok first where the ruleset
+//     requires it (LeftOutCIOKNotPassed), and any other (LeftOutCheckNotPassed, the check in Check),
+//     excluding the window's check by either name (mergewindow.CheckRunName,
+//     mergewindow.OrderCheckRunName) and mergewindow.BotCheckRunName. Counting any of them as a
+//     required check would make readiness circular. A check
+//     still running, one the record holds no conclusion of, a skipped one and a cancelled one are
+//     no success (the strict-success output of delivery.windowCheckResults). A check that apps
+//     pins to an App succeeds only by a run of that App: a commit status of its name, and a run
+//     of it by another App, are no success of it (spec, "Producers"). A status of its name fails
+//     it no more. A newer run of its name by another App hides no run of that App: the CI record
+//     keeps the newest run of each check name per App (cistore.State.ChecksByApp), and the
+//     window's view of the head carries them (mergewindow.PullRequest.CheckRuns).
+//   - In stage and land mode, its issue's design gate reads open (LeftOutDesignGateNotOpen).
+//   - Its issue's acceptance and before_merge results were read (LeftOutFactIssueResults). Every
+//     applicable acceptance:owner step passed at this head or one whose suffix is proved to
+//     contain only merges of the base, whatever tree each records
+//     (LeftOutIssueAcceptanceNotPassed otherwise).
+//     No plan or no such step requires none.
+//     The before_merge checks that apply to the pull request pass at this head (LeftOutIssueResultsNotPassed), but for those
+//     NoBranchNoResult names: while the repository's switch is off, which it is for every
+//     repository until the bot reads the Dispatch check's verdict, a check that names no branch
+//     and has no result at the head keeps no pull request out, until any check of its issue names
+//     branches (the owner's interim, dispatch://INFRA-7964/ask/391ff4e2-f5a7-436a-9c24-4e4908ffad5d).
+func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string, apps map[string][]int64, defaultBranch string, approval mergewindow.ApprovalCheck) Readiness {
+	if defaultBranch == "" {
+		return notRead(LeftOutFactDefaultBranch)
+	}
+	approvalRules := required
+	headChecks := mergewindow.RequiredHeadChecks(required)
+	if pr.Draft {
+		return Readiness{Reason: LeftOutDraft}
+	}
+	if pr.ClaimIssueMissing {
+		return Readiness{Reason: LeftOutDispatchClaimUnknownIssue}
+	}
+	switch admission.Kind {
+	case mergewindow.Free:
+	case mergewindow.Held:
+		return Readiness{Reason: LeftOutHeld}
+	case mergewindow.WaitsForCap:
+		return Readiness{Reason: LeftOutWaitsForCap}
+	case mergewindow.WaitsForLayer:
+		return Readiness{Reason: LeftOutWaitsForLayer}
+	default:
+		return Readiness{Reason: LeftOutNotJudged}
+	}
+	switch {
+	case !pr.Rank.Known:
+		return notRead(LeftOutFactRank)
+	case mergewindow.QueuePlaceUnread(pr):
+		return notRead(LeftOutFactQueue)
+	}
+	if r := mergewindow.ApprovalReadiness(pr, approvalRules, apps, approval); !r.Ready {
+		switch {
+		case r.Fact != "":
+			return notRead(r.Fact)
+		case pr.Mergeable == mergewindow.MergeableConflicting:
+			return Readiness{Reason: LeftOutNotMergeable}
+		case r.Failed != "":
+			return notPassed(r.Failed)
+		}
+		return Readiness{Reason: LeftOutNotApproved}
+	}
+	switch {
+	case pr.Mergeable != mergewindow.MergeableYes:
+		return Readiness{Reason: LeftOutNotMergeable}
+	case pr.ChecksHead != pr.Head:
+		return notRead(LeftOutFactChecks)
+	}
+	if name, failed := mergewindow.FirstUnsuccessfulCheck(pr, headChecks, apps); failed {
+		return notPassed(name)
+	}
+	if results.DesignGateNotOpen {
+		return Readiness{Reason: LeftOutDesignGateNotOpen}
+	}
+	if !results.Read {
+		return notRead(LeftOutFactIssueResults)
+	}
+	if results.AcceptanceRequired && !results.AcceptancePassed {
+		return Readiness{Reason: LeftOutIssueAcceptanceNotPassed}
+	}
+	if slices.ContainsFunc(results.Failing, func(check string) bool { return !slices.Contains(results.NoBranchNoResult, check) }) {
+		return Readiness{Reason: LeftOutIssueResultsNotPassed}
+	}
+	return Readiness{Ready: true}
+}
+
+func notPassed(name string) Readiness {
+	if name == CIOKCheck {
+		return Readiness{Reason: LeftOutCIOKNotPassed}
+	}
+	return Readiness{Reason: LeftOutCheckNotPassed, Check: name}
+}
+
+func notRead(fact string) Readiness {
+	return Readiness{Reason: LeftOutFactNotRead, Fact: fact}
+}

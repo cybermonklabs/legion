@@ -28,6 +28,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // stagedAhead leaves a row live for the whole test, until the test makes it due.
@@ -133,9 +135,17 @@ func recordAttemptMoment(t *testing.T, database *store.Store) func(id int64) {
 	}
 }
 
-// startRetryTest holds the retry timer until the caller has repaired the failed destination.
+// startRetryTest holds the retry until the caller has repaired the failed destination: the retry
+// timer, which the outbox arms on timers, and the event's back-off, which falls due on the
+// database's clock (next_attempt_at against now()). That clock is frozen (frozenDatabaseClock), so
+// the event falls due only when plantRetry makes it due. On the moving clock a back-off of a second
+// (retry.Delay(1)) passed before the caller read it on a loaded runner, and a batch any wake of the
+// outbox started then attempted the event against the repaired destination and published it: in
+// #9943's merge group (run 49992374042) TestRunRetriesEventWhenRequiredAuthorRouteFails then read
+// the published event's next_attempt_at as NULL.
 func startRetryTest(t *testing.T, outbox *Outbox) (stop func(), retryNow func(id int64)) {
 	t.Helper()
+	outbox.deps.Store, _ = frozenDatabaseClock(t, outbox.deps.Store)
 	database := outbox.deps.Store
 	check := recordAttemptMoment(t, database)
 	timers := clocktest.New(time.Time{})
@@ -248,11 +258,12 @@ func startProcess(t *testing.T, name string, database *store.Store, url string, 
 	return startProcessWith(t, name, database, url, counter, nil, nil)
 }
 
-// startProcessWith connects with options, lets with amend the process's Deps, and calls set
-// on the constructed outbox before starting Run. Either callback can be nil.
+// startProcessWith connects to an already provisioned bus with options, lets with amend the
+// process's Deps, and calls set on the constructed outbox before starting Run. Either callback
+// can be nil.
 func startProcessWith(t *testing.T, name string, database *store.Store, url string, counter *sendCounter, with func(*bus.Client, *Deps), set func(*Outbox), options ...bus.ConnectOption) *process {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{url}, options...)
+	client, err := bus.Connect([]string{url}, options...)
 	if err != nil {
 		t.Fatalf("connect %s's NATS client: %v", name, err)
 	}
@@ -392,7 +403,8 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 	seedIssue(t, database, "T-1", nil)
 	holdClock := clocktest.New(time.Time{})
 	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithWindowClock(holdClock))
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := bus.Connect([]string{url}, bus.WithWindowClock(holdClock))
 	if err != nil {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}
@@ -555,6 +567,7 @@ func backOffState(t *testing.T, database *store.Store, eventID int64) (published
 func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	epoch := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
 	fake := clocktest.New(epoch)
 	database, move := databaseMoment(t, storetest.Open(t), fake)
@@ -622,10 +635,10 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 // A process that stops gracefully releases the publisher hold, and the other takes it over at once
 // rather than when the hold would have lapsed.
 //
-// Not parallel: neither process's timer clock moves; only a wake can let the standby try before
-// its lapse timer.
+//nolint:paralleltest // neither process's timer clock moves; only a wake can let the standby try before its lapse timer.
 func TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce(t *testing.T) {
 	_, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
 	counter := &sendCounter{}
@@ -830,11 +843,12 @@ func requireSilentStandby(t *testing.T, silent, working *process) {
 // for natsLossGrace, and the other process, whose NATS works, takes the hold and publishes what is
 // written after the cut.
 //
-// Not parallel: it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnOutboxThatLosesNATSReleasesThePublisher(t *testing.T) {
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
 	_, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	proxy := testnats.StartProxy(t, url)
 	timers, holdClock := clocktest.New(time.Time{}), clocktest.New(time.Time{})
 	database := storetest.Open(t)
@@ -874,11 +888,13 @@ func TestAnOutboxThatLosesNATSReleasesThePublisher(t *testing.T) {
 // taken the hold, published the event and stopped. How soon the other process publishes is
 // TestAPublisherCutFromNATSHandsOverWithin10Seconds's subject (cmd/dispatch/multiprocess_test.go),
 // which bounds it at 10 s across two processes.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
 	_, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	proxy := testnats.StartProxy(t, url)
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
@@ -968,6 +984,7 @@ func TestAStandbyTakesTheHoldOfAHolderThatStoppedRenewingOnceItsRowLapses(t *tes
 func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
 	counter := &sendCounter{}
@@ -978,7 +995,7 @@ func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 	waitFor(t, "the holder taking the publisher hold", holder.outbox.Publishing)
 	stagePublisherHold(t, database, holder.outbox.instance)
 
-	client, err := bus.ConnectOwningStream([]string{url})
+	client, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the standby's NATS client: %v", err)
 	}
@@ -1156,7 +1173,7 @@ func TestAHolderConnectedAgainWhenTheGraceEndsKeepsTheHold(t *testing.T) {
 // that deadline but bracket the store that turned Publishing() false, so this is the row that
 // holds their order.
 //
-// Not parallel: it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
@@ -1169,7 +1186,8 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 	// Time reads are distinct but no renewal can fall due while the record runs.
 	renewals := steppingClock{clocktest.New(time.Time{})}
 	_, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithWindowClock(renewals))
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	client, err := bus.Connect([]string{url}, bus.WithWindowClock(renewals))
 	if err != nil {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}
@@ -1338,7 +1356,7 @@ func loggedMessages(recorder *logtest.Recorder) []string {
 // attribute names the moment the process stopped publishing rather than the moment it was
 // written.
 //
-// Not parallel: it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop(t *testing.T) {
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
@@ -1434,7 +1452,7 @@ func publishedCopies(t *testing.T, database *store.Store, commentID string) int 
 // batch, until nothing is left.
 func TestAFallbackPassThatFilledItsClaimLeavesTheHolderDueAgain(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithCancel(store.WithTransactionTracking(context.Background()))
+	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
 	defer cancel()
 	database := storetest.Open(t)
 	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker()}
@@ -1469,8 +1487,8 @@ func TestAFallbackPassWhoseClaimFailedBacksTheHolderOff(t *testing.T) {
 	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker()}
 	outbox := New(deps)
 	// A claim the pool refuses, as it refuses every read a caller makes while it holds a
-	// connection of its own (store.ErrNestedAcquire).
-	held, release := store.HoldsConnection(store.WithTransactionTracking(context.Background()))
+	// connection of its own (poolguard.ErrNestedAcquire).
+	held, release := poolguard.HoldsConnection(poolguard.WithTransactionTracking(context.Background()))
 	defer release()
 
 	full, failed, _ := outbox.publishFallbackCopies(held, unfenced{})
@@ -1532,11 +1550,11 @@ func failedClaims(logged *lockedBuffer) int {
 // the timer by itself, its error path answering retry.BaseDelay, whatever serve made of the
 // pass's failure.
 //
-// Not parallel: it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAFallbackPassWhoseClaimFailedHasTheHolderPassAgain(t *testing.T) {
 	var logged lockedBuffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-	ctx, cancel := context.WithCancel(store.WithTransactionTracking(context.Background()))
+	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
 	defer cancel()
 	database := storetest.Open(t)
 	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker()}

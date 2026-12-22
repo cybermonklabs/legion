@@ -11,6 +11,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -29,15 +30,23 @@ import (
 //     revision its write answered and a stored time between the moments around that write;
 //   - a key whose last entry is a delete or a purge marker holds no entry, and a session whose one
 //     key's last entry is the delete a stopped StopIf wrote reads absent;
-//   - a key that is no presence key of the session is refused, not read as some instance's;
+//   - a key whose last message is a subject delete marker, which names its reason in
+//     Nats-Marker-Reason and no KV-Operation, holds no entry;
+//   - a session id at the native session-id bound reads its entry, and one a byte past it is refused;
+//   - a key that is no presence key of the session, which no writer through Write makes, is passed
+//     over, and the session's own entry is read beside it;
 //   - the user's put and delete of a key are each refused naming the key's subject, and the key
 //     keeps its entry;
 //   - the control, a user holding the stream info alone, has its read refused naming the stream
 //     message get;
 //   - a read on a closed connection is an outage;
 //   - against a stand-in of the stream's JetStream API (standInRead), a later stream info page
-//     whose request fails, a page that names no leader, and pages that name fewer distinct
-//     subjects than the total they count each answer an outage, never a session with fewer keys.
+//     whose request fails, a page that names no leader, pages that name fewer distinct subjects
+//     than the total they count, and pages read while the stream stored and removed a message,
+//     which shifts a key past the page that would hold it with the total unchanged, each answer an
+//     outage, never a session with fewer keys;
+//   - against the stand-in, a read whose stream info goes unanswered is an outage though the same
+//     connection draws a permissions violation of another request of the bucket's stream.
 func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 	read := natsgrant.KVRead(native.PresenceBucket)
 	infoOnly := slices.DeleteFunc(slices.Clone(read), func(entry string) bool { return strings.Contains(entry, ".STREAM.MSG.GET.") })
@@ -89,6 +98,23 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		}
 	})
 
+	t.Run("a session id at the native session-id bound reads its entry, and one a byte past it is refused", func(t *testing.T) {
+		sid := "ses_" + strings.Repeat("b", native.NativeSessionIDMaxBytes-len("ses_"))
+		first, _, _ := instanceVectors(t)
+		record := first.record(t)
+		record.SessionID = sid
+		revision, err := presence.Write(ctx, r.conn, sid, record)
+		require.NoError(t, err)
+		session, err := readGranted(t, reader, errs, sid)
+		require.NoError(t, err, "the read of a session id of %d bytes", len(sid))
+		require.True(t, session.Present)
+		require.Len(t, session.Entries, 1)
+		require.Equal(t, revision, session.Entries[0].Revision)
+		_, err = readGranted(t, reader, errs, sid+"b")
+		var refused *presence.Refused
+		require.ErrorAs(t, err, &refused, "the read of a session id of %d bytes", len(sid)+1)
+	})
+
 	t.Run("a delete or purge marker is no entry", func(t *testing.T) {
 		first, second, _ := instanceVectors(t)
 		for _, sid := range []string{"ses_deleted", "ses_purged"} {
@@ -114,6 +140,30 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		purged, err := readGranted(t, reader, errs, "ses_purged")
 		require.NoError(t, err)
 		require.False(t, purged.Present, "the session's purged keys read as entries: %+v", purged.Entries)
+	})
+
+	t.Run("a subject delete marker is no entry", func(t *testing.T) {
+		// A stream with subject delete markers writes one in place of a key's last message that
+		// left it, naming why in Nats-Marker-Reason and naming no KV-Operation.
+		const sid = "ses_marked"
+		first, second, _ := instanceVectors(t)
+		for _, v := range []presenceVector{first, second} {
+			record := v.record(t)
+			record.SessionID = sid
+			_, err := presence.Write(ctx, r.conn, sid, record)
+			require.NoError(t, err)
+		}
+		firstKey, err := native.PresenceKey(sid, first.record(t).ClientInstanceID)
+		require.NoError(t, err)
+		_, err = r.js.PublishMsg(ctx, &natsgo.Msg{
+			Subject: "$KV." + native.PresenceBucket + "." + firstKey,
+			Header:  natsgo.Header{jetstream.MarkerReasonHeader: []string{"MaxAge"}},
+		})
+		require.NoError(t, err)
+		session, err := readGranted(t, reader, errs, sid)
+		require.NoError(t, err)
+		require.Len(t, session.Entries, 1, "the marker reads as an entry: %+v", session.Entries)
+		require.Equal(t, second.record(t).ClientInstanceID, session.Entries[0].ClientInstanceID)
 	})
 
 	t.Run("a session whose one key a stop deleted reads absent", func(t *testing.T) {
@@ -163,7 +213,7 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		require.Equal(t, revision, session.Entries[0].Revision)
 	})
 
-	// Three failures of the enumeration that a cluster sends only when it is short of a leader or
+	// Failures of the enumeration that a cluster sends only when it is short of a leader or
 	// changing under the read, met through a stand-in of the stream's JetStream API
 	// (standInRead). Each answers an outage, never a session that holds fewer keys.
 	t.Run("a later page whose request fails is an outage", func(t *testing.T) {
@@ -208,6 +258,16 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		require.Contains(t, err.Error(), "named 2 distinct subjects of the 3")
 	})
 
+	t.Run("a page that holds fewer subjects than its limit and the rest of the total is an outage", func(t *testing.T) {
+		first, _, _ := instanceVectors(t)
+		// The page counts three subjects and may hold two, yet holds one, as a member answering
+		// while the stream changes under the read can send it.
+		session, err := standInRead(t, "ses_a", infoPage(3, 0, 2, "n1", first.Key))
+		var outage *presence.Outage
+		require.ErrorAs(t, err, &outage, "the read of a page short of its limit answered %+v", session)
+		require.Contains(t, err.Error(), "a page of at most 2, holds 1")
+	})
+
 	t.Run("an enumeration whose total shrinks between pages is an outage", func(t *testing.T) {
 		first, second, _ := instanceVectors(t)
 		// The first page counts three subjects and holds two; the second counts two, so it holds
@@ -222,15 +282,91 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		require.Contains(t, err.Error(), "counted 3 subjects, then 2")
 	})
 
-	t.Run("a key that is no presence key is refused", func(t *testing.T) {
-		// YR decodes to "a" only by ignoring its padding bits, so no id's encoding is YR.
-		first, _, _ := instanceVectors(t)
-		_, err := r.kv.Put(ctx, "ses_odd.YR", []byte(first.Value))
+	t.Run("pages read while the stream stored and removed a message are an outage", func(t *testing.T) {
+		// keys are four presence keys of ses_a, in the order the server pages them. The stream
+		// holds the first three when the first page is read; then the first leaves it and the
+		// fourth is stored, so the total stays three while the third moves to offset 1, which the
+		// second page, from offset 2, passes over. Only the stream's state, each answer's
+		// count of messages and last sequence, shows the change: in the second page, or, since
+		// the server reads a page's state before its subjects, only in an answer after the last.
+		keys := make([]string, 4)
+		for i, id := range []string{"a", "b", "c", "d"} {
+			key, err := native.PresenceKey("ses_a", id)
+			require.NoError(t, err)
+			keys[i] = key
+		}
+		require.True(t, slices.IsSorted(keys))
+		before, after := streamState{Messages: 3, LastSeq: 10}, streamState{Messages: 3, LastSeq: 11}
+		for name, pages := range map[string][]string{
+			"the second page shows the change": {
+				infoPageIn(before, 3, 0, 2, "n1", keys[0], keys[1]),
+				infoPageIn(after, 3, 2, 2, "n1", keys[3]),
+				infoPageIn(after, 0, 0, 0, "n1"),
+			},
+			"only an answer after the last page shows the change": {
+				infoPageIn(before, 3, 0, 2, "n1", keys[0], keys[1]),
+				infoPageIn(before, 3, 2, 2, "n1", keys[3]),
+				infoPageIn(after, 0, 0, 0, "n1"),
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				session, err := standInRead(t, "ses_a", pages...)
+				var outage *presence.Outage
+				require.ErrorAs(t, err, &outage, "the read of shifted pages answered %+v", session)
+				require.Contains(t, err.Error(), "a page may have shifted")
+			})
+		}
+	})
+
+	t.Run("an unanswered read is an outage beside a refusal of another request of the stream", func(t *testing.T) {
+		// The stand-in leaves the read's stream info unanswered. Once it is asked, a direct get of
+		// a key, which KVRead does not grant, goes out on the read's connection, so the server's
+		// violation names the bucket's stream and no request of the read; the read then ends as its
+		// context does.
+		s := startStandIn(t)
+		asked := make(chan struct{}, 1)
+		_, err := s.api.Subscribe("$JS.API.STREAM.INFO."+presenceStream, func(*natsgo.Msg) {
+			select {
+			case asked <- struct{}{}:
+			default:
+			}
+		})
 		require.NoError(t, err)
-		_, err = readGranted(t, reader, errs, "ses_odd")
-		var refused *presence.Refused
-		require.ErrorAs(t, err, &refused)
-		require.Contains(t, err.Error(), "ses_odd.YR")
+		require.NoError(t, s.api.FlushWithContext(ctx))
+		first, _, _ := instanceVectors(t)
+		directGet := "$JS.API.DIRECT.GET." + presenceStream + ".$KV." + native.PresenceBucket + "." + first.Key
+		err = refusedRequest(t, s.errs, `Publish to "`+directGet+`"`, func(ctx context.Context) error {
+			go func() {
+				select {
+				case <-asked:
+					_ = s.client.Conn().Publish(directGet, nil)
+				case <-ctx.Done():
+				}
+			}()
+			_, err := presence.ReadSession(ctx, s.client, "ses_a")
+			return err
+		})
+		var outage *presence.Outage
+		require.ErrorAs(t, err, &outage)
+		require.ErrorIs(t, err, context.Canceled)
+	})
+
+	t.Run("a key that is no presence key is passed over", func(t *testing.T) {
+		// YR decodes to "a" only by ignoring its padding bits, so no id's encoding is YR, and no
+		// writer through Write makes the key.
+		const sid = "ses_odd"
+		first, _, _ := instanceVectors(t)
+		_, err := r.kv.Put(ctx, sid+".YR", []byte(first.Value))
+		require.NoError(t, err)
+		record := first.record(t)
+		record.SessionID = sid
+		revision, err := presence.Write(ctx, r.conn, sid, record)
+		require.NoError(t, err)
+		session, err := readGranted(t, reader, errs, sid)
+		require.NoError(t, err)
+		require.Len(t, session.Entries, 1, "the read answered %+v", session.Entries)
+		require.Equal(t, record.ClientInstanceID, session.Entries[0].ClientInstanceID)
+		require.Equal(t, revision, session.Entries[0].Revision)
 	})
 
 	t.Run("the grant puts and deletes no key", func(t *testing.T) {

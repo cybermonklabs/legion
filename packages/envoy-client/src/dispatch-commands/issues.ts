@@ -68,7 +68,7 @@ import {
   routeText,
 } from "./render-issue";
 import { notSubscribed, withWriteRecipients } from "./results";
-import { issuesBeforeStatusChange, statusChangeCommand } from "./status-change";
+import { checkStatusChange, issuesBeforeStatusChange, statusChangeCommand } from "./status-change";
 
 /** The change line after a components write: what the issue's own attachment became. */
 function componentsChange(input: IssueComponentsInput, after: IssueComponents): string {
@@ -115,7 +115,7 @@ const architectureComponentsAction =
  *  Legion runs, its daemon owns the status. One copy, since the claim and the release
  *  must say the same thing. */
 const LEGION_OWNS_STATUS =
-  "Legion's daemon moves this issue's status on an issue it runs, so leave it alone — where Dispatch runs with DISPATCH_LEGION_STATUS_SCOPE on, it refuses a status written here from a credential without the person or legion-status scope (403 LEGION_STATUS_SCOPE_REQUIRED), but for done, backlog, icebox or triage from an architect of an issue above with its own broker token, and otherwise the daemon undoes it.";
+  "Legion's daemon moves this issue's status on an issue it runs, so leave it alone: the daemon undoes a status anyone else writes.";
 
 /**
  * Guidance only: creation already succeeded, so an unavailable source lookup must not turn this
@@ -188,14 +188,14 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
   const repo = optionalString(args, "repo");
   const dueDate = optionalNullableString(args, "due_date");
   const labels = args.labels;
-  const blockedBy = args.blocked_by;
+  const blockedBy = optionalStringArray(args, "blocked_by");
   const advances = optionalStringArray(args, "advances");
   try {
     const created = await client.issue({
       project,
       title,
       ...(parent === undefined ? {} : { parent }),
-      ...(Array.isArray(blockedBy) ? { blocked_by: blockedBy as string[] } : {}),
+      ...(blockedBy === undefined ? {} : { needs: blockedBy, blocked_by: blockedBy }),
       ...(advances === undefined ? {} : { advances }),
       ...(external === undefined ? {} : { external }),
       ...(force === undefined ? {} : { force }),
@@ -298,19 +298,18 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const assignee = optionalNullableString(args, "assignee");
   const labels = Array.isArray(args.labels) ? (args.labels as string[]) : undefined;
   const labelsAdd = optionalStringArray(args, "labels_add");
-  const blockedBy = Array.isArray(args.blocked_by) ? (args.blocked_by as string[]) : undefined;
   const advances = optionalStringArray(args, "advances");
   const advancesRevision = optionalNumber(args, "advances_revision");
   // The sequence is the caller's own read of the issue, never this command's: the read below comes
-  // after the caller decided, so a write fenced on it would still replace a blocked_by list another
-  // session changed in between. A link removal is the exception (`fence` below).
+  // after the caller decided, so a write fenced on it would still overwrite what another session
+  // changed in between. A link removal is the exception (`fence` below).
   const expectedSequence = optionalNumber(args, "expected_sequence");
   const requestedLinks = Array.isArray(args.external_links)
     ? [...new Set(args.external_links as string[])]
     : undefined;
   const removeExternalLink = optionalString(args, "remove_external_link");
-  // The schema refused an option beside any field but status, reason and expected_sequence,
-  // include_children beside unlink_children, and include_children with done.
+  // The schema refused an option beside any field but status, reason and expected_sequence, and
+  // include_children beside unlink_children.
   const options = issueStatusOptionsOf(args);
   let before: IssueDetails;
   try {
@@ -356,6 +355,9 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   }
   const issuesBefore =
     options.length === 0 ? undefined : await issuesBeforeStatusChange(client, before, options);
+  // A status change with an option is checked by its dry run before its reason is posted, so a
+  // close Dispatch refuses leaves no reason on the issue (`checkStatusChange`).
+  if (issuesBefore !== undefined && reason !== undefined) await checkStatusChange(context, options);
   let closingNote: ClosingNote | undefined;
   if (reason !== undefined) {
     try {
@@ -423,7 +425,6 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       // refuses a blank one (400 PARENT_INPUT), so an empty value goes out as null. The tool's
       // description names only null, since the going catalogue sends `""` as given.
       ...(parent === undefined ? {} : { parent: parent === "" ? null : parent }),
-      ...(blockedBy === undefined ? {} : { blocked_by: blockedBy }),
       ...advancesWrite,
       ...(components === undefined ? {} : { components }),
       ...(repo === undefined ? {} : { repo: repo === "" ? null : repo }),
@@ -521,13 +522,6 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     ...(parent === undefined
       ? []
       : [after.parent === null ? "parent cleared" : `parent -> ${after.parent}`]),
-    ...(blockedBy === undefined
-      ? []
-      : [
-          (after.blocked_by ?? []).length === 0
-            ? "blocked_by cleared"
-            : `blocked by ${(after.blocked_by ?? []).join(", ")}`,
-        ]),
     ...(advances === undefined
       ? []
       : [stated.length === 0 ? "advances cleared" : `advances ${stated.join(", ")}`]),
@@ -765,10 +759,14 @@ function listingRouteText(row: IssueSummary): string {
 }
 
 /** One issue of `dispatch issues` as a line: its key, status, priority (`priorityText`) and
- *  title, its parent and labels, its open asks, its claim, its progress, and its route
- *  (`listingRouteText`). Each title, label and holder that could split the row is quoted
- *  (`rowPart`). */
-function issueListingLine(row: IssueSummary, agents: LiveAgents | undefined): string {
+ *  title, its project where the listing holds every project's (`namesProject`), its parent and
+ *  labels, its open asks, its claim, its progress, and its route (`listingRouteText`). Each title,
+ *  label and holder that could split the row is quoted (`rowPart`). */
+function issueListingLine(
+  row: IssueSummary,
+  agents: LiveAgents | undefined,
+  namesProject: boolean
+): string {
   const claim = row.claim ?? null;
   const progress = progressText(row.progress, " · ");
   const labels = row.labels ?? [];
@@ -776,6 +774,8 @@ function issueListingLine(row: IssueSummary, agents: LiveAgents | undefined): st
   return (
     `${row.key} [${row.status}]${priority === undefined ? "" : ` ${priority}`} ` +
     rowPart(row.title) +
+    // A project key holds no hyphen, so the key's part before its first one is its project.
+    (namesProject ? ` · project ${row.key.slice(0, row.key.indexOf("-"))}` : "") +
     // The help says each row carries its parent and labels: a root names no parent, so a reader
     // of the text tells the open roots from their children.
     (row.parent ? ` · child of ${row.parent}` : "") +
@@ -789,11 +789,14 @@ function issueListingLine(row: IssueSummary, agents: LiveAgents | undefined): st
   );
 }
 
-/** `dispatch issues`: one project's issues, filtered and paged as the arguments ask, as lines or,
- *  with `--json`, as one JSON object. */
+/** `dispatch issues`: one project's issues, or with no project every project's in the one board
+ *  order (`order=rank`), filtered and paged as the arguments ask, as lines or, with `--json`, as
+ *  one JSON object. */
 export async function issuesCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client } = context;
-  const project = stringArg(args, "project");
+  // A blank project names none, as the server reads it (it trims the key), so it lists every
+  // project in the one board order too.
+  const project = optionalString(args, "project")?.trim() || undefined;
   const status = optionalString(args, "status");
   const parent = optionalString(args, "parent");
   const label = optionalString(args, "label");
@@ -802,7 +805,7 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
   // The zod spec already refused anything but one of ISSUE_ROUTE_STATUSES.
   const routeStatus = optionalString(args, "route_status") as IssueRouteStatus | undefined;
   const filters = {
-    project,
+    ...(project === undefined ? { order: "rank" as const } : { project }),
     ...(status === undefined ? {} : { status }),
     ...(parent === undefined ? {} : { parent }),
     ...(label === undefined ? {} : { label }),
@@ -855,14 +858,18 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
     : issues.length === 0
       ? `showing 0-0 of ${total}`
       : pageSummaryText(offset, issues.length, total);
+  const noun = issues.length === 1 ? "issue" : "issues";
+  const heading =
+    project === undefined
+      ? `${issues.length} ${noun} across all projects, in the one board order`
+      : `${issues.length} ${noun} in ${project}`;
   return {
     text:
       issues.length === 0
-        ? `No issues in ${project}.${isPartial ? ` (${showing})` : ""}`
+        ? `No issues in ${project ?? "any project"}.${isPartial ? ` (${showing})` : ""}`
         : [
-            `${issues.length} ${issues.length === 1 ? "issue" : "issues"} in ${project}` +
-              (isPartial ? ` (${showing})` : ""),
-            ...issues.map((row) => issueListingLine(row, agents)),
+            heading + (isPartial ? ` (${showing})` : ""),
+            ...issues.map((row) => issueListingLine(row, agents, project === undefined)),
           ].join("\n"),
     details: listing,
   };

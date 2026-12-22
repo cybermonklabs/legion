@@ -91,17 +91,36 @@ func TestBothKindsOfSettledHeadReadBackAsTheyWerePut(t *testing.T) {
 	issue := issueFixture("LEGION-208")
 	pr := mixedPullRequest(issue.Key)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		must(t, records.PutPullRequest(ctx, tx, pr))
+		v, tasks, steps := ownersPlan(issue.Key, issue.Generation, 1, planOwner, planGivenAt)
+		putPlan(t, tx, v, tasks, steps)
+		_, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID)
+		must(t, err)
+		task := taskOf(t, tx, issue.Key, issue.Generation, "a").ID
+		place := TaskPlace{Kind: PlaceStep, Position: 1}
+		must(t, records.MoveTask(ctx, tx, task, place, TaskRunning))
+		run, err := records.StartRun(ctx, tx, task, place, runStart(place.StepPlace("a"), "legion-legion-legion-208-implementer", settledHeadsAt))
+		must(t, err)
+		end(t, tx, run.Ref)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, read := range []struct {
 			name string
 			read func() (*PullRequest, error)
 		}{
-			{"PullRequest", func() (*PullRequest, error) { return records.PullRequest(ctx, tx, issue.Key) }},
 			{"MergePullRequest", func() (*PullRequest, error) { return records.MergePullRequest(ctx, tx, issue.Key) }},
-			{"PullRequestOfTask", func() (*PullRequest, error) { return records.PullRequestOfTask(ctx, tx, issue.Key, "") }},
+			{"PullRequestOfTask", func() (*PullRequest, error) {
+				return records.PullRequestOfTask(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID)
+			}},
+			{"PullRequestOfLatestRun", func() (*PullRequest, error) {
+				pr, ran, err := records.PullRequestOfLatestRun(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID,
+					TaskPlace{Kind: PlaceStep, Position: 1})
+				if err == nil && !ran {
+					t.Fatal("PullRequestOfLatestRun found no run, want the ended implementer run")
+				}
+				return pr, err
+			}},
 			{"TaskPullRequests", func() (*PullRequest, error) {
 				prs, err := records.TaskPullRequests(ctx, tx, issue.Key)
 				if err != nil || len(prs) != 1 {
@@ -132,6 +151,44 @@ func TestBothKindsOfSettledHeadReadBackAsTheyWerePut(t *testing.T) {
 	})
 }
 
+// The verdict a skipped run of the fence keeps (AttemptRun.Verdict: the newest run of its name
+// that was not skipped, its id and conclusion) reads back wherever the fence is kept: the pull
+// request's own check runs, the fences it remembers of its settled heads, and its open head run's
+// anchor and remembered fences.
+func TestAVerdictReadsBackWhereverTheFenceIsKept(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture("LEGION-208")
+	skipped := func(head string) AttemptRun {
+		return AttemptRun{Name: "verify", ID: 300, Head: head, Conclusion: RunSkipped, GitHubConclusion: "skipped",
+			Verdict: RunVerdict{ID: 200, Conclusion: RunFailed, GitHubConclusion: "failure"}}
+	}
+	pr := mixedPullRequest(issue.Key)
+	pr.CheckedHead, pr.CheckRuns, pr.Failing = "h3", []AttemptRun{skipped("h3")}, []string{"verify"}
+	pr.SettledHeads[1].CheckRuns = append(pr.SettledHeads[1].CheckRuns, skipped(rowHead))
+	pr.Run.Settled[0].CheckRuns = append(pr.Run.Settled[0].CheckRuns, skipped(otherHead))
+	pr.Run.Anchor.CheckedHead, pr.Run.Anchor.CheckRuns = "h2", []AttemptRun{skipped("h2")}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issue))
+		must(t, records.PutPullRequest(ctx, tx, pr))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		got, err := records.PullRequestOnBranch(ctx, tx, issue.Key, pr.Branch)
+		must(t, err)
+		switch {
+		case got == nil:
+			t.Fatal("the pull request is not read back")
+		case !reflect.DeepEqual(got.CheckRuns, pr.CheckRuns):
+			t.Errorf("its check runs read back %+v, want %+v", got.CheckRuns, pr.CheckRuns)
+		case !reflect.DeepEqual(got.SettledHeads, pr.SettledHeads):
+			t.Errorf("its settled heads read back %+v, want %+v", got.SettledHeads, pr.SettledHeads)
+		case got.Run == nil || !reflect.DeepEqual(got.Run.Settled, pr.Run.Settled) || !reflect.DeepEqual(got.Run.Anchor.CheckRuns, pr.Run.Anchor.CheckRuns):
+			t.Errorf("its head run reads back %+v, want %+v", got.Run, pr.Run)
+		}
+	})
+}
+
 // The fence a row keeps names no head of its own row's: a run or a status of the row's head is
 // kept with no head, which the row's head column names once, while one of another head keeps that
 // head and a run with no head keeps its empty one. Read as the database holds it, the row's head
@@ -142,7 +199,7 @@ func TestAStoredFenceNamesNotTheHeadOfItsRow(t *testing.T) {
 	records := NewStore()
 	issue := issueFixture("LEGION-208")
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		must(t, records.PutPullRequest(ctx, tx, mixedPullRequest(issue.Key)))
 	})
 	rows, err := st.Pool().Query(ctx, `select h.kind, h.fence::text from pull_request_settled_heads h
@@ -181,12 +238,13 @@ func TestAStoredFenceNamesNotTheHeadOfItsRow(t *testing.T) {
 	}
 }
 
-// Only the whole reads load what a pull request remembers of its settled heads (PullRequest,
-// PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch, PullRequestByNumber,
-// PullRequestByBranch); a list read, and a read of the row alone by its issue, its issue's merge,
-// its issue and branch, its number or its branch, loads none of it. So a record such a read made
-// is refused by PutPullRequest, with an error that names the read, and the memory the store holds
-// is left as it was: written, it would have deleted every remembered head.
+// Only the whole reads load what a pull request remembers of its settled heads (PullRequestOfTask,
+// PullRequestOfRun, PullRequestOfLatestRun, MergePullRequest, TaskPullRequests, PullRequestOnBranch,
+// PullRequestByNumber, PullRequestByBranch); a list read, and a read of the rows alone by their
+// issue, or of the row alone by its issue's merge, a run, its issue and branch, its number or its
+// branch, loads none of it. So a record such a read made is refused by PutPullRequest, with an
+// error that names the read, and the memory the store holds is left as it was: written, it would
+// have deleted every remembered head.
 func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -195,8 +253,18 @@ func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 	pr := fencedPullRequest(issue.Key)
 	pr.Repo = issue.Repo
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		must(t, records.PutPullRequest(ctx, tx, pr))
+		v, tasks, steps := ownersPlan(issue.Key, issue.Generation, 1, planOwner, planGivenAt)
+		putPlan(t, tx, v, tasks, steps)
+		task := taskOf(t, tx, issue.Key, issue.Generation, "a").ID
+		_, err := records.AssignTaskBranch(ctx, tx, task)
+		must(t, err)
+		place := TaskPlace{Kind: PlaceStep, Position: 1}
+		must(t, records.MoveTask(ctx, tx, task, place, TaskRunning))
+		run, err := records.StartRun(ctx, tx, task, place, runStart(place.StepPlace("a"), "legion-legion-legion-208-implementer", settledHeadsAt))
+		must(t, err)
+		end(t, tx, run.Ref)
 	})
 	for _, list := range []struct {
 		read string
@@ -210,12 +278,20 @@ func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 			of, err := records.PullRequestsOf(ctx, tx, []string{issue.Key})
 			return []PullRequest{of[issue.Key]}, err
 		}},
-		{"PullRequestRow", func(tx pgx.Tx) ([]PullRequest, error) {
-			row, err := records.PullRequestRow(ctx, tx, issue.Key)
-			return rowOf(row), err
-		}},
 		{"MergePullRequestRow", func(tx pgx.Tx) ([]PullRequest, error) {
 			row, err := records.MergePullRequestRow(ctx, tx, issue.Key)
+			return rowOf(row), err
+		}},
+		{"MergeRunPullRequestRow", func(tx pgx.Tx) ([]PullRequest, error) {
+			row, err := records.MergeRunPullRequestRow(ctx, tx, issue.Key)
+			return rowOf(row), err
+		}},
+		{"PullRequestRowOfLatestRun", func(tx pgx.Tx) ([]PullRequest, error) {
+			row, ran, err := records.PullRequestRowOfLatestRun(ctx, tx, taskOf(t, tx, issue.Key, issue.Generation, "a").ID,
+				TaskPlace{Kind: PlaceStep, Position: 1})
+			if err == nil && !ran {
+				t.Fatal("PullRequestRowOfLatestRun found no run, want the ended implementer run")
+			}
 			return rowOf(row), err
 		}},
 		{"TaskPullRequestRows", func(tx pgx.Tx) ([]PullRequest, error) { return records.TaskPullRequestRows(ctx, tx, issue.Key) }},
@@ -235,7 +311,7 @@ func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 		}},
 	} {
 		inTx(t, st, func(tx pgx.Tx) {
-			before, err := records.PullRequest(ctx, tx, issue.Key)
+			before, err := records.PullRequestOnBranch(ctx, tx, issue.Key, pr.Branch)
 			must(t, err)
 			listed, err := list.list(tx)
 			must(t, err)
@@ -245,7 +321,7 @@ func TestAListedPullRequestIsRefusedByPutPullRequest(t *testing.T) {
 			if err := records.PutPullRequest(ctx, tx, listed[0]); err == nil || !strings.Contains(err.Error(), list.read) {
 				t.Errorf("PutPullRequest of the record %s made = %v, want it refused naming %s", list.read, err, list.read)
 			}
-			after, err := records.PullRequest(ctx, tx, issue.Key)
+			after, err := records.PullRequestOnBranch(ctx, tx, issue.Key, pr.Branch)
 			must(t, err)
 			if !reflect.DeepEqual(after.SettledHeads, before.SettledHeads) || !reflect.DeepEqual(after.Run, before.Run) {
 				t.Errorf("after the write of the record %s made the memory reads %+v and the run %+v, want %+v and %+v as before",
@@ -278,7 +354,7 @@ func TestAWriteDeletesTheSettledHeadsTheRecordNoLongerHolds(t *testing.T) {
 	issue := issueFixture("LEGION-208")
 	pr := fencedPullRequest(issue.Key)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		must(t, records.PutPullRequest(ctx, tx, pr))
 	})
 	kept := pr
@@ -294,7 +370,7 @@ func TestAWriteDeletesTheSettledHeadsTheRecordNoLongerHolds(t *testing.T) {
 		if want := []string{"pull_request 0 h2", "pull_request 1 h3"}; !reflect.DeepEqual(heads, want) {
 			t.Errorf("after a write of h2 and h3 with no head run the store holds %v, want %v", held, want)
 		}
-		got, err := records.PullRequest(ctx, tx, issue.Key)
+		got, err := records.PullRequestOnBranch(ctx, tx, issue.Key, pr.Branch)
 		must(t, err)
 		if !reflect.DeepEqual(got.SettledHeads, kept.SettledHeads) || got.Run != nil {
 			t.Errorf("the pull request remembers %+v with the run %+v, want %+v and none", got.SettledHeads, got.Run, kept.SettledHeads)
@@ -329,7 +405,7 @@ func TestEachPullRequestOfAnIssueKeepsItsOwnSettledHeads(t *testing.T) {
 	task.SettledHeads = []Settlement{settledEntry("h4", 4), settledEntry("h5", 5)}
 	task.Run = nil
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		must(t, records.PutPullRequest(ctx, tx, own))
 		must(t, records.PutPullRequest(ctx, tx, task))
 	})

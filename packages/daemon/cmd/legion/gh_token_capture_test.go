@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
@@ -87,7 +88,7 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 	if _, err := ghconfig.WriteBundle(root, ghconfig.Bundle{Default: "acme", Dirs: map[string]ghconfig.Rendered{
 		"acme":    ghconfig.Render(tokens["acme"], "implement", expires),
 		"sjawhar": ghconfig.Render(tokens["sjawhar"], "implement", expires),
-	}}); err != nil {
+	}}, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	home := t.TempDir()
@@ -120,6 +121,11 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		// reads the visibility only where the deployment names its rule file, so the fixture's is.
 		"PUBLIC_LEAK_CHECK=" + leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
 		leakguard.RulesFileVar + "=" + leakguardtest.WriteRules(t, t.TempDir()),
+		// A pull request or issue write to sjawhar/legion, a Legion repository, is refused unless
+		// Legion's private-name rules load (leakguard.PrivateNamesConfigVar), and a deployment
+		// installs them. The fixture's one rule matches an invented marker that no row's text
+		// holds, so such a write passes the rules and still shows which token it carries.
+		leakguard.PrivateNamesConfigVar + "=" + writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "private-names.toml"), "[[rules]]\nid = \"fixture-private-name\"\nregex = '''quillmoth[-]marker'''\n"),
 		// The capture proxy's CA, for the gh `legion gh` runs: its environment keeps the caller's
 		// proxy, the capture proxy above, but no trust store (ghChildEnviron), so only the test
 		// binary hands it this CA, which stands in for GitHub's own. SSL_CERT_DIR names an empty
@@ -127,8 +133,10 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		// fail its handshake with GitHub rather than reach it.
 		testGhChildEnv + "=" + strings.Join([]string{"SSL_CERT_FILE=" + proxy.caFile, "SSL_CERT_DIR=" + t.TempDir(), "GIT_SSL_CAINFO=" + proxy.caFile}, "\n"),
 	}
-	// This binary's deadline, which bounds what each `legion gh` here waits for (boundByTheDeadline).
-	base = append(base, testDeadlineEnviron()...)
+	// What a copy takes from this binary (legionCopyEnviron): its deadline, which bounds what each
+	// `legion gh` here waits for (boundByTheDeadline), and an exit with no sleep of the race
+	// detector's.
+	base = append(base, legionCopyEnviron()...)
 	runIn := func(dir string, env []string, name string, args ...string) (int, string) {
 		cmd := exec.Command(name, args...)
 		cmd.Env, cmd.Dir = append(append([]string{}, base...), env...), dir
@@ -291,10 +299,13 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		// The gaps it found that fail open: a gh alias at any depth, gh's default co among them;
 		// a shell alias; an extension; the Copilot CLI; a search qualifier gh and GitHub read
 		// otherwise; GH_HOST naming another host; and a usage spelling an argument otherwise.
-		{nil, []string{"pv", "1", "--json", "title"}, "", `"pv" is a gh alias`},
-		{nil, []string{"pr", "pv2", "1", "--json", "title"}, "", `"pv2" is a gh alias`},
-		{nil, []string{"co", "https://github.com/sjawhar/legion/pull/1"}, "", `"co" is a gh alias`},
-		{nil, []string{"shx"}, "", `"shx" is a gh alias`},
+		// `legion gh` expands an alias first, for the private-name check of a write to Legion, and
+		// refuses there, in its own words, one that expands to no such write and a shell alias.
+		// `gh help` expands none, so its alias rows below keep the refusal that names the alias.
+		{nil, []string{"pv", "1", "--json", "title"}, "", "is a gh alias that does not expand to a guarded write"},
+		{nil, []string{"pr", "pv2", "1", "--json", "title"}, "", "is a gh alias that does not expand to a guarded write"},
+		{nil, []string{"co", "https://github.com/sjawhar/legion/pull/1"}, "", "is a gh alias that does not expand to a guarded write"},
+		{nil, []string{"shx"}, "", "a gh shell alias can run another program"},
 		{nil, []string{"hello", "-R", "sjawhar/legion"}, "", `"hello" is a gh extension`},
 		// gh 2.65.0 has no copilot; both refuse it before reading its help.
 		{nil, []string{"copilot"}, "", "`gh copilot` runs another program"},
@@ -505,9 +516,8 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 	// named `help`, which gh would run on `legion gh help`, is refused before gh runs; one whose
 	// config.yml is no regular file is refused without being opened, so a named pipe there stalls
 	// nothing. The pane's own directory is judged before gh reads any help, so each is refused
-	// promptly. Each run's bound is what is left of the test binary's deadline less 30 s, which a
-	// gh stalled on the pipe would meet and fail its row by name, while a run a loaded machine
-	// makes slow is waited for.
+	// promptly. Each run's bound is testwait.Remaining, which a gh stalled on the pipe would meet
+	// and fail its row by name, while a run a loaded machine makes slow is waited for.
 	acmeConfig := filepath.Join(ghconfig.Dir(root, "acme"), ghconfig.ConfigFile)
 	keptConfig, err := os.ReadFile(acmeConfig)
 	if err != nil {
@@ -534,7 +544,7 @@ func TestRealGhAndGitSendTheTargetOwnersToken(t *testing.T) {
 		if err := tc.plant(); err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, 1<<60, 30*time.Second))
+		ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
 		cmd := exec.CommandContext(ctx, legionCopy(t), "gh", "api", "repos/acme/widgets")
 		cmd.Env, cmd.Dir = append(append([]string{}, base...), ghEnv...), home
 		out, err := cmd.CombinedOutput()

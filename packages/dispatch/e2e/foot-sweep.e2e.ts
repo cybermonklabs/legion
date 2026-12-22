@@ -36,9 +36,9 @@
  *  Each reading prints one `FOOT-CELL <page> <WxH> <floats> <clean|problems…>` line, so a run's
  *  output is the table of every cell; the two controls of the row that writes its own page are
  *  readings that must find a problem, and print none. Every title carries `@foot`, which the
- *  check c-foot-clear reads from the full lane; none carries `@pr`, so the pull-request lane runs
- *  none of them. None carries `@phone` either: each row sets every size it reads itself, the
- *  phone sizes included, so the `iphone` project would read the same sizes again.
+ *  check c-foot-clear reads from the full lane. None carries `@phone`: each row sets every size
+ *  it reads itself, the phone sizes included, so the `iphone` project would read the same sizes
+ *  again.
  *
  *  @stack real the floats are a write Dispatch refuses and the builds every live process serves,
  *  and each page's scrollers reach the foot only with what the server holds: the review corpus, a
@@ -86,13 +86,9 @@ import { APPROVAL_FOOT, inboxAt, seedApprovalPlace } from "./inbox-pane-scroll";
 import { withIssuePage } from "./issue-page-option";
 import { pendingWrites } from "./keyed-writes";
 import { expectConversationInFront } from "./live-view-cost";
-import {
-  listedRequests,
-  type ReviewedRoute,
-  reviewRoutes,
-  waitForRouteSettled,
-} from "./review-routes";
+import { listedRequests, routeRows, waitForRouteSettled } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
+import { settledValue } from "./settled";
 import { type Browser, expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -118,8 +114,8 @@ const SURFACE_SIZES: readonly Size[] = [
   { width: 1920, height: 1080 },
 ];
 
-/** The sizes the sticky step reads at: from 1280 px, where Pending changes sits at the window's
- *  lower right, over the issue page's Review margin. */
+/** The sizes the sticky step reads at: from 1280 px, where the issue page's Review margin is a
+ *  column stuck at the screen's height beside the page. */
 const STICKY_SIZES: readonly Size[] = [
   { width: 1280, height: 720 },
   { width: 1600, height: 1000 },
@@ -231,39 +227,7 @@ const ROUTES_PER_ROW = 2;
  *  nothing a reviewed page draws. */
 const REFUSED_TITLE = "Snooze an Inbox row until tomorrow";
 
-/** The route group of `route`: the first segment of the router path it stands for, so the
- *  pages of one part of the dashboard share a row; the catch-all route `*` is a group of its own. */
-function routeGroup(route: ReviewedRoute): string {
-  return route.pattern.split("/")[1] ?? route.pattern;
-}
-
-/**
- * Every reviewed route of `e2e/review-routes.ts`, in rows of at most `ROUTES_PER_ROW`, in the
- * list's order: a group's routes share a row, consecutive groups share one while they fit, and a
- * group larger than a row is split into rows of its own, whose last part may share the next
- * group's row. No route is left out.
- */
-function routeRows(): ReviewedRoute[][] {
-  const groups: ReviewedRoute[][] = [];
-  for (const route of reviewRoutes) {
-    if (route.kind !== "reviewed") continue;
-    const group = groups.find((held) => routeGroup(held[0]) === routeGroup(route));
-    if (group === undefined) groups.push([route]);
-    else group.push(route);
-  }
-  const rows: ReviewedRoute[][] = [];
-  for (const group of groups) {
-    for (let start = 0; start < group.length; start += ROUTES_PER_ROW) {
-      const part = group.slice(start, start + ROUTES_PER_ROW);
-      const last = rows.at(-1);
-      if (last !== undefined && last.length + part.length <= ROUTES_PER_ROW) last.push(...part);
-      else rows.push(part);
-    }
-  }
-  return rows;
-}
-
-for (const routes of routeRows()) {
+for (const routes of routeRows(ROUTES_PER_ROW)) {
   const names = routes.map((route) => route.name).join(", ");
   // SLOW(>=2s): the review corpus, then for each route a refused change made on the issues table,
   // a load with both floats and three settled readings of the foot, each at the end of every
@@ -797,18 +761,55 @@ const CODE_SPEC = [
   ),
 ].join("\n\n");
 
+/** How far the update banner must reach over the Review margin for the hook's points 8px in from
+ *  its right side to land on the margin, with room to spare. */
+const BANNER_OVER_MARGIN_PX = 48;
+
 /**
- * Fails unless, on the issue page `page` shows with Pending changes over its Review margin, the
- * margin's content fits it, Pending changes lies over it, the margin is the scroller that takes
- * end room for the part of Pending changes over it, `body` carries none, and the shell's
- * Navigation as a reader sees it keeps its top on the screen at the end of the page; read until
- * it holds, each read at the end of every scroll (`readFootEnds`), as a settled state: the
- * probe's answer gives the Navigation's problems with those of a scroll short of its end and of
- * two readings that differ (`navigationProblems`), and the step's own read of the margin and
- * Pending changes is a problem where two readings two animation frames apart differ. Pending
- * changes is wider than the margin, so its left edge lies over `main`, which takes room for that
- * part by the same rule: the room `main` holds is read and printed after the cell's `FOOT-CELL`
- * line, which is printed either way, and is no problem of the step's.
+ * Widens the issue page's Review margin by its own handle, one arrow key at a time as a reader may
+ * (`Margin.tsx`: each ArrowLeft widens it by `MARGIN_WIDTH_STEP`, up to 60% of the window), until
+ * the update banner, centred on the window, reaches `BANNER_OVER_MARGIN_PX` over the margin's
+ * column. Each press is judged on how far the banner reaches once two reads a poll apart agree
+ * (`settledValue`), so a margin still laying itself out is not read halfway. Fails where the handle
+ * stops short of that.
+ */
+async function widenMarginUnderBanner(page: Page): Promise<void> {
+  const handle = page.getByRole("separator", { name: "Resize margin" });
+  const over = () =>
+    page.evaluate(() => {
+      const margin = document.querySelector('aside[aria-label="Review margin"]');
+      const banner = document.querySelector(
+        '[role="status"][aria-label="A new version is available"]'
+      );
+      if (margin === null || banner === null) return 0;
+      return banner.getBoundingClientRect().right - margin.getBoundingClientRect().left;
+    });
+  await handle.focus();
+  let reach = await settledValue("the banner's reach over the margin", over);
+  for (let press = 0; press < 40 && reach < BANNER_OVER_MARGIN_PX; press += 1) {
+    await handle.press("ArrowLeft");
+    const before = reach;
+    reach = await settledValue(`the banner's reach after press ${press + 1}`, over);
+    expect(reach, "the margin's handle widened nothing").toBeGreaterThan(before);
+  }
+  expect(
+    reach,
+    "the update banner never lay over the widened Review margin"
+  ).toBeGreaterThanOrEqual(BANNER_OVER_MARGIN_PX);
+}
+
+/**
+ * Fails unless, on the issue page `page` shows with the update banner over its Review margin
+ * (`widenMarginUnderBanner`), the margin's content fits it, the banner lies over it, the margin is
+ * the scroller that takes end room for the part of the banner over it, `body` carries none, and
+ * the shell's Navigation as a reader sees it keeps its top on the screen at the end of the page;
+ * read until it holds, each read at the end of every scroll (`readFootEnds`), as a settled state:
+ * the probe's answer gives the Navigation's problems with those of a scroll short of its end and
+ * of two readings that differ (`navigationProblems`), and the step's own read of the margin and
+ * the banner is a problem where two readings two animation frames apart differ. The banner is
+ * wider than the part of it over the margin, so its left part lies over `main`, which takes room
+ * for that part by the same rule: the room `main` holds is read and printed after the cell's
+ * `FOOT-CELL` line, which is printed either way, and is no problem of the step's.
  */
 async function expectStickyClear(page: Page, cell: string): Promise<void> {
   let problems: readonly string[] = ["the page was never read"];
@@ -823,7 +824,9 @@ async function expectStickyClear(page: Page, cell: string): Promise<void> {
               const column = document.querySelector<HTMLElement>(
                 'aside[aria-label="Review margin"]'
               );
-              const pending = document.querySelector('[aria-label="Pending changes"]');
+              const banner = document.querySelector(
+                '[role="status"][aria-label="A new version is available"]'
+              );
               const shell = document.getElementById("main-content");
               const mainRoom = shell?.hasAttribute(mark)
                 ? `main holds ${shell.style.paddingBottom} of end room`
@@ -831,11 +834,11 @@ async function expectStickyClear(page: Page, cell: string): Promise<void> {
               if (column === null) {
                 return { main: mainRoom, boxes: [], problems: ["no Review margin shows"] };
               }
-              if (pending === null) {
-                return { main: mainRoom, boxes: [], problems: ["no Pending changes shows"] };
+              if (banner === null) {
+                return { main: mainRoom, boxes: [], problems: ["no update banner shows"] };
               }
               const a = column.getBoundingClientRect();
-              const b = pending.getBoundingClientRect();
+              const b = banner.getBoundingClientRect();
               const over =
                 Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
                 Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
@@ -846,11 +849,11 @@ async function expectStickyClear(page: Page, cell: string): Promise<void> {
                 boxes: [
                   `the Review margin at y ${Math.round(a.top)}-${Math.round(a.bottom)} ` +
                     `x ${Math.round(a.left)}-${Math.round(a.right)}`,
-                  `Pending changes at y ${Math.round(b.top)}-${Math.round(b.bottom)} ` +
+                  `the update banner at y ${Math.round(b.top)}-${Math.round(b.bottom)} ` +
                     `x ${Math.round(b.left)}-${Math.round(b.right)}`,
                 ],
                 problems: [
-                  ...(over ? [] : ["Pending changes does not lie over the Review margin"]),
+                  ...(over ? [] : ["the update banner does not lie over the Review margin"]),
                   ...(column.scrollHeight - room > column.clientHeight + 1
                     ? ["the Review margin's content does not fit it"]
                     : []),
@@ -879,7 +882,7 @@ async function expectStickyClear(page: Page, cell: string): Promise<void> {
               ...second,
               problems: [
                 ...second.problems,
-                `the Review margin and Pending changes were not settled: of two readings two ` +
+                `the Review margin and the update banner were not settled: of two readings two ` +
                   `animation frames apart, the first read ` +
                   `${went.slice(0, 3).join("; ") || "nothing more"} and the second ` +
                   `${came.slice(0, 3).join("; ") || "nothing more"}`,
@@ -905,12 +908,15 @@ function readSideways(page: Page, toBanner: boolean): Promise<SidewaysReading> {
 }
 
 // Two steps, each read as a settled state.
-// A float over a sticky element: from 1280 px Pending changes sits at the window's lower right,
-// over the issue page's Review margin, a column stuck at the screen's height whose content fits.
-// The margin is the scroller that takes end room for it, so the walk never reaches `body`, which
-// carries none, and the shell's Navigation keeps its top on the screen at the end of the page.
-// Pending changes is wider than the margin, and `main` takes room for the part over it; that room
-// is read and printed, and is no problem here.
+// A float over a sticky element: from 1280 px the issue page's Review margin is a column stuck at
+// the screen's height whose content fits. Pending changes and the chord indicator stand at the
+// right edge of the page's column, beside the margin (`hooks/useColumnEdges.ts`), so the float
+// here is the update banner, centred on the window, which lies over the margin once the reader
+// widens the margin with its handle - a width the handle allows at each size read
+// (`widenMarginUnderBanner`). The margin is the scroller that takes end room for the banner, so
+// the walk never reaches `body`, which carries none, and the shell's Navigation keeps its top on
+// the screen at the end of the page. The banner is wider than the part of it over the margin, and
+// `main` takes room for the rest; that room is read and printed, and is no problem here.
 // A box that scrolls only sideways: a code block of the issue's document computes `overflow-y:
 // auto` only because its `overflow-x` is. Under the update banner, it keeps the height it has with
 // the banner closed, and the paragraph after it stays where it stands.
@@ -927,15 +933,19 @@ test("a float over a sticky column leaves body without end room and the Navigati
     const page = await context.newPage();
     await routeFloats(page, refused.key);
 
-    // The float over a sticky column: Pending changes alone, over the Review margin.
+    // The float over a sticky column: the update banner, over the Review margin the reader
+    // widened. Pending changes stands beside it, in the page's column.
     await page.setViewportSize(STICKY_SIZES[0]);
     await openWithFloats(page, refused.key, `/issues/${plain.key}`);
     await expect(page.getByRole("heading", { name: "Ship the parser" })).toBeVisible();
-    await dismissBanner(page);
     for (const size of STICKY_SIZES) {
       await page.setViewportSize(size);
-      await expectStickyClear(page, `sticky-step ${size.width}x${size.height} pending`);
+      await widenMarginUnderBanner(page);
+      await expectStickyClear(page, `sticky-step ${size.width}x${size.height} banner`);
     }
+    // The margin back at its default width, by a double press on its handle, so the document's
+    // column below is as wide as it was.
+    await page.getByRole("separator", { name: "Resize margin" }).dblclick();
 
     // The box that scrolls only sideways: the update banner alone, over the code block.
     await reloadWithBanner(page, refused.key, `/issues/${coded.key}/spec`);
@@ -1087,6 +1097,45 @@ async function standAtTheEnd(page: Page, end: MomentEnd, cell: string): Promise<
     .toEqual([]);
 }
 
+/**
+ * Waits until the end of the scroll `end` names has settled: the scroll stands at its end
+ * (`standAtTheEnd`) and two reads a poll apart agree on the top of its last content, the end room
+ * every marked element holds and where each scroll stands (`settledValue`), so the reading that
+ * follows starts after the foot pass of whatever float already shows has given its room and the
+ * page has laid itself out around it. Without it a page still settling - a Conversation just
+ * loaded, whose `Jump to latest` takes its room a frame or two later - moves its content under
+ * the reading, which the reading then reports as the float's doing.
+ */
+async function theEndHasSettled(page: Page, end: MomentEnd, cell: string): Promise<void> {
+  await standAtTheEnd(page, end, cell);
+  await settledValue(`${cell}: the end of the scroll`, () =>
+    page.evaluate(
+      ({ box, last, names }) => {
+        const scrollers = [
+          document.documentElement,
+          ...(box === null ? [] : [document.querySelector(box)]),
+        ];
+        const tail = [...document.querySelectorAll(last)].at(-1);
+        return {
+          marks: [...document.querySelectorAll(`[${names.mark}]`)]
+            .map((element) => `${element.tagName}:${getComputedStyle(element).paddingBottom}`)
+            .join(","),
+          scrolls: scrollers
+            .map((scroller) =>
+              scroller === null
+                ? "gone"
+                : `${Math.round(scroller.scrollTop)}/${scroller.scrollHeight}`
+            )
+            .join(","),
+          top: Math.round(tail?.getBoundingClientRect().top ?? Number.NaN),
+        };
+      },
+      { box: end.box, last: end.last, names: FOOT_NAMES }
+    )
+  );
+  await standAtTheEnd(page, end, cell);
+}
+
 /** Reads the end of a scroll in every animation frame from now until `framesOfTheMoment` stops
  *  it (`EndFrame`): the last element `end.last` matches, and whether the float `float` selects
  *  has a box. The first frame is read at once, before anything the row presses next, and
@@ -1214,10 +1263,10 @@ function momentReading(frames: readonly EndFrame[]): { readonly line: string; pr
 /**
  * Fails unless a float that shows for a moment moves no content the reader reads, from before it
  * shows until `AFTER_IT_GOES_MS` after it has gone, at the real end of the scroll `end` names:
- * the document and the box are scrolled there first (`standAtTheEnd`), then `show` brings the
- * float, or nothing where it already shows, and `hide` takes it away, and the top of the
- * scroll's last content is read in every animation frame between (`watchTheEnd`). Prints the
- * cell's `FOOT-CELL` line either way, with the four readings after it.
+ * the document and the box are scrolled there and left to settle first (`theEndHasSettled`), then
+ * `show` brings the float, or nothing where it already shows, and `hide` takes it away, and the
+ * top of the scroll's last content is read in every animation frame between (`watchTheEnd`).
+ * Prints the cell's `FOOT-CELL` line either way, with the four readings after it.
  *
  * Two of the readings are the row's own, taken where it knows what the page shows rather than
  * left to the animation frames: one while the float shows, before `hide`, and one the moment
@@ -1237,7 +1286,7 @@ async function expectStillWhenItGoes(
   show: () => Promise<unknown>,
   hide: () => Promise<unknown>
 ): Promise<void> {
-  await standAtTheEnd(page, end, cell);
+  await theEndHasSettled(page, end, cell);
   await watchTheEnd(page, end, float);
   await show();
   await expect(page.locator(float)).toBeVisible();

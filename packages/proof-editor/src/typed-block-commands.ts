@@ -4,7 +4,7 @@ import type { NodeType, Node as ProseMirrorNode } from "@milkdown/kit/prose/mode
 import type { EditorState, Transaction } from "@milkdown/kit/prose/state";
 
 import {
-  askReferenceProblem,
+  assertScalarReference,
   blockPointerRefusal,
   findBlock,
   otherIssueRefusal,
@@ -17,7 +17,7 @@ import {
   creatableValue,
 } from "./block-schema.js";
 import { BLOCK_ID_ATTR, blockIdOf } from "./editor/schema/block-ids.js";
-import { validateMinutesAttribute } from "./minutes-attribute.js";
+import { minutesValue } from "./minutes-attribute.js";
 
 export type TypedBlockAttributeValue = string | boolean | number | readonly string[];
 export type TypedBlockAttributes = Readonly<Record<string, TypedBlockAttributeValue>>;
@@ -87,15 +87,10 @@ function validateValue(
           `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)} must be a string`
         );
       return;
-    case "ask": {
-      const problem =
-        typeof value === "string" ? askReferenceProblem(value) : "must be an ask reference";
-      if (problem !== undefined)
-        throw new Error(
-          `typed block ${JSON.stringify(typeName)} attribute ${JSON.stringify(name)}: ${problem}`
-        );
+    case "ask":
+    case "issue":
+      assertScalarReference(typeName, name, attribute.kind, value);
       return;
-    }
     case "bool":
       if (typeof value !== "boolean")
         throw new Error(
@@ -103,7 +98,7 @@ function validateValue(
         );
       return;
     case "minutes":
-      validateMinutesAttribute(typeName, name, value);
+      minutesValue(typeName, name, value);
       return;
     case "enum":
       if (typeof value !== "string" || !attribute.choices?.includes(value)) {
@@ -279,12 +274,7 @@ function setAttributes(
   return true;
 }
 
-function canRetype(
-  state: EditorState,
-  schema: BlockSchema,
-  source: LocatedBlock,
-  type: BlockTypeSchema
-): boolean {
+function canRetype(state: EditorState, source: LocatedBlock, type: BlockTypeSchema): boolean {
   try {
     const typedNode = nodeType(state, type);
     const body = retypedBody(typedNode, source);
@@ -336,7 +326,7 @@ export function createTypedBlockCommands(context: TypedBlockCommandContext): Typ
       const paragraph = selectedParagraph(state);
       if (paragraph === null) return items;
       for (const type of types) {
-        if (!canRetype(state, schema, paragraph, type)) continue;
+        if (!canRetype(state, paragraph, type)) continue;
         const blockId = blockIdOf(paragraph.node);
         if (blockId === null) continue;
         items.push({

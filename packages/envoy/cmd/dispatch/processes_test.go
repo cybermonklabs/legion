@@ -10,8 +10,9 @@
 //
 // This file carries no build constraint, so every build of the tests compiles it too. It holds no
 // test, only what the tagged suites call: a constraint naming two tags (`multiprocess ||
-// twobuild`) is a shape .github/scripts/go-tagged-tests.sh refuses, since it reads only a bare
-// tag, and each suite's file keeps its own bare tag.
+// twobuild`) is a shape the tagged-tests wrapper's tag filter (TaggedFilter in
+// tools/bazelci/cmd/tagged-tests) refuses, since it reads only a bare tag, and each suite's file keeps its own
+// bare tag.
 
 package main
 
@@ -32,6 +33,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // ───── the pair ─────────────────────────────────────────────────────────────
@@ -49,7 +52,9 @@ import (
 // server's own listings (/connz, dispatchPair.natsServer).
 func multiprocessNATS(t *testing.T) (*testnats.Server, string) {
 	t.Helper()
-	return testnats.Start(t)
+	server, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	return server, url
 }
 
 // multiprocessSigningKey is the one DISPATCH_SIGNING_KEY every process of a pair carries: a
@@ -63,7 +68,7 @@ type dispatchPair struct {
 	a, b     *dispatchProcess
 	database *store.Store
 	// natsServer is the server nats names, for a row that reads the server's own connection
-	// listing rather than a client's view; nil for a pair started without one (startHookPair).
+	// listing rather than a client's view; nil for a pair started without one.
 	natsServer *testnats.Server
 	nats       string
 	proxies    map[*dispatchProcess]*testnats.Proxy
@@ -127,13 +132,25 @@ func (p *dispatchPair) name(one *dispatchProcess) string {
 	return "B"
 }
 
+// stop stops each of processes as a deploy stops one, SIGTERM and its graceful shutdown, and
+// waits for each to exit. It signals every one before it waits for the first, so their shutdowns
+// run at once.
+func stop(t *testing.T, processes ...*dispatchProcess) {
+	t.Helper()
+	for _, p := range processes {
+		p.Terminate(t)
+	}
+	for _, p := range processes {
+		p.WaitExit(t, "SIGTERM")
+	}
+}
+
 // ───── a process of another build ───────────────────────────────────────────
 
 // otherBuild keeps a row of the registry live for a process of the build commit, as a process of
 // that build serving beside this tree's registers one (processes.Register): with the key set,
 // dashboard build, embedder, file store and owner lock protocol of the newest process of the build
-// beside, so it is admitted beside this tree's processes and leaves the owner lock out of its
-// legacy mode, as the base release, which registers store.OwnerLockProtocol too, does; and with
+// beside, so it is admitted beside this tree's processes; and with
 // the schema numbers of the last release that reads an ask's answer from its markdown
 // (pmdoctest.MarkdownAnswersSchemaVersion, pmdoctest.MarkdownAnswersSchemaCreatable), as a
 // process of it registers them. So this tree's fleet guard (docs' anotherBuildServes) reads two
@@ -197,24 +214,12 @@ func tryRegisterOtherBuild(ctx context.Context, databaseURL, commit, beside stri
 	if err != nil || tag.RowsAffected() != 1 {
 		return nil, fmt.Errorf("register a process of the build %s beside the build %q: %v (%d rows)", commit, beside, err, tag.RowsAffected())
 	}
-	// The row carries the owner lock protocol of the build beside, as a process of the base
-	// release registers the same one (processes.Register, store.OwnerLockProtocol): a row at the
-	// column's default, 0, would fire owner_lock_legacy_registration and hold every owner lock of
-	// the database in the legacy mode for store.OwnerLockMarkWindow, past stop, which no roll
-	// beside the base release takes.
 	var protocol int
-	var marked, legacy bool
-	if err := conn.QueryRow(ctx, `
-		select (select owner_lock_protocol from server_processes where instance = $1::uuid),
-			exists (select from owner_lock_legacy_mark),
-			public.owner_lock_fleet($2, $3)`,
-		instance, store.OwnerLockLegacyWindow.Seconds(), store.OwnerLockMarkWindow.Seconds(),
-	).Scan(&protocol, &marked, &legacy); err != nil {
-		return nil, fmt.Errorf("read the owner lock protocol of the process of the build %s and the owner lock's fleet: %w", commit, err)
+	if err := conn.QueryRow(ctx, `select owner_lock_protocol from server_processes where instance = $1::uuid`, instance).Scan(&protocol); err != nil {
+		return nil, fmt.Errorf("read the owner lock protocol of the process of the build %s: %w", commit, err)
 	}
-	if protocol != store.OwnerLockProtocol || marked || legacy {
-		return nil, fmt.Errorf("the process of the build %s registers owner_lock_protocol %d, an earlier build's mark stamped %v, an earlier build in the owner lock's fleet %v; want %d, no mark and no earlier build",
-			commit, protocol, marked, legacy, store.OwnerLockProtocol)
+	if protocol != store.OwnerLockProtocol {
+		return nil, fmt.Errorf("the process of the build %s registers owner_lock_protocol %d; want %d", commit, protocol, store.OwnerLockProtocol)
 	}
 	done := make(chan struct{})
 	var wait sync.WaitGroup
@@ -388,4 +393,30 @@ func streamHead(t *testing.T, js natsgo.JetStreamContext) uint64 {
 		t.Fatalf("read the notification stream: %v", err)
 	}
 	return info.State.LastSeq
+}
+
+// waitForDurableDrained waits for the durable to have nothing left to deliver and nothing
+// unacknowledged: no pending message, none awaiting an acknowledgement, and its acknowledgement
+// floor at what it has delivered, by consumer sequence and by stream sequence. Every message
+// published by then has been handled and acknowledged once, and the take-over left none behind.
+// when names the moment for a failure.
+func waitForDurableDrained(t *testing.T, buffers func() string, js natsgo.JetStreamContext, durable, when string, within time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for {
+		info, err := js.ConsumerInfo(bus.Stream, durable)
+		if err != nil {
+			t.Fatalf("read %s: %v", durable, err)
+		}
+		if info.NumPending == 0 && info.NumAckPending == 0 &&
+			info.AckFloor.Consumer == info.Delivered.Consumer && info.AckFloor.Stream == info.Delivered.Stream {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s still has %d pending and %d awaiting acknowledgement %s, %v on, its ack floor at consumer %d of stream %d against %d of %d delivered.\n%s",
+				durable, info.NumPending, info.NumAckPending, when, within,
+				info.AckFloor.Consumer, info.AckFloor.Stream, info.Delivered.Consumer, info.Delivered.Stream, buffers())
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }

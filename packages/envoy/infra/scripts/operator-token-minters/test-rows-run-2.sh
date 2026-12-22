@@ -475,8 +475,9 @@ if row df; then
 fi
 
 # --- (dg) each's bound. OPERATOR_MINTERS_TEST_SLOTS bounds a row's items as it bounds the row files:
-# each runs at most min(8, slots) of them at once, so under one slot, as CI runs each part (a pool
-# entry the pool counts as one slot), a part runs one item at a time and keeps about one core busy
+# each runs at most min(8, slots) of them at once, so under one slot, as CI runs each part
+# (OPERATOR_MINTERS_TEST_SLOTS=1 in packages/envoy/infra/scripts/BUILD.bazel), a part runs one
+# item at a time and keeps about one core busy
 # (rows (cy) and (cz) pin their overlapping review calls to one CPU). The row runs max(3, bound + 1)
 # probe items, p1 to pN, one more than the bound lets run at once (three under one slot), so an each
 # that ran more than the bound at once fails it whatever the bound. Each item marks itself running,

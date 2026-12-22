@@ -23,8 +23,19 @@ const IntrospectPath = "/v1/oauth/introspect"
 
 // introspectTimeout is the window one introspection gets, matching the window every other call
 // Dispatch makes to the broker gets (internal/dispatch/cipher). A request waiting on this
-// check waits no longer than that for the broker.
+// check waits no longer than that for the broker, but under a verifier given Options.WaitArm,
+// which waits as its arm says.
 const introspectTimeout = 5 * time.Second
+
+// IntrospectTimeout is introspectTimeout, for a caller that bounds a request around this check:
+// the Envoy listener's bound on a stop whose caller has gone (cmd/listener's stopRequestBound).
+const IntrospectTimeout = introspectTimeout
+
+// WaitArm bounds one introspection, given its context and the production bound
+// (introspectTimeout), through the broker's answer and the read of its body. The returned cancel
+// function releases the introspection's context. An arm must keep an earlier cancellation or
+// deadline of the context it is given.
+type WaitArm func(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc)
 
 // maxIntrospectionBytes caps the answer read from the broker. The answer is a dozen short fields,
 // so anything larger is not the broker's own and is refused rather than held.
@@ -58,6 +69,7 @@ const (
 	// ProjectScopeConsented is a Dispatch sign-in token, whose scope words were approved for the
 	// token's person and which older verifiers refuse as an unknown project scope.
 	ProjectScopeConsented = oauthwire.ProjectScopeConsented
+	ProjectScopeDelegated = oauthwire.ProjectScopeDelegated
 )
 
 // ScopeRead is the one OAuth scope every read-only token holds, in the answer's space-separated
@@ -90,6 +102,15 @@ const ScopeApprove = oauthwire.ScopeApprove
 // session's token. A named answer that names no person and holds any scope word, this one
 // included, is no session's credential (shapeOf).
 const ScopeLegionStatus = oauthwire.ScopeLegionStatus
+
+// ScopeIssueCreate is the OAuth scope the broker grants the token of the one pod
+// BROKER_EXCHANGE_ISSUE_CREATE_PODS names for its account, such as a project's controller pod,
+// in the answer's space-separated Scope: the broker's own wire name, carried here for the reason
+// ScopeRead is. callerOf reads it into Caller.IssueCreate for non-consented tokens (a Dispatch
+// sign-in's consented token carries its scopes in Caller.Consented). A named answer that names no
+// person and holds any scope word, this one included, and any read-narrowed token holding it are
+// no session's credential (shapeOf).
+const ScopeIssueCreate = oauthwire.ScopeIssueCreate
 
 // LegionDaemonSessionPrefix starts the session a Legion daemon writes its project's issues under,
 // legion-daemon:<PROJECT>: the broker's own spelling (oauthwire), carried here for the reason
@@ -159,13 +180,15 @@ func cutOf(answer Introspection) (time.Time, error) {
 // including the empty list a person approved, and SignIn the sign-in it was traded from.
 // Approve is true for a confirmed box sign-in's token alone, the ordinary shape that holds the
 // word ScopeApprove.
-// LegionStatus is whether Scope holds the word ScopeLegionStatus. Both are read one word at a time
-// as shapeOf reads it and with no slice built, since this too runs on every request a verifier
-// decides.
+// LegionStatus and IssueCreate record whether Scope holds ScopeLegionStatus or ScopeIssueCreate on
+// a non-consented token (a consented token carries its approved scopes in Consented). Words are
+// read one at a time as shapeOf reads them and with no slice built, since this too runs on every
+// request a verifier decides.
 func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut time.Time) Caller {
 	caller := Caller{
 		Session:      answer.Session,
 		Person:       answer.Person,
+		PersonPod:    answer.PersonPod,
 		Service:      answer.Service,
 		Projects:     slices.Clone(answer.Projects),
 		ProjectScope: oauthwire.BaseProjectScope(answer.ProjectScope),
@@ -176,6 +199,9 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		Cut:          cut,
 		Held:         answer.Held,
 	}
+	if shape == shapeDelegated {
+		caller.Delegated, caller.ActingSession = true, answer.Act.Subject
+	}
 	if answer.NotHeldUntil > 0 {
 		caller.NotHeldUntil = time.Unix(answer.NotHeldUntil, 0).UTC()
 	}
@@ -184,17 +210,18 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		for word := range strings.FieldsSeq(answer.Scope) {
 			caller.Consented = append(caller.Consented, word)
 		}
+		return caller
 	}
 	for word := range strings.FieldsSeq(answer.Scope) {
 		switch word {
 		case ScopeLegionStatus:
 			caller.LegionStatus = true
-			return caller
 		case ScopeApprove:
 			// Of the shapes accepted by sessionCaller, only person approve is ordinary
 			// and holds approve.
 			caller.Approve = shape == shapeOrdinary
-			return caller
+		case ScopeIssueCreate:
+			caller.IssueCreate = true
 		}
 	}
 	return caller
@@ -220,6 +247,16 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 	if err != nil {
 		return Introspection{}, fmt.Errorf("%w: %w", ErrBrokerUnreachable, err)
 	}
+	// The bound is on the context rather than left to the client's Timeout: Options.HTTP may set
+	// none, and join gives this a context that no caller's deadline ends. An armed verifier's arm
+	// stands in for introspectTimeout. Either holds through the read of the body below.
+	var cancel context.CancelFunc
+	if v.arm != nil {
+		ctx, cancel = v.arm(ctx, introspectTimeout)
+	} else {
+		ctx, cancel = context.WithTimeout(ctx, introspectTimeout)
+	}
+	defer cancel()
 	form := url.Values{"token": []string{token}}.Encode()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, v.brokerURL+IntrospectPath, strings.NewReader(form))
 	if err != nil {

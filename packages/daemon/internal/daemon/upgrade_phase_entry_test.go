@@ -23,13 +23,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -46,7 +49,7 @@ const olderReleasesNewestMigration = 20261112180548
 
 // appliedWithTheFixture are the migrations above olderReleasesNewestMigration that preEntryStore
 // applies with the fixture's own rather than withholding them for the upgrade under test: the tree
-// is recorded through this release's PutIssue, so each migration that adds a column PutIssue
+// is recorded through this release's PutStanding, so each migration that adds a column PutStanding
 // writes must stand before the tree is seeded. Each adds a column of issues, which no statement of
 // the phase entry reads or writes, so it changes nothing the upgrade under test reads.
 // 20261112215432_delivery_resume adds the four answered-document columns
@@ -60,7 +63,7 @@ var appliedWithTheFixture = []int{20261112215432, 20261124060500, 20261125181828
 
 // upgradeProject is the Dispatch project of the tree the upgrade is read on, and upgradeRoot its
 // root. Each shape is a member of that one tree, standing in testing, so the role every shape is
-// read on is the tester (phase.RoleFor).
+// read on is the tester (recordtest.LineRole).
 const (
 	upgradeProject = "UPGRADE"
 	upgradeRoot    = "UPGRADE-800"
@@ -89,7 +92,7 @@ const (
 func preEntryStore(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Database(t, "legion_phase_entry_upgrade"))
+	st, err := testpg.OpenStore(ctx, testdb.Database(t, "legion_phase_entry_upgrade"))
 	if err != nil {
 		t.Fatalf("open the database of the release before the phase entry: %v", err)
 	}
@@ -357,16 +360,19 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	}
 
 	// The tree is written with that release's own columns as well: this release's issue writer
-	// (record.Store.PutIssue) names columns migrations above that release's newest add —
+	// (record.Store.PutStanding) names columns migrations above that release's newest add —
 	// issues.view_of (20261114064234), the held start of awaiting_children (20261114232555),
 	// issues.priority (20261124060500), and the close wait's columns and tree_generation
 	// (20261201223437_done_by_checks) — which the fixture withholds with the phase entry, so the
-	// upgrade under test adds them.
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	// upgrade under test adds them. Its lifecycle row is literal SQL too: this release's
+	// treelifecycle takes the project barrier, whose functions the tree_locks migration above that
+	// release adds.
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := putPreEntryIssue(ctx, tx, root); err != nil {
 			return err
 		}
-		if err := openTreeTx(ctx, tx, upgradeProject, root.Key); err != nil {
+		if _, err := tx.Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, $3)`,
+			string(project), root.Key, string(treelifecycle.AuthorityWorkflow)); err != nil {
 			return err
 		}
 		for index, shape := range shapes {
@@ -525,12 +531,15 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	}
 
 	// The daemon of this release, running nothing but its entry sweep over that record.
-	engine := workflow.New(records, workflow.Config{Project: upgradeProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, log)
-	admission := admit.New(records, engine, len(shapes), upgradeProject, log)
-	w := &workflowRuntime{pool: pool, records: record.NewStore(), engine: engine, admission: admission,
-		handlers: []intake.Handler{engine, admission}, dispatchProject: upgradeProject, bootID: "test-boot",
+	w := &workflowRuntime{pool: pool, records: record.NewStore(), dispatchProject: upgradeProject, bootID: "test-boot",
 		log: log, entrySweep: 10 * time.Millisecond}
+	engine := workflow.New(records, workflow.Config{Project: upgradeProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps()}, log, w.workflowCore)
+	admission := admit.New(records, engine, len(shapes), upgradeProject, log)
+	w.engine, w.admission, w.handlers = engine, admission, []intake.Handler{engine, admission}
+	if err := w.openUncountedRuns(ctx); err != nil {
+		t.Fatalf("open the uncounted runs of the upgraded record at boot: %v", err)
+	}
 	swept := func() (n int) {
 		t.Helper()
 		if err := pool.QueryRow(ctx, `select count(*) from processed_events
@@ -547,19 +556,19 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	// every role that pass sent work now carries that entry and the gate applies no further fact
 	// on its own period: they are what reads a later sweep as adding nothing.
 	// The sweep loop runs on one hold mark, as workflowRuntime.run starts it
-	// (store.ForConcurrentWorker(running)), and every sweep the loop applies reuses that mark, so the
+	// (pg.Worker(running, pg.ClassSupervise)), and every sweep the loop applies reuses that mark, so the
 	// pool's guard sees each sweep as it does in production rather than refusing nothing on an
 	// unmarked context (INFRA-3169). The three driven by hand take a fresh mark each, which the guard
 	// reads the same way, since a sweep gives back every connection it took before it returns.
 	sweeping, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
-	go func() { w.tickEntrySweep(store.ForConcurrentWorker(sweeping)); close(done) }()
+	go func() { w.tickEntrySweep(pg.Worker(sweeping, pg.ClassSupervise)); close(done) }()
 	testwait.Eventually(t, "the entry sweep's fact applied", func() bool { return swept() >= 1 })
 	stop()
 	<-done
 	sweeps := swept()
 	for i := range 3 {
-		w.applyEntrySweep(store.ForConcurrentWorker(ctx), time.Now().Add(time.Duration(i+1)*time.Second))
+		w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Duration(i+1)*time.Second))
 	}
 
 	for i, shape := range shapes {
@@ -627,7 +636,7 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	// still behind is the block above's to say; what is read here is the one role whose start ran.
 	upgradeOwedStartGivesItsEntry(t, st, issues["UPGRADE-807"], held[tokens["UPGRADE-807"]], owedRows["UPGRADE-807"], false)
 	for i := range 2 {
-		w.applyEntrySweep(store.ForConcurrentWorker(ctx), time.Now().Add(time.Duration(i+5)*time.Second))
+		w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Duration(i+5)*time.Second))
 	}
 	if starts := sweptStarts(t, pool, "UPGRADE-807"); len(starts) != 1 || starts[0].id != owedRows["UPGRADE-807"] {
 		t.Fatalf("the start rows of UPGRADE-807 once the row it owed had run = %+v, want that one row %d: its claim was given that entry, so the sweep sends no second task",
@@ -654,15 +663,14 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	upgradeRollForwardSweepsTheLostTask(t, st, w, root)
 }
 
-// claimsByToken is every claim the store holds, read with this release's own claim read
-// (store.Store.EveryClaimOfProject, claimSelect).
+// claimsByToken reads the test fixture's claim history and indexes it by token.
 func claimsByToken(t *testing.T, st *store.Store) map[claim.Token]supervise.Claim {
 	t.Helper()
 	project, err := claim.ProjectToken(upgradeProject)
 	if err != nil {
 		t.Fatal(err)
 	}
-	claims, err := st.EveryClaimOfProject(context.Background(), project)
+	claims, err := snapshotClaims(context.Background(), st, project)
 	if err != nil {
 		t.Fatalf("read the claims the upgrade left: %v", err)
 	}
@@ -730,7 +738,7 @@ func upgradeOwedStartGivesItsEntry(t *testing.T, st *store.Store, issue record.I
 	if err != nil {
 		t.Fatal(err)
 	}
-	sup := newSupervisor(ctx, st, project, t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, st, project, strings.ToUpper(project), t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: fake.NewRuntime(), Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
@@ -738,13 +746,13 @@ func upgradeOwedStartGivesItsEntry(t *testing.T, st *store.Store, issue record.I
 		PluginContract: 24,
 	}
 	t.Cleanup(sup.stop)
-	machine, _, err := sup.Create(ctx, held, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, held, "")
 	if err != nil {
 		t.Fatalf("supervise the claim the upgrade left on %s: %v", issue.Key, err)
 	}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: upgradeProject, records: record.NewStore(),
 		supervisor: sup, trees: st, tokens: outboxTokens{}, project: project, stateDir: t.TempDir(),
-		now: time.Now}
+		now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("run the start row %d %s still owed its tester: %v", owed, issue.Key, err)
 	}
@@ -770,9 +778,9 @@ func upgradeOwedStartGivesItsEntry(t *testing.T, st *store.Store, issue record.I
 // minted token: its fence compared the token on the role's phases row with the one the claim
 // served, both were set, and they differed, because the task that minted the row's token never
 // reached the worker. The upgrade leaves no such pair. The claim serves entry 0 — the fill wrote
-// it no served entry, and nothing has delivered the work the sweep just sent — and the entry
-// fence compares only when both sides name one (intake.EntryFence, record.EntriesDiffer), so the
-// turn in flight completes instead of being refused for work the role was never given.
+// it no served entry, and nothing has delivered the work the sweep just sent — and rule 8 of the
+// workflow core's report compares entries only where both are above 0, so the turn in flight
+// completes instead of being refused for work the role was never given.
 //
 // The supervisor here is the outbox tests' own (newOutboxSupervisor): its store is a fake, so the
 // machine the route reads holds the claim the upgrade left and no write of this call goes back
@@ -780,16 +788,16 @@ func upgradeOwedStartGivesItsEntry(t *testing.T, st *store.Store, issue record.I
 func upgradeCompletionAccepted(t *testing.T, st *store.Store, engine *workflow.Engine, issue record.Issue, c supervise.Claim) {
 	t.Helper()
 	ctx := context.Background()
-	if c.ServingEntry() != 0 {
+	if c.ServingEntry(c.Role) != 0 {
 		t.Fatalf("the claim of %s serves entry %d after the upgrade, want 0: the fill gives a claim that was never given its entry none",
-			issue.Key, c.ServingEntry())
+			issue.Key, c.ServingEntry(c.Role))
 	}
 	project, err := claim.ProjectToken(upgradeProject)
 	if err != nil {
 		t.Fatal(err)
 	}
 	sup, _ := newOutboxSupervisor(t, project, t.TempDir())
-	if _, _, err := sup.Create(ctx, c, ""); err != nil {
+	if _, _, err := createPinnedForTest(t, sup, ctx, c, ""); err != nil {
 		t.Fatalf("supervise the claim the upgrade left on %s: %v", issue.Key, err)
 	}
 	grants := credential.New(nil)
@@ -800,11 +808,11 @@ func upgradeCompletionAccepted(t *testing.T, st *store.Store, engine *workflow.E
 	handoffs := &fleetHandoffs{handoffs: map[string]dispatch.Handoff{}}
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Steps: config.DesignGateRootIssues.Steps(), Supervisor: sup, Project: project, DispatchProject: upgradeProject,
-		Pool: st.Pool(), Handlers: []intake.Handler{engine}, Record: record.NewStore(), Grants: grants,
-		Dispatch: handoffs, Log: quietLogger(),
+		Pool: st.Pool(), Handlers: []intake.Handler{engine}, Completions: completionRunner(st.Pool(), engine),
+		Record: record.NewStore(), Grants: grants, Dispatch: handoffs, Log: quietLogger(),
 	}).Handler
 	body, err := json.Marshal(api.HandoffCompleteRequest{GrantID: grant.ID, Summary: "the tests pass", Verdict: "pass",
-		HandoffID: handoffs.write(issue.Key, "test", c.Session), HandoffVersion: 1})
+		Report: handoffs.report("test", c.Session)})
 	if err != nil {
 		t.Fatal(err)
 	}

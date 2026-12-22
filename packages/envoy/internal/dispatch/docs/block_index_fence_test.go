@@ -6,10 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
-	"regexp"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,11 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// fenceWait is how long a step of this test waits for a writer it started on a connection of its
-// own to finish once the owed row it waited behind is released.
-const fenceWait = 30 * time.Second
 
 // highestTuple is the last sequence the tuple log holds: the mark a step's own appends are read
 // back after, and the one that says a step appended nothing.
@@ -326,27 +320,22 @@ func currentPartOf(t *testing.T, database *store.Store, address string) graphsto
 // decision let it. Nothing can store a newer revision between that decision and the write: every
 // writer of the revision takes the owner's lock before it reads the revision it writes against - a
 // version's own index, the trigger a version insert fires, the tick and the backfill, as
-// indexOwedDocument's comment states - and a process of the release before, which takes no
-// advisory lock, takes the owner's row instead and holds it for its whole transaction, which this
-// build takes too, right after its advisory lock, while that release is in the fleet (the owner
-// lock's rollout mode, store.LockOwners).
+// indexOwedDocument's comment states.
 //
 // Each writer is driven through the same race, its holder standing for the newer pass: a writer
-// of this build, which takes the owner's lock and then the document_block_versions row, and, for
-// the two version writes and the tick again, a process of the release before, which takes the
-// owner's row and then that row, with this build in the rollout mode. The two version writes are
-// the ones production runs: a person's edit that names its version, through the document
+// of this build, which takes the owner's lock and then the document_block_versions row.
+// The two version writes are the ones production runs: a person's edit that names its version, through the document
 // service's calls the edit route makes (ApplyOps, then NamedVersion), and an upload to a document
 // that exists, through the calls the upload route makes to write the version and its index. The
-// writer is read waiting at the owner's lock, or at the owner's row, rather than at a later step -
+// writer is read waiting at the owner's lock rather than at a later step -
 // for a version write by requireTheWriteIsFenced's requireWaitingAtTheOwner call, on the statement
 // the write's own connection waits at (statementOf), and for the tick by the same check on its
 // backend - and a newer revision is stored while it waits; the writer then decides against that
 // revision and commits no tuple below it. The backfill takes the fence row after its owner lock
-// and reads its rows again under it, so its holder takes that row alone. The source tree is read
-// last: for any statement that writes a revision into document_block_versions outside the fence,
-// and for a revision test in refs.IndexOwedItemBlocks, which R23 reads as a writer outside the
-// fence.
+// and reads its rows again under it, so its holder takes that row alone. That no statement of the
+// source tree writes a revision into document_block_versions outside the fence, and that
+// refs.IndexOwedItemBlocks, which R23 reads as a writer outside the fence, carries no revision
+// test, is the code-rule analyzer revisionfence (internal/lint/revisionfence).
 func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -399,7 +388,7 @@ func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 	// The stale pass runs on to its commit, and the fence refuses it.
 	const staleVersion = 1
 	before := highestTuple(t, database)
-	_, won, write, err := refs.IndexBlocks(ctx, staleTx, document, staleVersion, time.Now(), staleMarkdown, staleBlocks, nil, nil, text.Origins{}, refs.TypedFacts{})
+	_, won, write, err := refs.IndexBlocks(ctx, staleTx, versions.HeadForm, document, staleVersion, time.Now(), staleMarkdown, staleBlocks, nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		t.Fatalf("run the stale pass: %v", err)
 	}
@@ -438,7 +427,7 @@ func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 		t.Fatalf("begin the control pass: %v", err)
 	}
 	defer controlTx.Rollback(ctx)
-	_, won, write, err = refs.IndexBlocks(ctx, controlTx, document, third, time.Now(), staleMarkdown, staleBlocks, nil, nil, text.Origins{}, refs.TypedFacts{})
+	_, won, write, err = refs.IndexBlocks(ctx, controlTx, versions.HeadForm, document, third, time.Now(), staleMarkdown, staleBlocks, nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		t.Fatalf("run the control pass: %v", err)
 	}
@@ -461,18 +450,11 @@ func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 		t.Errorf("the control pass changed nothing, so the stale pass proves nothing: parents %v", flattened)
 	}
 
-	requireTheVersionWriteIsFenced(t, database, service, thisBuildRace)
-	requireTheUploadIsFenced(t, database, service, thisBuildRace)
-	requireTheTickIsFenced(t, database, service, thisBuildRace)
+	requireTheVersionWriteIsFenced(t, database, service)
+	requireTheUploadIsFenced(t, database, service)
+	requireTheTickIsFenced(t, database, service)
 	requireTheBackfillIsFenced(t, database)
-	// From here on the release before is in the fleet, and every owner lock of this build takes
-	// the owner's row beside it.
-	registerEarlierBuildProcess(t, database)
-	requireTheVersionWriteIsFenced(t, database, service, earlierBuildRace)
-	requireTheUploadIsFenced(t, database, service, earlierBuildRace)
-	requireTheTickIsFenced(t, database, service, earlierBuildRace)
-	requireOnlyTheFenceWritesTheOwedRow(t)
-	requireNoRevisionTestOutsideTheFence(t)
+
 }
 
 // A mark of a higher marking rule that a writer taking no owner lock commits between a lower-rule
@@ -549,7 +531,7 @@ func TestAHigherRulesMarkWrittenDuringALowerRulesPassSurvivesItsStand(t *testing
 		`, document, version).Scan(&versionAt, &now); err != nil {
 			t.Fatalf("read version %d of %s: %v", version, document, err)
 		}
-		indexing, err := refs.PlanBlocks(ctx, pass, index, v, now, refs.VersionBlocks{
+		indexing, err := refs.PlanBlocks(ctx, pass, versions.HeadForm, index, v, now, refs.VersionBlocks{
 			ArtifactID: document, Record: record, Number: version, At: versionAt, Markdown: markdown, Blocks: blocks,
 		})
 		if err != nil {
@@ -620,66 +602,27 @@ func statementOf(t *testing.T, database *store.Store, pid uint32) string {
 	return strings.Join(strings.Fields(statement), " ")
 }
 
-// fenceRace is who stands for the newer pass in a fenced writer's race, and so what that writer
-// queues behind: a writer of this build, which takes the document owner's advisory lock first, or
-// a process of the release before, which takes the owner's row and holds it for its whole
-// transaction, beside which this build's writer takes that row right after its advisory lock.
-type fenceRace struct {
-	// name says who the holder stands for, slug is the race's own document's, and earlier is
-	// the release before.
-	name, slug string
-	earlier    bool
-}
-
-var (
-	thisBuildRace    = fenceRace{name: "a newer pass of this build", slug: "fenced"}
-	earlierBuildRace = fenceRace{name: "a newer pass of the release before", slug: "fenced-earlier", earlier: true}
-)
-
-// holdTheOwner takes, in holder, what the newer pass takes before the document_block_versions
-// row: the owner's advisory lock, or for the release before the owner's row `for no key update`,
-// as that release takes it. Every document of these races is issue CORE-1's.
-func (race fenceRace) holdTheOwner(t *testing.T, ctx context.Context, holder pgx.Tx) {
+// holdTheOwner takes the lock the newer pass takes before the document_block_versions row.
+// Every document of these races belongs to issue CORE-1.
+func holdTheOwner(t *testing.T, ctx context.Context, holder pgx.Tx) {
 	t.Helper()
-	if race.earlier {
-		if _, err := holder.Exec(ctx, `select 1 from issues where key = 'CORE-1' for no key update`); err != nil {
-			t.Fatalf("hold issue CORE-1's row as %s: %v", race.name, err)
-		}
-		return
-	}
 	if err := store.LockOwner(ctx, holder, store.IssueOwner("CORE-1")); err != nil {
-		t.Fatalf("hold issue CORE-1's owner lock as %s: %v", race.name, err)
+		t.Fatalf("hold issue CORE-1's owner lock as the newer pass: %v", err)
 	}
 }
 
-// requireWaitingAtTheOwner fails unless writer, queued behind the holder, waits at the owner's
-// lock - beside the release before, at the owner's row this build takes right after it - and at
-// no projection or store write further in: the writer decides whether it wins the fence only
-// once it holds the owner, so it reaches no projection row and no tuple before.
-func requireWaitingAtTheOwner(t *testing.T, writer string, race fenceRace, running string) {
+// requireWaitingAtTheOwner fails unless writer queues at the owner's lock and at no projection
+// or store write further in: the writer decides whether it wins the fence only once it holds
+// the owner, so it reaches no projection row and no tuple before.
+func requireWaitingAtTheOwner(t *testing.T, writer, running string) {
 	t.Helper()
 	t.Logf("%s waits at: %s", writer, running)
 	want, at := "as owner_lock", "the owner's advisory lock"
-	if race.earlier {
-		want, at = `from issues where key = any($1::text[]) order by key collate "C" for no key update`, "the owner's row"
-	}
 	if !strings.Contains(running, want) {
 		t.Errorf("%s waits at %q, want it waiting at %s", writer, running, at)
 	}
 	if strings.Contains(running, "document_blocks ") || strings.Contains(running, "block_refs") || strings.Contains(running, "graph_") {
 		t.Errorf("%s waits at %q, a projection or store write: the owner comes before any of them", writer, running)
-	}
-}
-
-// registerEarlierBuildProcess writes a server_processes row as a process of the release before
-// the owner lock protocol leaves it: no owner_lock_protocol, so the column's default 0, which
-// keeps that release in the owner lock's fleet (api's twin of this helper says the same).
-func registerEarlierBuildProcess(t *testing.T, database *store.Store) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into server_processes (instance, commit, signing_keys)
-		values (gen_random_uuid(), 'earlier0build', '{fingerprint}')`); err != nil {
-		t.Fatalf("register a process of the release before: %v", err)
 	}
 }
 
@@ -719,12 +662,11 @@ type versionWriter func(ctx context.Context, tx pgx.Tx, document string) (int, e
 // race, on a connection of its own. The document stands at version 1 as a build without the block
 // index writes it (createOwedDocument): it holds no block row, and its revision row is owed
 // (null). The version the write numbers itself, the next one, is 2. The holder, standing for a
-// newer pass (race), takes the owner and the document_block_versions row. The write is read
+// newer pass, takes the owner and the document_block_versions row. The write is read
 // waiting at the owner before it has planned anything: storetest.WaitForQueuedBehind sees its
 // connection queue behind the holder, and the line after it,
-// `requireWaitingAtTheOwner(t, writer, race, statementOf(t, database, pid))`, fails unless the
-// statement the connection waits at is the owner's lock, or beside the release before the owner's
-// row. The holder then stores revision 3, above the write's version, while the write waits.
+// requireWaitingAtTheOwner fails unless the statement the connection waits at is the owner's
+// lock. The holder then stores revision 3, above the write's version, while the write waits.
 // Released, the write commits its version, and no tuple and no block row: it decided under the
 // owner, against the revision the holder stored.
 //
@@ -736,7 +678,7 @@ type versionWriter func(ctx context.Context, tx pgx.Tx, document string) (int, e
 // inserts with markdown. Nothing records a revision over that mark afterwards, so the document is
 // left owed an index, which the reconciliation tick pays at its latest version
 // (indexOwedDocument).
-func requireTheWriteIsFenced(t *testing.T, database *store.Store, service *Service, race fenceRace, writer, slug string, write versionWriter) {
+func requireTheWriteIsFenced(t *testing.T, database *store.Store, service *Service, writer, slug string, write versionWriter) {
 	t.Helper()
 	ctx := context.Background()
 	const own, newer = 2, 3
@@ -748,7 +690,7 @@ func requireTheWriteIsFenced(t *testing.T, database *store.Store, service *Servi
 		t.Fatalf("begin the holder of the owner and the owed row of %s: %v", writer, err)
 	}
 	defer holder.Rollback(ctx)
-	race.holdTheOwner(t, ctx, holder)
+	holdTheOwner(t, ctx, holder)
 	if _, err := holder.Exec(ctx,
 		`select 1 from document_block_versions where artifact_id = $1 for no key update`, document); err != nil {
 		t.Fatalf("hold the owed row of %s: %v", writer, err)
@@ -785,7 +727,7 @@ func requireTheWriteIsFenced(t *testing.T, database *store.Store, service *Servi
 	if answer, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
 		t.Fatalf("%s answered version %d, %v, without ever waiting on the owner", writer, answer.version, answer.err)
 	}
-	requireWaitingAtTheOwner(t, writer, race, statementOf(t, database, pid))
+	requireWaitingAtTheOwner(t, writer, statementOf(t, database, pid))
 
 	// A newer pass wins the row while the write waits.
 	if _, err := holder.Exec(ctx,
@@ -820,13 +762,12 @@ func requireTheWriteIsFenced(t *testing.T, database *store.Store, service *Servi
 // joinLiveWrite takes it first, and NamedVersion takes it again, which a transaction that holds
 // it does without a wait. A write neither call took it for would wait first at its version's
 // insert, whose trigger (document_block_versions_owe) waits behind the holder's
-// document_block_versions row, or beside the release before at its event's update of the issue's
-// row, and fail that check.
-func requireTheVersionWriteIsFenced(t *testing.T, database *store.Store, service *Service, race fenceRace) {
+// document_block_versions row and fail that check.
+func requireTheVersionWriteIsFenced(t *testing.T, database *store.Store, service *Service) {
 	t.Helper()
 	edit := []model.EditOp{{Op: "replace", Find: "alpha", With: "gamma"}}
-	requireTheWriteIsFenced(t, database, service, race, "the version write (ApplyOps, then NamedVersion) behind "+race.name,
-		race.slug+"-version", func(ctx context.Context, tx pgx.Tx, document string) (int, error) {
+	requireTheWriteIsFenced(t, database, service, "the version write (ApplyOps, then NamedVersion)",
+		"fenced-version", func(ctx context.Context, tx pgx.Tx, document string) (int, error) {
 			result, _, err := writeVersion(ctx, service, tx, document, edit, "The edit the race names")
 			return result.Version.Number, err
 		})
@@ -846,11 +787,11 @@ func requireTheVersionWriteIsFenced(t *testing.T, database *store.Store, service
 // takes the lock again. An upload that creates its document races nothing: no other transaction
 // can hold the revision row of a document before the transaction that creates it commits, so
 // the race drives the route's upload to a document that exists.
-func requireTheUploadIsFenced(t *testing.T, database *store.Store, service *Service, race fenceRace) {
+func requireTheUploadIsFenced(t *testing.T, database *store.Store, service *Service) {
 	t.Helper()
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	requireTheWriteIsFenced(t, database, service, race, "the upload (IndexDocumentReferences) behind "+race.name,
-		race.slug+"-upload", func(ctx context.Context, tx pgx.Tx, document string) (int, error) {
+	requireTheWriteIsFenced(t, database, service, "the upload (IndexDocumentReferences)",
+		"fenced-upload", func(ctx context.Context, tx pgx.Tx, document string) (int, error) {
 			joined, ledger := service.Join(ctx, tx)
 			defer ledger.Discard()
 			if _, _, err := lockArtifactOwner(joined, tx, document); err != nil {
@@ -864,12 +805,12 @@ func requireTheUploadIsFenced(t *testing.T, database *store.Store, service *Serv
 			if err != nil {
 				return 0, fmt.Errorf("replace the document's text: %w", err)
 			}
-			version, err := ledger.QueueVersion(ctx, document, stored, []model.Actor{alice}, nil)
+			version, err := ledger.QueueVersion(ctx, document, stored.Markdown, []model.Actor{alice}, nil, ledger.SchemaVersionOf(document, stored.Markdown))
 			if err != nil {
 				return 0, fmt.Errorf("queue the upload's version: %w", err)
 			}
-			ledger.WroteVersion(document, version, stored)
-			_, write, err := service.IndexDocumentReferences(joined, document, version.Number, stored)
+			ledger.WroteVersion(document, version)
+			_, write, err := service.IndexDocumentReferences(joined, document, version.Number, stored.Markdown)
 			if err != nil {
 				return 0, fmt.Errorf("index version %d: %w", version.Number, err)
 			}
@@ -892,23 +833,23 @@ func requireTheUploadIsFenced(t *testing.T, database *store.Store, service *Serv
 }
 
 // requireTheTickIsFenced drives the block-index reconciliation through the same race: the holder,
-// standing for a newer pass (race), takes the owner and the document's owed row while the tick
+// standing for a newer pass, takes the owner and the document's owed row while the tick
 // runs, the tick is read waiting at the owner, the row is raised to a revision above the version
 // the tick listed from under it, and released. The tick must commit no tuple below that stored
 // revision.
-func requireTheTickIsFenced(t *testing.T, database *store.Store, service *Service, race fenceRace) {
+func requireTheTickIsFenced(t *testing.T, database *store.Store, service *Service) {
 	t.Helper()
 	ctx := context.Background()
-	writer := "the reconciliation tick (ReconcileBlockIndex) behind " + race.name
+	const writer = "the reconciliation tick (ReconcileBlockIndex)"
 	const own = 1
-	fenced := createOwedDocument(t, database, service, "CORE-1", "", race.slug, "- alpha\n- beta\n", "")
+	fenced := createOwedDocument(t, database, service, "CORE-1", "", "fenced", "- alpha\n- beta\n", "")
 	settle(t, database, fenced)
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the holder of the tick's owner and owed row: %v", err)
 	}
 	defer holder.Rollback(ctx)
-	race.holdTheOwner(t, ctx, holder)
+	holdTheOwner(t, ctx, holder)
 	var holderPID uint32
 	if err := holder.QueryRow(ctx, `
 		select pg_backend_pid() from document_block_versions where artifact_id = $1 for no key update
@@ -933,7 +874,7 @@ func requireTheTickIsFenced(t *testing.T, database *store.Store, service *Servic
 	`, holderPID).Scan(&tickPID); err != nil {
 		t.Fatalf("find the backend the holder of the tick's owner blocks: %v", err)
 	}
-	requireWaitingAtTheOwner(t, writer, race, statementOf(t, database, tickPID))
+	requireWaitingAtTheOwner(t, writer, statementOf(t, database, tickPID))
 	// A newer pass won the race while the tick waited: the row stands at a revision above the
 	// version the tick listed.
 	const newer = 99
@@ -1030,12 +971,7 @@ func requireTheBackfillIsFenced(t *testing.T, database *store.Store) {
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("commit the version write the backfill races: %v", err)
 	}
-	var answer backfillAnswer
-	select {
-	case answer = <-answered:
-	case <-time.After(fenceWait):
-		t.Fatalf("%s did not finish within %s of the owed row's release", writer, fenceWait)
-	}
+	answer := testwait.Receive(t, writer+" to finish once the owed row was released", answered)
 	if answer.err != nil {
 		t.Fatalf("%s: %v", writer, answer.err)
 	}
@@ -1059,299 +995,4 @@ func requireTheBackfillIsFenced(t *testing.T, database *store.Store) {
 		t.Errorf("%s left block %s, which version %d kept, in %+v, want one in_document tuple to %s: the race proves nothing if the backfill wrote no block",
 			writer, kept, newer, held, refKey)
 	}
-}
-
-// fenceWriter names where a statement that writes document_block_versions may live: the one
-// fenced writer, the block index's record of the version it indexes on its write phase
-// (BlockIndexing.queueStand), which the plan queues only where it won the fence. A statement that
-// only owes a document an index writes no revision at all, so it is told apart by what it sets
-// rather than by where it is.
-const (
-	fenceWriterFile     = "refs/block_stand.go"
-	fenceWriterFunction = "func (b BlockIndexing) queueStand("
-)
-
-// owedRowWrite matches one statement of a Go source file that writes document_block_versions,
-// up to the backtick that ends it.
-var owedRowWrite = regexp.MustCompile("(?is)(insert into|update)\\s+document_block_versions\\b[^`]*")
-
-// requireOnlyTheFenceWritesTheOwedRow reads the source tree and fails on any statement that
-// writes a revision into document_block_versions outside the fenced writer. Each part of a
-// statement is held on its own (writesTheRevision): an insert's column list, and the assignments
-// of an update's set or of an insert's `on conflict ... do update set`; the statement writes a
-// revision where any part does. A set that assigns the revision null owes the document an index
-// and asserts nothing, so it is allowed wherever it is, and it excuses no other part of its
-// statement: an insert whose column list names `version` is the fence's alone even where its
-// conflict arm sets `version = null`. A backfill or a repair that wrote one would be caught here
-// rather than in production.
-func requireOnlyTheFenceWritesTheOwedRow(t *testing.T) {
-	t.Helper()
-	found := 0
-	for _, file := range dispatchSourceFiles(t) {
-		body, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatalf("read %s: %v", file, err)
-		}
-		text := string(body)
-		for _, match := range owedRowWrite.FindAllStringIndex(text, -1) {
-			statement := text[match[0]:match[1]]
-			if !writesTheRevision(statement) {
-				// A statement of this table that assigns no revision claims none: the
-				// window pass clears `windows_owed_at` on a row the fence already wrote,
-				// which says nothing about which pass owns the version. What this scan
-				// holds a statement to is what it sets, not which table it touches, which
-				// is the same rule that lets a part setting `version = null` stand anywhere.
-				continue
-			}
-			found++
-			enclosing := enclosingFunction(text, match[0])
-			if !strings.HasSuffix(filepath.ToSlash(file), fenceWriterFile) || !strings.HasPrefix(enclosing, fenceWriterFunction) {
-				t.Errorf("%s writes a revision into document_block_versions in %q, outside the fenced writer %s in %s:\n%s",
-					file, enclosing, fenceWriterFunction, fenceWriterFile, statement)
-			}
-		}
-	}
-	if found == 0 {
-		t.Errorf("the source read found no statement writing a revision into document_block_versions, so it proves nothing")
-	}
-}
-
-// outsideTheFence is the writer R23 reads as outside the fence: the item block pass, which writes
-// no store row in this child. It is named by its file and its `func` line.
-var outsideTheFence = []struct{ file, function string }{
-	{"refs/item_blocks.go", "func IndexOwedItemBlocks("},
-}
-
-// revisionTest matches what a revision test is made of in a function's source: a read or a
-// write of document_block_versions, the row that holds a document's revision, whose `version`
-// is what such a test compares against, or a call of the fence that compares it
-// (queueStand) or of the pass that runs that fence (IndexBlocks).
-var revisionTest = regexp.MustCompile(`(?is)\bdocument_block_versions\b|\bqueueStand\(|\bIndexBlocks\(`)
-
-// requireNoRevisionTestOutsideTheFence reads the source of each writer outside the fence and
-// fails if one carries a revision test. A writer that compared a revision it does not own
-// would refuse a write the fence never meant to refuse, or claim the fence's row for a set it
-// does not compute. The comments are taken out first, since the tree writes its reasoning
-// about the fence in them.
-func requireNoRevisionTestOutsideTheFence(t *testing.T) {
-	t.Helper()
-	for _, writer := range outsideTheFence {
-		path := filepath.Join("..", filepath.FromSlash(writer.file))
-		source, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatalf("read %s: %v", path, err)
-		}
-		text := goLineComment.ReplaceAllString(string(source), "")
-		start := strings.Index(text, "\n"+writer.function)
-		if start < 0 {
-			t.Fatalf("%s holds no %q: the writer R23 reads as outside the fence is not where this test looks", writer.file, writer.function)
-		}
-		body := functionBody(text, start+1+len(writer.function))
-		t.Logf("%s %s: %d lines read for a revision test", writer.file, writer.function, strings.Count(body, "\n")+1)
-		for _, found := range revisionTest.FindAllString(body, -1) {
-			t.Errorf("%s %s carries a revision test (%q): R23 reads it as a writer outside the fence, which compares no revision",
-				writer.file, writer.function, found)
-		}
-	}
-}
-
-// writesTheRevision reports whether a statement of document_block_versions writes a revision
-// into its `version` column, reading each part of the statement on its own; the statement writes
-// one where any part does. `version` is that column alone: store_version, windows_owed_at and
-// the row's other columns write none.
-//
-//   - An insert writes one where its column list names `version`, whatever value fills it; its
-//     values and its select list are not read. The fence's is the one Go statement of the tree
-//     whose column list names `version`, and the inserts that write it as null, the triggers of
-//     migrations 0122 and 20261108070000, are SQL migrations, which this scan does not read. An
-//     insert with no column list, which fills every column by position, or whose list cannot be
-//     read, is held to write one.
-//   - An update's set, and an insert's `on conflict ... do update set`, write one in each
-//     assignment to `version` of anything but the literal null. A parenthesized target list that
-//     names `version` writes one whatever it assigns, and a set or an assignment that cannot be
-//     read is held to write one.
-//
-// A statement that touches the row for any other reason writes no revision, so the fence has
-// nothing to say about where it lives.
-func writesTheRevision(statement string) bool {
-	lowered := strings.ToLower(statement)
-	rest := lowered[strings.Index(lowered, "document_block_versions")+len("document_block_versions"):]
-	if !strings.HasPrefix(lowered, "insert") {
-		set, found := sqlTopLevel(rest, "set")
-		return !found || setWritesTheRevision(rest[set+len("set"):])
-	}
-	columns, listed := sqlParenthesized(rest[len(sqlInsertAlias.FindString(rest)):])
-	if !listed || slices.ContainsFunc(sqlList(columns), isVersionColumn) {
-		return true
-	}
-	conflict, found := sqlTopLevel(rest, "conflict")
-	if !found {
-		return false
-	}
-	rest = rest[conflict:]
-	arm, found := sqlTopLevel(rest, "set", "nothing")
-	if !found {
-		return true
-	}
-	return strings.HasPrefix(rest[arm:], "set") && setWritesTheRevision(rest[arm+len("set"):])
-}
-
-// sqlInsertAlias is the alias an insert may give its table before its column list.
-var sqlInsertAlias = regexp.MustCompile(`^\s*as\s+\w+`)
-
-// setWritesTheRevision reports whether the assignments of a set, s being the lowered statement
-// after its `set` and the list running to its from, where or returning, write a revision
-// (writesTheRevision).
-func setWritesTheRevision(s string) bool {
-	for _, assignment := range sqlList(s, "from", "where", "returning") {
-		target, value, found := strings.Cut(assignment, "=")
-		if !found {
-			return true
-		}
-		target = strings.TrimSpace(target)
-		if !strings.HasPrefix(target, "(") {
-			if isVersionColumn(target) && strings.TrimSpace(value) != "null" {
-				return true
-			}
-			continue
-		}
-		names, listed := sqlParenthesized(target)
-		if !listed || slices.ContainsFunc(sqlList(names), isVersionColumn) {
-			return true
-		}
-	}
-	return false
-}
-
-// isVersionColumn reports whether name, trimmed, is the column `version`.
-func isVersionColumn(name string) bool {
-	return strings.Trim(name, `"`) == "version"
-}
-
-// sqlParenthesized is the inside of the parenthesis s opens, after any spaces, or false where s
-// opens none or the parenthesis does not close.
-func sqlParenthesized(s string) (string, bool) {
-	s = strings.TrimSpace(s)
-	if !strings.HasPrefix(s, "(") {
-		return "", false
-	}
-	end, _ := sqlTopLevel(s[1:])
-	if 1+end == len(s) || s[1+end] != ')' {
-		return "", false
-	}
-	return s[1 : 1+end], true
-}
-
-// sqlList is the items of the list s begins with, split at its top-level commas and each
-// trimmed. The list runs to the first of ends at its top level, or to where s ends
-// (sqlTopLevel).
-func sqlList(s string, ends ...string) []string {
-	end, _ := sqlTopLevel(s, ends...)
-	s = s[:end]
-	var items []string
-	for {
-		comma, found := sqlTopLevel(s, ",")
-		items = append(items, strings.TrimSpace(s[:comma]))
-		if !found {
-			return items
-		}
-		s = s[comma+1:]
-	}
-}
-
-// sqlTopLevel returns the offset in s of the first of words that stands at the top level of s -
-// outside parentheses, quotes and `--` comments, and as a whole word where it is one - and true.
-// Where none does before s ends, at a `;`, at a `)` that closes a parenthesis opened before s, or
-// at the end of s, it returns the offset of that end and false.
-func sqlTopLevel(s string, words ...string) (int, bool) {
-	depth := 0
-	for i := 0; i < len(s); i++ {
-		switch c := s[i]; {
-		case c == '\'' || c == '"':
-			end := strings.IndexByte(s[i+1:], c)
-			if end < 0 {
-				return len(s), false
-			}
-			i += end + 1
-		case strings.HasPrefix(s[i:], "--"):
-			end := strings.IndexByte(s[i:], '\n')
-			if end < 0 {
-				return len(s), false
-			}
-			i += end
-		case c == '(':
-			depth++
-		case depth == 0 && (c == ')' || c == ';'):
-			return i, false
-		case c == ')':
-			depth--
-		case depth == 0:
-			for _, word := range words {
-				if sqlWordAt(s, i, word) {
-					return i, true
-				}
-			}
-		}
-	}
-	return len(s), false
-}
-
-// sqlWordAt reports whether word stands at offset i of s, not run into a word before or after
-// it where word itself starts or ends with a word character.
-func sqlWordAt(s string, i int, word string) bool {
-	if !strings.HasPrefix(s[i:], word) {
-		return false
-	}
-	if sqlWordByte(word[0]) && i > 0 && sqlWordByte(s[i-1]) {
-		return false
-	}
-	end := i + len(word)
-	return !sqlWordByte(word[len(word)-1]) || end == len(s) || !sqlWordByte(s[end])
-}
-
-// sqlWordByte reports whether c can be part of an SQL word: a letter, a digit, `_` or `$`.
-func sqlWordByte(c byte) bool {
-	return c == '_' || c == '$' || '0' <= c && c <= '9' || 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z'
-}
-
-// dispatchSourceFiles is every non-test Go file of the Dispatch tree and of the commands that
-// write to it, read from this package's own directory.
-func dispatchSourceFiles(t *testing.T) []string {
-	t.Helper()
-	var files []string
-	for _, root := range []string{"..", "../../../cmd"} {
-		if err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-				return nil
-			}
-			files = append(files, path)
-			return nil
-		}); err != nil {
-			t.Fatalf("walk %s: %v", root, err)
-		}
-	}
-	if len(files) == 0 {
-		t.Fatalf("the source read found no Go file; the tree is not where this test looks")
-	}
-	return files
-}
-
-// enclosingFunction is the `func` line above offset in a gofmt-clean file, which is the
-// function a statement written there lives in.
-func enclosingFunction(text string, offset int) string {
-	if offset < 0 {
-		return ""
-	}
-	start := strings.LastIndex(text[:offset], "\nfunc ")
-	if start < 0 {
-		return ""
-	}
-	line := text[start+1:]
-	if end := strings.IndexByte(line, '\n'); end >= 0 {
-		line = line[:end]
-	}
-	return line
 }

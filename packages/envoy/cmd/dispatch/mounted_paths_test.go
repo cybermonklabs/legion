@@ -16,7 +16,7 @@ import (
 func TestTheProbesMountedAreTheDeclaredRows(t *testing.T) {
 	t.Parallel()
 	mux := &routing.RecordingMux{}
-	mountDispatchHandlers(mux, http.NewServeMux(), metrics.New(), nil, clock.Deadline{}, nil, nil, nil, "", nil, nil, issuers{}, nil)
+	mountDispatchHandlers(mux, http.NewServeMux(), metrics.New(), nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
 	if faults := routing.CompareMounts(mux.Mounts, routing.All(), routing.ProcessMux); len(faults) != 0 {
 		t.Fatalf("process mount faults: %q", faults)
 	}
@@ -57,6 +57,10 @@ func TestMountedPathsPrintsEveryDeclaredPath(t *testing.T) {
 		{routes, "router", "POST", "/api/v2/rum/forward"},
 		{routes, "router", "GET", "/auth/_dev/signin"},
 		{routes, "router", "GET", "/auth/callback"},
+		{routes, "router", "GET", "/auth/github/callback"},
+		{routes, "router", "GET", "/auth/github/complete"},
+		{routes, "router", "POST", "/auth/github/complete"},
+		{routes, "router", "POST", "/auth/github/start"},
 		{routes, "router", "POST", "/auth/logout"},
 		{routes, "router", "GET", "/auth/start"},
 		{routes, "router", "GET", "/auth/whoami"},

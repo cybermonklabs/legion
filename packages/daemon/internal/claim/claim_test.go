@@ -462,6 +462,27 @@ func TestATokenEndsInItsAgent(t *testing.T) {
 	}
 }
 
+// A claim's token names the Dispatch key of its issue whole, whatever its agent's name: the key's
+// project, which the token lowercases, reads back upper-cased, and the token of an agent of any key
+// gives that key again. The controller's token names no issue.
+func TestATokenNamesTheKeyOfItsIssue(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{"INFRA-12", "LEGION-208", "A2B-1"} {
+		for _, agent := range []Agent{"implementer", "implementer-2", "security-reviewer"} {
+			token, err := AgentToken("legion", key, agent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := token.IssueKey(); !ok || got != key {
+				t.Errorf("IssueKey of %s = %q, %v; want %s", token, got, ok, key)
+			}
+		}
+	}
+	if key, ok := ControllerToken("legion").IssueKey(); ok {
+		t.Errorf("IssueKey of the controller's token = %q, want none: it names no issue", key)
+	}
+}
+
 // A claim token gives back the project token it was built from, so the token of another claim of
 // its issue can be built with NewToken's checks, and a token that names no agent of an issue gives
 // none.
@@ -478,6 +499,33 @@ func TestATokenGivesItsProject(t *testing.T) {
 	for _, token := range []Token{ControllerToken("legion"), "legion-acme-acme-1-controller", "legion-acme-acme-1", ""} {
 		if project, ok := token.Project(); ok {
 			t.Errorf("%s.Project() = %q, want none: it names no agent of an issue", token, project)
+		}
+	}
+}
+
+// A claim token gives back the key of its issue, the key AgentToken built it from, and a token that
+// names no agent of an issue gives none.
+func TestATokenGivesItsIssue(t *testing.T) {
+	t.Parallel()
+	for token, want := range map[Token]string{
+		"legion-legion-infra-12-implementer-2": "INFRA-12",
+		"legion-acme-acme-1-checker":           "ACME-1",
+		"legion-infra-infra-204-reviewer":      "INFRA-204",
+	} {
+		issue, ok := token.Issue()
+		if !ok || issue != want {
+			t.Errorf("%s.Issue() = %q, %t; want %q", token, issue, ok, want)
+			continue
+		}
+		project, _ := token.Project()
+		_, agent, _ := token.Cut()
+		if built, err := AgentToken(project, issue, agent); err != nil || built != token {
+			t.Errorf("AgentToken(%q, %q, %q) = %q, %v; want %s back", project, issue, agent, built, err, token)
+		}
+	}
+	for _, token := range []Token{ControllerToken("legion"), "legion-acme-acme-1-controller", "legion-acme-acme-1", ""} {
+		if issue, ok := token.Issue(); ok {
+			t.Errorf("%s.Issue() = %q, want none: it names no agent of an issue", token, issue)
 		}
 	}
 }

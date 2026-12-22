@@ -15,8 +15,11 @@ import {
 } from "./api";
 import { seedDecisionBody } from "./decision-bodies";
 import { connectedDot, documentEditor, openSpec } from "./editor";
+import { DONE, inboxList, inboxRow } from "./inbox-pane";
+import { loadedDoneIds } from "./inbox-window";
 import {
   ANCHOR,
+  ANSWER_PREVIEW,
   answeredQuestionPreview,
   expectIssueReference,
   FOUND_REFERENCE,
@@ -31,7 +34,6 @@ import {
   RENDERED_BODY,
   type ReferenceWorld,
   referenceAgent,
-  referenceTargetsIn,
   type SettledQuestion,
   seedReferenceWorld,
   settledQuestions,
@@ -43,9 +45,9 @@ import { asUser } from "./users";
  * The browser's half of the shared text table (`@legion/contracts`'s DISPATCH_TEXT_REFERENCES,
  * which the Go reader and the dashboard's reader are both held to): every row written into a
  * real Dispatch, read on the three surfaces a person reads text on — the rendered markdown of a
- * Conversation turn, the one-line preview of an Answers row, and the live document editor —
- * each linking exactly the references its row names and nothing else, inside code included,
- * against a server that resolves them for real.
+ * Conversation turn, the one-line preview of an answered ask's row in Done, and the live document
+ * editor — each linking exactly the references its row names and nothing else, inside code
+ * included, against a server that resolves them for real.
  *
  * The table is written against `https://dispatch.test` and against ids of its own; this world
  * is a real one, so each row is rewritten into it (`casesFor`): the origin becomes this run's,
@@ -79,6 +81,14 @@ const DECISION_BLOCK_ROW = ":::ask{#q2}\nWhich region first?\n:::";
 const NESTED_PAST_THE_BOUND =
   "it nests blocks past the bound the server holds a document to, so the upload of every row would be refused whole";
 
+/** Why a row that starts with a byte order mark is no line of a document: a reader drops the one
+ *  mark a whole text starts with, and only there, so written into the document after the lines
+ *  above it the mark is its line's first character, and the row reads otherwise than it does as a
+ *  body of its own. Behind such a mark a fence row's closing fence opens a block nothing closes,
+ *  which swallows every row written after it. */
+const BEHIND_A_BYTE_ORDER_MARK =
+  "it starts with a byte order mark, which a reader drops only at the start of a whole text: written after the rows above it, the mark is its line's text, so the row reads otherwise there";
+
 /** Rows no document can hold as a line of its text, each with the reason. They are read on the
  *  rendered and preview surfaces like any other.
  *
@@ -107,6 +117,12 @@ const EDITOR_EXCLUDED: Readonly<Record<string, string>> = {
     "a document stores no backslash escape: the parse reads it as the text `See #q2 and #q3 here.`",
   [`${"- ".repeat(51)}    dispatch://role/reviewer\n`]: NESTED_PAST_THE_BOUND,
   [`${"> ".repeat(100)}>     dispatch://role/reviewer\n`]: NESTED_PAST_THE_BOUND,
+  "\uFEFFCORE-1 is next, then #q2.": BEHIND_A_BYTE_ORDER_MARK,
+  "\uFEFF#q2 first, then CORE-1.": BEHIND_A_BYTE_ORDER_MARK,
+  "\uFEFF\uFEFFCORE-1 is next, then #q2.": BEHIND_A_BYTE_ORDER_MARK,
+  "\uFEFF\uFEFF#q2 first, then CORE-1.": BEHIND_A_BYTE_ORDER_MARK,
+  "\uFEFF```\ndispatch://role/reviewer\n```\n": BEHIND_A_BYTE_ORDER_MARK,
+  "\uFEFF\uFEFF```\ndispatch://role/reviewer\n```\n": BEHIND_A_BYTE_ORDER_MARK,
 };
 
 /** Whether `row` writes a prefix two of its own items carry: the table proves an ambiguous
@@ -359,10 +375,19 @@ function madeTitles(
 }
 
 /**
+ * What a reference that shows `shown` reads as, against its target's `title`: the title, where it
+ * shows the title or the title's own opening, which a one-line preview ends with an ellipsis when
+ * the title does not fit; otherwise what it shows, which is what a failure prints.
+ */
+function readsAs(shown: string, title: string): string {
+  const opening = shown.endsWith("…") ? shown.slice(0, -1) : shown;
+  return title.startsWith(opening) && (shown === title || shown.endsWith("…")) ? title : shown;
+}
+
+/**
  * Checks that every reference in scope to a target this world made reads as it: an issue as its
- * status mark and its key, named by its key, its status's words and its title, and a question's
- * ask as its question. A one-line preview cuts a title that does not fit and ends it with an
- * ellipsis, so what is shown of a question is the question or its own opening. It lists the
+ * status mark and its key, named by its key, its status's words and its title
+ * (`expectIssueReference`), and a question's ask as its question (`readsAs`). It lists the
  * references once, so its caller waits first until the references in scope are the row's links.
  */
 async function expectMadeTitles(
@@ -385,22 +410,93 @@ async function expectMadeTitles(
         continue;
       }
       // A reference is drawn before its target's title reaches it, so what it reads is polled
-      // until it is the title or the title's opening. The poll answers the title for either,
-      // and otherwise what the reference shows, which is what a failure prints.
+      // until it is the title or the title's opening.
       await expect
-        .poll(
-          async () => {
-            const shown = (await each.textContent()) ?? "";
-            const opening = shown.endsWith("…") ? shown.slice(0, -1) : shown;
-            return title.startsWith(opening) && (shown === title || shown.endsWith("…"))
-              ? title
-              : shown;
-          },
-          { message: `${rowName(item)}: ${link} reads as its title or the title's opening` }
-        )
+        .poll(async () => readsAs((await each.textContent()) ?? "", title), {
+          message: `${rowName(item)}: ${link} reads as its title or the title's opening`,
+        })
         .toBe(title);
     }
   }
+}
+
+/** What one element draws for its references, in the first match of a scope inside it. */
+interface DrawnReferences {
+  /** The element's own value of the `idAttribute` its caller names, which the caller matches the
+   *  element by; null where it names none. */
+  readonly id: string | null;
+  /** What each reference names, in the order they are drawn: a Dispatch picture's
+   *  `data-dispatch-picture`, a missing target's `data-dispatch-missing`, any other's
+   *  `data-dispatch-ref`. */
+  readonly links: readonly string[];
+  /** What each reference that names its target by `data-dispatch-ref` shows, in the same order. */
+  readonly shown: readonly { readonly ref: string; readonly text: string }[];
+  /** How many references the scope draws by `data-dispatch-ref` that are no link into their
+   *  target (`a[href]`). */
+  readonly unlinked: number;
+}
+
+/**
+ * What each element of `elements` draws for the references matching `references` in the first
+ * match of `scope` inside it, as `elements.nth(i).locator(scope).first()` reads it: every element
+ * read in one pass of the page, so a whole list is read at one moment for the price of one read.
+ * An element with no such scope draws nothing, as a locator of a scope that is not there reads
+ * nothing.
+ */
+function drawnReferences(
+  elements: Locator,
+  read: { readonly idAttribute?: string; readonly references: string; readonly scope: string }
+): Promise<DrawnReferences[]> {
+  return elements.evaluateAll(
+    (all, { idAttribute, references, scope }) =>
+      all.map((element) => {
+        const root = element.querySelector(scope);
+        const drawn = Array.from(root?.querySelectorAll(references) ?? []);
+        return {
+          id: idAttribute === undefined ? null : element.getAttribute(idAttribute),
+          links: drawn.map(
+            (reference) =>
+              reference.getAttribute("data-dispatch-picture") ??
+              reference.getAttribute("data-dispatch-missing") ??
+              reference.getAttribute("data-dispatch-ref") ??
+              ""
+          ),
+          shown: drawn.flatMap((reference) => {
+            const ref = reference.getAttribute("data-dispatch-ref");
+            return ref === null ? [] : [{ ref, text: reference.textContent ?? "" }];
+          }),
+          unlinked: root?.querySelectorAll("[data-dispatch-ref]:not(a[href])").length ?? 0,
+        };
+      }),
+    read
+  );
+}
+
+/** What each reference `shown` holds to a question this world made reads as (`readsAs`). An
+ *  issue's reference draws its key and not its title, so `expectMadeTitles` reads it apart
+ *  (`issueLinks`). */
+function titlesShown(
+  shown: DrawnReferences["shown"],
+  titles: ReadonlyMap<string, string | NamedIssue>
+): string[] {
+  return shown.flatMap(({ ref, text }) => {
+    const title = titles.get(ref);
+    return typeof title === "string" ? [readsAs(text, title)] : [];
+  });
+}
+
+/** The questions `item`'s links to a question this world made read as, in the row's order. */
+function titlesOf(item: Case, titles: ReadonlyMap<string, string | NamedIssue>): string[] {
+  return item.links.flatMap((link) => {
+    const title = titles.get(link);
+    return typeof title === "string" ? [title] : [];
+  });
+}
+
+/** `item` with only its links to an issue this world made, which `expectMadeTitles` reads one
+ *  reference at a time, down to its status mark and its name (`expectIssueReference`). */
+function issueLinks(item: Case, titles: ReadonlyMap<string, string | NamedIssue>): Case {
+  return { ...item, links: item.links.filter((link) => typeof titles.get(link) === "object") };
 }
 
 // SLOW(>=2s): the reference world, one reply per row of the shared table, and every reply read
@@ -455,18 +551,48 @@ test("a margin thread's replies link each reference the shared table links and n
     const replies = card.locator("li[data-reply]");
     await expect(replies).toHaveCount(cases.length);
     const body = (item: Case) => replies.nth(cases.indexOf(item)).locator(RENDERED_BODY).first();
+    // Every reply read in one pass and compared at once: a reply that finds other references
+    // than its row's, draws one as no link, or whose link to a question this world made does not
+    // read as that question, is named in the comparison beside every reply that holds. The
+    // reader finds exactly the row's references; each whose target this world holds is a link,
+    // and each it does not hold is its writer's words (R8), which `reference-naming.e2e.ts` holds
+    // on its own rows. It is polled, since a reference is drawn before its target's title
+    // reaches it.
+    const expected = cases.map((item) => ({
+      links: [...item.links],
+      row: rowName(item),
+      titles: titlesOf(item, titles),
+      unlinked: 0,
+    }));
+    await expect
+      .poll(
+        async () =>
+          (
+            await drawnReferences(replies, { references: FOUND_REFERENCE, scope: RENDERED_BODY })
+          ).map((reply, at) => {
+            const item = cases[at];
+            return {
+              links: reply.links,
+              row: item === undefined ? `reply ${at}, which no row wrote` : rowName(item),
+              titles: titlesShown(reply.shown, titles),
+              unlinked: reply.unlinked,
+            };
+          }),
+        {
+          message:
+            "each reply links its row's references, and each made question's as its question",
+        }
+      )
+      .toEqual(expected);
+    // Each reference to an issue this world made, once the poll above found every reply's links,
+    // down to its status mark and its name.
     for (const item of cases) {
-      // The reader finds exactly the row's links; each whose target this world holds is a link,
-      // and each it does not hold is its writer's words (R8), which `reference-naming.e2e.ts`
-      // holds on its own rows.
-      await expect
-        .poll(() => referenceTargetsIn(body(item), FOUND_REFERENCE), { message: rowName(item) })
-        .toEqual([...item.links]);
-      await expect(
-        body(item).locator("[data-dispatch-ref]:not(a[href])"),
-        rowName(item)
-      ).toHaveCount(0);
-      await expectMadeTitles(body(item), (link) => `a[data-dispatch-ref="${link}"]`, titles, item);
+      await expectMadeTitles(
+        body(item),
+        (link) => `a[data-dispatch-ref="${link}"]`,
+        titles,
+        issueLinks(item, titles)
+      );
     }
 
     // A bare key opens its issue.
@@ -476,7 +602,10 @@ test("a margin thread's replies link each reference the shared table links and n
     await expect(page).toHaveURL(new RegExp(`/issues/${OTHER_KEY}$`));
     await expect(page.getByRole("heading", { name: world.other.title }).first()).toBeVisible();
 
-    // A `#id` opens the document at that question, which starts below the fold.
+    // A `#id` opens the document at that question, which starts below the fold. It is followed
+    // from the thread opened again on a new load, not first from the thread already open: the
+    // jump within the document folds that thread, so the bare key above could not be followed
+    // from it afterwards.
     await openSpec(page, world.host.key, ANCHOR);
     const reopened = await openMarginThread(page, testInfo.project.name, root.id);
     await reopened
@@ -493,7 +622,7 @@ test("a margin thread's replies link each reference the shared table links and n
 });
 
 // SLOW(>=2s): the reference world, one answered ask per row of the shared table, and every row's
-// preview read on the Answers page.
+// preview read in Done.
 test("the one-line preview shows each reference the shared table links as its target's name, an issue as its status mark and its key", async ({
   browser,
 }) => {
@@ -501,10 +630,10 @@ test("the one-line preview shows each reference the shared table links as its ta
   const world = await seedReferenceWorld();
   // The Replies page carried this one-line preview until INFRA-450 deleted that page, and the
   // Inbox that took its rows draws a thread whole with live links rather than a preview of it.
-  // The one-line preview a reader still meets is an answered ask's question on the
-  // Answers page, so each row of the table is written as one question there. A preview is one
-  // line of a list, so the table's longer and multi-line bodies are read on the rendered and
-  // editor surfaces alone.
+  // The one-line preview a reader still meets is an answered ask's question on its row of Done,
+  // so each row of the table is written as one question there. A preview is one line of a list,
+  // so the table's longer and multi-line bodies are read on the rendered and editor surfaces
+  // alone.
   const cases = casesFor(world, world.questions).filter(
     (item) =>
       !writesAnAmbiguousPrefix(item.row) &&
@@ -514,7 +643,7 @@ test("the one-line preview shows each reference the shared table links as its ta
   await expectWorldHolds(world, cases);
   const titles = madeTitles(world, world.questions, "spec");
   // One ask per row, asked by the agent session and answered by alice: that is what puts a row
-  // on her Answers page, and the row's preview is the question the session wrote.
+  // in her Done, and the row's preview is the question the session wrote.
   const asks = new Map<Case, string>();
   for (const item of cases) {
     const ask = await createAsk(
@@ -545,28 +674,55 @@ test("the one-line preview shows each reference the shared table links as its ta
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await page.goto("/answers");
-    const rows = page.locator("[data-answer-row]");
-    const more = page.getByRole("button", { name: "Show more" });
+    await page.goto(DONE);
+    const rows = inboxList(page).locator("[data-inbox-row]");
+    const more = page.locator('[data-inbox-show-more="done"]');
     await expect(async () => {
       if (await more.isVisible()) {
-        await more.click();
+        await more.evaluate((button: HTMLElement) => button.focus({ preventScroll: true }));
+        await page.keyboard.press("Enter");
       }
-      expect(await rows.count()).toBe(asks.size);
+      expect(Number(await rows.first().getAttribute("aria-setsize"))).toBe(asks.size);
     }).toPass();
-    for (const [item, ask] of asks) {
-      const preview = answeredQuestionPreview(page, ask);
+    await expect(more).toHaveCount(0);
+    const byAsk = new Map([...asks].map(([item, ask]) => [ask, item]));
+    const drawn = await loadedDoneIds(page, asks.size, async (ask) => {
+      const item = byAsk.get(ask);
+      if (item === undefined) throw new Error(`Done drew an unseeded answered ask: ${ask}`);
+      // A row with no preview would read as no references, so a row of the table that links
+      // nothing could pass without its question drawn.
+      await expect(answeredQuestionPreview(page, ask), rowName(item)).toBeVisible();
+      // The row's preview read in one pass and compared at once: its references, each made
+      // question's as its question, and each as a link. The answered ask's row is a record a
+      // reader reads (`DISPATCH_READING_SURFACES`'s `answers-subject`), so each reference it
+      // draws is a link into its target; a preview inside a control draws the same text with no
+      // link in it.
       await expect
-        .poll(() => referenceTargetsIn(preview, FOUND_REFERENCE), { message: rowName(item) })
-        .toEqual([...item.links]);
-      await expectMadeTitles(preview, (link) => `[data-dispatch-ref="${link}"]`, titles, item);
-      // The Answers row is a record a reader reads (`DISPATCH_READING_SURFACES`'s
-      // `answers-subject`), so each reference it draws is a link into its target; a preview
-      // inside a control draws the same text with no link in it.
-      await expect(preview.locator("[data-dispatch-ref]:not(a[href])"), rowName(item)).toHaveCount(
-        0
+        .poll(
+          async () => {
+            const [preview] = await drawnReferences(inboxRow(page, ask), {
+              references: FOUND_REFERENCE,
+              scope: ANSWER_PREVIEW,
+            });
+            return {
+              links: preview?.links ?? [],
+              titles: titlesShown(preview?.shown ?? [], titles),
+              unlinked: preview?.unlinked ?? 0,
+            };
+          },
+          { message: rowName(item) }
+        )
+        .toEqual({ links: [...item.links], titles: titlesOf(item, titles), unlinked: 0 });
+      // Each reference to an issue this world made, once the poll above found the preview's
+      // links, down to its status mark and its name.
+      await expectMadeTitles(
+        answeredQuestionPreview(page, ask),
+        (link) => `[data-dispatch-ref="${link}"]`,
+        titles,
+        issueLinks(item, titles)
       );
-    }
+    });
+    expect(new Set(drawn)).toEqual(new Set(byAsk.keys()));
   } finally {
     await context.close();
   }
@@ -608,8 +764,7 @@ function drawnTitlesByRow(page: Page): Promise<Record<string, string[]>> {
 
 // SLOW(>=2s): the reference world, a document of every row of the shared table, and every
 // reference the editor draws read, then followed twice.
-// @pr: The live document: every reference of the shared table drawn in the editor, followed, and the stored text left as written.
-test("the live editor draws each reference the shared table links whose target exists, follows it, and leaves the stored text as written @pr", async ({
+test("the live editor draws each reference the shared table links whose target exists, follows it, and leaves the stored text as written", async ({
   browser,
 }) => {
   test.setTimeout(60_000 + DISPATCH_TEXT_REFERENCES.length * 1_500);
@@ -649,19 +804,25 @@ test("the live editor draws each reference the shared table links whose target e
     await open();
     const expected = Object.fromEntries(cases.map((item) => [String(item.index), [...item.drawn]]));
     await expect.poll(() => drawnTitlesByRow(page), { timeout: 60_000 }).toEqual(expected);
+    // The editor is the one scope of every row, so the titles a link draws are the same elements
+    // for each row that writes it: each link's titles are read once, under the first row that
+    // links it, rather than again for every row after it.
+    const read = new Set<string>();
     for (const item of cases) {
+      const links = item.links.filter((link) => !read.has(link));
+      for (const link of links) read.add(link);
       await expectMadeTitles(
         documentEditor(page),
         (link) => `a.dispatch-reference[data-dispatch-href="${link}"]`,
         titles,
-        item
+        { ...item, links }
       );
     }
-    // The poll of every row's drawn references above waited for each of these, so one read
-    // lists them all.
-    for (const title of await documentEditor(page).locator("a.dispatch-reference").all()) {
-      await expect(title).toBeVisible();
-    }
+    // The poll of every row's drawn references above waited for each of these, so none is still
+    // to come, and one count of those that are not visible reads them all.
+    await expect(
+      documentEditor(page).locator("a.dispatch-reference").filter({ visible: false })
+    ).toHaveCount(0);
 
     // A bare key opens its issue, and the document's stored text is what was written.
     await documentEditor(page)
@@ -673,7 +834,8 @@ test("the live editor draws each reference the shared table links whose target e
     expect((await getArtifactText(uploaded.artifact.id)).markdown).toBe(stored);
 
     // A `#id` opens this document at its own question, which stands above the fold it is
-    // followed from.
+    // followed from. The bare key left the page on the other issue, so the page loads the
+    // document again first, with the two checks of the first load.
     await open();
     // The line the `#id` row was written as. The editor draws a resolved reference's title in
     // front of the reference's own text, which it keeps and hides, so the line reads

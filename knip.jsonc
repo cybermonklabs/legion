@@ -15,50 +15,10 @@
   "workspaces": {
     ".": {
       "entry": [
-        // bun test runs each: scripts/*.test.ts and scripts/dispatch in
-        // .github/workflows/ci-job-test.yaml, scripts/e2e/lib in package.json's test:e2e-lib and
-        // .github/workflows/ci-job-lint.yaml, scripts/conflicts in
-        // .github/workflows/ci-job-conflicts-script.yaml, scripts/sessions in
-        // .github/workflows/ci-job-sessions-script.yaml.
-        "scripts/**/*.test.ts",
-        // scripts/conflicts/README.md gives its commands.
-        "scripts/conflicts/measure.ts",
-        // scripts/dispatch/README.md gives its command.
-        "scripts/dispatch/comment-delivery/report.ts",
-        // Each proof of scripts/e2e runs its client: handoff-records.sh, dispatch-broker.sh,
-        // dispatch-claimant-delivery.sh, owner-steps-client.sh, plan-pointer-drive.sh,
-        // verification-results.sh and codegraph-text.sh.
-        "scripts/e2e/codegraph-text.ts",
-        "scripts/e2e/completion-head.ts",
-        "scripts/e2e/dispatch-broker-clients.ts",
-        "scripts/e2e/dispatch-claimant-delivery.ts",
-        "scripts/e2e/owner-steps-client.ts",
-        "scripts/e2e/plan-pointer-drive.ts",
-        "scripts/e2e/verification-results.ts",
-        // scripts/e2e/dispatch-session-settings.sh.
-        "scripts/e2e/lib/dispatch-session-settings.ts",
-        // packages/envoy/scripts/e2e-api.sh.
-        "scripts/e2e/lib/dispatch-live-events.ts",
-        // packages/envoy/scripts/e2e-local.sh imports it, and scripts/e2e/envoy-session-delivery.sh
-        // runs it.
-        "scripts/e2e/lib/nats-stream.ts",
-        // Each one's own test runs it as a process: dispatch-keyed-comment.test.ts,
-        // dispatch-thread-pages.test.ts and h2-settings.test.ts.
-        "scripts/e2e/lib/dispatch-keyed-comment.ts",
-        "scripts/e2e/lib/dispatch-thread-pages.ts",
-        "scripts/e2e/lib/h2-settings.ts",
-        // docs/site/src/content/docs/legion/running-legion.md gives its command.
-        "scripts/github-apps/create.ts",
-        // scripts/semantic-line-breaks.test.ts runs it as a process.
-        "scripts/semantic-line-breaks.ts",
-        // scripts/sessions/__tests__/message-wait.test.ts runs it as a process.
-        "scripts/sessions/message-wait.ts",
-        // .github/scripts/ci_citations.py runs it.
-        ".github/scripts/ci_citations_code.ts",
         // packages/daemon/docker/worker.Dockerfile runs both.
         "packages/daemon/docker/resolve-playwright-core.mjs",
         "packages/daemon/docker/webkit-launch.mjs",
-        // worker.Dockerfile's codegraph-text-check stage runs it.
+        // //packages/daemon:codegraph_text_test runs it.
         "packages/daemon/docker/omp-plugins/codegraph-text.test.ts",
         // packages/daemon/internal/daemon/bootgate.go embeds and runs both.
         "packages/daemon/internal/daemon/probe.mjs",
@@ -67,12 +27,64 @@
         "tools/moves/internal/tsbridge/bridge.ts",
         // packages/envoy/scripts/airlock-check.sh.
         "packages/envoy/scripts/airlock/slack.ts",
-        // .github/workflows/ci-job-envoy-go-checks.yaml runs `bun test scripts/approve/` there.
+        // //packages/envoy/scripts/approve:bun_test runs `bun test scripts/approve/` there.
         "packages/envoy/scripts/approve/*.test.ts",
         // packages/envoy/scripts/approve-check.sh.
         "packages/envoy/scripts/approve/scan.ts",
-        // .github/workflows/ci-job-envoy-client.yaml.
-        "packages/envoy/scripts/approve/session.ts"
+        // packages/envoy/scripts/approve-check.sh runs it on the box.
+        "packages/envoy/scripts/approve/session.ts",
+        // //packages/envoy/scripts:count_filters runs `bun packages/envoy/scripts/count-filters/run.ts`.
+        "packages/envoy/scripts/count-filters/run.ts",
+        // packages/envoy/scripts/count-filters/run.ts runs it in a child process.
+        "packages/envoy/scripts/count-filters/count-filters.ts"
+      ]
+    },
+    "scripts": {
+      "entry": [
+        // bun test runs each, in a Bazel target that a test leg of ci.yaml runs: *.test.ts in the
+        // bun_test_* targets of //scripts and //scripts/e2e/lib, and dispatch, conflicts
+        // and sessions in each directory's :bun_test.
+        "**/*.test.ts",
+        // conflicts/README.md gives its commands.
+        "conflicts/measure.ts",
+        // dispatch/README.md gives its command.
+        "dispatch/comment-delivery/report.ts",
+        // Each proof of e2e/ runs its client: handoff-records.sh, dispatch-broker.sh,
+        // dispatch-claimant-delivery.sh, owner-steps-client.sh, plan-pointer-drive.sh,
+        // verification-results.sh and codegraph-text.sh.
+        "e2e/codegraph-text.ts",
+        "e2e/completion-head.ts",
+        "e2e/dispatch-broker-clients.ts",
+        "e2e/dispatch-claimant-delivery.ts",
+        "e2e/owner-steps-client.ts",
+        "e2e/plan-pointer-drive.ts",
+        "e2e/verification-results.ts",
+        // e2e/claude-bridge-stop.sh runs it.
+        "e2e/claude-bridge-stop.ts",
+        // e2e/claude-bridge-stop.ts runs it as the MCP server it gives Claude, and
+        // e2e/lib/live-stop-claude.ts as its tap.
+        "e2e/claude-bridge-stop-probe.ts",
+        // packages/envoy/cmd/dispatch/issue_create_receiver_e2e_test.go runs it.
+        "e2e/issue-create-receiver.ts",
+        // e2e/dispatch-session-settings.sh.
+        "e2e/lib/dispatch-session-settings.ts",
+        // packages/envoy/scripts/e2e-api.sh.
+        "e2e/lib/dispatch-live-events.ts",
+        // packages/envoy/scripts/e2e-local.sh imports it, and e2e/envoy-session-delivery.sh runs it.
+        "e2e/lib/nats-stream.ts",
+        // dispatch-keyed-comment.test.ts runs this as a process.
+        "e2e/lib/dispatch-keyed-comment.ts",
+        // scripts/e2e/docs/lib/dispatch-thread-pages.md gives its command.
+        "e2e/lib/dispatch-thread-pages.ts",
+        // h2-settings.test.ts runs this as a process.
+        // scripts/e2e/docs/lib/h2-settings.md gives its command.
+        "e2e/lib/h2-settings.ts",
+        // docs/site/src/content/docs/legion/running-legion.md gives its command.
+        "github-apps/create.ts",
+        // semantic-line-breaks.test.ts runs it as a process.
+        "semantic-line-breaks.ts",
+        // sessions/__tests__/message-wait.test.ts runs it as a process.
+        "sessions/message-wait.ts"
       ]
     },
     "docs/site": {
@@ -119,6 +131,9 @@
         // acceptance/ci-check.sh.
         "acceptance/socket-scope.ts",
         "fake-github.ts",
+        // acceptance/writer-refusals.sh.
+        "acceptance/writer-refusals-broker.ts",
+        "acceptance/writer-refusals-dpop-pem.ts",
         // visual-run.sh.
         "harness-up.ts",
         "visual-seed.ts",
@@ -155,7 +170,10 @@
         "hooks/codex-hook.ts",
         "hooks/codex-tool-hook.ts",
         // tests/envoy-client.test.ts runs it as a process.
-        "bin/envoy-send.ts"
+        "bin/envoy-send.ts",
+        // packages/daemon/internal/daemon/delivery_rank_clients_live_test.go, the delivery-rank
+        // proof's c-clients step, runs it.
+        "tests/delivery-rank-clients.ts"
       ]
     },
     "packages/pi-envoy": {
@@ -170,6 +188,8 @@
         "scripts/role-takeover/codex-probe.ts",
         // scripts/smoke-registration-stall.sh.
         "scripts/stall-fixture.ts",
+        // README.md ("Published package") gives its command.
+        "scripts/host-exports-probe.ts",
         // Run as processes by extensions/envoy-relay-socket.test.ts, extensions/envoy.test.ts and
         // extensions/stopping-session.test.ts.
         "test/relay-session-process.ts",
@@ -186,6 +206,8 @@
         "scripts/skill-scenarios/daemon-standin.ts",
         // scripts/skill-scenarios/dispatch-proxy.test.ts runs it as a process.
         "scripts/skill-scenarios/dispatch-proxy.ts",
+        // :served_parsers's action runs it (scripts/skill-scenarios/served-parsers.sh).
+        "scripts/skill-scenarios/served-parsers.ts",
         // src/host-stop.test.ts runs it as a process.
         "test/host-stop-pane.ts",
         // scripts/e2e/register-gate-basis.sh, at the repository root.
@@ -198,8 +220,11 @@
         "bin/stand-in-gateway.ts",
         // docs/ci-results.md gives the manual real-Actions proof command.
         "test/actions-result-proof.ts",
-        // .github/workflows/ci-job-envoy-session-stall.yaml runs `bun test ./test/session-stall.ts`.
+        // //packages/envoy-client:bun_test_session_stall runs `bun test ./test/session-stall.ts`
+        // (package.json's test:stall:session).
         "test/session-stall.ts",
+        // //packages/envoy-client:stack_commands_bundle runs `bun test ./test/stack-commands-bundle.ts`.
+        "test/stack-commands-bundle.ts",
         // test/kind-at-cut/capture.sh runs it.
         "test/kind-at-cut/capture.ts",
         // README.md gives its command.
@@ -218,6 +243,18 @@
       "entry": [
         // package.json's typecheck compiles it: it has no runtime, only assertions tsc checks.
         "src/dispatch-api-owned.ts"
+      ]
+    },
+    "packages/design": {
+      "entry": [
+        // checks/design-rules.ts imports each .ts file it finds in checks/rules.
+        "checks/rules/*.ts",
+        // The consumer page: consumer/index.html loads main.tsx, which loads each page of
+        // consumer/pages by import.meta.glob.
+        "consumer/main.tsx",
+        "consumer/pages/*.tsx",
+        // scripts/consumer-browser.sh names it as a Playwright reporter.
+        "scripts/row-lists.ts"
       ]
     },
     "packages/proof-editor": {

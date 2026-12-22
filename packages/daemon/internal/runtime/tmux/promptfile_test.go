@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -29,7 +31,7 @@ const longestArgument = 4096
 func stubAgent(t *testing.T) string {
 	t.Helper()
 	stub := filepath.Join(t.TempDir(), "agent-stub")
-	if err := os.WriteFile(stub, []byte("#!/bin/sh\n"+`printf '%s\0' "$@" > "$STUB_ARGV"`+"\n"), 0o700); err != nil {
+	if err := testexec.WriteFile(stub, []byte("#!/bin/sh\n"+`printf '%s\0' "$@" > "$STUB_ARGV"`+"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return stub
@@ -113,6 +115,7 @@ func checkPromptFileArgument(t *testing.T, args []string, flag, text string) {
 // the pane's shell expands into one, the shell's exec of the agent would fail with E2BIG ("Argument
 // list too long"), which the failure prints.
 func TestAPromptOver131072BytesLaunchesInAPaneAsAPath(t *testing.T) {
+	t.Parallel()
 	stub := stubAgent(t)
 	f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) { o.Launchers = ompOnly(shellprefix.Word(stub)) })
 	spec := f.spec(t, claim.RoleTester)
@@ -134,6 +137,7 @@ func TestAPromptOver131072BytesLaunchesInAPaneAsAPath(t *testing.T) {
 // argument longer than a path, and its --append-system-prompt-file value is the absolute path of a
 // file that holds the whole prompt.
 func TestAPromptOver131072BytesLaunchesInAClaudeCodePaneAsAPath(t *testing.T) {
+	t.Parallel()
 	stub := stubAgent(t)
 	f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) {
 		o.Launchers = map[runtime.Backend]Launcher{

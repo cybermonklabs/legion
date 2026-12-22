@@ -178,8 +178,8 @@ func TestTheMarkedEventAfterTheChangeEndedLeavesTheIssueVerifying(t *testing.T) 
 // steps, in planning. The event of the change's own todo write then comes back. It moves nothing:
 // the hold stands, at the change's generation. Read as a person's todo on a held root, it released
 // the hold and started the stopped task again (releaseHeldRoot). The change then goes on as it
-// would without the event: a later version of the plan that replaces the stopped task releases the
-// hold at the same generation, and the root's start of the new task's first step is owed.
+// would without the event: a later version of the plan that gives the stopped task new steps
+// releases the hold at the same generation, and the root's start of the task's first step is owed.
 func TestTheMarkedEventOnAHeldRootReleasesNoHold(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -203,8 +203,9 @@ func TestTheMarkedEventOnAHeldRootReleasesNoHold(t *testing.T) {
 		t.Fatalf("the change's task after the event = %+v, want it still stopped", task)
 	}
 
-	mustTake(t, "a version replacing the stopped task", rig.fact(ownersPlan(t, waitRoot, changeGeneration, 1,
-		givenTask(t, "Build the widget.", "implementer", "reviewer"))))
+	kept := givenTask(t, "Build the widget.", "implementer", "reviewer")
+	kept.ID = plan.DefaultTask
+	mustTake(t, "a version giving the stopped task new steps", rig.fact(ownersPlan(t, waitRoot, changeGeneration, 1, kept)))
 	released := rig.issue(waitRoot)
 	if released.Generation != changeGeneration || released.NextChange != changeGeneration || released.Phase != phase.Implementing || released.Hold != nil {
 		t.Fatalf("%s after the version stands at generation %d (change %d) in %s with hold %+v, want its change %d in implementing, unheld",
@@ -212,7 +213,7 @@ func TestTheMarkedEventOnAHeldRootReleasesNoHold(t *testing.T) {
 	}
 	starts := roleStartsOf(t, rig.pool, waitRoot, claim.RoleImplementer)
 	if len(starts) != 1 || starts[0].Phase != phase.Implementing || starts[0].Generation != changeGeneration {
-		t.Fatalf("the implementer's starts of %s = %+v, want the one of the new task's first step at generation %d", waitRoot, starts, changeGeneration)
+		t.Fatalf("the implementer's starts of %s = %+v, want the one of the task's first step at generation %d", waitRoot, starts, changeGeneration)
 	}
 }
 
@@ -277,15 +278,23 @@ func promotedChild(t *testing.T, rig *waitRig) string {
 
 // handOverFence is the rig's hand-over of the child as the close of its tree's linger at the rig's
 // generation leaves it waiting: the fence of that hand-over (record.Handover) and the hand-over's
-// status row, queued over the status Dispatch shows. A valid fence is one the linger still holds:
-// a person closed the root, whose tree lingers at that generation. A stale one is one a reopen of
-// the root cancelled.
+// status row, queued over the status Dispatch shows. A valid fence is one no reopen has cancelled:
+// a person closed the root, its linger at that generation has ended, and it still lingers at that
+// generation (record.Issue.LingersAt). A stale one is one a reopen of the root cancelled: the
+// reopen moves the root on to its next generation with its linger cleared, in the transaction
+// that cancels the fence (admit's readmit and endTreeGeneration).
 func (r *waitRig) handOverFence(stale bool) record.Handover {
 	r.t.Helper()
 	fence := record.Handover{Issue: waitChild, Tree: waitRoot, Generation: waitGeneration}
-	if !stale {
-		root := r.issue(waitRoot)
-		until := r.now.Add(time.Hour)
+	root := r.issue(waitRoot)
+	if stale {
+		root.Generation, root.TreeGeneration, root.LingerUntil = waitGeneration+1, waitGeneration+1, nil
+		root.Phase, root.Status, root.DispatchStatus = phase.Admitted, "todo", "todo"
+		seedAt(r.t, r.pool, root, phase.Admitted)
+	} else {
+		// The hand-over row stands only once the root's linger has ended (workflow's
+		// lingerExpired), so the deadline is the engine's clock, not after it.
+		until := r.now
 		root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, record.DoneStatus, record.DoneStatus, &until
 		seedIssue(r.t, r.pool, root)
 	}
@@ -341,12 +350,12 @@ func (r *waitRig) reasserts(key string) int {
 }
 
 // A hand-over row of the child waits, queued while its change's todo row was unfinished, with its
-// fence: one the linger of the child's tree still holds, and one a reopen of the root cancelled.
-// The event of the change's own todo write then comes back, labelled, as a hand-over's own todo
-// comes. It moves nothing, the fence stands and nothing is re-asserted: the event is not the
-// hand-over's. Read as the hand-over's todo, a stale fence was deleted and the child's status
-// re-asserted over the todo (rejectStaleHandover), and the hand-over's own event then found no
-// fence.
+// fence: one that stands at the end of the linger of the child's tree, and one a reopen of the
+// root cancelled. The event of the change's own todo write then comes back, labelled, as a
+// hand-over's own todo comes. It moves nothing, the fence stands and nothing is re-asserted: the
+// event is not the hand-over's. Read as the hand-over's todo, a stale fence was deleted and the
+// child's status re-asserted over the todo (rejectStaleHandover), and the hand-over's own event
+// then found no fence.
 func TestTheMarkedEventLeavesAWaitingHandOver(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -486,9 +495,16 @@ func TestALaterEditThatStillShowsTodoIsAnEditAfterTheMarkedEvent(t *testing.T) {
 }
 
 // A store that lost the identity of the child's change's todo write, and the event of that write
-// then comes back new to the record: the consumer cannot tell it from any other todo, so it acts
-// as main does, which re-enters the child at the next generation under its running root, and tells
-// its architect so. A Warn line names the issue and the write the daemon keeps no identity of.
+// then comes back new to the record: the consumer cannot tell it from any other todo, so it takes
+// main's path, the path of a todo with no write id. The child's next change runs in planning in its
+// live tree, so on that path the running-child guard keeps the change (ReenterChild's
+// keepNextChange): a request never starts a new run, and a newer todo on
+// a running change re-asserts its status with its generation and its change unchanged. The child
+// keeps its generation, its change, its phase, its status and its re-admission, the record takes
+// Dispatch's todo at the event's sequence, one row writes in_progress back over the todo, and no
+// architect is told of a re-entry. Re-entered at the next generation, the child would run a new
+// generation that is no change. A Warn line names the issue and the write the daemon keeps no
+// identity of.
 func TestAMarkedEventTheDaemonKeepsNoIdentityForTakesMainsPath(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -498,19 +514,27 @@ func TestAMarkedEventTheDaemonKeepsNoIdentityForTakesMainsPath(t *testing.T) {
 	firstStep(t, rig.pool, rig.engine, waitChild)
 	rig.stands(waitChild, phase.Planning, "in_progress")
 	lost := uuid.NewString()
+	before := rig.issue(waitChild)
 	told := noticesOfKind(t, rig.pool, waitChild, "child-status")
+	queued := statusWrites(t, rig.pool, waitChild)
 
-	event := rig.markedEvent(waitChild, lost, rig.issue(waitChild).LastDispatchSeq+1)
+	event := rig.markedEvent(waitChild, lost, before.LastDispatchSeq+1)
 	rig.fact(event)
 
 	got := rig.issue(waitChild)
-	if got.Generation != changeGeneration+1 || got.Phase != phase.Admitted || got.Status != "todo" || got.DispatchStatus != "todo" ||
-		got.NextChange != 0 || got.LastDispatchSeq != event.Seq || got.ReadmittedGeneration != changeGeneration+1 || got.ReadmittedSeq != event.Seq {
-		t.Fatalf("%s after the unmatched event = %+v, want main's re-entry: generation %d at admitted with todo, no change open, readmitted by the event at %d",
-			waitChild, got, changeGeneration+1, event.Seq)
+	if got.Generation != changeGeneration || got.NextChange != changeGeneration || got.NextChanges != before.NextChanges || got.Phase != phase.Planning ||
+		got.Status != "in_progress" || got.DispatchStatus != "todo" || got.LastDispatchSeq != event.Seq ||
+		got.ReadmittedGeneration != before.ReadmittedGeneration || got.ReadmittedSeq != before.ReadmittedSeq {
+		t.Fatalf("%s after the unmatched event = %+v, want the guard's kept change: change %d in planning with in_progress, Dispatch's todo at %d, "+
+			"its re-admission as it stood (%d at %d)", waitChild, got, changeGeneration, event.Seq, before.ReadmittedGeneration, before.ReadmittedSeq)
 	}
-	if notices := noticesOfKind(t, rig.pool, waitChild, "child-status"); !reflect.DeepEqual(notices, append(told, ChildReenteredNotice(waitChild, waitRoot))) {
-		t.Fatalf("the child-status notices of %s = %+v, want the start's, then main's one re-entry notice", waitChild, notices)
+	if notices := noticesOfKind(t, rig.pool, waitChild, "child-status"); !reflect.DeepEqual(notices, told) {
+		t.Fatalf("the child-status notices of %s = %+v, want the start's alone, %+v: nothing re-entered", waitChild, notices, told)
+	}
+	want := append(queued, record.ReassertStatusWrite("in_progress", "todo", event.Seq))
+	if writes := statusWrites(t, rig.pool, waitChild); !reflect.DeepEqual(writes, want) {
+		t.Fatalf("the status writes of %s = %+v, want those before the event and the guard's one write of in_progress back over the todo, %+v",
+			waitChild, writes, want)
 	}
 	warned := logLines(t, &logged, slog.LevelWarn, "keeps no identity")
 	if len(warned) != 1 || warned[0]["issue"] != waitChild || warned[0]["write"] != lost || warned[0]["seq"] != float64(event.Seq) {
@@ -899,4 +923,78 @@ func TestAMarkedNextChangeWriteKeepsTheLinksItsFreshObservationShows(t *testing.
 			t.Fatalf("%s closed at %s on a passing read while %s, which it links, is unread", waitChild, closed, linkedPR)
 		}
 	})
+}
+
+// The current transaction, not preparation's closed snapshot, decides whether a todo source can
+// keep a close. These cases need no identity: consumed sources retain the record's decision,
+// while a fresh source with no exact kept identity grants no observation or action.
+func TestATodoSourceRechecksTheCurrentCommittedClose(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		current func(*record.Issue)
+		source  func(*intake.TodoSource)
+		kept    bool
+	}{
+		{name: "a consumed source needs no retired identity", kept: true},
+		{name: "a source made current before application is consumed", current: func(issue *record.Issue) {
+			issue.LastDispatchSeq = 2
+		}, source: func(source *intake.TodoSource) { source.Change.Seq = 2 }, kept: true},
+		{name: "a fresh no-ID person's or route's todo holds", source: func(source *intake.TodoSource) { source.Change.Seq = 2 }},
+		{name: "a fresh daemon actor alone is not a witness", source: func(source *intake.TodoSource) {
+			source.Change.Seq, source.Change.DaemonActor = 2, true
+		}},
+		{name: "a fresh missing identity holds", source: func(source *intake.TodoSource) {
+			source.Change.Seq, source.Change.WriteID = 2, uuid.NewString()
+		}},
+		{name: "no change is inconclusive", source: func(source *intake.TodoSource) { source.Change = nil }},
+		{name: "sequence zero is never consumed", source: func(source *intake.TodoSource) { source.Change.Seq = 0 }},
+		{name: "a future source is not this reading's proof", source: func(source *intake.TodoSource) { source.Change.Seq = 4 }},
+		{name: "an edit is no actual change", source: func(source *intake.TodoSource) { source.Change.Changed = false }},
+		{name: "the current status reopened after preparation", current: func(issue *record.Issue) { issue.Status = "in_progress" }},
+		{name: "the current phase is no close", current: func(issue *record.Issue) { issue.Phase = phase.Verifying }},
+		{name: "the child now runs as its own root", current: func(issue *record.Issue) { issue.Tree = issue.Key }},
+		{name: "the child was handed over", current: func(issue *record.Issue) { issue.HandedOverFrom = waitRoot }},
+		{name: "the record already passed this whole reading", current: func(issue *record.Issue) { issue.LastDispatchSeq = 4 }},
+		{name: "link coverage prepared past the deciding record is inconclusive", source: func(source *intake.TodoSource) { source.LinksAfter = 2 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newWaitRig(t, "")
+			startedChange(t, rig, waitChild)
+			rig.readAt(waitChild, changeGeneration, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
+			rig.readAt(waitChild, changeGeneration, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
+			closedOnChecks(t, rig, waitChild)
+			current := rig.issue(waitChild)
+			source := intake.TodoSource{Reading: intake.DispatchIssue{Key: waitChild, Seq: 3, Status: "todo",
+				Title: "the actual reading's title", Rank: "new-rank", Parent: waitRoot, Priority: record.P2,
+				Resolved: record.Resolved{Known: true, Priority: record.P2, From: waitChild}},
+				LinksAfter: current.LastDispatchSeq, Change: &intake.StatusChange{Seq: 1, Changed: true}}
+			if tc.current != nil {
+				tc.current(&current)
+				seedAt(t, rig.pool, current, current.Phase)
+			}
+			if tc.source != nil {
+				tc.source(&source)
+			}
+			before := rig.standing(waitChild)
+			factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+				return rig.engine.keepStaleTodo(ctx, tx, []intake.IssueStatus{{Key: waitChild, Status: "todo", Seq: 3, Source: &source}})
+			})
+			after := rig.issue(waitChild)
+			if after.Generation != current.Generation || after.Phase != current.Phase || after.Status != current.Status || after.NextChange != current.NextChange {
+				t.Fatalf("a mirror-only todo gained workflow authority: before %+v, after %+v", current, after)
+			}
+			if tc.kept {
+				if after.LastDispatchSeq != 3 || after.DispatchStatus != "todo" || after.Title != source.Reading.Title ||
+					after.Rank != source.Reading.Rank || after.Priority != record.P2 || after.Resolved != source.Reading.Resolved {
+					t.Fatalf("the consumed source lost the committed decision or full observation: %+v", after)
+				}
+			} else if after.LastDispatchSeq != current.LastDispatchSeq || after.DispatchStatus != current.DispatchStatus || after.Title != current.Title {
+				t.Fatalf("a failed todo witness advanced an observation: before %+v, after %+v", current, after)
+			}
+			if got := rig.standing(waitChild); !reflect.DeepEqual(got, before) {
+				t.Fatalf("the todo reading moved standing or queued an effect: got %+v, want %+v", got, before)
+			}
+		})
+	}
 }

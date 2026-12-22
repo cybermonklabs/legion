@@ -1,5 +1,4 @@
 import type { ExtensionAgentsApi } from "@oh-my-pi/pi-coding-agent";
-import type { Component } from "@oh-my-pi/pi-tui";
 
 /**
  * Oh My Pi host surface shared by both extension entries.
@@ -17,15 +16,18 @@ export interface HostModel {
   readonly provider: string;
   readonly id: string;
   /** The family the host's catalog reads from the model's id (`ModelIdentity`): `openai`,
-   * `anthropic`, …, or `unknown` for an id it cannot place, such as a gateway's alias. The
-   * host's OpenAI `cyber_policy` hold closes the `openai` and `unknown` classes
-   * (`closedByCyberPolicy`, `session/cyber-policy-closure.ts:9-11` at
-   * v18.18.6-sami.20261130-161159). A model the host hands back carries it; one a caller names
-   * by provider and id does not. */
+   * `anthropic`, …, or `unknown` for an id it cannot place, such as a gateway's alias. Once OpenAI
+   * refuses a request with `cyber_policy`, that request's fallback walk skips every remaining
+   * candidate of the `openai` class, and each of the `unknown` class other than a web search
+   * engine or an on-device model (`RefusalWalk` and `refusalSkipsRoute`,
+   * `packages/ai/src/refusal-walk.ts:28-59` and `:15-20` at the pinned tag); the host keeps
+   * nothing of the refusal for another request. A model the host hands back carries it; one a
+   * caller names by provider and id does not. */
   readonly identity?: { readonly class?: string };
-  /** Fields read by the append-only check in `packages/ai/src/providers/openai-shared.ts:1020-1024`.
-   * See `Model` in `packages/catalog/src/types.ts:1566` (`api` and `reasoning` at 1626 and 1635,
-   * `thinking` at 1825, `compat` at 1834) in Oh My Pi at v18.18.6-sami.20261204-164134. */
+  /** Fields read by the append-only check (`isAppendOnlyModel`,
+   * `packages/ai/src/providers/openai-shared.ts:1021-1025` at the pinned tag). See `Model` in
+   * `packages/catalog/src/types.ts:1566` (`api` and `reasoning` at 1626 and 1635, `thinking` at
+   * 1825, `compat` at 1834) in Oh My Pi at v18.18.6-sami.20261204-164134. */
   readonly api?: string;
   readonly reasoning?: boolean;
   readonly thinking?: { readonly prefixBinding?: boolean };
@@ -75,7 +77,7 @@ export interface SessionContext {
     readonly ensureOnDisk: () => Promise<void>;
     /** Entries of the active branch; non-empty at session_start on resume. */
     readonly getBranch?: () => readonly unknown[];
-    /** The active branch's leaf, or null when the branch is empty. */
+    /** The active branch's leaf without walking its entries, or null when the branch is empty. */
     readonly getLeafId?: () => string | null;
     /** One transcript entry by id, without building the active branch. */
     readonly getEntry?: (id: string) => unknown;
@@ -145,7 +147,7 @@ export interface SessionContext {
   ) => { readonly withdrawn: readonly { readonly tag: string }[] };
   /** The models the host holds, the one the session runs now, and what one selector such as
    * `anthropic/claude-opus-4-5` resolves to (`ExtensionModelQuery`,
-   * `extensibility/extensions/types.ts:584-602` at the pinned tag). */
+   * `extensibility/extensions/types.ts:585-603` at the pinned tag). */
   readonly models?: {
     readonly list: () => readonly HostModel[];
     /** On the host of Oh My Pi's router (LINUX-2309's member), the route serving the session:
@@ -173,9 +175,10 @@ export interface SessionContext {
    * with the host's continue nudge; a compaction that interrupts nothing never continues, and a
    * failed one resumes nothing (`CompactOptions`, `extensibility/extensions/types.ts:545-567`, and
    * `session/session-maintenance.ts:1477-1484, 1906-1915` at v18.18.6-sami.20261130-161159).
-   * `origin: "outside"` ends the session's cyber-policy hold first, as a person's `/compact` does
-   * (`session/agent-session.ts:9695-9699` there). Its synchronous part aborts the agent, so a
-   * caller inside a hook the agent loop awaits stops that loop's request before it is sent.
+   * `origin: "outside"` marks a compaction a person or a client asked for; the pinned host changes
+   * nothing for it (`CompactOptions.origin`, `extensibility/extensions/types.ts:565-569` at
+   * v18.18.6-sami.20261215-204018). Its synchronous part aborts the agent, so a caller inside a
+   * hook the agent loop awaits stops that loop's request before it is sent.
    * `mode` replaces the configured `compaction.methodOrder` for this one compaction: `soft` is a
    * text summary by the session's model (`session/compact-modes.ts:16, 40-57` there). Absent on a
    * host that predates it.
@@ -269,7 +272,7 @@ export interface AsyncJobDelivery {
  * Read out of Oh My Pi 18.16.0-sami.20261105-032528 (the fork's build of 2026-11-05), which builds
  * the extension context with `getContextUsage: () => this.#d()` over a session method answering
  * `{tokens: usedTokens, contextWindow, percent: usedTokens / contextWindow * 100}`. The pinned
- * build (18.18.6-sami.20261211-212232, `.omp-pin`) returns undefined before the runner binds
+ * build (18.18.6-sami.20261219-064046, `.omp-pin`) returns undefined before the runner binds
  * the host's context actions. After binding, `SessionStats.getContextUsage` returns
  * `contextWindow: 0` if there is no model or its window is not positive and finite.
  * `percent` is nullable because the older build's status-line startup wiring answered
@@ -335,7 +338,7 @@ export interface ToolResultEvent {
 export interface AgentEndMessage {
   readonly role?: string;
   /** The provider and the model id of the request an assistant reply answers
-   * (`AssistantMessage.provider` and `.model`, `packages/ai/src/types.ts:1509-1510` at the pinned
+   * (`AssistantMessage.provider` and `.model`, `packages/ai/src/types.ts:1524-1525` at the pinned
    * tag): the route that produced the reply, whichever route the session serves on by the time an
    * `agent_end` handler reads it. */
   readonly provider?: string;
@@ -352,17 +355,23 @@ export interface AgentEndMessage {
     readonly explanation?: string | null;
   } | null;
   /** The error text of an `error` stop, which each provider writes its own way (`AssistantMessage`,
-   * `packages/ai/src/types.ts:1557-1563` at the pinned tag). `classifyProviderTurn`
+   * `packages/ai/src/types.ts:1572-1578` at the pinned tag). `classifyProviderTurn`
    * (`./provider-refusal`) reads it to tell a content filter from any other provider failure. */
   readonly errorMessage?: string;
   /** The HTTP status of the provider request an `error` stop failed on, where the provider gave
-   * one (`AssistantMessage.errorStatus`, `packages/ai/src/types.ts:1580-1581` of
-   * cybermonklabs/oh-my-pi at the pinned tag `v18.18.6-sami.20261211-212232`). The host copies it
+   * one (`AssistantMessage.errorStatus`, `packages/ai/src/types.ts:1595-1596` of
+   * cybermonklabs/oh-my-pi at the pinned tag `v18.18.6-sami.20261219-064046`). The host copies it
    * to `prompt_result.error.httpStatus` (`rpc-prompt-results.ts`'s `promptError` at that tag).
    * The outcome of a refused turn carries it if valid (`packages/pi-legion/src/turn-outcome.ts`). */
   readonly errorStatus?: number;
+  /** The host's mark on the reply of a model call one of its model-call guards held: no request
+   * went out, so no provider judged it (`AssistantMessage.heldByModelCallGuard`,
+   * `packages/ai/src/types.ts:1605-1613` at the pinned tag). `classifyProviderTurn`
+   * (`./provider-refusal`) reads such a reply as a provider error, whatever its `errorMessage`
+   * says. */
+  readonly heldByModelCallGuard?: true;
   /** When the host made the reply (`AssistantMessage.timestamp`, epoch ms,
-   * `packages/ai/src/types.ts:1609` at the pinned tag). With `provider` and `model` it names one
+   * `packages/ai/src/types.ts:1633` at the pinned tag). With `provider` and `model` it names one
    * reply, in the `assistant_message` event that finalizes it and in the run's `agent_end`. */
   readonly timestamp?: number;
 }
@@ -370,11 +379,11 @@ export interface AgentEndMessage {
 /**
  * One assistant reply the provider's stream ended, a reply that ended in an `error` stop
  * included, before it reaches the agent's context, the transcript or `message_end`
- * (`AssistantMessageRewriteEvent`, `extensibility/extensions/types.ts:1341-1360` at the pinned
+ * (`AssistantMessageRewriteEvent`, `extensibility/extensions/types.ts:1339-1358` at the pinned
  * tag). The agent loop awaits every handler while the run that produced the reply still runs
- * (`packages/agent/src/agent-loop.ts:3346-3384`, `sdk.ts:5460-5474`,
- * `extensibility/extensions/runner.ts:2277-2318` at that tag), and a run keeps one route from its
- * start to its end (`agent-loop.ts:1671-1675`), so `ctx.models.current()` in such a handler is the
+ * (`packages/agent/src/agent-loop.ts:3406-3444`, `sdk.ts:5492-5506`,
+ * `extensibility/extensions/runner.ts:2368-2409` at that tag), and a run keeps one route from its
+ * start to its end (`agent-loop.ts:1697-1701`), so `ctx.models.current()` in such a handler is the
  * route that produced the reply. `message` is a copy; a handler may return replacement text, which
  * no handler of this package does.
  */
@@ -415,20 +424,6 @@ export interface RetryFallbackAppliedEvent {
   readonly to: string;
   readonly role: string;
   readonly reason?: string;
-}
-
-/** Post-run auto-compaction ended (`shared-events.ts` in the host); `aborted` is an interrupt
- * during it, which leaves no aborted assistant message behind. Only the field read is typed. */
-export interface AutoCompactionEndEvent {
-  readonly aborted: boolean;
-}
-
-/** A retry saga ended (`shared-events.ts` in the host); an abort during its backoff or credential
- * wait ends it with `success: false` and `finalError` "Retry cancelled". Only the fields read are
- * typed. */
-export interface AutoRetryEndEvent {
-  readonly success: boolean;
-  readonly finalError?: string;
 }
 
 /** A message entering the session: a user prompt (the daemon's RPC `prompt` among them), a custom
@@ -497,8 +492,6 @@ export interface ToolCallEventResult {
   readonly input?: Record<string, unknown>;
   /** Bound on the tool's execution. The host pauses this clock during a human approval. */
   readonly deadlineMs?: number;
-  /** Text the host hands the agent as context once the call runs (AskGate's warn mode). */
-  readonly additionalContext?: string;
 }
 
 /**
@@ -507,7 +500,7 @@ export interface ToolCallEventResult {
  * (`src/stall-watchdog.ts`). The payload names the call and its tool, and carries the call's
  * arguments under `args`, where `tool_call` and `tool_result` carry them under `input`
  * (`extensibility/extensions/lifecycle-mirror.ts:154-162` of Oh My Pi at the pinned tag
- * `v18.18.6-sami.20261211-212232`). The host types them `unknown`. The watch reads a call's
+ * `v18.18.6-sami.20261219-064046`). The host types them `unknown`. The watch reads a call's
  * arguments from `tool_call` rather than from here, because that is the one event the host fires
  * before the call can run at all; a start whose `tool_call` it never saw opens the call from these.
  *
@@ -522,7 +515,7 @@ export interface ToolExecutionStartEvent {
   readonly args: unknown;
 }
 
-/** A tool's execution ended, whatever its result; AskGate abandons a gate still waiting on it. */
+/** A tool's execution ended, whatever its result; the stall watch closes the call's record by it. */
 export interface ToolExecutionEndEvent {
   readonly toolCallId: string;
 }
@@ -618,13 +611,9 @@ export interface PiEventContract {
   /** A compaction committed, automatic, manual or an extension's; it carries nothing an extension
    *  reads here. */
   readonly session_compact: { readonly event: unknown; readonly result: undefined };
-  /** Post-run auto-compaction ended, finished, skipped or interrupted. */
-  readonly auto_compaction_end: {
-    readonly event: AutoCompactionEndEvent;
-    readonly result: undefined;
-  };
-  /** A retry saga ended, succeeded, exhausted or cancelled. */
-  readonly auto_retry_end: { readonly event: AutoRetryEndEvent; readonly result: undefined };
+  /** Post-run auto-compaction ended, finished, skipped or interrupted; it carries nothing an
+   *  extension reads here. */
+  readonly auto_compaction_end: { readonly event: unknown; readonly result: undefined };
   /** Every provider request the session's agent loop sends, each turn and each tool round. */
   readonly context: { readonly event: ContextEvent; readonly result: ContextEventResult };
   /** A provider request about to go out, once the provider has built its payload (`onPayload`,
@@ -725,9 +714,14 @@ export interface ZodNumberProperty extends ZodProperty {
   readonly int: () => ZodProperty;
 }
 
+/** A string the host's Zod builds: `regex` holds it to a pattern, which its JSON Schema states. */
+export interface ZodStringProperty extends ZodProperty {
+  readonly regex: (pattern: RegExp) => ZodProperty;
+}
+
 export interface PiZod {
   readonly object: (shape: Readonly<Record<string, unknown>>) => unknown;
-  readonly string: () => ZodProperty;
+  readonly string: () => ZodStringProperty;
   readonly number: () => ZodNumberProperty;
   readonly boolean: () => ZodProperty;
   readonly array: (item: unknown) => ZodProperty;
@@ -739,25 +733,40 @@ export interface MessageRenderOptions {
   readonly expanded: boolean;
 }
 
+/** The rounded box-drawing glyphs a bordered card is drawn with. */
+export interface CardGlyphs {
+  readonly topLeft: string;
+  readonly topRight: string;
+  readonly bottomLeft: string;
+  readonly bottomRight: string;
+  readonly horizontal: string;
+  readonly vertical: string;
+}
+
 /**
- * The slice of the host `Theme` a message renderer needs to paint a bordered
- * card: color/style helpers for exactly the tokens this package renders
- * with, and the rounded box-drawing glyphs.
+ * The slice of the host theme a message renderer needs to paint a bordered card: color and style
+ * helpers for exactly the tokens this package renders with, and the rounded box-drawing glyphs,
+ * which our fork's theme names `boxRound` and upstream Oh My Pi's `symbols.box`
+ * (`packages/tui/src/theme/contract.ts` at v19.8.2, where `symbols` and `box` are required). A
+ * renderer returns `undefined` for a theme some other host passes with neither, so that host draws
+ * its own card.
  */
-export interface MessageRendererTheme {
+export type MessageRendererTheme = {
   readonly fg: (
     color: "borderMuted" | "customMessageLabel" | "customMessageText",
     text: string
   ) => string;
   readonly bold: (text: string) => string;
-  readonly boxRound: {
-    readonly topLeft: string;
-    readonly topRight: string;
-    readonly bottomLeft: string;
-    readonly bottomRight: string;
-    readonly horizontal: string;
-    readonly vertical: string;
-  };
+} & ({ readonly boxRound: CardGlyphs } | { readonly symbols: { readonly box: CardGlyphs } });
+
+/**
+ * What a message renderer returns: its rows drawn at a width. Our fork takes it
+ * as a pi-tui `Component` and upstream Oh My Pi as an `ExtensionRows` object
+ * (`extensibility/extensions/render-types.ts` at v19.8.2), so it needs nothing from either host's
+ * `@oh-my-pi/pi-tui`.
+ */
+export interface RenderedRows {
+  readonly render: (width: number) => readonly string[];
 }
 
 /**
@@ -773,7 +782,7 @@ export type MessageRenderer = (
   message: RenderableMessage,
   options: MessageRenderOptions,
   theme: MessageRendererTheme
-) => Component | undefined;
+) => RenderedRows | undefined;
 
 export type { ExtensionAgentsApi };
 
@@ -804,7 +813,7 @@ export interface PiApi {
    * Sends one custom message into the session. Oh My Pi returns a promise that resolves once the
    * message is delivered and, for a turn this call starts, once that turn ends, and rejects when
    * the send fails, which the host also reports itself (`extensibility/extensions/types.ts:2271-2290`
-   * and `extensions/loader.ts:408-415` of Oh My Pi at `v18.18.6-sami.20261211-212232`). So a caller
+   * and `extensions/loader.ts:408-415` of Oh My Pi at `v18.18.6-sami.20261212-024039`). So a caller
    * that awaits it waits for the whole turn; one that only sends does not await it. A host or a
    * test stand-in that delivers at once returns nothing.
    */
@@ -820,11 +829,11 @@ export interface PiApi {
     options?: {
       readonly deliverAs: "steer" | "aside" | "nextTurn" | "followUp";
       readonly triggerTurn: boolean;
-      /** `"outside"` marks the message as input from outside the session, which ends the
-       *  session's cyber-policy hold before the message is queued, whatever it is delivered as
-       *  (`sendCustomMessage`, `session/agent-session.ts:12961-12972` at
-       *  v18.18.6-sami.20261130-161159). Unset, it counts as made inside the session and the hold
-       *  stays; a host without the option ignores it. */
+      /** `"outside"` marks the message as input from outside the session (a person, or a harness
+       *  on their behalf); unset, it counts as made inside the session. The pinned host changes
+       *  nothing for it (`sendMessage`, `extensibility/extensions/types.ts:2275-2276`, and
+       *  `InputOrigin`, `session/agent-session-types.ts:540-548`, at
+       *  v18.18.6-sami.20261215-204018); a host without the option ignores it. */
       readonly origin?: "outside" | "inside";
     }
   ) => void | Promise<void>;
@@ -835,19 +844,18 @@ export interface PiApi {
    * The host queues the send, so the prompt's `message_start` comes after this returns. Oh My Pi
    * answers a promise that rejects when it drops the message before a turn begins (its 18.18.2
    * changelog; `PromptDroppedError`, "Prompt dropped before provider dispatch."): an abort while
-   * it sets the prompt up, the one a compaction makes first among them. A follow-up's settles once
-   * the host has queued it. A stand-in host answers nothing.
+   * it sets the prompt up, the one a compaction makes first among them, and a session that began
+   * to dispose before the send or while it set the prompt up (`AgentSession.prompt` at the pinned
+   * tag). A follow-up's settles once the host has queued it. A stand-in host answers nothing.
    */
   readonly sendUserMessage: (
     content: string | readonly ContentBlock[],
     options?: {
       readonly deliverAs?: "aside" | "followUp";
-      /** `"outside"` when the text is a person's own turn the extension relays: the host's
-       *  `sendUserMessage` then ends the session's cyber-policy hold, as a prompt typed at its
-       *  terminal does (`session/agent-session.ts:13335`, the option at
-       *  `session/agent-session-types.ts:698-699`, at v18.18.6-sami.20261130-161159). Unset, the
-       *  text counts as made inside the session and the hold stays; a host without the option
-       *  ignores it. */
+      /** `"outside"` when the text is a person's own turn the extension relays; unset, the text
+       *  counts as made inside the session. The pinned host changes nothing for it
+       *  (`SendUserMessageOptions.origin`, `session/agent-session-types.ts:731-732` at
+       *  v18.18.6-sami.20261215-204018); a host without the option ignores it. */
       readonly origin?: "outside" | "inside";
     }
   ) => void | Promise<void>;
@@ -862,15 +870,14 @@ export interface PiApi {
   readonly sendUserInput?: (
     text: string,
     options?: {
-      readonly deliverAs?: "aside";
+      readonly deliverAs?: "aside" | "followUp";
       readonly tag?: string;
       /** `"outside"` when the text is a person's own turn the extension relays, a bridge's typed
-       *  Send: the host hands it on to the prompt, skill or built-in the input runs, and a prompt
-       *  or skill so marked ends the session's cyber-policy hold as a prompt typed at the terminal
-       *  does (`extensibility/extensions/send-user-input-handler.ts:89-142` and
-       *  `SendUserInputOptions` at `extensibility/extensions/types.ts:2503-2508`, at
-       *  v18.18.6-sami.20261130-161159). Unset, the input counts as made inside the session and the
-       *  hold stays. */
+       *  Send: the host hands it on to the prompt, skill or built-in the input runs
+       *  (`extensibility/extensions/send-user-input-handler.ts:111-118, 171-173` and
+       *  `SendUserInputOptions` at `extensibility/extensions/types.ts:2590-2601`, at
+       *  v18.18.6-sami.20261215-204018), and none of them changes anything for it. Unset, the input
+       *  counts as made inside the session. */
       readonly origin?: "outside" | "inside";
     }
   ) => Promise<UserInputResult>;

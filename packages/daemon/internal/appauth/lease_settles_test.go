@@ -25,7 +25,7 @@ func TestAMintOnAPinnedInstallationTheListNamesOtherwiseMintsOnce(t *testing.T) 
 	_, key := testAppKey(t)
 	github := &keyModeGitHub{owners: []string{"acme", "globex"}, slug: "example-app"}
 	github.answer = func(exchange int, body accessTokensBody) (int, string) {
-		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions, "widgets")
+		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions)
 	}
 	server := github.serve(t)
 	tokens := New(config.GitHubApps{
@@ -82,7 +82,7 @@ func TestAMintStaleTwiceIsAskedAgainOnce(t *testing.T) {
 		case 2:
 			relist(t, "newlabs", "initech", "acme")
 		}
-		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions, "widgets")
+		return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions)
 	}
 	server := github.serve(t)
 	app := config.GitHubApp{AppID: "12345", PrivateKey: key}

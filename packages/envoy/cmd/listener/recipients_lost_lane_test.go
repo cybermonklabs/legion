@@ -63,9 +63,10 @@ func newLostLaneRig(t *testing.T) *relayRig {
 // straight into the bucket, as an earlier build's write left a row (no write of this build stores
 // a topic the session's filter would drop), and waits until the registry's copy, which the count
 // reads, holds it (testwait.Until, whose failure prints the topics the copy held last). A session
-// with no row is given one stamped now on the wall clock, the clock its callers' registries stamp
-// and judge rows by: the delivery harness under newRelayRig and newKnownSessionRig opens its
-// registry with no store.WithClock.
+// with no row is given one stamped now on the wall clock, which is at or ahead of the still clock
+// the delivery harness under newRelayRig and newKnownSessionRig judges rows by
+// (listenerDeliveryHarness.sessionClock), so the row reads fresh there: an age below zero is below
+// InterestRefreshAge too.
 func storeRawRow(t *testing.T, registry *store.Registry, client *bus.Client, sessionID string, topics ...string) {
 	t.Helper()
 	row, _, err := registry.RefreshAt(testwait.Context(t), sessionID)
@@ -189,8 +190,9 @@ func receivedNotice(t *testing.T, rig *relayRig, standIn *sessionStandIn, sessio
 
 // A publish on a Legion controller's notice lane counts a session as a recipient only while its
 // consumer would deliver the message: while the claim of the lane's controller role names it, the
-// rule its consumer filter is built by (storedTopicFiltered). Two stores can still name
-// the lane for a session whose role was lost, and each was counted: an interest row an earlier
+// row's rule its consumer filter is built by (store.LaneHolders.Keeps, which
+// sessionDelivery.storedRowFilter and recipientJudgment.filtered both ask). Two stores can still
+// name the lane for a session whose role was lost, and each was counted: an interest row an earlier
 // build stored with the lane and no claim naming the session, and the known-session record of a
 // session that registered the lane while it held the role and lost it to another session's claim.
 // Each such publish answered 200 with recipients 1 while its consumer, filtered on the stored row
@@ -365,9 +367,9 @@ func TestATakeoverNarrowsTheFormerHoldersFilterAtOnce(t *testing.T) {
 // still answered inside that budget. Before, the narrowing waited on the lock with no bound, and a
 // failed narrowing said nothing that named the role or the lane. Control: with the lock free the
 // same takeover narrows the filter and logs no such line.
+//
+//nolint:paralleltest // it requires the claim to answer within 1 s past sendRequestBudget (3.5 s), the budget its narrowing waits out on the former holder's lock.
 func TestATakeoverThatLeavesTheFormerHoldersFilterSaysSo(t *testing.T) {
-	// Not parallel: it requires the claim to answer within 1 s past sendRequestBudget (3.5 s),
-	// the budget its narrowing waits out on the former holder's lock.
 	const message = "listener role takeover left the former holder's consumer filter unnarrowed; the role's notice lane may reach that session until its next registration or relay restart"
 	for _, held := range []bool{false, true} {
 		name := "control: the former holder's lock is free"

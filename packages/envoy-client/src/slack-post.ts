@@ -1,10 +1,10 @@
 /**
- * The `slack_post` tool's one call: a reply in a Slack thread, posted with Slack's
- * `chat.postMessage` as the Legion Slack app. The bot token is the secrets broker's agent secret
- * `LEGION_SLACK_BOT_TOKEN`, which the broker's own client releases through its exec form,
+ * The `slack_post` tool's one call posts a new Slack channel message or replies in a thread.
+ * It uses Slack's `chat.postMessage` as the Legion Slack app. The bot token is the secrets broker's
+ * agent secret `LEGION_SLACK_BOT_TOKEN`, which the broker's own client releases through its exec form,
  * `agent-secrets LEGION_SLACK_BOT_TOKEN --reason … --wait 0s -- bun -e <poster>`: the client asks the
  * broker as this session, and only once the grant is live replaces itself with the poster, the
- * token in the poster's environment alone. The session's process never holds the token. The reply
+ * token in the poster's environment alone. The session's process never holds the token. The message
  * travels on the poster's stdin, and the poster prints one line of JSON saying what Slack answered.
  */
 
@@ -109,13 +109,14 @@ const SLACK_ERROR_CODES = [
   "two_factor_setup_required",
 ];
 
-/** The poster, run by `bun -e` in the process the broker's client becomes, the one process that
- * holds the token. It reads the reply from stdin and LEGION_SLACK_BOT_TOKEN from its environment,
- * and prints one JSON line and nothing else, to stdout alone: `{ts, channel}` for a posted reply,
- * each shaped as Slack's ids are; `{refused}` with one of Slack's own error codes, or `{refused:
- * null}` for any other; `{unanswered: true}` when Slack did not answer (the reply may have been
- * posted); `{invalid}`, a fixed description, for an answer that is not Slack's. No part of a
- * response body crosses, and the line has the token cut out of it before it is written. */
+/** The poster runs through `bun -e` after the broker's client replaces itself.
+ * Only this process holds the token. It reads the message from stdin and LEGION_SLACK_BOT_TOKEN
+ * from its environment. It prints one JSON line to stdout and nothing else.
+ * `{ts, channel}` names a posted message, each shaped as Slack's ids are.
+ * `{refused}` carries one of Slack's own error codes. `{refused: null}` means any other error.
+ * `{unanswered: true}` means Slack did not answer. The message may already be posted.
+ * `{invalid}` gives a fixed description of an answer that is not Slack's.
+ * No response body crosses. The token is removed from the line before it is written. */
 const POSTER = `
 const codes = ${JSON.stringify(Object.fromEntries(SLACK_ERROR_CODES.map((code) => [code, true])))};
 const token = process.env.LEGION_SLACK_BOT_TOKEN || "";
@@ -181,17 +182,17 @@ try {
 await exit();
 `;
 
-/** One reply into a Slack thread. */
+/** One new message in a Slack channel or a reply in one of its threads. */
 export interface SlackReply {
   readonly channel: string;
-  readonly threadTs: string;
+  readonly threadTs?: string | undefined;
   readonly text: string;
 }
 
-/** Where the reply was posted, and its ts. */
+/** Where the message was posted, and its ts. */
 export interface SlackPosted {
   readonly channel: string;
-  readonly threadTs: string;
+  readonly threadTs?: string;
   readonly ts: string;
 }
 
@@ -203,8 +204,7 @@ interface PosterLine {
   readonly invalid?: string;
 }
 
-const MAY_HAVE_POSTED =
-  "the reply may have been posted, and posting it again may put it in the thread twice";
+const MAY_HAVE_POSTED = "the message may have been posted, and posting it again may post it twice";
 
 /** The secrets client's final line before it execs the poster. Once this has appeared, the poster
  * owns every later stderr byte and a missing answer may follow a Slack post; never describe that
@@ -347,15 +347,16 @@ function insideCluster(host: string, dispatchHost: string | undefined, fromUrl: 
 }
 
 /**
- * Posts reply once. Nothing retries it: a post whose answer was lost may already be in the
- * thread. A reply linking an address inside the cluster (linkInsideCluster) is refused before
- * anything is asked, since nobody in Slack can open it. A broker that has not granted
- * LEGION_SLACK_BOT_TOKEN (pending approval, denied, or any other refusal) posts nothing, and the
- * error names the state and quotes the client.
+ * Posts the message once. Nothing retries it. A message whose answer was lost may already be posted.
+ * A message linking an address inside the cluster (linkInsideCluster) is refused before anything
+ * is asked. Nobody in Slack can open that address. A broker that has not granted
+ * LEGION_SLACK_BOT_TOKEN posts nothing. This includes pending approval, denied, or any other
+ * refusal.
+ * The error names the state and quotes the client.
  */
 export async function postSlackReply(
   reply: SlackReply,
-  options: { readonly env?: Record<string, string | undefined> } = {}
+  options: { readonly env?: Record<string, string | undefined>; readonly timeoutMs?: number } = {}
 ): Promise<SlackPosted> {
   const env = options.env ?? process.env;
   const internal = linkInsideCluster(reply.text, env);
@@ -378,7 +379,10 @@ export async function postSlackReply(
       "agent-secrets is not on PATH: slack_post takes the bot token from the secrets broker, which this session is not enrolled with; nothing was posted"
     );
   }
-  const reason = `slack_post: reply in Slack channel ${reply.channel}, thread ${reply.threadTs}`;
+  const reason =
+    reply.threadTs === undefined
+      ? `slack_post: new message in Slack channel ${reply.channel}`
+      : `slack_post: reply in Slack channel ${reply.channel}, thread ${reply.threadTs}`;
   // The reply is the child's stdin as a Blob, which Bun writes itself. The broker's client reads it
   // only once it runs the poster: one that refuses exits without reading it, and Bun drops the
   // closed pipe that leaves, where a write of our own through a pipe would surface it as a stray
@@ -394,7 +398,8 @@ export async function postSlackReply(
       stderr: "pipe",
     }
   );
-  const timer = setTimeout(() => child.kill("SIGKILL"), POST_TIMEOUT_MS);
+  const timeoutMs = options.timeoutMs ?? POST_TIMEOUT_MS;
+  const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
   const [stdout, stderr, code] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
@@ -403,18 +408,22 @@ export async function postSlackReply(
   const stderrLines = stderr.trim().split("\n").filter(Boolean);
   const injectedAt = stderrLines.findIndex((line) => line.startsWith(AGENT_SECRETS_INJECTION));
   // Until the injection line, stderr belongs to agent-secrets and can explain an early refusal.
-  // Once that line appears agent-secrets has exec'd the poster, which owns every later byte: it
-  // might have delivered the reply before it died, and its stderr must never be quoted.
+  // The injection line marks the point after which the poster can run. It might have delivered
+  // the reply before it died, and its stderr must never be quoted.
   const beforeInjection =
     injectedAt < 0 ? stderrLines.join(" ") : stderrLines.slice(0, injectedAt).join(" ");
   const line = posterLine(stdout);
   if (line === undefined) {
+    const detail = beforeInjection === "" ? "" : ` (${beforeInjection})`;
     if (child.signalCode === "SIGKILL") {
-      throw new Error(
-        `slack_post got no answer within ${POST_TIMEOUT_MS / 1000} s: ${MAY_HAVE_POSTED}`
-      );
+      if (injectedAt < 0) {
+        throw new Error(
+          `the secrets broker did not release ${SLACK_BOT_TOKEN_SECRET} within ${timeoutMs / 1000} s${detail}; nothing was posted`
+        );
+      }
+      throw new Error(`slack_post got no answer within ${timeoutMs / 1000} s: ${MAY_HAVE_POSTED}`);
     }
-    if (injectedAt < 0 && beforeInjection.startsWith("agent-secrets:")) {
+    if (injectedAt < 0 && stderrLines.at(-1)?.startsWith("agent-secrets:") === true) {
       if (code === 75) {
         throw new Error(
           `the secrets broker has not granted ${SLACK_BOT_TOKEN_SECRET}: its request is waiting for approval (${beforeInjection}); nothing was posted`
@@ -432,7 +441,6 @@ export async function postSlackReply(
     // The poster prints a line whatever happens, so a poster with none died before it could.
     // A line before the injection is agent-secrets's alone; quote that diagnostic, never the
     // injection itself or the poster's later stderr.
-    const detail = beforeInjection === "" ? "" : ` (${beforeInjection})`;
     throw new Error(
       `slack_post's poster exited ${code} without an answer${detail}: ${MAY_HAVE_POSTED}`
     );
@@ -450,7 +458,11 @@ export async function postSlackReply(
   if (line.ts === undefined) {
     throw new Error(`chat.postMessage answered ${line.invalid ?? "nothing"}: ${MAY_HAVE_POSTED}`);
   }
-  return { channel: line.channel ?? reply.channel, threadTs: reply.threadTs, ts: line.ts };
+  return {
+    channel: line.channel ?? reply.channel,
+    ...(reply.threadTs === undefined ? {} : { threadTs: reply.threadTs }),
+    ts: line.ts,
+  };
 }
 
 /** The poster's last line of stdout, read as its answer; undefined when it printed none. */

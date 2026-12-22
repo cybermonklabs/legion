@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/volumestat"
 )
@@ -342,7 +343,8 @@ func resetRun(free, size uint64, bound time.Duration) testPGRun {
 func killGroupAtBound(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
-		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); !errors.Is(err, syscall.ESRCH) {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if f := fault.ProcKillError(err); f == nil || f.Class != fault.Gone {
 			return err
 		}
 		return os.ErrProcessDone
@@ -411,7 +413,7 @@ func CheckTestPostgres(dir string) error {
 	}
 	// The database is named for the probe alone, and dropped again, so the cluster the probe
 	// leaves behind holds nothing of it; the server is stopped whatever the steps answered. It is a
-	// file copy of template1, as every database the module's tests make is (docs/testing.md).
+	// file copy of template1, as every database the module's tests make is (docs/testing/a-database-a-go-test-creates.md).
 	steps := [][]string{
 		{testPGProgram, "check"},
 		{testPGProgram, "ensure"},

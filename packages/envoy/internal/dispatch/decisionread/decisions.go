@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // Node names one node Decisions reads: Kind and ID as graph_nodes keys it. A `decision` block
@@ -275,9 +276,10 @@ type heldNode struct {
 // (pmdoc.WaitingTypes). The block's texts are every
 // text the block index recorded of it (document_block_texts), newest first, each beside its
 // version's created_at; the document's indexed versions are document_indexed_versions', newest
-// first; and the document owes its block index where document_block_versions holds no version.
-func nodesRead() string {
-	return `
+// first; and the document owes its block index where document_block_versions holds no version. It
+// is a variable, not a function, so the keyed-write guard (api's keyed_write_guard_test.go) reads
+// its text where readNodes sends it.
+var nodesRead = `
 	select w.n, g.kind, g.id, g.supertag, g.state,
 	       doc.id is not null, coalesce(doc.id::text, ''), coalesce(doc.ref_key, ''), coalesce(doc.slug, ''),
 	       coalesce(doc.kind, ''), doc.issue_key, doc.project_key, doc.session_id, coalesce(doc.is_primary, false),
@@ -314,7 +316,6 @@ func nodesRead() string {
 		                                   else substr(g.id, length(doc.ref_key) + 2) end) as block_id
 	) place on doc.id is not null
 	order by w.n`
-}
 
 // storedText is one text the block index recorded of a block: the version it stands from, the
 // block's text (nil where that version deleted the block), and when that version was written.
@@ -326,7 +327,7 @@ type storedText struct {
 
 // readNodes reads each node of the two arrays (nodesRead), keyed by its index among them, for who.
 func readNodes(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids []string) (map[int]heldNode, error) {
-	rows, err := q.Query(ctx, nodesRead(), kinds, ids, refs.VisibilityArg(who), pmdoc.WaitingTypes())
+	rows, err := q.Query(ctx, nodesRead, kinds, ids, refs.VisibilityArg(who), pmdoc.WaitingTypes())
 	if err != nil {
 		return nil, fmt.Errorf("read the decision nodes: %w", err)
 	}
@@ -400,8 +401,10 @@ func readFacts(ctx context.Context, q store.Queryer, kinds, ids []string) (map[i
 // may see (refs.VisibleKind), in one statement, with the times a link's two facts compare: the
 // tuple's own event and time, and the event and time that wrote the version the target's text
 // last changed in (versionEventRead). A target whose document holds no row for it - one that still
-// owes its block index - has no such version. It sets each link's ChangedSinceTie; its Stale waits
-// on the decision's own change, which the walk answers (markStale).
+// owes its block index - has no such version. A target in a document an earlier build's delete
+// marked (its row of artifact_deletions) is left out and its tuple kept; this build marks and
+// restores no document. It sets each link's ChangedSinceTie; its Stale waits on the decision's own
+// change, which the walk answers (markStale).
 func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids []string) (map[int][]model.DecisionLink, error) {
 	rows, err := q.Query(ctx, `
 		select w.n, s.to_id, s.at, s.source_event,
@@ -423,6 +426,7 @@ func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids
 		left join artifact_versions target_version on target_version.artifact_id = target.artifact_id
 			and target_version.number = target.changed_version
 		where s.asserted and s.to_kind = '`+refs.BlockNodeKind+`' and `+refs.VisibleKind(refs.BlockNodeKind, "s.to_id", "$3")+`
+		  and not exists (select 1 from artifact_deletions doc_deletion where doc_deletion.artifact_id = doc.id and doc_deletion.deleted_at is not null)
 		order by w.n, s.to_id
 	`, kinds, ids, refs.VisibilityArg(who))
 	if err != nil {
@@ -652,33 +656,32 @@ type versionKey struct {
 
 // versionRead is one version as the walk reads it: its tree, nil where the document holds no
 // such version, holds no markdown at it or where that markdown does not read back (unreadable),
-// and when the version was written.
+// and when the version was written. A version that declares a schema version this build does not
+// read does not read back either: it is refused before any parse (versions.Stored.Tree).
 type versionRead struct {
 	tree       *pmdoc.Node
 	at         *time.Time
 	unreadable bool
 }
 
-// version is version number of document artifactID, read once.
+// version is version number of document artifactID, read once through the accessor
+// (versions.Version).
 func (w *walker) version(ctx context.Context, artifactID string, number int) versionRead {
 	key := versionKey{artifactID: artifactID, number: number}
 	if read, held := w.versions[key]; held || w.err != nil {
 		return read
 	}
-	var markdown *string
-	var at time.Time
 	read := versionRead{}
-	err := w.q.QueryRow(ctx, `select markdown, created_at from artifact_versions where artifact_id = $1::uuid and number = $2`,
-		artifactID, number).Scan(&markdown, &at)
+	metadata, stored, err := versions.Version(ctx, w.q, artifactID, number)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
 		w.err = fmt.Errorf("read version %d of %s: %w", number, artifactID, err)
 		return read
 	default:
-		read.at = &at
-		if markdown != nil {
-			if tree, err := pmdoc.ParseRendering(*markdown); err == nil {
+		read.at = &metadata.CreatedAt
+		if !stored.File {
+			if tree, err := stored.Tree(); err == nil {
 				read.tree = tree
 			} else {
 				read.unreadable = true
@@ -760,13 +763,16 @@ func (w *walker) changed(ctx context.Context, node heldNode, isType func(blockTy
 		words, block, held := blockWords(read.tree, isType, node.blockID)
 		return words, block, held, read.at, false
 	}
-	// fromRow is the block's words in the text row records, and whether it holds the block.
+	// fromRow is the block's words in the text row records, and whether it holds the block. The
+	// text is the block's, cut from inside its version's markdown, so a U+FEFF it starts with is
+	// read as the character it is there (pmdoc.PieceMarkdown), as the read of that markdown whole
+	// reads it.
 	fromRow := func(row int) (string, *pmdoc.Node, bool, bool) {
 		text := node.texts[row].Text
 		if text == nil {
 			return "", nil, false, false
 		}
-		tree, err := pmdoc.ParseRendering(*text)
+		tree, err := pmdoc.ParseRendering(pmdoc.PieceMarkdown(*text))
 		if err != nil {
 			return "", nil, false, true
 		}

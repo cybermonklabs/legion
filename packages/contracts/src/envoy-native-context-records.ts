@@ -1,6 +1,6 @@
-import { utf8Bytes } from "./dispatch-text-rules";
 import { textDigest } from "./envoy-native-digest";
-import { JSON_SEQUENCE_MAX, parseCanonicalTime } from "./envoy-native-frames";
+import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
+import { RecordReader } from "./envoy-native-record-reader";
 import {
   ENVOY_CONTEXT_RECORDS_BUCKET,
   ENVOY_CONTEXT_SYNC_TOKEN,
@@ -12,7 +12,6 @@ import {
   isRandomId,
   isWholeNumber,
   RANDOM_ID_HEX_LENGTH,
-  readNativeJson,
   wholeNumberText,
 } from "./envoy-native-text";
 
@@ -33,10 +32,12 @@ import {
  * the context records: one object with no white space and its fields in the order each encoder
  * writes them, `v` first; digests as 64 lowercase hexadecimal characters and the change id, 128
  * random bits, as 32; every number a whole number in decimal; and a time as its canonical RFC 3339
- * text in UTC with up to nine fractional digits (`parseCanonicalTime`). Each decoder refuses text
- * that `readNativeJson` refuses, a `v` other than ENVOY_CONTEXT_CHANGE_VERSION, a missing or
- * unknown field, a value of another form and an encoding past its maximum, and each encoder
- * refuses what its decoder refuses, so no writer sends a form a reader cannot read.
+ * text in UTC with up to nine fractional digits (`parseCanonicalTime`). Each decoder takes a form's
+ * bytes or its text and reads it with `RecordReader` (`envoy-native-record-reader.ts`), refusing a
+ * body that is not UTF-8, text that `readNativeJson` refuses, a `v` other than
+ * ENVOY_CONTEXT_CHANGE_VERSION, a missing or unknown field, a value of another form and an encoding
+ * past its maximum, and each encoder refuses what its decoder refuses, so no writer sends a form a
+ * reader cannot read.
  *
  * The part request is binary, since an authority part is a byte range of UTF-8 text that may end
  * inside a character: the version byte ENVOY_CONTEXT_CHANGE_VERSION, the change id as its 32
@@ -118,18 +119,17 @@ export const ENVOY_CONTEXT_PART_REQUEST_MAX_BYTES = 524_288;
 export const ENVOY_CONTEXT_MANIFEST_MAX_BYTES = 42_609;
 export const ENVOY_CONTEXT_PART_ANSWER_MAX_BYTES = 81;
 export const ENVOY_CONTEXT_REFUSAL_MAX_BYTES = 120;
+/** The most topics a context follows: its topic limit, written into Go as a committed transfer's
+ *  (ENVOY_TRANSFER_MAX_TOPICS). */
+export const ENVOY_CONTEXT_MAX_TOPICS = 256;
 /** The most topics a manifest names: twice a context's topic limit, the most a registration
  *  touches (the topics it accepts and the topics followed before that it leaves out). */
-export const ENVOY_CONTEXT_MANIFEST_MAX_TOPICS = 512;
+export const ENVOY_CONTEXT_MANIFEST_MAX_TOPICS = 2 * ENVOY_CONTEXT_MAX_TOPICS;
 
 /** A part request's version byte and change id, before its first item. */
 const PART_REQUEST_HEAD_BYTES = 1 + RANDOM_ID_HEX_LENGTH;
 /** An item's kind byte, part index and length, before its bytes. */
 const PART_ITEM_HEAD_BYTES = 1 + 8 + 8;
-/** Go's zero time, which a Go form writes for no time at all. */
-const GO_ZERO_TIME = "0001-01-01T00:00:00Z";
-/** The field each JSON form names its version in. */
-const VERSION_FIELD = "v";
 
 /** The watermark a commit answer names: the tail of the context's mailbox that the catch-up service
  *  captured, and the time it read just before. */
@@ -302,88 +302,10 @@ function refuse(what: string, reason: string): never {
   throw new Error(`${what}: ${reason}`);
 }
 
-/** `value` as an object holding exactly the fields `names`. */
-function objectOf<K extends string>(
-  what: string,
-  value: unknown,
-  names: readonly K[]
-): Record<K, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    refuse(what, "not a JSON object");
-  }
-  const fields = value as Record<string, unknown>;
-  for (const key of Object.keys(fields)) {
-    if (!(names as readonly string[]).includes(key)) refuse(what, `unknown field ${key}`);
-  }
-  for (const key of names) {
-    if (!(key in fields)) refuse(what, `missing field ${key}`);
-  }
-  return fields as Record<K, unknown>;
-}
-
-/** The fields `names` of the one JSON object `text` holds, of at most `maxBytes` bytes, read as
- *  `readNativeJson` reads it, with `v` at ENVOY_CONTEXT_CHANGE_VERSION. */
-function readForm<K extends string>(
-  what: string,
-  text: string,
-  maxBytes: number,
-  names: readonly K[]
-): Record<K, unknown> {
-  if (utf8Bytes(text) > maxBytes) refuse(what, `an encoding longer than ${maxBytes} bytes`);
-  let value: unknown;
-  try {
-    value = readNativeJson(text);
-  } catch (error) {
-    refuse(what, `not JSON: ${(error as Error).message}`);
-  }
-  const fields = objectOf(what, value, names);
-  const version = (fields as Record<string, unknown>)[VERSION_FIELD];
-  if (version !== ENVOY_CONTEXT_CHANGE_VERSION) {
-    refuse(what, `unknown version ${JSON.stringify(version)}`);
-  }
-  return fields;
-}
-
-/** A whole number from `least` to JSON_SEQUENCE_MAX. */
-function wholeField(what: string, key: string, value: unknown, least = 0): number {
-  if (!isWholeNumber(value, JSON_SEQUENCE_MAX) || value < least) {
-    refuse(what, `${key} is not a whole number from ${least} to ${JSON_SEQUENCE_MAX}`);
-  }
-  return value;
-}
-
-function changeField(what: string, value: unknown): string {
-  if (typeof value !== "string" || !isRandomId(value)) {
-    refuse(what, "change is not 32 lowercase hexadecimal characters");
-  }
-  return value;
-}
-
-function digestField(what: string, key: string, value: unknown): string {
-  if (typeof value !== "string" || !isDigestHex(value)) {
-    refuse(what, `${key} is not 64 lowercase hexadecimal characters`);
-  }
-  return value;
-}
-
-function wordField<T extends string>(
-  what: string,
-  key: string,
-  value: unknown,
-  words: readonly T[]
-): T {
-  if (!(words as readonly unknown[]).includes(value)) {
-    refuse(what, `${key} ${JSON.stringify(value)} is none of ${words.join(", ")}`);
-  }
-  return value as T;
-}
-
-function timeField(what: string, key: string, value: unknown): string {
-  if (typeof value !== "string" || value === GO_ZERO_TIME || !parseCanonicalTime(value)) {
-    refuse(what, `${key} is not a canonical RFC 3339 time in UTC`);
-  }
-  return value;
-}
+/** A change id: 128 random bits. */
+const CHANGE_ID = "32 lowercase hexadecimal characters";
+/** A digest: a SHA-256. */
+const DIGEST = "64 lowercase hexadecimal characters";
 
 /** A whole number as a JSON form writes it, refused past JSON_SEQUENCE_MAX. */
 function jsonNumber(value: number): string {
@@ -409,29 +331,23 @@ const WATERMARK_FIELDS = ["seq", "at"] as const;
 
 /** Decodes a commit answer. A sequence of a landed record, `seq` and `registration_seq`, is at least
  *  1; the watermark's `seq`, a mailbox tail, may be 0. */
-export function decodeEnvoyContextCommitAnswer(text: string): EnvoyContextCommitAnswer {
-  const fields = readForm(
+export function decodeEnvoyContextCommitAnswer(
+  body: string | Uint8Array
+): EnvoyContextCommitAnswer {
+  const reader = RecordReader.parse(
     COMMIT_ANSWER,
-    text,
-    ENVOY_CONTEXT_COMMIT_ANSWER_MAX_BYTES,
-    COMMIT_ANSWER_FIELDS
-  );
-  const watermarkWhat = `${COMMIT_ANSWER} watermark`;
-  const watermark = objectOf(watermarkWhat, fields.watermark, WATERMARK_FIELDS);
-  return {
-    change: changeField(COMMIT_ANSWER, fields.change),
-    seq: wholeField(COMMIT_ANSWER, "seq", fields.seq, 1),
-    registration_seq: wholeField(COMMIT_ANSWER, "registration_seq", fields.registration_seq, 1),
-    registration_stream: digestField(
-      COMMIT_ANSWER,
-      "registration_stream",
-      fields.registration_stream
-    ),
-    watermark: {
-      seq: wholeField(watermarkWhat, "seq", watermark.seq),
-      at: timeField(watermarkWhat, "at", watermark.at),
-    },
+    body,
+    ENVOY_CONTEXT_COMMIT_ANSWER_MAX_BYTES
+  ).keys(COMMIT_ANSWER_FIELDS);
+  reader.version(ENVOY_CONTEXT_CHANGE_VERSION);
+  const answer = {
+    change: reader.matching("change", isRandomId, CHANGE_ID),
+    seq: reader.integer("seq", JSON_SEQUENCE_MAX, 1),
+    registration_seq: reader.integer("registration_seq", JSON_SEQUENCE_MAX, 1),
+    registration_stream: reader.matching("registration_stream", isDigestHex, DIGEST),
   };
+  const watermark = reader.object("watermark").keys(WATERMARK_FIELDS);
+  return { ...answer, watermark: { seq: watermark.integer("seq"), at: watermark.time("at") } };
 }
 
 /** Writes a commit answer, the bytes `native.EncodeContextCommitAnswer` writes, refusing what
@@ -555,27 +471,29 @@ const MANIFEST_TOPIC_FIELDS = ["t", "f"] as const;
 /** Decodes a manifest. It refuses a kind outside ENVOY_CONTEXT_CHANGE_KINDS, more than
  *  ENVOY_CONTEXT_MANIFEST_MAX_TOPICS topics, a topic that is not a digest and a boolean, and a
  *  topic named twice. */
-export function decodeEnvoyContextManifest(text: string): EnvoyContextManifest {
-  const fields = readForm(MANIFEST, text, ENVOY_CONTEXT_MANIFEST_MAX_BYTES, MANIFEST_FIELDS);
-  if (!Array.isArray(fields.topics)) refuse(MANIFEST, "topics is not a list");
-  if (fields.topics.length > ENVOY_CONTEXT_MANIFEST_MAX_TOPICS) {
-    refuse(MANIFEST, `more than ${ENVOY_CONTEXT_MANIFEST_MAX_TOPICS} topics`);
+export function decodeEnvoyContextManifest(body: string | Uint8Array): EnvoyContextManifest {
+  const reader = RecordReader.parse(MANIFEST, body, ENVOY_CONTEXT_MANIFEST_MAX_BYTES).keys(
+    MANIFEST_FIELDS
+  );
+  reader.version(ENVOY_CONTEXT_CHANGE_VERSION);
+  const values = reader.array("topics");
+  if (values.length > ENVOY_CONTEXT_MANIFEST_MAX_TOPICS) {
+    reader.fail(`more than ${ENVOY_CONTEXT_MANIFEST_MAX_TOPICS} topics`);
   }
   const seen = new Set<string>();
-  const topics = fields.topics.map((value: unknown, at: number): EnvoyContextManifestTopic => {
-    const topicWhat = `${MANIFEST} topic ${at}`;
-    const topic = objectOf(topicWhat, value, MANIFEST_TOPIC_FIELDS);
-    const t = digestField(topicWhat, "t", topic.t);
-    if (typeof topic.f !== "boolean") refuse(topicWhat, "f is not true or false");
-    if (seen.has(t)) refuse(topicWhat, `topic ${t} is named twice`);
+  const topics = values.map((value, at): EnvoyContextManifestTopic => {
+    const topic = RecordReader.of(`${MANIFEST} topic ${at}`, value).keys(MANIFEST_TOPIC_FIELDS);
+    const t = topic.matching("t", isDigestHex, DIGEST);
+    const f = topic.boolean("f");
+    if (seen.has(t)) topic.fail(`topic ${t} is named twice`);
     seen.add(t);
-    return { t, f: topic.f };
+    return { t, f };
   });
   return {
-    change: changeField(MANIFEST, fields.change),
-    kind: wordField(MANIFEST, "kind", fields.kind, ENVOY_CONTEXT_CHANGE_KINDS),
+    change: reader.matching("change", isRandomId, CHANGE_ID),
+    kind: reader.oneOf("kind", ENVOY_CONTEXT_CHANGE_KINDS),
     topics,
-    parts: wholeField(MANIFEST, "parts", fields.parts),
+    parts: reader.integer("parts"),
   };
 }
 
@@ -598,16 +516,14 @@ export function encodeEnvoyContextManifest(manifest: EnvoyContextManifest): stri
 const PART_ANSWER = "context part answer";
 const PART_ANSWER_FIELDS = ["v", "change", "stored"] as const;
 
-export function decodeEnvoyContextPartAnswer(text: string): EnvoyContextPartAnswer {
-  const fields = readForm(
-    PART_ANSWER,
-    text,
-    ENVOY_CONTEXT_PART_ANSWER_MAX_BYTES,
+export function decodeEnvoyContextPartAnswer(body: string | Uint8Array): EnvoyContextPartAnswer {
+  const reader = RecordReader.parse(PART_ANSWER, body, ENVOY_CONTEXT_PART_ANSWER_MAX_BYTES).keys(
     PART_ANSWER_FIELDS
   );
+  reader.version(ENVOY_CONTEXT_CHANGE_VERSION);
   return {
-    change: changeField(PART_ANSWER, fields.change),
-    stored: wholeField(PART_ANSWER, "stored", fields.stored),
+    change: reader.matching("change", isRandomId, CHANGE_ID),
+    stored: reader.integer("stored"),
   };
 }
 
@@ -623,12 +539,15 @@ const REFUSAL = "context refusal answer";
 const REFUSAL_FIELDS = ["v", "change", "refused", "retry_after_ms"] as const;
 
 /** Decodes a refusal answer. It refuses a word outside ENVOY_CONTEXT_REFUSALS. */
-export function decodeEnvoyContextRefusal(text: string): EnvoyContextRefusal {
-  const fields = readForm(REFUSAL, text, ENVOY_CONTEXT_REFUSAL_MAX_BYTES, REFUSAL_FIELDS);
+export function decodeEnvoyContextRefusal(body: string | Uint8Array): EnvoyContextRefusal {
+  const reader = RecordReader.parse(REFUSAL, body, ENVOY_CONTEXT_REFUSAL_MAX_BYTES).keys(
+    REFUSAL_FIELDS
+  );
+  reader.version(ENVOY_CONTEXT_CHANGE_VERSION);
   return {
-    change: changeField(REFUSAL, fields.change),
-    refused: wordField(REFUSAL, "refused", fields.refused, ENVOY_CONTEXT_REFUSALS),
-    retry_after_ms: wholeField(REFUSAL, "retry_after_ms", fields.retry_after_ms),
+    change: reader.matching("change", isRandomId, CHANGE_ID),
+    refused: reader.oneOf("refused", ENVOY_CONTEXT_REFUSALS),
+    retry_after_ms: reader.integer("retry_after_ms"),
   };
 }
 

@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -37,9 +38,10 @@ func newStaleHarness(t *testing.T) (*harness, *bytes.Buffer) {
 }
 
 // newNoInstallHarness is a harness whose daemon knows which claims a launch installs no plugin
-// for (Options.NoPluginInstall, the daemon's noPluginInstall over its configured backends),
-// relaunchable like newStaleHarness's so the rest of the stale-caller rule still applies.
-func newNoInstallHarness(t *testing.T, noInstall func(supervise.Claim) bool) *harness {
+// for (Options.NoPluginInstall, the daemon's noPluginInstall over the harness of each claim's
+// role, which the plan of its issue decides for a role the plan defines), relaunchable like
+// newStaleHarness's so the rest of the stale-caller rule still applies.
+func newNoInstallHarness(t *testing.T, noInstall func(context.Context, supervise.Claim) (bool, error)) *harness {
 	t.Helper()
 	h := newHarness(t)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
@@ -57,7 +59,7 @@ func newNoInstallHarness(t *testing.T, noInstall func(supervise.Claim) bool) *ha
 // checker (checkerDeployment, newHarnessIn), on a daemon that can relaunch a stale-plugin process
 // or relaunches onto no plugin (relaunchable, wired onto supervise.Deps and Options alike), whose
 // daemon knows which claims a launch installs no plugin for (Options.NoPluginInstall).
-func newCheckerHarnessInstallingNothing(t *testing.T, relaunchable bool, noInstall func(supervise.Claim) bool) *harness {
+func newCheckerHarnessInstallingNothing(t *testing.T, relaunchable bool, noInstall func(context.Context, supervise.Claim) (bool, error)) *harness {
 	t.Helper()
 	h := newHarnessIn(t, relaunchable, checkerDeployment())
 	h.handler = NewServer("127.0.0.1", 8437, Options{
@@ -84,7 +86,7 @@ func newCheckerHarnessInstallingNothing(t *testing.T, relaunchable bool, noInsta
 // window, and the 409 the stale-caller rule has always answered.
 func TestAClaimWhoseLaunchInstallsNoPluginIsServedOnItsOldContract(t *testing.T) {
 	claudeRole := claim.RoleImplementer
-	h := newNoInstallHarness(t, func(c supervise.Claim) bool { return c.Role == claudeRole })
+	h := newNoInstallHarness(t, func(_ context.Context, c supervise.Claim) (bool, error) { return c.Role == claudeRole, nil })
 	stale := DaemonAPIVersion() - 1
 
 	for _, tc := range []struct {
@@ -230,7 +232,7 @@ func TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld(t *testing.T) {
 			// Minted while the claim was current, so the control has a grant to complete with:
 			// the grants route refuses it once it has gone stale out of its turn.
 			grantID := tester.grant(t)
-			written := tester.writeHandoff("test", 1)
+			written := tester.report("test", 1)
 			if !tc.inTurn {
 				endTurn(t, h, tester.token)
 			}
@@ -250,7 +252,7 @@ func TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld(t *testing.T) {
 				SessionID: tester.session, Secret: tester.secret, Tree: tester.tree, Issue: tester.issue,
 			}, nil)
 			completed := h.complete(HandoffCompleteRequest{
-				GrantID: grantID, Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1,
+				GrantID: grantID, Summary: "tests pass", Verdict: "pass", Report: written,
 			})
 
 			if !tc.inTurn {
@@ -417,16 +419,52 @@ func TestUndecodableRegisterBodyReachesRegistration(t *testing.T) {
 	}
 }
 
-// GET /legion/v1/state authenticates nobody, so a stale claim's presence never refuses it.
+// A stale registration's refusal is written out before its decision goes on to the relaunch's stop
+// of the process that registered (registration): the route flushes it with its length stated, so
+// the whole answer is on the wire at the flush, and no chunked tail is left to follow when the
+// handler returns, by then racing that stop.
+func TestAStaleRegistrationsRefusalIsFlushedWholeBeforeItsStop(t *testing.T) {
+	h := newHarness(t)
+	_, boot := h.launch("LEGION-208", claim.RoleImplementer)
+	stale := DaemonAPIVersion() - 1
+
+	recorder := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+		BootToken: boot, SessionID: "ses_implementer", OmpSessionFile: "/sessions/ses_implementer.jsonl",
+		AgentID: "agent-ses_implementer", PluginContract: stale,
+	}, nil)
+
+	wantRefusal(t, recorder, http.StatusConflict, claim.StalePluginContract(stale, DaemonAPIVersion()).Message)
+	if !recorder.Flushed {
+		t.Fatal("the refusal was not flushed before the route returned")
+	}
+	if got, want := recorder.Result().Header.Get("Content-Length"), strconv.Itoa(recorder.Body.Len()); got != want {
+		t.Fatalf("the refusal states Content-Length %q, want %s, its body's length", got, want)
+	}
+}
+
+// GET /legion/v1/state refuses no reader on account of a stale claim: the stale-plugin rule is the
+// claim routes', and the state route admits its readers by their credential alone (stateReader).
+// The reader here is the stale claim itself, seeded as the stale-caller rule reads one (makeStale:
+// recorded at the contract below the daemon's, live and holding its capability), presenting the
+// secret its registration issued with its claim in Legion-Claim, as a plugin of contract entry
+// 20261130025255 or later sends it. The control is the same secret with no claim named, which the
+// route refuses: the read is admitted for the claim's credential, not for any bearer.
 func TestStateRouteUntouchedForAStaleClaim(t *testing.T) {
 	h, _ := newStaleHarness(t)
-	_, boot := h.launch("LEGION-208", claim.RoleImplementer)
-	h.registerContract(boot, "ses_implementer", DaemonAPIVersion()-1, true)
+	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
+	current := h.registerContract(boot, "ses_implementer", DaemonAPIVersion(), true)
+	h.makeStale(t, token, "ses_implementer", current.Secret, DaemonAPIVersion()-1)
+	if c := h.stored(token); c.PluginContract == DaemonAPIVersion() || !supervise.HoldsCapability(c.State) {
+		t.Fatalf("%s is at contract %d in %s: this case proves nothing unless the claim is stale and holds its capability", token, c.PluginContract, c.State)
+	}
 
-	recorder := h.request(http.MethodGet, "/legion/v1/state", nil, nil)
-
+	recorder := h.request(http.MethodGet, "/legion/v1/state", nil, readerHeader(current.Secret, token))
 	if recorder.Code != http.StatusOK {
-		t.Fatalf("state = %d, want 200; body %s", recorder.Code, recorder.Body)
+		t.Fatalf("state read with the stale claim's own secret and claim = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+
+	if control := h.request(http.MethodGet, "/legion/v1/state", nil, readerHeader(current.Secret, "")); control.Code != http.StatusForbidden {
+		t.Fatalf("control: state read with the stale claim's secret and no claim named = %d, want 403; body %s", control.Code, control.Body)
 	}
 }
 

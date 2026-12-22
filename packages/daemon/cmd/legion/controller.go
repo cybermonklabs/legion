@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
@@ -45,19 +46,6 @@ import (
 // and the session finds that file through the variable with "_FILE" appended, as every pane finds
 // a secret file.
 const controllerSecretVariable = "LEGION_CONTROLLER_SECRET"
-
-// controllerPersonTradeVar is the TypeScript broker client's setting that turns its person trade
-// off (PERSON_TRADE_VAR, packages/cipher-client/src/signins.ts), which controllerEnvironment sets
-// to "off" under every configuration. That client trades the controller's own Dispatch credential
-// under `dispatch_token_broker`, and its Envoy credential wherever no bearer names one, and on a
-// machine where the operator ran `agent-secrets login` it would trade that person's sign-in, which
-// the controller finds under the operator's HOME, the HOME it keeps: the controller would write
-// Dispatch and speak on Envoy in its operator's name. agent-secrets neither reads this variable
-// nor strips it (its name lies outside the AGENT_SECRETS_ prefix that the exec form drops from
-// its child: sessionIdentityVars and buildChildEnv, packages/envoy/cmd/cipher/main.go), so
-// the controller's own agent-secrets reads are signed exactly as they are without it, and a
-// `dispatch` command it runs under `agent-secrets NAME --` keeps the setting.
-const controllerPersonTradeVar = "PERSON_SIGNIN_TRADE"
 
 // stdinIsTerminal says whether this process's stdin is a terminal; a test replaces it.
 var stdinIsTerminal = func() bool { return term.IsTerminal(int(os.Stdin.Fd())) }
@@ -130,14 +118,7 @@ func newControllerStartCommand(stderr, attempts io.Writer) *cobra.Command {
 // the probe, so the state directory is as it was. attempts is the stderr each foreground attempt
 // of the probe writes to as its own (newControllerStartCommand).
 func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, attempts io.Writer) (int, error) {
-	absolute, err := filepath.EvalSymlinks(configPath)
-	if err == nil {
-		absolute, err = filepath.Abs(absolute)
-	}
-	if err != nil {
-		return 0, fmt.Errorf("controller configuration %s could not be read: %w", configPath, err)
-	}
-	cfg, err := config.LoadController(absolute, daemonURL)
+	cfg, err := loadControllerConfig(configPath, daemonURL)
 	if err != nil {
 		return 0, err
 	}
@@ -224,8 +205,6 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	// one. So is OMP_SESSION_EXCLUSIVE (runtime.SessionExclusiveVariable), which a resumed pane is
 	// told: this controller resumes no recorded session, and an inherited value would stop it where
 	// Oh My Pi would otherwise move a held session to a new id.
-	// A session REST budget inherited from a role is dropped too: an operator-run controller
-	// takes the built-in default, not that role's daemon setting.
 	// A machine that holds its Dispatch credential at the broker drops the operator's own
 	// Dispatch bearer and pointer as well: either
 	// would be presented in place of the traded token as a bearer Dispatch refuses
@@ -237,7 +216,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	// turns Dispatch off saying so when it can trade none (dispatch-config.ts, dispatchTarget).
 	// The same HOME holds the operator's `agent-secrets login` sign-in, which the client would
 	// trade for the controller's own Dispatch and Envoy credentials, so the set also carries
-	// PERSON_SIGNIN_TRADE=off under every configuration (controllerPersonTradeVar).
+	// PERSON_SIGNIN_TRADE=off under every configuration (runtime.PersonTradeVariable).
 	// The one difference between the probed and the launched
 	// environment is GH_CONFIG_DIR, which names
 	// the default owner's directory only once the credential fetch after the mint has named that
@@ -251,7 +230,6 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	delete(env, runtime.RoleIdentitiesVariable)
 	delete(env, "LEGION_SLACK_CHANNELS")
 	delete(env, runtime.SessionExclusiveVariable)
-	delete(env, ghconfig.SessionRESTBudgetVariable)
 	if cfg.DispatchTokenBroker {
 		delete(env, "DISPATCH_TOKEN")
 		delete(env, "DISPATCH_TOKEN_FILE")
@@ -263,11 +241,11 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	if err != nil {
 		return 0, err
 	}
-	// The state's repositories block (GET /legion/v1/state, unauthenticated) is read and
-	// validated before the capability mint: the mint revokes the incumbent controller's
+	// The state's repositories block (GET /legion/v1/state, with the operator's bearer) is read
+	// and validated before the capability mint: the mint revokes the incumbent controller's
 	// registration and grants (api.controllerSecret), so an unusable block found here must never
 	// cut a running controller off for a replacement that will not start.
-	if err := checkControllerRepositories(ctx, cfg.DaemonURL); err != nil {
+	if err := checkControllerRepositories(ctx, cfg.DaemonURL, operatorToken); err != nil {
 		removeDirs(created)
 		return 0, err
 	}
@@ -282,7 +260,11 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 		return 0, err
 	}
 
-	if _, err := runtime.WriteSecretFile(stateDir, token, controllerSecretVariable, answer.Secret); err != nil {
+	// The zero Modes at every write this command makes: it keeps a state directory of its own,
+	// which under a pane user must not be the daemon's (docs/deployment.md), and the controller
+	// it starts runs as the operator who ran it. No file written here is a pane's to read, so
+	// each keeps the owner-only mode it has always had.
+	if _, err := runtime.WriteSecretFile(stateDir, token, controllerSecretVariable, answer.Secret, paneuser.Modes{}); err != nil {
 		return 0, fmt.Errorf("write the controller secret: %w", err)
 	}
 	stopGitHubRefresh, defaultOwner, reach, err := controllerStartGitHubCredential(ctx, cfg.DaemonURL, answer.Secret, stateDir, stderr)
@@ -318,7 +300,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	}
 	// The controller inherits the operator's PATH (controllerEnvironment), so Install reads its
 	// first git there to decide whether the launcher directory holds a git wrapper.
-	if err := workerbin.Install(stateDir, executable, os.Getenv("PATH")); err != nil {
+	if err := workerbin.Install(stateDir, executable, os.Getenv("PATH"), paneuser.Modes{}); err != nil {
 		return 0, err
 	}
 	instructionsFile := ""
@@ -360,7 +342,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	// capability revokes the old), and a file both runs shared would be removed by the earlier
 	// run's exit, maybe before the later run's Oh My Pi had read it, which would then start with
 	// the path as its prompt and say nothing.
-	promptFile, err := runtime.WriteSystemPrompt(stateDir, token+"-"+rand.Text(), prompt)
+	promptFile, err := runtime.WriteSystemPrompt(stateDir, token+"-"+rand.Text(), prompt, paneuser.Modes{})
 	if err != nil {
 		return 0, err
 	}
@@ -392,6 +374,22 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	return 0, nil
 }
 
+// loadControllerConfig reads the controller's file at configPath with the strict operator-side
+// loader (config.LoadController), daemonURL as the start's --daemon-url: the path with its symbolic
+// links resolved and made absolute first, a path that does not resolve refused as a file that
+// could not be read. `legion controller start` (controllerStart) and `legion reopened-report`
+// (reopenedReportReader) read it so.
+func loadControllerConfig(configPath, daemonURL string) (config.ControllerConfig, error) {
+	absolute, err := filepath.EvalSymlinks(configPath)
+	if err == nil {
+		absolute, err = filepath.Abs(absolute)
+	}
+	if err != nil {
+		return config.ControllerConfig{}, fmt.Errorf("controller configuration %s could not be read: %w", configPath, err)
+	}
+	return config.LoadController(absolute, daemonURL)
+}
+
 // controllerEnvironment is what the controller's Oh My Pi is told on top of the operator's own
 // environment: the controller marker and role, the daemon, project and state directory, the Envoy,
 // GitHub and Dispatch settings every pane carries, PI_SHELL_PREFIX, which keeps this state
@@ -415,7 +413,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 // resolves first — the controller would write Dispatch as the operator, which is the whole of
 // what this setting exists to stop. Set, no bearer of any source is read, and a machine that can
 // trade nothing turns Dispatch off saying so rather than falling back to a person's token. Under
-// every configuration PERSON_SIGNIN_TRADE=off (controllerPersonTradeVar) keeps every credential
+// every configuration PERSON_SIGNIN_TRADE=off (runtime.PersonTradeVariable) keeps every credential
 // the TypeScript client trades for the controller on this machine's identity and off the sign-in
 // the operator made, which the controller finds under the HOME it keeps. Later
 // pairs replace any inherited value of the same name.
@@ -441,7 +439,7 @@ func controllerEnvironment(cfg config.ControllerConfig, stateDir, secretFile, gh
 		{"LEGION_GH_OWNERS_DIR", controllerGHDir(stateDir)},
 		{"LEGION_GH_PATH", gh},
 		{"LEGION_CONTROLLER_START_MESSAGE", daemon.ControllerStartMessage},
-		{controllerPersonTradeVar, "off"},
+		{runtime.PersonTradeVariable, runtime.PersonTradeOff},
 	}
 	if cfg.DispatchURL != "" {
 		env = append(env, [2]string{"DISPATCH_URL", cfg.DispatchURL})
@@ -463,12 +461,13 @@ func controllerEnvironment(cfg config.ControllerConfig, stateDir, secretFile, gh
 
 // controllerRealGH is the real gh the controller's `legion gh` runs, its LEGION_GH_PATH: the
 // operator's own LEGION_GH_PATH when set, which a start from inside a Legion pane inherits from
-// that pane, and otherwise the first gh on the operator's PATH that is not this state directory's
-// own wrapper (workerbin.LauncherDir), which would run itself, and that is no script
-// (daemon.RefuseScriptGH): a gh wrapper of the operator's machine there would answer in place of
-// the review App's token. Either is an executable file; a LEGION_GH_PATH that is relative, absent
-// or not executable, a script first on PATH, and no gh at all, are refused before the daemon is
-// asked for anything, since the mint that follows replaces the running controller's capability.
+// that pane, and otherwise the first gh on the operator's PATH past this state directory's own
+// wrapper directory (daemon.ToolPastLauncher, the rule the daemon's own boot resolves its gh,
+// git and jj by): the wrapper there would run itself, and a gh wrapper of the operator's machine
+// would answer in place of the review App's token. Either is an executable file; a
+// LEGION_GH_PATH that is relative, absent or not executable, a script first on PATH, and no gh
+// at all, are refused before the daemon is asked for anything, since the mint that follows
+// replaces the running controller's capability.
 func controllerRealGH(stateDir string) (string, error) {
 	if gh := os.Getenv("LEGION_GH_PATH"); gh != "" {
 		if !filepath.IsAbs(gh) {
@@ -483,20 +482,14 @@ func controllerRealGH(stateDir string) (string, error) {
 		}
 		return gh, nil
 	}
-	wrapper := workerbin.LauncherDir(stateDir)
-	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
-		if !filepath.IsAbs(dir) || filepath.Clean(dir) == wrapper {
-			continue
-		}
-		gh := filepath.Join(dir, "gh")
-		if info, err := os.Stat(gh); err == nil && executableFile(info) {
-			if err := daemon.RefuseScriptGH(gh); err != nil {
-				return "", err
-			}
-			return gh, nil
-		}
+	gh, err := daemon.ToolPastLauncher(os.Getenv("PATH"), stateDir, "gh")
+	if err != nil {
+		return "", err
 	}
-	return "", errors.New("gh is not on PATH: the controller's gh wrapper (legion gh) runs it; install gh or set LEGION_GH_PATH to an absolute executable path")
+	if gh == "" {
+		return "", errors.New("gh is not on PATH: the controller's gh wrapper (legion gh) runs it; install gh or set LEGION_GH_PATH to an absolute executable path")
+	}
+	return gh, nil
 }
 
 // executableFile says whether info is a regular file someone may execute.
@@ -515,12 +508,13 @@ func probeAndMint(ctx context.Context, daemonURL string, probe daemon.Controller
 }
 
 // checkControllerRepositories refuses a daemon whose repositories block cannot be read, and
-// answers nil for one that can: it reads the one unauthenticated route that serves the block
-// (GET /legion/v1/state's `repositories` field, the bytes `legion state --json` prints), which
-// this command, a caller the daemon places in no pod, is served in the shape this contract
-// writes. controllerStart runs it before the capability mint, so a daemon that does not answer as
-// a conforming one does is found before the mint revokes a running controller for a replacement
-// that will not start. Bounded by requestTimeout, as every other CLI read of the daemon's API is
+// answers nil for one that can: it reads the one route that serves the block (GET
+// /legion/v1/state's `repositories` field, the bytes `legion state --json` prints) with the
+// operator's bearer, which every state read presents, and this command, a caller the daemon places
+// in no pod, is served it in the shape this contract writes. controllerStart runs it before the
+// capability mint, so a daemon that does not answer as a conforming one does, or refuses the
+// operator's bearer, is found before the mint revokes a running controller for a replacement that
+// will not start. Bounded by requestTimeout, as every other CLI read of the daemon's API is
 // (main.go's get).
 //
 // The block decides nothing of the controller's addressing, which names the owners of the gh
@@ -535,15 +529,15 @@ func probeAndMint(ctx context.Context, daemonURL string, probe daemon.Controller
 // `legion` label"). It refuses only an unusable read: a body without a `repositories` object
 // (absent or null, a shape no conforming daemon serves) and a `live` entry whose `repo` is not
 // `owner/name`.
-func checkControllerRepositories(ctx context.Context, daemonURL string) error {
+func checkControllerRepositories(ctx context.Context, daemonURL, operatorToken string) error {
 	timed, cancel := context.WithTimeout(ctx, programbound.Of(&requestTimeout))
 	defer cancel()
-	status, body, err := operator{base: daemonURL}.do(timed, http.MethodGet, "/legion/v1/state", nil)
+	status, body, err := operator{base: daemonURL, bearer: operatorToken}.do(timed, http.MethodGet, "/legion/v1/state", nil)
 	if err != nil {
 		return fmt.Errorf("could not reach the Legion daemon at %s: %v; is the port-forward running? (never falls back to another address)", redact.URL(daemonURL), err)
 	}
 	if status/100 != 2 {
-		return fmt.Errorf("%s/legion/v1/state: the daemon answered %d: %s", redact.URL(daemonURL), status, strings.TrimSpace(string(body)))
+		return fmt.Errorf("%s/legion/v1/state: the daemon answered %d: %s%s", redact.URL(daemonURL), status, strings.TrimSpace(string(body)), operatorTokenHint(status))
 	}
 	var state struct {
 		Repositories *api.RepositoriesView `json:"repositories"`
@@ -646,11 +640,7 @@ func fetchControllerSecret(ctx context.Context, daemonURL, operatorToken string,
 			strings.Contains(refused.Message, `unknown field "pluginContract"`) {
 			return api.ControllerSecretResponse{}, fmt.Errorf("%s%s: the daemon speaks a daemon API contract older than 12, and this legion speaks %d; upgrade the daemon to this legion's release, or start the controller with the legion built with that daemon", daemonURL, route, contract)
 		}
-		hint := ""
-		if status == http.StatusForbidden {
-			hint = " — the operator token does not match the daemon's operator_token_file"
-		}
-		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s: %s%s", daemonURL, route, refusal(status, body), hint)
+		return api.ControllerSecretResponse{}, fmt.Errorf("%s%s: %s%s", daemonURL, route, refusal(status, body), operatorTokenHint(status))
 	}
 	var answer api.ControllerSecretResponse
 	if err := json.Unmarshal(body, &answer); err != nil {
@@ -668,4 +658,14 @@ func fetchControllerSecret(ctx context.Context, daemonURL, operatorToken string,
 		}
 	}
 	return answer, nil
+}
+
+// operatorTokenHint is what `legion controller start` adds to a refusal of a request it made with
+// the operator token: for a 403, that the token does not match the daemon's operator_token_file,
+// and nothing for any other status.
+func operatorTokenHint(status int) string {
+	if status == http.StatusForbidden {
+		return " — the operator token does not match the daemon's operator_token_file"
+	}
+	return ""
 }

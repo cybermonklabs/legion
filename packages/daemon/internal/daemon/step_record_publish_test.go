@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -108,6 +109,11 @@ func recordPutAnswer(ctx context.Context, n int, answer func(int) error, hold ch
 	return answer(n)
 }
 
+// SetStatusAtKeyed is this stand-in's own SetStatusAt too, for the same reason SetStatusAt is.
+func (d *stepRecordDispatch) SetStatusAtKeyed(ctx context.Context, issue dispatch.Issue, status, _ string) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
+}
+
 // SetStatusAt is the write the outbox's status row makes (record.StatusWrite's fence). Without it
 // the embedded stand-in's own SetStatusAt would take the write, and statusWrites would show none.
 func (d *stepRecordDispatch) SetStatusAt(_ context.Context, _ dispatch.Issue, status string) (dispatch.Issue, error) {
@@ -188,7 +194,7 @@ func newStepRecordRigOf(t *testing.T, rec record.OutboxPayload, answer func(int)
 	client := &stepRecordDispatch{outboxDispatch: &outboxDispatch{}, answer: answer}
 	rig := &stepRecordRig{t: t, pool: pool, client: client, clock: microClock(), logs: logs}
 	rig.runner = &outbox{pool: pool, dispatchProject: "LEGION", records: record.NewStore(), dispatch: client,
-		log: slog.New(slog.NewJSONHandler(logs, nil)), now: rig.clock.Now}
+		log: slog.New(slog.NewJSONHandler(logs, nil)), now: rig.clock.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: rig.clock.Now}
 	enqueueOutbox(t, pool, record.NewStore(), mustOutboxRow(t, stepIssue, rec, rig.clock.Now()))
 	return rig
 }
@@ -200,7 +206,7 @@ func (r *stepRecordRig) run() {
 	if err := r.runner.RunOnce(context.Background()); err != nil {
 		r.t.Fatalf("drain the outbox: %v", err)
 	}
-	r.clock.advance(2 * record.RetryBackoffMost)
+	r.clock.advance(2 * fault.BackoffMost)
 }
 
 // left is how many rows the issue has left.
@@ -584,21 +590,24 @@ func TestAStepRecordLandsWhileItsVariantWaitsForItsRoute(t *testing.T) {
 // of the daemon's. A field added to both types and left out of the copy compiles and drops that
 // field from every write. So the record's fields but its rating, its commits and its experiment
 // are held to the step write's, each under the same JSON name, and each of the same type but the
-// answers, which are of their mirror's type. Three are held to a mirror the copy converts to, each
-// struct of the same fields of the same types under the same JSON names:
-// the record's answers (record.ModelCalls) to the write's (dispatch.ModelCalls), its rating
+// answers and the pull request, which are of their mirror's type. Four are held to a mirror the
+// copy converts to, each struct of the same fields of the same types under the same JSON names:
+// the record's answers (record.ModelCalls) to the write's (dispatch.ModelCalls), its pull request
+// (record.StepPullRequest) to the write's (dispatch.StepPullRequest), its rating
 // (record.PlanRating) to the rating route's own argument (dispatch.PlanRating,
 // Client.PutStepRating), and its experiment (record.StepExperiment) to the experiment route's
 // (dispatch.StepExperiment, Client.PutStepExperiment). So a field added to one alone fails here or
 // stops the build. The record's two commits (StartCommit, EndCommit) are no field of the step
 // write either: they go to Dispatch on a route of their own. The fixtures are the writes
 // production makes, to a value in every field between them, which a new field must get in the
-// write that carries it: the end of a step carries every field but the rating, and the retro's
-// rating (workflow's rateRetro) carries the step's identity and the rating. A third fixture is the
-// end of a step with no call, whose empty list of answers must reach the write as an empty list,
-// not as nil. Each, as the write of an issue a draw put in an experiment, carries the experiment
-// and the variant. The run (outbox.run) sends each to its own route, the commits a record names to
-// the commits route, and then its pair to the experiment route, and each write carries its own
+// write that carries it: the end of a step carries every field but the rating, its pull request
+// among them, which only a run's end names, and the retro's rating (workflow's rateRetro) carries
+// the step's identity and the rating. A third fixture is the end of a step with no call, whose
+// empty list of answers must reach the write as an empty list, not as nil, and which names no pull
+// request, which must reach the write as none. Each, as the write of an issue a draw put in an
+// experiment, carries the experiment and
+// the variant. The run (outbox.run) sends each to its own route, the commits a record names to the
+// commits route, and then its pair to the experiment route, and each write carries its own
 // record's value of each field.
 func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 	t.Parallel()
@@ -615,12 +624,15 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 		t.Errorf("record.StepRecord has %d fields beside its ID, its rating, its commits and its experiment, dispatch.StepWrite %d: a field of one is not a field of the other",
 			len(recordFields), writeType.NumField())
 	}
-	// The record's answers reach the write as dispatch's mirror of them, which the copy converts.
+	// The record's answers and its pull request reach the write as dispatch's mirror of them,
+	// which the copy converts.
 	answersType, writeAnswersType := reflect.TypeFor[*[]record.ModelCalls](), reflect.TypeFor[*[]dispatch.ModelCalls]()
+	pullType, writePullType := reflect.TypeFor[*record.StepPullRequest](), reflect.TypeFor[*dispatch.StepPullRequest]()
 	for i := range writeType.NumField() {
 		field := writeType.Field(i)
 		mirror, ok := recordFields[field.Name]
-		sameType := ok && (mirror.Type == field.Type || mirror.Type == answersType && field.Type == writeAnswersType)
+		sameType := ok && (mirror.Type == field.Type || mirror.Type == answersType && field.Type == writeAnswersType ||
+			mirror.Type == pullType && field.Type == writePullType)
 		if !sameType || mirror.Tag.Get("json") != field.Tag.Get("json") {
 			t.Errorf("dispatch.StepWrite's %s is %s %q; record.StepRecord's is %s %q (present: %t)", field.Name,
 				field.Type, field.Tag.Get("json"), mirror.Type, mirror.Tag.Get("json"), ok)
@@ -628,6 +640,7 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 	}
 	for _, mirrored := range []struct{ record, write reflect.Type }{
 		{reflect.TypeFor[record.ModelCalls](), reflect.TypeFor[dispatch.ModelCalls]()},
+		{reflect.TypeFor[record.StepPullRequest](), reflect.TypeFor[dispatch.StepPullRequest]()},
 		{reflect.TypeFor[record.PlanRating](), reflect.TypeFor[dispatch.PlanRating]()},
 		{reflect.TypeFor[record.StepExperiment](), reflect.TypeFor[dispatch.StepExperiment]()},
 	} {
@@ -650,6 +663,7 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 	end.StepExperiment = &record.StepExperiment{Experiment: "planning", Variant: "b"}
 	noCall.StepExperiment = &record.StepExperiment{Experiment: "planning", Variant: "b"}
 	rating.StepExperiment = &record.StepExperiment{Experiment: "planning", Variant: "a"}
+	end.StepPullRequest = &record.StepPullRequest{Repo: "sjawhar/legion", Number: 42}
 	fixtures := []struct {
 		name string
 		rec  record.StepRecord
@@ -682,7 +696,7 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 		t.Run(fixture.name, func(t *testing.T) {
 			rec := fixture.rec
 			client := &stepRecordDispatch{outboxDispatch: &outboxDispatch{}}
-			runner := &outbox{dispatch: client, log: quietLogger()}
+			runner := &outbox{dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			if err := runner.run(context.Background(), mustOutboxRow(t, stepIssue, rec, time.Now())); err != nil {
 				t.Fatalf("publish the record: %v", err)
 			}
@@ -713,6 +727,9 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 					if field.Name == "Answers" {
 						want = reflect.ValueOf(dispatchAnswersOf(rec.Answers))
 					}
+					if field.Name == "StepPullRequest" {
+						want = reflect.ValueOf(dispatchPullRequestOf(rec.StepPullRequest))
+					}
 					if !reflect.DeepEqual(got.Interface(), want.Interface()) {
 						t.Errorf("the write to %s has %s = %v, want the record's %v", sent.route, field.Name, shown(got), shown(want))
 					}
@@ -739,6 +756,14 @@ func dispatchAnswersOf(answers *[]record.ModelCalls) *[]dispatch.ModelCalls {
 		converted[i] = dispatch.ModelCalls(answer)
 	}
 	return &converted
+}
+
+// dispatchPullRequestOf is pull as dispatch's mirror of it: nil for nil.
+func dispatchPullRequestOf(pull *record.StepPullRequest) *dispatch.StepPullRequest {
+	if pull == nil {
+		return nil
+	}
+	return &dispatch.StepPullRequest{Repo: pull.Repo, Number: pull.Number}
 }
 
 // A merge that moves back to the retro returns its task to place 0, the retro's: the row carries
@@ -836,7 +861,7 @@ func TestAStepRecordHoldsNoStatusWrite(t *testing.T) {
 	clock := microClock()
 	hold := make(chan struct{})
 	client := &stepRecordDispatch{outboxDispatch: &outboxDispatch{issue: dispatch.Issue{Key: claimIssue, Status: "backlog"}}, hold: hold}
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", dispatch: client, project: "legion"}
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", dispatch: client, project: "legion", owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runner.records = wakingRecords(runner)
 	runLanes(t, runner, clock, func() { close(hold) })
 

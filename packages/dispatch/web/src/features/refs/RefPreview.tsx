@@ -2,7 +2,6 @@ import type { DispatchReadingSurface } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery } from "../../api/queries";
 import type { DisplayTree } from "../../api/types";
@@ -46,6 +45,8 @@ import {
   shortForm,
 } from "./routes";
 import { referenceTargetKind } from "./target-id";
+import { targetTextIsWhole } from "./target-text-extent";
+import { EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 import { type TextSource, textSourceOf } from "./text-references";
 import { WorkspaceLink } from "./WorkspaceLink";
 
@@ -377,20 +378,28 @@ function HeadingEdited({
 
 /** The card's body: three rendered lines of what the target says, formatted, then cut, or the
  *  deleted line where the target is a post its author withdrew. A `#id` in it names a question
- *  block of `source`, the document the target's own text belongs to. */
+ *  block of `source`, the document the target's own text belongs to. `wholeText` says the text is
+ *  a whole stored text - a document's, a comment's or a message's own, or a part of an ask -
+ *  where a block of a document, a comment or a message is a piece cut from the text it stands in
+ *  (`MarkdownPreview`'s `wholeText`, `targetTextIsWhole`). */
 function Body({
   deleted = null,
   markdown,
   source,
+  taskComments,
   tree,
+  wholeText = false,
 }: {
   deleted?: PostDeletion | null;
   markdown: string;
   source?: TextSource;
+  taskComments: TaskCommentScope;
   tree: DisplayTree | undefined;
+  wholeText?: boolean;
 }): ReactNode {
   return (
     <PostPreview
+      taskComments={taskComments}
       className={`mt-1 ${textSecondaryOnSurface}`}
       deleted={deleted}
       lines={3}
@@ -398,6 +407,7 @@ function Body({
       source={source}
       surface="reference-hover-card"
       tree={tree}
+      wholeText={wholeText}
     />
   );
 }
@@ -464,9 +474,11 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
       </span>
       {specMarkdown === undefined || specMarkdown.trim() === "" ? null : (
         <Body
+          taskComments={WHOLE_TEXT}
           markdown={specMarkdown}
           source={textSourceOf("artifact", spec?.id, issue.key)}
           tree={specTree}
+          wholeText
         />
       )}
     </>
@@ -510,9 +522,11 @@ function DocumentPreview({ route }: { route: DispatchReferenceRoute }): ReactNod
       )}
       {markdown === undefined || markdown.trim() === "" ? null : (
         <Body
+          taskComments={WHOLE_TEXT}
           markdown={markdown}
           source={textSourceOf("artifact", artifact.id, "key" in route ? route.key : undefined)}
           tree={markdownTree}
+          wholeText
         />
       )}
     </>
@@ -535,9 +549,8 @@ const BLOCK_HOLDER_LABELS: Record<BlockItemKind, string> = {
  *  (`useBlockDocument`), a comment's pin naming a revision of the comment and an ask part's a
  *  revision of the ask's parts; its text is the one its graph node carries, as a document
  *  block's is. A block of a post its author edited carries the post's ` · edited`; a block of a
- *  post its author deleted has no text left to show, and its card says the post is deleted
- *  (`blockDeletion`): the block read answers 404 and the post's own read carries the mark, and
- *  a node that carried the mark itself would read the same. */
+ *  post its author deleted has no text left: its own read carries the mark after the block's
+ *  404. A deleted document's block read carries the mark in its 410 refusal. */
 function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const { block, blockDeletion } = useReferenceData(route, { text: false });
   const artifact = useBlockDocument(route);
@@ -548,14 +561,26 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
       ? undefined
       : textSourceOf(item.kind, item.id, "key" in route ? route.key : undefined);
   const holder = item === undefined ? artifact?.name : BLOCK_HOLDER_LABELS[item.kind];
-  if (holder !== undefined && block === undefined && blockDeletion !== null) {
+  if (block === undefined && blockDeletion !== null) {
     return (
       <>
         <Heading>
-          <span className={`font-normal ${textMutedOnSurface}`}>{documentOwner(route)} · </span>
-          {holder}
+          {holder === undefined ? (
+            shortForm(route)
+          ) : (
+            <>
+              <span className={`font-normal ${textMutedOnSurface}`}>{documentOwner(route)} · </span>
+              {holder}
+            </>
+          )}
         </Heading>
-        <Body deleted={blockDeletion} markdown="" source={post} tree={undefined} />
+        <Body
+          deleted={blockDeletion}
+          markdown=""
+          source={post}
+          taskComments={EMPTY_CUT}
+          tree={undefined}
+        />
       </>
     );
   }
@@ -596,12 +621,21 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
         </span>
       )}
       {blockDeletion !== null ? (
-        <Body deleted={blockDeletion} markdown="" source={post} tree={undefined} />
+        <Body
+          deleted={blockDeletion}
+          markdown=""
+          source={post}
+          taskComments={EMPTY_CUT}
+          tree={undefined}
+        />
       ) : text === undefined || text.trim() === "" ? null : (
         <Body
+          // api/references.go blockReferenceNode reads the block's whole text, not its excerpt.
+          taskComments={WHOLE_TEXT}
           markdown={text}
           source={textSourceOf("artifact", artifact?.id, "key" in route ? route.key : undefined)}
           tree={textTree}
+          wholeText={targetTextIsWhole(route)}
         />
       )}
     </>
@@ -618,11 +652,13 @@ function AskPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
     <>
       <Heading>
         <MarkdownPreview
+          taskComments={WHOLE_TEXT}
           lines={2}
           markdown={ask.ask.question}
           source={textSourceOf("ask", ask.ask.id, ask.ask.issue_key)}
           surface="reference-hover-card-ask"
           tree={ask.ask.question_tree}
+          wholeText
         />
       </Heading>
       <span className={`mt-1 block text-xs ${textMutedOnSurface}`}>
@@ -645,10 +681,12 @@ function CommentPreview({ route }: { route: DispatchReferenceRoute }): ReactNode
         <HeadingEdited at={comment.comment.edited_at} deleted={postDeletion(comment.comment)} />
       </Heading>
       <Body
+        taskComments={WHOLE_TEXT}
         deleted={postDeletion(comment.comment)}
         markdown={comment.comment.body}
         source={textSourceOf("comment", comment.comment.id, comment.comment.issue_key)}
         tree={comment.comment.body_tree}
+        wholeText
       />
     </>
   );
@@ -666,10 +704,12 @@ function MessagePreview({ route }: { route: DispatchReferenceRoute }): ReactNode
         <HeadingEdited at={message.message.edited_at} deleted={postDeletion(message.message)} />
       </Heading>
       <Body
+        taskComments={WHOLE_TEXT}
         deleted={postDeletion(message.message)}
         markdown={message.message.body}
         source={textSourceOf("message", message.message.id, message.message.issue_key)}
         tree={message.message.body_tree}
+        wholeText
       />
     </>
   );

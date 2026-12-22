@@ -259,10 +259,10 @@ func probeOptions(t *testing.T) ImageProbe {
 	}
 }
 
-// probeOptionsToDeadline is probeOptions with an attempt budget of what is left before the
-// test's margin (testwait.Remaining), rather than probeOptions' 10 s budget. newProbeRig's parent
-// context still ends all attempts at that margin; this larger per-attempt budget lets its probe
-// pod finish on the event the rig brings when a loaded machine delays it.
+// probeOptionsToDeadline is probeOptions with an attempt budget of testwait.Remaining, rather than
+// probeOptions' 10 s budget. newProbeRig's parent context, a testwait.Context, still ends all
+// attempts; this larger per-attempt budget lets its probe pod finish on the event the rig brings
+// when a loaded machine delays it.
 func probeOptionsToDeadline(t *testing.T) ImageProbe {
 	t.Helper()
 	p := probeOptions(t)
@@ -622,16 +622,18 @@ func resumeLine(version, sessionID, resumeInCWD string) string {
 // omp-session-id marks: every mark the probe otherwise requires, and neither of those two.
 const lineBeforeTheOmpMarks = "probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=resolved capabilities=checked model-fallback=off daemon-api-version=3"
 
-// Under an exchange audience every new Oh My Pi role starts with --session-id, so the probe passes
-// only an image whose OK line says its Oh My Pi takes it: a help that lists no such flag, a help
-// the probe could not read, and an older image's line, which carries neither omp mark, are each
-// refused once, naming what the line says of the image's Oh My Pi (its version, or that its legion
-// reports none), the flag, the setting, why the setting needs the flag, and both remedies.
+// Under an exchange audience every new Oh My Pi role of a pod that carries the exchange identity
+// starts with --session-id, so the probe passes only an image whose OK line says its Oh My Pi
+// takes it: a help that lists no such flag, a help the probe could not read, and an older image's
+// line, which carries neither omp mark, are each refused once, naming what the line says of the
+// image's Oh My Pi (its version, or that its legion reports none), the flag, the setting, why the
+// setting needs the flag, and both remedies.
 func TestProbeImageRefusesAnOhMyPiWithoutSessionIDUnderAnExchangeAudience(t *testing.T) {
 	t.Parallel()
 	why := []string{
-		"runtime.kubernetes.agent_secrets.exchange_audience is set, so the daemon starts each new Oh My Pi role with --session-id <id> and resumes one by its recorded file with --resume <id>, " +
-			"and an Oh My Pi without the flag stops at it (unknown flag: --session-id), so no role would start",
+		"runtime.kubernetes.agent_secrets.exchange_audience is set, so the daemon starts each new Oh My Pi role of a pod that carries the exchange identity " +
+			"with --session-id <id> and resumes one by its recorded file with --resume <id>, " +
+			"and an Oh My Pi without the flag stops at it (unknown flag: --session-id), so no such role would start",
 		"use a worker image built with an Oh My Pi that takes --session-id (the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261117-074351) and a legion that reports it, " +
 			"or unset runtime.kubernetes.agent_secrets.exchange_audience — log tail: probe-image: OK",
 	}
@@ -1978,9 +1980,9 @@ const unschedulableMessage = "0/83 nodes are available: 25 Insufficient cpu, 58 
 // the retry's attempts; the next attempt's pod schedules and passes, and the report counts the one
 // wait with the scheduler's reason. A pod Unschedulable for less than the boot timeout is a pool
 // still adding a node: the attempt waits on it to its budget, as it does any Pending pod.
+//
+//nolint:paralleltest // its within-the-boot-timeout row's 300 ms attempts must read the pod's phase before they run out, and other tests' load could delay that read past them.
 func TestProbeImageWaitsOnAProbePodThePoolCannotPlace(t *testing.T) {
-	// Not parallel: its within-the-boot-timeout row's 300 ms attempts must read the pod's phase before
-	// they run out, and other tests' load could delay that read past them.
 	t.Run("unschedulable past the boot timeout, then placed", func(t *testing.T) {
 		logged := &lockedLog{}
 		g := newProbeRig(t, nil, withOptions(func(o *Options) { o.Log = slogTo(logged) }), withTestBootTimeout())
@@ -2051,9 +2053,9 @@ func TestProbeImageWaitsOnAProbePodThePoolCannotPlace(t *testing.T) {
 // creation (age 0) and, after a real delay standing in for the boot timeout's wall-clock cost,
 // jumps the rig's clock once and nudges the pod so the attempt's wait notices without waiting on
 // the recheck interval; a budget shorter than that delay can never observe the jump.
+//
+//nolint:paralleltest // it moves the rig's clock after 600 ms of wall clock against attempt budgets of 300 ms and 1.6 s, spans other tests' load would move.
 func TestProbeImagesCapacityStopNeedsTheBudgetToOutliveTheBootTimeout(t *testing.T) {
-	// Not parallel: it moves the rig's clock after 600 ms of wall clock against attempt budgets of
-	// 300 ms and 1.6 s, spans other tests' load would move.
 	const bootTimeout = 600 * time.Millisecond
 	ageOutAfter := func(t *testing.T, g *probeRig, delay time.Duration) {
 		t.Helper()

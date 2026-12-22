@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useMemo } from "react";
+import { memo, type ReactNode, useCallback, useMemo } from "react";
 
 import type { Ask } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
@@ -14,6 +14,7 @@ import type { SaveCommentEdit } from "../conversation/send-request";
 import type { AwayDraft } from "../conversation/unsent-drafts";
 import { type OfferedDraft, stoppedOfferOf } from "../conversation/useKeptDrafts";
 import { AskCard } from "../inbox/AskCard";
+import { MarginReadTogether } from "../refs/reference-reads-together";
 import { DecisionList } from "./DecisionCard";
 import { marginComposeKeptKey, marginComposeSendKey, useMargin } from "./margin-context";
 import { ThreadList } from "./ThreadList";
@@ -48,7 +49,6 @@ interface CommentsTabProps {
    *  list is `aria-busy` until it has. The tabs above the list stay outside it. */
   arriving: boolean;
   artifactSlug: string;
-  asksPending: boolean;
   commentsError: boolean;
   commentsPending: boolean;
   decisions: readonly DecisionMarginItem[];
@@ -208,7 +208,7 @@ export function MarginKeptDrafts({
   );
 }
 
-export function MarginAskCard({
+export const MarginAskCard = memo(function MarginAskCard({
   artifactSlug,
   ask,
   owner,
@@ -229,24 +229,25 @@ export function MarginAskCard({
       data-margin-item={ask.id}
       data-margin-section={section}
     >
-      <AskCard
-        ask={ask}
-        artifactSlug={artifactSlug}
-        documentLink={false}
-        markRead
-        owner={owner.kind === "document" ? owner : undefined}
-        variant="compact"
-      />
+      <MarginReadTogether gathered={section === "needs-you"}>
+        <AskCard
+          ask={ask}
+          artifactSlug={artifactSlug}
+          documentLink={false}
+          markRead
+          owner={owner.kind === "document" ? owner : undefined}
+          variant="compact"
+        />
+      </MarginReadTogether>
     </div>
   );
-}
+});
 
 export function CommentsTab({
   actionFailure,
   answeredAsksPending,
   arriving,
   artifactSlug,
-  asksPending,
   commentsError,
   commentsPending,
   decisions,
@@ -379,7 +380,6 @@ export function CommentsTab({
             historicalAsks.length === 0 &&
             needsYou.length === 0 &&
             decisions.length === 0 &&
-            !asksPending &&
             !commentsPending &&
             !answeredAsksPending ? (
               <EmptyState

@@ -61,6 +61,45 @@ beforeAll(async () => {
 
 installAskCardApiMocks();
 
+test("choosing an option does not revisit another option's reference read", async () => {
+  const user = userEvent.setup();
+  const ask = answeredAsk({
+    answer: null,
+    id: "ask-pick-render",
+    options: [{ label: "Ship" }, { description: "See #rollout before choosing.", label: "Hold" }],
+    question: "Which way should we go?",
+    state: "open",
+  });
+  const mapKey = ["references", "questions", "ask", ask.id];
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  client.setQueryData(mapKey, { document: "spec-1", questions: [] });
+  const getQuestions = spyOn(api, "getReferenceQuestions").mockResolvedValue({
+    document: "spec-1",
+    questions: [],
+  });
+  const normalise = spyOn(client, "defaultQueryOptions");
+  const questions = () =>
+    normalise.mock.calls.filter(
+      ([options]) =>
+        Array.isArray(options.queryKey) && options.queryKey.join("/") === mapKey.join("/")
+    ).length;
+  const { view } = renderCard(<AskCard ask={ask} initialThread={thread(ask)} />, client);
+  try {
+    const ship = await view.findByRole("radio", { name: "Ship" });
+    expect(questions()).toBeGreaterThan(0);
+    normalise.mockClear();
+    await user.click(ship);
+    expect(ship).toBeChecked();
+    expect(questions()).toBe(0);
+  } finally {
+    view.unmount();
+    normalise.mockRestore();
+    getQuestions.mockRestore();
+  }
+});
+
 test("the answerer can change an answer and sees both answers immediately", async () => {
   const user = userEvent.setup();
   const before = answeredAsk();
@@ -2089,6 +2128,35 @@ test("the answer box lists the session a pick names, and Answer sends the refere
     listUsers.mockRestore();
     getArchitecture.mockRestore();
     getIssueCollaborators.mockRestore();
+  }
+});
+
+// Answer sends the text as written, so an opening indent stays indented code; a box of whitespace
+// alone still answers nothing.
+test("Answer sends a text that opens with indented code with its indent, and whitespace alone sends nothing", async () => {
+  const user = userEvent.setup();
+  const open = answeredAsk({ answer: null, options: [], state: "open" });
+  const sent: AnswerAskInput[] = [];
+  answerAskAnswers().mockImplementation(async (_id, input) => {
+    sent.push(input);
+    return open;
+  });
+  const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
+  try {
+    const field = (await view.findByLabelText("Your answer")) as HTMLTextAreaElement;
+    await user.click(field);
+    await user.paste(" \n\t\n ");
+    await user.click(view.getByRole("button", { name: "Answer" }));
+    await user.clear(field);
+    await user.paste("\n    code\n1) b  \n");
+    await user.click(view.getByRole("button", { name: "Answer" }));
+    await waitFor(() =>
+      expect(sent).toEqual([
+        { expected_edited_at: null, selected: [], text: "\n    code\n1) b  \n" },
+      ])
+    );
+  } finally {
+    view.unmount();
   }
 });
 

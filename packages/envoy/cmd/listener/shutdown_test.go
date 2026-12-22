@@ -16,6 +16,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -168,7 +169,7 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 			m2 := runRoleMessage(heldRole, "m2")
 			send(m2)
 			testwait.Receive(t, "B's session relay to read the claim of M2's role from the role bucket's leader", claim.Held())
-			js, err := publisher.JetStream()
+			js, err := publisher.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatalf("run %d: open JetStream: %v", run, err)
 			}
@@ -358,6 +359,74 @@ func TestASIGTERMWhileAnotherTaskHoldsTheDurableIsAnOrderedShutdown(t *testing.T
 	}
 }
 
+// A SIGTERM that comes while the start's bind waits for a lookup the server has not answered stops
+// the listener at once, not when the lookup's own wait ends: the bind is ended by the stop, the
+// listener logs the signal at INFO, with the phase "durable bind", and nothing of the ended attempt
+// (no ERROR, and no "subscribe failed, retrying" after the signal).
+//
+// The relay holds the bind's lookup of the durable (holdNextBind) and then drops the links, so the
+// client reconnects through the relay and serves as before while that lookup stays unanswered:
+// the restore leaves it to the bind in flight. The listener's request wait is held
+// (heldWindowsListenerBinary, whose route budget scales it), so the lookup never ends by itself,
+// and a stop that waited for the bind would not exit and fail the row at its give-up. Built with
+// the production 10 s wait, such a stop exited once that wait had passed.
+func TestASIGTERMDuringAStartBindTheServerDoesNotAnswerStopsTheListener(t *testing.T) {
+	t.Parallel()
+	const machineID = "sigterm-unanswered-bind"
+	consumer := "listener-" + machineID
+	uri := testnats.URL(t)
+	relay := startListenerRelay(t, uri)
+	_, holder := durableHeldElsewhere(t, uri, consumer)
+	relay.watchDurable(consumer)
+	listener := startListenerProcess(t, heldWindowsListenerBinary(t), relay.relayed, machineID)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the listener's output:\n%s", listener.Output.String())
+		}
+	})
+	listener.WaitForOutput(t, "subscribe failed, retrying")
+	relay.holdNextBind(t)
+	testwait.Receive(t, "the start's bind to send its lookup of the durable to the relay", relay.swallowed)
+	testwait.Until(t, "the relay to hold the bind's whole lookup", func() (string, bool) {
+		_, ok := relay.heldRequest()
+		return "incomplete NATS PUB request", ok
+	})
+	relay.drop()
+	listener.WaitForOutput(t, `envoy nats reconnected name="envoy-listener `, `envoy nats resubscribe left to the bind in flight name="envoy-listener `)
+
+	signalled := len(listener.Output.String())
+	listener.Terminate(t)
+	listener.WaitExit(t, "SIGTERM while the start's bind waits for its lookup")
+	output := listener.Output.String()
+	var signals int
+	for line := range strings.SplitSeq(output, "\n") {
+		var record struct {
+			Msg   string `json:"msg"`
+			Level string `json:"level"`
+			Phase string `json:"phase"`
+		}
+		if json.Unmarshal([]byte(line), &record) != nil || record.Msg != "received signal, shutting down" {
+			continue
+		}
+		signals++
+		if record.Level != "INFO" || record.Phase != "durable bind" {
+			t.Fatalf("the signal line has level %q and phase %q, want INFO and durable bind: %s", record.Level, record.Phase, line)
+		}
+	}
+	if signals != 1 || !strings.Contains(output, "envoy-listener shutdown complete") {
+		t.Fatalf("the listener logged %d signal lines or did not complete shutdown:\n%s", signals, output)
+	}
+	if line := firstErrorLine(output); line != "" {
+		t.Fatalf("a SIGTERM during the start's bind logged ERROR: %s", line)
+	}
+	if strings.Contains(output[signalled:], "subscribe failed, retrying") {
+		t.Fatalf("the bind the signal ended was logged as a failure to retry:\n%s", output[signalled:])
+	}
+	if !holder.IsValid() {
+		t.Fatal("the old task's subscription to the durable is gone after the replacement's shutdown")
+	}
+}
+
 // listenerTestToken is the shared /v1 bearer every test-started listener is given.
 const listenerTestToken = "listener-test-token"
 
@@ -368,11 +437,22 @@ type listenerProcess struct {
 }
 
 // startListenerProcess starts binary as machine machineID against the NATS at uri, with env added
-// to its environment, and kills it when the test ends if it is still running. It serves on a
-// loopback port the kernel chose and the test holds from that moment, which the process inherits
-// as ENVOY_LISTEN_FD and serves on, so no other program can take the port before it serves. PORT
-// names the same port, which the listener checks against the socket.
+// to its environment, and kills it when the test ends if it is still running. It provisions the
+// server first (provisionListenerServer), since no listener creates a bucket it copies. It serves
+// on a loopback port the kernel chose and the test holds from that moment, which the process
+// inherits as ENVOY_LISTEN_FD and serves on, so no other program can take the port before it
+// serves. PORT names the same port, which the listener checks against the socket.
 func startListenerProcess(t *testing.T, binary, uri, machineID string, env ...string) *listenerProcess {
+	t.Helper()
+	provisionListenerServer(t, uri, env)
+	return startListenerProcessAsIs(t, binary, uri, machineID, env...)
+}
+
+// startListenerProcessAsIs is startListenerProcess without the provisioning: the listener starts
+// on the server as the test left it, for a test that provisions the server itself
+// (provisionListenerServer) because the listener's own grant does not let the harness do it, or
+// that means the listener to start on a server holding no bucket.
+func startListenerProcessAsIs(t *testing.T, binary, uri, machineID string, env ...string) *listenerProcess {
 	t.Helper()
 	held := cmdtest.HoldPort(t)
 	cmd := exec.Command(binary)
@@ -387,6 +467,46 @@ func startListenerProcess(t *testing.T, binary, uri, machineID string, env ...st
 	return &listenerProcess{Process: cmdtest.Start(t, "the listener "+machineID, cmd), port: held.Port}
 }
 
+// provisionListenerServer creates, on the test's own server at uri, every bucket a listener copies
+// and the marker that says the server is a fixture's (bustest.Provision), at the copies the
+// listener's environment env asks for (ENVOY_NATS_REPLICAS, else one), as the operator's
+// `envoy-infra buckets` does before a deployment's first listener starts: no listener creates one,
+// and a listener started without them waits at its start. It acts once per server, so a test that
+// deletes a bucket and starts a listener again on the same server finds the bucket still missing.
+// It connects as the listener does, with the nkey seed env names (NATS_NKEY_SEED) when it names
+// one, and closes that connection before it returns, so the listener finds the server's
+// connections as the test left them.
+func provisionListenerServer(t *testing.T, uri string, env []string) {
+	t.Helper()
+	replicas := 1
+	var seed string
+	for _, setting := range env {
+		name, value, _ := strings.Cut(setting, "=")
+		switch name {
+		case bus.ReplicasEnvVar:
+			n, err := bus.ParseNATSReplicas(value)
+			if err != nil {
+				t.Fatalf("%s: %v", setting, err)
+			}
+			replicas = n
+		case bus.NkeySeedEnvVar:
+			seed = value
+		}
+	}
+	if seed == "" {
+		bustest.ProvisionURL(t, uri, replicas)
+		return
+	}
+	conn, err := testnats.ConnectSeed(t, uri, seed)
+	if err != nil {
+		t.Fatalf("connect to %s with the listener's seed: %v", uri, err)
+	}
+	defer conn.Close()
+	if err := bustest.Provision(conn, replicas); err != nil {
+		t.Fatalf("provision the listener's NATS server %s with the buckets it copies: %v", uri, err)
+	}
+}
+
 // A harness that holds the port hands the listener the listening socket and sets neither
 // ENVOY_LISTEN_HOST nor PORT: the listener serves on the socket, at the address the kernel chose
 // for it, and says that address in its listening line. Without the socket it would bind
@@ -394,10 +514,12 @@ func startListenerProcess(t *testing.T, binary, uri, machineID string, env ...st
 func TestListenerServesOnTheListenSocketItInheritsWithNoAddressSet(t *testing.T) {
 	t.Parallel()
 	held := cmdtest.HoldPort(t)
+	uri := testnats.URL(t)
+	provisionListenerServer(t, uri, nil)
 	cmd := exec.Command(cmdtest.Build(t, "envoy-listener"))
 	cmd.Env = []string{
 		"ENVOY_MACHINE_ID=listen-fd-unset-address",
-		"NATS_URLS=" + testnats.URL(t),
+		"NATS_URLS=" + uri,
 		"ENVOY_API_TOKEN=" + listenerTestToken,
 	}
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
@@ -411,12 +533,14 @@ func TestListenerServesOnTheListenSocketItInheritsWithNoAddressSet(t *testing.T)
 // names the port it got, so a harness that starts the listener this way reads its port there.
 func TestListenerOnPortZeroLogsThePortTheKernelChose(t *testing.T) {
 	t.Parallel()
+	uri := testnats.URL(t)
+	provisionListenerServer(t, uri, nil)
 	cmd := exec.Command(cmdtest.Build(t, "envoy-listener"))
 	cmd.Env = []string{
 		"PORT=0",
 		"ENVOY_LISTEN_HOST=127.0.0.1",
 		"ENVOY_MACHINE_ID=listen-port-zero",
-		"NATS_URLS=" + testnats.URL(t),
+		"NATS_URLS=" + uri,
 		"ENVOY_API_TOKEN=" + listenerTestToken,
 	}
 	process := cmdtest.Start(t, "the listener", cmd)

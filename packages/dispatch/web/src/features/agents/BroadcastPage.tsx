@@ -1,7 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
-
 import { api } from "../../api/client";
 import { broadcastQuery } from "../../api/queries";
 import type {
@@ -38,10 +37,11 @@ import {
   DeliveryRetry,
   DeliveryStatus,
 } from "../conversation/TargetedMessageCard";
-import { useAgents } from "../conversation/useAgents";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
+import { useAgentRows } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 
@@ -81,7 +81,7 @@ function BroadcastRecipientRow({
   liveAgents: readonly Agent[] | undefined;
   recipient: BroadcastRecipient;
 }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(recipient.session_id);
   const queryClient = useQueryClient();
   // The recipient is the session the broadcast addressed: `AgentName` draws it wherever the row
   // names it, and the row's accessible name is the same name as text.
@@ -112,7 +112,6 @@ function BroadcastRecipientRow({
   // (`DELIVERY_DUPLICATE_WINDOW_MS` in `@legion/contracts`), so early is safe.
   const stranded =
     latest?.state === "pending" && Date.now() - Date.parse(latest.createdAt) > CLAIM_LEASE_MS;
-  const capabilities = capabilitiesForTarget(recipient.message.target, liveAgents);
   return (
     <article aria-label={label} className={`rounded-xl border p-3 ${card} ${borderDefault}`}>
       <h3 className={`text-sm font-semibold ${textPrimaryOnCanvas}`}>
@@ -140,9 +139,7 @@ function BroadcastRecipientRow({
         // A failure is settled news: the same-mode retry, which `DeliveryRetry` offers on the
         // attempt's own `isSafeRetry`, and, since nothing is outstanding, the mode-change sends too.
         <DeliveryRetry
-          canAside={capabilities?.includes("aside") !== false}
-          canBtw={capabilities?.includes("btw") !== false}
-          canSteer={capabilities?.includes("steer") !== false}
+          capabilities={{ judged: capabilitiesForTarget(recipient.message.target, liveAgents) }}
           latest={latest}
           onRetry={retry.mutate}
           retrying={retry.isPending}
@@ -175,10 +172,12 @@ function BroadcastRecipientRow({
           </p>
           <div className={textPrimaryOnCanvas}>
             <MarkdownBody
+              taskComments={WHOLE_TEXT}
               markdown={reply.body}
               source={textSourceOf("message", reply.id, reply.issue_key)}
               surface="broadcast-recipient-reply"
               tree={reply.body_tree}
+              wholeText
             />
           </div>
         </div>
@@ -191,7 +190,7 @@ function BroadcastRecipientRow({
 export function BroadcastPage(): ReactNode {
   const { id = "" } = useParams<{ id: string }>();
   const excluded = exclusionsFromState(useNavigationState());
-  const { agents, current } = useAgents(true, true);
+  const { agents, current } = useAgentRows();
   const broadcast = useQuery(broadcastQuery(id));
 
   if (broadcast.isPending) return <LoadingSkeleton label="Loading broadcast" />;
@@ -230,7 +229,13 @@ export function BroadcastPage(): ReactNode {
         {/* No `source`: why a broadcast's own body is no record is the reading list's
             `broadcast-sent-body` (`DISPATCH_READING_SURFACES`). */}
         <div className={`mt-2 ${textPrimaryOnCanvas}`}>
-          <MarkdownBody markdown={sent.body} surface="broadcast-sent-body" tree={sent.body_tree} />
+          <MarkdownBody
+            markdown={sent.body}
+            surface="broadcast-sent-body"
+            taskComments={WHOLE_TEXT}
+            tree={sent.body_tree}
+            wholeText
+          />
         </div>
         {excluded.length === 0 ? null : (
           <p className={`mt-2 text-sm ${dangerText}`}>

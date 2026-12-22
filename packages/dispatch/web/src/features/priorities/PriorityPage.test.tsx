@@ -89,6 +89,7 @@ function issue(key: string, advances: string[] = []): IssueSummary {
     labels: [],
     parent: null,
     blocked_by: [],
+    needs: [],
     assignee: null,
     claim: null,
     components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
@@ -681,6 +682,41 @@ test("the work's first page draws at once in the server's order, and the rest lo
   await waitFor(() => expect(within(work).queryByText(/Loading the rest/)).toBeNull());
   expect(await screen.findByRole("link", { name: "Open in CORE" })).toBeDefined();
   expect(pages.mock.calls.map(([options]) => options.offset)).toEqual([0]);
+  await description();
+});
+
+/** The line of the page's links out of the scope, under `work`. */
+const linksLine = (work: HTMLElement) => within(work).getByTestId("priority-work-links");
+
+// The links out of the scope land in a line the page draws from its first frame, at one height
+// that holds them, so the rows under it stand where they first stood when the links land: empty
+// while the work's whole read is out, then the same line, holding a link for each project, each
+// with its words in its title, in case the line cuts them.
+test("the links out of the scope land in the line the page drew while the work's whole read was out", async () => {
+  const { gate, release } = heldWhole();
+  const { description } = page("rocq-lean", manyIssues(450), true, "", gate);
+  const work = await screen.findByRole("region", { name: "Work advancing this priority" });
+  const line = linksLine(work);
+  await waitFor(() => expect(drawnNumbers(work).length).toBeGreaterThan(0), { timeout: 5000 });
+  expect(within(work).getByText(/Loading the rest of the issues… 200 of 450 in\./)).toBeDefined();
+  expect(line.textContent).toBe("");
+  expect(line.className).toContain("h-5");
+  expect(line.className).toContain("touch-floor:h-11");
+  await act(async () => release());
+  const out = await within(line).findByRole("link", { name: "Open in CORE" });
+  expect(linksLine(work)).toBe(line);
+  expect(out.getAttribute("title")).toBe("Open in CORE");
+  await description();
+});
+
+// A priority no open issue advances keeps the line too, at the same height, and says so in it.
+test("a priority no open issue advances says so in the line of links out", async () => {
+  const { description } = page("rocq-lean", [issue("OPS-2")]);
+  const work = await screen.findByRole("region", { name: "Work advancing this priority" });
+  await waitFor(() =>
+    expect(linksLine(work).textContent).toBe("No open issue advances this priority.")
+  );
+  expect(within(linksLine(work)).queryAllByRole("link")).toHaveLength(0);
   await description();
 });
 

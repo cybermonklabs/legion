@@ -24,12 +24,15 @@ import (
 
 // The head commits roleFileGitHub's branches stand at, each of its own: trunk is acme/widgets'
 // default branch, release/v7.1 a branch named with a slash, and main a branch the tests move from
-// mainHead to movedHead.
+// mainHead to movedHead and on to thirdHead. earlierHead is a commit main stood at before mainHead,
+// which a push names as the commit it moved main from.
 const (
 	trunkHead   = "7a1c0de57a1c0de57a1c0de57a1c0de57a1c0de5"
 	releaseHead = "8b2d1ef68b2d1ef68b2d1ef68b2d1ef68b2d1ef6"
 	mainHead    = "9c3e2f079c3e2f079c3e2f079c3e2f079c3e2f07"
 	movedHead   = "0d4f30180d4f30180d4f30180d4f30180d4f3018"
+	thirdHead   = "1e5a41291e5a41291e5a41291e5a41291e5a4129"
+	earlierHead = "2f6b523a2f6b523a2f6b523a2f6b523a2f6b523a"
 )
 
 // roleFileGitHub is GitHub's REST API holding role files of repositories: GET
@@ -42,6 +45,9 @@ const (
 // holds no tree of, and GET /repos/acme/widgets/git/blobs/<sha> answers blobs[sha] raw, or 404;
 // blobStatus stands in place of a blob's answer while it is not 200. It records every head read,
 // every contents read, with its ref and how it was asked, every tree read and every blob read.
+// duringHeadRead, where set, runs once, with mu held, as the next head read has its answer chosen
+// and before GitHub sends it. unserved counts, for each commit, the contents reads at it GitHub
+// still answers 404 for, as it may for a commit it has not stored yet.
 type roleFileGitHub struct {
 	url string
 
@@ -55,6 +61,8 @@ type roleFileGitHub struct {
 	headReads             []string
 	reads                 []roleFileRead
 	treeReads, blobReads  []string
+	duringHeadRead        func()
+	unserved              map[string]int
 }
 
 // roleFileRead is one contents read roleFileGitHub answered: its path, its ref, its Accept and its
@@ -81,6 +89,10 @@ func newRoleFileGitHub(t *testing.T, files map[string]string) *roleFileGitHub {
 			branch := strings.TrimPrefix(r.URL.Path, headsPath)
 			g.headReads = append(g.headReads, branch)
 			head, held := g.heads[branch]
+			if during := g.duringHeadRead; during != nil {
+				g.duringHeadRead = nil
+				during()
+			}
 			switch {
 			case g.refStatus != http.StatusOK:
 				w.WriteHeader(g.refStatus)
@@ -125,6 +137,12 @@ func newRoleFileGitHub(t *testing.T, files map[string]string) *roleFileGitHub {
 		if g.fileStatus != http.StatusOK {
 			w.WriteHeader(g.fileStatus)
 			_, _ = io.WriteString(w, `{"message":"Server Error"}`)
+			return
+		}
+		if g.unserved[ref] > 0 {
+			g.unserved[ref]--
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"message":"No commit found for the ref `+ref+`"}`)
 			return
 		}
 		text, held := g.files[r.URL.Path+"@"+ref]
@@ -193,7 +211,7 @@ func (g *roleFileGitHub) treesAndBlobsRead() (trees, blobs []string) {
 // Dispatch lists as defaultRepo answers, logging to logs.
 func newTestRoleFiles(github *roleFileGitHub, defaultRepo func(context.Context, string) (string, error), logs *bytes.Buffer) *repositoryRoles {
 	branches := newDefaultBranches(roleTokens{}, nil, github.url, time.Minute, time.Now)
-	return newRepositoryRoles(roleTokens{}, nil, github.url, branches, "ACME", defaultRepo, slog.New(slog.NewTextHandler(logs, nil)))
+	return newRepositoryRoles(roleTokens{}, nil, github.url, branches, "ACME", defaultRepo, time.Now, slog.New(slog.NewTextHandler(logs, nil)))
 }
 
 // roleLogLines is each line of logs at level (`INFO`, `WARN`), in the order it was logged.

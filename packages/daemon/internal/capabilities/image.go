@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
@@ -29,7 +31,7 @@ type Image struct {
 	// `exec <Launch> <args>` under `sh -c` (launch), and ReadModelFallback's and CheckOverlays'
 	// errors name it as it stands. Two callers build it. `legion probe-image` gives its --omp or
 	// LEGION_OMP_PATH, a path, as one shell word (shellprefix.Word). The daemon's boot gate
-	// (daemon.go) gives omplaunch.ResolveInvocation's invocation with the operator's
+	// (daemon_tmux.go) gives omplaunch.ResolveInvocation's invocation with the operator's
 	// OmpLaunchPrefix before it (omplaunch.WithPrefix), as a pane launches Oh My Pi. The shell
 	// parses it as a pod's shim parses its launch, so a prefix runs as it would there.
 	Launch string
@@ -61,6 +63,15 @@ type Image struct {
 	// Chromium. The daemon's probe Sandbox never sets it, so a Sandbox pod's image is always
 	// checked for the browser.
 	SkipBrowser bool
+	// PaneUser is the Unix user a deployment's panes run as, whose switch runs every command of
+	// a check as that user, in a `legion worker-shim host run` of its own (runWithin); nil where
+	// the deployment names no pane user, which runs each command in this process as it always
+	// has. Only the daemon's boot gate sets it (internal/daemon's prepareTmux): the capability
+	// reads it makes — the model-fallback read and each role's overlays — start the Oh My Pi a
+	// pane starts, which under a pane user resolves that user's profile, plugins and sessions and
+	// may write in none of the daemon's own directories. `legion probe-image` sets none: it runs
+	// inside the worker image, where there is one user.
+	PaneUser *paneuser.Deployment
 	// cuts counts the commands the end of the caller's context stopped, or kept from starting
 	// (ran.cut), so CheckImage, which sets it on its own copy, tells a row whose check that end cut
 	// from one its own commands decided. A copy of the Image keeps the same count; nil counts
@@ -331,7 +342,7 @@ func claudeCode(_ context.Context, img Image) (string, bool) {
 	} else if version, err := ReadClaudeCodePin(img.ClaudeCodePin); err != nil {
 		why = append(why, err.Error())
 	} else {
-		evidence = append(evidence, fmt.Sprintf("%s pins %s %s with the sha512 integrity of %s", img.ClaudeCodePin, claudeCodePackage, version, claudeCodePlatformPackage))
+		evidence = append(evidence, fmt.Sprintf("%s pins %s %s with the sha512 integrity of %s", img.ClaudeCodePin, claudeCodePackage, version, claudeCodePlatformPackages[runtime.GOARCH]))
 	}
 	if _, detail, ok := onPath(img, "npm", "node"); ok {
 		evidence = append(evidence, detail)
@@ -373,14 +384,19 @@ func CheckClaudePlugin(root string) error {
 	return nil
 }
 
-// claudeCodePackage is the npm package the Claude Code pin pins, and claudeCodePlatformPackage the
-// per-platform package of it whose binary a pod's install runs (claudeCodeBinary,
-// internal/runtime/sandbox/plugins.go): linux-x64, as the worker image builds for linux/amd64
-// alone, and the install runs no scripts, so the package's own `bin` stays a placeholder stub.
-const (
-	claudeCodePackage         = "@anthropic-ai/claude-code"
-	claudeCodePlatformPackage = "@anthropic-ai/claude-code-linux-x64"
-)
+// claudeCodePackage is the npm package the Claude Code pin pins.
+const claudeCodePackage = "@anthropic-ai/claude-code"
+
+// claudeCodePlatformPackages are the per-platform packages of claudeCodePackage whose binary a
+// pod's install runs, by the GOARCH of the machine it runs on: the one `npm ci` installs there,
+// which the start script picks by `uname -m` (claudeCodeBlock, internal/runtime/sandbox/plugins.go),
+// since the install runs no scripts and the package's own `bin` stays a placeholder stub. An image
+// carries the `legion` built for the machine it runs on, so `legion probe-image` holds the pin to
+// the entry of its own runtime.GOARCH, the package a pod of that image runs.
+var claudeCodePlatformPackages = map[string]string{
+	"amd64": "@anthropic-ai/claude-code-linux-x64",
+	"arm64": "@anthropic-ai/claude-code-linux-arm64",
+}
 
 // exactVersion is a version npm resolves to itself alone: no range, tag, URL or path.
 var exactVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
@@ -392,12 +408,22 @@ var exactVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+
 // release from it: package.json pins claudeCodePackage at an exact version, since a range would let
 // the version check refuse a release the lockfile allowed; the lockfile records that same
 // version for the root package, as `npm ci` refuses a lockfile out of step with its package.json;
-// and it locks both claudeCodePackage and claudeCodePlatformPackage at that version, each with a
-// sha512 integrity, which is what `npm ci` holds every fetched tarball to — the checksum of the
-// binary a pod runs. Reading the pin is all it does: whether the registry still serves those
-// tarballs is a pod's launch to find, never the image's build or a boot probe's (verifyClaude,
-// internal/daemon/bootgate.go, says why). The error names the file and what it lacks.
+// and it locks both claudeCodePackage and the per-platform package of this machine
+// (claudeCodePlatformPackages) at that version, each with a sha512 integrity, which is what `npm
+// ci` holds every fetched tarball to — the checksum of the binary a pod runs. Reading the pin is
+// all it does: whether the registry still serves those tarballs is a pod's launch to find, never
+// the image's build or a boot probe's (verifyClaude, internal/daemon/bootgate.go, says why). The
+// error names the file and what it lacks.
 func ReadClaudeCodePin(dir string) (string, error) {
+	return readClaudeCodePin(dir, runtime.GOARCH)
+}
+
+// readClaudeCodePin is ReadClaudeCodePin on a machine of goarch.
+func readClaudeCodePin(dir, goarch string) (string, error) {
+	platform, ok := claudeCodePlatformPackages[goarch]
+	if !ok {
+		return "", fmt.Errorf("no package of the Claude Code pin %s runs on GOARCH %s: a pod installs Claude Code only on amd64 and arm64", dir, goarch)
+	}
 	manifest, lock := filepath.Join(dir, "package.json"), filepath.Join(dir, "package-lock.json")
 	var pinned struct {
 		Dependencies map[string]string `json:"dependencies"`
@@ -423,7 +449,7 @@ func ReadClaudeCodePin(dir string) (string, error) {
 		return "", fmt.Errorf("the Claude Code lockfile %s records %s at %q where %s pins %s: npm ci refuses a lockfile out of step with its package.json",
 			lock, claudeCodePackage, recorded, manifest, version)
 	}
-	for _, name := range []string{claudeCodePackage, claudeCodePlatformPackage} {
+	for _, name := range []string{claudeCodePackage, platform} {
 		entry, ok := locked.Packages["node_modules/"+name]
 		switch {
 		case !ok:
@@ -519,7 +545,7 @@ func pluginEnabled(lock, name string) (string, bool) {
 // packages/daemon/internal/runtime/sandbox/plugins.go), so a role whose image lacks it
 // fails every installing launch. psql is on it because `bun run e2e`, the Dispatch browser suite a
 // reader-facing Dispatch change must pass before it merges, reaches psql through
-// packages/dispatch/e2e/psql.ts, which seed.ts calls for every spec's database reset, and the
+// packages/dispatch/e2e/psql.ts, which reset.ts calls for every spec's database reset, and the
 // local stack `bun run dispatch:local` (packages/dispatch/e2e/local-instance.ts) refuses to start
 // without psql on PATH, so a role whose image lacks psql cannot run the suite its own change owes.
 // redis-cli, sqlite3, nc and dig are the clients a role's own work needs and an unprivileged
@@ -651,8 +677,10 @@ func (img Image) run(ctx context.Context, name string, args ...string) ran {
 	return img.runWithin(ctx, commandTimeout, name, args...)
 }
 
-// runWithin is run with budget in place of commandTimeout. What ended the command is read from the
-// run itself: whether the end of its attempt's context signalled its process group (killed), and
+// runWithin is run with budget in place of commandTimeout. Under a pane user (img.PaneUser) the
+// command runs as that user, in a helper of its own, and the two paths answer alike
+// (runAsThePaneUser). What ended the command is read from the run itself: whether the end of its
+// attempt's context signalled its process group (killed), and
 // which end that context recorded as its cause when the end fired, errCommandTimeout for budget or
 // the cause of ctx's own end. The cause is read, and not ctx.Err() once the command is gone,
 // because a stop can take up to procgroup.StopGrace and procgroup.WaitDelay after the end that
@@ -663,6 +691,9 @@ func (img Image) run(ctx context.Context, name string, args ...string) ran {
 func (img Image) runWithin(ctx context.Context, budget time.Duration, name string, args ...string) ran {
 	attempt, cancel := context.WithTimeoutCause(ctx, budget, errCommandTimeout)
 	defer cancel()
+	if img.PaneUser != nil {
+		return img.counted(img.runAsThePaneUser(attempt, budget, name, args))
+	}
 	cmd := exec.CommandContext(attempt, name, args...)
 	cmd.Env = img.Env
 	cmd.Dir = img.WorkDir
@@ -684,8 +715,53 @@ func (img Image) runWithin(ctx context.Context, budget time.Duration, name strin
 	default:
 		r.exit = cmd.ProcessState.ExitCode()
 	}
+	return img.counted(r)
+}
+
+// counted records a cut command on img.cuts, which CheckImage reads, and answers the run.
+func (img Image) counted(r ran) ran {
 	if r.cut && img.cuts != nil {
 		img.cuts.Add(1)
+	}
+	return r
+}
+
+// runAsThePaneUser is one command of a check run as the pane user, in a `legion worker-shim host
+// run` of its own: the helper runs it in a process group of its own, under the helper's own
+// environment with img's over it — the gate environment, which is what a pane's Oh My Pi starts
+// with — in img's working directory, which under a pane user is the one directory below the
+// state directory that user writes. attempt is the run's own budget over the caller's context,
+// as the command run here has, and the switch holds the helper to it or to the run op's own bound
+// (paneuser.Bounds), whichever ends first; that end rides in the request as the helper's deadline,
+// so a helper whose daemon is gone ends the command's group itself, and a helper that does not
+// stop at it is ended by the switch.
+//
+// The helper's own words for a command that never reached an exit of its own are the run's error,
+// as procgroup's are for a command this process ran, except where the budget passed: that is this
+// run's own end and reads as it does here, so a caller tells its timeout from the caller's stop
+// whichever user ran the command. A helper that could not be started at all, or that answered
+// nothing, is such a run too: nothing of the command was learned.
+//
+// The helper is the pane user's, which writes its answer as long as it likes: its words, and the
+// decode's error of a line that is no answer, which quotes a number the helper wrote whole, are
+// cut to paneuser.LineKept with the bytes cut named where the answer is read (paneuser.HostOne).
+// What the command printed reaches the run whole, since the checks parse it, and a check quotes it
+// only through oneLine, which keeps maxDetail bytes of it.
+func (img Image) runAsThePaneUser(attempt context.Context, budget time.Duration, name string, args []string) ran {
+	asked := paneuser.RunRequest{Argv: append([]string{name}, args...), Dir: img.WorkDir, Env: envMap(img.Env)}
+	answer, unfinished := paneuser.HostOne[paneuser.RunAnswer](attempt, img.PaneUser.Switch(), paneuser.OpRun, asked)
+	// Read before the caller's deferred cancel, as the run in this process reads it.
+	cause := context.Cause(attempt)
+	timedOut := errors.Is(cause, errCommandTimeout)
+	r := ran{stdout: omplaunch.PrefixMasked(answer.Stdout, img.Prefix), stderr: omplaunch.PrefixMasked(answer.Stderr, img.Prefix)}
+	switch {
+	case unfinished == nil:
+		// A command that reached an exit of its own keeps it, whenever either end fired.
+		r.exit = answer.Exit
+	case timedOut:
+		r.err = fmt.Errorf("timed out after %s", budget)
+	default:
+		r.err, r.cut = unfinished, cause != nil
 	}
 	return r
 }

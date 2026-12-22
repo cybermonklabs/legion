@@ -1,28 +1,32 @@
-import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
-import type { Agent, InboxRow, IssueDetails, UserAgentState } from "../api/types";
+import type { Agent, IssueDetails, UserAgentState } from "../api/types";
 import { AuthGate } from "../app";
 import { CONTROL } from "../components/control-names";
 import { controlBar } from "./chips-line";
 import { jump, onFakeClock } from "./fake-clock";
 import { nextFrame } from "./frames";
+import { statesOf } from "./registry-states";
 import { installResizeObserver } from "./scroll-box";
 import { answerAgentStates } from "./send-answers";
+import { test } from "./unmounting-test";
 import { userOnFakeClock } from "./user";
 // The issue page is a lazy route of the app, and the live view's page and the margin lazy parts
-// of the shell (`MountedLiveViews.tsx`, `MarginColumn.tsx`, which mounts the margin on every
-// route). A module's first compile is not what a wait is for, and a load a row starts and ends
-// before lands in a later row as React's report of a suspended resource outside `act`. These
-// modules are loaded here, with the test file, and no row starts or waits for that load.
+// of the shell (`MountedLiveViews.tsx`, `MarginColumn.tsx`, which mounts the margin on the first
+// route where it draws). A module's first compile is not what a wait is for, and a load a row
+// starts and ends before lands in a later row as React's report of a suspended resource outside
+// `act`. These modules are loaded here, with the test file, and no row starts or waits for that
+// load.
 import "../features/agent-view/AgentConversationPage";
 import "../features/issue-page/IssuePage";
 import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
+import { ISSUE_PAGE_DRAWN_ATTRIBUTE } from "../features/issue-page/issue-page-drawn";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { COMPACT_VIEWPORT_QUERY } from "../features/shell/useDialog";
@@ -73,6 +77,7 @@ const issue: IssueDetails = {
   progress: { tasks: null, children: null },
   parent: null,
   blocked_by: [],
+  needs: [],
   assignee: null,
   claim: null,
   components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
@@ -95,15 +100,15 @@ const issue: IssueDetails = {
 };
 
 const originalApi = {
-  getAsk: api.getAsk,
+  getAsksWaitingCount: api.getAsksWaitingCount,
   getCredentialPending: api.getCredentialPending,
-  getInbox: api.getInbox,
   getIssue: api.getIssue,
   getIssueReferences: api.getIssueReferences,
   getIssueSubscribers: api.getIssueSubscribers,
   getMyAgentState: api.getMyAgentState,
   getMyState: api.getMyState,
   listAgentMessages: api.listAgentMessages,
+  listAgentStates: api.listAgentStates,
   listAgents: api.listAgents,
   listArtifacts: api.listArtifacts,
   listComments: api.listComments,
@@ -130,9 +135,13 @@ function setViewport(width: number): void {
     }) as MediaQueryList) as typeof window.matchMedia;
 }
 
+/** The shell at `width`, at `at`, signed in as alice: `waiting` is what the count of the asks
+ *  waiting on her answers, `unreadThreads` the threads she has not read, and `listedAgents` the
+ *  sessions Dispatch lists. The Inbox is not answered: a read of it reaches the network, which
+ *  fails the row. */
 function renderShellAt(
   width: number,
-  inbox: InboxRow[] = [],
+  waiting = 0,
   unreadThreads = 0,
   listedAgents: Agent[] = [],
   at = "/issues/CORE-1/children",
@@ -168,6 +177,7 @@ function renderShellAt(
       labels: [],
       parent: issue.parent,
       blocked_by: issue.blocked_by,
+      needs: issue.needs,
       primary_artifact_id: issue.primary_artifact_id,
       assignee: issue.assignee,
       claim: null,
@@ -188,7 +198,7 @@ function renderShellAt(
     "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
   });
   api.getIssue = readIssue;
-  api.getInbox = async () => inbox;
+  api.getAsksWaitingCount = async () => ({ count: waiting });
   api.listProjects = async () => [
     {
       created_at: "2026-09-10T00:00:00Z",
@@ -202,19 +212,10 @@ function renderShellAt(
   api.listIssueAsks = async () => [];
   api.listComments = async () => [];
   api.listAgents = async () => listedAgents;
+  api.listAgentStates = statesOf(() => listedAgents);
   // The issue page under the shell reads these of its own; no test here asserts them.
   api.getIssueSubscribers = async () => [];
   api.listProjectArchitectureSources = async () => [];
-  // Each ask card refreshes its own thread; the row the Inbox listed carries the one Dispatch
-  // would answer with.
-  api.getAsk = async (id) => {
-    const row = inbox.find((ask) => ask.id === id);
-    if (row === undefined) {
-      throw new Error(`the Inbox lists no ask ${id}`);
-    }
-    const { thread, ...ask } = row;
-    return { ...thread, ask };
-  };
 
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -223,10 +224,19 @@ function renderShellAt(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter initialEntries={[at]}>
         <AuthGate />
+        <Steer />
       </MemoryRouter>
     </QueryClientProvider>
   );
   return queryClient;
+}
+
+/** The router's own navigation, for a row that moves the shell to another address as a link
+ *  followed does. */
+const steer: { navigate?: NavigateFunction } = {};
+function Steer(): null {
+  steer.navigate = useNavigate();
+  return null;
 }
 
 afterEach(() => {
@@ -264,97 +274,16 @@ test("desktop exposes the persistent sidebar navigation and review margin", asyn
   expect(screen.queryByRole("button", { name: "Open navigation" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Open review panel/ })).not.toBeInTheDocument();
 });
-test("compact top bar shows only asks waiting on the viewer", async () => {
-  renderShellAt(800, [
-    {
-      anchor: null,
-      answer: null,
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      author: { id: "session-1", kind: "session" },
-      block_id: null,
-      created_at: "2026-09-10T00:00:00Z",
-      edited_at: null,
-      id: "ask-waiting",
-      // The badge counts the questions waiting on the reader, which is what the server answers
-      // in `waiting_on_person`; the shell signs in as `alice`.
-      issue: { assignee: "alice", key: "CORE-1", title: "Responsive shell" },
-      issue_key: "CORE-1",
-      last_reply: null,
-      waiting_on_person: "alice",
-      kind: "question",
-      multiple: false,
-      opened_event_id: 1,
-      options: [],
-      thread: {
-        answers: [],
-        claimant: null,
-        edits: [],
-        followers: [],
-        replies: [],
-        route: null,
-        route_status: null,
-        route_holder: null,
-        route_status_reason: null,
-      },
-      priority: null,
-      priority_from: null,
-      resolved_priority: null,
-      snoozed_until: null,
-      question: "Choose a direction",
-      state: "open",
-      waiting_on: "human",
-      urgency: "med",
-    },
-    {
-      anchor: null,
-      answer: null,
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      author: { id: "session-2", kind: "session" },
-      block_id: null,
-      created_at: "2026-09-10T00:00:00Z",
-      edited_at: null,
-      id: "ask-answered",
-      issue_key: "CORE-1",
-      kind: "question",
-      last_reply: { author: { id: "alice", kind: "user" }, created_at: "2026-09-10T01:00:00Z" },
-      multiple: false,
-      opened_event_id: 2,
-      options: [],
-      thread: {
-        answers: [],
-        claimant: null,
-        edits: [],
-        followers: [],
-        replies: [],
-        route: null,
-        route_status: null,
-        route_holder: null,
-        route_status_reason: null,
-      },
-      priority: null,
-      priority_from: null,
-      resolved_priority: null,
-      snoozed_until: null,
-      question: "Clarify this",
-      state: "open",
-      waiting_on: "agent",
-      urgency: "med",
-    },
-  ]);
 
-  // One number now: the asks waiting on the reader and the threads they have not read.
+test("compact top bar draws the count read's number", async () => {
+  renderShellAt(800, 1);
+
   expect(await screen.findByText("Inbox 1")).not.toBeNull();
 });
 
 test("the compact header's one Inbox link counts the unread threads too and opens the Inbox", async () => {
   api.getMyAgentState = async () => ({ planner: { unread_replies: 1 } });
-  renderShellAt(800, [], 2);
+  renderShellAt(800, 0, 2);
 
   const inbox = await screen.findByRole("link", { name: "Inbox 2" });
   expect(inbox).toHaveAttribute("href", "/");
@@ -363,7 +292,7 @@ test("the compact header's one Inbox link counts the unread threads too and open
 });
 
 test("the compact header's Inbox link is plain while nothing waits and nothing is unread", async () => {
-  renderShellAt(800, [], 0);
+  renderShellAt(800, 0, 0);
 
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "Open navigation" })).not.toBeNull()
@@ -476,7 +405,7 @@ test("a phone finds the pinned agents in the sidebar sheet", async () => {
   api.getMyAgentState = async () => ({
     "planner-session": { pinned_at: "2026-09-14T00:00:01Z", unread_replies: 0 },
   });
-  renderShellAt(800, [], 0, [agent("planner-session", "Planner")]);
+  renderShellAt(800, 0, 0, [agent("planner-session", "Planner")]);
 
   await user.click(await screen.findByRole("button", { name: "Open navigation" }));
   const sheet = await screen.findByRole("dialog", { name: "Navigation" });
@@ -494,7 +423,7 @@ test("a phone gives open agents their own sheet and sleeps a linked second pane"
   api.listAgentMessages = async () => [];
   renderShellAt(
     390,
-    [],
+    0,
     0,
     [agent("planner-session", "Planner"), agent("reviewer-session", "Reviewer")],
     "/agents/planner-session/live?beside=reviewer-session"
@@ -530,7 +459,7 @@ test("a phone gives open agents their own sheet and sleeps a linked second pane"
 
 test("the desktop collapse control paints a rail and reserves its own gutter", async () => {
   const user = userEvent.setup();
-  renderShellAt(1440, [], 0, [], "/agents/workspace");
+  renderShellAt(1440, 0, 0, [], "/agents/workspace");
   const expanded = await screen.findByTestId("open-agents-column");
   expect(expanded).toHaveStyle({ width: "240px" });
   await user.click(within(expanded).getByRole("button", { name: "Collapse open agents" }));
@@ -561,7 +490,7 @@ test("Shift+S that shows the sidebar and narrows the Artifacts bar under a focus
   api.listArtifacts = async () => [];
   api.getIssueReferences = () => Promise.reject(new ApiError(503, { error: "unavailable" }));
   try {
-    const queryClient = renderShellAt(1280, [], 0, [], "/issues/CORE-1/artifacts");
+    const queryClient = renderShellAt(1280, 0, 0, [], "/issues/CORE-1/artifacts");
     const bar = await waitFor(() => controlBar("the Artifacts tab"));
     const upload = await within(bar).findByRole("button", { name: "Upload" });
     expect(screen.getByTestId("sidebar-rail")).toBeTruthy();
@@ -590,7 +519,7 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
   let reads = 0;
   const client = renderShellAt(
     1440,
-    [],
+    0,
     0,
     [],
     "/issues/CORE-1/collaborators?issue_page=new",
@@ -613,7 +542,9 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
   });
   try {
     await screen.findByText("Loading issue…");
-    expect(reads, "the issue read was not held").toBeGreaterThan(0);
+    // The query starts its read when its observer subscribes, which can come after the commit
+    // that draws the loading line, so the row waits for the read rather than reading the count.
+    await waitFor(() => expect(reads, "the issue read was not held").toBeGreaterThan(0));
     expect(screen.queryByTestId("issue-column")).toBeNull();
     const drawer = screen.getByTestId("desktop-margin-shell");
     expect(drawer).toHaveAttribute("hidden");
@@ -642,5 +573,36 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
     client.clear();
     collaborators.mockRestore();
     for (const read of outlineReads) read.mockRestore();
+  }
+});
+
+// The new issue page marks the document element (`issue-page-drawn.ts`) for the rules of
+// `styles.css` that reach past the page's own element. The row checks that the mark is on while the
+// page stands at its loading line, stays on through a move from one issue to another, and is taken
+// away by a move to a page that is not the issue's. The issue read is held throughout.
+test("the new issue page marks the document element while it is drawn, from one issue to another, and leaving it takes the mark away", async () => {
+  const held = Promise.withResolvers<IssueDetails>();
+  renderShellAt(1440, 0, 0, [], "/issues/CORE-1?issue_page=new", () => held.promise);
+  const root = document.documentElement;
+  try {
+    await screen.findByText("Loading issue…");
+    expect(document.querySelector("[data-issue-page]")).not.toBeNull();
+    expect(root.hasAttribute(ISSUE_PAGE_DRAWN_ATTRIBUTE)).toBe(true);
+
+    await act(async () => steer.navigate?.("/issues/CORE-2?issue_page=new"));
+    await screen.findByText("Loading issue…");
+    expect(document.querySelector("[data-issue-page]")).not.toBeNull();
+    expect(root.hasAttribute(ISSUE_PAGE_DRAWN_ATTRIBUTE)).toBe(true);
+
+    await act(async () => steer.navigate?.("/no-such-page"));
+    await screen.findByText("Page not found");
+    expect(document.querySelector("[data-issue-page]")).toBeNull();
+    expect(root.hasAttribute(ISSUE_PAGE_DRAWN_ATTRIBUTE)).toBe(false);
+  } finally {
+    // The page is taken down before the held reads are answered, so an answer draws no slot that
+    // reads more, and none of them is still out when the row ends.
+    cleanup();
+    await act(async () => held.resolve(issue));
+    root.removeAttribute(ISSUE_PAGE_DRAWN_ATTRIBUTE);
   }
 });

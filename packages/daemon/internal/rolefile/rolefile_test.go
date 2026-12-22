@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -25,8 +26,8 @@ import (
 // or to nothing), a fifo, a socket, a directory, a device and a file past the bound. A missing file
 // is open's own error, which fs.ErrNotExist matches. A read that followed /dev/zero would hold it
 // whole in memory, and one that opened the fifo plainly would wait for a writer for ever. Each
-// answer is waited for with no span of its own (testwait.Receive), so a read that waits fails by
-// name before the test binary's deadline, and a read that is merely slow passes.
+// answer is waited for with testwait.Receive, so a read that waits fails by name before the test
+// binary's deadline, and a read that is merely slow passes.
 func TestReadRefusesAnythingButARegularFileWithinItsBound(t *testing.T) {
 	const limit = 16
 	dir := t.TempDir()
@@ -111,8 +112,8 @@ func TestReadRefusesAnythingButARegularFileWithinItsBound(t *testing.T) {
 // fifo no reader holds answers ENXIO under O_NONBLOCK, as an open of a socket does, and the
 // refusal names what is at the path rather than call every ENXIO a socket. The launcher writes a
 // fresh transcript's saved marker with such an open, creating the file when it is missing; a
-// plain one would wait for a reader for as long as none comes, and fails here by name before the
-// test binary's deadline (testwait.Receive), the only bound on the wait.
+// plain one would wait for a reader for as long as none comes, and fails here by name when
+// testwait.Receive, the only bound on the wait, gives up.
 func TestOpenRegularRefusesAFifoItWouldWriteAsAFifo(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "fifo")
 	if err := syscall.Mkfifo(path, 0o644); err != nil {
@@ -147,8 +148,8 @@ func TestOpenRegularRefusesAFifoItWouldWriteAsAFifo(t *testing.T) {
 // RemoveTree answers a path whose parent is a fifo rather than waiting on it: os.RemoveAll opens
 // the parent of a path it cannot unlink outright with a plain open, which a fifo nobody writes
 // holds for ever, and the workspace's and the leak-check install's calls of RemoveTree remove
-// something under a directory a role can swap for a fifo. A removal that waits fails by name
-// before the test binary's deadline (testwait.Receive), the only bound on the wait.
+// something under a directory a role can swap for a fifo. A removal that waits fails by name when
+// testwait.Receive, the only bound on the wait, gives up.
 func TestRemoveTreeAnswersAParentThatIsAFifo(t *testing.T) {
 	parent := filepath.Join(t.TempDir(), "worktrees")
 	if err := syscall.Mkfifo(parent, 0o644); err != nil {
@@ -417,10 +418,12 @@ func TestRemoveTreeAnswersTheUnlinkForAFileItCanNeitherUnlinkNorRead(t *testing.
 // A chain of directories a role nests under a directory PID 1 removes is removed holding each
 // level's name, not its whole path: what the removal allocates grows with the chain's size. A walk
 // that joins each level's path allocates about the square of the depth, over 400 MB at this depth.
-// The bound is on the heap bytes the removal allocates (TotalAlloc) plus the stack its recursion
-// grows (StackInuse), the most memory it can hold at once for a chain; the test reads both from
-// runtime.MemStats before and after the call. RemoveTree runs on the test's own goroutine, so the
-// stack it grew is still in use at the second read: a stack shrinks only at a GC.
+// Every level reads its names into the walk's one buffer (walk): reading each through an os.File
+// allocated 46 MB at this depth under -race, whose sync.Pool drops one return of os's directory
+// buffer in four. The bound is on the heap bytes the removal allocates (TotalAlloc) plus the stack
+// its recursion grows (StackInuse), the most memory it can hold at once for a chain; the test reads
+// both from runtime.MemStats before and after the call. RemoveTree runs on the test's own
+// goroutine, so the stack it grew is still in use at the second read: a stack shrinks only at a GC.
 func TestRemoveTreeOfADeepTreeHoldsItsMemoryBound(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds and removes 20,000 directories: 12.5 s in an issue pod under gVisor")
@@ -469,6 +472,117 @@ func TestRemoveTreeOfADeepTreeHoldsItsMemoryBound(t *testing.T) {
 		t.Fatalf("removing a chain %d deep allocated %d heap bytes and grew the stack %d bytes, want at most %d together",
 			depth, allocated, grown, bound)
 	}
+}
+
+// A directory of more names than a batch, and than one read of its entries holds, is removed
+// across passes, each of which opens it afresh once it removed a batch: each batch is whole reads
+// into the walk's one buffer (walk.names). Every tenth entry is a directory, whose own walk reads
+// its names into that buffer between two batches of its parent's: every hundredth holds 60 files
+// whose first read fills the buffer, the others one file. A directory none of whose entries can go
+// is read once to its end, past each full batch: every entry is visited once, each directory among
+// them emptied, and the walk answers its first entry's refusal, as os.RemoveAll answers it, with
+// every entry left in place. A walk that kept the rest of a read for its directory's next batch,
+// moved to the buffer's start or in place at an offset as an os.File keeps it, would lose it to the
+// full read of a directory below, and pass those entries over. The opens are counted through the
+// seam the walk opens each directory, and each entry it may not unlink, by (directoryOpen).
+func TestRemoveTreeReadsAWideDirectoryInBatches(t *testing.T) {
+	const wide = 3000
+	// 116 bytes of each name make each entry 136 bytes of a read, so 60 fill one walk buffer and a
+	// batch of 1,024 names ends inside a read.
+	prefix := strings.Repeat("n", 111)
+	child := strings.Repeat("c", 111)
+	tree := func(t *testing.T) (dir string, names, subdirectories []string, opened map[string]int) {
+		t.Helper()
+		dir = filepath.Join(t.TempDir(), "tree")
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for i := range wide {
+			name := prefix + strconv.Itoa(10000+i)
+			names = append(names, name)
+			path := filepath.Join(dir, name)
+			if i%10 != 0 {
+				write(t, path, nil)
+				continue
+			}
+			if err := os.Mkdir(path, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			files := 1
+			if i%100 == 0 {
+				files = 60
+			}
+			for j := range files {
+				write(t, filepath.Join(path, child+strconv.Itoa(10000+j)), nil)
+			}
+			subdirectories = append(subdirectories, path)
+		}
+		opened = map[string]int{}
+		directoryOpen = func(dirfd int, name string, flag int, perm uint32) (int, error) {
+			opened[name]++
+			return Openat(dirfd, name, flag, perm)
+		}
+		t.Cleanup(func() { directoryOpen = Openat })
+		return dir, names, subdirectories, opened
+	}
+	t.Run("every entry can go", func(t *testing.T) {
+		dir, _, _, opened := tree(t)
+		if err := RemoveTree(dir); err != nil {
+			t.Fatalf("RemoveTree(%s) = %v", dir, err)
+		}
+		if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s is still there (%v)", dir, err)
+		}
+		if opened["tree"] < 2 {
+			t.Errorf("the walk opened %s %d times, want once for each batch of its %d entries, more than once", dir, opened["tree"], wide)
+		}
+	})
+	t.Run("no entry can go", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("as root a 0555 directory does not stop the unlinks")
+		}
+		dir, names, subdirectories, opened := tree(t)
+		if err := os.Chmod(dir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
+		err := RemoveTree(dir)
+		var refused *fs.PathError
+		if !errors.As(err, &refused) || refused.Op != "unlinkat" || filepath.Dir(refused.Path) != dir || !errors.Is(err, fs.ErrPermission) {
+			t.Fatalf("RemoveTree(%s) = %v, want the unlink of an entry of it refused for permission", dir, err)
+		}
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) != wide {
+			t.Errorf("%s holds %d entries (%v), want all %d left", dir, len(entries), err, wide)
+		}
+		if opened["tree"] != 1 {
+			t.Errorf("the walk opened %s %d times, want once, read on past each batch none of which went", dir, opened["tree"])
+		}
+		var unvisited, again []string
+		for _, name := range names {
+			switch opened[name] {
+			case 1:
+			case 0:
+				unvisited = append(unvisited, name)
+			default:
+				again = append(again, name)
+			}
+		}
+		if len(unvisited) != 0 || len(again) != 0 {
+			t.Errorf("the walk passed over %d of the %d entries and opened %d more than once, want each opened once; passed over %v, opened again %v",
+				len(unvisited), wide, len(again), firstOf(unvisited), firstOf(again))
+		}
+		for _, path := range subdirectories {
+			if entries, err := os.ReadDir(path); err != nil || len(entries) != 0 {
+				t.Errorf("%s holds %d entries (%v), want the walk below to have emptied it", path, len(entries), err)
+				break
+			}
+		}
+	})
+}
+
+// firstOf is at most the first three of names, the start of a long list a failure prints.
+func firstOf(names []string) []string {
+	return names[:min(len(names), 3)]
 }
 
 // RemoveTree reads path's last element before any cleaning: a path ending in "." or ".." answers
@@ -551,4 +665,65 @@ func link(t *testing.T, target, path string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// Both renames take a free name and answer EEXIST for a taken one, a symlink there included,
+// moving nothing and following no link: RenameUnlessThere is what RenameNoReplace runs on a file
+// system without the flag, as a gVisor volume its gofer serves is.
+func TestARenameTakesOnlyAFreeName(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		rename func(dirfd int, from, to string) error
+	}{
+		{"RenameNoReplace", RenameNoReplace},
+		{"RenameUnlessThere", RenameUnlessThere},
+	} {
+		t.Run(c.name, func(t *testing.T) { requireTakesOnlyAFreeName(t, c.rename) })
+	}
+}
+
+// requireTakesOnlyAFreeName fails t unless rename answers EEXIST onto a taken name and onto a
+// symlink, keeping the one and making nothing at the other's target, and takes a free name, both
+// by path and under a directory descriptor with bare names, as paneuser's rename aside calls it.
+func requireTakesOnlyAFreeName(t *testing.T, rename func(dirfd int, from, to string) error) {
+	t.Helper()
+	t.Run("by path", func(t *testing.T) {
+		dir := t.TempDir()
+		takesOnlyAFreeName(t, dir, unix.AT_FDCWD, func(name string) string { return filepath.Join(dir, name) }, rename)
+	})
+	t.Run("under a directory descriptor", func(t *testing.T) {
+		dir := t.TempDir()
+		dirfd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			t.Fatalf("open %s: %v", dir, err)
+		}
+		t.Cleanup(func() { _ = unix.Close(dirfd) })
+		takesOnlyAFreeName(t, dir, dirfd, func(name string) string { return name }, rename)
+	})
+}
+
+// takesOnlyAFreeName is requireTakesOnlyAFreeName in dir, whose names rename is given as named
+// says, under dirfd.
+func takesOnlyAFreeName(t *testing.T, dir string, dirfd int, named func(string) string, rename func(dirfd int, from, to string) error) {
+	t.Helper()
+	write(t, filepath.Join(dir, "from"), []byte("moved\n"))
+	taken := write(t, filepath.Join(dir, "taken"), []byte("kept\n"))
+	link(t, filepath.Join(dir, "elsewhere"), filepath.Join(dir, "linked"))
+	for _, to := range []string{"taken", "linked"} {
+		if err := rename(dirfd, named("from"), named(to)); !errors.Is(err, unix.EEXIST) {
+			t.Errorf("rename onto %s = %v, want EEXIST", to, err)
+		}
+	}
+	if body, err := os.ReadFile(taken); err != nil || string(body) != "kept\n" {
+		t.Errorf("the taken name holds %q, %v; want it kept", body, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "elsewhere")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the link's target was made: %v", err)
+	}
+	if err := rename(dirfd, named("from"), named("free")); err != nil {
+		t.Fatalf("rename onto a free name = %v, want it taken", err)
+	}
+	if body, err := os.ReadFile(filepath.Join(dir, "free")); err != nil || string(body) != "moved\n" {
+		t.Errorf("the free name holds %q, %v; want the moved file", body, err)
+	}
 }

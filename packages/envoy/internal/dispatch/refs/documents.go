@@ -8,14 +8,14 @@ import (
 )
 
 // ForgetDocument deletes what the reference tables hold for the document artifactID, inside the
-// transaction that is about to delete the document's own row (api.removeArtifact): the refs rows
-// written from it, the rows it owes the re-index queues, the backoff its own mentions were
-// deferred under (ClearExcerptBackoff's row), the version its mentions' excerpts were last checked
-// at (reference_excerpt_freshness), and the version they are owed whole at (reference_excerpt_owed,
-// OweExcerpts). None of them carries a foreign key to artifacts(id), so each would outlive the
-// document. Every one of them is keyed by the document's uuid (refs.from_id,
-// refs_grammar_owed.id, refs_forms_owed.id, refs_store_forms_owed.id, refs_result_forms_owed.id,
-// refs_decisions_forms_owed.id, refs_decisions_forms_seed_owed.id,
+// transaction that is about to delete the document's own row (api.removeArtifact): the
+// refs rows written from it, the rows it owes the re-index queues, the backoff its own mentions
+// were deferred under (ClearExcerptBackoff's row), the version its mentions' excerpts were last
+// checked at (reference_excerpt_freshness), and the version they are owed whole at
+// (reference_excerpt_owed, OweExcerpts). None of them carries a foreign key to artifacts(id), so
+// each would outlive the document. Every one of them is keyed by the document's uuid
+// (refs.from_id, refs_grammar_owed.id, refs_forms_owed.id, refs_store_forms_owed.id,
+// refs_result_forms_owed.id, refs_decisions_forms_owed.id, refs_decisions_forms_seed_owed.id,
 // reference_excerpt_backoff.artifact_id, reference_excerpt_freshness.artifact_id,
 // reference_excerpt_owed.artifact_id), and a document minted later at the same reference key is a
 // new uuid, so it inherits none of them: a row left here would sit unread rather than reach
@@ -27,8 +27,8 @@ import (
 // room lock, so a citation committed after that test still lands. What its row then points at is
 // the reference key and not the row: that key resolves to nothing, until a later document of the
 // same title on the same issue mints it again, and the citation then reads as a citation of that
-// document. The spec of dispatch://INFRA-1334 says the same of a citation written outside
-// Dispatch, and accepts it for a document that held nothing.
+// document, as a citation written outside Dispatch does; for a document that held nothing that is
+// accepted.
 //
 // The queue rows are keyed by kind and id, and a document is owed under two kinds of the whole
 // grammar's queue - `artifact`, its own block index, and `scope`, the sources around it - so the
@@ -39,11 +39,7 @@ import (
 // forms queue and the live Decisions queue, in the statement that deletes the backoff: the delete
 // from the forms queue relays the row it removes into all three while the document's row still
 // stands, and a delete beside it would run before the relay. The Decisions bootstrap queue's row
-// goes in that statement too, since nothing relays into it. The excerpt freshness, the owed row
-// and the relayed queues ride on statements the removal already
-// sends rather than in statements of their own because the removal holds its transaction id for
-// every statement it runs, and its window is held to a count of them (api's TestXidWindowRouteTable
-// and route_xid_window_documents_test.go).
+// goes in that statement too, since nothing relays into it.
 func ForgetDocument(ctx context.Context, q Execer, artifactID string) error {
 	if _, err := q.Exec(ctx, `delete from refs where from_kind = 'artifact' and from_id = $1`, artifactID); err != nil {
 		return fmt.Errorf("delete the references of the removed document %s: %w", artifactID, err)

@@ -40,15 +40,16 @@ const (
 // own lock-step driver reaches it, over the rig the drives before them wrote (importedDrives). They
 // run in this order: alice's answer of the ask a session opened; the close of an issue of its own
 // holding an open ask, and its reopen; alice's Keep of a decision a session uploaded; an upload of a
-// decision in a document of more blocks than a write indexes in its own request, which writes the
-// decision through the typed-node pass on its own; the settlement of a copy of the notes' ask block
-// on a document of its own; the settlement of an ask block whose question a person's edit emptied;
-// the settlement that carries a person's approval onto an approval request a session opened; a
-// person's edit that takes the block of an answered ask out of its document; an upload that changes
-// nothing, whose version no index pass plans; the settlement of a person's upload that writes the
-// answered ask's block back, which retracts that person's removal; the decisions step's conversion
-// of an issue whose decisions document holds one section a session wrote and a person kept; and
-// the step's catch-up of an unfollow a build before this one recorded.
+// decision in a document of
+// more blocks than a write indexes in its own request, which writes the decision through the
+// typed-node pass on its own; the settlement of a copy of the notes' ask block on a document of its
+// own; the settlement of an ask block whose question a person's edit emptied; the settlement that
+// carries a person's approval onto an approval request a session opened; a person's edit that
+// takes the block of an answered ask out of its document; an upload that changes nothing, whose
+// version no index pass plans; the settlement of a person's upload that writes the answered ask's
+// block back, which retracts that person's removal; the step's catch-up of an unfollow a build
+// before this one recorded; and the decisions step's conversion of an issue whose decisions
+// document holds one section a session wrote and a person kept.
 func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 	t.Helper()
 	ctx := context.Background()
@@ -98,8 +99,8 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 		Counts: resolutionCounted,
 	}, {
 		// The reopen of that issue, which restores the ask its close withdrew.
-		Name: "api/issue_ask_lifecycle.go#recordRestoredAsksTx", Database: r.database,
-		Sites: []string{"api/issue_ask_lifecycle.go#recordRestoredAsksTx", "asks/settle.go#Queue"},
+		Name: "api/issue_ask_lifecycle.go#queueRestoredAskEvents", Database: r.database,
+		Sites: []string{"api/issue_ask_lifecycle.go#queueRestoredAskEvents", "asks/settle.go#Queue"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPatch, "/api/v1/issues/"+closing, map[string]any{"status": "todo"}, "alice", http.StatusOK)
 		},
@@ -527,10 +528,10 @@ func (r *writersRig) earlierDecisionsDocument(t *testing.T, issue, project, mark
 	if _, err := tx.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown, authors)
 		values ($1, 1, $2, jsonb_build_array(jsonb_build_object('kind', $3::text, 'id', $4::text)))
-	`, document, written, writer.Kind, writer.ID); err != nil {
+	`, document, written.Markdown, writer.Kind, writer.ID); err != nil {
 		t.Fatalf("write the decisions document's version 1: %v", err)
 	}
-	_, indexed, err := r.documents.IndexDocumentReferences(joined, document, 1, written)
+	_, indexed, err := r.documents.IndexDocumentReferences(joined, document, 1, written.Markdown)
 	if err != nil {
 		t.Fatalf("index the decisions document's version 1: %v", err)
 	}
@@ -559,8 +560,12 @@ func (r *writersRig) emptyAskQuestion(t *testing.T, document, block string) {
 	t.Helper()
 	server := httptest.NewServer(r.documents)
 	t.Cleanup(server.Close)
-	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + document + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
+	version := strconv.Itoa(pmdoc.SchemaVersion())
+	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + document + "?schema_version=" + version
 	peer := docstest.Dial(t, url, http.Header{"X-Dispatch-User": []string{"alice"}}, document, crdt.New())
+	if _, err := peer.AwaitAuthentication(t, version); err != nil {
+		t.Fatalf("authenticate alice's browser: %v", err)
+	}
 	// roomHolds reports whether the state one answer of the room carries, its frames applied in
 	// order as a browser applies them (docspeer.AnswerDoc), holds everything the browser's document
 	// does: applying the browser's document over it changes nothing.

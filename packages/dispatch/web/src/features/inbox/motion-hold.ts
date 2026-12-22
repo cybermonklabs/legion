@@ -9,13 +9,17 @@ import { refPreviewCardContains, refPreviewOpenedIn } from "../refs/ref-preview-
  * made with the pointer at rest while the list shows none of its data yet.
  */
 export function useMotionHold<T>(data: T, root: RefObject<HTMLElement | null>, settleMs = 400): T {
-  const [adopted, setAdopted] = useState(data);
-  const [moving, setMoving] = useState(false);
+  // What a hold keeps: the data the list drew when the hold began, or null while nothing holds.
+  // The list draws `data` itself whenever nothing holds, so a refetch with the pointer at rest
+  // draws the list once, with no state of the hold's own to catch up with it in a second render.
+  const [held, setHeld] = useState<{ readonly data: T } | null>(null);
+  const shown = held === null ? data : held.data;
+  /** What the list drew at its last commit: what a hold that begins now keeps. */
+  const drawn = useRef(shown);
   const movingNow = useRef(false);
   const pressed = useRef(false);
   const timer = useRef<number | undefined>(undefined);
   const attached = useRef<HTMLElement | null>(null);
-  const shownNothing = useRef(data === undefined);
 
   const stopMoving = useCallback(() => {
     window.clearTimeout(timer.current);
@@ -23,19 +27,19 @@ export function useMotionHold<T>(data: T, root: RefObject<HTMLElement | null>, s
     if (pressed.current) return;
     if (!movingNow.current) return;
     movingNow.current = false;
-    setMoving(false);
+    setHeld(null);
   }, []);
   const move = useCallback(() => {
     window.clearTimeout(timer.current);
     if (pressed.current) return;
     if (!movingNow.current) {
       movingNow.current = true;
-      setMoving(true);
+      setHeld({ data: drawn.current });
     }
     timer.current = window.setTimeout(stopMoving, settleMs);
   }, [settleMs, stopMoving]);
   const press = useCallback(() => {
-    if (!movingNow.current && !shownNothing.current) return;
+    if (!movingNow.current && drawn.current !== undefined) return;
     pressed.current = true;
     window.clearTimeout(timer.current);
     if (movingNow.current) return;
@@ -44,7 +48,7 @@ export function useMotionHold<T>(data: T, root: RefObject<HTMLElement | null>, s
     // Inbox then takes its first row by itself and opens the reading column - and the release
     // lands on what took the pressed row's place, so the click selects nothing.
     movingNow.current = true;
-    setMoving(true);
+    setHeld({ data: drawn.current });
   }, []);
   const release = useCallback(() => {
     if (!pressed.current) return;
@@ -121,12 +125,7 @@ export function useMotionHold<T>(data: T, root: RefObject<HTMLElement | null>, s
   }, [leave, move, press, release]);
 
   useLayoutEffect(() => {
-    if (!moving && !Object.is(adopted, data)) setAdopted(data);
-  }, [adopted, data, moving]);
-
-  const shown = moving ? adopted : data;
-  useLayoutEffect(() => {
-    shownNothing.current = shown === undefined;
+    drawn.current = shown;
   }, [shown]);
   return shown;
 }

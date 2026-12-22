@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // statementCounter counts every statement a pool's connections send, and the rows every query
@@ -54,8 +55,8 @@ func slottedWorkerKey(i int) string { return fmt.Sprintf("LEGION-%d", 3000+i) }
 
 // seedSlottedWorker records key as a running root of its own tree in implementing, as
 // seedSlottedInPhase records one, whose plan holds one task, a, `implementer reviewer`, running at
-// its implementer's step: a candidate whose phase worker the slot repair names from its phases rows
-// and its plan (readSlotHolders, admit's phaseWorkersOf). Its implementer's row names no entry and
+// its implementer's step: a candidate whose phase worker the slot repair names from the open runs
+// of its steps (readSlotHolders, admit's phaseWorkersOf). Its implementer stands on no entry and
 // it holds no claim, so the repair owes it nothing and sends it nothing.
 func seedSlottedWorker(t *testing.T, pool *pgxpool.Pool, key, rank string) {
 	t.Helper()
@@ -97,9 +98,9 @@ func seedSlottedWorker(t *testing.T, pool *pgxpool.Pool, key, rank string) {
 // that stays stalled beside it.
 //
 // It holds too where beside each root a slotted issue works the step of a plan
-// (seedSlottedWorker): the pass names each one's phase worker from one read of all their phases
-// rows and one of all their plans (readSlotHolders, over record.Store.PhasesOf and PlansOf), so a
-// slotted issue at work costs no statement of its own.
+// (seedSlottedWorker): the pass names each one's phase worker from one read of all their open
+// runs (readSlotHolders, over record.Store.OpenRuns), so a slotted issue at work costs no statement
+// of its own.
 func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 	t.Parallel()
 	facts := []struct {
@@ -146,7 +147,7 @@ func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 		for i, tc := range facts {
 			counter.sent.Store(0)
 			reads.live = 0
-			if _, err := intake.ApplyFact(context.Background(), counted, "dispatch", tc.name, tc.fact, handlers...); err != nil {
+			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(counted), "dispatch", tc.name, tc.fact, handlers...); err != nil {
 				t.Fatalf("apply %s with %d slots held: %v", tc.name, held, err)
 			}
 			// The fact owes its pass (Apply's pass rule), so the count is the fact's and the owed

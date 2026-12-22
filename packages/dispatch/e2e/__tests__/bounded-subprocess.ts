@@ -80,6 +80,20 @@
  *   s, and under the `short` bound rows of these runs were killed at 60 s in four whole-file runs.
  *   Three times 175.0 s, rounded up to the minute, is 540 s. A run that stops before any probe, at
  *   an input it refuses, stays under `short`.
+ * - `tailnetLeg`, against 169.3 s: the slowest of 432 runs of
+ *   `e2e/acceptance/outside-agent-tailnet.sh` against the stand-ins of
+ *   `outside-agent-tailnet-stand-ins.ts`, in three measurements of 36 runs each of the owner-rows
+ *   row of `outside-agent-acceptance.test.ts`, twelve rows at once, each in a pid namespace of
+ *   its own and pinned to two CPUs of a dev box of 288 beside 64 busy loops pinned to those two,
+ *   on 2026-12-16. Their median was 71.8 s and their 90th 113.1 s; the three measurements' largest
+ *   readings were 110.0 s, 115.7 s and 169.3 s, the last taken while a second such measurement
+ *   ran on the two CPUs beside it. Unloaded, the whole file's 74 leg runs read 26.3 s at most. A
+ *   leg is no `short` child, which starts nothing: an unloaded run starts about 380 processes one
+ *   after another (147 execs and 233 `$(...)` subshells, counted with
+ *   `strace -f -e trace=process`), and a run under load starts more, since each pass of a wait
+ *   loop of `outside-agent-lib.sh` starts about four (`jobs -rp`, `now`'s `date`, `sleep`), and
+ *   its cost is that count times what starting a process costs under load. Three times 169.3 s,
+ *   rounded up to the minute, is 540 s.
  * - `stuckOnPurpose`, against 309.8 ms: the slowest of 200 shells that wrote 252 lines to stdout,
  *   one to stderr, then slept, started eight at once under six busy loops on a two-CPU pod on
  *   2026-11-24. The diagnostic control below lets its bound pass after five seconds, which is
@@ -87,21 +101,26 @@
  *
  * Where a stuck child fails. A stuck child fails at its own bound, counted from its start, on a
  * laptop as in CI: a `short` child after 60 s, a listing after 6 minutes, the generation after
- * 6.5 minutes, and a run of the edge check after 9 minutes.
+ * 6.5 minutes, and a run of the edge check or a leg of the outside agent's acceptance after
+ * 9 minutes.
  * A row's limit is what `rowLimit` reads from the bounds of what the row waits for, plus 30 s for
  * its own work, so the child's bound fires before the row's limit and the failure names the child.
- * The lane runs in the `dispatch-ui-harness` job of `.github/workflows/ci-job-dispatch-ui.yaml`,
- * whose limit is 15 minutes. That job ran green in 224, 256, 230 and 251 s (jobs 140633429753,
- * 140641118486, 140655511529 and 140663760909) on 2026-11-27, and the lane started 84 to 102 s
- * in. A stuck listing therefore fails about 8 minutes into the job, and a stuck run of the edge
- * check about 11: longer than any green run of the job, and inside its limit, so the job reports
- * the failure rather than losing it to a kill from outside. The edge check's host-name row, which
+ * In CI the lane is //packages/dispatch:bun_test_harness. The three network-drop rows run in
+ * :bun_test_harness_blackhole with a 300 s Bazel timeout, which can fire before a row's own guard.
+ * In :bun_test_harness_cached, the edge check's host-name row, which
  * runs the check twice, states 1 110 000 ms; a hung run of it fails at its own 540 s bound, and
  * the row's limit fires only when the row itself stalls outside its children. Each row that runs
  * the edge check once states 570 000 ms, and the two rows that start seven `short` children one
  * after another state 450 000 ms (the first rows of `harness-signin.test.ts` and of the
  * `DISPATCH_E2E_PROCESSES` block of `round-robin-proxy.test.ts`, each read from its lists through
  * a spread): a hung child of either fails at its own 60 s bound.
+ * The `bun_test_harness_cached` target that runs this directory has `deadline = 1620`, which
+ * `bazel/sh/deadline.sh` stops it at, naming it, by the same rule as a bound: its whole lane read
+ * 529.1 s and 342.7 s in the two test legs of 2026-12-16 that ran it (jobs 153313494678 and
+ * 153271400618, each with one leg killed at 60 s), and three times 529.1 s, rounded up to the
+ * minute, is 1 620 s. That also holds the lane with one leg hung to its 540 s bound, about
+ * 1 070 s, which `long`'s 900 s does not. `.github/scripts/ci-targets/targets.py` raises the
+ * test leg's job limit to cover that deadline.
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -121,6 +140,9 @@ export const bounds = Object.freeze({
   generation: 390_000,
   /** One run of `e2e/acceptance/outside-edge-refusals.sh` that probes a stand-in edge. */
   edgeRun: 540_000,
+  /** One run of `e2e/acceptance/outside-agent-tailnet.sh` against the stand-ins of
+   *  `outside-agent-tailnet-stand-ins.ts`, which starts a few hundred processes of its own. */
+  tailnetLeg: 540_000,
   /** The deliberate stuck child that proves a timeout reports its output and live processes. */
   stuckOnPurpose: 5_000,
 });
@@ -396,13 +418,26 @@ async function listedAtYielding(entry: string): Promise<Listed | undefined> {
  *  seconds (`processTableYielding`). Only the exit and signal listeners read it so (`stopAll`),
  *  since nothing may wait there; `runBounded` reads `processTableYielding`.
  *
+ *  Each name the read of `/proc` gives is read once, here and in `processTableYielding`. gVisor's
+ *  `/proc` gives one pid name several times when a read of it takes several `getdents64` calls
+ *  and the pids have gaps (google/gvisor#15504, closed upstream on 2026-10-13), so a reader
+ *  repeats names once the listing outgrows its buffer. Measured in gVisor pods of 7 CPUs
+ *  (`4.19.0-gvisor`) on 2026-12-18, one read each: Bun 1.4.4's `readdirSync` repeated names
+ *  between 307 and 407 processes, Node 22's `readdirSync` and coreutils' `ls -f` between about
+ *  1 200 and 1 400. With Bun the worst of five reads listed 2 235 pid names for 407 processes,
+ *  2 767 for 507, 3 506 for 707 and 4 558 for 1 007, and each of 50 reads in a row with 1 007
+ *  processes repeated names. A table read from such a listing holds a process several times: a
+ *  stuck child's failure counted one process five times ("it had 5 processes still running",
+ *  every line the same pid), and each process's files were read as many times over, on the path
+ *  of every bounded child's end (`runBounded`).
+ *
  *  Without `/proc`, one `ps` lists them, run by `Bun.spawnSync` with no bound: a `ps` that never
  *  ends is never stopped, and the kill that read it waits with it. That is a stated edge, not a
  *  bounded child; Linux lists its processes under `/proc` and never runs it. */
 function processTable(): Listed[] | undefined {
   if (procfs) {
     const table: Listed[] = [];
-    for (const entry of readdirSync("/proc")) {
+    for (const entry of new Set(readdirSync("/proc"))) {
       const listed = listedAt(entry);
       if (listed !== undefined) table.push(listed);
     }
@@ -457,7 +492,7 @@ const entriesAtOnce = 16;
  *  3.7 s at a stretch. A read that waits off the loop delays the kill alone. */
 async function processTableYielding(): Promise<Listed[] | undefined> {
   if (!procfs) return processTable();
-  const entries = await readdir("/proc");
+  const entries = [...new Set(await readdir("/proc"))];
   const listed: (Listed | undefined)[] = [];
   let next = 0;
   await Promise.all(
@@ -725,8 +760,7 @@ for (const name of ["SIGINT", "SIGTERM"] as const) {
   });
 }
 
-/** The directory a file's name in a cost line is read against, so a line names
- *  `e2e/__tests__/pull-request-lane.test.ts` and not an absolute path. */
+/** The directory a file's name in a cost line is read against. */
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 
 interface Child {
@@ -1012,8 +1046,9 @@ async function drain(
  *  This never throws for an exit status. Ten files of this directory run children that are
  *  meant to exit non-zero and read the code - `compare-recordings-refusal.test.ts`,
  *  `delivery-live-probe.test.ts`, `harness-signin.test.ts`, `harness-stacks.test.ts`,
- *  `outside-agent-acceptance.test.ts`, `outside-edge-refusals.test.ts`
- *  (through `outside-edge-refusals-fixtures.ts`), `real-broker-selection.test.ts`,
+ *  `outside-agent-acceptance.test.ts` (through `outside-agent-tailnet-stand-ins.ts`),
+ *  `outside-edge-refusals.test.ts` (through `outside-edge-refusals-fixtures.ts`),
+ *  `real-broker-selection.test.ts`,
  *  `replace-blocks-guard.test.ts`, `round-robin-proxy.test.ts` and
  *  `visual-run.test.ts` - so a helper that always threw
  *  would fail every row of theirs that reads a refusal. A caller that does refuse a non-zero exit

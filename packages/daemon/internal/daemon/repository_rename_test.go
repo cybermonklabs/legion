@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/subjectforms"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -61,9 +62,9 @@ func TestARenameConfiguredBeforeTheTransferIsHeardWhileTheServedSetIsUnchanged(t
 			if got := repositoryNames(heard); !slices.Equal(got, tc.heard) {
 				t.Fatalf("heard %v, want %v", got, tc.heard)
 			}
-			want := make([]string, 0, len(tc.heard))
+			var want []string
 			for _, repo := range tc.heard {
-				want = append(want, "notifications.github."+strings.ReplaceAll(repo, "/", ".")+".>")
+				want = append(want, subjectforms.GithubFiltersWithoutCI("notifications.github."+strings.ReplaceAll(repo, "/", "."))...)
 			}
 			slices.Sort(want)
 			got := githubFilterSubjects(t, stream)
@@ -114,7 +115,7 @@ func TestHeardRepositoriesKeepGitHubsSpellingOverThePairs(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			for index, repo := range tc.recorded {
 				if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, default_branch, github_repo)
-					values ($1, $1, 'LEGION', 'root', 'implementing', 1, 'in_progress', 'A', 1, $2, 'main', $2)`, fmt.Sprintf("LEGION-%d", index+1), repo); err != nil {
+					values ($1, $1, 'LEGION', 'root', 'admitted', 1, 'in_progress', 'A', 1, $2, 'main', $2)`, fmt.Sprintf("LEGION-%d", index+1), repo); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -298,7 +299,7 @@ func TestARecordOnAPairsOldNameGetsTheNewOwner(t *testing.T) {
 	if kept, ok := w.defaultBranches.Kept(old); !ok || kept.Name.String() != moved || kept.DefaultBranch != "main" {
 		t.Fatalf("the default branch read for %s = %+v, %v; want GitHub's %s@main, read on the new owner's token", old, kept, ok, moved)
 	}
-	if _, err := w.identity(ctx, claim.RoleImplementer, ghrepo.MustParse(old)); err != nil {
+	if _, err := w.identityAs(ctx, appauth.Implement, claim.RoleImplementer, ghrepo.MustParse(old)); err != nil {
 		t.Fatalf("the implementer's identity for a record on %s: %v, want it minted for the new owner", old, err)
 	}
 	if got := tokens.owners(); !slices.Equal(got, []string{"cybermonklabs"}) {
@@ -359,7 +360,7 @@ func TestAnUnansweredReadOfAPairsNewNameStillServesIt(t *testing.T) {
 	if got := w.repositories.serving(ghrepo.MustParse(old)); got.String() != moved {
 		t.Fatalf("a record on %s is served as %s while %s's read is unanswered, want %s", old, got, moved, moved)
 	}
-	if _, err := w.identity(ctx, claim.RoleImplementer, ghrepo.MustParse(old)); err != nil {
+	if _, err := w.identityAs(ctx, appauth.Implement, claim.RoleImplementer, ghrepo.MustParse(old)); err != nil {
 		t.Fatalf("the implementer's identity for a record on %s: %v, want it minted for the new owner", old, err)
 	}
 	if got := tokens.owners(); !slices.Equal(got, []string{"cybermonklabs"}) {

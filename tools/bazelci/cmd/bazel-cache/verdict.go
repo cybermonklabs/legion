@@ -7,8 +7,10 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
@@ -39,12 +41,45 @@ type nativeConfigurationVerdict struct {
 type nativeTargetVerdict struct {
 	Label string `json:"label"`
 	nativeJudgment
+	// Status is for merge-bot-check failed-targets, which reads no BEP of its own.
+	Status string `json:"status,omitempty"`
+	// Failure is the target's own failed build, also for failed-targets; nil where its build did
+	// not fail.
+	Failure        *nativeFailure               `json:"failure,omitempty"`
 	Configurations []nativeConfigurationVerdict `json:"configurations"`
+}
+
+// failureLogLimit bounds a failure's log line, in bytes.
+const failureLogLimit = 500
+
+// nativeFailure is a failed build of a target: its class, the category and code of the failure
+// detail of its TargetCompleted ("spawn.NON_ZERO_EXIT", or the category alone where the detail
+// names no code), and its log line, the first line that holds text of the stderr of the failing
+// action its event names as root cause, cut to failureLogLimit bytes, empty where there is none to
+// read, and its exit, the failure detail's spawn exit code (128 plus a signal's number where a
+// signal ended the spawn), absent where the detail gives none. Bazel gives all three; the class is
+// no interpretation of the text.
+type nativeFailure struct {
+	Class string `json:"class"`
+	Log   string `json:"log"`
+	Exit  int32  `json:"exit,omitempty"`
+}
+
+type testWorkReport struct {
+	Seconds  *float64 `json:"seconds"`
+	Complete bool     `json:"complete"`
 }
 
 type nativeReport struct {
 	nativeJudgment
-	Targets []nativeTargetVerdict `json:"targets"`
+	Targets  []nativeTargetVerdict `json:"targets"`
+	TestWork testWorkReport        `json:"test_work"`
+	// DeletedPackages is null where the BEP holds no canonical command line.
+	DeletedPackages []string `json:"deleted_packages"`
+	// InfrastructureExit is BuildFinished's exit where it is none of 0, 1 and 3: Bazel did not run
+	// every target it asked for to a result, so merge-bot-check failed-targets marks the leg's
+	// file infrastructure and the merge bot names no member from it. Zero for any other run.
+	InfrastructureExit int32 `json:"infrastructure_exit,omitempty"`
 }
 
 func newNativeJudgment() nativeJudgment {
@@ -77,14 +112,14 @@ func (v *nativeJudgment) includeReasons(other nativeJudgment) {
 }
 
 func newVerdict(stdout io.Writer) *cobra.Command {
-	var requested, marker, command string
+	var requested, marker, command, actionLogs string
 	var follow bool
 	cmd := &cobra.Command{
 		Use:   "verdict --requested LABELS [--command test|build] BEP",
 		Short: "Read native check verdicts for an explicit set of expanded target labels",
 		Long: "Read BEP without reports, an execution log or credentials. LABELS holds already-expanded labels exactly as the native events name them, one per line; blank lines and lines starting with # are ignored.\n" +
-			"Print one JSON object with the overall outcome, evidence completeness and each requested target/configuration's outcome and reasons. --command defaults to test, which requires test results for test targets. --command build accepts a successful compile-only build of a test target. A nonempty BuildStarted command must match --command. Any confirmed failed attempt remains FAIL after retries or missing evidence.\n" +
-			"All reported outcomes (PASS, FAIL and INCOMPLETE) exit 0. Exit 1 is a command/output error and exit 2 is a usage error. With --follow --failure-marker FILE (Linux), stdin EOF signals producer completion; cancellation stops observation without JSON. Each first confirmed failed target/configuration is appended to the fresh marker before output. Exit 3 means a confirmed native failure could not be recorded; stderr identifies it. This reader does not establish selection completeness or declared-input semantics outside BEP.",
+			"Print one JSON object with the overall outcome, evidence completeness and each requested target/configuration's outcome and reasons. --command defaults to test, which requires test results for test targets. --command build accepts a successful compile-only build of a test target. A nonempty BuildStarted command must match --command. Any confirmed failed attempt remains FAIL after retries or missing evidence. A BuildFinished exit other than 0, 1 and 3 makes the verdict incomplete, also beside a failed target: Bazel ends with those three only where every target it asked for ran to a result.\n" +
+			"All reported outcomes (PASS, FAIL and INCOMPLETE) exit 0. Exit 1 is a command/output error and exit 2 is a usage error. With --follow --failure-marker FILE (Linux), stdin EOF signals producer completion; cancellation stops observation without JSON. Each first confirmed failed target/configuration is appended to the fresh marker before output. Exit 3 means a confirmed native failure could not be recorded; stderr identifies it. The test_work object reports uncached executed attempt seconds and their completeness, independently of the verdict. Each target's status names its native status (a summary's non-PASSED overall status, else FAILED_TO_BUILD, else PASSED), its failure names its own failed build's class (the failure detail's category and code), log line (the first line that holds text of the stderr of the failed action its TargetCompleted names as root cause) and exit (the failure detail's spawn exit code, 128 plus the signal's number where a signal ended the spawn), and deleted_packages lists every --deleted_packages of the canonical command line, null without one; merge-bot-check failed-targets reads them. --action-logs DIR reads each stderr from DIR by its base name, where leg-evidence.sh keeps them, since the next Bazel command of the output base empties bazel-out/_tmp/actions; without it, and with --follow, each is read where the BEP names it. This reader does not establish selection completeness or declared-input semantics outside BEP.",
 		Args: usageArgs(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if requested == "" {
@@ -111,14 +146,46 @@ func newVerdict(stdout io.Writer) *cobra.Command {
 				stream, err = bep.ReadPrefix(f)
 				f.Close()
 			}
-			return json.NewEncoder(stdout).Encode(nativeVerdicts(stream, err, labels, command))
+			return json.NewEncoder(stdout).Encode(nativeVerdictsLogged(stream, err, labels, command, failureLogReader(actionLogs)))
 		},
 	}
 	cmd.Flags().StringVar(&requested, "requested", "", "a file of requested, already-expanded native target labels")
 	cmd.Flags().StringVar(&command, "command", nativeTestCommand, "the expected Bazel command: test requires test execution, build permits compile-only test targets")
 	cmd.Flags().BoolVar(&follow, "follow", false, "follow a regular BEP file until stdin EOF (Linux only)")
 	cmd.Flags().StringVar(&marker, "failure-marker", "", "a fresh append-only native failure marker; requires --follow")
+	cmd.Flags().StringVar(&actionLogs, "action-logs", "", "a directory holding each failed action's stderr by its base name, read for each failed build's log line in place of the path the BEP names")
 	return cmd
+}
+
+// testWork sums validated attempts, retaining a prefix if the BEP is incomplete.
+func testWork(s *bep.Stream, readErr error) testWorkReport {
+	if s == nil || s.Events == 0 {
+		return testWorkReport{}
+	}
+	partial := readErr != nil || s.Started == nil || s.Finished == nil || !s.Finished.HasExitCode || !s.LastMessage
+	results := make(map[bep.ResultID]bool, len(s.TestResults))
+	var seconds float64
+	for _, result := range s.TestResults {
+		results[result.ID] = true
+		if !result.HasPayload || result.Aborted != nil || result.Status == "NO_STATUS" {
+			partial = true
+			continue
+		}
+		if result.CachedLocally || result.ExecutionInfo.CachedRemotely {
+			continue
+		}
+		if !result.HasDuration {
+			partial = true
+			continue
+		}
+		seconds += result.Duration.Seconds()
+	}
+	for _, id := range s.AnnouncedTests {
+		if !results[id] {
+			partial = true
+		}
+	}
+	return testWorkReport{Seconds: &seconds, Complete: !partial}
 }
 
 // readNativeRequested reads the label-list format shared by verdict and ran --compare.
@@ -155,11 +222,24 @@ type nativeConfigurationEvidence struct {
 	tests     map[bep.ResultID]bool
 }
 
+// isTestConfigured says a TargetConfigured event names a test rule: test_size is Bazel's
+// marker, and rule kinds keep a test with a missing test_size from reading as build-only.
+func isTestConfigured(c *bep.Configured) bool {
+	return c.TestSize != "" || strings.HasSuffix(c.TargetKind, "_test rule")
+}
+
 // nativeVerdicts consumes the existing BEP structures, not analyze's artifact-pair/cache
 // policy. Like analyze, it never retries a failed attempt to green. Unlike that strict cache
-// reader, it can retain a proven failure in a validated prefix and mark the rest incomplete.
+// reader, it can retain a proven failure in a validated prefix and mark the rest incomplete. It
+// reads no failed build's log line.
 func nativeVerdicts(s *bep.Stream, readErr error, requested []string, command string) nativeReport {
-	r := nativeReport{nativeJudgment: newNativeJudgment(), Targets: []nativeTargetVerdict{}}
+	return nativeVerdictsLogged(s, readErr, requested, command, nil)
+}
+
+// nativeVerdictsLogged is nativeVerdicts that reads each failed build's log line with readLog
+// (failureLogReader).
+func nativeVerdictsLogged(s *bep.Stream, readErr error, requested []string, command string, readLog func(bep.File) string) nativeReport {
+	r := nativeReport{nativeJudgment: newNativeJudgment(), Targets: []nativeTargetVerdict{}, TestWork: testWork(s, readErr)}
 	if readErr != nil {
 		r.incomplete(fmt.Sprintf("BEP read: %v", readErr))
 	}
@@ -201,9 +281,7 @@ func nativeVerdicts(s *bep.Stream, readErr error, requested []string, command st
 		c := &s.Configured[i]
 		if t := targets[c.Label]; t != nil && c.Aspect == "" {
 			t.kindKnown = t.kindKnown || c.TargetKind != ""
-			// test_size is Bazel's test marker. Rule kinds also keep a test with a missing
-			// test_size from being mistaken for a build-only target.
-			t.test = t.test || c.TestSize != "" || strings.HasSuffix(c.TargetKind, "_test rule")
+			t.test = t.test || isTestConfigured(c)
 		}
 	}
 	for _, id := range s.AnnouncedTargets {
@@ -248,15 +326,141 @@ func nativeVerdicts(s *bep.Stream, readErr error, requested []string, command st
 			t.include(v.nativeJudgment)
 			t.Configurations = append(t.Configurations, v)
 		}
+		t.Status = nativeStatus(e)
+		t.Failure = nativeFailedBuild(e, readLog)
 		r.include(t.nativeJudgment)
 		r.Targets = append(r.Targets, t)
 	}
-	if s.Finished != nil && s.Finished.HasExitCode && s.Finished.ExitCode != 0 && r.Outcome != nativeFail {
-		// An unsuccessful invocation with no confirmed check failure can be a
-		// preparation/selection failure. Its exit alone establishes no check verdict.
-		r.incomplete(fmt.Sprintf("BuildFinished exit %d (%s) does not establish a check verdict", s.Finished.ExitCode, s.Finished.ExitName))
+	if s.Canonical != nil {
+		r.DeletedPackages = []string{}
+		for _, option := range s.Canonical.Options {
+			if list, ok := strings.CutPrefix(option, "--deleted_packages="); ok && list != "" {
+				r.DeletedPackages = append(r.DeletedPackages, strings.Split(list, ",")...)
+			}
+		}
+	}
+	if f := s.Finished; f != nil && f.HasExitCode && f.ExitCode != 0 {
+		switch {
+		case f.ExitCode != 1 && f.ExitCode != 3:
+			// Bazel ends with 1 (BUILD_FAILURE) or 3 (TESTS_FAILED) only where every target it
+			// asked for ran to a result. Any other exit, such as 34 (remote), 36 (local
+			// environment), 37 (internal), 39 (remote cache eviction) or 8 (interrupted), says
+			// the run did not, so a target that failed beside it may not show its own result.
+			r.incomplete(fmt.Sprintf("BuildFinished exit %d (%s) is none of 0, 1 and 3, so not every target ran to a result", f.ExitCode, f.ExitName))
+			r.InfrastructureExit = f.ExitCode
+		case r.Outcome != nativeFail:
+			// An unsuccessful invocation with no confirmed check failure can be a
+			// preparation/selection failure. Its exit alone establishes no check verdict.
+			r.incomplete(fmt.Sprintf("BuildFinished exit %d (%s) does not establish a check verdict", f.ExitCode, f.ExitName))
+		}
 	}
 	return r
+}
+
+// nativeFailedBuild is the target's own failed build, nil where it has none: of its configurations
+// in order, the first whose own TargetCompleted (no aspect) holds its payload, was not aborted and
+// failed, as nativeStatus reads FAILED_TO_BUILD. A nil readLog reads no log line.
+func nativeFailedBuild(e *nativeTargetEvidence, readLog func(bep.File) string) *nativeFailure {
+	for _, config := range slices.Sorted(maps.Keys(e.configurations)) {
+		for _, b := range e.configurations[config].completed {
+			if b.Aspect != "" || b.Aborted != nil || !b.HasPayload || b.Success {
+				continue
+			}
+			f := &nativeFailure{Class: failureClass(b.FailureDetail)}
+			if b.FailureDetail != nil {
+				f.Exit = b.FailureDetail.SpawnExitCode
+			}
+			if readLog != nil && b.Stderr != nil {
+				f.Log = readLog(*b.Stderr)
+			}
+			return f
+		}
+	}
+	return nil
+}
+
+// failureClass is a failure detail's category and code, "spawn.NON_ZERO_EXIT", or its category
+// alone where it names no code; empty where there is no detail or it names no category.
+func failureClass(d *bep.FailureDetail) string {
+	switch {
+	case d == nil || d.Category == "":
+		return ""
+	case d.Code == "":
+		return d.Category
+	}
+	return d.Category + "." + d.Code
+}
+
+// failureLogReader reads a failed build's log line from its failing action's stderr reference:
+// from dir by the file's base name where dir is given (leg-evidence.sh keeps each failed action's
+// stderr there, since the next Bazel command of the output base empties bazel-out/_tmp/actions),
+// else from the local path the reference names. A stderr it cannot read gives no log line.
+func failureLogReader(dir string) func(bep.File) string {
+	return func(stderr bep.File) string {
+		path, err := stderr.LocalPath()
+		if err != nil {
+			return ""
+		}
+		if dir != "" {
+			path = filepath.Join(dir, filepath.Base(path))
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return ""
+		}
+		defer f.Close()
+		head, err := io.ReadAll(io.LimitReader(f, 64<<10))
+		if err != nil {
+			return ""
+		}
+		return logLine(string(head))
+	}
+}
+
+// logLine is the first line of text that holds more than space, trimmed, as valid UTF-8, cut to
+// failureLogLimit bytes at a rune's start.
+func logLine(text string) string {
+	for line := range strings.Lines(text) {
+		line = strings.ToValidUTF8(strings.TrimSpace(line), "\uFFFD")
+		if line == "" {
+			continue
+		}
+		if len(line) > failureLogLimit {
+			cut := failureLogLimit
+			for cut > 0 && !utf8.RuneStart(line[cut]) {
+				cut--
+			}
+			line = line[:cut]
+		}
+		return line
+	}
+	return ""
+}
+
+func nativeStatus(e *nativeTargetEvidence) string {
+	failedBuild, passed := false, false
+	for _, config := range slices.Sorted(maps.Keys(e.configurations)) {
+		c := e.configurations[config]
+		for _, ts := range c.summaries {
+			switch {
+			case ts.Aborted != nil || !ts.HasPayload:
+			case ts.OverallStatus != "PASSED":
+				return ts.OverallStatus
+			default:
+				passed = true
+			}
+		}
+		for _, b := range c.completed {
+			failedBuild = failedBuild || (b.Aspect == "" && b.Aborted == nil && b.HasPayload && !b.Success)
+		}
+	}
+	switch {
+	case failedBuild:
+		return "FAILED_TO_BUILD"
+	case passed:
+		return "PASSED"
+	}
+	return ""
 }
 
 func judgeNativeConfiguration(target *nativeTargetEvidence, c *nativeConfigurationEvidence, command string) nativeJudgment {

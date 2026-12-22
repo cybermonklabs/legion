@@ -296,20 +296,22 @@ func heldTopicsRig(t *testing.T, opts heldTopicsOptions, claims []supervise.Clai
 	}
 	for _, c := range claims {
 		c.Project, c.Generation, c.SessionFile = "legion", 1, "/sessions/"+c.Session+".jsonl"
-		if _, _, err := sup.Create(ctx, c, ""); err != nil {
+		if _, _, err := createPinnedForTest(t, sup, ctx, c, ""); err != nil {
 			t.Fatalf("create %s: %v", c.Token, err)
 		}
 	}
 	publisher := &outboxPublisher{}
-	// The runner always has a store, as the daemon's outbox does. Of the executors these tests run,
-	// only the controller notice reads it, for the registered controller (controllerHolds): a role
-	// message publishes to the claim its row names, and a hook prompt to the claim its row names,
-	// else its role's own token (record.ClaimOrOwn), and neither reads a claim from the record.
+	// The runner always has a store and a tree store, as the daemon's outbox does. Of the executors
+	// these tests run, only the controller notice reads the store, for the registered controller
+	// (controllerHolds): a role message publishes to the claim its row names, and a hook prompt to
+	// the claim its row names, else its role's own token (record.ClaimOrOwn), and neither reads a
+	// claim from the record. A role message the listener answers with no holder reads the claim's
+	// open resume from the tree store (wokenMessageOwed).
 	pool, records := isolatedOutboxPool(t), record.Store(record.NewStore())
 	if opts.controllerSession != "" {
 		registerProjectControllerAs(t, pool.Config().ConnString(), "LEGION", opts.controllerSession)
 		publisher.holds(legionController, opts.controllerSession)
 	}
-	runner := newOutbox(pool, records, &outboxDispatch{}, publisher, sup, nil, nil, nil, nil, "legion", "LEGION", t.TempDir(), "", nil, nil, opts.launched, cmp.Or(opts.log, quietLogger()))
+	runner := newOutbox(pool, records, &outboxDispatch{}, publisher, sup, outboxTreeStore(t, pool), nil, nil, tellCoreNothing, refuseCorePoint, time.Now, nil, "legion", "LEGION", t.TempDir(), "", nil, ownActs{}, opts.launched, cmp.Or(opts.log, quietLogger()))
 	return sup, publisher, runner
 }

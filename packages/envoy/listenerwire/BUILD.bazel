@@ -25,16 +25,23 @@ go_test(
         "legion_handoff_test.go",
         "outage_test.go",
     ],
+    # Its tests run the declared go with its module proxy (go list, and go list -deps -export,
+    # which compiles the clients' export data) in the tree of the files declared here (source_tree,
+    # testcheckout): this package, the six client packages' sources (commands_go_srcs), the load
+    # test's package, whose Go files go list reads with the files they embed, and the workspace and
+    # module files (the go tool's //:go_work). A file it does not declare is not in the tree, so it
+    # runs in the sandbox and Bazel can reuse its result.
     data = [
         ":commands_go_srcs",  # keep
         "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",  # keep
-        "//packages/envoy/loadtest:files_any_go_but_all_any_test_go",  # keep
+        "//packages/envoy/loadtest:all_files",  # keep
     ],
+    deadline = 600,  # keep
     embed = [":listenerwire"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    tags = ["x86_64"],  # keep
+    tools = [
+        "go",
+        "source_tree",
     ],  # keep
     deps = [
         "//packages/envoy/internal/wirecheck",
@@ -54,15 +61,16 @@ filegroup(
     visibility = ["//packages/contracts:__pkg__"],
 )
 
-# The six client packages clients_test.go inspects with host `go list -deps -export`
+# The seven client packages clients_test.go inspects with the declared go's `go list -deps -export`
 # (wirecheck.Check), as their sources (bazel/go:srcs.bzl): no test runs a binary or archive Bazel
-# built, so a run of listenerwire_test compiles none of them.
+# built, so a run of listenerwire_test compiles none of them with Bazel.
 # keep
 go_srcs(
     name = "commands_go_srcs",
     deps = [
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/notify",
+        "//packages/daemon/internal/registrywrite",
         "//packages/envoy/internal/cipher/wake",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/testnats/cmd/refillrig",

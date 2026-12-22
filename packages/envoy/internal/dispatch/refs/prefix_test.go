@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // prefixFixture opens a database, begins the transaction every assertion of a test reads, rolled
@@ -144,14 +143,18 @@ func insertPrefixBlockText(t *testing.T, tx pgx.Tx, artifactID, blockID string, 
 // for both: somebody who proves no author, who reads every item these fixtures write.
 var prefixReader = model.Actor{}
 
+// everyProject is the Projects of a viewer in a test whose subject is not the projects: every
+// project, as the server's own viewer reads them (Viewer.Projects).
+var everyProject = *model.ServerViewer
+
 // prefixAuthor is the author every comment and ask these fixtures write records, and so the
 // writer a Reader of one of them resolves its short ids for (NewReader).
 var prefixAuthor = model.Actor{Kind: "user", ID: "alice"}
 
 // resolvedPrefix is the candidate prefix names, failing the test when it names none or several. It
-// reads as prefixReader. Where ResolvePrefixes is the same function (bothResolve), it asks
-// ResolvePrefixes the same id alone too, as the same reader, and fails the test unless that names
-// the same candidate and marks no id ambiguous.
+// reads as prefixReader and viewer. Where ResolvePrefixes is the same function (bothResolve), it
+// asks ResolvePrefixes the same id alone too, as the same reader and viewer, and fails the test
+// unless that names the same candidate and marks no id ambiguous.
 func resolvedPrefix(t *testing.T, tx pgx.Tx, kind string, scope Scope, prefix string, viewer Viewer) Candidate {
 	t.Helper()
 	candidate, err := ResolvePrefix(context.Background(), tx, prefixReader, kind, scope, prefix, viewer)
@@ -162,17 +165,17 @@ func resolvedPrefix(t *testing.T, tx pgx.Tx, kind string, scope Scope, prefix st
 	if !bothResolve(id) {
 		return candidate
 	}
-	whole, ambiguous := shortIDAnswers(t, tx, id, viewer.Origins)
+	whole, ambiguous := shortIDAnswers(t, tx, id, viewer)
 	if got, ok := whole[id]; !ok || !reflect.DeepEqual(got, candidate) || len(ambiguous) != 0 {
 		t.Fatalf("ResolvePrefixes answers the %s prefix %q in %#v with %#v, ambiguous %v; ResolvePrefix names %#v", kind, prefix, scope, whole, ambiguous, candidate)
 	}
 	return candidate
 }
 
-// requireNoPrefixMatch fails the test unless prefix names nothing to prefixReader, the one
-// no-match signal. Where ResolvePrefixes is the same function (bothResolve), it fails the test
-// unless ResolvePrefixes, asked the same id alone as the same reader, answers no entry for it in
-// either of its answers.
+// requireNoPrefixMatch fails the test unless prefix names nothing to prefixReader and viewer, the
+// one no-match signal. Where ResolvePrefixes is the same function (bothResolve), it fails the test
+// unless ResolvePrefixes, asked the same id alone as the same reader and viewer, answers no entry
+// for it in either of its answers.
 func requireNoPrefixMatch(t *testing.T, q store.Queryer, kind string, scope Scope, prefix string, viewer Viewer) {
 	t.Helper()
 	candidate, err := ResolvePrefix(context.Background(), q, prefixReader, kind, scope, prefix, viewer)
@@ -183,29 +186,30 @@ func requireNoPrefixMatch(t *testing.T, q store.Queryer, kind string, scope Scop
 	if !bothResolve(id) {
 		return
 	}
-	if whole, ambiguous := shortIDAnswers(t, q, id, viewer.Origins); len(whole) != 0 || len(ambiguous) != 0 {
+	if whole, ambiguous := shortIDAnswers(t, q, id, viewer); len(whole) != 0 || len(ambiguous) != 0 {
 		t.Fatalf("ResolvePrefixes answers the %s prefix %q in %#v with %#v, ambiguous %v; ResolvePrefix names nothing", kind, prefix, scope, whole, ambiguous)
 	}
 }
 
-// requireShortIDAmbiguous fails the test unless ResolvePrefixes, asked the id alone, marks it
-// ambiguous and names no item for it. Each test that asks ResolvePrefix for ErrPrefixAmbiguous
-// asks this of the same id, since both functions answer by one rule (choosePrefixCandidate).
+// requireShortIDAmbiguous fails the test unless ResolvePrefixes, asked the id alone by a viewer of
+// every project, marks it ambiguous and names no item for it. Each test that asks ResolvePrefix for
+// ErrPrefixAmbiguous asks this of the same id, since both functions answer by one rule
+// (choosePrefixCandidate).
 func requireShortIDAmbiguous(t *testing.T, q store.Queryer, kind string, scope Scope, prefix string) {
 	t.Helper()
 	id := ShortID{Kind: kind, Scope: scope, Prefix: prefix}
-	if whole, ambiguous := shortIDAnswers(t, q, id, text.Origins{}); len(whole) != 0 || len(ambiguous) != 1 || !ambiguous[id] {
+	if whole, ambiguous := shortIDAnswers(t, q, id, Viewer{Projects: everyProject}); len(whole) != 0 || len(ambiguous) != 1 || !ambiguous[id] {
 		t.Fatalf("ResolvePrefixes answers the %s prefix %q in %#v with %#v, ambiguous %v; want the id ambiguous alone", kind, prefix, scope, whole, ambiguous)
 	}
 }
 
-// shortIDAnswers is the two answers of ResolvePrefixes asked id alone as prefixReader, with
-// origins the server's, whose dashboard URLs its first lines cut around, failing the test on an
+// shortIDAnswers is the two answers of ResolvePrefixes asked id alone as prefixReader and viewer,
+// whose projects it reads and whose origins its first lines cut around, failing the test on an
 // error.
-func shortIDAnswers(t *testing.T, q store.Queryer, id ShortID, origins text.Origins) (map[ShortID]Candidate, map[ShortID]bool) {
+func shortIDAnswers(t *testing.T, q store.Queryer, id ShortID, viewer Viewer) (map[ShortID]Candidate, map[ShortID]bool) {
 	t.Helper()
 	reader := prefixReader
-	whole, ambiguous, err := ResolvePrefixes(context.Background(), q, &reader, []ShortID{id}, origins)
+	whole, ambiguous, err := ResolvePrefixes(context.Background(), q, &reader, viewer, []ShortID{id})
 	if err != nil {
 		t.Fatalf("ResolvePrefixes of the %s prefix %q in %#v: %v", id.Kind, id.Prefix, id.Scope, err)
 	}
@@ -222,10 +226,10 @@ func shortIDAnswers(t *testing.T, q store.Queryer, id ShortID, origins text.Orig
 // message query of ResolvePrefix. ResolvePrefixes resolves a message within its issue alone, as
 // a reference names one (PrefixScope), and answers a message id whose scope names no issue as
 // no match, where ResolvePrefix looks among every message, the direct ones too. The viewer of a
-// call is no condition: ResolvePrefixes reads every candidate as the zero Viewer, and
-// ResolvePrefix reads its viewer for the first line of a direct message alone, which is a
-// candidate only where a message id's scope names no issue. So a call with a human or a session
-// viewer is compared too.
+// call is no condition: both read its Projects alike, ResolvePrefixes reads neither its Human nor
+// its Session, and ResolvePrefix reads those for the first line of a direct message alone, which
+// is a candidate only where a message id's scope names no issue. So a call with a human or a
+// session viewer is compared too.
 func bothResolve(id ShortID) bool {
 	return id.Kind != "message" || id.Scope.IssueKey != ""
 }
@@ -244,11 +248,11 @@ func TestResolvePrefixNamesTheOneItemAndRefusesWhatCanStartNoID(t *testing.T) {
 		IssueKey: "CORE-1", FirstLine: "Ship it.",
 	}
 	for _, prefix := range []string{"3b8e2d01", "3B8E2D01", "3b8e2d01-2a5f", "3b8e2d01-2a5f-4b3c-8d4e-6f70819a2b3"} {
-		if got := resolvedPrefix(t, tx, "comment", Scope{}, prefix, Viewer{}); !reflect.DeepEqual(got, want) {
+		if got := resolvedPrefix(t, tx, "comment", Scope{}, prefix, Viewer{Projects: everyProject}); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the comment %q names = %#v, want %#v", prefix, got, want)
 		}
 	}
-	requireNoPrefixMatch(t, tx, "comment", Scope{}, "deadbeef", Viewer{})
+	requireNoPrefixMatch(t, tx, "comment", Scope{}, "deadbeef", Viewer{Projects: everyProject})
 	refused := refusedQueryer{t: t}
 	for _, prefix := range []string{"3b8e2d0", "3b8e-2d01", "3b8e2d01-2a5f-4b3c-8d4e-6f70819a2b3c", "3b8e2d012a5f4b3c8d4e6f70819a2b3c"} {
 		requireNoPrefixMatch(t, refused, "comment", Scope{}, prefix, Viewer{})
@@ -265,7 +269,7 @@ func TestResolvePrefixRefusesAnAmbiguousPrefixWithItsCandidates(t *testing.T) {
 	const second = "4c9f3e12-3b60-4c4d-9e5f-70819a2b3c9f"
 	insertPrefixComment(t, tx, second, "CORE-1", "The second body.")
 	insertPrefixComment(t, tx, first, "CORE-1", "The first body.")
-	_, err := ResolvePrefix(context.Background(), tx, model.Actor{}, "comment", Scope{}, "4c9f3e12", Viewer{Human: true})
+	_, err := ResolvePrefix(context.Background(), tx, model.Actor{}, "comment", Scope{}, "4c9f3e12", Viewer{Human: true, Projects: everyProject})
 	var ambiguous *ErrPrefixAmbiguous
 	if !errors.As(err, &ambiguous) {
 		t.Fatalf("two comments under one prefix = %v, want ErrPrefixAmbiguous", err)
@@ -299,10 +303,10 @@ func TestResolvePrefixLooksWithinTheOwnerAlone(t *testing.T) {
 		Kind: "comment", ID: core, Ref: "dispatch://CORE-1/comment/" + core,
 		IssueKey: "CORE-1", FirstLine: "The core comment.",
 	}
-	if got := resolvedPrefix(t, tx, "comment", Scope{IssueKey: "CORE-1"}, "7a000000", Viewer{Human: true}); !reflect.DeepEqual(got, want) {
+	if got := resolvedPrefix(t, tx, "comment", Scope{IssueKey: "CORE-1"}, "7a000000", Viewer{Human: true, Projects: everyProject}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the comment of CORE-1 = %#v, want %#v", got, want)
 	}
-	_, err := ResolvePrefix(context.Background(), tx, model.Actor{}, "comment", Scope{}, "7a000000", Viewer{Human: true})
+	_, err := ResolvePrefix(context.Background(), tx, model.Actor{}, "comment", Scope{}, "7a000000", Viewer{Human: true, Projects: everyProject})
 	var ambiguous *ErrPrefixAmbiguous
 	if !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 {
 		t.Fatalf("the same prefix across both issues = %v, want both listed", err)
@@ -323,10 +327,10 @@ func TestResolvePrefixLooksWithinTheOwnerAlone(t *testing.T) {
 		Kind: "ask", ID: documentAsk, Ref: "dispatch://CORE/artifact/handbook/ask/" + documentAsk,
 		Document: "dispatch://CORE/artifact/handbook", FirstLine: "Which vendor?",
 	}
-	if got := resolvedPrefix(t, tx, "ask", Scope{Document: handbook}, "9b000000", Viewer{Human: true}); !reflect.DeepEqual(got, wantAsk) {
+	if got := resolvedPrefix(t, tx, "ask", Scope{Document: handbook}, "9b000000", Viewer{Human: true, Projects: everyProject}); !reflect.DeepEqual(got, wantAsk) {
 		t.Fatalf("the ask of the project document = %#v, want %#v", got, wantAsk)
 	}
-	if got := resolvedPrefix(t, tx, "ask", Scope{IssueKey: "CORE-1"}, "9b000000", Viewer{Human: true}); got.ID != issueAsk {
+	if got := resolvedPrefix(t, tx, "ask", Scope{IssueKey: "CORE-1"}, "9b000000", Viewer{Human: true, Projects: everyProject}); got.ID != issueAsk {
 		t.Fatalf("the ask of CORE-1 = %#v, want %s", got, issueAsk)
 	}
 }
@@ -346,24 +350,24 @@ func TestResolvePrefixReadsTheBlocksOfTheDocumentVersionNamed(t *testing.T) {
 	insertPrefixBlock(t, tx, notesID, notes, "bbbb11111", "The notes block.", 1)
 	wantSpec := Candidate{
 		Kind: "block", ID: "bbbb11110", Ref: "dispatch://CORE-1/spec#b-bbbb11110",
-		IssueKey: "CORE-1", FirstLine: "The spec block.",
+		IssueKey: "CORE-1", FirstLine: "The spec block.", FirstLinePiece: true,
 	}
-	if got := resolvedPrefix(t, tx, "block", Scope{Document: spec}, "bbbb1111", Viewer{Human: true}); !reflect.DeepEqual(got, wantSpec) {
+	if got := resolvedPrefix(t, tx, "block", Scope{Document: spec}, "bbbb1111", Viewer{Human: true, Projects: everyProject}); !reflect.DeepEqual(got, wantSpec) {
 		t.Fatalf("the block of the spec = %#v, want %#v", got, wantSpec)
 	}
 	wantNotes := Candidate{
 		Kind: "block", ID: "bbbb11111", Ref: "dispatch://CORE-1/artifact/notes#b-bbbb11111",
-		IssueKey: "CORE-1", FirstLine: "The notes block.",
+		IssueKey: "CORE-1", FirstLine: "The notes block.", FirstLinePiece: true,
 	}
-	if got := resolvedPrefix(t, tx, "block", Scope{Document: notes}, "bbbb1111", Viewer{Human: true}); !reflect.DeepEqual(got, wantNotes) {
+	if got := resolvedPrefix(t, tx, "block", Scope{Document: notes}, "bbbb1111", Viewer{Human: true, Projects: everyProject}); !reflect.DeepEqual(got, wantNotes) {
 		t.Fatalf("the block of the notes = %#v, want %#v", got, wantNotes)
 	}
-	requireNoPrefixMatch(t, tx, "block", Scope{}, "bbbb1111", Viewer{Human: true})
+	requireNoPrefixMatch(t, tx, "block", Scope{}, "bbbb1111", Viewer{Human: true, Projects: everyProject})
 
 	// A whole block id that is the start of another's wins over it, as an exact id always does.
 	insertPrefixBlock(t, tx, specID, spec, "abcd1234", "The short block.", 1)
 	insertPrefixBlock(t, tx, specID, spec, "abcd12345", "The longer block.", 1)
-	if got := resolvedPrefix(t, tx, "block", Scope{Document: spec}, "abcd1234", Viewer{Human: true}); got.ID != "abcd1234" {
+	if got := resolvedPrefix(t, tx, "block", Scope{Document: spec}, "abcd1234", Viewer{Human: true, Projects: everyProject}); got.ID != "abcd1234" {
 		t.Fatalf("the whole block id = %#v, want abcd1234 itself", got)
 	}
 
@@ -377,26 +381,26 @@ func TestResolvePrefixReadsTheBlocksOfTheDocumentVersionNamed(t *testing.T) {
 	insertPrefixBlockText(t, tx, notesID, "cccc11111", 1, &notesOne)
 	wantPinned := Candidate{
 		Kind: "block", ID: "cccc11110", Ref: "dispatch://CORE-1/spec#b-cccc11110",
-		IssueKey: "CORE-1", FirstLine: one,
+		IssueKey: "CORE-1", FirstLine: one, FirstLinePiece: true,
 	}
-	if got := resolvedPrefix(t, tx, "block", Scope{Document: spec, Version: 1}, "cccc1111", Viewer{Human: true}); !reflect.DeepEqual(got, wantPinned) {
+	if got := resolvedPrefix(t, tx, "block", Scope{Document: spec, Version: 1}, "cccc1111", Viewer{Human: true, Projects: everyProject}); !reflect.DeepEqual(got, wantPinned) {
 		t.Fatalf("the block of the spec at version 1 = %#v, want %#v", got, wantPinned)
 	}
-	if got := resolvedPrefix(t, tx, "block", Scope{Document: notes, Version: 1}, "cccc1111", Viewer{Human: true}); got.ID != "cccc11111" || got.FirstLine != notesOne {
+	if got := resolvedPrefix(t, tx, "block", Scope{Document: notes, Version: 1}, "cccc1111", Viewer{Human: true, Projects: everyProject}); got.ID != "cccc11111" || got.FirstLine != notesOne {
 		t.Fatalf("the block of the notes at version 1 = %#v, want cccc11111", got)
 	}
-	if got := resolvedPrefix(t, tx, "block", Scope{Document: spec, Version: 2}, "dddd1111", Viewer{Human: true}); got.ID != "dddd11110" || got.FirstLine != two {
+	if got := resolvedPrefix(t, tx, "block", Scope{Document: spec, Version: 2}, "dddd1111", Viewer{Human: true, Projects: everyProject}); got.ID != "dddd11110" || got.FirstLine != two {
 		t.Fatalf("the block the spec gained at version 2 = %#v, want dddd11110", got)
 	}
 	// Deleted at version 2, not yet written at version 1, and no block at all at a version no
 	// block-aware build indexed.
-	requireNoPrefixMatch(t, tx, "block", Scope{Document: spec, Version: 2}, "cccc1111", Viewer{Human: true})
-	requireNoPrefixMatch(t, tx, "block", Scope{Document: spec, Version: 1}, "dddd1111", Viewer{Human: true})
-	requireNoPrefixMatch(t, tx, "block", Scope{Document: spec, Version: 3}, "dddd1111", Viewer{Human: true})
+	requireNoPrefixMatch(t, tx, "block", Scope{Document: spec, Version: 2}, "cccc1111", Viewer{Human: true, Projects: everyProject})
+	requireNoPrefixMatch(t, tx, "block", Scope{Document: spec, Version: 1}, "dddd1111", Viewer{Human: true, Projects: everyProject})
+	requireNoPrefixMatch(t, tx, "block", Scope{Document: spec, Version: 3}, "dddd1111", Viewer{Human: true, Projects: everyProject})
 	// The latest indexed version's blocks are the ones document_blocks holds, which hold none of
 	// these, and a block lookup that names no document names nothing.
-	requireNoPrefixMatch(t, tx, "block", Scope{Document: spec}, "cccc1111", Viewer{Human: true})
-	requireNoPrefixMatch(t, tx, "block", Scope{}, "cccc1111", Viewer{Human: true})
+	requireNoPrefixMatch(t, tx, "block", Scope{Document: spec}, "cccc1111", Viewer{Human: true, Projects: everyProject})
+	requireNoPrefixMatch(t, tx, "block", Scope{}, "cccc1111", Viewer{Human: true, Projects: everyProject})
 }
 
 // A block id is text its author wrote, not a uuid: `Deadbeef` and `deadbeef` are two blocks of
@@ -415,19 +419,19 @@ func TestResolvePrefixNamesTheBlockWrittenExactlyAsThePrefix(t *testing.T) {
 	for _, want := range []Candidate{
 		{
 			Kind: "block", ID: "deadbeef", Ref: "dispatch://CORE-1/spec#b-deadbeef",
-			IssueKey: "CORE-1", FirstLine: "The lowercase block.",
+			IssueKey: "CORE-1", FirstLine: "The lowercase block.", FirstLinePiece: true,
 		},
 		{
 			Kind: "block", ID: "Deadbeef", Ref: "dispatch://CORE-1/spec#b-Deadbeef",
-			IssueKey: "CORE-1", FirstLine: "The capitalised block.",
+			IssueKey: "CORE-1", FirstLine: "The capitalised block.", FirstLinePiece: true,
 		},
 	} {
-		if got := resolvedPrefix(t, tx, "block", Scope{Document: spec}, want.ID, Viewer{Human: true}); !reflect.DeepEqual(got, want) {
+		if got := resolvedPrefix(t, tx, "block", Scope{Document: spec}, want.ID, Viewer{Human: true, Projects: everyProject}); !reflect.DeepEqual(got, want) {
 			t.Fatalf("the block %q names = %#v, want %#v", want.ID, got, want)
 		}
 	}
 	var ambiguous *ErrPrefixAmbiguous
-	candidate, err := ResolvePrefix(context.Background(), tx, model.Actor{}, "block", Scope{Document: spec}, "DEADbeef", Viewer{Human: true})
+	candidate, err := ResolvePrefix(context.Background(), tx, model.Actor{}, "block", Scope{Document: spec}, "DEADbeef", Viewer{Human: true, Projects: everyProject})
 	if !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 {
 		t.Fatalf("the block prefix %q = %#v, %v; want both blocks listed", "DEADbeef", candidate, err)
 	}
@@ -456,6 +460,7 @@ func TestResolvePrefixAnswersADirectMessageFirstLineOnlyToTheConversation(t *tes
 		"another session":         {Session: "sess-nine"},
 		"the index-time resolver": {},
 	} {
+		viewer.Projects = everyProject
 		want := Candidate{Kind: "message", ID: root, FirstLine: "The secret plan."}
 		if name == "another session" || name == "the index-time resolver" {
 			want.FirstLine = ""
@@ -484,13 +489,13 @@ func TestResolvePrefixNamesADocument(t *testing.T) {
 		Kind: "artifact", ID: specID, Ref: "dispatch://CORE-1/spec",
 		IssueKey: "CORE-1", FirstLine: "The spec",
 	}
-	if got := resolvedPrefix(t, tx, "artifact", Scope{}, "8a000000", Viewer{Human: true}); !reflect.DeepEqual(got, want) {
+	if got := resolvedPrefix(t, tx, "artifact", Scope{}, "8a000000", Viewer{Human: true, Projects: everyProject}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the document 8a000000 names = %#v, want %#v", got, want)
 	}
-	if got := resolvedPrefix(t, tx, "artifact", Scope{IssueKey: "CORE-1"}, "8a000000", Viewer{Human: true}); !reflect.DeepEqual(got, want) {
+	if got := resolvedPrefix(t, tx, "artifact", Scope{IssueKey: "CORE-1"}, "8a000000", Viewer{Human: true, Projects: everyProject}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the document of CORE-1 = %#v, want %#v", got, want)
 	}
-	requireNoPrefixMatch(t, tx, "artifact", Scope{IssueKey: "CORE-2"}, "8a000000", Viewer{Human: true})
+	requireNoPrefixMatch(t, tx, "artifact", Scope{IssueKey: "CORE-2"}, "8a000000", Viewer{Human: true, Projects: everyProject})
 }
 
 // markPrefixPost stamps a comment's or a message's row with an edit, at edited, and with a delete
@@ -533,13 +538,13 @@ func TestResolvePrefixCarriesAPostsEditAndDeleteMarks(t *testing.T) {
 	insertPrefixComment(t, tx, standing, "CORE-1", "Never touched.")
 	insertPrefixMessage(t, tx, message, &issueKey, `{"kind":"user","id":"alice"}`, "Status?", nil, nil)
 
-	_, err := ResolvePrefix(context.Background(), tx, prefixReader, "comment", Scope{}, "7a110000", Viewer{Human: true})
+	_, err := ResolvePrefix(context.Background(), tx, prefixReader, "comment", Scope{}, "7a110000", Viewer{Human: true, Projects: everyProject})
 	var before *ErrPrefixAmbiguous
 	if !errors.As(err, &before) || len(before.Candidates) != 2 || before.Candidates[1].ID != deleted ||
 		before.Candidates[1].FirstLine != "Withdrawn later." {
 		t.Fatalf("the two comments under one prefix before the marks = %v, want the second's first line", err)
 	}
-	if got := resolvedPrefix(t, tx, "message", Scope{}, "7c330000", Viewer{Human: true}); got.FirstLine != "Status?" {
+	if got := resolvedPrefix(t, tx, "message", Scope{}, "7c330000", Viewer{Human: true, Projects: everyProject}); got.FirstLine != "Status?" {
 		t.Fatalf("the message before the marks = %#v, want its first line", got)
 	}
 
@@ -550,7 +555,7 @@ func TestResolvePrefixCarriesAPostsEditAndDeleteMarks(t *testing.T) {
 	markPrefixPost(t, tx, "comments", deleted, &withdrawnEditedAt, &deletedAt)
 	markPrefixPost(t, tx, "messages", message, &editedAt, &deletedAt)
 
-	_, err = ResolvePrefix(context.Background(), tx, prefixReader, "comment", Scope{}, "7a110000", Viewer{Human: true})
+	_, err = ResolvePrefix(context.Background(), tx, prefixReader, "comment", Scope{}, "7a110000", Viewer{Human: true, Projects: everyProject})
 	var ambiguous *ErrPrefixAmbiguous
 	if !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 {
 		t.Fatalf("two comments under one prefix = %v, want both listed", err)
@@ -570,10 +575,10 @@ func TestResolvePrefixCarriesAPostsEditAndDeleteMarks(t *testing.T) {
 			got, withdrawnEditedAt, deletedAt)
 	}
 
-	if got := resolvedPrefix(t, tx, "comment", Scope{}, "7b220000", Viewer{Human: true}); got.EditedAt != nil || got.DeletedAt != nil || got.DeletedBy != nil {
+	if got := resolvedPrefix(t, tx, "comment", Scope{}, "7b220000", Viewer{Human: true, Projects: everyProject}); got.EditedAt != nil || got.DeletedAt != nil || got.DeletedBy != nil {
 		t.Fatalf("the standing comment = %#v, want no mark", got)
 	}
-	got := resolvedPrefix(t, tx, "message", Scope{}, "7c330000", Viewer{Human: true})
+	got := resolvedPrefix(t, tx, "message", Scope{}, "7c330000", Viewer{Human: true, Projects: everyProject})
 	if got.ID != message || got.EditedAt == nil || !got.EditedAt.Equal(editedAt) ||
 		got.DeletedAt == nil || !got.DeletedAt.Equal(deletedAt) || !byAlice(got.DeletedBy) {
 		t.Fatalf("the edited and deleted message = %#v, want both marks", got)
@@ -599,7 +604,7 @@ func TestResolvePrefixesCarriesAPostsEditAndDeleteMarks(t *testing.T) {
 	markPrefixPost(t, tx, "messages", message, &editedAt, &deletedAt)
 
 	for _, post := range []struct{ kind, id, prefix string }{{"comment", comment, "7d440000"}, {"message", message, "7e550000"}} {
-		got := resolvedPrefix(t, tx, post.kind, Scope{IssueKey: issueKey}, post.prefix, Viewer{})
+		got := resolvedPrefix(t, tx, post.kind, Scope{IssueKey: issueKey}, post.prefix, Viewer{Projects: everyProject})
 		if got.ID != post.id || got.EditedAt == nil || !got.EditedAt.Equal(editedAt) ||
 			got.DeletedAt == nil || !got.DeletedAt.Equal(deletedAt) || got.DeletedBy == nil || got.DeletedBy.ID != "alice" {
 			t.Fatalf("the edited and deleted %s = %#v, want the edit at %s and alice's delete at %s", post.kind, got, editedAt, deletedAt)
@@ -633,13 +638,13 @@ func TestResolvePrefixesHoldsTheScopeChecksOfResolvePrefix(t *testing.T) {
 		Kind: "comment", ID: onDocument, Ref: "dispatch://CORE/artifact/handbook/comment/" + onDocument,
 		Document: "dispatch://CORE/artifact/handbook", FirstLine: "A remark on the handbook.",
 	}
-	if got := resolvedPrefix(t, tx, "comment", Scope{Document: handbook}, "a1000000", Viewer{}); !reflect.DeepEqual(got, wantComment) {
+	if got := resolvedPrefix(t, tx, "comment", Scope{Document: handbook}, "a1000000", Viewer{Projects: everyProject}); !reflect.DeepEqual(got, wantComment) {
 		t.Fatalf("the comment of the project document = %#v, want %#v", got, wantComment)
 	}
-	if got := resolvedPrefix(t, tx, "comment", Scope{IssueKey: "CORE-1"}, "a1000000", Viewer{}); got.ID != onIssue {
+	if got := resolvedPrefix(t, tx, "comment", Scope{IssueKey: "CORE-1"}, "a1000000", Viewer{Projects: everyProject}); got.ID != onIssue {
 		t.Fatalf("the comment of CORE-1 = %#v, want %s", got, onIssue)
 	}
-	requireNoPrefixMatch(t, tx, "comment", Scope{Document: glossary}, "a1000000", Viewer{})
+	requireNoPrefixMatch(t, tx, "comment", Scope{Document: glossary}, "a1000000", Viewer{Projects: everyProject})
 
 	// The versions the index recorded: the plan held cccc11110 and eeee11110 at 1 and deleted
 	// eeee11110 at 2. A build that indexed no block saved version 3, and version 4 rewrote
@@ -654,23 +659,23 @@ func TestResolvePrefixesHoldsTheScopeChecksOfResolvePrefix(t *testing.T) {
 	insertPrefixBlockText(t, tx, planID, "cccc11110", 4, &rewritten)
 	wantGone := Candidate{
 		Kind: "block", ID: "eeee11110", Ref: "dispatch://CORE-1/artifact/plan#b-eeee11110",
-		IssueKey: "CORE-1", FirstLine: gone,
+		IssueKey: "CORE-1", FirstLine: gone, FirstLinePiece: true,
 	}
-	if got := resolvedPrefix(t, tx, "block", Scope{Document: plan, Version: 1}, "eeee1111", Viewer{}); !reflect.DeepEqual(got, wantGone) {
+	if got := resolvedPrefix(t, tx, "block", Scope{Document: plan, Version: 1}, "eeee1111", Viewer{Projects: everyProject}); !reflect.DeepEqual(got, wantGone) {
 		t.Fatalf("the block of the plan at version 1 = %#v, want %#v", got, wantGone)
 	}
-	if got := resolvedPrefix(t, tx, "block", Scope{Document: plan, Version: 2}, "cccc1111", Viewer{}); got.ID != "cccc11110" || got.FirstLine != kept {
+	if got := resolvedPrefix(t, tx, "block", Scope{Document: plan, Version: 2}, "cccc1111", Viewer{Projects: everyProject}); got.ID != "cccc11110" || got.FirstLine != kept {
 		t.Fatalf("the kept block of the plan at version 2 = %#v, want cccc11110 as version 1 wrote it", got)
 	}
 	// Deleted at the pinned version, and deleted at a version before the pinned one.
-	requireNoPrefixMatch(t, tx, "block", Scope{Document: plan, Version: 2}, "eeee1111", Viewer{})
-	requireNoPrefixMatch(t, tx, "block", Scope{Document: plan, Version: 4}, "eeee1111", Viewer{})
+	requireNoPrefixMatch(t, tx, "block", Scope{Document: plan, Version: 2}, "eeee1111", Viewer{Projects: everyProject})
+	requireNoPrefixMatch(t, tx, "block", Scope{Document: plan, Version: 4}, "eeee1111", Viewer{Projects: everyProject})
 	// Version 4 was indexed and holds the rewritten text. Version 3 was not indexed, so it holds
 	// no block, though the text of version 1 is recorded before it.
-	if got := resolvedPrefix(t, tx, "block", Scope{Document: plan, Version: 4}, "cccc1111", Viewer{}); got.ID != "cccc11110" || got.FirstLine != rewritten {
+	if got := resolvedPrefix(t, tx, "block", Scope{Document: plan, Version: 4}, "cccc1111", Viewer{Projects: everyProject}); got.ID != "cccc11110" || got.FirstLine != rewritten {
 		t.Fatalf("the kept block of the plan at version 4 = %#v, want cccc11110 as version 4 wrote it", got)
 	}
-	requireNoPrefixMatch(t, tx, "block", Scope{Document: plan, Version: 3}, "cccc1111", Viewer{})
+	requireNoPrefixMatch(t, tx, "block", Scope{Document: plan, Version: 3}, "cccc1111", Viewer{Projects: everyProject})
 
 	// The direct message carries the prefix of the message of CORE-1 and is no candidate within
 	// CORE-1, and WEB-1 holds neither.
@@ -685,12 +690,12 @@ func TestResolvePrefixesHoldsTheScopeChecksOfResolvePrefix(t *testing.T) {
 		Kind: "message", ID: message, Ref: "dispatch://CORE-1/message/" + message,
 		IssueKey: "CORE-1", FirstLine: "A word on the issue.",
 	}
-	if got := resolvedPrefix(t, tx, "message", Scope{IssueKey: "CORE-1"}, "b2000000", Viewer{}); !reflect.DeepEqual(got, wantMessage) {
+	if got := resolvedPrefix(t, tx, "message", Scope{IssueKey: "CORE-1"}, "b2000000", Viewer{Projects: everyProject}); !reflect.DeepEqual(got, wantMessage) {
 		t.Fatalf("the message of CORE-1 = %#v, want %#v", got, wantMessage)
 	}
-	requireNoPrefixMatch(t, tx, "message", Scope{IssueKey: "WEB-1"}, "b2000000", Viewer{})
-	requireNoPrefixMatch(t, tx, "message", Scope{IssueKey: "CORE-1"}, "b2000000-d", Viewer{})
-	if got := resolvedPrefix(t, tx, "message", Scope{}, "b2000000-d", Viewer{}); got.ID != direct {
+	requireNoPrefixMatch(t, tx, "message", Scope{IssueKey: "WEB-1"}, "b2000000", Viewer{Projects: everyProject})
+	requireNoPrefixMatch(t, tx, "message", Scope{IssueKey: "CORE-1"}, "b2000000-d", Viewer{Projects: everyProject})
+	if got := resolvedPrefix(t, tx, "message", Scope{}, "b2000000-d", Viewer{Projects: everyProject}); got.ID != direct {
 		t.Fatalf("the direct message with no issue named = %#v, want %s", got, direct)
 	}
 	// Two messages of CORE-1 under one prefix are ambiguous within it, listed in id order.
@@ -698,10 +703,90 @@ func TestResolvePrefixesHoldsTheScopeChecksOfResolvePrefix(t *testing.T) {
 	const second = "b3000000-0000-4000-8000-000000000002"
 	insertPrefixMessage(t, tx, second, &issueKey, `{"kind":"user","id":"alice"}`, "The second word.", nil, nil)
 	insertPrefixMessage(t, tx, first, &issueKey, `{"kind":"user","id":"alice"}`, "The first word.", nil, nil)
-	_, err := ResolvePrefix(context.Background(), tx, model.Actor{}, "message", Scope{IssueKey: "CORE-1"}, "b3000000", Viewer{})
+	_, err := ResolvePrefix(context.Background(), tx, model.Actor{}, "message", Scope{IssueKey: "CORE-1"}, "b3000000", Viewer{Projects: everyProject})
 	var ambiguous *ErrPrefixAmbiguous
 	if !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 || ambiguous.Candidates[0].ID != first || ambiguous.Candidates[1].ID != second {
 		t.Fatalf("two messages of CORE-1 under one prefix = %v, want both listed in id order", err)
 	}
 	requireShortIDAmbiguous(t, tx, "message", Scope{IssueKey: "CORE-1"}, "b3000000")
+}
+
+// A Viewer reads the items of the projects its Projects sees and of no other, and one whose
+// Projects is the zero model.Viewer - a caller that set none - reads no item of a project: a
+// comment, an ask and a message of a project's issue, an ask on a project's document, that document
+// and a block of it, latest and pinned, are no candidate for it through ResolvePrefix and
+// ResolvePrefixes alike (requireNoPrefixMatch), and neither are they for a viewer that sees another
+// project. A direct message, which belongs to no project, is read whatever Projects holds. A viewer
+// that sees the project, and the server's own (model.ServerViewer, which the index-time resolver
+// reads with), read each of them.
+func TestAViewerThatSeesNoProjectReadsNoItemOfOne(t *testing.T) {
+	t.Parallel()
+	tx := prefixFixture(t)
+	issueKey := "CORE-1"
+	const (
+		comment  = "5e100000-0000-4000-8000-000000000001"
+		ask      = "5e200000-0000-4000-8000-000000000001"
+		message  = "5e300000-0000-4000-8000-000000000001"
+		document = "5e400000-0000-4000-8000-000000000001"
+		onIt     = "5e500000-0000-4000-8000-000000000001"
+		direct   = "5e600000-0000-4000-8000-000000000001"
+	)
+	insertPrefixComment(t, tx, comment, issueKey, "A comment of the project's issue.")
+	insertPrefixAsk(t, tx, ask, &issueKey, nil, "An ask of the project's issue?")
+	insertPrefixMessage(t, tx, message, &issueKey, `{"kind":"user","id":"alice"}`, "A message of the project's issue.", nil, nil)
+	handbook := insertPrefixDocument(t, tx, document, nil, "CORE", "handbook", "Handbook", false)
+	documentID := document
+	insertPrefixAsk(t, tx, onIt, nil, &documentID, "An ask on the project's document?")
+	insertPrefixBlock(t, tx, document, handbook, "5e7b10000", "A block of the project's document.", 1)
+	pinned := "A block of the project's document at version 1."
+	insertPrefixBlockText(t, tx, document, "5e8b10000", 1, &pinned)
+	target := "session:sess-one"
+	insertPrefixMessage(t, tx, direct, nil, `{"kind":"user","id":"alice"}`, "A direct message.", &target, nil)
+	items := []struct {
+		kind   string
+		scope  Scope
+		prefix string
+		id     string
+	}{
+		{"comment", Scope{}, "5e100000", comment},
+		{"comment", Scope{IssueKey: issueKey}, "5e100000", comment},
+		{"ask", Scope{IssueKey: issueKey}, "5e200000", ask},
+		{"message", Scope{IssueKey: issueKey}, "5e300000", message},
+		{"artifact", Scope{}, "5e400000", document},
+		{"ask", Scope{Document: handbook}, "5e500000", onIt},
+		{"block", Scope{Document: handbook}, "5e7b1000", "5e7b10000"},
+		{"block", Scope{Document: handbook, Version: 1}, "5e8b1000", "5e8b10000"},
+	}
+	for name, viewer := range map[string]Viewer{
+		"the zero Viewer":                    {},
+		"a human whose Projects is zero":     {Human: true},
+		"a viewer that sees another project": seeingProjects("WEB"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, item := range items {
+				requireNoPrefixMatch(t, tx, item.kind, item.scope, item.prefix, viewer)
+			}
+			if got := resolvedPrefix(t, tx, "message", Scope{}, "5e600000", viewer); got.ID != direct {
+				t.Errorf("the direct message = %#v, want %s", got, direct)
+			}
+		})
+	}
+	for name, viewer := range map[string]Viewer{
+		"a viewer that sees the project": seeingProjects("CORE"),
+		"the server's own viewer":        {Projects: *model.ServerViewer},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, item := range items {
+				if got := resolvedPrefix(t, tx, item.kind, item.scope, item.prefix, viewer); got.ID != item.id {
+					t.Errorf("the %s prefix %q in %#v = %#v, want %s", item.kind, item.prefix, item.scope, got, item.id)
+				}
+			}
+		})
+	}
+}
+
+// seeingProjects is a Viewer whose Projects sees projects alone, as access.Resolve answers a
+// full member whose projects they are.
+func seeingProjects(projects ...string) Viewer {
+	return Viewer{Projects: model.Viewer{Open: true, Sees: projects}}
 }

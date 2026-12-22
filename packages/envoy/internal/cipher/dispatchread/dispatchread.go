@@ -1,8 +1,9 @@
 // Package dispatchread is the broker's one GET of a Dispatch access route, the read both of the
-// broker's clients of the Dispatch at BROKER_PROJECT_ACCESS_URL make: internal/cipher/projectaccess
-// (whether a person may see a project, and their member kind) and internal/cipher/projectrepos
-// (the repositories a project's issues resolve to). It holds what the two must not do two ways:
-// the read of the broker's own account token (BROKER_PROJECT_ACCESS_TOKEN_FILE), the bound on one
+// broker's clients of Dispatch make: internal/cipher/projectaccess (whether a person may see a
+// project, and their member kind, at BROKER_PROJECT_ACCESS_URL) and internal/cipher/projectrepos
+// (the repositories a project's issues resolve to, at BROKER_PROJECT_REPOSITORIES_URL). It holds
+// what the two must not do two ways: the read of the broker's own account token (each setting's
+// token file), the bound on one
 // call, the headers (the User-Agent naming which client asks among them), the bounded read of the
 // body, which failures are that token's and not Dispatch's (ErrBrokerRefused), and which are
 // Dispatch giving no answer at all (ErrNoAnswer). It decodes no answer: each client reads its own
@@ -58,8 +59,9 @@ type Reader struct {
 	limit   int
 }
 
-// New is a reader of the Dispatch at baseURL (BROKER_PROJECT_ACCESS_URL) for the client program
-// names, presenting account (BROKER_PROJECT_ACCESS_TOKEN_FILE's reader) on every call. A nil
+// New is a reader of the Dispatch at baseURL (BROKER_PROJECT_ACCESS_URL or
+// BROKER_PROJECT_REPOSITORIES_URL) for the client program names, presenting account (that setting's
+// token file's reader) on every call. A nil
 // httpClient is http.DefaultClient. Each call, the dial and the body's read included, is bounded by
 // timeout on the real clock whatever the client, and a body longer than limit bytes is an error.
 func New(program, baseURL string, account ciphertoken.Account, httpClient *http.Client, timeout time.Duration, limit int) Reader {
@@ -97,8 +99,9 @@ type Answer struct {
 // token. Every call names the broker in its User-Agent as `<program>/<commit>`, commit being the
 // commit the broker was built from (cmd/cipherd's buildRelease) and `(devel)` when it is empty, a
 // build that holds none, so Dispatch's access log tells a client's calls from other
-// callers'. An account token it cannot read is ErrBrokerRefused naming
-// BROKER_PROJECT_ACCESS_TOKEN_FILE, and Dispatch is asked nothing. A 401 or a 403 is
+// callers'. An account token it cannot read is ErrBrokerRefused naming the setting that holds the
+// token's file (ciphertoken.AccountToken.Setting), so each reader names its own, and Dispatch is
+// asked nothing. A 401 or a 403 is
 // ErrBrokerRefused too, Dispatch refusing that token, decided by the status alone before the body
 // is read: a body cut short or past the limit only leaves the error without the code it names, and
 // never turns the refusal into a failure to ask. A transport failure, the timeout passing, and a
@@ -108,7 +111,7 @@ type Answer struct {
 func (r Reader) Get(ctx context.Context, commit, path string, query url.Values) (Answer, error) {
 	bearer, err := r.account.Read()
 	if err != nil {
-		return Answer{}, fmt.Errorf("%w: BROKER_PROJECT_ACCESS_TOKEN_FILE could not be read: %w", ErrBrokerRefused, err)
+		return Answer{}, fmt.Errorf("%w: %w", ErrBrokerRefused, err)
 	}
 	ctx, cancel := r.timeouts().WithTimeout(ctx, r.timeout)
 	defer cancel()

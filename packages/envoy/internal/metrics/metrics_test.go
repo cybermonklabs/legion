@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"math"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -63,6 +64,69 @@ func TestANilGaugeTakesASetAndStoresNothing(t *testing.T) {
 	}
 }
 
+// A declared counter writes its sample line at 0 from its declaration on, a labelled series as
+// well as a bare one, where a counter nothing declared writes its HELP and TYPE lines and no
+// sample until its first increment, which Add(0) is not. A later increment counts from that 0,
+// and a second declaration resets nothing. A nil counter takes a declaration as it takes an add.
+func TestADeclaredCounterReadsZeroBeforeItsFirstIncrement(t *testing.T) {
+	var unset *Counter
+	unset.Declare()
+	r := New()
+	declared := r.NewCounter("envoy_test_declared_total", "Writes the test counts")
+	declared.Declare()
+	labelled := r.NewCounter("envoy_test_labelled_total", "Writes the test counts by kind")
+	labelled.Declare([2]string{"kind", "repair"})
+	r.NewCounter("envoy_test_undeclared_total", "Writes the test never declares").Add(0)
+	const help = "# HELP envoy_test_declared_total Writes the test counts\n" +
+		"# TYPE envoy_test_declared_total counter\n"
+	const labelledHelp = "# HELP envoy_test_labelled_total Writes the test counts by kind\n" +
+		"# TYPE envoy_test_labelled_total counter\n"
+	const undeclared = "# HELP envoy_test_undeclared_total Writes the test never declares\n" +
+		"# TYPE envoy_test_undeclared_total counter\n"
+	if body, want := scrape(t, r), help+"envoy_test_declared_total 0\n"+
+		labelledHelp+`envoy_test_labelled_total{kind="repair"} 0`+"\n"+undeclared; body != want {
+		t.Fatalf("before any increment the scrape reads\n%s\nwant\n%s", body, want)
+	}
+	declared.Inc()
+	declared.Declare()
+	labelled.Inc([2]string{"kind", "repair"})
+	if body, want := scrape(t, r), help+"envoy_test_declared_total 1\n"+
+		labelledHelp+`envoy_test_labelled_total{kind="repair"} 1`+"\n"+undeclared; body != want {
+		t.Fatalf("after one increment of each declared series the scrape reads\n%s\nwant\n%s", body, want)
+	}
+}
+
+// A float gauge writes each value its function computes at the scrape as the text format writes a
+// float: a fraction as it is, a value that is not a number as NaN, never as a zero, and the
+// infinities as +Inf and -Inf. An int64 gauge beside it keeps its integer sample.
+func TestAFloatGaugeWritesNaNAsNaN(t *testing.T) {
+	var value atomic.Uint64
+	r := New()
+	r.NewFloatGaugeFunc("envoy_test_age_seconds", "Seconds the test's observation is old", func() float64 {
+		return math.Float64frombits(value.Load())
+	})
+	r.NewGaugeFunc("envoy_test_revision", "The revision the test holds", func() int64 { return 7 })
+	for _, row := range []struct {
+		value  float64
+		sample string
+	}{
+		{math.NaN(), "NaN"},
+		{0, "0"},
+		{599.5, "599.5"},
+		{600, "600"},
+		{math.Inf(1), "+Inf"},
+		{math.Inf(-1), "-Inf"},
+	} {
+		value.Store(math.Float64bits(row.value))
+		body := scrape(t, r)
+		for _, line := range []string{"# TYPE envoy_test_age_seconds gauge\n", "\nenvoy_test_age_seconds " + row.sample + "\n", "\nenvoy_test_revision 7\n"} {
+			if !strings.Contains(body, line) {
+				t.Fatalf("scrape of %v lacks %q:\n%s", row.value, line, body)
+			}
+		}
+	}
+}
+
 // A gauge set writes, at each scrape, one sample for each series its function answers then, in
 // the order of their label text whatever order the function answered them in, and nothing for a
 // series it has stopped answering: a series leaves the scrape with no call to delete it. An empty
@@ -98,6 +162,32 @@ func TestAGaugeSetWritesTheSeriesItsFunctionAnswersAtEachScrape(t *testing.T) {
 		if body := scrape(t, r); body != step.want {
 			t.Fatalf("%s: the scrape reads %q; want %q", step.name, body, step.want)
 		}
+	}
+}
+
+// A gauge group's samples come from one call of its function on each scrape, so a scrape never
+// pairs one gauge's sample from one state with another's from the next, as separate gauge
+// functions read one after another can. A family the call answers no sample for still names
+// itself, as an optional gauge does.
+func TestAGaugeGroupWritesEveryFamilyFromOneCallAtEachScrape(t *testing.T) {
+	var calls atomic.Int64
+	r := New()
+	r.NewGaugeGroupFunc([]GaugeFamily{
+		{Name: "envoy_test_count", Help: "Rows the test counts"},
+		{Name: "envoy_test_stamp", Help: "Call the test stamps"},
+		{Name: "envoy_test_empty", Help: "Rows the test never answers"},
+	}, func() [][]GaugeSample {
+		call := calls.Add(1)
+		return [][]GaugeSample{{{Value: call}}, {{Labels: [][2]string{{"call", "this"}}, Value: call}}, nil}
+	})
+	want := "# HELP envoy_test_count Rows the test counts\n# TYPE envoy_test_count gauge\nenvoy_test_count 1\n" +
+		"# HELP envoy_test_stamp Call the test stamps\n# TYPE envoy_test_stamp gauge\nenvoy_test_stamp{call=\"this\"} 1\n" +
+		"# HELP envoy_test_empty Rows the test never answers\n# TYPE envoy_test_empty gauge\n"
+	if body := scrape(t, r); body != want || calls.Load() != 1 {
+		t.Fatalf("one scrape made %d calls and reads %q; want one call and %q", calls.Load(), body, want)
+	}
+	if text := string(r.Text("envoy_test_stamp")); text != "# HELP envoy_test_stamp Call the test stamps\n# TYPE envoy_test_stamp gauge\nenvoy_test_stamp{call=\"this\"} 2\n" || calls.Load() != 2 {
+		t.Fatalf("a read of one family made %d calls in all and reads %q", calls.Load(), text)
 	}
 }
 
@@ -164,4 +254,35 @@ func TestAPlainLabelValueIsWrittenAsItIs(t *testing.T) {
 	if body := scrape(t, r); body != want {
 		t.Fatalf("the scrape reads\n%s\nwant\n%s", body, want)
 	}
+}
+
+// A declared series renders at 0 before its first rise, so a reader of the counter's rise from
+// the start reads it from the declaration. One Inc renders 1, and a Declare after it leaves the 1;
+// a series nothing declared and nothing raised does not render, and neither does an Add of 0,
+// which creates no series.
+func TestADeclaredSeriesRendersAtZeroBeforeItsFirstRise(t *testing.T) {
+	t.Parallel()
+	r := New()
+	wakes := r.NewCounter("envoy_test_wakes_total", "Wakes the test counts")
+	declared := [][2]string{{"kind", "agent_message"}, {"cause", "no_entry"}}
+	const sample = `envoy_test_wakes_total{kind="agent_message",cause="no_entry"} `
+	wakes.Add(0, declared...)
+	wakes.Add(0, [2]string{"kind", "role_message"}, [2]string{"cause", "not_a_legion_role"})
+	if body := scrape(t, r); strings.Contains(body, "envoy_test_wakes_total{") {
+		t.Fatalf("a series raised by 0 and declared by nothing renders:\n%s", body)
+	}
+	wakes.Declare(declared...)
+	if body := scrape(t, r); !strings.Contains(body, "\n"+sample+"0\n") || strings.Contains(body, "role_message") {
+		t.Fatalf("the declared series does not render at 0 alone:\n%s", body)
+	}
+	wakes.Inc(declared...)
+	if body := scrape(t, r); !strings.Contains(body, "\n"+sample+"1\n") {
+		t.Fatalf("the declared series does not render 1 after one Inc:\n%s", body)
+	}
+	wakes.Declare(declared...)
+	if body := scrape(t, r); !strings.Contains(body, "\n"+sample+"1\n") {
+		t.Fatalf("a Declare after the Inc moved the series off 1:\n%s", body)
+	}
+	var unset *Counter
+	unset.Declare(declared...)
 }

@@ -1,6 +1,7 @@
 package mergewindow
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -83,7 +84,7 @@ func (w *window) candidate(k int, h headJudgement) (capCandidate, bool) {
 			return capCandidate{}, false
 		case Free:
 			c.subjects = append(c.subjects, h.members[m])
-			c.ready = c.ready || w.readiness[h.members[m]].Ready
+			c.ready = c.ready || w.rankReady(h.members[m])
 		}
 	}
 	for _, i := range c.subjects {
@@ -92,15 +93,16 @@ func (w *window) candidate(k int, h headJudgement) (capCandidate, bool) {
 				c.below = append(c.below, x)
 			}
 		}
-		if c.ready && !w.readiness[i].Ready {
+		ready := w.rankReady(i)
+		if c.ready && !ready {
 			continue
 		}
-		for _, s := range w.sources[i] {
+		for _, s := range w.sources[i].holds {
 			if !slices.Contains(c.sources, s) {
 				c.sources = append(c.sources, s)
 			}
 		}
-		if since := w.readiness[i].Since; !since.IsZero() && (c.since.IsZero() || since.Before(c.since)) {
+		if since := w.readiness[i].Since; ready && !since.IsZero() && (c.since.IsZero() || since.Before(c.since)) {
 			c.since = since
 		}
 	}
@@ -111,23 +113,23 @@ func (w *window) candidate(k int, h headJudgement) (capCandidate, bool) {
 }
 
 // onItsWayIn is whether subject i may be in the merge queue though no read says so: a move of it
-// waits for a read of its queue place (queuePlaceUnread), and the recorded queue does not name it, as
+// waits for a read of its queue place (QueuePlaceUnread), and the recorded queue does not name it, as
 // after an enqueue the queue has not been read since. The cap keeps its verdict, since a failure
 // would stand on a pull request GitHub may already hold in its queue. One the record names is
 // keptAsRecorded.
 func (w *window) onItsWayIn(i int) bool {
-	return !w.queued(i) && queuePlaceUnread(w.prs[i]) && !w.recorded(w.prs[i].Number)
+	return !w.queued(i) && QueuePlaceUnread(w.prs[i]) && !w.recorded(w.prs[i].Number)
 }
 
 // keptAsRecorded is whether, under a queue cap, subject i is a pull request the recorded queue
-// names whose queue move waits for a read (queuePlaceUnread): a dequeue or an ejection, a late delivery
+// names whose queue move waits for a read (QueuePlaceUnread): a dequeue or an ejection, a late delivery
 // of an enqueue the read already found, or a re-enqueue after a push; a run is published at its
 // head (Snapshot.Published); and the queue record and GitHub's facts are read. Its head keeps that
 // run (kept) where the head's own verdict is one the cap alone decides.
 func (w *window) keptAsRecorded(i int) bool {
 	p := w.prs[i]
 	return w.s.QueueCap > 0 && w.s.QueueUnread == "" && w.s.Unread == "" && !w.queued(i) &&
-		queuePlaceUnread(p) && w.recorded(p.Number) && slices.Contains(w.s.Published, p.Head)
+		QueuePlaceUnread(p) && w.recorded(p.Number) && slices.Contains(w.s.Published, p.Head)
 }
 
 // kept is whether head h keeps the run published there until the queue read answers: a subject
@@ -261,7 +263,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 	case limit == 0:
 		return w.admitAll(admissions, heads, candidates, judgement{kind: Free}, w.s.Repo+" has no queue cap")
 	case w.s.QueueUnread != "":
-		return w.admitAll(admissions, heads, candidates, judgement{kind: NotJudged, unread: []string{w.s.QueueUnread}}, "not judged: "+w.s.QueueUnread+" not read")
+		return w.admitAll(admissions, heads, candidates, judgement{kind: NotJudged, unread: factOf(w.s.QueueUnread, "")}, "not judged: "+w.s.QueueUnread+" not read")
 	}
 	blocked := w.blocked(candidates, freed)
 	needed := 0
@@ -329,7 +331,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 		var f facts
 		w.addUnreadRanks(&f, c.sources)
 		w.judgeFree(heads[c.head], judgement{kind: NotJudged, unread: f})
-		admissions = w.admitted(admissions, heads[c.head], c, NotJudged, "not ranked: "+strings.Join(f, "; ")+" not read")
+		admissions = w.admitted(admissions, heads[c.head], c, NotJudged, "not ranked: "+strings.Join(f.names, "; ")+" not read")
 	}
 	return admissions
 }
@@ -417,9 +419,13 @@ func (w *window) judgeFree(h headJudgement, j judgement) {
 // capOrder is candidates in the order the cap gives them places. A candidate comes after every
 // candidate that holds a layer below it (capCandidate.below), since a layer enters only after the
 // layers below it; among the others, ready ones come first; among those, a candidate comes before
-// every candidate whose effective rank its own is above (ranksAbove), and among those no candidate
-// is above, the one that became ready first comes first (readyBefore). Two projects' issues at one
-// priority have no order of rank, so readiness orders them.
+// every candidate whose rank its own is above by the total order (ranksAbove with CompareRank),
+// and among those no candidate is above, the one that became ready first comes first
+// (readyBefore). The rank is the one delivery order across every project, with no priority: board
+// rank as bytes, then creation time, then key (CompareRank), with each unfinished start
+// prerequisite at least as high as each issue it blocks, and a stack's lower layer at its ready
+// upper layer's rank where that is higher. Two different issues always have an order, so
+// readiness orders only candidates whose highest ranks are of one issue, or of no issue.
 func (w *window) capOrder(candidates []capCandidate) []capCandidate {
 	left := slices.Clone(candidates)
 	order := make([]capCandidate, 0, len(left))
@@ -439,7 +445,7 @@ func (w *window) capOrder(candidates []capCandidate) []capCandidate {
 		ready := slices.ContainsFunc(eligible, func(c capCandidate) bool { return c.ready })
 		next := -1
 		for k, c := range eligible {
-			if c.ready != ready || slices.ContainsFunc(eligible, func(o capCandidate) bool { return o.ready == ready && w.ranksAbove(o.sources, c.sources) }) {
+			if c.ready != ready || slices.ContainsFunc(eligible, func(o capCandidate) bool { return o.ready == ready && w.ranksAbove(o.sources, c.sources, CompareRank) }) {
 				continue
 			}
 			if next < 0 || readyBefore(c, eligible[next]) {
@@ -455,13 +461,19 @@ func (w *window) capOrder(candidates []capCandidate) []capCandidate {
 // readyBefore is whether candidate a became ready before b: a recorded time before one not
 // recorded, an earlier time before a later one, and at one time the lower number.
 func readyBefore(a, b capCandidate) bool {
+	return CompareAdmissionReadiness(Admission{Since: a.since, Number: a.number}, Admission{Since: b.since, Number: b.number}) < 0
+}
+
+// CompareAdmissionReadiness orders admissions by earliest recorded readiness, then number.
+// A recorded time precedes one that is not recorded.
+func CompareAdmissionReadiness(a, b Admission) int {
 	switch {
-	case a.since.Equal(b.since):
-		return a.number < b.number
-	case a.since.IsZero():
-		return false
-	case b.since.IsZero():
-		return true
+	case a.Since.Equal(b.Since):
+		return cmp.Compare(a.Number, b.Number)
+	case a.Since.IsZero():
+		return 1
+	case b.Since.IsZero():
+		return -1
 	}
-	return a.since.Before(b.since)
+	return a.Since.Compare(b.Since)
 }

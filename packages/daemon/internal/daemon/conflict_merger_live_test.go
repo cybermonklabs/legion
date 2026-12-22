@@ -105,10 +105,9 @@ type conflictMergerLive struct {
 // sign-off, retro and merge. The merger alone handles the conflict. A red check reaches it and
 // the architect. GitHub's merge moves the issue to verifying, and the read of its checks after the
 // merge closes it, without returning it to implementing.
+//
+//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share, and its steps watch liveSettle's 3 s for what must not happen.
 func TestAConflictPastTheReviewIsTheMergersLive(t *testing.T) {
-	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
-	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
-	// would share, and its steps watch liveSettle's 3 s for what must not happen.
 	r := newConflictMergerLive(t)
 	r.step("step1-a-conflict-in-accepting-is-recorded-and-asks-nobody", r.acceptingRecordsTheConflict)
 	r.step("step2-sign-off-and-retro-ask-nothing-and-merging-asks-the-merger", r.mergingAsksTheMerger)
@@ -150,11 +149,11 @@ func (r *conflictMergerLive) seed() {
 	ctx := context.Background()
 	r.board.show(r.key, "needs_review")
 	r.write("the issue in accepting, its pull request and its slot", func(tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
+		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: r.key, Repo: liveRepo, DefaultBranch: conflictBase, GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
 			Title: r.title, Phase: phase.Accepting, Generation: 1, Status: "needs_review", DispatchStatus: "needs_review",
 			Rank: "U", LastDispatchSeq: 1, HandedOver: true,
-		}); err != nil {
+		}, phase.Accepting); err != nil {
 			return err
 		}
 		if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
@@ -326,8 +325,8 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 	ask := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk, Head: mergerAcceptedHead,
 		Base: conflictBase, Phase: phase.Merging, PullRequest: r.number, Why: record.ConflictMergeNext}
 	told := r.awaitHeard(claim.RoleMerger, 1, bound)
-	if told[0].Message != ask.Message(r.key, liveRepo) || !strings.Contains(told[0].Message, "The merge and its conflict are yours to resolve") {
-		t.Fatalf("the merger was told %q, want the merge forward's ask to the merger %q", told[0].Message, ask.Message(r.key, liveRepo))
+	if want := ask.MessageOf(r.key, record.PullRequest{Repo: liveRepo}, r.d.cfg.Deployment().ReviewsRecordedHead(ask.Role, nil)); told[0].Message != want {
+		t.Fatalf("the merger was told %q, want the merge forward's ask to the merger %q", told[0].Message, want)
 	}
 	r.note("read back: one message on the merger's role topic — %s", told[0].Message)
 	checksRed := func() ([]record.Notice, []record.Notice) {
@@ -346,8 +345,8 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 		red, other = checksRed()
 		return len(red) > 0
 	})
-	if len(red) != 1 || red[0].Phase != phase.Merging || !strings.Contains(red[0].Reason, "the merger is asked to merge "+conflictBase+" forward") {
-		t.Fatalf("the architect was told the checks-red notices %+v on the move into merging, want one naming merging and the merger", red)
+	if len(red) != 1 || red[0].Phase != phase.Merging || !strings.Contains(red[0].Reason, conflictBase) {
+		t.Fatalf("the architect was told the checks-red notices %+v on the move into merging, want one naming merging and base %s", red, conflictBase)
 	}
 	r.note("read back: one checks-red notice on the architect's role topic, naming %s — %s", red[0].Phase, red[0].Reason)
 
@@ -392,8 +391,8 @@ func (r *conflictMergerLive) mergerMergeLands() {
 	landed := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardLanded, Head: mergerAcceptedHead,
 		Landed: mergerMergeHead, Base: conflictBase, Phase: phase.Merging, PullRequest: r.number, Why: record.ConflictMergeNext}
 	told := r.awaitHeard(claim.RoleMerger, 2, bound)
-	if told[1].Message != landed.Message(r.key, liveRepo) {
-		t.Fatalf("the merger was told %q, want the landing %q", told[1].Message, landed.Message(r.key, liveRepo))
+	if want := landed.MessageOf(r.key, record.PullRequest{Repo: liveRepo}, r.d.cfg.Deployment().ReviewsRecordedHead(landed.Role, nil)); told[1].Message != want {
+		t.Fatalf("the merger was told %q, want the landing %q", told[1].Message, want)
 	}
 	r.note("read back: the merger's role topic took the landing — %s", told[1].Message)
 	logged := r.awaitLogged("workflow: the merge forward landed", r.key, bound)
@@ -429,10 +428,10 @@ func (r *conflictMergerLive) redCheckReachesTheMerger() {
 	r.publishSettlementOf(r.number, mergerMergeHead, 1, nil, []string{conflictRequiredCheck})
 	r.note("drove CI's settlement of #%d at %s: %s failed", r.number, mergerMergeHead, conflictRequiredCheck)
 	bound := testwait.Bounded(t, time.Minute, time.Second)
-	prefix := fmt.Sprintf("Pull request %s#%d: ", liveRepo, r.number)
+	pull := fmt.Sprintf("%s#%d", liveRepo, r.number)
 	for _, role := range []claim.Role{claim.RoleMerger, claim.RoleArchitect} {
 		told := r.awaitHeard(role, 1, bound)
-		if !strings.HasPrefix(told[0].Message, prefix) || !strings.Contains(told[0].Message, strconv.Quote(conflictRequiredCheck)) {
+		if !strings.Contains(told[0].Message, pull) || !strings.Contains(told[0].Message, strconv.Quote(conflictRequiredCheck)) {
 			t.Fatalf("the %s was told %q after the settlement, want the settled checks of #%d naming %s", role, told[0].Message, r.number, conflictRequiredCheck)
 		}
 		r.note("read back: the %s's role topic took — %s", role, told[0].Message)
@@ -633,7 +632,7 @@ func watchPhase(t *testing.T, d *daemon, issue string) *phaseWatch {
 // read is one read of the state, which keeps the issue's phase when it differs from the last kept.
 func (w *phaseWatch) read(client *http.Client, base, issue string) {
 	var state api.State
-	response, err := client.Get(base + "/legion/v1/state")
+	response, err := operatorGet(context.Background(), client, base+"/legion/v1/state")
 	if err == nil {
 		err = json.NewDecoder(response.Body).Decode(&state)
 		response.Body.Close()

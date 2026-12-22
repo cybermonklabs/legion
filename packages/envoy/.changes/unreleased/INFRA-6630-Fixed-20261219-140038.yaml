@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `POST /api/v1/broadcasts` refuses a selection that names a session id outside a session route's
+  grammar (letters, digits, `-` and `_`), such as `priv=held`, with `400 BROADCAST_INPUT` naming
+  the id, before anything is written or sent. It answered `500` after reading the selection: each
+  recipient's message targets `session:<id>`, which Dispatch takes for no other id, though the
+  listener registers a session under one.
+time: 2026-12-19T14:00:38Z
+custom:
+    Issue: INFRA-6630

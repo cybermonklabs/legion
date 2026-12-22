@@ -29,11 +29,13 @@
 export type DispatchReadingSurface =
   | "activity-event-body"
   | "event-line"
+  | "attribution-move-reason"
   | "earlier-chosen-option"
   | "agents-row-reply"
   | "agents-row-message"
   | "agent-turn-text"
   | "agent-turn-reasoning"
+  | "agent-event-words"
   | "broadcast-recipient-reply"
   | "broadcast-sent-body"
   | "broadcast-send-row"
@@ -296,6 +298,19 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "event-line",
   },
   {
+    files: [
+      "packages/dispatch/web/src/features/activity/activity-model.ts",
+      "packages/dispatch/web/src/features/issue/event-description.ts",
+    ],
+    reach:
+      "/issues/<ISSUE>/activity, an `issue.pull_request_attribution_changed` event's line; the same line in the margin's Pinned tab",
+    reason:
+      "Dispatch's server writes an attribution move's reason as a fixed description of the deciding input, stored in the event's payload rather than as a markdown body. It names the deciding source (including an external-link URL or a head-branch name); a move a read of GitHub decides quotes the selected trailer line in Go's quoted form (`%q`), and a move the reconcile decides from the stored inputs names the key and the kind of text instead (for example `a Dispatch: trailer of the body names KEY`). It is shown as characters, like the event line's other fields: reading it as markdown or resolving references in it would change the quoted input.",
+    record: true,
+    rendered: false,
+    surface: "attribution-move-reason",
+  },
+  {
     arms: [{ arm: "direct-message", cannotCarry: NO_DOCUMENT, reach: DIRECT_MESSAGE_REACH }],
     files: ["packages/dispatch/web/src/features/agents/AgentsPage.tsx"],
     reach: "/agents, a row's reply turn to a message sent on an issue",
@@ -311,13 +326,16 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: true,
     surface: "agents-row-message",
   },
-  // A session's live conversation, which Dispatch stores nothing of and indexes nothing from.
+  // A session's live conversation, or the command bar's short answer, which arrive as frames.
   {
     cannotCarry: NO_QUESTION_ID,
-    files: ["packages/dispatch/web/src/features/agent-view/AgentThread.tsx"],
-    reach: "/agents/<SESSION>/live, a turn's text part",
+    files: [
+      "packages/dispatch/web/src/features/agent-view/AgentThread.tsx",
+      "packages/dispatch/web/src/features/going/card/AnswerPanel.tsx",
+    ],
+    reach: "A live agent turn, or a model's short answer in the command bar",
     reason:
-      "A session's own turn is no record of the reference graph - it is the live transcript, which Dispatch stores nothing of and indexes nothing from - so a `#id` in it declares nothing and names nothing.",
+      "These model turns are not addressable records in the reference graph. The text arrives as a stream of frames, and a question id in it has no source document.",
     record: false,
     rendered: true,
     surface: "agent-turn-text",
@@ -331,6 +349,16 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: false,
     rendered: true,
     surface: "agent-turn-reasoning",
+  },
+  {
+    cannotCarry: NO_QUESTION_ID,
+    files: ["packages/dispatch/web/src/features/agent-view/AgentThread.tsx"],
+    reach: "/agents/<SESSION>/live, a runtime event or Envoy card's source heading and body",
+    reason:
+      "The live transcript supplies the heading and body, which Dispatch does not store or index. The literal host renders Markdown and references as written, without resolving them.",
+    record: false,
+    rendered: true,
+    surface: "agent-event-words",
   },
   // The header's line about a `/model` or `/effort` switch, and a message of the viewer's that
   // Dispatch has not made yet. The switch's reply is a message of the session's conversation,
@@ -392,32 +420,33 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "broadcasts-list-body",
   },
   {
-    files: ["packages/dispatch/web/src/features/answers/AnswersPage.tsx"],
-    reach: "/answers, a row's subject line",
+    files: ["packages/dispatch/web/src/features/inbox/Inbox.tsx"],
+    reach: "/?show=done, an answered ask's row, its question",
     record: true,
     rendered: true,
     surface: "answers-subject",
   },
   {
-    files: ["packages/dispatch/web/src/features/answers/AnswersPage.tsx"],
-    reach: "/answers, a row's answer text",
+    files: ["packages/dispatch/web/src/features/inbox/DonePane.tsx"],
+    reach: "/?show=done, an answered ask opened, an answer's text in Your answers and replies",
     record: true,
     rendered: true,
     surface: "answers-answer",
   },
   {
     files: [
-      "packages/dispatch/web/src/features/answers/AnswersPage.tsx",
+      "packages/dispatch/web/src/features/inbox/DonePane.tsx",
       "packages/dispatch/web/src/features/issue-page/NodeRow.tsx",
     ],
-    reach: "/answers, a row's chosen options",
+    reach:
+      "/?show=done, an answered ask opened, an answer's chosen options in Your answers and replies",
     record: true,
     rendered: true,
     surface: "answers-chosen-options",
   },
   {
-    files: ["packages/dispatch/web/src/features/answers/AnswersPage.tsx"],
-    reach: "/answers, a row's reply body",
+    files: ["packages/dispatch/web/src/features/inbox/DonePane.tsx"],
+    reach: "/?show=done, an answered ask opened, a reply's body in Your answers and replies",
     record: true,
     rendered: true,
     surface: "answers-reply",
@@ -1230,9 +1259,17 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
         file: "packages/dispatch/web/src/features/priorities/PrioritiesPage.test.tsx",
         test: "a closed row draws its description's excerpt from the tree the priorities read sends",
       },
+      {
+        file: "packages/dispatch/web/src/features/priorities/PriorityDescription.test.tsx",
+        test: "the titles the priorities read answers stand in the drawn text and in the first commit that shows the editor, and no reference is read",
+      },
+      {
+        file: "packages/dispatch/web/src/features/doc/drawn-titles.test.ts",
+        test: "a one-line excerpt reads the references the read answered by the seed's names",
+      },
     ],
     reach: "/priorities/<ID>, the Description editor, and /priorities, a closed row's excerpt",
-    reason: `A priority's description is no record of the reference graph: a priority is none of the four kinds a \`TextSource\` names (an artifact, an ask, a comment, a message), and the priority write stores the description as an attribute of the priority and indexes nothing from it - so a \`#id\` in it declares nothing and names nothing. Whole, it is drawn in the documents' editor, as a document's body is: ${EDITOR_REASON} A closed row of the priorities table shows its start: ${PLAIN_WORDS_REASON}`,
+    reason: `A priority's description is no record of the reference graph: a priority is none of the four kinds a \`TextSource\` names (an artifact, an ask, a comment, a message), and the priority write stores the description as an attribute of the priority and indexes nothing from it - so a \`#id\` in it declares nothing and names nothing. Whole, it is drawn in the documents' editor, as a document's body is: ${EDITOR_REASON} The priorities read resolves the references each description cites in one batched read (\`description_references\`), so until that editor is built the renderer draws the text in the editor's own boxes, as the editor will draw it (\`MarkdownBody\`'s \`editor\` variant): each reference the read answered as the title the editor draws over it, and every other as its words, as the editor draws one until its title is read. Neither reads a reference the read answered. A closed row of the priorities table shows its start, each reference the same read answered named by that answer (\`PlainText\`'s \`names\`): ${PLAIN_WORDS_REASON}`,
     record: false,
     rendered: false,
     surface: "priority-description",

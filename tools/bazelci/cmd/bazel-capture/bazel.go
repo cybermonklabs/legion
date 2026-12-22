@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/spf13/cobra"
@@ -27,7 +26,7 @@ var passTargets = []string{"//:pass_test", "//:reports_test", "@ext//:ext_test",
 func newBazel(opts *options, _, stderr io.Writer) *cobra.Command {
 	return &cobra.Command{
 		Use:   "bazel",
-		Short: "Capture a build-event stream and a compact execution log for each shape, bazel-remote's bucket objects and a deps query",
+		Short: "Capture a build-event stream and a compact execution log for each shape",
 		Args:  usageArgs(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := opts.resolve(); err != nil {
@@ -45,23 +44,46 @@ func (o *options) bazelCommand(args ...string) command {
 
 // bazelCommandIn is a bazel command of --bazel-version in the workspace dir with the startup
 // flags of the pod (tools/bazelci/testdata/README.md), in an environment of PATH, HOME, USER and
-// TMPDIR alone (and Go's own variables for go run), so the build events' --client_env holds no
-// other variable of the machine.
+// TMPDIR alone, so the build events' --client_env holds no other variable of the machine.
 func (o *options) bazelCommandIn(dir string, args ...string) command {
-	keep := []string{"PATH", "HOME", "USER", "TMPDIR"}
-	argv := []string{o.bazel}
-	if o.bazel == "" {
-		argv = []string{"go", "run", "github.com/bazelbuild/bazelisk@" + bazeliskVersion}
-		keep = append(keep, "GOPATH", "GOMODCACHE", "GOCACHE", "GOPROXY", "GOFLAGS", "GOTOOLCHAIN")
-	}
-	argv = append(argv, "--output_user_root="+o.outputUserRoot, "--host_jvm_args=-Xmx1536m")
-	argv = append(argv, args...)
+	argv := append([]string{o.bazel, "--output_user_root=" + o.outputUserRoot, "--host_jvm_args=-Xmx1536m"}, args...)
 	return command{
 		dir:  dir,
-		keep: keep,
+		keep: []string{"PATH", "HOME", "USER", "TMPDIR"},
 		env:  []string{"USE_BAZEL_VERSION=" + o.bazelVersion, "BAZELISK_HOME=" + o.bazeliskHome},
 		args: argv,
 	}
+}
+
+// fetchCiTool is the repository's .github/scripts/fetch-ci-tool.sh, from the tools module's root,
+// where the capture runs and which --testdata's default is from too.
+const fetchCiTool = "../.github/scripts/fetch-ci-tool.sh"
+
+// fetchTools puts into dir, with fetchCiTool, the bazelisk release .github/ci-tools.yaml pins for
+// this machine unless --bazel names a binary, and the bazel-remote release it pins unless
+// --bazel-remote names one, each held to its row's sha256, and records each fetch.
+func (o *options) fetchTools(ctx context.Context, rec *recorder, dir string) error {
+	script, err := filepath.Abs(fetchCiTool)
+	if err != nil {
+		return err
+	}
+	for _, tool := range []struct {
+		path *string
+		name string
+	}{
+		{&o.bazel, "bazelisk"},
+		{&o.bazelRemote, "bazel-remote"},
+	} {
+		if *tool.path != "" {
+			continue
+		}
+		bin := filepath.Join(dir, tool.name)
+		if err := rec.expect(ctx, command{dir: filepath.Dir(script), args: []string{"bash", script, tool.name, bin}}, 0); err != nil {
+			return err
+		}
+		*tool.path = bin
+	}
+	return nil
 }
 
 // otherVersionShapes are the shapes another Bazel version than the tree's (--bazel-version) runs.
@@ -117,6 +139,9 @@ func (o *options) captureBazel(ctx context.Context, stderr io.Writer) (err error
 		return err
 	}
 	session := &recorder{stderr: stderr}
+	if err := o.fetchTools(ctx, session, filepath.Join(scratch, "bin")); err != nil {
+		return err
+	}
 	defer func() {
 		if serr := session.expect(context.WithoutCancel(ctx), o.bazelCommand("shutdown"), 0); err == nil {
 			err = serr
@@ -233,7 +258,7 @@ func (o *options) captureBazel(ctx context.Context, stderr io.Writer) (err error
 				if err := r.expect(ctx, testCommand(o, dir, flags, "//:flaky_test"), 0); err != nil {
 					return err
 				}
-				return keepTestlogs(r, dir)
+				return nil
 			})
 		},
 		func() error {
@@ -301,31 +326,6 @@ func (o *options) captureBazel(ctx context.Context, stderr io.Writer) (err error
 			}
 			return o.captureVariants(ctx, session, stderr, out, scratch)
 		},
-		func() error {
-			if o.bazelVersion != defaultBazelVersion {
-				return nil
-			}
-			dir := filepath.Join(out, "query")
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				return err
-			}
-			r := &recorder{stderr: stderr}
-			c := o.bazelCommand("query", "--lockfile_mode=off", "deps(//...)", "--output=streamed_jsonproto")
-			c.stdout = filepath.Join(dir, "deps.streamed_jsonproto")
-			err := r.expect(ctx, c, 0)
-			session.lines = append(session.lines, r.lines...)
-			if err != nil {
-				return err
-			}
-			return r.write(dir, "bazel query 'deps(//...)' --output=streamed_jsonproto over capture-ws.")
-		},
-		func() error {
-			br.stop()
-			if o.bazelVersion != defaultBazelVersion {
-				return nil
-			}
-			return o.captureBucket(ctx, session, stderr, scratch)
-		},
 	}
 	for _, step := range steps {
 		if err := step(); err != nil {
@@ -333,48 +333,6 @@ func (o *options) captureBazel(ctx context.Context, stderr io.Writer) (err error
 		}
 	}
 	return nil
-}
-
-// captureBucket runs a bazel-remote whose backend is the recording stand-in, uploads one build's
-// results through it, and writes each object the stand-in received.
-func (o *options) captureBucket(ctx context.Context, session *recorder, stderr io.Writer, scratch string) error {
-	dir := filepath.Join(o.testdata, "bazel-remote-bucket")
-	if err := freshDir(dir); err != nil {
-		return err
-	}
-	r := &recorder{stderr: stderr}
-	defer func() { session.lines = append(session.lines, r.lines...) }()
-	backend, err := startRecordingBackend()
-	if err != nil {
-		return err
-	}
-	defer backend.stop()
-	r.note("the recording stand-in of bazel-remote's HTTP proxy backend listens at %s (bazel-capture's own Go server)", backend.url())
-	br, err := o.startBazelRemote(ctx, r, filepath.Join(scratch, "bazel-remote-proxy"), "--storage_mode=uncompressed", "--http_proxy.url="+backend.url())
-	if err != nil {
-		return err
-	}
-	defer br.stop()
-	if err := r.expect(ctx, o.bazelCommand("clean"), 0); err != nil {
-		return err
-	}
-	run := filepath.Join(scratch, "bucket-run")
-	if err := freshDir(run); err != nil {
-		return err
-	}
-	flags := []string{"--remote_cache=" + br.grpcURL, "--remote_upload_local_results=true"}
-	if err := r.expect(ctx, testCommand(o, run, flags, "//:pass_test", "//:gen"), 0); err != nil {
-		return err
-	}
-	if err := backend.quiet(ctx, 5*time.Second); err != nil {
-		return err
-	}
-	r.note("wait until the stand-in has had no PUT for 5 s, then stop bazel-remote")
-	br.stop()
-	if err := backend.write(dir); err != nil {
-		return err
-	}
-	return r.write(dir, "The objects bazel-remote --storage_mode=uncompressed PUT to its HTTP proxy backend for one build's results: objects/<name> holds each object's bytes, objects.json its name, length and SHA-256, requests.txt every request in order.")
 }
 
 func strategyIs(t bep.TestResult, strategy string, cachedRemotely bool) error {

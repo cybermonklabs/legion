@@ -211,6 +211,15 @@ describe("publicationDigest", () => {
       publicationDigest("", { kind: "other" as PublicationIdKind, text: "" }, "")
     ).toThrow(TypeError);
   });
+
+  // Each is a property every object inherits, so a lookup that is not of an own property finds it.
+  for (const kind of ["__proto__", "constructor", "toString"]) {
+    test(`a publication id of the kind ${kind} is refused`, () => {
+      expect(() =>
+        publicationDigest("", { kind: kind as PublicationIdKind, text: "" }, "")
+      ).toThrow(TypeError);
+    });
+  }
 });
 
 describe("Envoy-Publication-Digest", () => {

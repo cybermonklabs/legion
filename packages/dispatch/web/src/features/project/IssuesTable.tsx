@@ -31,7 +31,6 @@ import {
   focusVisibleRing,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { useAgentRegistry } from "../refs/agent-registry";
 import { setSelectedIssues } from "../search/bar-scope";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -77,7 +76,12 @@ import {
   UNCLAIMED_FACET,
   viewAnsweredByRead,
 } from "./issues-table-model";
-import { IssueTableSelection, IssueTableStatus, IssueTableToolbar } from "./issues-table-page";
+import {
+  IssueTableSelection,
+  IssueTableStatus,
+  IssueTableStatusWaiting,
+  IssueTableToolbar,
+} from "./issues-table-page";
 import { GroupRow, IssueRow } from "./issues-table-rows";
 import { useTableView } from "./issues-table-view";
 import { OpenedLabelsContext } from "./LabelsGroup";
@@ -137,17 +141,18 @@ const ISSUE_TABLE_PAGER: PagerOptions = {
 /**
  * A table of issues: a project's, or the work advancing one priority. Its groups, in this order,
  * each on a line of its own: Notices (a read that failed, the closed issues loading), Statuses
- * (`IssueTableStatus`: the counts and the status bar), Toolbar (`IssueTableToolbar`: search,
- * filters, the chips of every narrowing that is on - the chip of a table showing only some rows
- * among them - columns and view), Feedback (the line that says how a table action went; an
- * interrupted action's Finish and Dismiss; the warning that an epic's creation got no answer,
- * with Dismiss; and the warning that an epic of that title exists, with Create anyway and Cancel
- * new epic), Table (the rows, in their own box that scrolls sideways with its key columns pinned
- * at the left, the data-table exception of the Layout rule in `web/src/AGENTS.md`, then the
- * pager) and, while rows are ticked, Selection (`IssueTableSelection`, over the page rather than
- * in it). The action dialogs open over it. Each group lays out its own entries; which rows'
- * labels the reader opened is the table's (`OpenedLabelsContext`), since a row the window stops
- * drawing loses its own state.
+ * (`IssueTableStatus`: the counts and the status bar, one height whatever they count, which
+ * `IssueTableStatusWaiting` keeps while the rest of the issues loads), Toolbar
+ * (`IssueTableToolbar`: search, filters, the chips of every narrowing that is on - the chip of a
+ * table showing only some rows among them - columns and view), Feedback (the line that says how a
+ * table action went; an interrupted action's Finish and Dismiss; the warning that an epic's
+ * creation got no answer, with Dismiss; and the warning that an epic of that title exists, with
+ * Create anyway and Cancel new epic), Table (the rows, in their own box that scrolls sideways with
+ * its key columns pinned at the left, the data-table exception of the Layout rule in
+ * `web/src/AGENTS.md`, then the pager) and, while rows are ticked, Selection
+ * (`IssueTableSelection`, over the page rather than in it). The action dialogs open over it. Each
+ * group lays out its own entries; which rows' labels the reader opened is the table's
+ * (`OpenedLabelsContext`), since a row the window stops drawing loses its own state.
  */
 export function IssuesTable({
   empty,
@@ -177,12 +182,8 @@ export function IssuesTable({
    *  and the selection's bar keeps Start next. `wrapTitles: true` wraps each row's title onto as
    *  many as eight lines, ending in '…' with the whole title in its tooltip where it runs
    *  longer, where a project's table clamps it to two lines that end in '…': a table read by its
-   *  titles, as each fault list of the priorities page and a priority's work table are.
-   *  `statusLegend: true` draws each segment of the status bar as its count alone where the
-   *  segments with their names are wider than the bar, and the names in a legend under it
-   *  (`IssueTableStatus`), so no name is cut at the bar's edge: each of those tables stands in a
-   *  box narrower than a project's, whose bar keeps its names and wraps them onto further lines
-   *  on a phone. Each of those gives its own; unset, the table opens as a project's table does. */
+   *  titles, as each fault list of the priorities page and a priority's work table are. Each of
+   *  those gives its own; unset, the table opens as a project's table does. */
   layout?: {
     readonly key: string;
     readonly opens: readonly IssueTableColumnId[];
@@ -190,7 +191,6 @@ export function IssuesTable({
     readonly rowActions?: boolean;
     readonly pins?: readonly IssueTableColumnId[];
     readonly wrapTitles?: boolean;
-    readonly statusLegend?: boolean;
   };
   /** What this table lists: one project's issues, or the issues advancing one priority, which
    *  belong to no project (`issues-table-data.ts`). */
@@ -273,10 +273,10 @@ export function IssuesTable({
   const wantsDone = !whole && (statusPicked.length === 0 || statusPicked.includes("done"));
   const claimPicked = (filters.find((filter) => filter.id === "claim")?.value ?? []) as string[];
   // Which claims have lapsed is the agent registry's answer, read only while the Claimed by
-  // filter asks for it: because it is picked, or because its panel is open and counting.
+  // filter asks for it: because it is picked, or because its panel is open and counting. It names
+  // the claim holder of every listed issue (`useIssueTableItems`).
   const wantsFree = claimPicked.includes(UNCLAIMED_FACET);
   const readsRegistry = wantsFree || openFilter === "claim";
-  const registry = useAgentRegistry(readsRegistry);
   const {
     all,
     allItems,
@@ -287,7 +287,8 @@ export function IssuesTable({
     issues,
     listingError,
     missingParents,
-  } = useIssueTableItems(listing, { wantsDone, registry });
+    registry,
+  } = useIssueTableItems(listing, { readsRegistry, wantsDone });
   const loading = issues.isPending || userState.isPending;
   const failed = !loading && ((issues.isError && issues.data === undefined) || userState.isError);
   const loaded = !loading && !failed;
@@ -583,7 +584,7 @@ export function IssuesTable({
   };
   const nameNewEpic = (keys: readonly string[], name: string, control: HTMLElement) => {
     armAtBar(control);
-    void newEpic?.(keys, { origin: "bar", title: name });
+    void newEpic?.(keys, { title: name });
   };
 
   // How many parents the walk could not read: every one of them when the walk itself failed,
@@ -686,21 +687,17 @@ export function IssuesTable({
                 Loading closed issues…
               </p>
             ) : null}
-            {/* A whole read that failed ends the loading: the alert above says so, with Retry. */}
-            {loadingRest && !issues.isError ? (
-              <p aria-live="polite" className={textMutedOnCanvas}>
-                Loading the rest of the issues… {issues.data?.length ?? 0} of {issues.total ?? 0}{" "}
-                in. Filters and sorts wait for every issue.
-              </p>
-            ) : null}
-            {/* Issues by status: a click shows only that status, a second click every status. */}
-            {loadingRest ? null : (
-              <IssueTableStatus
-                epics={epics}
-                items={allItems}
-                legend={ownLayout?.statusLegend}
-                table={table}
+            {/* Issues by status: a click shows only that status, a second click every status.
+                While the rest of the issues loads, and after a whole read that failed, the strip
+                stands at its height and counts nothing: the rows in are not every issue. */}
+            {loadingRest ? (
+              <IssueTableStatusWaiting
+                failed={issues.isError}
+                rowsIn={issues.data?.length ?? 0}
+                total={issues.total ?? 0}
               />
+            ) : (
+              <IssueTableStatus epics={epics} items={allItems} table={table} />
             )}
           </>
         ) : null}
@@ -770,11 +767,7 @@ export function IssuesTable({
                   type="button"
                   disabled={busy}
                   onClick={() =>
-                    void newEpic(duplicateEpic.keys, {
-                      force: true,
-                      intoWork: duplicateEpic.intoWork,
-                      title: duplicateEpic.title,
-                    })
+                    void newEpic(duplicateEpic.keys, { force: true, title: duplicateEpic.title })
                   }
                 >
                   Create anyway

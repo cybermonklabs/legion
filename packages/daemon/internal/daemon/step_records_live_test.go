@@ -41,6 +41,7 @@ import (
 
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -132,8 +133,9 @@ type stepRecordsLive struct {
 // the outbox's longest backoff and one lease after Dispatch restarts again. The merge then takes the
 // issue to verifying, the read of its checks closes it, and the merge's ended record must appear
 // within the same bound after the merge.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newStepRecordsLive).
 func TestStepRecordsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newStepRecordsLive).
 	t.Run("walk", func(t *testing.T) {
 		l := newStepRecordsLive(t, "scripts/e2e/step-records.sh", 1, "steps-reader")
 		l.note("Dispatch %s (database of its own, NATS off), project %s with default repository %s, issue %s on pull request %d; daemon at dispatch_url %s; the reader is the person's personal token",
@@ -310,9 +312,9 @@ func (l *stepRecordsLive) outage() {
 func (l *stepRecordsLive) waitEndedSteps(since time.Time, event string, want []stepWant) {
 	l.t.Helper()
 	// A row Dispatch refused while it was stopped waits out its backoff, at most
-	// record.RetryBackoffMost, before it runs again, and the sweep finds a lease that lapsed within
-	// one more lease.
-	within := record.RetryBackoffMost + outboxLease
+	// fault.BackoffMost, before it runs again, and the sweep finds a lease that lapsed within one
+	// more lease.
+	within := fault.BackoffMost + outboxLease
 	deadline := since.Add(within)
 	var last error
 	var lines []stepLine

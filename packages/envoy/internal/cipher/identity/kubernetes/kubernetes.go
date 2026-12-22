@@ -5,6 +5,7 @@
 package kubernetes
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -130,10 +131,9 @@ type Config struct {
 	// person is refused: an entry that names a project names its person, so no account entry's
 	// token that names a project is personless. An entry whose fixed session is legion-daemon:<its
 	// own project> is a Legion daemon's own: the token minted for its pods holds the OAuth scope
-	// legion-status too. Dispatch reads that scope (DISPATCH_LEGION_STATUS_SCOPE): where the setting
-	// is on, a write of a Legion issue's status needs it or the person scope, but for a status write
-	// of the architect of an issue above, which writes with its own broker token. No other token the
-	// exchange mints holds legion-status, whatever session it carries. Beside one bare issuer URL
+	// legion-status too. Dispatch reads that scope as the proof of the daemon's own token for its
+	// step records, its plans and its role-holder publications. No other token the exchange mints
+	// holds legion-status, whatever session it carries. Beside one bare issuer URL
 	// in BROKER_K8S_OIDC_ISSUER, the session is everything after an entry's third "=" and the entry
 	// takes that issuer with no issuer field. Where BROKER_K8S_OIDC_ISSUER holds named entries, an
 	// entry names its issuers in a fifth "="-separated field, after its session field (empty for
@@ -208,6 +208,17 @@ type Config struct {
 	// either aside, since the Kubernetes API server takes a token whose audience is its issuer.
 	// Unset, the route accepts the listed audiences alone.
 	PodRegistrationAudience string
+	// PersonPods is the broker's decision of whom a person's pod acts for (identity.Shared, which
+	// WithShared stores): the exchange of a pod no entry lists asks it (personPod). nil exchanges
+	// no person's pod.
+	PersonPods identity.PersonPods
+}
+
+// WithShared is this configuration carrying the broker's decision of whom a person's pod acts
+// for (identity.Shared.PersonPods).
+func (c Config) WithShared(shared identity.Shared) identity.ProviderConfig {
+	c.PersonPods = shared.PersonPods
+	return c
 }
 
 // Provider is the Kubernetes identity provider of one configuration.
@@ -253,6 +264,20 @@ func New(c Config) (*Provider, error) {
 		}
 		if err := exchange.CheckGrant(where, entry.Person, entry.Project, entry.Job, entry.Session, true); err != nil {
 			return nil, err
+		}
+		if entry.IssueCreatePod != "" {
+			switch {
+			case entry.Job.Listed():
+				return nil, fmt.Errorf("exchange: %s: a job entry cannot carry %s", where, oauthwire.ScopeIssueCreate)
+			case entry.Project == "":
+				return nil, fmt.Errorf("exchange: %s: %s requires an entry that names one project", where, oauthwire.ScopeIssueCreate)
+			case entry.Session != "":
+				return nil, fmt.Errorf("exchange: %s: %s cannot be set on an entry that fixes a session (%q)", where, oauthwire.ScopeIssueCreate, entry.Session)
+			case isDefaultServiceAccount(entry.Account):
+				return nil, DefaultAccountRefusal("exchange: "+where, entry.Account)
+			case !PodNameForm(entry.IssueCreatePod):
+				return nil, fmt.Errorf("exchange: %s: the %s pod %q is no Kubernetes object name", where, oauthwire.ScopeIssueCreate, entry.IssueCreatePod)
+			}
 		}
 		if _, listed := p.accounts[entry.Account]; listed {
 			return nil, fmt.Errorf("exchange: %s: the account is listed twice, and one account writes as one identity", where)
@@ -323,7 +348,11 @@ func (p *Provider) Decide(trade identity.Trade) (exchange.Claims, error) {
 	if trade.TokenType != SubjectTokenType {
 		return exchange.Claims{}, fmt.Errorf("kubernetes: the %s token type is not one this provider decides", trade.TokenType)
 	}
-	return p.pod(trade.Subject, trade.Session, trade.Projects)
+	ctx := trade.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return p.pod(ctx, trade.Token, trade.Subject, trade.Session, trade.Projects)
 }
 
 // This provider mints no launcher credential, so it is no identity.LauncherProvider: its trades

@@ -12,6 +12,8 @@
 packages/daemon/docker/**   quality-class=shell
 packages/dispatch/e2e/**    quality-class=text
 bazel/**                    quality-class=config
+packages/envoy/internal/dispatch/tables/lint-packages/** quality-class=generated
+packages/envoy/internal/dispatch/api/no_database_tests/* quality-class=config
 
 # Files by kind.
 *.go           quality-class=go
@@ -19,6 +21,10 @@ go.mod         quality-class=go-module
 go.sum         quality-class=go-module
 go.work        quality-class=go-module
 go.work.sum    quality-class=go-module
+# Module manifests with no package, read by @go_module_proxy or @go_module_proxy_served alone
+# (bazel/go/module_proxy.bzl): no Go tool has a package to read in them.
+bazel/tools/nats-server-modules/** quality-class=config
+bazel/tools/served-modules/** quality-class=config
 *.ts           quality-class=typescript
 *.tsx          quality-class=typescript
 *.mts          quality-class=typescript
@@ -30,6 +36,7 @@ go.work.sum    quality-class=go-module
 *.json         quality-class=json
 *.jsonc        quality-class=json
 *.jsonl        quality-class=json
+*.webmanifest  quality-class=json
 *.css          quality-class=css
 *.html         quality-class=html
 *.sh           quality-class=shell
@@ -44,6 +51,7 @@ go.work.sum    quality-class=go-module
 lean-toolchain quality-class=lean
 *.qnt          quality-class=quint
 *.jq           quality-class=jq
+*.grit         quality-class=gritql
 *.toml         quality-class=toml
 Dockerfile     quality-class=dockerfile
 *.Dockerfile   quality-class=dockerfile
@@ -78,6 +86,7 @@ Dockerfile     quality-class=dockerfile
 *.in           quality-class=config
 *.example      quality-class=config
 *.tmpl         quality-class=config
+*.xml          quality-class=config
 .gitignore     quality-class=config
 .dockerignore  quality-class=config
 *.dockerignore quality-class=config
@@ -104,15 +113,19 @@ REPO.bazel     quality-class=config
 
 # Single files that their kind does not name.
 tests/models/**/faults/*.patch                     quality-class=test-data
-.github/scripts/*.go                               quality-class=go-script
 packages/pi-legion/scripts/**/*.go                 quality-class=go-script
 scripts/e2e/lib/*.go                               quality-class=go-script
+.github/actions/setup-bazel/sandbox.bazelrc         quality-class=config
 .github/changelog-packages                         quality-class=config
 docs/site/media/broker/agent/bashrc                quality-class=shell
+.github/scripts/ci-log-command                     quality-class=shell
 packages/envoy/scripts/airlock/credential-helper   quality-class=shell
+packages/daemon/docker/kubectl/in-cluster.kubeconfig quality-class=yaml
 packages/envoy/scripts/with-envoy-secrets          quality-class=shell
+packages/envoy/scripts/scrub-github-fixture        quality-class=shell
 packages/claude-envoy/skills/*                     quality-class=link
 packages/envoy/loadtest/cluster/manifests/nats.yaml quality-class=generated
+packages/envoy/internal/dispatch/telemetry/schema/*.sql quality-class=clickhouse-sql
 **/CHANGELOG.md                                    quality-class=generated
 
 # Areas whose files no tool reads, whatever their kind.
@@ -123,6 +136,8 @@ docs/research/**                 quality-class=research
 packages/proof-editor/copies/**   quality-class=vendored
 packages/dispatch/e2e/fonts/**   quality-class=vendored
 tools/bazelci/cmd/ci-test-results/pinned/** quality-class=vendored
+packages/envoy/infra/frontdoor-tailscale/servetest/** quality-class=image-go-module
+packages/daemon/internal/core/lean/replay/** quality-class=test-data
 **/testdata/**                   quality-class=test-data
 **/fixtures/**                   quality-class=test-data
 **/__fixtures__/**               quality-class=test-data

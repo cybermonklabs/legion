@@ -54,6 +54,8 @@ var placeholderValues = map[string]string{
 	"owner/repo":       "acme/widgets",
 	"issue":            "DEMO-1",
 	"branch":           "main",
+	"part":             "a",
+	"commit":           "0123456789abcdef0123456789abcdef01234567",
 	"sandbox":          "legion-demo-1",
 	"role":             "tester",
 	"instance":         "acme:region:sessions",
@@ -86,6 +88,10 @@ var placeholderValues = map[string]string{
 	"gitArgs":          "status",
 	"bootTokenFile":    absentRoot + "/boot-token",
 	"providerEnvDir":   absentRoot + "/providers",
+	"panePath":         absentRoot + "/state/bin:/usr/bin:/bin",
+	"workspace":        absentRoot + "/workspace",
+	"op":               "self-test",
+	"repairer":         "d1",
 	"remote":           "origin",
 	"remoteURL":        "https://example.invalid/acme/widgets.git",
 	"probe":            absentRoot + "/probe",
@@ -93,7 +99,7 @@ var placeholderValues = map[string]string{
 }
 
 // absolutePrefixes are the machine paths a row names literally, each moved under absentRoot.
-var absolutePrefixes = []string{"/var/run/legion", "/opt/legion", "/opt/omp", "/etc/legion-config", "/legion"}
+var absolutePrefixes = []string{"/var/run/legion", "/opt/legion", "/opt/omp", "/etc/legion-config", "/legion", "/tmp/testpg"}
 
 // singleDashLong is a single-dash flag of two or more letters, which Go's flag package read and
 // pflag reads as a cluster of one-letter flags.
@@ -278,13 +284,12 @@ func splitWords(line string) ([]string, error) {
 // exit status, the sha256 of its standard output and its standard error. The checker keeps the
 // image hook's row comparable with the release before: under it the guard refuses a push for
 // want of a check, as every release did, where with no checker it would run its rules alone. A
-// run still going when what is left of the test binary's deadline less testBoundMargin has passed
-// is killed and fails the test by name: a call that waits on something is no call the table can
-// compare, and no row after it has time left to run. A call that a loaded machine makes slow
-// passes; a fixed twenty seconds failed one.
+// run still going when its limit, testwait.Remaining, has passed is killed and fails the test by
+// name: a call that waits on something is no call the table can compare. A call that a loaded
+// machine makes slow passes; a fixed twenty seconds failed one.
 func runInvocation(t *testing.T, legion string, args []string) (code int, digest, stderr string, err error) {
 	t.Helper()
-	limit := testwait.Bounded(t, 1<<60, testBoundMargin)
+	limit := testwait.Remaining(t)
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, legion, args...)
@@ -296,7 +301,7 @@ func runInvocation(t *testing.T, legion string, args []string) (code int, digest
 	cmd.Stdout, cmd.Stderr = &stdout, &errb
 	err = cmd.Run()
 	if ctx.Err() != nil {
-		t.Fatalf("legion %q still ran when its limit of %s, %s before the test binary's deadline, passed: %s", args, limit.Round(time.Millisecond), testBoundMargin, errb.String())
+		t.Fatalf("legion %q still ran when its limit of %s passed: %s", args, limit.Round(time.Millisecond), errb.String())
 	}
 	sum := sha256.Sum256(stdout.Bytes())
 	var exit *exec.ExitError

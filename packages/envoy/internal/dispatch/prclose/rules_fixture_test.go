@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -179,7 +178,7 @@ func (r *rulesRig) pullInRepo(number int, key string, storedAt, updatedAt time.T
 	r.github.mu.Unlock()
 	must(r.t, delivery.UpsertPullRequestHead(r.ctx, r.pool, r.broker, delivery.PullRequestHead{
 		Repo: repo, Number: number, HeadSHA: pull.sha(), HeadRef: "work", BaseRef: "main", State: pull.state,
-		IssueKey: &key, AttributionSource: "title", AttributionComplete: true, Title: pull.title(), URL: pull.url(), EventAt: &storedAt,
+		IssueKey: &key, AttributionSource: "title", AttributionReason: key + " mentioned in the title", AttributionComplete: true, Title: pull.title(), URL: pull.url(), EventAt: &storedAt,
 	}))
 }
 
@@ -189,7 +188,7 @@ func (r *rulesRig) pass() {
 }
 
 func (r *rulesRig) closePass() error {
-	closer := New(r.pool, r.client, r.broker, delivery.NewAttributor(refs.Renames{}), r.envoy)
+	closer := New(r.pool, r.client, r.broker, delivery.NewAttributor(), r.envoy)
 	return closer.ClosePass(r.ctx, r.now)
 }
 
@@ -306,6 +305,7 @@ type rulesPull struct {
 	missing                    bool
 	locked, baseArchived       bool
 	refuseClose                bool
+	commitStatus               int // Answer this pull request's commit-list GET with this status while it is set.
 }
 
 func (p rulesPull) sha() string   { return fmt.Sprintf("%040x", p.number) }
@@ -499,6 +499,13 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				"merged": merged, "locked": pull.locked, "updated_at": pull.updated, "head": map[string]any{"ref": "work", "sha": pull.sha(), "repo": map[string]string{"full_name": pull.headRepo}},
 				"base": map[string]any{"ref": "main", "repo": map[string]any{"archived": pull.baseArchived}}})
 			return
+		case "GET " + pull.pullPath() + "/commits":
+			if pull.commitStatus != 0 {
+				w.WriteHeader(pull.commitStatus)
+				return
+			}
+			encodeFixture(f.t, w, []any{})
+			return
 		case "GET " + pull.eventsPath():
 			f.serveEvents(w, r, n)
 			return
@@ -611,7 +618,7 @@ func (f *rulesGitHub) serveEvents(w http.ResponseWriter, r *http.Request, number
 		return
 	}
 	link := func(rel string, target int) string {
-		return fmt.Sprintf(`<http://%s%s?per_page=%d&page=%d>; rel="%s"`, r.Host, r.URL.Path, perPage, target, rel)
+		return fmt.Sprintf(`<%s?per_page=%d&page=%d>; rel="%s"`, githubtest.URL(r, r.URL.Path), perPage, target, rel)
 	}
 	var links []string
 	if page < last {

@@ -32,25 +32,28 @@ const (
 )
 
 func TestBlockPathVisitsInProportionToItsPath(t *testing.T) {
-	// Not parallel: builds and runs a separate coverage binary for the resident document.
+	t.Parallel()
 	if os.Getenv(blockPathProbeEnv) != "" {
 		t.Fatal("a counted child must not start another counted binary")
 	}
-	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		t.Skip(storetest.DatabaseURLEnv + " is not set")
-	}
+	storetest.SkipWithoutDatabase(t)
 
 	// Build once and subtract a child that stops just before the call. The counted child
 	// makes the weak load rendering and settlement deterministic before the two paths split.
+	// Each child is a process of its own, which counts its coverage blocks and its allocations
+	// alone, so the tests beside this one change neither count, and the four measured shapes run
+	// beside each other, each with a profile of its own.
 	dir := t.TempDir()
 	// Use the checkout's module: go:embed refuses runfiles symlinks.
 	// The host build and the visit-site parser must read that same source tree.
 	module := testcheckout.In(t, filepath.Join("..", "..", ".."))
 	binary := filepath.Join(dir, "counted.test")
-	// Atomic is the only coverage mode that allows -race, which GOFLAGS can pass to this build.
+	// Atomic coverage keeps each block's visit count exact. With cgo off, no host C compiler or
+	// linker runs, so the build opens no C header or start file that the target does not declare.
 	build := exec.CommandContext(testwait.Context(t), "go", "test", "-c", "-o", binary,
 		"-covermode=atomic", "-coverpkg=./internal/dispatch/pmdoc,./internal/dispatch/docs", "./internal/dispatch/docs")
 	build.Dir = module
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build counted docs tests: %v\n%s", err, out)
 	}
@@ -72,6 +75,7 @@ func TestBlockPathVisitsInProportionToItsPath(t *testing.T) {
 		}
 		for _, shape := range []string{"top-level block", "table cell"} {
 			t.Run(version+"/"+shape, func(t *testing.T) {
+				t.Parallel()
 				visits, count := measureBlockPathCall(t, dir, binary, sites, shape, moved)
 				t.Logf("BlockPath: %d visits, path length %d, %d bytes allocated", visits, count.pathLen, count.allocated)
 				if limit := int64(10 * count.pathLen); visits > limit {
@@ -136,8 +140,9 @@ func runCountedBlockPathChild(t *testing.T, dir, binary string, sites blockPathV
 }
 
 // TestBlockPathCountedChild prepares the same fixture with and without the measured call.
+//
+//nolint:paralleltest // measures process-wide allocations with runtime.ReadMemStats.
 func TestBlockPathCountedChild(t *testing.T) {
-	// Not parallel: measures process-wide allocations with runtime.ReadMemStats.
 	arg := os.Getenv(blockPathProbeEnv)
 	if arg == "" {
 		t.Skip("the child process that counts BlockPath visits")

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The task a parent of these tests held when it entered awaiting_children, and the reason its
@@ -59,12 +60,12 @@ func TestTheTickNamesAWaitingParentBlockedByItsOpenChildren(t *testing.T) {
 	}
 }
 
-// The repair of a role behind the entry its phases row names (owedEntryRoles, which the entry
+// The repair of a role behind the entry it stands on (owedEntryRoles, which the entry
 // sweep and every admission pass send through resumeSlottedWorkers) starts no role of a parent
 // waiting in awaiting_children (dispatch://INFRA-3320 R11): that phase has no worker
 // (workflow.OpenStepsOf), so the selection passes over it. The parent here even holds a slot
 // row, which puts it among the repair's candidates, and its implementer's claim stands behind the
-// entry its phases row names. The control is the same record in implementing, whose implementer
+// entry its run stands on. The control is the same record in implementing, whose implementer
 // the sweep sends that entry's work.
 func TestTheEntrySweepStartsNoRoleOfAWaitingParent(t *testing.T) {
 	t.Parallel()
@@ -88,8 +89,8 @@ func TestTheEntrySweepStartsNoRoleOfAWaitingParent(t *testing.T) {
 			})
 			token := putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateIdle, "")
 			markGivenEntry(t, pool, token, seededEntry-1)
-			spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: token, Entry: seededEntry,
-				EntryTask: seededEntryTask(spParent), EntryRaisedAt: fixedNow.Add(-time.Hour)})
+			seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: token},
+				seededEntry, seededEntryTask(spParent), fixedNow.Add(-time.Hour))
 
 			var owes bool
 			inTx(t, pool, func(tx pgx.Tx) {
@@ -184,7 +185,7 @@ func TestARootReadmittedFromTheBacklogHoldsNoStart(t *testing.T) {
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	spWaiting(t, pool, spParent, phase.Implementing, acHeldTask, acHeldReason, func(issue *record.Issue) { issue.LastDispatchSeq = 1 })
 	seedMirrorChild(t, pool, spChild, "backlog", spParent)
 
@@ -219,7 +220,7 @@ func TestARootSetBackToTodoFromTheBacklogWaitsInTheLineAndHoldsItsSlotUntilItsGa
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	seedStarted(t, pool, spFiller, phase.Implementing, nil)
 	spWaiting(t, pool, spParent, phase.Implementing, acHeldTask, acHeldReason, func(issue *record.Issue) { issue.LastDispatchSeq = 1 })
 	seedMirrorChild(t, pool, spChild, "backlog", spParent)
@@ -301,8 +302,7 @@ func TestARestartBetweenTheMoveAndTheReturnChangesNothing(t *testing.T) {
 	given := "Continue LEGION-300. Issue: LEGION-300. Phase: implementing. Reason: a review asked for changes."
 	spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
 	seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
-	spSeedPhase(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer", Entry: 3,
-		EntryTask: given, EntryRaisedAt: fixedNow.Add(-time.Hour)})
+	seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer"}, 3, given, fixedNow.Add(-time.Hour))
 	seedMirrorChild(t, pool, spChild, "backlog", spParent)
 
 	spPass(t, pool, quiet(t, 2))

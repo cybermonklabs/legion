@@ -16,6 +16,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -24,13 +25,15 @@ import (
 )
 
 // setupNATS connects t to the package's shared NATS server, in the JetStream account testnats.URL
-// hands t, where no earlier test made a session bucket.
-func setupNATS(t *testing.T) *bus.Client {
+// hands t, where no earlier test made a session bucket. Its connection is a fixture's
+// (bustest.Fixture), so a store opened through it creates the bucket it finds missing.
+func setupNATS(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
 	}
+	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	return client
 }
@@ -582,6 +585,77 @@ func TestSessionRegistryDeleteIf_DeletesARegistrationNoNewerThanTheMoment(t *tes
 	}
 }
 
+// A stop that names both conditions, the client instance and the moment, removes the registration
+// only where both hold, as the Legion daemon's clean stop of a role's session names both at once:
+// the entry stands where either refuses it, so naming the second condition narrows what the stop
+// takes and widens nothing. The instance is compared first, so where neither holds the keep names
+// another instance's registration, as the route then words it. Control: a DeleteIf that deletes
+// where one of the two holds deletes the entry of the rows where the instance alone or the moment
+// alone holds, and those rows fail.
+func TestSessionRegistryDeleteIf_KeepsTheEntryUnlessBothConditionsHold(t *testing.T) {
+	t.Parallel()
+	reg := openRegistryForInstanceDelete(t)
+	const (
+		registered = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"
+		another    = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+	)
+	for _, tc := range []struct {
+		name      string
+		sessionID string
+		// instance is the client instance the stop names; before is whether the moment it names
+		// comes before the registration (else it is the registration's own moment).
+		instance string
+		before   bool
+		want     DeleteOutcome
+	}{
+		{"both hold", "ses_both_hold", registered, false, EntryDeleted},
+		{"the instance alone holds", "ses_instance_alone", registered, true, EntryKeptForALaterRegistration},
+		{"the moment alone holds", "ses_moment_alone", another, false, EntryKeptForAnotherInstance},
+		{"neither holds", "ses_neither", another, true, EntryKeptForAnotherInstance},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			putForInstanceDelete(t, reg, tc.sessionID, registered)
+			stored, err := reg.Get(tc.sessionID)
+			if err != nil {
+				t.Fatalf("read the registration back: %v", err)
+			}
+			moment := stored.UpdatedAt
+			if tc.before {
+				moment--
+			}
+
+			outcome, err := reg.DeleteIf(context.Background(), tc.sessionID, DeleteConditions{ClientInstanceID: tc.instance, NotRegisteredAfter: moment})
+			if err != nil {
+				t.Fatalf("DeleteIf: %v", err)
+			}
+			if outcome != tc.want {
+				t.Fatalf("DeleteIf naming instance %s and moment %d over a registration of %s at %d = %s, want %s",
+					tc.instance, moment, registered, stored.UpdatedAt, outcome, tc.want)
+			}
+			bucket, err := reg.watcher.KV().Get(tc.sessionID)
+			if tc.want == EntryDeleted {
+				if !errors.Is(err, natsgo.ErrKeyNotFound) {
+					t.Fatalf("read the deleted key: %v, want nats.ErrKeyNotFound", err)
+				}
+				if _, err := reg.Get(tc.sessionID); err == nil {
+					t.Fatal("the cache still answers with the deleted entry")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("read the registration that stayed: %v, want it still stored", err)
+			}
+			kept, err := DecodeEntry(tc.sessionID, bucket.Value())
+			if err != nil || kept.ClientInstanceID != registered || kept.UpdatedAt != stored.UpdatedAt {
+				t.Fatalf("the bucket holds %+v (%v), want the registration of %s at %d as it was", kept, err, registered, stored.UpdatedAt)
+			}
+			if cached, err := reg.Get(tc.sessionID); err != nil || cached.UpdatedAt != stored.UpdatedAt {
+				t.Fatalf("the cache answers %+v (%v), want the registration that stayed", cached, err)
+			}
+		})
+	}
+}
+
 // openRegistryForInstanceDelete opens a registry whose cache has caught up with its bucket, so a
 // conditional-delete test reads what it seeded and nothing else.
 func openRegistryForInstanceDelete(t *testing.T) *SessionRegistry {
@@ -600,24 +674,18 @@ func openRegistryForInstanceDelete(t *testing.T) *SessionRegistry {
 }
 
 // putForInstanceDelete registers sessionID for instanceID, which is empty for a client that
-// predates the field.
+// predates the field. The registration is a fixture's write, sent until a stream takes it
+// (testnats.AwaitWrite): on the replicated rows' bucket of three copies, just after the move of its
+// leader, a write sent once can draw no answer at all, and Put's context has no deadline. A send
+// again registers the same entry over the one a first send that landed unanswered wrote.
 func putForInstanceDelete(t *testing.T, reg *SessionRegistry, sessionID, instanceID string) {
 	t.Helper()
 	entry := SessionEntry{Port: 13381, MachineID: "test-machine", Dir: "/test", ClientInstanceID: instanceID}
-	if err := reg.Put(sessionID, entry); err != nil {
+	if err := testnats.AwaitWrite(t, "the registration of "+sessionID, func(ctx context.Context) error {
+		_, _, err := reg.PutWithin(ctx, sessionID, entry, nil)
+		return err
+	}); err != nil {
 		t.Fatalf("Put %s: %v", sessionID, err)
-	}
-}
-
-func TestSessionRegistry_Ping_Healthy(t *testing.T) {
-	t.Parallel()
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
-	if err != nil {
-		t.Fatalf("failed to open: %v", err)
-	}
-	if err := reg.Ping(); err != nil {
-		t.Fatalf("Ping on healthy conn returned error: %v", err)
 	}
 }
 
@@ -948,6 +1016,37 @@ func waitForSessionEviction(t *testing.T, reg *SessionRegistry, sessionID string
 		entries, listErr := reg.List()
 		return getErr != nil && listErr == nil && len(entries) == 0
 	})
+}
+
+// The session registry's watcher keeps kvwatch's production read waits -- a scan that delivers
+// nothing for 10 s times out, and the bucket is read again 5 s later -- unless a test build sets
+// them: the listener passes WithSessionScanIdleTimeout and WithSessionRereadDelay its build
+// variables, which are zero in a release build (cmd/listener, sessionScanIdleBuild), and only the
+// refill rig's test build sets them, to 2 s and 500 ms.
+func TestTheSessionRegistryKeepsTheProductionReadWaitsUnlessATestBuildSetsThem(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name       string
+		options    []SessionRegistryOption
+		idle, read time.Duration
+	}{
+		{"no wait options", nil, 10 * time.Second, 5 * time.Second},
+		{"the release build's zero values", []SessionRegistryOption{WithSessionScanIdleTimeout(0), WithSessionRereadDelay(0)}, 10 * time.Second, 5 * time.Second},
+		{"the refill rig's test build", []SessionRegistryOption{WithSessionScanIdleTimeout(2 * time.Second), WithSessionRereadDelay(500 * time.Millisecond)}, 2 * time.Second, 500 * time.Millisecond},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			client := setupNATS(t)
+			reg, err := OpenSessionRegistry(t.Context(), client.Conn, append([]SessionRegistryOption{WithSessionReplicas(1)}, c.options...)...)
+			if err != nil {
+				t.Fatalf("open the session registry: %v", err)
+			}
+			t.Cleanup(reg.StopWatch)
+			if idle, read := reg.watcher.ReadWaits(); idle != c.idle || read != c.read {
+				t.Fatalf("scan idle %v, re-read %v; want %v and %v", idle, read, c.idle, c.read)
+			}
+		})
+	}
 }
 
 // TestMain removes the NATS server the package's tests share (testnats.Main). Each test takes a

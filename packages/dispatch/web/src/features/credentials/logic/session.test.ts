@@ -2,19 +2,12 @@ import { expect, test } from "bun:test";
 
 import type { CredentialSession } from "../../../api/types";
 import { runningAgent } from "../agent-fixture";
-import { credentialSessionLines, credentialSessionNamesAnyone } from "./session";
+import { credentialSessionLines } from "./session";
 
 const RUNNING = {
   kind: "running",
   place: { dir: "/home/alice/legion", machineId: "devbox-alice" },
 } as const;
-
-test("credentialSessionNamesAnyone is false for undefined, both-null, and true once either id is set", () => {
-  expect(credentialSessionNamesAnyone(undefined)).toBe(false);
-  expect(credentialSessionNamesAnyone({ enrollment: null, request: null })).toBe(false);
-  expect(credentialSessionNamesAnyone({ enrollment: "sess-1", request: null })).toBe(true);
-  expect(credentialSessionNamesAnyone({ enrollment: null, request: "sess-1" })).toBe(true);
-});
 
 test("no session named: neither id set, including an older broker's response with no session field at all", () => {
   expect(credentialSessionLines(undefined, [], false)).toEqual([]);
@@ -43,6 +36,22 @@ test("one line, source request, when only the request's id is set - the common h
   const session: CredentialSession = { enrollment: null, request: "sess-1" };
   const lines = credentialSessionLines(session, [runningAgent()], false);
   expect(lines).toEqual([{ id: "sess-1", status: RUNNING, source: "request" }]);
+});
+
+test("a running session's place names the machine label its launch named, with its pod", () => {
+  const session: CredentialSession = { enrollment: "sess-1", request: null };
+  const pod = runningAgent({ host: "example-pod-a", machine_label: "example-devpods" });
+  const lines = credentialSessionLines(session, [pod], false);
+  expect(lines).toEqual([
+    {
+      id: "sess-1",
+      source: null,
+      status: {
+        kind: "running",
+        place: { dir: "/home/alice/legion", machineId: "example-devpods (example-pod-a)" },
+      },
+    },
+  ]);
 });
 
 test("not running when the agents list answered and the id isn't in it", () => {

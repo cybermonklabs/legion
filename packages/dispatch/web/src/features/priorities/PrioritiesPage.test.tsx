@@ -104,6 +104,7 @@ function issue(
     labels: [],
     parent: null,
     blocked_by: [],
+    needs: [],
     assignee: null,
     claim: null,
     components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
@@ -1424,6 +1425,64 @@ test("a closed row draws its description's excerpt from the tree the priorities 
     await within(row).findByText("The opening line, from the tree. The rest of it.")
   ).toBeDefined();
   expect(parses.count()).toBe(0);
+});
+
+// The priorities read answers each reference a description cites (`description_references`), so
+// a closed row's excerpt names them from that answer on the table's first load and reads none of
+// the records itself: no issue summary, ask or comment read. Each such read is held unanswered
+// here, so the excerpt can name the ask and the comment by their citations only from the listing.
+test("a closed row's excerpt names its references from the priorities read and reads none of them", async () => {
+  const never = () => new Promise<never>(() => {});
+  const reads = [
+    spyOn(api, "getIssueSummary").mockImplementation(never),
+    spyOn(api, "getAsk").mockImplementation(never),
+    spyOn(api, "getComment").mockImplementation(never),
+  ];
+  restores.push(() => {
+    for (const read of reads) read.mockRestore();
+  });
+  const alice = { id: "alice", kind: "user" as const };
+  page(
+    body({
+      priorities: [
+        priority("cites", {
+          description:
+            "The method is dispatch://CORE-1/ask/ask-1, as dispatch://CORE-1/comment/c-1 says, after CORE-2.",
+          description_references: [
+            {
+              author: alice,
+              gone: false,
+              kind: "ask",
+              name: "Which way?",
+              ref: "dispatch://CORE-1/ask/ask-1",
+            },
+            {
+              author: alice,
+              gone: false,
+              kind: "comment",
+              name: "The brief.",
+              ref: "dispatch://CORE-1/comment/c-1",
+            },
+            {
+              gone: false,
+              kind: "issue",
+              name: "Fix it",
+              ref: "dispatch://CORE-2",
+              status: "todo",
+            },
+          ],
+          title: "Cites three",
+        }),
+      ],
+    })
+  );
+  const row = await screen.findByRole("row", { name: "#1 Cites three" });
+  expect(
+    await within(row).findByText(
+      "The method is CORE-1 · question by alice, as CORE-1 · comment by alice says, after CORE-2."
+    )
+  ).toBeDefined();
+  expect(reads.map((read) => read.mock.calls.length)).toEqual([0, 0, 0]);
 });
 
 /** Emphasis nested one deeper than Go's display read takes (pmdoc's `maxInlineNesting`, 100),

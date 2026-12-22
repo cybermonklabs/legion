@@ -449,12 +449,15 @@ func TestReadingsOfStartedWorkWithoutASlot(t *testing.T) {
 // from the stored decision: First names the issue, and a holder counts where the decision says it
 // is below First. An issue waits for a slot where it is a member of the line, in either part,
 // that holds no slot and stands in no row of admission.blocked (blockers.SlotWaiters), and the
-// decision is current only while it was read for exactly those issues. Each case names them, so a
-// case whose decision is current shows which members wait. A case that stores no order of its own
-// reads under one that keeps the line's order (waitingOrder). Where the stored decision is not
-// current — the line changed, the holders changed, the issues that wait for a slot changed, or it
-// expired — the reading gives no belowFirstWaiting, and its line says the count waits for
-// Dispatch's decision.
+// count is the decision's only while it was read for exactly those issues, the holders, and the
+// returned keys in each band's order, as they are now. Each case names them, so a case with a
+// count shows which members wait. A case that stores no order of its own reads under one that
+// keeps the line's order (waitingOrder). A key the decision ranks that the line no longer holds
+// keeps it current. Where the stored decision is not current — a member of the line it does not
+// rank, or it expired — admission.rank.unread says why; where it is current but was read for
+// other holders, other issues that wait for a slot, or another order of the returned keys within a
+// band, it says nothing. Either way the reading gives no belowFirstWaiting, and its line says the
+// count waits for Dispatch's decision.
 func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 	// line81 is a project whose one waiting issue is ACME-81 and whose one holder is ACME-82.
 	line81 := func(f *slotsFixture) {
@@ -470,9 +473,12 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 		first   string
 		below   []string
 		// spoil changes the decision after the case built it, and unread is why that leaves the
-		// stored decision not current, "" where it is.
-		spoil  func(d *record.RankDecision)
-		unread string
+		// stored decision not current, "" where it is. refresh is a current decision read for
+		// other holders, other issues that wait for a slot, or other returned keys or another
+		// order of them within a band, than now.
+		spoil   func(d *record.RankDecision)
+		unread  string
+		refresh bool
 	}{
 		{
 			name: "a returned issue and a queued root",
@@ -551,12 +557,20 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 			below:   []string{"ACME-82"},
 		},
 		{
-			name:    "a decision of a line that changed since",
+			name:    "a decision of a key that left the line since",
 			build:   line81,
 			waiting: []string{"ACME-81"},
 			first:   "ACME-81",
 			below:   []string{"ACME-82"},
 			spoil:   func(d *record.RankDecision) { d.Bands[0].Starting = append(d.Bands[0].Starting, "ACME-89") },
+		},
+		{
+			name:    "a decision of a line that changed since",
+			build:   line81,
+			waiting: []string{"ACME-81"},
+			first:   "ACME-81",
+			below:   []string{"ACME-82"},
+			spoil:   func(d *record.RankDecision) { d.Bands[0].Starting = nil },
 			unread:  record.RankReasonLineChanged,
 		},
 		{
@@ -568,7 +582,7 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 			spoil: func(d *record.RankDecision) {
 				d.Holders = append(d.Holders, record.RankHolder{Issue: "ACME-88", BelowFirst: true})
 			},
-			unread: record.RankReasonHoldersChanged,
+			refresh: true,
 		},
 		{
 			// Read while a link held ACME-81 back, which has since finished.
@@ -578,7 +592,7 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 			first:   "ACME-81",
 			below:   []string{"ACME-82"},
 			spoil:   func(d *record.RankDecision) { d.First, d.Waiting = "", nil },
-			unread:  record.RankReasonWaitingChanged,
+			refresh: true,
 		},
 		{
 			name:    "a decision with hidden inputs past its deadline",
@@ -601,9 +615,6 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 			}
 			d := f.store.rank.Decision
 			d.First, d.Waiting = tc.first, tc.waiting
-			for _, band := range d.Bands {
-				d.Returned = append(d.Returned, band.Returned...)
-			}
 			for _, slot := range f.store.slots {
 				d.Holders = append(d.Holders, record.RankHolder{Issue: slot.Issue, BelowFirst: slices.Contains(tc.below, slot.Issue)})
 			}
@@ -621,7 +632,7 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 			}
 
 			var want *record.BelowFirstWaiting
-			if tc.unread == "" {
+			if tc.unread == "" && !tc.refresh {
 				want = &record.BelowFirstWaiting{Count: len(tc.below), First: tc.first}
 			}
 			reading := slotsReadingOf(t, state)
@@ -633,7 +644,7 @@ func TestHoldersBelowTheFirstWaitingIssue(t *testing.T) {
 				t.Errorf("the reading's line is %q, want the line record.SlotsLine writes of it, %q", reading.Line, record.SlotsLine(reading))
 			}
 			switch {
-			case tc.unread != "":
+			case want == nil:
 				if !strings.HasSuffix(reading.Line, ". The count of holders below the first waiting issue waits for Dispatch's delivery rank decision.") {
 					t.Errorf("the line %q does not say that the count waits for Dispatch's decision", reading.Line)
 				}

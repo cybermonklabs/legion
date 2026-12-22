@@ -8,10 +8,12 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // noReaderReholdRig is LEGION-1's pod pod-a, recorded as a read that no path can make with its two
@@ -37,8 +39,8 @@ func newNoReaderReholdRig(t *testing.T, lingers bool, publisher outboxNotices) *
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_arch")
 	rig.runner = &outbox{log: quietLogger(), pool: rig.pool, dispatchProject: "LEGION", records: rig.records, notices: publisher,
-		supervisor: sup, project: "legion", now: func() time.Time { return rig.clock }}
-	st, err := store.Open(ctx, rig.pool.Config().ConnString())
+		supervisor: sup, project: "legion", now: func() time.Time { return rig.clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return rig.clock }}
+	st, err := testpg.OpenStore(ctx, rig.pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -62,6 +64,23 @@ func newNoReaderReholdRig(t *testing.T, lingers bool, publisher outboxNotices) *
 	}
 	rig.clock = rig.clock.UTC()
 	return rig
+}
+
+func TestTheNoReaderNoticeEndThatTakesTheFactLockCountsAsFacts(t *testing.T) {
+	t.Parallel()
+	rig := newNoReaderReholdRig(t, false, nil)
+	before := rig.pool.PG().ClassCounts()
+	ctx := pg.Track(context.Background(), pg.ClassOutbox)
+	if err := rig.runner.noReaderRecordEnded(ctx, "LEGION-1", rig.row, rig.notice, store.NoReaderArchitect, "", "not delivered"); err != nil {
+		t.Fatal(err)
+	}
+	after := rig.pool.PG().ClassCounts()
+	facts := after[pg.ClassFacts].Wait.Count - before[pg.ClassFacts].Wait.Count
+	outbox := after[pg.ClassOutbox].Wait.Count - before[pg.ClassOutbox].Wait.Count
+	if facts != 1 || outbox != 0 {
+		t.Fatalf("notice end acquisitions: facts=%d outbox=%d, want 1 and 0", facts, outbox)
+	}
+	rig.wantOutcome(t, "notice end", "not delivered", time.Time{})
 }
 
 // observed is the one record of the read of pod-a, as the routes read it (noReaderObservation).

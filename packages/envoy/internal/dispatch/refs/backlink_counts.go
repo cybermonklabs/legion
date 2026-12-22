@@ -34,7 +34,7 @@ import (
 //
 // It is the sequential half of the one count: QueueBacklinkCounts queues the same statement and
 // reads it with the same scan, for a caller that counts beside its other reads (the issue read's
-// own count, and api.queueAskDetails for every list of asks), so the two paths cannot drift.
+// own count), so the two paths cannot drift.
 func BacklinkCounts(
 	ctx context.Context,
 	q store.Queryer,
@@ -64,7 +64,7 @@ func BacklinkCounts(
 
 // QueueBacklinkCounts is the batched half: it queues BacklinkCounts's statement in b and reads its
 // rows into counts, for a caller that counts beside its other reads instead of spending a round
-// trip on it (the issue read's own count, api.getIssue, and api.queueAskDetails). No id queues
+// trip on it (the issue read's own count, api.getIssue). No id queues
 // nothing and leaves counts as it is, so a caller need not ask whether it has any. A kind the arm
 // table does not declare is refused here as BacklinkCounts refuses it, before anything is queued.
 // ctx is the read's, which names the statement a test reads the count under (WithCountStatement).
@@ -360,14 +360,18 @@ func TupleKinds() []string {
 // currentRelations is the newest tuple of each relation pointing at the node or nodes toIDIs keys,
 // of the kind toKind, among the tuples narrow keeps: the way the store reads a current relation
 // (graphstore.CurrentTupleRead) and the way the view's own tuple arm reads the tuples pointing at
-// one node, in one read of graph_tuples_as_of_in, which leads with the far end, and one sort of
-// what that read reaches. Its rows answer asserted, which the caller keeps them by, so a
-// relation whose newest tuple retracts it is absent rather than answered as ended. narrow tests
-// columns of the relation's key alone, so it keeps or drops whole relations and changes no newest
-// tuple. The sort is in byte order (`collate "C"`): the default collation is deterministic, so it
-// groups exactly the rows byte order groups, and a sort under it compares each pair of ids by
-// locale rules, 72 ms against 24 ms for the 4,680 tuples pointing at one issue of 5,083 backlinks
-// on production.
+// one node, in one read of an index that leads with the far end and one sort of what that read
+// reaches. Two indexes lead with it. graph_tuples_as_of_in holds every tuple into a node.
+// graph_tuples_current_in keys the far end and then the near end, for the graph's own reads into
+// a node, under a predicate of literals: the kinds of node the graph resolves and graph_edges' own
+// tests of kinds; this read writes toKind as a literal, so the planner reads through that index
+// where its callers' narrow proves one of those tests and it costs less. Its rows answer asserted,
+// which the caller keeps them by, so a relation whose newest tuple retracts it is absent rather
+// than answered as ended. narrow tests columns of the relation's key alone, so it
+// keeps or drops whole relations and changes no newest tuple. The sort is in byte order
+// (`collate "C"`): the default collation is deterministic, so it groups exactly the rows byte
+// order groups, and a sort under it compares each pair of ids by locale rules, 72 ms against
+// 24 ms for the 4,680 tuples pointing at one issue of 5,083 backlinks on production.
 func currentRelations(toKind, toIDIs, narrow string) string {
 	return graphstore.CurrentTupleRead(`t.to_id collate "C", t.kind collate "C", t.from_kind collate "C", t.from_id collate "C"`,
 		`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id, t.asserted`,

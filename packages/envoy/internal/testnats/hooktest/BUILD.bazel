@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags odatrace
+
 go_library(
     name = "hooktest",
     srcs = ["doc.go"],
@@ -11,11 +13,11 @@ go_test(
     name = "hooktest_test",
     srcs = [
         "hooks_ack_test.go",
-        "hooks_dedupe_test.go",
-        "hooks_lameduck_test.go",
+        "hooks_read_test.go",
         "hooks_resume_test.go",
         "hooks_signal_test.go",
         "hooks_test.go",
+        "hooks_vote_test.go",
     ],
     embed = [":hooktest"],
     # forced-order.sh's runs of this package compile its tests (go_srcs of

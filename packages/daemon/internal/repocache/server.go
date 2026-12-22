@@ -28,6 +28,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/volumestat"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -86,11 +87,13 @@ type Options struct {
 }
 
 // Health is what GET /healthz answers: whether the cache has a clone narrowed to the default branch
-// to serve, its repository, the default branch's head, when its last fetch in this process succeeded
-// (zero before one has), how many bytes /tar streams, and how many /tar requests it is sending or
-// holding in its queue at the answer (Streams), which the daemon waits to reach zero before it
-// replaces a live cache pod. DefaultBranchOnly is absent from an earlier cache release and true only
-// after this process validated the clone and its marker.
+// to serve, its repository, the clone's default branch head, when its last fetch in this process
+// succeeded (zero before one has), how many bytes a /tar of the clone streams, and how many /tar
+// requests it is sending or holding in its queue at the answer (Streams), which the daemon waits to
+// reach zero before it replaces a live cache pod. Head and bytes are the clone's: while the cache
+// checks a newer snapshot, /tar streams the one it kept (verifiedSnapshotPrefix), whose head and
+// size can be a refresh or more behind them. DefaultBranchOnly is absent from an earlier cache
+// release and true only after this process validated the clone and its marker.
 //
 // It carries the cache's room on its volume too, which the daemon's capability report reads: the
 // volume's size (VolumeBytes) and the bytes available to the cache (AvailableBytes), from a statfs
@@ -177,7 +180,12 @@ var maxStreams = 32
 //	GET /tar      a tar stream of the bare clone's refs and packs (workspace.CacheEntry), taken
 //	              under the read lock, so no fetch moves refs or packs while it streams, at most
 //	              maxStreams at once, a request past them waiting its turn; 503 before the narrowed
-//	              clone is there.
+//	              clone is there. Where the cache keeps the files of the snapshot whose history it
+//	              checked last (checkHistory, verifiedSnapshotPrefix), the stream is of that snapshot,
+//	              naming its digest in workspace.VerifiedHistoryHeader, until a check of a newer one
+//	              passes, so it may be a refresh or more behind the head /healthz names; where it
+//	              keeps none, the stream is of the clone, naming the digest only where the clone is
+//	              the snapshot checked last.
 //	GET /packs    where Options.Bucket names a bucket, and only there: the listed set, the refs
 //	              and every pack with its index of one snapshot of the narrowed clone, each pack
 //	              and index an object of the bucket with a V4 address signed for it on this
@@ -199,7 +207,8 @@ var maxStreams = 32
 // credential, the isolated git configuration and the pins every holder of a provisioning token
 // uses. The cache narrows an old volume before its first fetch, then checks after every fetch that
 // it still holds only HEAD's default branch. The daily repack after repackEvery stays outside the
-// write lock, so a tar is served while it runs (snapshot), and only the next fetch waits for it.
+// write lock, which it takes only for a moment first (dropUnheldLocked), so a tar is served while it
+// runs (snapshot), and only the next fetch waits for it.
 // /readyz and /healthz take no lock, so neither the readiness probe nor a health read ever waits on
 // a fetch or a repack. A fetch that fails is logged and tried at the next tick; a previously
 // narrowed clone stays ready on its last good state, a restart's clone on the volume included. A
@@ -241,6 +250,12 @@ func Serve(ctx context.Context, opts Options) error {
 	defer c.closeStore()
 	c.health.Store(&Health{Repo: opts.Repo.String()})
 	c.loadRepackFailure()
+	c.loadVerified(ctx)
+	if recorded := c.verified.Load(); recorded == nil {
+		opts.Log(fmt.Sprintf("the cache keeps no snapshot of %s checked whole, so /tar vouches for none until a check ends, and each issue pod checks the history itself", dir))
+	} else if recorded.dir == "" {
+		opts.Log(fmt.Sprintf("the cache keeps no snapshot of %s checked whole, so until a check ends /tar vouches for the clone only while it is %s, and each issue pod given another history checks it itself", dir, recorded.Digest))
+	}
 	server := &http.Server{Handler: c.handler(), ReadHeaderTimeout: 10 * time.Second, ErrorLog: opts.ErrorLog}
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(listener) }()
@@ -272,6 +287,7 @@ func Serve(ctx context.Context, opts Options) error {
 		c.syncUnlisted(ctx)
 		c.maint.Unlock()
 	}
+	c.checkHistory(ctx)
 	ticker := time.NewTicker(opts.Refresh)
 	defer ticker.Stop()
 	for {
@@ -284,6 +300,7 @@ func Serve(ctx context.Context, opts Options) error {
 			if err := c.refresh(ctx); err != nil && ctx.Err() == nil {
 				opts.Log("fetch failed; serving the clone as it was: " + oneLine(err))
 			}
+			c.checkHistory(ctx)
 		}
 	}
 }
@@ -313,12 +330,14 @@ func (opts Options) check() error {
 }
 
 // cache is Serve's state: lock is the clone's refs and packs as a tar reads them, written by every
-// fetch and read by every tar; maint keeps a fetch, a repack and a sync of the packs from running
-// at once, and is held by refresh, and by Serve for the sync of a clone whose first fetch failed;
-// health is what /healthz answers, swapped whole after each fetch and repack; room is each step's
-// last failure for lack of space, which /healthz joins to health at each answer; streams holds one
-// token per /tar stream being sent, maxStreams at most; inFlight counts the /tar requests being
-// sent or waiting for a token, which /healthz reports as Health.Streams.
+// fetch and read by every tar, and it orders each tar's take of the snapshot kept of the history
+// checked last (verified) against a switch or a drop of it; maint keeps a fetch, a repack and a
+// sync of the packs from running at once, and is held by refresh, and by Serve for the sync of a
+// clone whose first fetch failed; health is what /healthz answers, swapped whole after each fetch
+// and repack; room is each step's last failure for lack of space, which /healthz joins to health at
+// each answer; streams holds one token per /tar stream being sent, maxStreams at most; inFlight
+// counts the /tar requests being sent or waiting for a token, which /healthz reports as
+// Health.Streams.
 //
 // Where Options.Bucket names a bucket: listed is the listed set every /packs answer is signed from,
 // nil until a sync installed one and again from a narrowing that repacks the clone or a fresh
@@ -329,6 +348,10 @@ func (opts Options) check() error {
 // names under the prefix the cache does not write that it has logged, and lone the names of the
 // clone's packs without an index, and indexes without a pack, that it has logged leaving out of the
 // set (leaveOut). clock is the time the switches and retirement read, the real one but in a test.
+// verified is the last snapshot of the clone whose history the cache checked whole (verifyHistory),
+// with the repository that keeps its files, nil while there is none, swapped whole under maint and
+// the write lock, and read by each /tar under the read lock (keptSnapshot), so a tar takes the files
+// of one snapshot whole.
 //
 // packsGate orders each /packs answer against every change of what /packs may answer: an answer
 // holds its read side from its last check of health and listed through its write (servePacks), and
@@ -359,6 +382,7 @@ type cache struct {
 	foreign          map[string]bool
 	lone             map[string]bool
 	clock            clock.Clock
+	verified         atomic.Pointer[verifiedHistory]
 	packsGate        sync.RWMutex
 	packsWrite       time.Duration
 	packsChecked     func()
@@ -449,18 +473,27 @@ func (c *cache) fillRoom(health *Health) {
 //
 // A fetch that fails for lack of space (outOfSpace, asked before the removal frees what it left)
 // is recorded in room, and the next fetch that succeeds clears it; the first clone, onto a volume
-// that held none, is not recorded, since a cache whose first clone fails never turns ready. The
-// publish after a repack is neither step's, so its failure is not recorded either. A recorded
-// failure changes nothing of the schedule: a failed fetch ends its refresh as any failure does,
-// and the next refresh whose fetch succeeds runs the repack that is due.
+// that held none, is not recorded, since a cache whose first clone fails never turns ready. Such a
+// fetch, a fresh fill too, also drops a snapshot /tar keeps that holds packs the clone does not
+// (dropUnheldLocked), which would hold their room until the next repack, or for good where no
+// clone is left to repack. The publish after a repack is neither step's, so its failure is not
+// recorded either. A recorded failure changes nothing of the schedule: a failed fetch ends its
+// refresh as any failure does, and the next refresh whose fetch succeeds runs the repack that is
+// due.
 func (c *cache) refresh(ctx context.Context) error {
 	c.maint.Lock()
 	defer c.maint.Unlock()
 	defer reapOrphans(c.opts.Log)
 	fetched, first, err := c.fetch(ctx)
 	if err != nil {
-		if failed := time.Now(); !first && c.outOfSpace(err) {
-			c.room.setFetch(failed)
+		if failed := time.Now(); c.outOfSpace(err) {
+			if !first {
+				c.room.setFetch(failed)
+			}
+			c.lock.Lock()
+			dropped := c.dropUnheldLocked()
+			c.lock.Unlock()
+			c.removeKept(dropped)
 		}
 		if c.owned {
 			c.removePartialPacks()
@@ -648,6 +681,9 @@ func (c *cache) fetch(ctx context.Context) (time.Time, bool, error) {
 		return time.Time{}, first, err
 	}
 	if present {
+		// First, before any other git command can fail: a kept snapshot the default branch no
+		// longer reaches stops being streamed.
+		c.removeKept(c.dropUnreachedLocked(ctx))
 		rewritten := headMissing
 		if previous != "" {
 			changed, err := c.defaultBranchRewritten(ctx, previous)
@@ -723,9 +759,15 @@ func (c *cache) runRepack(ctx context.Context) error {
 // One that fails for lack of space (outOfSpace, asked before the removal frees what it left) is
 // recorded in room and kept in repackOutOfSpaceFile, written once the removal has freed that room,
 // so the write has some; one that succeeds clears both. Neither changes when the next repack runs.
-// It answers whether the repack succeeded, which is whether the clone's packs changed.
+// It answers whether the repack succeeded, which is whether the clone's packs changed. Before it
+// runs, under the write lock, it drops a snapshot /tar keeps that holds packs the clone no longer
+// does (dropUnheldLocked), which would hold a third set of packs on the volume through the repack.
 func (c *cache) repack(ctx context.Context, fetched time.Time) bool {
 	c.recordRepack(fetched)
+	c.lock.Lock()
+	dropped := c.dropUnheldLocked()
+	c.lock.Unlock()
+	c.removeKept(dropped)
 	if err := c.runRepack(ctx); err != nil {
 		c.opts.Log(fmt.Sprintf("repack failed; tried again in %s: %s", repackEvery, oneLine(err)))
 		failed := time.Now()
@@ -806,8 +848,8 @@ func reapExited() (int, error) {
 			continue
 		}
 		got, err := syscall.Wait4(pid, nil, syscall.WNOHANG, nil)
-		if err != nil && !errors.Is(err, syscall.ECHILD) && !errors.Is(err, syscall.ESRCH) && !errors.Is(err, syscall.EINTR) {
-			return reaped, fmt.Errorf("reap process %d: %w", pid, err)
+		if f := fault.ProcWaitError(err); f != nil && f.Class != fault.Gone {
+			return reaped, fmt.Errorf("reap process %d: %w", pid, f.Err)
 		}
 		if got == pid {
 			reaped++
@@ -853,28 +895,17 @@ func (c *cache) publishLocked(ctx context.Context, fetched time.Time) error {
 }
 
 // walk calls visit, in lexical order, for every regular file and directory of the clone the tar
-// streams, with its slash-separated path relative to the clone: the clone's history and refs
-// (workspace.CacheEntry), nothing of its own configuration, and no temporary or lock file git is
-// writing.
+// streams (walkEntries).
 func (c *cache) walk(visit func(name string, entry fs.DirEntry, info fs.FileInfo) error) error {
-	return filepath.WalkDir(c.dir, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if path == c.dir {
-			return nil
-		}
-		relative, err := filepath.Rel(c.dir, path)
-		if err != nil {
-			return err
-		}
-		name := filepath.ToSlash(relative)
-		if (!entry.IsDir() && !entry.Type().IsRegular()) || !workspace.CacheEntry(name, entry.IsDir()) {
-			if entry.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
+	return walkEntries(c.dir, visit)
+}
+
+// walkEntries calls visit, in lexical order, for every regular file and directory of the git
+// directory gitDir that a tar streams, with its slash-separated path relative to gitDir: its
+// history and refs (workspace.WalkCacheEntries), nothing of its own configuration, and no temporary
+// or lock file git is writing.
+func walkEntries(gitDir string, visit func(name string, entry fs.DirEntry, info fs.FileInfo) error) error {
+	return workspace.WalkCacheEntries(gitDir, func(name string, entry fs.DirEntry) error {
 		info, err := entry.Info()
 		if err != nil {
 			return err
@@ -931,13 +962,16 @@ func (c *cache) authorized(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// serveTar streams the clone as it stood when the stream began: its refs and packs taken under the
-// read lock (snapshot), then sent with no lock held, so a slow or stalled reader holds nothing a
-// refresh waits on. Before the first clone is there it answers 503 at once, without waiting on the
-// lock the clone holds. Once maxStreams streams are being sent it waits, holding no lock and no
+// serveTar streams the snapshot tarSnapshot takes: the files kept of the history checked last, where
+// the cache keeps them, or else the clone as it stood when the stream began, its refs and packs
+// taken under the read lock, then sent with no lock held, so a slow or stalled reader holds nothing
+// a refresh waits on. Before the first clone is there it answers 503 at once, without waiting on
+// the lock the clone holds. Once maxStreams streams are being sent it waits, holding no lock and no
 // open pack, for one of them to end, first come first served, and gives up with nothing sent when
 // its request ends first. A failure once the stream has begun aborts the connection, so the reader
-// sees a broken transfer rather than a tar that merely ends early.
+// sees a broken transfer rather than a tar that merely ends early. A stream of the snapshot whose
+// history the cache checked whole names that history's digest (vouchedHistory) in
+// workspace.VerifiedHistoryHeader, so the issue pod need not check it again.
 func (c *cache) serveTar(w http.ResponseWriter, r *http.Request) {
 	if !c.health.Load().Ready {
 		http.Error(w, "the repository cache holds no clone yet", http.StatusServiceUnavailable)
@@ -951,7 +985,7 @@ func (c *cache) serveTar(w http.ResponseWriter, r *http.Request) {
 	case <-r.Context().Done():
 		return
 	}
-	entries, err := c.snapshot()
+	entries, vouched, err := c.tarSnapshot()
 	if err != nil {
 		if errors.Is(err, errDefaultBranchOnly) {
 			http.Error(w, "the repository cache is not narrowed to its default branch", http.StatusServiceUnavailable)
@@ -962,6 +996,9 @@ func (c *cache) serveTar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer closeEntries(entries)
+	if vouched != "" {
+		w.Header().Set(workspace.VerifiedHistoryHeader, vouched)
+	}
 	w.Header().Set("Content-Type", "application/x-tar")
 	archive := tar.NewWriter(w)
 	for _, entry := range entries {
@@ -998,15 +1035,54 @@ type tarEntry struct {
 	file   *os.File
 }
 
-// snapshot takes, under the read lock, everything one tar stream sends (walk): each entry's header,
-// the refs' bytes, and each pack opened. No fetch runs while it holds the lock, so the refs it read
-// name only objects in the packs the clone held; a pack never changes once written, and an open
-// pack stays readable after a repack removes it, so the stream needs no lock. A repack may run
-// meanwhile (refresh): it adds a pack and removes the ones it replaced, and the snapshot must have
-// taken all of the old ones or the new one. So a snapshot whose pack was removed before it opened
-// it, or that finds the clone's packs other than the ones it took once it has taken them, is taken
-// again, up to snapshotTries times, snapshotPause apart: a repack moves its packs in moments at its
-// very end.
+// tarSnapshot takes everything one /tar stream sends, and the digest the stream names
+// (vouchedHistory), "" for none: the files the cache keeps of the snapshot whose history it checked
+// last, with that snapshot's digest, where it keeps them (keptSnapshot), and otherwise the clone
+// (snapshot), naming the digest of the snapshot checked last only where the clone is that snapshot.
+func (c *cache) tarSnapshot() ([]tarEntry, string, error) {
+	if entries, vouched, ok := c.keptSnapshot(); ok {
+		return entries, vouched, nil
+	}
+	entries, err := c.snapshot()
+	if err != nil {
+		return nil, "", err
+	}
+	return entries, vouchedHistory(entries, c.verified.Load()), nil
+}
+
+// keptSnapshot takes, under the read lock, the files the cache keeps of the snapshot whose history
+// it checked last (verified), and that snapshot's digest. No fetch, repack or check changes those
+// files, and a switch or a drop of them waits for the lock, so the snapshot is one whole. It
+// answers false where the clone is not narrowed or the cache keeps no such files, and where they
+// cannot be taken or are not the snapshot's, which it logs, so /tar streams the clone itself.
+func (c *cache) keptSnapshot() ([]tarEntry, string, bool) {
+	c.lock.RLock()
+	defer c.lock.RUnlock()
+	recorded := c.verified.Load()
+	if !c.narrowed || recorded == nil || recorded.dir == "" {
+		return nil, "", false
+	}
+	entries, _, err := takeEntries(recorded.dir)
+	if err == nil {
+		if vouched := vouchedHistory(entries, recorded); vouched != "" {
+			return entries, vouched, true
+		}
+		closeEntries(entries)
+		err = errors.New("its files are not the snapshot recorded")
+	}
+	c.opts.Log(fmt.Sprintf("take the snapshot of %s kept at %s, so /tar streams the clone itself: %s", c.dir, recorded.dir, oneLine(err)))
+	return nil, "", false
+}
+
+// snapshot takes, under the read lock, everything one tar stream of the clone sends (takeEntries):
+// each entry's header, the refs' bytes, and each pack opened. No fetch runs while it holds the lock,
+// so the refs it read name only objects in the packs the clone held; a pack never changes once
+// written, and an open pack stays readable after a repack removes it, so the stream needs no lock.
+// A repack may run meanwhile (refresh): it adds a pack and removes the ones it replaced, and the
+// snapshot must have taken all of the old ones or the new one. So a snapshot whose pack was removed
+// before it opened it, or that finds the clone's packs other than the ones it took once it has
+// taken them, is taken again, up to snapshotTries times, snapshotPause apart: a repack moves its
+// packs in moments at its very end.
 func (c *cache) snapshot() ([]tarEntry, error) {
 	var lastErr error
 	for try := range snapshotTries {
@@ -1044,16 +1120,34 @@ func (c *cache) snapshotOnce() ([]tarEntry, error) {
 	if !c.narrowed {
 		return nil, errDefaultBranchOnly
 	}
+	entries, taken, err := takeEntries(c.dir)
+	if err == nil && snapshotWalked != nil {
+		snapshotWalked()
+	}
+	if err == nil {
+		err = c.samePacks(taken)
+	}
+	if err != nil {
+		closeEntries(entries)
+		return nil, err
+	}
+	return entries, nil
+}
+
+// takeEntries takes everything one tar stream of the git directory gitDir sends (walkEntries):
+// each entry's header, the refs' bytes, and each pack and index opened, which it also answers by
+// path. Where one cannot be taken it closes what it opened.
+func takeEntries(gitDir string) ([]tarEntry, map[string]bool, error) {
 	var entries []tarEntry
 	taken := map[string]bool{}
-	err := c.walk(func(name string, entry fs.DirEntry, info fs.FileInfo) error {
+	err := walkEntries(gitDir, func(name string, entry fs.DirEntry, info fs.FileInfo) error {
 		header, err := tar.FileInfoHeader(info, "")
 		if err != nil {
 			return err
 		}
 		header.Name, header.Uid, header.Gid, header.Uname, header.Gname = name, 0, 0, "", ""
 		one := tarEntry{header: header}
-		path := filepath.Join(c.dir, filepath.FromSlash(name))
+		path := filepath.Join(gitDir, filepath.FromSlash(name))
 		switch {
 		case entry.IsDir():
 			header.Name += "/"
@@ -1071,17 +1165,11 @@ func (c *cache) snapshotOnce() ([]tarEntry, error) {
 		entries = append(entries, one)
 		return nil
 	})
-	if err == nil && snapshotWalked != nil {
-		snapshotWalked()
-	}
-	if err == nil {
-		err = c.samePacks(taken)
-	}
 	if err != nil {
 		closeEntries(entries)
-		return nil, err
+		return nil, nil, err
 	}
-	return entries, nil
+	return entries, taken, nil
 }
 
 // samePacks is errPacksMoved when the packs the clone holds now (the walk's entries under

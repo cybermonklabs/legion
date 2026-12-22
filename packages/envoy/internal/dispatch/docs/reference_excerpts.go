@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // deferBlockIndexBlocks is the number of blocks above which a document write leaves the block
@@ -403,7 +405,8 @@ func fleetOwesExcerptsByRow(ctx context.Context, db store.Queryer) (bool, error)
 // fence (refs.BlockIndexing.Won): the step of a pass that lost writes nothing. It plans against
 // what the index holds (heldBlockIndex), and records what this one leaves for a later indexing of
 // the same document (recordBlockIndex). Each block's excerpt is cut in the plan, around the
-// dashboard URLs of the server's origins, version.Origins.
+// dashboard URLs of the server's origins, version.Origins. The plan reads the document's stored
+// versions in the head schema's form (versions.HeadForm): the server serves a migrated database.
 func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.VersionBlocks) ([]refs.Target, WriteStep, graphstore.Uncaused, bool, error) {
 	index, err := heldBlockIndex(ctx, tx, version.ArtifactID)
 	if err != nil {
@@ -413,7 +416,7 @@ func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.Versi
 	if err != nil {
 		return nil, nil, graphstore.Uncaused{}, false, err
 	}
-	indexing, err := refs.PlanBlocks(ctx, tx, index, rule, now, version)
+	indexing, err := refs.PlanBlocks(ctx, tx, versions.HeadForm, index, rule, now, version)
 	if err != nil {
 		return nil, nil, graphstore.Uncaused{}, false, err
 	}
@@ -501,20 +504,22 @@ func versionWriterOf(ctx context.Context, tx pgx.Tx, artifactID string, version 
 // own queued reconciliation of it leaves them, when there is one, else as read in tx, and records
 // what this one leaves.
 func planReplacement(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, insertedAt *time.Time) (refs.Replacement, error) {
-	return planReplacementOver(ctx, tx, fromKind, fromID, found, insertedAt, nil, false)
+	replacement, _, err := planReplacementOver(ctx, tx, fromKind, fromID, found, insertedAt, nil, false)
+	return replacement, err
 }
 
 // planReplacementOver is planReplacement given what an earlier read of this transaction found
 // the source's edges to be (stored, with read true): the transaction's own queued reconciliation
 // of the source still comes first, then that read, and only with neither a read of its own in tx.
-func planReplacementOver(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, insertedAt *time.Time, stored []refs.Target, read bool) (refs.Replacement, error) {
+// It answers too whether it planned against stored, that read's edges.
+func planReplacementOver(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, insertedAt *time.Time, stored []refs.Target, read bool) (refs.Replacement, bool, error) {
 	ledger := queueFor(ctx, tx)
 	source := refs.Target{Kind: fromKind, ID: fromID}
 	var replacement refs.Replacement
 	held, known := stored, read
 	if ledger != nil {
 		if queued, ok := ledger.referenced[source]; ok {
-			held, known = queued, true
+			held, known, read = queued, true, false
 		}
 	}
 	if known {
@@ -522,7 +527,7 @@ func planReplacementOver(ctx context.Context, tx pgx.Tx, fromKind, fromID string
 	} else {
 		var err error
 		if replacement, err = refs.PlanReplace(ctx, tx, fromKind, fromID, found, insertedAt); err != nil {
-			return refs.Replacement{}, err
+			return refs.Replacement{}, false, err
 		}
 	}
 	if ledger != nil {
@@ -531,7 +536,7 @@ func planReplacementOver(ctx context.Context, tx pgx.Tx, fromKind, fromID string
 		}
 		ledger.referenced[source] = replacement.Held()
 	}
-	return replacement, nil
+	return replacement, read, nil
 }
 
 // planReplaceCounted is the read half of a reconciliation this package writes: it plans the
@@ -563,19 +568,29 @@ func planReplaceCounted(
 // the answer it carries - read through r, the Reader of the write that holds the ask's text,
 // and returns the plan, which writes nothing (refs.PlanAskParts), with the index it planned
 // against. It plans against what the index holds: as the transaction's own queued writes of the
-// same ask leave it, when there is one, else as read in tx; and it records what this one leaves
-// for a later plan of the same ask. A version write that moves an open approval request and then
-// answers it plans the one ask's parts twice, and the answer takes a revision of its own because
-// it runs against the move's rows rather than the stored ones.
+// same ask leave it, when there is one, else as read in tx, which the ledger's read phase may
+// have read ahead (Ledger.QueueAskReads); and it records what this one leaves for a later plan of
+// the same ask. A version write that moves an open approval request and then answers it plans the
+// one ask's parts twice, and the answer takes a revision of its own because it runs against the
+// move's rows rather than the stored ones.
 func planAskPartIndex(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask, at time.Time) (refs.ItemIndexing, refs.ItemIndex, error) {
 	ledger := queueFor(ctx, tx)
 	index, held := refs.ItemIndex{}, false
+	var ahead *refs.ItemIndexRead
 	if ledger != nil {
-		index, held = ledger.askParts[ask.ID]
+		if index, held = ledger.askParts[ask.ID]; !held {
+			ahead = ledger.partReads[ask.ID]
+			delete(ledger.partReads, ask.ID)
+		}
 	}
 	if !held {
 		var err error
-		if index, err = refs.ReadItemIndex(ctx, tx, refs.ItemAsk, ask.ID); err != nil {
+		if ahead != nil {
+			index, err = ahead.Index(ctx, tx)
+		} else {
+			index, err = refs.ReadItemIndex(ctx, tx, refs.ItemAsk, ask.ID)
+		}
+		if err != nil {
 			return refs.ItemIndexing{}, refs.ItemIndex{}, fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
 		}
 	}
@@ -599,14 +614,14 @@ func planAskPartIndex(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.
 // delete that index made. It plans against the question's edges as the transaction's own queued
 // reconciliation of them leaves them, when there is one, else as the read of the ask's part index
 // found them (refs.ItemIndex.HeldRefs), which costs the write no read of its own, else as read in
-// tx (planReplacementOver).
-func planAskQuestionAfterParts(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask, at time.Time, index refs.ItemIndex) (refs.Replacement, error) {
+// tx (planReplacementOver), and answers too whether it planned against that index's read.
+func planAskQuestionAfterParts(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask, at time.Time, index refs.ItemIndex) (refs.Replacement, bool, error) {
 	held, read := index.HeldRefs()
-	replacement, err := planReplacementOver(ctx, tx, "ask", ask.ID, text.Refs(r.Mentions(ask.Question)), &at, held, read)
+	replacement, fromRead, err := planReplacementOver(ctx, tx, "ask", ask.ID, text.Refs(r.Mentions(ask.Question)), &at, held, read)
 	if err != nil {
-		return refs.Replacement{}, fmt.Errorf("index ask %s: %w", ask.ID, err)
+		return refs.Replacement{}, false, fmt.Errorf("index ask %s: %w", ask.ID, err)
 	}
-	return replacement.SettlingForms(), nil
+	return replacement.SettlingForms(), fromRead, nil
 }
 
 // planAskPartsCounted is the counted index of an ask's parts as this package makes its writes: it
@@ -626,6 +641,16 @@ func planAskQuestionAfterParts(ctx context.Context, tx pgx.Tx, r *refs.Reader, a
 // parts alone - an answer, a restoration - passes false, and the step reconciles the question's
 // references after the parts as well, counted with them (planAskQuestionAfterParts), which
 // settles both queues after both deletes.
+//
+// Such a write queues no reconciliation of the question where that reconciliation would change
+// nothing: it was planned against the question's edges as this transaction's read of the ask's
+// index found them (refs.ItemIndex.HeldRefs), and the question, read again with the whole grammar,
+// still cites exactly those (refs.Replacement.Changed is empty). Its delete would then delete no
+// edge and its insert write none, so the stored references stand as they would after it. What it
+// would settle is settled by the statement that ends the parts' index instead, after every delete
+// of that index, which is the last of the write's deletes: the ask's rows of the whole grammar's
+// queue and of the forms queue (refs.ItemIndexing.SettlingGrammar, SettlingForms), and the rows
+// that forms delete relays, in the statement after it.
 func planAskPartsCounted(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -650,13 +675,20 @@ func planAskPartsCounted(
 			return nil
 		}, nil
 	}
-	question, err := planAskQuestionAfterParts(ctx, tx, r, ask, at, index)
+	question, fromRead, err := planAskQuestionAfterParts(ctx, tx, r, ask, at, index)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}
 	counted, err := refs.CountedChanges(ctx, tx, slices.Concat(indexing.Moved(), question.Changed()))
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
+	}
+	if fromRead && len(question.Changed()) == 0 {
+		indexing = indexing.SettlingForms().SettlingGrammar()
+		return refs.MergeChanges(beside, counted), func(b *store.WriteBatch) error {
+			indexing.Queue(b)
+			return nil
+		}, nil
 	}
 	return refs.MergeChanges(beside, counted), func(b *store.WriteBatch) error {
 		indexing.Queue(b)
@@ -720,39 +752,37 @@ var referenceExcerptSchedule = excerptSchedule{minGap: 2 * time.Second, retryBas
 // reconciliation's passes while it compares the two builds' answers.
 const ReferenceExcerptLease = "reference-excerpts"
 
-// RunReferenceExcerptReconciliation stores the excerpts of every document that owes some
-// (refs.DriftedExcerptsAt): every mention indexed before migration 0092, each one rebuild-refs
-// inserts, and each document a version write could not cut, owed whole (refs.OweExcerpts). It is
-// a woken loop (duty.RunWoken) under the reference-excerpts lease: one pass at start, then a pass
-// when wake is signalled - in the server, the pglisten.Hub wake on ExcerptsOwedChannel, which
-// every mention left owed announces through a trigger on refs, and every document owed whole
-// through the owe's own notify, and which the hub also signals after each successful LISTEN, so
-// what was written while the listener had no connection is caught up then - and when a pass asks
-// for one: at once while a full batch leaves documents it can still record, and when the earliest
-// document it deferred falls due (refs.NextExcerptRetry). Passes start at least two seconds apart.
-// With nothing owed and nothing deferred it holds no timer and makes no statement. A nil wake
-// leaves the loop with its start and its own due times.
+// RunReferenceExcerptReconciliation stores the excerpts each document owes
+// (refs.DriftedExcerptsAt), including documents owed whole (refs.OweExcerpts).
+// It is a woken loop (duty.RunWoken) under ReferenceExcerptLease.
+// ExcerptsOwedChannel is notified by the refs trigger and by each whole-document owe.
+// Each pass takes up to referenceExcerptBatch documents. A full batch that makes progress
+// runs again after referenceExcerptSchedule.minGap; otherwise refs.NextExcerptRetry
+// supplies the next due time. A nil wake leaves startup and due times alone.
 //
-// A document the pass cannot read or record is deferred, one minute after its first failure and
-// doubling to six hours (refs.DeferExcerptsAt), so it neither holds the loop at two seconds nor
-// fills every batch ahead of the documents that sort after it; a document holding an element
-// this build does not know (ErrDocNewerContent), which a newer build wrote while two builds serve
-// one database, is deferred the same way, its mentions left owed for a build that reads it. A cut
-// from text other than the version the pass listed is deferred too, its mentions and freshness
-// left as they were, so a later pass reads it again with no new wake. One keyed read under the
-// document owner's lock compares the cut with that version's stored text (readVersionText). Only
-// a document that was unreadable, or has no stored state, stands for that stored text with no
-// blocks, which holds no excerpt: its mentions are stored with none, and the keyed read only
-// confirms that the version stores markdown. Every other read is a cut, an empty one included
-// (textWithBlocksAndState). The first pass each process runs also runs refs.MarkStaleExcerpts,
-// once per process, and a marking that fails is tried again by the next pass. A mention owed an
-// excerpt is answered with the document's name until this stores one.
+// A document the pass cannot read or record is deferred in reference_excerpt_backoff (migration
+// 0152). The backoff starts at referenceExcerptSchedule.retryBase and doubles up to
+// referenceExcerptRetryCeiling before jitter (refs.DeferExcerptsAt). A successful record clears
+// it; a newer version starts with a first attempt. Not-yet-due rows stay out of batches so
+// they do not cause continual fast passes or hide later documents. ErrDocNewerContent (the API's
+// DOC_NEWER_CONTENT) is deferred the same way, leaving the excerpts owed for a build that can
+// read the document.
+// A cut from text other than the version the pass listed is deferred too, its mentions and
+// freshness left as they were, so a later pass reads it again with no new wake. One keyed read
+// under the document owner's lock compares the cut with that version's stored text
+// (readVersionText). Only a document that was unreadable, or has no stored state, stands for
+// that stored text with no blocks, which holds no excerpt: its mentions are stored with none,
+// and the keyed read only confirms that the version holds document text. Every other read is a
+// cut, an empty one included (textWithBlocksAndState).
+// Each process also marks stale excerpts once, retrying a failed marking
+// (refs.MarkStaleExcerpts). Builds since migration 0092 record excerpts in each version write.
+// Until stored, an owed excerpt is served as the document's name.
 func (s *Service) RunReferenceExcerptReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
 	s.runReferenceExcerptReconciliation(ctx, leases, wake, referenceExcerptSchedule)
 }
 
 func (s *Service) runReferenceExcerptReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}, schedule excerptSchedule) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	// marked is whether a pass of this process has marked the stale excerpts; a marking that
 	// failed is tried again by the next pass that runs.
 	marked := false
@@ -873,7 +903,7 @@ func (s *Service) ReconcileReferenceExcerpts(ctx context.Context) (documents int
 // schema has no block to show, and neither has one with no stored state. Each such document stands
 // for the listed version's stored markdown with no blocks. That text holds no excerpt, so its
 // mentions are stored with none and keep the document's name until its next version; the keyed
-// read only confirms that the version stores markdown (readVersionText). Every other read is a
+// read only confirms that the version holds document text (readVersionText). Every other read is a
 // cut, an empty one included, held to the listed version's stored text as any cut is: an empty
 // document renders no text and no blocks, so an older read of an empty version, taken for the
 // listed version's stored markdown, would store that version's mentions with no excerpt, stamped
@@ -1028,8 +1058,8 @@ const (
 // A nil cut, the read of a document that was unreadable or has no stored state
 // (reconcileReferenceExcerpts), represents the version's stored markdown with no blocks. No block
 // holds a mention, so excerpts is empty. The keyed read fetches no text and only confirms that the
-// version stores markdown. A missing version or null markdown reports excerptReadMismatch.
-// Otherwise it commits refs.RecordExcerpts and reports excerptRecorded.
+// version holds document text. A missing version, or one that holds no document text, reports
+// excerptReadMismatch. Otherwise it commits refs.RecordExcerpts and reports excerptRecorded.
 func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.ExcerptDrift, excerpts map[refs.Target]model.GraphExcerpt, cut *string) (excerptRecordOutcome, error) {
 	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
@@ -1056,11 +1086,11 @@ func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.Ex
 	if latest > document.Version {
 		return excerptSkipped, nil
 	}
-	stored, stamp, err := readVersionText(ctx, tx, document.FromID, document.Version, cut)
+	stored, stamp, declared, err := readVersionText(ctx, tx, document.FromID, document.Version, cut)
 	if err != nil {
 		return excerptRecorded, err
 	}
-	if stored == nil || cut != nil && !holdsRendering(*stored, stamp, *cut) {
+	if stored == nil || cut != nil && !holdsRendering(*stored, stamp, declared, *cut) {
 		return excerptReadMismatch, nil
 	}
 	if _, err := refs.RecordExcerpts(ctx, tx, document.FromID, document.Version, excerpts); err != nil {

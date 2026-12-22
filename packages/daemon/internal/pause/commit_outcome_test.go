@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -33,7 +34,7 @@ func newFaultedRig(t *testing.T) *faultedRig {
 	t.Helper()
 	direct := testpg.CloneStore(t, "legion_pause")
 	proxied, fault := testdb.CommitFaults(t, direct.Pool().Config().ConnString())
-	faulted, err := store.Open(context.Background(), proxied)
+	faulted, err := testpg.OpenStore(context.Background(), proxied)
 	if err != nil {
 		t.Fatalf("open the store through the fault proxy: %v", err)
 	}
@@ -147,7 +148,7 @@ func TestAPauseWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
 		fired := r.fault.Cut(pauseMatch, testdb.CutAfterCommitRefusing)
 		_, err := r.svc.Pause(ctx, operator, "the model provider is down")
 		testdb.Met(t, fired)
-		if !errors.Is(err, store.ErrCommitOutcomeUnknown) {
+		if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 			t.Fatalf("the pause whose outcome the store cannot say = %v, want ErrCommitOutcomeUnknown", err)
 		}
 		if r.openPause(t) == 0 {
@@ -337,7 +338,7 @@ func TestAResumeWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
 		fired := r.fault.Cut(resumeMatch, testdb.CutAfterCommitRefusing)
 		_, _, err := r.svc.Resume(ctx, controller)
 		testdb.Met(t, fired)
-		if !errors.Is(err, store.ErrCommitOutcomeUnknown) {
+		if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 			t.Fatalf("the resume whose outcome the store cannot say = %v, want ErrCommitOutcomeUnknown", err)
 		}
 		if r.openPause(t) != 0 {

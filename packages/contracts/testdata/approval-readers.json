@@ -4,7 +4,7 @@
     {
       "id": "G1",
       "reads": "model.ArtifactReview, the review every route and list answers",
-      "anchors": [["envoy/internal/dispatch/model/model.go", "type ArtifactReview struct {"]],
+      "anchors": [["envoy/internal/dispatch/model/", "type ArtifactReview struct {"]],
       "mode": "go typed",
       "held": [
         ["envoy/internal/dispatch/model/approval_wire_test.go", "TestApprovalWireProjections"]
@@ -49,7 +49,10 @@
       "reads": "the review and approval wrappers that add the reason's tree for Dispatch-Trees: 1",
       "anchors": [
         ["envoy/internal/dispatch/api/display_trees.go", "type artifactReviewRead struct {"],
-        ["envoy/internal/dispatch/api/display_trees.go", "type artifactApprovalRead struct {"],
+        [
+          "envoy/internal/dispatch/displaymodel/approvals.go",
+          "type ArtifactApprovalWithTree struct {"
+        ],
         ["envoy/internal/dispatch/api/display_trees.go", "type artifactRead struct {"],
         ["envoy/internal/dispatch/api/display_trees.go", "func artifactReviewReads("]
       ],
@@ -70,13 +73,14 @@
     },
     {
       "id": "G6",
-      "reads": "the ledger's pending review, the readers of it before the batch runs and the settlement that holds a transaction's ledger, and the superseded-approval advice, which reads the pending review or the document's newest stored one",
+      "reads": "the ledger's pending review, the readers of it before the batch runs, the settlement that holds a transaction's ledger and the reads ahead of an ask block's write that keep it, and the superseded-approval advice, which reads the pending review or the document's newest stored one",
       "anchors": [
         ["envoy/internal/dispatch/docs/ledger.go", "func (l *Ledger) PendingReview("],
         ["envoy/internal/dispatch/api/write_advice.go", "ledger.PendingReview(artifactID)"],
         ["envoy/internal/dispatch/docs/ledger.go", "type Ledger struct {"],
         ["envoy/internal/dispatch/docs/ledger.go", "func recordPendingReview("],
         ["envoy/internal/dispatch/docs/settlement.go", "type settlement struct {"],
+        ["envoy/internal/dispatch/docs/ask_roll_window.go", "type blockWriteReads struct {"],
         ["envoy/internal/dispatch/api/write_advice.go", "func newestReviewAsApproval("],
         ["envoy/internal/dispatch/api/write_advice.go", "func supersededBy("]
       ],
@@ -129,7 +133,7 @@
     {
       "id": "G10",
       "reads": "model.ArtifactApproval, the approval of every document read",
-      "anchors": [["envoy/internal/dispatch/model/model.go", "type ArtifactApproval struct {"]],
+      "anchors": [["envoy/internal/dispatch/model/", "type ArtifactApproval struct {"]],
       "mode": "go typed",
       "held": [
         ["envoy/internal/dispatch/model/approval_wire_test.go", "TestApprovalWireProjections"]
@@ -139,9 +143,7 @@
     {
       "id": "G11",
       "reads": "model.ArtifactReviewEventPayload, one type for artifact.approved and changes_requested",
-      "anchors": [
-        ["envoy/internal/dispatch/model/model.go", "type ArtifactReviewEventPayload struct {"]
-      ],
+      "anchors": [["envoy/internal/dispatch/model/", "type ArtifactReviewEventPayload struct {"]],
       "mode": "go typed",
       "held": [
         ["envoy/internal/dispatch/model/approval_wire_test.go", "TestApprovalWireProjections"]
@@ -264,17 +266,14 @@
     },
     {
       "id": "G16",
-      "reads": "the caller's reviews made without an approval ask, GET /api/v1/me/reviews: model.MyReviewRow embeds model.ArtifactReview and model.MyReviewsResponse holds its rows, and readMyReviews reads artifact_reviews with its own select and scan, not docs.ScanReview and ReviewColumns",
+      "reads": "the caller's reviews made without an approval ask, GET /api/v1/me/reviews: myReviewRead embeds artifactReviewRead, which embeds model.ArtifactReview, and myReviewsRead holds its rows, and readMyReviews reads artifact_reviews with its own select and scan, not docs.ScanReview and ReviewColumns",
       "anchors": [
         ["envoy/internal/dispatch/api/reviews_mine.go", "func (s *server) listMyReviews("],
         ["envoy/internal/dispatch/api/reviews_mine.go", "func (s *server) readMyReviews("],
-        ["envoy/internal/dispatch/model/model.go", "type MyReviewRow struct {"],
-        ["envoy/internal/dispatch/model/model.go", "type MyReviewsResponse struct {"],
+        ["envoy/internal/dispatch/api/reviews_mine.go", "type myReviewRead struct {"],
+        ["envoy/internal/dispatch/api/reviews_mine.go", "type myReviewsRead struct {"],
         ["envoy/internal/dispatch/api/route_api_v1_me_reviews+get.go", "\"/api/v1/me/reviews\""],
-        [
-          "envoy/internal/dispatch/api/route_api_v1_me_reviews+get.go",
-          "Response: model.MyReviewsResponse{}"
-        ],
+        ["envoy/internal/dispatch/api/route_api_v1_me_reviews+get.go", "Response: myReviewsRead{}"],
         [
           "contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fme%2Freviews.json",
           "\"$ref\": \"#/components/schemas/MyReviewsResponse\""
@@ -316,7 +315,7 @@
       "reads": "the list of terms' reads of a document's approvals, each with a select of artifact_reviews of its own: approvedSpecTexts takes each document's newest approved version, and definitionJoinsQuery each approval's version, event and time",
       "anchors": [
         ["envoy/internal/dispatch/api/spec_terms.go", "func (f SpecForm) approvedSpecTexts("],
-        ["envoy/internal/dispatch/api/spec_terms.go", "const definitionJoinsQuery ="]
+        ["envoy/internal/dispatch/api/spec_terms.go", "var definitionJoinsQuery ="]
       ],
       "mode": "go typed",
       "held": [],
@@ -324,11 +323,13 @@
     },
     {
       "id": "G18",
-      "reads": "the text tree fill's reads of a review's reason, with selects of artifact_reviews of its own: the reviews whose reason holds text, by time, and the reason of each",
+      "reads": "the text tree fill's reads of a review's reason, with selects of artifact_reviews of its own: the reviews whose reason holds text, by keyset over the table's primary key, and the reason of each",
       "anchors": [
-        ["envoy/internal/dispatch/texttreefill/texttreefill.go", "var storedTexts ="],
-        ["envoy/internal/dispatch/texttreefill/texttreefill.go", "var headOfKind ="],
-        ["envoy/internal/dispatch/texttreefill/texttreefill.go", "func textsOfKind("]
+        [
+          "envoy/internal/dispatch/texttreefill/texttreefill.go",
+          "textSource(kindReview, \"artifact_reviews\", \"reason\")"
+        ],
+        ["envoy/internal/dispatch/texttreefill/texttreefill.go", "func readSource("]
       ],
       "mode": "go typed",
       "held": [],
@@ -490,7 +491,7 @@
     },
     {
       "id": "C2",
-      "reads": "ArtifactSchema, nested in the created, renamed and removed payloads",
+      "reads": "ArtifactSchema, nested in the created, renamed, removed and restored payloads",
       "anchors": [
         [
           "contracts/src/dispatch-api-documents.ts",
@@ -507,6 +508,10 @@
         [
           "contracts/src/dispatch-api-documents.ts",
           "export const ArtifactRemovedEventPayloadSchema = z"
+        ],
+        [
+          "contracts/src/dispatch-api-documents.ts",
+          "export const ArtifactRestoredEventPayloadSchema = z"
         ],
         [
           "contracts/src/dispatch-api-documents.ts",
@@ -599,12 +604,7 @@
         ["contracts/src/dispatch-api-v2.ts", "export type * from \"./dispatch-api-v2.generated\";"]
       ],
       "mode": "types only",
-      "held": [
-        [
-          "contracts/src/approval-readers.test.ts",
-          "generated review and approval types keep old members"
-        ]
-      ],
+      "held": [],
       "later": []
     },
     {
@@ -788,7 +788,7 @@
       "id": "T9",
       "reads": "pi-envoy, which renders through T8 and runs the envoy-client CLI",
       "anchors": [
-        ["pi-envoy/extensions/envoy.ts", "renderInbound(relayed.data, session, relayed.subject"]
+        ["pi-envoy/extensions/envoy.ts", "renderInbound(raw, session, subject, wholeBody"]
       ],
       "mode": "zod passthrough",
       "held": [],
@@ -843,6 +843,7 @@
     "ArtifactApprovalSchema",
     "ArtifactRemovedEventPayloadSchema",
     "ArtifactRenamedEventPayloadSchema",
+    "ArtifactRestoredEventPayloadSchema",
     "ArtifactReviewEventPayloadSchema",
     "ArtifactSchema",
     "ArtifactVersionEventPayloadSchema",
@@ -851,18 +852,5 @@
     "WrittenArtifactReviewEventPayloadSchema",
     "WrittenArtifactVersionEventPayloadSchema"
   ],
-  "deployed_sources": [
-    "envoy-client/src",
-    "dispatch/web/src",
-    "pi-envoy/extensions",
-    "pi-envoy/src",
-    "pi-legion/extensions",
-    "pi-legion/src",
-    "pi-shared/src",
-    "claude-envoy/src"
-  ],
-  "other_approvals": {
-    "daemon/internal/intake/decode.go": "an ask's approval request (askPayload), beside D3's decoder",
-    "daemon/internal/record/close_wait.go": "a check's approval (CheckApproval), no document's"
-  }
+  "deployed_sources": ["dispatch/web/src", "pi-envoy/extensions", "pi-envoy/src"]
 }

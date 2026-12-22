@@ -1,7 +1,7 @@
 //go:build natslive
 
 // The cases of the consumer cap that no server in this process can show, each against a real
-// nats-server image. packages/envoy/go.mod links nats-server v2.15.1, the server every in-process
+// nats-server image. packages/envoy/go.mod links nats-server v2.15.4, the server every in-process
 // test of this package runs, and a 2.15 release as the hubs run: the raise of an uncapped stream,
 // the keeper's restore of a cap an operator lowered or unset and the version read each pass makes
 // are therefore proved in process
@@ -11,17 +11,15 @@
 // that changes MaxConsumers on a stream that already exists (maxConsumersRefusal), and older
 // than 2.15, so it caps no stream that sets no cap and this binary leaves such a stream alone
 // there (serverDefaultsAnUnsetCap), and both of those cases are proved here. The other is the
-// image the clustered hub itself runs, nats:2.15.3-alpine, which the hub half below reconciles
+// image the clustered hub itself runs, nats:2.15.4-alpine, which the hub half below reconciles
 // the stream on: only a real image is the image the hub runs, and the issue's c-hub-reconcile
 // check names it.
 //
 // A real image needs a container runtime, which Envoy's agents do not have, so the file sits
-// behind the natslive tag, and the envoy-go CI job runs the tests that tag adds to this package,
-// their names read off the source by .github/scripts/go-tagged-tests.sh
-// (.github/workflows/ci-job-envoy-go.yaml, "Test the container-backed NATS matrix (natslive)").
-// The runtime is reached only through testnats.StartImageConfig, as every package outside the
-// three container rigs must (TestNoPackageOutsideTheRigsImportsOrDrivesAContainerRuntime,
-// textcheck/container_runtime_test.go).
+// behind the natslive tag, and the Bazel target bus_natslive_test (BUILD.bazel) runs the tests
+// that tag adds to this package, their names read off the source by the tagged-tests wrapper's
+// tag filter.
+// The runtime is reached only through testnats.StartImageConfig.
 
 package bus
 
@@ -80,7 +78,7 @@ func liveServerJetStream(t *testing.T, image string) (string, nats.JetStreamCont
 }
 
 // What a stream carrying no consumer cap means is the server's, and this test puts both answers
-// to a real server. On the image the clustered hub runs, nats-server 2.15.3, such a stream is
+// to a real server. On the image the clustered hub runs, nats-server 2.15.4, such a stream is
 // capped at the server's own default of 1000, so this binary raises it to the cap it compiles
 // (streamMaxConsumers); on the copy of nats:2.10 the same stream has no limit at all, so the
 // binary leaves it exactly as it is. The gate between the two is serverDefaultsAnUnsetCap, read
@@ -108,9 +106,9 @@ func liveServerJetStream(t *testing.T, image string) (string, nats.JetStreamCont
 //     words, so an operator reading it knows both what was refused and what takes it.
 //
 // Only the "2.10" cases need a server this process cannot run: the module links nats-server
-// v2.15.1, so the "hub" cases above are each proved in process as well
+// v2.15.4, so the "hub" cases above are each proved in process as well
 // (TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOrUnset). They stay
-// here because the image the clustered hub runs (testnats.HubImage, nats-server 2.15.3) is the one
+// here because the image the clustered hub runs (testnats.HubImage, nats-server 2.15.4) is the one
 // the deployment reconciles its stream on, and only a real image is that.
 func TestAnUncappedStreamIsCappedOnTheHubsServerAndLeftAloneOnTheOlderOneWhereALowerCapIsRefused(t *testing.T) {
 	t.Parallel()

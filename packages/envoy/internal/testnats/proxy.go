@@ -5,12 +5,14 @@ package testnats
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net"
 	"net/url"
 	"slices"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -22,10 +24,14 @@ import (
 // NATS while every other client keeps its own connection: Cut drops it, as a network that ends a
 // connection does, and Freeze silences it, as a network that drops packets does, and Restore ends
 // either. Withhold holds back the publishes a test names while every other operation crosses, as a
-// network that delays one message does, until the Withheld's Release. A Proxy started with
-// ProxyLatency adds a round trip's delay to everything it relays, as the route to a remote NATS hub
-// does, and SetLatency changes that delay while the proxy runs; one started with ProxyRate moves no
-// faster than its rate, as a slow link does. Both run on the proxy's clock (ProxyClock).
+// network that delays one message does, until the Withheld's Release. KeepServerEnds keeps the
+// server's end of a connection whose client goes, as a TCP proxy or load balancer that has not seen
+// the client go does, and Traffic is what the proxy read of the operations it relays: the clients'
+// JetStream pull requests, and the stream messages the server sent to an end it kept. A Proxy
+// started with ProxyLatency adds a round trip's delay to everything it relays, as the route to a
+// remote NATS hub does, and SetLatency changes that delay while the proxy runs; one started with
+// ProxyRate moves no faster than its rate, as a slow link does. Both run on the proxy's clock
+// (ProxyClock).
 type Proxy struct {
 	listener net.Listener
 	target   string
@@ -38,12 +44,16 @@ type Proxy struct {
 	closing sync.Once
 	// rate is the bytes a second each direction of each connection reads at, 0 for no limit.
 	rate int
+	// smallClientWindow is set by ProxySmallClientWindow: the proxy's sockets from its clients
+	// receive into a buffer of smallBuffer bytes.
+	smallClientWindow bool
 
 	mu sync.Mutex
 	// delay is half the round trip ProxyLatency or SetLatency set: each chunk read is held for it
 	// (relaying).
 	delay time.Duration
-	// conns are both ends of every connection the proxy is relaying.
+	// conns are the open ends of every connection the proxy is relaying: both, or the server's alone
+	// where KeepServerEnds kept it (keepServerEnd).
 	conns map[net.Conn]struct{}
 	// cut is set from Cut until Restore: every connection is closed as it is accepted.
 	cut bool
@@ -63,6 +73,16 @@ type Proxy struct {
 	// The slice is replaced and never written, so a relay reads the one it was handed (relaying)
 	// without the lock.
 	withholds []*Withheld
+	// replies holds independently gated server messages, not client publishes.
+	replies []*Withheld
+	// keepServerEnds is set from KeepServerEnds on: the server's end of a connection whose client
+	// goes stays open (keepServerEnd).
+	keepServerEnds bool
+	// pullRequests and keptDeliveries are what the proxy has recorded (Traffic), each in the order
+	// it recorded them, and changed is closed and replaced at each record (recorded).
+	pullRequests   []PullRequest
+	keptDeliveries []KeptDelivery
+	changed        chan struct{}
 }
 
 // ProxyOption configures a Proxy.
@@ -87,6 +107,18 @@ func ProxyClock(c clock.Clock) ProxyOption {
 // holds more than one read ahead of the rate, and the sender, not the proxy, buffers the rest.
 func ProxyRate(bytesPerSecond int) ProxyOption {
 	return func(p *Proxy) { p.rate = bytesPerSecond }
+}
+
+// ProxySmallClientWindow gives the proxy's sockets from its clients a receive buffer of smallBuffer
+// bytes, on the proxy's listener before any client dials and again on each socket the proxy
+// accepts. On Linux an accepted socket takes the listener's size, so the first window the proxy
+// offers a client is already that small (a TCP receiver does not take back a window it has
+// offered). gVisor gives an accepted socket its default size (1 MiB) whatever the listener's, so
+// there only the accept's setting holds, and the first window is the default's, about 64 KiB.
+// Once the proxy stops reading a client (Freeze), that client can put no more than the proxy's
+// receive buffer past the proxy's last read, besides what its own send buffer holds (FreezeWrite).
+func ProxySmallClientWindow() ProxyOption {
+	return func(p *Proxy) { p.smallClientWindow = true }
 }
 
 // StartProxy relays to the NATS server at target, a client URL such as Start returns, on a
@@ -114,9 +146,16 @@ func StartProxy(t testing.TB, target string, options ...ProxyOption) *Proxy {
 		stop:     stop,
 		conns:    map[net.Conn]struct{}{},
 		atGate:   map[string]bool{},
+		changed:  make(chan struct{}),
 	}
 	for _, option := range options {
 		option(p)
+	}
+	if p.smallClientWindow {
+		if err := setSmallBuffer(listener.(syscall.Conn), syscall.SO_RCVBUF); err != nil {
+			_ = listener.Close()
+			t.Fatalf("give the NATS proxy's listener a %d-byte receive buffer: %v", smallBuffer, err)
+		}
 	}
 	go p.serve()
 	t.Cleanup(p.close)
@@ -144,9 +183,12 @@ func (p *Proxy) SetLatency(rtt time.Duration) {
 // relaying is what a relayed connection's reader reads at each read, under one lock: the delay a
 // chunk queued now is held for (SetLatency), and the Withholds in force, a slice the caller only
 // reads.
-func (p *Proxy) relaying() (time.Duration, []*Withheld) {
+func (p *Proxy) relaying(serverToClient bool) (time.Duration, []*Withheld) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if serverToClient {
+		return p.delay, p.replies
+	}
 	return p.delay, p.withholds
 }
 
@@ -202,6 +244,19 @@ func (p *Proxy) Restore() {
 	}
 }
 
+// KeepServerEnds keeps, from the call on, the server's end of each relayed connection whose client
+// goes, as the proxy sees it go: at the end of the client's socket or an error reading it, or at a
+// write to the client that fails. The proxy closes the client's end alone, goes on reading what the
+// server sends on the server's end and writes it nowhere, as a TCP proxy or load balancer does that
+// has not seen the client go. The server then still holds that connection and its subscriptions,
+// and delivers to them, until the proxy closes at the test's end or a Cut closes it, or the server
+// closes it itself; Traffic records each stream message the server delivers there.
+func (p *Proxy) KeepServerEnds() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.keepServerEnds = true
+}
+
 // Withhold holds back, from the call on, each publish a client sends through the proxy on subject
 // whose message contains contains (an HPUB's headers and payload together), so the server does not
 // receive it, as a network that delays that one message would: every other operation of the
@@ -222,6 +277,17 @@ func (p *Proxy) Withhold(subject, contains string) *Withheld {
 	return w
 }
 
+// WithholdPublishAck holds only server messages containing the publish acknowledgement
+// for stream and sequence. The server has already stored the message when Held closes.
+// Other replies and client publishes continue. Release forwards the original bytes.
+func (p *Proxy) WithholdPublishAck(stream string, sequence uint64) *Withheld {
+	w := &Withheld{proxy: p, ackStream: stream, ackSequence: sequence, held: make(chan struct{})}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.replies = append(slices.Clip(p.replies), w)
+	return w
+}
+
 // stopWithholding takes w out of the Withholds in force.
 func (p *Proxy) stopWithholding(w *Withheld) {
 	p.mu.Lock()
@@ -229,14 +295,19 @@ func (p *Proxy) stopWithholding(w *Withheld) {
 	if i := slices.Index(p.withholds, w); i >= 0 {
 		p.withholds = slices.Delete(slices.Clone(p.withholds), i, i+1)
 	}
+	if i := slices.Index(p.replies, w); i >= 0 {
+		p.replies = slices.Delete(slices.Clone(p.replies), i, i+1)
+	}
 }
 
 // Withheld is a Withhold in force: the publishes it holds back, each with the connection it was
 // read from, until Release.
 type Withheld struct {
-	proxy    *Proxy
-	subject  string
-	contains []byte
+	proxy       *Proxy
+	subject     string
+	contains    []byte
+	ackStream   string
+	ackSequence uint64
 	// held is closed at the first publish held back.
 	held chan struct{}
 
@@ -295,20 +366,130 @@ func (w *Withheld) hold(queue *relayQueue, op []byte) bool {
 	return true
 }
 
-// serve relays each connection the proxy accepts until it closes.
+// Traffic is what the proxy has read of the NATS operations it relays, read from each connection's
+// first byte.
+type Traffic struct {
+	// PullRequests are the JetStream pull requests clients sent through the proxy, in the order the
+	// proxy read them: each whole PUB or HPUB on a subject that begins with
+	// "$JS.API.CONSUMER.MSG.NEXT.".
+	PullRequests []PullRequest
+	// KeptDeliveries are the stream messages the server sent on the server's end of a connection
+	// KeepServerEnds kept open, after its client closed: each MSG or HMSG whose reply subject begins
+	// with "$JS.ACK.", which a consumer gives each message it delivers; a status or a heartbeat
+	// carries no reply and is not one.
+	KeptDeliveries []KeptDelivery
+	// Changed is closed once the proxy records the next pull request or kept delivery.
+	Changed <-chan struct{}
+}
+
+// PullRequest is a JetStream pull request a client sent through the proxy.
+type PullRequest struct {
+	// Conn is the proxy's number for the connection it was read from: 1 for the first connection
+	// the proxy accepted, 2 for the next, and so on.
+	Conn int
+	// Subject is the request's subject, $JS.API.CONSUMER.MSG.NEXT.<stream>.<consumer>.
+	Subject string
+	// Inbox is its reply subject, where the server delivers what it hands the request.
+	Inbox string
+	// At is when the proxy read it whole, on the proxy's clock (ProxyClock).
+	At time.Time
+}
+
+// KeptDelivery is a stream message the server sent on the server's end of a connection that
+// KeepServerEnds kept open, after its client had gone.
+type KeptDelivery struct {
+	// Conn is the proxy's number for the connection, as PullRequest.Conn.
+	Conn int
+	// Inbox is the subject of the subscription the server delivered to, which the client's SUB of
+	// the message's sid named: a stream message carries on the wire the subject it was stored on,
+	// not the subject it is delivered to.
+	Inbox string
+	// Reply is the message's acknowledgement subject.
+	Reply string
+}
+
+// The subjects the proxy reads its Traffic by.
+const (
+	// pullRequestSubjects begins the subject of every JetStream pull request.
+	pullRequestSubjects = "$JS.API.CONSUMER.MSG.NEXT."
+	// ackSubjects begins the reply subject a consumer gives each message it delivers, the message's
+	// acknowledgement subject.
+	ackSubjects = "$JS.ACK."
+)
+
+// Traffic returns a copy of what the proxy has recorded so far. Its Changed is the channel the
+// next record closes, taken with the copy, so a record made after the copy closes it.
+func (p *Proxy) Traffic() Traffic {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return Traffic{PullRequests: slices.Clone(p.pullRequests), KeptDeliveries: slices.Clone(p.keptDeliveries), Changed: p.changed}
+}
+
+// recordPull records pull, which c's client-to-server reader has just read whole, as read from c.
+func (p *Proxy) recordPull(c *proxyConn, pull PullRequest) {
+	pull.Conn, pull.At = c.number, p.clock.Now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.pullRequests = append(p.pullRequests, pull)
+	p.recorded()
+}
+
+// recordKept records line, a whole control line the server sent on c's server end, as a kept
+// delivery when c is kept and line is a stream message's (streamDelivery): c's client went while
+// KeepServerEnds was in force, so nothing reads what the server sends there. It parses line only
+// once it has found c kept, so a connection that is not kept costs it no parse.
+func (p *Proxy) recordKept(c *proxyConn, line []byte) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !c.kept {
+		return
+	}
+	sid, reply, ok := streamDelivery(line)
+	if !ok {
+		return
+	}
+	p.keptDeliveries = append(p.keptDeliveries, KeptDelivery{Conn: c.number, Inbox: c.subscriptions[string(sid)], Reply: string(reply)})
+	p.recorded()
+}
+
+// recordSubscription records that c's client subscribed to subject under sid, so a kept delivery
+// on c names the subscription it reached (recordKept).
+func (p *Proxy) recordSubscription(c *proxyConn, sid, subject []byte) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	c.subscriptions[string(sid)] = string(subject)
+}
+
+// recorded closes the channel Traffic hands out, at each record, and makes the next one. The
+// caller holds p.mu.
+func (p *Proxy) recorded() {
+	close(p.changed)
+	p.changed = make(chan struct{})
+}
+
+// serve relays each connection the proxy accepts until it closes, and numbers them in the order it
+// accepts them, from 1 (PullRequest.Conn). With ProxySmallClientWindow it gives each accepted socket
+// a receive buffer of smallBuffer bytes again, and closes one whose buffer it cannot set, so its
+// client sees the connection fail rather than a window larger than the option promises.
 func (p *Proxy) serve() {
-	for {
+	for number := 1; ; number++ {
 		client, err := p.listener.Accept()
 		if err != nil {
 			return
 		}
-		go p.join(client)
+		if p.smallClientWindow {
+			if err := setSmallBuffer(client.(syscall.Conn), syscall.SO_RCVBUF); err != nil {
+				_ = client.Close()
+				continue
+			}
+		}
+		go p.join(client, number)
 	}
 }
 
-// join dials the server for client and relays the two into each other, or closes client at once
-// while the proxy is cut or when the dial fails.
-func (p *Proxy) join(client net.Conn) {
+// join dials the server for client, the proxy's connection number, and relays the two into each
+// other, or closes client at once while the proxy is cut or when the dial fails.
+func (p *Proxy) join(client net.Conn, number int) {
 	if !p.track(client) {
 		return
 	}
@@ -320,8 +501,9 @@ func (p *Proxy) join(client net.Conn) {
 		p.untrack(client)
 		return
 	}
-	go p.relay(server, client, false)
-	p.relay(client, server, true)
+	c := &proxyConn{number: number, client: client, server: server, subscriptions: map[string]string{}}
+	go p.relay(c, false)
+	p.relay(c, true)
 }
 
 // track records conn as relayed and reports true, or closes it and reports false while the proxy
@@ -404,20 +586,76 @@ func (q *relayQueue) close() {
 	close(q.chunks)
 }
 
-// relay copies src to dst, each chunk written the proxy's delay after it was read and each read
-// held to the proxy's rate, both on the proxy's clock, until either ends; then it closes both,
-// which ends the other direction too. What a client sends the server is read as NATS operations
-// (clientOperations), so a Withhold can hold back a whole publish of it.
-func (p *Proxy) relay(dst, src net.Conn, serverToClient bool) {
-	defer p.untrack(dst, src)
+// proxyConn is one connection the proxy relays: the client's end, the server's end the proxy
+// dialled for it, and the proxy's number for it (serve).
+type proxyConn struct {
+	number         int
+	client, server net.Conn
+	// kept is set, under the proxy's lock, once the client went while KeepServerEnds was in force
+	// (keepServerEnd): the server's end stays open, and what the server sends there goes nowhere.
+	kept bool
+	// subscriptions holds, under the proxy's lock, the subject of each subscription the client
+	// made, by its sid (recordSubscription).
+	subscriptions map[string]string
+}
+
+// keepServerEnd is the proxy's answer to c's client going, which either direction of c can see
+// first: while KeepServerEnds is in force and c's server end is still open, it closes the client's
+// end alone, marks c kept and reports true, so the relay leaves the server's end open; otherwise it
+// reports false, and the relay closes both ends. It reports true for a c already kept.
+func (p *Proxy) keepServerEnd(c *proxyConn) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if c.kept {
+		return true
+	}
+	// A Cut, the proxy's close and the end of c's server-to-client direction each take the
+	// server's end out of conns as they close it.
+	if _, open := p.conns[c.server]; !open || !p.keepServerEnds {
+		return false
+	}
+	c.kept = true
+	_ = c.client.Close()
+	delete(p.conns, c.client)
+	return true
+}
+
+// serverEndKept reports whether keepServerEnd has kept c's server end.
+func (p *Proxy) serverEndKept(c *proxyConn) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return c.kept
+}
+
+// relay copies one direction of c, src to dst, each chunk written the proxy's delay after it was
+// read and each read held to the proxy's rate, both on the proxy's clock, until either end ends;
+// then it closes both, which ends the other direction too. Where the client goes while
+// KeepServerEnds is in force (keepServerEnd), only the client's end is closed: the
+// server-to-client direction reads the server's end on and drops what it would write to the
+// client. What a client sends the server is read as NATS operations (clientOperations), so a
+// Withhold can hold back a whole publish of it and the proxy records each pull request in it, and
+// so is what the server sends the client (protocolStream), so the proxy records each stream
+// message the server sends to an end it kept (Traffic).
+func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
+	dst, src := c.server, c.client
+	if serverToClient {
+		dst, src = c.client, c.server
+	}
 	queue := &relayQueue{chunks: make(chan proxyChunk, 4096)}
 	// reader names the connection's client-to-server reader to gatedReaders, by the client's
-	// address, and operations reads what that reader reads.
+	// address, and operations reads what that reader reads; served reads what the
+	// server-to-client reader reads, and hands keptLine each control line of it once whole.
 	var reader string
-	var operations *clientOperations
-	if !serverToClient {
+	operations := &clientOperations{server: serverToClient}
+	var served *protocolStream
+	var keptLine func(line []byte)
+	if serverToClient {
+		served = &protocolStream{fromServer: true}
+		keptLine = func(line []byte) { p.recordKept(c, line) }
+	} else {
 		reader = src.RemoteAddr().String()
-		operations = &clientOperations{}
+		operations.pulled = func(pull PullRequest) { p.recordPull(c, pull) }
+		operations.subscribed = func(sid, subject []byte) { p.recordSubscription(c, sid, subject) }
 	}
 	go func() {
 		defer queue.close()
@@ -426,17 +664,15 @@ func (p *Proxy) relay(dst, src net.Conn, serverToClient bool) {
 			p.pass(serverToClient, reader)
 			read, err := src.Read(buffer)
 			if read > 0 {
-				delay, withholds := p.relaying()
+				delay, withholds := p.relaying(serverToClient)
 				var due time.Time
 				if delay > 0 {
 					due = p.clock.Now().Add(delay)
 				}
-				var data []byte
-				if operations == nil {
-					data = bytes.Clone(buffer[:read])
-				} else {
-					data = operations.split(buffer[:read], withholds, queue, due)
+				if served != nil {
+					served.lines(buffer[:read], keptLine)
 				}
+				data := operations.split(buffer[:read], withholds, queue, due)
 				// split queued what of the read crossed ahead of each message it offered the
 				// Withholds, so data is what crossed after the last: none where every byte is
 				// kept for a Withhold to judge, held back or queued by split.
@@ -450,26 +686,51 @@ func (p *Proxy) relay(dst, src net.Conn, serverToClient bool) {
 				}
 			}
 			if err != nil {
+				// The client-to-server reader has met the end of the client's socket, or an error
+				// reading it: the client went.
+				if !serverToClient {
+					p.keepServerEnd(c)
+				}
 				return
 			}
 		}
 	}()
-	for c := range queue.chunks {
+	// whole says the writer took every chunk the reader queued, so it stopped only once the reader
+	// had ended; a failed write or the proxy's close stops it early.
+	whole := true
+	for chunk := range queue.chunks {
+		if serverToClient && p.serverEndKept(c) {
+			// The client went, and the server's end stays: what the server sends goes nowhere.
+			continue
+		}
 		// A chunk read with no latency arms no timer: it is due as it is read.
-		if !c.due.IsZero() {
-			if err := p.clock.Sleep(p.ctx, c.due.Sub(p.clock.Now())); err != nil {
+		if !chunk.due.IsZero() {
+			if err := p.clock.Sleep(p.ctx, chunk.due.Sub(p.clock.Now())); err != nil {
+				whole = false
 				break
 			}
 		}
 		p.pass(serverToClient, "")
-		if _, err := dst.Write(c.data); err != nil {
+		if _, err := dst.Write(chunk.data); err != nil {
+			// A write to the client that fails is the client gone too.
+			if serverToClient && p.keepServerEnd(c) {
+				continue
+			}
 			// The reader ends once src is closed below.
+			whole = false
 			break
 		}
+	}
+	if whole && !serverToClient && p.serverEndKept(c) {
+		// The client went while KeepServerEnds was in force: keepServerEnd closed the client's end
+		// alone, and the server's stays open until a Cut, the proxy's close or the server closes
+		// it, which ends the server-to-client direction.
+		return
 	}
 	_ = src.Close()
 	for range queue.chunks {
 	}
+	p.untrack(dst, src)
 }
 
 // clientOperations reads a client's stream to the server as the server's parser does, from the
@@ -481,8 +742,12 @@ func (p *Proxy) relay(dst, src net.Conn, serverToClient bool) {
 // line crosses once it is whole, and a message on a subject a Withhold is in force on is kept
 // until it is whole too, for the Withholds to judge (withhold), and crosses then unless one holds
 // it back. A stream that cannot be read as NATS protocol, as one with a message line messageLine
-// refuses, crosses as it is read from there on.
+// refuses, crosses as it is read from there on. Whatever the Withholds in force, it hands pulled
+// each pull request it reads, a PUB or an HPUB on a subject that begins with pullRequestSubjects,
+// once its message is whole, and subscribed the sid and the subject of each SUB line once the line
+// is whole (Traffic).
 type clientOperations struct {
+	server bool
 	// line is the control line read so far while it can be a message line; skip says the line
 	// being read cannot, so nothing more of it is kept.
 	line []byte
@@ -500,6 +765,15 @@ type clientOperations struct {
 	body    int
 	// broken says the stream cannot be read as NATS protocol.
 	broken bool
+	// pulled takes each pull request once its message is whole, and pull is the pull request whose
+	// message is being read, or nil.
+	pulled func(PullRequest)
+	pull   *PullRequest
+	// sub is the control line read so far while it can be a SUB line, and notSub says the line
+	// being read cannot be one; subscribed takes the sid and the subject of each SUB line.
+	sub        []byte
+	notSub     bool
+	subscribed func(sid, subject []byte)
 }
 
 // split reads data, the stream's next bytes, under withholds, the Withholds in force, and returns
@@ -533,6 +807,10 @@ func (s *clientOperations) split(data []byte, withholds []*Withheld, queue *rela
 		}
 		s.payload -= taken
 		data = data[taken:]
+		if s.payload == 0 && s.pull != nil {
+			s.pulled(*s.pull)
+			s.pull = nil
+		}
 		if s.payload == 0 && s.message != nil {
 			// split runs on the reader, the queue's only closer, which closes it only once its
 			// reads have ended, so the queue is open for this send.
@@ -553,15 +831,29 @@ func (s *clientOperations) split(data []byte, withholds []*Withheld, queue *rela
 // in an LF, and returns out with what of the line crosses now appended. A line that cannot be a
 // message line is known by its first bytes and crosses from there as it is read, unkept. A message
 // line is kept back while a Withhold is in force and none of it has crossed; once whole, it is kept
-// with the message after it when a Withhold is in force on its subject, and crosses otherwise.
+// with the message after it when a Withhold is in force on its subject, and crosses otherwise. A
+// SUB line is copied aside as it crosses, and handed to subscribed once whole.
 func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []byte {
 	before := len(s.line)
 	if !s.skip {
-		if mayBeMessageLine(s.line, piece) {
+		var message bool
+		if s.server {
+			message = mayBeLineOf(s.line, piece, "MSG", "HMSG")
+		} else {
+			message = mayBeLineOf(s.line, piece, "PUB", "HPUB")
+		}
+		if message {
 			s.line = append(s.line, piece...)
 			s.broken = len(s.line) > maxControlLine
 		} else {
 			s.skip = true
+		}
+	}
+	if !s.server && !s.notSub {
+		if mayBeLineOf(s.sub, piece, "SUB") && len(s.sub)+len(piece) <= maxControlLine {
+			s.sub = append(s.sub, piece...)
+		} else {
+			s.sub, s.notSub = s.sub[:0], true
 		}
 	}
 	kept := !s.passed && !s.skip && !s.broken && len(withholds) > 0
@@ -577,8 +869,21 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 	if s.broken || piece[len(piece)-1] != '\n' {
 		return out
 	}
+	if !s.server && !s.notSub {
+		if sid, subject, ok := subscription(s.sub); ok {
+			s.subscribed(sid, subject)
+		}
+	}
+	s.sub, s.notSub = s.sub[:0], false
 	if !s.skip {
-		subject, size, err := messageLine(s.line)
+		var subject, reply [2]int
+		var size int
+		var err error
+		if s.server {
+			subject, size, err = serverMessageLine(s.line)
+		} else {
+			subject, reply, size, err = messageLine(s.line)
+		}
 		if err != nil {
 			s.broken = true
 			if kept {
@@ -587,9 +892,12 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 			return out
 		}
 		s.payload = size + len("\r\n")
+		if name := s.line[subject[0]:subject[1]]; !s.server && bytes.HasPrefix(name, []byte(pullRequestSubjects)) {
+			s.pull = &PullRequest{Subject: string(name), Inbox: string(s.line[reply[0]:reply[1]])}
+		}
 		switch {
 		case !kept:
-		case slices.ContainsFunc(withholds, func(w *Withheld) bool { return w.subject == string(s.line[subject[0]:subject[1]]) }):
+		case slices.ContainsFunc(withholds, func(w *Withheld) bool { return w.subject == "" || w.subject == string(s.line[subject[0]:subject[1]]) }):
 			s.message = append(make([]byte, 0, len(s.line)+min(s.payload, proxyReadBuffer)), s.line...)
 			s.subject, s.body = subject, len(s.line)
 		default:
@@ -606,21 +914,37 @@ func (s *clientOperations) withhold(withholds []*Withheld, queue *relayQueue) bo
 	subject := s.message[s.subject[0]:s.subject[1]]
 	body := s.message[s.body : len(s.message)-len("\r\n")]
 	for _, w := range withholds {
-		if w.subject == string(subject) && bytes.Contains(body, w.contains) && w.hold(queue, s.message) {
+		if w.ackStream != "" {
+			var ack struct {
+				Stream   string `json:"stream"`
+				Sequence uint64 `json:"seq"`
+			}
+			if json.Unmarshal(body, &ack) != nil || ack.Stream != w.ackStream || ack.Sequence != w.ackSequence {
+				continue
+			}
+		}
+		if (w.subject == "" || w.subject == string(subject)) && bytes.Contains(body, w.contains) && w.hold(queue, s.message) {
 			return true
 		}
 	}
 	return false
 }
 
-// mayBeMessageLine reports whether a client's control line, of which kept is what was kept so far
-// and next the bytes read after it, can be a PUB or an HPUB line, the operations a Withhold holds
-// back. Their first bytes tell, and only those are read.
-func mayBeMessageLine(kept, next []byte) bool {
+// mayBeLineOf reports whether a client's control line, of which kept is what was kept so far and
+// next the bytes read after it, can be a line of one of the operations names: readLine asks it of
+// PUB and HPUB, the operations a Withhold holds back, and of SUB. The line's first bytes tell, and
+// only those are read: mayBeOperation reads no more of a line than a name and the byte after it,
+// so head holds as much as the longest name, HPUB, needs.
+func mayBeLineOf(kept, next []byte, names ...string) bool {
 	var head [len("HPUB ")]byte
 	n := copy(head[:], kept)
 	n += copy(head[n:], next)
-	return mayBeOperation(head[:n], "PUB") || mayBeOperation(head[:n], "HPUB")
+	for _, name := range names {
+		if mayBeOperation(head[:n], name) {
+			return true
+		}
+	}
+	return false
 }
 
 // mayBeOperation reports whether line, or the start of it read so far, can name the operation
@@ -645,13 +969,14 @@ func mayBeOperation(line []byte, name string) bool {
 // alone, so a CR left in it is a byte of its field. A line with a CR among its arguments before
 // its ending is read as the server reads it in one read, since split across reads the server can
 // read it otherwise. The line's first field names its operation, in any case, as the server reads
-// an operation. It returns where the line's subject lies in it and how many bytes its message
-// holds before the message's CRLF, an HPUB's headers and payload together, or an error, which
-// quotes line, that says why the line is not of a form the server accepts: PUB <subject>
-// [reply-to] <#bytes> or HPUB <subject> [reply-to] <#header bytes> <#total bytes>, each size a
-// messageSize and an HPUB's header bytes no more than its total. A limit of the connection, such
-// as its largest payload, is the server's to judge.
-func messageLine(line []byte) (subject [2]int, size int, err error) {
+// an operation. It returns where the line's subject lies in it, where its reply subject lies (the
+// field after the subject of a PUB line of four fields or of an HPUB line of five), zero for a
+// line that names none, and how many bytes its message holds before the message's CRLF, an HPUB's
+// headers and payload together, or an error, which quotes line, that says why the line is not of
+// a form the server accepts: PUB <subject> [reply-to] <#bytes> or HPUB <subject> [reply-to]
+// <#header bytes> <#total bytes>, each size a messageSize and an HPUB's header bytes no more than
+// its total. A limit of the connection, such as its largest payload, is the server's to judge.
+func messageLine(line []byte) (subject, reply [2]int, size int, err error) {
 	end := len(line)
 	if end > 0 && line[end-1] == '\n' {
 		end--
@@ -685,31 +1010,34 @@ func messageLine(line []byte) (subject [2]int, size int, err error) {
 	switch {
 	case hpub:
 		if count != 4 && count != 5 {
-			return subject, 0, fmt.Errorf("an HPUB line has %d arguments: %q", count-1, line)
+			return subject, reply, 0, fmt.Errorf("an HPUB line has %d arguments: %q", count-1, line)
 		}
 	case isOperation(operation, "PUB"):
 		if count != 3 && count != 4 {
-			return subject, 0, fmt.Errorf("a PUB line has %d arguments: %q", count-1, line)
+			return subject, reply, 0, fmt.Errorf("a PUB line has %d arguments: %q", count-1, line)
 		}
 	default:
-		return subject, 0, fmt.Errorf("a client's message line names neither PUB nor HPUB: %q", line)
+		return subject, reply, 0, fmt.Errorf("a client's message line names neither PUB nor HPUB: %q", line)
 	}
 	last := fields[count-1]
 	size, ok := messageSize(line[last[0]:last[1]])
 	if !ok {
-		return subject, 0, fmt.Errorf("a message line's size is not a count of bytes: %q", line)
+		return subject, reply, 0, fmt.Errorf("a message line's size is not a count of bytes: %q", line)
 	}
 	if hpub {
 		field := fields[count-2]
 		headers, valid := messageSize(line[field[0]:field[1]])
 		if !valid {
-			return subject, 0, fmt.Errorf("an HPUB line's header size is not a count of bytes: %q", line)
+			return subject, reply, 0, fmt.Errorf("an HPUB line's header size is not a count of bytes: %q", line)
 		}
 		if headers > size {
-			return subject, 0, fmt.Errorf("an HPUB line's %d header bytes are more than its %d bytes in all: %q", headers, size, line)
+			return subject, reply, 0, fmt.Errorf("an HPUB line's %d header bytes are more than its %d bytes in all: %q", headers, size, line)
 		}
 	}
-	return fields[1], size, nil
+	if hpub && count == 5 || !hpub && count == 4 {
+		reply = fields[2]
+	}
+	return fields[1], reply, size, nil
 }
 
 // isOperation reports whether field, a control line's first field, is the operation name, in
@@ -737,6 +1065,33 @@ func messageSize(field []byte) (int, bool) {
 
 // blank reports whether b separates two fields of a message line: a space or a tab.
 func blank(b byte) bool { return b == ' ' || b == '\t' }
+
+// subscription reads line, a client's whole SUB line, LF included, as nats-server v2.15.1 reads
+// one (parseSub and splitArg, server/client.go): SUB <subject> [queue group] <sid>, its fields split
+// on spaces, tabs, CRs and LFs. It returns the subscription's sid and subject, and false for a
+// line of another form, which the server refuses.
+func subscription(line []byte) (sid, subject []byte, ok bool) {
+	fields := bytes.FieldsFunc(line, func(r rune) bool { return r == ' ' || r == '\t' || r == '\r' || r == '\n' })
+	if (len(fields) != 3 && len(fields) != 4) || !isOperation(fields[0], "SUB") {
+		return nil, nil, false
+	}
+	return fields[len(fields)-1], fields[1], true
+}
+
+// streamDelivery reads line, a whole control line of a server's stream to a client, split as
+// payloadAfter splits it, and returns the sid and the reply subject of a MSG or an HMSG whose
+// reply begins with ackSubjects, a stream message a consumer delivered, and true. A status or a
+// heartbeat carries no reply: it, and every other line, returns false.
+func streamDelivery(line []byte) (sid, reply []byte, ok bool) {
+	fields := bytes.Fields(line)
+	// MSG <subject> <sid> <reply-to> <#bytes>, or HMSG <subject> <sid> <reply-to> <#header bytes>
+	// <#total bytes>.
+	replied := (len(fields) == 5 && isOperation(fields[0], "MSG")) || (len(fields) == 6 && isOperation(fields[0], "HMSG"))
+	if !replied || !bytes.HasPrefix(fields[3], []byte(ackSubjects)) {
+		return nil, nil, false
+	}
+	return fields[2], fields[3], true
+}
 
 // pass waits for any active gate before a relay read or write proceeds. serverToClient selects the
 // server-to-client gate in addition to the bidirectional one. A client-to-server reader passes its
@@ -790,4 +1145,18 @@ func (p *Proxy) close() {
 		}
 		clear(p.conns)
 	})
+}
+
+// serverMessageLine reads MSG/HMSG framing, including its subscription ID.
+func serverMessageLine(line []byte) (subject [2]int, size int, err error) {
+	fields := bytes.Fields(line)
+	if len(fields) < 4 || (!bytes.Equal(fields[0], []byte("MSG")) && !bytes.Equal(fields[0], []byte("HMSG"))) {
+		return subject, 0, fmt.Errorf("not a server message: %q", line)
+	}
+	size, ok := messageSize(fields[len(fields)-1])
+	if !ok {
+		return subject, 0, fmt.Errorf("not a server message size: %q", line)
+	}
+	start := bytes.Index(line, fields[1])
+	return [2]int{start, start + len(fields[1])}, size, nil
 }

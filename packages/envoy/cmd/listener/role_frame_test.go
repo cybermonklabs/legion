@@ -238,9 +238,9 @@ const relaysFirstReadAllocsSlack = 100
 // this test alone (alonetest), and the measurement is that run's, held to
 // relaysFirstReadAllocsSlack above the count for 8 keys; it fails unless that run reports both
 // measurements.
+//
+//nolint:paralleltest // its run alone counts allocations with testing.AllocsPerRun, which panics during a parallel test.
 func TestTheRelaysFirstReadOfAFrameMakesNoAllocationForEachKey(t *testing.T) {
-	// Not parallel: its run alone counts allocations with testing.AllocsPerRun, which panics
-	// during a parallel test.
 	if !alonetest.Child(relaysFirstReadAllocsChildEnv) {
 		alonetest.Run(t, relaysFirstReadAllocsChildEnv, 2)
 		return
@@ -253,7 +253,7 @@ func TestTheRelaysFirstReadOfAFrameMakesNoAllocationForEachKey(t *testing.T) {
 		judge func(t *testing.T, data []byte)
 	}{
 		{"a frame that is no role message, which the relay sends", contracts.AgentTopicPrefix + "ses_many_keys", func(t *testing.T, data []byte) {
-			if relays.takeOverFrame(ctx, "ses_many_keys", bus.SessionMessage{Data: data}) {
+			if taken := relays.takeOverFrame(ctx, "ses_many_keys", bus.SessionMessage{Data: data}, nil); taken.handled {
 				t.Fatal("the relay took a frame that is no role message")
 			}
 		}},
@@ -289,6 +289,7 @@ func TestACopiedRoleMessageCarriesEveryFieldAmongManyKeys(t *testing.T) {
 		Source:            "agent",
 		SourceEventID:     "src-every-field",
 		SourceSession:     "ses_every_field_sender",
+		SourceDedupeKey:   "legion-outbox:every-field",
 		Topic:             contracts.RoleTopicPrefix + "reader",
 		DedupeKey:         "dedupe-every-field",
 		IssuedAt:          1795191371979,
@@ -308,7 +309,7 @@ func TestACopiedRoleMessageCarriesEveryFieldAmongManyKeys(t *testing.T) {
 	}
 	fields := reflect.ValueOf(want)
 	for i := range fields.NumField() {
-		if fields.Field(i).IsZero() {
+		if fields.Field(i).IsZero() && fields.Field(i).Type().Size() != 0 {
 			t.Fatalf("the envelope's field %s is not set; set it, so the copy is held to carry it", fields.Type().Field(i).Name)
 		}
 	}

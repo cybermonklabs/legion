@@ -156,7 +156,7 @@
 # needs none. APPROVED_VERSION_NEWS_MODEL names part two's model (default claude-opus-5-5, at the
 # xhigh thinking level, the fleet's own: a cheaper model measures itself rather than the prompts).
 # Part one's broker is the run's own: a nats-server from LEGION_E2E_NATS_BIN, or the pinned one the
-# lib installs with `go install`; part two's driver runs natsd beside it, since the listener is
+# lib builds; part two's driver runs natsd beside it, since the listener is
 # built and tested against the checkout's nats-server. APPROVED_VERSION_NEWS_EVIDENCE_DIR (default a
 # fresh directory under TMPDIR, or /tmp when it is unset, kept and printed) keeps this script's
 # transcript and, in fresh part-one.* and part-two.* directories of their own, the lib's: its
@@ -168,30 +168,33 @@
 # The base is e3152081a4c3, the commit before the change this proof measures: the first parent of
 # news_change, #3995's squash commit on main, which brought the approved-version news (news_base).
 # A commit hash names one tree for good, so no later edit of the prompts or of either driver moves
-# the base. The base was `git merge-base HEAD origin/main` until #3995 merged: the merge base of a
-# branch merged forward past it holds #3995's own change, and part one's control passes there, so
-# the merge base is no control. The base does not move with main, so it differs from the head by
-# main's later changes as well. The driver compiles there, and its registeredStep refuses nothing
-# A2 needs, since A2 registers its spec alone. Each tree's root names its repository as its own.
-# The base's Dispatch accepts it too, so the driver sets no project default. The plan's own
-# control runs used 2a6ff6c03269dc9377bf60f8f06e6682df55419e, the base before the forward merges.
-# Part two launches the base arm with the role prompt files archived from the base. Part two and
+# the base, and a change to main cannot move the control input. The driver compiles there, and its
+# registeredStep refuses nothing A2 needs, since A2 registers its spec alone. Each tree's root
+# names its repository as its own. The base's Dispatch accepts it too, so the driver sets no
+# project default. The base is a fixed commit rather than the merge base with origin/main: the
+# merge base of a branch merged forward past news_change holds that change, and part one's control
+# passes there, so the merge base is no control.
+# Part two launches the base arm with the role prompt files archived from the base. The base alone
+# proves no negative control: the observed base outcomes determine whether it bites. Part two and
 # the control need the checkout's history down to the base, which a shallow clone lacks: the
 # arguments check refuses with exit 2 a clone that holds no news_change, a HEAD whose history does
-# not hold it, and a news_change whose parent the clone lacks.
+# not hold it, and a news_change whose parent the clone lacks, without selecting another revision.
 #
 # --control runs part one's negative control against the base, and --base-commit <rev> against
 # <rev> in its place, with no base read from news_change (news_base): `git archive <rev> | tar -x` into a
 # scratch tree under TMPDIR, this checkout's part-one driver copied into it, with a file of the
 # control's own for each seam the driver calls that the base lacks (control_compat), and part
 # one built and run there, daemon and Dispatch both of that commit; nothing of this checkout is
-# written. Either runs part one alone, since the control is part one's. The run must fail at
-# a2-the-reviewer-is-told-the-changed-sections, past that step's setup checks, on the one-approval
-# check after them, in that check's own words (control_failure below): the script reports the
-# control as biting then. It reports no control for a pass, a failure in an earlier check or step,
-# a build failure, a killed driver, a failure line that names no step, and a failure at that step
-# in other words, such as the line the driver prints when its harness fails because the base
-# daemon died.
+# written. Either runs part one alone, since the control is part one's. The control reaches A2
+# only at a base that holds 541c56f0b2e1, as the default base e3152081a4c3 does: at a base
+# without it, the base's Dispatch refuses an issue on a repository its project does not list, so
+# a run there stops at setup and the script reports no control. At a base that holds it, the run
+# must fail at a2-the-reviewer-is-told-the-changed-sections, past that step's setup checks, on the
+# one-approval check after them, in that check's own words (control_failure below): the script
+# reports the control as biting then. It reports no control for a pass, a failure in an earlier
+# check or step, a build failure, a killed driver, a failure line that names no step, and a
+# failure at that step in other words, such as the line the driver prints when its harness fails
+# because the base daemon died.
 #
 # Exit 0 is a pass, a control that bites, or a measurement that reached its end; exit 2 is an
 # input of the caller's the run refuses, here, in the plan check or in the lib's prerequisites;
@@ -405,13 +408,13 @@ news_base() {
 }
 
 # control_compat TREE writes into TREE, the scratch copy of the base that part one's control
-# builds, the base's version of each of the three seams this checkout's part-one driver calls
+# builds, the base's version of each of the five seams this checkout's part-one driver calls
 # that an older base lacks, each a test file of package daemon of the control's own under
 # //go:build e2e, so the base's own packages and any daemon built from them carry none. The
-# head defines all three beside the basis tests (basis_stays_scratch_dispatch_test.go), a file the
-# control does not copy. Each seam's Go is a file under scripts/e2e/lib whose name ends .go.txt,
-# which no Go tool reads there, and the control copies it where TREE's package daemon defines no
-# function of that name. seedTransact, the seed's transaction
+# head defines all five beside the tests that use them (basis_stays_scratch_dispatch_test.go and
+# seed_at_test.go), files the control does not copy. Each seam's Go is a file under scripts/e2e/lib
+# whose name ends .go.txt, which no Go tool reads there, and the control copies it where TREE's
+# package daemon defines no function of that name. seedTransact, the seed's transaction
 # (approved-version-news-control-transact.go.txt), opens a commit scope
 # (intake.WithCommitHooks), runs the write in one transaction on the base's Pool and runs the hooks
 # once it committed, as the seed did before #4533 moved it onto store.Transact, which the base
@@ -420,6 +423,13 @@ news_base() {
 # so a record the seed writes in a phase needs no move there. versionNewsPluginContract, the
 # contract the driver's claims register with (approved-version-news-control-contract.go.txt),
 # returns the base's constant api.DaemonAPIVersion, which #5399 made a function of the registry.
+# seedIssueAt, which writes a member's record standing in a phase
+# (approved-version-news-control-seed.go.txt), writes the record in that phase, since the base's
+# record holds the phase it is given where the head computes it from the plan rows and runs.
+# seedLineRole, the role a member's promotion starts in the phase the member stands in
+# (approved-version-news-control-line-role.go.txt), asks the base's phase.RoleFor, since the base
+# reads a phase's role from the phase where the head reads it from the line of the task default
+# (recordtest.LineRole), a package the base lacks.
 # The transcript names each file written and each seam TREE already defines.
 #
 # The other seams the copied files call belong to another package (phase, workflow, api) or to a
@@ -441,17 +451,15 @@ news_base() {
 #     counts a claim's reader as the head's serve does;
 #   - api.HandoffCompleteRequest's PlanRating and PlanReason: no file; the retro's
 #     completion carries no rating, as every completion did before the plan was rated.
-# One more is a refusal of the base's Dispatch rather than a seam it lacks: an older Dispatch
-# refuses an issue on a repository that no mapping gives the issue's project (REPO_NOT_MAPPED),
-# so where TREE's Dispatch still does, approved-version-news-control-repository.go.txt maps each
-# boot's repository to its project just before the boot's fixture creates the trees.
 control_compat() {
   local tree=$1 daemon_dir seam fn source file use
   daemon_dir=$tree/packages/daemon/internal/daemon
   for seam in \
     "seedTransact approved-version-news-control-transact.go.txt approved_version_news_control_transact_live_test.go takes its transaction through" \
     "recordTaskAt approved-version-news-control-task.go.txt approved_version_news_control_task_live_test.go calls" \
-    "versionNewsPluginContract approved-version-news-control-contract.go.txt approved_version_news_control_contract_live_test.go registers its claims' contract through"; do
+    "versionNewsPluginContract approved-version-news-control-contract.go.txt approved_version_news_control_contract_live_test.go registers its claims' contract through" \
+    "seedIssueAt approved-version-news-control-seed.go.txt approved_version_news_control_seed_live_test.go seeds its members through" \
+    "seedLineRole approved-version-news-control-line-role.go.txt approved_version_news_control_line_role_live_test.go reads the role a member's promotion starts through"; do
     read -r fn source file use <<<"$seam"
     if grep -q -E "^func $fn\\(" "$daemon_dir"/*.go 2>/dev/null; then
       note "the base's package daemon defines $fn, so the control writes no file for it"
@@ -482,10 +490,6 @@ control_compat() {
     control_adapt "$tree" - "the base lacks api.HandoffCompleteRequest's PlanRating and PlanReason" \
       'PlanRating: &rating, PlanReason: &reason\}' '}' \
       '^([[:space:]]*)rating, reason := ' '\1_, _ = '
-  if grep -q -F 'REPO_NOT_MAPPED' "$tree"/packages/envoy/internal/dispatch/api/issue_repo.go 2>/dev/null; then
-    control_adapt "$tree" repository "the base's Dispatch refuses an issue on a repository that no mapping gives its project" \
-      '^([[:space:]]*)fixture\(\)$' '\1versionNewsMapRepository(r); fixture()'
-  fi
 }
 
 # control_adapt TREE SEAM WHY FROM TO [FROM TO ...] adapts the part-one files the control copied

@@ -1,12 +1,13 @@
 import type { MutationKey } from "@tanstack/react-query";
 import { memo, type ReactNode, useEffect, useMemo } from "react";
 
-import type { Artifact } from "../../api/types";
+import { TurnFirstScreen } from "../../components/turn-first-screen";
 import { AskCard } from "../inbox/AskCard";
 import type { CommentAction, CommentActionFailure } from "../margin/useCommentActionQueue";
 import type { DwellRef } from "../shell/useDwell";
 import {
   CommentTurn,
+  type IssueDocumentAddress,
   MessageTurn,
   type QuoteReply,
   TargetedMessageTurn,
@@ -41,16 +42,19 @@ export interface ConversationActions {
  *  composer's draft lives - the issue, the tab's send name, the phone layout that moves a
  *  comment's reply into its thread - is handed each card on its own (`ConversationTurnProps`), so
  *  none of this decides it. Each value changes only by the reader's own act or the issue's: a
- *  send, the issue closing, its artifacts changing, another person signing in (which mounts the
- *  shell afresh). The agent list, whose read settles after the tab mounts, is no value here but
- *  the tab's store's (`tab-values.ts`), with the reader's unread boundary, so neither draws a card
- *  again. */
+ *  send, the issue closing, a document of it added or moved, another person signing in (which
+ *  mounts the shell afresh). The rows of the parties the tab's deliveries are aimed at, whose read
+ *  settles after the tab mounts, are no value here but the tab's store's (`tab-values.ts`), with
+ *  the reader's unread boundary, so a change of either draws again only the parts that read it
+ *  (`useTabAgents`, `useUnread`), not every card. */
 export interface TurnShared {
   readonly actions: ConversationActions;
   /** The docked composer, or one beneath its send name, has a send out: every Reply holds. */
   readonly composerSending: boolean;
   readonly isClosed: boolean;
-  readonly issueArtifacts: ReadonlyMap<string, Artifact>;
+  readonly issueArtifacts: ReadonlyMap<string, IssueDocumentAddress>;
+  /** Read the seed's time when an ask card draws; a fresh answer alone changes no card. */
+  readonly readAskThreadSeedTime: () => number | undefined;
   readonly viewerLogin: string;
 }
 
@@ -74,14 +78,18 @@ export interface ConversationTurnProps {
   readonly expanded: boolean;
   readonly hideReplyComposer: boolean;
   readonly pendingAction: boolean;
-  /** An ask's own: when the asks read last answered, which seeds its card's thread. */
-  readonly asksUpdatedAt: number;
+}
+
+interface DrawnTurnProps extends ConversationTurnProps {
+  readonly cards: NearCards;
+  readonly first: boolean;
+  readonly firstScreen: boolean;
 }
 
 /** Whether a card drawn from `next` draws what one drawn from `previous` did: every prop the same
  *  value, and the conversation the same records (`sameConversation`). */
-function sameTurn(previous: ConversationTurnProps, next: ConversationTurnProps): boolean {
-  return (Object.keys(next) as (keyof ConversationTurnProps)[]).every((key) =>
+function sameTurn(previous: DrawnTurnProps, next: DrawnTurnProps): boolean {
+  return (Object.keys(next) as (keyof DrawnTurnProps)[]).every((key) =>
     key === "item"
       ? sameConversation(previous.item, next.item)
       : Object.is(previous[key], next[key])
@@ -95,9 +103,19 @@ function sameTurn(previous: ConversationTurnProps, next: ConversationTurnProps):
  * every step of its draw (`DrawnTurns`), and the largest issue holds a thousand cards: a card
  * drawn on each of those renders would cost the page the square of the list.
  */
-const ConversationTurn = memo(function ConversationTurn({
+const ConversationTurn = memo(function ConversationTurn(props: DrawnTurnProps): ReactNode {
+  return (
+    <HeldUntilNear cards={props.cards} first={props.first} id={props.item.id}>
+      {/* The first card's byline is the tab's first screen (`lib/first-load.ts`). */}
+      <TurnFirstScreen.Provider value={props.firstScreen ? "issue-panel-content" : undefined}>
+        {turnBody(props)}
+      </TurnFirstScreen.Provider>
+    </HeldUntilNear>
+  );
+}, sameTurn);
+
+function turnBody({
   actionFailure,
-  asksUpdatedAt,
   current,
   currentReplyId,
   editingCommentId,
@@ -206,7 +224,7 @@ const ConversationTurn = memo(function ConversationTurn({
             ask={item.ask}
             currentReplyId={currentReplyId}
             initialThread={{ ask: item.ask, ...item.ask.thread }}
-            initialThreadUpdatedAt={asksUpdatedAt}
+            initialThreadUpdatedAt={shared.readAskThreadSeedTime()}
             markRead
             thread="collapsed"
             variant="compact"
@@ -216,7 +234,7 @@ const ConversationTurn = memo(function ConversationTurn({
       <TurnPin onPin={() => actions.pin(item.id)} pinned={pinned} />
     </li>
   );
-}, sameTurn);
+}
 
 /**
  * The cards of the list drawn so far: the first of `shown`, more in each task after
@@ -263,9 +281,13 @@ export function DrawnTurns({
     const kept = elements.get(item.id);
     if (kept !== undefined) return kept;
     const element = (
-      <HeldUntilNear cards={cards} first={index < FIRST_CARDS} id={item.id} key={item.id}>
-        <ConversationTurn {...turnProps(item)} />
-      </HeldUntilNear>
+      <ConversationTurn
+        {...turnProps(item)}
+        cards={cards}
+        first={index < FIRST_CARDS}
+        firstScreen={index === 0}
+        key={item.id}
+      />
     );
     elements.set(item.id, element);
     return element;

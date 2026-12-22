@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -71,7 +72,7 @@ func TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *t
 		{
 			name: "interests", path: "/v1/interests/", missStatus: http.StatusNotFound, budget: sendRequestBudget,
 			handler: func(state *listenerDeps) http.HandlerFunc {
-				return adminInterestsHandler(state.clk(), state.registry, state.sessions, nil, nil, logging.New("test"))
+				return adminInterestsHandler(state.clk(), state.registry, state.sessions, nil, nil, logging.New("test"), productionCheckCounters{})
 			},
 		},
 	} {
@@ -82,6 +83,7 @@ func TestTheInterestReadRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *t
 			if err != nil {
 				t.Fatalf("connect the listener's bus through the relay: %v", err)
 			}
+			bustest.Fixture(client.Conn)
 			t.Cleanup(client.Close)
 			fake := clocktest.New(time.Unix(0, 0))
 			stores := openStampRig(t, client)

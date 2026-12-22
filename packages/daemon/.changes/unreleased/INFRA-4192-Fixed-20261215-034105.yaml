@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+    `legion gh` no longer posts a comment twice when gh runs it again after its first answer was
+    lost. The relay keys each comment a session posts on a repository of one of the deployment's
+    own owners (REST `issues/{n}/comments` and GraphQL `addComment`) by a hash of the session, the
+    issue and the text, gives each attempt a random id, and ends the comment with the hidden marker
+    `<!-- legion-key: <id> -->`, which shows in the comment's raw markdown; a comment on any other
+    repository is relayed byte for byte as the agent wrote it. It journals the attempt before
+    sending, and marks it answered on an answer that says GitHub made the comment or refused it. A
+    run of the same comment whose earlier attempt has no such answer keeps that id, waits for
+    GitHub's list to catch up and reads the issue's comments until it finds the one carrying the
+    marker, which it answers with, posting nothing. Where none carries it, the comment is posted
+    under the same attempt. A comment posted again after an answered one goes through, with an id
+    of its own.
+time: 2026-12-15T03:41:05Z
+custom:
+    Issue: INFRA-4192
