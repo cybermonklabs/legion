@@ -1091,6 +1091,63 @@ func TestATaskWhoseOwnPullRequestMergedStandsAndHoldsNoDependent(t *testing.T) {
 	}
 }
 
+func TestTheAdapterGateLetsAMergeReleaseItsDependentWhileAnotherMergerWorks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		needs []string
+		ready bool
+	}{
+		{name: "right is not read by left", ready: true},
+		{name: "left must read right", needs: []string{"right"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAttestationFixture(t,
+				planTask{id: "left", merges: true, steps: []string{"implementer", "tester"}, agents: []claim.Agent{"impl-left", "test-left"},
+					needs: tc.needs, state: record.TaskWaiting},
+				planTask{id: "right", merges: true, steps: []string{"implementer"}, agents: []claim.Agent{"impl-right"},
+					state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "combine", steps: []string{"implementer"}, agents: []claim.Agent{"impl-combine"},
+					needs: []string{"left", "right"}, state: record.TaskWaiting})
+			seedRecord(t, f.pool, func(tx pgx.Tx) error {
+				ctx, records := t.Context(), f.engine.store
+				plan, err := records.Plan(ctx, tx, f.issue.Key, 1)
+				if err != nil {
+					return err
+				}
+				left, _ := plan.TaskOf("left")
+				if err := records.MoveTask(ctx, tx, left.ID, stepPlace(2), record.TaskRunning); err != nil {
+					return err
+				}
+				if err := records.SetPassedHead(ctx, tx, f.issue.Key, 1, "left", "head-left"); err != nil {
+					return err
+				}
+				a := record.Attestation{Issue: f.issue.Key, Generation: 1, Task: "left", Attester: "left", Position: 2, Entry: 1,
+					SourceHead: "head-left", ReadHead: "head-left", Verdict: "pass"}
+				if err := records.PutAttestation(ctx, tx, a); err != nil {
+					return err
+				}
+				joined := record.ReadAnswered(map[string]string{record.HeadReadKey("left"): "head-left"}, "left", nil)
+				return records.SetJoinedHeads(ctx, tx, f.issue.Key, 1, "left", "head-left", joined)
+			})
+			onTask(t, f.pool, f.engine, f.issue.Key, "left", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+				if !s.walk.Merges {
+					t.Fatal("the fixture did not register left as a merging task")
+				}
+				got, err := f.engine.mergeAttested(ctx, tx, &s)
+				if err == nil && got != tc.ready {
+					t.Errorf("left's merge ready = %t, want %t while right works and combine waits", got, tc.ready)
+				}
+				return err
+			})
+			states := tasksOf(t, f.pool, f.engine, f.issue.Key)
+			if states["right"].State != record.TaskRunning || states["combine"].State != record.TaskWaiting {
+				t.Fatalf("judging left's merge moved another task: %+v", states)
+			}
+		})
+	}
+}
+
 // D merges and waits at the merge's gate at head-d, and D's own pull request merged at head-d. Its
 // work is merged, so no read of head-d can send it back: D stands as merged at its gate, and the
 // gate opens on the other tasks alone, so D goes on to its merge whatever a read of head-d finds,

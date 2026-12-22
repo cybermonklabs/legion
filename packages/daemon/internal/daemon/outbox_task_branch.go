@@ -43,12 +43,15 @@ func (r *outbox) branchClient(ctx context.Context, issue record.Issue) (githubre
 }
 
 // taskBranch makes the GitHub branch of the row's task (record.PlanTask.BranchOf) start from the
-// joined work of the tasks it needs, the work its first step starts on. A task that needs none
-// starts at the default branch the issue's record names; one that needs some starts at the head of
-// its first need's branch as the row first read it (needHeads), in the order of its needs. A task
-// with several needs joins them on its join branch (<branch>.join), which keeps the task's own work
-// out of the join, and its branch starts at that join branch's head. Each need is then merged at
-// that head into the branch the join is made on in that order (ghbranch.Merge), whether the row
+// joined work of the tasks it needs, the work its first step starts on (record.StoredPlan.JoinOf).
+// A task that needs none starts at the default branch the issue's record names, and so does a task
+// one of whose needs merged by itself, since only the default branch holds that need's work once
+// its merge was taken, and GitHub may have deleted its branch; any other starts at the head of its
+// first need's branch as the row first read it (needHeads), in the order of its needs. A task that
+// merges several needs, or merges one into the default branch, joins them on its join branch
+// (<branch>.join), which keeps the task's own work out of the join, and its branch starts at that
+// join branch's head. Each need is then merged at its head into the branch the join is made on, in
+// that order (ghbranch.Merge), whether the row
 // created the branch or GitHub had it: a branch GitHub has keeps its head, so the row joins each
 // need whose head the branch does not hold, and GitHub answers a need the branch holds with nothing
 // to merge, which moves no ref, so a row that runs again changes nothing. A merge GitHub refuses as
@@ -111,7 +114,6 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 			"task", payload.Task, "state", task.State, "wait", task.StepWait, "attempt", task.JoinAttempt, "row_attempt", payload.Attempt)
 		return nil
 	}
-	needs := make([]record.PlanTask, 0, len(task.Needs))
 	var inputs map[string]string
 	var sourceHeads map[string]string
 	if stored.TaskAttestations {
@@ -124,29 +126,22 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 		}
 	}
 	sourceHeads = maps.Clone(inputs)
-	for _, id := range task.Needs {
-		need, ok := stored.TaskOf(id)
-		if !ok {
-			return fmt.Errorf("make the branch of task %s of %s: it needs %s, which its plan holds no task of", task.Task, issue.Key, id)
-		}
-		if need.CarriedUnmerged() {
-			// A need carried from an ended change whose work did not merge is no join input
-			// (record.PlanTask.CarriedUnmerged, as JoinInputs reads it): the task joins only what
-			// merged, the default branch where nothing did.
-			continue
-		}
-		if stored.TaskAttestations {
+	join, err := stored.JoinOf(issue, task)
+	if err != nil {
+		return fmt.Errorf("make the branch of task %s of %s: %w", task.Task, issue.Key, err)
+	}
+	if stored.TaskAttestations {
+		for i, need := range join.Needs {
 			// The legacy join helper reads BranchOf. Give it the recorded SHA rather than a
 			// branch whose head can move during this operation.
-			need.Branch = need.PassedHead
+			join.Needs[i].Branch = need.PassedHead
 			if need.JoinedHead != "" {
-				need.Branch = need.JoinedHead
+				join.Needs[i].Branch = need.JoinedHead
 			}
 		}
-		needs = append(needs, need)
 	}
 	branch := task.BranchOf(issue.Key)
-	conflicts, unmerged, github, repo, err := r.joinBranchAt(ctx, row, payload.Heads, issue, task.Task, branch, needs, stored.TaskAttestations)
+	conflicts, unmerged, github, repo, err := r.joinBranchAt(ctx, row, payload.Heads, issue, task.Task, branch, join, stored.TaskAttestations)
 	var missing *needBranchMissing
 	if errors.As(err, &missing) {
 		return r.joinCannotEnd(ctx, row, issue, task, missing)
@@ -182,11 +177,22 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 				delete(inputs, id)
 			}
 		}
-		// Keep missing coverage explicit; a conflict is the agent's to repair, not a proof.
+		// Keep missing coverage explicit; a conflict is the agent's to repair, not a proof. A need
+		// that merged by itself joined as the default branch the join started from: where its head
+		// is not in the result, its merge made other commits of that work (a squash), and the
+		// read of the task's own head names it lacking, as for any input, so it is no failure here.
+		want := maps.Clone(sourceHeads)
+		for _, need := range join.Merged {
+			for _, id := range []string{need.Task, "work:" + need.Task} {
+				if _, held := inputs[id]; !held {
+					delete(want, id)
+				}
+			}
+		}
 		if len(conflicts) == 0 && !unmerged {
-			if !maps.Equal(inputs, sourceHeads) {
+			if !maps.Equal(inputs, want) {
 				return fmt.Errorf("join task %s of %s: its resulting head does not contain every input: inputs not contained: %s",
-					task.Task, issue.Key, inputsNotContained(sourceHeads, inputs))
+					task.Task, issue.Key, inputsNotContained(want, inputs))
 			}
 		}
 	}
@@ -253,37 +259,40 @@ func (r *outbox) joined(ctx context.Context, row record.OutboxRow, fact intake.T
 	return nil
 }
 
-// joinBranchAt joins needs onto branch, the branch of task, or onto a join branch
-// (<branch><JoinBranchSuffix>) when two or more needs are joined, and incorporates that join branch
-// into branch. The branch it joins onto is made at the default branch where there is no need, else
-// at the first need's head, and each need is merged at its head (needHeads), and the join branch is
-// merged into branch at the head it stood at after those merges (joinHead), so a run of row again
-// makes and merges what its first run did; kept is the heads row kept (record.TaskBranch.Heads).
-// immutable says each need's BranchOf names that need's recorded head, a commit, rather than a
-// branch (taskBranch under task attestations). A need's merge conflict is returned by task ID.
-// unmerged says GitHub refused as a conflict the merge of the join branch into branch, which only
-// the task's own work on branch makes: the two conflicts are told apart, since the first step
-// repairs each on another branch (workflow's joinToRepair). GitHub's 404 for a need's branch, to the
-// read of a need's head, to the create at the first need's head or to the merge of a need, is a
-// *needBranchMissing naming that need. github and repo are the client and the repository it made its
-// writes with (branchClient), which the row's open of a pull request writes with too
+// joinBranchAt makes join, the join of the needs of task (record.StoredPlan.JoinOf), on branch, the
+// branch of task, or on its join branch (<branch><JoinBranchSuffix>) where join says so
+// (record.Join.OnJoinBranch), and incorporates that join branch into branch. The branch it joins
+// onto is made at the default branch where join starts there (record.Join.FromDefault: it merges
+// no need, or a need merged by itself, whose work only the default branch holds now), else at the
+// first need's head, and each need of join is merged at its head (needHeads), and the join branch
+// is merged into branch at the head it stood at after those merges (joinHead), so a run of row
+// again makes and merges what its first run did; kept is the heads row kept
+// (record.TaskBranch.Heads). immutable says each need's BranchOf names that need's recorded head, a
+// commit, rather than a branch (taskBranch under task attestations). A need's merge conflict is
+// returned by task ID. unmerged says GitHub refused as a conflict the merge of the join branch into
+// branch, which only the task's own work on branch makes: the two conflicts are told apart, since
+// the first step repairs each on another branch (workflow's joinToRepair). GitHub's 404 for a need's
+// branch, to the read of a need's head, to the create at the first need's head or to the merge of a
+// need, is a *needBranchMissing naming that need. github and repo are the client and the repository
+// it made its writes with (branchClient), which the row's open of a pull request writes with too
 // (openTaskPullRequest): a githubrest.Client is bound to no context, so each keeps its own timeout.
-func (r *outbox) joinBranchAt(ctx context.Context, row record.OutboxRow, kept map[string]string, issue record.Issue, task, branch string, needs []record.PlanTask, immutable bool) (conflicts []string, unmerged bool, github githubrest.Client, repo ghrepo.Repository, err error) {
+func (r *outbox) joinBranchAt(ctx context.Context, row record.OutboxRow, kept map[string]string, issue record.Issue, task, branch string, join record.Join, immutable bool) (conflicts []string, unmerged bool, github githubrest.Client, repo ghrepo.Repository, err error) {
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
 	github, repo, err = r.branchClient(ctx, issue)
 	if err != nil {
 		return nil, false, githubrest.Client{}, ghrepo.Repository{}, err
 	}
+	needs := join.Needs
 	heads, err := r.needHeads(ctx, github, repo, row, kept, needs, immutable)
 	if err != nil {
 		return nil, false, githubrest.Client{}, ghrepo.Repository{}, err
 	}
 	onto := branch
-	if len(needs) > 1 {
+	if join.OnJoinBranch {
 		onto += claim.JoinBranchSuffix
 	}
-	if len(needs) == 0 {
+	if join.FromDefault {
 		err = ghbranch.Create(ctx, github, repo, onto, issue.DefaultBranch, r.privateNameRules)
 	} else {
 		first := needs[0].BranchOf(issue.Key)
