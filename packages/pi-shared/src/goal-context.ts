@@ -209,7 +209,11 @@ async function collect(input: GoalContextInput, now: number): Promise<GoalBoard>
     const issue = input.state.issues[key];
     if (issue === undefined || (key !== input.root && issue.tree !== input.root)) continue;
     const plan = issue.plan;
-    if (plan?.document) plans.push({ key, document: plan.document, version: plan.version });
+    if (plan?.document) {
+      if (plan.version === undefined)
+        throw new Error(`The daemon did not name the selected plan version on ${key}`);
+      plans.push({ key, document: plan.document, version: plan.version });
+    }
     for (const task of issue.tasks ?? []) {
       if (task.state === "done" || task.state === "left") continue;
       if (task.id === undefined || task.state === undefined)

@@ -697,7 +697,7 @@ export default function legionExtension(pi: PiApi): void {
     clearStartupTurn(context.sessionManager.getSessionId());
     stallWatch?.sessionChanged();
   });
-  const rereadGoalContext = createGoalContextHook();
+  const goalContext = createGoalContextHook();
 
   pi.on("context", async (event, context) => {
     const messages =
@@ -726,7 +726,7 @@ export default function legionExtension(pi: PiApi): void {
     const claim = claimSession.capability(sessionID);
     if (claim?.role !== "architect" || claim.issue !== claim.tree) return undefined;
     const branch = context.sessionManager.getBranch?.() ?? [];
-    const result = await rereadGoalContext({
+    const result = await goalContext.read({
       sessionID,
       messages,
       branch,
@@ -748,6 +748,9 @@ export default function legionExtension(pi: PiApi): void {
     return context.sessionManager.getSessionId() === sessionID ? result : undefined;
   };
   pi.on("assistant_message", async (event, context) => {
+    if (!subagentEvent(context)) {
+      goalContext.replyCompleted(context.sessionManager.getSessionId(), event.message.stopReason);
+    }
     if (!(await modelFallbackSession(context))) return;
     modelFallback.replyFinalized(event.message, context);
   });

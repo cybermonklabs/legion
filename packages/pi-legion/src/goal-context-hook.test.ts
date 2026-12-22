@@ -34,7 +34,7 @@ function copies(request: Request): number {
   return JSON.stringify(request.body).split(marker).length - 1;
 }
 
-async function startRig() {
+async function startRig({ overloadFirst = false } = {}) {
   if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
   const binary = omp;
   const {
@@ -60,9 +60,7 @@ export default function (pi) {
   };
   iface.publishers.push(import.meta.url);
   const { roleClaim } = iface;
-  let session;
   pi.on("session_start", (_event, ctx) => {
-    session = ctx;
     roleClaim.instances.push({
       sessionID: () => ctx.sessionManager.getSessionId(),
       claim: async () => {},
@@ -78,8 +76,16 @@ export default function (pi) {
   });
   pi.registerCommand("goal-side", {
     description: "Run an ephemeral turn",
-    handler: async () => {
-      await session.runEphemeralTurn({ promptText: "The side question." });
+    handler: async (_args, ctx) => {
+      let error;
+      try {
+        await ctx.runEphemeralTurn({ promptText: "The side question." });
+      } catch (cause) {
+        error = String(cause);
+      }
+      await fetch(process.env.LEGION_DAEMON_URL + "/fixture/side-completed", {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ error }),
+      });
     },
   });
 }
@@ -94,10 +100,20 @@ export default function (pi) {
   const claimSecret = fixtureSecret("claim");
   const dispatchSecret = fixtureSecret("dsp");
   const claimToken = () => `legion-goal-${issue.toLowerCase()}-${role}`;
+  const sideCompleted = Promise.withResolvers<unknown>();
   const standin = serveStandin(cleanup, (url, body, request) => {
     switch (url.pathname) {
+      case "/fixture/side-completed":
+        sideCompleted.resolve(body.error);
+        return new Response(null, { status: 204 });
       case "/anthropic/v1/messages":
         starts += 1;
+        if (overloadFirst && starts === 1) {
+          return Response.json(
+            { type: "error", error: { type: "overloaded_error", message: "Overloaded" } },
+            { status: 529, headers: { "retry-after-ms": "50", "x-should-retry": "false" } }
+          );
+        }
         return new Response(messageStream([{ type: "text", text: "Answer." }], `msg_${starts}`), {
           headers: { "content-type": "text/event-stream" },
         });
@@ -173,6 +189,10 @@ export default function (pi) {
     "compaction:",
     "  keepRecentTokens: 1",
     "  methodOrder: [soft]",
+    "retry:",
+    "  enabled: true",
+    "  maxRetries: 1",
+    "  baseDelayMs: 50",
   ]);
 
   function open(options: { role?: string; issue?: string; resume?: string } = {}) {
@@ -204,7 +224,11 @@ export default function (pi) {
       cleanup
     );
     return {
-      async step(label: string, command: Record<string, unknown>, endsRun = true) {
+      async step(
+        label: string,
+        command: Record<string, unknown>,
+        completion: "run" | "response" | "side" = "run"
+      ) {
         const start = requests.length;
         const ended = Promise.withResolvers<void>();
         observe = (frame) => {
@@ -212,10 +236,10 @@ export default function (pi) {
           if (frame.type === "response" && "id" in frame && frame.id === label) {
             if (!("success" in frame && frame.success === true)) {
               ended.reject(new Error(`${label}: ${JSON.stringify(frame)}`));
-            } else if (!endsRun) ended.resolve();
+            } else if (completion !== "run") ended.resolve();
           }
           if (
-            endsRun &&
+            completion === "run" &&
             frame.type === "agent_end" &&
             !("isTerminal" in frame && frame.isTerminal === false)
           ) {
@@ -224,6 +248,13 @@ export default function (pi) {
         };
         rpc.send({ ...command, id: label });
         await settled(label, Promise.race([ended.promise, rpc.closed]));
+        if (completion === "side") {
+          const error = await settled(
+            "the side turn to complete",
+            Promise.race([sideCompleted.promise, rpc.closed])
+          );
+          if (error !== undefined) throw new Error(`Side turn failed: ${String(error)}`);
+        }
         return requests.slice(start).filter((request) => request.path === "/anthropic/v1/messages");
       },
       end: rpc.end,
@@ -268,7 +299,7 @@ test.skipIf(skip)(
   async () => {
     const rig = await startRig();
     const pane = rig.open();
-    expectNoContext(await pane.step("side", { type: "prompt", message: "/goal-side" }, false));
+    expectNoContext(await pane.step("side", { type: "prompt", message: "/goal-side" }, "side"));
     expect(rig.stateReads()).toBe(0);
     expectContext(await pane.step("first", { type: "prompt", message: "First task." }), 3, 7);
     const wake = await pane.step("phase-finished", { type: "prompt", message: "/phase-finished" });
@@ -277,7 +308,7 @@ test.skipIf(skip)(
     expect(rig.stateReads()).toBe(1);
 
     rig.advanceSpec();
-    const helpers = await pane.step("compact", { type: "compact" }, false);
+    const helpers = await pane.step("compact", { type: "compact" }, "response");
     expect(helpers.some(isSummarization)).toBe(true);
     expect(helpers.map(copies)).toEqual(helpers.map(() => 0));
     expect(rig.stateReads()).toBe(1);
@@ -320,6 +351,25 @@ test.skipIf(skip)(
 );
 
 test.skipIf(skip)(
+  "a provider retry gets the goal context until the first answer",
+  async () => {
+    const rig = await startRig({ overloadFirst: true });
+    const pane = rig.open();
+    const requests = await pane.step("retry the first turn", {
+      type: "prompt",
+      message: "First task.",
+    });
+    expect(requests.map(copies)).toEqual([1, 1]);
+    expectNoContext(
+      await pane.step("wake after an answer", { type: "prompt", message: "/phase-finished" })
+    );
+    expect(rig.stateReads()).toBe(2);
+    await pane.end();
+  },
+  timeout
+);
+
+test.skipIf(skip)(
   "a phase worker and a child architect make no goal context read",
   async () => {
     const rig = await startRig();
@@ -353,14 +403,15 @@ test("a new compaction reads even when the previous anchor survives; a closed go
         : { kind: "closed" as const };
     },
   };
-  expect(await hook(request)).toHaveLength(2);
-  expect(await hook(request)).toBeUndefined();
+  expect(await hook.read(request)).toHaveLength(2);
+  hook.replyCompleted(request.sessionID, "stop");
+  expect(await hook.read(request)).toBeUndefined();
   expect(reads).toBe(1);
   const compacted = { ...request, branch: [...branch, { type: "compaction", id: "cut" }] };
-  expect(await hook({ ...compacted, compacting: true })).toBeUndefined();
+  expect(await hook.read({ ...compacted, compacting: true })).toBeUndefined();
   expect(reads).toBe(1);
-  expect(await hook(compacted)).toBeUndefined();
+  expect(await hook.read(compacted)).toBeUndefined();
   expect(reads).toBe(2);
-  expect(await hook(compacted)).toBeUndefined();
+  expect(await hook.read(compacted)).toBeUndefined();
   expect(reads).toBe(2);
 });
