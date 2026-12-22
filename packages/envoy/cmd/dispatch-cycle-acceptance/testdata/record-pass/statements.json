@@ -1,0 +1,100 @@
+{
+  "statements": [
+    {
+      "at": "2026-12-22T06:00:00Z",
+      "purpose": "daily ages",
+      "sql": "with population as (select c.oid, c.reltoastrelid from pg_class c where c.relkind in ('r', 'm') and c.relpersistence <> 't' and not c.relisshared and (has_table_privilege($1::name, c.oid, 'MAINTAIN') or pg_has_role($1::name, (select d.datdba from pg_database d where d.datname = current_database()), 'USAGE'))) select pg_catalog.format('%I.%I', n.nspname, c.relname), c.relkind, greatest(age(c.relfrozenxid), coalesce(age(t.relfrozenxid), 0)) from pg_class c join pg_namespace n on n.oid = c.relnamespace left join pg_class t on t.oid = c.reltoastrelid where c.oid in (select oid from population union all select reltoastrelid from population)",
+      "can_scan_measured_index": false
+    },
+    {
+      "at": "2026-12-22T06:00:01Z",
+      "purpose": "daily shared ages",
+      "sql": "select n.nspname || '.' || c.relname, c.relkind, age(c.relfrozenxid) from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relisshared and c.relkind = 'r'",
+      "can_scan_measured_index": false
+    },
+    {
+      "at": "2026-12-22T06:00:02Z",
+      "purpose": "daily activity",
+      "sql": "select pid, datname, usename, application_name, state, xact_start, age(backend_xmin) from legion_read.activity()",
+      "can_scan_measured_index": false
+    },
+    {
+      "at": "2026-12-23T01:55:00Z",
+      "purpose": "write counts of the seven days before the cycle",
+      "sql": "select date_trunc('hour', at), class, sum(n) from public.embeddings_write_counts where at >= $1 and at < $2 group by 1, 2",
+      "can_scan_measured_index": false
+    },
+    {
+      "at": "2026-12-23T01:55:01Z",
+      "purpose": "write counts coverage start",
+      "sql": "select pg_catalog.obj_description(t.oid, 'pg_trigger') from pg_catalog.pg_trigger t where t.tgrelid = $1::regclass and t.tgname = any($2::text[])",
+      "can_scan_measured_index": false
+    },
+    {
+      "at": "2026-12-23T02:01:30Z",
+      "purpose": "idx_scan at the window's start",
+      "sql": "select s.schemaname || '.' || s.indexrelname, s.indexrelid, s.idx_scan from pg_stat_user_indexes s where s.relid = $1::regclass",
+      "can_scan_measured_index": false
+    },
+    {
+      "at": "2026-12-23T03:00:00Z",
+      "purpose": "idx_scan each hour",
+      "sql": "select s.schemaname || '.' || s.indexrelname, s.indexrelid, s.idx_scan from pg_stat_user_indexes s where s.relid = $1::regclass",
+      "can_scan_measured_index": false
+    },
+    {
+      "at": "2026-12-23T04:00:00Z",
+      "purpose": "idx_scan each hour",
+      "sql": "select s.schemaname || '.' || s.indexrelname, s.indexrelid, s.idx_scan from pg_stat_user_indexes s where s.relid = $1::regclass",
+      "can_scan_measured_index": false
+    },
+    {
+      "at": "2026-12-23T04:30:00Z",
+      "purpose": "idx_scan at the window's end",
+      "sql": "select s.schemaname || '.' || s.indexrelname, s.indexrelid, s.idx_scan from pg_stat_user_indexes s where s.relid = $1::regclass",
+      "can_scan_measured_index": false
+    },
+    {
+      "at": "2026-12-23T04:31:00Z",
+      "purpose": "write counts of the cycle's hours",
+      "sql": "select date_trunc('hour', at), class, sum(n) from public.embeddings_write_counts where at >= $1 and at < $2 group by 1, 2",
+      "can_scan_measured_index": false
+    },
+    {
+      "at": "2026-12-23T04:40:00Z",
+      "purpose": "daily ages",
+      "sql": "with population as (select c.oid, c.reltoastrelid from pg_class c where c.relkind in ('r', 'm') and c.relpersistence <> 't' and not c.relisshared and (has_table_privilege($1::name, c.oid, 'MAINTAIN') or pg_has_role($1::name, (select d.datdba from pg_database d where d.datname = current_database()), 'USAGE'))) select pg_catalog.format('%I.%I', n.nspname, c.relname), c.relkind, greatest(age(c.relfrozenxid), coalesce(age(t.relfrozenxid), 0)) from pg_class c join pg_namespace n on n.oid = c.relnamespace left join pg_class t on t.oid = c.reltoastrelid where c.oid in (select oid from population union all select reltoastrelid from population)",
+      "can_scan_measured_index": false
+    },
+    {
+      "at": "2026-12-23T04:40:01Z",
+      "purpose": "daily shared ages",
+      "sql": "select n.nspname || '.' || c.relname, c.relkind, age(c.relfrozenxid) from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.relisshared and c.relkind = 'r'",
+      "can_scan_measured_index": false
+    },
+    {
+      "at": "2026-12-23T04:40:02Z",
+      "purpose": "daily activity",
+      "sql": "select pid, datname, usename, application_name, state, xact_start, age(backend_xmin) from legion_read.activity()",
+      "can_scan_measured_index": false
+    },
+    {
+      "at": "2026-12-23T04:45:00Z",
+      "purpose": "executed plan of the identified issue search",
+      "sql": "explain (analyze, format json) with q as (select $1::text) select 1 from embeddings e where e.kind = 'issue' order by e.embedding <=> $9::vector limit $7",
+      "can_scan_measured_index": true
+    },
+    {
+      "at": "2026-12-23T04:45:10Z",
+      "purpose": "executed plan of the identified ask search",
+      "sql": "explain (analyze, format json) with q as (select $1::text) select 1 from embeddings e where e.kind = 'issue' order by e.embedding <=> $9::vector limit $7",
+      "can_scan_measured_index": true
+    },
+    {
+      "at": "2026-12-23T04:45:20Z",
+      "purpose": "executed plan of the identified message search",
+      "sql": "explain (analyze, format json) with q as (select $1::text) select 1 from embeddings e where e.kind = 'issue' order by e.embedding <=> $9::vector limit $7",
+      "can_scan_measured_index": true
+    }
+  ]
+}

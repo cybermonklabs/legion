@@ -997,6 +997,15 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.issueCreateScope {
 		appEnv = append(appEnv, valueEnv("DISPATCH_ISSUE_CREATE_SCOPE", "on"))
 	}
+	// The index upkeep's two settings follow, each only when set, so a deployment that sets neither
+	// renders what it always rendered. The gauge must read the instance Dispatch runs on, so it
+	// renders the connection name the proxy connects to.
+	if s.databaseGauge {
+		appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_DATABASE_GAUGE"), Value: database.connectionName})
+	}
+	if len(s.indexUpkeepTables) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_INDEX_UPKEEP_TABLES", strings.Join(s.indexUpkeepTables, ",")))
+	}
 	// DISPATCH_NATIVE_REMOVAL_STEP renders in every mode, on or off but never absent, so that a later
 	// Dispatch build that refuses to start without it can reach a stack that already renders it.
 	nativeRemovalStep := "off"

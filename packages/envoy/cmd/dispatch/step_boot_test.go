@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -184,6 +185,39 @@ func TestAStepOnProcessStartsTheMeaningVectorIndexBuildOnceReady(t *testing.T) {
 	}
 	if n := strings.Count(out, started); n != 1 {
 		t.Errorf("the meaning vector index build started %d times, want once", n)
+	}
+}
+
+// A step-on server starts the index upkeep, whose rebuilds, changes of a table's
+// vacuum_index_cleanup and drops of leftovers are DDL, once, and only after its readiness gate has
+// opened. Over a database holding a named table whose HNSW index is due at once, beside a gauge
+// every guard of a rebuild admits, the upkeep's start line and the start of its first statement
+// both follow the gate's line in the log. A server that started the upkeep with its store loops
+// logs the start line before the gate's, since the gate opens in serve, after those loops.
+func TestAStepOnProcessStartsTheIndexUpkeepOnceReady(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	upkeepTable(t, db, "step_upkept")
+	env["DISPATCH_INDEX_UPKEEP_TABLES"] = "public.step_upkept"
+	env["DISPATCH_INDEX_UPKEEP_BUILD_MEMORY"] = "64MB"
+	env["DISPATCH_TEST_DATABASE_GAUGE_FILE"] = writeFile(t, "gauge.json", upkeepGauge)
+	env["DISPATCH_TEST_INDEX_UPKEEP_INTERVAL"] = "1s"
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p)
+	started := `msg="` + indexUpkeepStartLine + `"`
+	statement := `msg="` + indexupkeep.LineStarted + `"`
+	p.WaitForOutput(t, started, statement)
+	out := p.Output.String()
+	gate := strings.Index(out, gateOpenedLine)
+	for _, line := range []string{started, statement} {
+		if at := strings.Index(out, line); gate < 0 || at < gate {
+			t.Errorf("%s is at byte %d of the log and the readiness gate opened at byte %d; want it after the gate", line, at, gate)
+		}
+	}
+	if n := strings.Count(out, started); n != 1 {
+		t.Errorf("the index upkeep started %d times, want once", n)
 	}
 }
 

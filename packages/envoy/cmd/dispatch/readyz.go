@@ -243,14 +243,15 @@ func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, build readin
 	}
 }
 
-// openStepDatabase retries failed opens. The initial pgx pool dial may outlive cancellation;
-// keep it off the boot goroutine so a signal can still drain the starting HTTP server at once.
-func openStepDatabase(ctx context.Context, boot bootConfig) *store.Store {
+// openStepDatabase retries failed opens (openServerStore, with extra). The initial pgx pool dial may
+// outlive cancellation; keep it off the boot goroutine so a signal can still drain the starting
+// HTTP server at once.
+func openStepDatabase(ctx context.Context, boot bootConfig, extra ...store.OpenOption) *store.Store {
 	opened := make(chan *store.Store)
 	// Per-process worker.
 	go func() {
 		for ctx.Err() == nil {
-			database, err := openServerStore(ctx, boot)
+			database, err := openServerStore(ctx, boot, extra...)
 			if err == nil {
 				select {
 				case opened <- database:

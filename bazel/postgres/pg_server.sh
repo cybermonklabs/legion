@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# The PostgreSQL 18 server of //bazel/postgres:server, :server_pg_stat and :server_bun (itest_service): a new
-# cluster in $TEST_TMPDIR, serving the port svcinit assigned on 127.0.0.1 alone.
+# The PostgreSQL 18 server of //bazel/postgres:server, :server_pg_stat, :server_bun and
+# :server_posix_dsm (itest_service): a new cluster in $TEST_TMPDIR, serving the port svcinit assigned
+# on 127.0.0.1 alone.
 #
 # Its settings match CI's job services (.github/scripts/postgres-service-settings.sh) and their
 # image's defaults, except that the locale data comes from pinned runfiles: superuser postgres with

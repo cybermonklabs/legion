@@ -103,6 +103,23 @@ harness_test(
     ],
 )
 
+# Job test-x86_64: the ported copy harness's unittest module (`bash
+# scripts/index-upkeep-copy-ported.test.sh`): the generator at seed 8789 reproduces the committed
+# statistics, a copy that differs fails the comparison, the writer's classes sum to its offered
+# rate, its scheduler offers each statement at its rate, and the rate check fails a shortfall or a
+# failed statement. It needs numpy, which no runner's Python is held to, so the declared uv (x86_64
+# alone) fetches the copy's builds Jobs' Python 3.14.7 and numpy 2.5.5: requires-network.
+tool_harness_test(
+    name = "index_upkeep_copy_ported_test",
+    src = "index-upkeep-copy-ported.test.sh",
+    data = glob(["e2e/index-upkeep-copy/**"]),
+    tags = [
+        "requires-network",
+        "x86_64",
+    ],
+    tools = ["uv"],
+)
+
 # The first Go run builds the standard library into the test's own cache.
 tool_harness_test(
     name = "red_at_base_test",

@@ -149,5 +149,18 @@ postgres_server(
     visibility = ["//visibility:public"],
 )
 
+# The server of the index upkeep's tests, which keeps its dynamic shared memory in /dev/shm
+# (dynamic_shared_memory_type=posix, PostgreSQL's default), whatever the cluster's own configuration
+# names: their shared-memory refusal cases size a parallel build's segment past that /dev/shm, and
+# a segment kept anywhere else is refused by no size of it.
+postgres_server(
+    name = "server_posix_dsm",
+    args = [
+        "-c",
+        "dynamic_shared_memory_type=posix",
+    ],
+    visibility = ["//visibility:public"],
+)
+
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()

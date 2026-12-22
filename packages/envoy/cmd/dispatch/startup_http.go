@@ -376,6 +376,8 @@ func (state *startupState) serve() {
 		}
 		// The meaning vector partitions and their indexes are DDL too (startMeaningVectorIndexBuild).
 		state.startMeaningVectorIndexBuild()
+		// The index upkeep's rebuilds, option changes and leftover drops are DDL too (startIndexUpkeep).
+		state.startIndexUpkeep()
 		// The announcer's pass can make the delivery rank cutover's DDL too (startAnnouncer).
 		state.startAnnouncer()
 		// kept for one release: decisions-step

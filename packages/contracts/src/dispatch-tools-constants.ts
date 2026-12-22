@@ -103,8 +103,8 @@ type SearchKindParameter = NonNullable<
 export const SEARCH_KINDS = SEARCH_RESULT_KINDS satisfies readonly SearchKindParameter[];
 
 /**
- * Each kind's window budget for a meaning search of the present, until comments and documents
- * have vector indexes of their own: the most document vectors, and apart from them the most comment
+ * Each kind's window budget for a meaning search of the present in a project whose meaning vector
+ * graph it does not walk, and for the related-item check: the most document vectors, and apart from them the most comment
  * vectors, one search reads to rank its keyword-matched documents and comments with the meaning of
  * their own windows, and the most windows the reader may see it counts of each kind, but one, to
  * decide which of them fit. Generated into Go as `contracts.SearchOwnWindowDocumentWindows` and

@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "namedtables",
+    srcs = ["match.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/indexupkeep/namedtables",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "namedtables_test",
+    srcs = ["match_test.go"],
+    embed = [":namedtables"],
+)

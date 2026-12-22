@@ -674,8 +674,8 @@ func TestVectorReachChoosesWhereEachArmWalksReadsExactlyOrSkips(t *testing.T) {
 // binding its arms' choice of projects (explainSearchReach) after the BM25 read: nothing where the
 // set ranks no registered arm's kind, or for keywords alone, and, where the set ranks an arm, the
 // arguments it binds without a choice followed by the choice of the arms registered then (each
-// arm's walked and exact projects, and the no-project flag). Every arm of this build registers as
-// the package initializes (searchMeaningVectorArms), so no explain runs with none registered; the
+// arm's walked and exact projects, and the no-project flag). Every arm of this build is in
+// meaningVectorArmKinds once the package initializes, so no explain runs with none registered; the
 // test swaps probe arms in to see the choice follow the registry. The statement keeps the
 // parameters of the arms registered when this process first wrote it (searchStatements), so under
 // the probes the explain of a set that ranks one is refused on its argument count, and the test
@@ -701,12 +701,13 @@ func TestExplainSearchBindsTheProjectChoiceOfTheArmsItRanks(t *testing.T) {
 		return SearchPlanRequest{Words: words, Kind: kind, Vector: queryVector(), Embedder: embedder.Identity()}
 	}
 	keywords := SearchPlanRequest{Words: words, Kind: "issue", KeywordsOnly: true}
-	if !slices.Equal(meaningVectorArmKinds, []*meaningVectorArmKind{meaningVectorIssueArm, meaningVectorAskArm, meaningVectorMessageArm}) {
-		t.Fatalf("the registered arms are %v, want the issue, ask and message arms in that order, the choice the test is written for", meaningVectorArmKinds)
+	if !slices.Equal(meaningVectorArmKinds, []*meaningVectorArmKind{meaningVectorIssueArm, meaningVectorAskArm, meaningVectorMessageArm, &meaningVectorDocumentArm, &meaningVectorCommentArm}) {
+		t.Fatalf("the registered arms are %v, want the issue, ask and message arms, then the vector forms' document and comment arms, in that order, the choice the test is written for", meaningVectorArmKinds)
 	}
 	// Each explain succeeds, so each binds exactly the parameters its statement holds: a choice where
-	// the set ranks a registered arm, and none for documents, whose arm is not registered, or for
-	// keywords alone.
+	// the set ranks an arm every statement holds, and none for documents, whose arm only a vector
+	// form holds, which an explain of a server without those arms never answers, or for keywords
+	// alone.
 	bound := map[string][]any{}
 	for name, request := range map[string]SearchPlanRequest{"issues by meaning": meaning("issue"), "documents by meaning": meaning("document"), "issues by keywords": keywords} {
 		plan, err := ExplainSearch(ctx, database.Pool, request)
@@ -715,9 +716,9 @@ func TestExplainSearchBindsTheProjectChoiceOfTheArmsItRanks(t *testing.T) {
 		}
 		bound[name] = plan.Arguments
 	}
-	// The issue arm reads every project exactly, none holding a copy; the ask and message arms are
-	// not ranked, so they reach nothing, and nothing reads the rows of no project.
-	registered := []any{[]string{}, projects, []string{}, []string{}, []string{}, []string{}, false}
+	// The issue arm reads every project exactly, none holding a copy; the ask, message, document and
+	// comment arms are not ranked, so they reach nothing, and nothing reads the rows of no project.
+	registered := []any{[]string{}, projects, []string{}, []string{}, []string{}, []string{}, []string{}, []string{}, []string{}, []string{}, false}
 	issuesByMeaning := bound["issues by meaning"]
 	if len(issuesByMeaning) < len(registered) {
 		t.Fatalf("the explain of issues by meaning with the registered arms bound %d arguments, fewer than the registered arms' choice of %d", len(issuesByMeaning), len(registered))

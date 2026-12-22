@@ -705,8 +705,22 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"going_runs.mode":       {meets: "going_runs_mode_check", literal: "'ask'"},
 	"going_runs.state":      {meets: "going_runs_state_check", literal: "'queued'"},
 	"handoffs.phase":        {meets: "handoffs_phase_check", literal: "'implement'"},
-	"issue_components.mode": {meets: "issue_components_mode_check and issue_components_check", literal: "'explicit'"},
-	"issue_filings.class":   {meets: "issue_filings_class_check", literal: "'in_tree_at_design'"},
+	// The seed has no value for xid8 or oid (seedTypeValue), and these four columns carry no
+	// default, so each needs its own. Every other xid8 column of the schema but meaning_vectors's
+	// two (below) defaults to pg_current_xact_id(), which the seed leaves to the table, and these
+	// two and meaning_vectors_residency's four are its only oid columns. A constant, not
+	// pg_current_xact_id() or a catalog read: the two apply orders are
+	// compared on the rows they hold, and a value that moved between them would differ for that
+	// reason alone. The oids name nothing in pg_class, and the upkeep reads its own from the
+	// catalog; the seed's rows are never read as a catalog reference. index_upkeep_wants takes one
+	// literal in both its rows, since its key (table_name, wanted_xid) already differs in
+	// table_name, which the seed writes per row.
+	"index_upkeep.index_oid":        {meets: "the type oid", literal: "'1'::oid"},
+	"index_upkeep.rebuild_filenode": {meets: "the type oid", literal: "'2'::oid"},
+	"index_upkeep.rebuild_horizon":  {meets: "the type xid8", literal: "'1'::xid8"},
+	"index_upkeep_wants.wanted_xid": {meets: "the type xid8", literal: "'1'::xid8"},
+	"issue_components.mode":         {meets: "issue_components_mode_check and issue_components_check", literal: "'explicit'"},
+	"issue_filings.class":           {meets: "issue_filings_class_check", literal: "'in_tree_at_design'"},
 	"issue_links": {
 		meets: "issue_links_check, an issue blocked by another",
 		rows: []map[string]string{
@@ -721,10 +735,14 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",
 		rows:  []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
 	},
-	"meaning_vectors_residency.partition_oid":      {meets: "the oid type, which the seed has no value for", literal: "'1'"},
-	"meaning_vectors_residency.partition_filenode": {meets: "the oid type, which the seed has no value for", literal: "'1'"},
-	"meaning_vectors_residency.graph_oid":          {meets: "the oid type, which the seed has no value for", literal: "'1'"},
-	"meaning_vectors_residency.graph_filenode":     {meets: "the oid type, which the seed has no value for", literal: "'1'"},
+	// meaning_vectors's six xid8 and oid columns carry no default either, so each takes a constant
+	// for the reasons index_upkeep's note above gives; the oids name nothing in pg_class.
+	"meaning_vectors_hidden_copies.hidden_xid":     {meets: "the type xid8", literal: "'1'::xid8"},
+	"meaning_vectors_residency.partition_oid":      {meets: "the type oid", literal: "'1'::oid"},
+	"meaning_vectors_residency.partition_filenode": {meets: "the type oid", literal: "'1'::oid"},
+	"meaning_vectors_residency.graph_oid":          {meets: "the type oid", literal: "'1'::oid"},
+	"meaning_vectors_residency.graph_filenode":     {meets: "the type oid", literal: "'1'::oid"},
+	"meaning_vectors_shrink_seen.xid":              {meets: "the type xid8", literal: "'1'::xid8"},
 	"merge_bot_merges.action":                      {meets: "merge_bot_merges_action_check", literal: "'merge'"},
 	"merge_bot_merges.refused_kind":                {meets: "merge_bot_merges_refused_kind_check", literal: "'github_refused'"},
 	"merge_bot_outcomes.kind":                      {meets: "merge_bot_outcomes_kind_check", literal: "'landed'"},

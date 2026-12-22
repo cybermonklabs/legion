@@ -1,0 +1,211 @@
+{
+  "read_from": "2026-12-22T00:30:00Z",
+  "read_to": "2026-12-23T04:50:00Z",
+  "lines": [
+    {
+      "at": "2026-12-22T01:00:00Z",
+      "level": "INFO",
+      "msg": "dispatch: freeze oldest relation",
+      "fields": {
+        "relation": "pg_catalog.pg_index",
+        "age": "116750000",
+        "read_at": "2026-12-22T01:00:00Z"
+      }
+    },
+    {
+      "at": "2026-12-22T07:00:00Z",
+      "level": "INFO",
+      "msg": "dispatch: freeze oldest relation",
+      "fields": {
+        "relation": "pg_catalog.pg_index",
+        "age": "120650000",
+        "read_at": "2026-12-22T07:00:00Z"
+      }
+    },
+    {
+      "at": "2026-12-22T13:00:00Z",
+      "level": "INFO",
+      "msg": "dispatch: freeze oldest relation",
+      "fields": {
+        "relation": "pg_catalog.pg_index",
+        "age": "124550000",
+        "read_at": "2026-12-22T13:00:00Z"
+      }
+    },
+    {
+      "at": "2026-12-22T19:00:00Z",
+      "level": "INFO",
+      "msg": "dispatch: freeze oldest relation",
+      "fields": {
+        "relation": "pg_catalog.pg_index",
+        "age": "128450000",
+        "read_at": "2026-12-22T19:00:00Z"
+      }
+    },
+    {
+      "at": "2026-12-23T01:00:00Z",
+      "level": "INFO",
+      "msg": "dispatch: freeze oldest relation",
+      "fields": {
+        "relation": "pg_catalog.pg_index",
+        "age": "132350000",
+        "read_at": "2026-12-23T01:00:00Z"
+      }
+    },
+    {
+      "at": "2026-12-23T01:51:00Z",
+      "level": "INFO",
+      "msg": "dispatch: index upkeep refused",
+      "fields": {
+        "table": "public.embeddings",
+        "statement": "rebuild",
+        "index": "public.embeddings_cosine_ask_part",
+        "guard": "load",
+        "busy_cores": "18.4",
+        "statement_cores": "5",
+        "current_cores": "32",
+        "bar": "0.6"
+      }
+    },
+    {
+      "at": "2026-12-23T02:01:00Z",
+      "level": "INFO",
+      "msg": "dispatch: index upkeep started",
+      "fields": {
+        "table": "public.embeddings",
+        "statement": "rebuild",
+        "index": "public.embeddings_cosine_ask_part",
+        "workers": "4",
+        "memory": "44GB",
+        "backend": "20501@2026-12-23T02:01:00Z"
+      }
+    },
+    {
+      "at": "2026-12-23T02:03:20Z",
+      "level": "INFO",
+      "msg": "dispatch: index upkeep rebuild",
+      "fields": {
+        "table": "public.embeddings",
+        "index": "public.embeddings_cosine_ask_part",
+        "oid_before": "16501",
+        "oid_after": "17001",
+        "outcome": "completed",
+        "size_before": "216000000",
+        "size_after": "210000000",
+        "population": "1000000",
+        "workers": "4",
+        "memory": "44GB",
+        "readings": "{\"free_bytes\":401234567168,\"busy_cores\":3.1,\"current_cores\":32}",
+        "duration": "2m20s"
+      }
+    },
+    {
+      "at": "2026-12-23T02:03:30Z",
+      "level": "INFO",
+      "msg": "dispatch: index upkeep started",
+      "fields": {
+        "table": "public.embeddings",
+        "statement": "rebuild",
+        "index": "public.embeddings_cosine_issue",
+        "workers": "4",
+        "memory": "44GB",
+        "backend": "20502@2026-12-23T02:03:30Z"
+      }
+    },
+    {
+      "at": "2026-12-23T02:06:30Z",
+      "level": "INFO",
+      "msg": "dispatch: index upkeep rebuild",
+      "fields": {
+        "table": "public.embeddings",
+        "index": "public.embeddings_cosine_issue",
+        "oid_before": "16502",
+        "oid_after": "17002",
+        "outcome": "completed",
+        "size_before": "251000000",
+        "size_after": "240000000",
+        "population": "1000000",
+        "workers": "4",
+        "memory": "44GB",
+        "readings": "{\"free_bytes\":401234567168,\"busy_cores\":3.1,\"current_cores\":32}",
+        "duration": "3m0s"
+      }
+    },
+    {
+      "at": "2026-12-23T02:06:40Z",
+      "level": "INFO",
+      "msg": "dispatch: index upkeep started",
+      "fields": {
+        "table": "public.embeddings",
+        "statement": "rebuild",
+        "index": "public.embeddings_cosine_message_block",
+        "workers": "4",
+        "memory": "44GB",
+        "backend": "20503@2026-12-23T02:06:40Z"
+      }
+    },
+    {
+      "at": "2026-12-23T02:12:40Z",
+      "level": "INFO",
+      "msg": "dispatch: index upkeep rebuild",
+      "fields": {
+        "table": "public.embeddings",
+        "index": "public.embeddings_cosine_message_block",
+        "oid_before": "16503",
+        "oid_after": "17003",
+        "outcome": "completed",
+        "size_before": "621000000",
+        "size_after": "590000000",
+        "population": "1000000",
+        "workers": "4",
+        "memory": "44GB",
+        "readings": "{\"free_bytes\":401234567168,\"busy_cores\":3.1,\"current_cores\":32}",
+        "duration": "6m0s"
+      }
+    },
+    {
+      "at": "2026-12-23T02:12:50Z",
+      "level": "INFO",
+      "msg": "dispatch: index upkeep started",
+      "fields": {
+        "table": "public.embeddings",
+        "statement": "cleanup",
+        "backend": "21000@2026-12-23T02:12:50Z"
+      }
+    },
+    {
+      "at": "2026-12-23T03:30:00Z",
+      "level": "INFO",
+      "msg": "dispatch: index upkeep cleanup",
+      "fields": {
+        "table": "public.embeddings",
+        "outcome": "completed",
+        "index_scans": "1",
+        "phase": "performing final cleanup",
+        "sampled_at": "2026-12-23T03:29:58Z",
+        "duration": "1h17m10s",
+        "readings": "{}"
+      }
+    },
+    {
+      "at": "2026-12-23T03:31:00Z",
+      "level": "INFO",
+      "msg": "dispatch: index upkeep option",
+      "fields": {
+        "table": "public.embeddings",
+        "action": "off",
+        "outcome": "done"
+      }
+    },
+    {
+      "at": "2026-12-23T04:00:00Z",
+      "level": "INFO",
+      "msg": "dispatch: freeze oldest relation",
+      "fields": {
+        "relation": "pg_catalog.pg_index",
+        "age": "134300000",
+        "read_at": "2026-12-23T04:00:00Z"
+      }
+    }
+  ]
+}

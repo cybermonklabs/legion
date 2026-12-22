@@ -1205,8 +1205,9 @@ func (s *server) relatedMeaningSearch(
 		}
 	}
 	// The check's vector arms reach the check's project, or each project viewer may read where it
-	// names none, as a search's arms do (runMeaningSearch).
-	scope := searchParameters{project: project, viewer: viewer}
+	// names none, as a search's arms do (runMeaningSearch); its statement holds no arm of the vector
+	// forms, so their kinds are left out of its reach.
+	scope := searchParameters{project: project, viewer: viewer}.withStatementArms()
 	var reach meaningVectorReach
 	if vectorsFilled {
 		reach, err = meaningVectorReachOf(ctx, tx, scope, s.meaningVectorExactBound(), func(string) bool { return true })

@@ -19,7 +19,7 @@ var _ = declareRoute(routeDecl{
 		"text, with their separating newline, must fit %s UTF-16 code units. A longer value returns 400 "+
 		"CAP_EXCEEDED. An invalid project key returns 400 INVALID_PROJECT. An unknown project returns 404 "+
 		"PROJECT_NOT_FOUND.",
-		relatedExcludeLimit, searchOwnWindowBudgetDescription(), contracts.SearchQueryMax, routeDescriptionNumbers.Sprintf("%d", contracts.SearchQueryMax),
+		relatedExcludeLimit, searchOwnWindowBudgetDescription(relatedVectorArmsLead), contracts.SearchQueryMax, routeDescriptionNumbers.Sprintf("%d", contracts.SearchQueryMax),
 	),
 	Handler:   (*server).getRelated,
 	Successor: deletedFor(http.MethodPost, "/projects/{key}/related-searches"),

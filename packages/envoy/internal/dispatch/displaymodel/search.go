@@ -112,10 +112,13 @@ type SearchResponse struct {
 	TookMS      int64 `json:"took_ms"`
 	// Degraded names why search returned less than its full answer: "embedder_unavailable" when
 	// no query embedding came back or no meaning slot came free, or "meaning_timeout" when the
-	// meaning statement timed out, each a keyword-only answer; or "indexes_building" when a
-	// search of the present ran while a search index it reads was still being built after a
-	// deploy, so its keywords may miss items, unless one of the other two already marks it.
-	// Empty for a normal or explicitly keyword-only answer.
+	// meaning statement timed out, each a keyword-only answer; "meaning_partial" when a search of
+	// the present ran its meaning half without the document and comment arms of a project whose
+	// meaning graph no search may walk yet, so that project's documents and comments were ranked
+	// by their keywords and their own windows' meaning; or "indexes_building" when a search of the
+	// present ran while a search index it reads was still being built after a deploy, so its
+	// keywords may miss items, unless one of the others already marks it. Empty for a normal or
+	// explicitly keyword-only answer.
 	Degraded string `json:"degraded,omitempty"`
 	// Query is how the words were read and Filters what the search narrowed every leg by: the
 	// route answers both on every path, so a caller never has to guess which of its chips the

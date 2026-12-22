@@ -26,6 +26,12 @@ type SearchPlanRequest struct {
 	// Embedder is the identity of the embedder that made Vector, which the meaning statement binds
 	// as the model of the vectors it reads, and "" for KeywordsOnly.
 	Embedder string
+	// MeaningVectorArms is whether the server whose search this explains runs the document and
+	// comment meaning arms over meaning_vectors (DISPATCH_MEANING_VECTOR_ARMS=on). Where it does,
+	// a search of documents or comments sends the vector forms wherever those arms reach anything
+	// on this database, and this explains them; where it does not, it sends the set's own forms. A
+	// search of issues, asks or messages alone sends its own forms either way.
+	MeaningVectorArms bool
 }
 
 // SearchPlan is the statement such a search sends and its executed plan.
@@ -68,10 +74,15 @@ var errSearchPlanNoStatement = errors.New("explain a search: its words give Post
 // while a meaning slot is free, and the keyword statement, which KeywordsOnly explains, while every
 // slot is held.
 //
-// The statement is the one a server whose search indexes are all built sends: a search answered
-// degraded indexes_building reads around the missing ones in another statement
+// The statement is the one a server whose search indexes are all built sends, with the document
+// and comment meaning arms as request.MeaningVectorArms says: a search answered degraded
+// indexes_building reads around the missing ones in another statement
 // (searchParameters.statements). The plan is the one Postgres makes for these arguments; a
-// connection that has run the statement several times may run a generic plan of it instead.
+// connection that has run the statement several times may run a generic plan of it instead. A
+// search whose vector arms run beside its keyword read sends the vector form cut in two, its arms'
+// statement on a second connection and its page statement (searchMeaningSplit); this explains the
+// one statement, which answers the same rows and which the search runs whenever that connection
+// cannot be had.
 func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPlanRequest) (SearchPlan, error) {
 	parameters, err := searchPlanParameters(request)
 	if err != nil {
@@ -113,15 +124,25 @@ func ExplainSearch(ctx context.Context, db SearchPlanBeginner, request SearchPla
 		plan.Arguments = searchQueryArguments(ctx, parameters)
 	} else {
 		// A search of every project, narrowed by no filter, reads no fill progress (runMeaningSearch).
-		// Its vector arms' choice of projects (explainSearchReach) is read in this transaction, as
-		// the search reads it in its own, and bound after the BM25 read's arrays and the capped
+		// The choice of projects of the arms every statement holds (explainSearchReach), and where the
+		// server runs the vector forms' arms, theirs (meaningVectorReachOf, as ExplainSearch runs from
+		// a pool: every graph the database records as read is walked), is read in this transaction,
+		// as the search reads it in its own, and bound after the BM25 read's arrays and the capped
 		// count's answer; where no arm is registered, or the set ranks no arm's kind, it binds
-		// nothing.
+		// nothing. The vector forms are explained where their arms reach anything.
 		scan = searchMeaningScan
-		if reach, err = explainSearchReach(ctx, tx, parameters); err != nil {
+		if reach, err = explainSearchReach(ctx, tx, parameters.withStatementArms()); err != nil {
 			return SearchPlan{}, fmt.Errorf("explain a search: %w", err)
 		}
-		plan.Statement, plan.Shape = meaningStatementFor(statements, "", false, false)
+		var forms meaningVectorReach
+		if request.MeaningVectorArms && parameters.kinds.hasVectorFormArm() {
+			if forms, err = meaningVectorReachOf(ctx, tx, parameters.withVectorFormArms(), store.MeaningVectorExactWindows, func(string) bool { return true }); err != nil {
+				return SearchPlan{}, fmt.Errorf("explain a search: %w", err)
+			}
+		}
+		plan.Statement, plan.Shape = meaningStatementFor(forms.forms(statements), "", false, false)
+		plan.Shape += forms.shapeSuffix()
+		reach = reach.with(forms)
 		plan.Arguments = searchMeaningQueryArguments(ctx, parameters, request.Vector, request.Embedder)
 	}
 	// A search of the present's settings: its scan's, then what the search adds to it, after its

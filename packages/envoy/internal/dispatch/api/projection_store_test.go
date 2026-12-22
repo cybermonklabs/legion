@@ -309,11 +309,22 @@ func catalogueProjectionWrites(t *testing.T, ctx context.Context, run *projectio
 // writer. comments_watermark raises the comment list's ETag counter for every write of a
 // comment row (migration 20261106020619). It is deferred because an immediate trigger takes
 // the counter row where the write happens and holds it to commit, which serialises every
-// comment write of one issue behind the longest transaction touching it. A constraint trigger
-// stands in pg_constraint as well as pg_trigger, so both of its spellings are named.
+// comment write of one issue behind the longest transaction touching it. The comment's hiding
+// triggers, meaning_vectors_comment_hidden and meaning_vectors_comment_hidden_delete (migrations
+// 20261222230001 and 20261222230004), delete a hidden comment's copies from meaning_vectors and
+// refuse no row of comments. They are deferred so the delete is the transaction's last write to
+// the copies, after the soft delete's windows took their locks, the order the embed worker takes
+// them in; run inside the UPDATE, the delete could deadlock with a worker writing one of the
+// comment's vectors (store.TestAHideBesideAnInFlightVectorWriteOfItsPostDoesNotDeadlock). A
+// constraint trigger stands in pg_constraint as well as pg_trigger, so both of its spellings are
+// named.
 var deferredCountersOfAProjection = []string{
 	"comments constraint comments_watermark",
 	"comments trigger comments_watermark",
+	"comments constraint meaning_vectors_comment_hidden",
+	"comments trigger meaning_vectors_comment_hidden",
+	"comments constraint meaning_vectors_comment_hidden_delete",
+	"comments trigger meaning_vectors_comment_hidden_delete",
 }
 
 // requireNoDeferredCheckOnAProjection proves the foreign key is checked where the row is

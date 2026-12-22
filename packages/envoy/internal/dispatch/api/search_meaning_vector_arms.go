@@ -86,15 +86,9 @@ func meaningVectorAskOwners(id string) string {
     left join projects p on p.key = a.project_key`
 }
 
-// searchMeaningVectorArms registers the three arms in their binding order (meaningVectorParams)
-// and holds them in it. Every statement that ranks them reads this list, so Go initializes it,
-// and the registration with it, before any of those statements is built.
-var searchMeaningVectorArms = registerMeaningVectorArms(meaningVectorIssueArm, meaningVectorAskArm, meaningVectorMessageArm)
-
-func registerMeaningVectorArms(arms ...*meaningVectorArmKind) []*meaningVectorArmKind {
-	meaningVectorArmKinds = append(meaningVectorArmKinds, arms...)
-	return arms
-}
+// searchMeaningVectorArms is the three arms every meaning statement of the present holds, in their
+// binding order (meaningVectorParams), the first of meaningVectorArmKinds.
+var searchMeaningVectorArms = []*meaningVectorArmKind{meaningVectorIssueArm, meaningVectorAskArm, meaningVectorMessageArm}
 
 // meaningVectorExactBound is the most copies of a kind in one project that the vector arms of
 // this server read exactly rather than walk (meaningVectorReachOf): store.MeaningVectorExactWindows,
@@ -104,18 +98,11 @@ func (s *server) meaningVectorExactBound() int64 {
 }
 
 // meaningVectorBindings is what a statement that ranks a vector arm binds where
-// meaningVectorParams places it: the reach's arguments, or, where the reach reaches nothing (a
-// search of no project its caller may read), every arm's empty project lists and no rows of no
-// project, so its arms read nothing.
+// meaningVectorParams places every registered arm's arrays: the reach's arguments, which, where the
+// reach reaches nothing (a search of no project its caller may read), are every arm's empty project
+// lists and no rows of no project, so its arms read nothing.
 func meaningVectorBindings(reach meaningVectorReach) []any {
-	if reach.runs() {
-		return reach.arguments()
-	}
-	arguments := make([]any, 0, 2*len(meaningVectorArmKinds)+1)
-	for range meaningVectorArmKinds {
-		arguments = append(arguments, []string{}, []string{})
-	}
-	return append(arguments, false)
+	return reach.argumentsOf(meaningVectorArmKinds)
 }
 
 // meaningVectorReachExactly is reach with every project it walks read exactly instead.

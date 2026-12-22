@@ -159,7 +159,8 @@ function exitTraps(path: string) {
 const printsPass = (body: string) =>
   commandsOf(body).filter((command) => /^(echo|printf)\b.*\bPASS\b/.test(command));
 
-const marks = (path: string) => /^\s*run_end\s*$/m.test(text.get(path) ?? "");
+const marks = (texts: Map<string, string>, path: string) =>
+  /^\s*run_end\s*$/m.test(texts.get(path) ?? "");
 
 const opens = /^([A-Za-z_][A-Za-z0-9_]*)\(\) \{\s*$/;
 
@@ -313,6 +314,34 @@ function runEndsWithMoreAfter(texts: Map<string, string>): string[] {
   return wrong;
 }
 
+/** Each EXIT trap whose function prints the verdict through run_verdict in a run that marks no end:
+ *  neither the script that installs the trap nor the file of its function calls run_end, nor does
+ *  every script of scripts/e2e that sources that file. The installing script counts as well as the
+ *  function's file because lib/hnsw-freeze.sh and lib/index-upkeep.sh each run
+ *  lib/proof-stages.sh's cleanup from a trap of their own, and each marks its own end. */
+function unmarkedVerdicts(texts: Map<string, string>): string[] {
+  const wrong: string[] = [];
+  for (const path of scripts) {
+    for (const { fn } of trapsOf.get(path) ?? []) {
+      if (fn === undefined || !fn.body.includes("run_verdict")) continue;
+      if (marks(texts, path) || marks(texts, fn.file)) continue;
+      const callers = scripts.filter(
+        (other) => dirname(other) === e2e && sources.get(other)?.includes(fn.file)
+      );
+      if (callers.length === 0)
+        wrong.push(
+          `${shown(path)}: ${fn.name} in ${basename(fn.file)} prints its verdict, and no script that runs it marks an end`
+        );
+      for (const caller of callers.filter((other) => !marks(texts, other))) {
+        wrong.push(
+          `${shown(caller)}: ${fn.name} in ${basename(fn.file)} prints its verdict, and it calls no run_end`
+        );
+      }
+    }
+  }
+  return wrong;
+}
+
 describe("every script under scripts/e2e", () => {
   test("prints PASS from an EXIT trap only through run_verdict, from a file that sources the lib", () => {
     const wrong: string[] = [];
@@ -334,23 +363,19 @@ describe("every script under scripts/e2e", () => {
   });
 
   test("whose EXIT trap prints its verdict through run_verdict reaches a run_end", () => {
-    const wrong: string[] = [];
-    for (const path of scripts) {
-      for (const { fn } of trapsOf.get(path) ?? []) {
-        if (fn === undefined || !fn.body.includes("run_verdict") || marks(fn.file)) continue;
-        const callers = scripts.filter(
-          (other) => dirname(other) === e2e && sources.get(other)?.includes(fn.file)
-        );
-        if (callers.length === 0)
-          wrong.push(`${shown(fn.file)}: no script sources it or marks an end`);
-        for (const caller of callers.filter((other) => !marks(other))) {
-          wrong.push(
-            `${shown(caller)}: ${fn.name} in ${basename(fn.file)} prints its verdict, and it calls no run_end`
-          );
-        }
-      }
-    }
-    expect(wrong).toEqual([]);
+    expect(unmarkedVerdicts(text)).toEqual([]);
+  });
+
+  // lib/hnsw-freeze.sh's EXIT trap runs lib/proof-stages.sh's cleanup, which prints the verdict, and
+  // its own run_end is the mark its run reaches: with that run_end gone, the row names the script.
+  test("refuses a script whose trap runs another file's verdict and that marks no end", () => {
+    const freeze = join(e2e, "lib", "hnsw-freeze.sh");
+    const original = text.get(freeze) ?? "";
+    const unmarked = original.replace(/\nrun_end\n$/, "\n");
+    expect(unmarked).not.toBe(original);
+    expect(unmarkedVerdicts(new Map([...text, [freeze, unmarked]]))).toEqual([
+      "lib/hnsw-freeze.sh: cleanup in proof-stages.sh prints its verdict, and no script that runs it marks an end",
+    ]);
   });
 
   test("calls run_end alone on its line, with nothing but the shell's end after it", () => {

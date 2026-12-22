@@ -20,6 +20,11 @@ import (
 
 // checkDownFiles compares the schema before each up file and after its down file. Keep the
 // rolled-back copy on success so the next migration also checks the data the down file left.
+// applyStatements sends each statement as pgmigrate.Statements gives it, with its comments blanked,
+// the comments in the body of a function the down file restores included, so the two dumps are
+// compared with their comments blanked the same way (pgmigrate.WithoutComments): a comment in a
+// body is no part of the schema, and a down file that restores a landed function restores its
+// words.
 func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Migration, ladder *templateLadder) (ran []string, failures []error) {
 	t.Helper()
 	if _, err := exec.LookPath("pg_dump"); err != nil {
@@ -59,7 +64,7 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 		ran = append(ran, migration.DownName)
 		if applied != nil {
 			failures = append(failures, fmt.Errorf("%s, applied right after %s, fails: %w", migration.DownName, migration.Name, applied))
-		} else if diff := schemaDiff(before, schemaDump(t, databaseURL)); diff != "" {
+		} else if diff := schemaDiff(pgmigrate.WithoutComments(before), pgmigrate.WithoutComments(schemaDump(t, databaseURL))); diff != "" {
 			failures = append(failures, fmt.Errorf(
 				"%s does not restore the schema that stood before %s; the schema before %s (-) against the schema after it and %s (+):\n%s",
 				migration.DownName, migration.Name, migration.Name, migration.DownName, diff))

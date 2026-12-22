@@ -13,9 +13,11 @@ import (
 // A function the census does not name that writes an item row (the plant in readHandoffBodies, a
 // constant it runs, a write in a common table expression, the block-state row of an ask, of a
 // message and of a comment alone) or a table the rule cannot read (one a format verb fills, one a
-// runtime value fills, and a batch label built the same way) is reported; the census's writers, a
-// method by its own name, a function literal in its function, a declaration outside any function,
-// another table, a read, an update in a message, a test file and the rule's own pattern are not.
+// runtime value fills, and a batch label built the same way) is reported, and so is each of those
+// writes with its table qualified by ONLY, a schema, a quoted schema or a format verb
+// (qualifiedWrite); the census's writers, a method by its own name, a function literal in its
+// function, a declaration outside any function, another table, a read, an update in a message, a
+// test file, the rule's own pattern, and a read of or another verb on a qualified table are not.
 // In store, a CursorFill on a table itemwriters.CursorFillTables does not declare (a literal, a
 // nested slice's element, an array's keyed element), or whose table is no string literal or
 // missing, is reported; one on each declared table, by value, by pointer, as a slice's element and

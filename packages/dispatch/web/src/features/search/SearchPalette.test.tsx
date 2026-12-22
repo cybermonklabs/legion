@@ -3,6 +3,7 @@ import type { SearchOpenedHit, SearchOpenedHitInput } from "@legion/contracts";
 import {
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_OPERATOR_EXCLUDE,
   SEARCH_OPERATOR_PHRASE,
@@ -2168,6 +2169,33 @@ test("shows hits with a notice while the search indexes are still being built", 
     expect(line.textContent).toBe(
       "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower."
     );
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+// A search of the present whose meaning search skipped a project's documents and comments, its
+// meaning index not ready yet, still ranked issues, asks, messages and every other project by
+// meaning: the notice names what was found by words alone, not that meaning search is off.
+test("shows hits with a notice when meaning search skipped a project's documents and comments", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    degraded: SEARCH_DEGRADED_MEANING_PARTIAL,
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "astrolabe");
+    const line = await screen.findByTestId("search-degraded");
+
+    expect(line.textContent).toBe(
+      "A project's meaning index is not ready yet, so its documents and comments were found by their words only, and one that uses other words may be missing."
+    );
+    expect(line.textContent).not.toContain("not running");
     expect(screen.getAllByRole("option")).toHaveLength(3);
   } finally {
     search.mockRestore();

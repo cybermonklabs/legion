@@ -539,7 +539,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty-one names are leased. The fourteen timer loops also record each pass in duty_passes
+// Thirty-two names are leased. The fifteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -560,8 +560,10 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - server-processes: the server process registry's prune (processes.RunPrune).
 //   - text-tree-fill: the display tree fill (texttreefill.Run, texttreefill.fillLease).
 //   - hnsw-freeze: the HNSW freeze (hnswfreeze.Lease).
+//   - index-upkeep: the index upkeep (indexupkeep.Lease), every minute from a tick at start; a
+//     statement it starts runs on its own direct connection after the pass that started it.
 //
-// The three leased woken loops bring those loops' names to seventeen:
+// The three leased woken loops bring those loops' names to eighteen:
 //   - reference-excerpts: the reference-excerpt reconciliation.
 //   - edit-notices: the edit-notice sweep.
 //   - legion-facts: the per-issue Legion facts (legionfacts.Lease), a pass on each of its three feeds' wakes,
@@ -635,16 +637,16 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // hold two more, the CI verify loop one more, the reference forms drain one more, the per-issue
 // Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
 // more, the search items fill one more, the meaning vector fill one more, the check states settler
-// one more, the HNSW freeze one more, the four sequential boot repairs one more and the CI
-// intake's hold two more. The parent status repair before a process serves uses issue owner locks
-// instead of a lease. The HNSW freeze also opens one direct work connection
-// (HNSWFreezeConnections), so a serving process opens at most 130 connections
-// (ConnectionsPerProcess, including healthRetirementAllowance taken from sharedPoolSize). Three
-// such processes need 390 connections against the Dispatch deployment's configured 800. A tier
-// with max_connections=500 and three reserved slots admits three processes at that ceiling, not
-// four: 4*130=520 exceeds 497. A tier with 800 admits six (780 of 797), not seven. Count serving,
-// surge and terminating pods and other clients together, and read SHOW max_connections before
-// changing a deployment's replica or roll limits.
+// one more, the HNSW freeze one more, the index upkeep one more, the four sequential boot repairs
+// one more and the CI intake's hold two more. The parent status repair before a process serves
+// uses issue owner locks instead of a lease. The HNSW freeze and the index upkeep each also open
+// one direct work connection (HNSWFreezeConnections, IndexUpkeepConnections), so a serving process
+// opens at most 132 connections (ConnectionsPerProcess, including healthRetirementAllowance taken
+// from sharedPoolSize). Three such processes need 396 connections against the Dispatch
+// deployment's configured 800. A tier with max_connections=500 and three reserved slots admits
+// three processes at that ceiling, not four: 4*132=528 exceeds 497. A tier with 800 admits six
+// (792 of 797), not seven. Count serving, surge and terminating pods and other clients together,
+// and read SHOW max_connections before changing a deployment's replica or roll limits.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
@@ -658,7 +660,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 38
+const LeasePoolSize = 39
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass
@@ -862,24 +864,31 @@ const listenerConnections = 5
 // and remains one connection at every test budget.
 const HNSWFreezeConnections = 1
 
+// IndexUpkeepConnections counts the one direct connection every maintenance statement of
+// indexupkeep runs on: a rebuild, the cycle's cleanup vacuum and a leftover's drop alike, since the
+// process's one Upkeep holds one slot for it (indexupkeep.New). It is separate from both the lease
+// and request pools, and remains one connection at every test budget.
+const IndexUpkeepConnections = 1
+
 // ConnectionsPerProcess is the most Postgres backends one Dispatch server process opens at
 // production's pool sizes, which every deployment runs: every pool's size - the shared, rooms,
 // room-appends, health, lease, outbox, compaction, display-tree-fill and GitHub GraphQL pools,
 // the registry's own pool (processes.Register) and the event horizon's (Horizon) - the one-backend
 // health retirement allowance (healthRetirementAllowance) for a retiring health backend
-// overlapping a replacement, the direct HNSW freeze connection, and one connection per listener
-// it may hold at once, which the listener pool dials and hands off rather than holds. Transient
-// PostgreSQL cancel sockets are not server backends and are outside this count. A test process
-// given a connection budget opens at most that budget instead (ScaledPoolSizes).
-const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + listenerConnections + HNSWFreezeConnections + 2*githubGraphQLLanePoolSize
+// overlapping a replacement, the direct HNSW freeze and index upkeep connections, and one
+// connection per listener it may hold at once, which the listener pool dials and hands off rather
+// than holds. Transient PostgreSQL cancel sockets are not server backends and are outside this
+// count. A test process given a connection budget opens at most that budget instead
+// (ScaledPoolSizes).
+const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + listenerConnections + HNSWFreezeConnections + IndexUpkeepConnections + 2*githubGraphQLLanePoolSize
 
 // PoolSizes is how many connections each of a Dispatch process's own pools may hold: the shared
 // pool and the separate pools Pool opens on demand. Only a test process given a connection budget
 // runs smaller sizes than productionPoolSizes (WithPoolBudget, ScaledPoolSizes), so that the
 // Dispatch processes a test suite starts fit a test server too small for production's. The health
-// probe's pool and retirement allowance, the registry's pool, the HNSW freeze's direct connection
-// and the listener connections are the same whatever the budget (unscaledConnections), so none of
-// them is here.
+// probe's pool and retirement allowance, the registry's pool, the HNSW freeze's and the index
+// upkeep's direct connections and the listener connections are the same whatever the budget
+// (unscaledConnections), so none of them is here.
 type PoolSizes struct {
 	Shared                int32
 	Rooms                 int32
@@ -944,9 +953,9 @@ const ConnectionsPerTestProcess = ConnectionsPerProcess + testHooksListenerConne
 
 // unscaledConnections is what a process given a connection budget reserves outside PoolSizes,
 // whatever its budget: the health probe's pool and retirement allowance, the registry's pool, the
-// HNSW freeze's direct connection and one connection per listener it may hold at once, the test
-// hooks' included.
-const unscaledConnections = healthPoolSize + healthRetirementAllowance + registryPoolSize + listenerConnections + testHooksListenerConnections + HNSWFreezeConnections
+// HNSW freeze's and the index upkeep's direct connections and one connection per listener it may
+// hold at once, the test hooks' included.
+const unscaledConnections = healthPoolSize + healthRetirementAllowance + registryPoolSize + listenerConnections + testHooksListenerConnections + HNSWFreezeConnections + IndexUpkeepConnections
 
 // MinBudget is the fewest connections a test process can be given (WithPoolBudget): every pool at
 // its minimum (minimumPoolSizes) and the connections no budget scales (unscaledConnections).
@@ -1334,7 +1343,7 @@ func (p *Pool) Close() {
 		return
 	}
 	p.closed = true
-	separates := []*pgxpool.Pool{p.rooms, p.roomAppends, p.listen, p.leases, p.outbox, p.compaction, p.textTrees, p.horizon, p.githubGraphQLBulk, p.githubGraphQLTargeted}
+	separates := p.separatePoolsLocked()
 	leaseCallers, leaseExit := p.leaseCallers, p.leaseExit
 	// The registry goes with the pool its reservations were on: a caller after the close is
 	// told the pool is closed rather than handed a reservation on a pool nothing serves.
@@ -1361,6 +1370,28 @@ func (p *Pool) Close() {
 	// releaseOrRetireHealthConn adds each retirement to healthRetirementsDone under mu before
 	// calling Hijack, so this Wait joins every retirement still running and no new one can start.
 	p.healthRetirementsDone.Wait()
+}
+
+// separatePoolsLocked is each separate pool Pool may have opened, nil where it has not, beside the
+// shared pool and the health probe's: Close closes them before those two, and Reset resets them
+// with those two. The caller holds p.mu.
+func (p *Pool) separatePoolsLocked() []*pgxpool.Pool {
+	return []*pgxpool.Pool{p.rooms, p.roomAppends, p.listen, p.leases, p.outbox, p.compaction, p.textTrees, p.horizon, p.githubGraphQLBulk, p.githubGraphQLTargeted}
+}
+
+// Reset closes every connection of the shared pool and of each separate pool it has opened, as
+// pgxpool's Reset does, and leaves them open: an idle connection closes now, one in use when it
+// comes back, and the next Acquire opens a new one. A test copies its database with it
+// (storetest.Twin), since CREATE DATABASE refuses a template another session is connected to.
+func (p *Pool) Reset() {
+	p.mu.Lock()
+	pools := append(p.separatePoolsLocked(), p.pool, p.health)
+	p.mu.Unlock()
+	for _, pool := range pools {
+		if pool != nil {
+			pool.Reset()
+		}
+	}
 }
 
 // Config returns a copy of the pool's configuration.

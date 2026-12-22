@@ -29,13 +29,14 @@ var ErrMeaningVectorIndexBuildHeld = errors.New("another process holds the meani
 const MeaningVectorGraphSuffix = "_hnsw"
 
 // meaningVectorPartitionAwaitsGraph is true while a project's partition of meaning_vectors still
-// lacks a readable graph: no index named after it with _hnsw that is valid, ready and live.
+// lacks a readable graph: no index named after it (MeaningVectorGraphSuffix) that is valid, ready
+// and live.
 const meaningVectorPartitionAwaitsGraph = `exists (select 1 from pg_inherits h
 		join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace
 		join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key)
 		where h.inhparent = 'public.meaning_vectors'::regclass and n.nspname = 'public'
 		  and not exists (select 1 from pg_class x join pg_index i on i.indexrelid = x.oid
-			where x.relnamespace = c.relnamespace and x.relname = c.relname || '_hnsw' and i.indrelid = c.oid
+			where x.relnamespace = c.relnamespace and x.relname = c.relname || '` + MeaningVectorGraphSuffix + `' and i.indrelid = c.oid
 			  and ` + searchIndexReadable + `))`
 
 // meaningVectorIndexesPending reads, in one statement, whether the fill is done and unpaused,
@@ -102,7 +103,7 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context) (built []string, 
 		from pg_inherits h
 		join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace
 		left join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key)
-		left join pg_class x on x.relnamespace = c.relnamespace and x.relname = c.relname || '_hnsw'
+		left join pg_class x on x.relnamespace = c.relnamespace and x.relname = c.relname || '`+MeaningVectorGraphSuffix+`'
 		left join pg_index i on i.indexrelid = x.oid and i.indrelid = c.oid
 		where h.inhparent = 'public.meaning_vectors'::regclass and n.nspname = 'public'
 		order by pg_relation_size(c.oid) + coalesce(pg_total_relation_size(c.reltoastrelid), 0), c.relname`)
@@ -143,10 +144,9 @@ func (s *Store) BuildMeaningVectorIndexes(ctx context.Context) (built []string, 
 	if len(missing) != 0 {
 		slog.Info("dispatch: meaning vector partitions awaiting indexes", "partitions", missing)
 	}
-	locking := s.locking
-	locking.WatchConn = s.searchIndexWatchConn
+	locking := s.IndexBuildLocking()
 	for _, part := range partitions {
-		name := part + "_hnsw"
+		name := part + MeaningVectorGraphSuffix
 		result, err := s.createMeaningVectorIndex(ctx, pooled, locking, part, name)
 		outlived = result.outlived
 		if err != nil {
@@ -195,8 +195,15 @@ func (s *Store) createMeaningVectorIndex(ctx context.Context, pooled *pgxpool.Co
 	}
 	start := time.Now()
 	slog.Info("dispatch: building a meaning vector index", "index", name, "leftover", state == searchIndexLeftover)
-	outlived, err := s.buildOutlivingContext(ctx, pooled, name, table, func(sent func()) error {
-		return locking.ExecIndexBuildOutlivingCancel(ctx, conn, build, nil, sent)
+	var outlived bool
+	// A build that meets a maintenance rebuild in a deadlock is tried again, so its watch gives way
+	// (pgmigrate.DeadlockWithMaintenanceError); a build left to outlive ctx ends the retries.
+	err = locking.RetryMaintenanceDeadlocks(ctx, build.Name, func(ctx context.Context) error {
+		var err error
+		outlived, err = s.buildOutlivingContext(ctx, pooled, name, table, func(sent func()) error {
+			return locking.ExecIndexBuildOutlivingCancel(ctx, conn, build, nil, sent)
+		})
+		return err
 	})
 	if err != nil {
 		return meaningVectorIndexResult{outlived: outlived}, fmt.Errorf("build meaning vector index %s: %w", name, err)

@@ -118,8 +118,10 @@ const (
 	// windows alone fill the arm, which then yields that one document and every other document
 	// the query matches is lost. Ten times the depth leaves room for a thousand windows, which
 	// is the one document's hundreds and the rest of the page's items beside them. No statement of
-	// this build runs a document or comment window arm (searchMeaningUnindexedKinds), so none reads
-	// embeddings_cosine, which this release drops (store.RetiredIndexes).
+	// this build runs a document or comment window arm over embeddings (searchMeaningUnindexedKinds):
+	// the vector arms read those kinds from meaning_vectors and take this depth too
+	// (search_meaning_vectors.go), so none reads embeddings_cosine, which this release drops
+	// (store.RetiredIndexes).
 	searchWindowCandidates = 10 * contracts.SearchKindDepth
 )
 
@@ -815,33 +817,30 @@ func (k searchKinds) candidateKinds() searchKinds {
 	return k
 }
 
-// searchMeaningUnindexedKinds are the kinds whose windows have no vector index of their own: a
-// document's (document_block) and a comment's (comment_block). The issue, ask and message arms
-// each have an HNSW index of their own kind's vectors alone to walk (migrations 20261206023335 to
-// 20261206023337). A document or comment arm either reads every vector of its kind, each an
-// out-of-line vector(1536), or walks embeddings_cosine, which holds every kind's vectors, under
-// a kind filter, and on a corpus of production's size either read alone outlasts the statement's
-// bound (SearchStatementBound). So every meaning statement of the present, search's in each
-// project scope and the related-item check's, leaves those two arms out
-// (buildSearchMeaningBody), and finds documents and comments by their keyword arms alone until
-// those kinds have an index of their own: a document or comment that shares no word with the
-// query is not found at the present. Each document and comment its kind's keyword arm keeps takes
-// the meaning of its own windows instead, read through embeddings_window_owner within a window
-// budget of each kind (searchOwnWindowLegs). So a search of the present whose kinds are those
-// alone still runs a meaning statement, which reads the query's vector, the floor and the
-// embedder's identity in those windows alone; since it runs no meaning arm, runSearch gives it a
-// meaning slot only if one is free, and with none answers it by its keyword statement, unmarked
-// and with no embedding call, as the search with keywords_only answers (searchKinds.hasMeaningArm),
-// where any other interactive search waits in line for a slot (meaningSlots.waitInteractive). A
-// search at a cut leaves both arms out too (searchAsOfMeaningBody) and has no own-window legs, so
-// it finds and ranks documents and comments by their words alone; a search at a cut whose kinds
-// are those alone runs its keyword statement, with no slot and no embedding call (runSearch). An
-// index of their own for those two kinds, a binary HNSW graph of each kind's vectors alone,
-// removes every use of this set at once: the masks in buildSearchMeaningBody and
-// searchAsOfMeaningBody, the own-window legs that stand in for the present's arms, and the keyword
-// answer a set with no other arm takes at a cut or when every slot is held. Restoring the arms at
-// the present alone would give a keyword-matched document or comment two meaning rows, its arm's
-// and its own windows', and count its meaning twice.
+// searchMeaningUnindexedKinds are the kinds whose windows have no vector index of their own in
+// embeddings: a document's (document_block) and a comment's (comment_block). The issue, ask and
+// message arms each have an HNSW index of their own kind's vectors alone to walk (migrations
+// 20261206023335 to 20261206023337). A document or comment arm over embeddings either reads every
+// vector of its kind, each an out-of-line vector(1536), or walks embeddings_cosine, which holds
+// every kind's vectors, under a kind filter, and on a corpus of production's size either read
+// alone outlasts the statement's bound (SearchStatementBound). So every meaning statement of the
+// present, search's in each project scope and the related-item check's, leaves those two arms over
+// embeddings out (buildSearchMeaningBody). A search's statement reads those kinds by meaning from
+// meaning_vectors instead, through the graph of each searched project the database records as read
+// into shared buffers (searchMeaningVectorFormArms, meaningVectorReachIn), and finds there a document
+// or comment that shares no word with the query. In every other project, and in the related-item
+// check's statement, which walks no such graph, documents and comments are found by their keyword
+// arms alone: each one its kind's keyword arm keeps takes the meaning of its own windows instead,
+// read through embeddings_window_owner within a window budget of each kind (searchOwnWindowLegs),
+// which leaves out the candidates of the projects the vector arms walk. So a search of the present
+// whose kinds are those alone still runs a meaning statement; where no searched project's graph is
+// warm it runs no meaning arm, and runSearch gives it a meaning slot only if one is free, and with
+// none answers it by its keyword statement, unmarked and with no embedding call, as the search with
+// keywords_only answers (searchKinds.hasMeaningArm, meaningVectorsMayRun), where any other
+// interactive search waits in line for a slot (meaningSlots.waitInteractive). A search at a cut
+// leaves both arms out too (searchAsOfMeaningBody) and has no own-window legs, so it finds and
+// ranks documents and comments by their words alone; a search at a cut whose kinds are those alone
+// runs its keyword statement, with no slot and no embedding call (runSearch).
 const searchMeaningUnindexedKinds = searchKinds(1<<searchDocumentKind | 1<<searchCommentKind)
 
 // hasMeaningArm reports whether a meaning statement over this set runs a meaning arm, at the
@@ -878,18 +877,12 @@ func (k searchKinds) ranked() []string {
 // `meaningStatementFor` chooses between, built here so the choice of scope and the choice of
 // kinds compose rather than one overriding the other.
 type searchStatements struct {
-	once                      sync.Once
-	keyword                   string
-	keywordSeveral            string
-	keywordUntil              string
-	keywordSeveralUntil       string
-	meaningEvery              string
-	meaningScoped             string
-	meaningJoined             string
-	meaningSeveral            string
-	meaningSeveralJoined      string
-	meaningJoinedUntil        string
-	meaningSeveralJoinedUntil string
+	once                sync.Once
+	keyword             string
+	keywordSeveral      string
+	keywordUntil        string
+	keywordSeveralUntil string
+	searchMeaningForms
 	// bm25Read and its several and Until forms are the bm25 read each statement of the present
 	// takes its keyword candidates from (searchBM25ReadSQL), run before it in its transaction, one
 	// of each for each path a read takes (searchBM25Path).
@@ -910,6 +903,54 @@ type searchStatements struct {
 	bm25CountSeveral      string
 	bm25CountUntil        string
 	bm25CountSeveralUntil string
+	// vectors is this set's meaning statements whose document and comment arms read meaning_vectors
+	// (searchMeaningVectorFormArms), which runMeaningSearch reads in place of this set's own where a
+	// vector arm reaches a project the search reads (meaningVectorReachIn). A set that ranks neither
+	// documents nor comments has no such arm, and vectors is the set's own meaning statements.
+	vectors *searchMeaningForms
+	// splits is each of vectors' statements cut in two at its vector arms, keyed by that statement
+	// (searchMeaningSplit), which runMeaningSearch runs in its place where its arms run beside its
+	// keyword read; nil for a set with no vector arm.
+	splits map[string]searchMeaningSplit
+}
+
+// searchMeaningForms is a set's seven meaning statements of the present (searchBM25MeaningPage):
+// the three project scopes meaningStatementFor chooses between, the two of several projects
+// meaningStatementForSeveral chooses between, and the two forms that bind the date window's end
+// (searchWindow), each written over what forms gives it.
+type searchMeaningForms struct {
+	meaningEvery              string
+	meaningScoped             string
+	meaningJoined             string
+	meaningSeveral            string
+	meaningSeveralJoined      string
+	meaningJoinedUntil        string
+	meaningSeveralJoinedUntil string
+}
+
+// searchMeaningForm is one statement of searchMeaningForms: the field that holds it (text) and
+// its name, and what searchStatements.build writes it over: the projects its keyword legs read,
+// the date window and its meaning arms' project scope.
+type searchMeaningForm struct {
+	text     *string
+	name     string
+	projects searchProjectScope
+	window   searchWindow
+	scope    meaningProjectScope
+}
+
+// forms is each statement of f, one order for every reader: build writes each through it, and the
+// plan check reads each (planCorpusStatements).
+func (f *searchMeaningForms) forms() [7]searchMeaningForm {
+	return [...]searchMeaningForm{
+		{&f.meaningEvery, "meaningEvery", searchOneProject, searchSince, meaningEveryProject},
+		{&f.meaningScoped, "meaningScoped", searchOneProject, searchSince, meaningOneProject},
+		{&f.meaningJoined, "meaningJoined", searchOneProject, searchSince, meaningOneProjectJoined},
+		{&f.meaningSeveral, "meaningSeveral", searchSeveralProjects, searchSince, meaningSeveralProjects},
+		{&f.meaningSeveralJoined, "meaningSeveralJoined", searchSeveralProjects, searchSince, meaningSeveralProjectsJoined},
+		{&f.meaningJoinedUntil, "meaningJoinedUntil", searchOneProject, searchUntil, meaningOneProjectJoined},
+		{&f.meaningSeveralJoinedUntil, "meaningSeveralJoinedUntil", searchSeveralProjects, searchUntil, meaningSeveralProjectsJoined},
+	}
 }
 
 var searchStatementsByKinds [int(searchNoKind) + 1]searchStatements
@@ -1002,25 +1043,51 @@ func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet,
 	pair.bm25CountSeveral = count(searchSeveralProjects, searchSince)
 	pair.bm25CountUntil = count(searchOneProject, searchUntil)
 	pair.bm25CountSeveralUntil = count(searchSeveralProjects, searchUntil)
-	meaning := func(projects searchProjectScope, window searchWindow, seen int, scope meaningProjectScope) string {
+	writeSearchMeaningForms(&pair.searchMeaningForms, k, exclude, missing, beforeFill, nil)
+	pair.vectors = &pair.searchMeaningForms
+	if k.hasVectorFormArm() {
+		pair.vectors, pair.splits = &searchMeaningForms{}, map[string]searchMeaningSplit{}
+		writeSearchMeaningForms(pair.vectors, k, exclude, missing, beforeFill, pair.splits)
+	}
+}
+
+// writeSearchMeaningForms writes each of texts' statements for the candidate kinds k, the exclusion
+// exclude and the search indexes missing, with the vector arms' exact read over embeddings where
+// beforeFill. Every statement holds the issue, ask and message arms over meaning_vectors
+// (searchMeaningArms), over what it binds after the bm25 read's four arrays and the capped count's
+// answer (searchBM25Params.withVectors, meaningVectorParams). With splits nil the statements leave
+// the document and comment arms out, as searchMeaningUnindexedKinds says: each keyword candidate
+// takes the meaning of its own windows (searchOwnWindowLegs). Otherwise they read those arms from
+// meaning_vectors too (searchMeaningVectorFormArms), in their places of the same parameters, and the
+// page's meaning lists take the set's own kinds, the vector arms' among them; and each statement
+// cut in two at those arms goes into splits under the statement (splitMeaningVectorStatement).
+// Those two arms read meaning_vectors before the fill too: beforeFill leaves their exact read as
+// it is.
+func writeSearchMeaningForms(texts *searchMeaningForms, k searchKinds, exclude string, missing store.SearchIndexSet, beforeFill bool, splits map[string]searchMeaningSplit) {
+	for _, form := range texts.forms() {
+		seen := searchMeaningSeenParam
+		if form.window == searchUntil {
+			seen = searchMeaningSeenParamUntil
+		}
 		meaningKinds := k | searchMeaningUnindexedKinds
-		bm25 := searchBM25ParamsFor(12, seen, window)
+		p := searchBM25ParamsFor(12, seen, form.window)
 		// The vector arms' reach follows the capped count's answer, or the read's arrays where the
 		// statement counts inside itself and binds no count (searchBM25Totals).
-		vectors := meaningVectorParams{first: bm25.count + 1, beforeFill: beforeFill}
-		if missing.Has(searchBM25CountIndex) {
-			vectors.first = bm25.count
+		vectors := meaningVectorParams{first: p.withVectors(missing).vectors, beforeFill: beforeFill}
+		opener := searchQOpenerIn(12, form.window, true, form.projects)
+		if splits == nil {
+			*form.text = opener + searchMeaningArms(seen, form.scope, form.window, meaningKinds, vectors) +
+				searchBM25MeaningPage(form.projects, form.window, k, meaningKinds, exclude, p, missing)
+			continue
 		}
-		return searchQOpenerIn(12, window, true, projects) + searchMeaningArms(seen, scope, window, meaningKinds, vectors) +
-			searchBM25MeaningPage(projects, window, k, meaningKinds, exclude, bm25, missing)
+		p = p.withVectors(missing)
+		graphs := meaningVectorGraphs(vectors)
+		ownArms := searchMeaningKindArms(seen, form.scope, form.window, meaningKinds, vectors)
+		vectorArms := searchMeaningVectorFormArms(form.window, seen, meaningVectorParams{first: vectors.first}, k)
+		page := searchBM25MeaningPage(form.projects, form.window, k, k, exclude, p, missing)
+		*form.text = opener + graphs + ownArms + vectorArms + page
+		splits[*form.text] = splitMeaningVectorStatement(opener, graphs, ownArms, vectorArms, page, vectors, k)
 	}
-	pair.meaningEvery = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningEveryProject)
-	pair.meaningScoped = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningOneProject)
-	pair.meaningJoined = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningOneProjectJoined)
-	pair.meaningSeveral = meaning(searchSeveralProjects, searchSince, searchMeaningSeenParam, meaningSeveralProjects)
-	pair.meaningSeveralJoined = meaning(searchSeveralProjects, searchSince, searchMeaningSeenParam, meaningSeveralProjectsJoined)
-	pair.meaningJoinedUntil = meaning(searchOneProject, searchUntil, searchMeaningSeenParamUntil, meaningOneProjectJoined)
-	pair.meaningSeveralJoinedUntil = meaning(searchSeveralProjects, searchUntil, searchMeaningSeenParamUntil, meaningSeveralProjectsJoined)
 }
 
 // searchParam is the placeholder of a numbered parameter, as the query bodies name theirs.
@@ -1314,8 +1381,14 @@ func (s *server) beginKeywordRead(ctx context.Context, parameters searchParamete
 }
 
 func (s *server) beginMeaningRead(ctx context.Context, parameters searchParameters, bound time.Duration) (pgx.Tx, error) {
-	return s.beginSearchScan(ctx, parameters.readScan(searchMeaningScan), bound)
+	return s.beginSearchScan(ctx, parameters.readScan(s.meaningArmsScan()), bound)
 }
+
+// forcedWalkSettings are what a test's forced walk adds to the meaning scan
+// (server.forceMeaningVectorWalk): a sort and a bitmap read priced off, so the planner reads a
+// small fixture's partition through its graph, as it reads production's, rather than sort every
+// copy of the kind. The walk's own settings stay production's (searchMeaningScan).
+var forcedWalkSettings = []string{`set local enable_sort = off`, `set local enable_bitmapscan = off`}
 
 // readScan is scan with what a search adds to it. A search of the present adds the BM25 read's
 // plan settings (searchBM25ReadPlanSettings), which for an unfiltered, project-scoped meaning
@@ -1354,15 +1427,16 @@ const (
 	searchCountWorkMemReset = `set local work_mem to default`
 )
 
+// presentSearchTx is a search of the present's transaction (beginSearchScan says why it is
+// REPEATABLE READ and READ ONLY), which ExplainSearch opens too.
+var presentSearchTx = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
+
 // searchScanSettings puts the timeout before the other transaction settings.
 func searchScanSettings(scan []string, bound time.Duration) []string {
 	settings := make([]string, 0, len(scan)+1)
 	settings = append(settings, store.StatementTimeoutSetting(bound))
 	return append(settings, scan...)
 }
-
-// presentSearchTx is the transaction a search of the present uses.
-var presentSearchTx = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 
 // beginSearchScan opens a read transaction with scan applied to it after the bound
 // (searchScanSettings): `set local` holds every setting to this transaction, so a pooled
@@ -1442,8 +1516,9 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // project partition it reaches and reads every other project of its scope exactly
 // (meaningVectorReachOf, searchMeaningVectorArm), so no arm walks a graph that holds another
 // project's vectors, and the ask arm reads the windows of no project exactly. The document and
-// comment arms are written for embeddings_cosine, which held every kind's vectors; no statement of
-// this build runs them (searchMeaningUnindexedKinds), and this release drops that graph
+// comment arms over embeddings are written for embeddings_cosine, which held every kind's vectors;
+// no statement of this build runs them (searchMeaningUnindexedKinds; the vector forms read those
+// kinds from meaning_vectors, search_meaning_vectors.go), and this release drops that graph
 // (store.RetiredIndexes). Each candidate CTE reads
 // only vectors whose model is $11, the query embedder's own identity
 // (embed.Embedder.Identity, INFRA-393): a vector another model or place made lives in a different
@@ -1624,16 +1699,28 @@ func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope 
 func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds, vectors meaningVectorParams) string {
 	arms := kinds | searchMeaningUnindexedKinds // the present leaves those kinds' arms out
 	return searchMeaningArms(seen, scope, window, arms, vectors) +
-		searchMeaningRankedPageOver(keywordLegs, fused, exclude, searchPresentTexts, "", seen, arms, searchOwnWindowLegs(kinds, seen))
+		searchMeaningRankedPageOver(keywordLegs, fused, exclude, searchPresentTexts, "", seen, arms, searchOwnWindowLegs(kinds, seen, 0))
 }
 
-// searchMeaningArms is the meaning arms' CTEs of the kinds a statement ranks, each
+// searchMeaningArms is the meaning arms' CTEs of the kinds a statement ranks (searchMeaningKindArms),
+// after the CTE of their walks' gate (meaningVectorGraphs) where they rank a vector arm.
+func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds, vectors meaningVectorParams) string {
+	graphs := ""
+	if kinds.hasVectorArm() {
+		// A set that ranks no vector arm binds no reach (meaningVectorReach.arguments), so its
+		// statement names none of the reach's parameters.
+		graphs = meaningVectorGraphs(vectors)
+	}
+	return graphs + searchMeaningKindArms(seen, scope, window, kinds, vectors)
+}
+
+// searchMeaningKindArms is the meaning arms' CTEs of the kinds a statement ranks, each
 // meaning_<kind> in the keyword arms' column shape, under window's filters, with the acting
 // credential at seen. The issue, ask and message arms walk meaning_vectors under the graph check
-// (meaningVectorGraphs), reading the projects the vector arms' reach bound where vectors places
-// it, whatever their kinds; the document and comment arms read embeddings under scope's project
-// predicate.
-func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds, vectors meaningVectorParams) string {
+// (meaningVectorGraphs, which the statement writes before them), reading the projects the vector
+// arms' reach bound where vectors places it, whatever their kinds; the document and comment arms
+// read embeddings under scope's project predicate.
+func searchMeaningKindArms(seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds, vectors meaningVectorParams) string {
 	issue := searchMeaningVectorArm(searchMeaningVectorArms[0], window, seen, vectors)
 	document := `meaning_document_candidates as (
   select a.issue_key, a.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
@@ -1656,13 +1743,7 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
 	comment := searchMeaningCommentArm(scope, window, seen) + ",\n"
 	ask := searchMeaningVectorArm(searchMeaningVectorArms[1], window, seen, vectors)
 	message := searchMeaningVectorArm(searchMeaningVectorArms[2], window, seen, vectors)
-	graphs := ""
-	if kinds.hasVectorArm() {
-		// A set that ranks no vector arm binds no reach (meaningVectorReach.arguments), so its
-		// statement names none of the reach's parameters.
-		graphs = meaningVectorGraphs(vectors)
-	}
-	return graphs + joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask, message})
+	return joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask, message})
 }
 
 func joinMeaningSearchArms(kinds searchKinds, arms [len(searchIndexedKinds)]string) string {
@@ -1776,24 +1857,57 @@ type searchOwnWindowKind struct {
 	// windowKind is its windows' kind in embeddings, and ownerKey writes a window's owner key from
 	// the candidate row l (refs.ItemKind.WindowOwnerKey).
 	windowKind, ownerKey string
-	// blockKind and blockOwner name a covered block's node as the store keys it: blockKind, and
-	// blockOwner joined to the block's id by '#', from the candidate row and join's own columns.
-	blockKind, blockOwner, join string
+	// blockKind is a covered block's node kind, and blockOwner writes, from owner, the alias of the
+	// row that names the block's owner (the artifact's for a document, the comment's for a
+	// comment), the key the block's node key joins to the block's id by '#', as the store keys it.
+	// blockRow is that row in the leg: a row join joins beside the candidate row l, or l itself.
+	blockKind  string
+	blockOwner func(owner string) string
+	blockRow   string
+	join       string
 	// budget is the kind's window budget.
 	budget int
+	// project is the candidate row l's project, its document's for a document and its issue's or
+	// its document's for a comment (searchMeaningCommentProject), which the leg tests against the
+	// projects a statement's vector arms walk and whose partition it reads the candidate's copies
+	// in (searchOwnWindowLegs).
+	project string
 }
 
 // searchOwnWindowKinds is each kind an own-window leg can read. searchOwnWindowLegs reads only
 // those searchMeaningUnindexedKinds holds, the kinds whose meaning arms the present leaves out, so
 // that constant switches a kind's arm off and its leg on together
 // (TestNoKindIsBothAMeaningArmAndAnOwnWindowLeg).
-var searchOwnWindowKinds = [...]searchOwnWindowKind{
-	{kind: searchDocumentKind, windowKind: refs.DocumentWindowKind, ownerKey: "l.id",
-		blockKind: refs.BlockNodeKind, blockOwner: "ar.ref_key", join: "\n    join artifacts ar on ar.id = l.artifact_id",
-		budget: searchOwnWindowDocumentWindows},
-	{kind: searchCommentKind, windowKind: refs.ItemComment.WindowKind(), ownerKey: "'" + refs.ItemComment.WindowOwnerKey("") + "' || l.id",
-		blockKind: refs.ItemComment.BlockKind(), blockOwner: "'" + refs.ItemComment.WindowOwnerKey("") + "' || l.id",
-		budget: searchOwnWindowCommentWindows},
+var searchOwnWindowKinds = [...]searchOwnWindowKind{searchOwnWindowDocument, searchOwnWindowComment}
+
+// searchOwnWindowDocument and searchOwnWindowComment are the two kinds of searchOwnWindowKinds,
+// which the vector arms' walks also read a window's blocks by (searchOwnWindowKind.blocksSeen).
+var (
+	searchOwnWindowDocument = searchOwnWindowKind{kind: searchDocumentKind, windowKind: refs.DocumentWindowKind, ownerKey: "l.id",
+		blockKind: refs.BlockNodeKind, blockOwner: func(owner string) string { return owner + ".ref_key" },
+		blockRow: "ar", join: "\n    join artifacts ar on ar.id = l.artifact_id",
+		budget: searchOwnWindowDocumentWindows, project: "l.owner_project"}
+	searchOwnWindowComment = searchOwnWindowKind{kind: searchCommentKind, windowKind: refs.ItemComment.WindowKind(), ownerKey: "'" + refs.ItemComment.WindowOwnerKey("") + "' || l.id",
+		blockKind: refs.ItemComment.BlockKind(), blockOwner: func(owner string) string { return "'" + refs.ItemComment.WindowOwnerKey("") + "' || " + owner + ".id" },
+		blockRow: "l", budget: searchOwnWindowCommentWindows,
+		project: "coalesce((select ci.project_key from issues ci where ci.key = l.issue_key), l.owner_project)"}
+)
+
+// blocksSeen is true of the window whose embeddings row is window where the reader, by the acting
+// credential at seen, may see every block it covers, by the registry's own predicate over the
+// block's node (refs.VisibleEnd over searchBlockKinds): the node of own.blockKind keyed
+// own.blockOwner(owner) || '#' || the block's id, owner being the alias of the row that names the
+// block's owner. A window over a block the reader may not see gives them no meaning, even where
+// they may see its owner. It is the one test of a window's blocks: the own-window legs make it of
+// each window they read and of each copy they test the vector arm can find (searchOwnWindowLeg),
+// and that arm's walk of each window it walks (meaningVectorDocumentLive,
+// meaningVectorCommentLive), so a candidate the legs leave to the arm has a window the walk can
+// take.
+func (own searchOwnWindowKind) blocksSeen(window, owner, seen string) string {
+	return `not exists (
+           select from unnest(` + window + `.covers) covered(block_id)
+            where (` + refs.VisibleEnd(searchBlockKinds, "'"+own.blockKind+"'", own.blockOwner(owner)+" || '#' || covered.block_id", true, seen) + `) is not true
+         )`
 }
 
 // searchOwnWindowLegs is the legs CTE of a meaning statement of the present over kinds, the set
@@ -1830,15 +1944,42 @@ var searchOwnWindowKinds = [...]searchOwnWindowKind{
 // its count would let text that reader may not read change their results
 // (TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning,
 // TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget).
-func searchOwnWindowLegs(kinds searchKinds, seen int) string {
+//
+// vectorParams is the first parameter a statement binds what its vector arms reach at
+// (searchMeaningVectorFormArms, meaningVectorParams), and 0 for a statement with none. A candidate its
+// kind's vector arm reaches and can find takes its meaning from that arm, so its leg reads none of
+// its windows and counts none of them against the budget: it neither has a second meaning row nor
+// stops the walk. The arm reaches a candidate of a project it walks or reads exactly
+// (meaningVectorReached), and, for a comment, a candidate of no project in a search of every
+// project (meaningVectorNoProjectReached); it can find it where the reader may see a window of it
+// whose copy stands in its project's partition, or whose row stands in embeddings for a row of no
+// project, and passes the arm's tests of the window's source (searchOwnWindowLeg). A candidate the
+// arm cannot find keeps the meaning of its own windows, as in a project no arm reaches, so it ranks
+// as it did before the arms until the arm can: an owner moved into the project whose repair has
+// not yet copied its windows there, and one each of whose windows the reader may see changed text
+// since it was embedded, which the arm leaves out until the new vector is written
+// (TestAWalkedCandidateTheVectorArmCannotFindKeepsItsOwnWindowsMeaning). A candidate of a project
+// the arm skips (store.MeaningVectorSkipped) keeps the meaning of its own windows too. Where the
+// statement's graph check is false (meaningVectorGraphsGate: a rebuild swapped a walked project's
+// graph in after the search read its record), no walk starts, and every candidate of a walked
+// project keeps the meaning of its own windows. This is the one rule for every kind with an
+// own-window leg: a kind that gains a vector arm gains it by its row of meaningVectorArmKinds.
+func searchOwnWindowLegs(kinds searchKinds, seen, vectorParams int) string {
 	var legs, names strings.Builder
 	for _, own := range searchOwnWindowKinds {
 		if searchMeaningUnindexedKinds&(1<<own.kind) == 0 || kinds&(1<<own.kind) != 0 {
 			continue
 		}
-		visible := refs.VisibleEnd(searchBlockKinds, "'"+own.blockKind+"'",
-			own.blockOwner+" || '#' || covered.block_id", true, searchParam(seen))
-		legs.WriteString(searchOwnWindowLeg(own, visible))
+		credential := searchParam(seen)
+		found := ""
+		if arm := meaningVectorArmOf[own.kind]; vectorParams != 0 && arm != nil {
+			p := meaningVectorParams{first: vectorParams}
+			found = "(" + meaningVectorReached(arm, own.project, p) + " and exists (" + meaningVectorArmFinds(own, credential) + "))"
+			if arm.none != nil {
+				found = "(" + found + "\n                     or (" + meaningVectorNoProjectReached(own.project, p) + " and exists (" + meaningVectorNoProjectFinds(own, credential) + ")))"
+			}
+		}
+		legs.WriteString(searchOwnWindowLeg(own, credential, found))
 		names.WriteString("\n  union all select * from " + searchOwnWindowLegName(own))
 	}
 	if names.Len() == 0 {
@@ -1893,17 +2034,17 @@ func searchOwnWindowLegName(own searchOwnWindowKind) string {
 // over the kind's keyword rows in ranked_legs, and its meaning rows. The _fit CTE walks the
 // candidates one at a time in keyword-rank order (their pos, 1 to $7), counting each one's windows
 // the reader may see, the windows of own.windowKind whose owner key, as own.ownerKey writes it from
-// the row (refs.ItemKind.WindowOwnerKey), is the item's and whose every covered block visible, the
-// predicate over a covered block's node (covered.block_id), is true of, up to the windows the
-// budget has left and one more, and adding them to the windows counted before it (reach); a
-// candidate whose reach passes the budget ends the walk, and it and every later candidate are left
-// out. The walk is a recursive query inside the _fit CTE, so the statement's own opener stays as
-// it is. The meaning CTE then reads, for each candidate that fits, its nearest window at or above
-// the floor of those the reader may see. own.join joins what visible reads beside the candidate,
-// in the walk and in the meaning CTE alike. The window kind is a literal, so the planner proves
-// embeddings_window_owner's partial predicate (refs.WindowKinds), and both reads are that index's
-// own key, the kind and split_part(id, '#', 1). The window is the nearest by the meaning arms' own
-// projection, the highest similarity first, then the lowest window id
+// the row (refs.ItemKind.WindowOwnerKey), is the item's and whose every covered block the reader,
+// by the acting credential at credential, may see (own.blocksSeen), up to the windows the budget
+// has left and one more, and adding them to the windows counted before it (reach); a candidate
+// whose reach passes the budget ends the walk, and it and every later candidate are left out. The
+// walk is a recursive query inside the _fit CTE, so the statement's own opener stays as it is.
+// The meaning CTE then reads, for each candidate that fits, its nearest window at or above the
+// floor of those the reader may see. own.join joins the row blocksSeen reads beside the
+// candidate, in the walk and in the meaning CTE alike. The window kind is a literal, so the
+// planner proves embeddings_window_owner's partial predicate (refs.WindowKinds), and both reads
+// are that index's own key, the kind and split_part(id, '#', 1). The window is the nearest by the
+// meaning arms' own projection, the highest similarity first, then the lowest window id
 // (searchMeaningDocumentProjection), and the row's order is ranked's, own being false for every
 // row.
 //
@@ -1914,21 +2055,42 @@ func searchOwnWindowLegName(own searchOwnWindowKind) string {
 // TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner's fixture read a comment's
 // windows by `model = $11` - every embedded row of the model, once for each candidate - rather
 // than by its owner key.
-func searchOwnWindowLeg(own searchOwnWindowKind, visible string) string {
+//
+// found, where it is not empty, is true of a candidate the kind's vector arm reaches and can find
+// (searchOwnWindowLegs): both reads of its windows then read none, so it counts no window and takes
+// no meaning row. The arm can find a candidate of a project where one of its copies in its
+// project's partition, of the query embedder's model, has a source row that passes the arm's own
+// tests (meaningVectorSourceRead: the vector of the current text, under that model) and covers only
+// blocks the reader may see: the tests the arm makes of a window, so a candidate found has a window
+// the arm can take, and one not found has none (meaningVectorArmFinds). It reads the candidate's
+// copies by their owner (meaning_vectors_owner_idx) up to the first that passes, in its project's
+// partition alone, since the executor prunes every other partition by the candidate's project, and
+// that copy's source row and covered blocks by their keys; it never reads the candidate's windows
+// through embeddings_window_owner. A comment of no project is found by its own windows in
+// embeddings under the same tests (meaningVectorNoProjectFinds). The arm's tests of the owner itself
+// - its delete, the reader's access and the query's filters - the keyword read made of every
+// candidate already. Each read evaluates found once per candidate it reads: the walk for each
+// candidate it reaches, the meaning CTE for each that fits. On a walked project of 100 document and
+// 100 comment keyword candidates the arm found, that took the scoped statement from 17,789 shared
+// buffers to 23,386, about 14 a candidate for each read, and its time from a median of 257 ms to 252
+// over 25 runs, within their spread (measured on 2026-12-17).
+func searchOwnWindowLeg(own searchOwnWindowKind, credential, found string) string {
 	name, windowKind, ownerKey, join := searchOwnWindowLegName(own), own.windowKind, own.ownerKey, own.join
-	// seen is true of a window of alias the reader may see: every block it covers passes visible.
+	// seen is true of a window of alias the reader may see (own.blocksSeen).
 	seen := func(alias string) string {
-		return `not exists (
-           select from unnest(` + alias + `.covers) covered(block_id)
-            where (` + visible + `) is not true
-         )`
+		return own.blocksSeen(alias, own.blockRow, credential)
+	}
+	unwalked := ""
+	if found != "" {
+		unwalked = `
+                   and not ` + found
 	}
 	count := func(limit string) string {
 		return `cross join lateral (
         select count(*) as windows
           from (select from embeddings c
                  where c.kind = '` + windowKind + `' and split_part(c.id, '#', 1) = ` + ownerKey + `
-                   and ` + seen("c") + `
+                   and ` + seen("c") + unwalked + `
                  limit ` + limit + `) c
       ) n`
 	}
@@ -1964,7 +2126,7 @@ func searchOwnWindowLeg(own searchOwnWindowKind, visible string) string {
         from embeddings e
        where e.kind = '` + windowKind + `' and split_part(e.id, '#', 1) = ` + ownerKey + `
          and e.model = $11
-         and ` + seen("e") + `
+         and ` + seen("e") + unwalked + `
        order by r desc nulls last, window_id
        limit 1
     ) w
@@ -2134,7 +2296,9 @@ const searchMeaningCommentJoinedProjection = `meaning_comment as (
 // chose, noted before it runs, so a line that ends in 503 or 499 names it too: keyword is
 // the keyword statement of the present (searchKinds.statements, searchBM25QueryBody) for a request
 // that asked for keywords alone, or for a search of the present whose kinds are comments,
-// documents or both, answered by keywords while every meaning slot is held (runSearch);
+// documents or both, of no project whose meaning vector graph is warm, answered by keywords while
+// every meaning slot is held (runSearch); such a search of a project whose graph is warm waits for
+// a slot as any other, and names keyword-busy where none came free;
 // keyword-degraded is that statement because no embedder answered; and the three meaning shapes
 // name meaningStatementFor's three statements.
 // A search at a cut names keyword, keyword-degraded and keyword-busy (below) for the keyword
@@ -2147,7 +2311,8 @@ const searchMeaningCommentJoinedProjection = `meaning_comment as (
 //
 // keyword-busy is the keyword statement an interactive search runs because every meaning slot
 // stayed held through its wait for one (runKeywordBusy), whether that answered hits or 503
-// SEARCH_BUSY. Its hits are marked degraded embedder_unavailable, as keyword-degraded's are, so
+// SEARCH_BUSY: any other search, a comments-and-documents one of a project whose graph is warm
+// among them. Its hits are marked degraded embedder_unavailable, as keyword-degraded's are, so
 // this shape is what tells a busy search from an embedder failure. The record holds that fallback
 // by this shape alone and leaves fallback_reason null: search_records checks fallback_reason
 // against a fixed list of values, and this path adds none to it.
@@ -2162,6 +2327,12 @@ const (
 	searchShapeMeaningAsOfScoped = "meaning-as-of-scoped"
 	searchShapeNone              = "none"
 )
+
+// searchShapeVectors follows a meaning shape of the present whose statement's document and comment
+// arms read meaning_vectors (runMeaningSearch, meaningVectorReachIn): meaning-every+vectors, say.
+// A meaning shape without it ranked documents and comments by their keyword arms and the meaning of
+// their own windows alone.
+const searchShapeVectors = "+vectors"
 
 // The values a search's request line names as search_fallback (accesslog.NoteSearchFallback),
 // beside the meaning statement's own search_shape. keyword is a keyword read whose answer decided
@@ -2598,7 +2769,9 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		// waits up to meaningSlotWaitBound and, if none comes free, runs its keyword statement alone
 		// (runKeywordBusy). A search of the present whose set runs no meaning arm takes a slot only
 		// if one is free, and with none answers by its keyword statement, unmarked and with no
-		// embedding call (searchMeaningUnindexedKinds).
+		// embedding call (searchMeaningUnindexedKinds). A set of documents or comments runs a meaning
+		// arm where a project it reads has a warm meaning vector graph (meaningVectorsMayRun), and
+		// then waits in line as any other.
 		slots := s.meaningSearchSlots()
 		held := true
 		switch {
@@ -2606,7 +2779,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 			if err := slots.waitForAnswerer(ctx); err != nil {
 				return displaymodel.SearchResponse{}, err
 			}
-		case !parameters.kinds.hasMeaningArm():
+		case !parameters.kinds.hasMeaningArm() && !s.meaningVectorsMayRun(parameters):
 			// A search of the present: wordsAloneAtACut took every search at a cut with no
 			// meaning arm before the embedder was considered.
 			if !slots.tryInteractive() {
@@ -3077,6 +3250,11 @@ func (p searchParameters) keywordStatement() string {
 // bound searchBounds gives it, which it carries where Postgres ended it (searchEndedAt). It
 // returns a statement cancellation to its caller, which can serve marked keyword results for a
 // statement timeout and otherwise leaves the error unchanged.
+//
+// Where the statement's vector arms reach a project, a search of the present runs them beside its
+// keyword read, on a second connection that imports its transaction's snapshot, and then the page
+// statement over their rows (search_meaning_vectors_parallel.go); where that connection cannot be
+// had in time, or the arms fail, it runs the one statement after the keyword read, as before.
 func (s *server) runMeaningSearch(ctx context.Context, parameters searchParameters, embedding *queryEmbedding) (displaymodel.SearchResponse, error) {
 	if err := requireSearchViewer(parameters.viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -3085,10 +3263,12 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	bound, _ := s.searchBounds(ctx)
 	// The fills' records are read on pooled connections of their own (meaningVectorsFilled,
 	// embeddingProjectKeysFilledAtACut), which a caller already holding the search's would be
-	// refused (poolguard), so they are read first.
+	// refused (poolguard), so they are read first, as is the mark the vector forms' arms take their
+	// own connection on (meaningArmsMark).
 	vectorsFilled := s.meaningVectorsFilled(ctx)
 	labelsFilled := parameters.versions != nil && s.embeddingProjectKeysFilledAtACut(ctx)
-	tx, err := s.beginMeaningRead(ctx, parameters, bound)
+	armsMark, beside := s.meaningArmsMark(ctx, parameters)
+	tx, snapshot, err := s.beginMeaningSearch(ctx, parameters, bound, beside)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -3103,6 +3283,12 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	// the statements written for that (searchKinds.statementsFor, meaningStatementAtACut).
 	parameters.meaningVectorsBeforeFill = !vectorsFilled
 	reached := parameters
+	// forms is how the vector forms' document and comment arms reach the projects the search reads
+	// (meaningVectorReachIn): nothing at a cut, and failed where reading it failed.
+	var forms meaningVectorReach
+	// split is the statement cut in two at the vector forms' arms, where it has them
+	// (searchMeaningSplit).
+	var split searchMeaningSplit
 	if parameters.versions != nil {
 		// Every search at a cut reads the flag: it chooses the statement of a search naming one
 		// project, filtered or not (meaningStatementAtACut says why a filter changes nothing at a
@@ -3116,7 +3302,9 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		// this search's own kinds, so a request naming a kind runs the scope it would have run
 		// anyway with that kind's rows left out, rather than one choice overriding the other.
 		filtered := parameters.filtered()
-		statements := parameters.statements()
+		set := parameters.statements()
+		forms = s.meaningVectorReachIn(ctx, tx, parameters)
+		statements := forms.forms(set)
 		several := parameters.projectScope() == searchSeveralProjects
 		filled := false
 		if !filtered && parameters.namesProjects() {
@@ -3136,13 +3324,27 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 				statement = statements.meaningSeveralJoinedUntil
 			}
 		}
+		split = set.splits[statement]
 	}
+	shape += forms.shapeSuffix()
 	// The shape is noted before the statement's reads run, so a search those reads end, or whose
 	// client leaves during them, still names it (accesslog.NoteSearch); one whose embedding then
 	// fails notes keyword-degraded in its place.
 	parameters.noteShape(ctx, shape)
 	var read searchBM25Read
+	var arms *meaningArms
 	if parameters.versions == nil {
+		if snapshot != "" && split.arms != "" {
+			// The arms bind the query's vector, which the embedding answers beside the read: their
+			// goroutine takes its connection and opens its transaction, then waits for the vector
+			// (startMeaningArms). Only a vector form has a split, and a search runs one only where
+			// its reach runs.
+			identity := s.deps.Embedder.Identity()
+			arms = s.startMeaningArms(armsMark, snapshot, split.arms, embedding, func(vector []float32) []any {
+				return split.armsArguments(searchMeaningQueryArguments(ctx, parameters, vector, identity), forms)
+			}, meaningVectorReadProjects(parameters), time.Now().Add(bound))
+			defer arms.stop()
+		}
 		step := searchTraceOf(ctx).startBM25()
 		read, err = readBM25(ctx, tx, parameters, bound)
 		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)), read.path)
@@ -3165,6 +3367,9 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		statement, shape, degraded = parameters.keywordStatement(), searchShapeKeywordDegraded, contracts.SearchDegradedEmbedderUnavailable
 		arguments = searchQueryArguments(ctx, parameters)
 		parameters.noteShape(ctx, shape)
+		// The keyword statement reads no vector arm: its arguments take no reach, its answer is
+		// never partial, and the arms' answer has no reader (the deferred stop still ends them).
+		forms, arms = meaningVectorReach{}, nil
 	} else {
 		searchTraceOf(ctx).noteVectorSet(s.deps.Embedder.Identity())
 		arguments = searchMeaningQueryArguments(ctx, parameters, vector, s.deps.Embedder.Identity())
@@ -3176,17 +3381,20 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		// held only by TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead for the HTTP targets it lists.
 		arguments = searchBM25StatementArguments(arguments, read)
 	}
-	// The vector arms bind how they reach the search's projects (meaningVectorReachOf), read in
-	// this transaction, where the statement ranks one of them, for the projects its statement's
-	// scope reads (meaningVectorReachAtACut); until meaning_vectors_fill reads done they read every
-	// such project exactly (meaningVectorReachBeforeFill).
+	// The vector arms bind how they reach the search's projects after everything else. The issue,
+	// ask and message arms every statement holds read theirs here (meaningVectorReachOf), in this
+	// transaction, where the statement ranks one of them, for the projects its statement's scope
+	// reads (meaningVectorReachAtACut); until meaning_vectors_fill reads done they read every such
+	// project exactly (meaningVectorReachBeforeFill). The vector forms' arms read theirs before the
+	// keyword read (forms), and a vector form binds the two together (meaningVectorReach.with).
 	var reach meaningVectorReach
-	binds := walks && (parameters.kinds.candidateKinds() | searchMeaningUnindexedKinds).hasVectorArm()
+	binds := walks && ((parameters.kinds.candidateKinds() | searchMeaningUnindexedKinds).hasVectorArm() || forms.runs())
 	if binds {
+		statementArms := reached.withStatementArms()
 		if !parameters.meaningVectorsBeforeFill {
-			reach, err = meaningVectorReachOf(ctx, tx, reached, s.meaningVectorExactBound(), func(string) bool { return true })
+			reach, err = meaningVectorReachOf(ctx, tx, statementArms, s.meaningVectorExactBound(), func(string) bool { return true })
 		} else {
-			reach, err = meaningVectorReachBeforeFill(ctx, tx, reached)
+			reach, err = meaningVectorReachBeforeFill(ctx, tx, statementArms)
 		}
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
@@ -3195,6 +3403,8 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
 	}
+	statementReach := reach
+	reach = reach.with(forms)
 	if err := s.applyMeaningStatementSettings(ctx, tx); err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -3207,11 +3417,13 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
 	}
-	run := func(reach meaningVectorReach) (displaymodel.SearchResponse, error) {
-		bindings := arguments
+	bind := func(reach meaningVectorReach) []any {
 		if binds {
-			bindings = append(slices.Clip(arguments), meaningVectorBindings(reach)...)
+			return append(slices.Clip(arguments), meaningVectorBindings(reach)...)
 		}
+		return arguments
+	}
+	run := func(statement string, bindings []any) (displaymodel.SearchResponse, error) {
 		rows, err := tx.Query(ctx, statement, bindings...)
 		if err != nil {
 			return displaymodel.SearchResponse{}, err
@@ -3219,9 +3431,18 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		defer rows.Close()
 		return scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
 	}
-	response, err := run(reach)
+	page, bindings := statement, bind(reach)
+	if arms != nil {
+		if page, bindings, err = arms.page(ctx, split, statement, bindings, bound, parameters.logKey); err != nil {
+			return displaymodel.SearchResponse{}, err
+		}
+	}
+	response, err := run(page, bindings)
 	if err == nil && binds && meaningVectorGraphsMoved(ctx, tx, reach) {
-		response, err = run(meaningVectorReachExactly(reach))
+		// The one statement runs again, not the page over arms that walked under the old graphs:
+		// the arms every statement holds read their walked projects exactly, and the vector forms'
+		// arms read their reach as before, under the gate the statement reads again.
+		response, err = run(statement, bind(meaningVectorReachExactly(statementReach).with(forms)))
 	}
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
@@ -3229,6 +3450,12 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	response.Query.Broadened = read.broadened
 	if s.searchScanned != nil {
 		s.searchScanned(response)
+	}
+	// A project a vector form's arm skipped, a reach of theirs that could not be read, or a walk of
+	// theirs a rebuild's swap kept from starting (meaningVectorGraphsHeld) leaves the answer short of
+	// those arms' meaning: it is marked so.
+	if forms.partial(ctx, tx) {
+		degraded = contracts.SearchDegradedMeaningPartial
 	}
 	response.Degraded = degraded
 	response.TookMS = time.Since(started).Milliseconds()
@@ -3264,10 +3491,11 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 // no filtered case to choose for: its q binds all three filters empty (relatedQOpener), so no
 // caller of it can narrow by them (relatedMeaningStatementFor).
 //
-// The three it chooses between are the kind set's own (searchStatements), so a request naming a
-// kind runs the scope it would have run anyway with that kind's rows left out: the choice of
-// scope and the kind parameter compose rather than one overriding the other.
-func meaningStatementFor(statements *searchStatements, project string, filled, filtered bool) (statement, shape string) {
+// The three it chooses between are the kind set's own (searchStatements, as its meaning forms or
+// their vector forms give them), so a request naming a kind runs the scope it would have run
+// anyway with that kind's rows left out: the choice of scope and the kind parameter compose
+// rather than one overriding the other.
+func meaningStatementFor(statements *searchMeaningForms, project string, filled, filtered bool) (statement, shape string) {
 	switch {
 	case filtered:
 		return statements.meaningJoined, searchShapeMeaningJoined
@@ -3285,7 +3513,7 @@ func meaningStatementFor(statements *searchStatements, project string, filled, f
 // candidate row's own column once the fill has labelled the corpus and the request narrows by
 // none of q's filters, and the joined shape otherwise, each the kind set's own (searchStatements).
 // Its shapes are the one-project shapes' names (noteShape).
-func meaningStatementForSeveral(statements *searchStatements, filled, filtered bool) (statement, shape string) {
+func meaningStatementForSeveral(statements *searchMeaningForms, filled, filtered bool) (statement, shape string) {
 	if filled && !filtered {
 		return statements.meaningSeveral, searchShapeMeaningScoped
 	}

@@ -48,9 +48,14 @@ func TestMeaningVectorOwnerWritesQueueOnlyProjectChanges(t *testing.T) {
 	if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs where kind='issue' and owner_id='LABL-6'`).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("project-move control queued %d, error=%v; want one", count, err)
 	}
-	// A soft deletion removes the effective owner and must also be repaired.
+	// A soft deletion hides its owner, whose own trigger deletes the copies at its commit (migration
+	// 20261222230004), so it queues no repair; the undelete that brings the owner back queues one.
 	exec(`update comments set deleted_at=clock_timestamp() where id=$1::uuid`, comment)
+	if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs where kind='comment_block' and owner_id=$1`, "comment/"+comment).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("the soft delete queued %d, error=%v; want none", count, err)
+	}
+	exec(`update comments set deleted_at=null where id=$1::uuid`, comment)
 	if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs where kind='comment_block' and owner_id=$1`, "comment/"+comment).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("soft-delete control queued %d, error=%v; want one", count, err)
+		t.Fatalf("undelete control queued %d, error=%v; want one", count, err)
 	}
 }

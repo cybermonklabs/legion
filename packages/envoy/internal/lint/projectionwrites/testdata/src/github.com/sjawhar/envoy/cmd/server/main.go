@@ -122,3 +122,22 @@ func staleSite() { // want `^projectionwrites: projectionwrites\.RuntimeTableSit
 func staleWriter() { // want `^projectionwrites: projectionwrites\.CommentsRowWriters names cmd/server/main\.go#main\.staleWriter, and the rule finds no statement there`
 	_ = "update comments set seen = true where id = $1"
 }
+
+// qualified writes projected tables a schema or ONLY qualifies, each held as the bare table is,
+// and tables built at run time after a schema the statement spells or builds, each a site whose
+// table carries that schema. A read, another verb and prose after a write's head find nothing.
+func qualified(schema, table, reason string) {
+	_ = "insert into public.document_blocks (node_id) values ($1)"        // want `^projectionwrites: insert into document_blocks inside main\.qualified, which no store write reaches`
+	_ = `delete from only "public".block_refs where id = $1`              // want `^projectionwrites: delete from block_refs inside main\.qualified, which no store write reaches`
+	_ = "update public." + table + " set block_id = $1 where id = $2"     // want `^projectionwrites: update public\.table inside main\.qualified: the statement's table is built at run time, so the rule cannot read which table it writes: projectionwrites\.RuntimeTableSites names each such site, here "cmd/server/main\.go#main\.qualified: update public\.table"`
+	_ = `delete from "upkeep_proof".` + table + ` where id = $1`          // want `^projectionwrites: delete from "upkeep_proof"\.table inside main\.qualified: the statement's table is built at run time`
+	_ = "insert into public." + table + " (id) values ($1)"               // want `^projectionwrites: insert into public\.table inside main\.qualified: the statement's table is built at run time`
+	_ = "update " + schema + "." + table + " set block_id = $1"           // want `^projectionwrites: update schema\.table inside main\.qualified: the statement's table is built at run time`
+	_ = fmt.Sprintf("update public.%s set block_id = $1", table)          // want `^projectionwrites: update public\.table inside main\.qualified: the statement's table is built at run time`
+	_ = fmt.Sprintf("delete from %s.%s where id = $1", schema, table)     // want `^projectionwrites: delete from schema\.table inside main\.qualified: the statement's table is built at run time`
+	_ = "select node_id from public.document_blocks where id = $1"        // allowed: a read
+	_ = "select id from public." + table + " where id = $1"               // allowed: a read of a table built at run time
+	_ = "analyze public." + table                                         // allowed: another verb
+	_ = fmt.Sprintf("alter table public.%s set (fillfactor = 90)", table) // allowed: another verb
+	_ = "update public." + table + ": " + reason                          // allowed: a write's head that goes on as prose is no statement
+}

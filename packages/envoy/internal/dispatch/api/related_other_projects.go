@@ -34,13 +34,15 @@ import (
 // So only copies a reader of the walked project may read take places in a walk, and the statement
 // reads no partition of a project its caller may not read.
 //
-// Parameters: $1 to $7 the reach in meaningVectorParams' order from $1, every registered arm's
-// walked and exact projects and the no-project flag, of which the leg reads the ask arm's
-// (meaningVectorBindings); $8 the project that asks, $9 the question's embedding (a vector
-// literal), $10 searchMeaningFloor, $11 the embedder's identity (embed.Embedder.Identity), $12 the
-// acting credential (refs.VisibilityArg), $13 the caller's viewer (access.VisibilityArgument) and
-// $14 contracts.SearchKindDepth. The vector at $9 and the identity at $11 are where the shared walk
-// reads them.
+// Parameters: $1 to $7 the reach in meaningVectorParams' order from $1, the walked and exact
+// projects of the arms every meaning statement holds (searchMeaningVectorArms) and the no-project
+// flag, of which the leg reads the ask arm's; $8 the project that asks, $9 the question's
+// embedding (a vector literal), $10 searchMeaningFloor, $11 the embedder's identity
+// (embed.Embedder.Identity), $12 the acting credential (refs.VisibilityArg), $13 the caller's
+// viewer (access.VisibilityArgument) and $14 contracts.SearchKindDepth. The vector at $9 and the
+// identity at $11 are where the shared walk reads them, so the reach before them binds those three
+// arms alone: every arm's reach (meaningVectorArmKinds), the vector forms' arms with them, would
+// take $1 to $11.
 //
 // The candidates are searchWindowCandidates windows, as the same-project ask arm takes: one ask
 // holds more than one window. The rows at or above searchMeaningFloor are then folded to the best
@@ -87,14 +89,13 @@ var relatedOtherProjectsArm = &meaningVectorArmKind{
 }
 
 // relatedOtherProjectsStatement writes relatedOtherProjectsSQL, or with beforeFill
-// relatedOtherProjectsBeforeFillSQL, at the ask arm's places in the reach (meaningVectorParams). Its
-// read of the registered arms (searchMeaningVectorArms) has Go register them before it writes
-// either statement, and an ask arm left unregistered stops the process there.
+// relatedOtherProjectsBeforeFillSQL, at the ask arm's places in the reach of the arms every meaning
+// statement holds (meaningVectorParams.arms). An ask arm missing from them stops the process here.
 func relatedOtherProjectsStatement(beforeFill bool) string {
-	p := meaningVectorParams{first: 1, beforeFill: beforeFill}
+	p := meaningVectorParams{first: 1, arms: searchMeaningVectorArms, beforeFill: beforeFill}
 	ask := meaningVectorAskArm
-	if !slices.Contains(searchMeaningVectorArms, ask) {
-		panic("the cross-project leg binds the ask arm's reach, and the ask arm is not registered")
+	if !slices.Contains(p.arms, ask) {
+		panic("the cross-project leg binds the ask arm's reach, and the ask arm is not among searchMeaningVectorArms")
 	}
 	return `with q as materialized (select $8::text as asking_project),
 ` + meaningVectorGraphs(p) + searchMeaningVectorArmAt(relatedOtherProjectsArm, searchSince, 12, p.walked(ask), p.exact(ask), p.noProject(), p) + `best as (
@@ -117,7 +118,7 @@ select b.issue_key, b.issue_title, b.issue_status, b.owner_artifact_id::text, b.
 // as the check's other reads. The check has no credential proving its writer is the author of a
 // reserved question.
 func relatedOtherProjectsArguments(reach meaningVectorReach, vector []float32, project, identity string, viewer model.Viewer) []any {
-	return append(meaningVectorBindings(reach), project, embed.Literal(vector), searchMeaningFloor, identity,
+	return append(reach.argumentsOf(searchMeaningVectorArms), project, embed.Literal(vector), searchMeaningFloor, identity,
 		refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer), contracts.SearchKindDepth)
 }
 

@@ -1,5 +1,6 @@
-// Package hnswfreeze freezes HNSW heaps before PostgreSQL's wraparound vacuum is due.
-// Index cleanup belongs to ordinary autovacuum, not to this heap-only freeze pass.
+// Package hnswfreeze freezes every relation of this database that the server's login may vacuum
+// before PostgreSQL's wraparound vacuum is due. Index cleanup belongs to ordinary autovacuum and to
+// indexupkeep, not to this heap-only freeze pass.
 package hnswfreeze
 
 import (
@@ -20,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/vacuumreport"
 )
 
 const (
@@ -33,9 +35,12 @@ const (
 	// held by the VACUUM backend itself, outside a transaction, for the entire pass.
 	// If the process dies, its idle duty backend can exit before its busy VACUUM
 	// backend. This second guard still excludes the successor until that work ends.
-	WorkNamespace     int32 = 0x46525A45
-	ApplicationName         = "dispatch-hnsw-freeze"
-	connectionTimeout       = 5 * time.Second
+	WorkNamespace int32 = 0x46525A45
+	// OldestRelationMessage is the line each pass that read the catalog logs after its last
+	// VACUUM: the relation of FreezePopulation whose Age is the greatest, its age and when it was
+	// read. A reader takes it as a reading of the next wraparound vacuum's relation.
+	OldestRelationMessage = "dispatch: freeze oldest relation"
+	connectionTimeout     = 5 * time.Second
 )
 
 // Worker owns one process's inventory barrier. Run and Pass must not be called concurrently
@@ -72,38 +77,27 @@ type table struct {
 	OID    uint32 `json:"-"`
 	Schema string `json:"-"`
 	Name   string `json:"-"`
+	HNSW   bool   `json:"-"`
 }
 
-// Population is the condition, over pg_class c, that picks the heaps the freeze reads: a table or
-// materialized view with at least one HNSW index, in any schema. A partitioned table's HNSW index
-// is the parent of its partitions' indexes; the parent holds no rows and its relfrozenxid is 0,
-// which age() reads as 2147483647, so a VACUUM of it every pass would freeze every partition and
-// report no heap of its own. Each partition is a table of its own here. A temporary table belongs
-// to one session, and VACUUM skips another session's. The proof drivers read the same population
-// (freezetest).
-const Population = `c.relkind in ('r', 'm') and c.relpersistence <> 't' and exists (
-		select 1 from pg_catalog.pg_index i
-		join pg_catalog.pg_class idx on idx.oid = i.indexrelid
-		join pg_catalog.pg_am am on am.oid = idx.relam
-		where i.indrelid = c.oid and am.amname = 'hnsw'
-	)`
-
-// catalog is deliberately executed every pass. EXISTS deduplicates heaps with several indexes,
-// without assuming that any particular embeddings table exists.
+// catalog is deliberately executed every pass: each relation of FreezePopulation with its Age, and
+// whether it holds an HNSW index, since the first pass's inventory names those alone.
 const catalog = `select c.oid, n.nspname, c.relname,
-	pg_catalog.format('%I.%I', n.nspname, c.relname), pg_catalog.age(c.relfrozenxid)::bigint
+	pg_catalog.format('%I.%I', n.nspname, c.relname), ` + Age + `, ` + HNSWIndexed + `
 	from pg_catalog.pg_class c
 	join pg_catalog.pg_namespace n on n.oid = c.relnamespace
-	where ` + Population + ` order by n.nspname, c.relname`
+	left join pg_catalog.pg_class t on t.oid = c.reltoastrelid
+	where ` + FreezePopulation + ` order by n.nspname, c.relname`
 
-// Pass reads the complete inventory before vacuuming and logs it once, after all first-pass
-// attempts. Catalog ages are retained even when the vacuum changes the catalog meanwhile.
+// Pass reads the complete inventory before vacuuming, logs the oldest relation after its last
+// VACUUM, and logs the HNSW inventory once, after all first-pass attempts. Catalog ages are
+// retained even when the vacuum changes the catalog meanwhile.
 func (w *Worker) Pass(ctx context.Context) {
 	var report string
 	var target string
 	// Pool.Config already returns a deep copy, including this connection configuration.
 	config := w.Pool.Config().ConnConfig
-	config.RuntimeParams["application_name"] = ApplicationName
+	config.RuntimeParams["application_name"] = store.MaintenanceFreezeApplication
 	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
 		// PostgreSQL reports the heap and TOAST separately. Keep only this exact heap's
 		// summary, not the last notice, nor a relation that merely shares a suffix.
@@ -163,7 +157,7 @@ func (w *Worker) Pass(ctx context.Context) {
 	tables := make([]table, 0)
 	for rows.Next() {
 		var t table
-		if err = rows.Scan(&t.OID, &t.Schema, &t.Name, &t.Table, &t.Age); err != nil {
+		if err = rows.Scan(&t.OID, &t.Schema, &t.Name, &t.Table, &t.Age, &t.HNSW); err != nil {
 			break
 		}
 		tables = append(tables, t)
@@ -211,14 +205,35 @@ func (w *Worker) Pass(ctx context.Context) {
 		}
 		w.log().Info("dispatch: HNSW freeze", fields...)
 	}
+	oldest, oldestErr := w.readOldest(ctx)
+	if oldestErr != nil {
+		w.log().Error(OldestRelationMessage, "error", oldestErr)
+	} else {
+		w.log().Info(OldestRelationMessage, "relation", oldest.Name, "age", oldest.Age, "read_at", oldest.ReadAt)
+	}
 	if !w.inventoried {
-		encoded, err := json.Marshal(tables)
+		inventory := make([]table, 0)
+		for _, t := range tables {
+			if t.HNSW {
+				inventory = append(inventory, t)
+			}
+		}
+		encoded, err := json.Marshal(inventory)
 		if err != nil {
 			panic(err)
 		} // table contains only strings and integers.
 		w.log().Info("dispatch: HNSW freeze inventory", "threshold", threshold, "tables", string(encoded))
 		w.inventoried = true
 	}
+}
+
+// readOldest reads Oldest through the shared pool, after the pass's last VACUUM has returned, on
+// every path after the catalog read: also when the server's shutdown cut the pass short, which
+// ends ctx and closes the pass's own connection, so the read keeps only ctx's values.
+func (w *Worker) readOldest(ctx context.Context) (Relation, error) {
+	read, cancel := context.WithTimeout(context.WithoutCancel(ctx), connectionTimeout)
+	defer cancel()
+	return Oldest(read, w.Pool)
 }
 
 type frozen struct {
@@ -274,29 +289,45 @@ func vacuum(ctx context.Context, conn *pgx.Conn, t table) (result frozen, err er
 	if err != nil {
 		return
 	}
-	err = conn.QueryRow(ctx, `select relfrozenxid::text, age(relfrozenxid)::bigint from pg_catalog.pg_class where oid = $1`, t.OID).Scan(&result.xid, &result.age)
-	return
+	return readFrozen(ctx, conn, t.OID)
+}
+
+// frozenRead reads a relation after its VACUUM: its own relfrozenxid, which R3's line names beside
+// the report's removable cutoff, and its Age, the measure the pass selected it by and logged as
+// age_before, so the line's two ages compare like with like.
+const frozenRead = `select c.relfrozenxid::text, ` + Age + `
+	from pg_catalog.pg_class c
+	left join pg_catalog.pg_class t on t.oid = c.reltoastrelid
+	where c.oid = $1`
+
+// readFrozen reads frozenRead of the relation oid.
+func readFrozen(ctx context.Context, q Querier, oid uint32) (result frozen, err error) {
+	err = q.QueryRow(ctx, frozenRead, oid).Scan(&result.xid, &result.age)
+	return result, err
 }
 
 var (
-	cutoffPattern   = regexp.MustCompile(`(?m)^removable cutoff: ([0-9]+), which was ([0-9]+) XIDs old`)
 	reportedPattern = regexp.MustCompile(`(?m)^new relfrozenxid: ([0-9]+),`)
 	scansPattern    = regexp.MustCompile(`^finished vacuuming .*: index scans: ([0-9]+)`)
 )
 
 type heapReport struct {
-	cutoff, reported string
+	cutoff           uint32
+	reported         string
 	cutoffAge, scans int64
 }
 
 func parseReport(raw string) (heapReport, error) {
 	var report heapReport
-	cutoff, scans := cutoffPattern.FindStringSubmatch(raw), scansPattern.FindStringSubmatch(raw)
-	if cutoff == nil || scans == nil {
-		return report, fmt.Errorf("the heap VACUUM VERBOSE summary has no removable cutoff or index scans")
+	scans := scansPattern.FindStringSubmatch(raw)
+	if scans == nil {
+		return report, fmt.Errorf("the heap VACUUM VERBOSE summary has no index scans")
 	}
-	report.cutoff = cutoff[1]
-	report.cutoffAge, _ = strconv.ParseInt(cutoff[2], 10, 64)
+	cutoff, age, err := vacuumreport.RemovableCutoff(raw)
+	if err != nil {
+		return report, err
+	}
+	report.cutoff, report.cutoffAge = cutoff, age
 	report.scans, _ = strconv.ParseInt(scans[1], 10, 64)
 	// A successful second freeze under the same old snapshot need not advance
 	// relfrozenxid and PostgreSQL then omits this line. The catalog is authoritative.

@@ -9,6 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	"github.com/sjawhar/envoy/internal/dispatch/dbgauge"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
@@ -224,6 +226,20 @@ type bootConfig struct {
 	// for process proofs under DISPATCH_TEST_HOOKS. Zero keeps the production policy.
 	HNSWFreezeThreshold int64
 	HNSWFreezeInterval  time.Duration
+	// IndexUpkeep is the index upkeep's configuration (indexupkeep.Config): the
+	// DISPATCH_INDEX_UPKEEP_* settings and DISPATCH_DATABASE_GAUGE_FAILING_AGE, the freeze's threshold
+	// override, which its freezing guard reads too, and the DISPATCH_TEST_INDEX_UPKEEP_* test hooks.
+	IndexUpkeep indexupkeep.Config
+	// DatabaseGauge is the gauge the index upkeep's rebuild guards read: the Cloud SQL gauge
+	// DISPATCH_DATABASE_GAUGE names, the fixed gauge DISPATCH_TEST_DATABASE_GAUGE_FILE names under
+	// the test hooks, or nil for none, with which the server starts no rebuild and says so once.
+	// DatabaseGaugeConfig names it as the upkeep's record keeps it: "cloudsql:<connection name>",
+	// "fixed:<path>" or "".
+	DatabaseGauge       dbgauge.Gauge
+	DatabaseGaugeConfig string
+	// DatabaseGaugeFile is DISPATCH_TEST_DATABASE_GAUGE_FILE as the test hooks read it, which
+	// collectBootFeatures makes DatabaseGauge.
+	DatabaseGaugeFile string
 	// ProcessHeartbeat is how often this process stamps its row in the registry of live server
 	// processes, zero for processes.HeartbeatInterval; only
 	// DISPATCH_TEST_PROCESS_HEARTBEAT, under the test hooks, sets it, and processes.LiveWindow
@@ -314,6 +330,11 @@ type bootConfig struct {
 	// would have built: meaning search answers keyword-only and the embedding queue does nothing.
 	// Only DISPATCH_TEST_EMBEDDER_OFF=1, under the test hooks, sets it.
 	EmbedderOff bool
+	// EmbedderFile is the path of a JSON file of texts and their vectors, which the server's
+	// embedder answers from (embed.NewFile) in place of the one DISPATCH_EMBEDDER would build, so
+	// an end-to-end test searches by meaning with no model service. Only
+	// DISPATCH_TEST_EMBEDDER_FILE, under the test hooks and never beside EmbedderOff, sets it.
+	EmbedderFile string
 	// CreateStaged makes this process create each element its manifest stages for the next
 	// version (pmdoc.CreateStagedForTest); only DISPATCH_TEST_CREATE_STAGED=1, under the test
 	// hooks, sets it.
@@ -478,6 +499,10 @@ type bootConfig struct {
 	// present lets its meaning statement run before it starts its keyword statement beside it
 	// (api.Deps.SearchHedgeAfter). Zero, unset, is no hedge.
 	SearchHedgeAfter time.Duration
+	// MeaningVectorArms is DISPATCH_MEANING_VECTOR_ARMS=on (meaningVectorArms): a search of the
+	// present runs the document and comment meaning arms over meaning_vectors, and the process
+	// prewarms the partitions they walk. Unset or off, it runs neither, as main did before the arms.
+	MeaningVectorArms bool
 	// MeaningVectorsFillPacing holds DISPATCH_MEANING_FILL_DUTY and
 	// DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND for the background meaning vector fill.
 	MeaningVectorsFillPacing api.MeaningVectorsPacing

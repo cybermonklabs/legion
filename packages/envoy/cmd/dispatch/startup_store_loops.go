@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
+	"github.com/sjawhar/envoy/internal/dispatch/indexupkeep"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
@@ -24,6 +25,10 @@ const textTreeFillStartLine = "dispatch: starting the display tree fill"
 // meaningVectorIndexBuildStartLine is the line a process logs as it starts the meaning vector
 // partitions' and indexes' task (startMeaningVectorIndexBuild).
 const meaningVectorIndexBuildStartLine = "dispatch: starting the meaning vector index build"
+
+// indexUpkeepStartLine is the line a process logs as it starts the index upkeep's loop
+// (startIndexUpkeep).
+const indexUpkeepStartLine = "dispatch: starting the index upkeep"
 
 func (startup *startupState) startStoreLoops() {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
@@ -92,6 +97,17 @@ func (startup *startupState) startStoreLoops() {
 	// once its readiness gate has opened (startMeaningVectorIndexBuild).
 	if !boot.MigrateStep {
 		startup.startMeaningVectorIndexBuild()
+	}
+	// A search walks a large project's meaning vector graph only once a pass has read its partition
+	// into shared buffers: the first pass at start, bounded and logged, then every minute for graphs
+	// built or rebuilt since and after a server restart (api.MeaningVectorResidency). Until then
+	// the search skips that project's document and comment meaning arms and marks its answer
+	// meaning_partial; a project of at most store.MeaningVectorExactWindows copies of a kind is read
+	// exactly and needs no pass. A process with no embedder runs no meaning search, and one with
+	// DISPATCH_MEANING_VECTOR_ARMS off runs no vector arm (its residency is nil), so neither reads
+	// any of them. The copies, the hides' deletes and the sweep run either way.
+	if startup.embedder != nil && startup.built.MeaningVectors != nil {
+		go api.RunMeaningVectorPrewarm(ctx, database, startup.built.MeaningVectors)
 	}
 	// search_items (migrations 20261201082431 and 20261201082432) holds one row for every item
 	// the five keyword arms search, and a search of the present reads it through its bm25 and
@@ -231,6 +247,12 @@ func (startup *startupState) startStoreLoops() {
 	// Timer that stays.
 	go (&hnswfreeze.Worker{Pool: database.Pool, Threshold: boot.HNSWFreezeThreshold,
 		Every: boot.HNSWFreezeInterval}).Run(ctx, leases.hnswFreeze)
+	// The index upkeep's leased pass, every minute from a tick at start; its maintenance statements
+	// run on the one counted direct connection its Upkeep owns. A step-on process starts it in serve
+	// once its readiness gate has opened (startIndexUpkeep).
+	if !boot.MigrateStep {
+		startup.startIndexUpkeep()
+	}
 	// Each document's edit notice goes once its quiet window after a person's last
 	// settled version ends, as one artifact.human_edited event; the window is a row, so a notice
 	// still pending when this process stops is sent by the next sweep of either process. The sweep
@@ -287,6 +309,28 @@ func (startup *startupState) startMeaningVectorIndexBuild() {
 	slog.Info(meaningVectorIndexBuildStartLine)
 	// Timer that stays.
 	go api.RunMeaningVectorIndexBuild(startup.ctx, startup.database)
+}
+
+// startIndexUpkeep builds the process's one Upkeep (indexupkeep.New) from boot's index upkeep
+// settings and gauge, which owns the one maintenance connection store.IndexUpkeepConnections
+// counts, and runs its leased loop under its own reservation of the lease pool: a step-off boot
+// with the store loops, a step-on process in serve once its readiness gate has opened. Its
+// rebuilds, its changes of a table's vacuum_index_cleanup and its drops of leftovers are DDL and
+// the upkeep's own work, which a step-on process starts only once it is ready. With no gauge it
+// starts no rebuild, and its first pass says so. resolveBootConfig has already refused every
+// setting New refuses, so a refusal here is a wiring mistake, and the boot ends on it as on a
+// refused setting.
+func (startup *startupState) startIndexUpkeep() {
+	slog.Info(indexUpkeepStartLine)
+	boot := startup.boot
+	upkeep, err := indexupkeep.New(indexupkeep.Options{Store: startup.database, Gauge: boot.DatabaseGauge,
+		GaugeConfig: boot.DatabaseGaugeConfig, Config: boot.IndexUpkeep})
+	if err != nil {
+		slog.Error("dispatch: build the index upkeep", "error", err)
+		startup.exitBoot()
+	}
+	// Timer that stays.
+	go upkeep.Run(startup.ctx, startup.leases.indexUpkeep)
 }
 
 // decisionsStepInterval is the pause startStoreLoops gives the decisions step between ticks:

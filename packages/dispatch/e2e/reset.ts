@@ -476,6 +476,8 @@ const keptQuestionRevisions =
   "a key's kept question-map revision (migration 20261203165018_question_map_revisions): the sum of the key's rows, which rises with each write of what the key names and keeps rising from where it stood when the key is deleted and taken again, as the next scenario takes an issue key or a project key again, since no row is deleted but by a fold. A reader holding a question-map tag, as a page an earlier scenario left open can, is answered unchanged while the revisions the tag holds stand (internal/dispatch/api/question_map_etag.go): emptied, a key taken again would count up from 0 through the revisions an earlier scenario's tag holds";
 const keptAskCounts =
   "the kept ask counts and the marks and pending rows that say which of them no longer hold (migration 20261221015400_backlink_counts): the reset empties each of the twelve tables the count reads by DELETE, never TRUNCATE (the closure's deletes, and storeDeletes for graph_nodes and graph_tuples), and each DELETE fires that table's statement or row marking trigger (ENABLE ALWAYS), which marks each ask the deleted rows name or leaves a pending row that reaches it, so each count the reset changes is marked, a read answers it live, and the server's worker counts it again; a delete here would take the marks the reset wrote and leave a count of the rows it removed standing as exact, and the guards refuse any delete but the worker's (internal/dispatch/refs/kept_counts.go)";
+const keptIndexUpkeep =
+  "the server's index upkeep record (migration 20261222230000_index_upkeep), keyed by catalog relations, which no scenario writes: emptied, a maintenance statement still running would be taken for none (internal/dispatch/indexupkeep)";
 const kept: Readonly<Record<string, string>> = {
   dashboard_builds: keptBuildAssets,
   dashboard_assets: keptBuildAssets,
@@ -507,6 +509,10 @@ const kept: Readonly<Record<string, string>> = {
   ci_event_projections:
     "the version of each CI-lane kind's handler whose rederive a live process ran (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the next bind would run each one again",
   embedder_active: "a live process's embedder, keyed by no row a scenario writes",
+  index_upkeep: keptIndexUpkeep,
+  index_upkeep_tables: keptIndexUpkeep,
+  index_upkeep_state:
+    "the index upkeep's one state row (migration 20261222230000_index_upkeep), its gauge's health and the operator's pause, which its migration inserts: without it the upkeep reads no pause (internal/dispatch/indexupkeep)",
   embeddings_rate_limit:
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
   embeddings_project_key_backfill: keptFillRecord,
@@ -518,7 +524,7 @@ const kept: Readonly<Record<string, string>> = {
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
   meaning_vectors_residency:
-    "which meaning-vector partitions a prewarm pass read into shared buffers, and the epoch of the server start it read them in (migration 20261221080933): a reset leaves shared buffers as they are, and an emptied record would make every search skip the meaning-vector arms of each large project, marked meaning_partial, until the next pass reads every partition again (internal/dispatch/store/meaning_vectors_residency.go)",
+    "which meaning-vector partitions a prewarm pass read into shared buffers, and the epoch of the server start it read them in (migration 20261221080933): a reset leaves shared buffers as they are, and an emptied record would make every search skip the meaning-vector arms of each large project, marked meaning_partial, until the next pass reads every partition again (internal/dispatch/api/meaning_vectors_residency.go)",
   meaning_vectors_residency_epochs:
     "the epoch of the server start meaning_vectors_residency's rows were read in (migration 20261221080933), kept with them for the same reason",
   document_search_backfill:

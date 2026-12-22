@@ -936,6 +936,16 @@ func presentMeaningArguments(t testing.TB, ctx context.Context, database *store.
 		searchMeaningQueryArguments(ctx, parameters, vector, identity)))
 }
 
+// presentVectorFormArguments is presentMeaningArguments for a vector form of a meaning statement
+// (searchStatements.vectors) whose vector forms' arms reach as forms does: the form binds the reach
+// of the arms every statement holds and forms as one (meaningVectorReach.with), as runMeaningSearch
+// binds them.
+func presentVectorFormArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, vector []float32, identity string, forms meaningVectorReach) []any {
+	t.Helper()
+	arguments := presentSearchArguments(t, ctx, database, parameters, searchMeaningQueryArguments(ctx, parameters, vector, identity))
+	return append(arguments, meaningVectorBindings(testMeaningVectorReach(t, ctx, database, parameters).with(forms))...)
+}
+
 // withMeaningVectorChoice is arguments with what a search of parameters binds after them for its
 // vector arms' choice of projects (testMeaningVectorReach, meaningVectorBindings), and arguments
 // alone where the set ranks no vector arm, whose statement binds none.
@@ -963,7 +973,8 @@ func withMeaningVectorChoiceWhere(t testing.TB, ctx context.Context, database *s
 // done, every project is read exactly (meaningVectorReachBeforeFill). The reach estimates a
 // partition's copies of a kind from its statistics, which put a kind no value of the sample repeats
 // at none, as a small fixture's often is, so a bound of 0 or more would read such a partition
-// exactly.
+// exactly. It is the reach of the arms every statement holds, as runMeaningSearch reads it for a
+// server without the vector forms' arms (searchParameters.withStatementArms).
 func testMeaningVectorReach(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) meaningVectorReach {
 	t.Helper()
 	return testMeaningVectorReachBound(t, ctx, database, parameters, -1)
@@ -985,9 +996,9 @@ func testMeaningVectorReachBound(t testing.TB, ctx context.Context, database *st
 	}
 	var reach meaningVectorReach
 	if filled {
-		reach, err = meaningVectorReachOf(ctx, tx, parameters, exact, func(string) bool { return true })
+		reach, err = meaningVectorReachOf(ctx, tx, parameters.withStatementArms(), exact, func(string) bool { return true })
 	} else {
-		reach, err = meaningVectorReachBeforeFill(ctx, tx, parameters)
+		reach, err = meaningVectorReachBeforeFill(ctx, tx, parameters.withStatementArms())
 	}
 	if err != nil {
 		t.Fatalf("read the meaning vector reach of %q: %v", parameters.text, err)

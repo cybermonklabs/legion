@@ -1,0 +1,26 @@
+{
+  "build_setting": {
+    "workers": 4,
+    "memory": "44GB"
+  },
+  "rebuild_window": "11m40s",
+  "cycle": "1h29m0s",
+  "copy": {
+    "run": "f-copy-20261222T030000Z",
+    "build_setting": {
+      "workers": 4,
+      "memory": "44GB"
+    },
+    "rows": 6800000,
+    "day": "2026-12-22",
+    "rebuild_window": "5m50s",
+    "graph_repair": "10m0s",
+    "cleanup_rest": "5m0s",
+    "cycle": "20m50s"
+  },
+  "factor": 2.0,
+  "estimate": "56m29.321s",
+  "deadline": "20h0m0s",
+  "estimate_passes_deadline": false,
+  "note": "at f = 2.000 the estimate of the cycle is 56m29s, within the deadline of 20h0m0s"
+}

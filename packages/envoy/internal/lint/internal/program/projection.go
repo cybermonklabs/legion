@@ -22,9 +22,15 @@ import (
 
 // ProjectionWriteHead matches the head of every statement that writes a projected table: an
 // insert or a delete, which makes or unmakes a row, and an update, which changes columns of a row
-// that is already there. Its first group is the verb, its second the table.
-var ProjectionWriteHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(` +
-	literalAlternation(slices.Sorted(maps.Keys(censustest.ProjectedColumns))) + `)\b`)
+// that is already there. The table may be qualified by ONLY and by its schema (tableSchema):
+// `update only public.comments` writes comments. Its first group is the verb, its second the
+// table.
+var ProjectionWriteHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(?:` +
+	tableSchema + `)?(` + literalAlternation(slices.Sorted(maps.Keys(censustest.ProjectedColumns))) + `)\b`)
+
+// tableSchema matches the schema a statement qualifies its table by, with its dot: a name
+// (`public.`) or a quoted name (`"upkeep_proof".`).
+const tableSchema = `(?:\w+|"[^"]+")\.`
 
 // literalAlternation is a regular expression matching any one of words, each read literally.
 func literalAlternation(words []string) string {
@@ -37,8 +43,9 @@ func literalAlternation(words []string) string {
 
 // runtimeTableHead matches text that ends where a write's table begins: a literal of a
 // concatenation, the expression after it naming that table, or the text of a format before the
-// verb whose argument names it.
-var runtimeTableHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?$`)
+// verb whose argument names it. Its second group is the schema the text qualifies that table by,
+// with its dot, where it names one (`update public.` + name, `update public.%s`).
+var runtimeTableHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(` + tableSchema + `)?$`)
 
 // How a statement's text goes on past its table, by its verb's first word: an update's alias and
 // set (UpdateGoesOn, which ends at the set), a delete's alias and where, using or returning or
@@ -106,7 +113,8 @@ func (b *builder) literalAt(literal *ast.BasicLit, text string, offset int) Pos 
 }
 
 // concatenatedTableWrites finds each write in a concatenation whose table is the part after a
-// literal ending at a write's head: `update ` + tables.state + ` set ...`.
+// literal ending at a write's head: `update ` + tables.state + ` set ...`, `update public.` + name,
+// or `update ` + schema + `.` + name, whose table is the part after the dot.
 func (b *builder) concatenatedTableWrites(parts []ast.Expr) []RuntimeWrite {
 	var found []RuntimeWrite
 	for index := range len(parts) - 1 {
@@ -118,8 +126,18 @@ func (b *builder) concatenatedTableWrites(parts []ast.Expr) []RuntimeWrite {
 		if head == nil {
 			continue
 		}
+		table, after := types.ExprString(parts[index+1]), index+2
+		if head[4] >= 0 {
+			table = text[head[4]:head[5]] + table
+		} else if after+1 < len(parts) {
+			_, dot, dotted := stringLiteral(parts[after])
+			_, _, spelled := stringLiteral(parts[after+1])
+			if dotted && dot == "." && !spelled {
+				table, after = table+"."+types.ExprString(parts[after+1]), after+2
+			}
+		}
 		var rest strings.Builder
-		for _, part := range parts[index+2:] {
+		for _, part := range parts[after:] {
 			if _, text, ok := stringLiteral(part); ok {
 				rest.WriteString(text)
 			} else {
@@ -131,7 +149,7 @@ func (b *builder) concatenatedTableWrites(parts []ast.Expr) []RuntimeWrite {
 			continue
 		}
 		found = append(found, RuntimeWrite{
-			At: b.literalAt(literal, text, head[0]), Verb: verb, Table: types.ExprString(parts[index+1]), Rest: rest.String(),
+			At: b.literalAt(literal, text, head[0]), Verb: verb, Table: table, Rest: rest.String(),
 		})
 	}
 	return found
@@ -139,7 +157,9 @@ func (b *builder) concatenatedTableWrites(parts []ast.Expr) []RuntimeWrite {
 
 // formattedTableWrites finds each write in a fmt.Sprintf format whose table one of the format's
 // %s or %v verbs names: `update %s set ...` or `update %[2]s set ...`, the table being the argument
-// that verb takes as fmt reads the format (sqltext.Printf).
+// that verb takes as fmt reads the format (sqltext.Printf), qualified by the schema the format
+// spells (`update public.%s`) or the argument of the %s or %v verb before it and its dot
+// (`update %s.%s`).
 func (b *builder) formattedTableWrites(call *ast.CallExpr) []RuntimeWrite {
 	if len(call.Args) == 0 {
 		return nil
@@ -153,6 +173,13 @@ func (b *builder) formattedTableWrites(call *ast.CallExpr) []RuntimeWrite {
 	if !call.Ellipsis.IsValid() {
 		reading = sqltext.NewPrintf(len(call.Args) - 1)
 	}
+	// previous is the last %s or %v verb read: where it starts and ends, and the name its argument
+	// gives, the schema of a table whose verb follows it after a dot.
+	var previous struct {
+		start, end int
+		name       string
+		read       bool
+	}
 	for at := 0; at < len(format); at++ {
 		if format[at] != '%' {
 			continue
@@ -163,7 +190,26 @@ func (b *builder) formattedTableWrites(call *ast.CallExpr) []RuntimeWrite {
 		if directive != 's' && directive != 'v' {
 			continue
 		}
+		var name string
+		switch {
+		case argument < 0:
+			name = "no argument: fmt refuses the verb's index"
+		case 1+argument < len(call.Args):
+			name = types.ExprString(call.Args[1+argument])
+		default:
+			name = "an argument the call does not pass"
+		}
+		schema := ""
 		head := runtimeTableHead.FindStringSubmatchIndex(format[:start])
+		if head != nil && head[4] >= 0 {
+			schema = format[head[4]:head[5]]
+		}
+		if head == nil && previous.read && previous.end == start-1 && format[previous.end] == '.' {
+			if before := runtimeTableHead.FindStringSubmatchIndex(format[:previous.start]); before != nil && before[4] < 0 {
+				head, schema = before, previous.name+"."
+			}
+		}
+		previous.start, previous.end, previous.name, previous.read = start, end, name, true
 		if head == nil {
 			continue
 		}
@@ -172,16 +218,7 @@ func (b *builder) formattedTableWrites(call *ast.CallExpr) []RuntimeWrite {
 		if !goesOn(verb, rest) {
 			continue
 		}
-		var table string
-		switch {
-		case argument < 0:
-			table = "no argument: fmt refuses the verb's index"
-		case 1+argument < len(call.Args):
-			table = types.ExprString(call.Args[1+argument])
-		default:
-			table = "an argument the call does not pass"
-		}
-		found = append(found, RuntimeWrite{At: b.literalAt(literal, format, head[0]), Verb: verb, Table: table, Rest: rest})
+		found = append(found, RuntimeWrite{At: b.literalAt(literal, format, head[0]), Verb: verb, Table: schema + name, Rest: rest})
 	}
 	return found
 }

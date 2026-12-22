@@ -114,6 +114,11 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_TEXT_TREE_FILL", err)
 	boot.SearchHedgeAfter, err = searchHedgeAfter(env)
 	problems.invalid("DISPATCH_SEARCH_HEDGE_AFTER", err)
+	boot.MeaningVectorArms, err = meaningVectorArms(env)
+	problems.invalid("DISPATCH_MEANING_VECTOR_ARMS", err)
+	if boot.MeaningVectorArms && boot.SearchHedgeAfter > 0 {
+		problems.group("conflict", errHedgeBesideTheArms, "DISPATCH_SEARCH_HEDGE_AFTER", "DISPATCH_MEANING_VECTOR_ARMS")
+	}
 	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
 	return boot
 }
@@ -328,6 +333,31 @@ func fillOff(env settingValues, name string) (bool, error) {
 		return false, fmt.Errorf("%s=%q (expected on or off)", name, value)
 	}
 }
+
+// meaningVectorArms reads DISPATCH_MEANING_VECTOR_ARMS, whether a search of the present runs the
+// document and comment meaning arms over meaning_vectors (api.Deps.MeaningVectors). off, or unset,
+// runs none, and the process prewarms no partition; on runs them. Any other value refuses the boot,
+// naming the variable. It turns the read side alone on or off: the copies, the hides' deletes and
+// wants, the repair and the stale-copy sweep run either way, so a partition is current when the
+// arms are turned on.
+func meaningVectorArms(env settingValues) (bool, error) {
+	switch value := env.get("DISPATCH_MEANING_VECTOR_ARMS"); value {
+	case "", "off":
+		return false, nil
+	case "on":
+		return true, nil
+	default:
+		return false, fmt.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q (expected on or off)", value)
+	}
+}
+
+// errHedgeBesideTheArms refuses the boot of a process that sets both DISPATCH_SEARCH_HEDGE_AFTER
+// and DISPATCH_MEANING_VECTOR_ARMS=on. With the arms on, a search of the present runs its vector
+// arms on a second connection beside its keyword read (api's search_meaning_vectors_parallel.go),
+// and the hedge starts a keyword read of its own on a third, which repeats the one the meaning
+// transaction already runs: one search would hold three of the pool's connections. Production sets
+// no hedge.
+var errHedgeBesideTheArms = errors.New("DISPATCH_SEARCH_HEDGE_AFTER and DISPATCH_MEANING_VECTOR_ARMS=on are both set: with the arms on, a search already runs its keyword read beside its vector arms on a second connection, and the hedge would repeat that read on a third; unset DISPATCH_SEARCH_HEDGE_AFTER or set DISPATCH_MEANING_VECTOR_ARMS=off")
 
 // searchHedgeAfter reads DISPATCH_SEARCH_HEDGE_AFTER, a Go duration with whitespace at either end
 // ignored: how long a search of the present lets its meaning statement run before it starts its
