@@ -68,8 +68,8 @@
 # tar-build image even with its recipe unchanged, for a pin that main did not build.
 # A row whose image a loader of //bazel/images loads also keeps its oci.pull in MODULE.bazel,
 # its tag in bazel/images/tags.bzl and the test constant its test holds that tag to
-# (testpg.go's Image, nats-server.ts's NATS_IMAGE_DIGEST) together in that push, because
-# rules 11 and 12 of check-ci-images.sh refuse any of them left behind.
+# (testpg.go's Image, nats-server.ts's NATS_IMAGE_DIGEST, rig.sh's judge_image) together in that
+# push, because rules 11 and 12 of check-ci-images.sh refuse any of them left behind.
 #
 # To move a copied image to a new version, push two commits. The first adds the new version's
 # row and leaves every consumer on the row it has. Dispatch image-publish.yaml to copy the new
@@ -103,38 +103,25 @@ registry: ghcr.io/cybermonklabs/legion/ci
 images:
   # Postgres with pgvector, PostgreSQL 18.6 (the image's PG_VERSION is 18.6-1.pgdg12+2), an index
   # for linux/amd64 and linux/arm64: the base of .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-  # (the row below), the Postgres of scripts/e2e/role-profile-kind.sh,
-  # scripts/e2e/automatic-upgrade-kind.sh and scripts/e2e/claude-plugin-layout-kind.sh, and
-  # internal/ompsessions' owned PostgreSQL 18 opening and left-setting fixtures.
+  # (the row below), and the Postgres of scripts/e2e/role-profile-kind.sh,
+  # scripts/e2e/automatic-upgrade-kind.sh and scripts/e2e/claude-plugin-layout-kind.sh.
   - upstream: docker.io/pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
     tag: pgvector-2358fcba
     digest: sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
 
   # That image with pg_textsearch 1.5.1 preloaded, an index for linux/amd64 and linux/arm64, since
   # CI's jobs run on runners of both: the `services:` Postgres of CI's jobs, the server
-  # LEGION_TEST_PG_DSN names for the daemon's tests in CI and on a development box (docs/testing.md,
+  # LEGION_TEST_PG_DSN names for the daemon's tests in CI and on a development box (docs/testing/the-server-legion_test_pg_dsn-names.md,
   # "The server LEGION_TEST_PG_DSN names"), Envoy's testpg.Image, and the development, end-to-end
   # and load-test scripts.
   - built: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-    tag: pgvector-textsearch-62290c15
-    digest: sha256:62290c152baede4ad93807440b93898a358586f5bf1aec0a9e5f1927522c006a
+    tag: pgvector-textsearch-9521c4ab
+    digest: sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
 
-  # PgBouncer 1.25.2, the pool internal/ompsessions' TestEveryPoolPinsItsSearchPath starts with
-  # docker in transaction mode in front of its test Postgres: its PoolImage constant
-  # (packages/daemon/internal/ompsessions/searchpath_test.go) names this copy by digest, and
-  # ci.yaml's test-x86_64 legs pull it first. 1.25.2 refuses search_path as a startup parameter,
-  # and 1.26.0 and later accept it, so the row stays at 1.25.2 while a pool the session database
-  # is reached through does.
-  - upstream: docker.io/edoburu/pgbouncer:v1.25.2-p0
-    tag: pgbouncer-v1.25.2-p0-7d7a27d9
-    digest: sha256:7d7a27d9e90985cab5cf42256f5c13a3120baa4b055b69df37beb272b89b2340
-
-  # PostgreSQL 16.16, the legacy server that internal/ompsessions' session-client container tests
-  # start with docker: the left-setting matrix reaches it directly and behind the PgBouncer row
-  # above, and the physical-reopen and real-psql proofs reach it directly.
-  # 16.4 is the first 16 release with restrict_nonsystem_relation_kind, which every opening sets.
-  # Docker Hub's 16.16 tag has moved since, so the row names the digest alone. No test reads it
-  # through LEGION_TEST_PG_DSN; the daemon's tests use the pgvector-textsearch row above for that.
+  # PostgreSQL 16.16, which no test starts: packages/envoy/internal/dockercanary names it by its tag
+  # as an image no loader of //bazel/images loads, whose start the test Docker must refuse, and a tag
+  # the package holds makes that refusal the closed network's rather than a missing manifest's.
+  # Docker Hub's 16.16 tag has moved since, so the row names the digest alone.
   - upstream: docker.io/library/postgres@sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f
     tag: postgres-3950ad7c
     digest: sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f
@@ -153,8 +140,9 @@ images:
     digest: sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d
 
   # The NATS the clustered hub runs, nats-server 2.15.4: testnats.HubImage, which the natslive
-  # tests run Envoy on, and the NATS server of the event store's container tests
-  # (//packages/envoy/internal/dispatch/telemetry:telemetry_containers_test), which load it.
+  # tests run Envoy on, and the NATS server of the event store's container tests (the
+  # telemetry_containers_*_test parts of //packages/envoy/internal/dispatch/telemetry), which
+  # load it.
   - upstream: docker.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
     tag: nats-2.15.4-alpine-fa092d22
     digest: sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
@@ -196,7 +184,12 @@ images:
     tag: node-v1.37.0-a1ed56cf
     digest: sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
 
-  # The judge container of pi-legion's skill scenarios: rig.sh's judge_image.
+  # The judge container of pi-legion's skill scenarios: rig.sh's judge_image, which
+  # //bazel/images:ci_ubuntu_24_04 loads for //packages/pi-legion:bun_test_judge_docker. Ubuntu
+  # 24.04, an index whose linux/amd64 and linux/arm64 images are the base of
+  # .github/ci-tools/ci-tools.Dockerfile, the CI tools image, which
+  # .github/workflows/ci-tools-image.yaml publishes from main. That image has no row: no job of
+  # this repository runs in it, and agent-infra pins the digest each run prints.
   - upstream: docker.io/library/ubuntu@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
     tag: ubuntu-534baea6
     digest: sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
@@ -227,12 +220,21 @@ images:
     digest: sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb
 
   # The base of the tar-build image (.github/tar-build/tar-build.Dockerfile), in which the worker
-  # image's tar stage builds static GNU tar on musl. Rule 7 of check-ci-images.sh ties the golang
-  # row to ARG GO_VERSION, so sharing it would move tar's toolchain and change the binary's bytes
-  # with every Go bump. This row pins the multi-platform index digest. The build uses linux/amd64.
+  # image's tar stage builds static GNU tar on musl, and of the front-door Tailscale image's build
+  # stage (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile). Rule 7 of
+  # check-ci-images.sh ties the golang row to ARG GO_VERSION, so sharing it would move tar's
+  # toolchain and change the binary's bytes, and push a new front-door image, with every Go bump.
+  # This row pins the multi-platform index digest. The builds use linux/amd64.
   - upstream: docker.io/library/alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
     tag: alpine-3.24.4-f59abe65
     digest: sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+
+  # The base of the front-door Tailscale image
+  # (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile), which replaces only
+  # its tailscaled. The version is the one that Dockerfile patches, and the two move together.
+  - upstream: docker.io/tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
+    tag: tailscale-v1.104.7-72c1e19e
+    digest: sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
 
   # The Envoy listener image's runtime stage and the worker image's tools stage.
   - upstream: docker.io/library/debian:bookworm-slim
@@ -260,14 +262,14 @@ images:
 
   # actionlint, the workflow-file checker two runs name by digest: the Bazel test
   # //.github/scripts:actionlint, which a test leg of .github/workflows/ci.yaml runs, and a step of
-  # .github/workflows/workflow-files.yaml. Two more run the shellcheck it carries, through
-  # `tools/quality/internal/tools/shellcheck.go#ShellCheckImage`: the Bazel test
-  # //.github/scripts:shellcheck_changed, every shell file the change adds or edits with
-  # ShellCheck at error severity, and the quality report's ShellCheck.
+  # .github/workflows/workflow-files.yaml. The quality report runs the shellcheck it carries,
+  # through `tools/quality/internal/tools/shellcheck.go#ShellCheckImage`; the error gate, the Bazel
+  # test //.github/scripts:shellcheck_tree, runs the same release from the shellcheck row of
+  # .github/ci-tools.yaml, which names this row.
   # rhysd publishes it, and with sqruff and squawk it is one of the three images of this file run
   # as a command rather than a service, a base or a builder. It carries the shellcheck
-  # actionlint hands each inline `run:` body, 0.11.0 in this image, so the shellcheck version CI
-  # runs moves only when this row does.
+  # actionlint hands each inline `run:` body, 0.11.0 in this image, so the shellcheck version that
+  # actionlint runs moves only when this row does.
   - upstream: docker.io/rhysd/actionlint:1.7.12
     tag: actionlint-1.7.12-b1934ee5
     digest: sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
@@ -329,13 +331,13 @@ images:
   # Nothing copies it. Every CI job that can launch WebKit or Firefox runs in it, pinned by digest
   # in ci.yaml's test-browser and dispatch-browser.yaml's container jobs.
   - built: .github/docker/browser.Dockerfile
-    tag: browser-6d522045
-    digest: sha256:6d522045e278e5862c9729c523ee049fcea78351befe04fa0efc3c8e1006c244
+    tag: browser-048540b6
+    digest: sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de
 
   # The Alpine 3.24.4 tar builder the worker's tar stage builds GNU tar in: image-publish.yaml's
   # tar-build-image job calls .github/workflows/ci-image-build.yaml to build and push it.
   # Nothing copies it. scripts/e2e/tar-pin.sh compiles packages/daemon/docker/tar/openat2-enosys.c
   # in it, as the tar stage does.
   - built: .github/tar-build/tar-build.Dockerfile
-    tag: tar-build-47667228
-    digest: sha256:4766722817b3ff0481853feed2bfd20d4275cfd114313013105d6e54b26d7700
+    tag: tar-build-50cf277a
+    digest: sha256:50cf277aa7cece98e4b857322b723a7f6d258da610edadb5cc8d65dc67c38ec5

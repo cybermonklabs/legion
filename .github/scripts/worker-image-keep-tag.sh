@@ -128,7 +128,7 @@ esac
 # ("public good verifier is not available"), or no gh. Building on it could move a tag a release
 # names, so it fails the job, and so does a later gh that words the three otherwise.
 not_attested='^Error: (no attestations found|verifying with issuer "[^"]*"|expected (SourceRepositoryOwnerURI|SourceRepositoryURI|Issuer|SourceRepositoryDigest|SourceRepositoryRef) to be .*, got .*)$'
-# The consumers' terms (docs/kubernetes.md, "Pin by digest, never by tag"), as release.yaml's
+# The consumers' terms (docs/kubernetes/pin-by-digest-never-by-tag.md, "Pin by digest, never by tag"), as release.yaml's
 # worker_image_release verifies a digest before it names it, with BUILT_SHA as the source digest.
 if ! gh attestation verify "oci://$ref" --repo "$GITHUB_REPOSITORY" --source-digest "$BUILT_SHA" \
   --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/worker-image.yaml@refs/heads/main" \
