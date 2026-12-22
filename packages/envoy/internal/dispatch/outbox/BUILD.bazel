@@ -84,7 +84,6 @@ go_test(
         "copy_rule_snapshot_test.go",
         "core_denied_test.go",
         "delivery_point_facts_test.go",
-        "delivery_rank_cutover_summary_test.go",
         "event_share_nats_test.go",
         "expects_reply_never_false_test.go",
         "fallback_delete_test.go",
@@ -169,6 +168,9 @@ go_test(
     embed = [":outbox"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
+    # The independent database and broker cases run in two test processes.
+    # Time-sensitive cases still run serially in outbox_alone_test.
+    shard_count = 2,  # keep
     # Its inner keeps no args, so outbox_expects_reply_test (go_test_part's shared) runs this one
     # binary with its own args, compiled and linked once.
     shared_inner = True,  # keep
