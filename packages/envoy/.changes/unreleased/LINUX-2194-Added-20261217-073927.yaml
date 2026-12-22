@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+    Dispatch's Legion intake reads a daemon's state change of `designGate`, one step's design-gate
+    answer, and keeps no row of it: every other change of the same message is observed as before.
+time: 2026-12-17T07:39:27Z
+custom:
+    Issue: LINUX-2194
