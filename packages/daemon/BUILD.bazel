@@ -421,15 +421,17 @@ exports_files(
 )
 
 # The daemon's legion as source (bazel/go:srcs.bzl), for the targets that build it with a go
-# command rather than run a binary Bazel built, so their runs compile none of it as Bazel actions.
-# `visibility` names their packages, and a `bazel query` of this target's rdeps names the targets.
+# command rather than run a binary Bazel built, so their runs compile none of it as Bazel actions:
+# the legion release path check (//.github/scripts:check_legion_release_paths), which lists
+# legion's packages for every release target, so these sources must be all of what legion builds
+# from; and textcheck's go list test, which type-checks its packages. `visibility` names their
+# packages.
 # keep
 go_srcs(
     name = "legion_go_srcs",
     visibility = [
         "//.github/scripts:__pkg__",
-        "//packages/daemon/internal/leakguard:__pkg__",
-        "//packages/daemon/internal/stream:__pkg__",
+        "//packages/daemon/internal/textcheck:__pkg__",
     ],
     deps = ["//packages/daemon/cmd/legion"],
 )
