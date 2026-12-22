@@ -193,6 +193,7 @@ func TestExtractAtClassifiesPersonPickerLinks(t *testing.T) {
 		{"inside image alt", "![caption [@Bob](" + destination + ")](image.png)", false, false},
 		{"inside nested image alt", "![outer ![caption [@Bob](" + destination + ")](inner.png)](outer.png)", false, false},
 		{"inside reference image alt", "![[@Bob](" + destination + ")][logo]\n\n[LOGO]: /logo.png", false, false},
+		{"footnote is not an image reference", "![[@Bob](" + destination + ")][^n]\n\n[^n]: note", true, false},
 		{"undefined reference image", "![[@Bob](" + destination + ")][logo]", true, false},
 		{"image reference defined only in code", "![[@Bob](" + destination + ")][logo]\n\n```\n[logo]: /logo.png\n```", true, false},
 		{"reference link around a picker link", "[[@Bob](" + destination + ")][logo]\n\n[logo]: /logo.png", true, false},

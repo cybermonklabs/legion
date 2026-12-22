@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
 	"github.com/yuin/goldmark/parser"
 	markdowntext "github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
@@ -95,6 +96,8 @@ var pickerImageProbeKey = parser.NewContextKey()
 
 var pickerImageReader = parser.NewParser(
 	parser.WithBlockParsers(parser.DefaultBlockParsers()...),
+	// Dispatch displays footnote definitions as footnotes, not as image references.
+	parser.WithBlockParsers(util.Prioritized(extension.NewFootnoteBlockParser(), 999)),
 	parser.WithInlineParsers(util.Prioritized(pickerImageLinkParser{}, 200)),
 	parser.WithParagraphTransformers(BoundedReferenceDefinitions()),
 )
