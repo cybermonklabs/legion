@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,25 +54,7 @@ func TestConflictCarryGraphLive(t *testing.T) {
 			r.implement(workerA, a)
 			approved := r.lasts["a"]
 			r.startsFrom("a", "b")
-			number := r.openPullOf(a.branch)
-			if number == 0 {
-				t.Fatalf("task a has no pull request on %s", a.branch)
-			}
-
-			tester, testingStep := r.takeStep("a", phase.Testing)
-			r.test(tester, testingStep)
-			r.reviewAt(number, approved)
-			r.waitPhase(phase.Accepting)
-			r.signOffA()
-			r.waitPhase(phase.Merging)
-			retro, retroStep := r.takeStep("a", phase.Retro)
-			r.retroOf(retro, retroStep)
-			merger, _ := r.takeStep("a", phase.Merging)
-			r.notices.holds(string(merger.token), merger.session)
-			merger.endTurn()
-			before := r.runsOfA()
-			r.awaitPasses(before, approved, 1, 2, 3, 4)
-			r.passRequiredCheck(number, approved, 1)
+			number, merger, before := r.acceptA(a.branch, approved)
 
 			main := r.repo.Commit(t, "main", map[string]string{"a.go": "main\n", "c.go": "new main\n"}, "main changes a.go and c.go")
 			intoA := main
@@ -98,31 +81,7 @@ func TestConflictCarryGraphLive(t *testing.T) {
 			r.passRequiredCheck(number, moved, 2)
 
 			if tc.mergeB {
-				tester, testingStep = r.takeStep("a", phase.Testing)
-				r.test(tester, testingStep)
-				r.reviewAt(number, moved)
-				ownerPlace := record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 4}
-				testwait.Eventually(t, "a new run of the owner's acceptance at the moved head", func() bool {
-					run := r.runsOfA()[ownerPlace]
-					return run.Mark == record.RunOpen && run.Ref.Starts() > before[ownerPlace].Ref.Starts() && run.StartCommit == moved
-				})
-				r.waitPhase(phase.Accepting)
-				if got := r.awaitMergeDecision(number, moved); got != "hold@"+moved {
-					t.Fatalf("the daemon let the merger proceed at %s before the owner signed off: %q", moved, got)
-				}
-				r.signOffA()
-				testwait.Eventually(t, "the merger released after the owner's new sign-off", func() bool {
-					return r.mergeDecision(number, moved) == "merge@"+moved
-				})
-				rerun := r.runsOfA()
-				for _, place := range []int{2, 3, 4} {
-					key := record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: place}
-					run := rerun[key]
-					if run.Ref.Starts() != before[key].Ref.Starts()+1 || run.StartCommit != moved {
-						t.Fatalf("step %d ran at %s, attempt %d; want exactly one new run at %s after %d", place, run.StartCommit, run.Ref.Starts(), moved, before[key].Ref.Starts())
-					}
-				}
-				r.awaitPasses(rerun, moved, 2, 3, 4)
+				r.renewA(number, merger, moved, before)
 			}
 
 			r.awaitMergerPermit(merger.token, moved)
@@ -135,7 +94,7 @@ func TestConflictCarryGraphLive(t *testing.T) {
 			}
 			after := r.runsOfA()
 			for place, run := range before {
-				if tc.mergeB && (place.Kind != record.PlaceStep || place.Place != 1) {
+				if tc.mergeB && place.Kind == record.PlaceStep && place.Place != 1 {
 					continue
 				}
 				if after[place].Ref != run.Ref {
@@ -152,7 +111,9 @@ func TestConflictCarryGraphLive(t *testing.T) {
 
 type conflictCarryGraph struct {
 	*tasksRig
-	checks sync.Map // head SHA of each passing run of the required check
+	checks  sync.Map // head SHA of each passing run of the required check
+	bases   sync.Map // pull request number -> retargeted base
+	reviews sync.Map // pull request number -> GitHub reviews
 }
 
 const conflictCarryRequiredCheck = "build"
@@ -167,6 +128,7 @@ func newConflictCarryGraph(t *testing.T) *conflictCarryGraph {
 	r.boot()
 	r.registerArchitects()
 	owner := r.worker(claim.RoleArchitect)
+	r.notices.holds(string(owner.token), owner.session)
 	r.keepSessionFile(r.key, owner.session)
 	return r
 }
@@ -191,6 +153,67 @@ func (r *conflictCarryGraph) takeStep(task string, at phase.Phase) (*stepClaiman
 	}
 }
 
+func (r *conflictCarryGraph) acceptA(branch, head string) (int, *stepClaimant, map[record.StepPlace]record.Run) {
+	r.t.Helper()
+	number := r.openPullOf(branch)
+	if number == 0 {
+		r.t.Fatalf("task a has no pull request on %s", branch)
+	}
+	tester, step := r.takeStep("a", phase.Testing)
+	r.test(tester, step)
+	r.reviewAt(number, head)
+	r.waitPhase(phase.Accepting)
+	r.signOffA()
+	r.waitPhase(phase.Merging)
+	retro, retrospective := r.takeStep("a", phase.Retro)
+	r.retroOf(retro, retrospective)
+	merger, _ := r.takeStep("a", phase.Merging)
+	r.notices.holds(string(merger.token), merger.session)
+	merger.endTurn()
+	before := r.runsOfA()
+	r.awaitPasses(before, head, 1, 2, 3, 4)
+	r.passRequiredCheck(number, head, 1)
+	return number, merger, before
+}
+
+func (r *conflictCarryGraph) renewA(number int, merger *stepClaimant, head string, before map[record.StepPlace]record.Run) {
+	r.t.Helper()
+	tester, step := r.takeStep("a", phase.Testing)
+	r.inPod(step.dir, "fetch", "--quiet", "origin")
+	r.inPod(step.dir, "checkout", "--quiet", "--detach", head)
+	r.test(tester, step)
+	r.reviewAt(number, head)
+	ownerPlace := record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 4}
+	owner := r.worker(claim.RoleArchitect)
+	testwait.Eventually(r.t, "the acceptance rerun is delivered to the original owner at the moved head", func() bool {
+		run := r.runsOfA()[ownerPlace]
+		return run.Mark == record.RunOpen && run.Ref.Starts() == before[ownerPlace].Ref.Starts()+1 && run.StartCommit == head &&
+			run.Claim == owner.token && run.Role == claim.RoleArchitect && run.OwnerTold.Session == owner.session
+	})
+	r.requireTaskAtMerge(4)
+	if code, body := r.complete(merger, api.HandoffCompleteRequest{Summary: "ready to merge", Commit: head}); code != http.StatusConflict ||
+		!strings.Contains(body, "STALE_STEPS_PENDING") {
+		r.t.Fatalf("merger preflight before renewed acceptance = %d %s, want STALE_STEPS_PENDING", code, body)
+	}
+	if got := r.awaitMergeDecision(number, head); got != "hold@"+head {
+		r.t.Fatalf("the daemon let the merger proceed at %s before the owner signed off: %q", head, got)
+	}
+	r.signOffA()
+	r.requireTaskAtMerge()
+	testwait.Eventually(r.t, "the merger released after the owner's new sign-off", func() bool {
+		return r.mergeDecision(number, head) == "merge@"+head
+	})
+	rerun := r.runsOfA()
+	for _, position := range []int{2, 3, 4} {
+		place := record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: position}
+		run := rerun[place]
+		if run.Ref.Starts() != before[place].Ref.Starts()+1 || run.StartCommit != head {
+			r.t.Fatalf("step %d ran at %s, attempt %d; want exactly one new run at %s after %d", position, run.StartCommit, run.Ref.Starts(), head, before[place].Ref.Starts())
+		}
+	}
+	r.awaitPasses(rerun, head, 2, 3, 4)
+}
+
 func (r *conflictCarryGraph) reviewAt(number int, head string) {
 	r.t.Helper()
 	reviewer, step := r.takeStep("a", phase.Reviewing)
@@ -208,6 +231,37 @@ func (r *conflictCarryGraph) signOffA() {
 		GrantID: owner.grant(), Issue: r.key, Task: "a",
 	}, false); status != http.StatusOK {
 		r.t.Fatalf("owner sign-off of task a = %d %s, want 200", status, body)
+	}
+}
+
+func (r *conflictCarryGraph) requireTaskAtMerge(reruns ...int64) {
+	r.t.Helper()
+	err := store.Transact(r.t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := r.records.Issue(ctx, tx, r.key)
+		if err != nil {
+			return err
+		}
+		if issue == nil {
+			return fmt.Errorf("issue %s is missing", r.key)
+		}
+		plan, err := r.records.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		if plan == nil {
+			return fmt.Errorf("issue %s has no plan", issue.Key)
+		}
+		task, ok := plan.TaskOf("a")
+		if !ok || task.State != record.TaskRunning || task.Place.Kind != record.PlaceMerge {
+			return fmt.Errorf("task a = %s at %+v, want running at its original merge", task.State, task.Place)
+		}
+		if !slices.Equal(task.Reruns, reruns) {
+			return fmt.Errorf("task a at the merge has stale steps %v, want %v", task.Reruns, reruns)
+		}
+		return nil
+	})
+	if err != nil {
+		r.t.Fatal(err)
 	}
 }
 
@@ -342,8 +396,13 @@ func (r *conflictCarryGraph) mergeIntoA(branch, from, other, edit, content strin
 
 func (r *conflictCarryGraph) publishPull(number int, action, branch, before, head, merge string) {
 	r.t.Helper()
+	r.pullEvent(number, action, branch, before, head, merge, "legion-implementer[bot]")
+}
+
+func (r *conflictCarryGraph) pullEvent(number int, action, branch, before, head, merge, sender string) {
+	r.t.Helper()
 	fields := map[string]string{"kind": "pr", "action": action, "repo": liveRepo, "number": strconv.Itoa(number),
-		"before": before, "sender": "legion-implementer[bot]", "head_sha": head, "base_ref": "main", "head_ref": branch,
+		"before": before, "sender": sender, "head_sha": head, "base_ref": r.pullBase(number, "main"), "head_ref": branch,
 		"head_repo": liveRepo, "updated_at": time.Now().UTC().Format(time.RFC3339Nano)}
 	if merge != "" {
 		fields["merged"], fields["merge_commit_sha"] = "true", merge
@@ -386,12 +445,12 @@ func (r *conflictCarryGraph) serve(w http.ResponseWriter, req *http.Request) {
 	switch {
 	case req.Method == http.MethodGet && strings.HasPrefix(path, "/compare/"):
 		r.compare(w, req, strings.TrimPrefix(path, "/compare/"))
-	case req.Method == http.MethodGet && path == "/rules/branches/main":
+	case req.Method == http.MethodGet && (path == "/rules/branches/main" || path == "/rules/branches/release"):
 		_ = json.NewEncoder(w).Encode([]map[string]any{{"type": "required_status_checks", "parameters": map[string]any{
 			"required_status_checks": []map[string]string{{"context": conflictCarryRequiredCheck}}, "strict_required_status_checks_policy": false,
 		}}})
-	case req.Method == http.MethodGet && path == "/branches/main":
-		_ = json.NewEncoder(w).Encode(map[string]any{"name": "main", "protected": false})
+	case req.Method == http.MethodGet && (path == "/branches/main" || path == "/branches/release"):
+		_ = json.NewEncoder(w).Encode(map[string]any{"name": strings.TrimPrefix(path, "/branches/"), "protected": false})
 	case req.Method == http.MethodGet && strings.HasPrefix(path, "/commits/") && strings.HasSuffix(path, "/check-runs"):
 		head := strings.TrimSuffix(strings.TrimPrefix(path, "/commits/"), "/check-runs")
 		runs := []map[string]any{}
@@ -402,6 +461,11 @@ func (r *conflictCarryGraph) serve(w http.ResponseWriter, req *http.Request) {
 	case req.Method == http.MethodPut && strings.HasPrefix(path, "/pulls/") && strings.HasSuffix(path, "/merge"):
 		r.mergePull(w, req, strings.TrimSuffix(strings.TrimPrefix(path, "/pulls/"), "/merge"))
 	default:
+		if req.Method == http.MethodGet && strings.HasPrefix(path, "/pulls/") {
+			if r.serveApprovalCommitPull(w, req, strings.TrimPrefix(path, "/pulls/")) {
+				return
+			}
+		}
 		r.serveGitHub(w, req)
 	}
 }
@@ -453,7 +517,7 @@ func (r *conflictCarryGraph) mergePull(w http.ResponseWriter, req *http.Request,
 		return
 	}
 	for _, pull := range r.repo.PullRequests() {
-		if pull.Number != number || pull.State != "open" || pull.Base != "main" {
+		if pull.Number != number || pull.State != "open" {
 			continue
 		}
 		if head, err := r.repo.TryHead(pull.Head); err != nil || head != body.SHA {
@@ -464,9 +528,10 @@ func (r *conflictCarryGraph) mergePull(w http.ResponseWriter, req *http.Request,
 			http.Error(w, "required check has not passed at the requested head", http.StatusMethodNotAllowed)
 			return
 		}
+		base := r.pullBase(number, pull.Base)
 		merge := httptest.NewRecorder()
 		r.repo.Handler(merge, httptest.NewRequest(http.MethodPost, "/repos/"+liveRepo+"/merges",
-			strings.NewReader(fmt.Sprintf(`{"base":"main","head":%q}`, body.SHA))))
+			strings.NewReader(fmt.Sprintf(`{"base":%q,"head":%q}`, base, body.SHA))))
 		if merge.Code != http.StatusCreated {
 			w.WriteHeader(merge.Code)
 			_, _ = w.Write(merge.Body.Bytes())
