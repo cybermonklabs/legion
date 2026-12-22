@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -139,10 +140,9 @@ var projectRepositoryReaderRefusal = apicode.Refusal{Condition: apicode.CallerRe
 // (writeAuthenticationError: 401 NO_IDENTITY for a request with no credential), and one that
 // resolves to anything but a listed reader 403 PROJECT_REPOSITORY_READER_REQUIRED; neither refusal
 // reads anything, and neither names the project. A listed reader is answered 404
-// PROJECT_NOT_FOUND for a key no project has, else the list, read in the snapshot that found the
-// project, under the read's bound (refs.ProjectRepositoriesBound): from issue_resolved once the
-// server reads its fill done (issueResolvedFilled), read before the transaction begins, and by
-// the walk of each issue's chain until then.
+// PROJECT_NOT_FOUND for a key no project has, else the list (readProjectRepositories): from
+// issue_resolved once the server reads its fill done (issueResolvedFilled), read before the
+// transaction begins, and by the walk of each issue's chain until then.
 func (s *server) getProjectRepositories(w http.ResponseWriter, r *http.Request) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
@@ -160,29 +160,33 @@ func (s *server) getProjectRepositories(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ctx := r.Context()
-	filled := s.issueResolvedFilled(ctx)
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(ctx)
 	key := r.PathValue("key")
-	var held bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from projects where key = $1)`, key).Scan(&held); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read whether project %s is held: %w", key, err))
-		return
-	}
-	if !held {
-		s.writeHandlerError(w, r, errProjectNotFound())
-		return
-	}
-	repositories, err := refs.ProjectRepositories(ctx, tx, key, filled)
+	repositories, err := readProjectRepositories(ctx, pool, key, s.issueResolvedFilled(ctx))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, projectRepositories{Project: key, Repositories: repositories})
+}
+
+// readProjectRepositories reads whether a project of key is held and, for one that is, its
+// repositories (refs.ProjectRepositories), in one transaction, so the list is read in the
+// snapshot that found the project. The transaction's BEGIN carries the read's bounds
+// (refs.ProjectRepositoriesBegin), so they are in force before the project's row is read.
+func readProjectRepositories(ctx context.Context, pool *store.Pool, key string, filled bool) ([]string, error) {
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: refs.ProjectRepositoriesBegin})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	var held bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from projects where key = $1)`, key).Scan(&held); err != nil {
+		return nil, fmt.Errorf("read whether project %s is held: %w", key, err)
+	}
+	if !held {
+		return nil, errProjectNotFound()
+	}
+	return refs.ProjectRepositories(ctx, tx, key, filled)
 }
 
 // readsProjectRepositories is the route's caller rule: a verified service-account token, as
