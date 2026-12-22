@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  Dispatch pins ygo at `cybermonklabs/ygo` `v1.55.1-legion.20` in place of `v1.55.1-legion.18`.
+  The release retains every member of `v1.55.1-legion.18`. A transaction allocates fewer temporary
+  maps for its changed keys and types, and a type that holds only a sequence allocates an attribute
+  index only when keyed content arrives; changed-type and observer results are unchanged, and an
+  ordinary transaction keeps its existing memory budget. The release also brings opt-in APIs that
+  Dispatch does not enable: a split-work callback and the inspection of an update's inserted and
+  deleted items. The library registers a guarded-commit observer when a room loads, and ordinary
+  commits produce no guarded frames. No other module version changes. Dispatch's document writer
+  now reads each element's attributes into one buffer per write and inserts a single new child
+  without a batch; the Yjs document it writes is unchanged.
+time: 2026-12-18T02:40:03Z
+custom:
+  Issue: INFRA-7430

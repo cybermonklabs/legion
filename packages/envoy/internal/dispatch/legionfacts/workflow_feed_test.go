@@ -98,7 +98,7 @@ func storedComputation(t *testing.T, c *consumer, issue, when string) Row {
 	if !has {
 		t.Fatalf("%s, %s has no stored row", when, issue)
 	}
-	computed, _, err := computeKeys(t.Context(), c.database.Pool, c.fixture.Project, []string{issue}, nil, c.at)
+	computed, _, err := computeKeys(t.Context(), c.database.Pool, c.fixture.Project, []string{issue}, nil, c.at, nil)
 	if err != nil || len(computed) != 1 {
 		t.Fatalf("%s, compute %s: %d rows, %v", when, issue, len(computed), err)
 	}

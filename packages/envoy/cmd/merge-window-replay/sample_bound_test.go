@@ -22,9 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
+// TestMain silences the default logger and runs the tests through mergewindowtest.Main.
 func TestMain(m *testing.M) {
 	slog.SetDefault(slog.New(slog.DiscardHandler))
-	os.Exit(m.Run())
+	os.Exit(mergewindowtest.Main(m))
 }
 
 var hexSHARe = regexp.MustCompile(`[0-9a-fA-F]{40}`)
@@ -739,7 +740,7 @@ func TestCLIErrors(t *testing.T) {
 		{
 			name:    "sample bad base sha",
 			args:    []string{"sample", "--git", dummyGit, "--questions", badSHAPath, "--out", outPath},
-			wantSub: "not a 40-char lowercase hex commit SHA",
+			wantSub: "not a whole commit id",
 		},
 		{
 			name:    "sample non-positive clean",

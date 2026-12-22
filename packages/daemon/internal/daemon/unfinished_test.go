@@ -157,8 +157,8 @@ func TestABootAnswersHealthzBeforeItRelaunchesAnUnfinishedLaunchAndTheRelaunchRe
 		t.Fatalf("the daemon answered /healthz only after %d relaunch attempts timed out waiting for it", failed)
 	}
 	// The relaunch is reported once the daemon answers /healthz and its launch returns, which takes
-	// what the machine's load makes it take, so the wait has no span of its own: it ends at the
-	// report, or at its share of the test binary's deadline (testwait.Remaining).
+	// what the machine's load makes it take, so the wait's one bound is testwait.Remaining: it ends
+	// at the report, or at that bound.
 	var spec runtime.SpawnSpec
 	select {
 	case spec = <-rt.started:
@@ -223,10 +223,9 @@ func TestABootWaitsForNoneOfItsUnfinishedLaunches(t *testing.T) {
 
 	waiting := map[claim.Token]runtime.SpawnSpec{}
 	// Every relaunch waits in the runtime until the test lets them through, which it does only after
-	// this wait, so the wait has no span of its own: it ends once every relaunch has entered, or at
-	// its share of the test binary's deadline (testwait.Remaining). Relaunches run one after
-	// another still fail by name: the second enters only once the first's launch has ended and left
-	// the runtime (rt.left), or never.
+	// this wait, so the wait's one bound is testwait.Remaining: it ends once every relaunch has
+	// entered, or at that bound. Relaunches run one after another still fail by name: the second
+	// enters only once the first's launch has ended and left the runtime (rt.left), or never.
 	deadline := time.After(testwait.Remaining(t))
 	for len(waiting) < len(tokens) {
 		select {

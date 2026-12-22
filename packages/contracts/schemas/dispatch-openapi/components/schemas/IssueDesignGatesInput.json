@@ -18,6 +18,12 @@
         "null",
         "array"
       ]
+    },
+    "open": {
+      "type": [
+        "null",
+        "boolean"
+      ]
     }
   },
   "required": [

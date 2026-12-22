@@ -16,9 +16,10 @@ import (
 // ahead of a higher one.
 func TestMergeBotOrderTakesThemByDeliveryRank(t *testing.T) {
 	t.Parallel()
-	// #11 is P3, #12 P1 and #13 P2, and the window lists them in number order, which is the
-	// order they became ready in.
 	in := botInput([]mergewindow.PullRequest{readyPull(11, 3), readyPull(12, 1), readyPull(13, 2)}, 50)
+	setBoardRank(&in.Snapshot.PullRequests[0], "INFRA", "c")
+	setBoardRank(&in.Snapshot.PullRequests[1], "INFRA", "a")
+	setBoardRank(&in.Snapshot.PullRequests[2], "INFRA", "b")
 	g := mergebot.Build(in)
 	if want := []int{12, 13, 11}; !slices.Equal(botMembers(g), want) {
 		t.Fatalf("the group applies %v, want %v: the highest delivery rank first", botMembers(g), want)
@@ -30,15 +31,15 @@ func TestMergeBotOrderTakesThemByDeliveryRank(t *testing.T) {
 	}
 }
 
-// Board rank orders two pull requests of one project at one priority before readiness does.
-// Equal ranks and readiness times leave the lower pull-request number first.
+// Readiness and number break ties only between pull requests of the same issue.
 func TestMergeBotOrderBreaksTiesByBoardRankThenNumber(t *testing.T) {
 	t.Parallel()
 	high, low := readyPull(21, 1), readyPull(22, 1)
-	high.Rank.BoardRank, low.Rank.BoardRank = "m", "a"
+	setBoardRank(&high, "INFRA", "m")
+	setBoardRank(&low, "OTHER", "a")
 	equalOne, equalTwo := readyPull(23, 1), readyPull(24, 1)
-	equalOne.Rank.Project, equalTwo.Rank.Project = "OTHER", "OTHER"
-	equalOne.Rank.BoardRank, equalTwo.Rank.BoardRank = "z", "z"
+	setBoardRank(&equalOne, "OTHER", "z")
+	equalTwo.Rank = equalOne.Rank
 	in := botInput([]mergewindow.PullRequest{equalTwo, high, low, equalOne}, 50)
 	g := mergebot.Build(in)
 	members := botMembers(g)
@@ -68,7 +69,7 @@ func TestMergeBotOrderBreaksEqualRanksByEarliestReadiness(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			one, two := readyPull(1, 1), readyPull(2, 1)
-			one.Rank.BoardRank, two.Rank.BoardRank = "a", "a"
+			two.Rank = one.Rank
 			in := botInput([]mergewindow.PullRequest{two, one}, 50)
 			for i := range in.Evaluation.Admissions {
 				if in.Evaluation.Admissions[i].Number == 1 {
@@ -127,7 +128,7 @@ func TestMergeBotOrderTakesALayerOnlyAfterTheLayerBelowIt(t *testing.T) {
 	bottom := stackBottom(readyPull(30, 2))
 	top := stackedOn(readyPull(31, 1), bottom)
 	other := readyPull(40, 1)
-	other.Rank.BoardRank = "r999"
+	setBoardRank(&other, "OTHER", "r999")
 
 	t.Run("the window's queue cap makes the top wait for a bottom it cannot free", func(t *testing.T) {
 		t.Parallel()
@@ -174,26 +175,23 @@ func TestMergeBotOrderTakesALayerOnlyAfterTheLayerBelowIt(t *testing.T) {
 	t.Run("a ready top takes its bottom in at its own rank", func(t *testing.T) {
 		t.Parallel()
 		g := mergebot.Build(botInput([]mergewindow.PullRequest{bottom, top, other}, 50))
-		// The top is P1 at the board rank of #31, above #40's; the bottom is P2 and comes in
-		// right before the top.
+		// The lower-ranked bottom must enter at the top's place, before the unrelated head.
 		if want := []int{30, 31, 40}; !slices.Equal(botMembers(g), want) || len(g.LeftOut) != 0 {
 			t.Fatalf("the group applies %v and leaves out\n%v\nwant %v and nothing left out", botMembers(g), leftOutText(g.LeftOut), want)
 		}
 	})
 
-	t.Run("a top whose bottom fills the group", func(t *testing.T) {
+	t.Run("a top whose bottom fills N goes in with it", func(t *testing.T) {
 		t.Parallel()
 		var prs []mergewindow.PullRequest
 		for number := 1; number <= 9; number++ {
 			prs = append(prs, readyPull(number, 0))
 		}
+		// N = 10: the bottom alone would make 10, and the stack's unit of 2 goes in while the
+		// group then holds at most 15, so no boundary splits it.
 		g := mergebot.Build(botInput(append(prs, bottom, top), 10))
-		if want := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 30}; !slices.Equal(botMembers(g), want) {
-			t.Fatalf("the group applies %v, want %v", botMembers(g), want)
-		}
-		want := []mergebot.LeftOut{{Number: 31, Head: top.Head, Rank: top.Rank, Reason: mergebot.LeftOutBeyondSize}}
-		if !leftOutEqual(g.LeftOut, want) {
-			t.Fatalf("the group leaves out\n%v\nwant\n%v", leftOutText(g.LeftOut), leftOutText(want))
+		if want := []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 31}; !slices.Equal(botMembers(g), want) || len(g.LeftOut) != 0 {
+			t.Fatalf("the group applies %v and leaves out\n%v\nwant %v and nothing left out", botMembers(g), leftOutText(g.LeftOut), want)
 		}
 	})
 

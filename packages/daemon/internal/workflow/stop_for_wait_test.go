@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -23,10 +24,10 @@ func TestAnOpenChildHoldsTheTestersPassAndStopsAParentInItsPhase(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := New(record.NewStore(), Config{
-		Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, Linger: time.Hour,
+		Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
 		ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
 		Clock: func() time.Time { return cwAt },
-	}, nil)
+	}, nil, testCore)
 	t.Run("the tester's pass", func(t *testing.T) {
 		const key, child, number = "LEGION-600", "LEGION-900", 600
 		cwSeedParent(t, pool, key, phase.Testing, number)
@@ -49,7 +50,7 @@ func TestAnOpenChildHoldsTheTestersPassAndStopsAParentInItsPhase(t *testing.T) {
 		admitted := cwSeedParent(t, pool, "LEGION-640", phase.Admitted, 640)
 		open := []record.OpenChild{{Key: "LEGION-960", Status: "todo"}}
 		moved := map[string]bool{}
-		if err := store.Transact(engine.OpenFact(t.Context()), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := store.Transact(engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
 			for _, parent := range []record.Issue{implementing, admitted} {
 				stopped, err := engine.StopForChildren(ctx, tx, parent, open, nil)
 				if err != nil {

@@ -197,23 +197,23 @@ func TestTheCloseTokenAsksForPullRequestsWriteAlone(t *testing.T) {
 
 func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 	t.Parallel()
-	// Classify every exported method, not just names containing Token: CheckSource,
-	// ListInstallationRepositoriesByID and the listings that ask for a token for each page mint
+	// Classify every exported method, not just names containing Token: CheckSource, both
+	// installation repository lists and the listings that ask for a token for each page mint
 	// indirectly, and a new method might do the same.
 	nonMinters := map[string]bool{
 		"AppIdentity": true, "AppJWTCalls": true, "ArtifactZip": true, "Branch": true, "CheckRun": true, "ClosePullRequest": true,
 		"BranchRuleChecks": true, "CommitCheckRuns": true, "CommitCheckSuites": true, "CommitOnBranch": true, "CommitStatuses": true,
-		"CreateCheckRun": true, "CreateIssueComment": true, "DefaultBranch": true, "DeliveryPage": true, "DeliveryPermissions": true,
+		"CreateCheckRun": true, "CreateIssueComment": true, "DeliveryPage": true, "DeliveryPermissions": true,
 		"Dir": true, "DirFiles": true, "File": true, "FileAtRefs": true, "GraphQL": true, "HasCommit": true,
-		"RepositoryAuthority": true, "RepositoryAuthorityREST": true,
+		"Repository": true, "RepositoryAuthority": true, "RepositoryAuthorityREST": true,
 		"Installation": true, "Installed": true, "ListInstallations": true, "ListIssueCommentsSince": true,
 		"NewestIssueCloseEventSince": true, "OwnCalls": true, "RateBucket": true, "Read": true, "ReadConditionalWithin": true,
 		"ReadInstallations": true, "ReadListPages": true, "ReadPastHold": true, "ReadWithin": true, "Redeliver": true,
 		"PullRequestCommitMessages": true, "ScanCommitCheckRuns": true,
-		"Ref": true, "RepositoryInstallation": true, "RequestDeadline": true, "SecondaryUntil": true,
+		"Ref": true, "RegisterInstallationToken": true, "RepositoryInstallation": true, "RequestDeadline": true, "SecondaryUntil": true,
 		"TokenScope": true, "UpdateCheckRunOutput": true,
-		"CommitTree": true, "CompleteCheckRun": true, "CheckRunsAt": true, "DispatchWorkflow": true, "MergeBase": true,
-		"DispatchStagingWorkflow": true, "CancelWorkflowRun": true, "CheckRunAnnotationMessages": true,
+		"CommitTree": true, "CompleteCheckRun": true, "CheckRunsAt": true, "CheckRunAnnotationMessages": true,
+		"AppID": true, "GitCommit": true, "SquashMergePullRequest": true, "MergePullRequestAsync": true, "MergeRequestStatus": true,
 	}
 	noActionsItems := func([]byte) (int, int, error) { return 0, 0, nil }
 	minting := []struct {
@@ -241,16 +241,8 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			_, _, err := c.RepositoryChecksToken(ctx, "acme", "web")
 			return err
 		}},
-		{"RepositoryActionsWriteToken", "actions", "write", func(ctx context.Context, c *Client) error {
-			_, _, err := c.RepositoryActionsWriteToken(ctx, "acme", "web")
-			return err
-		}},
 		{"RepositoryContentsToken", "contents", "read", func(ctx context.Context, c *Client) error {
 			_, _, err := c.RepositoryContentsToken(ctx, "acme", "web")
-			return err
-		}},
-		{"RepositoryContentsWriteToken", "contents", "write", func(ctx context.Context, c *Client) error {
-			_, _, err := c.RepositoryContentsWriteToken(ctx, "acme", "web")
 			return err
 		}},
 		{"CheckSource", "", "", func(ctx context.Context, c *Client) error {
@@ -259,6 +251,10 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		}},
 		{"ListInstallationRepositoriesByID", "", "", func(ctx context.Context, c *Client) error {
 			_, err := c.ListInstallationRepositoriesByID(ctx, closeTestInstallationID)
+			return err
+		}},
+		{"ReadInstallationRepositoriesByID", "", "", func(ctx context.Context, c *Client) error {
+			_, err := c.ReadInstallationRepositoriesByID(ctx, closeTestInstallationID)
 			return err
 		}},
 		{"ListWorkflowRuns", "", "", func(ctx context.Context, c *Client) error {
@@ -281,7 +277,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			return c.ListRepositoryArtifacts(ctx, "acme", "web", "main-record", 100, nil, noActionsItems)
 		}},
 		{"ListPullRequestFiles", "", "", func(ctx context.Context, c *Client) error {
-			return c.ListPullRequestFiles(ctx, "acme", "web", 1, 1, nil, func([]byte) error { return nil })
+			return c.ListPullRequestFiles(ctx, "acme", "web", 1, 100, 1, nil, func([]byte) error { return nil })
 		}},
 		{"ListCommitPullRequests", "", "", func(ctx context.Context, c *Client) error {
 			return c.ListCommitPullRequests(ctx, "acme", "web", "c0ffee", 1, nil, func([]byte) error { return nil })

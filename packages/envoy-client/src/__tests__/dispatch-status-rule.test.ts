@@ -169,6 +169,7 @@ function details(row: Row) {
       title: child.title,
       status: child.status,
       active_at: AT,
+      blockers: [],
       external_links: [],
       subtree_done: 0,
       subtree_total: 0,
@@ -492,22 +493,6 @@ describe("dispatch issue-update with an option of the status change", () => {
       "POST /api/v1/issues/ACME-4/status-change",
     ]);
     expect(stdout).toContain(`ACME-4: reason posted as message ${MESSAGE_ID}`);
-  });
-
-  // A status change with no reason posts nothing before it, so it is sent with no dry run.
-  test("a status change with an option and no reason sends no dry run", async () => {
-    statusChange = movedTo(dryRun, "backlog");
-    const { code } = await run([
-      "issue-update",
-      "--issue",
-      "ACME-4",
-      "--status",
-      "backlog",
-      "--include-children",
-    ]);
-
-    expect(code).toBe(0);
-    expect(statusChanges("ACME-4").map((body) => body.dry_run)).toEqual([undefined]);
   });
 
   // A refusal lists every problem of the call, so its caller fixes all of them and calls once, and

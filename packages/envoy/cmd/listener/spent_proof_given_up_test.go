@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -34,7 +35,7 @@ import (
 func TestASpentProofCreateItsRequestGaveUpOnWritesNothingLater(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
@@ -78,7 +79,7 @@ func TestASpentProofCreateItsRequestGaveUpOnWritesNothingLater(t *testing.T) {
 func TestASpentProofCreateTheBucketDoesNotAnswerIsAnswered503AtTheRouteBudget(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}

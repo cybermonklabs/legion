@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -40,8 +41,11 @@ const (
 )
 
 // loadAskOwner returns the owner of an ask (its issue or unlinked document) or
-// pgx.ErrNoRows when the ask does not exist.
+// pgx.ErrNoRows when the ask does not exist or its request's caller does not read it (hidesID).
 func (s *server) loadAskOwner(ctx context.Context, q queryer, askID string) (owner, error) {
+	if hidesID(ctx, askID) {
+		return owner{}, pgx.ErrNoRows
+	}
 	var issueKey, artifactID *string
 	if err := q.QueryRow(ctx, `
 		select `+askOwnerColumns+`
@@ -54,6 +58,9 @@ func (s *server) loadAskOwner(ctx context.Context, q queryer, askID string) (own
 // loadAskOwnerAndScope is loadAskOwner with the ask's scope (askScopeColumn), which a follower
 // event names, read in the same statement.
 func (s *server) loadAskOwnerAndScope(ctx context.Context, q queryer, askID string) (owner, string, error) {
+	if hidesID(ctx, askID) {
+		return owner{}, "", pgx.ErrNoRows
+	}
 	var issueKey, artifactID, scope *string
 	if err := q.QueryRow(ctx, `
 		select a.issue_key, a.artifact_id::text, `+askScopeColumn+` from asks a`+askScopeJoin+` where a.id = $1

@@ -10,6 +10,8 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"weak"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
@@ -36,13 +38,118 @@ func isGuardedLanding(origin any) bool {
 }
 
 // installPageUpdateCheck runs after the room's trusted load. The judged-origin predicate, guarded
-// queue and membership check therefore never see that load.
-func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) {
+// queue and membership check therefore never see that load. It answers the counts the check admits
+// as held (heldSizes), which the room's commit note keeps current (roomRendering.note).
+func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) *heldSizes {
 	fragment := doc.GetXmlFragment(fragmentName)
+	holds := heldSizesOf(doc, fragment)
 	doc.SetJudgedOrigins(s.judgedOrigin)
 	doc.SetGuardedParking(true)
-	doc.SetApplyCheck(insertedMembershipCheck(fragment, s.pageCheckJudged))
+	doc.SetApplyCheck(insertedMembershipCheck(fragment, holds, s.pageCheckJudged))
 	doc.OnGuardedRefused(func(items []crdt.ID, cause error) { s.refuseGuardedLater(room, items, cause) })
+	return holds
+}
+
+// heldSizes is each count outside the bound of a `minutes` attribute this build creates
+// (pmdoc.SetOutsideBound) that a typed block of a document held when its check was installed, by
+// the block's id and type, and then by the attribute's name. The check admits such a count where an
+// update writes it on a block of that id and type: that write leaves the block's count unchanged,
+// as when a browser moves a block, which it does by writing the block again with every attribute
+// it held. The check refuses every other such count, as a write that sets or changes the
+// attribute. The index gains no entry after the install, and the document's commit note drops an
+// entry once a block of its id and type holds no count or one inside the bound (noteCommit), so no
+// write sets a count back once a write has changed it. A nil index holds no entry.
+type heldSizes struct {
+	mu     sync.Mutex
+	counts map[heldBlock]map[string][]float64
+}
+
+// heldBlock is a typed block's id and type, under which heldSizes keeps its counts.
+type heldBlock struct{ id, typ string }
+
+// heldSizesOf reads fragment, doc's, once for its heldSizes.
+func heldSizesOf(doc *crdt.Doc, fragment *crdt.YXmlFragment) *heldSizes {
+	holds := &heldSizes{counts: map[heldBlock]map[string][]float64{}}
+	doc.View(func(view *crdt.ApplyView) {
+		eachTypedElement(view, fragment, func(element *crdt.YXmlElement, id string) {
+			for name, value := range view.XMLAttributes(element) {
+				count, outside := pmdoc.SetOutsideBound(element.NodeName, name, value)
+				if !outside {
+					continue
+				}
+				block := heldBlock{id: id, typ: element.NodeName}
+				if holds.counts[block] == nil {
+					holds.counts[block] = map[string][]float64{}
+				}
+				if !slices.Contains(holds.counts[block][name], count) {
+					holds.counts[block][name] = append(holds.counts[block][name], count)
+				}
+			}
+		})
+	})
+	return holds
+}
+
+// holds reports whether a block of id and type typ held count under attribute name.
+func (h *heldSizes) holds(id, typ, name string, count float64) bool {
+	if h == nil || id == "" {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Contains(h.counts[heldBlock{id: id, typ: typ}][name], count)
+}
+
+// noteCommit drops each entry whose attribute a block of its id and type, in the state view reads
+// of fragment, holds no count outside the bound under: no value, or a count a write may set. A
+// block that no element of the fragment is keeps its entries, so a block that a commit deletes and
+// a later one writes again, as an undo does, keeps its count. It reads the whole fragment, each
+// element against its own block's entries alone, and only while the index holds an entry.
+func (h *heldSizes) noteCommit(view *crdt.ApplyView, fragment *crdt.YXmlFragment) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.counts) == 0 {
+		return
+	}
+	eachTypedElement(view, fragment, func(element *crdt.YXmlElement, id string) {
+		block := heldBlock{id: id, typ: element.NodeName}
+		names := h.counts[block]
+		for name := range names {
+			value, _ := view.XMLAttribute(element, name)
+			if _, outside := pmdoc.SetOutsideBound(block.typ, name, value); !outside {
+				delete(names, name)
+			}
+		}
+		if len(names) == 0 {
+			delete(h.counts, block)
+		}
+	})
+}
+
+// eachTypedElement calls fn for each typed block of fragment, at any depth, that carries a block
+// id, with that id, read through view.
+func eachTypedElement(view *crdt.ApplyView, fragment *crdt.YXmlFragment, fn func(*crdt.YXmlElement, string)) {
+	pending := []*crdt.YXmlFragment{fragment}
+	for len(pending) > 0 {
+		parent := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		parent.EachChild(func(_ int, child crdt.XMLNode) bool {
+			element, ok := child.(*crdt.YXmlElement)
+			if !ok {
+				return true
+			}
+			if pmdoc.IsTypedBlock(element.NodeName) {
+				if id := blockIDOf(view, element); id != "" {
+					fn(element, id)
+				}
+			}
+			pending = append(pending, &element.YXmlFragment)
+			return true
+		})
+	}
 }
 
 // onRoomReady restores guarded bytes the load cut out. Persistence is registered by now, so a
@@ -77,7 +184,7 @@ func (s *Service) refusePageUpdate(info websocket.PeerUpdateInfo, err error) err
 	var actor any
 	if info.Context != nil {
 		if state, ok := info.Context.Value(connectionContextKey{}).(*connectionState); ok && state != nil {
-			connection, actor = state.id, state.actor
+			connection, actor = state.id, state.caller.Actor
 		}
 	}
 	block, typ, inserted, rule := refusalLogFields(err, pairs[0][0])
@@ -180,8 +287,10 @@ func (r *pageUpdateRefusal) Error() string {
 
 // insertedMembershipCheck is shared by live page applies and scratch reads of guarded history.
 // It reads only inserted items and their parent chains, never a block's children or the whole
-// document. judged is nil in production; a test records exactly the items the check visits.
-func insertedMembershipCheck(fragment *crdt.YXmlFragment, judged func(crdt.InsertedItem)) func(any, *crdt.ApplyView) error {
+// document. A count an update writes outside the bound of a `minutes` attribute this build creates
+// (pmdoc.SetOutsideBound) is refused unless holds says the block held it (heldSizes). judged is nil
+// in production; a test records exactly the items the check visits.
+func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, judged func(crdt.InsertedItem)) func(any, *crdt.ApplyView) error {
 	return func(_ any, view *crdt.ApplyView) error {
 		if view.Drained() {
 			// An ordinary drain contains only legacy or already durable, unjudged bytes. Guarded
@@ -215,7 +324,11 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, judged func(crdt.Inser
 				switch node := parent.(type) {
 				case *crdt.YXmlElement:
 					if item.Key != "" {
-						if rule = pmdoc.CheckAttribute(node.NodeName, item.Key, item.Content); rule != nil {
+						rule = pmdoc.CheckAttribute(node.NodeName, item.Key, item.Content)
+						if count, outside := pmdoc.SetOutsideBound(node.NodeName, item.Key, item.Content); rule == nil && outside && !holds.holds(blockIDOf(view, node), node.NodeName, item.Key, count) {
+							rule = pmdoc.SetOutsideBoundRefusal(node.NodeName, item.Key)
+						}
+						if rule != nil {
 							inserted = fmt.Sprintf("attribute %q", item.Key)
 						}
 						break
@@ -406,14 +519,36 @@ func (m *membershipLocations) of(node crdt.SharedType) membershipLocation {
 	return place
 }
 
-// restoreGuardedScratch judges only guarded landings. Durable bytes applied before or after it
-// stay unjudged, and an incomplete group stays out of the scratch document's encodes.
+// scratchSizes lists the heldSizes of each scratch document restoreGuardedScratch has judged a
+// landing on, under the document, weakly (listResident): a fold replays many rows onto one
+// document and restores each row's guarded part, and the counts held and dropped at the first
+// must outlast the calls after it, or a later call would admit a count an earlier one revoked.
+var scratchSizes sync.Map
+
+// restoreGuardedScratch judges only guarded landings, against the counts doc held when this first
+// restored a part onto it (heldSizesOf), kept as a room keeps them: doc's commit note drops a
+// count each commit changes, so a landing that a later durable row unblocks is judged against the
+// counts that row left. Every later call on doc judges against that one index, which the note has
+// kept (scratchSizes). Durable bytes applied before or after it stay unjudged, and an incomplete
+// group stays out of the scratch document's encodes. doc is a copy no room serves, so it has no
+// commit note of its own.
 func restoreGuardedScratch(doc *crdt.Doc, guarded []byte) error {
 	if len(guarded) == 0 {
 		return nil
 	}
 	fragment := doc.GetXmlFragment(fragmentName)
+	var holds *heldSizes
+	if listed, ok := scratchSizes.Load(weak.Make(doc)); ok {
+		holds = listed.(*heldSizes)
+	} else {
+		holds = heldSizesOf(doc, fragment)
+		doc.SetCommitNote(func(_ *crdt.Transaction, view *crdt.ApplyView) any {
+			holds.noteCommit(view, fragment)
+			return nil
+		})
+		listResident(&scratchSizes, doc, holds)
+	}
 	doc.SetJudgedOrigins(isGuardedLanding)
-	doc.SetApplyCheck(insertedMembershipCheck(fragment, nil))
+	doc.SetApplyCheck(insertedMembershipCheck(fragment, holds, nil))
 	return doc.ApplyGuardedUpdateV1(guarded)
 }

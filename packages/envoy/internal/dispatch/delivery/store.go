@@ -563,6 +563,11 @@ func firstShipCompletion(repo, jobNames, applyStep, created string) string {
 // rather than updating it is correct here because a task PR is never in the population at
 // all -- storing it with some "excluded" flag would be a second representation of "not
 // population" alongside "the row does not exist", which is the one this schema already has.
+//
+// A pull request whose row this deletes leaves the delivery population and appends no event: it
+// does not change issue. Where it has a head row (pull_request_heads), that row stays and the
+// AttributionEventType events keep following it; where it has none, its last AttributionEventType
+// stands as its last move until a first head row's write appends the next (attributionBefore).
 func DeletePullRequest(ctx context.Context, pool *store.Pool, repo string, number int) error {
 	_, err := pool.Exec(ctx, `delete from delivery_pull_requests where repo = $1 and number = $2`, repo, number)
 	return err

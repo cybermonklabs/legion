@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  Dispatch's merge bot writes to GitHub with the secrets broker's profiles of App 5341240, not
+  with Dispatch's own App. A staging push and the forward-merge fetch take
+  `GITHUB_MERGE_BOT_STAGE`, a squash merge or a stack merge `GITHUB_MERGE_BOT_LAND`, and the
+  `merge-bot` check `GITHUB_DISPATCH_CHECKS`; a push or a merge whose unit has a member that
+  changes a file under `.github/workflows/` takes the `_WORKFLOWS` profile of the same write, as
+  does one whose member's changed files GitHub listed short or for another head, and one whose
+  read failed waits for a later step. A ref delete takes `GITHUB_MERGE_BOT_STAGE`. Every call and
+  push carries the grant's placeholder through the airlock proxy, the conflict worker's included,
+  and the bot reads the push runs and `merge-bot` runs of App 5341240 as its own. While a
+  repository is in stage, drain or land mode, startup asks for each of the broker's profiles and
+  reads each such repository through each, one repository at a time, logs `merge bot profile
+  served` or `merge bot profile refused` for each repository and profile, and refuses to start
+  when a profile a repository's mode needs failed for that repository, when no broker is
+  configured, or when the GitHub App's private key is missing.
+time: 2026-12-18T09:06:23Z
+custom:
+    Issue: pr10523
