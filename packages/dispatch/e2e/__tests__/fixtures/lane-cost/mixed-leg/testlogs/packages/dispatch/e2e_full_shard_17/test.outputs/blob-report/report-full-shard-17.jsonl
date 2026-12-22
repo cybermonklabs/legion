@@ -1,0 +1,4 @@
+{"method":"onConfigure","params":{"config":{"rootDir":"/legion/packages/dispatch/e2e"}}}
+{"method":"onProject","params":{"project":{"name":"chromium","suites":[{"title":"agents-groups.e2e.ts","location":{"file":"agents-groups.e2e.ts","line":0,"column":0},"entries":[{"testId":"9a7bfc76d64cb93244df-73ef6488f9c3616f7b96","title":"a session with an open ask is in Needs you however long the registry has been silent","location":{"file":"agents-groups.e2e.ts","line":236,"column":1},"annotations":[]}]}]}}}
+{"method":"onTestBegin","params":{"testId":"9a7bfc76d64cb93244df-73ef6488f9c3616f7b96","result":{"id":"d9a4ad56c9be35523264d02f5ffeeb17","retry":0,"workerIndex":1,"parallelIndex":1,"startTime":1797871633642}}}
+{"method":"onTestEnd","params":{"test":{"testId":"9a7bfc76d64cb93244df-73ef6488f9c3616f7b96","expectedStatus":"passed","timeout":60000,"annotations":[]},"result":{"id":"d9a4ad56c9be35523264d02f5ffeeb17","duration":2193,"status":"passed","errors":[]}}}

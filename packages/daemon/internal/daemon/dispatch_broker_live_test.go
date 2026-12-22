@@ -90,6 +90,7 @@ import (
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/steprecord"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -799,7 +800,7 @@ func (r *dispatchBrokerRig) daemonBoot(subject string) (config.Config, func(stri
 func (r *dispatchBrokerRig) daemonClient(subject string) (*dispatch.HTTPClient, http.RoundTripper) {
 	r.t.Helper()
 	cfg, getenv := r.daemonBoot(subject)
-	transport, err := settledDispatch(context.Background(), cfg, getenv, quietLogger())
+	transport, err := settledDispatch(r.t.Context(), cfg, getenv, quietLogger())
 	if err != nil {
 		r.t.Fatalf("the daemon's boot under dispatch_token_broker: %v", err)
 	}
@@ -860,7 +861,7 @@ func (r *dispatchBrokerRig) otherProjectBrokerClient() *cipherclient.Client {
 // proves.
 func (r *dispatchBrokerRig) otherProjectDaemonClient() *dispatch.HTTPClient {
 	r.t.Helper()
-	return dispatch.New(r.url, cipherclient.NewTokenTransport(r.otherProjectBrokerClient(), http.DefaultTransport), dispatch.WritesAs(ciphertest.OtherProjectSession))
+	return dispatch.New(r.url, api.DaemonAPIVersion(), cipherclient.NewTokenTransport(r.otherProjectBrokerClient(), http.DefaultTransport), dispatch.WritesAs(ciphertest.OtherProjectSession))
 }
 
 // rigClients is scripts/e2e/dispatch-broker-clients.ts running in a role's environment: the
@@ -1525,7 +1526,7 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 		return err
 	})
 	outside := r.daemonCall("PostMessage on "+r.pIssue+", sent to an origin DISPATCH_PROOF_ORIGINS does not name", false, func() error {
-		return dispatch.New(r.outside, transport, dispatch.WritesAs(dispatch.DaemonSession(rigP))).PostMessage(ctx, r.pIssue, "The daemon's notice at an address Dispatch was not told of.", "")
+		return dispatch.New(r.outside, api.DaemonAPIVersion(), transport, dispatch.WritesAs(dispatch.DaemonSession(rigP))).PostMessage(ctx, r.pIssue, "The daemon's notice at an address Dispatch was not told of.", "")
 	})
 	role := r.registeredRole("k2")
 	on := r.environment(role, "")
@@ -1663,9 +1664,9 @@ var k3Writes = []time.Duration{0, 60 * time.Second, 300 * time.Second, 450 * tim
 // not 0, and the proxy records no request at all from the refusal on.
 //
 // It takes about fifteen minutes, so it runs only when LEGION_E2E_TOKEN_RENEWAL=1.
+//
+//nolint:paralleltest // its clients write at fixed moments of a 420 s token's life (k3Writes after its start, k3Lifetime), steps the wall clock orders, which the load of a rig beside it could push past a renewal.
 func TestEveryClientRenewsAndStopsOnARefusal(t *testing.T) {
-	// Not parallel: its clients write at fixed moments of a 420 s token's life (k3Writes after its start,
-	// k3Lifetime), steps the wall clock orders, which the load of a rig beside it could push past a renewal.
 	if os.Getenv("LEGION_E2E_TOKEN_RENEWAL") != "1" {
 		t.Skip("LEGION_E2E_TOKEN_RENEWAL is not 1: this check waits out three token lifetimes, about fifteen minutes, so it runs only when that variable asks for it")
 	}
@@ -2186,6 +2187,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	call("Approval", true, func() error { _, err := client.Approval(ctx, refs.document); return err })
 	call("ApprovedVersionBefore", true, func() error { _, _, err := client.ApprovedVersionBefore(ctx, refs.document, 2); return err })
 	call("ArtifactChanges", true, func() error { _, err := client.ArtifactChanges(ctx, refs.edited, 1, 2); return err })
+	call("VersionBlocks", true, func() error { _, err := client.VersionBlocks(ctx, refs.document, 1); return err })
 	call("PlanDocument", true, func() error { _, err := client.PlanDocument(ctx, refs.document, 1); return err })
 	call("WriteHandoff", false, func() error {
 		_, err := client.WriteHandoff(ctx, dispatch.HandoffWrite{Issue: issueKey, Phase: "implement", Session: refs.session,
@@ -2941,10 +2943,9 @@ type proxyClientRun struct {
 // and sends Dispatch nothing.
 //
 // It takes about nine minutes past the rig's start, so it runs only when LEGION_E2E_PROXY=1.
+//
+//nolint:paralleltest // it holds each renewal to the half life of a 420 s token (proxyLifetime, within proxyHalfLifeSlack) and the run's trades to proxyTradeBound, wall-clock bounds the load of a rig beside it could push past.
 func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
-	// Not parallel: it holds each renewal to the half life of a 420 s token (proxyLifetime, within
-	// proxyHalfLifeSlack) and the run's trades to proxyTradeBound, wall-clock bounds the load of a
-	// rig beside it could push past.
 	if os.Getenv("LEGION_E2E_PROXY") != "1" {
 		t.Skip("LEGION_E2E_PROXY is not 1: this check reads through the proxy for 480 s, past two renewals of a 420 s token, each at its half life, about nine minutes in all, so it runs only when that variable asks for it")
 	}
