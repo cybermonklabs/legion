@@ -67,12 +67,24 @@ _ENTRY_DEADLINE = 300
 _SEEDED_TIMEOUT = 1860
 _FUZZ_TIMEOUT = 2100
 
-# Give each core a range after the seeds its entry test already compares, and name the Go test
-# that reports a planted difference. Keep the range within the fixed-seed deadline.
+# Each step entry's fixed-seed test (<id>_fixed_seed_test): `count` seeds from `base`, which follow
+# the seeds its entry test compares (the Go tests' stepSeedBase and wfSeedBase, 6532, and their
+# counts, 1024 and 48), and `test`, the Go test whose seed comparison its control runs with one
+# difference planted (LEANCOMPARE_PLANT=1). The counts keep each test inside its deadline,
+# _FIXED_SEED_DEADLINE (Bazel's moderate timeout), on CI's hosted arm64 runner, the slowest machine
+# that runs it, where a seed takes 2.2 times as long as on a 16-CPU arm64 build pod for
+# step-workflow (1024 seeds: 14.2 s there, 6.4 s on the pod) and 4.1 times for step-daemon (48
+# seeds and the fixed cases: 10.3 s there, 2.5 s on the pod). On that pod step-workflow took 68 s at
+# 12000 seeds, about 150 s on CI's runner, and step-daemon 51 s at 900, about 209 s there (1600
+# seeds took 72 s, about 295 s there). close-wait's entry test compares 20000 generated facts from
+# 6532 (record/leancopy's genSeedBase and genSeedCount), and that whole test, its fixed cases
+# included, took 65 s on such a pod, so 10000 more seeds stay well inside the deadline even at
+# step-daemon's 4.1 times there.
 #
 # The entry and fixed-seed tests replay both <fuzz package>/testdata/fuzz/<fuzz target>/ and
 # replay/<entry-id>/, with distinct filenames.
 _FIXED_SEEDS = {
+    "close-wait": struct(base = 26532, count = 10000, test = "^TestCloseWaitAgreesWithLean$/^generated$"),
     "step-agentsession": struct(base = 9756, count = 600, test = "^TestStepAgreesWithLean$"),
     "step-daemon": struct(base = 6580, count = 900, test = "^TestWorkflowStepAgreesWithLean$"),
     "step-workflow": struct(base = 7556, count = 12000, test = "^TestStepAgreesWithLean$/^seeds$"),
