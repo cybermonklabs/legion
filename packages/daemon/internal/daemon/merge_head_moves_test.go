@@ -363,8 +363,9 @@ func serveMergeHeadComparison(t *testing.T, r *tasksRig, compared *sync.Map, w h
 		}
 		answer.Commits = append(answer.Commits, c)
 	}
-	if len(answer.Commits) != answer.TotalCommits || len(answer.Commits) > compareCommitsPage || req.URL.Query().Get("page") != "1" {
-		t.Errorf("compare %q: first page has %d commits, fake GitHub reported %d", pair, len(answer.Commits), answer.TotalCommits)
+	page := req.URL.Query().Get("page")
+	if len(answer.Commits) != answer.TotalCommits || len(answer.Commits) > compareCommitsPage || page != "" && page != "1" {
+		t.Errorf("compare %q: page %q has %d commits, fake GitHub reported %d", pair, page, len(answer.Commits), answer.TotalCommits)
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
