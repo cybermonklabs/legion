@@ -76,6 +76,7 @@ go_test(
         "resting_root_test.go",
         "retro_busy_agent_test.go",
         "return_while_waiting_test.go",
+        "returned_input_attesters_test.go",
         "review_round_table_test.go",
         "revoke_table_test.go",
         "s5_issue_final_test.go",

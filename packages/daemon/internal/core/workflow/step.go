@@ -317,17 +317,23 @@ func endingOf(s State, t Task, stands Phase, row Row, entry Run) (Notice, StepRe
 // and ends its run where the task was not already waiting for attestation (passAttested, the
 // engine's waitAttestation). A task that moves on, or finishes, leaves its place: each start still
 // owed to it there is mooted, no longer wanted, before the move writes it, so no obligation
-// outlives its task's standing. A task the move makes done (doneState: on a plan whose tasks are
 // not attested, or a task that merges) may be the last that kept the issue running, and no settle
 // pass makes it done, so the move judges the issue's final move (issueFinalDecision) once its own
-// step ended.
+// step ended. A new pass of the last implementation step of a task that was sent back before
+// (Pass above 0), on an attesting plan, rejoins each attester of the task that stands at or past
+// its first attesting step (rejoinAttestersOf), also where the merge's gate holds the pass; the
+// release of a pass that waited for its attestation is no new pass and rejoins nothing.
 func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRecord) {
 	if worked.Result == "" {
 		worked.Result = ResultPassed
 	}
 	waited := st.s.Tasks[ti].Wait == WaitAttestation
+	again := st.s.Attests && !waited && passesImplementationAgain(st.s.Tasks[ti])
 	if st.passAttested(ti) {
 		if !waited {
+			if again {
+				st.rejoinAttestersOf(st.s.Tasks[ti].ID)
+			}
 			st.emit(Effect{Kind: EffectEndStep, Step: worked})
 		}
 		return
@@ -351,6 +357,9 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		st.tellEnded(ended)
 		if t.State == TaskDone {
+			if again {
+				st.rejoinAttestersOf(t.ID)
+			}
 			st.emit(Effect{Kind: EffectEndStep, Step: worked})
 			st.issueFinalDecision()
 			return
@@ -365,7 +374,17 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 			st.enter(t, false, carried, "", ended)
 		}
 	}
+	if again && !restoring {
+		st.rejoinAttestersOf(t.ID)
+	}
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
+}
+
+// passesImplementationAgain says whether a pass of t where it stands is a new pass of its last
+// implementation step after t was sent back (Pass counts each return and rejoin of t): its
+// attesters read an earlier pass. It keys on the task's step and count alone, no head.
+func passesImplementationAgain(t Task) bool {
+	return t.Pass > 0 && t.At != 0 && t.At == lastImplementation(t)
 }
 
 // returnWork sends the work of the task at index ti back to the place returnPlace names, with

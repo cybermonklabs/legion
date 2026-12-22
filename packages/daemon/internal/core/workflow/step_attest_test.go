@@ -1289,12 +1289,14 @@ func attestSequences() []sequence {
 				s.Owed = nil
 				s.LastEffect = 8
 			}), []Effect{
+				// a was returned (pass 1), so its repaired pass rejoins its attester c in the move itself
+				// (rejoinAttestersOf), before a's run ends and before the settle reads a's inputs.
 				closeStep(4, "LEG-7/a/1/implementer/3", 2, core.Advanced),
 				finished(5, "a", 1, Implementer, Implementing, "implemented", ""),
-				stepEnd(6, StepRecord{Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 3, Result: ResultPassed, Record: "rec-a", Commit: "a2"}),
-				{ID: 7, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "a", Position: 1, Entry: 3}},
-				{ID: 8, Kind: EffectJoin, Join: Join{Task: "c", Attempt: 2, Role: Tester, Place: 1, Phase: Testing, From: Testing,
+				{ID: 6, Kind: EffectJoin, Join: Join{Task: "c", Attempt: 2, Role: Tester, Place: 1, Phase: Testing, From: Testing,
 					Reason: "Fetch the task branch and read the corrected joined inputs. Keep your own commits; do not reset the branch."}},
+				stepEnd(7, StepRecord{Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 3, Result: ResultPassed, Record: "rec-a", Commit: "a2"}),
+				{ID: 8, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "a", Position: 1, Entry: 3}},
 			}}},
 		},
 	}

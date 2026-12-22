@@ -1677,6 +1677,32 @@ func (st *stepping) rejoinAttester(ti int, carried bool) {
 	st.emit(Effect{Kind: EffectJoin, Join: join})
 }
 
+// rejoinAttestersOf rejoins each attester of input, a task whose last implementation step just
+// passed, that already stands at or past its first attesting step (R24; ReviewSMFinal's item 9):
+// input was returned, so the step at which it passes again is a later pass than the one each such
+// attester read. A finished attester is included, passed, done or waiting for its attestation at
+// its merge, as is one that runs a step of its own, since no settle reads a finished task's join
+// again. The rule keys on the step reports alone: an attester of input is one whose first attesting
+// step attests it in the current plan (plannedAttestedInputs). An attester that still waits for its
+// join reads input's new pass with that join; one whose work is on main, or whose join is blocked,
+// stays, as a stale listed join leaves it (staleListedJoin).
+func (st *stepping) rejoinAttestersOf(input string) {
+	for _, x := range slices.Clone(st.s.Tasks) {
+		if x.ID == input || x.At == 0 || onMain(x) || x.JoinBlocked {
+			continue
+		}
+		finished := x.State == TaskPassed || x.State == TaskDone
+		standing := x.State == TaskRunning && (x.Wait == "" || x.Wait == WaitAttestation)
+		first := firstAttesting(x)
+		if !finished && !standing || x.At < first || !slices.Contains(plannedAttestedInputs(st.s.Tasks, x, first), input) {
+			continue
+		}
+		if xi, ok := taskIndex(st.s.Tasks, x.ID); ok {
+			st.rejoinAttester(xi, false)
+		}
+	}
+}
+
 // waitVerifying sets the task at index ti, where it passed or runs waiting for its attestation,
 // waiting for the verifying that holds its rejoin or its return (WaitVerifying), so its next move,
 // the end of that verifying, is read from the task. Any other task keeps its wait: an idle running
