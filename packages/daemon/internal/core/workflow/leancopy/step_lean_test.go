@@ -5713,7 +5713,7 @@ func TestStepAgreesWithLean(t *testing.T) {
 		}
 		compareSeed := func(seed uint64) {
 			core := goWorkflow
-			if plan.plant && seeds == 0 {
+			if plan.plant && seeds == 0 || seeds == 40 {
 				core = plantedCore()
 			}
 			for _, run := range seedRuns(seed) {
