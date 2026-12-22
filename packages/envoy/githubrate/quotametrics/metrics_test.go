@@ -28,15 +28,15 @@ func TestHandlerServesOnlyQuotaMetrics(t *testing.T) {
 	client := server.Client()
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	wantFamilies := map[string]bool{
-		"github_api_rate_limit_used":                               false,
-		"github_api_rate_limit_remaining":                          false,
-		"github_api_rate_limit_limit":                              false,
-		"github_api_rate_limit_reset_timestamp_seconds":            false,
-		"github_api_rate_limit_utilization_ratio":                  false,
-		"github_api_rate_limit_observed_timestamp_seconds":         false,
+		"github_api_rate_limit_used":                              false,
+		"github_api_rate_limit_remaining":                         false,
+		"github_api_rate_limit_limit":                             false,
+		"github_api_rate_limit_reset_timestamp_seconds":           false,
+		"github_api_rate_limit_utilization_ratio":                 false,
+		"github_api_rate_limit_observed_timestamp_seconds":        false,
 		"github_api_rate_limit_latest_response_timestamp_seconds": false,
-		"github_api_rate_limit_last_refusal_timestamp_seconds":     false,
-		"github_api_rate_limit_window_overflow":                    false,
+		"github_api_rate_limit_last_refusal_timestamp_seconds":    false,
+		"github_api_rate_limit_window_overflow":                   false,
 	}
 	for _, row := range []struct {
 		method, path string
