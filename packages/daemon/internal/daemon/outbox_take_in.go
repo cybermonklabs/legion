@@ -20,12 +20,22 @@ import (
 
 func (r *outbox) takeIn(ctx context.Context, row record.OutboxRow, write record.TakeInWrite) error {
 	var take *record.TakeIn
+	var subset *record.TaskClaim
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		take, err = r.records.TakeIn(ctx, tx, write.Operation)
+		if err == nil && take == nil {
+			subset, err = r.records.TaskClaim(ctx, tx, write.Operation)
+		}
 		return err
-	}); err != nil || take == nil || take.State != record.TakeInPending {
+	}); err != nil {
 		return err
+	}
+	if subset != nil && subset.State == record.TakeInPending {
+		return r.takeInSubset(ctx, *subset)
+	}
+	if take == nil || take.State != record.TakeInPending {
+		return nil
 	}
 	request := dispatch.TakeInRequest{ExpectedParent: take.ExpectedParent, Tree: take.Tree, Session: take.Session,
 		Operation: take.Operation, BlockID: take.BlockID, IncludeChildren: take.IncludeChildren}
@@ -120,12 +130,41 @@ func (r *outbox) takeIn(ctx context.Context, row record.OutboxRow, write record.
 			fact.Readings = append(fact.Readings, reading)
 		}
 	}
-	_, err = intake.ApplyFact(ctx, r.pool, "outbox", "take-in-settled:"+take.Operation, fact, r.handlers...)
+	return r.settleTakeIn(ctx, row.Issue, fact)
+}
+
+func (r *outbox) takeInSubset(ctx context.Context, c record.TaskClaim) error {
+	want := dispatch.TakeInReceipt{Operation: c.Operation, Tree: c.Tree, Session: c.Session,
+		Kind: string(record.TakeInKindSubset), BlockIDs: slices.Sorted(slices.Values(c.BlockIDs)), Generation: c.Generation}
+	answer, err := r.dispatch.TakeIn(ctx, c.Issue, dispatch.TakeInRequest{Operation: c.Operation,
+		Tree: c.Tree, Session: c.Session, Kind: want.Kind, BlockIDs: c.BlockIDs, Generation: c.Generation})
+	fact := intake.TakeInSettled{Operation: c.Operation, Architect: c.Architect}
+	verdict := dispatch.VerdictOf(err)
+	if err != nil {
+		var refused *dispatch.Error
+		if (verdict != dispatch.Refused && !dispatch.NoRouteAtV2(err)) || !errors.As(err, &refused) {
+			return err
+		}
+		code := refused.Code
+		if code == "" {
+			code = "HTTP_" + strconv.Itoa(refused.Status)
+		}
+		fact.Refusal = &intake.Refusal{Status: refused.Status, Code: code, Message: refused.Message}
+	} else if !matchesTakeInReceipt(answer.TakenIn, want) {
+		return fmt.Errorf("Dispatch's receipt for %s (%+v) does not match the task claim (%+v)", c.Issue, answer.TakenIn, want)
+	} else {
+		fact.Taken = true
+	}
+	return r.settleTakeIn(ctx, c.Issue, fact)
+}
+
+func (r *outbox) settleTakeIn(ctx context.Context, issue string, fact intake.TakeInSettled) error {
+	_, err := intake.ApplyFact(ctx, r.pool, "outbox", "take-in-settled:"+fact.Operation, fact, r.handlers...)
 	if err != nil {
 		return err
 	}
 	if fact.Refusal != nil {
-		r.log.Info("take-in settled as refused", "issue", row.Issue, "operation", take.Operation,
+		r.log.Info("take-in settled as refused", "issue", issue, "operation", fact.Operation,
 			"code", fact.Refusal.Code, "message", fact.Refusal.Message)
 	}
 	return nil
@@ -133,7 +172,8 @@ func (r *outbox) takeIn(ctx context.Context, row record.OutboxRow, write record.
 
 func matchesTakeInReceipt(got, want dispatch.TakeInReceipt) bool {
 	return got.Operation == want.Operation && got.Session == want.Session && got.BlockID == want.BlockID &&
-		got.Tree == want.Tree && got.Kind == want.Kind && got.Revision == want.Revision
+		got.Tree == want.Tree && got.Kind == want.Kind && got.Revision == want.Revision &&
+		got.Generation == want.Generation && slices.Equal(got.BlockIDs, want.BlockIDs)
 }
 
 func (r *outbox) takeoverReceipt(ctx context.Context, key, operation string) (dispatch.TakeInReceipt, error) {

@@ -305,6 +305,9 @@ func heldPlan(stored *record.StoredPlan, read intake.HeldPlan) plan.Plan {
 		}
 		if !task.StepsByDefault {
 			block.Steps = record.NamedSteps(stored.Steps[task.Task])
+			for i := range block.Steps {
+				block.Steps[i].Key = record.AuthoredClaimKey(block.Steps[i].Key)
+			}
 		}
 		held.Tasks = append(held.Tasks, block)
 	}

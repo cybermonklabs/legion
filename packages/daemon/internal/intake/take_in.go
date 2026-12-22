@@ -12,8 +12,24 @@ type TakeIn struct {
 	Operation, Tree, Parent, Session, Task string
 	Architect                              claim.Token
 	IncludeChildren                        bool
+	Tasks                                  []string
 	Chain                                  []string
 	Descendants                            []dispatch.Issue
+}
+
+func DistinctClaimTasks(tasks []string) []string {
+	if len(tasks) < 2 {
+		return tasks
+	}
+	seen := make(map[string]bool, len(tasks))
+	unique := tasks[:0]
+	for _, task := range tasks {
+		if !seen[task] {
+			seen[task] = true
+			unique = append(unique, task)
+		}
+	}
+	return unique
 }
 
 type TakeoverAcknowledged struct {

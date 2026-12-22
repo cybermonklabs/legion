@@ -21,6 +21,13 @@ func (e *Engine) AcknowledgeTakeover(ctx context.Context, tx pgx.Tx, f intake.Ta
 	if take != nil && (take.Kind != record.TakeInKindTakeover || take.Issue != f.Issue || take.Tree != f.Tree || take.Parent != f.Parent || take.Revision != f.Revision) {
 		return intake.TakeInRefused(f.Issue, f.Tree, "OPERATION_REUSED", "the operation belongs to different takeover terms"), nil
 	}
+	claimed, err := e.store.TaskClaim(ctx, tx, f.Operation)
+	if err != nil {
+		return nil, err
+	}
+	if claimed != nil {
+		return intake.TakeInRefused(f.Issue, f.Tree, "OPERATION_REUSED", "the operation belongs to a subset claim"), nil
+	}
 	manages, err := e.canAcknowledgeTakeover(ctx, tx, f)
 	if err != nil {
 		return nil, err

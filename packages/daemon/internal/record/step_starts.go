@@ -472,6 +472,7 @@ func stepStandsFence(issue, generation, token, current, taskMatches string) stri
 		and (case when joined.lead_role is not null then (` + leadPhase + `)
 			else (` + runPhase + `) end) = ` + current + taskMatches + `
 		and (joined.lead_role is null or not r.place = any(joined.join_reported))
+		and ` + taskClaimAllowsStartSQL + `
 		and not exists (select 1 from plan_tasks t where t.issue = r.issue and t.generation = r.generation
 			and t.task = r.task and t.state in ('held', 'stopped')))`
 }

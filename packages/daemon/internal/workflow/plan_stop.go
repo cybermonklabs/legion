@@ -500,6 +500,14 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 			return err
 		}
 	}
+	claims, err := e.store.LiveTaskClaims(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return err
+	}
+	if !claimedTaskMayStart(claims, row.BlockID) {
+		_, err := e.waitAtNoAct(ctx, tx, &s, reason)
+		return err
+	}
 	if !needsDone(s.plan, row) {
 		if _, err := e.waitAtNoAct(ctx, tx, &s, reason); err != nil {
 			return err

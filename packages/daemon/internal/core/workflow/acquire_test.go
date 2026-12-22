@@ -163,11 +163,7 @@ func (row claimRow) request() ClaimRequest {
 	return r
 }
 
-// claimRows is the table, which the Lean copy's comparison also runs.
 func claimRows() []claimRow {
-	held := func(task string) ClaimDecision {
-		return ClaimDecision{Outcome: ClaimHeld, Task: task}
-	}
 	return []claimRow{
 		{name: "a ready task at no act and one waiting for its agent are claimed", want: ClaimDecision{Outcome: ClaimTake}},
 		{name: "a sibling branch is in the composition", edit: func(r *ClaimRequest) {
@@ -202,25 +198,13 @@ func claimRows() []claimRow {
 		}, want: ClaimDecision{Outcome: ClaimHeld, Task: "a", Holder: "the start of the implementer of ACME-2, which runs now"}},
 		{name: "a running task's worker keeps it, and the whole subset is refused", edit: func(r *ClaimRequest) {
 			r.Tasks[1].AwaitsAgent, r.Tasks[1].Ran = false, true
-		}, want: func() ClaimDecision {
-			d := held("b")
-			d.Holder = "task b of ACME-2, which is running"
-			return d
-		}()},
+		}, want: ClaimDecision{Outcome: ClaimHeld, Task: "b", Holder: "task b of ACME-2, which is running"}},
 		{name: "a task whose step ran is not claimed again at no act", edit: func(r *ClaimRequest) {
 			r.Tasks[0].Ran = true
-		}, want: func() ClaimDecision {
-			d := held("a")
-			d.Holder = "task a of ACME-2, which is waiting"
-			return d
-		}()},
+		}, want: ClaimDecision{Outcome: ClaimHeld, Task: "a", Holder: "task a of ACME-2, which is waiting"}},
 		{name: "a finished task is not claimed", edit: func(r *ClaimRequest) {
 			r.Tasks[0].State = "done"
-		}, want: func() ClaimDecision {
-			d := held("a")
-			d.Holder = "task a of ACME-2, which is done"
-			return d
-		}()},
+		}, want: ClaimDecision{Outcome: ClaimHeld, Task: "a", Holder: "task a of ACME-2, which is done"}},
 		{name: "a task with unmet needs is not ready", edit: func(r *ClaimRequest) {
 			r.Tasks[0].Unmet = []string{"c", "d"}
 		}, want: ClaimDecision{Outcome: ClaimNotReady, Task: "a", Holder: "task a of ACME-2 needs c, d"}},

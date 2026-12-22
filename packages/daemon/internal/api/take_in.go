@@ -18,12 +18,13 @@ import (
 )
 
 type TakeInRequest struct {
-	GrantID         string `json:"grantId"`
-	Issue           string `json:"issue"`
-	Parent          string `json:"parent,omitempty"`
-	IncludeChildren bool   `json:"includeChildren"`
-	Task            string `json:"task,omitempty"`
-	Operation       string `json:"operation,omitempty"`
+	GrantID         string   `json:"grantId"`
+	Issue           string   `json:"issue"`
+	Parent          string   `json:"parent,omitempty"`
+	IncludeChildren bool     `json:"includeChildren"`
+	Task            string   `json:"task,omitempty"`
+	Tasks           []string `json:"tasks,omitempty"`
+	Operation       string   `json:"operation,omitempty"`
 }
 
 type TakeInResponse struct {
@@ -42,6 +43,11 @@ func (s *server) takeIn(w http.ResponseWriter, r *http.Request) {
 		field{"grantId", req.GrantID}, field{"issue", req.Issue}) {
 		return
 	}
+	if len(req.Tasks) > 0 && (req.Parent != "" || req.IncludeChildren || req.Task != "") {
+		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_TASK_CLAIM", "tasks cannot be used with parent, includeChildren or task")
+		return
+	}
+	req.Tasks = intake.DistinctClaimTasks(req.Tasks)
 	grant, ok := s.architectGrant(w, r, req.GrantID)
 	if !ok || !s.issueOfOwnProject(w, r, req.Issue) || req.Parent != "" && !s.issueOfOwnProject(w, r, req.Parent) {
 		return
@@ -84,8 +90,8 @@ func (s *server) takeIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fact := intake.TakeIn{Issue: issue, Operation: req.Operation, Tree: grant.Tree, Parent: req.Parent,
-		Session: architect.Session, Architect: grant.Claim, Task: req.Task, IncludeChildren: req.IncludeChildren}
-	if issue.Status != record.DoneStatus {
+		Session: architect.Session, Architect: grant.Claim, Task: req.Task, Tasks: req.Tasks, IncludeChildren: req.IncludeChildren}
+	if len(req.Tasks) == 0 && issue.Status != record.DoneStatus {
 		fact.Chain, ok = s.takeInChain(w, r, issue, read)
 		if !ok {
 			return
@@ -95,7 +101,11 @@ func (s *server) takeIn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !s.factTaken(w, r, "take-in:"+req.Operation, fact) {
+	event := "take-in:" + req.Operation
+	if len(req.Tasks) > 0 {
+		event = "task-claim:" + req.Operation
+	}
+	if !s.factTaken(w, r, event, fact) {
 		return
 	}
 	s.answerTakeIn(w, r, req, grant, architect.Session, true)
@@ -178,18 +188,47 @@ func (s *server) takeInDescendants(w http.ResponseWriter, r *http.Request, key s
 }
 
 func (s *server) answerTakeIn(w http.ResponseWriter, r *http.Request, req TakeInRequest, grant credential.Grant, session string, applied bool) bool {
-	take, err := store.ReadOnly(r.Context(), s.pool, "read take-in "+req.Operation, func(ctx context.Context, tx pgx.Tx) (*record.TakeIn, error) {
-		return s.records.TakeIn(ctx, tx, req.Operation)
+	type reservation struct {
+		take  *record.TakeIn
+		tasks *record.TaskClaim
+	}
+	got, err := store.ReadOnly(r.Context(), s.pool, "read take-in "+req.Operation, func(ctx context.Context, tx pgx.Tx) (reservation, error) {
+		take, err := s.records.TakeIn(ctx, tx, req.Operation)
+		if err != nil || take != nil {
+			return reservation{take: take}, err
+		}
+		tasks, err := s.records.TaskClaim(ctx, tx, req.Operation)
+		return reservation{tasks: tasks}, err
 	})
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read take-in", "operation", req.Operation)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the take-in")
 		return true
 	}
+	subset := len(req.Tasks) > 0
+	take := got.take
+	if got.tasks != nil {
+		tasks := got.tasks
+		if !tasks.Matches(req.Issue, grant.Tree, session, grant.Claim, req.Tasks) {
+			s.writeFailure(w, r, http.StatusConflict, "OPERATION_REUSED", "the operation belongs to a different take-in request")
+			return true
+		}
+		s.writeAnswer(w, r, AnswerTakeIn, http.StatusOK, TakeInResponse{Operation: tasks.Operation, Kind: record.TakeInKindSubset,
+			State: tasks.State, Code: tasks.RefusalCode, Message: tasks.RefusalMessage})
+		return true
+	}
+	if subset && take != nil {
+		s.writeFailure(w, r, http.StatusConflict, "OPERATION_REUSED", "the operation belongs to a different take-in request")
+		return true
+	}
 	answer := TakeInResponse{Operation: req.Operation, State: record.TakeInTaken, Kind: record.TakeInKindTakeIn}
 	if take == nil {
 		if !applied {
 			return false
+		}
+		if subset {
+			s.writeFailure(w, r, http.StatusConflict, "ISSUE_CHANGED", "no subset claim was recorded")
+			return true
 		}
 		managing, takeover, err := managingTakeInAnswer(r.Context(), s, req.Issue)
 		if err != nil || managing != grant.Tree {

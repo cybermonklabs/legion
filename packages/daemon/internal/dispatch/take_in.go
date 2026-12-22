@@ -17,16 +17,20 @@ type TakeInRequest struct {
 	Kind             string   `json:"kind,omitempty"`
 	ExpectedRevision uint64   `json:"-"`
 	Acknowledged     []string `json:"acknowledged,omitempty"`
+	BlockIDs         []string `json:"block_ids,omitempty"`
+	Generation       uint64   `json:"generation,omitempty"`
 }
 
 type TakeInReceipt struct {
-	Operation string   `json:"operation"`
-	Session   string   `json:"session"`
-	BlockID   string   `json:"block_id"`
-	Tree      string   `json:"tree"`
-	Kind      string   `json:"kind"`
-	Revision  uint64   `json:"revision"`
-	Issues    []string `json:"issues,omitempty"`
+	Operation  string   `json:"operation"`
+	Session    string   `json:"session"`
+	BlockID    string   `json:"block_id"`
+	Tree       string   `json:"tree"`
+	Kind       string   `json:"kind"`
+	Revision   uint64   `json:"revision"`
+	Issues     []string `json:"issues,omitempty"`
+	BlockIDs   []string `json:"block_ids,omitempty"`
+	Generation uint64   `json:"generation,omitempty"`
 }
 
 type TakeInAnswer struct {
@@ -46,7 +50,18 @@ func (c *HTTPClient) TakeIn(ctx context.Context, key string, req TakeInRequest) 
 	if req.Kind == "takeover" {
 		body.ExpectedRevision = &req.ExpectedRevision
 	}
-	if err := c.requestKeyed(ctx, http.MethodPost, "/api/v2/issues/"+url.PathEscape(key)+"/take-in", req.Operation, body, &answer); err != nil {
+	var request any = body
+	if req.Kind == "subset" {
+		request = struct {
+			Kind       string   `json:"kind"`
+			Tree       string   `json:"tree"`
+			Session    string   `json:"session"`
+			Operation  string   `json:"operation"`
+			BlockIDs   []string `json:"block_ids"`
+			Generation uint64   `json:"generation"`
+		}{req.Kind, req.Tree, req.Session, req.Operation, req.BlockIDs, req.Generation}
+	}
+	if err := c.requestKeyed(ctx, http.MethodPost, "/api/v2/issues/"+url.PathEscape(key)+"/take-in", req.Operation, request, &answer); err != nil {
 		return TakeInAnswer{}, err
 	}
 	return TakeInAnswer{Issue: answer.Issue.issue(), TakenIn: answer.TakenIn}, nil

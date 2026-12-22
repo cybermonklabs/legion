@@ -157,6 +157,13 @@ go_control_test(
 )
 
 go_control_test(
+    name = "control_composed_workflows_issue_wide",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":workflow",
+    patch = "//scripts:e2e/controls/composed-workflows/issue-wide.patch",
+)
+
+go_control_test(
     name = "control_composed_workflows_management_fence_claim",
     driver = "//scripts:e2e/composed-workflows.sh",
     library = ":workflow",

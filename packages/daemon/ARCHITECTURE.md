@@ -81,6 +81,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Only the new manager can act as owner, and the generation, plan, branches and running workers stay in place.
   The environment joins the managing tree once the transferred work has no open worker run.
   A live manager must acknowledge the exact takeover terms before the transfer.
+  A subset claim instead reserves only the selected ready tasks, keeping their execution records, plan and approval gate at the source.
 
 - Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
   `admission_cap` caps the counted slot holders, roots and children alike; under the main admission rule, P0 issues hold slots outside it, under a bound of their own.

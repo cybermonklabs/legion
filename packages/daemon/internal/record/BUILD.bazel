@@ -176,6 +176,13 @@ go_control_test(
 )
 
 go_control_test(
+    name = "control_composed_workflows_parent_approval",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":record",
+    patch = "//scripts:e2e/controls/composed-workflows/parent-approval.patch",
+)
+
+go_control_test(
     name = "control_composed_workflows_plan_before_start",
     driver = "//scripts:e2e/composed-workflows.sh",
     library = ":record",

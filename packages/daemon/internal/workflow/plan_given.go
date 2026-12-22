@@ -270,6 +270,13 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return given, nil, nil
 	}
 	given.version, given.tasks, given.steps = givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
+	if given.recorded {
+		claims, err := e.store.LiveTaskClaims(ctx, tx, fact.Issue, fact.Generation)
+		if err != nil {
+			return givenVersion{}, nil, err
+		}
+		applyClaimKeys(given, claims)
+	}
 	earlier, err := e.store.PlanStepsOf(ctx, tx, fact.Issue)
 	if err != nil {
 		return givenVersion{}, nil, err

@@ -98,8 +98,21 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return nil
 	}
 	var ready []string
+	var claims []record.TaskClaim
+	readClaims := false
 	for _, row := range stored.Tasks {
-		if row.State == record.TaskWaiting && needsDone(stored, row) {
+		if row.State != record.TaskWaiting || !needsDone(stored, row) {
+			continue
+		}
+		if !readClaims {
+			var err error
+			claims, err = e.store.LiveTaskClaims(ctx, tx, issue.Key, issue.Generation)
+			if err != nil {
+				return err
+			}
+			readClaims = true
+		}
+		if claimedTaskMayStart(claims, row.BlockID) {
 			ready = append(ready, row.Task)
 		}
 	}

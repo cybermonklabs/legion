@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Architects can use `take_in` to claim selected ready tasks in another issue within the same composition. Each task runs on agents assigned to the claim and records its work on the source issue. The source keeps its plan, manager, and remaining tasks.
+time: 2026-12-22T04:08:56Z
+custom:
+  Issue: task-claims

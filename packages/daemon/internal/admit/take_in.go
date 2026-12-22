@@ -17,6 +17,23 @@ func (a *operation) reserveTakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeI
 	if err != nil {
 		return nil, nil, err
 	}
+	claimed, err := a.store.TaskClaim(ctx, tx, f.Operation)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(f.Tasks) > 0 {
+		if earlier != nil {
+			return nil, intake.TakeInRefused(f.Issue.Key, f.Tree, "OPERATION_REUSED", "the operation belongs to a different take-in request"), nil
+		}
+		tasks, refused, err := a.engine.ClaimTasks(ctx, tx, f, claimed)
+		if err != nil || refused != nil || claimed != nil || tasks.State != record.TakeInPending {
+			return nil, refused, err
+		}
+		return nil, nil, a.enqueue(ctx, tx, tasks.Issue, record.TakeInWrite{Operation: tasks.Operation, Architect: tasks.Architect}, a.now())
+	}
+	if claimed != nil {
+		return nil, intake.TakeInRefused(f.Issue.Key, f.Tree, "OPERATION_REUSED", "the operation belongs to a subset claim"), nil
+	}
 	if earlier != nil && earlier.State != record.TakeInAcknowledged {
 		if earlier.Issue != f.Issue.Key || earlier.Tree != f.Tree || earlier.Parent != f.Parent ||
 			earlier.Session != f.Session || earlier.Task != f.Task || earlier.IncludeChildren != f.IncludeChildren {
@@ -39,7 +56,17 @@ func (a *operation) settleTakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn
 		return nil, nil, nil
 	}
 	take, err := a.store.TakeIn(ctx, tx, f.Operation)
-	if err != nil || take == nil || take.State != record.TakeInPending {
+	if err != nil {
+		return nil, nil, err
+	}
+	if take == nil {
+		claimed, err := a.store.TaskClaim(ctx, tx, f.Operation)
+		if err != nil || claimed == nil || claimed.State != record.TakeInPending {
+			return nil, nil, err
+		}
+		return nil, nil, a.engine.SettleTaskClaim(ctx, tx, *claimed, f.Taken, f.Refusal)
+	}
+	if take.State != record.TakeInPending {
 		return nil, nil, err
 	}
 	if !f.Taken {

@@ -22,6 +22,14 @@ type Store interface {
 	TakeInHolds(ctx context.Context, tx pgx.Tx, issues []Issue) (pending map[string]string, taken map[string]struct{}, err error)
 	TakenIn(ctx context.Context, tx pgx.Tx, issue Issue) (bool, error)
 	TakeInStarts(ctx context.Context, tx pgx.Tx, issue string) ([]TakeInStart, error)
+	TaskClaim(ctx context.Context, tx pgx.Tx, operation string) (*TaskClaim, error)
+	PutTaskClaim(ctx context.Context, tx pgx.Tx, c TaskClaim) error
+	SettleTaskClaim(ctx context.Context, tx pgx.Tx, c TaskClaim) error
+	LiveTaskClaims(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]TaskClaim, error)
+	TaskClaimStarts(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tasks []string) ([]TaskClaimStart, error)
+	TaskClaimRuns(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tasks []string) ([]Run, error)
+	DeleteTaskClaimStarts(ctx context.Context, tx pgx.Tx, ids []int64) error
+	PutClaimAgents(ctx context.Context, tx pgx.Tx, c TaskClaim, steps []PlanStep) error
 	IssueManagers(ctx context.Context, tx pgx.Tx, keys []string) (map[string]Manager, error)
 	PutIssueManager(ctx context.Context, tx pgx.Tx, issue string, manager Manager) error
 	ManagedIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error)
