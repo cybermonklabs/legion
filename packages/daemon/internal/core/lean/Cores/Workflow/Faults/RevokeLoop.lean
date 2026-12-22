@@ -81,7 +81,7 @@ theorem refutes : ¬ ValidReportAdvances loops := by
   obtain ⟨hv, ha, hnl, hf, himp, hin, hfailed⟩ := facts
   obtain ⟨-, -, -, -, -, -, -, -, hpass0, -⟩ := loop_differs
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h23, _⟩ :=
-    h.at doneCase 200 failsA
+    h.at doneCase 200 failsA (by decide +kernel)
   have hR := (h23 hv ha hnl hf himp hin (by rw [hfailed]; exact List.cons_ne_nil _ _)).1 (by decide +kernel)
   rw [plant_at] at hR
   unfold ReturnsInputs ReturnsInputsWith at hR

@@ -70,19 +70,6 @@ theorem grows_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r
     | exact grows_holdRetro _ _ _ _ _
     | exact grows_awaitChildren _ _ _ _ _ _ _
 
-/-- A withdrawal of waits (`mootAgentWaits`) only adds effects. -/
-theorem grows_mootAgentWaits (st : Stepping) (of : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
-    Grows st (mootAgentWaits st of by_) := by
-  unfold mootAgentWaits
-  simp only [Id.run_bind, Id.run_pure]
-  refine forIn_invariant (β := Stepping × Nat) _ _ _ (fun p => Grows st p.1) (Grows.refl st) ?_
-  intro _ b hb
-  split
-  · exact hb
-  · split
-    · exact hb.trans (grows_removeAgentWait _ _)
-    · exact hb.trans (grows_mootAgentWait _ _ _)
-
 /-- A member's wait (`waitMember`) only adds effects: its withdrawal, its `await_agent` and its open. -/
 theorem grows_waitMember (st : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe)
     (since : Core.Time) : Grows st (waitMember st t place step start since) := by
@@ -98,7 +85,11 @@ theorem grows_enterMember (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c 
   rw [Rows.EnterExact.enterMember_cases]
   split
   · simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-    exact ((grows_putRun _ _).trans (grows_tellEnded _ _)).trans (grows_emit _ _)
+    let w := mootAgentMember st t.id p Core.EntrySuperseded
+    let b := mootOwed w (fun o => o.task == t.id && o.place == p) Core.EntrySuperseded
+    have hw : Grows st w := grows_mootAgentWaits st _ _
+    have hb : Grows st b := hw.trans (grows_mootOwed w _ _)
+    exact (((hb.trans (grows_putRun b _)).trans (grows_tellEnded _ _)).trans (grows_emit _ _))
   · split
     · unfold Rows.EnterExact.memberBusyBlock
       let R := Rows.EnterExact.rowsIf st (memberView t p) (stepAt t p).1
@@ -107,7 +98,7 @@ theorem grows_enterMember (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c 
         change Grows st (Rows.EnterExact.rowsIf st (memberView t p) (stepAt t p).1)
         rw [hR]
         exact grows_of_eq rfl rfl
-      let X := mootOwed R (fun o => o.task == t.id && o.place == p && o.role == (stepAt t p).1.role)
+      let X := mootOwed R (fun o => o.task == t.id && o.place == p)
         Core.EntrySuperseded
       have hX : Grows st X := hrows.trans (grows_mootOwed _ _ _)
       exact ((hX.trans (grows_waitMember X t p _ _ X.«at»)).trans (grows_tellEnded _ told))
@@ -120,11 +111,39 @@ theorem grows_enterMembers (t : Task) (mb : Bool) (c : Handoff) (reason : String
     simp only [enterMembers]
     exact (grows_enterMember st t p mb c reason told).trans (grows_enterMembers t mb c reason ps _ default)
 
-/-- A group's entry only adds effects: the put of its task, its withdrawals, and its members' entries. -/
+private theorem grows_endUnnamedGroupRun (named : Nat) (st : Stepping) (r : OpenRun) :
+    Grows st (endUnnamedGroupRun named st r) := by
+  unfold endUnnamedGroupRun
+  split
+  · exact Grows.refl _
+  · unfold endRunStopped
+    by_cases hr : 0 < r.entry
+    · simp only [hr, ↓reduceIte]
+      exact (grows_mootOwed st _ _).trans (grows_emit _ _)
+    · simp only [hr, ↓reduceIte]
+      exact grows_emit _ _
+
+private theorem grows_endGroupEntryRuns (st : Stepping) (t : Task) (last : Int64) :
+    Grows st (endGroupEntryRuns st t last) := by
+  have walk : ∀ (runs : List OpenRun) (x : Stepping),
+      Grows x (runs.foldl (endUnnamedGroupRun st.effects.length) x) := by
+    intro runs
+    induction runs with
+    | nil => exact Grows.refl
+    | cons r rs ih =>
+      intro x
+      rw [List.foldl_cons]
+      exact (grows_endUnnamedGroupRun _ _ _).trans (ih _)
+  unfold endGroupEntryRuns
+  dsimp only
+  exact (walk _ st).trans (grows_of_eq rfl rfl)
+
+/-- Closing the old runs keeps their already emitted ends; the new entry adds its own effects. -/
 theorem grows_enterGroup (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
     Grows st (enterGroup st t mb c reason n) := by
   unfold enterGroup
-  exact ((grows_putTask st _ _).trans (grows_mootAgentTask _ _ _)).trans (grows_enterMembers _ mb c reason _ _ _)
+  exact ((((grows_endGroupEntryRuns st t _).trans (grows_putTask _ _ _)).trans
+    (grows_mootAgentTask _ _ _)).trans (grows_enterMembers _ mb c reason _ _ _))
 
 theorem grows_enterRest (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
     Grows st (enterRest st t mb c reason n) := by
@@ -680,7 +699,7 @@ theorem moveOn_keeps_with {P Q : List (String × Int64)} {st : Stepping} (h : Ke
             (dsimp only; rw [hst', hrunT.1]; decide)
         · exact always_of_ne (by dsimp only; rw [hst', hrunT.1]; decide)
         · intro _ _ _ _
-          exact Or.inl ⟨⟨by dsimp only; rw [hst', hrunT.1], hw'⟩, hnext⟩
+          exact ⟨⟨by dsimp only; rw [hst', hrunT.1], hw'⟩, hnext⟩
         · intro x hx _
           exact List.mem_cons_of_mem _ hx
       refine enter_keeps_with hK1 (by simpa [putTask] using hiL) (getD_putTask_self hiL _)
@@ -911,7 +930,7 @@ private theorem inputTail_keeps_with {P Q : List (String × Int64)} {st : Steppi
   refine markAgentWait_keeps (Keeps.fr ?_ (fr_oweFailed _ _ _ _)) _ _ _
   have hK1 : Keeps ((input.id, input.«at») :: P) { st with s.tasks := putTask st.s.tasks k input } := by
     refine putTask_keeps h hk input hid hl hn ?_ (always_of_ne (by rw [hrun]; decide))
-      (fun _ _ _ _ => Or.inl ⟨⟨hrun, hw⟩, hstep⟩) (fun x hx _ => List.mem_cons_of_mem _ hx)
+      (fun _ _ _ _ => ⟨⟨hrun, hw⟩, hstep⟩) (fun x hx _ => List.mem_cons_of_mem _ hx)
       (Or.inl ⟨List.mem_cons_self, by rw [hw]; decide⟩)
     intro hI
     refine ⟨by rw [hrun]; decide, by rw [hrun]; decide, by rw [hrun]; decide, ?_⟩
@@ -1250,7 +1269,10 @@ theorem grows_returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried 
     by_cases h0 : targetOf (st.s.tasks.getD ti default) returnTo = 0
     · rw [returnWork_zero he h0, hg]; exact Grows.refl _
     · rw [returnWork_back he h0 hg]
-      exact (((grows_leavesFor _ _ _).trans (grows_tasks _ _)).trans (grows_enter _ _ _ _ _ _)).trans (grows_emit _ _)
+      split
+      · exact (((grows_leavesFor _ _ _).trans (grows_tasks _ _)).trans (grows_emit _ _)).trans
+          (grows_enter _ _ _ _ _ _)
+      · exact (((grows_leavesFor _ _ _).trans (grows_tasks _ _)).trans (grows_enter _ _ _ _ _ _)).trans (grows_emit _ _)
   · have he : returnAttested st ti carried = (true, (returnAttested st ti carried).2) := Prod.ext hr rfl
     rw [returnWork_returned he hg]
     split
@@ -1285,7 +1307,6 @@ theorem returnWork_keeps_with {P Q : List (String × Int64)} {st : Stepping} (h 
     have h0 : targetOf (st.s.tasks.getD ti default) returnTo ≠ 0 := targetOf_ne _ (at_ne_zero_of_stepAt hT.2)
     rw [returnWork_back he h0 hg]
     dsimp only
-    refine emit_keeps ?_ _
     have hTm : st.s.tasks.getD ti default ∈ st.s.tasks := getD_mem hi
     generalize hT0 : st.s.tasks.getD ti default = T at hT hto hPQ hTm ⊢
     have hline : EntryLine T.line := hscope.imp (fun hj => hj T hTm) id
@@ -1304,28 +1325,31 @@ theorem returnWork_keeps_with {P Q : List (String × Int64)} {st : Stepping} (h 
     have hiL : ti < L.s.tasks.length := by rw [hLt]; exact hi
     have hTL : L.s.tasks.getD ti default = T := by rw [hLt]; exact hT0
     rw [← hLt]
-    have hK1 : Keeps ((T.id, targetOf T returnTo) :: (T.id, T.«at») :: P)
-        { L with
-          s.tasks := putTask L.s.tasks ti
-            { T with
-              wait := ""
-              «at» := targetOf T returnTo
-              pass := T.pass + 1 } } := by
+    let V : Task := { T with wait := "", «at» := targetOf T returnTo, pass := T.pass + 1 }
+    let B : Stepping := { L with s.tasks := putTask L.s.tasks ti V }
+    let P' := (T.id, targetOf T returnTo) :: (T.id, T.«at») :: P
+    have hK1 : Keeps P' B := by
       refine putTask_keeps hLv hiL _ (by rw [hTL]) (by rw [hTL]) (by rw [hTL]) ?_ ?_ ?_
         (fun x hx _ => List.mem_cons_of_mem _ hx) (Or.inl ⟨List.mem_cons_self, by dsimp only; decide⟩)
       · intro _
         refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only; rw [hT.1]; decide)
       · exact always_of_ne (by dsimp only; rw [hT.1]; decide)
       · intro _ _ _ _
-        exact Or.inl ⟨⟨hT.1, rfl⟩, htarget⟩
-    refine enter_keeps_with hK1 (by simpa [putTask] using hiL) (getD_putTask_self hiL _) hT.1 rfl htarget
-      List.mem_cons_self ?_ true carried reason ended hline
-    intro x hx hne
-    rcases List.mem_cons.mp hx with rfl | hx
-    · exact absurd rfl hne
-    rcases List.mem_cons.mp hx with rfl | hx
-    · exact absurd rfl hne
-    · exact hPQ x hx hne
+        exact ⟨⟨hT.1, rfl⟩, htarget⟩
+    have hEnter (X : Stepping) (hXt : X.s.tasks = B.s.tasks) (hK : Keeps P' X) :
+        Keeps Q (enter X V true carried reason ended) := by
+      have hiX : ti < X.s.tasks.length := by rw [hXt]; simpa [B, putTask] using hiL
+      have hV : X.s.tasks.getD ti default = V := by rw [hXt]; exact getD_putTask_self hiL _
+      refine enter_keeps_with hK hiX hV hT.1 rfl htarget List.mem_cons_self ?_ true carried reason ended hline
+      intro x hx hne
+      rcases List.mem_cons.mp hx with rfl | hx
+      · exact absurd rfl hne
+      rcases List.mem_cons.mp hx with rfl | hx
+      · exact absurd rfl hne
+      · exact hPQ x hx hne
+    split
+    · exact hEnter _ rfl (emit_keeps hK1 _)
+    · exact emit_keeps (hEnter _ rfl hK1) _
   · have he : returnAttested st ti carried = (true, (returnAttested st ti carried).2) := Prod.ext hr rfl
     rw [returnWork_returned he hg]
     have hk := returnAttested_true_keeps_with h hi hT.1 hT.2 hPQ carried hscope hr

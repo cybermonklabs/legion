@@ -126,9 +126,11 @@ theorem held_verifying {t : Task} (h : t.state = TaskVerifying) : verifyingHeld 
   unfold verifyingHeld
   rw [if_neg (by rw [hnh]; exact Bool.false_ne_true)]
 
-/-- The hold writes the tasks alone: every other field of the stepping stays. -/
+/-- The verifying hold changes a task's wait and removes its reservation; other fields stay unchanged. -/
 theorem held_rec (st : Stepping) (ti : Nat) :
-    waitVerifying st ti = { st with s.tasks := (waitVerifying st ti).s.tasks } := by
+    waitVerifying st ti = { st with
+      s.tasks := (waitVerifying st ti).s.tasks,
+      s.runningAgents := (waitVerifying st ti).s.runningAgents } := by
   rcases waitVerifying_cases st ti with h | ⟨-, h⟩ <;> rw [h]
 
 /-- The hold leaves every task but the one at its index. -/
@@ -806,8 +808,8 @@ theorem rejoinedFrom_tasks {X : Stepping} {k : Nat} {carried : Bool} (hv : aTask
     (rejoinedFrom X k carried).s.tasks = X.s.tasks.set k (Rejoined (X.s.tasks.getD k default)) := by
   rw [(rejoinedFrom_quiet X k (carried := carried) hv).1]
 
-/-- The hold of a holdable task that implements nothing, waiting for a verifying (`waitVerifying`), keeps a state
-finished: it changes only that task's wait, which no reader reads. -/
+/-- Holding a task that implements nothing for a verifying keeps the settle finished: neither its wait nor its
+reservation is read by the remaining settle work. -/
 theorem finished_waitVerifying {c : Stepping} {k : Nat} (h : Finished c)
     (hi : implements (c.s.tasks.getD k default) = false) : Finished (waitVerifying c k) := by
   have hs := congrArg Stepping.s (held_rec c k)

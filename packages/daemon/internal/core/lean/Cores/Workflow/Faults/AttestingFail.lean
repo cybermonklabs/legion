@@ -49,7 +49,7 @@ theorem refutes_normal : ¬ ValidReportAdvances dropNormal := by
   intro h
   obtain ⟨⟨hv, hnl, hf, hn, he, _⟩, _⟩ := cases
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h22, _⟩ :=
-    h.at normalPlan 200 normalReport
+    h.at normalPlan 200 normalReport (by decide +kernel)
   obtain ⟨pre, hS, hR⟩ := h22 hv rfl hnl hf hn
   obtain ⟨m, hm⟩ := settle_grows pre
   have h2 := congrArg Prod.snd hS
@@ -63,7 +63,7 @@ theorem refutes_inputs : ¬ ValidReportAdvances dropInputs := by
   intro h
   obtain ⟨_, ⟨hv, hnl, hf, himp, hin, hfailed, hd, he, _⟩⟩ := cases
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h23, _⟩ :=
-    h.at returnInputsCase 200 inputsFailReport
+    h.at returnInputsCase 200 inputsFailReport (by decide +kernel)
   obtain ⟨pre, hS, _, _, _, hwait, _, _, _, _⟩ :=
     (h23 hv rfl hnl hf himp hin hfailed).1 (by decide +kernel)
   obtain ⟨m, hm, hk⟩ := settle_soFarWait (Case.index returnInputsCase inputsFailReport) pre (Or.inl hwait)
@@ -96,7 +96,7 @@ theorem refutes_empty : ¬ ValidReportAdvances wrongEmpty := by
   intro h
   obtain ⟨hv, hnl, hf, he, hnil, -⟩ := empty_case
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h24, _⟩ :=
-    h.at laterEvidenceCase 200 inputsFailReport
+    h.at laterEvidenceCase 200 inputsFailReport (by decide +kernel)
   obtain ⟨pre, hS, hR⟩ := h24 hv rfl hnl hf he
   obtain ⟨m, hm⟩ := settle_grows pre
   have h2 := congrArg Prod.snd hS

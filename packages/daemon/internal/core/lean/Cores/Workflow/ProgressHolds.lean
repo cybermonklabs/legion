@@ -87,7 +87,8 @@ instance (s s' : State) : Decidable (Readmitted s s') := by unfold Readmitted; i
 /-- `Contract` of a concrete state whose tasks need nothing: the needs are acyclic under the rank 0, and every other part
 is decided. -/
 macro "contract_dec" : tactic =>
-  `(tactic| (unfold Contract; refine ⟨?_, ?_, ?_, ⟨fun _ => 0, ?_⟩, ?_⟩ <;> decide +kernel))
+  `(tactic| (unfold Contract; refine ⟨?_, ?_, ?_, ⟨fun _ => 0, ?_⟩, ?_⟩ <;>
+    (try unfold MemberContract) <;> decide +kernel))
 
 /-- `Inv` of a concrete state whose tasks need nothing. -/
 macro "inv_dec" : tactic =>
@@ -579,7 +580,8 @@ def waitingAgent : State :=
 
 /-- (5): `waitingAgent` with task `a`'s agent held by children. -/
 def agentHeld : State :=
-  { waitingAgent with tasks := waitingAgent.tasks.map fun t => { t with agentHeldByChildren := true } }
+  { waitingAgent with tasks := waitingAgent.tasks.map fun t =>
+      { t with state := TaskAwaitingChildren, agentHeldByChildren := true } }
 
 /-- (5)'s control: from `waitingAgent`, which keeps the invariant, the close's `AgentAvailable` releases the held start
 (`close`, `started`) and owes task `a`'s start. Task `a` has M1. -/
@@ -591,30 +593,38 @@ theorem agent_free_control :
     decide +kernel
   · exact progressing_one (by decide +kernel) (NextMove.owed (by decide +kernel) (by decide +kernel))
 
-/-- **(5) An agent held by children**: from `agentHeld`, which meets `Contract`, `Ledger []` and `Occupants` and fails
-`NoHolds` in that part, the close changes nothing (`agentWaitReady` is false for a task whose agent is held by
-children), so the start stays held after this fact and every later one; nothing holds its agent (no running step, no
-earlier held start), so task `a` has no next move (`held_free_no_move`). -/
+/-- The loaded hold survives the fact, but the same task may progress without the hold. -/
+theorem agent_held_trace :
+    factOf step agentHeld [] 300 [] [] = agentHeld ∧ ¬ Ledger [] agentHeld ∧
+    (∀ reaches, ¬ Progressing reaches (factOf step agentHeld [] 300 [] [])) ∧
+    (∀ reaches, Progressing reaches (factOf step waitingAgent [] 300 [] [])) := by
+  have hf : factOf step agentHeld [] 300 [] [] = agentHeld := by decide +kernel
+  refine ⟨hf, ?_, ?_, ?_⟩
+  · intro h
+    have hc := (h (onlyTask agentHeld) (by decide +kernel)).2.2 (by decide +kernel)
+    have hState : ¬ ((onlyTask agentHeld).state = TaskRunning ∨ (onlyTask agentHeld).state = TaskPassed ∨
+        (onlyTask agentHeld).state = TaskVerifying ∨ (onlyTask agentHeld).state = TaskDone) := by
+      decide +kernel
+    exact hState hc.1
+  · intro reaches
+    rw [hf]
+    exact not_progressing (by decide +kernel) (by decide +kernel)
+      (stopped_no_move (by decide +kernel) (by decide +kernel))
+  · intro reaches
+    exact progressing_one (by decide +kernel) (NextMove.owed (by decide +kernel) (by decide +kernel))
+
+/-- **(5) An agent held by children**: `agentHeld` has the state the loader projects for the owner of a children wait.
+The close cannot release its queued start, and the open task has no next move while it awaits children. -/
 theorem agent_held_cx :
-    Contract agentHeld ∧ Ledger [] agentHeld ∧ Occupants agentHeld ∧ ¬ NoHolds agentHeld ∧
-    agentHeld = { waitingAgent with tasks := waitingAgent.tasks.map fun t => { t with agentHeldByChildren := true } } ∧
+    Contract agentHeld ∧ ¬ Ledger [] agentHeld ∧ Occupants agentHeld ∧ ¬ NoHolds agentHeld ∧
+    agentHeld = { waitingAgent with tasks := waitingAgent.tasks.map fun t =>
+      { t with state := TaskAwaitingChildren, agentHeldByChildren := true } } ∧
     FactActs step 300 [] [] agentHeld [] [] ∧ factOf step agentHeld [] 300 [] [] = agentHeld ∧
     ∀ reaches, ¬ Progressing reaches (factOf step agentHeld [] 300 [] []) := by
-  have hf : factOf step agentHeld [] 300 [] [] = agentHeld := by decide +kernel
-  refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl, ?_, hf, fun reaches => ?_⟩
-  · simp only [FactActs, ActsOK, CloseOK]
-    decide +kernel
-  · rw [hf]
-    refine not_progressing (by decide +kernel) (by decide +kernel)
-      (held_free_no_move (by decide +kernel) (by decide +kernel) fun i hH hb => ?_)
-    have hi : i = 0 := by have := hH.1; simp [agentHeld, waitingAgent] at this; omega
-    subst hi
-    rcases hb with ⟨a, ha⟩ | ⟨j, hj⟩
-    · have h0 : agentHeld.runningAgents = [] := rfl
-      have hm := ha.1
-      rw [h0] at hm
-      cases hm
-    · exact absurd hj.1 (Nat.not_lt_zero j)
+  obtain ⟨hf, hl, hm, _⟩ := agent_held_trace
+  refine ⟨by contract_dec, hl, by decide +kernel, by decide +kernel, rfl, ?_, hf, hm⟩
+  simp only [FactActs, ActsOK, CloseOK]
+  decide +kernel
 
 /-! ## (6) A held start held by children (R29) -/
 
@@ -725,6 +735,8 @@ theorem holds_refutes : ¬ FactKeepsProgress step := fun h => by
 #guard_msgs in #print axioms agent_free_control
 /-- info: 'Workflow.Progress.Holds.agent_held_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms agent_held_cx
+/-- info: 'Workflow.Progress.Holds.agent_held_trace' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms agent_held_trace
 /-- info: 'Workflow.Progress.Holds.held_free_no_move' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms held_free_no_move
 /-- info: 'Workflow.Progress.Holds.readmit_ends_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -741,3 +753,76 @@ theorem holds_refutes : ¬ FactKeepsProgress step := fun h => by
 end Holds
 end Progress
 end Workflow
+
+namespace Workflow.Progress.ChildrenWaitCoverage
+
+open Holds
+
+private def entry : LineStep := { (default : LineStep) with
+  phase := Implementing, role := Implementer, claim := "I/impl", agent := "impl", implements := true }
+
+private def heldTask : Task := { (default : Task) with
+  id := "a", line := [entry], «at» := 1, state := TaskAwaitingChildren, agentHeldByChildren := true }
+
+private def loadedHeld : State := { (default : State) with
+  issue := "I", generation := 3, lastEffect := 2, runningAgentsKnown := true, tasks := [heldTask],
+  childrenWait := { owner := "a", start := Implementing, reason := "open child", since := 5, children := ["I-child"] },
+  childrenWaitedAt := 5, openChildren := [{ key := "I-child", status := "todo", cycle := "" }] }
+
+private def loadedUnheld : State :=
+  let run : Run := { (default : Run) with
+    task := "a", place := 1, role := Implementer, claim := "I/impl", entry := 1 }
+  let openRun : OpenRun := { (default : OpenRun) with
+    generation := 3, task := "a", place := 1, role := Implementer, claim := "I/impl", entry := 1 }
+  let occupant : AgentOccupant :=
+    { task := "a", place := 1, agent := "impl", claimAgent := "I/impl", childrenHeld := false }
+  { loadedHeld with
+    tasks := [{ heldTask with state := TaskRunning, agentHeldByChildren := false }],
+    childrenWait := default, openChildren := [], runs := [run], openRuns := [openRun],
+    runningAgents := [occupant] }
+
+private theorem heldContract : ContractL loadedHeld := by
+  unfold ContractL
+  refine ⟨?_, ?_, ?_, ⟨fun _ => 0, ?_⟩, ?_⟩ <;> (try unfold MemberContract) <;> decide +kernel
+
+private theorem unheldContract : Contract loadedUnheld := by
+  unfold Contract
+  refine ⟨?_, ?_, ?_, ⟨fun _ => 0, ?_⟩, ?_⟩ <;> (try unfold MemberContract) <;> decide +kernel
+
+private theorem awaiting_children_excluded (s : State) (t : Task) (ht : t ∈ s.tasks)
+    (hw : t.state = TaskAwaitingChildren) : ¬ Inv s :=
+  fun h => (h.2.1.2.2.2.2.1 t ht).2.2.1 hw
+
+/-- A loaded children wait meets the public input, so the fact reaches the existing held-state branch. -/
+theorem held_public_input :
+    InvL loadedHeld ∧ Kept loadedHeld ∧ ¬ Inv loadedHeld ∧ ¬ Ledger [] loadedHeld ∧
+      FactActsL step 10 [] [] loadedHeld [] [] ∧ ¬ AtWrites NoHolds loadedHeld [] [] [] ∧
+      ¬ Progressing (fun _ => True) (factOf step loadedHeld [] 10 [] []) := by
+  have hNo : ¬ NoHolds loadedHeld := by decide +kernel
+  refine ⟨⟨heldContract, fun h => (hNo h).elim⟩, kept_empty rfl,
+    awaiting_children_excluded loadedHeld heldTask (by decide +kernel) rfl, by decide +kernel,
+    ?_, fun h => hNo h.1, ?_⟩
+  · simp only [FactActsL, ActsL, CloseOKL, HandOrder]
+    decide +kernel
+  · have he : factOf step loadedHeld [] 10 [] [] = loadedHeld := by decide +kernel
+    rw [he]
+    intro hp
+    exact stopped_no_move (by decide : heldTask.state ≠ TaskRunning) (by decide : heldTask.state ≠ TaskPassed)
+      (fun h => (by decide : heldTask.wait ≠ WaitVerifying) h.1)
+      (hp rfl heldTask (by decide +kernel))
+
+/-- With no children wait, the same task with a current run also meets the internal invariant. -/
+theorem unheld_control :
+    InvL loadedUnheld ∧ Inv loadedUnheld ∧ Ledger [] loadedUnheld ∧ AtWrites NoHolds loadedUnheld [] [] [] := by
+  have hN : NoHolds loadedUnheld := by decide +kernel
+  have hL : Ledger [] loadedUnheld := by decide +kernel
+  have hO : Occupants loadedUnheld := by decide +kernel
+  refine ⟨⟨contractL_of unheldContract, fun _ => ⟨hO, fun _ => hL⟩⟩, ⟨unheldContract, hN, hL, hO⟩, hL, ?_⟩
+  exact ⟨hN, fun _ hm => by simp at hm⟩
+
+/-- info: 'Workflow.Progress.ChildrenWaitCoverage.held_public_input' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms held_public_input
+/-- info: 'Workflow.Progress.ChildrenWaitCoverage.unheld_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms unheld_control
+
+end Workflow.Progress.ChildrenWaitCoverage

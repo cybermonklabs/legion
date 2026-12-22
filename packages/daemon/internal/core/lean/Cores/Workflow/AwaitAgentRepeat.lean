@@ -52,9 +52,18 @@ def held (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep
 /-- The copy's path of an `AwaitAgent` whose agent is free: the start owed at once, by the call the release of its
 wait makes (`agentAvailable`'s `enterReady`, `fromAgentWait` true), carrying the group's reports the start carries
 (`awaitAgent`, `Step.lean:1616-1618`). -/
-def owes (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep) : Stepping :=
+private def rawOwes (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep) : Stepping :=
   enterReady { s, effects := [], «at» := at_, carry := start.groupReports } (s.tasks.getD ti default) step start.claim
     start.movedBack start.report start.reason default true start.failed
+
+def owes (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep) : Stepping :=
+  clearOwedHandOffWait { rawOwes s at_ start ti step with carry := [] } ti 0
+
+private theorem clear_wait_frame (st : Stepping) (ti from_ : Nat) :
+    (clearOwedHandOffWait st ti from_).s = { st.s with tasks := (clearOwedHandOffWait st ti from_).s.tasks } := by
+  unfold clearOwedHandOffWait
+  dsimp only
+  split <;> rfl
 
 /-- No claim of the step's agent holds it and no earlier waiter does: the copy's `startBusy` is false. -/
 def Free (s : State) (start : Owe) (ti : Nat) (step : LineStep) : Prop :=
@@ -233,6 +242,37 @@ private theorem Takes.frame {s S : State} {start : Owe} {ti : Nat} {stp : LineSt
     Takes S start ti stp := by
   unfold Takes at h ⊢
   simpa only [ht, claimOf, ha] using h
+
+private theorem Takes.replayedAfterWaitClear {s S : State} {start : Owe} {ti : Nat} {stp : LineStep}
+    (h : Takes s start ti stp) (ha : S.ownArchitect = s.ownArchitect)
+    (ht : S.tasks = s.tasks ∨ S.tasks = putTask s.tasks ti { s.tasks.getD ti default with wait := "" }) :
+    Takes S start ti stp ∧ ∃ wait, S.tasks.getD ti default = { s.tasks.getD ti default with wait } := by
+  rcases ht with hs | hs
+  · exact ⟨h.frame hs ha, (s.tasks.getD ti default).wait, by rw [hs]⟩
+  · let t := s.tasks.getD ti default
+    have hidx := h.1
+    have hfound : (taskIndex s.tasks start.task).2 = true := by rw [hidx]
+    obtain ⟨hi, -, hit⟩ := C5Frames.taskIndex_found hfound
+    rw [hidx] at hi hit
+    have hget : S.tasks.getD ti default = { t with wait := "" } := by
+      rw [hs, putTask]
+      exact SettleFrame.getD_set_self hi
+    refine ⟨?_, "", hget⟩
+    obtain ⟨-, hst, hat, hrun, hrole, hphase, hclaim, -⟩ := h
+    refine ⟨?_, ?_, ?_, ?_, hrole, hphase, ?_, ?_⟩
+    · rw [hs, putTask, ← hit, taskIndex_set (x := { t with wait := "" }) rfl, hit]
+      exact hidx
+    · rw [hget]
+      exact hst
+    · rw [hget]
+      exact hat
+    · rw [hget]
+      exact hrun
+    · rw [hget, claimOf, ha]
+      exact hclaim
+    · rw [hget]
+      change ("" : String) ≠ WaitJoin
+      decide
 
 /-- An `AwaitAgent` changes nothing, owes its start at once where the agent is free and the core owes it no start
 there, or holds it in a wait where the agent is busy, both at a task in no group of joined steps; or, at a task in a
@@ -451,14 +491,15 @@ theorem waitAgent_waiters (q : Stepping) (t : Task) (step : LineStep) (start : O
   simp only [Id.run_bind, Id.run_pure, mootAgentTask_spec, emit_eq]
   rfl
 
-/-- What the taken start leaves: one wait of the task, of the state's Generation at the start's place, valid by the
-stale rule, its Episode the id of the step's one `await_agent`, which the allocator gives after at most one id per
-owed task and per held start; and the guard still passes. -/
+/-- The taken start leaves one wait at its place. Its episode is the id of the step's one `await_agent`,
+which the allocator gives after at most one id per owed task and per held start. An already-taken report
+makes the wait stale; the hand-off's admission check still passes. -/
 theorem held_holds (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep) (since : Core.Time)
     (hT : Takes s start ti step) :
     ∃ w ∈ (held s at_ start ti step since).s.agentWaiters,
       w.generation = (held s at_ start ti step since).s.generation ∧ w.task = start.task ∧ w.place = start.place ∧
-      staleWait (held s at_ start ti step since).s w = "" ∧
+      staleWait (held s at_ start ti step since).s w =
+        (if tookReport (s.tasks.getD ti default) start.place then Core.EntrySuperseded else "") ∧
       (∀ f ∈ (held s at_ start ti step since).effects, f.kind = EffectAwaitAgent → f.id = w.episode) ∧
       (∃ f ∈ (held s at_ start ti step since).effects, f.kind = EffectAwaitAgent) ∧
       (∀ x ∈ (held s at_ start ti step since).s.agentWaiters, x.task = start.task → x = w) ∧
@@ -527,7 +568,8 @@ theorem held_holds (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
     rw [taskWithId_eq]
     simp only [newWait, hgen, hqg, ne_eq, not_true_eq_false, ↓reduceIte, hti3, hget]
     simp only [KeepsWaitAt, WantsWait, hrun, hsa, hcl3, true_or, not_true_eq_false, ↓reduceIte, and_self,
-      implies_true, true_and, and_true, not_false_eq_true, Bool.not_true, Bool.false_eq_true]
+      implies_true, true_and, and_true, not_false_eq_true, Bool.not_true, Bool.false_eq_true, or_false]
+    rw [hT, ← hat]
   · intro f hf hk
     rw [hW] at hf
     simp only [List.mem_append, List.mem_cons, List.mem_nil_iff, or_false] at hf
@@ -576,15 +618,59 @@ theorem awaitAgent_cases_of_ungrouped (s : State) (at_ : Core.Time) (start : Owe
     rw [hg2] at hg'
     exact Bool.noConfusion hg'
 
-/-- A group's hand-off writes no task: each member it enters stands at a step place of the task's line
-(`Rows.handMembers_tasks`). -/
+private theorem handGroup_write (q : Stepping) (ti : Nat) (start : Owe) :
+    let t := q.s.tasks.getD ti default
+    let pre := handGroupPreflight q t (groupOf t)
+    let a := HandGroup.handStart pre.s ti start
+    pre.s.tasks.getD ti default = t →
+    handGroup q ti start = clearOwedHandOffWait
+      { handMembers ti a (groupOf t) { pre with carry := a.groupReports } with carry := [] }
+      ti pre.effects.length := by
+  dsimp only
+  intro ht
+  unfold HandGroup.handStart
+  rw [ht]
+
+/-- The members keep the tasks. If the hand-off owes a worker, the final write clears only that task's wait. -/
 theorem handGroup_tasks (s : State) (at_ : Core.Time) (ti : Nat) (start : Owe)
     (hg : grouped (s.tasks.getD ti default) = true) :
-    (handGroup { s, effects := [], «at» := at_ } ti start).s.tasks = s.tasks := by
-  unfold handGroup
-  dsimp only
-  exact Rows.handMembers_tasks ti _ _ _ fun p hp =>
-    mem_groupOf_isStepPlace (isStepPlace_of_grouped hg) hp
+    (handGroup { s, effects := [], «at» := at_ } ti start).s.tasks =
+      if (handGroup { s, effects := [], «at» := at_ } ti start).effects.any
+          (fun f => f.kind == EffectOweTask && f.owe.task == (s.tasks.getD ti default).id)
+      then putTask s.tasks ti { s.tasks.getD ti default with wait := "" } else s.tasks := by
+  let t := s.tasks.getD ti default
+  let q : Stepping := { s, effects := [], «at» := at_ }
+  let pre := handGroupPreflight q t (groupOf t)
+  let start' := HandGroup.handStart pre.s ti start
+  let q' := { pre with carry := start'.groupReports }
+  let u := handMembers ti start' (groupOf t) q'
+  have ph := HandGroup.handGroupPreflight_retires q t (groupOf t)
+  have hp : pre.s.tasks = s.tasks := by simpa only using congrArg State.tasks ph.state
+  have hStart : handGroup q ti start = clearOwedHandOffWait { u with carry := [] } ti pre.effects.length :=
+    handGroup_write q ti start (congrArg (fun ts => ts.getD ti default) hp)
+  have hs : ∀ p ∈ groupOf t, isStepPlace (q'.s.tasks.getD ti default) p = true := by
+    intro p h
+    change isStepPlace (pre.s.tasks.getD ti default) p = true
+    rw [hp]
+    exact mem_groupOf_isStepPlace (isStepPlace_of_grouped hg) h
+  have hu : u.s.tasks = s.tasks := (Rows.handMembers_tasks ti start' _ q' hs).trans hp
+  let owed := fun (f : Effect) => f.kind == EffectOweTask && f.owe.task == t.id
+  have hCount : pre.effects.countP owed = 0 :=
+    ph.count owed (fun f hf => by simp [owed, hf, EffectMoot, EffectOweTask])
+      (fun f hf => by simp [owed, hf, EffectEndStep, EffectOweTask])
+  have hNone : pre.effects.any owed = false := List.any_eq_false.2 (List.countP_eq_zero.1 hCount)
+  obtain ⟨tail, hTail, -, -, -⟩ := HandGroup.mints_handMembers ti start' _ q' hs
+  have hEff : u.effects = pre.effects ++ tail := hTail
+  have hDrop : u.effects.drop pre.effects.length = tail := by rw [hEff, List.drop_left]
+  have hAny : u.effects.any owed = tail.any owed := by rw [hEff, List.any_append, hNone, Bool.false_or]
+  change (handGroup q ti start).s.tasks =
+    if (handGroup q ti start).effects.any owed then putTask s.tasks ti { t with wait := "" } else s.tasks
+  rw [hStart, HandGroup.clearOwedHandOffWait_tasks, HandGroup.clearOwedHandOffWait_effects]
+  change (if (u.effects.drop pre.effects.length).any
+      (fun f => f.kind == EffectOweTask && f.owe.task == (u.s.tasks.getD ti default).id)
+    then putTask u.s.tasks ti { u.s.tasks.getD ti default with wait := "" } else u.s.tasks) =
+      if u.effects.any owed then putTask s.tasks ti { t with wait := "" } else s.tasks
+  rw [hu, hDrop, hAny]
 
 /-- The busy answer leaves the handed task, at its index, waiting for its agent. -/
 theorem held_task (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep) (since : Core.Time)
@@ -670,7 +756,8 @@ theorem owes_answers (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (ste
   have hrem : ∀ (x : Stepping) (u : Task) (st' : LineStep) (c : String),
       (rememberRunningAgent x u st' c).effects = x.effects := by
     intro x u st' c; unfold rememberRunningAgent; split <;> rfl
-  unfold owes
+  unfold owes rawOwes
+  rw [HandGroup.clearOwedHandOffWait_effects]
   cases hmt : (step.phase == Merging && takesMergeAtMove s (s.tasks.getD ti default))
   · cases hmb : (step.phase == Merging && (s.tasks.getD ti default).pullState == PullRequestMerged &&
         (s.tasks.getD ti default).pullMergedIntoIssueBase)
@@ -707,7 +794,10 @@ theorem owes_answers (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (ste
       (s.tasks.getD ti default) step start.claim start.movedBack start.report start.reason default start.failed hmt,
       takeMerge_eq, hte]
     intro f hf hk
-    rw [emit_effects] at hf
+    have hforget (q : Stepping) (x : String) : (forgetRunningAgent q x).effects = q.effects := by
+      obtain ⟨_, hq⟩ := forgetRunningAgent_eq q x
+      rw [hq]
+    simp only [emit_effects, hforget] at hf
     simp only [List.nil_append, List.mem_append, List.mem_cons, List.mem_nil_iff, or_false] at hf
     rcases hf with hf | rfl
     · exact absurd hk (not_answer_of (mem_emitted_moot hf).1 (by decide) (by decide))
@@ -852,6 +942,39 @@ private def ownerStartNotice (s : State) (t : Task) (p : Int64) (reason : String
 /-- An accepting owner starts by notice, not through an engine obligation. -/
 def isOwnerNotice (f : Effect) : Bool := f.kind == EffectNotice && f.notice.kind == "owner-step-start"
 
+def isStaleStartWithdrawal (f : Effect) : Bool :=
+  f.kind == EffectMoot && f.moot.kind == "start" && f.moot.by_ == Core.RunEnd
+
+def StaleWithdrawalOf (s : State) (task : String) (ps : List Int64) (f : Effect) : Prop :=
+  ∃ w ∈ s.agentWaiters, w.task = task ∧ w.place ∈ ps ∧ w.generation ≠ s.generation ∧ w.episode ≠ 0 ∧
+    f.moot.subject = agentWaitSubject s.issue w ∧ f.moot.episode = w.episode
+
+instance (s : State) (task : String) (ps : List Int64) (f : Effect) : Decidable (StaleWithdrawalOf s task ps f) := by
+  unfold StaleWithdrawalOf
+  infer_instance
+
+def keepMemberAnswer (s : State) (task : String) (ps : List Int64) (f : Effect) : Bool :=
+  !(isOwnerNotice f || (isStaleStartWithdrawal f && decide (StaleWithdrawalOf s task ps f)))
+
+private def MemberWithdrawals (s : State) (task : String) (ps : List Int64) (effects : List Effect) : Prop :=
+  ∀ f ∈ effects, isStaleStartWithdrawal f = true → StaleWithdrawalOf s task ps f
+
+private theorem StaleWithdrawalOf.morePlaces {s : State} {task : String} {ps : List Int64} {p : Int64} {f : Effect}
+    (h : StaleWithdrawalOf s task ps f) : StaleWithdrawalOf s task (p :: ps) f := by
+  obtain ⟨w, hw, ht, hp, hgen, he, hsubject, hepisode⟩ := h
+  exact ⟨w, hw, ht, List.mem_cons_of_mem _ hp, hgen, he, hsubject, hepisode⟩
+
+private theorem keepMemberAnswer_of_withdrawals {s : State} {task : String} {ps : List Int64}
+    {effects : List Effect} (h : MemberWithdrawals s task ps effects) :
+    effects.filter (keepMemberAnswer s task ps) =
+      effects.filter (fun f => !(isOwnerNotice f || isStaleStartWithdrawal f)) := by
+  apply List.filter_congr
+  intro f hf
+  unfold keepMemberAnswer
+  cases hw : isStaleStartWithdrawal f
+  · simp [hw]
+  · simp [hw, h f hf hw]
+
 private def MemberNotices (t : Task) (ps : List Int64) (effects : List Effect) : Prop :=
   ∀ f ∈ effects, isOwnerNotice f = true →
     ∃ p ∈ ps, (stepAt t p).1.phase = Accepting ∧ f.notice.task = t.id ∧ f.notice.place = p
@@ -862,23 +985,38 @@ private theorem MemberNotices.consPlace {t : Task} {p : Int64} {ps : List Int64}
   obtain ⟨r, hr, ha, ht, hp⟩ := h f hf hn
   exact ⟨r, List.mem_cons_of_mem _ hr, ha, ht, hp⟩
 
+private def acceptingClean (q : Stepping) (t : Task) (p : Int64) : Stepping :=
+  mootOwed (mootAgentMember q t.id p Core.EntrySuperseded)
+    (fun o => o.task == t.id && o.place == p) Core.EntrySuperseded
+
+private theorem acceptingClean_reads (q : Stepping) (t : Task) (p : Int64) :
+    (acceptingClean q t p).s.runs = q.s.runs ∧ (acceptingClean q t p).s.owner = q.s.owner ∧
+    (acceptingClean q t p).s.ownArchitect = q.s.ownArchitect ∧
+    (acceptingClean q t p).s.agentWaiters = q.s.agentWaiters.filter (fun w => !(w.task == t.id && w.place == p)) := by
+  unfold acceptingClean
+  rw [mootOwed_eq, Rows.EnterExact.mootAgentMember_spec]
+  exact ⟨rfl, rfl, rfl, rfl⟩
+
 private theorem accepting_from_agent (q : Stepping) (t : Task) (p : Int64) (start : Owe)
     (ha : (stepAt t p).1.phase = Accepting) :
     enterMember q t p start.movedBack start.report start.reason default true start.failed =
-      if acceptanceRun q.s t p ∈ q.s.runs then q
-      else (emit { q with s.runs := putRun q.s.runs (acceptanceRun q.s t p) }
+      if acceptanceRun q.s t p ∈ q.s.runs then acceptingClean q t p
+      else (emit { acceptingClean q t p with s.runs := putRun q.s.runs (acceptanceRun q.s t p) }
         { (default : Effect) with kind := EffectNotice, notice := ownerStartNotice q.s t p start.reason }).2 := by
-  rw [Rows.EnterExact.enterMember_cases, if_pos (beq_iff_eq.2 ha)]
-  dsimp only
-  by_cases hr : acceptanceRun q.s t p ∈ q.s.runs
-  · rw [if_pos hr]
-    have hd := decide_eq_true hr
-    unfold acceptanceRun at hd
-    simp only [Bool.true_and, hd, ↓reduceIte, tell_default]
-  · rw [if_neg hr]
-    have hd := decide_eq_false hr
-    unfold acceptanceRun at hd
-    simp only [Bool.true_and, hd, Bool.false_eq_true, ↓reduceIte, tell_default, acceptanceRun, ownerStartNotice]
+  let w := acceptingClean q t p
+  let r := acceptanceRun q.s t p
+  let f : Effect := { (default : Effect) with kind := EffectNotice, notice := ownerStartNotice q.s t p start.reason }
+  have hraw :
+      enterMember q t p start.movedBack start.report start.reason default true start.failed =
+        if true && decide (r ∈ w.s.runs) then tellEnded w default
+        else (emit (tellEnded { w with s.runs := putRun w.s.runs r } default) f).2 :=
+    HandGroup.enterMember_accepting q t p start.movedBack start.report start.reason default true start.failed ha
+  have hrun : w.s.runs = q.s.runs := (acceptingClean_reads q t p).1
+  change _ = if r ∈ q.s.runs then w else (emit { w with s.runs := putRun q.s.runs r } f).2
+  rw [hraw, hrun]
+  by_cases hm : r ∈ q.s.runs <;>
+    simp only [hm, decide_true, decide_false, Bool.and_true, Bool.and_false, Bool.false_eq_true,
+      ↓reduceIte, tell_default]
 
 private theorem enterMember_architect (q : Stepping) (t : Task) (p : Int64) (start : Owe)
     (hp : isStepPlace t p = true) :
@@ -886,7 +1024,7 @@ private theorem enterMember_architect (q : Stepping) (t : Task) (p : Int64) (sta
       q.s.ownArchitect := by
   by_cases ha : (stepAt t p).1.phase = Accepting
   · rw [accepting_from_agent q t p start ha]
-    split <;> rfl
+    split <;> exact (acceptingClean_reads q t p).2.2.1
   · rw [Rows.EnterExact.enterMember_cases, if_neg (fun h => ha (beq_iff_eq.1 h))]
     split
     · unfold Rows.EnterExact.memberBusyBlock
@@ -914,7 +1052,9 @@ private theorem handMembers_acceptance (ti : Nat) (start : Owe) :
     ∀ (ps : List Int64) (q : Stepping), ps.Nodup → (∀ p ∈ ps, isStepPlace (q.s.tasks.getD ti default) p = true) →
       ∀ p ∈ ps, memberStarted q.s (q.s.tasks.getD ti default) p = false →
         (stepAt (q.s.tasks.getD ti default) p).1.phase = Accepting →
-        acceptanceRun q.s (q.s.tasks.getD ti default) p ∈ (handMembers ti start ps q).s.runs
+        let S := (handMembers ti start ps q).s
+        acceptanceRun q.s (q.s.tasks.getD ti default) p ∈ S.runs ∧
+          ∀ w ∈ S.agentWaiters, ¬ (w.task = (q.s.tasks.getD ti default).id ∧ w.place = p)
   | [], _, _, _, _, hp, _, _ => absurd hp List.not_mem_nil
   | p :: ps, q, hd, hs, r, hr, hstart, haccept => by
     let t := q.s.tasks.getD ti default
@@ -939,26 +1079,109 @@ private theorem handMembers_acceptance (ti : Nat) (start : Owe) :
           unfold X
           rw [accepting_from_agent q t p start haccept]
           by_cases hm : acceptanceRun q.s t p ∈ q.s.runs
-          · rw [if_pos hm]; exact hm
+          · rw [if_pos hm, (acceptingClean_reads q t p).1]; exact hm
           · rw [if_neg hm, emit_eq]
             show acceptanceRun q.s t p ∈ putRun q.s.runs (acceptanceRun q.s t p)
             unfold putRun
             exact (Rows.EnterExact.mem_put _ _ _).1
-        exact (HandGroup.handMembers_adds ti start ps X hsTail').2.2.2.2.2 _ hrun (fun h => hpTail h.2)
+        have hwait : ∀ w ∈ X.s.agentWaiters, ¬ (w.task = t.id ∧ w.place = p) := by
+          have hq' : X.s.agentWaiters = (acceptingClean q t p).s.agentWaiters := by
+            unfold X
+            rw [accepting_from_agent q t p start haccept]
+            split <;> rfl
+          rw [hq', (acceptingClean_reads q t p).2.2.2]
+          rintro w hw ⟨ht, hp⟩
+          have h := (List.mem_filter.1 hw).2
+          simp [ht, hp] at h
+        have htail := HandGroup.handMembers_adds ti start ps X hsTail'
+        refine ⟨htail.2.2.2.2.2 _ hrun (fun h => hpTail h.2), ?_⟩
+        rintro w hw ⟨hwt, hwp⟩
+        rcases htail.2.2.1 w hw with hw | ⟨-, hwp'⟩
+        · exact hwait w hw ⟨hwt, hwp⟩
+        · exact hpTail (hwp ▸ hwp')
       · have h := handMembers_acceptance ti start ps X hdTail hsTail' r
           ((List.mem_cons.1 hr).resolve_left he) (by rw [ht]; exact hframe.memberStarted rfl he hstart)
           (by rw [ht]; exact haccept)
         have hr' : acceptanceRun X.s (X.s.tasks.getD ti default) r = acceptanceRun q.s t r := by
           unfold acceptanceRun claimOf
           rw [ht, haX]
-        rw [hr'] at h
+        rw [hr', ht] at h
         exact h
+
+private theorem memberStarted_false {s : State} {t : Task} {p : Int64}
+    (h : memberStarted s t p = false) :
+    (tookReport t p = false) ∧
+      (∀ o ∈ s.owed, ¬ (o.task = t.id ∧ o.place = p)) ∧
+      (∀ w ∈ s.agentWaiters, w.task = t.id → w.place = p → w.generation = s.generation → w.episode = 0) ∧
+      (s.openRuns.any fun u => u.task == t.id && u.place == p && u.generation == s.generation) = false := by
+  obtain ⟨hOther, hOwe⟩ := Bool.or_eq_false_iff.1 h
+  have noOwe : ∀ o ∈ s.owed, ¬ (o.task = t.id ∧ o.place = p) := by
+    rintro o hm ⟨ht, hp⟩
+    have he : (s.owed.any fun x => x.task == t.id && x.place == p) = true :=
+      List.any_eq_true.2 ⟨o, hm, by simp [ht, hp]⟩
+    rw [he] at hOwe
+    contradiction
+  unfold memberHasOtherStart at hOther
+  split at hOther
+  · contradiction
+  · rename_i ht
+    split at hOther
+    · contradiction
+    · rename_i hw
+      refine ⟨Bool.eq_false_iff.2 ht, noOwe, ?_, hOther⟩
+      intro w hm hwt hwp hwg
+      by_cases hz : w.episode = 0
+      · exact hz
+      · exact (hw (List.any_eq_true.2 ⟨w, hm, by simp [hwt, hwp, hwg, hz]⟩)).elim
+
+private theorem pending_mootOwed (q : Stepping) (m : Owed → Bool)
+    (hmiss : ∀ o ∈ q.s.owed, m o = false) :
+    mootOwed q m Core.EntrySuperseded = q := by
+  have hnil : q.s.owed.filter m = [] := List.filter_eq_nil_iff.2 fun o ho => by simp [hmiss o ho]
+  have hkeep : q.s.owed.filter (fun o => !m o) = q.s.owed :=
+    List.filter_eq_self.2 fun o ho => by rw [hmiss o ho]; rfl
+  rw [mootOwed_eq, hnil, hkeep]
+  simp only [lastAfter, emitted, List.append_nil]
+
+private theorem acceptingClean_idle (q : Stepping) (t : Task) (p : Int64)
+    (hstarted : memberStarted q.s t p = false)
+    (hn : ∀ w ∈ q.s.agentWaiters, ¬ (w.task = t.id ∧ w.place = p)) :
+    acceptingClean q t p = q := by
+  let m : AgentWaiter → Bool := fun w => w.task == t.id && w.place == p
+  let ws := Rows.EnterExact.waitWithdrawals q.s.issue q.s.generation m Core.EntrySuperseded
+    q.s.lastEffect q.s.agentWaiters
+  have he : ws = [] := by
+    apply List.eq_nil_iff_forall_not_mem.2
+    intro f hf
+    obtain ⟨w, hw, hk, -, -⟩ := Rows.EnterExact.waitWithdrawals_spec _ _ _ _ _ _ f hf
+    exact hn w hw (by simpa only [m, Bool.and_eq_true, beq_iff_eq] using hk)
+  have hw : q.s.agentWaiters.filter (fun w => !m w) = q.s.agentWaiters := by
+    apply List.filter_eq_self.2
+    intro w hm
+    have hf : m w = false := Bool.eq_false_iff.2 (fun hk =>
+      hn w hm (by simpa only [m, Bool.and_eq_true, beq_iff_eq] using hk))
+    rw [hf] <;> rfl
+  have hr : mootAgentMember q t.id p Core.EntrySuperseded = q := by
+    rw [Rows.EnterExact.mootAgentMember_spec]
+    change { q with
+      s.agentWaiters := q.s.agentWaiters.filter (fun w => !m w)
+      s.lastEffect := q.s.lastEffect + Int64.ofNat ws.length
+      effects := q.effects ++ ws } = q
+    rw [hw, he]
+    simp only [List.length_nil, List.append_nil, show Int64.ofNat 0 = 0 from rfl, Int64.add_zero]
+  unfold acceptingClean
+  rw [hr]
+  apply pending_mootOwed
+  intro o ho
+  exact Bool.eq_false_iff.2 (fun h => (memberStarted_false hstarted).2.1 o ho
+    (by simpa only [Bool.and_eq_true, beq_iff_eq] using h))
 
 private theorem replay_members (ti : Nat) (start : Owe) :
     ∀ (ps : List Int64) (q : Stepping),
       (∀ p ∈ ps, memberStarted q.s (q.s.tasks.getD ti default) p = true ∨
         (stepAt (q.s.tasks.getD ti default) p).1.phase = Accepting ∧
-          acceptanceRun q.s (q.s.tasks.getD ti default) p ∈ q.s.runs) →
+          acceptanceRun q.s (q.s.tasks.getD ti default) p ∈ q.s.runs ∧
+          (∀ w ∈ q.s.agentWaiters, ¬ (w.task = (q.s.tasks.getD ti default).id ∧ w.place = p))) →
       handMembers ti start ps q = q
   | [], _, _ => rfl
   | p :: ps, q, h => by
@@ -967,67 +1190,84 @@ private theorem replay_members (ti : Nat) (start : Owe) :
     · rw [if_pos hstarted]
       exact replay_members ti start ps q fun r hr => h r (List.mem_cons_of_mem _ hr)
     · rw [if_neg hstarted]
-      obtain ⟨ha, hf⟩ := (h p List.mem_cons_self).resolve_left hstarted
-      rw [accepting_from_agent q _ p start ha, if_pos hf]
+      obtain ⟨ha, hf, hw⟩ := (h p List.mem_cons_self).resolve_left hstarted
+      rw [accepting_from_agent q _ p start ha, if_pos hf, acceptingClean_idle q _ p (Bool.eq_false_iff.2 hstarted) hw]
       exact replay_members ti start ps q fun r hr => h r (List.mem_cons_of_mem _ hr)
 
 /-! ## The effects of entering one pending member -/
 
-private theorem memberStarted_false {s : State} {t : Task} {p : Int64}
-    (h : memberStarted s t p = false) :
-    (tookReport t p = false) ∧
-      (∀ o ∈ s.owed, ¬ (o.task = t.id ∧ o.place = p)) ∧
-      (∀ w ∈ s.agentWaiters, w.task = t.id → w.place = p → w.episode = 0) ∧
-      (s.openRuns.any fun u => u.task == t.id && u.place == p && u.generation == s.generation) = false := by
-  unfold memberStarted at h
-  split at h
-  · contradiction
-  · rename_i ho
-    split at h
-    · contradiction
-    · rename_i hw
-      have ht : tookReport t p = false := by
-        cases hh : tookReport t p <;> simp_all
-      refine ⟨ht, ?_, ?_, h⟩
-      · rintro o hm ⟨hot, hop⟩
-        have hAny : (s.owed.any fun x => x.task == t.id && x.place == p) = true :=
-          List.any_eq_true.2 ⟨o, hm, by simp [hot, hop]⟩
-        exact ho (by simp [hAny])
-      · intro w hm hwt hwp
-        by_cases hz : w.episode = 0
-        · exact hz
-        · exact (hw (List.any_eq_true.2 ⟨w, hm, by simp [hwt, hwp, hz]⟩)).elim
+private def staleMemberWaits (s : State) (task : String) (ps : List Int64) : Nat :=
+  s.agentWaiters.countP (fun w => w.task == task && ps.contains w.place && w.generation != s.generation && w.episode != 0)
 
-private theorem pending_mootOwed (q : Stepping) (t : Task) (p : Int64) (role : String)
-    (h : ∀ o ∈ q.s.owed, ¬ (o.task = t.id ∧ o.place = p)) :
-    mootOwed q (fun o => o.task == t.id && o.place == p && o.role == role) Core.EntrySuperseded = q := by
-  let m : Owed → Bool := fun o => o.task == t.id && o.place == p && o.role == role
-  have hmiss : ∀ o ∈ q.s.owed, m o = false := by
-    intro o ho
-    cases hm : m o
-    · rfl
-    · simp only [m, Bool.and_eq_true, beq_iff_eq] at hm
-      exact (h o ho hm.1).elim
-  have hnil : q.s.owed.filter m = [] := List.filter_eq_nil_iff.2 fun o ho => by simp [hmiss o ho]
-  have hkeep : q.s.owed.filter (fun o => !m o) = q.s.owed :=
-    List.filter_eq_self.2 fun o ho => by rw [hmiss o ho]; rfl
-  change mootOwed q m Core.EntrySuperseded = q
-  rw [mootOwed_eq, hnil, hkeep]
-  simp only [lastAfter, emitted, List.append_nil]
-
-private theorem waitWithdrawals_empty (issue : String) (gen : Int64) (m : AgentWaiter → Bool)
+private theorem waitWithdrawals_count (issue : String) (gen : Int64) (m : AgentWaiter → Bool)
     (why : Core.Withdrawal) :
-    ∀ (ws : List AgentWaiter) (last : Int64), (∀ w ∈ ws, m w = true → w.episode = 0) →
-      Rows.EnterExact.waitWithdrawals issue gen m why last ws = []
-  | [], _, _ => rfl
-  | w :: ws, last, h => by
-    by_cases hw : m w = true
-    · simp only [Rows.EnterExact.waitWithdrawals, hw, h w List.mem_cons_self hw, bne_self_eq_false, Bool.and_false,
-        Bool.false_eq_true, ↓reduceIte]
-      exact waitWithdrawals_empty issue gen m why ws last fun w hw => h w (List.mem_cons_of_mem _ hw)
-    · have hf : m w = false := Bool.eq_false_iff.2 hw
-      simp only [Rows.EnterExact.waitWithdrawals, hf, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-      exact waitWithdrawals_empty issue gen m why ws last fun w hw => h w (List.mem_cons_of_mem _ hw)
+    ∀ (ws : List AgentWaiter) (last : Int64),
+      (Rows.EnterExact.waitWithdrawals issue gen m why last ws).length = ws.countP (fun w => m w && w.episode != 0)
+  | [], _ => rfl
+  | w :: ws, last => by
+    by_cases hw : (m w && w.episode != 0) = true <;>
+      simp [Rows.EnterExact.waitWithdrawals, List.countP_cons, hw, waitWithdrawals_count _ _ _ _ ws]
+
+private theorem countP_put_le {α : Type} [Inhabited α] (f : α → Bool) (l : List α) (v : α)
+    (cmp : α → α → Ordering) (hv : f v = false) : (put l v cmp).countP f ≤ l.countP f := by
+  have set_le : ∀ (xs : List α) i, (xs.set i v).countP f ≤ xs.countP f := by
+    intro xs
+    induction xs with
+    | nil => intro i; simp
+    | cons x xs ih =>
+      intro i
+      cases i with
+      | zero => simp [hv, List.countP_cons]
+      | succ i =>
+        change (x :: xs.set i v).countP f ≤ (x :: xs).countP f
+        cases hx : f x <;> simp [hx, List.countP_cons, ih i]
+  unfold put
+  rcases binarySearchFunc l v cmp with ⟨i, b⟩
+  cases b
+  · simp only [Bool.false_eq_true, ↓reduceIte]
+    change (l.take i ++ v :: l.drop i).countP f ≤ l.countP f
+    rw [List.countP_append]
+    simp only [List.countP_cons, hv, Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
+    rw [← List.countP_append, List.take_append_drop]
+    exact Nat.le_refl _
+  · exact set_le l i
+
+private theorem MemberWithdrawals.of_entry {q X : Stepping} {t : Task} {p : Int64} {ps : List Int64}
+    {effects : List Effect} (h : MemberWithdrawals X.s t.id ps effects) (hn : p ∉ ps)
+    (hframe : HandGroup.Adds q X t.id (· = p)) (hi : X.s.issue = q.s.issue) :
+    MemberWithdrawals q.s t.id (p :: ps) effects := by
+  intro f hf hh
+  obtain ⟨w, hw, ht, hp, hg, he, hsub, hepisode⟩ := h f hf hh
+  rcases hframe.2.2.1 w hw with hw' | ⟨-, hwp⟩
+  · exact ⟨w, hw', ht, List.mem_cons_of_mem _ hp, by rwa [hframe.2.2.2.2.1] at hg,
+      he, by rwa [hi] at hsub, hepisode⟩
+  · exact (hn (hwp ▸ hp)).elim
+
+private theorem staleMemberWaits_cons (s : State) (x : String) (p : Int64) (ps : List Int64) (hn : p ∉ ps) :
+    staleMemberWaits s x (p :: ps) =
+      s.agentWaiters.countP (fun w => (w.task == x && w.place == p) && w.generation != s.generation && w.episode != 0) +
+      staleMemberWaits s x ps := by
+  let one := fun w : AgentWaiter => (w.task == x && w.place == p) && w.generation != s.generation && w.episode != 0
+  let rest := fun w : AgentWaiter => w.task == x && ps.contains w.place && w.generation != s.generation && w.episode != 0
+  let all := fun w : AgentWaiter =>
+    w.task == x && (p :: ps).contains w.place && w.generation != s.generation && w.episode != 0
+  have partition (w : AgentWaiter) : (if all w then 1 else 0 : Nat) =
+      (if one w then 1 else 0) + (if rest w then 1 else 0) := by
+    by_cases hp : w.place = p
+    · have hnot : ps.contains p = false := Bool.eq_false_iff.2 (fun h => hn (List.contains_iff_mem.1 h))
+      simp only [all, one, rest, List.contains_cons, hp, beq_self_eq_true, Bool.true_or, Bool.and_true,
+        hnot, Bool.and_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
+    · have hne : (w.place == p) = false := Bool.eq_false_iff.2 (fun h => hp (beq_iff_eq.1 h))
+      simp only [all, one, rest, List.contains_cons, hne, Bool.false_or, Bool.and_false, Bool.false_and,
+        Bool.false_eq_true, ↓reduceIte, Nat.zero_add]
+  have splitCount : ∀ ws : List AgentWaiter, ws.countP all = ws.countP one + ws.countP rest := by
+    intro ws
+    induction ws with
+    | nil => rfl
+    | cons w ws ih =>
+      rw [List.countP_cons, List.countP_cons, List.countP_cons, ih, partition]
+      omega
+  exact splitCount s.agentWaiters
 
 /-- One member's answer, followed by its obligation open. The adjacent answer identifies the member even where
 effect ids wrap: an Open itself has no task or place fields. -/
@@ -1046,8 +1286,9 @@ private def memberBusyAt (q : Stepping) (ti : Nat) (start : Owe) (ps : List Int6
 /-- An earlier member's start can make the agent busy at this member's turn. -/
 def handoffMemberBusy (s : State) (at_ : Core.Time) (ti : Nat) (start : Owe) (p : Int64) : Bool :=
   let t := s.tasks.getD ti default
-  let start' := HandGroup.handStart s ti start
-  memberBusyAt { s, effects := [], «at» := at_, carry := start'.groupReports } ti start' (groupOf t) t p
+  let pre := handGroupPreflight { s, effects := [], «at» := at_ } t (groupOf t)
+  let start' := HandGroup.handStart pre.s ti start
+  memberBusyAt { pre with carry := start'.groupReports } ti start' (groupOf t) t p
 
 private theorem memberBusyAt_head (q : Stepping) (ti : Nat) (start : Owe) (ps : List Int64) (t : Task) (p : Int64) :
     memberBusyAt q ti start (p :: ps) t p = memberBusyFor q.s t p := by
@@ -1065,24 +1306,94 @@ private theorem memberBusyAt_tail (q : Stepping) (ti : Nat) (start : Owe) (ps : 
   · simp only [handMembers, if_pos h]
   · simp only [handMembers, if_neg h]
 
+private theorem pending_acceptance_prefix (q : Stepping) (t : Task) (p : Int64)
+    (hn : memberStarted q.s t p = false) :
+    ∃ ws, (acceptingClean q t p).effects = q.effects ++ ws ∧
+      (∀ f ∈ ws, isStaleStartWithdrawal f = true ∧ StaleWithdrawalOf q.s t.id [p] f) ∧
+      ∀ ps, p ∉ ps → ws.length + staleMemberWaits (acceptingClean q t p).s t.id ps ≤
+        staleMemberWaits q.s t.id (p :: ps) := by
+  let m : AgentWaiter → Bool := fun w => w.task == t.id && w.place == p
+  let ws := Rows.EnterExact.waitWithdrawals q.s.issue q.s.generation m Core.EntrySuperseded q.s.lastEffect q.s.agentWaiters
+  let W := mootAgentMember q t.id p Core.EntrySuperseded
+  have hW : W = { q with
+    s.agentWaiters := q.s.agentWaiters.filter (fun w => !m w)
+    s.lastEffect := q.s.lastEffect + Int64.ofNat ws.length
+    effects := q.effects ++ ws } := Rows.EnterExact.mootAgentMember_spec q t.id p _
+  have hs := memberStarted_false hn
+  have hclean : acceptingClean q t p = W := by
+    unfold acceptingClean
+    apply pending_mootOwed
+    intro o ho
+    change o ∈ W.s.owed at ho
+    rw [hW] at ho
+    exact Bool.eq_false_iff.2 (fun h => hs.2.1 o ho (by simpa only [Bool.and_eq_true, beq_iff_eq] using h))
+  refine ⟨ws, by rw [hclean, hW], ?_, ?_⟩
+  · intro f hf
+    obtain ⟨w, hw, hm, he, hF⟩ := Rows.EnterExact.waitWithdrawals_spec _ _ _ _ _ _ f hf
+    have hk : w.task = t.id ∧ w.place = p := by simpa only [m, Bool.and_eq_true, beq_iff_eq] using hm
+    have hg : w.generation ≠ q.s.generation := fun h => he (hs.2.2.1 w hw hk.1 hk.2 h)
+    rw [if_pos (bne_iff_ne.2 hg)] at hF
+    exact ⟨by rw [hF]; rfl, ⟨w, hw, hk.1, List.mem_singleton.2 hk.2, hg, he, by rw [hF], by rw [hF]⟩⟩
+  · intro ps hp
+    have hcount : ws.length = q.s.agentWaiters.countP
+        (fun w => m w && w.generation != q.s.generation && w.episode != 0) := by
+      rw [show ws.length = q.s.agentWaiters.countP (fun w => m w && w.episode != 0) from
+        waitWithdrawals_count _ _ _ _ _ _]
+      simp only [List.countP_eq_length_filter]
+      congr 1
+      apply List.filter_congr
+      intro w hw
+      by_cases hm : m w = true
+      · have hk : w.task = t.id ∧ w.place = p := by simpa only [m, Bool.and_eq_true, beq_iff_eq] using hm
+        by_cases hg : w.generation = q.s.generation
+        · simp [hm, hg, hs.2.2.1 w hw hk.1 hk.2 hg]
+        · simp [hm, hg]
+      · simp [Bool.eq_false_iff.2 hm]
+    rw [hclean, hW, staleMemberWaits_cons q.s t.id p ps hp, hcount]
+    apply Nat.add_le_add_left
+    unfold staleMemberWaits
+    exact List.filter_sublist.countP_le
+
 private theorem enter_pending_effects (q : Stepping) (t : Task) (p : Int64) (start : Owe)
     (hp : isStepPlace t p = true) (hn : memberStarted q.s t p = false) :
     let out := enterMember q t p start.movedBack start.report start.reason default true start.failed
+    out.s.issue = q.s.issue ∧
     if (stepAt t p).1.phase = Accepting then
-      if acceptanceRun q.s t p ∈ q.s.runs then out.effects = q.effects
-      else ∃ n, out.effects = q.effects ++ [n] ∧ n.kind = EffectNotice ∧ n.notice = ownerStartNotice q.s t p start.reason
-    else ∃ g o, out.effects = q.effects ++ [g, o] ∧ MemberAnswer t p g o ∧
-      (memberBusyFor q.s t p = true ↔ g.kind = EffectAwaitAgent) ∧
+      ∃ ws ns, out.effects = q.effects ++ ws ++ ns ∧ ns.length ≤ 1 ∧
+        (∀ n ∈ ns, n.kind = EffectNotice ∧ n.notice = ownerStartNotice q.s t p start.reason) ∧
+        (∀ f ∈ ws, isStaleStartWithdrawal f = true ∧ StaleWithdrawalOf q.s t.id [p] f) ∧
+        ∀ ps, p ∉ ps → ws.length + staleMemberWaits out.s t.id ps ≤ staleMemberWaits q.s t.id (p :: ps)
+    else ∃ (ws : List Effect) (g o : Effect), out.effects = q.effects ++ ws ++ [g, o] ∧
+      (∀ f ∈ ws, isStaleStartWithdrawal f = true ∧ StaleWithdrawalOf q.s t.id [p] f) ∧
+      (∀ ps, p ∉ ps → ws.length + staleMemberWaits out.s t.id ps ≤ staleMemberWaits q.s t.id (p :: ps)) ∧
+      MemberAnswer t p g o ∧ (memberBusyFor q.s t p = true ↔ g.kind = EffectAwaitAgent) ∧
       (g.kind = EffectAwaitAgent → out.s.owed = q.s.owed ∧
         ∀ w ∈ out.s.agentWaiters, w.task = t.id → w.place = p → w.episode = g.id) := by
   have hs := memberStarted_false hn
   have hm := (isStepPlace_eq_true hp).2.2
   dsimp only
   by_cases ha : (stepAt t p).1.phase = Accepting
-  · rw [accepting_from_agent q t p start ha, if_pos ha]
-    split
-    · rfl
-    · exact ⟨_, rfl, rfl, rfl⟩
+  · have hA := accepting_from_agent q t p start ha
+    obtain ⟨ws, hEff, hMoot, hBound⟩ := pending_acceptance_prefix q t p hn
+    have hi : (acceptingClean q t p).s.issue = q.s.issue := by
+      unfold acceptingClean
+      rw [mootOwed_eq, Rows.EnterExact.mootAgentMember_spec]
+    rw [if_pos ha, hA]
+    by_cases hrun : acceptanceRun q.s t p ∈ q.s.runs
+    · rw [if_pos hrun]
+      exact ⟨hi, ws, [], by simpa only [List.append_nil] using hEff, Nat.zero_le _, by simp, hMoot, hBound⟩
+    · rw [if_neg hrun]
+      let n : Effect := { (default : Effect) with
+        id := (acceptingClean q t p).s.lastEffect + 1
+        kind := EffectNotice
+        notice := ownerStartNotice q.s t p start.reason }
+      refine ⟨hi, ws, [n], ?_, Nat.le_refl _, ?_, hMoot, hBound⟩
+      · rw [emit_eq]
+        change (acceptingClean q t p).effects ++ [n] = _
+        rw [hEff]
+      · intro n hn
+        rcases List.mem_singleton.1 hn with rfl
+        exact ⟨rfl, rfl⟩
   rw [Rows.EnterExact.enterMember_cases, if_neg ha, if_neg (fun h => ha (beq_iff_eq.1 h))]
   by_cases hb : memberBusy q.s (memberView t p) (stepAt t p).1 (claimOf q.s (memberView t p) p) = true
   · rw [if_pos hb]
@@ -1093,46 +1404,140 @@ private theorem enter_pending_effects (q : Stepping) (t : Task) (p : Int64) (sta
     have hXo : X.s.owed = q.s.owed := by dsimp only [X]; rw [hr]
     have hXw : X.s.agentWaiters = q.s.agentWaiters := HandGroup.rowsIf_waiters _ _ _
     have hXe : X.effects = q.effects := by dsimp only [X]; rw [hr]
-    rw [tell_default, pending_mootOwed X t p _ (by rw [hXo]; exact hs.2.1)]
-    have hz : Rows.EnterExact.waitWithdrawals X.s.issue X.s.generation
-        (fun w => w.task == t.id && w.place == p) Core.EntrySuperseded X.s.lastEffect X.s.agentWaiters = [] := by
-      apply waitWithdrawals_empty
-      intro w hw hm
+    have hmo : mootOwed X (fun o => o.task == t.id && o.place == p) Core.EntrySuperseded = X := by
+      apply pending_mootOwed
+      intro o ho
+      rw [hXo] at ho
+      exact Bool.eq_false_iff.2 (fun h => hs.2.1 o ho (by simpa only [Bool.and_eq_true, beq_iff_eq] using h))
+    rw [tell_default, hmo]
+    have hXg : X.s.generation = q.s.generation := by dsimp only [X]; rw [hr]
+    have hXi : X.s.issue = q.s.issue := by dsimp only [X]; rw [hr]
+    let m := fun w : AgentWaiter => w.task == t.id && w.place == p
+    let ws := Rows.EnterExact.waitWithdrawals X.s.issue X.s.generation m Core.EntrySuperseded
+      X.s.lastEffect X.s.agentWaiters
+    let W := mootAgentMember X t.id p Core.EntrySuperseded
+    have hW : W = { X with
+      s.agentWaiters := X.s.agentWaiters.filter (fun w => !m w)
+      s.lastEffect := X.s.lastEffect + Int64.ofNat ws.length
+      effects := X.effects ++ ws } :=
+      Rows.EnterExact.mootAgentMember_spec X t.id p Core.EntrySuperseded
+    have hws : ∀ f ∈ ws, isStaleStartWithdrawal f = true ∧ StaleWithdrawalOf q.s t.id [p] f := by
+      intro f hf
+      obtain ⟨w, hw, hwp, hwe, hF⟩ := Rows.EnterExact.waitWithdrawals_spec _ _ _ _ _ _ f hf
       rw [hXw] at hw
-      simp only [Bool.and_eq_true, beq_iff_eq] at hm
-      exact hs.2.2.1 w hw hm.1 hm.2
-    let g := HandGroup.memberAwaitEffect X t p (stepAt t p).1
-      (Rows.EnterExact.memberWaitOwe q t p start.movedBack start.report start.reason start.failed X.carry) X.«at»
+      have hkey : w.task = t.id ∧ w.place = p := by simpa only [m, Bool.and_eq_true, beq_iff_eq] using hwp
+      have hg : w.generation ≠ q.s.generation := fun h => hwe (hs.2.2.1 w hw hkey.1 hkey.2 h)
+      have hne : (w.generation != X.s.generation) = true := by rw [hXg]; exact bne_iff_ne.2 hg
+      rw [if_pos hne, hXi] at hF
+      exact ⟨by rw [hF]; rfl, ⟨w, hw, hkey.1, List.mem_singleton.2 hkey.2, hg, hwe,
+        by rw [hF], by rw [hF]⟩⟩
+    let k := Rows.EnterExact.memberWaitOwe q t p start.movedBack start.report start.reason start.failed X.carry
+    let N := waitMember X t p (stepAt t p).1 k X.«at»
+    let g := HandGroup.memberAwaitEffect W t p (stepAt t p).1 k X.«at»
     let opened : Core.Open :=
-      { kind := "start", subject := agentWaitSubject X.s.issue (waiterOfAwait g), episode := g.id,
-        owner := X.s.owner, workLimit := Core.StartBound, «until» := 0 }
+      { kind := "start", subject := agentWaitSubject W.s.issue (waiterOfAwait g), episode := g.id,
+        owner := W.s.owner, workLimit := Core.StartBound, «until» := 0 }
     let o : Effect := { (default : Effect) with id := g.id + 1, kind := EffectOpen, «open» := opened }
-    unfold waitMember
-    simp only [Id.run_bind, Id.run_pure, Rows.EnterExact.mootAgentMember_spec, hz, List.length_nil,
-      List.append_nil, show Int64.ofNat 0 = 0 from rfl, Int64.add_zero, emit_eq, List.append_assoc,
-      List.singleton_append]
-    rw [hXe]
-    refine ⟨g, o, rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, Or.inr ⟨rfl, rfl⟩⟩, ⟨fun _ => rfl, fun _ => hb⟩, ?_⟩
-    intro _
-    refine ⟨hXo, ?_⟩
-    intro w hw hwt hwp
-    rcases (Rows.EnterExact.mem_put _ _ _).2 w hw with hm | rfl
-    · have h := (List.mem_filter.1 hm).2
-      simp [hwt, hwp] at h
-    · rfl
+    have hNqueue : N.s.agentWaiters = put W.s.agentWaiters (waiterOfAwait g) HandGroup.waitCmp :=
+      HandGroup.waitMember_queue_eq _ _ _ _ _ _
+    have hNgen : N.s.generation = q.s.generation :=
+      (HandGroup.waitMember_fields X t p (stepAt t p).1 k X.«at»).1.trans hXg
+    change N.s.issue = q.s.issue ∧ _
+    refine ⟨?_, ws, g, o, ?_, hws, ?_, ⟨rfl, rfl, rfl, rfl, rfl, rfl, Or.inr ⟨rfl, rfl⟩⟩,
+      ⟨fun _ => rfl, fun _ => hb⟩, ?_⟩
+    · change W.s.issue = q.s.issue
+      rw [hW]
+      exact hXi
+    · change W.effects ++ [g] ++ [o] = q.effects ++ ws ++ [g, o]
+      rw [hW]
+      change (X.effects ++ ws) ++ [g] ++ [o] = q.effects ++ ws ++ [g, o]
+      rw [hXe]
+      simp only [List.append_assoc, List.singleton_append]
+    · intro ps hnps
+      change ws.length + staleMemberWaits N.s t.id ps ≤ staleMemberWaits q.s t.id (p :: ps)
+      rw [staleMemberWaits_cons q.s t.id p ps hnps]
+      have hwcount : ws.length =
+          q.s.agentWaiters.countP (fun w => m w && w.generation != q.s.generation && w.episode != 0) := by
+        rw [show ws.length = X.s.agentWaiters.countP (fun w => m w && w.episode != 0) from
+          waitWithdrawals_count _ _ _ _ _ _, hXw]
+        simp only [List.countP_eq_length_filter]
+        congr 1
+        apply List.filter_congr
+        intro w hw
+        by_cases hm : m w = true
+        · have hkey : w.task = t.id ∧ w.place = p := by
+            simpa only [m, Bool.and_eq_true, beq_iff_eq] using hm
+          by_cases hgen : w.generation = q.s.generation
+          · simp [hm, hgen, hs.2.2.1 w hw hkey.1 hkey.2 hgen]
+          · simp [hm, hgen]
+        · simp [Bool.eq_false_iff.2 hm]
+      let P := fun w : AgentWaiter =>
+        w.task == t.id && ps.contains w.place && w.generation != q.s.generation && w.episode != 0
+      have hpnot : ps.contains p = false := Bool.eq_false_iff.2 (fun h => hnps (List.contains_iff_mem.1 h))
+      have hP : P (waiterOfAwait g) = false := by
+        simp only [P, show (waiterOfAwait g).place = p from rfl, hpnot, Bool.and_false, Bool.false_and]
+      unfold staleMemberWaits
+      rw [hNgen, hNqueue, hwcount]
+      apply Nat.add_le_add_left
+      refine Nat.le_trans (countP_put_le P W.s.agentWaiters (waiterOfAwait g) HandGroup.waitCmp hP) ?_
+      rw [hW]
+      change (X.s.agentWaiters.filter (fun w => !m w)).countP P ≤ _
+      rw [hXw]
+      exact List.filter_sublist.countP_le
+    · intro _
+      refine ⟨?_, ?_⟩
+      · change W.s.owed = q.s.owed
+        rw [hW]
+        exact hXo
+      · intro w hw hwt hwp
+        change w ∈ N.s.agentWaiters at hw
+        rw [hNqueue, hW] at hw
+        rcases (Rows.EnterExact.mem_put _ _ _).2 w hw with hm | rfl
+        · have h := (List.mem_filter.1 hm).2
+          simp [m, hwt, hwp] at h
+        · rfl
   · rw [if_neg hb, HandGroup.enterReady_split _ _ _ _ _ _ _ _ _ _ hm]
     have hmo := pending_mootOwed (HandGroup.readyHead q (memberView t p) (stepAt t p).1 true)
-      (memberView t p) (memberView t p).«at» (stepAt t p).1.role hs.2.1
+      (fun o => o.task == (memberView t p).id && o.place == (memberView t p).«at» &&
+        o.role == (stepAt t p).1.role) (by
+      intro o ho
+      exact Bool.eq_false_iff.2 (fun h => hs.2.1 o ho
+        ((by simpa only [Bool.and_eq_true, beq_iff_eq, memberView] using h :
+          (o.task = t.id ∧ o.place = p) ∧ o.role = (stepAt t p).1.role)).1))
     rw [hmo]
-    have hrem : ∀ X t stp c, (rememberRunningAgent X t stp c).effects = X.effects := by
-      intro X t stp c
-      obtain ⟨_, he⟩ := Rows.EnterExact.remember_eq X t stp c
+    have hrem (X : Stepping) (u : Task) (stp : LineStep) (c : String) :
+        (rememberRunningAgent X u stp c).effects = X.effects ∧
+        (rememberRunningAgent X u stp c).s.issue = X.s.issue ∧
+        (rememberRunningAgent X u stp c).s.generation = X.s.generation ∧
+        (rememberRunningAgent X u stp c).s.agentWaiters = X.s.agentWaiters := by
+      obtain ⟨_, he⟩ := Rows.EnterExact.remember_eq X u stp c
       rw [he]
-    unfold HandGroup.readyRest
-    simp only [tell_default, hrem, HandGroup.readyHead, owe_eq, owedEffects]
+      exact ⟨rfl, rfl, rfl, rfl⟩
+    let out := HandGroup.readyRest (HandGroup.readyHead q (memberView t p) (stepAt t p).1 true)
+      (memberView t p) (stepAt t p).1 (claimOf q.s (memberView t p) p) start.movedBack start.report
+      start.reason default true start.failed
     have hk : EffectOweTask ≠ EffectAwaitAgent := by decide
-    split <;> exact ⟨_, _, rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, Or.inl ⟨rfl, rfl⟩⟩,
-      ⟨fun h => (hb h).elim, fun h => (hk h).elim⟩, fun h => (hk h).elim⟩
+    have hPair : ∃ g o, out.effects = q.effects ++ [g, o] ∧ MemberAnswer t p g o ∧
+        (memberBusyFor q.s t p = true ↔ g.kind = EffectAwaitAgent) ∧
+        (g.kind = EffectAwaitAgent → out.s.owed = q.s.owed ∧
+          ∀ w ∈ out.s.agentWaiters, w.task = t.id → w.place = p → w.episode = g.id) := by
+      unfold out HandGroup.readyRest
+      simp only [tell_default, fun X u stp c => (hrem X u stp c).1, HandGroup.readyHead, owe_eq, owedEffects]
+      split <;> exact ⟨_, _, rfl, ⟨rfl, rfl, rfl, rfl, rfl, rfl, Or.inl ⟨rfl, rfl⟩⟩,
+        ⟨fun h => (hb h).elim, fun h => (hk h).elim⟩, fun h => (hk h).elim⟩
+    have hFields : out.s.issue = q.s.issue ∧ out.s.generation = q.s.generation ∧
+        out.s.agentWaiters = q.s.agentWaiters := by
+      unfold out HandGroup.readyRest
+      simp only [tell_default, fun X u stp c => (hrem X u stp c).2.1, fun X u stp c => (hrem X u stp c).2.2.1,
+        fun X u stp c => (hrem X u stp c).2.2.2, HandGroup.readyHead, owe_eq]
+      split <;> exact ⟨rfl, rfl, rfl⟩
+    obtain ⟨g, o, hg, hAns, hBusy, hWait⟩ := hPair
+    refine ⟨hFields.1, [], g, o, by simpa only [List.append_nil] using hg, by simp, ?_, hAns, hBusy, hWait⟩
+    intro ps hp
+    change ([] : List Effect).length + staleMemberWaits out.s t.id ps ≤ staleMemberWaits q.s t.id (p :: ps)
+    rw [staleMemberWaits_cons q.s t.id p ps hp]
+    simp only [List.length_nil, Nat.zero_add, staleMemberWaits, hFields.2.1, hFields.2.2]
+    exact Nat.le_add_left _ _
 
 private theorem handMembers_architect (ti : Nat) (start : Owe) :
     ∀ (ps : List Int64) (q : Stepping), (∀ p ∈ ps, isStepPlace (q.s.tasks.getD ti default) p = true) →
@@ -1149,19 +1554,54 @@ private theorem handMembers_architect (ti : Nat) (start : Owe) :
       exact (handMembers_architect ti start ps X (by rw [ht]; exact fun r hr => hs r (List.mem_cons_of_mem _ hr))).trans
         (enterMember_architect q t p start hp)
 
+private theorem handMembers_edits_pending (ti : Nat) (start : Owe) :
+    ∀ (ps : List Int64) (q : Stepping), (∀ p ∈ ps, isStepPlace (q.s.tasks.getD ti default) p = true) →
+      Rows.IdsBelowOf q (q.s.tasks.getD ti default).id → 0 ≤ q.s.lastEffect.toInt →
+      q.s.lastEffect.toInt + (((handMembers ti start ps q).effects.length - q.effects.length : Nat) : Int) ≤
+        2 ^ 63 - 1 →
+      HandGroup.Only q (handMembers ti start ps q) (q.s.tasks.getD ti default).id
+        (fun p => p ∈ ps ∧ memberStarted q.s (q.s.tasks.getD ti default) p = false)
+  | [], q, _, _, _, _ => HandGroup.Only.refl q _ _
+  | p :: ps, q, hs, hI, h0, hb => by
+    simp only [handMembers] at hb ⊢
+    by_cases hm : memberStarted q.s (q.s.tasks.getD ti default) p = true
+    · rw [if_pos hm] at hb ⊢
+      exact (handMembers_edits_pending ti start ps q (fun r hr => hs r (List.mem_cons_of_mem _ hr))
+        hI h0 hb).mono fun r hr => ⟨List.mem_cons_of_mem _ hr.1, hr.2⟩
+    · rw [if_neg hm] at hb ⊢
+      obtain ⟨ht, hs', hIX, h0X, hbY, hbX⟩ := HandGroup.hand_step ti start p ps q hs hI h0 _ rfl hb
+      have hFirst := HandGroup.enterMember_only q (q.s.tasks.getD ti default) p start.movedBack start.report
+        start.reason default true start.failed (hs p List.mem_cons_self) (Or.inl rfl) hI h0 hbX
+      have hRest := handMembers_edits_pending ti start ps _ hs' hIX h0X hbY
+      rw [ht] at hRest
+      exact (hFirst.trans hRest).mono fun r hx => by
+        by_cases he : r = p
+        · subst r
+          exact ⟨List.mem_cons_self, Bool.eq_false_iff.2 hm⟩
+        · obtain ⟨hr, hPending⟩ := hx.resolve_left he
+          exact ⟨List.mem_cons_of_mem _ hr, ((hFirst.memberStarted rfl he).symm.trans hPending)⟩
+
 private theorem MemberAnswer.notOwner {t : Task} {p : Int64} {g o : Effect} (h : MemberAnswer t p g o) :
     isOwnerNotice g = false ∧ isOwnerNotice o = false := by
   obtain ⟨-, -, -, -, ho, -, hg⟩ := h
   rcases hg with hg | hg <;>
     simp [isOwnerNotice, hg.1, ho, EffectNotice, EffectOweTask, EffectAwaitAgent, EffectOpen]
 
+private theorem MemberAnswer.notWithdrawal {t : Task} {p : Int64} {g o : Effect} (h : MemberAnswer t p g o) :
+    isStaleStartWithdrawal g = false ∧ isStaleStartWithdrawal o = false := by
+  obtain ⟨-, -, -, -, ho, -, hg⟩ := h
+  rcases hg with hg | hg <;>
+    simp [isStaleStartWithdrawal, hg.1, ho, EffectMoot, EffectOweTask, EffectAwaitAgent, EffectOpen]
+
 private theorem handMembers_answers (ti : Nat) (start : Owe) :
     ∀ (ps : List Int64) (q : Stepping), (∀ p ∈ ps, isStepPlace (q.s.tasks.getD ti default) p = true) →
       ps.Nodup →
       ∃ (tail : List Effect) (xs : List (Int64 × Effect × Effect)),
         (handMembers ti start ps q).effects = q.effects ++ tail ∧
-        tail.filter (fun f => !isOwnerNotice f) = xs.flatMap (fun a => [a.2.1, a.2.2]) ∧
-        MemberNotices (q.s.tasks.getD ti default) ps tail ∧ tail.length ≤ 2 * ps.length ∧
+        tail.filter (fun f => !(isOwnerNotice f || isStaleStartWithdrawal f)) = xs.flatMap (fun a => [a.2.1, a.2.2]) ∧
+        MemberNotices (q.s.tasks.getD ti default) ps tail ∧
+        MemberWithdrawals q.s (q.s.tasks.getD ti default).id ps tail ∧
+        tail.length ≤ staleMemberWaits q.s (q.s.tasks.getD ti default).id ps + 2 * ps.length ∧
         (xs.map Prod.fst).Sublist ps ∧
         (∀ a ∈ xs, (stepAt (q.s.tasks.getD ti default) a.1).1.phase ≠ Accepting ∧
           MemberAnswer (q.s.tasks.getD ti default) a.1 a.2.1 a.2.2 ∧
@@ -1169,7 +1609,8 @@ private theorem handMembers_answers (ti : Nat) (start : Owe) :
         ∀ p ∈ ps, memberStarted q.s (q.s.tasks.getD ti default) p = false →
           (stepAt (q.s.tasks.getD ti default) p).1.phase ≠ Accepting → ∃ a ∈ xs, a.1 = p
   | [], q, _, _ =>
-    ⟨[], [], by simp [handMembers], rfl, by simp [MemberNotices], by simp, List.Sublist.slnil, by simp, by simp⟩
+    ⟨[], [], by simp [handMembers], rfl, by simp [MemberNotices], by simp [MemberWithdrawals], by simp,
+      List.Sublist.slnil, by simp, by simp⟩
   | p :: ps, q, hs, hd => by
     obtain ⟨hnot, hnd⟩ := List.nodup_cons.1 hd
     let t := q.s.tasks.getD ti default
@@ -1178,8 +1619,14 @@ private theorem handMembers_answers (ti : Nat) (start : Owe) :
     simp only [handMembers]
     by_cases hstarted : memberStarted q.s t p = true
     · rw [if_pos hstarted]
-      obtain ⟨tail, xs, he, hFilt, hNotice, hLen, hsub, hval, hit⟩ := handMembers_answers ti start ps q hrest hnd
-      refine ⟨tail, xs, he, hFilt, hNotice.consPlace, by simp only [List.length_cons]; omega, hsub.cons _, ?_, ?_⟩
+      obtain ⟨tail, xs, he, hFilt, hNotice, hMoot, hLen, hsub, hval, hit⟩ :=
+        handMembers_answers ti start ps q hrest hnd
+      change tail.length ≤ staleMemberWaits q.s t.id ps + 2 * ps.length at hLen
+      refine ⟨tail, xs, he, hFilt, hNotice.consPlace, fun f hf hh => (hMoot f hf hh).morePlaces, ?_,
+        hsub.cons _, ?_, ?_⟩
+      · change tail.length ≤ staleMemberWaits q.s t.id (p :: ps) + 2 * (p :: ps).length
+        rw [staleMemberWaits_cons q.s t.id p ps hnot, List.length_cons]
+        omega
       · intro a ha
         have hne : p ≠ a.1 := fun he => hnot (by rw [he]; exact hsub.subset (List.mem_map.2 ⟨a, ha, rfl⟩))
         obtain ⟨hA, hP, hB⟩ := hval a ha
@@ -1195,9 +1642,9 @@ private theorem handMembers_answers (ti : Nat) (start : Owe) :
       have hframe : HandGroup.Adds q X t.id (· = p) :=
         HandGroup.enterMember_adds _ _ _ _ _ _ _ _ _ hsp
       have ht : X.s.tasks.getD ti default = t := by rw [hframe.1]
-      obtain ⟨tail, xs, he, hFilt, hNotice, hLen, hsub, hval, hit⟩ :=
+      obtain ⟨tail, xs, he, hFilt, hNotice, hMoot, hLen, hsub, hval, hit⟩ :=
         handMembers_answers ti start ps X (by rw [ht]; exact hrest) hnd
-      rw [ht] at hval hit hNotice
+      rw [ht] at hval hit hNotice hMoot hLen
       have valTail : ∀ a ∈ xs, (stepAt t a.1).1.phase ≠ Accepting ∧ MemberAnswer t a.1 a.2.1 a.2.2 ∧
           (memberBusyAt q ti start (p :: ps) t a.1 = true ↔ a.2.1.kind = EffectAwaitAgent) := by
         intro a ha
@@ -1209,42 +1656,91 @@ private theorem handMembers_answers (ti : Nat) (start : Owe) :
       have hitTail : ∀ r ∈ ps, r ≠ p → memberStarted q.s t r = false →
           (stepAt t r).1.phase ≠ Accepting → ∃ a ∈ xs, a.1 = r :=
         fun r hr hne hr0 ha => hit r hr (hframe.memberStarted rfl hne hr0) ha
-      have hE := enter_pending_effects q t p start hsp hf
+      obtain ⟨hIssue, hE⟩ := enter_pending_effects q t p start hsp hf
+      have hMTail : MemberWithdrawals q.s t.id (p :: ps) tail := hMoot.of_entry hnot hframe hIssue
       by_cases ha : (stepAt t p).1.phase = Accepting
       · rw [if_pos ha] at hE
+        obtain ⟨ws, ns, hE, hNotices, hNoticeFields, hW, hSpend⟩ := hE
+        have hF := fun f hf => (hW f hf).1
+        have hNs (n : Effect) (hn : n ∈ ns) : isOwnerNotice n = true := by
+          obtain ⟨hk, hv⟩ := hNoticeFields n hn
+          rw [isOwnerNotice, hk, hv]
+          rfl
+        have hFilter : (ws ++ ns).filter (fun f => !(isOwnerNotice f || isStaleStartWithdrawal f)) = [] := by
+          apply List.filter_eq_nil_iff.2
+          intro f hf
+          rcases List.mem_append.1 hf with hf | hf
+          · simp [hF f hf]
+          · simp [hNs f hf]
         have hit' : ∀ r ∈ p :: ps, memberStarted q.s t r = false →
             (stepAt t r).1.phase ≠ Accepting → ∃ a ∈ xs, a.1 = r := by
           intro r hr hr0 har
           have hne : r ≠ p := fun h => har (by rw [h]; exact ha)
           exact hitTail r ((List.mem_cons.1 hr).resolve_left hne) hne hr0 har
-        by_cases hm : acceptanceRun q.s t p ∈ q.s.runs
-        · rw [if_pos hm] at hE
-          refine ⟨tail, xs, ?_, hFilt, hNotice.consPlace, by simp only [List.length_cons]; omega,
-            hsub.cons _, valTail, hit'⟩
-          rw [he, hE]
-        · rw [if_neg hm] at hE
-          obtain ⟨n, hen, hk, hn⟩ := hE
-          have hIs : isOwnerNotice n = true := by rw [isOwnerNotice, hk, hn]; rfl
-          refine ⟨n :: tail, xs, ?_, ?_, ?_, by simp only [List.length_cons]; omega, hsub.cons _, valTail, hit'⟩
-          · rw [he, hen, List.append_assoc, List.singleton_append]
-          · simp only [List.filter_cons, hIs, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hFilt]
-          · intro f hf hNotice'
-            rcases List.mem_cons.1 hf with rfl | hf
-            · exact ⟨p, List.mem_cons_self, ha, by rw [hn]; rfl, by rw [hn]; rfl⟩
-            · exact hNotice.consPlace f hf hNotice'
+        refine ⟨ws ++ ns ++ tail, xs, ?_, ?_, ?_, ?_, ?_, hsub.cons _, valTail, hit'⟩
+        · rw [he, hE]
+          simp only [List.append_assoc]
+        · rw [List.filter_append, hFilter, List.nil_append, hFilt]
+        · intro f hf hN
+          rcases List.mem_append.1 hf with hf | hf
+          · rcases List.mem_append.1 hf with hf | hf
+            · have hM := hF f hf
+              simp only [isStaleStartWithdrawal, Bool.and_eq_true, beq_iff_eq] at hM
+              simp [isOwnerNotice, hM.1.1, EffectMoot, EffectNotice] at hN
+            · have hn := (hNoticeFields f hf).2
+              exact ⟨p, List.mem_cons_self, ha, by rw [hn]; rfl, by rw [hn]; rfl⟩
+          · exact hNotice.consPlace f hf hN
+        · intro f hf hM
+          rcases List.mem_append.1 hf with hf | hf
+          · rcases List.mem_append.1 hf with hf | hf
+            · obtain ⟨w, hw, ht, hp, hg, hz, hsub, he⟩ := (hW f hf).2
+              exact ⟨w, hw, ht, List.mem_cons.2 (Or.inl (List.mem_singleton.1 hp)), hg, hz, hsub, he⟩
+            · have hfKind := (hNoticeFields f hf).1
+              have hFields : (f.kind = EffectMoot ∧ f.moot.kind = "start") ∧ f.moot.by_ = Core.RunEnd := by
+                simpa only [isStaleStartWithdrawal, Bool.and_eq_true, beq_iff_eq] using hM
+              exact ((show EffectNotice ≠ EffectMoot by decide) (hfKind.symm.trans hFields.1.1)).elim
+          · exact hMTail f hf hM
+        · have hBudget := hSpend ps hnot
+          change ws.length + staleMemberWaits X.s t.id ps ≤ staleMemberWaits q.s t.id (p :: ps) at hBudget
+          change (ws ++ ns ++ tail).length ≤ staleMemberWaits q.s t.id (p :: ps) + 2 * (p :: ps).length
+          simp only [List.length_append, List.length_cons]
+          omega
       · rw [if_neg ha] at hE
-        obtain ⟨g, o, hE, hag, hbusy, -⟩ := hE
-        refine ⟨g :: o :: tail, (p, g, o) :: xs, ?_, ?_, ?_, by simp only [List.length_cons]; omega,
-          hsub.cons_cons _, ?_, ?_⟩
-        · rw [he, hE, List.append_assoc] <;> rfl
-        · simp only [List.filter_cons, hag.notOwner.1, hag.notOwner.2, Bool.not_false, ↓reduceIte, hFilt,
-            List.flatMap_cons, List.cons_append, List.nil_append]
-        · intro f hf hNotice'
-          rcases List.mem_cons.1 hf with rfl | hf
-          · exact Bool.noConfusion (hag.notOwner.1.symm.trans hNotice')
+        obtain ⟨ws, g, o, hE, hW, hSpend, hag, hbusy, -⟩ := hE
+        have hDrop : ws.filter (fun f => !(isOwnerNotice f || isStaleStartWithdrawal f)) = [] := by
+          apply List.filter_eq_nil_iff.2
+          intro f hf
+          simp [(hW f hf).1]
+        refine ⟨ws ++ g :: o :: tail, (p, g, o) :: xs, ?_, ?_, ?_, ?_, ?_, hsub.cons_cons _, ?_, ?_⟩
+        · rw [he, hE]
+          simp only [List.append_assoc, List.cons_append, List.nil_append]
+        · simp only [List.filter_append, hDrop, List.nil_append, List.filter_cons, hag.notOwner.1,
+            hag.notOwner.2, hag.notWithdrawal.1, hag.notWithdrawal.2, Bool.false_or, Bool.not_false,
+            ↓reduceIte, hFilt, List.flatMap_cons, List.cons_append, List.nil_append]
+        · intro f hf hN
+          rcases List.mem_append.1 hf with hf | hf
+          · have hm := (hW f hf).1
+            simp only [isStaleStartWithdrawal, Bool.and_eq_true, beq_iff_eq] at hm
+            simp [isOwnerNotice, hm.1.1, EffectMoot, EffectNotice] at hN
           · rcases List.mem_cons.1 hf with rfl | hf
-            · exact Bool.noConfusion (hag.notOwner.2.symm.trans hNotice')
-            · exact hNotice.consPlace f hf hNotice'
+            · exact Bool.noConfusion (hag.notOwner.1.symm.trans hN)
+            · rcases List.mem_cons.1 hf with rfl | hf
+              · exact Bool.noConfusion (hag.notOwner.2.symm.trans hN)
+              · exact hNotice.consPlace f hf hN
+        · intro f hf hm
+          rcases List.mem_append.1 hf with hf | hf
+          · obtain ⟨w, hw, ht, hp, hg, he, hs, hid⟩ := (hW f hf).2
+            exact ⟨w, hw, ht, List.mem_cons.2 (Or.inl (List.mem_singleton.1 hp)), hg, he, hs, hid⟩
+          · rcases List.mem_cons.1 hf with rfl | hf
+            · exact Bool.noConfusion (hag.notWithdrawal.1.symm.trans hm)
+            · rcases List.mem_cons.1 hf with rfl | hf
+              · exact Bool.noConfusion (hag.notWithdrawal.2.symm.trans hm)
+              · exact hMTail f hf hm
+        · have hBudget := hSpend ps hnot
+          change ws.length + staleMemberWaits X.s t.id ps ≤ staleMemberWaits q.s t.id (p :: ps) at hBudget
+          change (ws ++ g :: o :: tail).length ≤ staleMemberWaits q.s t.id (p :: ps) + 2 * (p :: ps).length
+          simp only [List.length_append, List.length_cons]
+          omega
         · intro a hm
           rcases List.mem_cons.1 hm with rfl | hm
           · exact ⟨ha, hag, by rw [memberBusyAt_head]; exact hbusy⟩
@@ -1257,42 +1753,245 @@ private theorem handMembers_answers (ti : Nat) (start : Owe) :
             · obtain ⟨a, hm, hp⟩ := hitTail r hr hne hr0 har
               exact ⟨a, List.mem_cons_of_mem _ hm, hp⟩
 
-/-- The two effects of each worker's start stay adjacent when acceptance notices are set aside. -/
+/-- After the run and owed-work retirements, worker answers and their Opens stay adjacent. -/
 theorem handGroup_answers (s : State) (at_ : Core.Time) (ti : Nat) (start : Owe)
     (hg : grouped (s.tasks.getD ti default) = true) :
-    ∃ xs : List (Int64 × Effect × Effect),
-      ((handGroup { s, effects := [], «at» := at_ } ti start).effects.filter (fun f => !isOwnerNotice f)) =
-        xs.flatMap (fun a => [a.2.1, a.2.2]) ∧
-      (∀ f ∈ (handGroup { s, effects := [], «at» := at_ } ti start).effects, isOwnerNotice f = true →
-        ∃ p ∈ groupOf (s.tasks.getD ti default), (stepAt (s.tasks.getD ti default) p).1.phase = Accepting ∧
-          f.notice.task = (s.tasks.getD ti default).id ∧ f.notice.place = p) ∧
-      (xs.map Prod.fst).Sublist (groupOf (s.tasks.getD ti default)) ∧
-      (∀ a ∈ xs, (stepAt (s.tasks.getD ti default) a.1).1.phase ≠ Accepting ∧
-        MemberAnswer (s.tasks.getD ti default) a.1 a.2.1 a.2.2 ∧
+    let t := s.tasks.getD ti default
+    let ps := groupOf t
+    let pre := handGroupPreflight { s, effects := [], «at» := at_ } t ps
+    ∃ xs : List (Int64 × Effect × Effect), ∃ suffix : List Effect,
+      (handGroup { s, effects := [], «at» := at_ } ti start).effects = pre.effects ++ suffix ∧
+      suffix.filter (keepMemberAnswer pre.s t.id ps) = xs.flatMap (fun a => [a.2.1, a.2.2]) ∧
+      (∀ f ∈ suffix, isOwnerNotice f = true →
+        ∃ p ∈ ps, (stepAt t p).1.phase = Accepting ∧ f.notice.task = t.id ∧ f.notice.place = p) ∧
+      (∀ f ∈ suffix, isStaleStartWithdrawal f = true → StaleWithdrawalOf pre.s t.id ps f) ∧
+      (xs.map Prod.fst).Sublist ps ∧
+      (∀ a ∈ xs, (stepAt t a.1).1.phase ≠ Accepting ∧ MemberAnswer t a.1 a.2.1 a.2.2 ∧
         (handoffMemberBusy s at_ ti start a.1 = true ↔ a.2.1.kind = EffectAwaitAgent)) ∧
-      ∀ p ∈ groupOf (s.tasks.getD ti default), memberStarted s (s.tasks.getD ti default) p = false →
-        (stepAt (s.tasks.getD ti default) p).1.phase ≠ Accepting → ∃ a ∈ xs, a.1 = p := by
-  let start' := HandGroup.handStart s ti start
-  obtain ⟨tail, xs, he, hFilt, hNotice, -, hsub, hval, hit⟩ :=
-    handMembers_answers ti start' (groupOf (s.tasks.getD ti default))
-    { s, effects := [], «at» := at_, carry := start'.groupReports }
-    (fun p hp => mem_groupOf_isStepPlace (isStepPlace_of_grouped hg) hp)
-    (groupOf_nodup _)
-  rw [show (handGroup { s, effects := [], «at» := at_ } ti start).effects = tail from he]
-  exact ⟨xs, hFilt, hNotice, hsub, hval, hit⟩
+      ∀ p ∈ ps, memberStarted pre.s t p = false →
+        (stepAt t p).1.phase ≠ Accepting → ∃ a ∈ xs, a.1 = p := by
+  let t := s.tasks.getD ti default
+  let ps := groupOf t
+  let q : Stepping := { s, effects := [], «at» := at_ }
+  let pre := handGroupPreflight q t ps
+  let start' := HandGroup.handStart pre.s ti start
+  have ht : pre.s.tasks.getD ti default = t := by
+    simpa only using congrArg (fun s : State => s.tasks.getD ti default)
+      (HandGroup.handGroupPreflight_retires q t ps).state
+  have hstep : ∀ p ∈ ps, isStepPlace (pre.s.tasks.getD ti default) p = true := by
+    intro p hp
+    rw [ht]
+    exact mem_groupOf_isStepPlace (isStepPlace_of_grouped hg) hp
+  obtain ⟨suffix, xs, he, hFilt, hNotice, hMoot, -, hsub, hval, hit⟩ :=
+    handMembers_answers ti start' ps { pre with carry := start'.groupReports } hstep (groupOf_nodup _)
+  have hTrace : (handGroup q ti start).effects = pre.effects ++ suffix := by
+    rw [handGroup_write q ti start ht, HandGroup.clearOwedHandOffWait_effects]
+    exact he
+  rw [ht] at hNotice hMoot hval hit
+  exact ⟨xs, suffix, hTrace, (keepMemberAnswer_of_withdrawals hMoot).trans hFilt, hNotice, hMoot, hsub, hval, hit⟩
 
-/-- A pending worker mints two ids (answer and Open); an acceptance mints at most its one notice. -/
+private theorem filter_partition_length {α : Type} (p : α → Bool) (xs : List α) :
+    (xs.filter p).length + (xs.filter fun a => !p a).length = xs.length := by
+  induction xs with
+  | nil => rfl
+  | cons a xs ih =>
+    cases hp : p a <;> simp [hp, List.filter_cons] <;> omega
+
+private theorem mootOwed_budget (q : Stepping) (m : Owed → Bool) (why : Core.Withdrawal) :
+    (mootOwed q m why).effects.length + (mootOwed q m why).s.owed.length =
+      q.effects.length + q.s.owed.length := by
+  simp only [mootOwed_eq, List.length_append, emitted_length]
+  have hp := filter_partition_length m q.s.owed
+  omega
+
+private def startResources (q : Stepping) : Nat :=
+  q.effects.length + q.s.owed.length + q.s.agentWaiters.length
+
+private theorem mootOwed_resources (q : Stepping) (m : Owed → Bool) (why : Core.Withdrawal) :
+    startResources (mootOwed q m why) = startResources q ∧ (mootOwed q m why).s.owed.Sublist q.s.owed := by
+  have hWaits : (mootOwed q m why).s.agentWaiters = q.s.agentWaiters := by rw [mootOwed_eq]
+  refine ⟨?_, ?_⟩
+  · simp only [startResources, mootOwed_budget, hWaits]
+  · rw [mootOwed_eq]
+    exact List.filter_sublist
+
+private theorem mootAgentWaits_resources (q : Stepping) (m : AgentWaiter → Bool) (why : Core.Withdrawal)
+    (hOwned : ∀ w, m w = true → w.episode ≠ 0) :
+    startResources (mootAgentWaits q m why) = startResources q := by
+  have hSelect : (fun w => m w && w.episode != 0) = m := by
+    funext w
+    cases hm : m w with
+    | false => simp [hm]
+    | true => simp [hm, hOwned w hm]
+  simp only [startResources, Rows.EnterExact.mootAgentWaits_spec, List.length_append, waitWithdrawals_count,
+    hSelect, List.countP_eq_length_filter]
+  have hLength := filter_partition_length m q.s.agentWaiters
+  omega
+
+private theorem scopedRunBudget (q : Stepping) (scope : OpenRun → Bool) (he : q.effects = []) :
+    let out := endOverRuns q none scope
+    out.effects.length + out.s.owed.length =
+      q.s.owed.length + (q.s.openRuns.filter fun r => scope r && runOver q.s r none).length ∧
+      out.s.owed.Sublist q.s.owed ∧
+      out.s.openRuns = q.s.openRuns.filter (fun r => !(scope r && runOver q.s r none)) ∧
+      out.s.agentWaiters = q.s.agentWaiters := by
+  let ends := fun r => scope r && runOver q.s r none
+  let P := fun (seen : List OpenRun) (b : Stepping × List OpenRun) =>
+    b.1.s = { q.s with owed := b.1.s.owed, lastEffect := b.1.s.lastEffect } ∧
+      b.1.effects.length + b.1.s.owed.length = q.s.owed.length + (seen.filter ends).length ∧
+      b.1.s.owed.Sublist q.s.owed ∧ b.2 = seen.filter (fun r => !ends r)
+  unfold endOverRuns
+  simp only [Id.run_bind]
+  generalize hLoop : (forIn q.s.openRuns (q, ([] : List OpenRun)) _ : Id (Stepping × List OpenRun)) = result
+  have hP : P q.s.openRuns result := by
+    rw [← hLoop]
+    refine forIn_yield_mem _ _ _ P ⟨rfl, by simp [he], List.Sublist.refl _, rfl⟩ ?_
+    rintro seen r ⟨x, kept⟩ _ ⟨hs, hn, hsub, hkept⟩
+    change kept = seen.filter (fun r => !ends r) at hkept
+    have hReads : runOver x.s r none = runOver q.s r none := by
+      rw [hs]
+      rfl
+    have hNamed : endedInStep x r q.effects.length = false := by
+      simp [endedInStep, he]
+    cases hc : ends r with
+    | false =>
+      have hKeep : (!scope r || !runOver x.s r none) = true := by
+        rw [hReads]
+        cases hScope : scope r <;> cases hOver : runOver q.s r none <;>
+          simp [ends, hScope, hOver] at hc ⊢
+      refine ⟨(x, kept ++ [r]), by simp [hKeep] <;> rfl, ?_⟩
+      refine ⟨hs, ?_, hsub, ?_⟩
+      · simpa only [List.filter_append, List.filter_cons, hc, Bool.false_eq_true,
+          ↓reduceIte, List.filter_nil, List.append_nil] using hn
+      · change kept ++ [r] = (seen ++ [r]).filter (fun a => !ends a)
+        simp [List.filter_append, hc]
+        exact hkept
+    | true =>
+      have hKeep : (!scope r || !runOver x.s r none) = false := by
+        rw [hReads]
+        have hBoth : scope r = true ∧ runOver q.s r none = true := by
+          simpa only [ends, Bool.and_eq_true] using hc
+        rw [hBoth.1, hBoth.2]
+        rfl
+      let m := fun (o : Owed) => o.task == r.task && o.role == r.role && o.entry == r.entry
+      let u := if r.entry > 0 then mootOwed x m Core.RunEnd else x
+      let f : Effect := { (default : Effect) with
+        kind := EffectEndStep
+        step := { (default : StepRecord) with
+          task := r.task, place := r.place, role := r.role, claim := r.claim, entry := r.entry,
+          result := ResultStopped, generation := r.generation } }
+      have hU : u.s = { q.s with owed := u.s.owed, lastEffect := u.s.lastEffect } ∧
+          u.effects.length + u.s.owed.length = x.effects.length + x.s.owed.length ∧
+          u.s.owed.Sublist x.s.owed := by
+        unfold u
+        split
+        · exact ⟨by rw [mootOwed_eq, hs], mootOwed_budget _ _ _, by rw [mootOwed_eq]; exact List.filter_sublist⟩
+        · exact ⟨hs, rfl, List.Sublist.refl _⟩
+      obtain ⟨hu, hl, hdrop⟩ := hU
+      refine ⟨((emit u f).2, kept), ?_, ?_⟩
+      · by_cases hr : r.entry > 0 <;> simp [hKeep, hNamed, restartsEntry, u, f, hr] <;> rfl
+      · refine ⟨?_, ?_, ?_, ?_⟩
+        · rw [emit_eq, hu]
+        · change (emit u f).2.effects.length + (emit u f).2.s.owed.length =
+            q.s.owed.length + ((seen ++ [r]).filter ends).length
+          change x.effects.length + x.s.owed.length = q.s.owed.length + (seen.filter ends).length at hn
+          simp only [emit_eq, List.length_append, List.length_cons, List.length_nil, List.filter_append,
+            List.filter_cons, List.filter_nil, hc, ↓reduceIte]
+          omega
+        · rw [emit_eq]; exact hdrop.trans hsub
+        · change kept = (seen ++ [r]).filter (fun a => !ends a)
+          simpa [List.filter_append, hc] using hkept
+  obtain ⟨hState, hLen, hSub, hkept⟩ := hP
+  have hWaits : result.1.s.agentWaiters = q.s.agentWaiters := by
+    simpa only using congrArg State.agentWaiters hState
+  split
+  · exact ⟨hLen, hSub, hkept, hWaits⟩
+  · rename_i hSame
+    have hRuns := congrArg State.openRuns hState
+    change result.1.s.openRuns = q.s.openRuns at hRuns
+    have hLenKept : (q.s.openRuns.filter fun r => !ends r).length = q.s.openRuns.length := by
+      rw [← hkept, ← hRuns]
+      exact Classical.byContradiction fun hn => hSame (bne_iff_ne.2 hn)
+    have hAll := List.filter_eq_self.mpr (List.length_filter_eq_length_iff.mp hLenKept)
+    exact ⟨hLen, hSub, hRuns.trans hAll.symm, hWaits⟩
+
+def retiredRunCount (s : State) (t : Task) : Nat :=
+  (s.openRuns.filter fun r => r.task == t.id && (groupOf t).contains r.place && runOver s r none).length
+
+private theorem handGroupPreflight_budget (q : Stepping) (t : Task) (h : q.effects = []) :
+    let pre := handGroupPreflight q t (groupOf t)
+    pre.effects.length = retiredRunCount q.s t + (q.s.owed.length - pre.s.owed.length) := by
+  let scope := fun (r : OpenRun) => r.task == t.id && (groupOf t).contains r.place
+  let A := endOverRuns q none scope
+  obtain ⟨hEnds, hSub, -⟩ := scopedRunBudget q scope h
+  change A.effects.length + A.s.owed.length = q.s.owed.length + retiredRunCount q.s t at hEnds
+  have hLe : A.s.owed.length ≤ q.s.owed.length := hSub.length_le
+  unfold handGroupPreflight
+  split
+  · let m := handGroupSupersedesOwe A.s t (groupOf t)
+    let P := mootOwed A m Core.EntrySuperseded
+    change P.effects.length = retiredRunCount q.s t + (q.s.owed.length - P.s.owed.length)
+    have hSpend : P.effects.length + P.s.owed.length = A.effects.length + A.s.owed.length := mootOwed_budget _ _ _
+    have hRemaining : P.s.owed.length ≤ A.s.owed.length := by
+      unfold P
+      rw [mootOwed_eq]
+      exact List.length_filter_le _ _
+    omega
+  · change A.effects.length = retiredRunCount q.s t + (q.s.owed.length - A.s.owed.length)
+    omega
+
+private theorem handGroup_effects_budget (s : State) (at_ : Core.Time) (ti : Nat) (start : Owe)
+    (hg : grouped (s.tasks.getD ti default) = true) :
+    let t := s.tasks.getD ti default
+    let ps := groupOf t
+    let pre := handGroupPreflight { s, effects := [], «at» := at_ } t ps
+    (handGroup { s, effects := [], «at» := at_ } ti start).effects.length ≤
+      pre.effects.length + staleMemberWaits pre.s t.id ps + 2 * ps.length := by
+  let t := s.tasks.getD ti default
+  let ps := groupOf t
+  let q : Stepping := { s, effects := [], «at» := at_ }
+  let pre := handGroupPreflight q t ps
+  let start' := HandGroup.handStart pre.s ti start
+  have hPre := HandGroup.handGroupPreflight_retires q t ps
+  have ht : pre.s.tasks.getD ti default = t := by
+    simpa only using congrArg (fun s : State => s.tasks.getD ti default) hPre.state
+  have hstep : ∀ p ∈ ps, isStepPlace (pre.s.tasks.getD ti default) p = true := by
+    intro p hp
+    rw [ht]
+    exact mem_groupOf_isStepPlace (isStepPlace_of_grouped hg) hp
+  obtain ⟨suffix, -, he, -, -, -, hLen, -, -, -⟩ :=
+    handMembers_answers ti start' ps { pre with carry := start'.groupReports } hstep (groupOf_nodup t)
+  have hTrace : (handGroup q ti start).effects = pre.effects ++ suffix := by
+    rw [handGroup_write q ti start ht, HandGroup.clearOwedHandOffWait_effects]
+    exact he
+  change (handGroup q ti start).effects.length ≤ pre.effects.length + staleMemberWaits pre.s t.id ps + 2 * ps.length
+  rw [hTrace, List.length_append]
+  change suffix.length ≤ staleMemberWaits pre.s (pre.s.tasks.getD ti default).id ps + 2 * ps.length at hLen
+  rw [ht] at hLen
+  omega
+
+/-- The preflight and the member fold count separately; the fold can withdraw only earlier-generation waits. -/
 theorem handGroup_mint_bound (s : State) (at_ : Core.Time) (ti : Nat) (start : Owe)
     (hg : grouped (s.tasks.getD ti default) = true) :
-    (handGroup { s, effects := [], «at» := at_ } ti start).effects.length ≤
-      2 * (groupOf (s.tasks.getD ti default)).length := by
-  let start' := HandGroup.handStart s ti start
-  obtain ⟨tail, -, he, -, -, hLen, -, -, -⟩ :=
-    handMembers_answers ti start' (groupOf (s.tasks.getD ti default))
-      { s, effects := [], «at» := at_, carry := start'.groupReports }
-      (fun p hp => mem_groupOf_isStepPlace (isStepPlace_of_grouped hg) hp) (groupOf_nodup _)
-  rw [show (handGroup { s, effects := [], «at» := at_ } ti start).effects = tail from he]
-  exact hLen
+    let t := s.tasks.getD ti default
+    let ps := groupOf t
+    let pre := handGroupPreflight { s, effects := [], «at» := at_ } t ps
+    pre.effects.length = retiredRunCount s t + (s.owed.length - pre.s.owed.length) ∧
+      (handGroup { s, effects := [], «at» := at_ } ti start).effects.length ≤
+        pre.effects.length + staleMemberWaits s t.id ps + 2 * ps.length := by
+  let t := s.tasks.getD ti default
+  let ps := groupOf t
+  let q : Stepping := { s, effects := [], «at» := at_ }
+  let pre := handGroupPreflight q t ps
+  have hPre := HandGroup.handGroupPreflight_retires q t ps
+  have hw : pre.s.agentWaiters = s.agentWaiters := by simpa only using congrArg State.agentWaiters hPre.state
+  have hgen : pre.s.generation = s.generation := by simpa only using congrArg State.generation hPre.state
+  refine ⟨handGroupPreflight_budget q t rfl, ?_⟩
+  have hSame : staleMemberWaits pre.s t.id ps = staleMemberWaits s t.id ps := by
+    simp only [staleMemberWaits, hw, hgen]
+  have h := handGroup_effects_budget s at_ ti start hg
+  change (handGroup q ti start).effects.length ≤ pre.effects.length + staleMemberWaits pre.s t.id ps + 2 * ps.length at h
+  rwa [hSame] at h
 
 end AwaitAgentRepeat
 
@@ -1302,11 +2001,10 @@ open AwaitAgentRepeat
 
 /-- doc.go "AwaitAgent at time t", applied twice: the same `AwaitAgent` again changes nothing. `hId` is the copy's
 id contract on the input: LastEffect is at or above 0 and the ids this step gives do not wrap past the largest Int64:
-at most one per owed task, one per held start, and, for each member of the handed task's active group (`groupOf`), the
-start it holds or owes and that start's open (a task in no group is a group of its own place, its `await_agent`
-and its open among them). Under it each `await_agent` the first `AwaitAgent` gives, the Episode of the wait it
-opens, has an id above 0, so the wait is core-owned (doc.go lines 301-303) and still valid when the second comes,
-and no two of a group's waits share an Episode.
+at most one per owed task, one per held start, two per active member (its answer and Open), and one per
+in-scope run that the grouped preflight ends. The owed count covers both run-end and entry-superseded
+withdrawals. This bound gives every new held start a positive episode and prevents two of a group's waits
+from sharing an episode.
 
 Where the contract comes from, outside this core: a subject's minted id starts at 0 and is only ever written back
 from the state the step leaves (`packages/daemon/internal/corerun/apply.go:326-332,389,401-402`), and
@@ -1315,11 +2013,10 @@ rise above the id the subject minted before it, or whose next state's last id fa
 reused id would name two effects. `TestAReloadsMintedIsNeverBelowTheHighestCommittedId`
 (`packages/daemon/internal/corerun/workflowcore/minted_test.go:10-34`) is its test: it plants a reload whose minted id
 is below an open obligation's and fails. So LastEffect at or above 0, and rising, is the runner's rule, not an
-assumption of this proof; the Int64 bound is this step's own arithmetic. CHECK's ruling of 2026-12-21: the bound
-counts what the hand-off mints, two ids per member of a group, and no other kind of premise.
+assumption of this proof; the Int64 bound is this step's own arithmetic (`HandoffPreflightReplay.wrap_witness`).
 
-The last conjunct is the same contract read on the held starts of the handed task: each one's Episode is an id
-already given, at or below LastEffect (`Rows.IdsBelowOf`). A group's hand-off holds a busy member's start in the queue
+The existing episodes of the handed task are at or below LastEffect (`Rows.IdsBelowOf`). A group's hand-off
+holds a busy member's start in the queue
 by (Since, task, episode), so a new wait whose episode equals an earlier wait's of the same task, with the same Since,
 replaces that wait; where that wait showed a member started, the second hand-off enters that member again
 (`GroupIdsBelow.witness`). A task in no group withdraws all its waits before it holds a start (`waitAgent`).
@@ -1327,40 +2024,26 @@ replaces that wait; where that wait showed a member started, the second hand-off
 An acceptance hand-off tests exact membership of its synthetic run before inserting it or notifying the owner. The
 test does not rely on run order (`GroupAcceptanceReplay.witness`).
 
+The serial head cannot already carry a taken join report. The loader projects stored join reports without
+checking group membership (`workflowcore/load.go:324–326`, `line.go:205–211`). The writers only add a report
+in a join (`core/workflow/group.go:117–153`, `workflow/review.go:1813–1815,1835–1845`,
+`workflow/engine_acceptance.go:315–316`, `workflow/join.go:205–213`). Saving at the same place preserves this
+fact; moves and stops clear the reports (`workflowcore/save.go:314–323`, `record/plan.go:1796–1855`).
+A running replan preserves the steps and their join flags (`plan/blocks.go:452–489`).
+
 S2 restates it to the hand-off that opens a wait (`hw`), since a hand-off whose agent is free owes the start
 instead, and the second hand-off of an owed start is `OwedStartNotCheckedAgain` (`awaitAgent_owing`,
 `StartHandedOff.owed_not_checked_again`). -/
 def AwaitAgentAgainChangesNothing (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventAwaitAgent →
+    let t := s.tasks.getD (taskIndex s.tasks e.agentStart.task).1 default
     0 ≤ s.lastEffect.toInt ∧ s.lastEffect.toInt + s.owed.length + s.agentWaiters.length +
-      2 * (groupOf (s.tasks.getD (taskIndex s.tasks e.agentStart.task).1 default)).length < 2 ^ 63 - 1 ∧
-      (∀ w ∈ s.agentWaiters, w.task = e.agentStart.task → w.episode ≤ s.lastEffect) →
+      2 * (groupOf t).length +
+      ((if grouped t then retiredRunCount s t else 0 : Nat) : Int) < 2 ^ 63 - 1 ∧
+      (∀ w ∈ s.agentWaiters, w.task = e.agentStart.task → w.episode ≤ s.lastEffect) ∧
+      (grouped t = false → tookReport t e.agentStart.place = false) →
     (∃ f ∈ (stepFn s e).2, f.kind = EffectAwaitAgent) →
     stepFn (stepFn s e).1 e = ((stepFn s e).1, [])
-
-/-- The entry a free agent's start makes leaves the start owed, and leaves the tasks and the held starts as they
-were, so the same hand-off again finds it owed. -/
-theorem owes_owing (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
-    (hm : step.phase ≠ Merging) :
-    (AwaitAgentRepeat.owes s at_ start ti step).s.tasks = s.tasks ∧
-    (AwaitAgentRepeat.owes s at_ start ti step).s.agentWaiters = s.agentWaiters ∧
-    ((AwaitAgentRepeat.owes s at_ start ti step).s.owed.any fun o => o.task == (s.tasks.getD ti default).id &&
-      o.place == (s.tasks.getD ti default).«at» && o.role == step.role &&
-      o.claim == start.claim) = true := by
-  have hm' : (step.phase == Merging) = false := by simpa using hm
-  have hte : ∀ x : Stepping, (tellEnded x default).s.owed = x.s.owed := by
-    intro x; unfold tellEnded; split <;> rfl
-  have hre : ∀ (x : Stepping) (u : Task) (st' : LineStep) (c : String),
-      (rememberRunningAgent x u st' c).s.owed = x.s.owed := by
-    intro x u st' c; unfold rememberRunningAgent; split <;> rfl
-  refine ⟨Rows.enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ hm, enterReady_agentWaiters _ _ _ _ _ _ _ _ _, ?_⟩
-  unfold AwaitAgentRepeat.owes
-  rw [enterReady_agent_owe { s, effects := [], «at» := at_, carry := start.groupReports } (s.tasks.getD ti default)
-    step start.claim
-    start.movedBack start.report start.reason default start.failed (by rw [hm']; rfl) (by rw [hm']; rfl)]
-  simp only [hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-  rw [hte, hre]
-  simp [List.any_append]
 
 /-- The entry a free agent's start makes writes no `await_agent`: it owes the start, it does not hold it. -/
 theorem owes_no_await (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep) :
@@ -1371,7 +2054,8 @@ theorem owes_no_await (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (st
   simp only [Rows.count] at h
   intro g hg hk
   have hz : ((AwaitAgentRepeat.owes s at_ start ti step).effects.countP fun e => e.kind == EffectAwaitAgent) = 0 := by
-    unfold AwaitAgentRepeat.owes
+    unfold AwaitAgentRepeat.owes rawOwes
+    rw [HandGroup.clearOwedHandOffWait_effects]
     rw [h]
     rfl
   rw [List.countP_eq_zero] at hz
@@ -1395,7 +2079,8 @@ theorem owes_owe_task (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (st
   simp only [Rows.count] at h
   have hpos : 0 < (AwaitAgentRepeat.owes s at_ start ti step).effects.countP
       (fun e => e.kind == EffectOweTask) := by
-    unfold AwaitAgentRepeat.owes
+    unfold AwaitAgentRepeat.owes rawOwes
+    rw [HandGroup.clearOwedHandOffWait_effects]
     rw [h]
     simp
   rcases hd : (AwaitAgentRepeat.owes s at_ start ti step).effects.find? (fun e => e.kind == EffectOweTask) with
@@ -1410,13 +2095,54 @@ theorem owes_owe_task (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (st
   · exact ⟨g, List.mem_of_find?_eq_some hd, by simpa using List.find?_some hd⟩
 
 
+/-- A free non-merge hand-off owes its start, clears that task's wait, and keeps the existing held starts. -/
+theorem owes_owing (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
+    (hm : step.phase ≠ Merging) :
+    (AwaitAgentRepeat.owes s at_ start ti step).s.tasks =
+      putTask s.tasks ti { s.tasks.getD ti default with wait := "" } ∧
+    (AwaitAgentRepeat.owes s at_ start ti step).s.agentWaiters = s.agentWaiters ∧
+    ((AwaitAgentRepeat.owes s at_ start ti step).s.owed.any fun o => o.task == (s.tasks.getD ti default).id &&
+      o.place == (s.tasks.getD ti default).«at» && o.role == step.role &&
+      o.claim == start.claim) = true := by
+  let r : Stepping := { rawOwes s at_ start ti step with carry := [] }
+  have ht : r.s.tasks = s.tasks := Rows.enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ hm
+  have hw : r.s.agentWaiters = s.agentWaiters := enterReady_agentWaiters _ _ _ _ _ _ _ _ _
+  obtain ⟨f, hf, hk⟩ := owes_owe_task s at_ start ti step hm
+  have htask := (owes_answers s at_ start ti step f hf (Or.inl hk)).1
+  change f ∈ (clearOwedHandOffWait r ti 0).effects at hf
+  rw [HandGroup.clearOwedHandOffWait_effects] at hf
+  have hEvent : r.effects.any (fun f => f.kind == EffectOweTask && f.owe.task == (s.tasks.getD ti default).id) =
+      true := List.any_eq_true.2 ⟨f, hf, by simp [hk, htask]⟩
+  have hc := clear_wait_frame r ti 0
+  refine ⟨?_, (congrArg State.agentWaiters hc).trans hw, ?_⟩
+  · change (clearOwedHandOffWait r ti 0).s.tasks = _
+    rw [HandGroup.clearOwedHandOffWait_tasks, List.drop_zero, ht, if_pos hEvent]
+  · change ((clearOwedHandOffWait r ti 0).s.owed.any _) = true
+    rw [hc]
+    change (r.s.owed.any _) = true
+    have hm' : (step.phase == Merging) = false := by simpa using hm
+    have hte : ∀ x : Stepping, (tellEnded x default).s.owed = x.s.owed := by
+      intro x; unfold tellEnded; split <;> rfl
+    have hre : ∀ (x : Stepping) (u : Task) (st' : LineStep) (c : String),
+        (rememberRunningAgent x u st' c).s.owed = x.s.owed := by
+      intro x u st' c; unfold rememberRunningAgent; split <;> rfl
+    unfold r rawOwes
+    rw [enterReady_agent_owe { s, effects := [], «at» := at_, carry := start.groupReports } (s.tasks.getD ti default)
+      step start.claim start.movedBack start.report start.reason default start.failed (by rw [hm']; rfl) (by rw [hm']; rfl)]
+    simp only [hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    rw [hte, hre]
+    simp [List.any_append]
+
 theorem await_agent_again_changes_nothing : AwaitAgentAgainChangesNothing step := by
-  intro s e he hId hw0
+  intro s e he
+  dsimp only
+  intro hId hw0
   simp only [step_awaitAgent_eq he] at hw0 ⊢
   rcases awaitAgent_cases s e.«at» e.agentStart with h | ⟨ti, stp, hT, hg, hF, hO, h⟩ |
       ⟨ti, stp, since, hT, hg, hb, h⟩ | ⟨ti, stp, hT, hg, h⟩
-  · rw [h]
-    exact h
+  · rw [h] at hw0
+    obtain ⟨f, hf, _⟩ := hw0
+    exact (List.not_mem_nil hf).elim
   · -- The agent was free: the step owed the start and wrote no `await_agent`, so `hw0` cannot hold.
     exfalso
     rw [h] at hw0
@@ -1427,17 +2153,26 @@ theorem await_agent_again_changes_nothing : AwaitAgentAgainChangesNothing step :
     exact hno f hfm hfk
   · rw [h]
     dsimp only
-    obtain ⟨hL0, hLb, -⟩ := hId
-    obtain ⟨w, hw, hg, ht, hp, hst, hf, ⟨f, hfm, hfk⟩, -, ⟨n, hn, hep⟩, -⟩ := held_holds s e.«at» e.agentStart ti stp since hT
-    refine (step_awaitAgent_eq he).symm.trans (await_agent_held_changes_nothing _ e he ⟨w, hw, ?_, hg, ht, hp, hst⟩)
+    obtain ⟨hL0, hLb, _, hReport⟩ := hId
+    rw [hT.1] at hReport
+    have hTaken := hReport hg
+    obtain ⟨w, hw, hgen, ht, hp, hst, -, -, -, ⟨n, hn, hep⟩, -⟩ := held_holds s e.«at» e.agentStart ti stp since hT
+    rw [if_neg (Bool.eq_false_iff.1 hTaken)] at hst
+    refine (step_awaitAgent_eq he).symm.trans (await_agent_held_changes_nothing _ e he ⟨w, hw, ?_, hgen, ht, hp, hst⟩)
     rw [hep]
     exact id_ne_zero _ _ hL0 (by omega)
   · rw [h]
     let t := s.tasks.getD ti default
     let q : Stepping := { s, effects := [], «at» := e.«at» }
     let a := handGroup q ti e.agentStart
-    let start' := HandGroup.handStart s ti e.agentStart
-    let q' := { q with carry := start'.groupReports }
+    let pre := handGroupPreflight q t (groupOf t)
+    let start' := HandGroup.handStart pre.s ti e.agentStart
+    let q' := { pre with carry := start'.groupReports }
+    have hPre := HandGroup.handGroupPreflight_retires q t (groupOf t)
+    have htPre : pre.s.tasks.getD ti default = t := by
+      simpa only using congrArg (fun s : State => s.tasks.getD ti default) hPre.state
+    have hwPre : pre.s.agentWaiters = s.agentWaiters := by simpa only using congrArg State.agentWaiters hPre.state
+    have haPre : pre.s.ownArchitect = s.ownArchitect := by simpa only using congrArg State.ownArchitect hPre.state
     have hidx := hT.1
     have hid : t.id = e.agentStart.task := by
       obtain ⟨_, _, ht⟩ := C5Frames.taskIndex_found
@@ -1446,22 +2181,52 @@ theorem await_agent_again_changes_nothing : AwaitAgentAgainChangesNothing step :
     have hsp := isStepPlace_of_grouped hg
     have hs : ∀ p ∈ groupOf t, isStepPlace t p = true :=
       fun _ hp => mem_groupOf_isStepPlace hsp hp
-    obtain ⟨h0, hB, hIds⟩ := hId
-    have hB' : s.lastEffect.toInt + s.owed.length + s.agentWaiters.length + 2 * (groupOf t).length <
-        2 ^ 63 - 1 := by rwa [hidx] at hB
+    obtain ⟨h0, hB, hIds, -⟩ := hId
+    have hB' : s.lastEffect.toInt + s.owed.length + s.agentWaiters.length + 2 * (groupOf t).length +
+        (retiredRunCount s t : Int) < 2 ^ 63 - 1 := by rwa [hidx, if_pos hg] at hB
     have hbound := handGroup_mint_bound s e.«at» ti e.agentStart hg
-    have hr : q'.s.lastEffect.toInt +
-        (((handMembers ti start' (groupOf t) q').effects.length - q'.effects.length : Nat) : Int) ≤
-        2 ^ 63 - 1 := by
-      change s.lastEffect.toInt + (a.effects.length : Int) ≤ 2 ^ 63 - 1
-      change a.effects.length ≤ 2 * (groupOf t).length at hbound
+    let u := handMembers ti start' (groupOf t) q'
+    let z : Stepping := { u with carry := [] }
+    have hOut : a = clearOwedHandOffWait z ti pre.effects.length := handGroup_write q ti e.agentStart htPre
+    have hEff : a.effects = u.effects := by
+      rw [hOut, HandGroup.clearOwedHandOffWait_effects]
+    have hsPre : ∀ p ∈ groupOf t, isStepPlace (q'.s.tasks.getD ti default) p = true := by
+      intro p hp
+      change isStepPlace (pre.s.tasks.getD ti default) p = true
+      rw [htPre]
+      exact hs p hp
+    have hRoom : q.s.lastEffect.toInt + ((u.effects.length - q.effects.length : Nat) : Int) ≤ 2 ^ 63 - 1 := by
+      change s.lastEffect.toInt + (u.effects.length : Int) ≤ 2 ^ 63 - 1
+      rw [← hEff]
+      obtain ⟨hCost, hLen⟩ := hbound
+      change pre.effects.length = retiredRunCount s t + (s.owed.length - pre.s.owed.length) at hCost
+      change a.effects.length ≤ pre.effects.length + staleMemberWaits s t.id (groupOf t) +
+        2 * (groupOf t).length at hLen
+      have hstale : staleMemberWaits s t.id (groupOf t) ≤ s.agentWaiters.length := List.countP_le_length
+      have hOwes := Nat.sub_le s.owed.length pre.s.owed.length
       omega
-    have hi : Rows.IdsBelowOf q' t.id := fun w hw ht => hIds w hw (ht.trans hid)
-    have ha : a.s = (handMembers ti start' (groupOf t) q').s := rfl
-    have ht : a.s.tasks = s.tasks := handGroup_tasks s e.«at» ti e.agentStart hg
-    have hArch : a.s.ownArchitect = s.ownArchitect := handMembers_architect ti start' (groupOf t) q' hs
-    have hTA : AwaitAgentRepeat.Takes a.s e.agentStart ti stp := hT.frame ht hArch
-    have hg' : grouped (a.s.tasks.getD ti default) = true := by rw [ht]; exact hg
+    have hMintPre : Rows.EnterExact.Mints q q' := hPre.mints
+    have hMintTail : Rows.EnterExact.Mints q' u := HandGroup.mints_handMembers ti start' _ q' hsPre
+    obtain ⟨hRoomPre, h0', hr⟩ := HandGroup.room_split hMintPre hMintTail h0 hRoom
+    have hi : Rows.IdsBelowOf q' t.id :=
+      HandGroup.idsBelowOf_step (fun w hw ht => hIds w hw (ht.trans hid)) hMintPre
+        (fun w hw => Or.inl (hwPre ▸ hw)) h0 hRoomPre
+    have ha : a.s = { u.s with tasks := a.s.tasks } := by
+      rw [hOut]
+      exact clear_wait_frame z ti pre.effects.length
+    have ht := handGroup_tasks s e.«at» ti e.agentStart hg
+    have hTasks : a.s.tasks = s.tasks ∨ a.s.tasks = putTask s.tasks ti { t with wait := "" } := by
+      change a.s.tasks = (if a.effects.any _ then _ else _) at ht
+      split at ht <;> first | exact Or.inr ht | exact Or.inl ht
+    have hArch : a.s.ownArchitect = s.ownArchitect :=
+      (congrArg State.ownArchitect ha).trans ((handMembers_architect ti start' (groupOf t) q' hsPre).trans haPre)
+    obtain ⟨hTA, wait, hGet⟩ := hT.replayedAfterWaitClear hArch hTasks
+    have hg' : grouped (a.s.tasks.getD ti default) = true := by
+      rw [hGet, grouped_congr (u := { t with wait }) (t := t) rfl rfl]
+      exact hg
+    have hPlaces : groupOf (a.s.tasks.getD ti default) = groupOf t := by
+      rw [hGet]
+      exact groupOf_congr (u := { t with wait }) (t := t) rfl rfl
     change awaitAgent a.s e.«at» e.agentStart = (a.s, [])
     by_cases hv : ∃ w ∈ a.s.agentWaiters, w.generation = a.s.generation ∧
         w.task = (a.s.tasks.getD ti default).id ∧ w.place = (a.s.tasks.getD ti default).«at» ∧
@@ -1478,24 +2243,47 @@ theorem await_agent_again_changes_nothing : AwaitAgentAgainChangesNothing step :
         change p ∈ groupOf (a.s.tasks.getD ti default) at hp
         change memberStarted a.s (a.s.tasks.getD ti default) p = true ∨
           (stepAt (a.s.tasks.getD ti default) p).1.phase = Accepting ∧
-            acceptanceRun a.s (a.s.tasks.getD ti default) p ∈ a.s.runs
-        rw [ht] at hp ⊢
+            acceptanceRun a.s (a.s.tasks.getD ti default) p ∈ a.s.runs ∧
+            ∀ w ∈ a.s.agentWaiters, ¬ (w.task = (a.s.tasks.getD ti default).id ∧ w.place = p)
+        rw [hPlaces] at hp
+        rw [hGet]
+        change memberStarted a.s t p = true ∨
+          ((stepAt t p).1.phase = Accepting ∧ acceptanceRun a.s t p ∈ a.s.runs ∧
+            ∀ w ∈ a.s.agentWaiters, ¬ (w.task = t.id ∧ w.place = p))
+        have hStarted : memberStarted a.s t p = memberStarted u.s t p := by rw [ha]
         by_cases hstarted : memberStarted a.s t p = true
         · exact Or.inl hstarted
         · have hpA : (stepAt t p).1.phase = Accepting := by
             by_cases he : (stepAt t p).1.phase = Accepting
             · exact he
-            · exact (hstarted (HandGroup.handMembers_started ti start' (groupOf t) q' hs hi h0 hr p hp he)).elim
-          have hp0 : memberStarted s t p = false := by
+            · have hh := HandGroup.handMembers_started ti start' (groupOf t) q' hsPre
+                (by simpa only [htPre] using hi) h0' hr p hp (by simpa only [htPre] using he)
+              change memberStarted u.s (pre.s.tasks.getD ti default) p = true at hh
+              rw [htPre] at hh
+              exact (hstarted (hStarted.trans hh)).elim
+          have hp0 : memberStarted pre.s t p = false := by
             apply Bool.eq_false_iff.2
-            exact fun hp0 => hstarted (HandGroup.handMembers_keeps ti start' (groupOf t) q' hs hi h0 hr p hp0)
-          have hf := handMembers_acceptance ti start' (groupOf t) q' (groupOf_nodup t) hs p hp hp0 hpA
-          have hKey : acceptanceRun a.s t p = acceptanceRun s t p := by
+            intro hp0
+            have hh := HandGroup.handMembers_keeps ti start' (groupOf t) q' hsPre
+              (by simpa only [htPre] using hi) h0' hr p (by simpa only [htPre] using hp0)
+            change memberStarted u.s (pre.s.tasks.getD ti default) p = true at hh
+            rw [htPre] at hh
+            exact hstarted (hStarted.trans hh)
+          have hf := handMembers_acceptance ti start' (groupOf t) q' (groupOf_nodup t) hsPre p hp
+            (by simpa only [htPre] using hp0) (by simpa only [htPre] using hpA)
+          have hKey : acceptanceRun a.s t p = acceptanceRun pre.s t p := by
             unfold acceptanceRun claimOf
-            rw [show a.s.ownArchitect = s.ownArchitect from hArch]
-          exact Or.inr ⟨hpA, by rw [hKey, ha]; exact hf⟩
-      change (handMembers ti next places qNext).out = qNext.out
+            rw [hArch, haPre]
+          refine Or.inr ⟨hpA, ?_, ?_⟩
+          · rw [hKey, show a.s.runs = u.s.runs from by simpa only using congrArg State.runs ha]
+            rw [htPre] at hf
+            exact hf.1
+          · rw [show a.s.agentWaiters = u.s.agentWaiters from by simpa only using congrArg State.agentWaiters ha]
+            rw [htPre] at hf
+            exact hf.2
+      change (clearOwedHandOffWait { handMembers ti next places qNext with carry := [] } ti 0).out = qNext.out
       rw [hReplay]
+      simp [clearOwedHandOffWait, qNext, Stepping.out]
 
 /-- The owed tasks a taken start leaves: the input's, with the ones owed at its place and role withdrawn, so the
 start it held is owed no longer. -/
@@ -1585,22 +2373,40 @@ theorem await_agent_again_takes_at_episode0 (s : State) (e : Event) (he : e.kind
       exact ⟨g, hgm, Or.inl hgk⟩
   · let t := s.tasks.getD ti default
     let q : Stepping := { s, effects := [], «at» := e.«at» }
-    let a := HandGroup.handStart s ti e.agentStart
-    let q' := { q with carry := a.groupReports }
+    let pre := handGroupPreflight q t (groupOf t)
+    let a := HandGroup.handStart pre.s ti e.agentStart
+    let q' := { pre with carry := a.groupReports }
+    have hPre := HandGroup.handGroupPreflight_retires q t (groupOf t)
+    have htPre : pre.s.tasks = s.tasks := by simpa only using congrArg State.tasks hPre.state
+    have haPre : pre.s.ownArchitect = s.ownArchitect := by simpa only using congrArg State.ownArchitect hPre.state
+    have hNoAwait : ∀ f ∈ pre.effects, f.kind ≠ EffectAwaitAgent := by
+      have hn : pre.effects.countP (fun f => f.kind == EffectAwaitAgent) = 0 :=
+        hPre.count _ (fun f hf => by simp [hf, EffectMoot, EffectAwaitAgent])
+          (fun f hf => by simp [hf, EffectEndStep, EffectAwaitAgent])
+      intro f hf hk
+      have hFalse := List.countP_eq_zero.1 hn f hf
+      simp [hk] at hFalse
     let ps := groupAfter t t.«at»
     let X := if memberStarted q'.s t t.«at» = true then q'
       else enterMember q' t t.«at» a.movedBack a.report a.reason default true a.failed
     let Y := handMembers ti a ps X
+    let Y0 : Stepping := { Y with carry := [] }
+    let Z := clearOwedHandOffWait Y0 ti pre.effects.length
     have hsp := isStepPlace_of_grouped hg
     have hga : groupOf t = t.«at» :: ps := HandGroup.groupOf_eq_cons hsp
     have hne : t.«at» ∉ ps := HandGroup.at_not_mem_groupAfter t
-    have hhand : (handGroup q ti e.agentStart).out = (Y.s, Y.effects) := by
-      rw [HandGroup.handGroup_out]
-      change (handMembers ti a (groupOf t) q').out = _
+    have hBody : handMembers ti a (groupOf t) q' = Y := by
       rw [hga]
       unfold Y X
       simp only [handMembers]
-      split <;> rfl
+      have hGet : q'.s.tasks.getD ti default = t := congrArg (fun ts => ts.getD ti default) htPre
+      rw [hGet]
+    have hhand : (handGroup q ti e.agentStart).out = (Z.s, Y.effects) := by
+      rw [handGroup_write q ti e.agentStart (congrArg (fun ts => ts.getD ti default) htPre)]
+      change (clearOwedHandOffWait { handMembers ti a (groupOf t) q' with carry := [] } ti pre.effects.length).out = _
+      rw [hBody]
+      change (Z.s, Z.effects) = (Z.s, Y.effects)
+      rw [show Z.effects = Y.effects from HandGroup.clearOwedHandOffWait_effects Y0 ti pre.effects.length]
     rw [h, hhand] at h0 ⊢
     obtain ⟨f, hf, hfk, hfi, -, hfp⟩ := h0
     have hfPlace : f.owe.place = t.«at» := hfp.trans hT.2.2.1.symm
@@ -1611,20 +2417,23 @@ theorem await_agent_again_takes_at_episode0 (s : State) (e : Event) (he : e.kind
       · exact HandGroup.enterMember_adds _ _ _ _ _ _ _ _ _ hsp
     have hTail : ∀ p ∈ ps, isStepPlace (X.s.tasks.getD ti default) p = true := by
       rw [hX.1]
+      change ∀ p ∈ ps, isStepPlace (pre.s.tasks.getD ti default) p = true
+      rw [htPre]
       intro p hp
       exact mem_groupOf_isStepPlace hsp (by rw [hga]; exact List.mem_cons_of_mem _ hp)
     have hnd : ps.Nodup := by
       have hnl := groupOf_nodup t
       rw [hga] at hnl
       exact (List.nodup_cons.1 hnl).2
-    obtain ⟨tail, xs, hEff, hFilt, -, -, hSub, hPairs, -⟩ := handMembers_answers ti a ps X hTail hnd
+    obtain ⟨tail, xs, hEff, hFilt, -, -, -, hSub, hPairs, -⟩ := handMembers_answers ti a ps X hTail hnd
     have hfX : f ∈ X.effects := by
       change f ∈ Y.effects at hf
       rw [hEff] at hf
       rcases List.mem_append.1 hf with h | ht
       · exact h
-      · have hfFilt : f ∈ tail.filter (fun x => !isOwnerNotice x) := by
-          exact List.mem_filter.2 ⟨ht, by simp [isOwnerNotice, hfk, EffectAwaitAgent, EffectNotice]⟩
+      · have hfFilt : f ∈ tail.filter (fun x => !(isOwnerNotice x || isStaleStartWithdrawal x)) := by
+          exact List.mem_filter.2 ⟨ht, by simp [isOwnerNotice, isStaleStartWithdrawal, hfk, EffectAwaitAgent,
+            EffectNotice, EffectMoot]⟩
         rw [hFilt] at hfFilt
         obtain ⟨x, hx, hxf⟩ := List.mem_flatMap.1 hfFilt
         have hxr : x.1 ∈ ps := hSub.subset (List.mem_map.2 ⟨x, hx, rfl⟩)
@@ -1633,36 +2442,37 @@ theorem await_agent_again_takes_at_episode0 (s : State) (e : Event) (he : e.kind
         rcases hxf with rfl | rfl
         · exact (hne ((hPair.2.1.symm.trans hfPlace) ▸ hxr)).elim
         · exact ((show EffectOpen ≠ EffectAwaitAgent by decide) (hPair.2.2.2.2.1.symm.trans hfk)).elim
-    have hNot : memberStarted s t t.«at» = false := by
+    have hNot : memberStarted pre.s t t.«at» = false := by
       apply Bool.eq_false_iff.2
       intro hyes
       have he : X = q' := if_pos hyes
       rw [he] at hfX
-      exact List.not_mem_nil hfX
+      exact hNoAwait f hfX hfk
     have hEntry : X = enterMember q' t t.«at» a.movedBack a.report a.reason default true a.failed :=
       if_neg (by rw [hNot]; decide)
-    have hE := enter_pending_effects q' t t.«at» a hsp hNot
+    have hE := (enter_pending_effects q' t t.«at» a hsp hNot).2
     have hAcc : (stepAt t t.«at»).1.phase ≠ Accepting := by
       intro hacc
       rw [if_pos hacc, ← hEntry] at hE
-      by_cases hm : acceptanceRun q'.s t t.«at» ∈ q'.s.runs
-      · rw [if_pos hm] at hE
-        rw [hE] at hfX
-        exact List.not_mem_nil hfX
-      · rw [if_neg hm] at hE
-        obtain ⟨n, hN, hk, -⟩ := hE
-        rw [hN] at hfX
-        change f ∈ [n] at hfX
-        exact (show EffectNotice ≠ EffectAwaitAgent by decide) (hk.symm.trans (List.mem_singleton.1 hfX ▸ hfk))
+      obtain ⟨ws, ns, hTrace, -, hNotice, hWithdraw, -⟩ := hE
+      rw [hTrace, List.append_assoc] at hfX
+      have hfX := (List.mem_append.1 hfX).resolve_left fun hp => hNoAwait f hp hfk
+      rcases List.mem_append.1 hfX with hf | hf
+      · have hh := (hWithdraw f hf).1
+        simp [isStaleStartWithdrawal, hfk, EffectAwaitAgent, EffectMoot] at hh
+      · exact (show EffectNotice ≠ EffectAwaitAgent by decide) ((hNotice f hf).1.symm.trans hfk)
     rw [if_neg hAcc, ← hEntry] at hE
-    obtain ⟨g, o, hEO, hPair, -, hWait⟩ := hE
+    obtain ⟨ws, g, o, hEO, hWs, -, hPair, -, hWait⟩ := hE
     have hgf : f = g := by
-      rw [hEO] at hfX
-      change f ∈ [g, o] at hfX
-      rcases List.mem_cons.1 hfX with hfg | hfo
-      · exact hfg
-      · have hfo := List.mem_singleton.1 hfo
-        exact ((show EffectOpen ≠ EffectAwaitAgent by decide) (hPair.2.2.2.2.1.symm.trans (hfo ▸ hfk))).elim
+      rw [hEO, List.append_assoc] at hfX
+      have hfX := (List.mem_append.1 hfX).resolve_left fun hp => hNoAwait f hp hfk
+      rcases List.mem_append.1 hfX with hw | hanswer
+      · have h := (hWs f hw).1
+        simp [isStaleStartWithdrawal, hfk, EffectAwaitAgent, EffectMoot] at h
+      · rcases List.mem_cons.1 hanswer with hfg | hfo
+        · exact hfg
+        · have hfo := List.mem_singleton.1 hfo
+          exact ((show EffectOpen ≠ EffectAwaitAgent by decide) (hPair.2.2.2.2.1.symm.trans (hfo ▸ hfk))).elim
     obtain ⟨ho, hw⟩ := hWait (hgf ▸ hfk)
     have hz : g.id = 0 := hgf ▸ hfi
     obtain ⟨hnReport, hnOwe, -, hnRun⟩ := memberStarted_false hNot
@@ -1672,41 +2482,68 @@ theorem await_agent_again_takes_at_episode0 (s : State) (e : Event) (he : e.kind
       obtain ⟨o, hm, hh⟩ := List.any_eq_true.1 hAny
       rw [ho] at hm
       exact hnOwe o hm (by simpa only [Bool.and_eq_true, beq_iff_eq] using hh)
-    have hwAny : (X.s.agentWaiters.any fun w => w.task == t.id && w.place == t.«at» && w.episode != 0) = false := by
+    have hwAny : (X.s.agentWaiters.any fun w =>
+        w.task == t.id && w.place == t.«at» && w.generation == X.s.generation && w.episode != 0) = false := by
       apply Bool.eq_false_iff.2
       intro hAny
       obtain ⟨w, hm, hh⟩ := List.any_eq_true.1 hAny
       simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at hh
-      exact hh.2 ((hw w hm hh.1.1 hh.1.2).trans hz)
+      exact hh.2 ((hw w hm hh.1.1.1 hh.1.1.2).trans hz)
     have hNotX : memberStarted X.s t t.«at» = false := by
-      unfold memberStarted
-      rw [hnReport, hoAny, hwAny, hX.2.1, hX.2.2.2.2.1]
-      exact hnRun
+      have hRun : (X.s.openRuns.any fun r => r.task == t.id && r.place == t.«at» &&
+          r.generation == X.s.generation) = false := by
+        rw [hX.2.1, hX.2.2.2.2.1]
+        exact hnRun
+      simp only [memberStarted, memberHasOtherStart, hnReport, hwAny, hRun, hoAny,
+        Bool.false_eq_true, ↓reduceIte, Bool.false_or]
     have hY := HandGroup.handMembers_adds ti a ps X hTail
-    have htX : X.s.tasks.getD ti default = t := by rw [hX.1]
-    have htY : Y.s.tasks = s.tasks := hY.1.trans hX.1
+    have htX : X.s.tasks.getD ti default = t := by rw [hX.1]; exact congrArg (fun ts => ts.getD ti default) htPre
+    have htY : Y.s.tasks = s.tasks := hY.1.trans (hX.1.trans htPre)
     rw [htX] at hY
     have hNotY := hY.memberStarted rfl hne hNotX
-    have haX : X.s.ownArchitect = s.ownArchitect := by rw [hEntry]; exact enterMember_architect q' t t.«at» a hsp
+    have haX : X.s.ownArchitect = s.ownArchitect := by
+      rw [hEntry]
+      exact (enterMember_architect q' t t.«at» a hsp).trans haPre
     have haY : Y.s.ownArchitect = s.ownArchitect := (handMembers_architect ti a ps X hTail).trans haX
-    have htY' : Y.s.tasks.getD ti default = t := by rw [htY]
-    have hT' := hT.frame htY haY
-    have hg' : grouped (Y.s.tasks.getD ti default) = true := by rw [htY']; exact hg
-    have hn : ∀ w ∈ Y.s.agentWaiters, w.generation = Y.s.generation → w.task = (Y.s.tasks.getD ti default).id →
-        w.place = (Y.s.tasks.getD ti default).«at» → w.episode ≠ 0 → invalidAgentWait Y.s w ≠ "" := by
-      rw [htY']
-      intro w hw _ hwt hwp hne _
-      exact hne ((memberStarted_false hNotY).2.2.1 w hw hwt hwp)
-    rw [step_awaitAgent_eq he, awaitAgent_group Y.s e.«at» e.agentStart ti stp hT' hg' hn]
-    obtain ⟨xs, hE, -, _, hM, hit⟩ := handGroup_answers Y.s e.«at» ti e.agentStart hg'
-    rw [htY'] at hM hit
-    obtain ⟨x, hx, -⟩ := hit t.«at» (by rw [hga]; exact List.mem_cons_self) hNotY hAcc
+    have hzFrame : Z.s = { Y.s with tasks := Z.s.tasks } := clear_wait_frame Y0 ti pre.effects.length
+    have hzArch : Z.s.ownArchitect = s.ownArchitect := (congrArg State.ownArchitect hzFrame).trans haY
+    have hTasks : Z.s.tasks = s.tasks ∨ Z.s.tasks = putTask s.tasks ti { t with wait := "" } := by
+      have hh := HandGroup.clearOwedHandOffWait_tasks Y0 ti pre.effects.length
+      change Z.s.tasks = (if (Y.effects.drop pre.effects.length).any _ then putTask Y.s.tasks ti _ else Y.s.tasks) at hh
+      rw [htY] at hh
+      split at hh <;> first | exact Or.inr hh | exact Or.inl hh
+    obtain ⟨hT', wait, hZget⟩ := hT.replayedAfterWaitClear hzArch hTasks
+    have hg' : grouped (Z.s.tasks.getD ti default) = true := by
+      rw [hZget, grouped_congr (u := { t with wait }) (t := t) rfl rfl]
+      exact hg
+    have hPlaces : groupOf (Z.s.tasks.getD ti default) = groupOf t := by
+      rw [hZget]
+      exact groupOf_congr (u := { t with wait }) (t := t) rfl rfl
+    have hNotZ : memberStarted Z.s (Z.s.tasks.getD ti default) t.«at» = false := by
+      rw [hZget, hzFrame]
+      exact hNotY
+    have hzAt : (Z.s.tasks.getD ti default).«at» = t.«at» := by rw [hZget]
+    have hn : ∀ w ∈ Z.s.agentWaiters, w.generation = Z.s.generation → w.task = (Z.s.tasks.getD ti default).id →
+        w.place = (Z.s.tasks.getD ti default).«at» → w.episode ≠ 0 → invalidAgentWait Z.s w ≠ "" := by
+      intro w hw hwg hwt hwp hne _
+      exact hne ((memberStarted_false hNotZ).2.2.1 w hw hwt (hwp.trans hzAt) hwg)
+    rw [step_awaitAgent_eq he, awaitAgent_group Z.s e.«at» e.agentStart ti stp hT' hg' hn]
+    let preZ := handGroupPreflight { s := Z.s, effects := [], «at» := e.«at» } (Z.s.tasks.getD ti default)
+      (groupOf (Z.s.tasks.getD ti default))
+    have hNotPre := (HandGroup.handGroupPreflight_retires
+      { s := Z.s, effects := [], «at» := e.«at» } (Z.s.tasks.getD ti default)
+      (groupOf (Z.s.tasks.getD ti default))).notStarted _ _ hNotZ
+    obtain ⟨xs, suffix, hTrace, hE, -, -, _, hM, hit⟩ := handGroup_answers Z.s e.«at» ti e.agentStart hg'
+    obtain ⟨x, hx, -⟩ := hit t.«at» (by rw [hPlaces, hga]; exact List.mem_cons_self) hNotPre
+      (by rw [hZget]; exact hAcc)
     refine ⟨x.2.1, ?_, ?_⟩
-    · have hx' : x.2.1 ∈ ((handGroup { s := Y.s, effects := [], «at» := e.«at» } ti e.agentStart).effects.filter
-          fun f => !isOwnerNotice f) := by
+    · have hx' : x.2.1 ∈ suffix.filter
+          (keepMemberAnswer preZ.s (Z.s.tasks.getD ti default).id (groupOf (Z.s.tasks.getD ti default))) := by
         rw [hE]
         exact List.mem_flatMap.2 ⟨x, hx, List.mem_cons_self⟩
-      exact (List.mem_filter.1 hx').1
+      change x.2.1 ∈ (handGroup { s := Z.s, effects := [], «at» := e.«at» } ti e.agentStart).effects
+      rw [hTrace]
+      exact List.mem_append_right _ (List.mem_filter.1 hx').1
     · exact ((hM x hx).2.1.2.2.2.2.2.2).elim (fun h => Or.inr h.1) (fun h => Or.inl h.1)
 
 /-- Task `a`'s implementer start handed over at place 2 of `C5Witness.busyAt2`, where another task's claim runs
@@ -1785,6 +2622,42 @@ theorem control :
 
 end GroupEpisode0
 
+namespace SerialTakenReplay
+
+open GroupEpisode0 (planner tester state hand)
+
+private def input (taken : Bool) : State :=
+  let s := state [planner, tester] 0
+  { s with tasks := s.tasks.set 0 { s.tasks.getD 0 default with groupTaken := if taken then [2] else [] } }
+
+private def room (s : State) : Prop :=
+  let t := s.tasks.getD (taskIndex s.tasks hand.agentStart.task).1 default
+  0 ≤ s.lastEffect.toInt ∧ s.lastEffect.toInt + s.owed.length + s.agentWaiters.length +
+    2 * (groupOf t).length + ((if grouped t then retiredRunCount s t else 0 : Nat) : Int) < 2 ^ 63 - 1 ∧
+    (∀ w ∈ s.agentWaiters, w.task = hand.agentStart.task → w.episode ≤ s.lastEffect)
+
+theorem taken_replay_witness :
+    let s := input true
+    let first := step s hand
+    let second := step first.1 hand
+    room s ∧ hand.kind = EventAwaitAgent ∧ ∃ w ∈ first.1.agentWaiters,
+      w.episode = 1 ∧ staleWait first.1 w = Core.EntrySuperseded ∧
+      first.2.map (·.kind) = [EffectAwaitAgent, EffectOpen] ∧
+      second.2.map (·.kind) = [EffectMoot, EffectAwaitAgent, EffectOpen] ∧ second ≠ (first.1, []) := by
+  unfold room
+  decide +kernel
+
+theorem taken_replay_control :
+    let s := input false
+    let first := step s hand
+    room s ∧ hand.kind = EventAwaitAgent ∧ ∃ w ∈ first.1.agentWaiters,
+      w.episode = 1 ∧ staleWait first.1 w = "" ∧
+      first.2.map (·.kind) = [EffectAwaitAgent, EffectOpen] ∧ step first.1 hand = (first.1, []) := by
+  unfold room
+  decide +kernel
+
+end SerialTakenReplay
+
 /-! ## A held start of the handed task above LastEffect
 
 Task `a` stands at its tester (place 2), joined to two members: a checker at 3 under `k` and a verifier at 4 under `y`;
@@ -1857,6 +2730,44 @@ theorem control :
   decide +kernel
 
 end GroupIdsBelow
+
+namespace HandoffPreflightReplay
+
+open GroupIdsBelow (state hand)
+
+private def input (runs : Nat) : State :=
+  let s := state (-9223372036854775808)
+  let oldRun (i : Nat) : OpenRun := { (default : OpenRun) with
+    task := "a", place := 2, role := Tester, claim := "t", entry := Int64.ofNat (i + 1), generation := 2 }
+  { s with lastEffect := 9223372036854775799, openRuns := (List.range runs).map oldRun }
+
+private def priorRoom (s : State) : Prop :=
+  0 ≤ s.lastEffect.toInt ∧ s.lastEffect.toInt + s.owed.length + s.agentWaiters.length +
+    2 * (groupOf (s.tasks.getD (taskIndex s.tasks hand.agentStart.task).1 default)).length < 2 ^ 63 - 1 ∧
+    (∀ w ∈ s.agentWaiters, w.task = hand.agentStart.task → w.episode ≤ s.lastEffect)
+
+/-- The scoped run ends spend six ids, so the verifier's episode wraps onto the checker's wait. -/
+theorem wrap_witness :
+    let s := input 6
+    let first := step s hand
+    let second := step first.1 hand
+    priorRoom s ∧ (first.2.take 6).map (·.kind) = List.replicate 6 EffectEndStep ∧
+      first.1.agentWaiters.map (fun w => (w.place, w.episode)) = [(4, -9223372036854775808)] ∧
+      (∃ f ∈ first.2, f.kind = EffectAwaitAgent) ∧
+      second.2.map (·.kind) = [EffectOweTask, EffectOpen] ∧ second.2.any (fun f => f.owe.place == 3) = true := by
+  unfold priorRoom
+  decide +kernel
+
+theorem wrap_control :
+    let s := input 0
+    let first := step s hand
+    priorRoom s ∧ (∃ f ∈ first.2, f.kind = EffectAwaitAgent) ∧
+      first.1.agentWaiters.any (fun w => w.place == 3 && w.episode == -9223372036854775808) = true ∧
+      step first.1 hand = (first.1, []) := by
+  unfold priorRoom
+  decide +kernel
+
+end HandoffPreflightReplay
 
 namespace GroupAcceptanceReplay
 
@@ -1985,8 +2896,16 @@ end JoinWaitHandoff
 #guard_msgs in #print axioms GroupIdsBelow.witness
 /-- info: 'Workflow.GroupIdsBelow.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms GroupIdsBelow.control
+/-- info: 'Workflow.HandoffPreflightReplay.wrap_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms HandoffPreflightReplay.wrap_witness
+/-- info: 'Workflow.HandoffPreflightReplay.wrap_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms HandoffPreflightReplay.wrap_control
 /-- info: 'Workflow.GroupEpisode0.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms GroupEpisode0.control
+/-- info: 'Workflow.SerialTakenReplay.taken_replay_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms SerialTakenReplay.taken_replay_witness
+/-- info: 'Workflow.SerialTakenReplay.taken_replay_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms SerialTakenReplay.taken_replay_control
 /-- info: 'Workflow.AwaitAgentRepeat.answers_at_of_ungrouped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms AwaitAgentRepeat.answers_at_of_ungrouped
 /-- info: 'Workflow.AwaitAgentRepeat.awaitAgent_cases_of_ungrouped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -2007,5 +2926,66 @@ end JoinWaitHandoff
 #guard_msgs in #print axioms GroupAcceptanceReplay.control
 /-- info: 'Workflow.GroupAcceptanceReplay.ordered_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms GroupAcceptanceReplay.ordered_control
+
+namespace StaleMemberMootProbe
+
+private def worker : LineStep :=
+  { (default : LineStep) with phase := Testing, role := Tester, claim := "t", agent := "x" }
+
+private def reviewer : LineStep :=
+  { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "r", agent := "y", together := true }
+
+private def stale : AgentWaiter :=
+  { (default : AgentWaiter) with generation := 2, episode := 5, task := "a", place := 1, role := Tester, claim := "t" }
+
+private def before (old : Bool) : State :=
+  { (default : State) with
+    issue := "L-7", generation := 3, lastEffect := 5, runningAgentsKnown := true,
+    tasks := [{ (default : Task) with id := "a", «at» := 1, line := [worker, reviewer], state := TaskRunning }],
+    runningAgents := [{ task := "b", place := 1, agent := "x", claimAgent := "i", childrenHeld := false }],
+    agentWaiters := if old then [stale] else [] }
+
+private def start : Owe :=
+  { (default : Owe) with task := "a", place := 1, role := Tester, claim := "t", phase := Testing }
+
+private def answer (old : Bool) : Stepping := handGroup { s := before old, effects := [], «at» := 200 } 0 start
+
+theorem witness :
+    let t := (before true).tasks.getD 0 default
+    let out := answer true
+    grouped t = true ∧ memberStarted (before true) t 1 = false ∧
+      out.effects.map (·.kind) = [EffectMoot, EffectAwaitAgent, EffectOpen, EffectOweTask, EffectOpen] ∧
+      (out.effects.getD 0 default).moot.episode = stale.episode ∧
+      (out.effects.getD 0 default).moot.by_ = Core.RunEnd ∧ out.effects.length > 2 * (groupOf t).length ∧
+      (out.effects.filter (keepMemberAnswer (before true) t.id (groupOf t))).map (·.kind) =
+        [EffectAwaitAgent, EffectOpen, EffectOweTask, EffectOpen] := by
+  decide +kernel
+
+theorem control :
+    let t := (before false).tasks.getD 0 default
+    (answer false).effects.map (·.kind) = [EffectAwaitAgent, EffectOpen, EffectOweTask, EffectOpen] ∧
+      (answer false).effects.length = 2 * (groupOf t).length := by
+  decide +kernel
+
+theorem foreign_withdrawals_remain :
+    let s := before true
+    let f := (answer true).effects.getD 0 default
+    let other := { stale with task := "b" }
+    let wrongTask := { f with moot.subject := agentWaitSubject s.issue other }
+    let sameGeneration := { s with agentWaiters := [{ stale with generation := s.generation }] }
+    keepMemberAnswer s "a" [1, 2] f = false ∧
+      isStaleStartWithdrawal wrongTask = true ∧
+      keepMemberAnswer { s with agentWaiters := [other] } "a" [1, 2] wrongTask = true ∧
+      keepMemberAnswer sameGeneration "a" [1, 2] f = true := by
+  decide +kernel
+
+end StaleMemberMootProbe
+
+/-- info: 'Workflow.StaleMemberMootProbe.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms StaleMemberMootProbe.witness
+/-- info: 'Workflow.StaleMemberMootProbe.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms StaleMemberMootProbe.control
+/-- info: 'Workflow.StaleMemberMootProbe.foreign_withdrawals_remain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms StaleMemberMootProbe.foreign_withdrawals_remain
 
 end Workflow

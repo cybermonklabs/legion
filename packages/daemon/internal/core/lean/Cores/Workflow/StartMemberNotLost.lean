@@ -82,7 +82,8 @@ theorem count_startAt_enterMember_ge (k : String × Int64) (st : Stepping) (t : 
   have hwm := fun x step start since => count_startAt_waitMember k x t p step start since
   unfold enterMember
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  simp only [Rows.count_ite, Rows.count_ite', Rows.count_emit, Rows.count_tellEnded, Rows.count_mk, hmo, hwm, hr]
+  simp only [Rows.count_ite, Rows.count_ite', Rows.count_emit, Rows.count_tellEnded, Rows.count_mk, hmo, hwm, hr,
+    Rows.count_mootAgentMember _ (startAt_moot k)]
   simp (config := { decide := true }) only [startAt, EffectAwaitAgent, EffectOweTask, EffectNotice,
     String.reduceBEq, Bool.false_or, Bool.or_false, Bool.false_and, Bool.false_eq_true, and_false, ↓reduceIte,
     Nat.add_zero]
@@ -116,7 +117,7 @@ theorem enterMember_accept_run (st : Stepping) (t : Task) (p : Int64) (mb : Bool
   refine ⟨run, ?_, rfl, rfl, rfl⟩
   split
   · rename_i hc
-    have hr : run ∈ st.s.runs := of_decide_eq_true (Bool.and_eq_true_iff.mp hc).2
+    have hr := of_decide_eq_true (Bool.and_eq_true_iff.mp hc).2
     unfold tellEnded
     split <;> exact hr
   · unfold tellEnded
@@ -238,12 +239,26 @@ theorem handGroup_starts_member (st : Stepping) (ti : Nat) (start : Owe) (p : In
     (ha : (stepAt (st.s.tasks.getD ti default) p).1.phase ≠ Accepting) :
     Rows.count (startAt ((st.s.tasks.getD ti default).id, p)) st + 1 ≤
       Rows.count (startAt ((st.s.tasks.getD ti default).id, p)) (handGroup st ti start) := by
+  let t := st.s.tasks.getD ti default
+  let places := groupOf t
+  let pre := handGroupPreflight st t places
+  have hpre := HandGroup.handGroupPreflight_retires st t places
+  have ht : pre.s.tasks = st.s.tasks := by simpa only using congrArg State.tasks hpre.state
+  have hc : Rows.count (startAt (t.id, p)) pre = Rows.count (startAt (t.id, p)) st :=
+    hpre.count _ (startAt_moot _) (fun f h => by simp [startAt, h, EffectEndStep, EffectAwaitAgent, EffectOweTask])
   have key : ∀ (start' : Owe) (cy : List GroupReport),
-      Rows.count (startAt ((st.s.tasks.getD ti default).id, p)) st + 1 ≤
-        Rows.count (startAt ((st.s.tasks.getD ti default).id, p))
-          (handMembers ti start' (groupOf (st.s.tasks.getD ti default)) { st with carry := cy }) :=
-    fun _ cy => handMembers_starts_member ti _ p _ { st with carry := cy } hp hsp hf ha
-  simp only [handGroup, Rows.count_mk]
+      Rows.count (startAt (t.id, p)) st + 1 ≤
+        Rows.count (startAt (t.id, p)) (handMembers ti start' places { pre with carry := cy }) := by
+    intro start' cy
+    let launch := { pre with carry := cy }
+    have ht' : launch.s.tasks = st.s.tasks := ht
+    have hh := handMembers_starts_member ti start' p places launch hp (by rw [ht']; exact hsp)
+      (by rw [ht']; exact hpre.notStarted t p hf) (by rw [ht']; exact ha)
+    rw [ht'] at hh
+    change Rows.count (startAt (t.id, p)) pre + 1 ≤
+      Rows.count (startAt (t.id, p)) (handMembers ti start' places launch) at hh
+    rwa [hc] at hh
+  simp only [handGroup, Rows.count, HandGroup.clearOwedHandOffWait_effects]
   exact key _ _
 
 theorem handGroup_runs_member (st : Stepping) (ti : Nat) (start : Owe) (p : Int64)
@@ -253,14 +268,25 @@ theorem handGroup_runs_member (st : Stepping) (ti : Nat) (start : Owe) (p : Int6
     (ha : (stepAt (st.s.tasks.getD ti default) p).1.phase = Accepting) :
     ∃ r ∈ (handGroup st ti start).s.runs, r.task = (st.s.tasks.getD ti default).id ∧ r.place = p ∧
       r.role = (stepAt (st.s.tasks.getD ti default) p).1.role := by
+  let t := st.s.tasks.getD ti default
+  let places := groupOf t
+  let pre := handGroupPreflight st t places
+  have hpre := HandGroup.handGroupPreflight_retires st t places
+  have ht : pre.s.tasks = st.s.tasks := by simpa only using congrArg State.tasks hpre.state
   have key : ∀ (start' : Owe) (cy : List GroupReport),
-      ∃ r ∈ (handMembers ti start' (groupOf (st.s.tasks.getD ti default)) { st with carry := cy }).s.runs,
-        r.task = (st.s.tasks.getD ti default).id ∧ r.place = p ∧
-          r.role = (stepAt (st.s.tasks.getD ti default) p).1.role :=
-    fun _ cy => handMembers_runs_member ti _ p _ { st with carry := cy } (groupOf_nodup _) hp hsp hf ha
+      ∃ r ∈ (handMembers ti start' places { pre with carry := cy }).s.runs,
+        r.task = t.id ∧ r.place = p ∧ r.role = (stepAt t p).1.role := by
+    intro start' cy
+    let launch := { pre with carry := cy }
+    have ht' : launch.s.tasks = st.s.tasks := ht
+    have hh := handMembers_runs_member ti start' p places launch (groupOf_nodup t) hp
+      (by rw [ht']; exact hsp) (by rw [ht']; exact hpre.notStarted t p hf) (by rw [ht']; exact ha)
+    rwa [ht'] at hh
   unfold handGroup
   dsimp only
-  exact key _ _
+  unfold clearOwedHandOffWait
+  dsimp only
+  split <;> exact key _ _
 
 /-! ## The statement -/
 

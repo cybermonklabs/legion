@@ -125,7 +125,7 @@ that place and role on that claim, the step owes the start at once, as the relea
 `owe_task` of that task, place, role, claim and phase, carrying the start's move back, report, reason and failed
 input and marked `FromAgentWait`, and exactly one `Open`, that `owe_task`'s step obligation (kind `step`, its
 episode the `owe_task`'s id) for the issue's owner with the deliver bound, with the task owed in `Owed` by that
-effect. It opens no wait: the held starts and the tasks are the input's. The task stands in no group of joined steps:
+effect. It opens no agent wait and clears only the handed task's wait. The task stands in no group of joined steps:
 a group's hand-off enters each member it has not started (`handGroup`), and `StartOneDecider`'s group rule (b') states
 it. -/
 def AwaitAgentOwesFreeStart (stepFn : State → Event → State × List Effect) : Prop :=
@@ -143,7 +143,7 @@ def AwaitAgentOwesFreeStart (stepFn : State → Event → State × List Effect) 
         o.claim = e.agentStart.claim)) →
       ((stepFn s e).2.filter (·.kind == EffectOpen)).length = 1 ∧
       (stepFn s e).1.agentWaiters = s.agentWaiters ∧
-      (stepFn s e).1.tasks = s.tasks ∧
+      (stepFn s e).1.tasks = putTask s.tasks (taskIndex s.tasks t.id).1 { t with wait := "" } ∧
       ∃ g ∈ (stepFn s e).2, ∃ f ∈ (stepFn s e).2, ∃ o ∈ (stepFn s e).1.owed,
         g.kind = EffectOweTask ∧ g.owe.task = t.id ∧ g.owe.place = t.«at» ∧ g.owe.role = e.agentStart.role ∧
         g.owe.claim = e.agentStart.claim ∧ g.owe.phase = e.agentStart.phase ∧
@@ -408,20 +408,30 @@ theorem await_agent_owes_free_start : AwaitAgentOwesFreeStart step := by
   rw [AwaitAgentRepeat.awaitAgent_owes s e.«at» e.agentStart n (stepAt t t.«at»).1 hT (by rw [hgetD]; exact hgt) hF
     hO hwaits]
   have hm' : ((stepAt t t.«at»).1.phase == Merging) = false := by simpa using hmerge
+  let r := enterReady { s, effects := [], «at» := e.«at», carry := e.agentStart.groupReports }
+    (s.tasks.getD n default) (stepAt t t.«at»).1 e.agentStart.claim e.agentStart.movedBack e.agentStart.report
+    e.agentStart.reason default true e.agentStart.failed
+  have hEff : (AwaitAgentRepeat.owes s e.«at» e.agentStart n (stepAt t t.«at»).1).effects = r.effects :=
+    HandGroup.clearOwedHandOffWait_effects { r with carry := [] } n 0
+  have hOwed : (AwaitAgentRepeat.owes s e.«at» e.agentStart n (stepAt t t.«at»).1).s.owed = r.s.owed := by
+    change (clearOwedHandOffWait { r with carry := [] } n 0).s.owed = r.s.owed
+    unfold clearOwedHandOffWait
+    dsimp only
+    split <;> rfl
+  have ho := owes_owing s e.«at» e.agentStart n (stepAt t t.«at»).1 hmerge
   refine ⟨?_, ?_, ?_, ?_⟩
   · have h := Rows.opens_enterReady_eq { s, effects := [], «at» := e.«at», carry := e.agentStart.groupReports }
       (s.tasks.getD n default)
       (stepAt t t.«at»).1 e.agentStart.claim e.agentStart.movedBack e.agentStart.report e.agentStart.reason
       default true e.agentStart.failed hmerge
     simp only [Rows.opens, Rows.count] at h
-    unfold AwaitAgentRepeat.owes
-    rw [← List.countP_eq_length_filter]
-    simpa using h
-  · unfold AwaitAgentRepeat.owes
-    exact enterReady_agentWaiters _ _ _ _ _ _ _ _ _
-  · unfold AwaitAgentRepeat.owes
-    exact Rows.enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ hmerge
-  · unfold AwaitAgentRepeat.owes
+    rw [hEff, ← List.countP_eq_length_filter]
+    exact h
+  · exact ho.2.1
+  · rw [show (taskIndex s.tasks t.id).1 = n by rw [hid, hti]]
+    simpa only [hgetD] using ho.1
+  · rw [hEff, hOwed]
+    unfold r
     rw [hgetD, enterReady_agent_owe { s, effects := [], «at» := e.«at», carry := e.agentStart.groupReports } t
       (stepAt t t.«at»).1 e.agentStart.claim
       e.agentStart.movedBack e.agentStart.report e.agentStart.reason default e.agentStart.failed
@@ -449,15 +459,20 @@ def AwaitAgentOpensAtGroupMembers (stepFn : State → Event → State × List Ef
       (∀ w ∈ s.agentWaiters, w.generation = s.generation → w.task = e.agentStart.task →
         w.place = e.agentStart.place → w.episode ≠ 0 → invalidAgentWait s w ≠ "") →
       let t := s.tasks.getD ti default
-      ∃ xs : List (Int64 × Effect × Effect),
-        ((stepFn s e).2.filter (fun f => !AwaitAgentRepeat.isOwnerNotice f)) = xs.flatMap (fun a => [a.2.1, a.2.2]) ∧
-        (∀ f ∈ (stepFn s e).2, AwaitAgentRepeat.isOwnerNotice f = true →
+      let pre := handGroupPreflight { s, effects := [], «at» := e.«at» } t (groupOf t)
+      ∃ xs : List (Int64 × Effect × Effect), ∃ suffix : List Effect,
+        (stepFn s e).2 = pre.effects ++ suffix ∧
+        suffix.filter (AwaitAgentRepeat.keepMemberAnswer pre.s t.id (groupOf t)) =
+          xs.flatMap (fun a => [a.2.1, a.2.2]) ∧
+        (∀ f ∈ suffix, AwaitAgentRepeat.isOwnerNotice f = true →
           ∃ p ∈ groupOf t, (stepAt t p).1.phase = Accepting ∧ f.notice.task = t.id ∧ f.notice.place = p) ∧
+        (∀ f ∈ suffix, AwaitAgentRepeat.isStaleStartWithdrawal f = true →
+          AwaitAgentRepeat.StaleWithdrawalOf pre.s t.id (groupOf t) f) ∧
         (xs.map Prod.fst).Sublist (groupOf t) ∧
         (∀ a ∈ xs, (stepAt t a.1).1.phase ≠ Accepting ∧ AwaitAgentRepeat.MemberAnswer t a.1 a.2.1 a.2.2 ∧
           (AwaitAgentRepeat.handoffMemberBusy s e.«at» ti e.agentStart a.1 = true ↔
             a.2.1.kind = EffectAwaitAgent)) ∧
-        ∀ p ∈ groupOf t, memberStarted s t p = false →
+        ∀ p ∈ groupOf t, memberStarted pre.s t p = false →
           if (stepAt t p).1.phase = Accepting then
             xs.countP (·.1 == p) = 0 ∧
               ∃ r ∈ (stepFn s e).1.runs, r.task = t.id ∧ r.place = p ∧ r.role = (stepAt t p).1.role
@@ -487,9 +502,10 @@ theorem await_agent_opens_at_group_members : AwaitAgentOpensAtGroupMembers step 
   intro s e he ti stp hT hg hn
   dsimp only
   rw [step_awaitAgent_eq he, awaitAgent_hands s e.«at» e.agentStart ti stp hT hg hn]
-  obtain ⟨xs, heff, hNotice, hsub, hanswer, hit⟩ := AwaitAgentRepeat.handGroup_answers s e.«at» ti e.agentStart hg
+  obtain ⟨xs, suffix, hTrace, heff, hNotice, hMoot, hsub, hanswer, hit⟩ :=
+    AwaitAgentRepeat.handGroup_answers s e.«at» ti e.agentStart hg
   have hnd := List.Sublist.nodup hsub (groupOf_nodup _)
-  refine ⟨xs, heff, hNotice, hsub, hanswer, ?_⟩
+  refine ⟨xs, suffix, hTrace, heff, hNotice, hMoot, hsub, hanswer, ?_⟩
   intro p hp hf
   by_cases ha : (stepAt (s.tasks.getD ti default) p).1.phase = Accepting
   · have hnot : p ∉ xs.map Prod.fst := by
@@ -498,8 +514,36 @@ theorem await_agent_opens_at_group_members : AwaitAgentOpensAtGroupMembers step 
       exact (hanswer a hax).1 (by rwa [hap])
     rw [if_pos ha, count_member_answers p xs hnd, if_neg hnot]
     refine ⟨rfl, ?_⟩
-    exact handGroup_runs_member { s, effects := [], «at» := e.«at» } ti e.agentStart p hp
-      (fun q hq => mem_groupOf_isStepPlace (isStepPlace_of_grouped hg) hq) hf ha
+    let t := s.tasks.getD ti default
+    let q : Stepping := { s, effects := [], «at» := e.«at» }
+    let pre := handGroupPreflight q t (groupOf t)
+    let start' := HandGroup.handStart pre.s ti e.agentStart
+    have ht : pre.s.tasks.getD ti default = t := by
+      simpa only using congrArg (fun s : State => s.tasks.getD ti default)
+        (HandGroup.handGroupPreflight_retires q t (groupOf t)).state
+    have hRuns : (handGroup q ti e.agentStart).s.runs =
+        (handMembers ti start' (groupOf t) { pre with carry := start'.groupReports }).s.runs := by
+      have hOut := congrArg (fun x : State × List Effect => x.1.runs) (HandGroup.handGroup_out q ti e.agentStart)
+      dsimp only at hOut
+      change (handGroup q ti e.agentStart).out.1.runs = _
+      rw [hOut]
+      have ha : (if e.agentStart.report == default && e.agentStart.groupReports.isEmpty then
+          { e.agentStart with report := completedWork pre.s t } else e.agentStart) = start' := by
+        unfold start' HandGroup.handStart
+        rw [ht]
+      rw [ha]
+      unfold clearOwedHandOffWait
+      split <;> rfl
+    change ∃ r ∈ (handGroup q ti e.agentStart).s.runs, r.task = t.id ∧ r.place = p ∧ r.role = (stepAt t p).1.role
+    rw [hRuns]
+    have hProof := handMembers_runs_member ti start' p (groupOf t)
+      { pre with carry := start'.groupReports } (groupOf_nodup t) hp (by
+        intro r hr
+        change isStepPlace (pre.s.tasks.getD ti default) r = true
+        rw [ht]
+        exact mem_groupOf_isStepPlace (isStepPlace_of_grouped hg) hr) (by simpa only [ht] using hf)
+      (by simpa only [ht] using ha)
+    simpa only [ht] using hProof
   · rw [if_neg ha, count_member_answers p xs hnd]
     obtain ⟨a, hax, hap⟩ := hit p hp hf ha
     exact if_pos (List.mem_map.mpr ⟨a, hax, hap⟩)

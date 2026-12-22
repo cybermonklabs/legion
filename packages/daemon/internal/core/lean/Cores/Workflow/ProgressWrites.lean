@@ -1767,8 +1767,8 @@ theorem settled_heldRunning {a : Bool} {t : Task} (hr : t.state = TaskRunning) (
   exact ⟨⟨Or.inl hr, Or.inr (Or.inr ⟨Or.inl hr, hw⟩), fun _ => Or.inl hs, fun _ => ha, fun h => absurd h hp,
     fun _ => hm⟩, fun h => by rw [h.2] at hw; exact absurd hw (by decide), by rw [hw]; decide⟩
 
-/-- The hold's mark of the task at `k` (`waitVerifying`): where it writes, it writes the wait of a holdable task alone,
-which `hS` says is settled. -/
+/-- The hold's mark at `k` (`waitVerifying`) writes the wait of a holdable task, which `hS` says is settled.
+Its occupant withdrawal does not touch `Frame`. -/
 theorem moves_waitVerifying {s : State} {y : Stepping} {k : Nat} (h : Moves s y.s)
     (hS : holdable (y.s.tasks.getD k default) = true →
       Settled y.s.attests { y.s.tasks.getD k default with wait := WaitVerifying }) :
@@ -2056,7 +2056,7 @@ theorem moves_roundSettle {s : State} {«at» : Core.Time} {task : String} {befo
 (`EngineWrite.reviewHandler`), its reviewed task loaded: the write moves as `Moves` says (`moves_reviewHandler`), so
 `ledger_moves`. -/
 theorem ledger_reviewHandler {P : List (String × Int64)} {s : State} {«at» : Core.Time} {v : ReviewFact}
-    (hC : Contract s) (hl : LoadedState (s.tasks.getD (taskIndex s.tasks v.task).1 default)) (hL : Ledger P s) :
+    (hC : ContractBase s) (hl : LoadedState (s.tasks.getD (taskIndex s.tasks v.task).1 default)) (hL : Ledger P s) :
     Ledger ((P ++ handedOff s (Workflow.reviewHandler s «at» v).1).filter fun p => p ∉ ([] : List (String × Int64)))
       (Workflow.reviewHandler s «at» v).1 :=
   ledger_moves hC.1.1 (moves_reviewHandler hC.1.2.2 (passedAtEnd_of_ledger hL) hl)
@@ -2065,7 +2065,7 @@ theorem ledger_reviewHandler {P : List (String × Int64)} {s : State} {«at» : 
 /-- **A write of the engine's settle of a review round keeps every task's history, but the starts it hands off**
 (`EngineWrite.roundSettle`), its task loaded (`moves_roundSettle`, `ledger_moves`). -/
 theorem ledger_roundSettle {P : List (String × Int64)} {s : State} {«at» : Core.Time} {task : String}
-    {before : Round} {said : String} {answered : Bool} (hC : Contract s)
+    {before : Round} {said : String} {answered : Bool} (hC : ContractBase s)
     (hl : LoadedState (s.tasks.getD (taskIndex s.tasks task).1 default)) (hL : Ledger P s) :
     Ledger ((P ++ handedOff s (roundSettle s «at» task before said answered).1).filter
         fun p => p ∉ ([] : List (String × Int64)))

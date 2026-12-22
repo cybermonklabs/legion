@@ -113,7 +113,7 @@ theorem refutes_attestation : ¬ SettledRefusalRule literalAttestationOf := by
 theorem refutes_settled : ¬ SettledRefusedRule literalStep := by
   intro h
   obtain ⟨hJ, hC, hl, hR, hF, hI, hS, -, hne, -, -⟩ := facts
-  have hRef := h otherHead 200 implementer hJ hC hl hR hF hI hS
+  have hRef := h otherHead 200 implementer (by decide +kernel) hJ hC hl hR hF hI hS
   rw [literal_at] at hRef
   exact hne hRef.1
 
@@ -121,7 +121,7 @@ theorem refutes_settled : ¬ SettledRefusedRule literalStep := by
 theorem refutes_report : ¬ ValidReportAdvances literalStep := by
   intro h
   obtain ⟨-, -, -, -, -, -, -, hA, -, hlen, -⟩ := facts
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, h12, -⟩ := h.at otherHead 200 implementer
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, h12, -⟩ := h.at otherHead 200 implementer (by decide +kernel)
   obtain ⟨-, f, hf, -⟩ := h12 hA
   rw [literal_at] at hf
   exact hlen (by rw [hf]; rfl)

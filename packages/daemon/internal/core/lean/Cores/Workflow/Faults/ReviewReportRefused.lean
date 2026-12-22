@@ -111,7 +111,7 @@ theorem badInput_refuted : ¬ ValidReportAdvances badInput := by
   intro h
   obtain ⟨hv, ha, hnl, hf, himp, hatt, hfailed, -, -, -, hbad, -, -⟩ := bad_input_facts
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h23, _⟩ :=
-    h.at returnInputsCase 200 inputsFailReport
+    h.at returnInputsCase 200 inputsFailReport (by decide +kernel)
   have hR := (h23 hv ha hnl hf himp hatt (by rw [hfailed]; exact List.cons_ne_nil _ _)).1 (by decide +kernel)
   rw [plant_at] at hR
   unfold ReturnsInputs ReturnsInputsWith at hR

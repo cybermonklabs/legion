@@ -142,7 +142,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
         step := { (default : StepRecord) with
           task := entry.task, place := entry.place, role := r.role, claim := row.claim, entry := entry.entry,
           record := row.record } }).2
-    return Workflow.report.settleStep st
+    return (Workflow.reportOn.settleStep st).out
   if !takes then
     word := ""
   let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
@@ -156,7 +156,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
         step := { (default : StepRecord) with
           task := entry.task, place := entry.place, role := r.role, claim := row.claim, entry := entry.entry,
           record := row.record } }).2
-    return Workflow.report.settleStep st
+    return (Workflow.reportOn.settleStep st).out
   let (ended, worked) := endingOf s t stands row entry
   let pr := s.pullRequest
   if stands == Planning || stands == Retro then
@@ -183,7 +183,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
         reason := r.reason } }).2
   if deferred then
     st := (emit st { (default : Effect) with kind := EffectReadMergeState, read := { repo := pr.repo, number := pr.number } }).2
-  return Workflow.report.settleStep st
+  return (Workflow.reportOn.settleStep st).out
 
 /-- The copy's `step` over the faulted `report`. -/
 def step (s : State) (e : Event) : State × List Effect :=
@@ -203,7 +203,7 @@ theorem refutes : ¬ ValidReportAdvances step := by
         true ∧
       owes reentered.owed lateTester.claim (Case.entry reentered lateTester) = false := by
     decide
-  have h5 := ((h.at reentered 200 lateTester).2.2.2.2.2.2.2.2.1 hcase.1).2.1 hcase.2.1 hcase.2.2
+  have h5 := ((h.at reentered 200 lateTester (by decide +kernel)).2.2.2.2.2.2.2.2.1 hcase.1).2.1 hcase.2.1 hcase.2.2
   have howed := congrArg State.owed h5.1
   exact absurd howed (by decide +kernel)
 

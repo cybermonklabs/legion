@@ -18,8 +18,8 @@ so CHECK restated three of them for groups (2026-12-21 02:54Z):
   the rule names (the guard refuses it, a valid wait of it stands, or the core owes it already). The group's companion
   (b'), and the lemma that the pair covers every hand-off, are `StartMemberNotLost.lean`'s.
 - `OwedStartNotCheckedAgain` (d): at a task in no group, a hand-off of a start the core already owes, on that claim,
-  changes nothing. `OwedGroupNotCheckedAgain` (d'): a hand-off at a group whose every member the group has started
-  changes nothing. `owed_start_covers`: the pair covers every hand-off.
+  changes nothing. In a group, a valid owned waiter still makes the hand-off quiet; otherwise (d') identifies the
+  result after retirement when every member is still started. `owed_start_covers` gives the two cases.
 
 Each restatement has its counterexample to the statement before groups, kernel-checked, beside its control at a task in
 no group (`S2Witness`, `old_no_double_start_refuted`, `old_no_lost_start_refuted`,
@@ -79,14 +79,18 @@ def OwedStartNotCheckedAgain (stepFn : State → Event → State × List Effect)
         w.place = e.agentStart.place → w.episode ≠ 0 → invalidAgentWait s w ≠ "") →
       stepFn s e = (s, [])
 
-/-- (d') A group's hand-off is not checked again: where the guard passes at a task in a group of joined steps whose
-every member the group has started this round (`memberStarted`), the hand-off changes nothing. -/
+/-- A valid wait takes precedence over grouped retirement. Otherwise, once preparation leaves every member
+started, the hand-off returns that prepared state and its effects without entering another member. -/
 def OwedGroupNotCheckedAgain (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventAwaitAgent →
     ∀ (ti : Nat) (step : LineStep), AwaitAgentRepeat.Takes s e.agentStart ti step →
       grouped (s.tasks.getD ti default) = true →
-      (∀ p ∈ groupOf (s.tasks.getD ti default), memberStarted s (s.tasks.getD ti default) p = true) →
-      stepFn s e = (s, [])
+      let t := s.tasks.getD ti default
+      let places := groupOf t
+      let pre := handGroupPreflight { s, effects := [], «at» := e.«at» } t places
+      (∀ p ∈ places, memberStarted pre.s t p = true) →
+      stepFn s e = if s.agentWaiters.any (fun w => w.generation == s.generation && w.task == t.id &&
+          w.place == t.«at» && w.episode != 0 && invalidAgentWait s w == "") then (s, []) else pre.out
 
 /-! ## An `AwaitAgent` makes no `await_children`
 
@@ -127,7 +131,7 @@ theorem count_ac_takeMerge (x : Stepping) (t : Task) (step : LineStep) (claim : 
     Rows.count awaitsChildren (takeMerge x t step claim ended) = Rows.count awaitsChildren x := by
   unfold takeMerge
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, Rows.count_ite, Rows.count_ite', Rows.count_emit,
-    Rows.count_mk, Rows.count_tellEnded]
+    Rows.count_forget, Rows.count_mk, Rows.count_tellEnded]
   simp (config := { decide := true }) only [awaitsChildren, EffectAwaitAgent, EffectOweTask, EffectNotice,
     EffectTakeMerge, EffectAwaitChildren, String.reduceBEq, Bool.false_or, Bool.or_false, Bool.false_and,
     Bool.false_eq_true, and_false, ↓reduceIte, Nat.add_zero, ite_self]
@@ -168,7 +172,8 @@ theorem count_ac_enterMember (st : Stepping) (t : Task) (p : Int64) (mb : Bool) 
   have hwm := fun x step start since => count_ac_waitMember x t p step start since
   unfold enterMember
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  simp only [Rows.count_ite, Rows.count_ite', Rows.count_emit, Rows.count_tellEnded, Rows.count_mk, hmo, hwm]
+  simp only [Rows.count_ite, Rows.count_ite', Rows.count_emit, Rows.count_tellEnded, Rows.count_mk, hmo, hwm,
+    Rows.count_mootAgentMember _ awaitsChildren_moot]
   simp (config := { decide := true }) only [awaitsChildren, EffectAwaitAgent, EffectOweTask, EffectNotice,
     EffectAwaitChildren, String.reduceBEq, Bool.false_or, Bool.or_false, Bool.false_and, Bool.false_eq_true,
     and_false, ↓reduceIte, Nat.add_zero]
@@ -188,11 +193,15 @@ theorem count_ac_handMembers (ti : Nat) (start : Owe) :
 
 theorem count_ac_handGroup (st : Stepping) (ti : Nat) (start : Owe) :
     Rows.count awaitsChildren (handGroup st ti start) ≤ Rows.count awaitsChildren st := by
+  let t := st.s.tasks.getD ti default
+  let pre := handGroupPreflight st t (groupOf t)
+  have hpre := (HandGroup.handGroupPreflight_retires st t (groupOf t)).count awaitsChildren awaitsChildren_moot
+    (fun f h => by simp [awaitsChildren, h, EffectEndStep, EffectAwaitChildren])
   have key : ∀ (start' : Owe) (cy : List GroupReport),
-      Rows.count awaitsChildren
-          (handMembers ti start' (groupOf (st.s.tasks.getD ti default)) { st with carry := cy }) ≤
-        Rows.count awaitsChildren st := fun _ _ => count_ac_handMembers ti _ _ _
-  simp only [handGroup, Rows.count_mk]
+      Rows.count awaitsChildren (handMembers ti start' (groupOf t) { pre with carry := cy }) ≤
+        Rows.count awaitsChildren st :=
+    fun _ _ => Nat.le_trans (count_ac_handMembers ti _ _ _) hpre.le
+  simp only [handGroup, Rows.count, HandGroup.clearOwedHandOffWait_effects]
   exact key _ _
 
 theorem awaitAgent_main_ac (s : State) (at_ : Core.Time) (t : Task) (step : LineStep) (start : Owe)
@@ -212,7 +221,7 @@ theorem await_agent_no_children (s : State) (at_ : Core.Time) (start : Owe) :
       ⟨ti, step', since, -, -, -, h⟩ | ⟨ti, step', -, -, h⟩
   · simp [h]
   · rw [h]
-    unfold AwaitAgentRepeat.owes
+    simp only [AwaitAgentRepeat.owes, Stepping.out, HandGroup.clearOwedHandOffWait_effects]
     exact Nat.le_zero.mp (count_ac_enterReady { s, effects := [], «at» := at_, carry := start.groupReports }
       (s.tasks.getD ti default) step' start.claim start.movedBack start.report start.reason default true start.failed)
   · rw [h]
@@ -266,7 +275,8 @@ theorem no_double_start_alone : NoDoubleStartAlone step := by
   rcases AwaitAgentRepeat.awaitAgent_cases s e.«at» e.agentStart with h | ⟨ti', step', hT', -, hF', hO', h⟩ |
     ⟨ti', step', since, hT', -, hb', h⟩ | ⟨ti', step', hT', hg', h⟩ <;> rw [h]
   · simp [startsOf]
-  · refine Nat.le_trans (Rows.starts_enterReady_le _ _ _ _ _ _ _ _ _ _ _) ?_
+  · simp only [AwaitAgentRepeat.owes, Stepping.out, HandGroup.clearOwedHandOffWait_effects]
+    refine Nat.le_trans (Rows.starts_enterReady_le _ _ _ _ _ _ _ _ _ _ _) ?_
     simp only [Rows.starts, Rows.count, Rows.one]
     split <;> simp
   · exact held_starts_le _ s e.«at» e.agentStart ti' step' since
@@ -291,17 +301,21 @@ theorem no_lost_start : NoLostStart step := by
     exact ⟨g, hgm, Or.inr hgk⟩
 
 theorem owed_group_not_checked_again : OwedGroupNotCheckedAgain step := by
-  intro s e he ti step hT hg hall
+  intro s e he ti step hT hg t places pre hall
   rw [step_awaitAgent_eq he]
-  rcases AwaitAgentRepeat.awaitAgent_cases s e.«at» e.agentStart with h | ⟨ti', step', hT', hg', -, -, h⟩ |
-    ⟨ti', step', since, hT', hg', -, h⟩ | ⟨ti', step', hT', -, h⟩
-  · exact h
-  · rw [takes_index_eq hT hT', hg] at hg'
-    exact absurd hg' (by decide)
-  · rw [takes_index_eq hT hT', hg] at hg'
-    exact absurd hg' (by decide)
-  · rw [h, takes_index_eq hT hT']
-    exact HandGroup.handGroup_started_id { s, effects := [], «at» := e.«at» } ti e.agentStart hall
+  by_cases hv : (s.agentWaiters.any (fun w => w.generation == s.generation && w.task == t.id &&
+      w.place == t.«at» && w.episode != 0 && invalidAgentWait s w == "")) = true
+  · rw [if_pos hv]
+    obtain ⟨w, hw, hk⟩ := List.any_eq_true.1 hv
+    simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne, and_assoc] at hk
+    exact AwaitAgentRepeat.awaitAgent_held_valid s e.«at» e.agentStart ti step hT ⟨w, hw, hk⟩
+  · rw [if_neg hv]
+    have hn : ∀ w ∈ s.agentWaiters, w.generation = s.generation → w.task = t.id →
+        w.place = t.«at» → w.episode ≠ 0 → invalidAgentWait s w ≠ "" := by
+      intro w hw hGen hTask hPlace hEpisode hValid
+      exact hv (List.any_eq_true.2 ⟨w, hw, by simp [hGen, hTask, hPlace, hEpisode, hValid]⟩)
+    exact (AwaitAgentRepeat.awaitAgent_group s e.«at» e.agentStart ti step hT hg hn).trans
+      (HandGroup.handGroup_started_id { s, effects := [], «at» := e.«at» } ti e.agentStart hall)
 
 /-- (d) and (d') cover every hand-off whose guard passes: at a task in no group (d) holds as it was stated before
 groups, and at a task in a group (d') holds. -/
@@ -313,11 +327,15 @@ theorem owed_start_covers (s : State) (e : Event) (he : e.kind = EventAwaitAgent
           w.place = e.agentStart.place → w.episode ≠ 0 → invalidAgentWait s w ≠ "") →
         step s e = (s, []))) ∨
     (grouped (s.tasks.getD ti default) = true ∧
-      ((∀ p ∈ groupOf (s.tasks.getD ti default), memberStarted s (s.tasks.getD ti default) p = true) →
-        step s e = (s, []))) := by
+      (let t := s.tasks.getD ti default
+       let places := groupOf t
+       let pre := handGroupPreflight { s, effects := [], «at» := e.«at» } t places
+       (∀ p ∈ places, memberStarted pre.s t p = true) →
+       step s e = if s.agentWaiters.any (fun w => w.generation == s.generation && w.task == t.id &&
+           w.place == t.«at» && w.episode != 0 && invalidAgentWait s w == "") then (s, []) else pre.out)) := by
   cases hg : grouped (s.tasks.getD ti default)
   · exact Or.inl ⟨rfl, fun hF hO hn => owed_start_not_checked_again s e he ti stp hT hg hF hO hn⟩
-  · exact Or.inr ⟨rfl, fun hall => owed_group_not_checked_again s e he ti stp hT hg hall⟩
+  · exact Or.inr ⟨rfl, owed_group_not_checked_again s e he ti stp hT hg⟩
 
 /-! ## The statements before groups, refuted at a group, each beside its control at a task in no group -/
 
@@ -509,3 +527,100 @@ info: 'Workflow.old_owed_start_not_checked_again_refuted' depends on axioms: [pr
 #guard_msgs in #print axioms S2Witness.owed_start_control
 
 end Workflow
+
+namespace Workflow.HandGroupRetirementWitness
+
+private def front : LineStep :=
+  { (default : LineStep) with phase := Testing, role := Tester, claim := "t", agent := "tester" }
+
+private def tail : LineStep :=
+  { front with role := "checker", claim := "c", agent := "checker", together := true }
+
+private def task : Task :=
+  { (default : Task) with id := "a", line := [front, tail], «at» := 1, state := TaskRunning }
+
+private def start : Owe :=
+  { (default : Owe) with task := "a", place := 1, phase := Testing, role := Tester, claim := "t" }
+
+private def currentFront : OpenRun :=
+  { (default : OpenRun) with task := "a", place := 1, role := Tester, claim := "t", entry := 8, generation := 2 }
+
+private def currentTail : OpenRun :=
+  { currentFront with place := 2, role := "checker", claim := "c", entry := 9 }
+
+private def staleFront : OpenRun :=
+  { currentFront with entry := 7, generation := 1 }
+
+private def clean : State :=
+  { (default : State) with tasks := [task], openRuns := [currentFront, currentTail], generation := 2, lastEffect := 30 }
+
+private def staleBesideCurrent : State :=
+  { clean with openRuns := [staleFront, currentFront, currentTail] }
+
+private def startsOnlyByRetiredOwe : State :=
+  { clean with
+    openRuns := [staleFront, currentTail]
+    owed := [{ effect := 4, claim := "t", task := "a", place := 1, role := Tester, entry := 7 }] }
+
+private def liveOwe : State := { startsOnlyByRetiredOwe with openRuns := [currentTail] }
+
+private def heldOwe : State :=
+  { liveOwe with tasks := [{ task with wait := WaitAttestation, groupTaken := [2] }], openRuns := [] }
+
+private def heldOtherRoleOwe : State :=
+  { heldOwe with owed := [{ effect := 4, claim := "p", task := "a", place := 1, role := Planner, entry := 7 }] }
+
+private def otherTaskStale : State :=
+  { clean with openRuns := [{ staleFront with task := "b" }, currentFront, currentTail] }
+
+private def output (s : State) := step s (NewAwaitAgent 100 start)
+
+private def alreadyStarted (s : State) : Bool :=
+  let T := s.tasks.getD 0 default
+  decide (taskIndex s.tasks start.task = (0, true)) &&
+    decide (stepAt T start.place = (front, true)) &&
+    T.«at» == start.place && T.state == TaskRunning &&
+    front.role == start.role && front.phase == start.phase && claimOf s T start.place == start.claim &&
+    T.wait != WaitJoin && grouped T && (groupOf T).all (memberStarted s T)
+
+private def stoppedStaleFront (f : Effect) : Bool :=
+  f.kind == EffectEndStep && f.step.task == "a" && f.step.place == 1 && f.step.entry == 7 && f.step.generation == 1
+
+theorem started_group_can_retire : alreadyStarted staleBesideCurrent = true ∧
+    (output staleBesideCurrent).2.any stoppedStaleFront = true ∧
+    (output staleBesideCurrent).1.openRuns = [currentFront, currentTail] ∧
+    (output staleBesideCurrent).2.all (fun f => !(f.kind == EffectOweTask || f.kind == EffectAwaitAgent)) = true := by
+  decide +kernel
+
+theorem retiring_can_require_a_fresh_start : alreadyStarted startsOnlyByRetiredOwe = true ∧
+    (output startsOnlyByRetiredOwe).2.any stoppedStaleFront = true ∧
+    (output startsOnlyByRetiredOwe).2.any (fun f => f.kind == EffectMoot) = true ∧
+    (output startsOnlyByRetiredOwe).2.any (fun f => f.kind == EffectOweTask && f.owe.task == "a" && f.owe.place == 1) = true := by
+  decide +kernel
+
+theorem held_owe_can_require_a_fresh_start : alreadyStarted heldOwe = true ∧
+    (output heldOwe).2.all (fun f => f.kind != EffectEndStep) = true ∧
+    (output heldOwe).2.any (fun f => f.kind == EffectMoot) = true ∧
+    (output heldOwe).2.any (fun f => f.kind == EffectOweTask && f.owe.task == "a" && f.owe.place == 1) = true := by
+  decide +kernel
+
+theorem current_runs_and_foreign_stale_control : alreadyStarted clean = true ∧
+    output clean = (clean, []) ∧ output otherTaskStale = (otherTaskStale, []) := by
+  decide +kernel
+
+theorem unheld_and_other_role_owe_control : alreadyStarted liveOwe = true ∧ alreadyStarted heldOtherRoleOwe = true ∧
+    output liveOwe = (liveOwe, []) ∧ output heldOtherRoleOwe = (heldOtherRoleOwe, []) := by
+  decide +kernel
+
+/-- info: 'Workflow.HandGroupRetirementWitness.started_group_can_retire' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms started_group_can_retire
+/-- info: 'Workflow.HandGroupRetirementWitness.retiring_can_require_a_fresh_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms retiring_can_require_a_fresh_start
+/-- info: 'Workflow.HandGroupRetirementWitness.current_runs_and_foreign_stale_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms current_runs_and_foreign_stale_control
+/-- info: 'Workflow.HandGroupRetirementWitness.held_owe_can_require_a_fresh_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms held_owe_can_require_a_fresh_start
+/-- info: 'Workflow.HandGroupRetirementWitness.unheld_and_other_role_owe_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs (whitespace := lax) in #print axioms unheld_and_other_role_owe_control
+
+end Workflow.HandGroupRetirementWitness

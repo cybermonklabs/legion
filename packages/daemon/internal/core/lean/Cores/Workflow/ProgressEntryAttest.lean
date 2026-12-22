@@ -93,9 +93,7 @@ theorem doneTask_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P
     obtain ⟨t, htm, htid, hti⟩ := hc.occupants.2 o ho
     have he : t = st.s.tasks.getD i default := C5Frames.eq_of_ids_nodup hc.contract.nodup htm hTm (htid.trans hid)
     rw [he] at hti
-    rcases hti with hti | hti
-    · exact absurd (hp.symm.trans hti.1.1) (by decide)
-    · exact absurd (hp.symm.trans hti.1) (by decide)
+    exact absurd (hp.symm.trans hti.1.1) (by decide)
 
 theorem attestKR_doneTask (st : Stepping) {i : Nat} (hi : i < st.s.tasks.length)
     (hp : (st.s.tasks.getD i default).state = TaskPassed) :
@@ -255,10 +253,6 @@ theorem waitAttestation_keeps {P : List (String × Int64)} {st : Stepping} (h : 
     have hk : (mootOwed st (fun o => o.task == T.id && o.place == T.«at» &&
         o.role == (stepAt T T.«at»).1.role) Core.EntrySuperseded).s.runningAgentsKnown = true := by
       rw [mootOwed_eq]; exact hc.contract.parts.2.1
-    have hps : (mootOwed st (fun o => o.task == T.id && o.place == T.«at» &&
-        o.role == (stepAt T T.«at»).1.role) Core.EntrySuperseded).s.runningAgents.Pairwise
-        (fun a b => a.task < b.task) := by
-      rw [mootOwed_eq]; exact hc.occupants.1
     refine putTask_keeps h2 (by rw [hmt]; exact hi) _ (by rw [hmt, hT]) (by rw [hmt, hT]) (by rw [hmt, hT]) ?_ ?_ ?_
       ?_ ?_
     · intro _
@@ -268,7 +262,7 @@ theorem waitAttestation_keeps {P : List (String × Int64)} {st : Stepping} (h : 
       rw [hrun] at hs
       exact absurd hs (by decide)
     · intro _ o ho hid
-      exact absurd hid (forgetRunningAgent_gone _ T.id hk hps o ho)
+      exact absurd hid (forgetRunningAgent_gone _ T.id hk o ho)
     · intro x hx hne
       rcases List.mem_cons.mp hx with rfl | hx
       · exact absurd rfl hne
@@ -401,7 +395,7 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
           exact absurd hs (by decide)
         · intro _ _ _ _
           have hs : (stepAt t t.«at»).2 = true := by rw [Rows.stepAt_congr hline, hat]; exact hrun.2
-          exact Or.inl ⟨⟨by dsimp only; rw [hst]; exact hrun.1, rfl⟩, hs⟩
+          exact ⟨⟨by dsimp only; rw [hst]; exact hrun.1, rfl⟩, hs⟩
         · refine ⟨show (t.id, t.«at») ∈ _ by rw [hid, hat]; exact List.mem_cons_self, by dsimp only; decide⟩
       · exact ⟨hKM _ hQ, fun hb => Bool.noConfusion hb⟩
   · split
@@ -423,7 +417,7 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
           exact hT.2
       · intro hI o ho hoid
         by_cases hr : T.state = TaskRunning
-        · refine Or.inl ⟨⟨by dsimp only; rw [hst]; exact hr, rfl⟩, ?_⟩
+        · refine ⟨⟨by dsimp only; rw [hst]; exact hr, rfl⟩, ?_⟩
           rcases hT with hT | hT
           · have hs : (stepAt t t.«at»).2 = true := by rw [Rows.stepAt_congr hline, hat]; exact hT.2
             exact hs
@@ -433,9 +427,7 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
           obtain ⟨u, hum, huid, hui⟩ := hc.occupants.2 o ho
           have he : u = T := C5Frames.eq_of_ids_nodup hc.contract.nodup hum hTm (huid.trans (hoid.trans hid))
           rw [he] at hui
-          rcases hui with hui | hui
-          · exact hr hui.1.1
-          · exact hr hui.1
+          exact hr hui.1.1
       · refine ⟨show (t.id, t.«at») ∈ _ by rw [hid, hat]; exact List.mem_cons_self, by dsimp only; decide⟩
     · exact ⟨hQ, fun hb => Bool.noConfusion hb⟩
 

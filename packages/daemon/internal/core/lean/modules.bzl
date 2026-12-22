@@ -684,6 +684,7 @@ MODULES = {
         "Cores.Workflow.C5Frames",
         "Cores.Workflow.C5Reach",
         "Cores.Workflow.EntryZeroRuns",
+        "Cores.Workflow.HandGroupFacts",
         "Cores.Workflow.PullRequestMergeWitness",
         "Cores.Workflow.Rows.InputsOf",
         "Cores.Workflow.SettleWaits",
@@ -749,6 +750,7 @@ MODULES = {
         "Cores.Workflow.CaseRules",
     ],
     "Cores.Workflow.Fact": [
+        "Cores.Workflow.C5Queue",
         "Cores.Workflow.ReviewHandler",
         "Cores.Workflow.Step",
     ],
@@ -759,8 +761,7 @@ MODULES = {
         "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.Faults.AttestWaitKeepsOwed": [
-        "Cores.Workflow.StartAgentRelease",
-        "Cores.Workflow.StartAgentReport",
+        "Cores.Workflow.StartAgentGroup",
         "Cores.Workflow.Witnesses.Restated",
     ],
     "Cores.Workflow.Faults.AttestationReleasable": [
@@ -1029,9 +1030,9 @@ MODULES = {
         "Cores.Workflow.PullRequestRules",
     ],
     "Cores.Workflow.Faults.PullRequestOwnRow": [
-        "Cores.Workflow.HeldCompletion",
-        "Cores.Workflow.ProgressEvents",
+        "Cores.Workflow.C5Frames",
         "Cores.Workflow.ProgressStalls",
+        "Cores.Workflow.ProofsBase",
         "Cores.Workflow.PullRequestRules",
     ],
     "Cores.Workflow.Faults.QueueReversed": [
@@ -1198,6 +1199,7 @@ MODULES = {
     ],
     "Cores.Workflow.HeldRelease": [
         "Cores.Workflow.LegacyWaits",
+        "Cores.Workflow.MemberClausesKeep",
         "Cores.Workflow.StartAgentRelease",
     ],
     "Cores.Workflow.JoinRules": [
@@ -1233,6 +1235,13 @@ MODULES = {
         "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.UnreadRules",
     ],
+    "Cores.Workflow.MemberClausesKeep": [
+        "Cores.Workflow.AgentWaitRules",
+        "Cores.Workflow.HandGroupFacts",
+        "Cores.Workflow.SettleRules",
+        "Cores.Workflow.StartAgentExclusive",
+        "Cores.Workflow.StartAgentReport",
+    ],
     "Cores.Workflow.MergeDoneStep": [
         "Cores.Workflow.DoneKeptStep",
         "Cores.Workflow.MergeDoneWalk",
@@ -1261,10 +1270,12 @@ MODULES = {
         "Cores.Workflow.MergedNeverBackWalk",
     ],
     "Cores.Workflow.MergedNeverBackStep": [
+        "Cores.Workflow.AwaitAgentRepeat",
         "Cores.Workflow.MergedNeverBackReport",
     ],
     "Cores.Workflow.MergedNeverBackWalk": [
         "Cores.Workflow.C5",
+        "Cores.Workflow.DoneOnlyStep",
         "Cores.Workflow.GateRules",
         "Cores.Workflow.ProofsAttest",
         "Cores.Workflow.Rows.Inputs",
@@ -1289,6 +1300,7 @@ MODULES = {
         "Cores.Workflow.Rows.Inputs",
     ],
     "Cores.Workflow.ProgressAttestPass": [
+        "Cores.Workflow.DoneOnlyWalk",
         "Cores.Workflow.ProgressEntryAttest",
         "Cores.Workflow.ProgressEntryMoves",
         "Cores.Workflow.ProofsSettle",
@@ -1388,11 +1400,13 @@ MODULES = {
         "Cores.Workflow.ProgressStated",
     ],
     "Cores.Workflow.ProgressEventsWhole": [
+        "Cores.Workflow.DoneKept",
         "Cores.Workflow.ProgressAttestPass",
         "Cores.Workflow.ProgressAvailable",
         "Cores.Workflow.ProgressEntryMoves",
     ],
     "Cores.Workflow.ProgressFact": [
+        "Cores.Workflow.MemberClausesKeep",
         "Cores.Workflow.ProgressCloseWhole",
         "Cores.Workflow.ProgressStated",
         "Cores.Workflow.ProgressWhole",
@@ -1404,7 +1418,8 @@ MODULES = {
         "Cores.Workflow.ProgressReport",
     ],
     "Cores.Workflow.ProgressHeldBlocked": [
-        "Cores.Workflow.ProgressRelease2",
+        "Cores.Workflow.HeldRelease",
+        "Cores.Workflow.ProgressCloseAvail",
     ],
     "Cores.Workflow.ProgressHeldBridge": [
         "Cores.Workflow.HeldRelease",
@@ -1443,6 +1458,7 @@ MODULES = {
     ],
     "Cores.Workflow.ProgressReport": [
         "Cores.Workflow.C5",
+        "Cores.Workflow.DoneOnlyStep",
         "Cores.Workflow.ProgressAttestPass",
         "Cores.Workflow.ProgressReportFrame",
         "Cores.Workflow.ProgressReportRound",
@@ -1504,6 +1520,7 @@ MODULES = {
         "Cores.Workflow.ReportTaken",
         "Cores.Workflow.RoundRules",
         "Cores.Workflow.Rows.EnterExact",
+        "Cores.Workflow.Rows.Return",
     ],
     "Cores.Workflow.ProofsAttest": [
         "Cores.Workflow.ProofsBase",
@@ -1653,13 +1670,20 @@ MODULES = {
         "Cores.Workflow.Rows.EnterFields",
     ],
     "Cores.Workflow.StartAgentExclusive": [
+        "Cores.Workflow.AgentWaitRules",
         "Cores.Workflow.C5Queue",
         "Cores.Workflow.Fact",
         "Cores.Workflow.HandGroupFacts",
         "Cores.Workflow.StartOneDecider",
     ],
+    "Cores.Workflow.StartAgentGroup": [
+        "Cores.Workflow.JoinRules",
+        "Cores.Workflow.RevokeRules",
+        "Cores.Workflow.StartAgentRelease",
+        "Cores.Workflow.StartAgentReport",
+    ],
     "Cores.Workflow.StartAgentMove": [
-        "Cores.Workflow.ProgressEntryMoves",
+        "Cores.Workflow.ProgressReportRound",
         "Cores.Workflow.StartAgentStep",
     ],
     "Cores.Workflow.StartAgentRelease": [
@@ -1667,18 +1691,23 @@ MODULES = {
     ],
     "Cores.Workflow.StartAgentReport": [
         "Cores.Workflow.StartAgentMove",
+        "Cores.Workflow.StartAgentRelease",
         "Cores.Workflow.StartAgentSettle",
     ],
     "Cores.Workflow.StartAgentSettle": [
+        "Cores.Workflow.SettleRules",
         "Cores.Workflow.StartAgentMove",
     ],
     "Cores.Workflow.StartAgentStep": [
         "Cores.Workflow.Fact",
         "Cores.Workflow.StartAgentExclusive",
+        "Cores.Workflow.StartRunFrame",
     ],
     "Cores.Workflow.StartAgentWhole": [
-        "Cores.Workflow.StartAgentRelease",
-        "Cores.Workflow.StartAgentReport",
+        "Cores.Workflow.C5Starts",
+        "Cores.Workflow.DoneKept",
+        "Cores.Workflow.StartAgentGroup",
+        "Cores.Workflow.StartRunFrame",
     ],
     "Cores.Workflow.StartHandedOff": [
         "Cores.Workflow.AwaitAgentRepeat",
@@ -1768,8 +1797,9 @@ MODULES = {
         "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Witnesses.MergedGateUnloaded": [
-        "Cores.Workflow.MergedGate",
+        "Cores.Workflow.MergedGateCore",
         "Cores.Workflow.Witnesses.MergedGate",
+        "Cores.Workflow.Witnesses.MergedGateEvents",
     ],
     "Cores.Workflow.Witnesses.NoFailedInputs": [
         "Cores.Workflow.Witnesses.DoneInputs",
@@ -1801,6 +1831,9 @@ MODULES = {
     ],
     "Cores.Workflow.Witnesses.SettleKept": [
         "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.Witnesses.StartWithdrawalCauses": [
+        "Cores.Workflow.C5",
     ],
     "Cores.Workflow.Witnesses.StationaryMove": [
         "Cores.Workflow.SettlePasses",
@@ -1970,8 +2003,11 @@ ENTRIES = {
             "Cores.Workflow.HandGroupFacts",
             "Cores.Workflow.HeldRelease",
             "Cores.Workflow.JoinRules",
+            "Cores.Workflow.MemberClausesKeep",
             "Cores.Workflow.MergeDoneStep",
+            "Cores.Workflow.MergedGateCore",
             "Cores.Workflow.MergedNeverBackStep",
+            "Cores.Workflow.MergedNeverBackWalk",
             "Cores.Workflow.Progress",
             "Cores.Workflow.ProgressAttestPass",
             "Cores.Workflow.ProgressAvailable",
@@ -2019,6 +2055,7 @@ ENTRIES = {
             "Cores.Workflow.ReportTaken",
             "Cores.Workflow.SettleRerun",
             "Cores.Workflow.StartAgentExclusive",
+            "Cores.Workflow.StartAgentGroup",
             "Cores.Workflow.StartAgentMove",
             "Cores.Workflow.StartAgentRelease",
             "Cores.Workflow.StartAgentReport",
@@ -2038,6 +2075,7 @@ ENTRIES = {
             "Cores.Workflow.Witnesses.ReachFinishedOnMain",
             "Cores.Workflow.Witnesses.ReachMergeMissing",
             "Cores.Workflow.Witnesses.SettleKept",
+            "Cores.Workflow.Witnesses.StartWithdrawalCauses",
             "Cores.Workflow.Witnesses.WorkStandsGap",
         ],
     },

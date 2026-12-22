@@ -38,7 +38,8 @@ theorem spend_only_rejected_c5 : ¬ Transport.AllC5 spendOnly := by
   have hone := (h.2.2.2.2.2.2.2.2.2.2.2.2.1 C5Witness.busyAt2 (NewAwaitAgent 300 C5Witness.implStart) rfl
     (by unfold C5Frames.DistinctTasks; decide +kernel)
     (C5Witness.busyAt2.tasks.getD 0 default) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel : (C5Witness.busyAt2.tasks.getD 0 default).wait ≠ WaitJoin)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel)
     (by show ∀ w ∈ C5Witness.busyAt2.agentWaiters, _; decide +kernel) (by decide +kernel)).1
   have hnil : (spendOnly C5Witness.busyAt2 (NewAwaitAgent 300 C5Witness.implStart)).2 = [] := by
@@ -48,7 +49,7 @@ theorem spend_only_rejected_c5 : ¬ Transport.AllC5 spendOnly := by
 
 theorem spend_only_rejected : ¬ ValidReportAdvances spendOnly := by
   intro h
-  have hc := (h.at (at_ 1) 200 { planner with returnTo := -1 }).1 (by decide)
+  have hc := (h.at (at_ 1) 200 { planner with returnTo := -1 } (by decide +kernel)).1 (by decide)
   obtain ⟨_, f, hf, _⟩ := hc
   have hn : (spendOnly (at_ 1) (NewReport 200 { planner with returnTo := -1 })).2 = [] := by
     unfold spendOnly; split <;> rfl

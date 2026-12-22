@@ -30,7 +30,7 @@ theorem case_facts :
 
 theorem closed : ¬ ValidReportAdvances broken := by
   intro h
-  have h22 := (h.at gated 200 (tester VerdictPass)).2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
+  have h22 := (h.at gated 200 (tester VerdictPass) (by decide +kernel)).2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
   obtain ⟨hv, ha, hnl, hT, hp, hg, he, hk⟩ := case_facts
   obtain ⟨st, -, -, -, -, -, -, -, m, hm, hK⟩ := h22 hv ha hnl hT hp hg
   rw [he] at hm

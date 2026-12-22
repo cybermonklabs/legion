@@ -6,8 +6,8 @@ import Cores.Workflow.C5Settle
 # The workflow core opens no run: at most one open run per task, place and role over every step
 
 The core's state holds the issue's open runs (`State.openRuns`, which the loader reads from `record.Store.OpenRuns`,
-`corerun/workflowcore/settle_inputs.go:29-47`). The run-end pass (`endOverRuns`) and a group's rerun (`endRerunRuns`)
-can remove open runs; no rule of the step adds one. A run is opened only by the carrier of an effect the step emits: an
+`corerun/workflowcore/settle_inputs.go:29-47`). The run-end pass, a group rerun, and group entry can remove open runs;
+no rule of the step adds one. A run is opened only by the carrier of an effect the step emits: an
 `owe_task`'s carrier (`StartHandedStep`, `StartWaitedStep`, `StartStep`, `EnterStep`) goes through Go's `enter`, whose
 `startStep` first settles the place (`SettleStart`) and then inserts the run (`record.Store.StartRun`).
 
@@ -494,8 +494,10 @@ theorem Rf.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step :
   rw [hr]; exact h
 
 theorem Rf.waitVerifying {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (waitVerifying st ti) := by
-  ok_unfold [Workflow.waitVerifying]
-  repeat' rf_step
+  unfold Workflow.waitVerifying
+  split
+  · exact h
+  · exact rf_update (Rf.forgetRunningAgent h)
 
 theorem Rf.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Rf X G st) : Rf X G (rejoinAttester st ti c) := by
   ok_unfold [Workflow.rejoinAttester]
@@ -525,10 +527,23 @@ theorem Rf.enterMembers {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
     simp only [Workflow.enterMembers]
     exact Rf.enterMembers (Rf.enterMember h)
 
+private theorem Rf.endGroupEntryRuns {st : Stepping} {t : Task} {last : Int64} (h : Rf X G st) :
+    Rf X G (endGroupEntryRuns st t last) := by
+  refine ⟨?_, ?_⟩
+  · unfold Workflow.endGroupEntryRuns
+    exact List.filter_sublist.trans h.1
+  · exact (congrArg (fun x : Stepping => x.s.generation) (Rows.endGroupEntryRuns_frame st t last).stepping).trans h.2
+
 theorem Rf.enterGroup {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Rf X G st) : Rf X G (enterGroup st t mb c reason n) := by
   unfold Workflow.enterGroup
-  exact Rf.enterMembers (Rf.mootAgentTask (rf_update h))
+  exact Rf.enterMembers (Rf.mootAgentTask (rf_update (Rf.endGroupEntryRuns h)))
+
+theorem Rf.clearOwedHandOffWait {st : Stepping} {ti from_ : Nat} (h : Rf X G st) :
+    Rf X G (clearOwedHandOffWait st ti from_) := by
+  unfold Workflow.clearOwedHandOffWait
+  dsimp only
+  split <;> exact h
 
 /-- A group's hand-off to its members (`handMembers`): each member's entry (`Rf.enterMember`). -/
 theorem Rf.handMembers {ti : Nat} {start : Owe} :
@@ -540,15 +555,19 @@ theorem Rf.handMembers {ti : Nat} {start : Owe} :
     · exact Rf.handMembers ps st h
     · exact Rf.handMembers ps _ (Rf.enterMember h)
 
-/-- A group's hand-off (`handGroup`): its members' entries, with the group's reports carried, which `Rf` does not
-read. -/
+/-- A group's hand-off keeps only runs that survive the preflight and keeps the issue's generation. -/
 theorem Rf.handGroup {st : Stepping} {ti : Nat} {start : Owe} (h : Rf X G st) : Rf X G (handGroup st ti start) := by
+  let t := st.s.tasks.getD ti default
+  let pre := handGroupPreflight st t (groupOf t)
+  have hp := HandGroup.handGroupPreflight_retires st t (groupOf t)
+  have hg : pre.s.generation = st.s.generation := by simpa only using congrArg State.generation hp.state
+  have hpre : Rf X G pre := ⟨hp.runs.trans h.1, hg.trans h.2⟩
   have key : ∀ (start' : Owe) (cy : List GroupReport),
-      Rf X G (Workflow.handMembers ti start' (groupOf (st.s.tasks.getD ti default)) { st with carry := cy }) :=
-    fun _ _ => Rf.handMembers _ _ h
+      Rf X G (handMembers ti start' (groupOf t) { pre with carry := cy }) :=
+    fun _ _ => Rf.handMembers _ _ hpre
   unfold Workflow.handGroup
   dsimp only
-  exact key _ _
+  exact Rf.clearOwedHandOffWait (rf_update (key _ _))
 
 theorem Rf.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Rf X G st) : Rf X G (enter st t mb c reason n) := by
@@ -713,7 +732,7 @@ theorem Rf.returnFailedInput {st : Stepping} {task : String} {f : GroupFailure} 
   dsimp only
   split
   · exact h
-  · exact Rf.returnInput h
+  · exact rf_ite (Rf.waitVerifying h) (Rf.returnInput h)
 
 theorem Rf.foldReturnFailedInput {task : String} {c : Handoff} :
     ∀ (fs : List GroupFailure) (st : Stepping), Rf X G st →
@@ -1005,7 +1024,8 @@ theorem awaitAgent_runsKept (s : State) (t : Core.Time) (start : Owe) : RunsKept
   rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, stp, -, -, -, -, h⟩ |
       ⟨ti, stp, since, -, -, -, h⟩ | ⟨ti, stp, -, -, h⟩ <;> rw [h]
   · exact runsKept_same s
-  · exact runsKept_of (Rf.enterReady (st := { s, effects := [], «at» := t, carry := start.groupReports }) h0)
+  · exact runsKept_of (Rf.clearOwedHandOffWait
+      (rf_update (Rf.enterReady (st := { s, effects := [], «at» := t, carry := start.groupReports }) h0)))
   · exact runsKept_of (Rf.waitAgent (Rf.forgetRunningAgent (Rf.mootOwed h0)))
   · exact runsKept_of (Rf.handGroup h0)
 
@@ -1017,7 +1037,7 @@ theorem settleStart_runsKept (s : State) (t : Core.Time) (p : StartPlace) : Runs
   runsKept_of (Rf.endOverRuns (rf_init s t))
 
 /-- The core's step opens no run: every event leaves a sublist of the input's open runs, at the input's generation.
-The run-end pass and a group's rerun can only remove open runs. -/
+The run-end pass, group rerun, and group entry can only remove open runs. -/
 theorem step_runs_sublist (s : State) (e : Event) :
     (step s e).1.openRuns.Sublist s.openRuns ∧ (step s e).1.generation = s.generation := by
   unfold step

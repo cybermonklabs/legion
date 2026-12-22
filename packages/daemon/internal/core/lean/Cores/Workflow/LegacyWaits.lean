@@ -123,11 +123,12 @@ theorem backed_iff (s : State) :
     Backed s ↔ ∀ t ∈ s.tasks, AgentWaiting t → ∃ w ∈ s.agentWaiters, HeldBy s t w :=
   ⟨fun h t ht hw => (held_iff s t).1 (h t ht hw.1 hw.2), fun h t ht h1 h2 => (held_iff s t).2 (h t ht ⟨h1, h2⟩)⟩
 
-/-- A held start is not stale exactly where its generation matches, its task waits at the place or stands at
-that member, and the step still wants the start. -/
+/-- A held start is not stale when its generation matches, its task has not taken the member's report,
+its task waits at the place or stands at the member, and the step still wants the start. -/
 theorem stale_empty_iff (s : State) (w : AgentWaiter) :
     staleWait s w = "" ↔ w.generation = s.generation ∧
       ∃ t, taskWithId s w.task = some t ∧
+        tookReport t w.place = false ∧
         (KeepsWaitAt t w.place ∨ memberStanding t w.place = true) ∧ WantsWait s t w := by
   unfold staleWait
   by_cases hg : w.generation = s.generation
@@ -136,11 +137,14 @@ theorem stale_empty_iff (s : State) (w : AgentWaiter) :
     | none => simp [Core.TaskWithdrawn]
     | some t =>
       simp only [Option.some.injEq, exists_eq_left']
+      by_cases ht : tookReport t w.place = true
+      · simp [ht, Core.EntrySuperseded]
+      have hTaken := Bool.eq_false_iff.mpr ht
       by_cases hk : KeepsWaitAt t w.place ∨ memberStanding t w.place = true
       · by_cases hw : WantsWait s t w
-        · simp [hk, hw]
-        · simp [hk, hw, Core.NoLongerWanted]
-      · simp [hk, Core.EntrySuperseded]
+        · simp [hTaken, hk, hw]
+        · simp [hTaken, hk, hw, Core.NoLongerWanted]
+      · simp [hTaken, hk, Core.EntrySuperseded]
   · simp [hg, Core.RunEnd]
 
 /-! ## The contract on migrated rows -/
@@ -170,12 +174,13 @@ instance (s : State) (t : Task) (w : AgentWaiter) : Decidable (MigratedHold s t 
   unfold MigratedHold; infer_instance
 
 /-- The loader contract after the migration: each running task that waits for its agent stands at a place its line
-holds (a step, or its retro at `after(Retro)`) and holds a start of the migrated shape. Its step clause is the
-migration's: a retro wait at no place its line holds stops the deploy (`up.sql:156-162`), and any other wait at no
-place is cleared (`:166-171`), so the loader gives none (`WaitOffLine`). -/
+holds (a step, or its retro at `after(Retro)`), has taken no member report, and holds a start of the migrated shape.
+The migration refuses an off-line retro wait (`up.sql:156–162`) and clears other off-line waits (`:166–171`).
+Releases `legion-v29.0.0` through `legion-v30.43.0` reject joined plans in `plan/validate_steps.go:138–149`
+(`joinOff`), called by plan registration and settings validation. Earlier releases did not store joined steps. -/
 def Migrated (s : State) : Prop :=
   ∀ t ∈ s.tasks, t.state = TaskRunning → t.wait = WaitAgent →
-    (stepAt t t.«at»).2 = true ∧ ∃ w ∈ s.agentWaiters, MigratedHold s t w
+    (stepAt t t.«at»).2 = true ∧ t.groupTaken = [] ∧ ∃ w ∈ s.agentWaiters, MigratedHold s t w
 
 instance (s : State) : Decidable (Migrated s) := by unfold Migrated; infer_instance
 
@@ -214,10 +219,13 @@ theorem getD_taskIndex_self {l : List Task} {t : Task} (hN : (l.map (·.id)).Nod
 /-- A migrated hold of a running task that waits for its agent at a step of its line is a held start of it: of the
 state's generation, at its place, of an episode above 0, and not stale. -/
 theorem migrated_heldBy {s : State} (hN : (s.tasks.map (·.id)).Nodup) {t : Task} (ht : t ∈ s.tasks)
-    (hw : AgentWaiting t) (hst : (stepAt t t.«at»).2 = true) {w : AgentWaiter} (hm : MigratedHold s t w) :
+    (hw : AgentWaiting t) (hst : (stepAt t t.«at»).2 = true) (htaken : t.groupTaken = [])
+    {w : AgentWaiter} (hm : MigratedHold s t w) :
     HeldBy s t w := by
   obtain ⟨hg, htk, hpl, hrole, hcl, hag, hca, h0, -, hsk, hsp, hsr, hsc, hsph⟩ := hm
-  refine ⟨htk, hpl, h0, hg, (stale_empty_iff s w).2 ⟨hg, t, ?_, Or.inl ⟨hw.2, hpl.symm, Or.inl hw.1⟩, ?_⟩⟩
+  have hTaken : tookReport t w.place = false := by simp [tookReport, htaken]
+  refine ⟨htk, hpl, h0, hg, (stale_empty_iff s w).2
+    ⟨hg, t, ?_, hTaken, Or.inl ⟨hw.2, hpl.symm, Or.inl hw.1⟩, ?_⟩⟩
   · rw [taskWithId_eq, htk]
     simp only [taskIndex_mem_found ht, getD_taskIndex_self hN ht, ↓reduceIte]
   · unfold WantsWait
@@ -233,8 +241,8 @@ theorem migrated_backed : ContractBacks := by
   intro s hN hM
   rw [backed_iff]
   intro t ht hw
-  obtain ⟨hst, w, hw', hm⟩ := hM t ht hw.1 hw.2
-  exact ⟨w, hw', migrated_heldBy hN ht hw hst hm⟩
+  obtain ⟨hst, htaken, w, hw', hm⟩ := hM t ht hw.1 hw.2
+  exact ⟨w, hw', migrated_heldBy hN ht hw hst htaken hm⟩
 
 /-! ## No loop: the reconciling pass keeps every migrated held start -/
 
@@ -271,8 +279,8 @@ theorem migrated_no_loop (s : State) (at' : Core.Time) (hN : (s.tasks.map (·.id
     ∀ t ∈ s.tasks, AgentWaiting t → ∃ j < (reconciled s at').s.agentWaiters.length,
       HeldStartOf (reconciled s at').s t j ∧ MigratedHold s t ((reconciled s at').s.agentWaiters.getD j default) := by
   intro t ht hw
-  obtain ⟨hst, w, hwm, hm⟩ := hM t ht hw.1 hw.2
-  obtain ⟨j, hj, hheld, hget⟩ := reconciled_keeps hwm (migrated_heldBy hN ht hw hst hm) at'
+  obtain ⟨hst, htaken, w, hwm, hm⟩ := hM t ht hw.1 hw.2
+  obtain ⟨j, hj, hheld, hget⟩ := reconciled_keeps hwm (migrated_heldBy hN ht hw hst htaken hm) at'
   exact ⟨j, hj, hheld, by rw [hget]; exact hm⟩
 
 /-! ## The migration, as the copy reads it -/
@@ -318,7 +326,8 @@ def migrateRows (retroAt : Task → Bool) (s : State) : Option State :=
 it leaves no wait at no place its line holds, and keeps every running task that waits for its agent at a place its
 line holds as it stood, with its held start. -/
 def MigrationKeeps (mig : State → Option State) : Prop :=
-  ∀ s s' : State, (s.tasks.map (·.id)).Nodup → s.lastEffect + 1 ≠ 0 → mig s = some s' →
+  ∀ s s' : State, (s.tasks.map (·.id)).Nodup → (∀ t ∈ s.tasks, AgentWaiting t → t.groupTaken = []) →
+    s.lastEffect + 1 ≠ 0 → mig s = some s' →
     ¬ WaitOffLine s' ∧ ∀ t ∈ s.tasks, AgentWaiting t → (stepAt t t.«at»).2 = true →
       t ∈ s'.tasks ∧ ∃ j < s'.agentWaiters.length, HeldStartOf s' t j
 
@@ -330,7 +339,7 @@ def MigrationRefuses (retroAt : Task → Bool) (mig : State → Option State) : 
 /-- The write of the held starts keeps every wait of a state with none at no place its line holds: a task already held
 keeps its held start, and each converted row gets the migrated one, a held start of it (`migrated_heldBy`). -/
 theorem migrateWaits_keeps (s : State) (hN : (s.tasks.map (·.id)).Nodup) (h0 : s.lastEffect + 1 ≠ 0)
-    (hoff : ¬ WaitOffLine s) (t : Task) (ht : t ∈ s.tasks) (hw : AgentWaiting t) :
+    (hoff : ¬ WaitOffLine s) (t : Task) (ht : t ∈ s.tasks) (hw : AgentWaiting t) (htaken : t.groupTaken = []) :
     t ∈ (migrateWaits s).tasks ∧ ∃ j < (migrateWaits s).agentWaiters.length, HeldStartOf (migrateWaits s) t j := by
   have hst : (stepAt t t.«at»).2 = true := by
     cases h : (stepAt t t.«at»).2
@@ -349,7 +358,7 @@ theorem migrateWaits_keeps (s : State) (hN : (s.tasks.map (·.id)).Nodup) (h0 : 
       List.mem_append_right _ (List.mem_map.2 ⟨t, List.mem_filter.2 ⟨ht, hl⟩, rfl⟩), ?_⟩
     have hm : MigratedHold (migrateWaits s) t (migratedWait (migrateWaits s) t (s.lastEffect + 1) 0) :=
       migratedWait_hold _ t 0 h0 (Int64.le_refl _)
-    exact migrated_heldBy (s := migrateWaits s) hN ht hw hst hm
+    exact migrated_heldBy (s := migrateWaits s) hN ht hw hst htaken hm
 
 theorem clearOffLine_id (t : Task) : (clearOffLine t).id = t.id := by
   unfold clearOffLine
@@ -358,7 +367,7 @@ theorem clearOffLine_id (t : Task) : (clearOffLine t).id = t.id := by
 /-- The migration, as the copy reads it, keeps every wait at a place its line holds, held, and leaves none at no place,
 whatever the record's places of its tasks. -/
 theorem migrate_keeps (retroAt : Task → Bool) : MigrationKeeps (migrateRows retroAt) := by
-  intro s s' hN h0 hmig
+  intro s s' hN htaken h0 hmig
   unfold migrateRows at hmig
   split at hmig
   · cases hmig
@@ -380,7 +389,7 @@ theorem migrate_keeps (retroAt : Task → Bool) : MigrationKeeps (migrateRows re
       unfold clearOffLine
       rw [if_neg (by simp [offLine, hst])]
     exact migrateWaits_keeps { s with tasks := s.tasks.map clearOffLine } (by show (List.map _ _).Nodup; rw [hcid]; exact hN)
-      h0 hcoff t (List.mem_map.2 ⟨t, ht, hkeep⟩) hw
+      h0 hcoff t (List.mem_map.2 ⟨t, ht, hkeep⟩) hw (htaken t ht hw)
 
 /-- The migration, as the copy reads it, writes nothing where any running task waits for its agent at a retro its
 line holds no place for. -/
