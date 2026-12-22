@@ -1,0 +1,8 @@
+kind: Changed
+body: >-
+  A Legion project controller accepts structured board requests from its project's agents, not ordinary agent messages.
+  The listener continues to deliver deliberate Dispatch contact and quiet-tree notices from the project's daemon.
+  It returns an older refused kept notice to its sender for settlement.
+time: 2026-12-22T11:11:56Z
+custom:
+  Issue: INFRA-9487

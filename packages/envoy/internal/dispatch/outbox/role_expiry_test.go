@@ -202,6 +202,44 @@ func TestAnExpiredOutboxCopyIsKeptAgainAndReachesAHolderThatClaimsTheRoleInTime(
 	}
 }
 
+func TestAnOutboxCopyRefusedByControllerPolicyDoesNotReopen(t *testing.T) {
+	ctx := context.Background()
+	rig := newRoleRig(t)
+	const role = "legion-acme-controller"
+	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	item, err := envelope(event, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy := keepCopy(t, rig, role, item)
+	if _, err := rig.database.Pool.Exec(ctx, `UPDATE events SET published_destinations = $2 WHERE id = $1`,
+		event.ID, []string{contracts.RoleTopicPrefix + role}); err != nil {
+		t.Fatal(err)
+	}
+	outbox := holding(t, rig.deps())
+	notice := expiryNoticeOf(t, role, copy)
+	// Write the listener's receipt using the wire shape so the control also works
+	// against an outbox that does not yet recognize this field.
+	wire, err := json.Marshal(struct {
+		bus.KeptCopyExpiry
+		Refused bool `json:"controller_policy_refused"`
+	}{notice, true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.client.JS().Publish(bus.KeptExpiredSubject(role), wire); err != nil {
+		t.Fatal(err)
+	}
+	outbox.passKeptExpiries(ctx, unfenced{})
+	if got := len(keptLane(t, rig.client, role)); got != 1 {
+		t.Errorf("role lane now holds %d copies, want only the one the policy refused", got)
+	}
+	rows := expiryRows(t, rig.database, event.ID, role)
+	if len(rows) != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryUndelivered {
+		t.Fatalf("the refusal did not settle delivery: %+v", rows)
+	}
+}
+
 // msgIDOf is the message id of the first stored message, for a failure that names it.
 func msgIDOf(lane []bus.StoredMessage) string {
 	if len(lane) == 0 {

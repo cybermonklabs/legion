@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -103,19 +105,24 @@ func TestAControllerKeepsItsAgentSubjectRoleLaneAndMentionTopics(t *testing.T) {
 	if frames[0].item.EventID != bot.EventID || frames[1].item.EventID != noUser.EventID || frames[2].item.EventID != person.EventID {
 		t.Fatalf("ordinary subscriber got %v, want bot, absent user and person mentions", frameEvents(frames))
 	}
-	direct, _ := rig.storeEvent(t, own)
+	direct := storeControllerHumanFrame(t, rig.harness.client, own)
 	controller.noneBefore(t, direct)
 	row, err := rig.harness.registry.Get(t.Context(), sessionID)
 	if err != nil || !slices.Contains(row.Topics, lane) {
 		t.Fatalf("controller interest = %+v, %v, want role lane %s", row, err, lane)
 	}
 	rig.deps.confirmed = newConfirmedRecord(t)
-	published := rig.post(t, "/v1/messages/publish", `{"topic":"notifications.role.ACME.legion-acme-controller","source":"agent","source_session":"ses_other_sender","message":"A message to the role."}`)
+	rig.deps.dispatchPrincipal = rigDispatchPrincipal
+	roleRequest := httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(
+		`{"topic":"notifications.role.ACME.legion-acme-controller","source":"dispatch","message":"Please review the board.","payload":"{\"event\":{\"type\":\"message.created\",\"actor\":{\"kind\":\"user\",\"id\":\"ada@example.com\"}}}","dispatch_post":{"kind":"message","id":"00000000-0000-4000-8000-000000000001"}}`))
+	response := httptest.NewRecorder()
+	publishHandler(rig.deps, logging.New("test")).ServeHTTP(response, roleRequest.WithContext(withVerifiedPrincipal(roleRequest.Context(), rigDispatchPrincipal)))
+	requireControllerInboundStatus(t, response, http.StatusOK, role)
 	var reply struct {
 		EventID string `json:"event_id"`
 	}
-	if err := json.Unmarshal([]byte(published), &reply); err != nil || reply.EventID == "" {
-		t.Fatalf("role publish response = %s, %v, want an event ID", published, err)
+	if err := json.Unmarshal(response.Body.Bytes(), &reply); err != nil || reply.EventID == "" {
+		t.Fatalf("role publish response = %s, %v, want an event ID", response.Body, err)
 	}
 	if next := controller.receive(t, 1)[0]; next.item.EventID != reply.EventID {
 		t.Fatalf("received %s, want role message %s", next.item.EventID, reply.EventID)
@@ -352,12 +359,28 @@ func TestAStaleRelayDoesNotReplayAnIssueToANewController(t *testing.T) {
 	if got := rig.relays.publishFrame(ctx, run, staleMention, rig.streamID(t), false, "", ""); !errors.Is(got, errControllerFrameRefused) {
 		t.Fatalf("a Slack mention that the controller did not follow passed the stale relay: %v", got)
 	}
-	marker, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
-	msg := bus.SessionMessage{Subject: marker.Topic, Data: marshalListenerEnvelope(t, marker), StreamSeq: seq}
+	inbox := contracts.LegacyAgentSubject(sessionID)
+	unwanted := contracts.MessageEnvelope(contracts.Message{SourceSession: "ses_old_sender", Text: "Old inbox traffic"}, inbox, "old-inbox-key")
+	old := bus.SessionMessage{Subject: inbox, Data: marshalListenerEnvelope(t, unwanted), StreamSeq: stale.StreamSeq}
+	if err := rig.relays.publishFrame(ctx, run, old, rig.streamID(t), false, "", ""); !errors.Is(err, errControllerFrameRefused) {
+		t.Fatalf("the relay sent an older agent inbox message after the controller claim: %v", err)
+	}
+	marker := storeControllerHumanFrame(t, rig.harness.client, inbox)
+	msg := bus.SessionMessage{Subject: marker.Topic, Data: marshalListenerEnvelope(t, marker), StreamSeq: stale.StreamSeq}
 	if err := rig.relays.publishFrame(ctx, run, msg, rig.streamID(t), false, "", ""); err != nil {
 		t.Fatalf("controller's direct frame: %v", err)
 	}
 	standIn.noneBefore(t, marker)
+}
+
+func storeControllerHumanFrame(t *testing.T, client *bus.Client, topic string) contracts.Envelope {
+	t.Helper()
+	payload := `{"event":{"type":"message.created","actor":{"kind":"user","id":"ada@example.com"}}}`
+	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "Check the board.", Payload: &payload}, topic, "person-board")
+	if _, err := client.JS().Publish(topic, marshalListenerEnvelope(t, item)); err != nil {
+		t.Fatal(err)
+	}
+	return item
 }
 
 func controllerInboundRegistration(t *testing.T, sessionID string, topics ...string) string {
@@ -425,5 +448,231 @@ func TestAControllerDropResumedFromTheCursorStillHasARecord(t *testing.T) {
 	if dropped := rig.lines("listener dropped a kept role message without waking its controller sender",
 		map[string]any{"role": role, "event_id": copy.item.EventID, "source_session": sender, "reason": "delivery_mode"}); len(dropped) != 1 {
 		t.Fatalf("resumed drop %s produced %d records naming its delivery-mode failure; want one", copy.item.EventID, len(dropped))
+	}
+}
+
+const s13ControllerRole = "legion-acme-controller"
+const s13ControllerSession = "ses_board_controller"
+const s13WorkerSession = "ses_board_worker"
+
+func controllerInboundPost(t *testing.T, listener *hourListener, path string, fields map[string]any, caller *ciphertoken.Caller, fromDispatch bool) *httptest.ResponseRecorder {
+	t.Helper()
+	body, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(string(body)))
+	ctx := request.Context()
+	if caller != nil {
+		ctx = withBrokerCaller(ctx, *caller)
+	}
+	if fromDispatch {
+		listener.route.dispatchPrincipal = rigDispatchPrincipal
+		ctx = withVerifiedPrincipal(ctx, rigDispatchPrincipal)
+	}
+	response := httptest.NewRecorder()
+	handler := publishHandler(listener.route, logging.New("test"))
+	if path == "/v1/messages/send" {
+		handler = sendHandler(listener.route, logging.New("test"))
+	}
+	handler.ServeHTTP(response, request.WithContext(ctx))
+	return response
+}
+
+func requireControllerInboundStatus(t *testing.T, response *httptest.ResponseRecorder, status int, target string) {
+	t.Helper()
+	if response.Code != status || status == http.StatusForbidden && !strings.Contains(response.Body.String(), target) {
+		t.Fatalf("message to %s: HTTP %d %s; want %d", target, response.Code, response.Body, status)
+	}
+}
+
+func TestAnAgentSendToTheControllerRoleIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newHourRig(t)
+	fields := roleMessage(s13ControllerRole, s13WorkerSession, "Please repair the worker in my issue.")
+	response, _ := rig.publish(rig.listeners[0], fields)
+	requireControllerInboundStatus(t, response, http.StatusForbidden, s13ControllerRole)
+	if kept := rig.stored(bus.KeptRoleSubject(s13ControllerRole)); len(kept) != 0 {
+		t.Fatalf("refused message was kept: %v", kept)
+	}
+}
+
+func TestAnAgentSendToTheControllerSessionIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newHourRig(t)
+	l := rig.listeners[0]
+	startStandIn(t, rig.uri, s13ControllerSession)
+	rig.claim(l, s13ControllerSession, s13ControllerRole, liveRoleActEntry)
+	request := map[string]any{"target_session": s13ControllerSession, "source_session": s13WorkerSession, "message": "Repair this claim."}
+	requireControllerInboundStatus(t, controllerInboundPost(t, l, "/v1/messages/send", request, nil, false), http.StatusForbidden, s13ControllerSession)
+	if got := rig.envelopesOn(contracts.LegacyAgentSubject(s13ControllerSession)); len(got) != 0 {
+		t.Fatalf("refused message was forwarded: %v", got)
+	}
+}
+
+func TestASendByASessionActingForAPersonIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newHourRig(t)
+	l := rig.listeners[0]
+	startStandIn(t, rig.uri, s13ControllerSession)
+	rig.claim(l, s13ControllerSession, s13ControllerRole, liveRoleActEntry)
+	request := map[string]any{
+		"target_session": s13ControllerSession, "source": "dispatch", "message": "Propose a board change.",
+		"payload": `{"event":{"type":"message.created","actor":{"kind":"user","act":{"session":"ses_proxy"}}}}`,
+	}
+	requireControllerInboundStatus(t, controllerInboundPost(t, l, "/v1/messages/send", request, nil, true), http.StatusForbidden, s13ControllerSession)
+}
+
+func TestAPersonSendToTheControllerIsDelivered(t *testing.T) {
+	t.Parallel()
+	rig := newHourRig(t)
+	l := rig.listeners[0]
+	startStandIn(t, rig.uri, s13ControllerSession)
+	rig.claim(l, s13ControllerSession, s13ControllerRole, liveRoleActEntry)
+	request := map[string]any{
+		"target_session": s13ControllerSession, "source": "dispatch", "message": "Review this week's board.",
+		"payload": `{"event":{"type":"message.created","actor":{"kind":"user","id":"ada@example.com"}}}`,
+	}
+	requireControllerInboundStatus(t, controllerInboundPost(t, l, "/v1/messages/send", request, nil, true), http.StatusOK, s13ControllerSession)
+	if got := rig.envelopesOn(contracts.LegacyAgentSubject(s13ControllerSession)); len(got) != 1 || got[0].PayloadSummary != "Review this week's board." {
+		t.Fatalf("person's direct message was not stored for its recipient: %v", got)
+	}
+}
+
+func TestAControllerTakesOnlyBoardRequestsFromItsProject(t *testing.T) {
+	t.Parallel()
+	rig := newHourRig(t)
+	l := rig.listeners[0]
+	own := ciphertoken.Caller{Session: s13WorkerSession, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"ACME"}}
+	foreign := own
+	foreign.Projects = []string{"OTHER"}
+	for _, tc := range []struct {
+		name, payload string
+		caller        ciphertoken.Caller
+		status        int
+	}{
+		{"file", `{"board_request":"file","title":"Report an intake defect","parent":"ACME-12"}`, own, http.StatusAccepted},
+		{"triage", `{"board_request":"triage","issue":"ACME-12"}`, own, http.StatusAccepted},
+		{"rank", `{"board_request":"rank","issue":"ACME-12"}`, own, http.StatusAccepted},
+		{"backlog", `{"board_request":"backlog","issue":"ACME-12"}`, own, http.StatusAccepted},
+		{"unrelated", `{"board_request":"assign","issue":"ACME-12"}`, own, http.StatusForbidden},
+		{"other project", `{"board_request":"rank","issue":"OTHER-12"}`, own, http.StatusForbidden},
+		{"other project parent", `{"board_request":"file","title":"An issue for ACME with a parent in another project","parent":"OTHER-12"}`, own, http.StatusAccepted},
+		{"no title", `{"board_request":"file","parent":"ACME-12"}`, own, http.StatusForbidden},
+		{"no parent", `{"board_request":"file","title":"Missing parent"}`, own, http.StatusForbidden},
+		{"invalid issue", `{"board_request":"rank","issue":"ACME-12a"}`, own, http.StatusForbidden},
+		{"multiple actions", `{"board_request":"rank","board_request":"backlog","issue":"ACME-12"}`, own, http.StatusForbidden},
+		{"additional command", `{"board_request":"rank","issue":"ACME-12","step":"restart"}`, own, http.StatusForbidden},
+		{"foreign sender", `{"board_request":"rank","issue":"ACME-12"}`, foreign, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fields := roleMessage(s13ControllerRole, s13WorkerSession, tc.name)
+			fields["payload"] = tc.payload
+			requireControllerInboundStatus(t, controllerInboundPost(t, l, "/v1/messages/publish", fields, &tc.caller, false), tc.status, s13ControllerRole)
+		})
+	}
+	frames := startStandIn(t, rig.uri, s13ControllerSession)
+	rig.claim(l, s13ControllerSession, s13ControllerRole, liveRoleActEntry)
+	expectFrames(t, frames, 5)
+	rig.settle(s13ControllerRole)
+	if got := rig.envelopesOn(contracts.LegacyAgentSubject(s13ControllerSession)); len(got) != 5 {
+		t.Fatalf("the controller received %d board requests, want 5", len(got))
+	}
+}
+
+func TestAFreshDaemonTreeStalledPublishReachesTheController(t *testing.T) {
+	t.Parallel()
+	testFreshControllerNotice(t, freshControllerNotice{role: s13ControllerRole, kind: "tree-stalled", status: true}, http.StatusOK)
+}
+
+func TestAFreshDaemonTreeStalledPublishToAnotherProjectsControllerIsRefused(t *testing.T) {
+	t.Parallel()
+	testFreshControllerNotice(t, freshControllerNotice{role: "legion-other-controller", kind: "tree-stalled", status: true}, http.StatusForbidden)
+}
+
+func TestAFreshDaemonPublishOfAnotherNoticeKindIsRefused(t *testing.T) {
+	t.Parallel()
+	testFreshControllerNotice(t, freshControllerNotice{role: s13ControllerRole, kind: "pause", status: true}, http.StatusForbidden)
+}
+
+func TestASenderNamingADaemonSessionOnAnotherCredentialIsRefused(t *testing.T) {
+	t.Parallel()
+	testFreshControllerNotice(t, freshControllerNotice{role: s13ControllerRole, kind: "tree-stalled"}, http.StatusForbidden)
+}
+
+type freshControllerNotice struct {
+	role, kind string
+	status     bool
+}
+
+func testFreshControllerNotice(t *testing.T, notice freshControllerNotice, want int) {
+	t.Helper()
+	rig := newHourRig(t)
+	l := rig.listeners[0]
+	frames := startStandIn(t, rig.uri, s13ControllerSession)
+	rig.claim(l, s13ControllerSession, notice.role, liveRoleActEntry)
+	caller := ciphertoken.Caller{
+		Session: "legion-daemon:ACME", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"ACME"}, LegionStatus: notice.status,
+	}
+	fields := roleMessage(notice.role, caller.Session, "Current notice about ACME-12.")
+	fields["payload"] = `{"kind":"` + notice.kind + `","origin":"daemon"}`
+	fields["keep"] = false
+	requireControllerInboundStatus(t, controllerInboundPost(t, l, "/v1/messages/publish", fields, &caller, false), want, notice.role)
+	if want == http.StatusOK {
+		if got := expectFrames(t, frames, 1)[0]; got.PayloadSummary != "Current notice about ACME-12." {
+			t.Fatalf("the live controller received the wrong frame: %v", got)
+		}
+	} else if got := rig.envelopesOn(contracts.LegacyAgentSubject(s13ControllerSession)); len(got) != 0 {
+		t.Fatalf("the controller received a refused notice: %v", got)
+	}
+	if kept := rig.stored(bus.KeptRoleSubject(notice.role)); len(kept) != 0 {
+		t.Fatalf("fresh notice was kept despite keep: false: %v", kept)
+	}
+}
+
+func TestAKeptTreeStalledNoticeIsStillDelivered(t *testing.T) {
+	t.Parallel()
+	rig := newHourRig(t)
+	item := listenerCopy(s13ControllerRole, "legion-daemon:ACME", "ACME-12 has been quiet.")
+	item.Payload = `{"kind":"tree-stalled","origin":"daemon"}`
+	held := rig.keepAsking(s13ControllerRole, item)
+	frames := startStandIn(t, rig.uri, s13ControllerSession)
+	rig.claim(rig.listeners[0], s13ControllerSession, s13ControllerRole, liveRoleActEntry)
+	rig.waitPassed(s13ControllerRole, held.sequence)
+	if got := expectFrames(t, frames, 1)[0]; got.EventID != item.EventID {
+		t.Fatalf("the controller received event %s, want kept event %s", got.EventID, item.EventID)
+	}
+}
+
+func TestAKeptDaemonNoticeIsDeadLetteredToTheDaemon(t *testing.T) {
+	t.Parallel()
+	rig := newHourRig(t)
+	item := listenerCopy(s13ControllerRole, "legion-daemon:ACME", "ACME-12 is parked.")
+	item.Payload = `{"kind":"parked-decision","origin":"daemon"}`
+	held := rig.keepAsking(s13ControllerRole, item)
+	startStandIn(t, rig.uri, s13ControllerSession)
+	rig.claim(rig.listeners[0], s13ControllerSession, s13ControllerRole, liveRoleActEntry)
+	rig.waitPassed(s13ControllerRole, held.sequence)
+	if got := rig.envelopesOn(contracts.LegacyAgentSubject(s13ControllerSession)); len(got) != 0 {
+		t.Fatalf("the old notice was forwarded to the controller: %v", got)
+	}
+	letters := rig.envelopesOn(bus.LegionReportSubject("ACME"))
+	if len(letters) != 1 || letters[0].SourceEventID != item.EventID || letters[0].SourceDedupeKey != strings.TrimPrefix(item.DedupeKey, bus.PublishDedupePrefix) {
+		t.Fatalf("the daemon did not get a dead letter with the original event and key: %v", letters)
+	}
+}
+
+func TestAKeptFeedCopyIsDeliveredAtClaim(t *testing.T) {
+	t.Parallel()
+	rig := newHourRig(t)
+	item := outboxCopy(s13ControllerRole, "", "ACME-12 opened.")
+	item.Topic = "notifications.dispatch.project.ACME.controller.feed"
+	item.Payload = `{"type":"controller.feed","project":"ACME","actor":{"kind":"system","id":"controller-feed"}}`
+	held := rig.keep(s13ControllerRole, item)
+	frames := startStandIn(t, rig.uri, s13ControllerSession)
+	rig.claim(rig.listeners[0], s13ControllerSession, s13ControllerRole, liveRoleActEntry)
+	rig.waitPassed(s13ControllerRole, held.sequence)
+	if got := expectFrames(t, frames, 1)[0]; got.EventID != item.EventID {
+		t.Fatalf("the controller received event %s, want feed event %s", got.EventID, item.EventID)
 	}
 }

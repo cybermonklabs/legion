@@ -3185,13 +3185,19 @@ test("a tool call the listener refused because its sender is rate limited answer
     const configDirectory = join(home, "claude-config")
     await mkdir(configDirectory)
     const calls: string[] = []
+    const payload = '{"board_request":"rank","issue":"ACME-12"}'
+    const topic = "notifications.role.ACME.legion-acme-controller"
+    const publishes: unknown[] = []
     // The listener's 429 for a session past its sending limit (`listenerwire.SenderRateLimited`,
     // built in packages/envoy/cmd/listener/sender_limit.go), to every call.
     listener = Bun.serve({
       port: 0,
       hostname: loopbackHost(),
-      fetch: (request) => {
+      fetch: async (request) => {
         calls.push(`${request.method} ${new URL(request.url).pathname}`)
+        if (new URL(request.url).pathname === "/v1/messages/publish") {
+          publishes.push(await request.json())
+        }
         return Response.json(
           {
             error: sentence,
@@ -3218,7 +3224,7 @@ test("a tool call the listener refused because its sender is rate limited answer
       },
       [
         { name: "envoy_send", arguments: { session_id: "ses_target", message: "hello" } },
-        { name: "envoy_publish", arguments: { topic: "notifications.team.x", message: "hello" } },
+        { name: "envoy_publish", arguments: { topic, message: "Rank this issue.", payload } },
       ],
     )
 
@@ -3232,6 +3238,8 @@ test("a tool call the listener refused because its sender is rate limited answer
     // One call to each route, in whichever order the two concurrent calls reached the listener:
     // a refusal is not sent again.
     expect([...calls].sort()).toEqual(["POST /v1/messages/publish", "POST /v1/messages/send"])
+    expect(publishes).toHaveLength(1)
+    expect(publishes[0]).toMatchObject({ topic, payload, source_session: "ses_rate_limited" })
     expect(exitCode).toBe(0)
   } finally {
     listener?.stop(true)

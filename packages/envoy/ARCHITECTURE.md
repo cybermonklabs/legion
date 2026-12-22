@@ -104,6 +104,9 @@ The three share one module, which pins their dependency versions, and one image;
   The daemon's configured channels supply the mention subscriptions. General topics such as Dispatch issues and Slack channel messages are not controller input.
   When the role watch cannot answer, a live interest row supplies role markers for the leader to verify.
   A stopped interest row cannot establish that a session has no controller role. The interest reaper removes its markers.
+  The listener checks controller contact when a caller sends a message, when a retained role message drains, and before an inbox frame reaches the session.
+  Dispatch contact carries the author. The listener records a board request's project authorization in its stored frame because a later drain has no request credential.
+  A quiet-tree notice uses the daemon's verified sender. A refused old daemon notice returns on the report subject with its original deduplication key.
   A kept role message that a controller sent can expire without a message back to the controller. The drop is still recorded.
 
 - A session's state comes from its last registration alone.

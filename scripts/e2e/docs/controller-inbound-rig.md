@@ -14,6 +14,15 @@ The controller's transcript and inbox must not contain those four messages.
 The architect receives the answer to its ask and the comment on the controller-created issue.
 A later deliberate message must start a turn in the same controller session.
 
+The agent-contact scenario sends both role and session messages through the listener's HTTP API.
+It verifies that the controller receives a valid board request, not the refused messages.
+The daemon queues a quiet-tree notice and sends it with `keep: false`. The controller reads that
+exact notice. After a controller replacement, an older kept daemon notice becomes a dead letter
+on the daemon's report subject. A later human message reaches the new holder.
+
+On a stack with the daemon's retired-notice converters, `TestControllerInboundKeptNoticeConversionLive`
+also checks that the older notice produces one operator fault with the original reason.
+
 ## Run
 
 Run in a build job with a private loopback PostgreSQL server and the pinned Oh My Pi executable. The daemon's [live rig guide](../../../packages/daemon/internal/daemon/RIG.md) lists the tools and test database requirements.

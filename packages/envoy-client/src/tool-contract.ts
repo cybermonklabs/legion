@@ -227,7 +227,11 @@ export interface ToolArgumentsByOperation {
     readonly message: string;
     readonly idempotency_key?: string;
   };
-  readonly publish: MessageMetadataArguments & { readonly topic: string; readonly message: string };
+  readonly publish: MessageMetadataArguments & {
+    readonly topic: string;
+    readonly message: string;
+    readonly payload?: string;
+  };
   readonly setRole: { readonly role: string };
   readonly getRole: { readonly role: string };
   readonly whoami: Record<string, never>;
@@ -301,7 +305,16 @@ export const envoyToolSpecs = [
   {
     name: "envoy_publish",
     description: `Publish an Envoy message to a notifications. topic. ${PUBLISHED_DELIVERY} A role or built-in topic is delivered as its guide says. A role message has three possible answers. First, a live session holds the role, and the stream stores the forward for that holder's consumer. Its 200 says the stream stored it. It does not say that the holder read it. It names the holder and the state the listener resolved the holder in. Second, no live session holds the role: nobody claims it, or its holder is unresponsive or gone. The listener then keeps the message for one hour. This is a success. The result says that the listener kept the message, and its kept_until is the time that hour ends. For a holder that is not live, the result also names that holder and its state. The next session to hold the role live before kept_until gets the message. That can be the same holder when it answers again. If no session takes the message by kept_until, Envoy drops it. If the publish named your session as its source, Envoy then sends your session a message that names the dropped message, unless it dropped it more than an hour late. Third, the listener keeps nothing and errs, which tells you to reach the agent some other way: the holder refuses the message, the forward is not stored within four seconds, or no live session holds the role and the publish names no session of yours as its source, so nothing could tell you that a kept copy expired. A team topic (such as notifications.team.deploy-squad.all) is stored like every other, so a session subscribed to it that was away still receives it when it returns, and one that subscribes after you publish does not. A notifications. topic no stream subject captures is refused by name: nothing would store it. ${NOT_SENT_GUIDE} ${PUBLISH_COUNTS} ${SESSION_STATE_GUIDE} ${DELIVERY_CONTRACT}`,
-    arguments: (schema) => ({ topic: schema.string(), ...messageArguments(schema) }),
+    arguments: (schema) => ({
+      topic: schema.string(),
+      ...messageArguments(schema),
+      payload: schema
+        .string()
+        .optional()
+        .describe(
+          "A JSON string with structured data. For a controller board request, put the request fields here and the reason in message."
+        ),
+    }),
     operation: EnvoyToolOperation.publish,
   },
   {

@@ -972,7 +972,7 @@ func (s *server) deliverMessageResuming(
 	held := true
 	err = takeover.retry(ctx,
 		func() string {
-			outcome = s.sendResolvedDelivery(ctx, resolvedDelivery{
+			outcome = s.sendAuthoredDelivery(ctx, message.Author, resolvedDelivery{
 				target: pending.resolved, route: messageTarget(message.Target),
 				post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: message.ID},
 				body: message.Body, idempotencyKey: key, urgency: pending.urgency, wanted: wanted, frame: pending.frame,

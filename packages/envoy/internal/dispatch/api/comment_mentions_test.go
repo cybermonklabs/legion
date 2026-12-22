@@ -53,6 +53,51 @@ func postMentionedComment(t *testing.T, handler http.Handler, issueKey string, i
 	return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/comments", input, "alice")
 }
 
+func TestAnAgentMentionOfTheControllerIsRefused(t *testing.T) {
+	t.Parallel()
+	var sent []map[string]any
+	listener := controllerContactListener(t, new(true), &sent)
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	issue := createInteractionIssue(t, handler, "TEST", "Comment mentions", "A spec")
+	path := "/api/v2/issues/" + issue.Key + "/comments"
+	for _, test := range []struct {
+		target string
+		body   string
+	}{
+		{target: "session:s1", body: "[controller](dispatch://agent/s1) Can you act on this?"},
+		{target: "role:legion-test-controller", body: "Can you act on this?"},
+		{target: "role:reviewer", body: "Can you act on this as reviewer?"},
+	} {
+		t.Run(test.target, func(t *testing.T) {
+			input := map[string]any{
+				"body": test.body, "actor": map[string]any{"kind": "session", "id": "worker"},
+			}
+			if test.target != "session:s1" {
+				input["mentions"] = []map[string]string{{"target": test.target}}
+			}
+			response := bearerRequest(t, handler, http.MethodPost, path, input)
+			requireControllerContactRefusal(t, response, test.target)
+		})
+	}
+	allowed := bearerRequest(t, handler, http.MethodPost, path, map[string]any{
+		"body":     "Architect, please read this.",
+		"actor":    map[string]any{"kind": "session", "id": "worker"},
+		"mentions": []map[string]string{{"target": "session:s2"}},
+	})
+	other := decodeMentionedComment(t, allowed)
+	attempts := settledCommentDeliveries(t, database, other.ID)
+	if len(attempts) != 1 || attempts[0].State != model.DeliveryStateSent || deref(attempts[0].SessionID) != "s2" {
+		t.Fatalf("non-controller mention delivery = %+v", attempts)
+	}
+	human := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
+		"body": "Human board request", "mentions": []map[string]string{{"target": "role:legion-test-controller"}},
+	}))
+	attempts = settledCommentDeliveries(t, database, human.ID)
+	if len(attempts) != 1 || attempts[0].State != model.DeliveryStateSent || deref(attempts[0].SessionID) != "s1" {
+		t.Fatalf("human controller mention delivery = %+v", attempts)
+	}
+}
+
 func decodeMentionedComment(t *testing.T, response *httptest.ResponseRecorder) mentionedCommentRead {
 	t.Helper()
 	if response.Code != http.StatusCreated {

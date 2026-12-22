@@ -107,6 +107,68 @@ func (rig *rewriteRig) sentSideQuestion(askID string) (definitionRead, string) {
 	return defined, defined.Agent.Question
 }
 
+func TestADefineSideQuestionKeepsItsOriginOnSendAndRecovery(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, []string{"btw", "steer"})
+	askID := rig.ask(rewriteQuestion + " The store holds it.")
+	input := map[string]any{"ask_id": askID, "words": []string{"store"}}
+	human := rig.define("alice", input)
+	requireOrigin := func(id, session string, count int) {
+		t.Helper()
+		frames := rig.definitionFrames(id)
+		if len(frames) != count {
+			t.Fatalf("Define %s sent %d side questions, want %d", id, len(frames), count)
+		}
+		for _, frame := range frames {
+			actor := frame.actor
+			if actor.Kind != "user" || actor.ID != "alice" ||
+				(session == "" && actor.Act != nil) ||
+				(session != "" && (actor.Act == nil || actor.Act.Session != session)) {
+				t.Fatalf("side question actor=%+v, want alice with acting session %q", actor, session)
+			}
+		}
+	}
+	requireOrigin(human.ID, "", 1)
+	token := mintPersonalToken(t, rig.handler, "alice", "Define worker", nil)
+	defineAsWorker := func() definitionRead {
+		t.Helper()
+		response := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/definitions?session=worker", input, token.Token)
+		if response.Code != http.StatusCreated {
+			t.Fatalf("Define as acting session: status=%d body=%s", response.Code, response.Body.String())
+		}
+		return decodeBody[definitionRead](t, response)
+	}
+	agent := defineAsWorker()
+	requireOrigin(agent.ID, "worker", 1)
+	legacy := rig.define("alice", input)
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		update definitions set side_question_actor = null where id = $1::uuid`, legacy.ID); err != nil {
+		t.Fatalf("mark the legacy row's origin unknown: %v", err)
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		insert into project_controllers (project_key, session) values ('RWD', $1)`, askWriter); err != nil {
+		t.Fatalf("bind the question's author as project controller: %v", err)
+	}
+	recover := func(id string) {
+		t.Helper()
+		rig.oweSideQuestion(id)
+		if err := rig.served.resumeSideQuestion(t.Context(), id); err != nil {
+			t.Fatalf("recover side question %s: %v", id, err)
+		}
+	}
+	recover(human.ID)
+	requireOrigin(human.ID, "", 2)
+	recover(agent.ID)
+	requireOrigin(agent.ID, "worker", 1)
+	recover(legacy.ID)
+	requireOrigin(legacy.ID, "", 1)
+	if refused := defineAsWorker(); len(rig.definitionFrames(refused.ID)) != 0 || refused.Agent.State != definitionAgentNone {
+		t.Fatalf("Define as a session addressed the controller: %+v", refused.Agent)
+	}
+	fresh := rig.define("alice", input)
+	requireOrigin(fresh.ID, "", 1)
+}
+
 // definitionReply is the writer session's answer body to definition id's side question, the
 // request POST /api/v1/messages/{id}/reply serves, built on the test's goroutine, which alone may
 // fail the test.

@@ -1,0 +1,5 @@
+kind: Added
+body: The envoy_publish tool accepts a JSON string in payload for structured data, including controller board requests.
+time: 2026-12-22T11:11:56Z
+custom:
+  Issue: INFRA-9487

@@ -1,0 +1,5 @@
+kind: Added
+body: The shared envoy_publish tool schema exposes the publish endpoint's optional JSON payload string.
+time: 2026-12-22T11:11:56Z
+custom:
+  Issue: INFRA-9487

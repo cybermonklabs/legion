@@ -1146,6 +1146,11 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
+		human := controllerDispatchContact(item)
+		if _, controller := controllerProject(item.Role); controller && !human {
+			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, controllerMessageRefusal(item.Role))
+			return
+		}
 		if refuseTooLargeToPublish(ctx, w, d, record, item, body.IdempotencyKey != "") {
 			return
 		}
@@ -1189,6 +1194,17 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		} else if hidden {
 			record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
 			return
+		}
+		if !human {
+			project, claimErr := controllerClaimProject(ctx, d.registry, targetSession)
+			if claimErr != nil {
+				record.refuseBusUnavailable(w, claimErr)
+				return
+			}
+			if project != "" {
+				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, controllerMessageRefusal(targetSession))
+				return
+			}
 		}
 		if keep.For > 0 && !sessionIsLive(recipientState) && (err == nil || errors.Is(err, nats.ErrKeyNotFound)) {
 			result, live := resolveMarkedKeepSend(ctx, w, d, record, charge, &item, sender, request, targetSession, keep)
@@ -1954,6 +1970,24 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				"no stream subject captures "+request.Topic+", so no session would receive it; publish to a notifications.team.<name> topic instead", "topic")
 			return
 		}
+		boardRequest := false
+		if project, controller := controllerProject(keepRole); controller {
+			role := contracts.ControllerRoleToken(strings.ToLower(project))
+			caller, proved := brokerCaller(r)
+			if request.SourceSession == "" && daemonCaller(r) && slices.Contains(caller.Projects, project) &&
+				controllerQuietTreePayload(item.Payload) {
+				// Older daemons omit their source session. Only their verified own
+				// credential can supply it, and only for this temporary notice.
+				item.SourceSession = caller.Session
+			}
+			boardRequest = controllerBoardRequest(project, role, item, proved && caller.Session == item.SourceSession &&
+				slices.Contains(caller.Projects, project) && !caller.Delegated)
+			if !boardRequest && !controllerDispatchContact(item) &&
+				!controllerQuietTree(project, role, item, daemonSendsAsItself(r, item)) {
+				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, controllerMessageRefusal(keepRole))
+				return
+			}
+		}
 		charge, admitted := d.senderLimit.admit(w, r, record, item)
 		if !admitted {
 			return
@@ -1989,6 +2023,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// (daemonSendsAsItself, bus.Keep.Receipts).
 			keep := bus.KeepFor(keepFor, item.DedupeKey)
 			keep.Receipts = daemonSendsAsItself(r, item)
+			keep.BoardRequest = boardRequest
 			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, role, arrived, warnings, keep)
 			return
 		}
@@ -3493,7 +3528,11 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
 		scope := edgeScopeOf(r, nil)
-		result, err := roles.ResolveHolder(ctx, d.registry, roleHolderSessions{d.sessions, d.clk()}, role)
+		claims := roles.ClaimStore(d.registry)
+		if _, controller := controllerProject(role); controller {
+			claims = leaderRoleClaims{d.registry}
+		}
+		result, err := roles.ResolveHolder(ctx, claims, roleHolderSessions{d.sessions, d.clk()}, role)
 		if errors.Is(err, store.ErrMalformedRoleClaim) {
 			writeRoleClaimUnreadable(w, role, err)
 			return

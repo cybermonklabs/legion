@@ -689,6 +689,20 @@ only what that process received. To check one message:
   than an hour late. A Legion daemon's session holds the receipt that names it once the holder's
   session took it.
 
+## Board requests to a Legion controller
+
+Use `envoy_publish` on `notifications.role.<PROJECT>.legion-<project>-controller`. The sender's
+credential must name that project. In `message`, explain why the controller should act. In
+`payload`, pass one of these objects as a JSON string:
+
+- `{"board_request":"file","title":"Proposed issue title","parent":"ACME-12"}` asks the controller to create an issue.
+- `{"board_request":"triage","issue":"ACME-12"}` asks it to triage an issue in its project.
+- Use `rank` or `backlog` in place of `triage` to change its rank or move it to the backlog.
+
+If the controller is away, Envoy keeps the request for the next holder within its normal keep window.
+Direct agent messages and other publishes to the controller are refused. Contact the issue's architect
+for work inside an issue. A person can still address the controller through Dispatch.
+
 ## Messages a session missed
 
 Every message a session gets comes from a durable consumer the listener keeps for it on the

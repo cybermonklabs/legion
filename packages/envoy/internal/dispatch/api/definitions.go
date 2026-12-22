@@ -318,12 +318,16 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	finished := s.clock().Now()
+	var sideQuestionActor *model.Actor
+	if writer != "" {
+		sideQuestionActor = &person
+	}
 	if _, err := tx.Exec(ctx, `
 		insert into definitions (id, person, ask_id, artifact_id, version, project, words, inputs, definitions,
-			failure, calls, writer, agent_question, question_owed, started_at, finished_at)
-		values ($1, $2, $3, $4, $5, nullif($6, ''), $7, $8, $9, nullif($10, ''), $11, nullif($12, ''), nullif($13, ''), $14, $15, $16)`,
+			failure, calls, writer, agent_question, question_owed, started_at, finished_at, side_question_actor)
+		values ($1, $2, $3, $4, $5, nullif($6, ''), $7, $8, $9, nullif($10, ''), $11, nullif($12, ''), nullif($13, ''), $14, $15, $16, $17)`,
 		id, person.ID, where.askID, where.artifactID, where.version, where.project, words, inputs, encodedDefinitions,
-		failure, encodedCalls, writer, question, writer != "", started, finished); err != nil {
+		failure, encodedCalls, writer, question, writer != "", started, finished, sideQuestionActor); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -350,7 +354,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		// reports an error leaves it so: the frame can have reached the session before the error,
 		// a receipt that timed out (recordSideQuestionNotSent).
 		partialWriteRecipients(ctx)
-		if _, err := s.sendSideQuestion(ctx, id, writer, question); err != nil {
+		if _, err := s.sendSideQuestion(ctx, id, writer, question, person); err != nil {
 			slog.Warn("dispatch: record a definition's side question", "definition", id, "error", err)
 		}
 	}
@@ -422,27 +426,10 @@ func (s *server) replayDefinition(w http.ResponseWriter, r *http.Request, point 
 	WriteJSON(w, http.StatusCreated, read)
 }
 
-// sideQuestionFrame is the frame of the definition id's side question to its writer session: the
-// question, sent btw and wanting a reply, under the definition's own idempotency key. Every send
-// of it carries that key, createDefinition's and the delivery sweep's resend of one a stopped
-// process left owed (resumeSideQuestion) alike, so the listener drops a frame that already landed
-// (contracts.DeliveryDuplicateWindow).
-func sideQuestionFrame(id, writer, question string) systemFrame {
-	return systemFrame{
-		id: id, body: question, writer: writer, key: "definition:" + id, mode: "btw", expects: contracts.ExpectsReplyRequired,
-	}
-}
-
-// sendSideQuestion sends the definition id's side question (sideQuestionFrame) to writer and
-// records how the send ended: a send that succeeded settles the definition's owed mark and keeps
-// the writer and the question it sent (settleSideQuestion), and one that reported an error is
-// logged and clears the side question, unless a send of it succeeded or an answer landed first
-// (recordSideQuestionNotSent). It returns whether the frame's send succeeded and the error of that
-// settle or that record, never the send's: the record is what the definition keeps of the send.
-// createDefinition sends through it right after the definition commits, and the delivery sweep
-// through it for a side question a stopped process left owed (resumeSideQuestion).
-func (s *server) sendSideQuestion(ctx context.Context, id, writer, question string) (sent bool, err error) {
-	if err := s.sendSystemFrame(ctx, sideQuestionFrame(id, writer, question)); err != nil {
+// A receipt error can follow a delivery. Do not clear the question if its answer or another
+// successful send settled it first.
+func (s *server) sendSideQuestion(ctx context.Context, id, writer, question string, actor model.Actor) (sent bool, err error) {
+	if err := s.sendDefinitionQuestion(ctx, id, writer, question, actor); err != nil {
 		slog.Warn("dispatch: send a definition's side question", "definition", id, "session", writer, "error", err)
 		if err := s.recordSideQuestionNotSent(id); err != nil {
 			return false, fmt.Errorf("record the side question not sent: %w", err)
@@ -536,58 +523,58 @@ func (s *server) recordSideQuestionNotSent(id string) error {
 // (settleLapsedSideQuestions), since no answer to it would be taken.
 func (s *server) resumeSideQuestion(ctx context.Context, id string) error {
 	var writer, question string
+	var recordedActor *model.Actor
 	err := s.deps.Store.Pool.QueryRow(ctx, `
-		select coalesce(writer, ''), coalesce(agent_question, '') from definitions
+		select coalesce(writer, ''), coalesce(agent_question, ''), side_question_actor from definitions
 		where id = $1::uuid and question_owed and agent_answer is null and created_at + $2::interval > now()`,
-		id, intervalOf(sideQuestionWait)).Scan(&writer, &question)
+		id, intervalOf(sideQuestionWait)).Scan(&writer, &question, &recordedActor)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("read definition %s's side question: %w", id, err)
 	}
-	sent, err := s.sendSideQuestion(ctx, id, writer, question)
+	actor := reviewerActor
+	if recordedActor != nil {
+		actor = *recordedActor
+	}
+	sent, err := s.sendSideQuestion(ctx, id, writer, question, actor)
 	if sent {
 		slog.Info("dispatch: sent a definition's side question a process left unsent", "definition", id, "session", writer)
 	}
 	return err
 }
 
-// systemFrame is a delivery frame Dispatch sends a session as its system actor with no stored
-// message: the id the frame's message carries (a definition's), its body, the session, the send's
-// idempotency key, the delivery mode and what it wants back.
-type systemFrame struct {
-	id, body, writer, key, mode string
-	expects                     contracts.ExpectsReply
-}
-
-// sendSystemFrame sends frame through the listener: a message.created frame from Dispatch whose
-// message id is frame.id, with no message row and no event, so no person's read or feed can show
-// it. The session's reply comes to POST /api/v1/messages/{id}/reply under that id, which the
-// route takes as the frame's answer (answerDefinitionFrame).
-func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
-	if s.deps.Envoy == nil || frame.writer == "" {
+// Every delivery uses the definition's own key because the sweep can resume a send whose
+// original request lost its receipt. The stable key protects against a duplicate question.
+func (s *server) sendDefinitionQuestion(ctx context.Context, id, writer, question string, actor model.Actor) error {
+	if s.deps.Envoy == nil || writer == "" {
 		return errors.New("no listener reaches the writer session")
 	}
-	target := "session:" + frame.writer
-	message := model.Message{ID: frame.id, Author: reviewerActor, Body: frame.body, Target: &target, CreatedAt: time.Now().UTC()}
+	target := "session:" + writer
+	if !personContact(actor) {
+		if err := s.checkControllerContact(ctx, target, writer); err != nil {
+			return err
+		}
+	}
+	message := model.Message{ID: id, Author: actor, Body: question, Target: &target, CreatedAt: time.Now().UTC()}
 	encoded, err := json.Marshal(struct {
 		Event    model.Event `json:"event"`
 		Delivery any         `json:"delivery"`
 	}{
 		Event: model.Event{
-			Type: "message.created", Actor: reviewerActor,
+			Type: "message.created", Actor: actor,
 			Payload: messageReplyThread{}.payload(message, model.ReferenceChanges{}),
 		},
-		Delivery: map[string]any{"attempt": 1, "mode": frame.mode},
+		Delivery: map[string]any{"attempt": 1, "mode": "btw"},
 	})
 	if err != nil {
 		return fmt.Errorf("encode the frame: %w", err)
 	}
-	carried, _ := model.EventBody(frame.body)
+	carried, _ := model.EventBody(question)
 	_, err = s.deps.Envoy.Send(ctx, dispatchenvoy.SendInput{
-		TargetSession: frame.writer, Message: carried, Payload: encoded, IdempotencyKey: frame.key,
-		ExpectsReply: frame.expects,
+		TargetSession: writer, Message: carried, Payload: encoded, IdempotencyKey: "definition:" + id,
+		ExpectsReply: contracts.ExpectsReplyRequired,
 	})
 	return err
 }

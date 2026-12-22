@@ -47,11 +47,15 @@ var notAuthorRefusal = apicode.Refusal{Condition: apicode.NotTheAuthor, Code: ap
 // caller the attempt is not for, and the edit or the delete of a message of a conversation with no
 // issue.
 var (
-	commentInvalidRefusal     = apicode.Refusal{Condition: apicode.CommentInvalid, Code: apicode.InvalidComment}
-	bodyDecisionBlockRefusal  = apicode.Refusal{Condition: apicode.BodyHoldsDecisionBlock, Code: apicode.DecisionBlockInBody}
-	messageInvalidRefusal     = apicode.Refusal{Condition: apicode.MessageInvalid, Code: apicode.InvalidMessage}
-	messageInputRefusal       = apicode.Refusal{Condition: apicode.MessageInputRefused, Code: apicode.MessageInput}
-	mentionInvalidRefusal     = apicode.Refusal{Condition: apicode.MentionInvalid, Code: apicode.MentionInput}
+	commentInvalidRefusal          = apicode.Refusal{Condition: apicode.CommentInvalid, Code: apicode.InvalidComment}
+	bodyDecisionBlockRefusal       = apicode.Refusal{Condition: apicode.BodyHoldsDecisionBlock, Code: apicode.DecisionBlockInBody}
+	messageInvalidRefusal          = apicode.Refusal{Condition: apicode.MessageInvalid, Code: apicode.InvalidMessage}
+	messageInputRefusal            = apicode.Refusal{Condition: apicode.MessageInputRefused, Code: apicode.MessageInput}
+	mentionInvalidRefusal          = apicode.Refusal{Condition: apicode.MentionInvalid, Code: apicode.MentionInput}
+	controllerContactRefusalAnswer = apicode.Refusal{
+		Condition: apicode.AgentTargetsController,
+		Code:      apicode.ControllerContactForbidden,
+	}
 	deleteRacedSendRefusal    = apicode.Refusal{Condition: apicode.DeleteRacedSend, Code: apicode.DeleteContended}
 	messageTargetMovedRefusal = apicode.Refusal{Condition: apicode.MessageTargetMoved, Code: apicode.MessageTargetChanged}
 	replyNotRecipientRefusal  = apicode.Refusal{Condition: apicode.ReplyNotTheRecipient, Code: apicode.ReplyForbidden}
@@ -78,6 +82,7 @@ func commentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		undeclaredKeyRefusal, commentInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal,
 		anchorInvalidRefusal, artifactNotDocumentRefusal, postDeletedRefusal,
 		mentionInvalidRefusal,
+		controllerContactRefusalAnswer,
 		{Condition: apicode.AskIDShort, Code: apicode.AskIDInput},
 		{Condition: apicode.RouteMoved, Code: apicode.RouteChanged},
 		{Condition: apicode.TurnWithoutAsk, Code: apicode.TurnRequiresAsk},
@@ -95,6 +100,7 @@ func messageWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
 		undeclaredKeyRefusal, messageInvalidRefusal, messageInputRefusal, valuePastBoundRefusal,
 		bodyDecisionBlockRefusal, postDeletedRefusal, messageTargetMovedRefusal, targetMissingRefusal, quoteAmbiguousRefusal,
+		controllerContactRefusalAnswer,
 	}, more...)
 }
 

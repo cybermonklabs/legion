@@ -1117,6 +1117,10 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 	fragment := fmt.Sprintf("Legion addressing: your role topic is `%s%s`; %s `%s%s`; "+
 		"the project's controller is `%s%s`; a sibling role on your issue is your topic with the trailing `-<role>` replaced.",
 		notify.RoleTopicPrefix, c.Token, owner, notify.RoleTopicPrefix, architect, notify.RoleTopicPrefix, claim.ControllerToken(project))
+	fragment += " Use `envoy_publish` on the controller topic only for a board request. Put the reason in `message`. " +
+		"Pass a JSON string in `payload`: `{\"board_request\":\"file\",\"title\":\"Proposed title\",\"parent\":\"PROJECT-123\"}` to request an issue, " +
+		"or `{\"board_request\":\"triage\",\"issue\":\"PROJECT-123\"}` to triage an issue in this project. " +
+		"Use `rank` or `backlog` in place of `triage` for those requests. Contact the architect for work inside an issue."
 	// The agent a launch after a forget starts is a fresh session on a claim that had one: nothing in
 	// it says an earlier session existed, so it would read an empty transcript as a fresh start and
 	// redo work that is already pushed (dispatch://INFRA-714 R8). A session the launcher could not

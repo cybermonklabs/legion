@@ -27622,9 +27622,11 @@ describe("the send and publish answers", () => {
   });
 
   /** Boots a session whose listener answers every send and publish with `answer`. */
-  async function bootTool(query: string, answer: unknown) {
-    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
-      responseWithRegistration(input, init, answer)) as typeof fetch;
+  async function bootTool(query: string, answer: unknown, observe?: (init?: RequestInit) => void) {
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).endsWith("/v1/messages/publish")) observe?.(init);
+      return responseWithRegistration(input, init, answer);
+    }) as typeof fetch;
     const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
     const fixture = createPi();
     await envoyExtension(fixture.pi);
@@ -27722,6 +27724,24 @@ describe("the send and publish answers", () => {
       }
     });
   }
+
+  test("publishes a structured board request to the controller", async () => {
+    const topic = "notifications.role.ACME.legion-acme-controller";
+    const payload = '{"board_request":"rank","issue":"ACME-12"}';
+    const requests: unknown[] = [];
+    const session = await bootTool("publish-board-request", envelope(topic), (init) => {
+      requests.push(JSON.parse(String(init?.body)));
+    });
+    try {
+      const tool = session.fixture.tools.find((candidate) => candidate.name === "envoy_publish");
+      expect(tool).toBeDefined();
+      await tool?.execute("", { topic, message: "Rank this issue in the next cycle.", payload });
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({ topic, payload, source_session: SESSION });
+    } finally {
+      await session.stop();
+    }
+  });
 
   // The listener answers a repeat of another sender's key with that message's ids and times
   // alone, its text fields empty: both tools report it as not delivered, naming that message's

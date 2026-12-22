@@ -456,6 +456,11 @@ func (s *server) createStoredMessage(
 	connectedOnly bool,
 	actor model.Actor,
 ) (model.Message, *writeAdvice, error) {
+	if input.Target != nil && !personContact(actor) {
+		if err := s.preflightControllerMessage(ctx, *input.Target); err != nil {
+			return model.Message{}, nil, err
+		}
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.Message{}, nil, err
@@ -500,7 +505,7 @@ func (s *server) createStoredMessage(
 	// has to name the conversation the reply lands in.
 	thread := messageReplyThread{ReplyBody: parent.ReplyBody}
 	if input.InReplyTo != nil {
-		if input.Target == nil && actor.Kind == "user" {
+		if input.Target == nil && personContact(actor) {
 			var rootTarget *string
 			rootTarget, delivery, err = threadRootDelivery(ctx, tx, *input.InReplyTo)
 			if err != nil {

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 type commentInput struct {
@@ -702,14 +703,22 @@ type commentWrite struct {
 // attempts the commit made durable, resolving the mention again. Every lookup runs at once, so a
 // comment waits about one take-over window however many mentions it carries, up to
 // contracts.MaxCommentMentions.
-// The lookups share the request's tracking mark because they call only the listener and never
-// take a pooled connection; one that read the database would need a mark of its own, as each
-// send on the mention sender's lanes takes (poolguard.WithTransactionTracking in sendCommentMention).
+// Each controller check uses its own tracking mark because it reads Dispatch's binding as well
+// as the listener's claim. Neither read may hold a connection while the listener answers.
 func (s *server) resolveCommentDeliveries(
-	ctx context.Context, owner owner, input commentInput, targets []string, delivery string,
+	ctx context.Context, owner owner, input commentInput, targets []string, delivery string, actor model.Actor,
 ) (commentResolution, error) {
 	if len(targets) == 0 {
 		return commentResolution{}, nil
+	}
+	person := personContact(actor)
+	if !person {
+		for _, target := range targets {
+			route, err := model.ParseRoute(target)
+			if err == nil && route.Kind == "role" && isControllerRole(route.ID) {
+				return commentResolution{}, controllerContactRefusal(target)
+			}
+		}
 	}
 	route, sessionRoutes, err := s.readCommentRoutes(ctx, owner, input.AskID)
 	if err != nil {
@@ -725,17 +734,29 @@ func (s *server) resolveCommentDeliveries(
 	mentioned := slices.Index(targets, route.route)
 	var routeResolution ResolvedMention
 	var lookups sync.WaitGroup
+	var policyErrors []error
+	if !person {
+		policyErrors = make([]error, len(targets))
+	}
 	for index, target := range targets {
 		lookups.Go(func() {
 			found, takeover := s.resolveThroughTakeover(ctx, target, delivery, wait)
 			found, _ = keptForIssueRole(found, owner.IssueKey)
 			resolved.mentions[index], resolved.takeovers[index] = found, takeover
+			if !person {
+				policyErrors[index] = s.checkControllerContact(poolguard.ForConcurrentWorker(ctx), target, found.attemptSessionID)
+			}
 		})
 	}
 	if route.route != "" && mentioned < 0 {
 		lookups.Go(func() { routeResolution, _ = s.resolveThroughTakeover(ctx, route.route, "steer", wait) })
 	}
 	lookups.Wait()
+	for _, err := range policyErrors {
+		if err != nil {
+			return commentResolution{}, err
+		}
+	}
 	switch {
 	case route.route == "":
 	case mentioned >= 0:
@@ -948,7 +969,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	start, err := resolveThenLock(r.Context(),
 		func(ctx context.Context) (commentResolution, error) {
-			return s.resolveCommentDeliveries(ctx, owner, input, mentionTargets, delivery)
+			return s.resolveCommentDeliveries(ctx, owner, input, mentionTargets, delivery, actor)
 		},
 		func(ctx context.Context, resolved commentResolution) (commentWrite, error) {
 			return s.beginCommentWrite(ctx, owner, resolved, write)

@@ -8362,10 +8362,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           const topic = stringFor(parameters, "topic");
           const inSubagent = await isSubagent(context);
           const source = await replyAddress(context, "", inSubagent);
+          const payload = parameters.payload;
           const result = await client.publish({
             sourceSessionID: source,
             topic,
             message: stringFor(parameters, "message"),
+            ...(typeof payload === "string" ? { payload } : {}),
             ...toMessageMetadata(parameters as MessageMetadataArguments),
           });
           if (result.keyTaken !== undefined) {

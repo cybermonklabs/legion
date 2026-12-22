@@ -1,0 +1,5 @@
+kind: Changed
+body: The Dispatch API declares the CONTROLLER_CONTACT_FORBIDDEN response for agent messages or comments addressed to a Legion controller.
+time: 2026-12-22T11:11:56Z
+custom:
+  Issue: INFRA-9487

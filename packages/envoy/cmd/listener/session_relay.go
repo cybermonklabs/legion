@@ -2540,10 +2540,11 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	}
 	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data,
 		StreamSeq: stored.Sequence, StoredAt: stored.Time, Delivered: frame.delivered, SessionAcker: frame.acker}
-	if !controllerAgentSubject(run.sessionID, msg.Subject) {
-		if err := controllerFramePermission(locked, m.registry, run.sessionID, msg.Subject, controllerFrameIsHumanMention(msg)); err != nil {
-			return rewind(filterChanged)
+	if err := controllerSessionFramePermission(locked, m.registry, run.sessionID, msg); err != nil {
+		if !errors.Is(err, errControllerFrameRefused) {
+			return relayPaused
 		}
+		return rewind(filterChanged)
 	}
 	verdict := m.edgeWithholds(run.sessionID, msg)
 	if verdict.action != framePass {
@@ -3165,18 +3166,16 @@ func (m *sessionRelays) pullEnded(run *relayRun, err error) relayOutcome {
 // receipt wait passes over it (receiptDeadline), and the error is returned for the caller to
 // acknowledge the message (passTooLarge).
 func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason, owed string) error {
-	if !controllerAgentSubject(run.sessionID, msg.Subject) {
-		checkCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
-		defer cancel()
-		unlock, err := m.delivery.locks.lockWithin(checkCtx, run.sessionID)
-		if err != nil {
-			return err
-		}
-		defer unlock()
-		ctx = bus.WithLockHeld(checkCtx)
-		if err := controllerFramePermission(ctx, m.registry, run.sessionID, msg.Subject, controllerFrameIsHumanMention(msg)); err != nil {
-			return err
-		}
+	checkCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
+	defer cancel()
+	unlock, err := m.delivery.locks.lockWithin(checkCtx, run.sessionID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	ctx = bus.WithLockHeld(checkCtx)
+	if err := controllerSessionFramePermission(ctx, m.registry, run.sessionID, msg); err != nil {
+		return err
 	}
 	reply := bus.SessionReplySubject(m.inbox, run.sessionID)
 	token := reply[strings.LastIndexByte(reply, '.')+1:]
@@ -3195,7 +3194,7 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	run.unanswered = append(run.unanswered, frame)
 	m.frames[token] = frame
 	m.framesMu.Unlock()
-	err := m.sendFrame(ctx, run, msg, streamID, gap, gapReason, reply)
+	err = m.sendFrame(ctx, run, msg, streamID, gap, gapReason, reply)
 	if errors.Is(err, bus.ErrTooLarge) {
 		m.framesMu.Lock()
 		frame.answered = true

@@ -1,0 +1,7 @@
+kind: Changed
+body: >-
+  Worker and architect launch instructions show how to publish a structured request to the project's controller.
+  Contact the architect instead for work inside an issue.
+time: 2026-12-22T11:11:56Z
+custom:
+  Issue: INFRA-9487

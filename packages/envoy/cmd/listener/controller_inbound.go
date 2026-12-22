@@ -10,18 +10,16 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/store"
 )
 
 func controllerProject(role string) (string, bool) {
-	lane, ok := bus.ControllerNoticeLane(role)
-	if !ok {
-		return "", false
-	}
-	token := strings.TrimSuffix(strings.TrimPrefix(lane, contracts.LegionNoticeTopicPrefix), contracts.ControllerNoticeSuffix)
-	project := contracts.RoleProject(role)
-	return project, project != contracts.NoProject && strings.ToLower(project) == token
+	claim, err := contracts.RoleClaimOf(role)
+	return claim.Project, err == nil && claim.Project != contracts.NoProject &&
+		claim.Role == contracts.ControllerRoleToken(strings.ToLower(claim.Project))
 }
 
 // holdsControllerRole reports a proved grant. Delivery callers use the error-bearing lookup so
@@ -287,4 +285,181 @@ func controllerFramePermission(ctx context.Context, registry *store.Registry, se
 		}
 	}
 	return errControllerFrameRefused
+}
+
+func controllerMessageRefusal(target string) string {
+	return "the controller does not receive this message at " + target +
+		". Publish a board request to your project's controller role, set a priority you may set, or contact the issue's architect."
+}
+
+type controllerDispatchAddress struct {
+	Target string `json:"target"`
+}
+
+type controllerDispatchEvent struct {
+	Type    string `json:"type"`
+	Project string `json:"project"`
+	Actor   struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+		Act  *struct {
+			Session string `json:"session"`
+		} `json:"act"`
+	} `json:"actor"`
+	Payload struct {
+		Target       string                      `json:"target"`
+		NamedTargets []string                    `json:"named_targets"`
+		Mentions     []controllerDispatchAddress `json:"mentions"`
+	} `json:"payload"`
+}
+
+func (e controllerDispatchEvent) person() bool {
+	return e.Actor.Kind == "user" && (e.Actor.Act == nil || e.Actor.Act.Session == "")
+}
+
+func controllerDispatchContact(item contracts.Envelope) bool {
+	if item.Source != "dispatch" {
+		return false
+	}
+	// HTTP ingress authenticates Dispatch's principal before it reads this wrapper. An
+	// agent can choose payload fields but cannot send them under source "dispatch".
+	var frame struct {
+		Event controllerDispatchEvent `json:"event"`
+	}
+	if json.Unmarshal([]byte(item.Payload), &frame) != nil || !frame.Event.person() {
+		return false
+	}
+	switch frame.Event.Type {
+	case "message.created", "comment.created", "comment.replied":
+		return true
+	default:
+		return false
+	}
+}
+
+// Raw Dispatch events need a separate check. The same outbox also stored older automatic
+// copies, so a person's authorship alone does not admit every raw event.
+func controllerDispatchCopy(item contracts.Envelope, project, role string) bool {
+	if controllerDispatchContact(item) {
+		return true
+	}
+	if item.Source != "dispatch" {
+		return false
+	}
+	var event controllerDispatchEvent
+	if json.Unmarshal([]byte(item.Payload), &event) != nil {
+		return false
+	}
+	if event.Type == "controller.feed" {
+		return event.Project == project && event.Actor.Kind == "system" && event.Actor.ID == "controller-feed"
+	}
+	if !event.person() {
+		return false
+	}
+	if role == "" {
+		// Dispatch resolves the author of a thread before it routes a raw reply to
+		// their inbox. That author is not repeated in the reply's event.
+		return (event.Type == "comment.created" || event.Type == "ask.answered") && item.InReplyTo != ""
+	}
+	target := "role:" + role
+	switch event.Type {
+	case "comment.created":
+		return slices.ContainsFunc(event.Payload.Mentions, func(mention controllerDispatchAddress) bool { return mention.Target == target })
+	case "message.created":
+		return event.Payload.Target == target
+	case "ask.answered":
+		return slices.Contains(event.Payload.NamedTargets, target)
+	default:
+		return false
+	}
+}
+
+func controllerQuietTreePayload(payload string) bool {
+	var notice struct {
+		Kind string `json:"kind"`
+	}
+	return json.Unmarshal([]byte(payload), &notice) == nil && notice.Kind == "tree-stalled"
+}
+
+func controllerQuietTree(project, role string, item contracts.Envelope, provedDaemon bool) bool {
+	if !provedDaemon || item.SourceSession != ciphertoken.LegionDaemonSessionPrefix+project {
+		return false
+	}
+	topicRole, ok := roleOfLaneTopic(item.Topic)
+	return ok && topicRole == role && controllerQuietTreePayload(item.Payload)
+}
+
+// controllerBoardRequest is the only agent exception. The route supplies the authenticated
+// project, and the kept lane supplies the project the listener stamped when it accepted it.
+func controllerBoardRequest(project, role string, item contracts.Envelope, provedProject bool) bool {
+	if !provedProject || item.Source != "agent" || item.SourceSession == "" ||
+		strings.HasPrefix(item.SourceSession, ciphertoken.LegionDaemonSessionPrefix) {
+		return false
+	}
+	topicRole, ok := roleOfLaneTopic(item.Topic)
+	if !ok || role != topicRole {
+		return false
+	}
+	var kind, title, parent, issue string
+	var fields uint8
+	const (
+		requestField = 1 << iota
+		titleField
+		parentField
+		issueField
+	)
+	valid := true
+	err := eachTopLevelField([]byte(item.Payload), func(key, value []byte) {
+		var field uint8
+		var into *string
+		switch {
+		case keyNames(key, "board_request"):
+			field, into = requestField, &kind
+		case keyNames(key, "title"):
+			field, into = titleField, &title
+		case keyNames(key, "parent"):
+			field, into = parentField, &parent
+		case keyNames(key, "issue"):
+			field, into = issueField, &issue
+		}
+		if field == 0 || fields&field != 0 || json.Unmarshal(value, into) != nil {
+			valid = false
+		}
+		fields |= field
+	})
+	if err != nil || !valid {
+		return false
+	}
+	switch kind {
+	case "file":
+		return fields == requestField|titleField|parentField && strings.TrimSpace(title) != "" && text.IsIssueKey(parent)
+	case "triage", "rank", "backlog":
+		return fields == requestField|issueField && strings.HasPrefix(issue, project+"-") && text.IsIssueKey(issue)
+	default:
+		return false
+	}
+}
+
+func controllerStoredCopyAllowed(project, role string, item contracts.Envelope, keep bus.Keep) bool {
+	if controllerDispatchCopy(item, project, role) {
+		return true
+	}
+	controllerRole := contracts.ControllerRoleToken(strings.ToLower(project))
+	return role == controllerRole && (controllerQuietTree(project, role, item, keep.Receipts) ||
+		controllerBoardRequest(project, role, item, keep.BoardRequest))
+}
+
+func controllerSessionFramePermission(ctx context.Context, registry *store.Registry, session string, msg bus.SessionMessage) error {
+	if !controllerAgentSubject(session, msg.Subject) {
+		return controllerFramePermission(ctx, registry, session, msg.Subject, controllerFrameIsHumanMention(msg))
+	}
+	project, err := controllerClaimProject(ctx, registry, session)
+	if err != nil || project == "" {
+		return err
+	}
+	frame, err := readRoleFrame(msg.Data)
+	if err != nil || !controllerStoredCopyAllowed(project, frame.role, frame.envelope(), bus.KeepOf(msg.Header)) {
+		return errControllerFrameRefused
+	}
+	return nil
 }

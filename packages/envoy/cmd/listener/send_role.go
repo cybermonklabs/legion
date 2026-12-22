@@ -254,6 +254,17 @@ func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, recor
 // kept, as the publish route's refusal does: the wake brings back a released pod, and Dispatch's
 // next send of the attempt reaches it once it has claimed the role again.
 func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target string, keep bus.Keep, result roles.Resolution) {
+	if !controllerDispatchContact(*item) {
+		project, err := controllerClaimProject(ctx, d.registry, result.Holder)
+		if err != nil {
+			record.refuseBusUnavailable(w, err)
+			return
+		}
+		if project != "" {
+			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, controllerMessageRefusal(item.Role))
+			return
+		}
+	}
 	if result.State != roles.Live {
 		handed, duplicate, err := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 			roleToken: item.Role, stampSender: true,

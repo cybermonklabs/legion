@@ -1232,7 +1232,7 @@ func (s *server) deliverResolvedCommentMention(
 		}
 		// A comment mention is never the live view's model and thinking switch, so it asks for no
 		// connected session: a stopped session the listener knows takes it when it runs again.
-		outcome = s.sendResolvedDelivery(ctx, resolvedDelivery{
+		outcome = s.sendAuthoredDelivery(ctx, created.Actor, resolvedDelivery{
 			target: target, route: target.Target, post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: stored.ID},
 			body: stored.Body, idempotencyKey: key, wanted: wanted, frame: frame,
 		})

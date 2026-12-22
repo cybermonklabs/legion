@@ -896,6 +896,26 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 	return true
 }
 
+func (s *roleSend) refuseControllerAlias(ctx context.Context, holder string) bool {
+	if holder == "" || controllerDispatchContact(s.item) {
+		return false
+	}
+	if _, controller := controllerProject(s.role); controller {
+		return false // The publish route already checked the controller's own role.
+	}
+	project, err := controllerClaimProject(ctx, s.d.registry, holder)
+	if err != nil {
+		s.unresolved(err)
+		return true
+	}
+	if project == "" {
+		return false
+	}
+	s.record.refuse(s.w, http.StatusForbidden, outcomeCapabilityRefused, controllerMessageRefusal(s.role))
+	s.settle(sendCapability)
+	return true
+}
+
 // sendToRole delivers a role message through the publish route, answering through record. request
 // is the body the route read, and its keep, connected_only, handoff and expects_reply fields,
 // which are this send's own and travel on no copy the listener forwards or keeps, are read
@@ -951,8 +971,12 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 	firstCtx, cancelFirst := clock.WithShownDeadline(budget)
 	resolvedAt := d.delivery.now()
 	first, err := send.resolve(firstCtx)
+	refused := err == nil && send.refuseControllerAlias(firstCtx, first.Holder)
 	cancelFirst()
 	cancelBudget()
+	if refused {
+		return
+	}
 	if err != nil {
 		send.unresolved(err)
 		return
@@ -984,6 +1008,9 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 				// The window ended under the resolution: what it read says nothing more.
 				break
 			}
+		}
+		if err == nil && resolved.Holder != first.Holder && send.refuseControllerAlias(ctx, resolved.Holder) {
+			return
 		}
 		if resolved.Holder != "" {
 			send.hold(resolved)

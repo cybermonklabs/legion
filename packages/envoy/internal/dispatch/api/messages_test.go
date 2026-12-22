@@ -1292,6 +1292,165 @@ func threadTargetOf(t *testing.T, database *store.Store, messageID string) (stri
 	return target, named
 }
 
+func controllerContactListener(t *testing.T, live *bool, sent *[]map[string]any) *httptest.Server {
+	t.Helper()
+	session := sessionListenerHandler(t, live, sent)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/roles/legion-test-controller", "/v1/roles/reviewer":
+			_, _ = w.Write([]byte(`{"holder":"s1","title":"controller","capabilities":["btw","steer"]}`))
+		case "/v1/registry/s1":
+			if !*live {
+				session.ServeHTTP(w, r)
+				return
+			}
+			_, _ = w.Write([]byte(`{"session_id":"s1","roles":["legion-test-controller","reviewer"],"capabilities":["btw","steer"]}`))
+		case "/v1/registry/s2":
+			_, _ = w.Write([]byte(`{"session_id":"s2","roles":[],"capabilities":["btw","steer"]}`))
+		case "/v1/messages/send":
+			var input map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+				t.Errorf("read listener send: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			*sent = append(*sent, input)
+			_ = json.NewEncoder(w).Encode(map[string]any{"event_id": "contact-envelope", "recipient": input["target_session"]})
+		default:
+			session.ServeHTTP(w, r)
+		}
+	}))
+	t.Cleanup(listener.Close)
+	return listener
+}
+
+func requireControllerContactRefusal(t *testing.T, response *httptest.ResponseRecorder, target string) {
+	t.Helper()
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("address %s: status=%d body=%s, want 403", target, response.Code, response.Body.String())
+	}
+	answer := response.Body.String()
+	for _, part := range []string{target, "board request", "priority", "architect"} {
+		if !strings.Contains(answer, part) {
+			t.Errorf("refusal %s does not name %q", answer, part)
+		}
+	}
+}
+
+func TestAnAgentIssueMessageToTheControllerIsRefused(t *testing.T) {
+	t.Parallel()
+	var sent []map[string]any
+	listener := controllerContactListener(t, new(true), &sent)
+	handler, _ := newTargetedMessageHandler(t, listener.URL)
+	issue := createInteractionIssue(t, handler, "TEST", "Issue messages", "A spec")
+	path := "/api/v2/issues/" + issue.Key + "/messages"
+	for _, target := range []string{
+		"role:legion-test-controller", "role:legion-oth-controller", "session:s1", "role:reviewer",
+	} {
+		t.Run(target, func(t *testing.T) {
+			response := bearerRequest(t, handler, http.MethodPost, path, map[string]any{
+				"body":   `{"board_request":"triage","issue":"` + issue.Key + `"}`,
+				"actor":  map[string]any{"kind": "session", "id": "worker"},
+				"target": target, "delivery": "steer",
+			})
+			requireControllerContactRefusal(t, response, target)
+		})
+	}
+	if threads := issueMessageRows(t, handler, issue.Key); len(sent) != 0 || len(threads) != 0 {
+		t.Fatalf("refused issue messages stored %d threads and sent %d frames", len(threads), len(sent))
+	}
+	human := createIssueMessage(t, handler, issue.Key, map[string]any{
+		"body": "Human board question", "target": "role:legion-test-controller", "delivery": "steer",
+	}, "alice")
+	if len(human.Deliveries) != 1 || human.Deliveries[0].State != model.DeliveryStateSent ||
+		len(sent) != 1 || sent[0]["target_session"] != "s1" {
+		t.Fatalf("human delivery=%+v, listener sends=%+v", human.Deliveries, sent)
+	}
+}
+
+func TestAnAgentDirectMessageForAPersonToTheControllerIsRefused(t *testing.T) {
+	t.Parallel()
+	var sent []map[string]any
+	listener := controllerContactListener(t, new(true), &sent)
+	handler, _ := newTargetedMessageHandler(t, listener.URL)
+	_ = createInteractionIssue(t, handler, "TEST", "Controller's project", "A spec")
+	token := mintPersonalToken(t, handler, "alice", "Worker", []string{model.ScopePerson})
+	body := map[string]any{"body": "Direct board question", "delivery": "steer"}
+	refused := agentRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/messages?session=worker", body, token.Token)
+	requireControllerContactRefusal(t, refused, "session:s1")
+	if len(sent) != 0 {
+		t.Fatalf("refused direct message sent %d frames", len(sent))
+	}
+	human := postAgentMessage(t, handler, "s1", body, "alice")
+	if human.Code != http.StatusCreated || len(sent) != 1 || sent[0]["target_session"] != "s1" {
+		t.Fatalf("human direct message: status=%d body=%s, listener sends=%+v", human.Code, human.Body.String(), sent)
+	}
+}
+
+func TestAnAgentIssueReplyDoesNotInheritTheControllerTarget(t *testing.T) {
+	t.Parallel()
+	var sent []map[string]any
+	listener := controllerContactListener(t, new(true), &sent)
+	handler, database := newTargetedMessageHandler(t, listener.URL)
+	issue := createInteractionIssue(t, handler, "TEST", "Issue thread", "A spec")
+	root := createIssueMessage(t, handler, issue.Key, map[string]any{
+		"body": "Start the thread", "target": "role:legion-test-controller", "delivery": "steer",
+	}, "alice")
+	human := createIssueMessage(t, handler, issue.Key, map[string]any{
+		"body": "Human follow-up", "in_reply_to": root.ID,
+	}, "alice")
+	if len(human.Deliveries) != 1 || human.Deliveries[0].State != model.DeliveryStateSent || len(sent) != 2 {
+		t.Fatalf("human follow-up delivery=%+v, listener sends=%+v", human.Deliveries, sent)
+	}
+	const replyText = "Agent follow-up remains on the issue."
+	token := mintPersonalToken(t, handler, "alice", "Worker", []string{model.ScopePerson})
+	reply := agentRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
+		"body": replyText, "in_reply_to": root.ID, "actor": map[string]any{"kind": "session", "id": "worker"},
+	}, token.Token)
+	if reply.Code != http.StatusCreated {
+		t.Fatalf("agent reply: status=%d body=%s", reply.Code, reply.Body.String())
+	}
+	stored := decodeBody[model.Message](t, reply)
+	if stored.Body != replyText || deref(stored.IssueKey) != issue.Key || deref(stored.InReplyTo) != root.ID ||
+		stored.Target != nil || len(stored.Deliveries) != 0 || len(sent) != 2 {
+		t.Fatalf("agent reply=%+v, listener sends=%+v", stored, sent)
+	}
+	if target, named := threadTargetOf(t, database, stored.ID); !named || target != "role:legion-test-controller" {
+		t.Fatalf("reply's thread association = %q (present: %t)", target, named)
+	}
+}
+
+func TestAnAgentCannotQueueOrRetryAMessageToAnUnknownController(t *testing.T) {
+	t.Parallel()
+	var sent []map[string]any
+	listener := sessionListener(t, new(false), &sent)
+	t.Cleanup(listener.Close)
+	publisher := NewAgentPublishRecorder()
+	rig := newControllerAPIRig(t, testServerOptions{envoyURL: listener.URL, agentPublisher: publisher})
+	issue := rig.issue(t, brokerTestProject, "Explicit issue message queue", nil)
+	path := "/api/v1/issues/" + issue.Key + "/messages"
+	input := map[string]any{
+		"body": "This session is not registered.", "target": "session:s1", "delivery": "steer",
+		"actor": map[string]any{"kind": "session", "id": "worker"},
+	}
+	first := bearerRequest(t, rig.handler, http.MethodPost, path, input)
+	requireTaken(t, "queue for an ordinary unknown session", first, http.StatusCreated)
+	message := decodeBody[model.Message](t, first)
+	if len(message.Deliveries) != 1 || message.Deliveries[0].State != model.DeliveryStateQueued ||
+		len(publisher.Published()) != 1 {
+		t.Fatalf("delivery to an ordinary unknown session: %+v", message.Deliveries)
+	}
+	rig.publishRevision(t, brokerTestProject, new("s1"), 1)
+	requireControllerContactRefusal(t, bearerRequest(t, rig.handler, http.MethodPost, path, input), "session:s1")
+	retried := rig.asPerson(t, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries", map[string]any{"delivery": "btw"})
+	requireTaken(t, "retry the original message", retried, http.StatusCreated)
+	attempt := decodeBody[model.MessageDelivery](t, retried)
+	if attempt.State != model.DeliveryStateFailed || !strings.Contains(deref(attempt.Error), "session:s1") ||
+		!strings.Contains(deref(attempt.Error), "board request") || len(publisher.Published()) != 1 || len(sent) != 0 {
+		t.Fatalf("retry = %+v, queued copies=%d, sends=%d", attempt, len(publisher.Published()), len(sent))
+	}
+}
+
 // Every reply event names the target of its thread root - the conversation the reply lands in
 // - whatever shape the thread has: the root may be the message answered or an ancestor of it,
 // the thread may carry no target at all, and an agent conversation has no issue.

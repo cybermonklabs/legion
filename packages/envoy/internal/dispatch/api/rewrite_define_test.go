@@ -2193,8 +2193,10 @@ func TestADefinitionKeepsTheAgentsAnswerWithNoMessageAndNoEvent(t *testing.T) {
 		t.Fatalf("the definition = %+v, want the record's meaning and a side question waiting on the writer", defined)
 	}
 	frames := rig.listener.frames()
-	if len(frames) != 1 || frames[0].id != defined.ID || frames[0].mode != "btw" || frames[0].actor != reviewerActor || !strings.Contains(frames[0].body, "store") {
-		t.Fatalf("the listener's frames = %+v, want one side question carrying the definition's id", frames)
+	if len(frames) != 1 || frames[0].id != defined.ID || frames[0].mode != "btw" ||
+		frames[0].actor.Kind != "user" || frames[0].actor.ID != "alice" || frames[0].actor.Act != nil ||
+		!strings.Contains(frames[0].body, "store") {
+		t.Fatalf("the listener's frames = %+v, want one side question carrying the definition's id and requester", frames)
 	}
 	if other := agentRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+defined.ID+"/reply", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s-other"}, "attempt": 1, "body": "Not mine.",

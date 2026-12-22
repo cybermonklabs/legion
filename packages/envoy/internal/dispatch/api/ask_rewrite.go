@@ -55,8 +55,7 @@ const rewriteRequestedRoute = "/api/v1/asks/{id}/rewrites"
 // sideQuestionPoll is how often a run looks for the asking session's answer to its side question.
 const sideQuestionPoll = 250 * time.Millisecond
 
-// reviewerActor is the actor Dispatch writes a Rewrite's side question, its applied edit and its
-// failure as, and sends a definition's side question from: Dispatch itself.
+// reviewerActor attributes Rewrite's generated text and questions to Dispatch.
 var reviewerActor = model.Actor{Kind: "system", ID: "dispatch-reviewer"}
 
 // askRewriteAnswer is what POST /asks/{id}/rewrites answers: the ask, whether this request started

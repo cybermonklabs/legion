@@ -138,7 +138,8 @@ var (
 	// OwnerIssueClosed is a write a closed issue refuses, into the issue or a row it owns.
 	OwnerIssueClosed = Condition{"issue closed"}
 	// PostWithdrawn is a write that would put text on a post its author deleted, or under it.
-	PostWithdrawn = Condition{"post deleted"}
+	PostWithdrawn          = Condition{"post deleted"}
+	AgentTargetsController = Condition{"agent message targets a project controller"}
 	// DocumentDeleted is a request that reads or writes a document an earlier build's delete
 	// marked, or that writes under the name or the slug such a document holds.
 	DocumentDeleted = Condition{"document deleted"}

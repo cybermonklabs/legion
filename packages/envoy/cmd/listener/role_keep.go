@@ -140,9 +140,10 @@ const (
 type deadLetterReason string
 
 const (
-	deadLetterExpired      deadLetterReason = "expired"
-	deadLetterDeliveryMode deadLetterReason = "delivery_mode"
-	deadLetterKeyConflict  deadLetterReason = "key_conflict"
+	deadLetterExpired          deadLetterReason = "expired"
+	deadLetterDeliveryMode     deadLetterReason = "delivery_mode"
+	deadLetterKeyConflict      deadLetterReason = "key_conflict"
+	deadLetterControllerPolicy deadLetterReason = "controller_policy"
 )
 
 // unconfirmedClaimSuffix is what a walk adds to the reason it writes into its claim of a copy it
@@ -1797,6 +1798,20 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		}
 		claim := keptCopyClaimOf(head.cursor, stored.Sequence)
 		judged := judgeKeptRoleCopy(cfg, role, holder, entry, stored, claim, now, seen)
+		if judged.step == keptCopyForward {
+			project, named := controllerProject(role)
+			if !named && !controllerDispatchContact(judged.item) {
+				var err error
+				project, err = controllerClaimProject(ctx, cfg.registry, holder)
+				if err != nil {
+					result.end = roleKeepDrainFailed
+					return result, fmt.Errorf("read controller claims before forwarding to %s: %w", holder, err)
+				}
+			}
+			if project != "" && !controllerStoredCopyAllowed(project, role, judged.item, stored.Keep) {
+				judged = keptControllerRefusal(cfg, role, stored, judged.item, judged.at, claim)
+			}
+		}
 		if judged.step == keptCopyDeadLetter {
 			if _, daemon := daemonReports(judged.item, stored.Keep); !daemon {
 				project, err := controllerClaimProject(ctx, cfg.registry, judged.item.SourceSession)
@@ -2082,6 +2097,7 @@ const (
 	keptCopyExpiryClaimed
 	// keptCopyKeyConflictClaimed: a walk started the terminal report for a key conflict.
 	keptCopyKeyConflictClaimed
+	keptCopyControllerPolicyClaimed
 )
 
 // forwardUnconfirmed reports whether a walk claimed the copy to forward it and no walk confirmed
@@ -2121,6 +2137,8 @@ func keptCopyClaimOf(cursor bus.KeptRoleCursor, seq uint64) keptCopyClaim {
 		return keptCopyClaim{kind: keptCopyExpiryClaimed, unconfirmed: unconfirmed}
 	case deadLetterKeyConflict:
 		return keptCopyClaim{kind: keptCopyKeyConflictClaimed, unconfirmed: unconfirmed}
+	case deadLetterControllerPolicy:
+		return keptCopyClaim{kind: keptCopyControllerPolicyClaimed, unconfirmed: unconfirmed}
 	}
 	return keptCopyClaim{kind: keptCopyExpiryClaimed}
 }
@@ -2262,6 +2280,9 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	if claim.kind == keptCopyKeyConflictClaimed {
 		return keptKeyConflictVerdict(&cfg, role, stored, item, at, claim.forwardUnconfirmed())
 	}
+	if claim.kind == keptCopyControllerPolicyClaimed {
+		return keptControllerRefusal(cfg, role, stored, item, at, claim)
+	}
 	kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
 	untold := unaccountedKeptCopy(kind, claim.forwardUnconfirmed())
 	endDrop := func(report func(), drop keptRoleDrop) keptCopyVerdict {
@@ -2303,6 +2324,23 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 		report := keptRoleRefusalReport(cfg, role, holder, item, stored.MsgID, verdict, keptCopyUntold{})
 		return keptCopyVerdict{step: keptCopyEnd, item: item, report: report}
 	}
+}
+
+func keptControllerRefusal(cfg listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, item contracts.Envelope, at time.Time, claim keptCopyClaim) keptCopyVerdict {
+	kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
+	step := keptDropStep(kind)
+	drop := keptRoleDrop{reason: deadLetterControllerPolicy, forwarded: claim.forwardUnconfirmed()}
+	result := keptCopyVerdict{step: step, item: item, at: at, drop: drop}
+	if step == keptCopyEnd {
+		result.report = func() {
+			cfg.messagesDelivered.Inc([2]string{"delivery_status", "failed"})
+			untold := unaccountedKeptCopy(kind, drop.forwarded)
+			untold.count(cfg)
+			cfg.logger.DeliveryLog(slog.LevelError, "listener dropped a controller copy with no return address",
+				"", item.Topic, item.EventID, "failed", slog.String("role", role), slog.Uint64("sequence", stored.Sequence))
+		}
+	}
+	return result
 }
 
 // keptDropStep is how a dropped copy of kind ends: a session copy with a dead letter to its sender,
@@ -2461,6 +2499,8 @@ func (d keptRoleDrop) summary() string {
 	switch {
 	case d.reason == deadLetterKeyConflict:
 		return "its key is already in use for another role"
+	case d.reason == deadLetterControllerPolicy:
+		return "the controller does not receive this kind of message"
 	case d.reason == deadLetterDeliveryMode && d.unreadable:
 		return "Envoy could not read its delivery mode"
 	case d.reason == deadLetterDeliveryMode:
@@ -2479,6 +2519,13 @@ func (d keptRoleDrop) summary() string {
 // mode in the sentences that end the text, after the ones about the delivery mode.
 func (d keptRoleDrop) explanation() string {
 	const readRole = "You can use envoy_role_get to see which session holds the role before you send the message again."
+	if d.reason == deadLetterControllerPolicy {
+		text := "The controller does not receive this kind of message. Publish a board request, set a priority you may set, or contact the issue's architect."
+		if d.forwarded {
+			text += " An earlier forward attempt may have reached a holder."
+		}
+		return text
+	}
 	if d.reason == deadLetterKeyConflict {
 		reason := "Envoy could not send this copy because its key names a withdrawn forward for another role."
 		if d.forwarded {
@@ -2971,6 +3018,7 @@ func keptCopyExpiry(role string, stored bus.StoredMessage, item contracts.Envelo
 func endKeptCopyWithExpiryNotice(ctx context.Context, lane *roleKeepLaneCursor, kept uint64, stored bus.StoredMessage, judged keptCopyVerdict) (ended, unconfirmed bool, err error) {
 	cfg, role := lane.cfg, lane.role
 	notice := keptCopyExpiry(role, stored, judged.item, judged.at, judged.drop.forwarded)
+	notice.ControllerPolicyRefused = judged.drop.reason == deadLetterControllerPolicy
 	return endKeptCopyWithPublish(ctx, lane, kept, stored, keptCopyPublish{
 		judged:  judged,
 		claim:   judged.drop.claimReason(),

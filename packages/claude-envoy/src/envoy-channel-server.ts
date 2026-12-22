@@ -3408,6 +3408,7 @@ export async function executeEnvoyTool(
         sourceSessionID: identity.id,
         topic: args.topic,
         message: args.message,
+        ...(args.payload === undefined ? {} : { payload: args.payload }),
         ...toMessageMetadata(args),
       })
       // The answer the model reads, its line first: the counts of a stored topic's answer, a role
