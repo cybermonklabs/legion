@@ -36,15 +36,7 @@ Where the merge base is the checkout itself, as in a run on `main`, only `base-a
 The script stops qualification if either matched arm misses its target, after waiting for that arm's Docker cleanup report; it starts no later arm.
 It prints each condition line under its run's name, one line for each run saying whether that run ended as K9 expects, and one verdict line.
 
-The hosted proof runs only by dispatch, since a nightly run at `main` has no distinct merge base:
-
-The hosted job's 300-minute limit encloses five timeline arms at their unchanged 45-minute driver bounds, plus stall and cancel at 15 minutes each.
-Those bounds total 255 minutes when the actual base is distinct; the remaining 45 minutes covers setup, compilation and evidence handling, not longer observations.
-Each timeline still observes 1,920 seconds, and a job timeout or incomplete cleanup is not a pass.
-
-```sh
-gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=broker-boot-recovery
-```
+Run from a checkout with a distinct merge base. Each timeline arm still observes 1,920 seconds; a timeout or incomplete cleanup is not a pass.
 
 One run by hand takes `--case restart|replace|all|upgrade|stall|cancel`, with `--legion-under-test <dir>`, `--nginx-cpu <cores>` and `--nginx-workers <n|auto>` beside it.
 `--legion-under-test` names the checkout whose daemon code the run drives, by default the script's own.

@@ -14,9 +14,7 @@ bash scripts/e2e/composed-workflows.sh \
   --forms ordinary-child,held-parent --evidence-dir DIR
 ```
 
-The hosted registry invokes the script without arguments and gives it `COMPOSED_WORKFLOWS_EVIDENCE_DIR`.
-Its row is `dispatch_only`, so a manual `e2e.yaml` run tests the exact branch head.
-The nightly run excludes it.
+Run it from the checkout you want to test and set `COMPOSED_WORKFLOWS_EVIDENCE_DIR` to keep the transcript.
 
 The proof needs Go, Bun after `bun install`, git, jj, jq, tar, awk, python3 and libpq.
 `LEGION_TEST_PG_DSN` must name an isolated loopback PostgreSQL server with pgvector and permission to create and drop databases.

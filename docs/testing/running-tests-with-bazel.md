@@ -11,8 +11,7 @@ bazel run //:gazelle                                               # refresh Go 
 bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target
 ```
 
-For a pushed public commit, [run named Go tests on GitHub Actions](../../scripts/e2e/docs/github-hosted-runner.md#named-go-tests).
-Use [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md) for private inputs, unpushed commits, or worker-image tests.
+Use [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md) to run a named Go test on the build cluster, including tests that need private inputs, unpushed commits or the worker image.
 
 CI chooses its tests from the Bazel graph alone; no other list of targets exists.
 `ci` runs the affected `small` tests on a pull request and every test on a train or `main` push.

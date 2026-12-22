@@ -11,7 +11,6 @@
 bash scripts/e2e/automatic-upgrade-kind.sh                       # the proof, then each control -> "automatic upgrade kind e2e (...): PASS in <n>s", exit 0
 bash scripts/e2e/automatic-upgrade-kind.sh --positive            # the proof alone
 bash scripts/e2e/automatic-upgrade-kind.sh --control discard-work  # one control alone, which passes where the driver fails at its step
-gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=automatic-upgrade-kind
 ```
 
 The live proof that an ordinary automatic upgrade keeps a task's work, its session and its open person request, and resumes the task, with no controller.

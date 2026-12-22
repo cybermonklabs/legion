@@ -3,7 +3,6 @@
 - `register-gate-basis-across-projects.sh`
 
   `register-gate-basis.sh` across two projects through Dispatch's own parent route, on the Dispatch this checkout builds, which takes a parent of another project: each root of `LEGION` is set under its issue of `OTHR`, its registration on an approved issue of `OTHR` opens its step, a registration on an open approval request of `OTHR` opens at the one controller tick after the person approves, and a registration once that issue is accepted is refused with `BASIS_ACCEPTED`.
-  This is the run of the cross-project gate `e2e.yaml` makes on a hosted runner.
   With `REGISTER_GATE_BASIS_DISPATCH_ROOT` at a checkout of the commit before the change that lets a parent be in another project, it fails at `world` with `400 PARENT_INPUT`.
   No GitHub, no cluster
 

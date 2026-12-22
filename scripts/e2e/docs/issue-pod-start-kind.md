@@ -19,7 +19,7 @@ The run has two arms, `base` and then `head`, on the one host, so the ratio comp
 Each arm is a cluster of [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s of its own, `legion-issue-pod-start-<pid>-<arm>`, made and deleted in turn, and deleted on any exit.
 `head` is the checkout's commit, and `base` its merge base with `main`, as git reads it from `main`'s history and the head's, fetched without trees from `origin` ([`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh)).
 Each arm's pods run `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of its commit>` by digest, and the run fails naming the tag when the registry has none:
-Before the proof starts, `e2e.yaml`'s `head-worker-image` job waits for a `worker-image.yaml` dispatch to publish the head's image.
+If the head tag is absent, dispatch `worker-image.yaml` on a ref at the head before running the proof.
 `release.yaml` builds the worker image on every `main` push but pushes its `sha-` tag only for a tested tree.
 If the base has no image, run `gh workflow run worker-image.yaml --repo cybermonklabs/legion --ref <a branch at the base>`.
 Both arms run this checkout's script and driver, which build the same pod for both images, since the pod template, the init container's flags and its environment are the same at both commits.
