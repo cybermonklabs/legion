@@ -4,7 +4,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -39,8 +38,8 @@ func TestCommandQuotesEachWordAfterThePrefix(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run composed command: %v", err)
 	}
-	want := append([]string{account}, words...)
-	if got := strings.Split(string(out), "\x00"); !slices.Equal(got, append(want, "")) {
-		t.Errorf("command passed environment and arguments %q, want %q", got, want)
+	want := strings.Join(append([]string{account}, words...), "\x00") + "\x00"
+	if string(out) != want {
+		t.Errorf("command emitted NUL-delimited environment and arguments %q, want %q", out, want)
 	}
 }
