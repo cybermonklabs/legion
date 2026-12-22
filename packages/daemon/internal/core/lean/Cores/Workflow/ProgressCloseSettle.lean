@@ -616,6 +616,43 @@ theorem attestedInputs_agree {a b : State} (h : ViewsAgree a.tasks b.tasks) (ha 
     (p : Int64) : attestedInputs b t p = attestedInputs a t p := by
   unfold attestedInputs; rw [ha, integrationAttestationTargets_agree h t]
 
+theorem FixRel.retry_same {Z : Stepping} {S : State} (hF : FixRel Z S) {t : Task}
+    (ht : t ∈ S.tasks) (ha : Attesting t) :
+    retriesListedInput S t (stepAt t t.«at»).1.role = retriesListedInput Z.s t (stepAt t t.«at»).1.role := by
+  obtain ⟨j, hj, hjt⟩ := List.getElem_of_mem ht
+  have hSj : S.tasks.getD j default = t := by simp [List.getD_eq_getElem?_getD, hj, hjt]
+  have he := hF.entry j (hSj ▸ ha)
+  rw [hSj] at he
+  unfold retriesListedInput
+  rw [he, failedInputs_eq_filter, failedInputs_eq_filter, attestedInputs_agree hF.views hF.attests t t.«at»]
+  simp only [failedEvidence, hF.evidence]
+
+theorem completionInputs_ready_implementing {s : State} {t : Task} {p : Int64}
+    (hi : implements t = true)
+    (h : ∀ id ∈ attestedInputs s t p, (taskOf s.tasks id).1.passedHead ≠ "" ∧
+      (id ≠ t.id → stepsPassed (taskOf s.tasks id).1 = true)) : (completionInputs s t p).2 = true := by
+  let L := attestedInputs s t p
+  let F := fun id (out : Option (List Input × Bool) × List Input) =>
+    let u := (taskOf s.tasks id).1
+    if u.passedHead == "" || id != t.id && !stepsPassed u then
+      ForInStep.done (some ([], false), out.2)
+    else ForInStep.yield (none, putInput out.2 { key := id, head := u.passedHead })
+  have hbody : ∀ id ∈ L, ∀ out, ∃ out', F id (none, out) = ForInStep.yield (none, out') := by
+    intro id hm out
+    obtain ⟨hh, hpass⟩ := h id hm
+    unfold F
+    have hg : ((taskOf s.tasks id).1.passedHead == "" || id != t.id &&
+        !stepsPassed (taskOf s.tasks id).1) = false := by
+      by_cases he : id = t.id
+      · simp [he, hh]
+      · simp [he, hh, hpass he]
+    simp only [hg, Bool.false_eq_true, ↓reduceIte]
+    exact ⟨_, rfl⟩
+  unfold completionInputs
+  simp only [Id.run_bind, Id.run_pure, hi, ↓reduceIte]
+  rw [forIn_none_fst L _ F hbody]
+
+
 theorem attestationTargets_agree {a b : State} (h : ViewsAgree a.tasks b.tasks) (u : Task) :
     attestationTargets b.tasks u = attestationTargets a.tasks u := by
   unfold attestationTargets; rw [integrationAttestationTargets_agree h u]
@@ -893,6 +930,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
   have rule : ∀ t ∈ S.tasks, Attesting t → t.wait ≠ WaitVerifying →
       (t.state = TaskPassed → ¬ SettleAttest.AttestationComplete Z.s t) ∧
       ¬ SettleAttest.RejoinsIdle Z.s t ∧ ¬ SettleAttest.RejoinsWaiting Z.s t ∧
+      ¬ SettleAttest.RejoinsListed Z.s t ∧
       (SettleAttest.MovesOn Z.s t → SettleAttest.GateRead t ∧ ¬ SettleAttest.GateOpen Z.s t) := by
     intro t ht ha hw
     obtain ⟨j, hj, -, hZj⟩ := hF.attesting ht ha hw
@@ -911,7 +949,8 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
       rcases r2 h with h' | h'
       · exact Bool.false_ne_true (h'.symm.trans hp)
       · exact hne h'.2
-    exact ⟨r1, fun h => noR (SettleAttest.Rejoins.idle h), fun h => noR (SettleAttest.Rejoins.waiting h), r3⟩
+    exact ⟨r1, fun h => noR (SettleAttest.Rejoins.idle h), fun h => noR (SettleAttest.Rejoins.waiting h),
+      fun h => noR (SettleAttest.Rejoins.listed h), r3⟩
   have hFound : ∀ t ∈ S.tasks, ∀ id ∈ t.needs ++ implementationInputs S.tasks t, ∃ u ∈ S.tasks, u.id = id :=
     fun t ht id hid => by
       rcases List.mem_append.mp hid with h | h
@@ -961,7 +1000,43 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
       ⟨hrun, hwt, hRdZ, stepAt_of_waiting hI ht hrun hwt, workStands_of hrowZ hns⟩
     have hnr : ¬ (implements t = false ∧ (SettleAttest.WorkRejected Z.s t ∨ SettleAttest.WorkUnreported Z.s t ∨
         joinedCurrent Z.s.tasks t = false)) := fun ⟨h1, h3⟩ => rW ⟨h1, hws, h3⟩
-    refine ⟨hws, hws, hnr, fun hph hon => Classical.byContradiction fun hno => hX.approvalNotAtHead
+    have hnoRetry : ¬ SettleAttest.ListedRetry Z.s t := by
+      intro hretry
+      have hRetryS : SettleAttest.ListedRetry S t := by
+        unfold SettleAttest.ListedRetry at hretry ⊢
+        rw [hF.retry_same ht ha]
+        exact hretry
+      have hImpl : implements t = true := by
+        unfold SettleAttest.ListedRetry retriesListedInput at hRetryS
+        simp only [Bool.and_eq_true] at hRetryS
+        exact hRetryS.1.1.2
+      have hReady : (completionInputs Z.s t t.«at»).2 = true := by
+        apply completionInputs_ready_implementing hImpl
+        intro id hid
+        have hin : id ∈ attestedInputs S t t.«at» := by
+          rwa [attestedInputs_agree hF.views hF.attests t t.«at»]
+        have hlisted := attestedInputs_sub hin
+        obtain ⟨u, hu, rfl⟩ := attesterInput_task ht hlisted
+        obtain ⟨-, huv⟩ := hF.views.find u.id
+        have hhead := huv.2.2.2.1
+        have huRead : (taskOf S.tasks u.id).1 = u := by rw [taskOf_mem hN hu]
+        have hpass (hne : u.id ≠ t.id) : stepsPassed u = true := by
+          have hk := attestationTarget_join hI.1.loadedAttestationTargets ht hlisted hne
+          have h := joinInputs_passed S.tasks t hRd u.id hk
+          rwa [huRead] at h
+        refine ⟨?_, fun hne => ?_⟩
+        · rw [← hhead, huRead]
+          apply hX.headsRecorded t ⟨ht, hF0, ha⟩ u hu
+          exact Or.inr ⟨hin, by
+            by_cases he : u.id = t.id
+            · exact Or.inr he
+            · exact Or.inl (hpass he)⟩
+        · have hk := attestationTarget_join hI.1.loadedAttestationTargets ht hlisted hne
+          have hv := taskOf_back_alike hF.views.1 hF.moved hN hu (hpass hne) (input_not_merges hI ht hu hk)
+          rw [← hv.steps_eq, huRead]
+          exact hpass hne
+      exact (rule t ht ha hwV).2.2.2.1 ⟨hrun, hwt, hRdZ, hws.2.2.2.1, hretry, hReady⟩
+    refine ⟨hws, hws, ⟨hnr, hnoRetry⟩, fun hph hon => Classical.byContradiction fun hno => hX.approvalNotAtHead
       ⟨t, ht, hF0, hrun, hwt, hRd, hns, fun ⟨h1, h2⟩ => hnr ⟨h1, ?_⟩, hph, hon, by rw [← hrowZ]; exact hno⟩⟩
     unfold SettleAttest.WorkRejected SettleAttest.WorkUnreported
     rw [hrowZ, hJCZ']
@@ -978,7 +1053,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
     have ha : Attesting t := Or.inr ⟨hr, hw⟩
     refine joinBlocked t ⟨ht, hf, ha⟩ fun hRd => ?_
     have hwV : t.wait ≠ WaitVerifying := by rw [hw]; decide
-    have hg := ((rule t ht ha hwV).2.2.2 (movesZ t ht hf hr hw hRd).2).1
+    have hg := ((rule t ht ha hwV).2.2.2.2 (movesZ t ht hf hr hw hRd).2).1
     exact absurd hg.1 (by rw [hm]; decide)
   intro t ht hF0 ha
   by_cases hwV : t.wait = WaitVerifying
@@ -986,7 +1061,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
   refine Classical.byContradiction fun hno => ?_
   have noRead : ¬ ReadDue S t := fun h => hno (Or.inl h)
   have hOA : OpenAttesting S t := ⟨ht, hF0, ha⟩
-  obtain ⟨r1, rI, rW, r3⟩ := rule t ht ha hwV
+  obtain ⟨r1, rI, rW, _, r3⟩ := rule t ht ha hwV
   have hfa := firstAttesting_ok t (line_pos_of_attesting hI ht ha) (hI.1.1.2.2 t ht)
   have hattS := attests_of_attesting hI ht ha
   have joinZ := hF.joinInputs_eq hI ht
