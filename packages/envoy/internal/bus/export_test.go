@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"math"
 	"reflect"
 	"runtime"
 	"testing"
@@ -110,6 +111,15 @@ func WithReconnectWaitTick(tick func()) ConnectOption {
 // compiled into the package's tests only.
 func (c *Client) ReportConnectionEventForTest() {
 	c.connectionChanged()
+}
+
+// WaitForEveryReadForTest makes every read of nats.go's state made within a context (readWithin)
+// wait for the read's answer whatever its context does, until t ends, so a row reads what the read
+// answered and not how long it took. readFloor is process-wide, so a test that calls it is not
+// parallel. It is compiled into the package's tests only.
+func WaitForEveryReadForTest(t testing.TB) {
+	floor := readFloor.Swap(math.MaxInt64)
+	t.Cleanup(func() { readFloor.Store(floor) })
 }
 
 // ReconnectWorkDone reports whether the client has worked through every connection event its

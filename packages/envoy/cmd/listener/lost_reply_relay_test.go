@@ -144,13 +144,18 @@ func TestARelayRestartWhoseInterestReadTheDropCutOffGivesTheSessionUpAndRestarts
 // its budget, sessionConsumerCallTimeout (5 s), fails, and repairs nothing, so the registration
 // answers with the session holding no consumer.
 func TestARegistrationsConfirmWhoseReadTheDropCutOffIsMadeAgainOnTheNewConnection(t *testing.T) {
-	// Not parallel: sendRequestBudget's 3.5 s from the registration's arrival must hold nats.go's
-	// one-second reconnect wait and the confirm's pass made again after it.
+	// Not parallel: sendRequestBudget's 3.5 s from the registration's arrival must hold the create
+	// of the session's consumer, nats.go's one-second reconnect wait and the confirm's pass made
+	// again after it.
 	rig, hold, url, _ := heldReplyListener(t)
-	// The routes and the session consumer calls are put back on the real clock, which the rig
-	// holds (holdRouteBounds): a confirm read the drop does not end waits out the registration's
-	// budget, and only the clock ends that budget.
-	rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
+	// The routes are put back on the real clock, which the rig holds (holdRouteBounds): a confirm
+	// read the drop does not end waits out the registration's budget, and only the clock ends that
+	// budget. The session consumer calls stay on the rig's held clock, so the registration waits
+	// for its create of the session's consumer to land (consumerCreateGrace) and the first repair
+	// of that consumer is the registration's confirm: a create still in flight when the
+	// registration answers is repaired by its landing (sessionDelivery.land), which the answer
+	// does not wait for.
+	rig.deps.clock = clock.Real()
 	const sessionID = "ses_lost_confirm"
 	name, ok := bus.SessionConsumerName(sessionID)
 	if !ok {
