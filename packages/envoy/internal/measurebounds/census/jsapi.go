@@ -11,6 +11,7 @@ import (
 	"go/token"
 	"go/types"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"slices"
@@ -69,15 +70,17 @@ var jsapiExceptions string
 type exception struct{ pkg, function, callee string }
 
 // candidate is a use of a function or a method, outside a request helper's or a wrapper's own
-// body, that can be a site: one of nats.go, of a request helper or of an interface of the module,
-// or a call handed a JetStream API subject. Which are sites waits for the sets.
+// body, that can be a site: one of nats.go, of a request helper, of a wrapper's method called by
+// its name or of an interface of the module, or a call handed a JetStream API subject. Which are
+// sites waits for the sets.
 type candidate struct {
 	site
 	pkg, function string
 	// key is the callee's key (funcKey), and name the callee as SITE lines print it.
 	key, name string
-	// helper is whether the callee is a request helper, iface whether it is a method of an
-	// interface of the module, and raw whether the use is a call handed a JetStream API subject.
+	// helper is whether the callee is a request helper or a wrapper's method, iface whether it is
+	// a method of an interface of the module, and raw whether the use is a call handed a JetStream
+	// API subject.
 	helper, iface, raw bool
 }
 
@@ -96,10 +99,10 @@ type moduleCalls struct {
 	exceptions map[exception]string
 	// joins are, for each function or method of the module, the functions and methods of the
 	// module or of nats.go whose membership of a set makes it a member: those its body calls and
-	// waits on, as waitedCalls reads waiting, and the methods of nats.go, request helpers and
-	// methods of an interface of the module that it takes as values there, which what it hands
-	// them to calls; a call the exceptions name is none, its answer being no answer its caller
-	// gets. A method of an interface joins through its implementations.
+	// waits on, as waitedCalls reads waiting, and the methods of nats.go, request helpers,
+	// wrappers' methods and methods of an interface of the module that it takes as values there,
+	// which what it hands them to calls; a call the exceptions name is none, its answer being no
+	// answer its caller gets. A method of an interface joins through its implementations.
 	joins map[string][]string
 	// raw are, for each function or method of the module, the callees of the calls its body waits
 	// on that are handed a JetStream API subject: it sends one when such a callee sends a request.
@@ -158,20 +161,23 @@ func (c *census) jsapi(o options, stdout, stderr io.Writer) int {
 	}
 	m.implementations(c, world, sources)
 
-	// A request helper sends an API request when its body makes one, through the bodies of other
-	// helpers and wrappers: a function of the module that a helper calls makes its own requests'
-	// sites. A method of an interface sends one when an implementation reaches one in any way.
+	// A request helper or a method of an interface sends an API request when its body, or an
+	// implementation, makes one through the bodies of helpers and wrappers and the implementations
+	// of interfaces alone, which hold no site: any other function of the module that it reaches
+	// holds the sites of its own requests and writes their lines, and a second site would write a
+	// second line for one answer.
 	isRequest := func(k string) bool { _, ok := requests[k]; return ok }
 	isJSRequest := func(k string) bool { _, ok := jsRequests[k]; return ok }
 	sendsRequest := m.grow(isRequest, nil, nil)
 	sends := func(k string) bool { return isRequest(k) || sendsRequest[k] }
-	reaches := m.grow(isJSRequest, sends, nil)
-	makes := m.grow(func(k string) bool { return isJSRequest(k) || m.interfaces[k] && reaches[k] }, sends, m.helpers)
+	carriers := maps.Clone(m.helpers)
+	maps.Copy(carriers, m.interfaces)
+	makes := m.grow(isJSRequest, sends, carriers)
 	type function struct{ pkg, name string }
 	var sites []candidate
 	sited := map[function]bool{}
 	for _, s := range m.candidates {
-		if isJSRequest(s.key) || s.helper && makes[s.key] || s.iface && reaches[s.key] || s.raw && sends(s.key) {
+		if isJSRequest(s.key) || (s.helper || s.iface) && makes[s.key] || s.raw && sends(s.key) {
 			sites = append(sites, s)
 			sited[function{s.pkg, s.function}] = true
 		}
@@ -384,7 +390,7 @@ func (m *moduleCalls) read(c *census, checked *checked, keep bool) {
 						if !ok || !m.reads(fn) || excepted(fn) {
 							break
 						}
-						if called[node] || isNats(fn) || helperOf(fn) != nil || m.isInterfaceMethod(fn) {
+						if called[node] || isNats(fn) || helperOf(fn) != nil || isWrapperMethod(fn) || m.isInterfaceMethod(fn) {
 							m.joins[key] = append(m.joins[key], funcKey(fn))
 						}
 					}
@@ -414,7 +420,7 @@ func (m *moduleCalls) read(c *census, checked *checked, keep bool) {
 					if own || !ok {
 						break
 					}
-					s := candidate{pkg: path, function: function, key: funcKey(fn), helper: helperOf(fn) != nil, iface: m.isInterfaceMethod(fn), raw: raw[node]}
+					s := candidate{pkg: path, function: function, key: funcKey(fn), helper: helperOf(fn) != nil || isWrapperMethod(fn), iface: m.isInterfaceMethod(fn), raw: raw[node]}
 					if !isNats(fn) && !s.helper && !s.iface && !s.raw {
 						break
 					}

@@ -87,41 +87,44 @@
 //     each over the sources of those it imports. Package patterns after the root, which go list
 //     matches, narrow the packages it prints lines for, not those it reads. A site is a call of a
 //     function or a method, or one taken as a value, outside a request helper's or a wrapper's own
-//     body (as -callers reads them), of a method of nats.go in the JS set, of a request helper
-//     whose body makes an API request, of a method of an interface of the module that reaches
-//     one, or of a request handed a JetStream API subject. The JS set grows as the REQ set does,
-//     from the two methods every JetStream API request of nats.go is sent through (jsapiSeeds),
-//     less the pulls and a subscription's Unsubscribe (jsapiLeftOut); a publish waits on no API
-//     request, and is in neither. A function or a method of the module reaches an API request
-//     when its body calls and waits on a member of the JS set, a function of the module that
-//     reaches one, or a request handed a JetStream API subject, or takes as a value such a method
-//     of nats.go, request helper or method of an interface of the module; a call the exceptions
-//     name reaches none, and neither does a value of another function, which is handed over to be
-//     called later. A request helper's body makes one when it reaches one that way through the
-//     bodies of helpers and wrappers alone, since any other function of the module holds its own
-//     requests' sites. A method of an interface of the module reaches one when a type of the
-//     module or of nats.go implements the interface with a method that reaches one. A request is
-//     a member of the REQ set, or a function or a method of an interface of the module that
-//     reaches one in the same way; it is handed a JetStream API subject when an argument, or the
-//     Subject of a nats.Msg that its literal or nats.NewMsg builds, starts with $JS.API. as far as
-//     its function's source shows it: through constants, concatenations, fmt.Sprintf's format, the
-//     values that each assignment in the function gives a variable it declares, and the functions
-//     of the module whose every return is such a subject. Each site prints `SITE <file>:<line>
-//     <function> <callee>`, <file>, <line> and <callee> as REQ lines print them and <function> as
-//     -callers prints it: Recv.Method for a method, the base type of its receiver without pointer
-//     or type parameters, the function's name for a function, init for a package-level
-//     initializer, a function literal being its enclosing function's. A line helper call is a call
-//     of APIError or APIErrorCode of github.com/sjawhar/envoy/eventline, whose first argument
-//     names its caller; a site's function writes its line when it makes a line helper call whose
-//     caller is a constant spelled as <function>. A site whose function writes none prints
-//     `EXCEPTED <file>:<line> <function> <callee> <reason>` when jsapi-exceptions.txt, which the
-//     census embeds, or the file -exceptions names, holds the line `<import path> <function>
-//     <callee> <reason>` for its package, function and callee, and `MISSING <file>:<line>
-//     <function> <callee>` otherwise. A line helper call whose caller is no function of a site in
-//     its own function prints `STRAY <file>:<line> <function> <helper> <caller>`, <helper> as
-//     eventline.APIError or eventline.APIErrorCode and <caller> the constant quoted, or
-//     nonconstant for an argument that is no constant. The SITE lines come first, then the
-//     EXCEPTED, the MISSING and the STRAY lines, each sorted by file, then line.
+//     body (as -callers reads them), of a method of nats.go in the JS set, of a request helper, a
+//     wrapper's method called by its name or a method of an interface of the module that makes an
+//     API request, or of a request handed a JetStream API subject. The JS set grows as the REQ set
+//     does, from the two methods every JetStream API request of nats.go is sent through
+//     (jsapiSeeds), less the pulls and a subscription's Unsubscribe (jsapiLeftOut); a publish
+//     waits on no API request, and is in neither. A function or a method of the module reaches a
+//     request when its body calls and waits on a member of the REQ set or a function of the
+//     module that reaches one, or takes as a value such a method of nats.go, request helper,
+//     wrapper's method or method of an interface of the module; a call the exceptions name
+//     reaches none, and neither does a value of another function, which is handed over to be
+//     called later. A method of an interface of the module reaches one when a type of the module
+//     or of nats.go implements the interface with a method that reaches one. A request is a member
+//     of the REQ set, or a function or a method of an interface of the module that reaches one; it
+//     is handed a JetStream API subject when an argument, or the Subject of a nats.Msg that its
+//     literal or nats.NewMsg builds, starts with $JS.API. as far as its function's source shows
+//     it: through constants, concatenations, fmt.Sprintf's format, the values that each
+//     assignment in the function gives a variable it declares, and the functions of the module
+//     whose every return is such a subject. A request helper's or a wrapper method's body, or an
+//     implementation of a method of an interface, makes an API request when it reaches, in the
+//     same way, a member of the JS set or a request handed a JetStream API subject, through the
+//     bodies of helpers and wrappers and the implementations of interfaces alone: any other
+//     function of the module holds the sites of the requests it makes and writes their lines, so a
+//     site of its caller would be a second line for one answer. Each site prints
+//     `SITE <file>:<line> <function> <callee>`, <file>, <line> and <callee> as REQ lines print
+//     them and <function> as -callers prints it: Recv.Method for a method, the base type of its
+//     receiver without pointer or type parameters, the function's name for a function, init for a
+//     package-level initializer, a function literal being its enclosing function's. A line helper
+//     call is a call of APIError or APIErrorCode of github.com/sjawhar/envoy/eventline, whose
+//     first argument names its caller; a site's function writes its line when it makes a line
+//     helper call whose caller is a constant spelled as <function>. A site whose function writes
+//     none prints `EXCEPTED <file>:<line> <function> <callee> <reason>` when
+//     jsapi-exceptions.txt, which the census embeds, or the file -exceptions names, holds the line
+//     `<import path> <function> <callee> <reason>` for its package, function and callee, and
+//     `MISSING <file>:<line> <function> <callee>` otherwise. A line helper call whose caller is no
+//     function of a site in its own function prints `STRAY <file>:<line> <function> <helper>
+//     <caller>`, <helper> as eventline.APIError or eventline.APIErrorCode and <caller> the
+//     constant quoted, or nonconstant for an argument that is no constant. The SITE lines come
+//     first, then the EXCEPTED, the MISSING and the STRAY lines, each sorted by file, then line.
 package main
 
 import (

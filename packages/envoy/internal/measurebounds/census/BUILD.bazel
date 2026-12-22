@@ -1,4 +1,8 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+
+# This test runs census -jsapi over the checkout and is compiled only by census_programs_test.
+# gazelle:exclude programs_test.go
 
 go_library(
     name = "census_lib",
@@ -26,10 +30,55 @@ go_binary(
 go_test(
     name = "census_test",
     srcs = ["jsapi_test.go"],
-    # The test runs the declared go (go mod edit and go list -export) over the module under
-    # testdata/jsapi, whose nats.go and eventline are stub modules beside it, so it needs no
-    # network and no module cache.
+    # The test runs the declared go (go mod edit and go list -export) over the modules under
+    # testdata/jsapi, whose nats.go is a stub module beside them, so it needs no network and no
+    # module cache.
     data = glob(["testdata/**"]),
     embed = [":census_lib"],
     tools = ["go"],  # keep
+)
+
+# census -jsapi over packages/envoy and packages/daemon, which runs go list -deps -export with the
+# declared go and module proxy in the tree of the files declared here (source_tree, testcheckout):
+# the four programs' sources (programs_go_srcs) and the workspace and module files (the go tool's
+# //:go_work). A file it does not declare is not in the tree, so it runs in the sandbox and Bazel
+# can reuse its result. Its go list compiles every package the four programs build, from the
+# declared go's empty build cache: in one run in a 2-CPU pod, under GOMAXPROCS=2, -p=2 and
+# GOGC=25, that took 769 s, and the test's process tree held at most 2,128 MiB at once (summed RSS
+# read every 0.5 s; its largest process 1,592 MiB). Its deadline, 1800 s, takes it past a
+# moderate timeout, so a pull request leaves it to the merge group. The declared go runs with
+# neither GOGC=25 nor -p=2, and compiles the dispatch API's package (841 non-test files), whose
+# compile peaks near 5 GB at that size (patches/rules_go-action-memory.patch measured 5.1 GB at 913
+# files), with others beside it, as go_vet_linux's go vet (packages/envoy/BUILD.bazel) does: so it
+# reserves go_vet_linux's memory and CPUs.
+# keep
+go_test(
+    name = "census_programs_test",
+    srcs = ["programs_test.go"],
+    data = [":programs_go_srcs"],
+    deadline = 1800,
+    embed = [":census_lib"],
+    tags = [
+        "cpu:2",
+        "resources:memory:7100",
+    ],
+    tools = [
+        "go",
+        "source_tree",
+    ],
+    deps = ["//packages/envoy/testcheckout"],
+)
+
+# The sources of the listener, Dispatch, the intake receiver and the daemon, and those of every
+# package of this repository they import, which census_programs_test's go list reads
+# (bazel/go:srcs.bzl).
+# keep
+go_srcs(
+    name = "programs_go_srcs",
+    deps = [
+        "//packages/daemon/cmd/legion",
+        "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/cmd/intake-receiver",
+        "//packages/envoy/cmd/listener",
+    ],
 )

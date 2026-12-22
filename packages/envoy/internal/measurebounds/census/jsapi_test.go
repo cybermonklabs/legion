@@ -7,52 +7,62 @@ import (
 	"testing"
 )
 
-// TestTheJSAPIModeNamesEachSiteAndEachHelperCall runs -jsapi over testdata/jsapi/daemon, a module
-// under the daemon's module path whose nats.go and eventline are the stub modules beside it, so
-// go list builds it with no network and no module cache. internal/intake holds the cases, with
-// what each one prints in its comment (reach.go those that reach a request only in ways no caller
-// waits on); internal/kv implements intake's leaderReader, and internal/unbuilt, which the program
-// does not build, prints nothing.
+// TestTheJSAPIModeNamesEachSiteAndEachHelperCall runs -jsapi over the two modules under
+// testdata/jsapi, whose nats.go is the stub module beside them, so go list builds them with no
+// network and no module cache. daemon has the daemon's module path and takes eventline from the
+// stub of envoy's module; envoy has Envoy's, with a stand-in of the bus, its request helpers and a
+// wrapper.
+// Each case's comment says what it prints: in daemon, internal/intake holds the cases (reach.go
+// those that reach a request only in ways no caller waits on), internal/kv implements intake's
+// leaderReader, and internal/unbuilt, which the program does not build, prints nothing; in envoy,
+// internal/store calls the bus's helpers, directly and through interfaces.
 func TestTheJSAPIModeNamesEachSiteAndEachHelperCall(t *testing.T) {
-	// The module is no module of the repository's go.work, and needs nothing downloaded.
+	// The modules are no modules of the repository's go.work, and need nothing downloaded.
 	t.Setenv("GOWORK", "off")
 	t.Setenv("GOPROXY", "off")
-	root, err := filepath.Abs(filepath.Join("testdata", "jsapi", "daemon"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	exceptions := filepath.Join("testdata", "jsapi", "exceptions.txt")
-	want := []string{
+	daemon := []string{
 		"SITE internal/intake/intake.go:26 Durable.Info nats.JetStreamManager.ConsumerInfo",
 		"SITE internal/intake/intake.go:36 streamExists jetstream.JetStream.Stream",
 		"SITE internal/intake/intake.go:42 bindDurable nats.JetStream.Subscribe",
 		"SITE internal/intake/intake.go:62 lastMessage intake.Requester.Request",
 		"SITE internal/intake/intake.go:84 purge nats.Conn.RequestWithContext",
-		"SITE internal/intake/intake.go:106 claimFromLeader intake.leaderReader.GetFromLeader",
 		"SITE internal/intake/reach.go:32 reconnects.reconnect nats.JetStreamManager.StreamInfo",
 		"SITE internal/kv/kv.go:17 Bucket.GetFromLeader nats.JetStreamManager.StreamInfo",
 		"EXCEPTED internal/intake/intake.go:42 bindDurable nats.JetStream.Subscribe the bind's own consumer read, whose answer nats.go handles inside Subscribe",
 		"MISSING internal/intake/intake.go:36 streamExists jetstream.JetStream.Stream",
-		`STRAY internal/intake/intake.go:114 lookupLine eventline.APIError "lookupLine"`,
-		"STRAY internal/intake/intake.go:119 namedByItsCaller eventline.APIError nonconstant",
+		`STRAY internal/intake/intake.go:112 lookupLine eventline.APIError "lookupLine"`,
+		"STRAY internal/intake/intake.go:117 namedByItsCaller eventline.APIError nonconstant",
 	}
-	var intake []string
-	for _, line := range want {
-		if strings.Contains(line, " internal/intake/") {
-			intake = append(intake, line)
+	envoy := []string{
+		"SITE internal/bus/bus.go:28 KeyValue.sentAgain nats.JetStreamManager.StreamInfo",
+		"SITE internal/bus/bus.go:53 Client.ensureDurable bus.refusalReads.ConsumerInfo",
+		"SITE internal/store/store.go:22 read store.getter.Get",
+		"SITE internal/store/store.go:39 readDirect bus.KeyValue.Get",
+		"MISSING internal/store/store.go:39 readDirect bus.KeyValue.Get",
+	}
+	var store []string
+	for _, line := range envoy {
+		if strings.Contains(line, " internal/store/") {
+			store = append(store, line)
 		}
 	}
 	for _, c := range []struct {
-		name     string
-		patterns []string
-		want     []string
+		name, module string
+		patterns     []string
+		want         []string
 	}{
-		{"the programs' packages", nil, want},
-		// The pattern narrows the lines, not what the census reads: kv.Bucket, outside it, still
-		// makes leaderReader's method one whose implementation reaches a request.
-		{"a pattern", []string{"./internal/intake"}, intake},
+		{"the daemon's program", "daemon", nil, daemon},
+		{"Envoy's programs", "envoy", nil, envoy},
+		// The pattern narrows the lines, not what the census reads: the bus, outside it, still
+		// makes getter's method one whose implementation's body makes a request.
+		{"a pattern", "envoy", []string{"./internal/store"}, store},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			root, err := filepath.Abs(filepath.Join("testdata", "jsapi", c.module))
+			if err != nil {
+				t.Fatal(err)
+			}
 			var stdout, stderr bytes.Buffer
 			code := run(append([]string{"-jsapi", "-exceptions", exceptions, root}, c.patterns...), &stdout, &stderr)
 			if got, want := stdout.String(), strings.Join(c.want, "\n")+"\n"; got != want {

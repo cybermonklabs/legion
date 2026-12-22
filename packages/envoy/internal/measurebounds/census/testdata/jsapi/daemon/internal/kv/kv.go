@@ -1,5 +1,5 @@
-// Package kv holds the implementation of intake's leaderReader, in a package of its own, so a run
-// over intake alone still finds that the interface's method reaches an API request.
+// Package kv holds the one implementation of intake's leaderReader, whose method holds a site of
+// its own, so a call of the interface's method is no site.
 package kv
 
 import (

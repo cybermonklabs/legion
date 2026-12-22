@@ -96,17 +96,15 @@ func publishAndPull(js nats.JetStreamContext, consumer jetstream.Consumer) error
 }
 
 // leaderReader reads a key from its stream's leader, as internal/store's leaderReader does: an
-// interface of the module whose implementation (kv.Bucket) reaches an API request.
+// interface of the module whose one implementation, kv.Bucket's, holds a site of its own.
 type leaderReader interface {
 	GetFromLeader(ctx context.Context, key string) error
 }
 
-// claimFromLeader takes the interface's method as a value, where the site is.
+// claimFromLeader is no site: the request its reader sends writes its line in kv.Bucket.
 func claimFromLeader(ctx context.Context, reader leaderReader, key string) error {
 	read := reader.GetFromLeader
-	err := read(ctx, key)
-	eventline.APIError("claimFromLeader", "STREAM.INFO", err)
-	return err
+	return read(ctx, key)
 }
 
 // lookupLine writes a line in a function with no site.
