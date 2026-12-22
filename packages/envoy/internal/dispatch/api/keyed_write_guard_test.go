@@ -18,6 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
 )
 
+// moduleRoot is the envoy module's root, from this package.
+const moduleRoot = "../../.."
+
+// sqlWhitespace collapses the whitespace of a statement, so a clause written across several
+// lines of a raw string reads as one line.
+var sqlWhitespace = regexp.MustCompile(`\s+`)
+
 // sqlFunctionStart is the start of a migration's create function: its name, with or without the
 // public schema that qualifies it. A definition's body lies between its start and the next one's.
 var sqlFunctionStart = regexp.MustCompile(`(?i)create\s+(?:or\s+replace\s+)?function\s+(?:public\.)?([a-z_][a-z0-9_]*)\s*\(`)

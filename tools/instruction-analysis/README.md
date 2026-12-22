@@ -88,3 +88,25 @@ Within a kind, one broadcast counts as one correction even when several sessions
 Use `report-check.json` to see how many report rows and example links were checked against the saved labels and episodes.
 Publish the report only after the run exits successfully and the episode links open from the private result directory.
 The first diagnosis does not attribute causes to instruction passages.
+
+## Export a weekly review packet
+
+Install Inspect AI in the export environment (matching the version used by the review page).
+Run `export` with the finished diagnosis directory, a UTC Monday and the batch's saved seed:
+
+```sh
+python3 tools/instruction-analysis/instruction_analysis.py export \
+  --input "$ANALYSIS_OUTPUT" --output "$REVIEW_PACKET" \
+  --dataset review-week --week-start 2026-01-05 --seed 42
+```
+
+The output is a new `.eval` file. Publish it to the review page's log prefix.
+The sample covers up to 20 distinct classified episodes; an episode can have more than one proposed kind.
+Each review case keeps the classifier's case ID and proposal revision.
+Each exported turn shows its source line, so reviewers can find the evidence cited by the classifier.
+Export fails rather than silently withholding evidence that the credential filter cannot scan.
+
+Use `diagnose --phase finish --page-labels "$LABEL_STORE" --counted-identity "$REVIEWER"` to apply signed reviews.
+A disagreement removes the matching proposal from the reported counts; it does not overwrite classifier evidence.
+Reviews of older revisions and other identities do not change the counts.
+Two disagreements on distinct cases of the same kind in a UTC week mark its definition for reopening in the report and run receipt.
