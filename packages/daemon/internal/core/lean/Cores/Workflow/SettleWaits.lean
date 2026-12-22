@@ -352,7 +352,8 @@ theorem waits_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits
     all_goals refine ⟨_, rfl, ?_⟩
     all_goals first
       | with_reducible exact ⟨hx.1.skip, hx.2⟩
-      | with_reducible exact hrej
+      | with_reducible exact hrej true
+      | with_reducible exact hrej false
       | exact ⟨(move_step hx.1 hS hxl hxN hr hw _ _ _ (moveEnding_task _ _ _ _ _)).acceptedMove hx.1.len _ _,
           (hx.2.frame (moveOn_frame x n _ _ _ hxl hxN).1 (moveOn_waits x n _ _ _ hxl hxN hxw hxs)).acceptedMove _ _ _⟩
 

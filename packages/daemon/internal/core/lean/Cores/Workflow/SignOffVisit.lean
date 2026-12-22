@@ -96,8 +96,9 @@ theorem moveOn_rows_other {x : Stepping} {j : Nat} {c : Handoff} {n : Notice} {w
 
 /-- (E1) A rejoin of the task at `j` writes the rows of that task alone. -/
 theorem rejoin_rows_other {x : Stepping} {j : Nat} {id : String} (hid : id ≠ (x.s.tasks.getD j default).id)
-    (p : Int64) (r : String) : rowAt (rejoinAttester x j).s.rows id p r = rowAt x.s.rows id p r :=
-  rowAt_of (rowsOf_rejoin x j (Ne.symm hid)) p r
+    (p : Int64) (r : String) (carried : Bool := false) :
+    rowAt (rejoinAttester x j carried).s.rows id p r = rowAt x.s.rows id p r :=
+  rowAt_of (rowsOf_rejoin x j (c := carried) (Ne.symm hid)) p r
 
 /-- (E1) The finish writes no row. -/
 theorem finishAttested_rows (x : Stepping) : (finishAttested x).s.rows = x.s.rows :=
@@ -181,21 +182,20 @@ theorem moveOn_not_signed {x : Stepping} {j : Nat} {c : Handoff} {n : Notice} {w
       exact signedOff_of_wait (by rw [hw]; decide)
     · exact signedOff_of_wait (by rw [hw]; decide)
 
-/-- (E3) A rejoin leaves its task waiting for its join, so not signed off; or it changes nothing. -/
-theorem rejoin_not_signed {x : Stepping} {j : Nat} (hj : j < x.s.tasks.length) :
-    signedOff (rejoinAttester x j).s ((rejoinAttester x j).s.tasks.getD j default) = false ∨
-      rejoinAttester x j = x := by
-  rcases (rejoin_frame x j).2 with h | ⟨hi, -⟩
-  · exact Or.inr h
-  by_cases hok : (stepAt (x.s.tasks.getD j default) (firstAttesting (x.s.tasks.getD j default))).2 = true
+/-- (E3) A rejoin leaves its task waiting for a join or a verifier, or changes nothing. -/
+theorem rejoin_not_signed {x : Stepping} {j : Nat} (hj : j < x.s.tasks.length) (carried : Bool := false) :
+    signedOff (rejoinAttester x j carried).s ((rejoinAttester x j carried).s.tasks.getD j default) = false ∨
+      rejoinAttester x j carried = x := by
+  rcases (rejoin_frame x j carried).2 with he | ⟨-, -, -, -, hw⟩ | ⟨-, -, hw, -⟩
+  · exact Or.inr he
   · left
-    rw [rejoin_full x j hi hok]
     apply signedOff_of_wait
-    show ((x.s.tasks.set j (Rejoined (x.s.tasks.getD j default))).getD j default).wait ≠ ""
-    rw [SettleFrame.getD_set_self hj]
-    show WaitJoin ≠ ""
+    rw [hw]
+    exact (by decide : WaitVerifying ≠ "")
+  · left
+    apply signedOff_of_wait
+    rw [hw hj]
     decide
-  · exact Or.inr (rejoin_noop x j (by simpa using hok))
 
 /-! ## No pass makes a task stand signed off -/
 
@@ -210,12 +210,12 @@ theorem settlePass_noSigned (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) 
       have hW := whole_finishAttested st
       refine ⟨fun k hk => signedOff_doneOrSame (hW.2 k) (fun p r => by rw [finishAttested_rows])
         (hK k (by rw [← hW.1.length]; exact hk)), by rw [hW.1.2.2.1]; exact hNs⟩)
-    (fun st ti hK hti => by
+    (fun st ti carried hK hti => by
       obtain ⟨hK, hNs⟩ := hK
-      have hF := (rejoin_frame st ti).1
+      have hF := (rejoin_frame st ti carried).1
       refine ⟨?_, by rw [hF.1.2.2.1]; exact hNs⟩
-      rcases rejoin_not_signed hti with hj | heq
-      · exact noSigned_frame hF hNs hti (fun id hid p r => rejoin_rows_other hid p r) hj hK
+      rcases rejoin_not_signed hti carried with hj | heq
+      · exact noSigned_frame hF hNs hti (fun id hid p r => rejoin_rows_other hid p r carried) hj hK
       · rw [heq]; exact hK)
     (fun st ti c n w hK hti _ _ _ _ => by
       obtain ⟨hK, hNs⟩ := hK

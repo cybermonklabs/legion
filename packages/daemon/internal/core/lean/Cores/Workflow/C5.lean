@@ -2957,16 +2957,15 @@ theorem WaitsEntered.whole {a b : Stepping} (h : WaitsEntered s e a) (hW : Settl
   · rw [he] at hr
     exact absurd hr (by dsimp only; decide)
 
-/-- The rejoin of the task at `ti` leaves it as it was, or waiting for its join. -/
-theorem rejoin_cases (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.length) :
-    rejoinAttester st ti = st ∨ ((rejoinAttester st ti).s.tasks.getD ti default).wait = WaitJoin := by
-  unfold Workflow.rejoinAttester
-  simp only [Id.run_pure, Id.run_bind, id_pure, id_run, clearRejoinedRound_eq]
-  split
-  · exact Or.inl rfl
-  · right
-    simp only [emit_eq, mootOwed_eq, putTask]
-    rw [SettleFrame.getD_set_self hi]
+/-- A rejoin either keeps the stepping or leaves the task in one of the two rejoin waits. -/
+private theorem rejoin_wait_cases (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.length) (carried : Bool) :
+    rejoinAttester st ti carried = st ∨
+      ((rejoinAttester st ti carried).s.tasks.getD ti default).wait = WaitJoin ∨
+      ((rejoinAttester st ti carried).s.tasks.getD ti default).wait = WaitVerifying := by
+  rcases (SettleFrame.rejoin_frame st ti carried).2 with he | ⟨-, -, -, -, he⟩ | ⟨-, -, hw, -⟩
+  · exact Or.inl he
+  · exact Or.inr (Or.inr (by rw [he]))
+  · exact Or.inr (Or.inl (hw hi))
 
 /-- The attestation pass keeps `WaitsEntered`: the finish makes tasks done, a rejoin leaves its task waiting for its
 join, and a move leaves its task waiting for its attestation only at the place it stood at
@@ -2975,12 +2974,15 @@ theorem WaitsEntered.settlePass {st : Stepping} (h : WaitsEntered s e st)
     (hN : (st.s.tasks.map (·.id)).Nodup) : WaitsEntered s e (settlePass st) :=
   SignOffRest.settlePass_of (WaitsEntered s e)
     (fun x hx => hx.whole (SettleFrame.whole_finishAttested x))
-    (fun x ti hx hti => by
-      rcases rejoin_cases x ti hti with he | hw
+    (fun x ti carried hx hti => by
+      rcases rejoin_wait_cases x ti hti carried with he | hw | hw
       · rw [he]; exact hx
-      · refine hx.frame (SettleFrame.rejoin_frame x ti).1 fun _ _ _ hw' => ?_
-        rw [hw] at hw'
-        exact absurd hw' (by decide))
+      · exact hx.frame (SettleFrame.rejoin_frame x ti carried).1 fun _ _ _ hw' => by
+          rw [hw] at hw'
+          exact absurd hw' (by decide)
+      · exact hx.frame (SettleFrame.rejoin_frame x ti carried).1 fun _ _ _ hw' => by
+          rw [hw] at hw'
+          exact absurd hw' (by decide))
     (fun x ti c n w hx hti hNx hr hw _ => by
       have hF := (SettleFrame.moveOn_frame x ti c n w hti hNx).1
       refine hx.frame hF fun ha hl hr' hw' => ?_

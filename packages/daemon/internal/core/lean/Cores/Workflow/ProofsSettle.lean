@@ -1747,6 +1747,16 @@ example :
       out.effects.any (fun e => e.kind == EffectJoin && e.join.task == "x") = true := by
   decide +kernel
 
+/-- With no completed row, the pass reuses the held start. A rejected report instead owes an ordinary rejoin. -/
+example :
+    let rejected := rejoinHoldCase TaskDone
+    let carried := { rejected with s.rows := [] }
+    (settlePass carried).effects.any (fun e =>
+      e.kind == EffectJoin && e.join.task == "x" && e.join.carried && e.join.reason == "") = true ∧
+    (settlePass rejected).effects.any (fun e =>
+      e.kind == EffectJoin && e.join.task == "x" && !e.join.carried && e.join.reason == rejoinReason) = true := by
+  decide +kernel
+
 private def oldRoundQuiet (a : Stepping) : Prop :=
   (attestRound a).effects.length = a.effects.length ∧ doneTasks (attestRound a).s.tasks = doneTasks a.s.tasks
 
