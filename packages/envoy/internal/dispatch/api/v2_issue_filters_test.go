@@ -3999,3 +3999,87 @@ func unkeyedChildReads(t *testing.T, plan json.RawMessage, planned map[string]bo
 	}
 	return unkeyed
 }
+
+// TestEveryV2IssueListReadAnswersTheComponentsReasonTree holds every /api/v2 issue-list read - the
+// plain page, changed_after, key and ancestor, each with and without a route_status the roster
+// judges, on GET /api/v2/issues and on the project's route - to the display tree every listing
+// carries: under `Dispatch-Trees: 1` an issue whose components touch none answers
+// components_reason_tree, the tree its own read (GET /api/v1/issues/{key}) answers for that reason,
+// and without the header it answers none. A read that writes its page around writeIssueListPageV2
+// answers no tree and fails here.
+func TestEveryV2IssueListReadAnswersTheComponentsReasonTree(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee, next_number) values ('P01', 'Reason rows', 'alice', 10)`,
+		`insert into issues (key, project_key, number, title, status, created_by, rank, parent_key, route)
+			values ('P01-1', 'P01', 1, 'The anchor', 'todo', '{"kind":"user","id":"alice"}', '00000001', null, null),
+			       ('P01-2', 'P01', 2, 'Below the anchor', 'todo', '{"kind":"user","id":"alice"}', '00000002', 'P01-1', 'role:` + changedAfterLiveRole + `')`,
+		`insert into issue_components (issue_key, mode, reason)
+			values ('P01-2', 'none', 'It touches no **component**: it changes a read alone.')`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("write the rows: %v", err)
+		}
+	}
+	(&changedAfterFixture{t: t, database: database}).change("P01-1", "P01-2")
+	roster := &fakeRoster{}
+	roster.set("ses_reason_tree_live", changedAfterLiveRole)
+	handler, _, _ := newTestServer(t, testServerOptions{
+		store: database, envoyURL: newFakeListenerServer(t, roster), clock: clocktest.Held(), settle: pastTheRun,
+	})
+	read := func(target string, trees bool) []byte {
+		t.Helper()
+		request := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
+		if trees {
+			request.Header.Set(displayTreesHeader, "1")
+		}
+		response := httptest.NewRecorder()
+		underTheSharedWait(t, "GET "+target, handler).ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s (trees %t): status=%d body=%s", target, trees, response.Code, response.Body.String())
+		}
+		return response.Body.Bytes()
+	}
+	type reasonTree struct {
+		Key  string `json:"key"`
+		Tree any    `json:"components_reason_tree"`
+	}
+	var own reasonTree
+	if err := json.Unmarshal(read("/api/v1/issues/P01-2", true), &own); err != nil || own.Tree == nil {
+		t.Fatalf("UNKNOWN: P01-2's own read answered no components_reason_tree (%v), so no listing is held to it", err)
+	}
+	var targets []string
+	for _, target := range []string{
+		"/api/v2/issues?limit=50",
+		"/api/v2/projects/P01/issues?limit=50",
+		"/api/v2/issues?changed_after=0",
+		"/api/v2/projects/P01/issues?changed_after=0",
+		"/api/v2/issues?key=P01-2",
+		"/api/v2/projects/P01/issues?key=P01-2",
+		"/api/v2/issues?ancestor=P01-1",
+		"/api/v2/projects/P01/issues?ancestor=P01-1",
+	} {
+		targets = append(targets, target, target+"&route_status=live")
+	}
+	for _, target := range targets {
+		for _, trees := range []bool{false, true} {
+			var page struct {
+				Items []reasonTree `json:"items"`
+			}
+			if err := json.Unmarshal(read(target, trees), &page); err != nil {
+				t.Fatalf("GET %s (trees %t): decode: %v", target, trees, err)
+			}
+			index := slices.IndexFunc(page.Items, func(item reasonTree) bool { return item.Key == "P01-2" })
+			switch {
+			case index < 0:
+				t.Errorf("GET %s (trees %t) lists no P01-2: %+v", target, trees, page.Items)
+			case trees && !reflect.DeepEqual(page.Items[index].Tree, own.Tree):
+				t.Errorf("GET %s under the header answers P01-2's components_reason_tree %v, want its own read's %v", target, page.Items[index].Tree, own.Tree)
+			case !trees && page.Items[index].Tree != nil:
+				t.Errorf("GET %s without the header answers P01-2's components_reason_tree %v, want none", target, page.Items[index].Tree)
+			}
+		}
+	}
+}

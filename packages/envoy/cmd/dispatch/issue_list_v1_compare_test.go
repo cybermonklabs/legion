@@ -684,11 +684,13 @@ func v1Listed(t *testing.T, what string, body []byte) []struct{ Key, Title strin
 // decoded: each case without and with `Dispatch-Trees: 1`, in identity and in gzip, at the present
 // and at the fixed cut v1CompareCut, where the base's refusal of pinned and route_status at a cut
 // is compared as a body. The corpus is issuelistseed.Production, or AccessTree where
-// ISSUE_LIST_V1_CORPUS=access-tree, as the issue pod runs it; storetest.Open migrates it with this
-// tree's migrations, so the base serves the head's schema. Both builds read their route roster from
-// v1Roster, which is down for the cases that read a judged route_status with no roster. It logs the
-// comparisons it expected, those it read and those that were identical, and fails naming the first
-// case and the header or byte that differ.
+// ISSUE_LIST_V1_CORPUS=access-tree, as the issue pod runs it, with components of mode none on
+// some issues (writeV1NoneComponents), so the reads at the present with the header compare the
+// tree of each reason; storetest.Open migrates it with this tree's migrations, so the base serves
+// the head's schema. Both builds read their route roster from v1Roster, which is down for the
+// cases that read a judged route_status with no roster. It logs the comparisons it expected, those
+// it read and those that were identical, and fails naming the first case and the header or byte
+// that differ.
 //
 // Then it writes in the database each stored state the listing refuses while it resolves a row,
 // a parent chain past refs.IssueDepthCap and a claim that does not decode as an actor, once with
@@ -744,6 +746,7 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 	if err != nil {
 		t.Fatalf("seed %s: %v", profile, err)
 	}
+	writeV1NoneComponents(t, database)
 	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze: %v", err)
 	}
@@ -769,6 +772,7 @@ func compareV1Corpus(t *testing.T, baseServer string, profile issuelistseed.Prof
 	var tally v1Tally
 	pair.compareAll(t, up, &tally)
 	streamed := v1StreamedAnswers(pair.head)
+	requireV1ReasonTrees(t, pair, corpus.LargestProject)
 
 	t.Run("the negative control: a title changed between the two reads", func(t *testing.T) {
 		v1NegativeControl(t, pair, database, corpus)
@@ -1074,6 +1078,7 @@ func compareV1Scale(t *testing.T, baseServer string, issues int) {
 	if err != nil {
 		t.Fatalf("seed %s: %v", profile, err)
 	}
+	writeV1NoneComponents(t, database)
 	if _, err := database.Pool.Exec(ctx, `analyze`); err != nil {
 		t.Fatalf("analyze: %v", err)
 	}
@@ -1084,7 +1089,37 @@ func compareV1Scale(t *testing.T, baseServer string, issues int) {
 		{name: profile.String() + ": project " + corpus.LargestProject, query: v1Query("project", corpus.LargestProject)},
 	}, &tally)
 	t.Logf("%s: the head streamed %d of its answers (their request lines carry stream_fetches)", profile, v1StreamedAnswers(pair.head))
+	requireV1ReasonTrees(t, pair, corpus.LargestProject)
 	tally.report(t, "c-v1-same over "+profile.String())
+}
+
+// writeV1NoneComponents gives every issue whose number is 4 modulo 9 and that holds no components
+// row of its own a row of mode none with a reason in Markdown, which the seed writes for no issue:
+// both builds then read the tree of each such reason (components_reason_tree) from one database.
+// The rows are written with no event, so a read at a cut sees none of them.
+func writeV1NoneComponents(t *testing.T, database *store.Store) {
+	t.Helper()
+	written, err := database.Pool.Exec(context.Background(), `
+		insert into issue_components (issue_key, mode, reason)
+		select i.key, 'none', 'It touches no **component**: ' || i.title || ' changes a read alone.'
+		from issues i
+		where i.number % 9 = 4 and not exists (select 1 from issue_components own where own.issue_key = i.key)`)
+	if err != nil {
+		t.Fatalf("write the components of mode none: %v", err)
+	}
+	if written.RowsAffected() == 0 {
+		t.Fatal("UNKNOWN: no issue took components of mode none, so no read compares a components_reason_tree")
+	}
+}
+
+// requireV1ReasonTrees fails where the head's listing of project under `Dispatch-Trees: 1` holds
+// no components_reason_tree, so the reads with the header would compare no tree.
+func requireV1ReasonTrees(t *testing.T, pair *v1Pair, project string) {
+	t.Helper()
+	read := v1CompareRead{name: "the listing of " + project + " with Dispatch-Trees: 1", path: "/api/v1/issues?" + v1Query("project", project), trees: true}
+	if answer := pair.reader.read(t, pair.head, read); answer.status != http.StatusOK || !bytes.Contains(answer.body, []byte(`"components_reason_tree"`)) {
+		t.Fatalf("UNKNOWN: the head answered %s %d with no components_reason_tree, so the reads with the header compare no tree", read.name, answer.status)
+	}
 }
 
 // issueListQueryKeys are the query keys issueListQuery declares, as the /api/v1 OpenAPI document
