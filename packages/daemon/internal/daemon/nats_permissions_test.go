@@ -494,7 +494,7 @@ func runDaemonGrantConsumers(t *testing.T, w *workflowRuntime, handlers ...intak
 	go func() { done <- w.consumers.Run(ctx, handlers...) }()
 	return func() {
 		cancel()
-		if err := <-done; err != nil {
+		if err := testwait.Receive(t, "the daemon consumers to stop", done); err != nil {
 			t.Fatalf("run the daemon consumers: %v", err)
 		}
 	}
