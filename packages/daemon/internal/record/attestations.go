@@ -492,13 +492,10 @@ type Attestation struct {
 	Report     string
 }
 
-// NeededAttestationHeads is the heads at which task's inputs were attested, beside their
-// implementation SHAs: the heads a read of task's own head compares besides its join's inputs
-// (ReadInputs). The workflow core holds a task that implements or merges to them (core/workflow
-// containsAttestationHeads); a task that does neither is not held to them, as the first task that
-// implements or merges after it is held to each of them. Only steps that attest the input in the
-// current plan and do not read task count: task's own steps and steps of tasks that need task
-// directly or through another task read its head, so its head can never hold theirs.
+// NeededAttestationHeads lists the heads an ancestry read compares alongside the join's inputs.
+// A pass counts only if the current plan still names the attesting step for the input and the
+// attester does not read task. The workflow holds only an implementing or merging task's join
+// to these heads. The set of compared inputs does not depend on that scope.
 func (p *StoredPlan) NeededAttestationHeads(task string, evidence []Attestation) map[string]string {
 	heads := map[string]string{}
 	inputs := p.ImplementationInputs(task)

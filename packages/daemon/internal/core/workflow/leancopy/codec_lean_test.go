@@ -164,9 +164,9 @@ func (g *codecGen) task() workflow.Task {
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), JoinUnqueued: g.flag(),
 		PullState: g.text(), PullHead: g.text(), PullMergeForward: g.mergeForward(),
-		PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(), PassedHeadOnMain: g.flag(),
-		ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(), PullRepo: g.text(), PullNumber: g.num(),
-		GateSnapshot: g.gateSnapshot(), Forward: g.forward()}
+		PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(), RetroHeldMovedBack: g.flag(),
+		PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(),
+		PullRepo: g.text(), PullNumber: g.num(), GateSnapshot: g.gateSnapshot(), Forward: g.forward()}
 }
 
 func (g *codecGen) forward() workflow.Forward {
@@ -188,7 +188,7 @@ func (g *codecGen) gateSnapshot() workflow.GateSnapshot {
 
 func (g *codecGen) lineStep() workflow.LineStep {
 	return workflow.LineStep{Phase: workflow.Phase(g.text()), Role: g.text(), Claim: g.text(), Implements: g.flag(),
-		Attests: g.flag(), Type: g.text(), Owner: g.flag(), Agent: g.text(), ClaimAgent: g.text()}
+		Attests: g.flag(), Type: g.text(), Owner: g.flag(), Agent: g.text(), ClaimAgent: g.text(), Key: g.text()}
 }
 
 func (g *codecGen) run() workflow.Run {
@@ -328,7 +328,7 @@ func (g *codecGen) notice() workflow.Notice {
 }
 
 func (g *codecGen) refusal() workflow.Refusal {
-	return workflow.Refusal{Status: g.num(), Code: g.text(), Words: g.text()}
+	return workflow.Refusal{Status: g.num(), Code: g.text(), Words: g.text(), Unspent: g.flag()}
 }
 
 // codecValues is the zero value and then values drawn from the fixed seed.
