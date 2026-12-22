@@ -105,7 +105,7 @@ func TestAManagedUsersGhKeysReadBackAsItsDirectoryAndItsPodHasNotDrifted(t *test
 	if projected, _ := ghProjectionOf(pod, claim.RoleTester); !slices.Contains(projected.dirs, managedUser) {
 		t.Errorf("the tester's projection reads as the directories %q, want %s among them", projected.dirs, managedUser)
 	}
-	apps, err := podAppRoles(g.r.roleApps.Deployed, podKindFor(claim.RoleTester).roles(g.r.issueRoles))
+	apps, err := podAppRoles(podKindFor(claim.RoleTester).roles(g.r.issueRoles))
 	if err != nil {
 		t.Fatal(err)
 	}

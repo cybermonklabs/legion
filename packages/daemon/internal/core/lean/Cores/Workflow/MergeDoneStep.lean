@@ -601,7 +601,8 @@ theorem mainOut_restartOut (s : State) (t : Core.Time) (j : Restart) (hc : Rows.
     exact mainOut_of (KeepsMain.emit (KeepsMain.keepLost hk))
   | awaitChildren ti reason =>
     rw [S6Judge.restartOut_awaitChildren_eq]
-    exact mainOut_of (KeepsMain.awaitChildren hk (hk.task ti))
+    exact mainOut_of (KeepsMain.awaitChildren
+      (KeepsMain.forgetRunningAgent (task := (s.tasks.getD ti default).id) hk) (hk.task ti))
 
 /-- Every step of the copy, from a state whose tasks meet the rows' contract and the loader's contract on tasks that
 merge, writes a stepping the walk reaches. -/
