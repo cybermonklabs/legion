@@ -577,7 +577,9 @@
 //     done (inputDone, or full bound readiness), PARTS_NOT_JOINED if the read answers at another
 //     commit or names missing parts, and REPORT_STALE if its inputs or bound revisions are from
 //     an older snapshot. A taken report records the submitted commit as both passed and joined,
-//     and the heads of direct part sinks as joined inputs. Its part fence is kept for this visit.
+//     and the heads of direct part sinks as joined inputs. Its part fence is kept under the
+//     stand-in's run entry and completed report row. A mark without that report cannot return
+//     the group.
 //  15. reported ends with a handoff record its writer is r.Role: no r.Body, refuse 400
 //     HANDOFF_REPORT_REQUIRED; otherwise r.Body, refuse 400 HANDOFF_REPORT_UNEXPECTED. Unspent.
 //  16. r ends the retro (current at retro) with no Rating while MustRate: refuse 400

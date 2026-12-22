@@ -129,7 +129,7 @@ func checkPartsReport(s State, t Task, r Report) *Refusal {
 func (st *stepping) keepPartsReport(ti int, r Report) {
 	t := st.s.Tasks[ti]
 	parts, _, _ := partsOf(st.s.Tasks, t.ID)
-	st.s.Told = putTold(st.s.Told, Told{Kind: KeptPartsReport, Key: partVisit(st.s, t) + partFence(parts)})
+	st.s.Told = putTold(st.s.Told, Told{Kind: KeptPartsReport, Key: partsReportVisit(st.s, t) + partFence(parts)})
 	t.PassedHeadOnMain = t.PassedHeadOnMain && t.PassedHead == r.Commit
 	t.PassedHead, t.JoinedHead = r.Commit, r.Commit
 	for _, in := range r.Parts.Inputs {
@@ -140,6 +140,17 @@ func (st *stepping) keepPartsReport(ti int, r Report) {
 
 func partVisit(s State, group Task) string {
 	return fmt.Sprintf("%s:%d:%s:%d:", s.Issue, s.Generation, group.ID, group.Pass)
+}
+
+// A later step's return can raise Pass without replacing the stand-in's report. The
+// completed row and its run identify the report; re-entering the stand-in clears the row.
+func partsReportVisit(s State, group Task) string {
+	row := rowAt(s.Rows, group.ID, 1, SubOwner)
+	if row.Completed == 0 {
+		return ""
+	}
+	run, _ := entryRun(s.Runs, group.ID, 1, SubOwner)
+	return fmt.Sprintf("%s:%d:%s:%d:%d:%q:%q:", s.Issue, s.Generation, group.ID, run.Entry, row.Completed, row.Commit, row.Record)
 }
 
 // Heads alone do not detect a returned part that passes at the same commit.
@@ -161,9 +172,11 @@ func (st *stepping) settleParts() {
 			continue
 		}
 		parts, read, ready := partsOf(st.s.Tasks, t.ID)
-		visit, fence := partVisit(st.s, t), partFence(parts)
-		if slices.ContainsFunc(st.s.Told, func(m Told) bool { return m.Kind == KeptPartsReport && strings.HasPrefix(m.Key, visit) }) {
-			if (!ready || !slices.Contains(st.s.Told, Told{Kind: KeptPartsReport, Key: visit + fence})) && !onMain(t) {
+		fence := partFence(parts)
+		if report := partsReportVisit(st.s, t); report != "" && slices.ContainsFunc(st.s.Told, func(m Told) bool {
+			return m.Kind == KeptPartsReport && strings.HasPrefix(m.Key, report)
+		}) {
+			if (!ready || !slices.Contains(st.s.Told, Told{Kind: KeptPartsReport, Key: report + fence})) && !onMain(t) {
 				st.returnSubOwner(ti)
 			}
 			continue
@@ -171,7 +184,7 @@ func (st *stepping) settleParts() {
 		if t.State != TaskRunning || t.At != 1 || t.Wait != "" || !ready || len(parts) == 0 {
 			continue
 		}
-		mark := Told{Kind: ToldPartsDone, Key: visit + fence}
+		mark := Told{Kind: ToldPartsDone, Key: partVisit(st.s, t) + fence}
 		if slices.Contains(st.s.Told, mark) {
 			continue
 		}

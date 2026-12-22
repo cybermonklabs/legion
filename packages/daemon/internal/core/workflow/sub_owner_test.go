@@ -204,3 +204,35 @@ func TestReturningPartReturnsReportedGroup(t *testing.T) {
 		})
 	}
 }
+
+// A return among the listed steps does not replace the stand-in's completed report. Leaving the
+// parts alone keeps F at that later step; returning a part sends F all the way to the stand-in.
+func TestPartReturnAfterAGroupReturnToALaterStep(t *testing.T) {
+	t.Parallel()
+	s := subOwnerState(t)
+	s.Tasks[0].Line = append(s.Tasks[0].Line,
+		LineStep{Phase: StepPhase, Role: "check", Claim: "checker"},
+		LineStep{Phase: StepPhase, Role: "finish", Claim: "finisher"})
+	for _, event := range []Event{
+		NewReport(300, Report{Key: "group", Task: "f", Claim: "group-owner", Role: SubOwner, Generation: 3, Serving: 3, Verdict: VerdictPass,
+			Commit: "group-head", Parts: &PartsRead{Head: "group-head", Inputs: []PartInput{{Task: "f2", Head: "sink-head"}}}}),
+		NewReport(310, Report{Key: "check", Task: "f", Claim: "checker", Role: "check", Generation: 3, Serving: 3, Verdict: VerdictPass}),
+		NewReport(320, Report{Key: "finish", Task: "f", Claim: "finisher", Role: "finish", Generation: 3, Serving: 3, Verdict: VerdictFail, ReturnTo: 2}),
+	} {
+		var effects []Effect
+		s, effects = Step(s, event)
+		if countKind(effects, EffectRefuse) != 0 {
+			t.Fatalf("report %s refused: %s", event.Report.Role, encoded(effects))
+		}
+	}
+	s, effects := Step(s, NewSettle(330))
+	if f := s.Tasks[0]; f.At != 2 || f.Pass != 1 || countKind(effects, EffectOweTask) != 0 {
+		t.Fatalf("unchanged parts left F at place %d after %d returns: %s", f.At, f.Pass, encoded(effects))
+	}
+	s.Tasks[2].State = TaskRunning
+	s.Tasks[2].Pass++
+	s, effects = Step(s, NewSettle(340))
+	if f := s.Tasks[0]; f.At != 1 || f.Pass != 2 || countKind(effects, EffectOweTask) != 1 {
+		t.Fatalf("returning a part left F at place %d after %d returns, want place 1 after two returns: %s", f.At, f.Pass, encoded(effects))
+	}
+}
