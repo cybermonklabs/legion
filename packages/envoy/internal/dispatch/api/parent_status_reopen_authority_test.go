@@ -155,17 +155,19 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 		t.Run(tree.name, func(t *testing.T) {
 			for _, door := range []struct {
 				name, method, version, suffix string
-				plainPatch                    bool
+				// includeChildren asks the v2 PATCH to cascade the status to the children.
+				includeChildren bool
 			}{
-				{"v1 patch", http.MethodPatch, "v1", "", true},
-				{"v2 patch", http.MethodPatch, "v2", "", true},
-				{"v1 marked write", http.MethodPost, "v1", "/status-writes", false},
-				{"v2 marked write", http.MethodPost, "v2", "/status-writes", false},
-				{"v1 status change", http.MethodPost, "v1", "/status-change", false},
-				{"v2 cascade", http.MethodPatch, "v2", "", false},
+				{name: "v1 patch", method: http.MethodPatch, version: "v1"},
+				{name: "v2 patch", method: http.MethodPatch, version: "v2"},
+				{name: "v1 marked write", method: http.MethodPost, version: "v1", suffix: "/status-writes"},
+				{name: "v2 marked write", method: http.MethodPost, version: "v2", suffix: "/status-writes"},
+				{name: "v1 status change", method: http.MethodPost, version: "v1", suffix: "/status-change"},
+				{name: "v2 cascade", method: http.MethodPatch, version: "v2", includeChildren: true},
 			} {
+				plainPatch := door.method == http.MethodPatch && door.suffix == "" && !door.includeChildren
 				for _, writer := range writers {
-					if writer.plainPatchOnly && !door.plainPatch {
+					if writer.plainPatchOnly && !plainPatch {
 						continue
 					}
 					t.Run(door.name+"/"+writer.name, func(t *testing.T) {
@@ -187,7 +189,7 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 							body["write_id"] = uuid.NewString()
 							body["expected_sequence"] = issueLastSeq(t, rig.database, child)
 						}
-						if door.name == "v2 cascade" {
+						if door.includeChildren {
 							body["include_children"] = true
 						}
 						path := "/api/" + door.version + "/issues/" + child + door.suffix
