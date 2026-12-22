@@ -26,8 +26,10 @@ import (
 // the engine (recordTheStatusAMoveShows), then clears that hold:
 //   - the last take: a stands at its merge, its own pull request merged while the hold stood, and b
 //     is done at its merge;
-//   - the issue-final decision: a took its own merge early while b worked, then b was stopped and
-//     version 2 of the plan dropped it, so no task stands at its merge.
+//   - the issue-final decision: a took its own merge early while b, which never started
+//     (s5UnstartedB), was unfinished; b was stopped before a's merge and version 2 of the plan
+//     dropped it, so no task stands at its merge. b holds no implementation work, which a version
+//     may not remove (removalRefusal).
 //
 // Controls: the issue-final decision whose status reads done, the status the workflow writes itself
 // at a derived done (putScopeAt), still enters the issue into verifying once at each door. A done
@@ -80,8 +82,11 @@ func TestAnIssueAPersonMovedOutOfTheWorkflowTakesNoMergeAtALinkOrTheBoot(t *test
 				seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceMerge}, merger,
 					record.RunEntry{Entry: 1, Task: "Merge the pull request of task a."}, stepClock, true)
 			default:
-				// As TestLinkOrBootClearsAnIssueWithNoMergeCandidate's linked-merge and boot cases.
-				pulls := s5Merges(t, pool, root, s5TaskA(record.TaskRunning, s5AtMergePlace), s5Siblings()[0])
+				// As TestLinkOrBootClearsAnIssueWithNoMergeCandidate's linked-merge and boot cases: b never
+				// started, and is stopped before a's merge, since a waiting b that needs nothing would start
+				// at a's take.
+				pulls := s5Merges(t, pool, root, s5TaskA(record.TaskRunning, s5AtMergePlace), s5UnstartedB())
+				stopTasks(t, pool, root.Key, root.Generation, "b")
 				if tc.boot {
 					engine.AwaitBoot("api", boot)
 				} else {
@@ -90,10 +95,9 @@ func TestAnIssueAPersonMovedOutOfTheWorkflowTakesNoMergeAtALinkOrTheBoot(t *test
 				own := pulls["a"]
 				mustSpend(t, "GitHub's merge of a's own pull request", apply("s5-moved-out-a-merged", intake.PullRequestMerged{Repo: own.Repo,
 					Number: own.Number, MergeSHA: "merge-a", HeadSHA: "head-a", MergedAt: stepClock.Add(30 * time.Minute)}))
-				if a, b := mergeTaskState(t, pool, root, "a"), mergeTaskState(t, pool, root, "b"); a != record.TaskDone || b != record.TaskRunning {
-					t.Fatalf("premise: after a's merge a stands %q and b %q, want a done early and b running", a, b)
+				if a, b := mergeTaskState(t, pool, root, "a"), mergeTaskState(t, pool, root, "b"); a != record.TaskDone || b != record.TaskStopped {
+					t.Fatalf("premise: after a's merge a stands %q and b %q, want a done early and b stopped", a, b)
 				}
-				stopTasks(t, pool, root.Key, root.Generation, "b")
 				mustTake(t, "version 2, which drops b", apply("s5-moved-out-version-2", laterVersion(t, root.Key, root.Generation, 2,
 					plan.Task{ID: "a", Text: "Do a.", Steps: []plan.Step{{Role: "implementer"}}})))
 				if n := s5PlanTasks(t, pool, root, "b"); n != 0 {
@@ -176,8 +180,9 @@ func rechecksOf(keys []string, issue string) []string {
 // acme/deploy#6990 and its read each judge the issue's merge wait again (judgeMergeWait).
 //
 // Control: the same door once every selected task is finished, a done at its merge after its early
-// take and b dropped by version 2, asks the core's issue-final decision (merge_final), which enters
-// the issue into verifying once: the recorder sees the ask the case at work must not make.
+// take and b, which never started (s5UnstartedB) and was stopped before a's merge, dropped by
+// version 2, asks the core's issue-final decision (merge_final), which enters the issue into
+// verifying once: the recorder sees the ask the case at work must not make.
 //
 // The fault it catches: a recheck that asks the issue-final decision of every issue no task of which
 // stands at its merge, under which the link and its read of the issue at work each load the core.
@@ -209,12 +214,12 @@ func TestALinkChangeOfAnIssueAtWorkAsksTheCoreNoMergeRecheck(t *testing.T) {
 				}
 				return
 			}
-			pulls := s5Merges(t, pool, root, s5TaskA(record.TaskRunning, s5AtMergePlace), s5Siblings()[0])
+			pulls := s5Merges(t, pool, root, s5TaskA(record.TaskRunning, s5AtMergePlace), s5UnstartedB())
+			stopTasks(t, pool, root.Key, root.Generation, "b")
 			linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
 			own := pulls["a"]
 			mustSpend(t, "GitHub's merge of a's own pull request", apply("s5-asks-a-merged", intake.PullRequestMerged{Repo: own.Repo,
 				Number: own.Number, MergeSHA: "merge-a", HeadSHA: "head-a", MergedAt: stepClock.Add(30 * time.Minute)}))
-			stopTasks(t, pool, root.Key, root.Generation, "b")
 			mustTake(t, "version 2, which drops b", apply("s5-asks-version-2", laterVersion(t, root.Key, root.Generation, 2,
 				plan.Task{ID: "a", Text: "Do a.", Steps: []plan.Step{{Role: "implementer"}}})))
 			if a, n := mergeTaskState(t, pool, root, "a"), s5PlanTasks(t, pool, root, "b"); a != record.TaskDone || n != 0 {
