@@ -120,7 +120,7 @@ func runReplaySeed(args []string) error {
 	s := &replaySeeder{
 		b: b, api: newAPI(ep.dispatch, ep.token, *workers*2+2), pool: pool, rngSeed: *rngSeed,
 		dispatchPID: ep.pids["dispatch"], workers: *workers,
-		lg: log.New(os.Stderr, "replay-seed ", log.LstdFlags), start: time.Now(), pause: time.Sleep,
+		lg: log.New(os.Stderr, "replay-seed ", log.LstdFlags), start: time.Now(),
 		marks: map[string]int{}, counts: map[string]int{}, rules: map[string]int{}, skipped: map[string]int{},
 	}
 	if *opsLog != "" {
@@ -157,9 +157,6 @@ type replaySeeder struct {
 	workers     int
 	lg          *log.Logger
 	start       time.Time
-	// pause waits out write's backoff before it tries a transient answer again: time.Sleep, which
-	// runReplaySeed sets.
-	pause func(time.Duration)
 
 	mu      sync.Mutex
 	ops     *csv.Writer
@@ -339,11 +336,10 @@ type seedWrite struct {
 }
 
 // write sends one write, retrying a transport error or an outage status (a 408, a 429, a 5xx) with
-// backoff, waited out with pause, and records it in the counts and the ops log. A 2xx or a status
-// in ok returns the body; any other status is a *seedError. A write the seed's context ended
-// returns that context's error alone: its cause is the error another issue's write failed with
-// (errgroup), and wrapped here it would read as this write's own refusal (anchored would take
-// another write's 413 for its quote's).
+// backoff, and records it in the counts and the ops log. A 2xx or a status in ok returns the body;
+// any other status is a *seedError. A write the seed's context ended returns that context's error
+// alone: its cause is the error another issue's write failed with (errgroup), and wrapped here it
+// would read as this write's own refusal (anchored would take another write's 413 for its quote's).
 func (s *replaySeeder) write(ctx context.Context, sw seedWrite) ([]byte, error) {
 	backoff := 250 * time.Millisecond
 	for attempt := 0; ; attempt++ {
@@ -352,7 +348,7 @@ func (s *replaySeeder) write(ctx context.Context, sw seedWrite) ([]byte, error) 
 		after := s.ticks()
 		if res.transient() && attempt < 10 && ctx.Err() == nil {
 			s.lg.Printf("%s %s: transient status %d (%v); retrying in %s", sw.step, sw.logged, res.status, errClass(res.err), backoff)
-			s.pause(backoff)
+			time.Sleep(backoff)
 			backoff = min(2*backoff, 8*time.Second)
 			continue
 		}

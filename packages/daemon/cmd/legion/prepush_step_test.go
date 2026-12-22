@@ -501,8 +501,9 @@ func TestASignalBeforeThePushStepStartsEndsTheHookWithTheSignal(t *testing.T) {
 // (prepushStepCancel), passed nothing: run answers 128 plus that signal itself, so the command
 // ends there and no source reread starts a git after it. The stand-in exits 0 on the SIGHUP that
 // hangupCancels names.
+//
+//nolint:paralleltest // it sets the package variable prepushCheckPath.
 func TestAPushStepThatExitsZeroOnTheSignalEndsTheHookWithTheSignal(t *testing.T) {
-	// Not parallel: it sets the package variable prepushCheckPath.
 	dir := t.TempDir()
 	script, started := filepath.Join(dir, "prepush-check"), filepath.Join(dir, "started")
 	if err := execfile.Write(script, []byte("#!/bin/sh\ntrap 'exit 0' HUP\n: >"+shellprefix.Literal(started)+"\nwhile :; do sleep 0.05; done\n"), 0o700); err != nil {

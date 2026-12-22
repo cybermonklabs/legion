@@ -391,7 +391,7 @@ harness_test(
 # the module cache (go mod download fetches what it lacks) and patches with
 # internal/testnats/testdata/hooked: no-sandbox, requires-network. Its other cases run
 # forced-order.sh on packages/envoy's hooktest packages, which the host go builds in the module of
-# the checkout, as forced_order_daemon_test and forced_order_v2_10_29_test run it.
+# the checkout, as forced_order_v2_10_29_test runs it.
 harness_test(
     name = "forced_order_test",
     timeout = "long",
@@ -656,8 +656,8 @@ exports_files(
 # internal/testnats/testdata/hooked and run `go test -tags odatrace -race` against the copy.
 # The intake and linked runs use declared Go and jq tools, a declared module proxy, and a copy
 # of their declared sources; of this directory they hold forced-order.sh alone, so a change to
-# another script here leaves their cached results. The daemon and v2.10.29 runs use the host Go
-# and the checkout.
+# another script here leaves their cached results. The v2.10.29 run uses the host Go and the
+# checkout.
 # Each target holds what its go test compiles (go_srcs, and the packages' own files, whose odatrace
 # files no default build compiles) and the hooks. A package whose forced-order tests all skip fails.
 # A run that names no -server hooks the nats-server the workspace links, 2.15.4, which the
@@ -679,35 +679,9 @@ exports_files(
 # of both packages would all skip there, and forced-order.sh fails a package whose every
 # forced-order test skipped. internal/forcedorder's rows, which check the rig's own waits, run once,
 # on the linked server.
-# keep
-harness_test(
-    name = "forced_order_daemon_test",
-    timeout = "long",
-    src = "forced-order.sh",
-    args = [
-        "-C",
-        "packages/daemon",
-        "./internal/testnats/",
-    ],
-    checkout = True,
-    data = [
-        ":files",
-        ":forced_order_go_srcs",
-        "//:go_work",
-        "//packages/daemon/internal/testnats:all_files",
-        "//packages/envoy/internal/testnats:all_files",
-    ],
-    deadline = 900,
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
-)
 
 # The daemon intake's forced-order rows (durable_names_forced_order_test.go and
-# durable_names_reader_close_test.go), in a run of their own, so internal/testnats keeps the daemon
-# run's 10-minute package deadline to itself. Each row opens a database cloned from the package's
+# durable_names_reader_close_test.go). Each row opens a database cloned from the package's
 # migrated template (testpg.ClonePool), which skips where LEGION_TEST_PG_DSN is unset, and
 # forced-order.sh fails a package whose forced-order tests all skipped. The target's postgres
 # service, a server of its own (bazel/postgres/pg_server.sh), gives it LEGION_TEST_PG_DSN, as it
@@ -843,7 +817,6 @@ go_srcs(
     name = "forced_order_go_srcs",
     testonly = True,
     deps = [
-        "//packages/daemon/internal/testnats:testnats_test",
         "//packages/envoy/cmd/listener:listener_test",
         "//packages/envoy/consumernames:consumernames_test",
         "//packages/envoy/internal/bus:bus_test",

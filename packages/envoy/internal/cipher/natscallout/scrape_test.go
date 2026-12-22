@@ -56,8 +56,9 @@ func stallScrape(t *testing.T, server *testnats.Server, url string, registry *me
 // A scrape client that stops reading must not hold a decision slot. A metrics lock held across
 // the response write would keep Metrics.record from returning and answer from releasing its
 // slot, even after sending the reply.
+//
+//nolint:paralleltest // the hub must read each refusal and the live admission within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 func TestAStalledScrapeHoldsNoDecisionSlot(t *testing.T) {
-	// Not parallel: the hub must read each refusal and the live admission within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	live := newSession(t, "ses_live", 15*time.Minute)
@@ -73,8 +74,9 @@ func TestAStalledScrapeHoldsNoDecisionSlot(t *testing.T) {
 // At the deployed slot count, a stalled scrape must not prevent requests from finishing.
 // More than concurrentDecisions refusals would fill every slot if each kept its slot while
 // recording its decision.
+//
+//nolint:paralleltest // the hub must read each refusal and the live admission within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 func TestAStalledScrapeHoldsNoneOfTheDeployedSlots(t *testing.T) {
-	// Not parallel: the hub must read each refusal and the live admission within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	live := newSession(t, "ses_live", 15*time.Minute)

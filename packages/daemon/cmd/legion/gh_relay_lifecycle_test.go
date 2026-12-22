@@ -481,8 +481,8 @@ func TestRelayShutdownWaitsForCompletedCacheFinalization(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it replaces ghOpenAt to observe the exact request's lock open.
 func TestTheCacheLockPermitsRelayShutdown(t *testing.T) {
-	// Not parallel: it replaces ghOpenAt to observe the exact request's lock open.
 	var sent atomic.Int32
 	upstream, roots := ghRelayUpstream(t, func(w http.ResponseWriter, request *http.Request) {
 		sent.Add(1)

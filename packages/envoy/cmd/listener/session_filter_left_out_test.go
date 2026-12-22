@@ -42,10 +42,9 @@ import (
 // NATS and carries no count (recipientCounts leaves both out for a core publish, where main counted
 // it); the count is read here as the count judges a publish the stream stores, the judgment of each
 // matched session that the filter shares, which is what this test holds.
+//
+//nolint:paralleltest // it swaps the clock and memory of registrationLeftOutLogs, the one left-out limiter every registration handler in the process shares (leftOutLogLimiter.isolate), and asserts on the WARN lines that limiter gates.
 func TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow(t *testing.T) {
-	// Not parallel: it swaps the clock and memory of registrationLeftOutLogs, the one left-out
-	// limiter every registration handler in the process shares (leftOutLogLimiter.isolate), and
-	// asserts on the WARN lines that limiter gates.
 	const (
 		outside  = "*.team.foo"
 		pairFoo  = "notifications.envoy.exceptions.foo.*"
@@ -252,10 +251,9 @@ func TestATopicTheFilterLeavesOutIsNamedLoggedAndKeptOutOfTheRow(t *testing.T) {
 // merge that made it go, and not as uncaptured; the listener logs one WARN line for each, of the
 // fifth kind with the merged filter; the row holds neither; and a real publish on a subject the pair
 // matches, which the deployed stream stores, counts the session as no recipient.
+//
+//nolint:paralleltest // it swaps the clock and memory of registrationLeftOutLogs, the one left-out limiter every registration handler in the process shares (leftOutLogLimiter.isolate), and asserts on the WARN lines that limiter gates.
 func TestAFifthKindPairANewerBuildsSubjectsCaptureIsLeftOutOfTheRegistration(t *testing.T) {
-	// Not parallel: it swaps the clock and memory of registrationLeftOutLogs, the one left-out
-	// limiter every registration handler in the process shares (leftOutLogLimiter.isolate), and
-	// asserts on the WARN lines that limiter gates.
 	const (
 		newer    = "notifications.envoy.exceptions.*.*"
 		pairFoo  = "notifications.envoy.exceptions.foo.*"

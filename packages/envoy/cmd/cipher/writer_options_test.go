@@ -35,8 +35,9 @@ func (r *recordingTB) recorded() []string {
 // store the test armed no fake for meets that store's failing options (awstest.Failing), which fail
 // the test on the store's first use rather than reaching a real cloud. Control: with the store
 // armed, the same form lists the store.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 func TestAStoreTheTestDidNotArmFailsItOnFirstUse(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren set at children.go:77).
 	local := awstest.NewLocal()
 	startSecretBroker(t, servedBy(local))
 	rec := &recordingTB{TB: t}

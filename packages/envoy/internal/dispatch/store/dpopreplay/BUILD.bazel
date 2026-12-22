@@ -16,7 +16,6 @@ go_test(
     srcs = [
         "dpop_proofs_test.go",
         "main_test.go",
-        "parallel_rule_test.go",
     ],
     embed = [":dpopreplay"],
     race = "on",  # keep
@@ -26,6 +25,5 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
     ],
 )

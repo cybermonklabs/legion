@@ -56,8 +56,9 @@ func (t *tally) count(key string) int64 {
 // A stalled log must hold only the reporter's write and keep at most one count per label.
 // A refusal that logged its own line, even after answering, would wait behind the reporter
 // and raise the log handler's high-water mark above one record.
+//
+//nolint:paralleltest // the hub must read each refusal within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 func TestAStalledLogHoldsOneWriteAndCountsTheRest(t *testing.T) {
-	// Not parallel: the hub must read each refusal within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 	keys := testnats.NewCalloutKeys(t)
 	server, url := startDebugCalloutServer(t, keys)
 	log := newStalledLog()

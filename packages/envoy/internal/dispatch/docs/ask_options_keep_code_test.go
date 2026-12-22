@@ -146,9 +146,9 @@ func TestAnAskEditKeepsInlineCodeInItsOptionsAndItsQuestion(t *testing.T) {
 //     paragraph or by its own list item, is refused, whichever option it is, and so is a batch that
 //     moves the whole option list under one of its options; an option moved among the direct options
 //     stands, and so does a sub-item promoted to one.
+//
+//nolint:paralleltest // installs pmdoc's process-wide block schema. Both manifests are built from the shipped one before either is installed.
 func TestAnOptionMovedOutOfAnOpenBlockOfAWaitingTypeIsRefused(t *testing.T) {
-	// Not parallel: installs pmdoc's process-wide block schema. Both manifests are built from the
-	// shipped one before either is installed.
 	pollWaits := pmdoctest.WaitingCopySchema("poll")
 	bothWait := pmdoctest.WaitingCopySchema("poll")
 	at := slices.IndexFunc(bothWait.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == "ask" })

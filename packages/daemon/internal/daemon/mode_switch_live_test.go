@@ -78,8 +78,9 @@ None.
 `
 
 // TestTheArchitectIsToldWhenItOwnsTheWorkLive captures the owning-the-work texts.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestTheArchitectIsToldWhenItOwnsTheWorkLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	w := startArchWorld(t, archOptions{script: "scripts/e2e/mode-switch.sh", armEnv: msArmEnv,
 		arms: []string{"check", "no-owning-notice", "no-owning-mode"}, panes: []string{"approved", "waiting", "child"},
 		repos: []archRepoSpec{{name: "notes", files: map[string]string{"README.md": "# notes\n\nA person's notes.\n",

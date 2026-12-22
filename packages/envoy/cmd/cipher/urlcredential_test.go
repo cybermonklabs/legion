@@ -105,8 +105,9 @@ func TestTheCLIsBrokerClientFollowsNoRedirect(t *testing.T) {
 // whose words are cipheraddr.WordsNotPrinted itself is a clean broker still, so its code and its
 // answer id print on `agent-secrets status`'s stderr and in the client's error, and its code in a
 // pod login's refusal line.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (t.Setenv at urlcredential_test.go:130); it signals the test process or changes its signal handling (main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.run, main.loadClientConfig, clientConfig set at config.go:98).
 func TestABrokerRefusalPrintsNoCredentialItsWordsRepeat(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv at urlcredential_test.go:130); it signals the test process or changes its signal handling (main.run, main.cmdLogin, signal.NotifyContext at login.go:48); it sets a package variable the package's other tests read (main.run, main.loadClientConfig, clientConfig set at config.go:98).
 	const answerID = "demopass9z-not-a-secret"
 	var asked atomic.Int64
 	var words string

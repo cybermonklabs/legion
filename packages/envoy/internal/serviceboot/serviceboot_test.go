@@ -108,8 +108,8 @@ func TestRunDrainsUnderAFreshContextWithinItsLimit(t *testing.T) {
 // The named child test cannot start another copy even if other test files are excluded.
 const signalChild = "LEGION_SERVICEBOOT_SIGNAL_CHILD"
 
+//nolint:paralleltest // this process's SignalContext owns SIGINT and SIGTERM.
 func TestServiceBootSignalChild(t *testing.T) {
-	// Not parallel: this process's SignalContext owns SIGINT and SIGTERM.
 	mode := os.Getenv(signalChild)
 	if mode == "" {
 		t.Skip("subprocess helper")
@@ -186,8 +186,8 @@ func TestASecondSignalEndsTheProcessAtOnce(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // this process's SignalContext owns SIGINT and SIGTERM.
 func TestSignalContextReleasesOnParentCancellationAndCleanup(t *testing.T) {
-	// Not parallel: this process's SignalContext owns SIGINT and SIGTERM.
 	for _, byParent := range []bool{false, true} {
 		parent, cancel := context.WithCancel(context.Background())
 		ctx, stop := SignalContext(parent)

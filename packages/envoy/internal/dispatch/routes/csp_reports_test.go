@@ -77,8 +77,9 @@ func cspReportLines(t *testing.T, logs *logtest.Buffer) []string {
 // no report, counts no report and counts once under its reason. The process takes 100 reports at
 // once, and a body past that is refused whole, 429 with Retry-After, and leaves the room it found.
 // Any other method is the JSON 404 of a path no route serves.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestCSPReportsAreCountedAndLoggedWithoutAReadersData(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
 	registry := metrics.New()

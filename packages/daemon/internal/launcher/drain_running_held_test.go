@@ -33,8 +33,9 @@ func TestTheControllerPodsDrainLeavesARunningHeldChildToFinish(t *testing.T) {
 
 // TestControllerDrainRunningHeldPIDOneHelper is TestTheControllerPodsDrainLeavesARunningHeldChildToFinish's
 // body, run as PID 1.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestControllerDrainRunningHeldPIDOneHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	if os.Getenv(pidOneHelperEnv) != "1" {
 		return
 	}
@@ -263,8 +264,9 @@ func TestTheGuardsReapTakesAnOrphanOfAHeldChildsGroup(t *testing.T) {
 
 // TestGuardReapsAHeldGroupsOrphanPIDOneHelper is TestTheGuardsReapTakesAnOrphanOfAHeldChildsGroup's
 // body, run as PID 1, once for each of the guard's passes.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestGuardReapsAHeldGroupsOrphanPIDOneHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	if os.Getenv(pidOneHelperEnv) != "1" {
 		return
 	}

@@ -104,9 +104,9 @@ func awaitingItsRoleLauncher(t *testing.T, g *rig, spec runtime.SpawnSpec) {
 // claim is charged one, and the next try begins at the next generation while the claim is still
 // launching. Each try runs out the same way here, so the launch budget runs out and the claim
 // fails, its last error naming the bound.
+//
+//nolint:paralleltest // it reads the second 500 ms try while that try runs, which other tests' load could make it read only after the try ran out.
 func TestALaunchTryThatRunsOutIsChargedAndTheNextTryRuns(t *testing.T) {
-	// Not parallel: it reads the second 500 ms try while that try runs, which other tests' load could
-	// make it read only after the try ran out.
 	g := newRig(t, nil)
 	g.autoStart.Store(false)
 	g.r.launchBound = 500 * time.Millisecond

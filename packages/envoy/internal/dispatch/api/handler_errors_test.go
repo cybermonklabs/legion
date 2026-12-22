@@ -100,8 +100,9 @@ func oneRouteLine(t *testing.T, logged *logBuffer, method, route string) string 
 // noted before the statement ran. The statement waits on embeddings, which the test holds
 // (holdMeaningStatements), so the close lands while the statement runs, which is when the bar's
 // did.
+//
+//nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
 	embedder := &fakeEmbedder{vectors: map[string][]float32{
 		issueEmbeddingText(title, spec): angledVector(0.9, 2),
@@ -163,8 +164,9 @@ func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 // one that reads 499 with the debug line in place of the ERROR line. Each request is served
 // through the line's recorder and the compression layer, as a route's error is, so the walk to
 // the recorder crosses a layer, with and without a body being compressed.
+//
+//nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	for _, test := range []struct {
 		name string
 		// closed is whether the request's own context, the one net/http cancels when its client
@@ -227,8 +229,9 @@ func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 // replayed, and the request line keeps the 201 the write answered, with no level=ERROR line from
 // the close. The insert waits on a lock this test holds on projects, so the close lands while the
 // write runs.
+//
+//nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestAKeyedWriteItsClientClosedFinishesWithNoErrorLine(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	handler, database := newTestHandlerWithStore(t)
 	logged := captureDebugLog(t)
 	lock, err := database.Pool.Begin(t.Context())
@@ -302,8 +305,9 @@ func TestAKeyedWriteItsClientClosedFinishesWithNoErrorLine(t *testing.T) {
 // from the header to the ERROR line. The bearer's and the cookie's are refused 401 with the
 // request line alone. Each case first finds its request line, so a run that logged nothing
 // cannot pass.
+//
+//nolint:paralleltest // it swaps the default logger (captureDebugLog, logtest.SetDefault).
 func TestARequestLogsNoValueOfAHeaderThatNamesItsCaller(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	const canary = "c4815-credential-canary"
 	handler, _ := newTestHandlerWithStore(t)
 	for _, test := range []struct {
@@ -343,8 +347,9 @@ func TestARequestLogsNoValueOfAHeaderThatNamesItsCaller(t *testing.T) {
 
 // A refusal formatted with %v loses its class but keeps the document text it quotes.
 // Reads and keyed writes log only error types, the handler's call site and the route pattern.
+//
+//nolint:paralleltest // it replaces the default logger with logtest.SetDefault.
 func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T) {
-	// Not parallel: it replaces the default logger with logtest.SetDefault.
 	const address = "person-7@example.com"
 	refused, refusal := pmdoc.Parse(":::callout{#c1 kind=\"" + address + "\" title=\"T\"}\nBody.\n:::\n")
 	if refusal == nil || !errors.Is(refusal, pmdoc.ErrSchema) || !strings.Contains(refusal.Error(), address) {
@@ -467,8 +472,9 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 }
 
 // The footnote read uses the stored-markdown parser and must not log the value it refuses.
+//
+//nolint:paralleltest // captureLog replaces the default logger with logtest.SetDefault.
 func TestAFootnoteReadLogsAParserRefusalWithoutDocumentText(t *testing.T) {
-	// Not parallel: captureLog replaces the default logger with logtest.SetDefault.
 	const address = "person-7@example.com"
 	logs := captureLog(t)
 	// The parser cache keys on markdown, so each run uses fresh text and reaches the log site.

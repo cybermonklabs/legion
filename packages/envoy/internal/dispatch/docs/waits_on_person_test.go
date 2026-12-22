@@ -76,8 +76,8 @@ func useInquiryAsTheWaitingType(t *testing.T, database *store.Store) {
 	}
 }
 
+//nolint:paralleltest // installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 func TestATypeWaitsOnAPersonByTheStoresManifest(t *testing.T) {
-	// Not parallel: installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 	pmdoctest.UseBlockSchema(t, installedSchema(t))
 	database := storetest.Open(t)
 	useInquiryAsTheWaitingType(t, database)
@@ -116,8 +116,9 @@ func TestATypeWaitsOnAPersonByTheStoresManifest(t *testing.T) {
 // `inquiry` waiting and `ask` cleared, the read holds the document's inquiry block q1 as an ask
 // block and not its ask block a1, both in the block index's rows it selects and in the type it
 // reads off each. A read that names the type `ask` holds a1 and not q1.
+//
+//nolint:paralleltest // installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 func TestTheRestoreReadsTheBlocksOfATypeThatWaitsOnAPersonByTheStoresManifest(t *testing.T) {
-	// Not parallel: installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 	pmdoctest.UseBlockSchema(t, installedSchema(t))
 	database := storetest.Open(t)
 	useInquiryAsTheWaitingType(t, database)
@@ -198,8 +199,9 @@ func sourceless(t *testing.T, issue *restoreIssue, typ string) (string, string, 
 // block of it: it would retract the ask of a block with a row and open none for a block without
 // one. A block the restore builds from its ask's row alone, with no block or index entry
 // to take a type from, is an ask block while ask waits.
+//
+//nolint:paralleltest // installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
-	// Not parallel: installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 	const reworded = "Which wire protocol carries the calls?"
 	for _, test := range []struct {
 		name string
@@ -338,8 +340,9 @@ func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
 // entry to take a type from, has no type while ask does not wait on a person: the pass fails DOC-1
 // on its unresolved type, writes no version of the spec, and leaves the ask's row as it was,
 // answered and naming the block.
+//
+//nolint:paralleltest // installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 func TestTheRestoreLeavesAnIssueUnappliedWhenItsBlockBuiltFromARowAloneHasNoTypeThatWaits(t *testing.T) {
-	// Not parallel: installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 	pmdoctest.UseBlockSchema(t, installedSchema(t))
 	issue := newRestoreIssue(t, specHead)
 	useInquiryAsTheWaitingType(t, issue.database)

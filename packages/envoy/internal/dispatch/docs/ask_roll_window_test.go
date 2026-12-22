@@ -25,9 +25,9 @@ import (
 // stands. A registry holding no process, or this build alone, reads one. And the bound is fixed,
 // not this build's own version: a later build at the next schema version, which still holds this
 // guard, reads a process of this release beside it as one build, and a base process as two.
+//
+//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest, in its subtests of a build at the next schema version).
 func TestTheFleetGuardReadsAnotherBuildByTheSchemaVersionTheProcessesRegister(t *testing.T) {
-	// Not parallel: it stages a block in pmdoc's schema manifest for the whole process
-	// (pmdoc.UseStagedBlockForTest, in its subtests of a build at the next schema version).
 	database := storetest.Open(t)
 	ctx := context.Background()
 	// version nil is a row that registers no schema number, which holds the column's default.

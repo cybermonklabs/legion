@@ -110,8 +110,9 @@ func TestConvertDecisionsNamesAnIssueItLeavesForItsBlockIndexAndExitsOne(t *test
 // docs.Deps.NoCompactionQueue fails this test. The command returns before a compaction check of a
 // document it loaded is due, so TestDecisionDryRunsLeaveDocumentStorageUnchanged (docs), not this
 // test, holds the compaction queue.
+//
+//nolint:paralleltest // each command installs pmdoc's process-wide block schema (openUnmigrated).
 func TestDecisionDryRunCommandsLeaveDocumentStorageUnchanged(t *testing.T) {
-	// Not parallel: each command installs pmdoc's process-wide block schema (openUnmigrated).
 	ctx := context.Background()
 	database := storetest.Open(t)
 	documents := seedDryRunIssue(t, database)

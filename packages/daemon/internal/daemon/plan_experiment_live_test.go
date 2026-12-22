@@ -73,8 +73,9 @@ type experimentIssue struct {
 // arm b, for a third. Each issue keeps the arm of its draw whatever the settings say later, which
 // the operator's line after the second boot shows, and each record of a step names the variant of
 // its issue, which `dispatch steps` prints.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestExperimentLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	natsURL := os.Getenv(liveNATSURLEnv)
 	if natsURL == "" {

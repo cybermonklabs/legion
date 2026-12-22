@@ -216,8 +216,9 @@ func TestThePrivateCopyIsMadeUnderTheRolesOwnDirectory(t *testing.T) {
 // what it holds is read after the failed copy has removed its directory. A file the copy writes
 // has its mode exactly, whatever the umask took off the create's: under a umask that takes the
 // owner's read off, the launcher is still 0500, so it runs, and each file it reads 0400.
+//
+//nolint:paralleltest // syscall.Umask in its umask row, which takes the owner's read off every file the process and its children make while it is set.
 func TestACopyFileIsWrittenOnlyWhereNothingIsAndOfItsModeExactly(t *testing.T) {
-	// Not parallel: syscall.Umask in its umask row, which takes the owner's read off every file the process and its children make while it is set.
 	held := aHeldCheck()
 	const kept = "a file outside the copy\n"
 	for _, tc := range []struct {

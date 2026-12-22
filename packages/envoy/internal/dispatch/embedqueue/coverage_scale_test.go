@@ -302,8 +302,9 @@ type coverageScalePoint struct {
 // fill and its recounts, every group statement's time among them, and the last line it prints
 // starts `coverage-scale:` and names every number the verdict rests on, so a reader of the Job's
 // log judges it from its end.
+//
+//nolint:paralleltest // it times statements, and its verdict rests on those times.
 func TestCoverageStatementScale(t *testing.T) {
-	// Not parallel: it times statements, and its verdict rests on those times.
 	server := os.Getenv(coverageScaleURLEnv)
 	if server == "" {
 		t.Skip(coverageScaleURLEnv + " is unset: it must name a Postgres server this test may create and drop " +

@@ -139,12 +139,11 @@ type pollsMessagePlan struct {
 }
 
 type pollsWindowPlan struct {
-	sessionID      string
-	issue          seedIssue
-	items          int
-	textLen        int
-	passesMaxChars bool
-	person         string
+	sessionID string
+	issue     seedIssue
+	items     int
+	textLen   int
+	person    string
 }
 
 type pollsPlan struct {
@@ -296,12 +295,11 @@ func makePollsPlan(sf seedFile) (pollsPlan, error) {
 			textLen = 20 + ((m * 13) % 221)
 		}
 		p.fullWindows = append(p.fullWindows, pollsWindowPlan{
-			sessionID:      sid,
-			issue:          is,
-			items:          items,
-			textLen:        textLen,
-			passesMaxChars: passes,
-			person:         fmt.Sprintf("person-%d", m%7),
+			sessionID: sid,
+			issue:     is,
+			items:     items,
+			textLen:   textLen,
+			person:    fmt.Sprintf("person-%d", m%7),
 		})
 	}
 

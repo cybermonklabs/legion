@@ -44,8 +44,9 @@ import (
 //   - Under that grant, a start whose context's deadline falls while the refused delete waits
 //     opens its three consumers, ends at that deadline, before the delete's own bound, and logs the
 //     warn line: the delete was not answered in time, and the daemon starts.
+//
+//nolint:paralleltest // its third and fifth rows bound the start on the wall clock (previousConsumerDeleteBound, deleteBoundMargin), which the load of tests beside it can cross.
 func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
-	// Not parallel: its third and fifth rows bound the start on the wall clock (previousConsumerDeleteBound, deleteBoundMargin), which the load of tests beside it can cross.
 
 	t.Run("a start deletes its project's earlier consumer and keeps every other", func(t *testing.T) {
 		ctx := context.Background()

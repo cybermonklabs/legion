@@ -266,8 +266,9 @@ func TestARereadNamesTheTypeItServes(t *testing.T) {
 // policy, though, so the other pods are told to reread the name as on a 200, on a context of the
 // handler's own; one whose request ended during its metadata read merged nothing and tells
 // nobody, nor does the 500.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 func TestARereadWhoseRequestEndedLogsNoError(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	verifier, sign := oneSession(t)
 	// route is the reread route over a policy of store, telling the other pods through notifier.
 	route := func(store secretstore.Store, notifier *recordingNotifier) *http.ServeMux {
@@ -357,8 +358,9 @@ func (stallingDescriber) Describe(ctx context.Context, _ string, _ secretstore.R
 //
 // The named revert: answer every reread whose context ended as one whose caller went away, and
 // this reread writes no line and is counted cancelled.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 func TestARereadThatPassesTheRequestBoundIsAFailure(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	verifier, sign := oneSession(t)
 	cur, err := policy.NewCurrent(t.Context(), policytest.Loader(stallingDescriber{Store: memory.New()}), time.Hour)
 	if err != nil {
@@ -393,8 +395,9 @@ func TestARereadThatPassesTheRequestBoundIsAFailure(t *testing.T) {
 // 500 INTERNAL and the ERROR line "broker: reread secret failed", and the other pods are told to
 // reread the name all the same, since this pod now serves the App's new state
 // (policy.ErrWordNameUnread).
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 func TestARereadOfAWordWhoseOwnReadFailsTellsThePeers(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	verifier, sign := oneSession(t)
 	const owner = "alice@example.com"
 	local := memory.New(policytest.Secret("github.alice", owner, policy.TierAgent, "plain-v1"))

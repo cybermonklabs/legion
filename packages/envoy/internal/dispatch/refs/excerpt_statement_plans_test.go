@@ -56,9 +56,9 @@ import (
 // DISPATCH_EXCERPT_REPAIR_PLANS=1 selects a separate, modern-schema branch before that
 // historical schema selection: the actual generic and ready INSERTs, each with bound values
 // and a forced generic plan, and controlled fixtures rolled back after every explanation.
+//
+//nolint:paralleltest // it times statements under EXPLAIN (ANALYZE, BUFFERS), and a reading taken beside another test's work is that test's reading too.
 func TestExcerptStatementPlans(t *testing.T) {
-	// Not parallel: it times statements under EXPLAIN (ANALYZE, BUFFERS), and a reading taken
-	// beside another test's work is that test's reading too.
 	runner := benchtime.Open(t, os.Getenv(benchtime.DatabaseURLEnv))
 	ctx := context.Background()
 	var freshness bool

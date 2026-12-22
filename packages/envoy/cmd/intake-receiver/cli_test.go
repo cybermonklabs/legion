@@ -100,8 +100,8 @@ func awaitCLIHealth(t *testing.T, process *cmdtest.Process, base, path string, s
 	})
 }
 
+//nolint:paralleltest // it asserts shutdown on a real process.
 func TestStopDrainsWithinEightSecondsAndWaitsForNoReadiness(t *testing.T) {
-	// Not parallel: it asserts shutdown on a real process.
 	url := testnats.URL(t)
 	conn := testnats.Connect(t, url)
 	intaketest.MakeStores(t, conn)

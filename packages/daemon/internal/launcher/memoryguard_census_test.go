@@ -27,9 +27,9 @@ func (stillClock) After(time.Duration) <-chan time.Time { return nil }
 // protected helper; the launcher's own process, protected and of no role, has a line of no role
 // with no tree. The guard runs as before and ends nothing, and serveMemoryGuard returns once the
 // census has. The controller pod's launcher builds no census.
+//
+//nolint:paralleltest // it writes the package variables containerInit (useContainerInit), newMemoryGuard (useGuardPod) and newCensus, which every launcher reads.
 func TestAnIssuePodsLauncherRunsTheProcessCensusBesideItsGuard(t *testing.T) {
-	// Not parallel: it writes the package variables containerInit (useContainerInit),
-	// newMemoryGuard (useGuardPod) and newCensus, which every launcher reads.
 	t.Run("an issue pod", func(t *testing.T) {
 		exe := launcherExe(t)
 		launcher := os.Getpid()

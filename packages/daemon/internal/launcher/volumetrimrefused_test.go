@@ -22,9 +22,9 @@ import (
 // trimmer then waits for settings it can run rather than returning. Whether the answer is one the
 // trimmer can run is the launcher's own manager's to say (manager.applyAck, volumeTrimming), so
 // the case drives the real launcher.
+//
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestARefusedAnswerStopsTheSweepInFlight(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
-	// launcher reads to tell whether it is the container's first process.
 	f := newTrimFixture(t, 25) // a hundred entries, against a volume that never reaches the low mark
 	f.useVolume(steady(90))
 	f.setSettings(trimSettings())

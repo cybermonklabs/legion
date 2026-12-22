@@ -252,8 +252,9 @@ func TestALostRequestFailsAtTheDropWhileTheReconnectLineIsHeld(t *testing.T) {
 // held (testnats.HandshakeHold) and its ResendRefusedCore holds that client's lock meanwhile, and
 // the read must answer within that handshake attempt. It reads through a handle on a connection no
 // client owns, for which the lookup reads every live client's copy, the held client's among them.
+//
+//nolint:paralleltest // its read must answer within the held handshake's attempt, a wall-clock bound.
 func TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake(t *testing.T) {
-	// Not parallel: its read must answer within the held handshake's attempt, a wall-clock bound.
 	const (
 		bucket = "envoy_read_beside_held_handshake"
 		key    = "ses_read_beside"

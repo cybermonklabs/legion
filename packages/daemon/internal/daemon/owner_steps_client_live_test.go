@@ -157,8 +157,8 @@ func stoppedReportRefused(outcome clientOutcome, issue string) error {
 	return nil
 }
 
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestOwnerStepsClientLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	steps, err := planwords.ParseSteps(strings.Join(ownerStepsDefault, " "))
 	if err != nil {

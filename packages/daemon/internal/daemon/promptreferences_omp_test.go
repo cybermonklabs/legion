@@ -34,9 +34,9 @@ import (
 // which Oh My Pi runs on, loads no module from a path holding a '?', so under such a TMPDIR the
 // pinned Oh My Pi loads neither its natives nor a plugin. A plugin under such a path still cannot
 // load, and its error then names Bun's limit.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
 func TestThePromptReferenceProbeOnTheRealOhMyPi(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (testbin.OMPDir points
-	// TMPDIR at its directory).
 	omp := testbin.OMP(t)
 	noAgent := "finds no task agent thermonuclear-deep-review (dispatched by dist/skills/legion-worker/SKILL.md)"
 	noRubric := "finds no skill thermonuclear-deep-review (loaded by agents/thermonuclear-deep-review.md)"
@@ -138,9 +138,9 @@ func installPlugins(t *testing.T, omp string, environ []string, roots ...string)
 // speaking the interface version pi-envoy publishes, and the gate passes on the skills and agents
 // the two packages ship between them. Only the real bundles show that the symbol strings the probe
 // reads are the ones the entries write.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (testbin.OMPDir points TMPDIR at its directory).
 func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (testbin.OMPDir points
-	// TMPDIR at its directory).
 	omp := testbin.OMP(t)
 	envoy, legion := packedPlugin(t, "pi-envoy"), packedPlugin(t, "pi-legion")
 	for _, testCase := range []struct {

@@ -206,8 +206,8 @@ type bootRun struct {
 	diagnosticRootsStopped   bool
 }
 
+//nolint:paralleltest // its 32-minute timeline measures nginx sidecars a CPU quota holds, which any test beside it would load.
 func TestBrokerBootRecoveryLive(t *testing.T) {
-	// Not parallel: its 32-minute timeline measures nginx sidecars a CPU quota holds, which any test beside it would load.
 	if os.Getenv("BROKER_BOOT_RECOVERY_RUN") != "1" {
 		t.Skip("scripts/e2e/broker-boot-recovery.sh runs this proof")
 	}

@@ -79,8 +79,9 @@ type ownerStepsLive struct {
 // plan `implementer reviewer tester`, the sixth finishes its implementer's step with one call
 // carrying its report and then waits on CI, and the seventh declares such a wait whose CI never
 // settles.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newOwnerStepsLive).
 func TestOwnerStepsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newOwnerStepsLive).
 	l := newOwnerStepsLive(t, "scripts/e2e/owner-steps.sh", 7)
 	planned, byDefault, rowsDeleted, unplanned, anyOrder := l.issues[0].key, l.issues[1].key, l.issues[2].key, l.issues[3].key, l.issues[4].key
 	oneCall, unsettled := l.issues[5].key, l.issues[6].key
