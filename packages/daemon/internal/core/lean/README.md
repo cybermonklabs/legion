@@ -32,6 +32,7 @@ Lean proves the core's theorems over the copy.
 - A planted fault in a rule is a module under `Cores/<Core>/Faults/` holding the faulted definition and a theorem `¬ <theorem>`, proved by a concrete sequence with `decide` or an explicit proof, never `native_decide`.
   A planted fault in Go is a subtest of the comparison that runs it against a faulted step and asserts the first event that differs.
 - The copy is written by structural recursion, so `decide` can evaluate a concrete sequence.
+- The workflow copy counts passing evidence only if the current plan names the recorded attesting task and step for that input. It retains old evidence, but an obsolete attester's head does not hold the merge gate.
 
 ## Build and run it
 

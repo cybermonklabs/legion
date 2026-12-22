@@ -1460,10 +1460,10 @@ func lackingInputs(s State, t Task) []Input {
 
 // readLacksInput says whether t implements, its needs are done, a read of its own current head stands
 // for the inputs it needs now (readStands), and that read lacks one of them: one its join takes now
-// (joinedCurrent), or the head at which an input was attested by an attester that does not read t
-// (containsAttestationHeads). The head cannot change, so no read of it says otherwise: the settle
-// returns t to its last implementation step (returnLacking), unless it stands as on main (LEGION's
-// decision of 2026-12-16 22:36Z, INFRA-3570; main's workflow/attestation.go:216-229 at 22fa0ba1).
+// (joinedCurrent), or a head required by an attesting step that the current plan still names for
+// an input and whose task does not read t (containsAttestationHeads). Another read of the same head
+// cannot find the missing input, so the settle returns t to its last implementation step
+// (returnLacking), unless its work stands as on main.
 func readLacksInput(s State, t Task) bool {
 	return implements(t) && inputsDone(s.Tasks, t) && readStands(s, t) &&
 		(!joinedCurrent(s.Tasks, t) || !containsAttestationHeads(s, t))

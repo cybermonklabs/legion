@@ -631,12 +631,13 @@
 // its merge takes the merge already made) or T's attestation is complete:
 // T's own head is current (its pull request stands at its JoinedHead, and an ancestry read of that
 // head stands for the inputs T needs now: JoinedInputs names it under "head:" and T's id, and the
-// inputs it compared, ReadCompared where ReadComparedKnown, are T's join's inputs and the heads at
-// which its inputs were attested by an attester that does not read T, all ready; neither the inputs
-// a pass carried nor a merge of the pull request proves it, and a read answers only for the inputs
-// it compared), its needs are done, its join is current, every attester of
-// T and of each input they co-read covered its inputs, and T's join holds the head at which each
-// input was attested by an attester that does not read T. A merge into another issue's branch is no
+// inputs it compared, ReadCompared where ReadComparedKnown, are T's join's inputs and the required
+// attestation heads. A passing attestation supplies a required head only if the current plan
+// names its attesting step for the input and its attester does not read T. All inputs are ready;
+// neither the inputs a pass carried nor a merge of the pull request proves the read, and a read
+// answers only for the inputs it compared), its needs are done, its join is current, every attester
+// of T and of each input they co-read covered its inputs, and T's join holds each required
+// attestation head. A merge into another issue's branch is no
 // merge to main. Before the gate is read, each task whose attestation is complete is made done, and,
 // where T's work is not on main, the ancestry read T's attestation waits for is asked
 // (read_attestations), once in a step, where no read of T's own current head stands for the inputs

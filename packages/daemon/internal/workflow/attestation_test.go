@@ -814,6 +814,41 @@ func TestStartedDependentsReceiveEachHeadOnceAcrossReplayAndRestart(t *testing.T
 	}
 }
 
+func TestTheEngineTellsOnlyPassesNamedByTheCurrentPlan(t *testing.T) {
+	t.Parallel()
+	// The retained passes predate D's start. C's step no longer attests A; K's still does.
+	f := newAttestationFixture(t,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"acceptance:owner"}, agents: []claim.Agent{"owner"}, needs: []string{"a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "k", steps: []string{"tester"}, agents: []claim.Agent{"test-k"}, needs: []string{"a"}, state: record.TaskDone, place: stepPlace(1)},
+		planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+	applyInTx(t, f.pool, f.engine, func(ctx context.Context, tx pgx.Tx) error {
+		for _, id := range []string{"c", "k"} {
+			if err := f.engine.store.PutAttestation(ctx, tx, record.Attestation{
+				Issue: f.issue.Key, Generation: f.issue.Generation, Task: "a", Attester: id, Position: 1,
+				Entry: 1, SourceHead: "head-a", ReadHead: "head-" + id, Verdict: "pass", Report: "report-" + id,
+			}); err != nil {
+				return err
+			}
+		}
+		stored, err := f.engine.store.Plan(ctx, tx, f.issue.Key, f.issue.Generation)
+		if err != nil {
+			return err
+		}
+		evidence, err := f.engine.store.Attestations(ctx, tx, f.issue.Key, f.issue.Generation)
+		if err != nil {
+			return err
+		}
+		return f.engine.tellAttestedHeads(ctx, tx, f.issue, stored, evidence)
+	})
+	messages := attestationMessages(t, f.pool, f.issue.Key)
+	worker := agentClaim(t, f.issue.Key, "impl-d")
+	if len(messages) != 1 || messages[0].Claim != worker ||
+		!strings.Contains(messages[0].Body, "passed attestation at head head-k ") {
+		t.Fatalf("D's notices = %+v, want one to %s naming head-k and none naming head-c", messages, worker)
+	}
+}
+
 func TestAnAttestationWaitKeepsTheHeadOfItsLastOwnStepPass(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
