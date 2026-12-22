@@ -137,15 +137,15 @@ type liveDispatch struct {
 	// reviewLists is the review list of each document a test shows one of (showReviews), as GET
 	// /api/v1/artifacts/{id}/reviews answers it; every other document's list is Dispatch's 404.
 	reviewLists map[string]string
-	// markdown, where a test sets it, is every document version's text (GET
-	// /api/v1/artifacts/{id}/versions/{n}) but those texts names and a Verification document's
-	// (verify), as the read of a basis's requirement blocks and of a root's own checks takes it; ""
-	// leaves that route unmodelled.
+	// blocks, where a test sets it, is every document version's typed blocks (GET
+	// /api/v1/artifacts/{id}/versions/{n}?blocks=true, showBlocks) but those documentBlocks names and
+	// a Verification document's (verify), as the read of a basis's requirement blocks and of a root's
+	// own checks takes them (dispatch.Client's VersionBlocks); nil leaves that route unmodelled.
 	// documents, where a test sets it, is the document listing every issue answers (GET
 	// /api/v1/issues/{key}/artifacts).
-	markdown  string
-	texts     map[string]string
-	documents string
+	blocks         []dispatch.DocumentBlock
+	documentBlocks map[string][]dispatch.DocumentBlock
+	documents      string
 	// verifications is the Verification document of each issue a test gives checks (verify), by
 	// the issue's key, and closeWaits the content of each close-wait.md the daemon uploaded, by
 	// its issue, oldest first (takeCloseWait, closeWaitsOf).
@@ -659,8 +659,8 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.writeHandoff(key, strings.TrimPrefix(path, "/api/v1/issues/"+key+"/handoffs/"), req, w)
 	// The read of a version of the Verification document a test gave an issue, with its blocks
 	// (verify, showVerificationVersion), which the close's read of that document's approval makes
-	// (dispatch.Client's VersionBlocks). It stands before the arm of a test's markdown, which
-	// answers no blocks.
+	// (dispatch.Client's VersionBlocks). It stands before the arm of a test's blocks, which answers
+	// every other document.
 	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/artifacts/") && strings.Contains(path, "/versions/") &&
 		b.verifies(documentOfArtifactPath(path)):
 		number, _ := strconv.Atoi(path[strings.LastIndex(path, "/")+1:])
@@ -672,13 +672,14 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// two versions and says why it lists no change. The same reconcile reads a document's reviews
 	// to find the version a holder worked from (dispatch.Client's ApprovedVersionBefore), which a
 	// whole-daemon proof reaches once its design_changes rows run, and is answered the same way.
-	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/artifacts/") && strings.Contains(path, "/versions/") && b.markdown != "":
+	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/artifacts/") && strings.Contains(path, "/versions/") && b.blocks != nil:
 		number, _ := strconv.Atoi(path[strings.LastIndex(path, "/")+1:])
-		document, _, _ := strings.Cut(strings.TrimPrefix(path, "/api/v1/artifacts/"), "/")
-		text := cmp.Or(b.texts[document], b.markdown)
-		if err := json.NewEncoder(w).Encode(map[string]any{"markdown": text, "number": number}); err != nil && !clientGone(req, err) {
-			b.t.Errorf("write the version %s: %v", path, err)
+		document := documentOfArtifactPath(path)
+		blocks, named := b.documentBlocks[document]
+		if !named {
+			blocks = b.blocks
 		}
+		b.showBlocks(document, number, blocks, req, w)
 	case req.Method == http.MethodGet && key != "" && path == "/api/v1/issues/"+key+"/artifacts" && b.documents != "":
 		_, _ = io.WriteString(w, b.documents)
 	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/artifacts/") && strings.HasSuffix(path, "/reviews") &&
@@ -948,6 +949,30 @@ func (b *liveDispatch) showVerificationVersion(document string, number int, req 
 		markdown.WriteString("\n\n")
 	}
 	if err := json.NewEncoder(w).Encode(map[string]any{"markdown": markdown.String(), "number": number, "blocks": blocks}); err != nil && !clientGone(req, err) {
+		b.t.Errorf("write the version %d of %s: %v", number, document, err)
+	}
+}
+
+// showBlocks answers the read of version number of document, whose typed blocks a test gave
+// (blocks, documentBlocks), as Dispatch answers GET /api/v1/artifacts/{id}/versions/{n}?blocks=true
+// (dispatch.Client's VersionBlocks): its text is each block in order as a directive block whose
+// opening line writes its id and attributes, each block spanning its fence lines.
+func (b *liveDispatch) showBlocks(document string, number int, blocks []dispatch.DocumentBlock, req *http.Request, w http.ResponseWriter) {
+	var markdown strings.Builder
+	answered := []map[string]any{}
+	for _, block := range blocks {
+		from := markdown.Len()
+		attributes := []map[string]string{}
+		fmt.Fprintf(&markdown, ":::%s{#%s", block.Type, block.ID)
+		for _, name := range slices.Sorted(maps.Keys(block.Attributes)) {
+			fmt.Fprintf(&markdown, " %s=%q", name, block.Attributes[name])
+			attributes = append(attributes, map[string]string{"name": name, "value": block.Attributes[name]})
+		}
+		fmt.Fprintf(&markdown, "}\n%s\n:::", block.Text)
+		answered = append(answered, map[string]any{"id": block.ID, "type": block.Type, "from": from, "to": markdown.Len(), "attributes": attributes})
+		markdown.WriteString("\n\n")
+	}
+	if err := json.NewEncoder(w).Encode(map[string]any{"markdown": markdown.String(), "number": number, "blocks": answered}); err != nil && !clientGone(req, err) {
 		b.t.Errorf("write the version %d of %s: %v", number, document, err)
 	}
 }
