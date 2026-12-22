@@ -30,10 +30,11 @@ import (
 //
 // So the count never passes testlimits.MaxProcessesAtOnce, which every CI lane's server is sized
 // from: every start first takes one of that many slots (dispatchSlots), where a first start waits
-// for a free one. And a server that allows less than testlimits.FullSizeServerConnections beyond
-// its superuser reserve, such as a pod's test server (legion-testpg's), cannot serve that many
-// processes at production's pool sizes, the test hooks' listener counted, so
-// requireConnectionCeiling checks each start against the server it meets.
+// for a free one. The process count alone does not tell whether the server can fit those
+// processes at production's pool sizes with the test hooks' listeners and room for the suite.
+// requireConnectionCeiling checks each start against its server: a pod's legion-testpg meets
+// testlimits.FullSizeServerConnections beyond its superuser reserve, but another server may
+// need smaller pools to fit the same suite.
 //
 // Each check reads max_connections, not the slots in use: a server whose slots other clients hold
 // (this binary's own pools, another test binary, any other program) passes it and refuses the
