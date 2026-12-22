@@ -91,7 +91,12 @@ func TestVirtualWorkspaceOf(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("bwrap", "--unshare-user", "--tmpfs", "/", "--ro-bind", "/usr", "/usr",
+	root := os.Getenv("TEST_SRCDIR")
+	relative := filepath.FromSlash(os.Getenv("LEGION_TEST_BWRAP"))
+	if root == "" || !filepath.IsLocal(relative) {
+		t.Fatal("Bubblewrap must be declared under TEST_SRCDIR by LEGION_TEST_BWRAP")
+	}
+	cmd := exec.Command(filepath.Join(root, relative), "--unshare-user", "--tmpfs", "/", "--ro-bind", "/usr", "/usr",
 		"--ro-bind", "/lib", "/lib", "--ro-bind", "/lib64", "/lib64", "--symlink", "usr/bin", "/bin",
 		"--proc", "/proc", "--dev", "/dev", "--dir", "/vws", "--dir", "/legion", "--dir", "/tmp",
 		"--ro-bind", self, "/test", "--setenv", "LEGION_TEST_VIRTUAL_SWEEP", "1",

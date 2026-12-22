@@ -42,8 +42,6 @@ load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_
 TOOLS = {
     "actionlint": struct(path = ["//bazel/tools:actionlint"]),
     "bazel": struct(path = ["//bazel/tools:bazel"]),
-    # The non-setuid Debian build, unpacked and runtime-keyed by bazel/deb.
-    "bubblewrap": struct(path = ["@bubblewrap//:bwrap"]),
     "bun": struct(path = ["@bun//:bun"]),
     "bun_checkout": struct(
         files = {

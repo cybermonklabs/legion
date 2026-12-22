@@ -127,11 +127,12 @@ go_test(
         "//packages/contracts:daemon_api_fixtures",  # keep
         "//packages/daemon:docker/git",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
+        "@bubblewrap//:bwrap",  # keep
     ],
     deadline = 900,  # keep
     embed = [":workspace"],
+    env = {"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"},  # keep
     tags = ["x86_64"],
-    tools = ["bubblewrap"],  # keep
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/clock",
