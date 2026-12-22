@@ -494,7 +494,7 @@ const (
 // or still serves an earlier run of the issue (holdsUndeliveredEntryTask), and a claim that holds
 // a task of news alone of the issue's run and phase that no turn has confirmed, whatever it owes
 // and whatever entry it serves (holdsUndeliveredNewsTask). It is the one statement of that rule
-// in code, which docs/kubernetes.md's restatements name, and those two functions are the one
+// in code, which docs/kubernetes/idle-release.md's restatements name, and those two functions are the one
 // statement of the terms of each kind. It reads the run and the entry c serves as the owed answer
 // and the reminder hold read them (supervise.Claim.ServingAt, through pods.IdleClaim.ReadServing),
 // so a fresh claim whose first task of the issue's run is not yet delivered serves that task's run

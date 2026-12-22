@@ -114,7 +114,7 @@ func newIdleRigPods(t *testing.T, launch func(pod, podUID string) (connect strin
 	t.Helper()
 	// Each launcher's private directory is a numbered subdirectory of this root, and the unix
 	// socket of a generation's session database proxy is `<dir>/g<n>/.s.PGSQL.5432`. A unix
-	// socket path is bounded (docs/testing.md), so the root comes from testtmp.Dir,
+	// socket path is bounded (docs/testing/unix-sockets-in-go-tests.md), so the root comes from testtmp.Dir,
 	// told the longest path a launcher builds under it: a counter, the generation directory and
 	// the session socket's name, written with the constants production uses. The helper measures
 	// the root it made against that path and takes a shorter base where the machine's own
@@ -396,6 +396,12 @@ func idleRigLegionTool(t *testing.T, dir, rigURL string) string {
 	gorace := strings.TrimSpace(os.Getenv("GORACE") + " atexit_sleep_ms=0")
 	script := "#!/bin/sh\n" + idleRigURLVariable + "=" + shellQuote(rigURL) + "\nexport " + idleRigURLVariable + "\n" +
 		"GORACE=" + shellQuote(gorace) + "\nexport GORACE\n"
+	// The host child has no pod scratch mount, and can outlive the subtest that booted it.
+	scratch := filepath.Join(dir, "tmp")
+	if err := os.MkdirAll(scratch, 0o700); err != nil {
+		t.Fatalf("make the rig's scratch directory: %v", err)
+	}
+	script += "export TMPDIR=" + shellQuote(scratch) + "\n"
 	if deadline, bounded := t.Deadline(); bounded {
 		script += idleRigDeadlineVariable + "=" + shellQuote(deadline.Add(-replySpare).UTC().Format(time.RFC3339Nano)) +
 			"\nexport " + idleRigDeadlineVariable + "\n"

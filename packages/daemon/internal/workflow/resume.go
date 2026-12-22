@@ -87,7 +87,9 @@ import (
 // that still has to run a step no role may start, of a role neither the deployment nor the plan in
 // force defines or of a role the plan defines on a model the deployment no longer lists
 // (stopLostRoles), comes next, so the resume finds each of those issues held, or waiting where no
-// role works, on a person or on its children, and starts no such role. Then each start the engine
+// role works, on a person or on its children, and starts no such role. The hold of each issue not
+// at done whose plan of two or more tasks records no needs follows (holdSinksAtBoot), so the
+// resume starts no role of one either, and its line counts it. Then each start the engine
 // refused because the deployment no longer defined its step's role or model starts where this
 // boot's deployment defines the role or lists the model again (handBackRefusedStarts); a start
 // still refused stands stopped by that stop, and starts nothing. The owners' read
@@ -103,6 +105,9 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 		return intake.Result{}, err
 	}
 	if err := e.stopLostRoles(ctx, tx); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.holdSinksAtBoot(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.handBackRefusedStarts(ctx, tx); err != nil {

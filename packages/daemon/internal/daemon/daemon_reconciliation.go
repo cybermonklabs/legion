@@ -442,13 +442,10 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 func (s *supervision) reconcileOrphans(ctx context.Context) {
 	ticker := time.NewTicker(s.plan.orphanSweep)
 	defer ticker.Stop()
-	caches, hasCaches := s.runtime.(runtime.RepositoryCacheSweeper)
-	s.plan.release.sweep(func() {
-		if hasCaches {
-			// Prime caches after boot reconciliation without waiting for the first tick.
-			s.sweepRepositoryCaches(ctx, caches)
-		}
-	})
+	if caches, ok := s.runtime.(runtime.RepositoryCacheSweeper); ok {
+		// A release waits for cache creation that has already begun, including this first pass.
+		s.plan.release.sweep(func() { s.sweepRepositoryCaches(ctx, caches) })
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -461,9 +458,8 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 
 // sweepOnce is one pass of the sweep (reconcileOrphans). While the project release holds every
 // start, the pass skips each act of it that makes a pod or starts a role, or writes a record of a
-// pod replacement: the orphan reconciliation, which makes and repairs the repository caches as it
-// sweeps them, the pod replacement hold recovery, which writes the release of a replacement's
-// hold, the stale-plugin refresh, which relaunches, and the pod update sweep, which replaces pods.
+// pod replacement: orphan reconciliation, the repository cache pass, pod replacement hold
+// recovery, stale-plugin refresh, and the pod update sweep.
 // It reads the mark and runs those acts holding the mark's sweep turn (projectRelease.sweep),
 // which the release takes once it has set the mark (projectRelease.awaitSweep), so the release
 // waits for a pass in flight that read the mark clear, and records, reads, asks and deletes
