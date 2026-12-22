@@ -357,7 +357,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		t.Helper()
 		requests := newCIVerifyWatch()
 		t.Cleanup(func() { endCIVerifyWatch(requests.End, time.Time{}) })
-		reconciler, err := ciReconciler(natsClient, database, app, server.URL, "", time.Minute, &registeredInstance{}, counter, requests)
+		reconciler, err := ciReconciler(natsClient, database, app, server.URL, "", time.Minute, &registeredInstance{}, counter, nil, requests)
 		if err != nil || reconciler == nil {
 			t.Fatalf("build the CI reconcile: %v, %v", reconciler, err)
 		}
@@ -578,7 +578,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				fmt.Sprintf(`{"kind":"read","owner":"acme","repo":"requested","number":"12","sha":%q}`, sha))
 		}},
 		{"webhook_redelivery", "the webhook redelivery sweep", "webhook_redelivery", func(t *testing.T) {
-			sweeper, err := webhookSweeper(natsClient, database, app, server.URL, boot.NATSReplicas, "", 0, counter)
+			sweeper, err := webhookSweeper(natsClient, database, app, server.URL, boot.NATSReplicas, "", 0, counter, nil)
 			if err != nil || sweeper == nil {
 				t.Fatalf("build the webhook redelivery sweep: %v, %v", sweeper, err)
 			}
@@ -592,7 +592,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			cancelBoot := boot
 			cancelBoot.MergeGroupCancels = []mergecancel.Entry{{Repo: "acme/cancelled", Workflow: "ci.yaml"}}
 			cancelBoot.CancelApp = &auth.AppConfig{ID: 4343, ClientID: "Iv1.cancel", PEM: pemText}
-			client, err := cancelBoot.mergeGroupCancelClient(ratelimit.New(database.Pool), counter)
+			client, err := cancelBoot.mergeGroupCancelClient(ratelimit.New(database.Pool), counter, nil)
 			if err != nil || client == nil {
 				t.Fatalf("build the merge-group cancel client: %v, %v", client, err)
 			}

@@ -55,7 +55,7 @@ func cancelAppSigns(t *testing.T, values map[string]string, public *rsa.PublicKe
 	values["DISPATCH_MERGE_GROUP_CANCELS"] = "acme/widgets/ci.yaml"
 	values["DISPATCH_GITHUB_API_BASE"] = base
 	boot := resolveWith(t, values)
-	client, err := boot.mergeGroupCancelClient(nil, nil)
+	client, err := boot.mergeGroupCancelClient(nil, nil, nil)
 	if err != nil || client == nil {
 		t.Fatalf("mergeGroupCancelClient: %v, %v; want a client", client, err)
 	}
@@ -227,7 +227,7 @@ func TestCancelSettingsRefusePartialCredentials(t *testing.T) {
 			} else if boot.CancelApp != nil {
 				t.Fatalf("CancelApp = %+v with no setting, want none", boot.CancelApp)
 			}
-			client, err := boot.mergeGroupCancelClient(nil, nil)
+			client, err := boot.mergeGroupCancelClient(nil, nil, nil)
 			if err != nil || (client != nil) != row.client {
 				t.Fatalf("mergeGroupCancelClient: %v, %v; want a client built: %t", client, err, row.client)
 			}

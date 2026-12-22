@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  Every GET of the GitHub App client that GitHub answered `200` with an `ETag` is kept in one cache
+  in the process, a sixteenth of the memory the process may use and at least 64 MiB, and the next
+  GET of the same URL, `Accept` header and scope sends `If-None-Match`, so an unchanged head,
+  branch or check-run list is a `304`, which GitHub charges no rate-limit point for. The rate
+  counter counts no `304`, and the request observer records it as the `304` it was. A reader that
+  pages by GitHub's `Link` header stays complete though a `304` carries no `Link`: an issue's
+  comments, its close events and the listings of bare arrays read the page after a full page that
+  came back from a `304`, and a listing that fails at its page cap fails there behind such a page
+  too. The GitHub proxy and the merge window's branch rules, whose callers keep their own
+  validators, and the merge-group cancel's repository reads and run listings stay unconditional;
+  every App client of the process keeps its answers in the one cache. The rate
+  reading's core reads are conditional too and read the core counter off a `304`'s own
+  rate-limit headers; only its `GET /rate_limit`, which GitHub does not count, stays
+  unconditional. The process logs `msg="github conditional reads"` with `not_modified` and
+  `kept_bytes`.
+time: 2026-12-22T16:45:00Z
+custom:
+    Issue: INFRA-7885
