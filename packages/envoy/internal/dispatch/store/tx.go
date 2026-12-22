@@ -669,7 +669,7 @@ func (t *classedTx) Prepare(context.Context, string, string) (*pgconn.StatementD
 func (t *classedTx) Conn() *pgx.Conn                { panic(t.refuse("Tx.Conn")) }
 func (t *classedTx) LargeObjects() pgx.LargeObjects { panic(t.refuse("Tx.LargeObjects")) }
 
-// pgConnOf is the connection under tx, of which BackendPID and TxStatus each hand out one reading,
+// pgConnOf is the connection under tx, of which BackendPID, TxStatus and ConnClosed each hand out one reading,
 // never the connection itself, so the type's refusal of Conn stands. At a cut it refuses as Conn
 // does.
 func pgConnOf(tx pgx.Tx) *pgconn.PgConn {
@@ -690,11 +690,25 @@ func BackendPID(tx pgx.Tx) uint32 { return pgConnOf(tx).PID() }
 // statement, batch and copy methods answer then (refusal): the end of the outermost level ends
 // every level, and its connection may be back in the pool, where another caller's statements write
 // the status this would read. A pgx.Tx of another type is read as it is, through its own Conn.
-func TxStatus(tx pgx.Tx) byte {
+func TxStatus(tx pgx.Tx) byte { return openPgConnOf(tx).TxStatus() }
+
+// ConnClosed answers whether tx's connection is closed, as a database restart or failover closes
+// every live backend's, with TxStatus's refusals. A pgx.Tx of another type with no connection,
+// such as a test's double, answers false.
+func ConnClosed(tx pgx.Tx) bool {
+	if _, ok := tx.(*classedTx); !ok && tx.Conn() == nil {
+		return false
+	}
+	return openPgConnOf(tx).IsClosed()
+}
+
+// openPgConnOf is pgConnOf for a reading of the connection's state, which refuses a store
+// transaction or savepoint whose level has ended (TxStatus).
+func openPgConnOf(tx pgx.Tx) *pgconn.PgConn {
 	if t, ok := tx.(*classedTx); ok && !t.state.atCut && t.closed {
 		panic(pgx.ErrTxClosed)
 	}
-	return pgConnOf(tx).TxStatus()
+	return pgConnOf(tx)
 }
 
 // InnerConnForTest gives a test fixture the connection hidden by the transaction type.

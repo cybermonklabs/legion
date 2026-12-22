@@ -916,3 +916,61 @@ func TestTxStatusFollowsTheTransactionAndRefusesOnceItEndedOrAtACut(t *testing.T
 		}
 	}
 }
+
+// ConnClosed answers false on an open store transaction and its savepoint, and true once the
+// server ended its backend, as a restart or failover does, without handing out the connection.
+// It refuses as TxStatus does: on an ended level with pgx.ErrTxClosed, a savepoint released while
+// its transaction runs on among them, and at a cut as Conn does, whether or not it ended. A
+// pgx.Tx of another type with no connection answers false.
+func TestConnClosedFollowsTheConnectionAndRefusesAsTxStatusDoes(t *testing.T) {
+	t.Parallel()
+	database, ctx := transactionFixture(t)
+	refusal := func(read func()) (refused error) {
+		defer func() { refused, _ = recover().(error) }()
+		read()
+		return nil
+	}
+	tx := begin(t, ctx, database.Pool)
+	released := begin(t, ctx, tx)
+	commit(t, ctx, released)
+	if err := refusal(func() { store.ConnClosed(released) }); !errors.Is(err, pgx.ErrTxClosed) {
+		t.Errorf("ConnClosed of a released savepoint answered with no refusal (recovered %v), want pgx.ErrTxClosed", err)
+	}
+	savepoint := begin(t, ctx, tx)
+	if store.ConnClosed(tx) || store.ConnClosed(savepoint) {
+		t.Fatal("ConnClosed answered true on an open transaction or its savepoint")
+	}
+	if _, err := savepoint.Exec(ctx, `select pg_terminate_backend(pg_backend_pid())`); err == nil {
+		t.Fatal("the server ended the transaction's backend and the statement answered no error")
+	}
+	if !store.ConnClosed(tx) || !store.ConnClosed(savepoint) {
+		t.Fatal("ConnClosed answered false once the server ended the transaction's backend")
+	}
+	_ = tx.Rollback(ctx)
+	for name, level := range map[string]pgx.Tx{"transaction": tx, "savepoint": savepoint} {
+		if err := refusal(func() { store.ConnClosed(level) }); !errors.Is(err, pgx.ErrTxClosed) {
+			t.Errorf("ConnClosed of the ended %s answered with no refusal (recovered %v), want pgx.ErrTxClosed", name, err)
+		}
+	}
+	cut, err := asof.ParseCut("2026-10-01T00:00:00Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	atCut := begin(t, asof.WithCut(ctx, cut), database.Pool)
+	var refused *store.RefusedAtCutError
+	if err := refusal(func() { store.ConnClosed(atCut) }); !errors.As(err, &refused) {
+		t.Errorf("ConnClosed at a cut answered with no refusal (recovered %v), want RefusedAtCutError", err)
+	}
+	_ = atCut.Rollback(ctx)
+	if err := refusal(func() { store.ConnClosed(atCut) }); !errors.As(err, &refused) {
+		t.Errorf("ConnClosed at a cut once it ended answered with no refusal (recovered %v), want RefusedAtCutError", err)
+	}
+	if store.ConnClosed(connlessTx{}) {
+		t.Error("ConnClosed of a pgx.Tx with no connection answered true")
+	}
+}
+
+// connlessTx is a pgx.Tx of another type whose Conn is nil, as a test's double can be.
+type connlessTx struct{ pgx.Tx }
+
+func (connlessTx) Conn() *pgx.Conn { return nil }
