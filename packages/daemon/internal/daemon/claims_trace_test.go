@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // claimsTrace records statements, their arguments and the calling methods.
@@ -88,6 +89,7 @@ func tracedStore(t *testing.T, dsn string, trace *claimsTrace) *store.Store {
 	if err != nil {
 		t.Fatalf("open the traced store: %v", err)
 	}
+	testpg.ForProject(st.Pool())
 	t.Cleanup(st.Close)
 	return st
 }
