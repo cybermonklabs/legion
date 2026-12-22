@@ -24,17 +24,22 @@ def agentOfStep (step : LineStep) (claim : String) : AgentIdentity :=
 def agentsMatch (a b : AgentIdentity) : Bool :=
   a.planned != "" && a.planned == b.planned || a.claim != "" && a.claim == b.claim
 
-/-- Go's `groupAgentRunning` (`group.go`): a member of `t`'s group other than the one at `place`, whose report the group
-has not taken, holds `identity`: an open run of it (`OpenRuns`, of the state's generation) or a start owed to it. The
-record's running agents list every member of a join that has not reported, the one waiting for its agent among them,
-so they cannot tell which member holds the agent. -/
+/-- A later member's standing row alone is not a reservation: the loader reads it before any start.
+An earlier member's row still holds its agent between the end of its run and its next handoff. -/
 def groupAgentRunning (s : State) (t : Task) (place : Int64) (identity : AgentIdentity) : Bool :=
   let members := wholeGroupOf t
+  let other := fun (p : Int64) =>
+    p != place && members.contains p && !tookReport t p
+  let recorded := fun (a : AgentOccupant) =>
+    a.task == t.id && !a.childrenHeld && agentsMatch identity { planned := a.agent, claim := a.claimAgent }
   let holds := fun (p : Int64) (claim : String) =>
-    p != place && members.contains p && !tookReport t p && (stepAt t p).2 &&
-      agentsMatch identity (agentOfStep (stepAt t p).1 claim)
+    other p && (stepAt t p).2 &&
+      (agentsMatch identity (agentOfStep (stepAt t p).1 claim) ||
+        s.runningAgentsKnown && s.runningAgents.any (fun a => a.place == p && recorded a))
   s.openRuns.any (fun u => u.task == t.id && u.generation == s.generation && holds u.place u.claim) ||
-    s.owed.any fun o => o.task == t.id && holds o.place o.claim
+    s.owed.any (fun o => o.task == t.id && holds o.place o.claim) ||
+    (s.runningAgentsKnown && t.state == TaskRunning && !t.agentHeldByChildren && t.wait == "" &&
+      s.runningAgents.any (fun a => a.place < place && other a.place && recorded a))
 
 /-- The agent a start of `t`'s step at `t`'s place runs under (the engine's `agentBusyFor`,
 `workflow/effects.go:951-958`): the plan's names, but the claim agent of the task's own running step at that place
@@ -306,6 +311,7 @@ def takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (end
   let (ti, _) := taskIndex st.s.tasks t.id
   let mut st := { st with s.mergerOwed := ran && entry.given,
                           s.tasks := putTask st.s.tasks ti { t with state := TaskVerifying } }
+  st := forgetRunningAgent st t.id
   st := tellEnded st ended
   return (emit st { (default : Effect) with
     kind := EffectTakeMerge
@@ -404,16 +410,48 @@ def enterMembers (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handof
   | p :: ps, told =>
     enterMembers (enterMember st t p movedBack carried reason told false default) t movedBack carried reason ps default
 
+/-- Go's `endRun` (`settle.go`) of a run with no start running it again (`starting` nil): the task still owed for `r`
+mooted as run end, then `r`'s `end_step`, stopped. `endOverRuns` writes the same for each run it ends. -/
+def endRunStopped (st : Stepping) (r : OpenRun) : Stepping :=
+  let st := if r.entry > 0 then
+      mootOwed st (fun o => o.task == r.task && o.role == r.role && o.entry == r.entry) Core.RunEnd
+    else st
+  (emit st { (default : Effect) with
+    kind := EffectEndStep
+    step := { (default : StepRecord) with
+      task := r.task, place := r.place, role := r.role, claim := r.claim, entry := r.entry,
+      result := ResultStopped, generation := r.generation } }).2
+
+def namesRun (step : StepRecord) (r : OpenRun) : Bool :=
+  step.task == r.task && step.place == r.place && step.role == r.role && step.entry == r.entry
+
+def endUnnamedGroupRun (named : Nat) (st : Stepping) (r : OpenRun) : Stepping :=
+  if (st.effects.take named).any (fun e => e.kind == EffectEndStep &&
+      (e.step.generation != 0 || e.step.result == ResultStopped) &&
+      e.step.generation == r.generation && e.step.claim == r.claim && namesRun e.step r) then st
+  else endRunStopped st r
+
+/-- Retire this task's current-generation runs from `groupStart t` through the last active member, inclusive.
+Go: `packages/daemon/internal/core/workflow/group.go:173–175,191–202` at `58a9290e`. -/
+def endGroupEntryRuns (st : Stepping) (t : Task) (last : Int64) : Stepping :=
+  let over := fun r : OpenRun =>
+    r.task == t.id && r.generation == st.s.generation && groupStart t <= r.place && r.place <= last
+  let openRuns := st.s.openRuns.filter (fun r => !over r)
+  let st := (st.s.openRuns.filter over).foldl (endUnnamedGroupRun st.effects.length) st
+  { st with s.openRuns := openRuns }
+
 /-- Go's `enterGroup` (`group.go`): each active member of `t`'s group starts at its own place (`enterMember`); a member
 whose agent is busy waits for it in the agent queue at its own place and starts once that agent is free. The group's
 entry supersedes every earlier wait of the task, as a step's entry does. The owner is told the step the move ended
 once. -/
 def enterGroup (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (reason : String) (ended : Notice) :
     Stepping :=
+  let members := groupOf t
+  let st := endGroupEntryRuns st t (members.getLastD t.«at»)
   let t := { t with groupTaken := [], groupReturnTo := 0 }
   let st := mootAgentTask { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 t } t.id
     Core.EntrySuperseded
-  enterMembers st t movedBack carried reason (groupOf t) ended
+  enterMembers st t movedBack carried reason members ended
 
 /-- Go's `memberStarted` (`group.go`): `t`'s member at `p` was started in this round of its group: the group took its
 report, a start of it is owed, an open run of it stands (`OpenRuns`, of the state's generation), or its start waits in
@@ -421,7 +459,8 @@ the agent queue (`waitMember`). The record's running agents list a member waitin
 not say it started. -/
 def memberStarted (s : State) (t : Task) (p : Int64) : Bool :=
   if tookReport t p || s.owed.any (fun o => o.task == t.id && o.place == p) then true
-  else if s.agentWaiters.any (fun w => w.task == t.id && w.place == p && w.episode != 0) then true
+  else if s.agentWaiters.any (fun w => w.task == t.id && w.place == p && w.generation == s.generation && w.episode != 0)
+    then true
   else s.openRuns.any fun u => u.task == t.id && u.place == p && u.generation == s.generation
 
 /-- Go's `handoffOfRow` (`group.go`): `row`'s report as a next task carries it, its word that of `phase` where `row`'s
@@ -459,6 +498,12 @@ def handMembers (ti : Nat) (start : Owe) : List Int64 → Stepping → Stepping
     else handMembers ti start ps
       (enterMember st t p start.movedBack start.report start.reason default true start.failed)
 
+def clearOwedHandOffWait (st : Stepping) (ti from_ : Nat) : Stepping :=
+  let t := st.s.tasks.getD ti default
+  if t.wait != "" && (st.effects.drop from_).any (fun f => f.kind == EffectOweTask && f.owe.task == t.id) then
+    { st with s.tasks := putTask st.s.tasks ti { t with wait := "" } }
+  else st
+
 /-- Go's `handGroup` (`group.go`): `start`, a start of the first active member of the group the task at `ti` stands at
 that the engine handed the core (`awaitAgent`), is the start of each active member the group has not started this
 round, carrying the reports `start` carries. A hand-off names no report: where `start` carries no report of its own and
@@ -468,8 +513,9 @@ def handGroup (st : Stepping) (ti : Nat) (start : Owe) : Stepping :=
   let start := if start.report == default && start.groupReports.isEmpty then
       { start with report := completedWork st.s (st.s.tasks.getD ti default) }
     else start
+  let from_ := st.effects.length
   let st := handMembers ti start (groupOf (st.s.tasks.getD ti default)) { st with carry := start.groupReports }
-  { st with carry := [] }
+  clearOwedHandOffWait { st with carry := [] } ti from_
 
 /-- Go's `startMemberWait` (`group.go`): the member whose wait is the agent queue's at `i`, a member of the group of
 the task at `ti`, starts: its wait ends as started, and its task is owed from the wait at its own place, carrying the
@@ -680,9 +726,11 @@ def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff)
   let worked := { worked with result := ResultFailed, returnedTo := target }
   t := { t with «at» := target, pass := t.pass + 1 }
   st := { st with s.tasks := putTask st.s.tasks ti t }
+  let endBeforeEntry := worked.generation != 0 && grouped t
+  let finish : Effect := { (default : Effect) with kind := EffectEndStep, step := worked }
+  if endBeforeEntry then st := (emit st finish).2
   st := enter st t true carried reason ended
-  st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
-  return st
+  return if endBeforeEntry then st else (emit st finish).2
 
 /-- `settleRound`'s round stuck other than on the merge state (doc.go:746-755): a review deferred or owed a merge
 forward waits; a round stuck as before tells nothing; else the owner hears the review is stuck. -/
@@ -878,17 +926,6 @@ def rerunTask (t : Task) (reruns : List (MemberReport × String)) (clears : Bool
   { t with groupTaken := t.groupTaken.filter (fun p => !reruns.any (·.1.place == p)),
            groupReturnTo := if clears then 0 else t.groupReturnTo }
 
-/-- Go's `endRun` (`settle.go`) of a run with no start running it again (`starting` nil): the task still owed for `r`
-mooted as run end, then `r`'s `end_step`, stopped. `endOverRuns` writes the same for each run it ends. -/
-def endRunStopped (st : Stepping) (r : OpenRun) : Stepping :=
-  let st := if r.entry > 0 then
-      mootOwed st (fun o => o.task == r.task && o.role == r.role && o.entry == r.entry) Core.RunEnd
-    else st
-  (emit st { (default : Effect) with
-    kind := EffectEndStep
-    step := { (default : StepRecord) with
-      task := r.task, place := r.place, role := r.role, claim := r.claim, entry := r.entry,
-      result := ResultStopped, generation := r.generation } }).2
 
 /-- Go's `endRerunRuns` (`group.go`): each open run of `task` at the place of a member of `reruns` ends, in the open
 runs' order (`endRunStopped`, which leaves the open runs as they are), and leaves the open runs, the others kept in
@@ -959,12 +996,18 @@ def endGroupRunsLoop (t : Task) (carried : MemberReport) (target : Int64) :
   | [], acc => acc
   | m :: ms, (st, ended, worked) =>
     let ending := endingOf st.s (memberView t m.place) m.step.phase m.row m.entry
+    let run := if st.s.generation != 0 && isStepPlace t target &&
+        groupStart t == groupStart (memberView t target) then
+      match st.s.openRuns.find? (fun r => r.generation == st.s.generation && namesRun ending.2 r) with
+      | some r => { ending.2 with claim := r.claim, generation := r.generation }
+      | none => ending.2
+    else ending.2
     let told := if ms.isEmpty then st else tellEnded st ending.1
     let ended := if ms.isEmpty then ending.1 else ended
-    if m.place == carried.place then endGroupRunsLoop t carried target ms (told, ended, ending.2)
+    if m.place == carried.place then endGroupRunsLoop t carried target ms (told, ended, run)
     else
-      let run := if m.passed then { ending.2 with result := ResultPassed }
-        else { ending.2 with result := ResultFailed, returnedTo := target }
+      let run := if m.passed then { run with result := ResultPassed }
+        else { run with result := ResultFailed, returnedTo := target }
       endGroupRunsLoop t carried target ms
         ((emit told { (default : Effect) with kind := EffectEndStep, step := run }).2, ended, worked)
 
@@ -1503,7 +1546,9 @@ def reportOn (st0 : Stepping) (r : Report) : Stepping := Id.run do
       let owed : Owe := { (default : Owe) with
         claim := r.claim, role := entry.role, task := entry.task, place := entry.place, phase := step.phase,
         entry := entry.entry, movedBack := entry.movedBack }
-      if runsFreeAt s entry.task entry.place then
+      if runsFreeAt s entry.task entry.place && (st.group.isNone || r.claim != "" && s.runningAgentsKnown &&
+          s.runningAgents.any (fun a => a.task == t.id && a.place == entry.place && !a.childrenHeld &&
+            a.claimAgent != "") && !memberBusy s t step r.claim) then
         if owes s.owed r.claim entry then
           st := (emit st { (default : Effect) with kind := EffectOweEntry, owe := { owed with resent := true } }).2
         else
@@ -1736,7 +1781,7 @@ def awaitAgent (s : State) (at_ : Core.Time) (start : Owe) : State × List Effec
       return (s, [])
     st := enterReady { st with carry := start.groupReports } t step start.claim start.movedBack start.report
       start.reason default true start.failed
-    st := { st with carry := [] }
+    st := clearOwedHandOffWait { st with carry := [] } ti 0
     return (st.s, st.effects)
   st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
   st := forgetRunningAgent st t.id
@@ -1827,7 +1872,7 @@ def releaseHeldRetro (st : Stepping) : Stepping := Id.run do
     if holds then
       st := holdRetro st ti t hold default
       continue
-    let t := { t with state := TaskRunning }
+    let t := { t with state := TaskRunning, wait := "" }
     st := { st with s.tasks := putTask st.s.tasks ti t }
     st := { st with s.movedAt := st.«at» }
     st := enter st t false (lastReport st.s t) "" default
