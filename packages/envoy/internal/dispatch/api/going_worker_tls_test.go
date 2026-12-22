@@ -35,17 +35,6 @@ const (
 	serverDecisionKey = "fixture-server-decision"
 )
 
-// The fixture must bind the production listener, and return the production
-// client configured for its numeric address, TLS name and rotating token file.
-// No test protocol server, verifier or client substitutes for that binding.
-// Remove this missing-binding sentinel when wiring the production TLS entry points.
-var bindWorkerTLS func(t *testing.T, served *server, listener net.Listener, cert tls.Certificate, issuer, audience, subject, chat string, roots *x509.CertPool) workerTLSClients
-
-type workerTLSClients struct {
-	client func(address, name, tokenFile string) agentwire.Client
-	chat   func(context.Context, agentwire.Client) (string, error)
-}
-
 func TestS7PrivateWorkerTLSAuthority(t *testing.T) {
 	mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
 	var routes, decisions atomic.Int32
@@ -67,8 +56,14 @@ func TestS7PrivateWorkerTLSAuthority(t *testing.T) {
 		Token: func(context.Context) (string, error) { return serverDecisionKey, nil },
 	}}}
 	id, _ := s7SignedInQueue(t, mux, db, served, "Read my current Dispatch identity")
-	listener, clients, tokenFile, issuer, key := newWorkerTLSFixture(t, served)
-	good := clients.client(listener.Addr().String(), workerTLSName, tokenFile)
+	var noChatKey atomic.Bool
+	listener, roots, tokenFile, issuer, key := newWorkerTLSFixture(t, served, func(context.Context) (string, error) {
+		if noChatKey.Load() {
+			return "", errors.New("scoped chat key is unavailable")
+		}
+		return workerChatCanary, nil
+	})
+	good := newWorkerTLSClient(t, listener.Addr().String(), workerTLSName, tokenFile, roots)
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	defer cancel()
 	const instance = "private-loopback"
@@ -76,10 +71,17 @@ func TestS7PrivateWorkerTLSAuthority(t *testing.T) {
 	if _, err := good.Hello(ctx, hello); err != nil {
 		t.Fatal("authenticated hello failed")
 	}
-	chat, err := clients.chat(ctx, good)
+	chat, err := good.Chat(ctx, agentwire.Lease{})
 	if err != nil || chat != workerChatCanary {
 		t.Fatal("pre-claim chat authorization did not return only the worker chat canary")
 	}
+	noChatKey.Store(true)
+	chat, err = good.Chat(ctx, agentwire.Lease{})
+	workerTLSRequireCode(t, err, agentwire.CodeCallFailed)
+	if chat != "" {
+		t.Fatal("missing worker chat key returned a fallback credential")
+	}
+	noChatKey.Store(false)
 	public := httptest.NewTLSServer(mux)
 	defer public.Close()
 	publicReq, err := http.NewRequestWithContext(ctx, http.MethodPost, public.URL+"/agent/v1", bytes.NewBufferString(`{"version":"agent/v1","call":"hello","body":{"instance":"private-loopback"}}`))
@@ -97,7 +99,7 @@ func TestS7PrivateWorkerTLSAuthority(t *testing.T) {
 	if response.StatusCode != http.StatusNotFound && response.StatusCode != http.StatusUnauthorized && response.StatusCode != http.StatusForbidden {
 		t.Fatalf("public worker route probe returned status %d; want refusal", response.StatusCode)
 	}
-	wrongName := clients.client(listener.Addr().String(), "not-worker.example", tokenFile)
+	wrongName := newWorkerTLSClient(t, listener.Addr().String(), "not-worker.example", tokenFile, roots)
 	_, err = wrongName.Hello(ctx, hello)
 	var nameError x509.HostnameError
 	if !errors.As(err, &nameError) {
@@ -106,7 +108,7 @@ func TestS7PrivateWorkerTLSAuthority(t *testing.T) {
 	// Use the same client, valid projected token and trusted TLS name on the
 	// public socket as well as looking for an HTTP alias there.
 	publicProbe, stopPublicProbe := context.WithTimeout(ctx, time.Second)
-	_, err = clients.client(public.Listener.Addr().String(), workerTLSName, tokenFile).Hello(publicProbe, hello)
+	_, err = newWorkerTLSClient(t, public.Listener.Addr().String(), workerTLSName, tokenFile, roots).Hello(publicProbe, hello)
 	stopPublicProbe()
 	var trustError x509.UnknownAuthorityError
 	if err == nil || errors.As(err, &nameError) || errors.As(err, &trustError) {
@@ -125,6 +127,11 @@ func TestS7PrivateWorkerTLSAuthority(t *testing.T) {
 			if len(answer.Body) != 0 || answer.Decision != nil {
 				t.Error("refusal returned route or decision data")
 			}
+		}
+		token, err := good.Chat(ctx, agentwire.Lease{Run: route.Run, LeaseToken: route.LeaseToken})
+		workerTLSRequireCode(t, err, code)
+		if token != "" {
+			t.Error("refused leased chat authorization returned a credential")
 		}
 		if routes.Load() != beforeRoutes || decisions.Load() != beforeDecisions {
 			t.Error("refused request reached a route or decision provider")
@@ -153,6 +160,9 @@ func TestS7PrivateWorkerTLSAuthority(t *testing.T) {
 	if !ok || zero.Type != "noul" || zero.Noul != 0 {
 		t.Fatal("the typed numeric zero was lost or changed on the wire")
 	}
+	if token, err := good.Chat(ctx, agentwire.Lease{Run: id, LeaseToken: claim.LeaseToken}); err != nil || token != workerChatCanary {
+		t.Fatal("active lease did not return the scoped chat credential")
+	}
 
 	for _, tc := range []struct {
 		name   string
@@ -161,6 +171,7 @@ func TestS7PrivateWorkerTLSAuthority(t *testing.T) {
 		{"expired-token", func(c map[string]any) { c["exp"] = time.Now().Add(-30 * time.Second).Unix() }},
 		{"wrong-issuer", func(c map[string]any) { c["iss"] = "https://another-issuer.example" }},
 		{"wrong-audience", func(c map[string]any) { c["aud"] = []string{"other-service"} }},
+		{"shared-audience", func(c map[string]any) { c["aud"] = []string{workerTLSAudience, "other-service"} }},
 		{"wrong-account", func(c map[string]any) { c["sub"] = "system:serviceaccount:dispatch:other-worker" }},
 		{"wrong-namespace", func(c map[string]any) { c["sub"] = "system:serviceaccount:other:dispatch-command-worker" }},
 	} {
@@ -173,7 +184,9 @@ func TestS7PrivateWorkerTLSAuthority(t *testing.T) {
 			t.Cleanup(func() { writeWorkerTLSToken(t, tokenFile, valid) })
 			_, err := good.Hello(ctx, hello)
 			workerTLSRequireCode(t, err, agentwire.CodeUnauthorized)
-			got, err := clients.chat(ctx, good)
+			_, err = good.Claim(ctx, agentwire.ClaimRequest{Instance: instance})
+			workerTLSRequireCode(t, err, agentwire.CodeUnauthorized)
+			got, err := good.Chat(ctx, agentwire.Lease{})
 			workerTLSRequireCode(t, err, agentwire.CodeUnauthorized)
 			if got != "" {
 				t.Error("refused chat authorization still returned a credential")
@@ -195,6 +208,8 @@ func TestS7PrivateWorkerTLSAuthority(t *testing.T) {
 	t.Run("wrong-person", func(t *testing.T) {
 		s7Exec(t, db, `update going_run_grants set login = 'bob' where run_id = $1`, id)
 		refuse(t, read, decision, agentwire.CodeGrantEnded)
+		err := good.End(ctx, agentwire.EndRequest{Run: id, LeaseToken: claim.LeaseToken, State: agentwire.StateDone})
+		workerTLSRequireCode(t, err, agentwire.CodeGrantEnded)
 	})
 	t.Run("ended-person-grant", func(t *testing.T) {
 		s7Exec(t, db, `delete from going_run_grants where run_id = $1`, id)
@@ -233,8 +248,8 @@ func TestS7PrivateWorkerTLSStop(t *testing.T) {
 		Kind: agentloop.SystemOne, BaseURL: provider.URL,
 		Token: func(context.Context) (string, error) { return serverDecisionKey, nil },
 	}}}
-	listener, clients, tokenFile, _, _ := newWorkerTLSFixture(t, served)
-	client := clients.client(listener.Addr().String(), workerTLSName, tokenFile)
+	listener, roots, tokenFile, _, _ := newWorkerTLSFixture(t, served, nil)
+	client := newWorkerTLSClient(t, listener.Addr().String(), workerTLSName, tokenFile, roots)
 	run := s7Claim(t, client, id, "private-tls-stop")
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
@@ -377,11 +392,8 @@ func workerTLSRequireCode(t *testing.T, err error, code string) {
 	}
 }
 
-func newWorkerTLSFixture(t *testing.T, served *server) (*workerFaultListener, workerTLSClients, string, *oidctest.Issuer, *oidctest.Key) {
+func newWorkerTLSFixture(t *testing.T, served *server, chatToken func(context.Context) (string, error)) (*workerFaultListener, *x509.CertPool, string, *oidctest.Issuer, *oidctest.Key) {
 	t.Helper()
-	if bindWorkerTLS == nil {
-		t.Fatal("missing S7 binding: normal Dispatch boot has no private agent/v1 TLS listener and agentwire.Client still dials Unix")
-	}
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "fixture-worker")
 	tokenFile := filepath.Join(t.TempDir(), "token")
@@ -397,8 +409,27 @@ func newWorkerTLSFixture(t *testing.T, served *server) (*workerFaultListener, wo
 	}
 	listener := &workerFaultListener{Listener: raw, connections: make(map[*workerFaultConn]struct{})}
 	t.Cleanup(func() { _ = listener.Close() })
-	clients := bindWorkerTLS(t, served, listener, cert, issuer.URL(), workerTLSAudience, workerTLSSubject, workerChatCanary, roots)
-	return listener, clients, tokenFile, issuer, key
+	if chatToken == nil {
+		chatToken = func(context.Context) (string, error) { return workerChatCanary, nil }
+	}
+	endpoint, err := served.background().ListenWorkerTLS(listener, cert, WorkerTLSConfig{
+		Issuer: issuer.URL(), Audience: workerTLSAudience, Namespace: "dispatch", Account: "dispatch-command-worker",
+		ChatToken: chatToken,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(endpoint.Stop)
+	return listener, roots, tokenFile, issuer, key
+}
+
+func newWorkerTLSClient(t *testing.T, address, name, tokenFile string, roots *x509.CertPool) agentwire.Client {
+	t.Helper()
+	client, err := agentwire.NewTLSClient(address, name, tokenFile, roots)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
 }
 
 func writeWorkerTLSToken(t *testing.T, path, token string) {
@@ -422,12 +453,12 @@ func TestS7PrivateWorkerTLSConnectionLoss(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
 			issue := createInteractionIssue(t, mux, "DEMO", "Fixture status", "").Key
-			s7SignedInQueue(t, mux, db, served, "What is the title of "+issue+"?")
-			listener, clients, tokenFile, _, _ := newWorkerTLSFixture(t, served)
-			client := clients.client(listener.Addr().String(), workerTLSName, tokenFile)
+			id, _ := s7SignedInQueue(t, mux, db, served, "What is the title of "+issue+"?")
+			listener, roots, tokenFile, _, _ := newWorkerTLSFixture(t, served, nil)
+			client := newWorkerTLSClient(t, listener.Addr().String(), workerTLSName, tokenFile, roots)
 			entered, canceled := make(chan struct{}, 1), make(chan time.Time, 1)
 			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Header.Get("Authorization") != "Bearer "+workerChatCanary {
+				if r.URL.Path != "/v1/messages" || r.Header.Get("X-Api-Key") != workerChatCanary || r.Header.Get("Authorization") != "" {
 					t.Error("prose request did not use the worker chat credential")
 					http.Error(w, "wrong fixture credential", http.StatusUnauthorized)
 					return
@@ -449,8 +480,7 @@ func TestS7PrivateWorkerTLSConnectionLoss(t *testing.T) {
 			done := make(chan error, 1)
 			go func() {
 				done <- agent.Run(ctx, client, agent.Config{Model: agentloop.Model{ID: "fixture-prose", Endpoint: agentloop.Endpoint{
-					Kind: agentloop.OpenAIChat, BaseURL: gateway.URL,
-					Token: func(ctx context.Context) (string, error) { return clients.chat(ctx, client) },
+					Kind: agentloop.AnthropicMessages, BaseURL: gateway.URL,
 				}}})
 			}()
 			defer func() {
@@ -481,6 +511,15 @@ func TestS7PrivateWorkerTLSConnectionLoss(t *testing.T) {
 				}
 			case <-time.After(time.Until(injected.Add(tc.limit))):
 				t.Fatalf("active chat did not cancel within %v of local fault injection", tc.limit)
+			}
+			var state string
+			var count, replies int
+			err := db.Pool.QueryRow(t.Context(), `select state,
+				(select count(*) from going_runs),
+				(select count(*) from going_run_events where run_id = $1 and name = 'reply')
+				from going_runs where id = $1`, id).Scan(&state, &count, &replies)
+			if err != nil || state != "working" || count != 1 || replies != 0 {
+				t.Fatalf("after disconnect: state=%q, runs=%d, replies=%d, database error=%v", state, count, replies, err)
 			}
 		})
 	}

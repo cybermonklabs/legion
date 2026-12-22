@@ -119,6 +119,7 @@ go_library(
         "going_agent.go",
         "going_agent_call.go",
         "going_agent_supervision.go",
+        "going_agent_tls.go",
         "going_blocks.go",
         "going_catalogue.go",
         "going_decider.go",

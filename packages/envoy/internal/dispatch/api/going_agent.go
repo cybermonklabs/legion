@@ -35,13 +35,14 @@ const (
 	goingCallSlots      = 16
 )
 
-// AgentListener serves the agent/v1 socket. Only the supervisor and the agent it
-// launches receive the connection secret. The run store owns leases and their deadlines.
+// AgentListener serves the private agent/v1 protocol. The run store owns leases and deadlines.
+// Unix protocol fixtures use a local secret instead of a projected worker identity.
 type AgentListener struct {
 	s          *server
 	dir        string
 	listener   net.Listener
 	secret     []byte
+	private    *privateWorker
 	ctx        context.Context
 	cancel     context.CancelFunc
 	wg         sync.WaitGroup
@@ -116,7 +117,9 @@ func (a *AgentListener) Close(c clock.Clock, by time.Time) {
 
 func (a *AgentListener) accept() {
 	defer close(a.closed)
-	defer os.Remove(a.dir)
+	if a.dir != "" {
+		defer os.Remove(a.dir)
+	}
 	defer a.wg.Wait()
 	for {
 		conn, err := a.listener.Accept()
@@ -151,10 +154,27 @@ func (a *AgentListener) serve(conn net.Conn) {
 		a.answer(conn, "", nil, goingAgentRefusal(agentwire.CodeBadRequest, "invalid agent frame"))
 		return
 	}
-	if subtle.ConstantTimeCompare(request.Secret, a.secret) != 1 {
-		a.answer(conn, "", nil, goingAgentRefusal(agentwire.CodeUnauthorized, "the request carries no secret of this server's agent"))
+	_ = conn.SetReadDeadline(time.Time{})
+	ctx, cancel := context.WithCancel(a.ctx)
+	defer cancel()
+	go func() {
+		var probe [1]byte
+		_, _ = conn.Read(probe[:])
+		cancel()
+	}()
+	var authenticated bool
+	if a.private == nil {
+		authenticated = subtle.ConstantTimeCompare(request.Secret, a.secret) == 1
+	} else {
+		verify, stop := context.WithTimeout(ctx, goingAgentFrameTime)
+		authenticated = a.private.verify(verify, string(request.Secret))
+		stop()
+	}
+	if !authenticated {
+		a.answer(conn, "", nil, goingAgentRefusal(agentwire.CodeUnauthorized, "the worker credential is not valid"))
 		return
 	}
+	request.Secret = nil
 	if request.Version != agentwire.Version {
 		a.answer(conn, "", nil, goingAgentRefusal(agentwire.CodeVersion, "this server speaks %s", agentwire.Version))
 		return
@@ -167,14 +187,6 @@ func (a *AgentListener) serve(conn net.Conn) {
 		a.answer(conn, "", nil, goingAgentRefusal(agentwire.CodeTooLarge, "request exceeds %d bytes", limit))
 		return
 	}
-	_ = conn.SetReadDeadline(time.Time{})
-	ctx, cancel := context.WithCancel(a.ctx)
-	defer cancel()
-	go func() {
-		var probe [1]byte
-		_, _ = conn.Read(probe[:])
-		cancel()
-	}()
 	body, refusal := a.dispatch(ctx, request)
 	a.answer(conn, request.Call, body, refusal)
 }
@@ -214,6 +226,8 @@ func (a *AgentListener) dispatch(ctx context.Context, r agentwire.Request) (body
 		return goingAgentDecoded(ctx, r.Body, a.hello)
 	case agentwire.CallClaim:
 		return goingAgentDecoded(ctx, r.Body, a.claim)
+	case agentwire.CallChat:
+		return goingAgentDecoded(ctx, r.Body, a.chat)
 	case agentwire.CallRenew:
 		return goingAgentDecoded(ctx, r.Body, a.renew)
 	case agentwire.CallStep:
@@ -435,6 +449,11 @@ func (a *AgentListener) step(ctx context.Context, req agentwire.StepRequest) (ag
 			return agentwire.StepAnswer{}, refusal
 		}
 	}
+	if a.private != nil && !reply && !block {
+		if _, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken}); refusal != nil {
+			return agentwire.StepAnswer{}, refusal
+		}
+	}
 	var whole *string
 	if len(req.Whole) != 0 {
 		text := string(req.Whole)
@@ -465,6 +484,10 @@ func (a *AgentListener) frames(ctx context.Context, req agentwire.FramesRequest)
 		return f.Name == goingBlockFrame || isWorkerDraft(f)
 	}) {
 		if refusal := a.verifyWorkerEvidence(ctx, req.Run, req.LeaseToken); refusal != nil {
+			return agentwire.FramesAnswer{}, refusal
+		}
+	} else if a.private != nil {
+		if _, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken}); refusal != nil {
 			return agentwire.FramesAnswer{}, refusal
 		}
 	}
@@ -504,6 +527,11 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 	for _, offer := range req.Offers {
 		if offer != agentwire.OfferContinue {
 			return agentwire.EndAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "invalid end offer %q", offer)
+		}
+	}
+	if a.private != nil {
+		if _, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken}); refusal != nil {
+			return agentwire.EndAnswer{}, refusal
 		}
 	}
 	err := goingrun.Finish(a.storeContext(ctx), a.s.deps.Store.Pool, req.Run, req.LeaseToken, goingrun.End{

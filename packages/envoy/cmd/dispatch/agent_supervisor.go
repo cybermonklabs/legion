@@ -195,6 +195,7 @@ func agentEnvironment(chat answererConfig, socket string, limits agentMemory, tr
 	}
 	set("SSL_CERT_FILE", trustFile)
 	if hooks.Loop {
+		set("DISPATCH_TEST_HOOKS", "1")
 		set("DISPATCH_TEST_AGENT_HOOKS", "1")
 		if hooks.Watchdog > 0 {
 			set("DISPATCH_TEST_AGENT_WATCHDOG", hooks.Watchdog.String())

@@ -255,6 +255,15 @@ func (state *startupState) serve() {
 	// The CI reconcile loop started before this, so it has been reading the holder and finding
 	// nothing; from here each of its passes records its counts under this process's row.
 	ciInstance.set(registration.ID)
+	var agent agentShutdown
+	if cfg := boot.WorkerListener; cfg.address != "" {
+		privateListener, err := cfg.listen(background)
+		if err != nil {
+			slog.Error("dispatch: start the private worker endpoint", "error", err)
+			exitAfterIntakes()
+		}
+		agent = privateListener
+	}
 	// The embedding queue starts only now, with this process's row live, and never before: it
 	// embeds and drops only while its embedder's identity is the active one, which every process
 	// decides from the live registry rows and, when no live row carries an identity, takes as its
@@ -271,7 +280,9 @@ func (state *startupState) serve() {
 	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
 	// loop, whose goroutines prepareServer started, begin.
 	close(serving)
-	agent := state.startPanelAgent(background)
+	if agent == nil && boot.TestHooksEnabled && state.env.get("DISPATCH_TEST_AGENT_HOOKS") == "1" {
+		agent = state.startPanelAgentFixture(background)
+	}
 	// The importer's flights outlive the ticker's context, so they are closed inside the
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still
 	// fetching then would write into a closing pool. The keyword fill is waited for here too, so

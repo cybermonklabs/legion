@@ -27,5 +27,7 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "Path of the file holding the bearer token every call to that endpoint presents, re-read on each call, as `DISPATCH_AZURE_FEDERATED_TOKEN_FILE` is. In the cluster the `envoy-infra` component mounts it from Secret Manager, written when the pod starts: its cluster turns on no Secret Manager rotation, so after a token rotation restart Dispatch. It names a file rather than being the `_FILE` form of a value: there is no `DISPATCH_CHAT_TOKEN`."},
 		{Name: "DISPATCH_CHAT_MODEL", Required: "when `DISPATCH_ANSWERER` is `endpoint`",
 			Description: "The model each request names."},
+		{Name: "DISPATCH_CHAT_TOKENS_PER_MINUTE", Required: "no",
+			Description: "The endpoint model's tokens-per-minute quota. The local worker process fixture also uses this value."},
 	},
 })

@@ -171,6 +171,9 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		return bootConfig{}, err
 	}
 	boot.OIDCAudience = audience
+	if boot.WorkerListener, err = resolveWorkerListener(env, audience); err != nil {
+		return bootConfig{}, err
+	}
 	if boot.ProjectRepositoryReaders, err = serviceSubjects("DISPATCH_PROJECT_REPOSITORY_READERS",
 		strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS")), boot.OIDCIssuers); err != nil {
 		return bootConfig{}, err

@@ -164,9 +164,16 @@ func (w *worker) answer(ctx context.Context, level Level) (state, reason string,
 	var authorityError error
 	model := request.Model
 	readToken := model.Endpoint.Token
+	if w.agent.client.Private() {
+		lease := agentwire.Lease{Run: w.run.ID, LeaseToken: w.run.LeaseToken}
+		readToken = func(ctx context.Context) (string, error) {
+			return w.agent.client.Chat(ctx, lease)
+		}
+	}
 	model.Endpoint.Token = func(ctx context.Context) (string, error) {
 		token, err := readToken(ctx)
 		if err != nil {
+			authorityError = err
 			return "", err
 		}
 		// The listener rechecks the current grant and saved evidence on this
@@ -269,10 +276,14 @@ func (w *worker) frames(ctx context.Context, name string, payload any) error {
 }
 
 func (w *worker) end(state, reason string, offers []string) {
-	if w.lost.Load() {
+	if w.lost.Load() || (w.agent.client.Private() && w.ctx.Err() != nil) {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(w.ctx), 3*time.Second)
+	parent := w.ctx
+	if !w.agent.client.Private() {
+		parent = context.WithoutCancel(parent)
+	}
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 	defer cancel()
 	if w.turn.WorkingMS == 0 {
 		w.turn.WorkingMS = time.Since(w.began).Milliseconds()

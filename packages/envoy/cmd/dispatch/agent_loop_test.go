@@ -261,6 +261,10 @@ func TestTheAgentHoldsNoSecret(t *testing.T) {
 		switch name {
 		case "DISPATCH_AGENT_SOCKET":
 			socket = value
+		case "DISPATCH_TEST_HOOKS":
+			if value != "1" {
+				t.Error("fixture child did not have the test opt-in")
+			}
 		case "DISPATCH_ANSWERER", "DISPATCH_CHAT_ENDPOINT", "DISPATCH_CHAT_TOKEN_FILE", "DISPATCH_CHAT_MODEL", "DISPATCH_CHAT_TOKENS_PER_MINUTE", "SSL_CERT_FILE", "DISPATCH_AGENT_SLOTS", "DISPATCH_TEST_AGENT_HOOKS", "GOMAXPROCS", "GOMEMLIMIT":
 		default:
 			t.Errorf("unexpected setting in worker: %s", name)

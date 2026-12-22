@@ -1,4 +1,4 @@
-// Package agent claims Dispatch panel runs over the private agent/v1 socket.
+// Package agent claims Dispatch panel runs over the private agent/v1 listener.
 // Code selects their reads; the prose service receives evidence but no tools.
 // A separate renewal loop keeps leases live and cancels streams on Stop.
 package agent
@@ -25,8 +25,7 @@ import (
 // for any reason but its context ending: the server may be starting or stopping.
 const retryAfter = time.Second
 
-// stuckLimit is how many goroutines the watchdog counts stuck before the agent exits, so its
-// server starts it again.
+// stuckLimit is how many stuck goroutines make the process exit for replacement.
 const stuckLimit = 3
 
 // claimGate is the share of the agent's memory limit (GOMEMLIMIT) above which it takes no new
@@ -47,7 +46,7 @@ type Config struct {
 }
 
 // errStuck is Run's end once the watchdog counted stuckLimit goroutines stuck.
-var errStuck = fmt.Errorf("%d goroutines of the agent's runs are stuck past their watchdog; the agent exits, so its server starts it again", stuckLimit)
+var errStuck = fmt.Errorf("%d goroutines of the agent's runs are stuck past their watchdog; the worker exits", stuckLimit)
 
 // agent is one instance of the agent process: its client of the server, its configuration and
 // pacer, the runs it works, and the goroutines its watchdog counts stuck.
@@ -69,9 +68,8 @@ type agent struct {
 	running  sync.WaitGroup
 }
 
-// Run is the agent's loop at the server's socket client calls, until ctx ends, when it returns
-// nil. It fails when the server refuses its hello, and once its watchdog counts stuckLimit
-// goroutines stuck; the process supervisor answers either by starting the agent again.
+// Run works until ctx ends, when it returns nil. A refused hello, lost private
+// connection, or exhausted watchdog makes it return an error for the process to exit.
 func Run(ctx context.Context, client agentwire.Client, config Config) error {
 	a := &agent{
 		client: client, config: config, pacer: going.NewPacer(going.AgentTokensPerMinute(config.TokensPerMinute), nil), instance: uuid.NewString(),
@@ -91,11 +89,14 @@ func Run(ctx context.Context, client agentwire.Client, config Config) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var renewing sync.WaitGroup
-	renewing.Go(func() { a.renew(ctx) })
+	renewed := make(chan error, 1)
+	go func() {
+		defer cancel()
+		renewed <- a.renew(ctx)
+	}()
 	err := a.claim(ctx)
 	cancel()
-	renewing.Wait()
+	renewErr := <-renewed
 	if err != nil {
 		// The stuck goroutines never return, so the process exits beside them.
 		return err
@@ -108,6 +109,9 @@ func Run(ctx context.Context, client agentwire.Client, config Config) error {
 	select {
 	case <-ran:
 	case <-time.After(exitWait):
+	}
+	if renewErr != nil {
+		return renewErr
 	}
 	return nil
 }
@@ -163,6 +167,10 @@ func (a *agent) claim(ctx context.Context) error {
 		if a.exiting() {
 			release()
 			return errStuck
+		}
+		if ctx.Err() != nil {
+			release()
+			return nil
 		}
 		if err != nil || answer.Run == nil {
 			release()
@@ -247,9 +255,16 @@ func (a *agent) worker(run string) *worker {
 // the process's health. A run the person stops is answered at once, and its worker's context
 // cancelled, its model stream in flight with it; a run whose lease was lost is given up. A run
 // claimed while a renew waits ends that renew and starts the next, which names its lease.
-func (a *agent) renew(ctx context.Context) {
+func (a *agent) renew(ctx context.Context) error {
 	for ctx.Err() == nil {
 		leases := a.leases()
+		if a.client.Private() && len(leases) == 0 {
+			select {
+			case <-a.claimed:
+			case <-ctx.Done():
+			}
+			continue
+		}
 		health := agentwire.RuntimeHealth()
 		health.Working, health.StuckGoroutines = len(leases), int(a.stuck.Load())
 		waiting, cancel := context.WithCancel(ctx)
@@ -270,6 +285,9 @@ func (a *agent) renew(ctx context.Context) {
 		cancel()
 		if err != nil {
 			if ctx.Err() == nil {
+				if a.client.Private() {
+					return fmt.Errorf("lost the private Dispatch connection: %w", err)
+				}
 				slog.Warn("agent: renew", "error", err)
 				pause(ctx)
 			}
@@ -288,6 +306,7 @@ func (a *agent) renew(ctx context.Context) {
 			}
 		}
 	}
+	return nil
 }
 
 // watch starts the watchdog of one step of w, which gives w's run up once the step runs within

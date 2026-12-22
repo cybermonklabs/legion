@@ -20,14 +20,30 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 )
 
-// runAgent takes the socket secret from stdin and stops when its supervisor closes
-// that pipe. A termination signal to the process group must not cut the HTTP drain.
+// runAgent normally runs as its own workload and stops on its own termination signal.
+// The supervised Unix worker is available only to the local process fixtures.
 func runAgent(ctx context.Context, env settingValues, stdin io.Reader, stderr io.Writer) int {
-	socket := strings.TrimSpace(env.get("DISPATCH_AGENT_SOCKET"))
-	if socket == "" {
-		fmt.Fprintln(stderr, "agent: DISPATCH_AGENT_SOCKET is unset")
+	if env.get("DISPATCH_TEST_HOOKS") == "1" && env.get("DISPATCH_TEST_AGENT_HOOKS") == "1" {
+		if socket := strings.TrimSpace(env.get("DISPATCH_AGENT_SOCKET")); socket != "" {
+			return runAgentFixture(ctx, env, stdin, stderr, socket)
+		}
+	}
+	if env.get("DISPATCH_AGENT_SOCKET") != "" {
+		fmt.Fprintln(stderr, "agent: the Unix socket is only for local test fixtures")
 		return 2
 	}
+	client, config, err := resolvePrivateWorker(env)
+	if err != nil {
+		fmt.Fprintf(stderr, "agent: %v\n", err)
+		return 2
+	}
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM, os.Interrupt)
+	defer stop()
+	return runAgentLoop(ctx, client, config, stderr)
+}
+
+// The fixture stops when its supervisor closes stdin, after the HTTP drain.
+func runAgentFixture(ctx context.Context, env settingValues, stdin io.Reader, stderr io.Writer, socket string) int {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGTERM, os.Interrupt)
 	defer signal.Stop(signals)
@@ -50,19 +66,20 @@ func runAgent(ctx context.Context, env settingValues, stdin io.Reader, stderr io
 	defer cancel()
 	go func() { _, _ = io.Copy(io.Discard, stdin); cancel() }()
 	slots, _ := strconv.Atoi(env.get("DISPATCH_AGENT_SLOTS"))
-	config := agent.Config{Model: model, Slots: slots, TokensPerMinute: cfg.TokensPerMinute}
-	if env.get("DISPATCH_TEST_AGENT_HOOKS") == "1" {
-		config.Hooks = true
-		config.Watchdog, _ = time.ParseDuration(env.get("DISPATCH_TEST_AGENT_WATCHDOG"))
-	}
-	if err := agent.Run(ctx, agentwire.Client{Path: socket, Secret: secret}, config); err != nil {
+	hooks := agentFixtureHooks(env)
+	config := agent.Config{Model: model, Slots: slots, TokensPerMinute: cfg.TokensPerMinute, Hooks: hooks.Loop, Watchdog: hooks.Watchdog}
+	return runAgentLoop(ctx, agentwire.Client{Path: socket, Secret: secret}, config, stderr)
+}
+
+func runAgentLoop(ctx context.Context, client agentwire.Client, config agent.Config, stderr io.Writer) int {
+	if err := agent.Run(ctx, client, config); err != nil {
 		fmt.Fprintf(stderr, "agent: %v\n", err)
 		return 1
 	}
 	return 0
 }
 
-func (state *startupState) startPanelAgent(background api.Background) agentShutdown {
+func (state *startupState) startPanelAgentFixture(background api.Background) agentShutdown {
 	if state.panelServerShare() == nil {
 		return nil
 	}
@@ -77,18 +94,22 @@ func (state *startupState) startPanelAgent(background api.Background) agentShutd
 		return listening
 	}
 	limits := agentLimits(memorybudget.Limit())
-	hooks := agentTestHooks{}
-	if state.boot.TestHooksEnabled && state.env.get("DISPATCH_TEST_AGENT_HOOKS") == "1" {
-		hooks.Loop = true
-		hooks.Watchdog, _ = time.ParseDuration(state.env.get("DISPATCH_TEST_AGENT_WATCHDOG"))
-	}
+	hooks := agentFixtureHooks(state.env)
 	env := agentEnvironment(state.boot.Answerer, listening.Path(), limits, os.Getenv("SSL_CERT_FILE"), hooks)
 	return startAgentSupervisor(listening, []string{executable, "agent"}, env, limits)
 }
 
-// Reserve the worker's share only when the remaining quarter can serve each
-// server caller of the exact deployment. Other deployments are unchanged.
+func agentFixtureHooks(env settingValues) agentTestHooks {
+	watchdog, _ := time.ParseDuration(env.get("DISPATCH_TEST_AGENT_WATCHDOG"))
+	return agentTestHooks{Loop: true, Watchdog: watchdog}
+}
+
+// The Unix process fixture shares a model and quota with its server. Production
+// workers use a separately configured gateway caller.
 func (state *startupState) panelServerShare() map[modelpace.Deployment]int {
+	if state.boot.WorkerListener.address != "" || !state.boot.TestHooksEnabled || state.env.get("DISPATCH_TEST_AGENT_HOOKS") != "1" {
+		return nil
+	}
 	cfg := state.boot.Answerer
 	if cfg.Place == "" || cfg.TokensPerMinute <= 0 {
 		return nil
@@ -131,15 +152,3 @@ func (state *startupState) panelServerShare() map[modelpace.Deployment]int {
 	}
 	return map[modelpace.Deployment]int{chat.Deployment: quarter}
 }
-
-var _ = declareSettingGroup(settingGroup{
-	Order: 111,
-	Settings: []setting{
-		{Name: "DISPATCH_AGENT_SOCKET", Required: "for the worker", Description: "Private Unix socket set by the Dispatch supervisor."},
-		{Name: "DISPATCH_AGENT_SLOTS", Required: "no", Description: "Number of active runs the supervisor gives its worker."},
-		{Name: "DISPATCH_CHAT_TOKENS_PER_MINUTE", Required: "to run the worker with an endpoint model", Description: "Endpoint model quota. The worker uses three quarters; server callers share the remaining quarter."},
-		{Name: "XDG_RUNTIME_DIR", Required: "no", Description: "Parent directory for the private command bar socket."},
-		{Name: "DISPATCH_TEST_AGENT_HOOKS", Required: "no", Description: "Enable command bar worker fault hooks in a test server only."},
-		{Name: "DISPATCH_TEST_AGENT_WATCHDOG", Required: "no", Description: "Replace the worker watchdog time for a process test only."},
-	},
-})
