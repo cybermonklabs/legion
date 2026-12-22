@@ -404,6 +404,18 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 			pos = standingOfRun(issue, rows, stored, entryRun, true)
 		}
 	}
+	// A repair serves its own step even when the task stands at a later one.
+	if place := pos.run.Ref.Place(); !pos.noStep && pos.taskID.String() != "" &&
+		place.Kind == record.PlaceStep && pos.run.Entry.Entry > 0 && pos.hold == nil {
+		pos.ciFix, err = record.CIFixRuns(ctx, tx, pos.taskID, place.Place, pos.run.Entry.Entry)
+		if err != nil {
+			return completionPosition{}, err
+		}
+		if pos.ciFix {
+			pos.at, pos.taskState = place.TaskPlace(), record.TaskRunning
+			pos.phase = pos.completion
+		}
+	}
 	if pos.retro, err = s.records.NewestRetroAfterClose(ctx, tx, key); err != nil {
 		return completionPosition{}, err
 	}
@@ -434,16 +446,6 @@ func standingOfRun(issue *record.Issue, rows []record.PhaseRow, stored *record.S
 			// verifying reaches the workflow rather than being refused as a finished task's,
 			// by the case of record.StandingOfTask that holds it.
 			pos.phase, pos.hold = record.StandingOfTask(*issue, task, record.Line(stored.Steps[task.Task], pos.merges))
-			if ran && run.Ref.Place().Kind == record.PlaceStep && run.Entry.Entry > 0 && pos.hold == nil {
-				pos.ciFix, err = record.CIFixRuns(ctx, tx, task.ID, run.Ref.Place().Place, run.Entry.Entry)
-				if err != nil {
-					return completionPosition{}, err
-				}
-				if pos.ciFix {
-					pos.at, pos.taskState = run.Ref.Place().TaskPlace(), record.TaskRunning
-					pos.phase, _ = run.Phase()
-				}
-			}
 		}
 	}
 	pos.pass = counts.Pass

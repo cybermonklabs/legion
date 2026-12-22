@@ -4545,6 +4545,7 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "intakeGiveUps.consumers[].open",
     "intakeGiveUps.consumers[].newestSeq",
     "consumers[].name",
+    "projectRelease.result.claims[].role",
   ],
   LegionIssueRecordResponse: ISSUE_RECORD_READS,
   LegionHealthResponse: ["project"],
