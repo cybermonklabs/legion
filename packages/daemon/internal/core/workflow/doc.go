@@ -246,8 +246,8 @@
 //     Verdict, Summary; ReturnTo, the step a fail names to return to (0 none); FailedTasks; Body,
 //     the report; Record and Version, the record written; Session, the claim's session it was
 //     written under; GitHubUnread, the route could not read GitHub's pull request of an
-//     implementer's completion; Rating and Reason, the plan's rating (0 none); MustRate, whether
-//     the caller's plugin must rate; OwnClaim, whether Claim is the role's own claim of the issue
+//     implementer's completion; Rating and Reason, the plan's rating (0 none); OwnClaim, whether
+//     Claim is the role's own claim of the issue
 //     (claim.NewToken); ClaimHolds, where Serving is 0 (the claim serves no run), what the claim
 //     holds, as the route reads it (api's heldTaskNotCurrent); and Read, the route's ancestry read
 //     of the commit an attesting completion names (intake.AttestationRead: its Task, Position,
@@ -590,8 +590,8 @@
 //     fail where failed names it, read where r.Role is the reviewer and does not fail, else pass.
 //  15. reported ends with a handoff record its writer is r.Role: no r.Body, refuse 400
 //     HANDOFF_REPORT_REQUIRED; otherwise r.Body, refuse 400 HANDOFF_REPORT_UNEXPECTED. Unspent.
-//  16. r ends the retro (current at retro) with no Rating while MustRate: refuse 400
-//     PLAN_RATING_REQUIRED; any other with a Rating: refuse 400 PLAN_RATING_UNEXPECTED. Unspent.
+//  16. A Rating refuses nothing: r ends the retro (current at retro) with one or with none, and
+//     any other r's Rating is taken and dropped, since rule 17 writes it only where r ends the retro.
 //  17. Taken: before row is written, found is the review round of T as r found it, and row's
 //     history credits a head it holds from before the history (Reviews, below). Applied gains
 //     (r.Key, r.Body); row takes r's Claim, Commit, Verdict, Summary, Record, Version, Body, Session
