@@ -4089,20 +4089,6 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // Retired board notices settle without publishing. The daemon state holds the board facts, and
 // the root architect's own notice carries its failure.
 //
-// A relay of a person's changes request (record.ChangesRequest) is asked first whether its
-// publish is still owed (stillOwed): the relay asked when it wrote the row (parkDecision), but the
-// row waits here for as long as the registered controller session does not hold the controller's
-// role live (controllerHolds, below), and an approval that lands meanwhile would reach the
-// controller as a request to act on. The read asks of the decision the row carries
-// (record.RelayParkedDecision). A row deleted under its lease, which is what a clear of its
-// generation does to a request the person's approval followed, and a request the approval followed
-// each finish with nothing published and one line, the second naming the approved version. A
-// request a clear found standing keeps its row while the clear deletes its gates, so that row is
-// asked of the gates as they stand when it runs. One window is left, as in deliverNotice: an
-// approval that commits between that read and the publish, which reaches the controller after the
-// request it answered. Every other notice, a kept decision of any other kind among them, is
-// published as it is, with no read.
-//
 // The notice is published only once the session that holds the project's controller registration
 // is the controller role's live holder at the listener (controllerHolds), and without keep. Until
 // then the row waits on its backoff, with no time bound, and a row that waited is published once
@@ -4176,28 +4162,6 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 	}
 	if r.notices == nil {
 		return errors.New("controller notice executor has no Envoy publisher")
-	}
-	if _, asks := record.ChangesRequest(payload); asks {
-		read := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
-		err := store.TransactWith(ctx, r.pool, read, func(ctx context.Context, tx pgx.Tx) error {
-			return r.stillOwed(ctx, tx, row, payload)
-		})
-		args := []any{"row", row.ID, "issue", row.Issue, "root", payload.Root, "ref", payload.Ref,
-			"version", payload.Version}
-		var superseded changesSuperseded
-		switch {
-		case errors.Is(err, errNoticeRowGone):
-			r.log.Info("outbox relayed changes request finished without publishing: "+
-				"its row was deleted under its lease", args...)
-			return nil
-		case errors.As(err, &superseded):
-			r.log.Info("outbox relayed changes request finished without publishing: "+
-				"the person's approval followed it", append(args, "approved", superseded.approved)...)
-			return nil
-		case err != nil:
-			return fmt.Errorf("read whether the changes request relayed for %s is still the "+
-				"person's word: %w", row.Issue, err)
-		}
 	}
 	role := claim.ControllerToken(r.project)
 	if err := r.controllerHolds(ctx, row, role); err != nil {

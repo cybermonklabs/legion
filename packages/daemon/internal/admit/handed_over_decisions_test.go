@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// keepParkedDecision keeps one person's decision on an ask of issue, under the root of its tree,
-// by the one rule both paths that find such a decision follow (record.RelayParkedDecision).
 func keepParkedDecision(t *testing.T, pool *pgxpool.Pool, root, issue, ref string) {
 	t.Helper()
 	ctx := context.Background()
@@ -28,11 +26,11 @@ func keepParkedDecision(t *testing.T, pool *pgxpool.Pool, root, issue, ref strin
 		}
 		outcome, err := record.RelayParkedDecision(ctx, tx, records, issue, *stored, true,
 			record.ParkedDecision{Ref: ref, Decision: record.DecisionAskAnswered,
-				Actor: "user:alice", At: fixedNow}, record.Notice{}, nil)
+				Actor: "user:alice", At: fixedNow}, nil)
 		if err != nil {
 			t.Fatalf("keep the decision %s: %v", ref, err)
 		}
-		if outcome != record.RelaySent && outcome != record.RelayKept {
+		if outcome != record.RelayKept {
 			t.Fatalf("the decision %s on %s was not kept: outcome %d", ref, issue, outcome)
 		}
 	})
@@ -57,18 +55,25 @@ func architectStartTask(t *testing.T, pool *pgxpool.Pool, key string) string {
 // keptRefs is every decision reference root keeps, by reference.
 func keptRefs(t *testing.T, pool *pgxpool.Pool, root string) []string {
 	t.Helper()
-	ctx := context.Background()
 	var refs []string
+	for _, decision := range keptDecisionsOfTree(t, pool, root) {
+		refs = append(refs, decision.Ref)
+	}
+	return refs
+}
+
+func keptDecisionsOfTree(t *testing.T, pool *pgxpool.Pool, root string) []record.ParkedDecision {
+	t.Helper()
+	ctx := t.Context()
+	var kept []record.ParkedDecision
 	inTx(t, pool, func(tx pgx.Tx) {
-		kept, err := record.NewStore().ParkedDecisions(ctx, tx, root)
+		var err error
+		kept, err = record.NewStore().ParkedDecisions(ctx, tx, root)
 		if err != nil {
 			t.Fatalf("read the decisions kept for %s: %v", root, err)
 		}
-		for _, decision := range kept {
-			refs = append(refs, decision.Ref)
-		}
 	})
-	return refs
+	return kept
 }
 
 // A person's decision on a child, kept while the old root lingered with nobody in its tree to hear

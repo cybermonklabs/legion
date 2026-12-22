@@ -258,18 +258,15 @@ func assertWait(t *testing.T, pool *pgxpool.Pool, waited int, by record.Answer, 
 	}
 }
 
-// relayOfParked is what the outbox's relay of notice, queued for issue, comes to on a tree parked
-// on the backlog (the daemon's parkDecision): the notice is asked first whether its decision is
-// still the person's word, as the relay asks it, which it must be, and then handed to
-// record.RelayParkedDecision as nobody in its tree hears it.
-func relayOfParked(t *testing.T, pool *pgxpool.Pool, steps []record.DesignStep, issue string, notice record.Notice) record.RelayOutcome {
+// A review should only be kept if the gate still holds it when no architect can hear it.
+func keepSpecDecisionWithoutArchitect(t *testing.T, pool *pgxpool.Pool, steps []record.DesignStep, issue string, notice record.Notice) record.RelayOutcome {
 	t.Helper()
 	decision, ok := record.SpecDecision(notice.Kind)
 	if !ok {
 		t.Fatalf("a %s notice is no spec decision", notice.Kind)
 	}
 	until := time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC)
-	parked := record.Issue{Key: issue, Tree: issue, Project: "LEGION", Title: "parked", Phase: phase.Done, Generation: 4, Status: "backlog",
+	root := record.Issue{Key: issue, Tree: issue, Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 4, Status: "backlog",
 		DispatchStatus: "backlog", Rank: "U", LingerUntil: &until}
 	var outcome record.RelayOutcome
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -280,9 +277,9 @@ func relayOfParked(t *testing.T, pool *pgxpool.Pool, steps []record.DesignStep, 
 		if superseded := NoticeSuperseded(gates, steps, issue, notice, decision); superseded != nil {
 			t.Fatalf("the %s notice %+v reads superseded by %+v, want it the person's word", notice.Kind, notice, superseded)
 		}
-		outcome, err = record.RelayParkedDecision(t.Context(), tx, record.NewStore(), issue, parked, true,
+		outcome, err = record.RelayParkedDecision(t.Context(), tx, record.NewStore(), issue, root, true,
 			record.ParkedDecision{Ref: notice.Ref, Decision: decision, Actor: notice.Actor, At: notice.Review.At, Seq: notice.Review.Seq,
-				Artifact: notice.Artifact, Version: notice.Version}, notice, steps)
+				Artifact: notice.Artifact, Version: notice.Version}, steps)
 		return err
 	})
 	return outcome
@@ -405,9 +402,13 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 			}
 			assertOutboxCount(t, pool, string(record.OutboxKindNotice), 1)
 			assertOutboxCount(t, pool, string(record.OutboxKindDesignChanges), 0)
-			if outcome := relayOfParked(t, pool, steps, gatedRoot, approved[0]); outcome != record.RelayNoPerson {
-				t.Fatalf("the relay of the opening on a parked tree = %v, want RelayNoPerson", outcome)
+			if outcome := keepSpecDecisionWithoutArchitect(t, pool, steps, gatedRoot, approved[0]); outcome != record.RelayNoPerson {
+				t.Fatalf("keeping the opening returned %v, want RelayNoPerson", outcome)
 			}
+			if got := keptDecisionsFor(t, pool, gatedRoot); len(got) != 0 {
+				t.Fatalf("kept decisions = %+v, want none for an opening without a person", got)
+			}
+			assertOutboxCount(t, pool, string(record.OutboxKindControllerNotice), 0)
 		})
 		t.Run("a root waiting on the gate is answered as an approval answers it", func(t *testing.T) {
 			t.Parallel()
@@ -465,6 +466,18 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		// Every holder took 5 and is owed 6, so each is told the opening by the task of its news.
 		assertOutboxCount(t, pool, string(record.OutboxKindRoleMessage), 0)
 		assertOpeningsOwed(t, pool, gatedRoot, gatedRoot+"/architect", gatedRoot+"/holder", "LEGION-209/holder")
+
+		outcome := keepSpecDecisionWithoutArchitect(t, pool, steps, gatedRoot, approved[0])
+		assertOutboxCount(t, pool, string(record.OutboxKindControllerNotice), 0)
+		if outcome != record.RelayKept {
+			t.Fatalf("keeping the approval returned %v, want RelayKept", outcome)
+		}
+		if got := keptDecisionsFor(t, pool, gatedRoot); len(got) != 1 || got[0].Issue != gatedRoot ||
+			got[0].Ref != "dispatch://LEGION-208/spec" || got[0].Decision != record.DecisionDesignApproved ||
+			got[0].Actor != "user:alice" || got[0].Artifact != gateDoc || got[0].Version != 6 ||
+			got[0].Seq != 40 || !got[0].At.Equal(hashMark(40).At) {
+			t.Fatalf("kept decisions = %+v, want the person's approval of version 6 at sequence 40 on %s", got, gatedRoot)
+		}
 	})
 
 	// A person's changes request at the latest version of an open tree in hash mode closes it, as
@@ -824,7 +837,7 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 
 	// A carried copy opens on the old root's digest that reports the approval current for the
 	// copy's version: carried-gate-opened, with no actor and a reason that names the verdict,
-	// which nobody relays on a parked tree, since no person made it (D6).
+	// which is not a new decision because no person made it.
 	t.Run("W13", func(t *testing.T) {
 		t.Parallel()
 		pool, apply := carriedRig(t, record.DesignGate{Issue: "LEGION-209", ArtifactID: gateDoc, LatestVersion: 4, ApprovedVersion: new(3),
@@ -840,9 +853,13 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		if len(opened) != 1 || opened[0].Actor != "" || opened[0].Version != 3 || !strings.Contains(opened[0].Reason, verdict) {
 			t.Fatalf("carried-gate-opened notices = %+v, want one with no actor whose reason says %q", opened, verdict)
 		}
-		if outcome := relayOfParked(t, pool, steps, "LEGION-209", opened[0]); outcome != record.RelayNoPerson {
-			t.Fatalf("the relay of the opening on a parked tree = %v, want RelayNoPerson", outcome)
+		if outcome := keepSpecDecisionWithoutArchitect(t, pool, steps, "LEGION-209", opened[0]); outcome != record.RelayNoPerson {
+			t.Fatalf("keeping the opening returned %v, want RelayNoPerson", outcome)
 		}
+		if got := keptDecisionsFor(t, pool, "LEGION-209"); len(got) != 0 {
+			t.Fatalf("kept decisions = %+v, want none for a carried opening without a person", got)
+		}
+		assertOutboxCount(t, pool, string(record.OutboxKindControllerNotice), 0)
 	})
 
 	// Nothing on the old root's document closes a carried copy: a digest that reports the approval

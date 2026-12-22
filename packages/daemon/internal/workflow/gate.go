@@ -1360,8 +1360,7 @@ func (e *Engine) seedOlderReview(ctx context.Context, tx pgx.Tx, gate record.Des
 // no new approval (Departure D6 of dispatch://INFRA-6065) names the approval the row holds, its
 // version and mark, and no actor, since the row stores no reviewer and the digest's actor is
 // Dispatch's fill; a carried copy's reason names the verdict where it would name a human's
-// approval. On a parked tree an actor that is no person relays nothing to the controller
-// (record.RelayParkedDecision). The design-approved notice tells
+// The design-approved notice tells
 // the architect that it now owns the work (designApproved); a carried copy's notice is no switch,
 // since that tree's design was approved before the carry.
 //
@@ -1375,8 +1374,7 @@ func (e *Engine) seedOlderReview(ctx context.Context, tx pgx.Tx, gate record.Des
 func (e *Engine) tellArtifactOpening(ctx context.Context, tx pgx.Tx, gate, updated record.DesignGate, fact intake.DispatchArtifact,
 	carried, withApproval bool) error {
 	key := gate.Issue
-	// Who approved is named on the notice, since nobody in a parked tree hears it and the decision
-	// then goes to the controller instead (the outbox's parkDecision).
+	// Keep the person's authorship when no architect is available to take the notice.
 	version, review, actor := fact.Version, fact.Mark, fact.Actor.Name()
 	if !withApproval {
 		version, review, actor = updated.LatestVersion, record.EventMark{}, ""

@@ -1,0 +1,7 @@
+kind: Changed
+body: >-
+  Legion keeps a person's decision on an inactive tree for the next architect start without
+  notifying the controller. The daemon finishes any older pending copy without sending it.
+time: 2026-12-22T22:47:20Z
+custom:
+  Issue: INFRA-9487

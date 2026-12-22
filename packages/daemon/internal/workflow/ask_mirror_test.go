@@ -4,13 +4,13 @@ import (
 	"context"
 	"fmt"
 	"reflect"
-	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -511,8 +511,6 @@ func TestTheGatesRequestIsNoPersonsActWhateverTheOrder(t *testing.T) {
 	}
 }
 
-// parkedAskRoot is LEGION-208 as a person's park leaves a root that ran: its phase done, its tree
-// lingering, in backlog, so nobody in its tree hears a decision made on it (relayParkedDecision).
 func parkedAskRoot() record.Issue {
 	until := time.Date(2026, 9, 26, 0, 0, 0, 0, time.UTC)
 	return record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
@@ -520,39 +518,19 @@ func parkedAskRoot() record.Issue {
 		HandedOver: true, LastDispatchSeq: 1, LingerUntil: &until}
 }
 
-// keptDecision is the decision LEGION-208 keeps under ref, nil when it keeps none.
-func keptDecision(t *testing.T, pool *pgxpool.Pool, ref string) *record.ParkedDecision {
+func keptDecisionsFor(t *testing.T, pool *pgxpool.Pool, tree string) []record.ParkedDecision {
 	t.Helper()
-	var kept *record.ParkedDecision
+	var kept []record.ParkedDecision
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		decisions, err := record.NewStore().ParkedDecisions(context.Background(), tx, "LEGION-208")
-		for _, decision := range decisions {
-			if decision.Ref == ref {
-				kept = &decision
-			}
-		}
+		var err error
+		kept, err = record.NewStore().ParkedDecisions(t.Context(), tx, tree)
 		return err
 	})
 	return kept
 }
 
-// parkedDecisionRefs is the decision and the ref of every parked-decision controller notice in
-// the outbox, oldest first.
-func parkedDecisionRefs(t *testing.T, pool *pgxpool.Pool) []string {
-	t.Helper()
-	return outboxStrings(t, pool, "select (payload->>'decision') || ' ' || (payload->>'ref') from outbox where kind = 'controller_notice' and payload->>'kind' = $1 order by id",
-		string(record.ParkedDecisionNotice))
-}
-
-// A person's decision on a question of a parked tree is kept under the question's ref, newest
-// first, until an architect of the tree is told it: a decision that reached the daemon late, or
-// was replayed from a message the intake gave up on, however late, takes nothing from a newer one
-// kept under the same ref. Here alice answered the question at sequence 5, it was restored open at
-// 6, and she resolved it at 7; the resolution was relayed, and an architect start claimed it. The
-// answer at 5, delivered after all of that, is no newest close of the question: it is relayed to
-// nobody, and the resolution stays kept, at its own time, and claimed. A reply of hers that names
-// no comment is kept under the question's ref too, at the time Dispatch recorded it: one delivered
-// after the resolution replaces nothing kept.
+// Retracting and resolving a question does not give an older event the right to replace the
+// resolution or to release the architect start's claim on it.
 func TestALateAskCloseLeavesTheNewerParkedDecision(t *testing.T) {
 	t.Parallel()
 	at := func(seq int64) record.EventMark {
@@ -562,45 +540,51 @@ func TestALateAskCloseLeavesTheNewerParkedDecision(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		late intake.Fact
-		// relayed is every parked-decision notice the outbox holds after the late fact.
-		relayed []string
 	}{
 		{name: "an earlier close of the question",
-			late:    intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, State: "answered", Actor: askPerson, Mark: at(5)},
-			relayed: []string{"ask-resolved " + ref}},
+			late: intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, State: "answered", Actor: askPerson, Mark: at(5)}},
 		{name: "an earlier reply naming no comment",
-			late:    intake.DispatchAskReply{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, WaitingOn: "agent", Actor: askPerson, Mark: at(4)},
-			relayed: []string{"ask-resolved " + ref, "ask-reply " + ref}},
+			late: intake.DispatchAskReply{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, WaitingOn: "agent", Actor: askPerson, Mark: at(4)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			seedAt(t, pool, parkedAskRoot(), phase.Done)
+			root := parkedAskRoot()
+			seedAt(t, pool, root, phase.Done)
 			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 			apply("opened", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, Mark: at(3)})
 			apply("restored", intake.DispatchAskRestored{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, Open: true, Mark: at(6)})
 			apply("resolved", intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, State: "resolved", Actor: askPerson, Mark: at(7)})
-			// The start that names the decision claims it (record.Store.ClaimKeptDecisions).
-			if _, err := pool.Exec(context.Background(), `update parked_decisions set claimed_by = (select max(id) from outbox) where issue = 'LEGION-208'`); err != nil {
-				t.Fatalf("claim the kept resolution: %v", err)
+			assertOutboxCount(t, pool, string(record.OutboxKindControllerNotice), 0)
+			if got := keptDecisionsFor(t, pool, root.Key); len(got) != 1 || got[0].Issue != root.Key ||
+				got[0].Ref != ref || got[0].Decision != record.DecisionAskResolved ||
+				got[0].Actor != "user:alice" || !got[0].At.Equal(at(7).At) {
+				t.Fatalf("kept decisions before the start = %+v, want only the person's resolution at sequence 7", got)
 			}
-			newer := keptDecision(t, pool, ref)
-			if newer == nil || newer.Decision != record.DecisionAskResolved || newer.ClaimedBy == 0 {
-				t.Fatalf("the kept decision before the late fact = %+v, want the claimed resolution", newer)
-			}
+			kept := &record.KeptDecisions{Decisions: []record.DecisionMark{{
+				Issue: root.Key, Ref: ref, At: at(7).At, Decision: record.DecisionAskResolved, Actor: "user:alice",
+			}}}
+			var startID int64
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				var err error
+				startID, err = enqueueNamingID(t.Context(), tx, record.NewStore(), root.Key, root.Tree,
+					record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect,
+						Generation: root.Generation, Task: "Read " + ref, Kept: kept}, kept, at(8).At)
+				return err
+			})
 
 			apply("late", tc.late)
 
-			if got := keptDecision(t, pool, ref); got == nil || got.Decision != newer.Decision || !got.At.Equal(newer.At) || got.ClaimedBy != newer.ClaimedBy {
-				t.Fatalf("the kept decision after the late %T = %+v, want the newer %+v as it stood, claimed", tc.late, got, *newer)
+			if got := keptDecisionsFor(t, pool, root.Key); len(got) != 1 || got[0].Issue != root.Key ||
+				got[0].Ref != ref || got[0].Decision != record.DecisionAskResolved ||
+				got[0].Actor != "user:alice" || !got[0].At.Equal(at(7).At) || got[0].ClaimedBy != startID || startID == 0 {
+				t.Fatalf("kept decisions after the late %T = %+v, want the resolution at sequence 7 still claimed by start %d", tc.late, got, startID)
 			}
-			if got := parkedDecisionRefs(t, pool); !slices.Equal(got, tc.relayed) {
-				t.Fatalf("the parked-decision notices = %q, want %q", got, tc.relayed)
-			}
+			assertOutboxCount(t, pool, string(record.OutboxKindControllerNotice), 0)
 		})
 	}
 }
 
-func TestADaemonAskResponseIsNotRelayedAsAParkedDecision(t *testing.T) {
+func TestADaemonAskResponseIsNotKeptAsADecision(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedAt(t, pool, parkedAskRoot(), phase.Done)
@@ -612,8 +596,10 @@ func TestADaemonAskResponseIsNotRelayedAsAParkedDecision(t *testing.T) {
 	apply("daemon-reply", intake.DispatchAskReply{Key: "LEGION-208", Ask: daemonAsk, Actor: askPerson, Mark: askSeq(6)})
 	apply("ordinary-answer", intake.DispatchAskClosed{Key: "LEGION-208", Ask: ordinaryAsk, Kind: record.AskQuestion,
 		State: "answered", Actor: askPerson, Mark: askSeq(7)})
-	want := []string{"ask-answered dispatch://LEGION-208/ask/" + ordinaryAsk}
-	if got := parkedDecisionRefs(t, pool); !slices.Equal(got, want) {
-		t.Fatalf("parked decisions = %q, want only the ordinary ask response %q", got, want)
+	assertOutboxCount(t, pool, string(record.OutboxKindControllerNotice), 0)
+	const ref = "dispatch://LEGION-208/ask/" + ordinaryAsk
+	if got := keptDecisionsFor(t, pool, "LEGION-208"); len(got) != 1 || got[0].Issue != "LEGION-208" ||
+		got[0].Ref != ref || got[0].Decision != record.DecisionAskAnswered || got[0].Actor != "user:alice" {
+		t.Fatalf("kept decisions = %+v, want only the person's answer on %s", got, ref)
 	}
 }

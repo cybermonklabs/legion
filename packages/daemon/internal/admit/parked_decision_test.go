@@ -40,16 +40,11 @@ func parkedRootAt(t *testing.T, pool *pgxpool.Pool, key, status string) {
 		Generation: 1, Status: status, Rank: "A", HandedOver: true, LingerUntil: &until, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 }
 
-// parkedDecisionNotices is every parked-decision controller notice in the outbox, oldest first.
-func parkedDecisionNotices(t *testing.T, pool *pgxpool.Pool) []effect {
+func assertNoDecisionControllerNotice(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	var got []effect
-	for _, row := range controllerNotices(t, pool) {
-		if row.payload.(record.ControllerNotice).Kind == record.ParkedDecisionNotice {
-			got = append(got, row)
-		}
+	if got := controllerNotices(t, pool); len(got) != 0 {
+		t.Fatalf("controller notices = %#v, want none for the decision", got)
 	}
-	return got
 }
 
 // architectStartRows is every architect start in the outbox, oldest first.
@@ -97,9 +92,10 @@ func assertAnswerLeavesRoot(t *testing.T, status string) {
 	admission := newAdmission(t, 1, nil)
 	parkedRootAt(t, pool, "LEGION-ROOT", status)
 	fact := intake.DispatchAskClosed{Key: "LEGION-ROOT", Ask: "ask-1", Kind: record.AskQuestion, State: "answered", Actor: alice}
-	for _, id := range []string{"dispatch-41", "dispatch-41"} {
-		if _, err := applyRankedFact(t, t.Context(), pool, "dispatch", id, fact, admission.engine, admission); err != nil {
-			t.Fatal(err)
+	for _, duplicate := range []bool{false, true} {
+		got, err := applyRankedFact(t, t.Context(), pool, "dispatch", "dispatch-41", fact, admission.engine, admission)
+		if err != nil || got.Refusal != nil || got.Duplicate != duplicate {
+			t.Fatalf("apply the answer: %+v, %v; want no error or refusal and duplicate=%t", got, err, duplicate)
 		}
 	}
 	if root := issue(t, pool, fact.Key); root.Status != status || root.Phase != phase.Done {
@@ -111,6 +107,18 @@ func assertAnswerLeavesRoot(t *testing.T, status string) {
 			t.Fatalf("answer queued %s (%+v); want no status write or start", row.kind, row.payload)
 		}
 	}
+	assertNoDecisionControllerNotice(t, pool)
+	const ref = "dispatch://LEGION-ROOT/ask/ask-1"
+	if got := keptDecisionsOfTree(t, pool, fact.Key); len(got) != 1 || got[0].Issue != fact.Key ||
+		got[0].Ref != ref || got[0].Decision != record.DecisionAskAnswered || got[0].Actor != "user:alice" {
+		t.Fatalf("kept decisions = %+v, want one answer by alice on %s", got, ref)
+	}
+
+	readmitRoot(t, pool, admission)
+	if task := architectStartTask(t, pool, fact.Key); strings.Count(task, ref+" (ask-answered by user:alice)") != 1 {
+		t.Fatalf("architect start task = %q, want it to name the answer on %s once", task, ref)
+	}
+	assertNoDecisionControllerNotice(t, pool)
 }
 
 func TestNoRestartAskIsOpenedForAnyAnswer(t *testing.T) {
@@ -139,11 +147,8 @@ func TestNoRestartAskIsOpenedForAnyAnswer(t *testing.T) {
 	}
 }
 
-// A person's answer on an ask of a parked tree goes to the controller, once however often its
-// event is replayed; a session's reply sends nothing and is logged, on the agent's turn and under
-// a closed ask alike, a reply that leaves the turn with the human sends nothing, and an answer to
-// an approval ask (the gate relays that decision) sends nothing.
-func TestAPersonsAnswerOnAParkedTreeGoesToTheController(t *testing.T) {
+// An approval request's answer is processed by the gate when the document's review arrives.
+func TestOnlyThePersonsQuestionAnswerIsKept(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
@@ -167,24 +172,26 @@ func TestAPersonsAnswerOnAParkedTreeGoesToTheController(t *testing.T) {
 			t.Fatalf("apply %s: %v", step.id, err)
 		}
 	}
-	want := []effect{{kind: record.OutboxKindControllerNotice, issue: "LEGION-ROOT", payload: record.ControllerNotice{
-		Kind: record.ParkedDecisionNotice, Decision: record.DecisionAskAnswered, Root: "LEGION-ROOT", Ref: "dispatch://LEGION-ROOT/ask/ask-1", Actor: "user:alice"}}}
-	if got := parkedDecisionNotices(t, pool); !reflect.DeepEqual(got, want) {
-		t.Fatalf("parked-decision notices = %#v, want %#v", got, want)
+	assertNoDecisionControllerNotice(t, pool)
+	const ref = "dispatch://LEGION-ROOT/ask/ask-1"
+	if got := keptDecisionsOfTree(t, pool, "LEGION-ROOT"); len(got) != 1 || got[0].Issue != "LEGION-ROOT" ||
+		got[0].Ref != ref || got[0].Decision != record.DecisionAskAnswered || got[0].Actor != "user:alice" {
+		t.Fatalf("kept decisions = %+v, want only the person's answer on %s", got, ref)
 	}
-	if n := strings.Count(logged.String(), `msg="workflow: a session's reply on a parked tree is not relayed"`); n != 2 || !strings.Contains(logged.String(), "actor=session:scrum") ||
-		!strings.Contains(logged.String(), "ask=ask-1") || !strings.Contains(logged.String(), "ask=ask-3") {
-		t.Fatalf("log %q; want both session replies logged, naming session:scrum, ask-1 and ask-3", logged.String())
+	log := logged.String()
+	if n := strings.Count(log, `msg="workflow: a session's decision is not kept"`); n != 3 ||
+		!strings.Contains(log, "decision=ask-reply ref=dispatch://LEGION-ROOT/comment/c-1 actor=session:scrum") ||
+		!strings.Contains(log, "decision=ask-resolved ref=dispatch://LEGION-ROOT/ask/ask-3 actor=session:scrum") ||
+		!strings.Contains(log, "decision=ask-reply ref=dispatch://LEGION-ROOT/comment/c-3 actor=session:scrum") {
+		t.Fatalf("log %q; want both session replies and the session resolution logged with their references", log)
 	}
-	if n := strings.Count(logged.String(), `msg="workflow: a person's decision on a parked tree goes to the controller"`); n != 1 ||
-		!strings.Contains(logged.String(), "decision=ask-answered ref=dispatch://LEGION-ROOT/ask/ask-1 actor=user:alice") {
-		t.Fatalf("log %q; want the relay logged once with its decision, ref and actor", logged.String())
+	if n := strings.Count(log, `msg="workflow: a person's decision is kept for the next architect start"`); n != 1 ||
+		!strings.Contains(log, "decision=ask-answered ref="+ref+" actor=user:alice") {
+		t.Fatalf("log %q; want the person's answer logged once with its decision, reference and actor", log)
 	}
 }
 
-// A person's resolution of a question on a parked tree is relayed as ask-resolved, and a person's
-// agent-turn reply, or reply under a closed ask, as ask-reply naming the comment.
-func TestAPersonsResolutionAndReplyAreRelayed(t *testing.T) {
+func TestAPersonsResolutionAndRepliesAreKept(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
@@ -200,10 +207,14 @@ func TestAPersonsResolutionAndReplyAreRelayed(t *testing.T) {
 			t.Fatalf("apply %s: %v", id, err)
 		}
 	}
-	got := map[string]record.DecisionKind{}
-	for _, row := range parkedDecisionNotices(t, pool) {
-		notice := row.payload.(record.ControllerNotice)
-		got[notice.Ref] = notice.Decision
+	assertNoDecisionControllerNotice(t, pool)
+	kept := keptDecisionsOfTree(t, pool, "LEGION-ROOT")
+	got := make(map[string]record.DecisionKind, len(kept))
+	for _, decision := range kept {
+		if decision.Issue != "LEGION-ROOT" || decision.Actor != "user:alice" {
+			t.Fatalf("kept decision = %+v, want a decision by alice on LEGION-ROOT", decision)
+		}
+		got[decision.Ref] = decision.Decision
 	}
 	want := map[string]record.DecisionKind{
 		"dispatch://LEGION-ROOT/ask/ask-1":   record.DecisionAskResolved,
@@ -211,14 +222,13 @@ func TestAPersonsResolutionAndReplyAreRelayed(t *testing.T) {
 		"dispatch://LEGION-ROOT/ask/ask-3":   record.DecisionAskReply,
 		"dispatch://LEGION-ROOT/comment/c-4": record.DecisionAskReply,
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("relayed = %v, want %v: a reply naming no comment falls back to its ask", got, want)
+	if len(kept) != len(want) || !reflect.DeepEqual(got, want) {
+		t.Fatalf("kept decisions = %+v, want %v: a reply naming no comment falls back to its ask", kept, want)
 	}
 }
 
-// A person's reply on an ask of a parked child goes to the controller on the child's issue, naming
-// the tree's root.
-func TestAPersonsReplyOnAParkedChildNamesItsRoot(t *testing.T) {
+// The decision belongs to the child so it can follow the child if its tree changes.
+func TestAPersonsReplyOnAChildIsKeptUnderTheChild(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
@@ -230,16 +240,16 @@ func TestAPersonsReplyOnAParkedChildNamesItsRoot(t *testing.T) {
 		intake.DispatchAskReply{Key: "LEGION-KID", Ask: "ask-9", WaitingOn: "agent", Actor: alice, Comment: "c-9"}, admission.engine, admission); err != nil {
 		t.Fatalf("apply the reply: %v", err)
 	}
-	want := []effect{{kind: record.OutboxKindControllerNotice, issue: "LEGION-KID", payload: record.ControllerNotice{
-		Kind: record.ParkedDecisionNotice, Decision: record.DecisionAskReply, Root: "LEGION-ROOT", Ref: "dispatch://LEGION-KID/comment/c-9", Actor: "user:alice"}}}
-	if got := parkedDecisionNotices(t, pool); !reflect.DeepEqual(got, want) {
-		t.Fatalf("parked-decision notices = %#v, want %#v", got, want)
+	assertNoDecisionControllerNotice(t, pool)
+	const ref = "dispatch://LEGION-KID/comment/c-9"
+	if got := keptDecisionsOfTree(t, pool, root); len(got) != 1 || got[0].Issue != "LEGION-KID" ||
+		got[0].Ref != ref || got[0].Decision != record.DecisionAskReply || got[0].Actor != "user:alice" {
+		t.Fatalf("decisions owed to %s = %+v, want the reply by alice on %s", root, got, ref)
 	}
 }
 
-// On a running tree its architect hears every answer and reply, so nothing goes to the controller,
-// and a session's reply there is no parked tree's to log.
-func TestAnAnswerOnARunningTreeSendsNothing(t *testing.T) {
+// A running tree's architect can hear directly on the ask.
+func TestAnAnswerOnARunningTreeKeepsNothing(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
@@ -255,18 +265,18 @@ func TestAnAnswerOnARunningTreeSendsNothing(t *testing.T) {
 			t.Fatalf("apply %s: %v", id, err)
 		}
 	}
-	if got := parkedDecisionNotices(t, pool); len(got) != 0 {
-		t.Fatalf("parked-decision notices = %#v, want none on a running tree", got)
+	assertNoDecisionControllerNotice(t, pool)
+	if got := keptDecisionsOfTree(t, pool, "LEGION-ROOT"); len(got) != 0 {
+		t.Fatalf("kept decisions = %+v, want none on a running tree", got)
 	}
-	if strings.Contains(logged.String(), "parked tree") {
-		t.Fatalf("log %q; want no parked-tree line on a running tree", logged.String())
+	log := logged.String()
+	if strings.Contains(log, `msg="workflow: a person's decision is kept for the next architect start"`) ||
+		strings.Contains(log, `msg="workflow: a session's decision is not kept"`) {
+		t.Fatalf("log %q; want neither decision diagnostic on a running tree", log)
 	}
 }
 
-// A root re-admitted after the daemon relayed a person's decision on it starts its architect with
-// a task naming that decision's ref, and the start row names the row it read, which its delivery
-// forgets (the outbox's start): until then the decision stays kept, so a start that never reaches
-// its architect is not the last word on it.
+// A start may fail before delivery, so the decision must survive even after the start is queued.
 func TestABacklogRootSetToTodoStartsItsArchitectOnceWithTheKeptAnswer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -296,9 +306,7 @@ func TestABacklogRootSetToTodoStartsItsArchitectOnceWithTheKeptAnswer(t *testing
 	})
 }
 
-// A re-admitted root that waits for its slot has no architect yet, so a person's answer or reply on
-// its asks is kept for its start, not sent to the controller: the tree already runs again. A
-// session's reply there keeps nothing. When the slot frees, the architect's start task names it.
+// A root in the admission queue has no architect to hear the person until a slot frees.
 func TestADecisionWhileARootWaitsForItsSlotIsNamedAtItsStart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -319,12 +327,11 @@ func TestADecisionWhileARootWaitsForItsSlotIsNamedAtItsStart(t *testing.T) {
 			t.Fatalf("apply %s: %v", id, err)
 		}
 	}
-	if got := parkedDecisionNotices(t, pool); len(got) != 0 {
-		t.Fatalf("parked-decision notices = %#v, want none for a tree that already runs again", got)
-	}
-	if strings.Contains(logged.String(), "parked tree") || strings.Count(logged.String(),
-		`msg="workflow: a person's decision on a tree waiting for its slot is kept for its architect's start"`) != 1 {
-		t.Fatalf("log %q; want the person's reply logged as kept once and no parked-tree line", logged.String())
+	assertNoDecisionControllerNotice(t, pool)
+	log := logged.String()
+	if strings.Count(log, `msg="workflow: a person's decision is kept for the next architect start"`) != 1 ||
+		strings.Count(log, `msg="workflow: a session's decision is not kept"`) != 1 {
+		t.Fatalf("log %q; want the person's reply kept and the session's reply ignored", log)
 	}
 	apply(t, pool, admission, "busy-parked", intake.DispatchIssue{Key: "LEGION-751", ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated",
 		Status: "backlog", Title: "LEGION-751", Rank: "A", HandedOver: true}, admission.engine)
@@ -380,15 +387,10 @@ func TestADecisionOnARootThatWaitsForNoSlotKeepsNothing(t *testing.T) {
 					t.Fatalf("apply %s: %v", step.id, err)
 				}
 			}
-			if got := parkedDecisionNotices(t, pool); len(got) != 0 {
-				t.Fatalf("parked-decision notices = %#v, want none: the tree hears the person itself", got)
+			assertNoDecisionControllerNotice(t, pool)
+			if got := keptDecisionsOfTree(t, pool, "LEGION-ROOT"); len(got) != 0 {
+				t.Fatalf("kept decisions = %+v, want none for a root that waits for no slot", got)
 			}
-			inTx(t, pool, func(tx pgx.Tx) {
-				kept, err := record.NewStore().ParkedDecisions(ctx, tx, "LEGION-ROOT")
-				if err != nil || len(kept) != 0 {
-					t.Fatalf("kept %#v, %v; want nothing kept for a root that waits for no slot", kept, err)
-				}
-			})
 		})
 	}
 }

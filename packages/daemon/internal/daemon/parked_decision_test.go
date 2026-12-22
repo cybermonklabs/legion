@@ -29,13 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// A person's spec decision that nobody inside its tree will hear goes to the controller: one
-// parked-decision notice however often the undelivered row runs (its finish not committing),
-// nothing to the architect, and the decision kept for the root's next admission. The three cases
-// reach both undelivered branches: a stopped tree's suspended architect (the first), and a role
-// publish refused for an architect nobody will hold (the second, a lingering tree; the third, a
-// failed claim on a running tree).
-func TestASpecDecisionNobodyInItsTreeHearsGoesToTheController(t *testing.T) {
+func TestAnUndeliveredSpecDecisionIsKeptOnce(t *testing.T) {
 	t.Parallel()
 	carried := "a human approved LEGION-9's spec document at version 3, which opens the gate LEGION-1 carried; any READY it refused is released and any child waiting on it starts"
 	for _, tc := range []struct {
@@ -48,10 +42,7 @@ func TestASpecDecisionNobodyInItsTreeHearsGoesToTheController(t *testing.T) {
 		{"the tree lingers before its architect's suspend ran", supervise.StateWorking, true, true},
 		{"the architect's claim failed on a running tree", supervise.StateFailed, false, true},
 	} {
-		// The review's place in Dispatch's log and the document reviewed travel with a design
-		// decision's notice: the decision is kept at that place, so a later approval is weighed
-		// against it by Dispatch's order, and the relay carries both as the notice did, so its
-		// publish asks again of the same review.
+		// Dispatch's review mark, not the daemon's clock, orders a request against a later approval.
 		review := record.EventMark{Seq: 7, At: time.Date(2026, 10, 24, 9, 0, 0, 0, time.UTC)}
 		for _, decision := range []record.Notice{
 			{Kind: "design-approved", Version: 3, Actor: "user:alice",
@@ -83,15 +74,13 @@ func TestASpecDecisionNobodyInItsTreeHearsGoesToTheController(t *testing.T) {
 					t.Fatalf("delivered %+v, want nothing to the architect", delivered)
 				}
 				kind, _ := record.SpecDecision(decision.Kind)
-				want := record.ControllerNotice{Kind: record.ParkedDecisionNotice, Decision: kind, Root: "LEGION-1",
-					Ref: decision.Ref, Actor: "user:alice", Version: 3, Reason: decision.Reason,
-					Review: decision.Review, Artifact: decision.Artifact}
-				if got := parkedDecisions(t, pool); len(got) != 1 || !reflect.DeepEqual(got[0], want) {
-					t.Fatalf("parked decisions %#v, want one %#v", got, want)
+				if got := parkedDecisions(t, pool); len(got) != 0 {
+					t.Fatalf("controller copies = %+v; want none", got)
 				}
 				kept := keptDecisions(t, pool, records, "LEGION-1")
-				if len(kept) != 1 || kept[0].Ref != decision.Ref || kept[0].Decision != kind || kept[0].Actor != "user:alice" {
-					t.Fatalf("kept %#v, want the decision kept for LEGION-1's next admission", kept)
+				if len(kept) != 1 || kept[0].Ref != decision.Ref || kept[0].Decision != kind ||
+					kept[0].Actor != "user:alice" || kept[0].Version != decision.Version || kept[0].Artifact != decision.Artifact {
+					t.Fatalf("kept %+v; want the whole decision for the next architect start", kept)
 				}
 				if decision.Review.Seq != 0 && (kept[0].Seq != review.Seq || !kept[0].At.Equal(review.At)) {
 					t.Fatalf("kept at %s, sequence %d; want Dispatch's mark of the review %#v, not the daemon's clock", kept[0].At, kept[0].Seq, review)
@@ -127,15 +116,12 @@ func TestTheMachinerysNoticeToAStoppedTreeWritesNoParkedDecision(t *testing.T) {
 		t.Fatalf("kept %#v, want nothing kept for the machinery's notice", kept)
 	}
 	if strings.Count(logged.String(), `msg="outbox notice finished undelivered: its architect stopped with its finished tree"`) != 1 ||
-		strings.Contains(logged.String(), "parked decision") {
-		t.Fatalf("log %q; want one finished-undelivered line and no parked decision line", logged.String())
+		strings.Contains(logged.String(), "outbox decision") {
+		t.Fatalf("log %q; want one finished-undelivered line and no decision line", logged.String())
 	}
 }
 
-// A spec decision that names no person relays nothing: gates.design off opened the gate, or the
-// release before this one queued the notice, which then carries no ref either. The log line names
-// the notice's ref, empty for the old release's notice, which is how A5 tells the two apart.
-func TestASpecDecisionThatNamesNoPersonIsNotRelayed(t *testing.T) {
+func TestASpecDecisionThatNamesNoPersonIsNotKept(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
@@ -167,7 +153,7 @@ func TestASpecDecisionThatNamesNoPersonIsNotRelayed(t *testing.T) {
 			}
 			var line string
 			for candidate := range strings.SplitSeq(logged.String(), "\n") {
-				if strings.Contains(candidate, `msg="outbox parked decision not relayed: it names no person"`) {
+				if strings.Contains(candidate, `msg="outbox decision not kept: it names no person"`) {
 					line = candidate
 				}
 			}
@@ -178,20 +164,14 @@ func TestASpecDecisionThatNamesNoPersonIsNotRelayed(t *testing.T) {
 	}
 }
 
-// A changes request that the person's approval of the same version followed is not relayed,
-// though the approval's mark carries a time and no sequence, as an approval read from Dispatch
-// without one does: the review is asked at its own mark, which the notice carries
-// (record.Notice.Review), and the two are ordered by Dispatch's times (record.EventMark.After). A
-// review asked at no mark would come after any approval with no sequence and be relayed as the
-// person's word. The control is a changes request Dispatch recorded after that approval, which is
-// the person's word and is relayed.
-func TestAChangesRequestAnApprovalWithNoSequenceFollowedIsNotRelayed(t *testing.T) {
+// Dispatch can order reviews by time when an approval read carries no sequence.
+func TestAChangesRequestAnApprovalWithNoSequenceFollowedIsNotKept(t *testing.T) {
 	t.Parallel()
 	approvedAt := time.Date(2026, 11, 13, 9, 5, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name    string
 		review  record.EventMark
-		relayed bool
+		kept   bool
 	}{
 		{"the approval followed the review", record.EventMark{Seq: 7, At: approvedAt.Add(-5 * time.Minute)}, false},
 		{"the review followed the approval", record.EventMark{Seq: 9, At: approvedAt.Add(5 * time.Minute)}, true},
@@ -218,9 +198,11 @@ func TestAChangesRequestAnApprovalWithNoSequenceFollowedIsNotRelayed(t *testing.
 			if err := runner.notice(ctx, row, notice); err != nil {
 				t.Fatalf("notice: %v", err)
 			}
-			told, kept := parkedDecisions(t, pool), keptDecisions(t, pool, records, "LEGION-1")
-			if relayed := len(told) == 1 && len(kept) == 1; relayed != tc.relayed || !relayed && (len(told) != 0 || len(kept) != 0) {
-				t.Fatalf("relayed %#v and kept %#v, want relayed and kept %v", told, kept, tc.relayed)
+			if got := keptDecisions(t, pool, records, "LEGION-1"); (len(got) == 1) != tc.kept || len(got) > 1 {
+				t.Errorf("kept decisions = %+v; want exactly one if %t", got, tc.kept)
+			}
+			if pending := parkedDecisions(t, pool); len(pending) != 0 {
+				t.Errorf("controller copies = %+v; want none", pending)
 			}
 		})
 	}
@@ -259,21 +241,12 @@ func TestGatedStepsKeepADecisionForEachDocumentAPersonReviewed(t *testing.T) {
 	if !reflect.DeepEqual(refs, want) {
 		t.Fatalf("kept decisions %v, want one of each document: %v", refs, want)
 	}
-	told := parkedDecisions(t, pool)
-	if len(told) != 2 || told[0].Ref != criteria.Ref || told[0].Version != 2 || told[1].Ref != spec.Ref || told[1].Version != 4 {
-		t.Fatalf("parked-decision notices %#v, want one for each document at its own version", told)
+	if pending := parkedDecisions(t, pool); len(pending) != 0 {
+		t.Fatalf("controller copies = %+v; want none", pending)
 	}
 }
 
-// A person's changes request that a newer one of the same document replaced is still the person's
-// words, and the workflow tells it when no approval followed it — a late one, or one replayed from
-// a message the intake gave up on, however late — but on a stopped tree it relays nothing: the gate
-// of the document records the newer request as the one told (record.DesignGate.ToldChangesVersion
-// and ToldChangesReason), so the older notice reaching the controller would replace the newer
-// decision kept under the document's ref, and the claim a start holds on it. Here alice asked for
-// changes at version 3 ("cut the migration"), that request was relayed and kept, and a start
-// claimed it; her earlier request at version 2 then reaches the stopped tree. The newer decision
-// stays kept, at its own time, and claimed, and the controller has the one notice.
+// An older request must not displace the newer decision or the start that claims it.
 func TestALateChangesRequestLeavesTheNewerParkedDecision(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -313,15 +286,13 @@ func TestALateChangesRequestLeavesTheNewerParkedDecision(t *testing.T) {
 	if kept := keptDecisions(t, pool, records, "LEGION-1"); len(kept) != 1 || !kept[0].At.Equal(newer[0].At) || kept[0].ClaimedBy != newer[0].ClaimedBy {
 		t.Fatalf("kept after the late request = %+v, want the newer %+v as it stood, claimed", kept, newer[0])
 	}
-	if told := parkedDecisions(t, pool); len(told) != 1 || told[0].Version != 3 {
-		t.Fatalf("parked-decision notices = %+v, want the one of the request at version 3", told)
+	if pending := parkedDecisions(t, pool); len(pending) != 0 {
+		t.Fatalf("controller copies = %+v; want none", pending)
 	}
 }
 
-// The parked-decision notice goes where every controller notice goes: the outbox's next run
-// publishes it on the controller's role topic, once the registered controller session holds the
-// role live, as "parked-decision on <issue>".
-func TestAParkedDecisionIsPublishedOnTheControllersRoleTopic(t *testing.T) {
+// A registered controller must get neither a publish nor a pending copy of the decision.
+func TestNoParkedDecisionReachesTheController(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -340,11 +311,92 @@ func TestAParkedDecisionIsPublishedOnTheControllersRoleTopic(t *testing.T) {
 			t.Fatalf("run %d: %v", run, err)
 		}
 	}
-	_, delivered := publisher.snapshot()
-	want := record.Notice{Kind: record.ParkedDecisionNotice, Decision: record.DecisionDesignApproved, Root: "LEGION-1", Ref: "dispatch://LEGION-1/spec", Actor: "user:alice", Version: 3}
-	if len(delivered) != 1 || delivered[0].topic != controllerRoleTopic || delivered[0].message != "parked-decision on LEGION-1" ||
-		!reflect.DeepEqual(delivered[0].payload, want) {
-		t.Fatalf("delivered %+v, want one %#v on %s as parked-decision on LEGION-1", delivered, want, controllerRoleTopic)
+	if _, delivered := publisher.snapshot(); len(delivered) != 0 {
+		t.Errorf("delivered %+v; want nothing to the controller", delivered)
+	}
+	if got := parkedDecisions(t, pool); len(got) != 0 {
+		t.Errorf("controller still has pending copies: %+v", got)
+	}
+	if kept := keptDecisions(t, pool, records, "LEGION-1"); len(kept) != 1 ||
+		kept[0].Ref != decision.Ref || kept[0].Decision != record.DecisionDesignApproved {
+		t.Fatalf("kept decisions = %+v; want the person's approval for the next start", kept)
+	}
+}
+
+func TestAPendingParkedDecisionFromAnOlderBuildFinishesUnsent(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []record.DecisionKind{
+		record.DecisionAskAnswered, record.DecisionAskResolved, record.DecisionAskReply,
+		record.DecisionDesignApproved, record.DecisionDesignChangesRequested, record.DecisionCarriedGateOpened,
+	} {
+		t.Run(string(kind), func(t *testing.T) {
+			t.Parallel()
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return now })
+			noticeTree(t, runner.pool, runner.records, true)
+			issue := "LEGION-1"
+			decision := record.ParkedDecision{Issue: issue, Decision: kind, Actor: "user:alice", At: now.Add(-time.Minute)}
+			copy := record.ControllerNotice{Kind: record.ParkedDecisionNotice, Root: issue, Decision: kind, Actor: decision.Actor}
+			switch kind {
+			case record.DecisionAskAnswered, record.DecisionAskResolved:
+				copy.Ref = "dispatch://LEGION-1/ask/ask-1"
+			case record.DecisionAskReply:
+				copy.Ref = "dispatch://LEGION-1/comment/c-1"
+			default:
+				copy.Ref, copy.Version = "dispatch://LEGION-1/spec", 3
+			}
+			if kind == record.DecisionDesignChangesRequested {
+				copy.Reason = "name the rollback path"
+				copy.Review = record.EventMark{Seq: 7, At: decision.At}
+				copy.Artifact = "artifact-1"
+				decision.Seq, decision.Artifact = copy.Review.Seq, copy.Artifact
+			}
+			decision.Ref, decision.Version = copy.Ref, copy.Version
+			// An older daemon stored the decision and the controller copy together.
+			row := datedOutboxRow(t, issue, copy, decision.At)
+			if err := store.Transact(t.Context(), runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := runner.records.AddParkedDecision(ctx, tx, decision); err != nil {
+					return err
+				}
+				return runner.records.Enqueue(ctx, tx, row)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := runner.RunOnce(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := listener.attemptedTopics(); len(got) != 0 {
+				t.Errorf("an older decision copy attempted delivery on %v; want none", got)
+			}
+			if got := outboxRows(t, runner.pool); got != 0 {
+				t.Errorf("outbox has %d rows; want the old copy finished with no replacement", got)
+			}
+			if kept := keptDecisions(t, runner.pool, runner.records, issue); len(kept) != 1 ||
+				kept[0].Ref != decision.Ref || kept[0].Decision != kind || !kept[0].At.Equal(decision.At) {
+				t.Errorf("kept decisions = %+v; want the decision retained as written", kept)
+			}
+		})
+	}
+}
+
+func TestADeadLetteredParkedDecisionFinishesUnsent(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	var logged bytes.Buffer
+	runner, listener := routedOutbox(t, &logged, func() time.Time { return now })
+	const issue = "LEGION-1"
+	copy := record.ControllerNotice{Kind: record.ParkedDecisionNotice, Root: issue,
+		Decision: record.DecisionAskAnswered, Actor: "user:alice", Ref: "dispatch://LEGION-1/ask/ask-1"}
+	key := retainFaultCopy(t, runner, 27, issue, copy, now.Add(-time.Minute), now)
+	applyFaultCopyDeadLetter(t, runner, "expired-old-decision-copy", key)
+	if lines := loggedMessages(t, logged.String(), "controller delivery report matched a retired notice"); len(lines) != 1 || lines[0]["key"] != key {
+		t.Errorf("retired delivery reports = %+v; want one for %s", lines, key)
+	}
+	if err := runner.RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if left, topics := outboxRows(t, runner.pool), listener.attemptedTopics(); left != 0 || len(topics) != 0 {
+		t.Errorf("the report left %d rows and tried delivery on %v; want no replacement delivery", left, topics)
 	}
 }
 

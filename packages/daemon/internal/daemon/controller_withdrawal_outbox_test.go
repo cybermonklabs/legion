@@ -36,6 +36,7 @@ func TestTheDaemonWithdrawsRetainedNoticesOfKindsItsBuildRetires(t *testing.T) {
 		{3, "LEGION", "tree-stalled", time.Minute},
 		{4, "OTHER", "tick", time.Minute},
 		{6, "LEGION", "provider-errors", time.Minute},
+		{7, "LEGION", "parked-decision", time.Minute},
 		{5, "LEGION", "tick", store.PublishedControllerNoticeRetention + time.Minute},
 	} {
 		// Insert the expired control last so another fixture's retention prune cannot remove it.
@@ -88,7 +89,7 @@ func TestTheDaemonWithdrawsRetainedNoticesOfKindsItsBuildRetires(t *testing.T) {
 	if len(requests) != 2 {
 		t.Fatalf("withdrawals = %+v; want two attempts for the retired notices and no third after success", requests)
 	}
-	want := []string{keyOf(1), keyOf(2), keyOf(6)}
+	want := []string{keyOf(1), keyOf(2), keyOf(6), keyOf(7)}
 	for _, req := range requests {
 		if req.Role != string(claim.ControllerToken("legion")) || !slices.Equal(req.Keys, want) {
 			t.Fatalf("withdrawal = %+v; want only this project's retained notices %v", req, want)

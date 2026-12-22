@@ -1476,9 +1476,7 @@ func (e *Engine) closeTreeRows(ctx context.Context, tx pgx.Tx, root record.Issue
 // issue each row was decided on). The tree closes for good here, so no start task and no catch-up
 // of it names them to an architect again, and each is one Warn line of its own, written once the
 // close has committed (warnOnCommit), so a row run again after a failed commit writes nothing
-// twice. The controller was told each when it was kept — that is what a person's decision on a
-// tree nobody in it hears reaches (record.RelayParkedDecision's notice) — so the line says where
-// the decision stands rather than that it is lost.
+// twice.
 //
 // A decision this same close hands to a child is no such decision: one made on a member the close
 // hands to Legion (handed) goes with that member into the tree of its own, where it stands under
@@ -1525,6 +1523,6 @@ func (e *Engine) keptDecisionOfAClosedTree(ctx context.Context, root, ref, issue
 			"ref", ref, "root", root, "issue", issue, "where", where)
 		return
 	}
-	e.warnOnCommit(ctx, "workflow: the tree closed while it still owed a person's decision to an architect; the controller already has its parked-decision notice",
+	e.warnOnCommit(ctx, "workflow: the tree closed while it still owed a person's decision to an architect",
 		"ref", ref, "root", root, "issue", issue, "where", where)
 }

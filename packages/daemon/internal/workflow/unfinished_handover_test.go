@@ -254,12 +254,11 @@ func TestLingerHandsOver(t *testing.T) {
 		if carried == nil || carried.Phase != phase.Merging || !carried.CarriesRun() {
 			t.Fatalf("the handed-over member = %+v, want it still in merging carrying its run: its new tree resumes the phase it stood in", carried)
 		}
-		// The decisions parked on it go with it, and the close says so rather than warning that it
-		// left them behind; the one on a member it keeps is the warning.
+		// Only the decision left behind needs a warning; the handed-over child can still act on its own.
 		want := []string{
 			`level=INFO msg="workflow: the tree closed owing a person's decision; it goes to the architect of the child this close handed to Legion" ` +
 				`ref=` + handsOverMergeReadyRef + ` root=` + handsOverRoot + ` issue=` + handsOverMergeReady + ` where="kept for its issue's tree"`,
-			`level=WARN msg="workflow: the tree closed while it still owed a person's decision to an architect; the controller already has its parked-decision notice" ` +
+			`level=WARN msg="workflow: the tree closed while it still owed a person's decision to an architect" ` +
 				`ref=` + handsOverWorkingRef + ` root=` + handsOverRoot + ` issue=` + handsOverWorking + ` where="kept for its issue's tree"`,
 		}
 		if got := closeDecisionLines(t, logged); !slices.Equal(got, want) {

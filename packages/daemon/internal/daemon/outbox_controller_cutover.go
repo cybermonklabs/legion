@@ -31,6 +31,7 @@ var retiredControllerNoticeKinds = []string{
 	string(record.UpdateStalledNotice), string(record.PodWaitHeldNotice), string(record.WorkspaceKeptNotice),
 	string(record.WorkspaceTakenNotice), string(record.WorkspaceNoReaderNotice),
 	"held", string(record.ArchitectEscalationNotice), string(record.ClosedCheckFailedNotice), string(record.MergeUnreadNotice),
+	string(record.ParkedDecisionNotice),
 }
 
 func isRetiredControllerNotice(kind record.NoticeKind) bool {

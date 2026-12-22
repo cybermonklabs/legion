@@ -17,14 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// parkedDecisionSource is the processed-event source of the parked-decision notices the outbox
-// writes. Its event id is the key of the row the undelivered notice names (record.OutboxKey, as
-// record.Notice.Published gives it: a re-held copy's is its original row's), so one decision writes
-// one notice however many rows and reports carry it, and however often a row whose finish did not
-// commit runs again. Nothing downstream can: each relay is a controller row of its own, published
-// under its own row's key, so neither the listener's delivery caches nor a host's dedupe
-// (dedupeKeyNamesItsEvent, packages/contracts/src/envelope.ts) can tell that two rows relay one
-// decision.
+// The first notice and its delivery reports share this key. A retry must not take
+// the place of a decision that a newer review has already replaced.
 const parkedDecisionSource = "parked-decision"
 
 // keptJSON encodes what a start row's task names of what its root keeps, for the delivery to carry
@@ -41,29 +35,8 @@ func keptJSON(kept *record.KeptDecisions) ([]byte, error) {
 	return encoded, nil
 }
 
-// parkDecision hands the person's spec decision a notice reports to the one rule for a decision
-// nobody in its tree hears (record.RelayParkedDecision): the project's controller is told, in a
-// parked-decision notice of its own, and the decision is kept for the root's next architect start.
-// It runs in a transaction of its own that marks key processed and owns the commit hook the write
-// registers (projectRecords, pg.OnCommit), so the notice's lane wakes as it commits. It does
-// nothing for a kind that is no spec decision, nor for a changes request the person has since
-// replaced with a newer one of the same document (workflow.ChangesSuperseded): the workflow tells
-// such a request when it arrives after the newer one — late, or replayed from a message the intake
-// gave up on, however late — and kept now it would take the newer decision's place, and its
-// claim, under the document's ref. Every outcome logs one line that pairs the
-// undelivered row with what became of its decision: sent, kept for a root that waits for its slot,
-// not relayed (by no person, on a root that is no parked tree, on a tree that hears it, on a root
-// with no record, or replaced since), or handled before under the same key, by an earlier run or
-// another row carrying the same notice, whose own line said what became of it. The line is a hook
-// of the transaction, so it is logged once the transaction has committed.
-//
-// A decision that is no longer the person's word is not relayed: the gates of the issue it was
-// made on, as the record holds them now, are asked (workflow.NoticeSuperseded), and the
-// controller is not told to act on a review the person's own approval took the place of, nor on
-// an approval the gate no longer holds. The same read of the gates says whether a newer changes
-// request replaced it (workflow.ChangesSuperseded). The relay carries the notice's facts of the
-// review (record.RelayParkedDecision), so the publish of a relayed changes request asks again
-// of the same decision (controllerNotice).
+// A delayed notice may describe a review that a newer decision already replaced.
+// Read the gates before saving it so an old request cannot displace a newer one.
 func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice record.Notice, key string, row int64) error {
 	decision, ok := record.SpecDecision(notice.Kind)
 	if !ok {
@@ -77,27 +50,25 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 		pg.OnCommit(ctx, func() {
 			switch {
 			case !fresh:
-				r.log.Info("outbox parked decision handled before under this key", args...)
+				r.log.Info("outbox decision handled before under this key", args...)
 			case !recorded:
-				r.log.Info("outbox parked decision not relayed: its root has no record", args...)
+				r.log.Info("outbox decision not kept: its root has no record", args...)
 			case superseded != nil && superseded.By == nil:
-				r.log.Info("outbox parked decision not relayed: the gate no longer holds the approval it reports",
+				r.log.Info("outbox decision not kept: the gate no longer holds the approval it reports",
 					append(args, "version", notice.Version)...)
 			case superseded != nil:
-				r.log.Info("outbox parked decision not relayed: the person's approval followed it",
+				r.log.Info("outbox decision not kept: the person's approval followed it",
 					append(args, "version", notice.Version, "approved", superseded.By.Version)...)
 			case replaced:
-				r.log.Info("outbox parked decision not relayed: a newer changes request of its document replaced it", append(args, "ref", notice.Ref, "version", notice.Version)...)
-			case outcome == record.RelaySent:
-				r.log.Info("outbox parked decision sent to the controller", args...)
+				r.log.Info("outbox decision not kept: a newer changes request replaced it", append(args, "ref", notice.Ref, "version", notice.Version)...)
 			case outcome == record.RelayKept:
-				r.log.Info("outbox parked decision kept for its root's start, which waits for its slot", args...)
+				r.log.Info("outbox decision kept for the next architect start", args...)
 			case outcome == record.RelayNoPerson, outcome == record.RelayNoPersonWaiting:
-				r.log.Info("outbox parked decision not relayed: it names no person", append(args, "ref", notice.Ref)...)
+				r.log.Info("outbox decision not kept: it names no person", append(args, "ref", notice.Ref)...)
 			case outcome == record.RelayNotParked:
-				r.log.Info("outbox parked decision not relayed: its root is not parked", args...)
+				r.log.Info("outbox decision not kept: its root is back in the workflow", args...)
 			default:
-				r.log.Info("outbox parked decision not relayed: its tree hears it", args...)
+				r.log.Info("outbox decision not kept: its tree hears it", args...)
 			}
 		})
 		marked, err := r.records.MarkProcessed(ctx, tx, parkedDecisionSource, key)
@@ -122,13 +93,7 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 				return nil
 			}
 		}
-		// The decision is kept at Dispatch's mark of the review it reports (record.Notice.Review),
-		// so a later approval is weighed against it by Dispatch's order and not by this clock;
-		// this clock places it only where the notice carries no time of the review (one an
-		// earlier release queued, or a Dispatch event that gave none). It is kept with the
-		// document reviewed and its version (record.Notice.Artifact and Version), as its relay
-		// carries them, so the kept decision and the relay are asked the same question of the
-		// same review.
+		// Use Dispatch's review mark to order later approvals against this decision.
 		at := notice.Review.At
 		if at.IsZero() {
 			at = now
@@ -136,10 +101,10 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 		outcome, err = record.RelayParkedDecision(ctx, tx, r.records, issue, *stored, true,
 			record.ParkedDecision{Ref: notice.Ref, Decision: decision, Actor: notice.Actor, At: at, Seq: notice.Review.Seq,
 				Artifact: notice.Artifact, Version: notice.Version},
-			notice, r.gatedSteps)
+			r.gatedSteps)
 		return err
 	}); err != nil {
-		return fmt.Errorf("send the controller the decision %s carried on %s: %w", key, issue, err)
+		return fmt.Errorf("keep the decision %s on %s for its architect: %w", key, issue, err)
 	}
 	return nil
 }

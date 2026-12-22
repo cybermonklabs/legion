@@ -196,8 +196,12 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A plan's role acts by its type, and a deployment's role as the App the deployment names.
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
-- The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may stop, retry, suspend, resume or compact an agent, or give it a fresh session.
+- The controller is the one persistent session; among agents, only its grant may stop, retry, suspend, resume or compact an agent, or give it a fresh session.
   Its `set_status` is fenced to the Dispatch sequence it read, and its `replace_pod` replaces a pod only when no unpushed work remains.
+
+- A person's decision on a root in `backlog` or `icebox` does not change its status or notify the controller.
+  For a tree Legion already ran, the daemon keeps the decision for the next architect start.
+  The decision follows the issue where the person made it if that issue changes trees.
 
 - The reconciliation tick does not wake the controller.
   The outbox settles notice kinds that no longer have a controller destination without publishing them.

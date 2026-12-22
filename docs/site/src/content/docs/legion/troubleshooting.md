@@ -707,57 +707,17 @@ A failed read drops nothing: the delivery fails with `read the Dispatch event ba
 
 ## Restart a root in backlog or icebox
 
-Set the root to `todo` with its `legion` label still on. A person's answer or approval
-does not move it. The architect's first task names the decisions the daemon kept for it.
-The JSON log names the issue and root on each of these lines, except where noted:
+Keep the `legion` label and set the root to `todo`.
+A person's answer or approval does not change the root's status or notify the controller.
+For a tree Legion already ran, the next architect task names the decisions the daemon kept.
+On a first start, the architect reads the issue's decisions in Dispatch.
 
-- `outbox parked decision sent to the controller` or `workflow: a person's decision on a parked
-  tree goes to the controller`: the daemon queued the decision for the controller, which receives
-  it once a session holds the controller's claim. A changes request's publish first asks again
-  whether the person's approval followed it; when it did, the row ends with `outbox relayed changes
-  request finished without publishing: the person's approval followed it`, which names the
-  approved version, and the controller is not told. If a person sets the root to `todo` before
-  the row runs, clearing the old tree ends the row instead, with `workflow: a queued changes
-  request finished unpublished at its generation's clear: the person's approval followed it`.
-- `outbox parked decision not relayed: the person's approval followed it`: the person approved
-  that version or a later one after the decision, so the controller is not told of a decision the
-  approval replaced. The line names the approved version. The same rule ends a changes request
-  queued for a tree's own architect, with `outbox changes request finished without publishing:
-  the person's approval followed it`, the one line here that names the issue and not the root.
-- `outbox parked decision not relayed: the gate no longer holds the approval it reports`: the
-  decision is an approval, and the gate holds it no more: a later changes request cleared it, or
-  another document was registered on its step. The line names the approval's version.
-- `outbox parked decision not relayed: a newer changes request of its document replaced it`: a
-  later changes request of the same document is kept under the same reference, so the controller
-  is told that one and not this one. The line names the reference and the version.
-- `outbox parked decision not relayed: it names no person`: the gate opened on a deployment that
-  gates no step, so no person made the decision.
-- `outbox parked decision not relayed: its root is not parked` or `workflow: a decision on a
-  lingering root someone moved back into the workflow is not relayed`: someone moved the
-  lingering root back to a status of the workflow (`in_progress` and the like), so it is nobody's
-  parked tree.
-- `outbox parked decision not relayed: its tree hears it` or `outbox parked decision not relayed:
-  its root has no record`: the tree runs and its architect hears the decision, or the daemon keeps
-  no record of the root.
-- `outbox parked decision handled before under this key`: the same notice came through again (a
-  re-held copy, or a run of its row again); the first line logged under that key says what became
-  of it.
-- `outbox parked decision kept for its root's start, which waits for its slot` or `workflow: a
-  person's decision on a tree waiting for its slot is kept for its architect's start`: the root was
-  set to `todo` already, so no controller is told, and its architect's start names the decision.
-  The daemon keeps the decision under the issue it was made on, so the architect it is owed to is
-  the one of the tree that issue stands in now: a child handed over into a tree of its own, an
-  orphaned child, a queued root adopted into a live tree, and a member of a closed or a parked
-  tree that a release adopts (a parked tree's member with every issue of that tree beneath it)
-  each take what was decided on them with them. It is kept until the one start or catch-up that
-  names it has told an architect of that tree — a catch-up at its publish, a start's task at the
-  moment the turn that takes it starts — and one that reaches no architect hands it to a fresh
-  catch-up of that tree's current architect (`outbox start finished without giving its claim the
-  task; the decisions it named are handed over`), or leaves it for the next start while the tree
-  is parked.
-- `supervise: the root of this task's tree has no architect to hear it; the task stays pending`: a
-  root architect's start task met a parked, lingering or waiting tree. It is sent when the tree's
-  next start runs; nothing to do.
+The log names the issue and root when the daemon keeps a decision for the next architect start.
+The decision follows the issue if the issue moves to another tree.
+An approval or a changes request that the person has replaced does not appear in the task.
+If a start does not deliver its task, the decision stays available to the next start or to the architect that now owns the issue.
+- `supervise: the root of this task's tree has no architect to hear it; the task stays pending`: the root has no architect to take the task.
+  The daemon sends it at the next start.
 - `supervise: this held task is written again as the record stands at this send, without any item
   that is no longer this tree's to tell now`, or `supervise: nothing this held task named is this
   tree's to tell now; it is retired rather than sent`: while the task waited, the record moved under
@@ -772,22 +732,6 @@ The JSON log names the issue and root on each of these lines, except where noted
   this tree. A rewrite can also drop nothing, where the kept approval it names is now named at a
   later version of its document. What left is owed to the tree it stands in now, whose architect
   is written a catch-up naming it at once; nothing to do.
-- `workflow: a session's reply on a parked tree is not relayed`, `workflow: a session's answer or
-  resolution on a parked tree is not relayed`, or `workflow: a session's decision on a tree waiting
-  for its slot is not kept`: an agent wrote it. It stays on the ask for the person who asked.
-
-Then read the controller's comment that begins `Parked decision read:`, on the root and on the issue
-where the decision was made. For a question, it is a reply on the question's own ask, which answers
-it or says that `todo` on the root brings the architect back to answer. It says what the controller
-judged. The tree stays parked when the park is not the controller's own hold, the park with its
-`Parked by Legion while it waits on:` comment beside it: a person's park, another agent's session's,
-or an operator's `legion issue status` (the comment names who, and the tree runs when a person sets
-it to `todo`, approves its spec when it has no parent or a parent of another project, or asks the
-controller to start it). It stays
-parked too when the decision is older than the park, when the root is `done` or `triage`, or when
-the decision only questions the work. When the controller was down, its next start walks the parked
-roots. That walk reads only the last 10 events of each issue. The walk runs at each start and on
-each `tick`, and its `todo` on the controller's own hold comes with a comment that cites the mark.
 
 ## An issue is held
 

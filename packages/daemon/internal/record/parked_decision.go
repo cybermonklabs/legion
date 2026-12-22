@@ -20,22 +20,14 @@ const (
 	// RelayNone is a decision nobody outside its tree needs: the tree runs and hears it itself.
 	// Nothing is kept and nobody is told.
 	RelayNone RelayOutcome = iota
-	// RelayKept is a person's decision on a tree whose root waits for its slot: it is kept for the
-	// root's next architect start, which names it (workflow.Engine.ParkedDecisionTask), and the
-	// controller is not told, since the tree already runs again.
+	// RelayKept leaves a person's decision for the next architect start.
 	RelayKept
-	// RelaySent is a person's decision on a parked tree: kept for the root's next start and relayed
-	// to the project's controller, which decides whether the tree runs again.
-	RelaySent
-	// RelayNoPerson is a decision on a parked tree that no person made — a session's, or the
-	// daemon's own — which is nobody's to relay.
+	// RelayNoPerson is a decision on an inactive tree that no person made.
 	RelayNoPerson
 	// RelayNoPersonWaiting is a decision no person made on a tree whose root waits for its slot:
 	// nothing is kept, since only a person decides, and nobody is told.
 	RelayNoPersonWaiting
-	// RelayNotParked is a decision on a lingering root someone has since moved to a status of the
-	// workflow (admission's releaseUnslotted leaves one at in_progress): it is nobody's parked
-	// tree, so nothing is kept and nobody is told.
+	// RelayNotParked is a decision on a lingering root already back in the workflow.
 	RelayNotParked
 )
 
@@ -71,24 +63,11 @@ func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps
 	return !slices.ContainsFunc(slots, func(slot Slot) bool { return slot.Issue == root.Key }), nil
 }
 
-// ParkedTree says whether root is a tree Legion is not running that a person parked: it lingers
-// past the close of its generation and its status has left the workflow (OutOfWorkflow). It is
-// the one predicate that says a person's decision on an ask of that tree is the parked-decision
-// relay's to send to the project's controller (RelayParkedDecision answers RelaySent for it,
-// workflow's dispatchAskReply and dispatchAskClosed), and so the one the answer loop reads to send
-// no second notice of its own for the same decision.
-// A lingering root someone has moved back into the workflow is no parked tree, and the relay
-// sends nothing for it (RelayNotParked).
+// ParkedTree distinguishes a root still out of the workflow from one already moved back.
 func ParkedTree(root Issue) bool { return root.Lingers() && OutOfWorkflow(root.Status) }
 
-// RelaysAskAnswer says whether the parked-decision relay sends a person's answer or resolution of
-// an ask of kind, as the ask's own event names that kind: an ordinary question's and no other
-// (workflow's dispatchAskClosed). An approval request's answer reaches the tree again as its
-// document's review, which the design gate relays; an ask of a kind this daemon does not know —
-// a legacy `action` ask (intake's askKind), or an event naming none — is relayed by nothing, so
-// the answer loop passes that decision on itself, to the tree's architect or to the controller.
-// A reply on an ask's thread is relayed whatever the ask's kind (workflow's dispatchAskReply), so
-// no reply asks this.
+// RelaysAskAnswer selects ordinary questions. Approval answers reach the tree as document reviews.
+// Replies to the ask thread are handled separately, regardless of ask kind.
 func RelaysAskAnswer(kind string) bool { return kind == AskQuestion }
 
 // Dispatch reserves variant RFC 4122, version 8 ask IDs for the issue daemon's asks.
@@ -98,77 +77,23 @@ func DaemonPersonAsk(ask string) bool {
 	return err == nil && id.Variant() == uuid.RFC4122 && id.Version() == 8
 }
 
-// RelayParkedDecision is the one rule for a decision made where nobody in its tree hears it, which
-// both paths that find one follow: the workflow's answer, resolution or reply on an ask of a tree
-// nobody runs (workflow's ask_mirror.go), and the outbox's spec decision whose notice no architect
-// took (the daemon's parkDecision). issue is where in Dispatch the decision was made, root its
-// tree's root, and nobodyHears says the caller found nobody inside the tree to hear it. The rules,
-// in order:
-//
-//   - A root that waits for its slot (WaitsForSlot) keeps a person's decision for the start its
-//     admission will queue, and the controller is told nothing: the tree already runs again.
-//   - A tree that runs hears the decision itself (RelayNone), and a lingering root someone has
-//     moved back into the workflow is nobody's parked tree (RelayNotParked): either keeps nothing.
-//   - Only a person decides (PersonActor): a session's write, the daemon's own included, is no
-//     decision to relay (RelayNoPerson).
-//   - What is kept is kept under issue, the issue it was decided on, never under a root: the tree
-//     that owes the person an answer is the tree that issue stands in whenever a start or a
-//     catch-up names it, so a child handed over into a tree of its own, a parked child a person
-//     orphans and a queued root adopted into a live tree take what was decided on them with them,
-//     with nothing to move. It is kept until the start or catch-up that named it reached an
-//     architect of that tree (Store.ForgetKeptDecisions, or the confirmation of the delivery
-//     holding it); one that reached none hands it over to a fresh catch-up
-//     (workflow.Engine.HandOverKept), so it is never left unclaimed while its tree has an architect to
-//     tell. The root is read for the two answers that are the root's own: whether it waits for its
-//     slot, and the one parked-decision controller notice that names it, the decision, where in
-//     Dispatch, who made it, and what spec says of it.
-//
-// spec is the notice that reported a spec decision (the daemon's parkDecision passes the one no
-// architect took), and the controller notice carries what it says as it says it: the version, a
-// changes request's reason, and Dispatch's mark of the review with the document reviewed
-// (Notice.Review, Notice.Artifact). A decision no notice reported, an ask's, passes the zero
-// Notice. The mark is the notice's own and never the time the decision is kept at, which is the
-// daemon's clock where the notice gave none (ParkedDecision.At), because the publish of a relayed
-// changes request asks again whether the person's approval followed it (the daemon's
-// controllerNotice), and asks it of that mark and that document.
-//
-// Every write is in the caller's transaction, which the caller keys so that a replay writes none of
-// them again. What it makes of a decision before any write is RelayDecisionOutcome, which is the
-// rule itself: a reader that must know whether the relay carries a decision asks that and writes
-// nothing (workflow.RelaysDecision).
+// RelayParkedDecision records the decision under the issue where it was made.
+// An issue that changes trees takes its decisions with it without any record being moved.
+// The caller owns the transaction and its replay key.
 func RelayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue string, root Issue, nobodyHears bool,
-	decision ParkedDecision, spec Notice, steps []DesignStep) (RelayOutcome, error) {
+	decision ParkedDecision, steps []DesignStep) (RelayOutcome, error) {
 	outcome, err := RelayDecisionOutcome(ctx, tx, store, root, nobodyHears, decision.Actor, steps)
-	if err != nil || (outcome != RelayKept && outcome != RelaySent) {
+	if err != nil || outcome != RelayKept {
 		return outcome, err
 	}
-	waiting := outcome == RelayKept
 	decision.Issue = issue
 	if err := store.AddParkedDecision(ctx, tx, decision); err != nil {
 		return RelayNone, err
 	}
-	if waiting {
-		return RelayKept, nil
-	}
-	row, err := NewOutboxRow(issue, ControllerNotice{Kind: ParkedDecisionNotice,
-		Decision: decision.Decision, Root: root.Key, Ref: decision.Ref, Actor: decision.Actor,
-		Version: spec.Version, Reason: spec.Reason, Review: spec.Review, Artifact: spec.Artifact},
-		decision.At)
-	if err != nil {
-		return RelayNone, err
-	}
-	if err := store.Enqueue(ctx, tx, row); err != nil {
-		return RelayNone, err
-	}
-	return RelaySent, nil
+	return RelayKept, nil
 }
 
-// RelayDecisionOutcome is what RelayParkedDecision makes of a decision by actor on root, decided
-// before any write and from the record alone: the outcome's first three rules, in their order
-// (WaitsForSlot, nobodyHears, ParkedTree, PersonActor). RelayKept and RelaySent are the two
-// outcomes that carry the decision somewhere — kept for the root's next architect start, and
-// kept and relayed to the controller — so they are what a reader asks for: the answer loop passes
-// a decision on itself when this answers neither (workflow.RelaysDecision).
+// RelayDecisionOutcome answers whether the daemon would keep the decision, without writing it.
 func RelayDecisionOutcome(ctx context.Context, tx pgx.Tx, store Store, root Issue, nobodyHears bool, actor string,
 	steps []DesignStep) (RelayOutcome, error) {
 	waiting, err := WaitsForSlot(ctx, tx, store, root, steps)
@@ -189,10 +114,7 @@ func RelayDecisionOutcome(ctx context.Context, tx pgx.Tx, store Store, root Issu
 		}
 		return RelayNoPerson, nil
 	}
-	if waiting {
-		return RelayKept, nil
-	}
-	return RelaySent, nil
+	return RelayKept, nil
 }
 
 // DecisionMark identifies one kept decision an architect's start task or catch-up named: the

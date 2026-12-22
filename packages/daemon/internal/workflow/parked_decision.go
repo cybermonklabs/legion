@@ -14,57 +14,31 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// relayParkedDecision hands a person's answer, resolution or reply on ask of key to the one rule
-// for a decision nobody in its tree hears (record.RelayParkedDecision), and logs one line for what
-// became of it: relayed to the project's controller, which decides whether the tree runs again;
-// kept alone for the next architect start of a root that waits for its slot, whose tree already
-// runs again; not relayed, for a session's write on a parked tree or on a root waiting for its
-// slot, or for a lingering root someone moved back into the workflow. A decision on a tree that
-// runs, which hears it itself, and an ask of an issue Legion does not record log nothing: that is
-// every ordinary ask. The writes are in the event's own transaction, which ApplyFact keys by the
-// Dispatch event's id, so a replay writes none of them again.
+// An answer goes under the issue where it was made so it follows the issue if it changes trees.
 func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask string, decision record.ParkedDecision) error {
 	root, err := treeRootOf(ctx, tx, e.store, key)
 	if err != nil || root == nil {
 		return err
 	}
 	outcome, err := record.RelayParkedDecision(ctx, tx, e.store, key, *root, root.Lingers(),
-		decision, record.Notice{}, e.cfg.Steps)
+		decision, e.cfg.Steps)
 	if err != nil {
 		return err
 	}
 	args := []any{"issue", key, "root", root.Key, "ask", ask, "decision", decision.Decision, "ref", decision.Ref, "actor", decision.Actor}
 	switch outcome {
-	case record.RelaySent:
-		e.logOnCommit(ctx, "workflow: a person's decision on a parked tree goes to the controller", args...)
 	case record.RelayKept:
-		e.logOnCommit(ctx, "workflow: a person's decision on a tree waiting for its slot is kept for its architect's start", args...)
-	case record.RelayNoPerson:
-		if decision.Decision == record.DecisionAskReply {
-			e.logOnCommit(ctx, "workflow: a session's reply on a parked tree is not relayed", args...)
-		} else {
-			e.logOnCommit(ctx, "workflow: a session's answer or resolution on a parked tree is not relayed", args...)
-		}
-	case record.RelayNoPersonWaiting:
-		e.logOnCommit(ctx, "workflow: a session's decision on a tree waiting for its slot is not kept", args...)
+		e.logOnCommit(ctx, "workflow: a person's decision is kept for the next architect start", args...)
+	case record.RelayNoPerson, record.RelayNoPersonWaiting:
+		e.logOnCommit(ctx, "workflow: a session's decision is not kept", args...)
 	case record.RelayNotParked:
-		e.logOnCommit(ctx, "workflow: a decision on a lingering root someone moved back into the workflow is not relayed", args...)
+		e.logOnCommit(ctx, "workflow: a decision is not kept because its root is back in the workflow", args...)
 	}
 	return nil
 }
 
-// RelaysDecision says whether the relay above carries a person's decision on an ask of key
-// itself: the half of that question the record answers, the tree key stands in and who decided
-// (record.RelayDecisionOutcome, the rule relayParkedDecision follows). An issue Legion does not
-// record, and one whose tree root it does not hold, is relayed nothing — a worker's finding ask
-// on the controller's report issue is such an issue — and so is a decision on a tree that runs,
-// one on a lingering root someone moved back into the workflow, and one no person made. The
-// other half is the ask's kind: dispatchAskClosed relays an answer or resolution only on an ask of a
-// kind record.RelaysAskAnswer names, and dispatchAskReply relays a reply whatever its ask's kind.
-//
-// The answer loop is to ask it of the ask's own issue — the issue the relay reads, which is not the
-// stopped agent's conversation issue when the agent opened its ask elsewhere — and to pass on the
-// decisions it answers false for.
+// RelaysDecision checks the ask's issue, which can differ from the stopped agent's issue.
+// An answer to an approval ask is handled separately as a document review.
 func RelaysDecision(ctx context.Context, tx pgx.Tx, store record.Store, key, actor string, steps []record.DesignStep) (bool, error) {
 	root, err := treeRootOf(ctx, tx, store, key)
 	if err != nil || root == nil {
@@ -74,7 +48,7 @@ func RelaysDecision(ctx context.Context, tx pgx.Tx, store record.Store, key, act
 	if err != nil {
 		return false, err
 	}
-	return outcome == record.RelaySent || outcome == record.RelayKept, nil
+	return outcome == record.RelayKept, nil
 }
 
 // treeRootOf is the record of the root of key's tree in store, nil when key is not recorded: key's

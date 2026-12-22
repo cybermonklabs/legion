@@ -11,6 +11,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"slices"
@@ -28,6 +29,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -1532,6 +1535,79 @@ func TestAnAnswerOnANeverRunBacklogRootChangesNoStatus(t *testing.T) {
 	var queued int
 	if err := r.pool.QueryRow(t.Context(), "select count(*) from outbox where issue = $1", root.Key).Scan(&queued); err != nil || queued != 0 {
 		t.Fatalf("answer queued %d rows for the never-run root: %v; want none", queued, err)
+	}
+}
+
+func TestAnswersOnInactiveRootsReachTheNextArchitectButNotTheController(t *testing.T) {
+	t.Parallel()
+	r := newPersonHandoverRig(t, 2)
+	listener := newControllerRoleListener()
+	listener.answer("ses-controller", notify.StateLive)
+	server := httptest.NewServer(listener)
+	t.Cleanup(server.Close)
+	r.cfg.EnvoyURL = server.URL
+	registerProjectControllerAs(t, r.cfg.PostgresDSN, r.cfg.Project, "ses-controller")
+	records := record.NewStore()
+	type scenario struct {
+		root   scratchIssue
+		status string
+		ref    string
+	}
+	var cases []scenario
+	for _, tc := range []struct{ title, status string }{
+		{"Reservoir levels", "backlog"},
+		{"Orchard irrigation", "icebox"},
+	} {
+		root := r.create(asSession, tc.title, map[string]any{"labels": []string{"legion"}})
+		root = r.setStatus(root.Key, tc.status)
+		if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := seedIssueAt(ctx, tx, records, record.Issue{
+				Key: root.Key, Tree: root.Key, Project: r.cfg.Project, Title: root.Key, Generation: 1,
+				Status: tc.status, DispatchStatus: tc.status, Rank: "U", HandedOver: true, LastDispatchSeq: root.LastSeq,
+				LingerUntil: new(time.Now().Add(time.Hour)), Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main",
+			}, phase.Done)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		cases = append(cases, scenario{root: root, status: tc.status})
+	}
+	r.boot()
+	for i := range cases {
+		tc := &cases[i]
+		var ask scratchAsk
+		dispatchCallAs(t, r.baseURL, http.MethodPost, "/api/v1/issues/"+tc.root.Key+"/asks",
+			map[string]any{"question": "Which part should run first?"}, &ask, asSession)
+		dispatchCallAs(t, r.baseURL, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer",
+			map[string]any{"text": "Start with the north side.", "expected_edited_at": nil}, nil, asPerson)
+		r.applied(r.newestEvent(tc.root.Key, "ask.answered", nil))
+		tc.ref = "dispatch://" + tc.root.Key + "/ask/" + ask.ID
+		kept := keptDecisions(t, r.pool, records, tc.root.Key)
+		if len(kept) != 1 || kept[0].Ref != tc.ref || kept[0].Decision != record.DecisionAskAnswered {
+			t.Fatalf("%s decisions = %+v; want one saved answer at %s", tc.status, kept, tc.ref)
+		}
+		r.notQueued(tc.root.Key, tc.status, 0)
+	}
+	for _, tc := range cases {
+		r.handovers.hold(tc.root.Key, 2)
+		r.admit(tc.root.Key)
+		task := r.heldStartTask(tc.root.Key)
+		if decisions := task.Kept.Decisions; len(decisions) != 1 || decisions[0].Ref != tc.ref {
+			t.Errorf("%s first architect task decisions = %+v; want %s", tc.status, decisions, tc.ref)
+		}
+	}
+	project, err := claim.ProjectToken(r.cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic := notify.RoleTopicPrefix + string(claim.ControllerToken(project))
+	for _, message := range listener.publishes() {
+		if message.Topic == topic {
+			t.Errorf("the controller received %q; want no decision copy", message.Message)
+		}
+	}
+	if pending := parkedDecisions(t, r.pool); len(pending) != 0 {
+		t.Errorf("controller copies still pending: %+v", pending)
 	}
 }
 
