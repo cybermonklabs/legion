@@ -217,7 +217,7 @@ func natsVersionComponents(version string) (major, minor, patch int) {
 
 func natsServerMinVersion(version string, major, minor, patch int) bool {
 	gotMajor, gotMinor, gotPatch := natsVersionComponents(version)
-	return !(gotMajor < major || (gotMajor == major && gotMinor < minor) || (gotMajor == major && gotMinor == minor && gotPatch < patch))
+	return gotMajor >= major && (gotMajor != major || gotMinor >= minor) && (gotMajor != major || gotMinor != minor || gotPatch >= patch)
 }
 
 // UpdateConsumer's request goes to the consumer's create subject (consumerCreateSubject). A

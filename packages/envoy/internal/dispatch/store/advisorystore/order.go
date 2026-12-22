@@ -483,17 +483,22 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // it at the commit and each boot fill's batch takes no other. A duty lease and a deploy program's
 // lock come first: a pass holds its duty lease on its lease connection across every lock it takes
 // there and only ever tries it, and each deploy write takes its program's lock first in a
-// transaction of its own (delivery.RecordDeploy, delivery.RecordProductionDeploys). A GitHub
-// installation's GraphQL slot comes last: a query holds it on a connection of its lane's pool
-// across its send and the record of GitHub's answer, and takes no other lock while it does
-// (store.Pool.TakeGraphQLSlot). A command-bar run's claim and renewal take its worker instance's
-// lock before the lock of a person's runs, which a create takes first in a transaction of its own
-// (goingrun).
+// transaction of its own (delivery.RecordDeploy, delivery.RecordProductionDeploys). The migration
+// runner's key comes next: the runner holds it, session-level, on the connection that applies each
+// migration (store's inMigrationLockTx), where a migration's own statements, and the triggers its
+// writes fire, take other classes, as the fill of legion_current takes the observations' lock
+// (SQLMigrations); and it only ever tries the key, polling on a connection that holds nothing
+// (store's pollSessionKey). A GitHub installation's GraphQL slot comes last: a query holds it on a
+// connection of its lane's pool across its send and the record of GitHub's answer, and takes no
+// other lock while it does (store.Pool.TakeGraphQLSlot). A command-bar run's claim and renewal
+// take its worker instance's lock before the lock of a person's runs, which a create takes first
+// in a transaction of its own (goingrun).
 // This package's README.md states it between its order markers
 // (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
 	DutyLease.Name,
 	DeployProgram.Name,
+	Migration.Name,
 	LensKind.Name,
 	GoingAgent.Name,
 	GoingRuns.Name,
@@ -550,7 +555,6 @@ var Order = []string{
 	MeaningVectorsOwner.Name,
 	PriorityMembers.Name,
 	ClickHouseMigration.Name,
-	Migration.Name,
 	DeferredIndexBuild.Name,
 	GitHubGraphQLSlot.Name,
 }

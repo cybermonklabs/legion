@@ -189,6 +189,10 @@ func (c *clockConn) Write(b []byte) (int, error) {
 	return c.Conn.Write(b)
 }
 
+// NetConn is the conn the clock wraps, as tls.Conn's NetConn is, so a caller that unwraps a
+// connection to its socket (store's rawHealthConn, a test's link) reaches past the clock.
+func (c *clockConn) NetConn() net.Conn { return c.Conn }
+
 // installWriteClock puts the write clock on every connection config opens (TraceConn). Its dial
 // wraps the conn it dials in a clockConn, beneath any TLS; its AfterNetConnect, after the one
 // config already had, wraps the final conn in one where that is neither a clockConn nor a TLS

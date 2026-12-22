@@ -51,8 +51,8 @@
 // did not stamp a commit.
 //
 // fleet_commit is the commit of the latest server.started announcement that all live processes
-// serve one build. It is null before the first announcement or the process’s first read. It may
-// lag by one announcer pass (startup.Interval).
+// serve one build. It is null before the first announcement or the process’s first read. Each
+// announcement's insert wakes every process's announcer, which reads it then.
 //
 // schema_version is the highest applied migration in schema_migrations. The same database probe
 // reads it. It is null when db is false.
@@ -515,9 +515,9 @@
 //     objectRead).
 //   - 170 s, backlinkCountStatementTimeout: the backlink counts (refs/backlink_counts.go,
 //     BacklinkCounts and QueueBacklinkCounts), and the ask's count, whose read holds the live count
-//     wherever no stored count is exact (refs/kept_counts.go, QueueAskBacklinkCounts) and whose
-//     worker reads what the live count reads: each ask's reader keys and count, and the expansion
-//     of the pending rows (refs/kept_counts_worker.go, underCountBound).
+//     wherever no stored count is exact (refs/kept_counts.go, QueueAskBacklinkCounts). The
+//     kept-count worker's reads keep its own transaction's bounds (refs/kept_counts_worker.go,
+//     keptCountBegin).
 //   - 150 s, windowsStatementTimeout: the block windows' write (refs/blocks.go, writeWindows).
 //   - 150 s, versionInsertStatementTimeout: a document version's insert (docs/mutation.go,
 //     versionInsert).

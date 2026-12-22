@@ -141,25 +141,26 @@ type LockWaiter interface {
 
 // ExecLockWait runs sql with args on q, a statement whose only work is to take a lock, with the
 // session's default statement_timeout lifted for that statement alone
-// (QueueLiftDefaultStatementTimeout), the three in one round trip; a connection that has not
-// prepared them first prepares them under the lift, in round trips of their own
-// (advisorystore.QueueLift). The lock's holder may rightly hold it past the role's default
-// (RoleStatementTimeout) - a block-index pass over a large document holds its owner's lock for
-// tens of seconds - and a wait that default cut would fail a write that succeeds once the holder
-// lets go. The holder's own statements keep their bounds. A transaction that set a bound of its
-// own keeps it for the wait, which that bound ends with SQLSTATE 57014 as it ends any of the
-// transaction's statements. The wait still ends with ctx, whose end cancels the statement, and
-// under any lock_timeout in force. The statements after it in q's transaction run under the
-// statement_timeout in force before it. The server's code waits through it for a row's or a
-// table's lock: an advisory lock is a take of the registry's, which waits so itself
-// (advisorystore's lockwait.go).
+// (QueueLiftDefaultStatementTimeout): it sends four statements in one round trip, the save of the
+// statement_timeout in force (SaveStatementTimeout), the lift (LiftDefaultStatementTimeout), sql,
+// and the restore of the saved bound (RestoreStatementTimeout); a connection that has not prepared
+// them first prepares them under the lift, in round trips of their own (advisorystore.QueueLift).
+// The lock's holder may rightly hold it past the role's default (RoleStatementTimeout) - a
+// block-index pass over a large document holds its owner's lock for tens of seconds - and a wait
+// that default cut would fail a write that succeeds once the holder lets go. The holder's own
+// statements keep their bounds. A transaction that set a bound of its own keeps it for the wait,
+// which that bound ends with SQLSTATE 57014 as it ends any of the transaction's statements. The
+// wait still ends with ctx, whose end cancels the statement, and under any lock_timeout in force.
+// The statements after it in q's transaction run under the statement_timeout in force before it.
+// The server's code waits through it for a row's or a table's lock: an advisory lock is a take of
+// the registry's, which waits so itself (advisorystore's lockwait.go).
 func ExecLockWait(ctx context.Context, q LockWaiter, sql string, args ...any) error {
 	_, err := ExecLockWaitTag(ctx, q, sql, args...)
 	return err
 }
 
 // ExecLockWaitTag is ExecLockWait answering the lock's command tag, for a caller that reads how
-// many rows the lock took (RowsAffected), sending the lift, the lock and the restore as
+// many rows the lock took (RowsAffected), sending the save, the lift, the lock and the restore as
 // ExecLockWait sends them.
 func ExecLockWaitTag(ctx context.Context, q LockWaiter, sql string, args ...any) (pgconn.CommandTag, error) {
 	batch := &pgx.Batch{}

@@ -718,3 +718,12 @@ var SQLFunctions = map[string][]*Row{
 	"priority_members_lock":                 {&PriorityMembers},
 	"priority_members_lock_shared":          {&PriorityMembers},
 }
+
+// SQLMigrations names, by file, every migration whose own statements, outside any function,
+// take an advisory lock, with the rows those takes are. Such a take runs once, as the migration
+// applies.
+var SQLMigrations = map[string][]*Row{
+	// It fills legion_current under the observations' lock, so an intake write waits for the
+	// fill rather than lock a row the fill holds in the other order.
+	"20261222194310_legion_current_changed_at_fill.up.sql": {&LegionObservations},
+}

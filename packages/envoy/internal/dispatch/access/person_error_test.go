@@ -56,15 +56,17 @@ func (tx *failAtTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.R
 	return tx.Tx.QueryRow(ctx, sql, args...)
 }
 
-func (tx *failAtTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
+// SendBatch counts a batch as one statement: where it is the one that fails, each of its results
+// answers the failure as it is read, as a database that stopped answering mid-batch does.
+func (tx *failAtTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	if tx.fails() {
 		return failingBatch{}
 	}
-	return tx.Tx.SendBatch(ctx, b)
+	return tx.Tx.SendBatch(ctx, batch)
 }
 
-// failingBatch is the results of a batch the database did not answer: each of its statements
-// fails, and so does its close.
+// failingBatch is the results of a batch the database did not answer. It embeds the interface for
+// the methods no read of a batch calls.
 type failingBatch struct{ pgx.BatchResults }
 
 func (failingBatch) Exec() (pgconn.CommandTag, error) { return pgconn.CommandTag{}, errDatabaseGone }
