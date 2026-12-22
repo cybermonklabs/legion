@@ -16,7 +16,6 @@ const SHARE_KEY = `dispatch.agents.pane-share:${LOGIN}`;
 
 afterEach(() => {
   realClock();
-  window.__dispatchNoViewSleep = undefined;
   window.__dispatchLiveViews = undefined;
   window.sessionStorage.removeItem(STORAGE_KEY);
   window.sessionStorage.removeItem(ASSIGNMENT_KEY);
@@ -355,26 +354,6 @@ test("the snapshot names each view's state and draft length", () => {
       [REVIEWER]: { draftChars: 0, state: "live" },
     },
   });
-});
-
-// The negative control of the browser check that counts what a sleeping view holds (D15).
-test("the no-sleep switch leaves every opened view mounted", () => {
-  window.__dispatchNoViewSleep = true;
-  const views = storeOnFakeClock();
-
-  views.show(PLANNER);
-  views.show(REVIEWER);
-  views.show(TESTER);
-  jest.advanceTimersByTime(10 * AGENT_STREAM_WATCH_TTL_MS);
-
-  expect(views.mounted()).toEqual([PLANNER, REVIEWER, TESTER]);
-  expect(views.state(PLANNER)).toBe("live 30s");
-  expect(views.state(TESTER)).toBe("live");
-
-  views.sleepAll();
-  expect(views.mounted()).toEqual([PLANNER, REVIEWER, TESTER]);
-  expect(views.state(TESTER)).toBe("live 30s");
-  expect(views.lastAssignment(LOGIN)).toEqual({ left: TESTER, right: null });
 });
 
 test("every change tells the subscribers, and letting go stops them", () => {

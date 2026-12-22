@@ -49,15 +49,26 @@ func (g *Guard) pushPromisors(ctx context.Context, req PushRequest) []string {
 // --batch-check that fetches nothing (Guard.lackedObjects), and fetched as git fetches an object a
 // read lacks, all of them on one fetch's standard input (Guard.fetchObjects).
 //
-// It decides nothing. The read that follows reads every object: it fetches a blob the prefetch
-// did not, as it reads it, and a blob fetched that it does not read costs that blob's bytes alone.
-// A partial clone that lacks none of the blobs fetches nothing. A listing that fails fetches
-// nothing and says nothing, and the read then fetches each blob it lacks; where the walk or a
-// merge's listing failed, the read fails the same way, as it runs them again. A fetch that fails
-// writes one line (Guard.noteLine), and the read then fetches each blob it lacks. Only full object
-// ids are fetched: a name a pre-push line hands the hook for a blob is the pushing session's own
-// text, which git fetch would read as a refspec.
-func (g *Guard) prefetch(ctx context.Context, req PushRequest, remotes []string, read *pushRead) {
+// It decides nothing but where the promisor stalls. The read that follows reads every object: it
+// fetches a blob the prefetch did not, as it reads it, and a blob fetched that it does not read
+// costs that blob's bytes alone. A partial clone that lacks none of the blobs fetches nothing. A
+// listing that fails fetches nothing and says nothing, and the read then fetches each blob it
+// lacks; where the walk or a merge's listing failed, the read fails the same way, as it runs them
+// again. A fetch that fails writes one line (Guard.noteLine), and the read then fetches each blob
+// it lacks. Only full object ids are fetched: a name a pre-push line hands the hook for a blob is
+// the pushing session's own text, which git fetch would read as a refspec.
+//
+// Guard.Push runs it under a watch (Guard.watched), and where the watch ends ctx, as when the
+// promisor takes the fetch and never answers, it answers the failure of the step the watch stopped,
+// which refuses the push before the shared check runs: the shared check and the read would wait on
+// the same promisor. It answers nil in every other case.
+func (g *Guard) prefetch(ctx context.Context, req PushRequest, remotes []string, read *pushRead) error {
+	stalled := func(err error) error {
+		if stalledBy(ctx) > 0 {
+			return err
+		}
+		return nil
+	}
 	wanted := map[string]bool{}
 	var trees []string
 	var commits []pushCommit
@@ -76,23 +87,27 @@ func (g *Guard) prefetch(ctx context.Context, req PushRequest, remotes []string,
 		},
 	})
 	if err != nil {
-		return
+		return stalled(err)
 	}
 	if err := g.fileBlobs(ctx, req.Dir, commits, trees, wanted); err != nil {
-		return
+		return stalled(err)
 	}
 	ids := slices.Sorted(maps.Keys(wanted))
 	ids = slices.DeleteFunc(ids, func(id string) bool { return !commitid.Valid(id) })
 	if len(ids) == 0 {
-		return
+		return nil
 	}
 	lacked, err := g.lackedObjects(ctx, req.Dir, ids)
 	if err != nil || len(lacked) == 0 {
-		return
+		return stalled(err)
 	}
 	if err := g.fetchObjects(ctx, req.Dir, remotes, lacked); err != nil {
+		if stalledBy(ctx) > 0 {
+			return err
+		}
 		g.noteLine(ctx, req, fmt.Sprintf("the %d blobs the push is read from that this partial clone lacks were not fetched together, so the guard's reads fetch each as they read it, and the shared check fetches what its reads lack itself", len(lacked)), err)
 	}
+	return nil
 }
 
 // promisorRemotes are the remotes git fetches an object a partial clone lacks from, in the order

@@ -468,6 +468,9 @@ export PATH="$HOME/.local/bin:$PATH"
 agent-secrets --version
 ```
 
+Broker API requests carry `User-Agent: legion-cipher/<version>` so operators can identify the
+client release. A container build reports `legion-cipher/commit-<sha>` instead.
+
 `sha256sum -c` (`shasum` on macOS) prints `<asset>: OK`; any other result stops the subshell.
 If `~/.local/bin` is not already on your `PATH`, add the `export PATH=...` line to your shell
 profile. The Linux archives hold `agent-secrets` and `agent-secrets-helper`; the macOS archives
