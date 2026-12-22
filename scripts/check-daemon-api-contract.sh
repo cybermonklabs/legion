@@ -172,7 +172,7 @@ if comparison == "none":
     if override:
         fatal(
             SCRIPT,
-            f"this run names LEGION_BASE_SHA ({one_line(override)}) and the no-base "
+            f"this run names the base LEGION_BASE_SHA ({one_line(override)}) and the no-base "
             f"fact CI_COMPARISON_KIND=none: a run has its base or none",
         )
     base = None

@@ -10,9 +10,8 @@ load(":rig_binaries_test.bzl", "rig_binaries_guard_test")
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
-# The current checkout's three label executables; historical labels compile their own trees. The
-# executables are inputs of the skill-scenario rig, not tests to run: CI's selection leaves out
-# every test a rig_binaries collector holds (.github/scripts/ci-targets/targets.py).
+# The current checkout's executables are inputs of the skill-scenario rig, not tests to run.
+# Historical labels build the corresponding historical trees.
 rig_binaries(
     name = "rig_test_binaries",
     testonly = True,
@@ -304,9 +303,7 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test, and a file of CI's
-# reach that .github/scripts/check-ci-images.sh reads image references out of, for that check's
-# package mode and its tests (the image pin inventory).
+# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     [

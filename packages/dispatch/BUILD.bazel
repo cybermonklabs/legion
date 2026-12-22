@@ -754,10 +754,7 @@ filegroup(
     ],
 )
 
-# What every Dispatch Playwright target reads, whatever it runs: the group inputs, the workspace's
-# install inputs and the API documents and harness fixtures of contracts. The test legs of ci.yaml
-# read a test that reaches this label as a Playwright target (.github/scripts/ci-targets/targets.py,
-# PLAYWRIGHT_DATA), and build the contracts bundle and declare the browser runtime for its leg.
+# Shared Playwright inputs: the workspace installation, API documents and harness fixtures.
 filegroup(
     name = "e2e_data",
     testonly = True,
@@ -1042,8 +1039,7 @@ bun_script_test(
     overlay = ":import_closure_fixture",
 )
 
-# The nightly's shard job runs six legs (dispatch-browser.yaml's matrix); a run of ci.yaml places
-# the same targets itself, by .github/ci/test-times.json.
+# Split the nightly browser cases into six groups.
 _NIGHTLY_LEGS = 6
 
 _NIGHTLY_LEG = browser_legs(
@@ -1197,7 +1193,7 @@ test_suite(
 [
     step_test(
         name = "e2e_" + project.replace("-", "_"),
-        # why: .github/ci-notes/dispatch-browser.md#alone-budget
+        # The complete Chromium project needs the longer category.
         timeout = "long" if project == "chromium-alone" else "moderate",
         command = _BUILT + [
             "e2e/tools/dispatch-browser-alone-suite.sh",
@@ -1241,12 +1237,9 @@ test_suite(
 # reaches the target), it reads theirs; otherwise it prepares all three under its own $TEST_TMPDIR,
 # the previous release with
 # //packages/envoy/scripts:dispatch_build_prepare, so it needs no other test to run first.
-# leg-prepare:dispatch-host, on it and on each target below that takes its Chromium and Postgres
-# from the leg: before the leg's tests, .github/scripts/dispatch-e2e-prepare.sh installs this
-# package's Chromium and pulls the pinned Postgres image (DISPATCH_E2E_PG_IMAGE) for it (the leg's
-# dispatch_host fact, which .github/scripts/ci-targets/targets.py reads from the tag). The host
-# browser targets (_HOST_BROWSER_TOOLS: :e2e_verified_github and :e2e_multiprocess_witness) declare
-# both and carry no such tag. Its data holds the multiprocess specs its runs select, so the
+# This target uses the Chromium and PostgreSQL supplied to its job.
+# The separately declared verified GitHub and witness targets get both from Bazel.
+# This target's data holds the multiprocess specs its runs select, so the
 # population index (e2e/population.bzl) gives each the targets that run it:
 # e2e/playwright.config.ts runs the two-process witness file only under
 # DISPATCH_E2E_TWO_PROCESS_WITNESS=1 (:e2e_multiprocess_witness), and the verified GitHub specs
@@ -1493,7 +1486,6 @@ _LAYOUT_PROJECT = "chromium-layout"
 # in. e2e-project: the identity ci-ok's browser row reader owes its blob report and row count
 # under. exclusive-if-local runs it alone in its leg.
 # deadline: its one measured attempt, times 1.15, in whole minutes.
-# why: .github/ci-notes/dispatch-browser.md#layout-budget
 step_test(
     name = "e2e_layout",
     command = _BUILT + [
@@ -1644,14 +1636,6 @@ exports_files(
         "web/src/features/refs/ReferencedBy.tsx",
     ],
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
-)
-
-# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
-# that check's package mode and its tests (the image pin inventory).
-# keep
-exports_files(
-    ["e2e/visual-run.sh"],
-    visibility = ["//visibility:private"],
 )
 
 # The tests of the production looks of INFRA-6722's write path, each next to its look: a log

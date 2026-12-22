@@ -58,18 +58,6 @@ exports_files(
     ],
 )
 
-# Files of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
-# that check's package mode and its tests (the image pin inventory).
-# keep
-exports_files(
-    [
-        "docker/Dockerfile",
-        "docker/merge-window.Dockerfile",
-    ],
-    visibility = [
-    ],
-)
-
 # The paths the model manifest names, for its test (tools/models/internal/manifest), and go.mod
 # for //:go_work, the harnesses of .github/scripts that read it or run its Go too, and bus_test of
 # //packages/envoy/internal/bus, whose give-up census reads the module path from it.
@@ -165,13 +153,10 @@ step_test(
 # receiver from, by its wrapper, packages/envoy/scripts/test-intake-receiver-image.sh, which runs
 # `docker buildx build --load --provenance=false` under a tag of its own and then requires
 # check-intake-receiver-image.sh to pass the image and to refuse, with its inventory exit, a
-# disposable copy that adds the Bazel-built listener (.github/ci-notes/ci-job-test-x86_64.md, "The
-# intake receiver's image"). Its data are the Dockerfile, the .dockerignore and each COPY source, the
-# command's non-test Go sources among them (intake_receiver_go_srcs), so a change to a test file of
-# those packages builds no image. The wrapper, the checker and the listener are in its deps
-# (intake_receiver_image_check), not its data: no build reads them, and
-# .github/scripts/check-image-trigger-paths.sh lets the data hold only files the build reads. It
-# publishes nothing.
+# disposable copy that adds the Bazel-built listener. Its data includes the Dockerfile,
+# .dockerignore, and each COPY source, including the command's non-test Go sources.
+# The wrapper, checker and listener are test dependencies, not inputs of the image build.
+# The test publishes nothing.
 # keep
 step_test(
     name = "intake_receiver_image_arm64",
@@ -633,7 +618,6 @@ sh_binary(
 # Job test-x86_64: `gofmt -l` of packages/envoy, which fails naming each file gofmt would change,
 # with the SDK's gofmt (the gofmt tool, built from the source of the SDK go.work selects), in the
 # tree of :gofmt_command's declared files (source_tree), in the sandbox.
-# .github/ci-notes/ci-job-envoy-go-build.md names this label.
 # keep
 with_tools_test(
     name = "gofmt",
@@ -650,7 +634,6 @@ with_tools_test(
 # .github/go-release-targets.json, the host go's GOOS=linux build of ./cmd/listener, its
 # THIRD_PARTY_NOTICES and the release's archive, which go to the test's outputs. x86_64: only there
 # does the build give the release's own pair (.github/workflows/release-envoy-listener.yaml).
-# .github/ci-notes/ci-job-envoy-go-build.md names this label.
 # keep
 step_test(
     name = "pack_envoy_binaries",
