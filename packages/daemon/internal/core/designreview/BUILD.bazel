@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "designreview",
+    srcs = ["approval.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/core/designreview",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "designreview_test",
+    srcs = ["approval_test.go"],
+    embed = [":designreview"],
+)
