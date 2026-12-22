@@ -498,7 +498,10 @@ input:
 - an `accountLayout` that names no step (`accountLayout: natslayout: "<value>" is no layout step;
   the steps are "first-hold" and "containment"`); a step without `authCallout`; a step beside a
   `clickHouse` user, naming the user by its index alone, since no step places a static reader; an
-  `accountLayoutEdgeMachines` without `accountLayout`; and a step whose declaration, for these
+  `accountLayoutEdgeMachines` without `accountLayout`; with a step, an `accountLayoutEdgeMachines`
+  entry that is empty, holds a wildcard, a space, a control character or `%`, makes the edge
+  listener's durable longer than 255 bytes, or repeats an earlier entry, naming
+  `accountLayoutEdgeMachines[<i>]`; and a step whose declaration, for these
   edge machines, the layout's verifier refuses with the grants of the hub's static users, or whose
   rendered text the render's own check of its imports refuses, each naming `accountLayout`
   and every rule and subject it refuses;
@@ -5522,16 +5525,18 @@ envoy-infra step-read --namespace <ns> --statefulset <name> --configmap <name> -
 
 `barrier-read` passes only when all of these hold:
 
-1. Every static user of the `auth.conf` in the hub's ConfigMap, in the authorization block or in an account, refuses both stream barriers and both flow-control forms of the context records.
+1. The `auth.conf` in the hub's ConfigMap declares a static user, as every hub's render does, and every static user of it, in the authorization block or in an account, refuses both stream barriers and both flow-control forms of the context records.
    It judges each user as the hub's render does ([The hub's users](docs/nats-hub.md#the-hubs-users)): an allow that overlaps none of the four passes, and so does an allow of `>` beside explicit denies of all four, a hand-written user's as any other's.
 
-2. On a stack with a callout, the auth service's rollout has ended, and every running pod of its Deployment runs `--auth-floor` or a commit GitHub compares as ahead of it.
-   The commit is read from the image each pod runs, never from the Deployment's reference: every platform of that image must name one revision, the same for every pod.
+2. On a stack with a callout, whose `auth.conf` names its callout block `auth_callout` or `auth_hook`, as nats-server reads either, the auth service's rollout has ended, and every running pod of its Deployment runs `--auth-floor` or a commit GitHub compares as ahead of it.
+   The commit is read from the images each pod runs, never from the Deployment's reference: every platform of each image must name one revision, the same for each container of a pod and for every pod.
 
-3. The hub's StatefulSet status is current, every pod of its declared replicas runs its update revision, and that revision's pod template carries the deny digest (`envoy-infra.sjawhar.dev/deny-render`) of the `auth.conf` the ConfigMap holds; on a stack with a callout, every pod also started after the auth service's rollout ended.
-   Its refusal names the remedy, a rollout restart of the hub's pods once the auth service's rollout has ended, which the read never runs.
+3. The hub's StatefulSet status is current, every pod of its declared replicas is running, on its update revision, and that revision's pod template carries the deny digest (`envoy-infra.sjawhar.dev/deny-render`) of the `auth.conf` the ConfigMap holds; on a stack with a callout, every pod also started after the auth service's rollout ended.
+   Its refusal of a pod of another revision, or of one that started before the auth service's rollout ended, names the remedy, a rollout restart of the hub's pods once that rollout has ended, which the read never runs.
+   Its refusal of a pod template without that digest names no remedy: a restart keeps the template's annotation, and only an apply of the hub's render writes it.
+   Its refusal of a pod that is not running names none either.
 
-`step-read` passes only on a stack with a callout, since a layout step places every client the callout admits, when the auth service passes the same floor rule, the release tag of `--render-release` names `--auth-floor` or a commit GitHub compares as ahead of it, and `--expected-render` holds an authorization block with an `auth_callout` and at least one user, each of which refuses the same four subjects.
+`step-read` passes only on a stack with a callout, since a layout step places every client the callout admits, when the auth service passes the same floor rule, the release tag of `--render-release` names `--auth-floor` or a commit GitHub compares as ahead of it, and `--expected-render` holds an authorization block with a callout block, `auth_callout` or `auth_hook`, and at least one user, each of which refuses the same four subjects.
 An earlier auth service reads no step tag and would place every client in one account, and the step's render, with its static users' denies, comes from that plugin release.
 The read takes the release's commit from its tag, as GitHub resolves `envoy-infra-v<version>` when the read runs, so a moved tag could misname the release that the step's apply runs.
 That residual is accepted: the held command's post-apply proof (below), which shows what the servers enforce, bounds it.
@@ -5554,7 +5559,7 @@ A usage error exits 2 with the usage: a flag the command does not take or a valu
 Each run's reads stop after five minutes.
 
 **The role-lease keys.**
-`$KV.envoy_role_leases.dropped.rebuilt.>`, `$KV.envoy_role_leases.hold.barrier` and `$KV.envoy_role_leases.accounts.moved` are written by the held operator alone, under a hold: every grant `natsgrant` builds whose publish allow overlaps one denies it ([Permission sets](#permission-sets)).
+`$KV.envoy_role_leases.dropped.rebuilt.>`, `$KV.envoy_role_leases.hold.barrier` and `$KV.envoy_role_leases.accounts.moved` are written by the held operator alone, under a hold: every grant `natsgrant` builds whose publish allow overlaps one denies it, but the held render's grant of a `permissions` user (`natsgrant.HeldAPI`), which keeps that user's own denies ([Permission sets](#permission-sets)).
 No hub refuses to render a static user over them.
 With `--role-lease-keys`, `barrier-read` also refuses each rendered static user, a hand-written one included, whose publish rules admit one of the keys, by the first condition's rule, naming the user and each key, and its pass prints a second line:
 
@@ -6415,34 +6420,40 @@ times the payload: about 8 to 17 KB/s. The first PING to a new client stays at 2
 (`client.go:7128-7142`, `server.go:60` `firstClientPingInterval`), so the answer budget above is
 unchanged.
 
-Beside `privateProjects`, the server tag's two lines follow the ping lines and end the text:
+Beside `privateProjects`, with no `accountLayout`, the server tag's two lines follow the ping lines
+and end the text:
 
 ```text
 # this hub is rendered with privateProjects: nats-server names this tag in each authorization request it sends the auth service
 server_tags: ["envoy-private-projects"]
 ```
 
-nats-server v2.15.1 copies its tags into every authorization request it sends the auth service
-(`server/auth_callout.go:377`). The request's server claim also carries the server's name, host,
+nats-server v2.15.4 copies its tags into every authorization request it sends the auth service
+(`server/auth_callout.go:535-536`). The request's server claim also carries the server's name, host,
 id, version, cluster and xkey, and none of those says how the hub was rendered, so the tag,
 `natsgrant.PrivateProjectsServerTag`, is how a request can show that its hub was rendered with
 `privateProjects`. The auth service does not read it yet: its private-hub admission, which is to
 admit Dispatch's hub-admission proof, and a listener only in required privacy mode, only on a
 request that carries the tag, is later work. The comment line says only what the tag is, so it
-stays true then. Without `privateProjects` no line holds `server_tags`.
+stays true then. With `accountLayout` the layout step's lines end the text in their place: the
+step's tag `envoy-layout-<step>` in one `server_tags` line, beside `envoy-private-projects` with
+`privateProjects` ([The account layout](docs/nats-hub.md#the-account-layout)). With neither, no
+line holds `server_tags`.
 `core/nats_server_tags_test.go` reads the tag off a request an in-process server sends.
 
 `core.Authorization.CalloutLines()` is every line the callout adds: the `auth_callout` block, the
-ping lines and, beside `privateProjects`, the server tag's lines, or `""` without a callout.
-`gcp:ClusteredNatsHub` rolls its pods when that text changes, so that each server takes a change
-at one known moment, its restart, after the chart's ConfigMap is applied. nats-server also
-reloads `server_tags`, so a change of the tag alone reaches a pod by its reloader before the roll
-restarts it, when the kubelet updates the mounted file, which nothing orders. Each reload decides
-every callout connection again: it closes each client the auth service named, which reconnects
-through the callout. Beside a callout the hub keeps its routes' own ping at 30 s, since the
-top-level `ping_interval` also governs routes (see the hub's
-[reload](docs/nats-hub.md#a-reload-not-a-replacement) and
-[routes](docs/nats-hub.md#two-ports-guarded-by-the-networkpolicy-alone)).
+ping lines and the server tags' lines, `privateProjects`' and the layout step's, or `""` without a
+callout. `gcp:ClusteredNatsHub` rolls its pods when that text changes, so that each server takes a
+change at one known moment, its restart, after the chart's ConfigMap is applied. nats-server also
+reloads `server_tags`, so a change of the tags alone reaches a pod by its reloader before the roll
+restarts it, when the kubelet updates the mounted file, which nothing orders. A callout connection
+keeps the grant the auth service gave it across a reload: nats-server 2.15.4 closes it only when
+its account is gone from the new configuration, or when the reload changes a callout input, one
+that decides which clients go to the callout, such as the server tags, and each connection it
+closes reconnects through the callout
+([A reload, not a replacement](docs/nats-hub.md#a-reload-not-a-replacement) lists the inputs).
+Beside a callout the hub keeps its routes' own ping at 30 s, since the top-level `ping_interval`
+also governs routes ([routes](docs/nats-hub.md#two-ports-guarded-by-the-networkpolicy-alone)).
 
 For three keyed users, a pending `example-pending` and `noAuthUser` `example-fallback`, `core`'s
 tests pin this text:

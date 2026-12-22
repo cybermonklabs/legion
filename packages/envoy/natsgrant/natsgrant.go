@@ -1452,11 +1452,10 @@ func declaredConsumerCalls(store topology.Store) []string {
 // before its move (legacyMeasureInbox) is outside the root too, and goes once no job sets it.
 const ReplyRoot = "_INBOX_envoy"
 
-// ListenerAccountReplyPattern is the reply prefix of every listener connection to the store account
-// whose word is word, _INBOX_envoy.listener.<listener id>.<word>.>: a listener opens one
-// connection to each account it creates consumers in, and that account exports only this pattern
-// to the listeners' account, so a push consumer's deliveries reach no connection of another
-// account. The account word is always the fourth token.
+// ListenerAccountReplyPattern is the listeners' reply prefix for the store account whose word is
+// word, _INBOX_envoy.listener.<listener id>.<word>.>. Of the listeners' prefixes, that account
+// exports only this one to the listeners' account, so a push consumer's deliveries reach a listener
+// only under that account's word. The account word is always the fourth token.
 func ListenerAccountReplyPattern(word string) string {
 	return ReplyRoot + ".listener.*." + word + ".>"
 }

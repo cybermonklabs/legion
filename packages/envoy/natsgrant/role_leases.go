@@ -15,7 +15,9 @@ func RoleLeaseKeys() []string {
 
 // built is p under the two deny rules every grant this package builds goes through: the
 // flow-control forms' (WithFlowControlDeny) and the role-lease keys' (WithRoleLeaseKeyDeny). The
-// held operator's grant takes the second with its exception (operatorGrant).
+// held operator's grant takes the second with its exception (operatorGrant). HeldAPI goes through
+// neither: it keeps the denies of the grant it is given and adds only $JS.API.> and $JS.ACK.>, so
+// it refuses a key or a form only where that grant does.
 func built(p Permissions) Permissions {
 	return WithRoleLeaseKeyDeny(WithFlowControlDeny(p))
 }

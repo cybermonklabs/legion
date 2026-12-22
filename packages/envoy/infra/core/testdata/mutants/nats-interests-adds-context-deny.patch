@@ -3,9 +3,9 @@
 # must fail: TestAnotherBucketsWatcherKeepsItsFlowControl
 --- a/packages/envoy/natsgrant/flow_control.go
 +++ b/packages/envoy/natsgrant/flow_control.go
-@@ -38,7 +38,7 @@
- // grant a derived builder sends through it again comes back as it was. Every grant this package
- // builds goes through it. It returns a deny list of its own, so p's is never changed.
+@@ -39,7 +39,7 @@
+ // builds goes through it but HeldAPI's, which keeps the denies of the grant it is given (built).
+ // It returns a deny list of its own, so p's is never changed.
  func WithFlowControlDeny(p Permissions) Permissions {
 -	if len(p.Publish) > 0 && !slices.ContainsFunc(p.Publish, OverlapsFlowControlForm) {
 +	if len(p.Publish) > 0 && !slices.ContainsFunc(p.Publish, func(s string) bool { return OverlapsFlowControlForm(s) || SubjectsOverlap(s, jsFlow+">") }) {

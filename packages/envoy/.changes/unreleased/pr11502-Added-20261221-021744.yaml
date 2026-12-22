@@ -31,6 +31,10 @@ body: |-
   `barrier-read --role-lease-keys` also holds every static user to the three role-lease keys. A
   pass proves prerequisites only, never effective flow-control protection. They exit 0 on a pass, 1
   on a refusal and 2 on a usage error.
+  `daemon-release-gate.sh --listeners` also judges, under the key `envoy-infra`, the `envoy-infra`
+  plugin release that `envoy-cluster/Pulumi.yaml` pins, the release whose commands the held
+  operator runs, and `legacy-subjects-gate.sh`'s publisher fact (a3) maps the operator's entry to
+  that key.
 time: 2026-12-21T02:17:44Z
 custom:
   Issue: pr11502

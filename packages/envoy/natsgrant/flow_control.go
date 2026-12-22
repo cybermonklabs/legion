@@ -36,7 +36,8 @@ func OverlapsFlowControlForm(subject string) bool {
 // entries it holds, when its publish allow overlaps either form or is empty, which allows every
 // subject; otherwise it is p unchanged. It adds each form once and keeps every entry p holds, so a
 // grant a derived builder sends through it again comes back as it was. Every grant this package
-// builds goes through it. It returns a deny list of its own, so p's is never changed.
+// builds goes through it but HeldAPI's, which keeps the denies of the grant it is given (built).
+// It returns a deny list of its own, so p's is never changed.
 func WithFlowControlDeny(p Permissions) Permissions {
 	if len(p.Publish) > 0 && !slices.ContainsFunc(p.Publish, OverlapsFlowControlForm) {
 		return p

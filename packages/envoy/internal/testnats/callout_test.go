@@ -192,7 +192,7 @@ type calloutRequest struct {
 
 // readCalloutRequest opens msg, an authorization request, with the service's xkey when the server
 // sealed it, and reads the connection's name from the request's claims (ConnectOptions.Name,
-// which nats-server v2.15.1 copies from the client's CONNECT: auth_callout.go fillConnectOpts).
+// which nats-server v2.15.4 copies from the client's CONNECT: auth_callout.go fillConnectOpts).
 func readCalloutRequest(xkey nkeys.KeyPair, msg *natsgo.Msg) calloutRequest {
 	server := msg.Header.Get(natsserver.AuthRequestXKeyHeader)
 	request := calloutRequest{Sealed: server != ""}

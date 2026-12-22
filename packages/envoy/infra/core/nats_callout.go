@@ -18,13 +18,14 @@ import (
 // $G, beside the static users.
 type AuthCallout struct {
 	// Issuer is the public key of the account (A and 55 base32 characters) whose seed signs the
-	// auth service's answers. The server admits only a user whose JWT that key issued (v2.15.1
-	// server/auth_callout.go:166-193); for a sealed answer it does not check who signed the answer
-	// itself (:135-152), so the issuer of the user is the check that holds.
+	// auth service's answers. nats-server v2.15.4 admits a client only on an answer that key signed,
+	// sealed or not, holding a user JWT that key issued (server/auth_callout.go:171-193, :231-234,
+	// :280-282).
 	Issuer string `json:"issuer"`
 	// XKey is a curve public key (X and 55 base32 characters). The server seals each request to the
 	// service with it, so only the service reads a client's token; without it the request, the
-	// token in it, crosses $SYS.REQ.USER.AUTH unsealed (v2.15.1 server/auth_callout.go:440-449).
+	// token in it, crosses $SYS.REQ.USER.AUTH unsealed (v2.15.4 server/auth_callout.go:78-95,
+	// :599-608).
 	XKey string `json:"xkey"`
 	// ServiceUser is the Name of the keyed user the auth service connects as.
 	ServiceUser string `json:"serviceUser"`
@@ -84,30 +85,36 @@ const calloutPingLines = "# a replica of the auth service that answers nothing i
 	"ping_max: 2\n"
 
 // privateProjectsTagLines are the lines a callout adds after the ping lines beside
-// PrivateProjects: the server tag natsgrant.PrivateProjectsServerTag. nats-server v2.15.4 reads
-// server_tags (server/opts.go:1914) and copies the server's tags into each authorization request
-// it sends the auth service (claim.Server.Tags = s.getOpts().Tags, server/auth_callout.go:536). The
-// request's server claim also carries the server's name, host, id, version, cluster and xkey
-// (auth_callout.go:526-532, :542), and none of those says how the hub was rendered, so the tag is
-// how a request can show that its hub was rendered with PrivateProjects. The auth service does not
-// read it yet: its private-hub admission, which is to admit Dispatch's hub-admission proof and hold
-// every listener to required privacy mode only on a request that carries the tag
-// (natsgrant.HubAdmissionAudience, natsgrant.PrivacyRequiredSuffix), is later work (natsgrant's
-// package comment). A hub rendered without PrivateProjects carries no tag. The comment line says
-// only what the tag is, so it stays true once the auth service reads the tag, and that change
-// rolls no hub.
+// PrivateProjects with no layout step (stepTagLines replaces them at a step): the server tag
+// natsgrant.PrivateProjectsServerTag. nats-server v2.15.4 reads server_tags (server/opts.go:1914)
+// and copies the server's tags into each authorization request it sends the auth service
+// (claim.Server.Tags = s.getOpts().Tags, server/auth_callout.go:536). The request's server claim
+// also carries the server's name, host, id, version, cluster and xkey (auth_callout.go:526-532,
+// :542), and none of those says how the hub was rendered, so the tag is how a request can show
+// that its hub was rendered with PrivateProjects. The auth service does not read it yet: its
+// private-hub admission, which is to admit Dispatch's hub-admission proof and hold every listener
+// to required privacy mode only on a request that carries the tag (natsgrant.HubAdmissionAudience,
+// natsgrant.PrivacyRequiredSuffix), is later work (natsgrant's package comment). A hub rendered
+// without PrivateProjects carries no private-projects tag. The comment line says only what the tag
+// is, so it stays true once the auth service reads the tag, and that change rolls no hub.
 //
 // The lines are part of CalloutLines, so the clustered hub rolls its pods when the tag comes or
 // goes (CalloutLines says why). nats-server also reloads server_tags (server/reload.go:381-391,
 // :2343-2344), so a change of the tag alone reaches a running server whose file is reloaded, as
-// the clustered hub's reloader does, before any restart. A reload that changes a callout input,
-// the tags among them, closes every connection the callout admitted, and each reconnects through
-// the callout. Any other reload keeps a callout connection with the grant it was given: it skips
-// that connection's authorization, and closes it only when its account is gone, so a reload never
-// shows that a callout connection holds the grant the auth service answers now.
-// packages/envoy/infra/docs/nats-hub.md, "A reload, not a replacement", lists every callout input
-// that calloutInputsChanged compares at nats-server v2.15.4
-// (https://github.com/nats-io/nats-server/blob/v2.15.4/server/reload.go).
+// the clustered hub's reloader does, before any restart. nats-server v2.15.4 keeps a callout
+// connection's grant across a reload: it skips that connection's authorization, and closes it only
+// when its account is gone (server/reload.go:3124-3145, :3192-3199) or when the reload changes a
+// callout input (calloutInputsChanged, server/reload.go:2702-2704, :3228-3266; closed at
+// :3058-3068, :3118-3121), and each connection it closes reconnects through the callout. On a
+// server with an auth_callout and no trusted operator, the callout inputs are: the server tags;
+// the authorization block's own user, password, token and proxy_required; no_auth_user; the client
+// TLS block's verify_and_map; the --tlsverify flag; the number of user entries and the number of
+// nkey entries; a user entry's name, password, account, connection deadline, proxy_required or
+// allowed_connection_types; and an nkey entry's key, account, proxy_required or
+// allowed_connection_types. A change of a user's permissions, or of the users' order (diffOptions
+// sorts both lists first, :2201-2204), is none of them. A reload that changes the auth_callout
+// block itself is refused (:2680-2689). So no reload shows that a callout connection holds the
+// grant the auth service answers now.
 const privateProjectsTagLines = privateProjectsTagComment + "server_tags: [\"" + natsgrant.PrivateProjectsServerTag + "\"]\n"
 
 // privateProjectsTagComment is privateProjectsTagLines' comment line, which a private hub's step
@@ -238,18 +245,19 @@ func serviceGrantRefusal(u User) (field, entry string, wide bool) {
 
 // CalloutLines is every line Render's text holds because of the callout, "" without one, for an
 // authorization Validate accepts: the auth_callout block inside the authorization block, then the
-// ping lines and, beside PrivateProjects, the server tag's lines that end the text (calloutParts,
-// which Render writes from too). nats-server v2.15.4 refuses a whole reload that changes its
-// callout ("config reload not supported for AuthCallout": server/reload.go diffOptions has no case
-// for it and refuses it at :2680-2689), so a server takes a changed block only when it restarts.
+// ping lines and the server tags' lines that end the text, the layout step's at a step
+// (stepTagLines) and else, beside PrivateProjects, the private-projects tag's (calloutParts, which
+// Render writes from too). nats-server v2.15.4 refuses a whole reload that changes its callout
+// ("config reload not supported for AuthCallout": server/reload.go diffOptions has no case for it
+// and refuses it at :2680-2689), so a server takes a changed block only when it restarts.
 // The ping lines come and go only with that block, so the one reload of them the server would take
 // is an edit of calloutPingLines itself (reload.go:2419-2422), which each connection applies when
 // its timer next re-arms, within one interval of 20 s (reload.go:1171-1173 only logs;
-// client.go:6280-6300). A change of the server tag alone does reload, and closes every callout
+// client.go:6280-6300). A change of the server tags alone does reload, and closes every callout
 // connection (privateProjectsTagLines). A component that reloads its servers rolls them when this
 // text changes, so every server takes a change at one known moment, its restart, after the
 // component has written the new text (the clustered hub's ConfigMap), with each connection's timer
-// started fresh; a reload of the tag comes whenever the file on a server changes (the kubelet's
+// started fresh; a reload of the tags comes whenever the file on a server changes (the kubelet's
 // update of a mounted ConfigMap), which nothing orders. The clustered hub's pin of its routes'
 // ping (gcp clusteredHubCluster) appears and goes with the callout, so it always arrives with such
 // a roll. auth_users is in it, so a keyed user added or removed changes it.
@@ -285,8 +293,8 @@ func (a Authorization) calloutParts() (block, tail string) {
 // (natslayout.ClientsAccount, every step's callout account), the key of every keyed user of users
 // in their order, and the xkey. It writes no authorization timeout (see the budget above).
 // auth_users is derived from users and never given: in config mode nats-server sends a keyed user
-// it does not list to the callout, even one whose nkey signature was valid (v2.15.1
-// server/auth.go:739-761), so a static user left out of it would be sent to the auth service,
+// it does not list to the callout, even one whose nkey signature was valid (v2.15.4
+// server/auth.go:763-786), so a static user left out of it would be sent to the auth service,
 // which knows no such client.
 func (c AuthCallout) block(users []User, account string) string {
 	keys := []string{}

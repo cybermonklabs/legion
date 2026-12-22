@@ -95,15 +95,12 @@ The three share one module, which pins their dependency versions, and one image;
 - Each package `infra/core` imports becomes a release input of the plugin, so `core` copies small listener rules rather than import them.
 
 - `core` imports `natslayout` and its verifier, since a layout ships at the envoy-infra pin that applies it.
-  The verifier brings `nats-server/v2/server` (`SubjectMatchesFilter` and `NewSubjectTransformStrict`) into the plugin and `envoy-infra` alone, and `natslayout` brings `listenerwire/native` into the plugin's build.
+  The verifier brings `nats-server/v2/server` (`SubjectMatchesFilter`, `NewSubjectTransformStrict` and `IsValidPublishSubject`) into the plugin and `envoy-infra` alone, and `natslayout` brings `listenerwire/native` into the plugin's build.
 
 - `core` also imports nats-server's `conf` to parse the one input of the deny digest, a hub's `auth.conf`.
   The digest holds each static user's name and nonempty deny set alone, the held marker riding its own pod-template annotation and the step the callout annotation, so a step or the held marker alone leaves it unchanged.
   Custom static grants stay supported: a user passes with denies that cover what its allow admits.
   The proof of effective flow-control protection after an apply is the writer hold's, never the pre-apply reads' or their digest's.
-
-- `natsgrant` imports no `nats-server/v2/server`: its `SubjectsOverlap` is a one-line delegate to `bus.SubjectsOverlap`, so no production client links the server, and a test holds it equal to the server's `SubjectsCollide`.
-  The layout declaration's check of catch-up's rows uses `bus.SubjectContains`, which `TestSubjectsOverlapIsTheServersRelation/contains` holds equal to the server's `SubjectMatchesFilter`; the verifier calls `SubjectMatchesFilter` itself.
 
 ## Invariants
 
@@ -151,6 +148,7 @@ The three share one module, which pins their dependency versions, and one image;
 - Only the hold census's grant names a `$SYS` subject, and only its user, `hold-census`, sits in `$SYS`, admitted only while the writer hold is held.
 
 - Every grant `natsgrant` builds refuses each of the three role-lease keys its publish allow overlaps, but the held operator's own held rows on a key under a hold.
+  `natsgrant.HeldAPI` does not take the rule: it keeps the denies of the grant it is given and adds none of the keys', so its held grant refuses a key only where that grant does.
   The hub's render refuses no static user over them; `envoy-infra barrier-read --role-lease-keys` refuses one that admits a key.
 
 - No message reaches two service imports of one account, but those of a listed disjoint pair.
@@ -158,10 +156,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The intake receiver sits alone in `INTAKE`, whose families cross only from there into the account that holds each store.
   `catchup-store` sits alone in `CATCHUP_STORE`, which imports only the calls of the declaration's catch-up storage input and `$JS.API.INFO`; production's input is empty, so it has no storage import.
-  The verifier judges those rows against the family table but reads only the captures the code declares; the change that first fills the input makes that check read the captures the input adds, which count as declared captures the family table must cover.
-  Until that change this is a limit of the verifier, not a missing rule, and the render's own checks judge the captures the input adds.
+  The verifier judges those rows against the family table but reads only the captures the code declares.
   Neither account has JetStream, and each reaches its stores only through same-name service imports from the account that holds them.
-  At the containment cut no account but `INTAKE` or `CATCHUP_STORE` and the store account's reader account imports a call of those stores, and `CLIENTS` imports none but Dispatch's two reads on `KV_envoy_transfers` and a sender-budget caller's reads on `KV_envoy_sender_budget`, which the empty-subject guard adds into `CLIENTS`; this release renders neither, so `CLIENTS` imports none.
+  At the containment cut no account but `INTAKE` or `CATCHUP_STORE` and the store account's reader account imports a call of those stores, and `CLIENTS` imports none.
   At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach them, as they reach every store there.
 
 - ENVOY_CONTROL, a store today's clients do not reach, sits in `JETSTREAM` at the first hold and in `STORE` at the containment cut, where `CLIENTS` imports of it only Dispatch's two leader reads, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`.
