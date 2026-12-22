@@ -256,7 +256,7 @@ theorem mem_of_stepAt_attests {X : Task} {p : Int64} (ha : (stepAt X p).1.attest
 /-- A place `attestedInputs` reads at is a step of the line that attests. -/
 theorem attests_of_attestedInputs {s : State} {X : Task} {p : Int64} (h : attestedInputs s X p ≠ []) :
     (stepAt X p).1.attests = true := by
-  unfold attestedInputs at h
+  simp only [attestedInputs_eq] at h
   split at h
   · exact absurd rfl h
   · generalize hst : stepAt X p = st at h ⊢
