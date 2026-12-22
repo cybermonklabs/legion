@@ -16,11 +16,15 @@ import type {
  * `none` would leave out, and an older build has neither.
  *
  * The first copy registers each id once per process and publishes that exact object through the
- * shared interface. Re-bound factories and independently bundled copies join those declarations;
- * they neither take the host's ownership nor replace its module hashes in the reducer digest.
- * A foreign interface is left untouched, as at publish: this copy declares nothing there, rather
- * than failing its load on an id the other build already owns. Its hooks retain the host's
- * full-history admission for extensions with no registered reducers.
+ * shared interface. Each later copy, a re-bound factory or an independently bundled copy, hands
+ * the host that object, so the host admits the copy's hooks as reading it on a session read from
+ * its newest compaction on: it rebinds a re-bound factory's own registration, and joins a copy at
+ * another path to the first copy's, which neither takes the host's ownership nor replaces its
+ * module hash in the reducer digest. A host that predates the join refuses a copy at another path
+ * with its ownership error: that copy declares nothing, and its hooks keep the host's
+ * full-history admission for extensions with no registered reducers. Any other error
+ * propagates. A foreign interface is left untouched, as at publish: this copy declares nothing
+ * there, rather than failing its load on an id the other build already owns.
  */
 export function declareSessionReducers(
   pi: Pick<PiApi, "registerCarryRule" | "registerSessionReducer">,
@@ -32,7 +36,15 @@ export function declareSessionReducers(
   if (iface.version !== ENVOY_PLUGIN_INTERFACE_VERSION) return;
   let registered = false;
   for (const reducer of reducers) {
-    if (iface.sessionReducers.has(reducer.id)) continue;
+    const shared = iface.sessionReducers.get(reducer.id);
+    if (shared !== undefined) {
+      try {
+        pi.registerSessionReducer(shared);
+      } catch (error) {
+        if (!isOwnershipRefusal(error, shared.id)) throw error;
+      }
+      continue;
+    }
     pi.registerSessionReducer(reducer);
     iface.sessionReducers.set(reducer.id, reducer);
     registered = true;
@@ -40,6 +52,21 @@ export function declareSessionReducers(
   if (registered) {
     for (const name of uncarried) pi.registerCarryRule?.(name, "none");
   }
+}
+
+/** The `code` of Oh My Pi's refusal of a reducer id another extension owns. */
+const SESSION_REDUCER_OWNED = "SESSION_REDUCER_OWNED";
+
+/**
+ * Whether `error` is the host's refusal to register reducer `id` for this copy because another
+ * extension owns it: by its `code` where the host gives the error one, else by the text a host
+ * that predates the code throws for exactly that refusal.
+ */
+function isOwnershipRefusal(error: unknown, id: string): boolean {
+  if (!(error instanceof Error)) return false;
+  if ("code" in error) return error.code === SESSION_REDUCER_OWNED;
+  const owned = `Session reducer "${id}" belongs to "`;
+  return error.message.startsWith(owned) && error.message.endsWith('" cannot register it');
 }
 
 /** The members of a session's manager a reducer read takes. */

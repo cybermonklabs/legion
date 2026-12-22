@@ -394,11 +394,13 @@ streams, moves to that place once the journal holds it.
 
 On a host with `registerSessionReducer`, the extension declares its historical readers synchronously at factory load.
 The first copy registers each reducer id once per process and shares its registered object through interface version 12 in `@legion/pi-shared`.
-Later factory bindings and same-interface plugin copies, including independent bundles, register no duplicate reducers or carry rules and read through those canonical objects on their own session managers.
+Later factory bindings and same-interface plugin copies, including independent bundles, hand the host that object instead of registering their own, add no carry rule, and read through those canonical objects on their own session managers.
+The host registers the object again for a later binding of its owner, and joins it for a copy at another path where the host has the join, so their hooks read from the newest compaction on as the first copy's do.
+An older host refuses a copy at another path with its ownership error; the copy catches only that refusal and declares nothing.
 The first owner's module hashes and the host's reducer digest rules stay in force.
 A copy that finds another interface version declares nothing, leaving the first publisher and the existing warn-once behavior intact.
 Version-11 objects may lack the reducer contract; a version-11/version-12 pair is refused before a worker claims or exposes the `legion` tool.
-This does not mark a later copy as reducer-backed: the host still admits full history before hooks of an extension that registered no reducer, and unrelated extensions still cannot take a reducer id.
+A copy at another path on an older host is not marked reducer-backed: the host still admits full history before hooks of an extension that registered no reducer, and unrelated extensions still cannot take a reducer id.
 Each reads its own derived state and the loaded tail through `readReducer`, not a transcript rebuilt from picked entries.
 Path reducers exclude abandoned branches; file reducers retain their file-wide behavior.
 Handled attempts, command receipts, replay topics and sparse consumer follows have no new expiry.
@@ -434,22 +436,25 @@ Older hosts run the same reducers over full history and keep their existing carr
 
 `extensions/session-reducer-copies-omp.test.ts` runs two independently bundled copies of both real plugins on a reducer-capable Oh My Pi, then repeats with hard-linked bundles.
 It forwards and counts actual host registrations, checks for load errors, seeds nonempty role and phase-stall records in the real session, and compares both copies' host reads and canonical-object identities.
+It checks that each later copy, and each copy a task subagent binds again, hands the host the object the first copy registered, never its own lookalike.
+The host registers that object again for the owner that registered it.
+A host with the join registers it for a copy at another path too; an older host refuses it with its ownership error, which the plugin catches, and the case accepts either answer.
 The source hard-link case in `extensions/session-answers-omp.test.ts` also remains a whole-file check.
-Run the focused copy check from the repository root with the frozen-host fixture's environment:
+Run the focused copy check from the repository root with `LEGION_TEST_OMP` naming the host:
 
 ```sh
 bun test --preload @legion/test-fixtures/row-deadline --timeout 375000 packages/pi-envoy/extensions/session-reducer-copies-omp.test.ts
 ```
 
 For the source control, prepare a private source-bound assembled tree and a new evidence path under `/legion/scratch/tmp`, outside that tree.
-With `LEGION_TEST_OMP`, `LEGION_TEST_OMP_SOURCE_SHA` and `LEGION_TEST_OMP_SHA256` from the frozen host fixture, run:
+With `LEGION_TEST_OMP` naming the host and `LEGION_TEST_OMP_SHA256` its checksum, run:
 
 ```sh
 bun packages/pi-envoy/test/session-reducer-copies-control.ts <private-tree> <new-evidence-directory>
 ```
 
-The helper removes only the shared registration guard, runs the same whole test file, restores the exact source bytes even on failure, and reruns it.
-It accepts the control only when both cases fail on the actual host's refusal of the second `pi-envoy.role-record` owner, then both restored cases pass.
+The helper removes only the block that hands the host the shared object, runs the same whole test file, restores the exact source bytes even on failure, and reruns it.
+It accepts the control only when all three cases fail on the actual host's refusal of the second `pi-envoy.role-record` owner, then all three restored cases pass.
 It records each arm's exact command, exit, stdout, stderr, bundle hashes, read/registration reports and host binary hash.
 Its before/arm/after inventories cover regular source files in the three plugin packages, plus `bun.lock`, `package.json` and `biome.json`.
 It leaves the host and every existing test unchanged.

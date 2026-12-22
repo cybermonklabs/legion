@@ -60,7 +60,20 @@ interface Registration {
   readonly copy: string;
   readonly id: string;
 }
-interface Report {
+interface Attempt extends Registration {
+  /** Whether the copy handed the object the shared interface already held under the id. */
+  readonly shared: boolean;
+}
+interface Refusal extends Registration {
+  readonly code: string | null;
+  readonly message: string;
+}
+interface RegistrationAudit {
+  readonly attempts: readonly Attempt[];
+  readonly registrations: readonly Registration[];
+  readonly refusals: readonly Refusal[];
+}
+interface Report extends RegistrationAudit {
   readonly copy: string;
   readonly role: typeof role;
   readonly stall: typeof stall;
@@ -68,11 +81,66 @@ interface Report {
   readonly localStallIsCanonical: boolean;
   readonly reads: readonly { readonly id: string; readonly canonical: boolean }[];
   readonly factories: readonly string[];
-  readonly attempts: readonly Registration[];
-  readonly registrations: readonly Registration[];
   readonly loadErrors: readonly unknown[];
   readonly publishers: readonly string[];
   readonly sharedIds: readonly string[];
+}
+
+const envoyReducerIds = reducerIds.filter((id) => id.startsWith("pi-envoy."));
+
+/** How the host answers a copy's handoff of an object another owner registered. */
+type OtherOwner = "registered" | "refused";
+
+/**
+ * A host with the join registers another owner's shared object for the copy that hands it; one
+ * that predates the join refuses it, which the plugin catches. The pinned host decides which.
+ */
+function otherOwnerOutcome(audit: RegistrationAudit): OtherOwner {
+  return audit.refusals.length === 0 ? "registered" : "refused";
+}
+
+/**
+ * One plugin copy's attempts in `audit` to register the reducers `ids` the shared interface
+ * already held: it handed the host each held object, never its own lookalike. The host registers
+ * them for the owner that registered them, and answers another owner as `otherOwner` says: a
+ * refusal is the older host's uncoded ownership error for that id and nothing else.
+ */
+function expectHandoff(
+  audit: RegistrationAudit,
+  copy: string,
+  ids: readonly string[],
+  outcome: OtherOwner
+): void {
+  const attempts = audit.attempts.filter((attempt) => attempt.copy === copy);
+  expect(attempts.map(({ id }) => id).sort()).toEqual([...ids].sort());
+  expect(attempts.every(({ shared }) => shared)).toBe(true);
+  const registered = audit.registrations.filter((registration) => registration.copy === copy);
+  const refused = audit.refusals.filter((refusal) => refusal.copy === copy);
+  if (outcome === "registered") {
+    expect(registered.map(({ id }) => id)).toEqual(attempts.map(({ id }) => id));
+    expect(refused).toEqual([]);
+    return;
+  }
+  expect(registered).toEqual([]);
+  expect(
+    refused.map(({ id, code, message }) => ({
+      id,
+      code,
+      owned:
+        message.startsWith(`Session reducer "${id}" belongs to "`) &&
+        message.endsWith('" cannot register it'),
+    }))
+  ).toEqual(attempts.map(({ id }) => ({ id, code: null, owned: true })));
+}
+
+/** The first copy registered its own objects under every id, before the interface held any. */
+function expectFirstRegistrations(audit: RegistrationAudit): void {
+  const own = audit.attempts.filter(({ copy }) => copy === "first");
+  expect(own.map(({ id }) => id).sort()).toEqual(reducerIds);
+  expect(own.every(({ shared }) => !shared)).toBe(true);
+  expect(audit.registrations.filter(({ copy }) => copy === "first").map(({ id }) => id)).toEqual(
+    own.map(({ id }) => id)
+  );
 }
 
 /** At most this many host error records go into one failure, so a host that logs in a loop
@@ -159,7 +227,7 @@ import { PHASE_STALL_ENTRY } from ${source("../../pi-shared/src/phase-stall.ts")
 const copy = new URL(import.meta.url).pathname.endsWith("/later.js") ? "later" : "first";
 const key = Symbol.for("legion.test.session-reducer-copies");
 const audit = globalThis[key] ??= {
-  attempts: [], registrations: [], factories: [], loadErrors: []
+  attempts: [], registrations: [], refusals: [], factories: [], loadErrors: []
 };
 export default async function (pi) {
   if (typeof pi.registerSessionReducer !== "function") {
@@ -177,9 +245,16 @@ export default async function (pi) {
     get(target, name) {
       if (name !== "registerSessionReducer") return Reflect.get(target, name, target);
       return (reducer, settings) => {
-        audit.attempts.push({ copy, id: reducer.id });
-        // Not a stand-in: let the compiled host enforce its owner rule and register this object.
-        const result = pi.registerSessionReducer(reducer, settings);
+        const shared = reducer === envoyPluginInterface().sessionReducers.get(reducer.id);
+        audit.attempts.push({ copy, id: reducer.id, shared });
+        let result;
+        try {
+          // Not a stand-in: let the compiled host enforce its owner rule and register this object.
+          result = pi.registerSessionReducer(reducer, settings);
+        } catch (error) {
+          audit.refusals.push({ copy, id: reducer.id, code: error?.code ?? null, message: String(error?.message) });
+          throw error;
+        }
         audit.registrations.push({ copy, id: reducer.id });
         return result;
       };
@@ -221,6 +296,7 @@ export default async function (pi) {
         factories: audit.factories,
         attempts: audit.attempts,
         registrations: audit.registrations,
+        refusals: audit.refusals,
         loadErrors: audit.loadErrors,
         publishers: iface.publishers,
         sharedIds: [...iface.sessionReducers.keys()].sort()
@@ -241,14 +317,12 @@ type LifetimeClaim =
   | { readonly outcome: "resolved" }
   | { readonly outcome: "rejected"; readonly name: string; readonly message: string };
 
-interface LifetimeSnapshot {
+interface LifetimeSnapshot extends RegistrationAudit {
   readonly kind: "snapshot";
   readonly phase: string;
   readonly sessionID: string;
   readonly instances: readonly LifetimeBinding[];
   readonly exitListeners: number;
-  readonly attempts: readonly Registration[];
-  readonly registrations: readonly Registration[];
   readonly sharedIds: readonly string[];
 }
 
@@ -309,7 +383,7 @@ import { claimEnvoyRole } from ${source("../../pi-shared/src/role-claim-bridge.t
 const copy = new URL(import.meta.url).pathname.split("/").at(-1).slice(0, -3);
 const key = Symbol.for("legion.test.plugin-copy-lifetime");
 const audit = globalThis[key] ??= {
-  factories: new Map(), attempts: [], registrations: [],
+  factories: new Map(), attempts: [], registrations: [], refusals: [],
   bindings: new WeakMap(), nextBinding: 0, stops: new Map(), children: []
 };
 function report(value) {
@@ -385,8 +459,15 @@ export default async function (pi) {
       }
       if (name === "registerSessionReducer") {
         return (reducer, settings) => {
-          audit.attempts.push({ copy, id: reducer.id });
-          const result = pi.registerSessionReducer(reducer, settings);
+          const shared = reducer === envoyPluginInterface().sessionReducers.get(reducer.id);
+          audit.attempts.push({ copy, id: reducer.id, shared });
+          let result;
+          try {
+            result = pi.registerSessionReducer(reducer, settings);
+          } catch (error) {
+            audit.refusals.push({ copy, id: reducer.id, code: error?.code ?? null, message: String(error?.message) });
+            throw error;
+          }
           audit.registrations.push({ copy, id: reducer.id });
           return result;
         };
@@ -462,7 +543,7 @@ export default async function (pi) {
       report({
         kind: "snapshot", phase, sessionID: context.sessionManager.getSessionId(),
         instances: instances(), exitListeners: process.listenerCount("exit"),
-        attempts: audit.attempts, registrations: audit.registrations,
+        attempts: audit.attempts, registrations: audit.registrations, refusals: audit.refusals,
         sharedIds: [...envoyPluginInterface().sessionReducers.keys()].sort()
       });
     }
@@ -557,9 +638,9 @@ for (const copies of ["independent-bundles", "hard-linked-bundles"] as const) {
       // the host's duplicate-owner refusal, not on an unknown command or a missing later report.
       expect(first.loadErrors, "the actual host must load both plugin copies").toEqual([]);
       expect(first.factories).toEqual(["first", "later"]);
-      expect(first.attempts).toEqual(first.registrations);
-      expect(first.registrations.map(({ id }) => id).sort()).toEqual(reducerIds);
-      expect(first.registrations.every(({ copy }) => copy === "first")).toBe(true);
+      expect(first.attempts).toHaveLength(2 * reducerIds.length);
+      expectFirstRegistrations(first);
+      expectHandoff(first, "later", reducerIds, otherOwnerOutcome(first));
       expect(first.sharedIds).toEqual(reducerIds);
       expect(first.publishers).toHaveLength(2);
       expect(first.role).toEqual(role);
@@ -590,12 +671,9 @@ for (const copies of ["independent-bundles", "hard-linked-bundles"] as const) {
           { id: "pi-envoy.role-record", canonical: true },
           { id: "pi-legion.phase-stall", canonical: true },
         ]);
-        expect(report.registrations.filter(({ id }) => id === "pi-envoy.role-record")).toEqual([
-          { copy: "first", id: "pi-envoy.role-record" },
-        ]);
-        expect(report.registrations.filter(({ id }) => id === "pi-legion.phase-stall")).toEqual([
-          { copy: "first", id: "pi-legion.phase-stall" },
-        ]);
+        // A read registers nothing.
+        expect(report.registrations).toEqual(first.registrations);
+        expect(report.refusals).toEqual(first.refusals);
       }
       await rpc.end();
       expect(errors).toEqual([]);
@@ -773,9 +851,12 @@ test.skipIf(omp === undefined && !onActions)(
       expect(lstatSync(path.join(collection, name)).isSymbolicLink()).toBe(true);
       return realpathSync(path.join(collection, name, "SKILL.md"));
     });
-    expect(before.attempts).toEqual(before.registrations);
-    expect(before.registrations.map(({ id }) => id).sort()).toEqual(reducerIds);
-    expect(before.registrations.every(({ copy }) => copy === "first")).toBe(true);
+    const otherOwner = otherOwnerOutcome(before);
+    expect(before.attempts).toHaveLength(2 * reducerIds.length + envoyReducerIds.length);
+    expectFirstRegistrations(before);
+    expectHandoff(before, "later", reducerIds, otherOwner);
+    // The failing copy hands Envoy's objects before its tool registration throws.
+    expectHandoff(before, "failing", envoyReducerIds, otherOwner);
     expect(before.sharedIds).toEqual(reducerIds);
 
     await rpc.prompt(parentPrompt);
@@ -790,8 +871,22 @@ test.skipIf(omp === undefined && !onActions)(
     expect(childRequests).toBe(1);
     expect(after.instances).toEqual(before.instances);
     expect(after.exitListeners).toBe(before.exitListeners);
-    expect(after.attempts).toEqual(before.attempts);
-    expect(after.registrations).toEqual(before.registrations);
+    // The task subagent binds each copy again: each hands the objects the interface holds, which
+    // the host registers again for the owner that registered them.
+    const child: RegistrationAudit = {
+      attempts: after.attempts.slice(before.attempts.length),
+      registrations: after.registrations.slice(before.registrations.length),
+      refusals: after.refusals.slice(before.refusals.length),
+    };
+    expect(after.attempts.slice(0, before.attempts.length)).toEqual([...before.attempts]);
+    expect(after.registrations.slice(0, before.registrations.length)).toEqual([
+      ...before.registrations,
+    ]);
+    expect(after.refusals.slice(0, before.refusals.length)).toEqual([...before.refusals]);
+    expect(child.attempts).toHaveLength(2 * reducerIds.length + envoyReducerIds.length);
+    expectHandoff(child, "first", reducerIds, "registered");
+    expectHandoff(child, "later", reducerIds, otherOwner);
+    expectHandoff(child, "failing", envoyReducerIds, otherOwner);
     expect(after.sharedIds).toEqual(reducerIds);
     expect(existsSync(collection)).toBe(true);
     expect(readdirSync(collection).sort()).toEqual(expectedSkills);

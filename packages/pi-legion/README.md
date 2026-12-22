@@ -90,10 +90,10 @@ declares no contract and the boot gate refuses it.
 
 The extension registers its phase-stall, workspace-notice and controller-record reducers synchronously at factory load on hosts with `registerSessionReducer`.
 The first copy registers each id once per process and stores the registered object on interface version 12 in `@legion/pi-shared`.
-Later factory bindings and same-interface copies, including independent bundles, register no duplicate reducer or carry rule and read through the first copy's objects with their own session managers.
+Later factory bindings and same-interface copies, including independent bundles, hand the host the first copy's object instead of registering their own, add no carry rule, and read through the first copy's objects with their own session managers.
 A copy that finds another interface version declares nothing; the existing interface refusal still decides whether a Legion pane may run.
 Version-11 objects may lack the reducer contract; a version-11/version-12 pair is refused before a worker claims or exposes the `legion` tool.
-The host's owner and digest checks remain unchanged, including full-history admission for a later copy that registered no reducer.
+The host's owner and digest checks remain unchanged: it registers the object again for a later binding of its owner and, where it has the join, for a copy at another path; an older host refuses that copy, which catches only that refusal and keeps full-history admission, having registered no reducer.
 The stall reducer reads the branch's newest record this build understands, with legacy-state normalization and the existing report fields.
 The notice reducer keeps notice ids on the active branch, so recovery that leaves a copy on an abandoned branch still resends the current process's notice.
 The controller reducer keeps bounded message positions, anchored re-read records and the closed-record cursor.
@@ -102,7 +102,7 @@ These readers do not walk pre-cut entries on a partial resume.
 A missing-history fence loads full history and retries only the pure read, before a claim or other effect.
 Older hosts use the same reducers over full history.
 All Legion custom types declare the carry rule `none` only when the host supports reducers, including the retired `legion-watched-workflows` notice so old notice bodies are not copied into new records.
-`packages/pi-envoy/extensions/session-reducer-copies-omp.test.ts` runs both real plugins as independent and hard-linked bundles on the reducer host, checking one registration per id and nonempty canonical reads from both copies.
+`packages/pi-envoy/extensions/session-reducer-copies-omp.test.ts` runs both real plugins as independent and hard-linked bundles on the reducer host, checking that each later copy hands the host the first copy's objects and nonempty canonical reads from both copies.
 
 ## Development install
 

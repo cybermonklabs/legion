@@ -1,6 +1,7 @@
 // External-only source control. Run on a PRIVATE assembled plugin tree, never the working copy:
 // bun packages/pi-envoy/test/session-reducer-copies-control.ts <private-tree> <new-output-dir>
-// Both paths must be under /legion/scratch/tmp. Inherit the frozen-host fixture's environment.
+// Both paths must be under /legion/scratch/tmp. LEGION_TEST_OMP names the host binary and
+// LEGION_TEST_OMP_SHA256 its checksum; LEGION_TEST_OMP_ROW, where set, goes into the result.
 // This removes only the shared registration guard, runs the WHOLE new OMP file, restores the
 // exact source bytes, then runs the same whole file again. No host or existing test is changed.
 import { createHash } from "node:crypto";
@@ -9,7 +10,6 @@ import { mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises"
 import * as path from "node:path";
 import { RESUME_PROOF_ROOT } from "./resume-host-contract";
 
-const frozenHost = "d792b3ff3d3874745d84ef7a08e02e93ada644cc";
 const binary = process.env.LEGION_TEST_OMP;
 const expectedHostSha256 = process.env.LEGION_TEST_OMP_SHA256;
 const [workspaceArg, outputArg] = process.argv.slice(2);
@@ -24,12 +24,10 @@ if (![workspace, output].every((file) => file.startsWith(`${RESUME_PROOF_ROOT}/`
 if (output.startsWith(`${workspace}/`) || workspace.startsWith(`${output}/`)) {
   throw new Error("Keep the evidence directory outside the private source tree");
 }
-if (
-  process.env.LEGION_TEST_OMP_SOURCE_SHA !== frozenHost ||
-  binary === undefined ||
-  expectedHostSha256 === undefined
-) {
-  throw new Error(`Use the source-bound actual host ${frozenHost} in LEGION_TEST_OMP`);
+if (binary === undefined || expectedHostSha256 === undefined) {
+  throw new Error(
+    "Name the actual host in LEGION_TEST_OMP and its SHA-256 in LEGION_TEST_OMP_SHA256"
+  );
 }
 await mkdir(output);
 await mkdir(path.join(output, "tmp"));
@@ -38,7 +36,18 @@ const file = "packages/pi-envoy/extensions/session-reducer-copies-omp.test.ts";
 const targetPath = path.join(workspace, target);
 const original = await readFile(targetPath);
 const source = original.toString("utf8");
-const guard = "    if (iface.sessionReducers.has(reducer.id)) continue;\n";
+const guard = [
+  "    const shared = iface.sessionReducers.get(reducer.id);",
+  "    if (shared !== undefined) {",
+  "      try {",
+  "        pi.registerSessionReducer(shared);",
+  "      } catch (error) {",
+  "        if (!isOwnershipRefusal(error, shared.id)) throw error;",
+  "      }",
+  "      continue;",
+  "    }",
+  "",
+].join("\n");
 if (source.split(guard).length !== 2) throw new Error("Expected exactly one ownership guard");
 const mutated = source.replace(guard, "");
 
@@ -199,17 +208,17 @@ const accepted =
   unchanged &&
   control.exit === 1 &&
   /0 pass\b/.test(control.log) &&
-  /2 fail\b/.test(control.log) &&
+  /3 fail\b/.test(control.log) &&
   control.log.includes("the actual host must load both plugin copies") &&
   !setupFailure.test(control.log) &&
   refusals.every(({ refused }) => refused) &&
   restored.exit === 0 &&
-  /2 pass\b/.test(restored.log) &&
+  /3 pass\b/.test(restored.log) &&
   /0 fail\b/.test(restored.log);
 const result = {
   command,
   cwd: workspace,
-  host: { path: binary, source: frozenHost, sha256: actualHostSha256 },
+  host: { path: binary, row: process.env.LEGION_TEST_OMP_ROW ?? null, sha256: actualHostSha256 },
   mutation: { file: target, removed: guard },
   control: { exit: control.exit, refusals },
   restored: { exit: restored.exit, sourceInventoryUnchanged: unchanged },

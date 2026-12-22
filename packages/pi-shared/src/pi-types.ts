@@ -1036,7 +1036,10 @@ export interface PiApi {
   /**
    * Registers an open-time reader as a session reducer, whose bounded state each compaction's
    * resume record stores (`registerSessionReducer`, `extensibility/extensions/types.ts` of Oh My
-   * Pi), at load; only the same owning extension may rebind an id. An
+   * Pi), at load; only the same owning extension may rebind an id. Another extension that hands
+   * the very object already registered under the id joins that registration on a host that has
+   * the join; any other registration of an owned id throws the host's ownership error (`code`
+   * `"SESSION_REDUCER_OWNED"` where the host gives one). An
    * extension that registers any reducer declares its open-time hooks served by its reducers: they
    * run on a session read from its newest compaction on, where a raw `getEntries` or `getBranch`
    * throws. `settings` are what `bound` and `read` depend on, and go into the record's digest. A

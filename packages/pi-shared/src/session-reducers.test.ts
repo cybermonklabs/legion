@@ -36,7 +36,7 @@ test("an older host folds full history with file and path scope", () => {
   expect(readReducer(manager, { ...SUM, scope: "path" }, 2)).toBe(5);
 });
 
-test("copies and re-bound factories register each reducer and its carry rule once", () => {
+test("re-bound factories and copies hand the host the first copy's object and add no carry rule", () => {
   const registered: AnySessionReducer[] = [];
   const carried: string[] = [];
   const pi = {
@@ -51,9 +51,59 @@ test("copies and re-bound factories register each reducer and its carry rule onc
   declareSessionReducers(pi, ["example-entry"], [{ ...SUM }]);
   declareSessionReducers(pi, ["example-entry"], [SUM]);
 
-  expect(registered).toEqual([SUM]);
+  expect(registered).toHaveLength(3);
+  for (const reducer of registered) expect(reducer).toBe(SUM);
   expect(carried).toEqual(["example-entry"]);
   expect(envoyPluginInterface().sessionReducers.get(SUM.id)).toBe(SUM);
+});
+
+/** A later copy's declaration on a host whose `registerSessionReducer` throws `refusal`. */
+function declareLaterCopy(refusal: unknown): AnySessionReducer[] {
+  declareSessionReducers({ registerSessionReducer: () => undefined }, [], [SUM]);
+  const handed: AnySessionReducer[] = [];
+  const carried: string[] = [];
+  declareSessionReducers(
+    {
+      registerSessionReducer: (reducer: AnySessionReducer) => {
+        handed.push(reducer);
+        throw refusal;
+      },
+      registerCarryRule: (name: string) => {
+        carried.push(name);
+      },
+    },
+    ["example-entry"],
+    [{ ...SUM }]
+  );
+  expect(carried).toEqual([]);
+  expect(envoyPluginInterface().sessionReducers.get(SUM.id)).toBe(SUM);
+  return handed;
+}
+
+test("an older host's refusal of a copy at another path is caught, and that copy declares nothing", () => {
+  const refusal = new Error(
+    'Session reducer "example.sum" belongs to "/first/plugin.ts"; "/later/plugin.ts" cannot register it'
+  );
+  expect(declareLaterCopy(refusal)).toEqual([SUM]);
+});
+
+test("a host's ownership refusal is caught by its code", () => {
+  const refusal = Object.assign(new Error("any text"), { code: "SESSION_REDUCER_OWNED" });
+  expect(declareLaterCopy(refusal)).toEqual([SUM]);
+});
+
+test("any other error from a later copy's registration propagates", () => {
+  const older =
+    'Session reducer "example.sum" belongs to "/first/plugin.ts"; "/later/plugin.ts" cannot register it';
+  for (const error of [
+    new Error("the host failed for another reason"),
+    Object.assign(new Error(older), { code: "ANOTHER_CODE" }),
+    new Error(older.replace("example.sum", "example.other")),
+    "a thrown string",
+  ]) {
+    resetEnvoyPluginInterfaceForTests();
+    expect(() => declareLaterCopy(error)).toThrow();
+  }
 });
 
 test("a later copy supplies the first copy's object to each read's own manager", () => {
