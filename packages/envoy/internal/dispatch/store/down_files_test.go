@@ -219,6 +219,16 @@ func TestAttestationPullRequestMigrationRoundTrip(t *testing.T) {
 		t.Fatalf("reapply the migration: %v", err)
 	}
 	checkConstraint("second up")
+	// A database that ran this migration under its first stamp holds the check already; running the
+	// up file there again keeps the one check instead of failing.
+	up, err := fs.ReadFile(migrationFiles, "migrations/20261221235101_attestation_pull_request.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, string(up), pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("run the migration over a database that already holds its check: %v", err)
+	}
+	checkConstraint("up over the check")
 	for _, node := range kept {
 		var same bool
 		if err := db.Pool.QueryRow(ctx, `select attributes = $3::jsonb from workflow_nodes where kind = $1 and id = $2`, node.kind, node.id, node.attributes).Scan(&same); err != nil || !same {
