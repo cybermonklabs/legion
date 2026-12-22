@@ -275,7 +275,7 @@ func (w *rankWindow) startWorker() string {
 		case <-exited:
 		case <-time.After(15 * time.Second):
 			_ = cmd.Process.Kill()
-			<-exited
+			testwait.Receive(t, "the conflict worker to exit after its kill", exited)
 		}
 		if t.Failed() {
 			t.Logf("conflict worker log:\n%s", logs.String())

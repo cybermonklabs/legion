@@ -10,8 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // shown is the approval of an artifact read that shows the maker's review in state of version at
@@ -119,7 +121,7 @@ func registerGateRows(t *testing.T, makers []whoMaker) {
 	// Every basis marks a requirement block, which a registration on it serves; every root lists
 	// one document, its Verification document, whose check serves the ancestor's block, so a root
 	// that registers on a basis is a view on it.
-	r.board.markdown = ":::requirement{#r1}\n**R1.** The first requirement.\n:::\n"
+	r.board.blocks = []dispatch.DocumentBlock{{ID: "r1", Type: dispatch.RequirementBlockType, Text: "**R1.** The first requirement."}}
 	person := makers[0]
 	session := whoMakers()[3]
 	app := whoMakers()[4]
@@ -129,7 +131,8 @@ func registerGateRows(t *testing.T, makers []whoMaker) {
 	r.board.placeParked(ancestor, "in_progress", docID("spec-ok"))
 	r.board.approvals.showBody(docID("spec-ok"), artifactShown(ancestor, person.shown("approved", 1, 1)))
 	verification := docID("verification")
-	r.board.texts = map[string]string{verification: checksMarkdown(verificationCheck{id: "k1", serves: []string{specBlock(ancestor, "r1")}})}
+	r.board.documentBlocks = map[string][]dispatch.DocumentBlock{verification: {{ID: "k1", Type: record.CheckBlockType,
+		Attributes: map[string]string{"serves": specBlock(ancestor, "r1"), "surface": "api"}, Text: "The check k1."}}}
 	r.board.documents = fmt.Sprintf(`[{"id":%q,"slug":"verification-md","kind":"doc","primary":false,"role":"verification","versions":[{"number":1}]}]`, verification)
 	r.board.placeParked(sibling, "in_progress", docID("spec-sibling"))
 	var roots []string

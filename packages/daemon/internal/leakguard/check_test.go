@@ -419,13 +419,7 @@ func stoppedPush(t *testing.T, ctx context.Context, onceSleeping func()) (*Setup
 	pushed := make(chan struct{})
 	t.Cleanup(func() {
 		cancel()
-		teardown, stop := testwait.TeardownContext(t)
-		defer stop()
-		select {
-		case <-pushed:
-		case <-teardown.Done():
-			t.Errorf("the stopped push did not return during cleanup: %v", teardown.Err())
-		}
+		testwait.Receive(t, "the stopped push to return during cleanup", pushed)
 	})
 	var err error
 	var took time.Duration
@@ -598,22 +592,11 @@ func holdCheck(t *testing.T, guard *Guard, bound time.Duration) *boundAfterCheck
 		} else {
 			defer reader.Close()
 		}
-		teardown, cancel := testwait.TeardownContext(t)
-		defer cancel()
-		select {
-		case err := <-released:
-			if err != nil {
-				t.Errorf("release the held check's FIFO: %v", err)
-			}
-		case <-teardown.Done():
-			t.Errorf("the held check's release worker did not return during cleanup: %v", teardown.Err())
+		if err := testwait.Receive(t, "the held check's release worker to return during cleanup", released); err != nil {
+			t.Errorf("release the held check's FIFO: %v", err)
 		}
 		if c.callDone != nil {
-			select {
-			case <-c.callDone:
-			case <-teardown.Done():
-				t.Errorf("the held check's guard call did not return during cleanup: %v", teardown.Err())
-			}
+			testwait.Receive(t, "the held check's guard call to return during cleanup", c.callDone)
 		}
 	})
 	go func() {
