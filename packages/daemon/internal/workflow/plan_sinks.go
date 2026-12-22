@@ -139,9 +139,9 @@ func sinksCallOf(fact intake.Fact) (key, call, instruction string, ok bool) {
 // put it each time (writeIssue, whose one function derives the hold: derivedStanding), so rows that
 // moved past the hold leave it, and the write that first puts it in the hold begins it
 // (putStanding, sinksHoldBegan); an issue held already is answered as it stands. It is the hold's
-// check at the workflow core's load, which refuses to step such an issue (workflowcore's Load), at
-// the boot (holdSinksAtBoot) and at the first step (gateOpened). A version that leaves one such task
-// ends it (endSinksHold).
+// check at the workflow core's load of an apply, which refuses to step such an issue (workflowcore's
+// Load; a read of the core's state writes no hold, corerun.Reading), at the boot (holdSinksAtBoot)
+// and at the first step (gateOpened). A version that leaves one such task ends it (endSinksHold).
 func (e *Engine) HoldForSinks(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, bool, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {

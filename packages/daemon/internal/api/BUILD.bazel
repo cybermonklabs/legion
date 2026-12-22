@@ -422,6 +422,7 @@ go_test(
         "state_caller_test.go",
         "state_deployment_roles_test.go",
         "state_golden_test.go",
+        "state_held_plan_test.go",
         "state_observed_test.go",
         "state_seq_test.go",
         "state_view_warning_test.go",
