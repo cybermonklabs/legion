@@ -577,10 +577,11 @@ theorem AddsOwes.enterGroup {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff
     (h : AddsOwes a x) : AddsOwes a (enterGroup x t mb c reason n) :=
   addsOwes_enterGroup h
 
+attribute [local irreducible] Workflow.holdsStart Workflow.clearSignOff Workflow.enterGroup stepAt in
 theorem AddsOwes.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
     {ended : Notice} {fresh : Bool} (h : AddsOwes a x) : AddsOwes a (enter x t movedBack carried reason ended fresh) := by
   ok_unfold [Workflow.enter]
-  repeat' first | adds_step | apply addsOwes_enterGroup
+  repeat' first | with_reducible apply addsOwes_enterGroup | adds_step
 
 theorem AddsOwes.waitAttestation {a x : Stepping} {ti : Nat} (h : AddsOwes a x) :
     AddsOwes a (waitAttestation x ti) := by
