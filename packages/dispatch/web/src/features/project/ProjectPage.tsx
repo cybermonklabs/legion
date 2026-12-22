@@ -29,7 +29,7 @@ import {
 import { ArchitecturePage } from "../architecture/ArchitecturePage";
 import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { buildProjectPath, parseProjectPath } from "../refs/page-routes";
+import { buildProjectPath, type ProjectTab, parseProjectPath } from "../refs/page-routes";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
@@ -38,6 +38,8 @@ import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useUserPreference } from "../shell/userPreference";
 import { DocumentList } from "./DocumentList";
 import { IssueBoard } from "./IssueBoard";
+import { ProjectDeliveryTab } from "./ProjectDeliveryTab";
+import { ProjectPipelineTab } from "./ProjectPipelineTab";
 
 const IssuesTable = lazy(() =>
   importWhenOnline(() => import("./IssuesTable")).then((module) => ({
@@ -45,12 +47,12 @@ const IssuesTable = lazy(() =>
   }))
 );
 
-type ProjectTab = "architecture" | "issues" | "documents";
-
 const architectureTab: TabDefinition<ProjectTab> = { id: "architecture", label: "Architecture" };
 const tabs: readonly TabDefinition<ProjectTab>[] = [
   { id: "issues", label: "Issues" },
   { id: "documents", label: "Documents" },
+  { id: "delivery", label: "Delivery" },
+  { id: "pipeline", label: "Pipeline" },
 ];
 
 type IssueView = "list" | "board";
@@ -345,6 +347,28 @@ export function ProjectPage(): ReactNode {
         role="tabpanel"
       >
         {activeTab === "documents" ? <DocumentList project={route.project} /> : null}
+      </div>
+      <div
+        aria-hidden={activeTab !== "delivery"}
+        aria-labelledby="project-delivery-tab"
+        className="mt-3"
+        hidden={activeTab !== "delivery"}
+        id="project-delivery-panel"
+        role="tabpanel"
+      >
+        {activeTab === "delivery" ? (
+          <ProjectDeliveryTab key={route.project} project={route.project} />
+        ) : null}
+      </div>
+      <div
+        aria-hidden={activeTab !== "pipeline"}
+        aria-labelledby="project-pipeline-tab"
+        className="mt-3"
+        hidden={activeTab !== "pipeline"}
+        id="project-pipeline-panel"
+        role="tabpanel"
+      >
+        {activeTab === "pipeline" ? <ProjectPipelineTab project={route.project} /> : null}
       </div>
     </section>
   );

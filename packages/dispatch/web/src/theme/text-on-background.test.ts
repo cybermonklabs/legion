@@ -1,13 +1,20 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import {
+  COLOR_FAMILIES,
+  classStringsOf,
+  contrastPairKey,
+  type SwatchPair,
+  scanTextOnBackground,
+  type TextOnBackgroundOffender,
+  themeTokenDeclarations,
+  unregisteredTextOnBackground,
+} from "@legion/design/checks";
 import * as ts from "typescript";
 
-import { themeTokenDeclarations } from "./built-css-tokens";
 import * as classes from "./classes";
-import { classStringsOf, SHELL_CLASS_FUNCTION_BRANCHES } from "./classes-in-build-css";
-import type * as P from "./palette";
-import { COLOR_FAMILIES } from "./raw-color-pattern";
+import { SHELL_CLASS_FUNCTION_BRANCHES } from "./classes-in-build-css";
 import * as shellClasses from "./shell-classes";
 
 /**
@@ -63,11 +70,6 @@ const classesSource = ["shell-classes.ts", "classes.ts"]
   .map((name) => readFileSync(join(THEME_DIR, name), "utf8"))
   .join("\n");
 const classesFile = ts.createSourceFile("classes.ts", classesSource, ts.ScriptTarget.Latest);
-
-interface SwatchPair {
-  readonly light: string;
-  readonly dark: string;
-}
 
 // A class token's colour: what this step reads each composite's resting roles by, and what Step 4
 // holds to one for each property.
@@ -315,14 +317,12 @@ test("refuses a bg-/text- colour utility that names no token of THEME_COLORS or 
 // registered, read live from `CONTRAST_CHECKS` — not hand-copied.
 // ------------------------------------------------------------------------------------------
 
-function swatchName(swatch: P.Swatch): string {
-  return swatch.name;
-}
-
 const registeredPairs = new Set(
-  classes.CONTRAST_CHECKS.map(
-    (check) =>
-      `${swatchName(check.foreground.light)}|${swatchName(check.foreground.dark)}|${swatchName(check.background.light)}|${swatchName(check.background.dark)}`
+  classes.CONTRAST_CHECKS.map(({ foreground, background }) =>
+    contrastPairKey(
+      { dark: foreground.dark.name, light: foreground.light.name },
+      { dark: background.dark.name, light: background.light.name }
+    )
   )
 );
 
@@ -330,126 +330,7 @@ test("registers a non-trivial number of contrast checks", () => {
   expect(registeredPairs.size).toBeGreaterThan(20);
 });
 
-// ------------------------------------------------------------------------------------------
-// Step 3: walk every component's JSX, tracking the nearest enclosing element (in the same
-// file) that sets a background composite, and record every text composite's effective
-// background(s).
-// ------------------------------------------------------------------------------------------
-
-interface Finding {
-  readonly bgIdentifiers: readonly string[];
-  readonly line: number;
-  readonly textIdentifier: string;
-}
-
-/** Collects both plain identifiers (`surfaceMutedBg`) and `name.bg`/`name.text` property
- * accesses (`badgeMed.text`) as composite references, using the same `"name"` /
- * `"name.bg"`/`"name.text"` keys the classification step above registers them under. A matched
- * property access is not descended into further, so `badgeMed` alone (not itself a registered
- * composite) isn't also added as a spurious identifier. */
-function findCompositeReferences(node: ts.Node, out: Set<string>): void {
-  if (
-    ts.isPropertyAccessExpression(node) &&
-    ts.isIdentifier(node.expression) &&
-    (node.name.text === "bg" || node.name.text === "text")
-  ) {
-    out.add(`${node.expression.text}.${node.name.text}`);
-    return;
-  }
-  if (ts.isIdentifier(node)) out.add(node.text);
-  ts.forEachChild(node, (child) => findCompositeReferences(child, out));
-}
-
-/** Resolves an expression into every mutually exclusive set of composite identifiers it could
- * produce at runtime. A `cond ? a : b` ternary contributes two alternative branches rather than
- * one flattened union — only the active branch appears in a rendered component, so treating both
- * as simultaneously present would fabricate a pairing that can never render. A template literal's
- * `${...}` spans, by contrast, are all present together, so their branch sets combine
- * multiplicatively (cross product). Anything else (a function call, a plain string) collapses to
- * a single branch via `findCompositeReferences`, which is the best this static analysis can do.
- */
-function resolveBranches(node: ts.Node): Set<string>[] {
-  if (ts.isConditionalExpression(node)) {
-    return [...resolveBranches(node.whenTrue), ...resolveBranches(node.whenFalse)];
-  }
-  if (ts.isParenthesizedExpression(node)) {
-    return resolveBranches(node.expression);
-  }
-  if (ts.isTemplateExpression(node)) {
-    let branches: Set<string>[] = [new Set<string>()];
-    for (const span of node.templateSpans) {
-      const spanBranches = resolveBranches(span.expression);
-      branches = branches.flatMap((existing) =>
-        spanBranches.map((spanBranch) => new Set([...existing, ...spanBranch]))
-      );
-    }
-    return branches;
-  }
-  const identifiers = new Set<string>();
-  findCompositeReferences(node, identifiers);
-  return [identifiers];
-}
-
-function classNameBranches(openingElement: ts.JsxOpeningLikeElement): Set<string>[] {
-  let branches: Set<string>[] = [new Set<string>()];
-  for (const attr of openingElement.attributes.properties) {
-    if (
-      !ts.isJsxAttribute(attr) ||
-      attr.name.getText() !== "className" ||
-      attr.initializer === undefined
-    ) {
-      continue;
-    }
-    const expr = ts.isJsxExpression(attr.initializer)
-      ? attr.initializer.expression
-      : attr.initializer;
-    if (expr === undefined) continue;
-    const exprBranches = resolveBranches(expr);
-    branches = branches.flatMap((existing) =>
-      exprBranches.map((exprBranch) => new Set([...existing, ...exprBranch]))
-    );
-  }
-  return branches;
-}
-
-function scanFile(filePath: string, source: string): Finding[] {
-  const sourceFile = ts.createSourceFile(
-    filePath,
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TSX
-  );
-  const findings: Finding[] = [];
-
-  function visit(node: ts.Node, enclosingBg: readonly string[]): void {
-    const openingElement = ts.isJsxElement(node)
-      ? node.openingElement
-      : ts.isJsxSelfClosingElement(node)
-        ? node
-        : undefined;
-
-    let nextEnclosingBg = enclosingBg;
-    if (openingElement !== undefined) {
-      const branches = classNameBranches(openingElement);
-      const bgAcrossBranches: string[] = [];
-      for (const branch of branches) {
-        const bgHere = [...branch].filter((name) => bgComposites.has(name));
-        const textHere = [...branch].filter((name) => textComposites.has(name));
-        const effectiveBg = bgHere.length > 0 ? bgHere : enclosingBg;
-        for (const textIdentifier of textHere) {
-          const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart());
-          findings.push({ bgIdentifiers: effectiveBg, line: line + 1, textIdentifier });
-        }
-        bgAcrossBranches.push(...bgHere);
-      }
-      if (bgAcrossBranches.length > 0) nextEnclosingBg = [...new Set(bgAcrossBranches)];
-    }
-    ts.forEachChild(node, (child) => visit(child, nextEnclosingBg));
-  }
-  visit(sourceFile, []);
-  return findings;
-}
+const pairs = { bgComposites, textComposites, registeredPairs, exemptPairs: EXEMPT_PAIRS };
 
 function collectComponentFiles(dir: string): string[] {
   const files: string[] = [];
@@ -467,43 +348,13 @@ function collectComponentFiles(dir: string): string[] {
 
 const componentFiles = collectComponentFiles(WEB_SRC_ROOT);
 
-interface Offender {
-  readonly bgIdentifier: string;
-  readonly file: string;
-  readonly line: number;
-  readonly textIdentifier: string;
-}
-
-function findOffenders(file: string, findings: readonly Finding[]): Offender[] {
-  const offenders: Offender[] = [];
-  for (const finding of findings) {
-    const text = textComposites.get(finding.textIdentifier);
-    if (text === undefined) continue;
-    for (const bgIdentifier of finding.bgIdentifiers) {
-      if (EXEMPT_PAIRS.has(`${finding.textIdentifier}|${bgIdentifier}`)) continue;
-      const bg = bgComposites.get(bgIdentifier);
-      if (bg === undefined) continue;
-      const key = `${text.light}|${text.dark}|${bg.light}|${bg.dark}`;
-      if (!registeredPairs.has(key)) {
-        offenders.push({
-          bgIdentifier,
-          file,
-          line: finding.line,
-          textIdentifier: finding.textIdentifier,
-        });
-      }
-    }
-  }
-  return offenders;
-}
-
-const offenders: Offender[] = [];
+const offenders: TextOnBackgroundOffender[] = [];
 
 for (const file of componentFiles) {
   const relativePath = file.slice(WEB_SRC_ROOT.length + 1);
   const source = readFileSync(file, "utf8");
-  const findings = scanFile(file, source);
-  offenders.push(...findOffenders(relativePath, findings));
+  const findings = scanTextOnBackground(file, source, bgComposites, textComposites);
+  offenders.push(...unregisteredTextOnBackground(relativePath, findings, pairs));
 }
 
 describe("every text-on-background composition with a statically resolvable background is registered", () => {
@@ -532,7 +383,7 @@ test("a template-literal export of the theme's modules of classes is classified 
 
   // Each resting pair is registered. The inherited muted text of a different surface is not.
   const file = "controls.tsx";
-  const findings = scanFile(
+  const findings = scanTextOnBackground(
     file,
     [
       "<>",
@@ -540,7 +391,9 @@ test("a template-literal export of the theme's modules of classes is classified 
       "  <button className={pageHeaderControl}><span className={textMutedOnSurface} /></button>",
       "  <div className={surfaceMutedBg}><span className={textMutedOnSurface} /></div>",
       "</>",
-    ].join("\n")
+    ].join("\n"),
+    bgComposites,
+    textComposites
   );
   expect(findings).toContainEqual({
     bgIdentifiers: ["kbdHint"],
@@ -552,7 +405,7 @@ test("a template-literal export of the theme's modules of classes is classified 
     line: 3,
     textIdentifier: "pageHeaderControl",
   });
-  expect(findOffenders(file, findings)).toEqual([
+  expect(unregisteredTextOnBackground(file, findings, pairs)).toEqual([
     { bgIdentifier: "kbdHint", file, line: 2, textIdentifier: "textMutedOnSurface" },
     { bgIdentifier: "pageHeaderControl", file, line: 3, textIdentifier: "textMutedOnSurface" },
     { bgIdentifier: "surfaceMutedBg", file, line: 4, textIdentifier: "textMutedOnSurface" },
@@ -611,8 +464,10 @@ type ClassValue =
 
 const UNKNOWN: ClassValue = { kind: "unknown" };
 const NOTHING: Alternative = { keys: new Map(), pieces: [] };
-/** More alternatives than this in one `className` is a resolution gone wrong, not a component. */
-const MOST_ALTERNATIVES = 4096;
+/** More alternatives than this in one `className` is a resolution gone wrong, not a component.
+ *  The widest className today, `TableCell`'s, reads 4,320 sets: five densities times its other
+ *  options. */
+const MOST_ALTERNATIVES = 8192;
 
 function classValue(pieces: readonly Piece[]): ClassValue {
   return { alternatives: [{ keys: new Map(), pieces }], kind: "alternatives" };

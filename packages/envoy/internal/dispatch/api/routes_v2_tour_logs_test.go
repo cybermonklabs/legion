@@ -89,6 +89,18 @@ func logsTourSteps() []tourStep {
 				return tourRequest{Query: url.Values{"state": {"dismissed"}, "before": {before}}, As: alice}
 			},
 		},
+		{
+			Method: http.MethodGet, Pattern: "/me/inbox", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{Query: url.Values{"state": {"unread"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/me/inbox", Name: "the counts alone", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{Query: url.Values{"shape": {"counts"}}, As: alice}
+			},
+		},
 	}
 }
 
@@ -239,7 +251,7 @@ func TestV2LogPositions(t *testing.T) {
 		mark := tour.requireMounted(t, http.MethodPatch, "/me/marks/{kind}/{id}")
 		// bob answers the first thread, as a thread in the Inbox is answered, and nobody writes in
 		// the second, which alice may dismiss too: its row has no reply and no replied_at, and the
-		// read answers it with its root's time (myRepliesPageRestFor) rather than failing the page.
+		// read answers it with its root's time (inboxsql.MyRepliesPageRestFor) rather than failing the page.
 		for index := range 2 {
 			issue := tour.issue(t)
 			thread := tour.comment(t, issue)

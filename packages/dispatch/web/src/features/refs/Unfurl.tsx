@@ -2,7 +2,7 @@ import type { DispatchReadingSurface } from "@legion/contracts";
 import { parseGitHubAddress } from "@legion/contracts/github-addresses";
 import { referenceSpans, trimReference } from "@legion/contracts/reference-spans";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useContext, useMemo } from "react";
 import { api } from "../../api/client";
 import { dispatchOrigins } from "../../api/origins";
 import { GITHUB } from "../../api/queries";
@@ -17,6 +17,7 @@ import {
 import { MarkdownPreview } from "./MarkdownPreview";
 import { DeletedBody, EditedMark } from "./PostMarks";
 import { ReferenceHostIs } from "./reference-host";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 import { useReferenceHref, useReferenceTarget } from "./reference-target";
 import { buildDispatchReference, type DispatchReferenceRoute, referenceHref } from "./routes";
 import { targetTextIsWhole } from "./target-text-extent";
@@ -351,13 +352,14 @@ export function UnfurlRead({
   /** The body's references as the text alone reads: what its shape is read from. */
   written: TextReading;
 }): ReactNode {
+  const held = useContext(ReferenceReadsHeld);
   const shaped = useMemo(
     () => soleReference(body, referenceWords(body, written.references)) !== undefined,
     [body, written]
   );
   const card = useMemo(
-    () => (shaped ? referenceCard(body, reading.references) : undefined),
-    [body, reading, shaped]
+    () => (shaped && !held ? referenceCard(body, reading.references) : undefined),
+    [body, held, reading, shaped]
   );
 
   if (card === undefined) {

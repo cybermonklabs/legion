@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +18,131 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestDryRunDoesNotRequireCoveringIndexMigrations(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `delete from schema_migrations
+		where version in (20261221100612, 20261221120305, 20261221211037)`); err != nil {
+		t.Fatal(err)
+	}
+	var output strings.Builder
+	url := database.Pool.Config().ConnString()
+	opened, ok := openUnmigrated(ctx, "dry-run control", url, &output)
+	if !ok {
+		t.Fatalf("optional covering indexes blocked the dry run: %s", output.String())
+	}
+	opened.Pool.Close()
+	output.Reset()
+	opened, ok = openMigratedWithoutBlockSchema(ctx, "maintenance control", url, &output)
+	if !ok {
+		t.Fatalf("optional indexes blocked the maintenance command: %s", output.String())
+	}
+	opened.Pool.Close()
+	var optionalRecorded int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from schema_migrations
+		where version in (20261221100612, 20261221120305, 20261221211037)`).Scan(&optionalRecorded); err != nil {
+		t.Fatal(err)
+	}
+	if optionalRecorded != 0 {
+		t.Fatalf("maintenance command ran %d optional migrations", optionalRecorded)
+	}
+	if _, err := database.Pool.Exec(ctx, `delete from schema_migrations where version = 20261222072730`); err != nil {
+		t.Fatal(err)
+	}
+	output.Reset()
+	opened, ok = openUnmigrated(ctx, "dry-run control", url, &output)
+	if ok {
+		opened.Pool.Close()
+		t.Fatal("the dry run accepted a missing required migration")
+	}
+	if !strings.Contains(output.String(), "20261222072730") {
+		t.Fatalf("the dry run did not name the missing required migration: %s", output.String())
+	}
+}
+
+func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	ctx := testwait.Context(t)
+	database := storetest.OpenFrom(t, "Dispatch v40.50.0 schema before deferred indexes", func(url string) error {
+		db, err := store.Open(ctx, url)
+		if err != nil {
+			return err
+		}
+		defer db.Pool.Close()
+		if err := db.MigrateThrough(ctx, 20261221082654); err != nil {
+			return err
+		}
+		_, err = db.BuildSearchIndexes(ctx)
+		return err
+	})
+	// Name the startup bug immediately instead of waiting for its five-minute timeout.
+	if _, err := database.Pool.Exec(ctx, `
+		create function require_deferred_tree_index() returns event_trigger language plpgsql as $$
+		begin
+			if current_query() ilike '%create index concurrently if not exists legion_current_tree_above%'
+				and current_setting('lock_timeout') <> '0' then
+				raise exception 'legion_current_tree_above still gates startup';
+			end if;
+		end $$;
+		create event trigger require_deferred_tree_index on ddl_command_start when tag in ('CREATE INDEX')
+			execute function require_deferred_tree_index();
+	`); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close(context.Background())
+	tx, err := holder.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, `select pg_current_snapshot()`); err != nil {
+		t.Fatal(err)
+	}
+	pid := holder.PgConn().PID()
+	url := database.Pool.Config().ConnString()
+	options := dispatchOptions{SigningKey: multiprocessSigningKey}
+	first := startDispatchProcessWith(t, url, options)
+	first.waitHealthy(t)
+	testwait.Until(t, "covering index waiting for the older snapshot", func() (bool, bool) {
+		var waiting bool
+		if err := database.Pool.QueryRow(ctx, `select exists (
+			select from pg_stat_progress_create_index where datname = current_database()
+			and relid = 'user_threads'::regclass and phase = 'waiting for old snapshots' and current_locker_pid = $1
+		)`, pid).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting
+	})
+	// A second start must not queue behind the building process's advisory key.
+	second := startDispatchProcessWith(t, url, options)
+	second.waitHealthy(t)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "all six deferred indexes built and recorded", func() (int, bool) {
+		var built int
+		if err := database.Pool.QueryRow(ctx, `select count(*)
+			from (values (20261221100612, 'user_threads_unread_covering'),
+			             (20261221120305, 'user_threads_dismissed_covering'),
+			             (20261221211037, 'legion_current_tree_above'),
+			             (20261222175303, 'server_build_announcements_unpublished'),
+			             (20261222175305, 'issue_task_progress_rules_rule'),
+			             (20261222175310, 'server_processes_heartbeat_at')) as wanted(version, name)
+			join schema_migrations using (version)
+			join pg_index i on i.indexrelid = to_regclass(wanted.name)
+			where i.indisvalid and i.indisready and i.indislive`).Scan(&built); err != nil {
+			t.Fatal(err)
+		}
+		return built, built == 6
+	})
+}
 
 // textTreePartitionOf reports whether text_trees has an attached partition named for version.
 func textTreePartitionOf(t *testing.T, database *store.Store, version int) bool {
@@ -370,13 +498,139 @@ func TestABootedProcessHasMadeThePartitionOfItsVersion(t *testing.T) {
 	}
 }
 
-// A process of this build boots over the state a revert of INFRA-9244 leaves: text_trees a plain
-// table while schema_migrations records the three partitioning migrations, so its migrations run
-// nothing. It refuses to start, naming the state, and prints the command that lets a boot partition
-// the table again on a line of its own as it is, so an operator copies it as written, not through
-// slog's quoting; and it leaves the table as it is, rather than serve a table no partition ensure
-// can attach to. The control is the slog line, which carries the same refusal with its quotes
-// escaped, so the command is not in it as written.
+// migrateWithoutThisVersionsPartition runs `envoy-dispatch migrate` over database under env and then
+// drops the partition of this build's display-tree version that migrate made, the state a step
+// whose own ensure failed leaves, and returns that version.
+func migrateWithoutThisVersionsPartition(t *testing.T, database *store.Store, env map[string]string) int {
+	t.Helper()
+	releaseResult(t, env, 0, "", "migrate")
+	version := pmdoc.DisplayTreeVersionNow()
+	if !textTreePartitionOf(t, database, version) {
+		t.Fatalf("control: migrate made no partition of version %d", version)
+	}
+	if _, err := database.Pool.Exec(context.Background(), fmt.Sprintf(`drop table public.text_trees_v%d`, version)); err != nil {
+		t.Fatal(err)
+	}
+	return version
+}
+
+// A step-on process boots, with the display tree fill off, over a database `envoy-dispatch migrate`
+// prepared whose text_trees holds no partition of its version. It runs no partition ensure of its
+// own, and nothing in this test stores a tree before it is ready, so it reaches /readyz 200 with
+// the partition still absent, the public catalog unchanged and no DDL recorded, and the first
+// display tree it stores, a comment's, makes the partition (store.InsertTextTrees' ensure).
+func TestAStepOnProcessIsReadyOverAMissingPartitionAndItsFirstStoreMakesIt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	env := stepEnvironment(t, database)
+	env["DISPATCH_TEXT_TREE_FILL"] = "off"
+	version := migrateWithoutThisVersionsPartition(t, database, env)
+	assertNoDDL := installDDLWitness(t, database)
+	catalog := publicCatalog(t, database)
+	process := stepProcess(t, database, env)
+	waitReadyz(t, process)
+	if textTreePartitionOf(t, database, version) {
+		t.Fatalf("the step-on process made the partition of version %d before it was ready:\n%s", version, process.Output.String())
+	}
+	if !slices.Equal(catalog, publicCatalog(t, database)) {
+		t.Errorf("the public catalog changed by the time the step-on process was ready:\n%s", process.Output.String())
+	}
+	assertNoDDL()
+	process.call(t, http.MethodPost, "/api/v1/projects", `{"key":"TREE","name":"Display trees"}`, http.StatusCreated)
+	created := process.call(t, http.MethodPost, "/api/v1/issues",
+		encodedBody(t, map[string]any{"project": "TREE", "title": "A missing partition", "force": true}), http.StatusCreated)
+	var issue struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(created, &issue); err != nil || issue.Key == "" {
+		t.Fatalf("create the issue: %v: %s", err, created)
+	}
+	if textTreePartitionOf(t, database, version) {
+		t.Fatalf("the partition of version %d was made before the first display tree was stored:\n%s", version, process.Output.String())
+	}
+	process.call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+		encodedBody(t, map[string]any{"body": "The first store at this version makes its partition."}), http.StatusCreated)
+	testwait.Until(t, "the first store to make the partition and store a tree at its version", func() (int, bool) {
+		var stored int
+		if err := database.Pool.QueryRow(context.Background(), `select count(*) from public.text_trees where version = $1`, version).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		return stored, stored > 0 && textTreePartitionOf(t, database, version)
+	})
+}
+
+// A step-on process runs no migration, but it checks text_trees once its prerequisites hold, as a
+// step-off boot does after its migrations: over the state a revert of the partitioning leaves, a
+// plain text_trees with the partitioning migrations recorded, it refuses to start, naming the
+// state, before its readiness gate opens, and leaves the table as it is.
+func TestAStepOnBootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	env := stepEnvironment(t, database)
+	env["DISPATCH_TEXT_TREE_FILL"] = "off"
+	releaseResult(t, env, 0, "", "migrate")
+	if _, err := database.Pool.Exec(ctx, `drop table public.text_trees`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `create table public.text_trees (
+		sum bytea not null, mode smallint not null, version integer not null, tree bytea not null,
+		created_at timestamptz not null default now(), primary key (sum, mode, version))`); err != nil {
+		t.Fatal(err)
+	}
+	process := stepProcess(t, database, env)
+	process.WaitExit(t, "a step-on boot over a text_trees a revert left plain")
+	if code := process.Cmd.ProcessState.ExitCode(); code == 0 {
+		t.Errorf("the step-on process exited 0, want a refusal:\n%s", process.Output.String())
+	}
+	if refused := process.logLines("dispatch: text_trees is not partitioned; refusing to start"); len(refused) != 1 {
+		t.Errorf("the step-on process wrote %d refusal lines, want one:\n%s", len(refused), process.Output.String())
+	}
+	if strings.Contains(process.Output.String(), gateOpenedLine) {
+		t.Errorf("the step-on process opened its readiness gate before it refused:\n%s", process.Output.String())
+	}
+	var kind string
+	if err := database.Pool.QueryRow(ctx, `select relkind::text from pg_class where oid = 'public.text_trees'::regclass`).Scan(&kind); err != nil {
+		t.Fatal(err)
+	}
+	if kind != "r" {
+		t.Errorf("text_trees is of kind %q after the refused boot, want the plain table r", kind)
+	}
+}
+
+// A step-on process starts the display tree fill, whose pass begins with the partition ensure and
+// whose retention detaches and drops partitions, only once its readiness gate has opened: the fill's
+// start line follows the gate's in the log, once. Over a database `envoy-dispatch migrate` prepared
+// whose text_trees holds no partition of its version, the fill, on as by default, then makes it.
+func TestAStepOnProcessStartsTheDisplayTreeFillOnceReady(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	env := stepEnvironment(t, database)
+	version := migrateWithoutThisVersionsPartition(t, database, env)
+	process := stepProcess(t, database, env)
+	waitReadyz(t, process)
+	fillStarted := `msg="` + textTreeFillStartLine + `"`
+	process.WaitForOutput(t, fillStarted)
+	testwait.Until(t, "the fill to make the partition of this version", func() (bool, bool) {
+		made := textTreePartitionOf(t, database, version)
+		return made, made
+	})
+	out := process.Output.String()
+	if gate, start := strings.Index(out, gateOpenedLine), strings.Index(out, fillStarted); gate < 0 || start < gate {
+		t.Errorf("the display tree fill started at byte %d of the log and the readiness gate opened at byte %d; want the start after the gate", start, gate)
+	}
+	if n := strings.Count(out, fillStarted); n != 1 {
+		t.Errorf("the display tree fill started %d times, want once", n)
+	}
+}
+
+// A process of this build boots over the state a revert of the partitioning leaves: text_trees a
+// plain table while schema_migrations records the three partitioning migrations, so its migrations
+// run nothing. It refuses to start, naming the state, and prints, on a line of its own and as it is,
+// the command after which this build's next migrations partition the table again, so an operator
+// copies it as written, not through slog's quoting; and it leaves the table as it is, rather than
+// serve a table no partition ensure can attach to. The control is the slog line, which carries the
+// same refusal with its quotes escaped, so the command is not in it as written.
 func TestABootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -181,6 +181,8 @@ type scopedRead struct {
 	// body: it is read for its status and its statements and round trips alone, and names no kind,
 	// no place of its texts and no text it must hold, since its answer holds none.
 	refusal bool
+	// countsOnly marks the successful Inbox report that returns counts and no text entries.
+	countsOnly bool
 	// texts are where the answer holds texts.
 	texts []scopedTextAt
 	// expect names the texts the answer must hold: the proof that the read reached the object
@@ -237,6 +239,12 @@ var (
 		{path: "thread.replies[].reply_block", id: scopedReadHolder}}
 	scopedAskItems = []scopedTextAt{{path: "items[]", kind: "ask"}, {path: "items[].thread.replies[]", kind: "comment"},
 		{path: "items[].thread.replies[].reply_block", id: scopedReadHolder}}
+
+	scopedMeInboxAsks = []scopedTextAt{{path: "items[].ask", kind: "ask"}, {path: "items[].ask.thread.replies[]", kind: "comment"},
+		{path: "items[].ask.thread.replies[].reply_block", id: scopedReadHolder}}
+	scopedMeInboxThreads = []scopedTextAt{{path: "items[].thread", id: "thread_id"}, {path: "items[].thread", kind: scopedReadThreadReply}}
+	scopedMeInboxItems   = slices.Concat(scopedMeInboxAsks, scopedMeInboxThreads)
+
 	scopedMessageRows = []scopedTextAt{{path: "[].message", kind: "message"}, {path: "[].replies[]", kind: "message"},
 		{path: "[].message.reply_block", id: scopedReadHolder}, {path: "[].replies[].reply_block", id: scopedReadHolder}}
 	scopedMessagePage = []scopedTextAt{{path: "threads[].message", kind: "message"}, {path: "threads[].replies[]", kind: "message"},
@@ -338,6 +346,9 @@ func scopedReadInventory() []scopedRead {
 	fixed := func(path string) func(f *scopedReadFixture) string {
 		return func(*scopedReadFixture) string { return path }
 	}
+	meInbox := func(query string) func(*scopedReadFixture) string {
+		return fixed("/api/v2/me/inbox" + query)
+	}
 	commentsOnTheIssue := scopedNames("cS", "cSr", "cD2", "cD2r", "cD3", "cD3r", "aSr", "aD2r", "bn1a", "cOld", "pc1", "pc2")
 	commentThreads := scopedNames("cS", "cSr", "cD2", "cD2r", "cD3", "cD3r", "cOld", "pc1", "pc2")
 	openAsks := scopedNames("aS", "aD2", "aD3", "bq1", "bn1")
@@ -353,6 +364,9 @@ func scopedReadInventory() []scopedRead {
 	myAnswers := scopedNames("bq2", "bn1", "bn1a")
 	agentConversations := scopedNames("mA", "mAr", "mX", "mXr", "mRa", "mRar")
 	broadcastCopies := scopedNames("mB1", "mB2", "mB1r")
+	// Use distinct ask and thread texts to prove the two halves both answered: aS waits on alice
+	// and is not one of her thread rows, and the comment and message roots are not ask entries.
+	meInboxTexts := scopedNames("aS", "aSr", "aD2", "aD2r", "cS", "cSr", "mS", "mSb")
 	comment, ask, message := []string{"comment"}, []string{"ask"}, []string{"message"}
 	askAndComment := []string{"ask", "comment"}
 	// The two documents that share a short id, each a candidate of every read that takes it.
@@ -580,6 +594,35 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v2/asks", form: "waiting on a login nobody signed in as", status: http.StatusBadRequest, refusal: true,
 			target: fixed("/api/v2/asks?waiting_on=mallory")},
 
+		// The person's Inbox report is v2 only. Its list folds the ask cards and the reader's
+		// thread rows together; its counts build neither. At a cut only the ask entries remain,
+		// with their own replies, not the separate thread rows or the current totals.
+		{route: "/api/v2/me/inbox", kinds: every(), target: meInbox(""),
+			texts: scopedMeInboxItems, expect: meInboxTexts, authorOnly: true, etag: true},
+		{route: "/api/v2/me/inbox", form: "unread threads", kinds: every(), target: meInbox("?state=unread"),
+			texts: scopedMeInboxItems, expect: scopedNames("aS", "aSr", "cS", "cSr", "mS", "mSb"), authorOnly: true, etag: true},
+		{route: "/api/v2/me/inbox", form: "waiting on anyone", kinds: every(), target: meInbox("?waiting_on=anyone"),
+			texts: scopedMeInboxItems, expect: scopedNames("aS", "aSr", "aD2", "aD2r", "aD3", "cD3", "cD3b", "mS", "mSb"),
+			authorOnly: true, etag: true},
+		{route: "/api/v2/me/inbox", form: "waiting on one person", kinds: every(), target: meInbox("?waiting_on=bob"),
+			texts: scopedMeInboxItems, expect: scopedNames("aH", "aHr", "cS", "cSr", "mS", "mSb"), authorOnly: true, etag: true},
+		{route: "/api/v2/me/inbox", form: "one issue", kinds: every(), target: func(f *scopedReadFixture) string {
+			return "/api/v2/me/inbox?issue=" + f.issue
+		}, texts: scopedMeInboxItems, expect: meInboxTexts, authorOnly: true, etag: true},
+		{route: "/api/v2/me/inbox", form: "one document", kinds: askAndComment, target: func(f *scopedReadFixture) string {
+			return "/api/v2/me/inbox?waiting_on=anyone&artifact=" + f.project
+		}, texts: scopedMeInboxItems, expect: scopedNames("aP", "aPr"), etag: true},
+		{route: "/api/v2/me/inbox", form: "one type", kinds: []string{"comment", "message"}, target: meInbox("?type=thread"),
+			texts: scopedMeInboxThreads, expect: scopedNames("cS", "cSr", "mS", "mSb"), authorOnly: true, etag: true},
+		{route: "/api/v2/me/inbox", form: "at a cut", kinds: askAndComment, target: atCut(meInbox("")),
+			texts: scopedMeInboxAsks, expect: scopedNames("aS", "aSr", "aD2", "aD2r", "aD3"), authorOnly: true, asOf: true},
+		{route: "/api/v2/me/inbox", form: "counts", target: meInbox("?shape=counts"), countsOnly: true, etag: true},
+		{route: "/api/v2/me/inbox", form: "waiting on a login nobody signed in as",
+			target: meInbox("?waiting_on=nobody@example.com"), status: http.StatusBadRequest, refusal: true},
+		{route: "/api/v2/me/inbox", form: "two owners", target: func(f *scopedReadFixture) string {
+			return "/api/v2/me/inbox?issue=" + f.issue + "&artifact=" + f.project
+		}, status: http.StatusBadRequest, refusal: true},
+
 		// The reader's own threads and answers.
 		{route: "/api/v1/me/replies", kinds: every(), target: fixed("/api/v1/me/replies"),
 			texts: scopedReplyRows, expect: myThreads, authorOnly: true},
@@ -777,10 +820,12 @@ var scopedReadForms = map[string][]string{
 	"GET /api/v1/issues/{key}/messages/{id}": {"a thread on the spec", "a thread on a reserved spec", "at a cut", "a short id"},
 	"GET /api/v1/messages/{id}": {"a thread on the spec", "a thread read by its reply", "a thread on a reserved spec",
 		"a direct conversation", "at a cut", "a short id", "a reply to a block"},
-	"GET /api/v2/issues/{key}/messages":        {"", "an issue whose spec is reserved"},
-	"GET /api/v2/messages/{id}":                {"a thread on the spec", "a thread on a reserved spec", "with its blocks", "a short id"},
-	"GET /api/v1/inbox":                        {"", "assigned to me", "one project", "at a cut"},
-	"GET /api/v2/asks":                         {"", "open with threads", "waiting on me", "a short source", "waiting on a login nobody signed in as"},
+	"GET /api/v2/issues/{key}/messages": {"", "an issue whose spec is reserved"},
+	"GET /api/v2/messages/{id}":         {"a thread on the spec", "a thread on a reserved spec", "with its blocks", "a short id"},
+	"GET /api/v1/inbox":                 {"", "assigned to me", "one project", "at a cut"},
+	"GET /api/v2/asks":                  {"", "open with threads", "waiting on me", "a short source", "waiting on a login nobody signed in as"},
+	"GET /api/v2/me/inbox": {"", "unread threads", "waiting on anyone", "waiting on one person", "one issue",
+		"one document", "one type", "at a cut", "counts", "waiting on a login nobody signed in as", "two owners"},
 	"GET /api/v1/me/replies":                   {"", "replies and agents", "every row of the Inbox"},
 	"GET /api/v2/me/threads":                   {"", "replies and agents"},
 	"GET /api/v1/me/answers":                   {""},
@@ -895,6 +940,10 @@ func requireScopedReadCoverage(t *testing.T, reads []scopedRead) {
 				t.Errorf("inventory read %s is a refusal, whose answer holds no text: it answers a status of 400 or more "+
 					"and names no kind, no place of its texts and no text it must hold", read.name())
 			}
+		case read.countsOnly:
+			if read.wantStatus() != http.StatusOK || len(read.kinds) != 0 || len(read.texts) != 0 || len(read.expect) != 0 {
+				t.Errorf("inventory read %s counts only: it answers 200 and names no kind, place or expected text", read.name())
+			}
 		case len(read.kinds) == 0 || len(read.texts) == 0 || len(read.expect) == 0:
 			t.Errorf("inventory read %s names no kind, no place of its texts or no text it must hold", read.name())
 		}
@@ -955,6 +1004,7 @@ var scopedTextParts = slices.Concat(
 	scopedAskParts("threads[]", true),
 	scopedAskParts("", true),
 	scopedAskParts("items[]", true),
+	scopedInboxAskParts(),
 	scopedAskParts("open_questions[]", true),
 	scopedAskParts("open_asks[]", true),
 	scopedAskParts("ask", false),
@@ -962,11 +1012,17 @@ var scopedTextParts = slices.Concat(
 		{Schema: "AskAnswerWithTrees", Path: "answers[]", Holders: []string{"ask"}},
 		{Schema: "AskEditPreviousWithTrees", Path: "edits[].previous", Holders: []string{"ask"}},
 		{Schema: "AskOptionWithTrees", Path: "edits[].previous.options[]", Holders: []string{"ask"}},
+		// Decisions' entries and v2 comment/message blocks use the source of their record.
+		{Schema: "AskOptionWithTrees", Path: "entries[].options[]", Holders: []string{"entries[]"}},
+		{Schema: "AskResolutionWithTrees", Path: "entries[].resolution", Holders: []string{"entries[]"}},
+		{Schema: "ItemBlock", Path: "blocks.blocks[]", Holders: []string{""}},
 		// A /me/answers row stands for its ask (ask_id) and holds the ask's answer; a search hit
 		// stands for its text and, for an ask, holds the ask's answer.
 		{Schema: "AskAnswerWithTrees", Path: "rows[].answer", Holders: []string{"rows[]"}},
 		{Schema: "AskAnswerWithTrees", Path: "results[].ask.answer", Holders: []string{"results[]"}},
-		{Schema: "AskAnswerWithTrees", Path: "items[].ask.answer", Holders: []string{"items[]"}},
+		{Schema: "AskResolutionWithTrees", Path: "results[].ask.resolution", Holders: []string{"results[]"}},
+		{Answer: "GET /api/v2/search-results 200", Schema: "AskAnswerWithTrees", Path: "items[].ask.answer", Holders: []string{"items[]"}},
+		{Answer: "GET /api/v2/search-results 200", Schema: "AskResolutionWithTrees", Path: "items[].ask.resolution", Holders: []string{"items[]"}},
 		// An edge's excerpt and the read node's pin take their holder as excerptSource
 		// (packages/dispatch/web/src/features/refs/text-references.ts) and BlockPreview
 		// (packages/dispatch/web/src/features/refs/RefPreview.tsx) read it: the node's parent where
@@ -988,11 +1044,24 @@ var scopedTextParts = slices.Concat(
 	},
 )
 
+// The Inbox holds the scope inside its Ask; Search uses the scope on the surrounding hit.
+func scopedInboxAskParts() []answertreetest.Part {
+	const holder = "items[].ask"
+	parts := scopedAskParts(holder, true)
+	for index := range parts {
+		parts[index].Answer = "GET /api/v2/me/inbox 200"
+	}
+	return parts
+}
+
 // scopedAskParts are the parts of the ask at path, held by it: its answer, options and resolution,
 // and where thread, the answers and earlier questions of its thread.
 func scopedAskParts(path string, thread bool) []answertreetest.Part {
 	parts := []answertreetest.Part{
 		{Schema: "AskAnswerWithTrees", Path: "answer"}, {Schema: "AskOptionWithTrees", Path: "options[]"},
+		// AskBody renders the original wording and options with the displayed Ask's source.
+		{Schema: "TextWordingWithTrees", Path: "rewrite.original"},
+		{Schema: "AskOptionWithTrees", Path: "rewrite.original.options[]"},
 		{Schema: "AskResolutionWithTrees", Path: "resolution"},
 	}
 	if thread {
@@ -1019,6 +1088,10 @@ var scopedOwnTexts = map[string]string{
 	"IssueDetails.components_reason_tree": "the reason an issue's components attachment gives, the issue's own text, " +
 		"which IssueComponentsLine.tsx draws with no text source (issue-components-reason)",
 	"IssueReadV2.components_reason_tree": "the same reason as IssueDetails.components_reason_tree, in the /api/v2 issue read",
+	"TextAsk.answer_tree": "an answer embedded in the enclosing artifact (artifacts[].asks[] or " +
+		"items[].artifact.asks[]); AskBlockCard displays its plain answer, not this tree",
+	"TextAsk.selected_trees": "selected labels embedded in the enclosing artifact, like TextAsk.answer_tree; " +
+		"the web app reads the plain selected labels, not these trees",
 }
 
 // requireScopedTreeCoverage is the coverage step over the generated contracts, the committed

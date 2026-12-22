@@ -32,7 +32,7 @@ const (
 	changeRun = "5e0c8a7d-2b4f-4d61-9c3e-8f1a6b2d7e94"
 )
 
-// routeFields is the five fields Dispatch observes of an issue, by field, each as the state route
+// routeFields is what Dispatch observes of an issue, by field, each as the state route
 // serves it at the issue: the JSON value, or null where the route serves none.
 type routeFields map[record.StateField]string
 
@@ -126,7 +126,7 @@ func (r *changeRig) view(t *testing.T, key string) routeFields {
 	t.Helper()
 	ctx := context.Background()
 	fields := routeFields{record.StateFieldPhase: "null", record.StateFieldTree: "null", record.StateFieldSlot: "null", record.StateFieldWaitingOn: "null",
-		stepRoleField: "null"}
+		stepRoleField: "null", "generation": "null"}
 	var state api.State
 	if err := pgx.BeginTxFunc(ctx, r.st.Pool(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var err error
@@ -148,8 +148,11 @@ func (r *changeRig) view(t *testing.T, key string) routeFields {
 		t.Fatalf("decode the view of %s: %v", key, err)
 	}
 	for field, name := range map[record.StateField]string{record.StateFieldPhase: "phase", record.StateFieldTree: "tree", record.StateFieldWaitingOn: "waitingOn",
-		stepRoleField: "stepRole"} {
+		stepRoleField: "stepRole", "generation": "generation"} {
 		if value, ok := wire[name]; ok {
+			if field == "generation" && string(value) == "0" {
+				continue
+			}
 			fields[field] = canonical(t, value)
 		}
 	}
@@ -219,7 +222,7 @@ func canonical(t *testing.T, raw json.RawMessage) string {
 // It answers the change's values, field by field: where each named field went from, and to.
 func assertMoved(t *testing.T, key string, got moved, want ...record.StateField) (from, to routeFields) {
 	t.Helper()
-	for _, field := range []record.StateField{record.StateFieldPhase, record.StateFieldTree, record.StateFieldSlot, record.StateFieldWaitingOn, stepRoleField} {
+	for _, field := range []record.StateField{record.StateFieldPhase, record.StateFieldTree, record.StateFieldSlot, record.StateFieldWaitingOn, stepRoleField, "generation"} {
 		if slices.Contains(want, field) == (got.before[field] == got.after[field]) {
 			t.Fatalf("the route serves %s's %s as %s before and %s after the write, want it moved exactly when the test names it (%v): the test's premise",
 				key, field, got.before[field], got.after[field], want)
@@ -276,8 +279,8 @@ func changeIssue(key string, p phase.Phase) record.Issue {
 }
 
 // A write of an issue queues, in its own transaction, one state change naming each field Dispatch
-// observes that the write moved (record.ObservationOf): its phase, its tree and what it waits on
-// from a person, in that order, each from the value the state route served before the write to the
+// observes that the write moved (record.ObservationOf), each from the value the state route served
+// before the write to the
 // value it serves after it, as the route encodes them — a time at the microsecond Postgres stores
 // it at, not the nanosecond the write was handed. A first write names each field it gives a value
 // from null, and no field it leaves null. A write that moves none of them queues nothing, whatever
@@ -290,18 +293,21 @@ func TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved(t *testing.T) {
 
 	t.Run("a first insert names old null for each field it gives a value", func(t *testing.T) {
 		root := changeIssue("LEGION-1", phase.Admitted)
-		from, _ := assertMoved(t, root.Key, r.commit(t, root.Key, r.put(t, root)), record.StateFieldPhase, record.StateFieldTree)
-		if from[record.StateFieldPhase] != "null" || from[record.StateFieldTree] != "null" {
+		from, to := assertMoved(t, root.Key, r.commit(t, root.Key, r.put(t, root)), record.StateFieldPhase, record.StateFieldTree, "generation")
+		if from[record.StateFieldPhase] != "null" || from[record.StateFieldTree] != "null" || from["generation"] != "null" {
 			t.Fatalf("the first write of %s names its old values %v, want null for each", root.Key, from)
 		}
-		// An issue that names no tree is served none, so its first write names its phase alone.
+		if to["generation"] != "1" {
+			t.Fatalf("the first write of %s names generation %s, want 1", root.Key, to["generation"])
+		}
+		// An issue that names no tree observes just its phase and generation.
 		treeless := changeIssue("LEGION-2", phase.Planning)
 		treeless.Tree = ""
-		assertMoved(t, treeless.Key, r.commit(t, treeless.Key, r.put(t, treeless)), record.StateFieldPhase)
+		assertMoved(t, treeless.Key, r.commit(t, treeless.Key, r.put(t, treeless)), record.StateFieldPhase, "generation")
 		// A root recorded in awaiting_person names what it waits on from null as well.
 		waiting := changeIssue("LEGION-3", phase.AwaitingPerson)
 		waiting.Awaiting = &record.Awaiting{Ask: "ask-3", Since: record.EventMark{Seq: 4, At: since}}
-		from, _ = assertMoved(t, waiting.Key, r.commit(t, waiting.Key, r.put(t, waiting)), record.StateFieldPhase, record.StateFieldTree, record.StateFieldWaitingOn)
+		from, _ = assertMoved(t, waiting.Key, r.commit(t, waiting.Key, r.put(t, waiting)), record.StateFieldPhase, record.StateFieldTree, record.StateFieldWaitingOn, "generation")
 		if from[record.StateFieldWaitingOn] != "null" {
 			t.Fatalf("the first write of %s names its old waitingOn %s, want null", waiting.Key, from[record.StateFieldWaitingOn])
 		}
@@ -314,6 +320,16 @@ func TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved(t *testing.T) {
 		_, to := assertMoved(t, issue.Key, r.commit(t, issue.Key, r.put(t, issue)), record.StateFieldPhase)
 		if to[record.StateFieldPhase] != `"planning"` {
 			t.Fatalf("the phase change of %s goes to %s, want \"planning\"", issue.Key, to[record.StateFieldPhase])
+		}
+	})
+
+	t.Run("generation moves without a phase change", func(t *testing.T) {
+		issue := changeIssue("LEGION-30", phase.Admitted)
+		r.commit(t, issue.Key, r.put(t, issue))
+		issue.Generation = 2
+		from, to := assertMoved(t, issue.Key, r.commit(t, issue.Key, r.put(t, issue)), "generation")
+		if from["generation"] != "1" || to["generation"] != "2" {
+			t.Fatalf("generation of %s moved from %s to %s, want 1 to 2", issue.Key, from["generation"], to["generation"])
 		}
 	})
 
@@ -439,7 +455,7 @@ func TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved(t *testing.T) {
 // the route's `stepRole`.
 const stepRoleField = record.StateFieldStepRole
 
-// A move of a task from one step of a role the deployment defines to another, with the issue at
+// A move of a task from one step of a role the issue's plan defines to another, with the issue at
 // step before and after, moves no phase: the role of the running step is what Dispatch reads of
 // it, through the route's `stepRole` (metric 2 puts a step's hours on that role). So the write
 // queues one state change naming the step role alone, from the role the route served before the
