@@ -1242,10 +1242,11 @@ func subjectsOverlap(a, b string) bool {
 
 // SubjectsOverlap reports whether some subject matches both patterns a and b (subjectsOverlap), for
 // a caller outside this package. No production code calls it: the listener weighs a session's
-// filters through SessionConsumerReduction, which records which topics fed each merge. The
-// listener's reduction test reads it to check that each of its rows overlaps as the case says
-// (cmd/listener's TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut), and it stays
-// exported because a test in another package cannot reach the unexported one.
+// filters through SessionConsumerReduction, which records which topics fed each merge. Its callers
+// are the listener's reduction test, which checks that each of its rows overlaps as the case says
+// (cmd/listener's TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut), and the CI
+// load rig's keeper check (loadtest/cmd/ci-webhook-replay's keeper), which weighs each filter of
+// the stream's retention keeper against the CI copies' pattern.
 func SubjectsOverlap(a, b string) bool {
 	return subjectsOverlap(a, b)
 }
