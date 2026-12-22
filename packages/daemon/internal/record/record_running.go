@@ -47,7 +47,7 @@ import (
 // the two never name two steps. Agent is the plan's name of that agent (PlaceAgent), under which a
 // keyed agent is one agent across the tasks of its key. RunsAsAgent names the pre-run claim
 // (PlaceAgents' claimAgent): an own-role step keeps its stored name unless that exact name is
-// reserved for another configured role. A cross-role step or reserved-name collision uses the
+// reserved for another built-in role. A cross-role step or reserved-name collision uses the
 // step role's canonical claim instead (PlanStep.OfAnotherRole). Owner and unnamed migrated steps
 // name no agent; StepRunClaim supplies their role claim. A reader that goes from
 // a claim to its step reads neither name but the claim's run (Store.RunOfClaim), since a run names
@@ -191,7 +191,7 @@ func PlaceAgent(step PlanStep, planned bool, role claim.Role) claim.Agent {
 
 // PlaceAgents returns the logical agent name and the claim name selected before a run starts.
 // Own-role steps keep the stored name, regardless of spelling. Cross-role steps and retained
-// names reserved for another configured role use the step role's own claim (PlanStep.OfAnotherRole).
+// names reserved for another built-in role use the step role's own claim (PlanStep.OfAnotherRole).
 // Owner and unnamed migrated steps return two empty names; StepRunClaim supplies their role
 // claim. A place without a plan step returns the canonical role name twice.
 // Design news uses the selected claim name. After a start, readers use the stored run's claim.
@@ -287,12 +287,12 @@ func (i Issue) RolesAt(p phase.Phase) []claim.Role {
 }
 
 // PlaceRole is the role that works a place of a task whose kind is kind, where step is the plan
-// step at that place (StepAt; the zero PlanStep for a retro, a merge, or a step place no plan step
-// names): the merger at the merge, the implementer at the retro, and at a step the issue's own
+// step at that place (StepOfPlace): the merger at the merge, the last implementation role at the
+// retro (implementer where no implementation step names a role), and at a step the issue's own
 // architect where the step names the key owner (the owner's acceptance, OwnerClaim), else the role
 // the step names; "" for a step place no plan step names, and for a task at no act. It is the rule
-// a start writes on the run it inserts, over the plan rows in force then (Run.Role, the store's
-// step_run_role, Postgres.StartRun), here for a place no run is read for: an issue's
+// a start writes on the run it inserts, over the plan rows in force then: the retro's step record
+// names it and the store's step_run_role reads other places (Run.Role). Here, an issue's
 // running steps (stepOfRow, RunningOf), the held tasks (HeldTasks) and the running tasks of a plan
 // (StoredPlan.Running) each read it.
 func PlaceRole(kind string, step PlanStep) claim.Role {
@@ -300,7 +300,7 @@ func PlaceRole(kind string, step PlanStep) claim.Role {
 	case PlaceMerge:
 		return claim.RoleMerger
 	case PlaceRetro:
-		return claim.RoleImplementer
+		return cmp.Or(claim.Role(step.Role), claim.RoleImplementer)
 	case PlaceStep:
 		if step.PlanAgent().Owner() {
 			return claim.RoleArchitect

@@ -10,10 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// A step whose role the deployment no longer defines loads as the plan writes it, its role read
-// plainly: the core keeps no lost state, since the daemon boots with no deployment that loses a
-// role a registered plan uses.
-func TestAStepOfARoleTheDeploymentLostLoadsAsThePlanWritesIt(t *testing.T) {
+// The carrier reads the role from the stored plan; it does not revalidate the plan on a read.
+func TestTheCoreLoadsTheStepRoleFromThePlan(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Planning, nil)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {

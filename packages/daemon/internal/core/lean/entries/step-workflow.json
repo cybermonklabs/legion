@@ -2892,11 +2892,6 @@
       "test": "TestLean_SettleDetermined_free_lastEffect"
     },
     {
-      "name": "Workflow.SettleDetermined.free_planRoles",
-      "module": "Cores.Workflow.SettleDetermined",
-      "test": "TestLean_SettleDetermined_free_planRoles"
-    },
-    {
       "name": "Workflow.SettleDetermined.free_ownArchitect",
       "module": "Cores.Workflow.SettleDetermined",
       "test": "TestLean_SettleDetermined_free_ownArchitect"
@@ -4377,9 +4372,9 @@
       "test": "TestLean_Rows_Return_Rows_at_ne_zero_of_stepAt"
     },
     {
-      "name": "Workflow.Rows.firstImpl_spec",
+      "name": "Workflow.Rows.implementationBefore_spec",
       "module": "Cores.Workflow.Rows.Return",
-      "test": "TestLean_Rows_Return_Rows_firstImpl_spec"
+      "test": "TestLean_Rows_Return_Rows_implementationBefore_spec"
     },
     {
       "name": "Workflow.Rows.ids_put",
@@ -4442,9 +4437,9 @@
       "test": "TestLean_Rows_Return_Rows_tailOf_spec"
     },
     {
-      "name": "Workflow.Rows.targetLoop",
+      "name": "Workflow.Rows.returnTarget_zero_iff",
       "module": "Cores.Workflow.Rows.Return",
-      "test": "TestLean_Rows_Return_Rows_targetLoop"
+      "test": "TestLean_Rows_Return_Rows_returnTarget_zero_iff"
     },
     {
       "name": "Workflow.Rows.ReturnRule.count_ite_emit",
@@ -8287,9 +8282,9 @@
       "test": "TestLean_ProgressEntry_returnAttested_keeps"
     },
     {
-      "name": "Workflow.ProgressEntry.firstImpl_step",
+      "name": "Workflow.ProgressEntry.implementationBefore_step",
       "module": "Cores.Workflow.ProgressEntryMoves",
-      "test": "TestLean_ProgressEntry_firstImpl_step"
+      "test": "TestLean_ProgressEntry_implementationBefore_step"
     },
     {
       "name": "Workflow.ProgressEntry.isStepPlace_step",
@@ -8710,6 +8705,16 @@
       "name": "Workflow.ProgressReport.returnTo_lt",
       "module": "Cores.Workflow.ProgressReportFrame",
       "test": "TestLean_ProgressReport_returnTo_lt"
+    },
+    {
+      "name": "Workflow.ProgressReport.returnTo_lt_active",
+      "module": "Cores.Workflow.ProgressReportFrame",
+      "test": "TestLean_ProgressReport_returnTo_lt_active"
+    },
+    {
+      "name": "Workflow.ProgressReport.place_zero_return",
+      "module": "Cores.Workflow.ProgressReportFrame",
+      "test": "TestLean_ProgressReport_place_zero_return"
     },
     {
       "name": "Workflow.ProgressReport.settleRound_keeps_of",
@@ -10168,6 +10173,48 @@
     }
   ],
   "faults": [
+    {
+      "id": "attesting-return-to-first",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_StepOrder/attesting_defaults_to_last",
+      "refutes": "TestStepAgreesWithLean_StepOrder"
+    },
+    {
+      "id": "ordinary-return-to-last",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_StepOrder/ordinary_defaults_to_first",
+      "refutes": "TestStepAgreesWithLean_StepOrder"
+    },
+    {
+      "id": "named-return-from-current-place",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_StepOrder/explicit_target_equal_to_the_recorded_place",
+      "refutes": "TestStepAgreesWithLean_StepOrder"
+    },
+    {
+      "id": "implementation-reads-linked-head",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_StepOrder/built-in_implementation_waits_for_its_own_head_despite_a_matching_linked_head",
+      "refutes": "TestStepAgreesWithLean_StepOrder"
+    },
+    {
+      "id": "retro-rates-built-in-implementation-role",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_StepOrder/retro_uses_the_loaded_implementation_role",
+      "refutes": "TestStepAgreesWithLean_StepOrder"
+    },
+    {
+      "id": "held-explicit-retro-uses-built-in-role",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_StepOrder/held_retro_uses_the_explicit_role",
+      "refutes": "TestStepAgreesWithLean_StepOrder"
+    },
+    {
+      "id": "held-retro-beside-merge-uses-built-in-role",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_StepOrder/held_retro_beside_merge_uses_the_last_implementation_role",
+      "refutes": "TestStepAgreesWithLean_StepOrder"
+    },
     {
       "id": "go-unrelated-task-moot",
       "kind": "go",

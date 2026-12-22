@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The `legion` tool's text names the refusal `HANDOFF_GRANT_SUPERSEDED`: a step key names the
+  worker's claim, and the daemon gave the claim other work, or took its work back, after the
+  completion's grant was minted. Nothing is recorded, and the worker ends its turn without
+  completing and never sends that report for the later work, the same words the daemon's refusal
+  ends with. The text also says that a retro's completion carries no verdict, whatever its role.
+time: 2026-12-21T13:20:28Z
+custom:
+    Issue: INFRA-3570

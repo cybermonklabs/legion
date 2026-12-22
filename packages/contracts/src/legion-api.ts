@@ -72,8 +72,8 @@ export const LegionInstant = timestamp.regex(
 );
 
 /** `api.Phase` — the state an admitted issue sits in, in the transition table's own order. Not
- * the role working it: `workers` is keyed by role, each of `LEGION_ROLES`, a role of the
- * deployment or a role of the issue's plan. `awaiting_person` is a root that keeps its admission
+ * the role working it: `workers` is keyed by role, each of `LEGION_ROLES` or a role of the issue's
+ * plan. `awaiting_person` is a root that keeps its admission
  * slot while its architect waits on a person's answer (`waitingOn` on the issue record).
  * `awaiting_children` is a parent that an open Dispatch child of it holds: no phase of a parent
  * starts while such a child stands under it, so the daemon moved it here in place of a phase
@@ -81,7 +81,7 @@ export const LegionInstant = timestamp.regex(
  * the start it held when no open child is left, a held `testing`, `reviewing` or `accepting`, or a
  * held `step` after the implementer's, as the first step of its walk after the implementer's
  * (`testing` on the default steps) unless its pull request merged meanwhile. `step` runs each step
- * of a role the deployment or the issue's plan defines, which the issue names in `stepRole` (the
+ * of a role the issue's plan defines, which the issue names in `stepRole` (the
  * deployment roles' contract entry). `accepting` is the architect's acceptance, where the issue's
  * task places its `acceptance:owner` step (in the default steps, between the reviewer's approval
  * and retro): no worker runs it. The merger merges in `merging`, and an issue whose work merged
@@ -897,8 +897,9 @@ const legionPendingStatusWrite = z.object({
  * entries (`api`'s `stateFor`, `withoutUnadmittedStrandedStates`) rather than being made to
  * refuse the whole state over a third value its enum does not name. Its `role` is read by the role
  * grammar, not `LEGION_ROLES`: the deployment roles' contract entry opens the field
- * (`openFrom` in the daemon's `enumerated-fields.json` rows), so a role the deployment defines
- * reaches this build, and a caller below the entry is served no entry of such a role.
+ * (`openFrom` in the daemon's `enumerated-fields.json` rows), so a role outside Legion's six, which
+ * the issue's plan defines, reaches this build, and a caller below the entry is served no entry of
+ * such a role.
  *
  * Who suspended a suspended one is not here and must never be added: a session parses this body
  * with the schema of the contract its plugin was built at, and a Kubernetes deployment relaunches
@@ -1267,7 +1268,7 @@ const legionIssue = z.object({
    * whose record says true is posted as that retro's report
    * (`packages/pi-shared/src/legion-phase-ops.ts`). */
   completionRetroReport: z.boolean().optional(),
-  /** The role of the deployment or of the issue's plan that works the issue's running step, where
+  /** The role of the issue's plan that works the issue's running step, where
    * the issue stands at `step` or its hold took it out of `step` (the deployment roles' contract
    * entry): no phase names such a role, so the phase alone does not say who works the issue.
    * Absent at every other phase, whose role the phase names, and from every issue of the body the
@@ -1553,7 +1554,7 @@ const legionIssue = z.object({
    * daemon's `withoutClaimLeft`), which is why a reader takes it as optional. */
   claimLeft: legionClaimLeft.optional(),
   /** `api.Issue.StartWaitsForPod`: each start that waits for the issue's pod, built before the
-   * deployment defined the role of its step or without the slot of its claim, or, for a start on a
+   * issue's plan named the role of its step or without the slot of its claim, or, for a start on a
    * task's own branch, by a daemon whose shim cannot adopt that branch, which runs no process of
    * the start's claim yet, by the role of its step and the token of the claim it acts on, one for
    * each role and claim (the start-wait token's contract entry). The role alone does not name a start,
@@ -2295,7 +2296,7 @@ export type LegionObservedState = z.output<typeof LegionObservedStateResponse>;
 /** The fields a state event's change names (the `state_change` outbox payload of
  * `packages/daemon/internal/record/outbox_dispatch.go`): each one Dispatch observes of an issue,
  * its phase, its tree, its admission slot, what it waits on from a person, one role's claim, and
- * the role of its running step at `step` or held from it (`stepRole`, a role the deployment
+ * the role of its running step at `step` or held from it (`stepRole`, a role the issue's plan
  * defines); and `designGate`, whether one step of the issue's design gate stands open
  * (`record.GateOpen`), which Dispatch does not observe and the lane carries for a reader that keeps
  * its history, so that each opening and closing of a gate has a time. */
@@ -2324,7 +2325,7 @@ const legionStateFieldValues = {
 } satisfies Record<(typeof LEGION_STATE_FIELDS)[number], z.ZodType>;
 
 /** A change's `old` or `new`: a value of one of the fields, or `null` where the issue holds
- * none — no tree, no slot, no wait, no claim, no running step of a role of the deployment, no gate
+ * none — no tree, no slot, no wait, no claim, no running step of a role of the issue's plan, no gate
  * row of the step — and as `old` on the issue's first write, or on a step's first registration. */
 const legionStateValue = z
   .union([
@@ -2339,7 +2340,7 @@ const legionStateValue = z
   .nullable();
 
 /** One field a write moved, from `old` to `new`, each a value of that field. A `claim` change
- * names the claim's role, one of Legion's six or a role of the deployment (`stepRole`'s grammar),
+ * names the claim's role, one of Legion's six or a role of the issue's plan (`stepRole`'s grammar),
  * a `designGate` change names the gate's step (`DESIGN_GATE_STEPS`), and a change of any other
  * field names neither. */
 const legionStateChange = z
@@ -2465,8 +2466,7 @@ export type LegionHealth = z.output<typeof LegionHealthResponse>;
  * the task agents the role's prompts dispatch — what the session's subagents check measures its
  * discovered agents against (contract 21). Never null: a role whose prompts name none gets `[]`.
  * Its `role` is read by the role grammar, as a stranded claim's is: a plugin below the deployment
- * roles' contract entry is refused the registration of a claim of a role the deployment
- * defines.
+ * roles' contract entry is refused the registration of a claim of a role outside Legion's six.
  * `replaces` (contract entry 20261125170509) is the session this registration replaces: the claim's session that
  * the daemon forgot, when it is another session than the one registering. The session names it
  * as `previous_session_id` in its Envoy role claim, so the listener hands that session's unread
@@ -3501,7 +3501,7 @@ export function legionHandoffReportRules(
  * 20261204144550 (task-pull-request-base)); the one task of a plan, and a task that needs none,
  * are held to no base.
  * `verdict` is `pass`
- * or `fail` for the completion of the tester and of a role of the deployment or of the issue's
+ * or `fail` for the completion of the tester and of a role of the issue's
  * plan (`STEP_VERDICT_REQUIRED` for the latter), `pass`, `pending` or `fail` for a check report
  * (`CHECK_VERDICT_REQUIRED`), and the empty string for every other completion; it stays a string
  * on the wire, as the Go field is. `wakeAt` is the check report's alone (contract 54): when the
@@ -3928,11 +3928,17 @@ export const LegionStallStoppedRequest = z.strictObject({
  * the issue writes `retro` in Dispatch before the daemon records it, and the daemon records nothing
  * where that write is refused or not made: `409 SIGNOFF_CHILD_OPEN`, `409 ISSUE_CHANGED`,
  * `500 RECORD_UNAVAILABLE`, or a `502` that carries `DISPATCH_FAILED` or Dispatch's own code. The
- * architect does what the refusal's own message says. */
+ * architect does what the refusal's own message says. `place` is the place of the acceptance step
+ * the architect signs off, from 1 (entry 20261222035525, sign-off-place): a task can name
+ * `acceptance:owner` more than once, one grant spans every acceptance, and a sign-off that names
+ * another place than the one its task stands at is refused `409 SIGNOFF_STALE_ENTRY`; a place
+ * below 1 is refused `400 INVALID_PLACE`. A sign-off that names none is of the acceptance its task
+ * stands at. */
 export const LegionSignOffRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
   task: nonEmptyString.optional(),
+  place: z.number().int().positive().optional(),
 });
 
 /** `api.RootCloseRequest`, a root architect's close of its tree before the tree's first phase starts,

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+    A task can repeat a role. Steps with no key use separate agents, and steps of the same role with the same key reuse one agent and session.
+    A custom implementation role may run after the built-in implementer.
+    A failed test or review of the task returns to its last earlier implementation step unless the report names an earlier step. The last implementation step's agent does the retro, and its completion of a retro phase carries a commit and no verdict, whatever its role.
+time: 2026-12-21T09:16:21Z
+custom:
+    Issue: INFRA-3570

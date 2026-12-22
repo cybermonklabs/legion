@@ -1,4 +1,5 @@
 import Cores.Workflow.C5Reach
+import Cores.Workflow.CaseRules
 
 /-!
 # The run a report reads
@@ -193,17 +194,77 @@ theorem stepAt_before {t : Task} {p : Int64} (hok : (stepAt t t.«at»).2 = true
         omega
     simp [this]
 
-/-- A taken report of its task's current run returns, where it names a place, to one before its task's place. -/
-theorem returnTo_lt {s : State} {r : Report} (h : Taken s r) (hC : Current s r) (hp : 0 < r.returnTo) :
-    r.returnTo < (Case.task s r).«at» := by
+/-- A taken report's explicit return is strictly before its reporting site. -/
+theorem returnTo_lt {s : State} {r : Report} (h : Taken s r) (hp : 0 < r.returnTo) :
+    r.returnTo < site s r := by
   have hn : ¬ ReturnRefused s r := fun hr => h.2 (Or.inr (Or.inr (Or.inr (Or.inl hr))))
   have he : returnRefusal s.issue (Case.task s r) (site s r) (Case.reported s r) r.returnTo = "" :=
     Classical.byContradiction fun hw => hn ⟨hp, hw⟩
-  have hsite : site s r = (Case.task s r).«at» := by
-    have fc : Case.current s r = true := hC
-    simp only [site, fc, ↓reduceIte]
-  rw [hsite] at he
   exact returnRefusal_lt _ _ _ _ _ he
+
+/-- At an active step, rule 9a makes a current report's site the task's place. -/
+theorem returnTo_lt_active {s : State} {r : Report} (h : Taken s r) (hC : Current s r)
+    (hok : (stepAt (Case.task s r) (Case.task s r).«at»).2 = true) (hp : 0 < r.returnTo) :
+    r.returnTo < (Case.task s r).«at» := by
+  have hat : 1 ≤ (Case.task s r).«at» := by
+    by_cases hlt : (Case.task s r).«at» < 1
+    · have hof : (decide ((Case.task s r).«at» < 1) ||
+          decide ((Case.task s r).«at» > Int64.ofNat (Case.task s r).line.length)) = true := by
+        simp only [hlt, decide_true, Bool.true_or]
+      unfold stepAt at hok
+      rw [if_pos hof] at hok
+      cases hok
+    · exact Int64.not_lt.mp hlt
+  have hplaced : Case.placed s r = true := by
+    by_cases he : Case.placed s r = true
+    · exact he
+    · exact (h.1.2.2.2 ⟨beq_iff_eq.mp hC, Bool.eq_false_iff.mpr he⟩).elim
+  have hsite : site s r = (Case.task s r).«at» := CaseRules.active_of_reportPlaced hplaced hat
+  rw [← hsite]
+  exact returnTo_lt h hp
+
+private def placeZero : State :=
+  { (default : State) with
+    issue := "LEG-7"
+    generation := 3
+    tasks := [{ (default : Task) with
+      id := "a"
+      state := TaskRunning
+      line := [{ (default : LineStep) with phase := Implementing, role := Implementer, implements := true },
+               { (default : LineStep) with phase := Testing, role := Tester, claim := "tester" }] }]
+    runs := [{ (default : Run) with
+      task := "a"
+      place := 2
+      role := Tester
+      claim := "tester"
+      entry := 1
+      given := true
+      phase := Admitted }] }
+
+private def placeZeroReport (target : Int64) : Report :=
+  { (default : Report) with
+    key := "fail"
+    task := "a"
+    role := Tester
+    claim := "tester"
+    generation := 3
+    serving := 3
+    entry := 1
+    verdict := VerdictFail
+    returnTo := target }
+
+/-- Rule 9a exempts place zero, so a current report at that place can name a positive target
+before its run's place, or be refused for naming the run's place itself.
+Go: `TestCurrentReportAtPlaceZeroValidatesReturnFromItsRun` (job `daemon-go-2gvps`). -/
+theorem place_zero_return :
+    let r := placeZeroReport 1
+    Taken placeZero r ∧ Current placeZero r ∧
+      (Case.task placeZero r).«at» = 0 ∧ 0 < r.returnTo ∧ ¬ r.returnTo < (Case.task placeZero r).«at» ∧
+      site placeZero r = 2 ∧
+      ((report placeZero 200 r).1.tasks.getD 0 default).«at» = 0 ∧
+      (rowAt (report placeZero 200 r).1.rows "a" 2 Tester).verdict = VerdictFail ∧
+      ReturnRefused placeZero (placeZeroReport 2) ∧ (report placeZero 200 (placeZeroReport 2)).1.rows = [] := by
+  decide +kernel
 
 /-- info: 'Workflow.ProgressReport.entry_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms entry_spec

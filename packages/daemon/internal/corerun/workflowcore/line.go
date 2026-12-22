@@ -144,19 +144,17 @@ func (l line) placeOfRole(role claim.Role) int64 {
 	return 0
 }
 
-// rowPlace is the core's place of row, a phases row of l's task: its step place, the retro on the
-// implementer's row and the merge on the merger's at plan place 0, and on a run with no plan rows
-// the place of its role.
 func (l line) rowPlace(row record.PhaseRow) int64 {
 	switch {
 	case !l.planned:
 		return l.placeOfRole(row.Role)
 	case row.StepPlace >= 1:
 		return l.place(record.TaskPlace{Kind: record.PlaceStep, Position: row.StepPlace})
-	case row.Role == claim.RoleImplementer:
-		return l.place(record.TaskPlace{Kind: record.PlaceRetro})
 	case row.Role == claim.RoleMerger:
 		return l.place(record.TaskPlace{Kind: record.PlaceMerge})
+	}
+	if retro := l.after(phase.Retro); retro != 0 && row.Role == l.role(retro) {
+		return retro
 	}
 	return 0
 }
@@ -178,8 +176,8 @@ func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
 	for i := range l.phases {
 		p := int64(i + 1)
 		tp := l.taskPlace(p)
-		role := l.role(p)
 		step, found := record.StepOfPlace(l.steps, tp)
+		role := record.PlaceRole(tp.Kind, step)
 		token, err := record.StepRunClaim(project, issue, role, step, found && l.planned)
 		if err != nil {
 			return nil, err

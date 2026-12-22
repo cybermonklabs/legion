@@ -11,6 +11,7 @@ import { findHandoffReport, type HandoffReport, type JjRunner } from "./handoff-
 import {
   type ClaimCapability,
   executePhaseOp,
+  GRANT_SUPERSEDED_INSTRUCTION,
   legionToolDescription,
   NOT_CURRENT_STEP_INSTRUCTION,
   PHASE_OP_SENTENCES,
@@ -421,10 +422,7 @@ test("the description ends HANDOFF_STALE_ENTRY's clause with the instruction the
   expect(clause).toEndWith(STALE_ENTRY_INSTRUCTION);
 });
 
-// The daemon refuses a completion read against a run that a later owed start supersedes (a start
-// refused because the deployment lost its step's role or model) HANDOFF_RUN_SUPERSEDED and ends
-// that refusal with an instruction of its own (`RunSupersededInstruction` in
-// packages/daemon/internal/core/workflow/words.go). The daemon's golden test
+// A later refused start can supersede the run a completion names. The daemon's golden test
 // (`packages/daemon/internal/api`, TestRunSupersededInstructionGolden) writes its code and its
 // constant to `run-superseded.json`: this case holds the tool's constant to the daemon's, and the
 // description to ending that code's clause, `HANDOFF_RUN_SUPERSEDED (` up to its `), `, with the
@@ -481,6 +479,25 @@ test("the description ends HANDOFF_NOT_CURRENT_STEP's clause with the instructio
   expect(opens, `the description names no ${code} (`).toBeGreaterThan(-1);
   const clause = description.slice(opens, description.indexOf("), ", opens));
   expect(clause).toEndWith(NOT_CURRENT_STEP_INSTRUCTION);
+});
+
+// The daemon refuses a keyed claim's completion whose grant was minted for earlier work of that
+// claim HANDOFF_GRANT_SUPERSEDED and ends that refusal with an instruction of its own
+// (`GrantSupersededInstruction` in packages/daemon/internal/api/handoff.go), which its golden test
+// (TestGrantSupersededInstructionGolden) writes to `grant-superseded.json`: this case holds the
+// tool's constant to the daemon's, and the description to ending that code's clause with it.
+test("the description ends HANDOFF_GRANT_SUPERSEDED's clause with the instruction the daemon's refusal ends with", () => {
+  const { code, instruction } = daemonFixture("grant-superseded.json") as {
+    readonly code: string;
+    readonly instruction: string;
+  };
+  expect(code).toBe("HANDOFF_GRANT_SUPERSEDED");
+  expect(GRANT_SUPERSEDED_INSTRUCTION).toBe(instruction);
+  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
+  const opens = description.indexOf(`${code} (`);
+  expect(opens, `the description names no ${code} (`).toBeGreaterThan(-1);
+  const clause = description.slice(opens, description.indexOf("), ", opens));
+  expect(clause).toEndWith(GRANT_SUPERSEDED_INSTRUCTION);
 });
 
 // The daemon refuses an implementer's completion whose open pull request stands at another head
@@ -1126,17 +1143,14 @@ test("a tester's fail sends return_to as returnTo", async () => {
   expect(posted.at(-1)).not.toHaveProperty("returnTo");
 });
 
-/** The claim of a role of the deployment, `checker`, on LEGION-208 (the deployment roles' contract
- * entry). */
+/** The claim of a role of the issue's plan, `checker`, on LEGION-208. */
 const checker: ClaimCapability = {
   ...implementer,
   role: "checker",
   claimToken: "legion-legion-legion-208-checker",
 };
 
-// A role of the deployment ends its step with its verdict and the commit its workspace stands on,
-// `@-`; its step ends with no handoff record, so it sends no report.
-test("a deployment role's completion sends its verdict and the commit it stands on, and no report", async () => {
+test("a plan role's completion sends its verdict and the commit it stands on, and no report", async () => {
   const standing = "c".repeat(40);
   const { ops, routes, posted } = runtime(checker, stateAtPhase("step"), {
     completionPhases: { [checker.claimToken]: "step" },
@@ -1168,9 +1182,7 @@ test("a deployment role's completion sends its verdict and the commit it stands 
   });
 });
 
-// The roles of a deployment: a move back may name the step it returns to, `return_to`, which goes
-// on the wire as the daemon's `returnTo`, as a failed completion's does; a move that names none
-// sends none.
+// Like a failed completion, a move back can choose a step by sending the wire field returnTo.
 test("request_backward_move sends return_to as returnTo", async () => {
   const { ops, routes, posted } = runtime(checker, stateAtPhase("step"));
   await expect(

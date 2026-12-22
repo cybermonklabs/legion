@@ -5,7 +5,6 @@ and puts them into the current Claude Code session's own conversation, and takes
 message from Dispatch's Agents page as that person's own turn.
 
 Legion loads each built-in role's plugins under `legion/roles/<role>/`.
-A role the deployment defines loads only the implementer's Legion plugin, `legion/roles/implementer/legion/`.
 Every role and ordinary install with Dispatch gets the dispatch-first startup text.
 
 ## Architecture
@@ -830,12 +829,11 @@ Link another root skill here only when a standalone Claude Code session needs it
 
 ## Legion phase workers
 
-A Legion daemon can run a phase worker (planner, implementer, tester, reviewer, merger or a role
-the deployment defines) on Claude Code when `legion.yaml` sets `worker_backends: {<role>: claude}`,
+A Legion daemon can run a phase worker (planner, implementer, tester, reviewer or merger) on
+Claude Code when `legion.yaml` sets `worker_backends: {<role>: claude}`,
 under either runtime (see `docs/deployment.md`, "Phase workers on Claude Code"). The daemon launches
 `legion claude-bridge -- claude -p …` with this package and, as plugin directories, the
-role's three generated plugins under `legion/roles/<role>/` (for a role the deployment defines,
-the implementer's Legion plugin alone), and a per-claim
+role's three generated plugins under `legion/roles/<role>/`, and a per-claim
 `CLAUDE_CONFIG_DIR`. In that pane the MCP server:
 
 - registers the session with the daemon once its transcript exists, claims the issue's Envoy role
@@ -869,8 +867,7 @@ prompts load whose release keeps it for a person's command (`MODEL_INVOKED` in
 `@legion/pi-shared/role-skills`, the policy pi-legion applies too: compound-engineering's
 `ce-dogfood`) loses its `disable-model-invocation` line, which Claude Code's `Skill` tool would
 otherwise take to refuse it to the role.
-Built-in roles load their own row, and a role the deployment defines
-loads only the implementer's Legion plugin beside Claude Envoy, without a community skill row.
+Each role loads its own row.
 The release builds `legion/` with the bundle and packs it into the published package.
 A standalone Claude Code session does not load it.
 
