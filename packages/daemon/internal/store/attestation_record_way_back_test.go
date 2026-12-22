@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // attestationRecordWayBackSQL is the procedure's executable artifact, shared with operators.
@@ -133,11 +134,12 @@ func TestTheAttestationWayBackLetsTheReleaseBeforeDecodeItsProjectsRows(t *testi
 	// whole file in one simple-protocol request would give it an implicit transaction.
 	sql := procedureSQL(t, attestationRecordWayBackSQL, "LEGION")
 	runWayBack := func() error {
-		conn, release, err := store.PG().Acquire(ctx)
-		if err != nil {
-			return err
-		}
-		defer func() { closeHijacked(ctx, conn); release() }()
+		conn := otherSession(t, store, "attestation way back")
+		defer func() {
+			closeCtx, cancel := testwait.TeardownContext(t)
+			defer cancel()
+			_ = conn.Close(closeCtx)
+		}()
 		for statement := range strings.SplitAfterSeq(sql, ";\n") {
 			if strings.TrimSpace(statement) == "" {
 				continue

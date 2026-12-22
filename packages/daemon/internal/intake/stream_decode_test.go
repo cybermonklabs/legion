@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -224,7 +225,7 @@ func TestTheStreamSubjectNamesTheRepository(t *testing.T) {
 	if err != nil {
 		t.Fatalf("normalizedSpec: %v", err)
 	}
-	run := consumerRun{spec: spec, repositories: spec.Repositories, pool: countedFixturePool(pool), maxAge: notificationStreamMaxAge, names: &issueNames{},
+	run := consumerRun{spec: spec, repositories: spec.Repositories, pool: testpg.ForProject(pool), maxAge: notificationStreamMaxAge, names: &issueNames{},
 		remade: &remadeFailures{}, refused: NewRecentKeys[string](DroppedSettlementsKept)}
 	github := githubConsumerName(spec.Project)
 	delivery := newDelivery(t, github, ambiguous, envoy, 1001, time.Now().Add(-time.Minute))

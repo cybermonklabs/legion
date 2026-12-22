@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
 // The verdict of a keyed write's answer is the agents' client's (packages/envoy-client/src/
@@ -102,7 +104,7 @@ func TestSetAcceptanceStatusSendsItsKeyAndReadsItsEcho(t *testing.T) {
 		_, _ = w.Write([]byte(`{"code":"ISSUE_CHANGED","error":"issue changed"}`))
 	}))
 	defer server.Close()
-	client := New(server.URL, BearerTransport(dispatchToken, nil))
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 	write := AcceptanceWrite{Key: "legion:close_root:LEGION-4:k1", Issue: "LEGION-4", Status: "done", Sequence: 12}
 
 	echo, status = true, http.StatusOK

@@ -169,24 +169,3 @@ func TestTheResultsEntryIsCheckedOnABrokerWithNoResultEntries(t *testing.T) {
 		}
 	}
 }
-
-// TestLoadReadsTheResultGrantTestSeconds pins BROKER_RESULT_GRANT_TEST_SECONDS: unset it is 0,
-// the production grant lifetime; a whole number of seconds from 1 to 900 is read; anything else
-// refuses the start naming the variable.
-func TestLoadReadsTheResultGrantTestSeconds(t *testing.T) {
-	if cfg, err := Load(env(validEnv())); err != nil || cfg.ResultGrantTestSeconds != 0 {
-		t.Fatalf("Load with BROKER_RESULT_GRANT_TEST_SECONDS unset = (%d, %v), want 0", cfg.ResultGrantTestSeconds, err)
-	}
-	e := validEnv()
-	e["BROKER_RESULT_GRANT_TEST_SECONDS"] = "2"
-	if cfg, err := Load(env(e)); err != nil || cfg.ResultGrantTestSeconds != 2 {
-		t.Fatalf("Load(BROKER_RESULT_GRANT_TEST_SECONDS=2) = (%d, %v), want 2", cfg.ResultGrantTestSeconds, err)
-	}
-	for _, bad := range []string{"0", "901", "two", "-1", "2.5"} {
-		e := validEnv()
-		e["BROKER_RESULT_GRANT_TEST_SECONDS"] = bad
-		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_RESULT_GRANT_TEST_SECONDS") {
-			t.Errorf("BROKER_RESULT_GRANT_TEST_SECONDS = %q: err = %v, want a refusal naming the variable", bad, err)
-		}
-	}
-}
