@@ -82,9 +82,9 @@ func goingRowName(routes []apiRoute, version apiVersion, row goingToolRoute) str
 // TestTheCatalogueIsTheDispatchToolsThatWrite: the catalogue is the mutating tool specs and
 // nothing else — each entry carries that spec's own description and its own argument schema,
 // unchanged — and every row an entry names is a write of the table the server mounts.
+//
+//nolint:paralleltest // it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every server of the package reads at Register.
 func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
-	// Not parallel: it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every
-	// server of the package reads at Register.
 	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
 	catalogue, err := buildGoingCatalogue(routes, apiV1)
 	if err != nil {
@@ -487,9 +487,9 @@ func TestAGoingCallerNamesItsRunOnEveryWriteItMakes(t *testing.T) {
 // verbs write, and a name in neither edge family — the global relation names
 // (model.GraphEdgeKinds) and the `block[]` attributes of the typed blocks (pmdoc.LinkKinds) — is
 // refused, so no entry can promise an edge the graph has no kind for.
+//
+//nolint:paralleltest // it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every server of the package reads at Register.
 func TestAGoingRelationOutsideBothEdgeFamiliesFails(t *testing.T) {
-	// Not parallel: it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every
-	// server of the package reads at Register.
 	families := edgeFamilies()
 	for _, relation := range append(slices.Clone(model.GraphEdgeKinds), pmdoc.LinkKinds()...) {
 		if !slices.Contains(families, relation) {

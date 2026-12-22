@@ -132,6 +132,48 @@ var _ = AddTourRefusals(map[string][]tourRefusal{
 	},
 })
 
+var _ = AddStoredTextReads(map[string]storedTextRead{
+	// The backlinks of the spec, which carry an excerpt of the item citing it: the drive reads
+	// the other direction, the items the document cites, whose rows carry none.
+	"GET /api/v2/artifacts/{id}/references": {also: []string{"/api/v2/artifacts/$spec/references"},
+		why: "the drive reads direction=out, whose rows are cited items and carry no excerpt"},
+	// The v2 read answers what the v1 read answers, and its chain=<lens address> reads the whole
+	// chain the trade-off stands in.
+	"GET /api/v2/lenses": {also: []string{"/api/v2/lenses?on=$specRef", "/api/v2/lenses?on=$lensRef", "/api/v2/lenses?on=$premortemRef", "/api/v2/lenses?chain=$lensRef"},
+		why: "the drive reads the lenses on the issue, and the seed's stand on the spec"},
+	// A reference target's name carries a tree only where it names a node of the node-model kinds
+	// (nameTreeKinds), and the drive names an issue and a document.
+	"GET /api/v2/reference-targets": {also: []string{"/api/v2/reference-targets?ref=$lensRef&ref=$riskRef&ref=$constraintRef"},
+		why: "the drive names an issue and a document, whose names carry no tree"},
+})
+
+var _ = AddNoTextAtPath(map[string]map[string]string{
+	"GET /api/v2/issues/{key}/decisions": {
+		"open_questions.[].answer.selected":                                 noAnswerOnAnOpenAsk,
+		"open_questions.[].answer.text":                                     noAnswerOnAnOpenAsk,
+		"open_questions.[].resolution.reason":                               noAnswerOnAnOpenAsk,
+		"open_questions.[].thread.answers.[].selected":                      noThreadOnTheseAsks,
+		"open_questions.[].thread.answers.[].text":                          noThreadOnTheseAsks,
+		"open_questions.[].thread.edits.[].previous.options.[].description": noThreadOnTheseAsks,
+		"open_questions.[].thread.edits.[].previous.options.[].label":       noThreadOnTheseAsks,
+		"open_questions.[].thread.edits.[].previous.question":               noThreadOnTheseAsks,
+		"open_questions.[].thread.replies.[].body":                          noThreadOnTheseAsks,
+		"open_questions.[].thread.replies.[].reply_block.text":              noThreadOnTheseAsks,
+	},
+	"GET /api/v2/issues/{key}/references": {
+		"items.[].artifact.approval.reason":  noTextOnACitedDocument,
+		"items.[].artifact.markdown":         noTextOnACitedDocument,
+		"items.[].artifact.asks.[].answer":   noTextOnACitedDocument,
+		"items.[].artifact.asks.[].selected": noTextOnACitedDocument,
+	},
+	"GET /api/v2/artifacts/{id}/references": {
+		"items.[].artifact.approval.reason":  noTextOnACitedDocument,
+		"items.[].artifact.markdown":         noTextOnACitedDocument,
+		"items.[].artifact.asks.[].answer":   noTextOnACitedDocument,
+		"items.[].artifact.asks.[].selected": noTextOnACitedDocument,
+	},
+})
+
 var _ = AddTourSteps("documents-graph", documentsGraphTourSteps)
 
 // documentsGraphTourSteps are the route tour's steps of a document's references: the read, and

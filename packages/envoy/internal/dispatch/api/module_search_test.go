@@ -98,6 +98,20 @@ var _ = AddTourRefusals(map[string][]tourRefusal{
 	},
 })
 
+var _ = AddStoredTextReads(map[string]storedTextRead{
+	relatedSearchesRead: {
+		target: "/api/v2/projects/$project/related-searches",
+		body:   relatedAsked,
+		why:    "a read served over POST, which the read drive's registry of GET rows does not hold",
+	},
+})
+
+var _ = AddNoTextAtPath(map[string]map[string]string{
+	relatedSearchesRead: {
+		"other_projects.[].snippet": noSnippetAcrossProjects,
+	},
+})
+
 var _ = AddTourSteps("misc-search", miscSearchTourSteps)
 
 // miscSearchTourSteps are the route tour's steps of the search routes: each route, a search
