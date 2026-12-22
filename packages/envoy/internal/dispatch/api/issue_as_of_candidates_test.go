@@ -174,7 +174,8 @@ func blockedKeys(t testing.TB, answer [][]any) []string {
 // where it answers no row: an issue that did not exist at the cut.
 func cutIssueRow(t testing.TB, database *store.Store, statement, key string) (model.Issue, model.IssueProgress, bool) {
 	t.Helper()
-	issue, progress, err := scanIssueRow(database.Pool.QueryRow(context.Background(), statement, key))
+	var priorityProject *string
+	issue, progress, err := scanIssueRow(database.Pool.QueryRow(context.Background(), statement, key), &priorityProject)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Issue{}, model.IssueProgress{}, false
 	}

@@ -66,20 +66,12 @@ const (
 // (includeDeletedQuery). Its access line names include_deleted=true where the request asks it
 // (readShape).
 func (s *server) listArtifacts(w http.ResponseWriter, r *http.Request) {
-	r = s.withResolvedCaller(r)
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
-	includeDeleted, ok := includeDeletedQuery(w, r)
+	input, ok := r.Context().Value(v1IssueArtifactReadInputKey{}).(v1IssueArtifactReadInput)
 	if !ok {
+		s.writeHandlerError(w, r, fmt.Errorf("issue artifact list reached handler without validated input"))
 		return
 	}
-	r, ok = s.readsDocumentProjectOf(w, r, s.projectOfIssue, func(w http.ResponseWriter, _ *http.Request) {
-		WriteJSON(w, http.StatusOK, []artifactRead{})
-	})
-	if !ok {
-		return
-	}
+	includeDeleted := input.includeDeleted
 	var shape readShape
 	shape.flag("include_deleted", includeDeleted)
 	noteReadShape(r.Context(), shape)
@@ -1956,21 +1948,12 @@ func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 // getIssueArtifactVersion validates the version before deciding issue sight. An invalid
 // number therefore answers the same for a hidden or missing issue.
 func (s *server) getIssueArtifactVersion(w http.ResponseWriter, r *http.Request) {
-	r = s.withResolvedCaller(r)
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
-	number, ok := artifactVersionInput(w, r)
+	input, ok := r.Context().Value(v1IssueArtifactReadInputKey{}).(v1IssueArtifactReadInput)
 	if !ok {
+		s.writeHandlerError(w, r, fmt.Errorf("issue artifact version reached handler without validated input"))
 		return
 	}
-	r, ok = s.readsDocumentProjectOf(w, r, s.projectOfIssue, func(w http.ResponseWriter, r *http.Request) {
-		key := r.PathValue("key")
-		s.writeHandlerError(w, r, documentReferenceError(apiV1, artifactTarget{IssueKey: &key}, r.PathValue("slug"), nil))
-	})
-	if ok {
-		s.readArtifactVersion(w, r, number)
-	}
+	s.readArtifactVersion(w, r, input.version)
 }
 
 func artifactVersionInput(w http.ResponseWriter, r *http.Request) (int, bool) {

@@ -43,31 +43,59 @@ func holdsSegments(pattern, part string) bool {
 // (loadArtifactRowByID): so every refusal the handler makes before that read, of the credential,
 // the body or the input, is the one a missing id gets, and the 404 is the missing id's own. Every
 // other route normally answers a hidden target here as missing (missingDocumentAnswer). The
-// v1 issue artifact list and version read run the same sight check from the handler, after
-// validating their input, so an invalid argument does not reveal whether the key is held.
+// v1 issue artifact list and version read validate their input before the sight check, so an
+// invalid argument does not reveal whether the key is held.
 // The layers outside keep to the rule too: a
 // short id names no item of a project the caller does not read (resolveIDPrefixes), and a
 // project-scoped write that names a hidden document by its id is refused as one that resolves to
 // nothing (withinProjectScope).
 func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	if validatesIssueArtifactBeforeSight(route) {
-		return handler
-	}
 	of := documentPathOf(route)
 	resolve, named := s.resolverOf(of)
 	if !named {
 		return handler
 	}
 	hidden := s.hiddenDocumentAnswer(route, of, handler)
-	return func(w http.ResponseWriter, r *http.Request) {
+	seen := func(w http.ResponseWriter, r *http.Request) {
 		if r, ok := s.readsDocumentProjectOf(w, r, resolve, hidden); ok {
 			handler(w, r)
 		}
 	}
+	if validatesIssueArtifactBeforeSight(route) {
+		return s.validateV1IssueArtifactRead(route.Pattern, seen)
+	}
+	return seen
 }
 
 func validatesIssueArtifactBeforeSight(route apiRoute) bool {
 	return route.Method == http.MethodGet && (route.Pattern == issueArtifactsV1Path || route.Pattern == issueArtifactVersionV1Path)
+}
+
+type v1IssueArtifactReadInput struct {
+	includeDeleted bool
+	version        int
+}
+
+type v1IssueArtifactReadInputKey struct{}
+
+// Pass the parsed value through the document gate so the handler need not parse it again.
+func (s *server) validateV1IssueArtifactRead(pattern string, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r = s.withResolvedCaller(r)
+		if !s.requireAuthenticated(w, r) {
+			return
+		}
+		var input v1IssueArtifactReadInput
+		var ok bool
+		if pattern == issueArtifactsV1Path {
+			input.includeDeleted, ok = includeDeletedQuery(w, r)
+		} else {
+			input.version, ok = artifactVersionInput(w, r)
+		}
+		if ok {
+			next(w, r.WithContext(context.WithValue(r.Context(), v1IssueArtifactReadInputKey{}, input)))
+		}
+	}
 }
 
 // hiddenDocumentAnswer is what route answers a request withinSeenDocument finds naming a document
@@ -128,6 +156,8 @@ func (s *server) missingDocumentAnswer(route apiRoute, of projectPath) http.Hand
 			}
 			return documentReferenceError(version, target, r.PathValue("slug"), nil)
 		}
+	case route.Method == http.MethodGet && route.Pattern == issueArtifactsV1Path:
+		return func(w http.ResponseWriter, _ *http.Request) { WriteJSON(w, http.StatusOK, []artifactRead{}) }
 	case of == projectPathIssue:
 		missing = func(r *http.Request) error { return errorf(apicode.IssueNotFound, "no issue %s", r.PathValue("key")) }
 	default:
