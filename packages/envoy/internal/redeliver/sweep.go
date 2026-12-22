@@ -567,7 +567,7 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 		return run.report, err
 	}
 	if holdRevision != 0 {
-		s.clearHold(holdRevision)
+		s.clearHold(ctx, startHold)
 	}
 	if run.report.Complete {
 		widened := run.widenedUntil(cursor.WidenedUntil)
