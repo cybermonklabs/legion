@@ -1,0 +1,27 @@
+diff --git a/packages/daemon/internal/daemon/refresh_hold.go b/packages/daemon/internal/daemon/refresh_hold.go
+index af645e961e..ea6f25ee87 100644
+--- a/packages/daemon/internal/daemon/refresh_hold.go
++++ b/packages/daemon/internal/daemon/refresh_hold.go
+@@ -11,7 +11,6 @@ import (
+ 	"github.com/jackc/pgx/v5"
+ 
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+ 	"github.com/sjawhar/legion/daemon/internal/record"
+ 	"github.com/sjawhar/legion/daemon/internal/store"
+ 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+@@ -227,13 +226,7 @@ func (s *supervision) logHeldRefresh(ctx context.Context, c supervise.Claim, hel
+ 		if fresh, err := owed.mark(ctx, tx, records, now); err != nil || !fresh {
+ 			return err
+ 		}
+-		fields := []any{"claim", c.Token, "issue", c.Issue, "role", c.Role, "generation", held.Generation, "hold", held.Hold,
+-			"heldSince", owed.hold.HeldSince, "limit", owed.telling.limit}
+-		if task := owed.telling.task; task != nil {
+-			fields = append(fields, "task", task.ID, "phase", task.Phase)
+-		}
+-		fields = append(fields, "telling", owed.telling.reason())
+-		pg.OnCommit(ctx, func() { s.log.Warn(heldRefreshOperatorLine, fields...) })
++		// Mutant l4m10-no-line: the telling is marked and its line is never written.
+ 		return nil
+ 	}); err != nil && !errors.Is(ctx.Err(), context.Canceled) {
+ 		s.log.Warn(heldRefreshWarnLine, "claim", c.Token, "generation", held.Generation, "hold", held.Hold, "error", err)

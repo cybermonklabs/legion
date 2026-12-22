@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/daemon/parked_decision.go b/packages/daemon/internal/daemon/parked_decision.go
+index 06ebea74ab..00304aa1a9 100644
+--- a/packages/daemon/internal/daemon/parked_decision.go
++++ b/packages/daemon/internal/daemon/parked_decision.go
+@@ -292,9 +292,8 @@ func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int6
+ // the operator spawned on an issue no record holds is one too, and only for a claim the daemon does
+ // not supervise from the record of issue, read through tx.
+ func (r *outbox) heldIsRoot(ctx context.Context, tx pgx.Tx, held claim.Token, role claim.Role, issue string) (bool, error) {
+-	if view := r.supervisedClaim(held); view.State != "" {
+-		return claim.IsTreeArchitect(view.Role, view.Issue, view.Tree), nil
+-	}
++	// Mutant root-from-record: whether the held claim is a tree's root architect is read from the
++	// record of issue alone, not from the claim the daemon supervises.
+ 	recorded, err := r.records.Issue(ctx, tx, issue)
+ 	if err != nil {
+ 		return false, err

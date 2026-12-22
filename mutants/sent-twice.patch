@@ -1,0 +1,18 @@
+diff --git a/packages/daemon/internal/daemon/parked_decision.go b/packages/daemon/internal/daemon/parked_decision.go
+index 06ebea74ab..69d0e244ff 100644
+--- a/packages/daemon/internal/daemon/parked_decision.go
++++ b/packages/daemon/internal/daemon/parked_decision.go
+@@ -249,10 +249,9 @@ func (r *outbox) writeUnheardTelling(ctx context.Context, issue string, row int6
+ 	}
+ 	args := []any{"row", row, "issue", issue, "role", notice.Role, "claim", held, "architect", architect, "because", why, "key", key}
+ 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+-		fresh, err := r.records.MarkProcessed(ctx, tx, unheardTellingSource, key)
+-		if err != nil {
+-			return err
+-		}
++		// Mutant sent-twice: the telling's key is not marked, so each run of its row writes the
++		// message and the alert again.
++		fresh := true
+ 		pg.OnCommit(ctx, func() {
+ 			if !fresh {
+ 				r.log.Debug("outbox refresh-held telling written on its issue before under this key", args...)

@@ -1,0 +1,23 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 5b59bd9a14..abbf2e9058 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -2648,6 +2648,18 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
+ 	if r.dispatch == nil {
+ 		return errors.New("dispatch message executor has no Dispatch client")
+ 	}
++	// Mutant l4m5-message-behind-alert: a message waits while a refresh-held-alert of its issue is
++	// still owed.
++	var owed bool
++	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
++		return tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3)`,
++			string(record.OutboxKindControllerNotice), row.Issue, string(record.RefreshHeldAlertNotice)).Scan(&owed)
++	}); err != nil {
++		return err
++	}
++	if owed {
++		return wait.Errorf("the message for %s waits for its alert", row.Issue)
++	}
+ 	marker := record.MessageMarker(row.ID)
+ 	bodies, err := r.dispatch.MessageBodiesSince(ctx, row.Issue, row.CreatedAt.Add(-messageReadSkew))
+ 	if err != nil {

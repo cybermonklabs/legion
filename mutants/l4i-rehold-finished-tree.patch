@@ -1,0 +1,17 @@
+diff --git a/packages/daemon/internal/daemon/notice_exceptions.go b/packages/daemon/internal/daemon/notice_exceptions.go
+index adb3f40a28..13d87198c2 100644
+--- a/packages/daemon/internal/daemon/notice_exceptions.go
++++ b/packages/daemon/internal/daemon/notice_exceptions.go
+@@ -547,10 +547,8 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
+ 			if err := r.parkDecision(ctx, issue, root, notice, key, reported.row); err != nil {
+ 				return err
+ 			}
+-			if err := r.writeUnheardTelling(ctx, issue, reported.row, notice, key, reported.architect,
+-				"the architect stopped with its finished tree"); err != nil {
+-				return err
+-			}
++			// Mutant l4i-rehold-finished-tree: a telling whose owner a re-hold finds stopped with its
++			// finished tree is neither written on its issue nor alerted.
+ 			if err := r.tellControllerOfKeptPod(ctx, issue, reported.row, notice, key, reported.architect, "it stopped with its finished tree"); err != nil {
+ 				return err
+ 			}

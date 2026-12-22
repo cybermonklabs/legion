@@ -1,0 +1,26 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index d11322bf7a..37e4df9599 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3008,19 +3008,8 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
+ 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", owner.State, "stopping", owner.Stopping)
+ 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its architect stopped with its finished tree")
+ 	}
+-	// A telling of a held refresh to an architect whose claim only a resume brings back can wait
+-	// for as long as the hold goes on, behind every earlier notice to that architect (the fence
+-	// below), so it is written on its issue and alerted here, before the wake and the fence, while
+-	// the row keeps waiting for the architect and reaches it once its claim resumes. A tree root's
+-	// architect its own exit suspended is written for too. The wake below can start it again, where
+-	// a wake reaches its issue and no pause or queued start holds it, but the rule can refuse that
+-	// resume, as it can a queued start, and nothing then brings the architect back, so the telling
+-	// waits on neither.
+-	if waitsOnSuspendedOwner(tree.root.Lingers(), owner) {
+-		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, "its architect's claim is suspended"); err != nil {
+-			return err
+-		}
+-	}
++	// Mutant l4j-suspended-owner: a telling that waits on an owner whose claim is suspended is
++	// neither written on its issue nor alerted while it waits.
+ 	// A notice whose owning architect's pod was released is that architect's still (holdsRole),
+ 	// and this is the wake that brings it back for it: the row waits on its backoff, as it waits
+ 	// for an architect that is relaunching, and publishes once the woken session holds its role.
