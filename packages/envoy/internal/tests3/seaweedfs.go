@@ -116,7 +116,6 @@ const stopDeadline = 10 * time.Second
 type server struct {
 	endpoint, master, filer, log string
 	weed, dir                    string
-	wgetDir                      string
 	collection                   string
 	ports                        []int
 	container                    testcontainers.Container
@@ -184,13 +183,13 @@ func serverFor(t testing.TB) server {
 		if _, configured := os.LookupEnv(weedEnv); configured {
 			return startWeedServer(t)
 		}
-		container, endpoint := startServer(context.Background(), t, oneCollection)
+		container, endpoint := startServer(context.Background(), t)
 		return server{endpoint: endpoint, collection: collection, container: container}
 	}
 	if endpoint == "" {
 		t.Fatalf("%s is set but names no S3-compatible server", endpointEnv)
 	}
-	s := server{endpoint: endpoint, weed: runfilesTool(t, weedEnv), dir: t.TempDir()}
+	s := server{endpoint: endpoint, weed: weedPath(t), dir: t.TempDir()}
 	for _, given := range []struct {
 		name string
 		into *string
@@ -203,50 +202,36 @@ func serverFor(t testing.TB) server {
 	return s
 }
 
-// runfilesTool resolves a declared executable without searching the host PATH.
-func runfilesTool(t testing.TB, variable string) string {
+// weedPath is the executable TESTS3_WEED names inside RUNFILES_DIR, else TEST_SRCDIR. An absent or
+// invalid runfiles input fails the opted-in start; it never searches PATH or installs a program.
+func weedPath(t testing.TB) string {
 	t.Helper()
-	rel, root := os.Getenv(variable), cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
+	rel, root := os.Getenv(weedEnv), cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
 	switch {
 	case !filepath.IsLocal(filepath.FromSlash(rel)):
-		t.Fatalf("%s must name a relative path inside the test's runfiles", variable)
+		t.Fatalf("%s must name a relative path inside the test's runfiles", weedEnv)
 	case root == "":
-		t.Fatalf("%s is set, but neither RUNFILES_DIR nor TEST_SRCDIR is set", variable)
+		t.Fatalf("%s is set, but neither RUNFILES_DIR nor TEST_SRCDIR is set", weedEnv)
 	}
 	path := filepath.Join(root, filepath.FromSlash(rel))
 	info, err := os.Stat(path)
 	switch {
 	case err != nil:
-		t.Fatalf("%s in the test's runfiles: %v", variable, err)
+		t.Fatalf("SeaweedFS's weed in the test's runfiles: %v", err)
 	case !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0:
-		t.Fatalf("%s in the test's runfiles: %s is not an executable file", variable, path)
+		t.Fatalf("SeaweedFS's weed in the test's runfiles: %s is not an executable file", path)
 	}
 	return path
 }
 
-const (
-	masterHTTP = iota
-	masterGRPC
-	volumeHTTP
-	volumeGRPC
-	filerHTTP
-	filerGRPC
-	s3HTTP
-	s3GRPC
-)
-
 // portFlags are weed server's flags for the ports a process start listens on, each gRPC port
 // among them: a weed shell reaches an unnamed gRPC port at the HTTP port plus 10000, which can
 // pass 65535 for a port the kernel chose, so each address names it.
-var portFlags = [...]string{
-	masterHTTP: "-master.port",
-	masterGRPC: "-master.port.grpc",
-	volumeHTTP: "-volume.port",
-	volumeGRPC: "-volume.port.grpc",
-	filerHTTP:  "-filer.port",
-	filerGRPC:  "-filer.port.grpc",
-	s3HTTP:     "-s3.port",
-	s3GRPC:     "-s3.port.grpc",
+var portFlags = []string{
+	"-master.port", "-master.port.grpc",
+	"-volume.port", "-volume.port.grpc",
+	"-filer.port", "-filer.port.grpc",
+	"-s3.port", "-s3.port.grpc",
 }
 
 // startWeedServer starts a server of t's own from weedPath, with its own data directory and log,
@@ -262,7 +247,7 @@ var portFlags = [...]string{
 func startWeedServer(t testing.TB) server {
 	t.Helper()
 	began := time.Now()
-	s := server{weed: runfilesTool(t, weedEnv), dir: t.TempDir(), collection: collection, ports: make([]int, len(portFlags))}
+	s := server{weed: weedPath(t), dir: t.TempDir(), collection: collection, ports: make([]int, len(portFlags))}
 	for i := range portFlags {
 		fd, port, err := testport.Reserve(&syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}})
 		if err != nil {
@@ -272,8 +257,8 @@ func startWeedServer(t testing.TB) server {
 		s.ports[i] = port
 	}
 	address := func(port, grpc int) string { return "127.0.0.1:" + strconv.Itoa(port) + "." + strconv.Itoa(grpc) }
-	s.master, s.filer = address(s.ports[masterHTTP], s.ports[masterGRPC]), address(s.ports[filerHTTP], s.ports[filerGRPC])
-	s.endpoint = "http://127.0.0.1:" + strconv.Itoa(s.ports[s3HTTP])
+	s.master, s.filer = address(s.ports[0], s.ports[1]), address(s.ports[4], s.ports[5])
+	s.endpoint = "http://127.0.0.1:" + strconv.Itoa(s.ports[6])
 	data := filepath.Join(s.dir, "data")
 	if err := os.Mkdir(data, 0o755); err != nil {
 		t.Fatal(err)
@@ -359,8 +344,8 @@ func (s server) script(t testing.TB, name, text string) string {
 }
 
 // runServerScript runs one step for any route, for collections, one-collection.sh's list. The
-// container keeps runScriptWithin's Exec and output handling; a runfiles server runs sh beside
-// it, with its own weed first on PATH.
+// container keeps runScript's Exec and output handling; a runfiles server runs sh beside it, with
+// its own weed first on PATH.
 func runServerScript(ctx context.Context, t testing.TB, s server, path, step, collections string) (int, string) {
 	t.Helper()
 	if s.container != nil {
@@ -380,11 +365,7 @@ func runWeedScriptWithin(ctx context.Context, s server, path, step, collections 
 	ctx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 	script := exec.CommandContext(ctx, "sh", path, step, collections, s.log, s.master, s.filer)
-	pathEnv := filepath.Dir(s.weed) + string(os.PathListSeparator) + os.Getenv("PATH")
-	if s.wgetDir != "" {
-		pathEnv = s.wgetDir + string(os.PathListSeparator) + pathEnv
-	}
-	script.Env = append(os.Environ(), "PATH="+pathEnv)
+	script.Env = append(os.Environ(), "PATH="+filepath.Dir(s.weed)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var output bytes.Buffer
 	script.Stdout, script.Stderr = &output, &output
 	script.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -403,9 +384,9 @@ func runWeedScriptWithin(ctx context.Context, s server, path, step, collections 
 	return 0, output.String(), nil
 }
 
-// startServer runs the server in a container removed when t ends, with script at scriptPath,
+// startServer runs the server in a container removed when t ends, with oneCollection at scriptPath,
 // and answers the container and its S3 endpoint once that port answers.
-func startServer(ctx context.Context, t testing.TB, script string) (testcontainers.Container, string) {
+func startServer(ctx context.Context, t testing.TB) (testcontainers.Container, string) {
 	t.Helper()
 	container, err := testcontainers.Run(ctx, Image,
 		// The image's own entrypoint, which adds the server's volume flags, with the server's
@@ -420,7 +401,7 @@ func startServer(ctx context.Context, t testing.TB, script string) (testcontaine
 			"-filer.collection="+collection,
 		),
 		testcontainers.WithFiles(testcontainers.ContainerFile{
-			Reader:            strings.NewReader(script),
+			Reader:            strings.NewReader(oneCollection),
 			ContainerFilePath: scriptPath,
 			FileMode:          0o755,
 		}),
@@ -448,20 +429,11 @@ func startServer(ctx context.Context, t testing.TB, script string) (testcontaine
 }
 
 // runScript runs step of one-collection.sh inside c, for collections and serverLog, and answers
-// its exit code and its output; a step that has not ended within scriptDeadline fails t.
+// its exit code and its output; a step that could not run or has not ended within scriptDeadline
+// fails t, naming the step.
 func runScript(ctx context.Context, t testing.TB, c testcontainers.Container, step, collections string) (int, string) {
 	t.Helper()
-	code, output, err := runScriptWithin(ctx, c, scriptPath, step, collections, scriptDeadline)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return code, output
-}
-
-// runScriptWithin is runScript with the script's path in c and the deadline given, which answers
-// an error naming the step when it could not run or had not ended by then.
-func runScriptWithin(ctx context.Context, c testcontainers.Container, path, step, collections string, deadline time.Duration) (int, string, error) {
-	ctx, cancel := context.WithTimeout(ctx, deadline)
+	ctx, cancel := context.WithTimeout(ctx, scriptDeadline)
 	defer cancel()
 	type result struct {
 		code   int
@@ -474,7 +446,7 @@ func runScriptWithin(ctx context.Context, c testcontainers.Container, path, step
 	// when the container is removed with t.
 	done := make(chan result, 1)
 	go func() {
-		code, reader, err := c.Exec(ctx, []string{path, step, collections, serverLog}, tcexec.Multiplexed())
+		code, reader, err := c.Exec(ctx, []string{scriptPath, step, collections, serverLog}, tcexec.Multiplexed())
 		if err != nil {
 			done <- result{err: err}
 			return
@@ -486,14 +458,15 @@ func runScriptWithin(ctx context.Context, c testcontainers.Container, path, step
 	case r := <-done:
 		switch {
 		case r.err == nil:
-			return r.code, string(r.output), nil
+			return r.code, string(r.output)
 		case ctx.Err() == nil:
-			return 0, "", fmt.Errorf("run one-collection.sh %s in the S3-compatible server's container: %w", step, r.err)
+			t.Fatalf("run one-collection.sh %s in the S3-compatible server's container: %v", step, r.err)
 		}
 	case <-ctx.Done():
 	}
 	// The deadline passed, with the run still going or with its read ended by ctx.
-	return 0, "", fmt.Errorf("one-collection.sh %s did not end within %s", step, deadline)
+	t.Fatalf("one-collection.sh %s did not end within %s", step, scriptDeadline)
+	return 0, ""
 }
 
 // call sends one anonymous request with body and answers the status and the body of the answer;
