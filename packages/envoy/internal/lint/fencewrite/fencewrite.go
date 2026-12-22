@@ -160,7 +160,7 @@ var Allowed = []Exception{
 	// written after its answer (api's displayTreeReader): the reading of a text, keyed by the text
 	// itself and inserted `on conflict do nothing`, so a row never written costs a reader one
 	// markdown parse; a failure is only logged, and no write is undone for it.
-	{Function: Function{File: "internal/dispatch/texttrees/texttrees.go", Name: "Table.StoreModeTrees"}, Reason: "the display trees of a text a committed write stored, after its fenced commit"},
+	{Function: Function{File: "internal/dispatch/texttrees/texttrees.go", Name: "Table.storeTrees"}, Reason: "the display trees of a text a committed write stored, after its fenced commit"},
 	// This process's count of a document's queued conditional edits, written again as an edit leaves
 	// the queue: the queue's own bookkeeping, never the daemon's change, and a failure is only
 	// logged (keyedwrite.Allowed says the same for the key).
