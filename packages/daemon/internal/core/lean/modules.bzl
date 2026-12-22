@@ -1348,6 +1348,7 @@ MODULES = {
         "Cores.Workflow.GateRules",
         "Cores.Workflow.ProgressAttestPass",
         "Cores.Workflow.ProgressClose",
+        "Cores.Workflow.ProgressCloseAvail",
         "Cores.Workflow.ProgressSettle",
         "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.ProofsSettle",
