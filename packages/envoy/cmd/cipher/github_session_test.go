@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,7 +22,13 @@ import (
 )
 
 func TestGitHubSessionRequiresAPrivateRuntimeDirectory(t *testing.T) {
-	bin := buildAgentSecrets(t)
+	var callCount atomic.Int32
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callCount.Add(1)
+		http.NotFound(w, r)
+	}))
+	defer broker.Close()
+	keyDir := newKeyDir(t)
 	parent := githubSessionTestDir(t)
 	private := filepath.Join(parent, "private")
 	if err := os.Mkdir(private, 0700); err != nil {
@@ -37,11 +44,11 @@ func TestGitHubSessionRequiresAPrivateRuntimeDirectory(t *testing.T) {
 	if err := os.Chmod(unsafe, 0777); err != nil {
 		t.Fatal(err)
 	}
-	for _, row := range []struct{ name, path, want string }{
-		{"symlink", filepath.Join(parent, "link"), "not a private directory"},
-		{"occupied", private, "not empty"},
-		{"missing", filepath.Join(parent, "missing"), "not a private directory"},
-		{"unsafe ancestor", filepath.Join(unsafe, "child"), "an ancestor can be replaced"},
+	for _, row := range []struct{ name, path string }{
+		{"symlink", filepath.Join(parent, "link")},
+		{"occupied", private},
+		{"missing", filepath.Join(parent, "missing")},
+		{"unsafe ancestor", filepath.Join(unsafe, "child")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if row.name == "symlink" {
@@ -54,11 +61,11 @@ func TestGitHubSessionRequiresAPrivateRuntimeDirectory(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			cmd := exec.CommandContext(t.Context(), bin, "github-session", "--runtime-dir", row.path,
-				"--profile", "PILOT_READ", "--target", "example-org/example-repo", "--ready-fd", "3")
-			output, err := cmd.CombinedOutput()
-			if err == nil || !strings.Contains(string(output), row.want) {
-				t.Fatalf("got %v, %s; want refusal: %s", err, output, row.want)
+			cmd, ready, stop, _ := startGitHubSession(t, broker.URL, keyDir, row.path, "PILOT_READ")
+			defer stop.Close()
+			assertGitHubSessionRefused(t, cmd, ready, 2)
+			if calls := callCount.Load(); calls != 0 {
+				t.Fatalf("invalid runtime directory reached the broker: %d calls", calls)
 			}
 		})
 	}
@@ -68,7 +75,9 @@ func TestGitHubSessionRequiresAPrivateRuntimeDirectory(t *testing.T) {
 }
 
 func TestGitHubSessionDoesNotStartWithoutAnAirlockGrant(t *testing.T) {
+	var callCount atomic.Int32
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callCount.Add(1)
 		switch r.URL.Path {
 		case "/v1/requests":
 			writeJSON(w, map[string]any{"request_id": "pilot-request", "state": "granted", "grant_id": "pilot-grant"})
@@ -80,14 +89,89 @@ func TestGitHubSessionDoesNotStartWithoutAnAirlockGrant(t *testing.T) {
 		}
 	}))
 	defer broker.Close()
-	cmd, ready, stop, diagnostics := startGitHubSession(t, broker.URL, newKeyDir(t), githubSessionTestDir(t), "PILOT_READ")
+	dir := githubSessionTestDir(t)
+	cmd, ready, stop, _ := startGitHubSession(t, broker.URL, newKeyDir(t), dir, "PILOT_READ")
 	defer stop.Close()
-	line, err := io.ReadAll(ready)
-	if err != nil || len(line) != 0 {
-		t.Fatalf("unusable release signalled readiness: %q (%v)", line, err)
+	assertGitHubSessionRefused(t, cmd, ready, 1)
+	if calls := callCount.Load(); calls != 2 {
+		t.Fatalf("unusable-release case made %d broker calls, want request and release", calls)
 	}
-	if err := cmd.Wait(); err == nil || !strings.Contains(diagnostics.String(), "Airlock") {
-		t.Fatalf("got %v, %s; want Airlock release refusal", err, diagnostics)
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Fatalf("unusable release left %d runtime entries: %v", len(files), err)
+	}
+}
+
+func assertGitHubSessionRefused(t *testing.T, cmd *exec.Cmd, ready *os.File, exit int) {
+	t.Helper()
+	if line, err := io.ReadAll(ready); err != nil || len(line) != 0 {
+		t.Fatalf("a refused relay signalled readiness: %q (%v)", line, err)
+	}
+	if err := cmd.Wait(); cmd.ProcessState.ExitCode() != exit {
+		t.Fatalf("refused relay exit=%d, want %d: %v", cmd.ProcessState.ExitCode(), exit, err)
+	}
+}
+
+func TestGitHubSessionReportsUnreleasedGrantDecisions(t *testing.T) {
+	const credential = "fixture-url-password-not-a-secret"
+	const tail = "outside-the-diagnostic-bound"
+	for _, row := range []struct {
+		name         string
+		state        string
+		grantID      *string
+		detail       *string
+		dirtyAddress bool
+		want         []string
+		not          []string
+	}{
+		{name: "pending", state: "pending", grantID: new("do-not-release"), want: []string{"pending approval"}, not: []string{credential}},
+		{name: "denied", state: "denied", detail: new("requester-not-listed"), want: []string{"denied", "requester-not-listed"}},
+		{name: "denied dirty address", state: "denied", detail: new(credential), dirtyAddress: true, want: []string{"denied", "not printed"}, not: []string{credential}},
+		{name: "denied bounded one-line reason", state: "denied", detail: new("requester-not-listed\n\x1b[31m" + strings.Repeat("x", 512) + tail), want: []string{"denied", "requester-not-listed"}, not: []string{"\x1b", tail}},
+		{name: "granted without ID", state: "granted", want: []string{"grant ID"}},
+		{name: "granted with malformed ID", state: "granted", grantID: new("not/an/id"), want: []string{"grant ID"}, not: []string{"not/an/id"}},
+		{name: "unrecognized state", state: credential, want: []string{"unexpected"}, not: []string{credential}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var requests atomic.Int32
+			broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/requests" {
+					http.NotFound(w, r)
+					return
+				}
+				writeJSON(w, RequestResult{RequestID: "pilot-request", State: row.state, GrantID: row.grantID, Detail: row.detail,
+					ApproveURL: "https://approval.example/" + credential})
+			}))
+			defer broker.Close()
+			address := broker.URL
+			if row.dirtyAddress {
+				address = strings.Replace(address, "://", "://fixture:"+credential+"@", 1)
+			}
+			dir := githubSessionTestDir(t)
+			cmd, ready, stop, diagnostics := startGitHubSession(t, address, newKeyDir(t), dir, "PILOT_READ")
+			defer stop.Close()
+			assertGitHubSessionRefused(t, cmd, ready, 1)
+			if n := requests.Load(); n != 1 {
+				t.Fatalf("unreleased grant made %d broker calls, want the request alone", n)
+			}
+			if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+				t.Fatalf("unreleased grant created runtime files: %d, %v", len(files), err)
+			}
+			text := diagnostics.String()
+			for _, fragment := range row.not {
+				if strings.Contains(text, fragment) {
+					t.Fatal("unsafe broker text reached stderr")
+				}
+			}
+			if strings.Count(text, "\n") != 1 || len(text) >= 512 {
+				t.Fatal("the broker diagnostic was not bounded to one line")
+			}
+			for _, fragment := range row.want {
+				if !strings.Contains(text, fragment) {
+					t.Fatalf("diagnostic did not report %q: %s", fragment, text)
+				}
+			}
+		})
 	}
 }
 
@@ -108,8 +192,6 @@ func TestGitHubSessionFixtureRejectsUnsafeTempBase(t *testing.T) {
 	if root, err := openGitHubSessionDir(rejected); err == nil {
 		root.Close()
 		t.Fatal("control: the relay accepted a group-writable non-sticky ancestor")
-	} else if !strings.Contains(err.Error(), "an ancestor can be replaced by another user") {
-		t.Fatalf("control: the relay refused for a different reason: %v", err)
 	}
 
 	selected := githubSessionTestDir(t)

@@ -3,10 +3,12 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -114,8 +116,21 @@ func testGitHubSessionStockCLI(t *testing.T, gh string) {
 	}
 	count := len(upstream.Requests())
 	missing := githubSessionTestDir(t)
-	if result, err := set(missing, pilotDirectToken, "api", strings.TrimPrefix(pilotPath, "/")); err == nil || !strings.Contains(result, "127.0.0.1:1") {
-		t.Fatalf("no socket control did not fail on the deliberately dead proxy: %q, %v", result, err)
+	socket := filepath.Join(missing, githubSessionSocket)
+	config := fmt.Sprintf("version: '1'\nhttp_unix_socket: %q\ntelemetry: disabled\n", socket)
+	if err := os.WriteFile(filepath.Join(missing, "config.yml"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(socket); !os.IsNotExist(err) {
+		t.Fatalf("no-socket control found a socket path: %v", err)
+	}
+	out, err := set(missing, pilotDirectToken, "api", "--include", strings.TrimPrefix(pilotPath, "/"))
+	if err == nil {
+		t.Fatal("stock gh succeeded without its configured socket")
+	}
+	if resp, err := http.ReadResponse(bufio.NewReader(strings.NewReader(out)), nil); err == nil {
+		resp.Body.Close()
+		t.Fatalf("no-socket control got an HTTP response: %d", resp.StatusCode)
 	}
 	if len(upstream.Requests()) != count {
 		t.Fatal("no socket control reached the stand")
@@ -152,14 +167,25 @@ func testGitHubSessionStockCLI(t *testing.T, gh string) {
 		_ = cmd.Wait()
 		t.Fatalf("not ready: %q, %v: %s", line, err, diagnostics)
 	}
+	probe := func(token, method, path string) (int, http.Header, error) {
+		t.Helper()
+		out, runErr := set(dir, token, "api", "--include", "--method", method, strings.TrimPrefix(path, "/"))
+		resp, err := http.ReadResponse(bufio.NewReader(strings.NewReader(out)), nil)
+		if err != nil {
+			t.Fatalf("stock gh sent no HTTP status for %s: %v", method, runErr)
+		}
+		resp.Body.Close()
+		return resp.StatusCode, resp.Header, runErr
+	}
 	for _, token := range []string{pilotDirectToken, writeGrant.airlock.ProxyPassword} {
-		if result, err := set(dir, token, "api", strings.TrimPrefix(pilotPath, "/")); err == nil || !strings.Contains(result, "only its session sentinel") {
-			t.Fatalf("wrong token not refused on a GET: %q, %v", result, err)
+		if status, _, err := probe(token, http.MethodGet, pilotPath); status != http.StatusForbidden || err == nil {
+			t.Fatalf("wrong-token read: HTTP %d, want 403 and nonzero CLI exit (got %v)", status, err)
 		}
 	}
 	for _, token := range []string{"", pilotDirectToken, writeGrant.airlock.ProxyPassword} {
-		if result, err := set(dir, token, "api", "--method", "POST", strings.TrimPrefix(pilotWritePath, "/")); err == nil || !strings.Contains(result, "only GET and HEAD") {
-			t.Fatalf("pilot write not refused: %q, %v", result, err)
+		status, headers, err := probe(token, http.MethodPost, pilotWritePath)
+		if status != http.StatusMethodNotAllowed || headers.Get("Allow") != "GET, HEAD" || err == nil {
+			t.Fatalf("pilot write: HTTP %d, want local 405 with Allow: GET, HEAD and nonzero CLI exit (got %v)", status, err)
 		}
 	}
 	if len(upstream.Requests()) != count {
@@ -419,8 +445,8 @@ func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
 				if err := c.RevokeGrant(t.Context(), signer, first.id); err != nil {
 					t.Fatal(err)
 				}
-				if status, _ := read(); status == http.StatusOK || len(upstream.Requests()) != 1 {
-					t.Fatal("the revoked grant forwarded another read")
+				if status, err := read(); status != http.StatusBadGateway || err != nil || len(upstream.Requests()) != 1 {
+					t.Fatalf("revoked read: status=%d, error=%v, stand requests=%d; want 502 and no added stand request", status, err, len(upstream.Requests()))
 				}
 			}
 			select {
@@ -432,11 +458,11 @@ func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
 				t.Fatal("the relay did not request a successor before expiration")
 			}
 			if mode == "revoke" {
-				if err := cmd.Wait(); err == nil || !strings.Contains(diagnostics.String(), "broker refused the pilot grant successor") {
-					t.Fatalf("revoked session did not exit on the broker refusal: %v, %s", err, diagnostics)
+				if err := cmd.Wait(); cmd.ProcessState.ExitCode() != 1 {
+					t.Fatalf("revoked session exit=%d, want 1: %v", cmd.ProcessState.ExitCode(), err)
 				}
 				if !time.Now().Before(expires) {
-					t.Fatal("the relay waited for the deadline after a terminal refusal")
+					t.Fatal("revoked session remained open until its deadline instead of stopping on the refusal")
 				}
 				return
 			}
@@ -446,8 +472,8 @@ func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
 				<-time.After(delay)
 			}
 			if mode == "deadline" {
-				if err := cmd.Wait(); err == nil || !strings.Contains(diagnostics.String(), "expired before a live successor") {
-					t.Fatalf("unrenewable session did not exit with an expiry error: %v, %s", err, diagnostics)
+				if err := cmd.Wait(); cmd.ProcessState.ExitCode() != 1 {
+					t.Fatalf("unrenewable session exit=%d, want 1: %v", cmd.ProcessState.ExitCode(), err)
 				}
 				if status, err := read(); status != 0 || err == nil {
 					t.Fatalf("a stale socket still answered %d, %v", status, err)

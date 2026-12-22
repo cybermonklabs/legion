@@ -37,7 +37,9 @@ const (
 	githubSessionReason = "Read GitHub CI status and logs through the session socket"
 )
 
-var errPilotNotGranted = errors.New("the broker did not automatically grant the pilot profile")
+type pilotGrantDecisionError string
+
+func (e pilotGrantDecisionError) Error() string { return string(e) }
 
 func cmdGitHubSession(args []string, stderr io.Writer) int {
 	flags := newFlagSet(githubSessionForm, stderr)
@@ -131,8 +133,9 @@ func githubSessionRelease(ctx context.Context, c *client, signer Signer, name st
 	if err != nil {
 		return grant, fmt.Errorf("request the pilot grant: %w", err)
 	}
-	if result.State != "granted" || result.GrantID == nil {
-		return grant, errPilotNotGranted
+	if result.State != "granted" || result.GrantID == nil || *result.GrantID == "" ||
+		*result.GrantID == "." || *result.GrantID == ".." || pathID("a grant id", *result.GrantID) != nil {
+		return grant, pilotGrantDecisionError(pilotGrantDecisionWords(c.baseURL, result))
 	}
 	values, err := c.GrantValues(ctx, signer, *result.GrantID, releaseCall{Command: []string{"agent-secrets", githubSessionForm}, Reason: githubSessionReason})
 	if err != nil {
@@ -386,7 +389,8 @@ func renewGitHubSession(ctx context.Context, grant githubSessionGrant, acquire f
 }
 
 func pilotSuccessorRefusedForGood(err error) bool {
-	if enrollmentNotLive(err) || errors.Is(err, errPilotNotGranted) {
+	var decision pilotGrantDecisionError
+	if enrollmentNotLive(err) || errors.As(err, &decision) {
 		return true
 	}
 	var refusal *apiError
