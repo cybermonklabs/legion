@@ -1,55 +1,37 @@
 package attesttarget
 
-import (
-	"iter"
-	"slices"
-)
+import "slices"
 
-// Direct returns nil only when the task uses the default resolution of its needs.
-func Direct(task string, implements bool, explicit, needs []string, taskIDs iter.Seq[string]) []string {
+// Direct is what a task's testing and review steps attest: the task itself when it implements, else
+// each entry of its attests list that names a task it needs and that implements (implementing). A
+// task with no list attests no other task, as a need alone orders work and attests nothing.
+func Direct(task string, implements bool, explicit, needs []string, implementing func(string) bool) []string {
 	if implements {
 		return []string{task}
 	}
-	if explicit == nil {
-		return nil
-	}
 	switch len(explicit) {
 	case 0:
-		return explicit
+		return nil
 	case 1:
-		if !slices.Contains(needs, explicit[0]) {
-			return explicit[:0:0]
+		if slices.Contains(needs, explicit[0]) && implementing(explicit[0]) {
+			return explicit
 		}
-		for id := range taskIDs {
-			if id == explicit[0] {
-				return explicit
-			}
-		}
-		return explicit[:0:0]
+		return nil
 	}
-	const needed, known = 1, 2
-	membership := make(map[string]uint8, len(explicit))
-	for _, id := range explicit {
-		membership[id] = 0
-	}
+	needed := make(map[string]bool, len(needs))
 	for _, id := range needs {
-		if flags, ok := membership[id]; ok {
-			membership[id] = flags | needed
+		needed[id] = true
+	}
+	kept := func(id string) bool { return needed[id] && implementing(id) }
+	first := slices.IndexFunc(explicit, func(id string) bool { return !kept(id) })
+	if first < 0 {
+		return explicit
+	}
+	targets := slices.Clone(explicit[:first])
+	for _, id := range explicit[first+1:] {
+		if kept(id) {
+			targets = append(targets, id)
 		}
 	}
-	for id := range taskIDs {
-		if flags, ok := membership[id]; ok {
-			membership[id] = flags | known
-		}
-	}
-	if first := slices.IndexFunc(explicit, func(id string) bool { return membership[id] != needed|known }); first >= 0 {
-		targets := slices.Clone(explicit[:first])
-		for _, id := range explicit[first+1:] {
-			if membership[id] == needed|known {
-				targets = append(targets, id)
-			}
-		}
-		return targets
-	}
-	return explicit
+	return targets
 }

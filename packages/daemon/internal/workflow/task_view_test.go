@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,17 +19,21 @@ import (
 
 // planTask is one task of a plan these tests write through the store: its id, each of its steps
 // as `role` or `role:key`, with a leading `+` (plan.JoinMark) on a step that runs together with
-// the step before it, the name of the step's agent beside it, the tasks it needs, and where it
-// stands. The agents are named as given, not by record.NameAgents: seedTasks calls record.PutPlan
-// directly, which writes each step's Agent exactly as the test gives it, so a plan of several
-// tasks of one role names each agent as the test needs.
+// the step before it, the name of the step's agent beside it, the tasks it needs, its attests list,
+// and where it stands. The agents are named as given, not by record.NameAgents: seedTasks calls
+// record.PutPlan directly, which writes each step's Agent exactly as the test gives it, so a plan of
+// several tasks of one role names each agent as the test needs.
 type planTask struct {
 	id     string
 	steps  []string
 	agents []claim.Agent
 	needs  []string
-	state  record.TaskState
-	place  record.TaskPlace
+	// attests is the task's attests list. A step attests another task only where its task lists it
+	// (R24), so where attests is nil a task with no step of the type implementation lists its needs,
+	// and its testers and reviewers attest the work they join; an empty list attests nothing.
+	attests []string
+	state   record.TaskState
+	place   record.TaskPlace
 }
 
 // seedTasks writes version 1 of the owner's plan of key at generation, holding tasks: each task's
@@ -43,8 +48,15 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	var rows []record.PlanTask
 	var steps []record.PlanStep
 	for _, task := range tasks {
+		attests := task.attests
+		if attests == nil && len(task.steps) > 0 && !slices.ContainsFunc(task.steps, func(word string) bool {
+			role, _, _ := stepWord(word)
+			return roles[role].Type == plan.TypeImplementation
+		}) {
+			attests = task.needs
+		}
 		rows = append(rows, record.PlanTask{Issue: key, Generation: generation, Task: task.id, PlanVersion: 1, BlockText: "Do " + task.id + ".",
-			Needs: task.needs, State: task.state, Place: task.place})
+			Needs: task.needs, Attests: attests, State: task.state, Place: task.place})
 		for i, word := range task.steps {
 			role, agentKey, joined := stepWord(word)
 			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: task.id, Position: i + 1, Role: role, AgentKey: agentKey,
