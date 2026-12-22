@@ -48,9 +48,19 @@ lean_cores(
     },
 )
 
-# entry-test.sh's deep fuzz runs four workers whatever CPU count the box reports.
+# entry-test.sh's run targets' contract (the leancompare line, a non-zero exit on a difference, a run
+# of no seed or no fuzz execution, and a planted difference) and the fuzz run's four workers
+# whatever CPU count the box reports, with stand-ins for the binaries.
 harness_test(
     name = "entry_test_test",
     src = "entry-test.test.sh",
     data = ["entry-test.sh"],
+)
+
+# compare.sh, the run targets' launcher: the variables `bazel run` does not set, the outputs
+# directory, the exit status and last line passed on, and its scratch directory removed.
+harness_test(
+    name = "compare_test",
+    src = "compare.test.sh",
+    data = ["compare.sh"],
 )
