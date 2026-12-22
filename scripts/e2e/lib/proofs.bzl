@@ -230,8 +230,8 @@ def live_proofs():
     tool_harness_test(
         name = "pane_environment_tmux_test",
         src = "e2e/pane-environment-tmux.sh",
-        size = "large",
-        deadline = _DEADLINES["large"],
+        size = "medium",
+        deadline = _DEADLINES["medium"],
         data = [
             _LEGION,
             _NATS_SERVER,
