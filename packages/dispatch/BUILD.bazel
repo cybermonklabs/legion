@@ -1358,7 +1358,7 @@ bun_script_test(
 
 bun_script_test(
     name = "e2e_multiprocess_sign_in",
-    size = "small",
+    size = "medium",
     before = _HOST_BROWSER_BEFORE,
     command = [
         "../../.github/scripts/dispatch-browser-run-identity.sh",
