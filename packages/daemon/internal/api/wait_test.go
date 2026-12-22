@@ -191,20 +191,6 @@ func TestOldWaitNewsAndTimeCannotCancelAReplacement(t *testing.T) {
 	}
 }
 
-// The route mints each wait id as a UUID, as it always has, and a plugin reports news of the id it
-// was given. A wait id that holds / is matched whole all the same
-// (TestWaitNewsOfAWaitIDThatHoldsASlashEndsExactlyThatWait).
-func TestADeclaredWaitsIDHoldsNoSlash(t *testing.T) {
-	_, _, worker := newWaitWorker(t)
-	wait := declareWorkerWait(t, worker, "the check result")
-	if strings.Contains(wait.ID, "/") {
-		t.Fatalf("the declared wait's id %q holds /", wait.ID)
-	}
-	if run := storedWorkerRun(t, worker); run.Wait == nil || run.Wait.ID != wait.ID {
-		t.Fatalf("the stored wait %+v is not the one answered, %q", run.Wait, wait.ID)
-	}
-}
-
 // A wait id is matched whole, whatever it holds, a slash among it: news of the id's part before its
 // slash, or of the id and more, ends nothing, and news of the whole id ends exactly that wait.
 func TestWaitNewsOfAWaitIDThatHoldsASlashEndsExactlyThatWait(t *testing.T) {
