@@ -35,7 +35,9 @@ import (
 // the send's recovery.
 //
 // The control is sendToRole with its next pass taken out after a forward that failed with no
-// refusal: the send is answered the 504 of a message that was not stored.
+// refusal: the lost forward went out unanswered (bus.ErrUnacknowledged), so the send is answered
+// the 503 maybe_stored of a forward the stream may hold (roleSend.windowEnded), not the 200 of the
+// copy it stored.
 func TestARoleSendWhoseForwardLostItsAcknowledgementWithItsConnectionForwardsAgain(t *testing.T) {
 	t.Parallel()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
