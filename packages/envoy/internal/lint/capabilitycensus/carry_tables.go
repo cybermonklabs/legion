@@ -1,17 +1,28 @@
 package capabilitycensus
 
-// carryHelpers are the carry helpers of the judges' walks (Census.CarryHelpers).
-var carryHelpers = map[string]string{
-	"api.server.judgeStep.refused":      "it answers an error of 500 or more as it stands, and any other as the step's denial with the code and message the call answers (deniedStep)",
-	"api.askOwnerAtCall":                "it names a closed issue's refusal or a deleted document's at-call with its own code, and answers any other error as it stands",
-	"api.heldUnlessNotFound":            "it answers a read's 404 as a row no one holds, which readStepTargets answers at-call TARGET_NOT_READABLE, and any other error as it stands",
-	"api.missingRowAtCall":              "it answers a read's pgx.ErrNoRows as the at-call it is handed, since the call reads the row again on its own transaction, and any other error as it stands",
-	"api.missingTargetUnreadable":       "it answers a read's pgx.ErrNoRows as errStepTargetUnreadable, which judgeStep answers at-call TARGET_NOT_READABLE, and any other error as it stands",
-	"api.refuseMissingArtifact":         "it answers a read's pgx.ErrNoRows as the write's ARTIFACT_NOT_FOUND (a clause Translations names), and any other error as it stands",
-	"api.refuseBoardRank":               "it answers each boardrank error as the write's RANK_INPUT or RANK_CONTENDED refusal (clauses Translations names), and any other error as it stands",
-	"api.carriedBlocksRefusal":          "it answers itemblocks' carried-blocks error as the write's INVALID_COMMENT (a clause Translations names), and any other error as it stands",
-	"api.claimAtCall":                   "it names the claim at-call where a session holds it and only its liveness decides, and answers any other error as it stands",
-	"api.server.judgeIssueWrite.atCall": "it answers the document work's pending at-call where one is held, which comes first in the write's order, and otherwise the at-call it is handed",
+// carryHelpers are the carry helpers of the judges' walks, each with the hash of its code, which
+// its reason reads (Census.CarryHelpers).
+var carryHelpers = map[string]CarryEntry{
+	"api.server.judgeStep.refused": {Reason: "it answers an error of 500 or more as it stands, and any other as the step's denial with the code and message the call answers (deniedStep)",
+		Code: "d190dfb5883dffcb"},
+	"api.askOwnerAtCall": {Reason: "it names a closed issue's refusal or a deleted document's at-call with its own code, and answers any other error as it stands",
+		Code: "4bf2f09801a52ea0"},
+	"api.heldUnlessNotFound": {Reason: "it answers a read's 404 as a row no one holds, which readStepTargets answers at-call TARGET_NOT_READABLE, and any other error as " +
+		"it stands", Code: "2425d33f3255b4b7"},
+	"api.missingRowAtCall": {Reason: "it answers a read's pgx.ErrNoRows as the at-call it is handed, since the call reads the row again on its own transaction, and " +
+		"any other error as it stands", Code: "ab6c2631768b76c6"},
+	"api.missingTargetUnreadable": {Reason: "it answers a read's pgx.ErrNoRows as errStepTargetUnreadable, which judgeStep answers at-call TARGET_NOT_READABLE, and " +
+		"any other error as it stands", Code: "dcd3f86658102fe5"},
+	"api.refuseMissingArtifact": {Reason: "it answers a read's pgx.ErrNoRows as the write's ARTIFACT_NOT_FOUND (a clause Translations names), and any other error as " +
+		"it stands", Code: "9ed24235a1744c7e"},
+	"api.refuseBoardRank": {Reason: "it answers each boardrank error as the write's RANK_INPUT or RANK_CONTENDED refusal (clauses Translations names), and any other " +
+		"error as it stands", Code: "a77497ae18e3d9c4"},
+	"api.carriedBlocksRefusal": {Reason: "it answers itemblocks' carried-blocks error as the write's INVALID_COMMENT (a clause Translations names), and any other " +
+		"error as it stands", Code: "46e0ff5bf7c60c86"},
+	"api.claimAtCall": {Reason: "it names the claim at-call where a session holds it and only its liveness decides, and answers any other error as it stands",
+		Code: "3768413192ac5793"},
+	"api.server.judgeIssueWrite.atCall": {Reason: "it answers the document work's pending at-call where one is held, which comes first in the write's order, and " +
+		"otherwise the at-call it is handed", Code: "95ceee1bf6ae4cb5"},
 }
 
 // carryTranslations are the clauses and the call sites of the judges' walks that answer an error
@@ -34,10 +45,16 @@ var carryTranslations = map[SiteKey]Translation{
 		"document work's pending at-call comes first in the write's order, so it is the step's at-call where it is held, before any found later", Code: "95ceee1bf6ae4cb5"},
 	{Function: "api.server.judgeIssueWrite", Form: "api.issueAskStatesAtCall", Ordinal: 1}: {Reason: "the document work's at-call is held until the rules after it in the " +
 		"write's order are judged, and every later return answers it, an earlier refusal, or another at-call through atCall, which answers it first", Code: "12617bf13e1e604d"},
+	{Function: "api.server.judgeIssueWrite", Form: "api.reopenAboveAskStatesAtCall", Ordinal: 1}: {Reason: "the document work's at-call of the issues the rule " +
+		"reopens above, read only where the issue's own document work holds none, is held as that one is, until the rules after it in the write's order are " +
+		"judged, and every later return answers it, an earlier refusal, or another at-call through atCall, which answers it first", Code: "12617bf13e1e604d"},
 	{Function: "api.patchLabelsOf", Form: "api.labelsMergeRefusal", Ordinal: 1}: {Reason: "the cap only decides here whether the merge is written; the judge " +
 		"and the write each refuse it later, after the rules the write runs before it, through patchLabelsMergeRefusal, in the write's order", Later: "api.patchLabelsMergeRefusal", Code: "6581e1c05ed826f4"},
 	{Function: "api.server.judgeIssueStatusChange", Form: "api.issueAskStatesAtCall", Ordinal: 1}: {Reason: "each step's document work at-call is held and returned once " +
 		"the step's own refusals are judged, in the write's order", Code: "2a836848c68993ef"},
+	{Function: "api.server.judgeIssueStatusChange", Form: "api.reopenAboveAskStatesAtCall", Ordinal: 1}: {Reason: "a reopen's document work at-call of the issues " +
+		"the rule reopens above it, read only where the step's own holds none, is returned right after it where held (if documents != nil), as the step's own is",
+		Code: "2a836848c68993ef"},
 	{Function: "api.server.planStatusChangeOn", Form: "api.parentStatusConflictOf", Ordinal: 1}: {Reason: "the conflict is returned as the plan's conflict " +
 		"(statusChangePlan.conflict), which judgeIssueStatusChange returns right after the plan's error and changeIssueStatusFrom answers before any step " +
 		"writes; its error is returned (if err != nil); where the named issue's reopen after it is refused (requireChildReopenAuthority) or a read fails, " +
@@ -233,15 +250,37 @@ var carryResults = map[SiteKey]ResultCarry{
 }
 
 // carryRewrites are the defer statements on the judges' walks that change a result after a return
-// statement and change no answer (Census.Rewrites).
-var carryRewrites = map[SiteKey]string{
-	{Function: "pmdoc.parseMarkdownSource", Form: "(func() literal)", Ordinal: 1}: "the deferred literal sets the results only where the parse panicked, to the zero document and the ErrPanic error panicked returns (pmdoc/panic.go), so it changes no answer a return statement gives",
-	{Function: "pmdoc.findDecisionCard", Form: "(func() literal)", Ordinal: 1}:    "the deferred literal sets the results only where the read panicked, to the zero card and the ErrPanic error panicked returns (pmdoc/panic.go), so it changes no answer a return statement gives",
+// statement and change no answer, each with the hash of its function's code, which its reason
+// reads (Census.Rewrites).
+var carryRewrites = map[SiteKey]CarryEntry{
+	{Function: "pmdoc.parseMarkdownSource", Form: "(func() literal)", Ordinal: 1}: {Reason: "the deferred literal sets the results only where the parse panicked, " +
+		"to the zero document and the ErrPanic error panicked returns (pmdoc/panic.go), so it changes no answer a return statement gives", Code: "5b8cdff34c92c402"},
+	{Function: "pmdoc.findDecisionCard", Form: "(func() literal)", Ordinal: 1}: {Reason: "the deferred literal sets the results only where the read panicked, to " +
+		"the zero card and the ErrPanic error panicked returns (pmdoc/panic.go), so it changes no answer a return statement gives", Code: "34b42ca6c7b945d5"},
 }
 
 // carryContexts are the functions on the judges' walks that return a context.Context they derive
-// with a cause or a value, each with why that context carries no refusal (Census.Contexts).
-var carryContexts = map[string]string{
-	"api.withHidden": "the value it derives the context with is hiddenNames, the ids and the issue keys a request names that its caller " +
-		"does not see: two lists of strings, which hold no error, no code and no at-call",
+// with a cause or a value, each with why that context carries no refusal and the hash of its code,
+// which that reads (Census.Contexts).
+var carryContexts = map[string]CarryEntry{
+	"api.withHidden": {Reason: "the value it derives the context with is hiddenNames, the ids and the issue keys a request names that its caller " +
+		"does not see: two lists of strings, which hold no error, no code and no at-call", Code: "66c6d2ed5aa3e442"},
+}
+
+// laterInterfaces are the interfaces whose values a judge's call between a translation's call and
+// its later call changes nothing of that the later call reads (Census.LaterInterfaces).
+var laterInterfaces = map[string]string{
+	"context.Context": "its methods, Deadline, Done, Err and Value, only read: a context's deadline, values and end come from its parents and from the " +
+		"cancel function its maker keeps, which no value of the interface hands on; the census reports each type of the served program that implements " +
+		"context.Context with an Err of its own (Package.Contexts, served.go)",
+	apiPath + ".queryer": "on a judge's walk a queryer is the capability check's read-only transaction, which judgeStep hands each judge, and the writes " +
+		"walk reports each statement sent on it that writes, takes a lock or ends the transaction, and each judge that reads a pool (writes.go); its " +
+		"methods only send statements, so a call of one, or a call handed the queryer, changes no row a later call reads on it",
+}
+
+// laterOutside are the functions and methods outside the module, and the methods of interfaces,
+// that a judge's call between a translation's call and its later call can hand what the later
+// call reads, each with what it writes through and runs (Census.LaterOutside).
+var laterOutside = map[string]LaterCallee{
+	"slices.Contains": {Reason: "it answers Index(s, v) >= 0, and Index compares each element of s with v and writes neither (slices/slices.go, Go 1.27.3)"},
 }
