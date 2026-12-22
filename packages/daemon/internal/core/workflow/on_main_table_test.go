@@ -127,14 +127,17 @@ func TestOnMainTable(t *testing.T) {
 			want: []string{"task x: at=2 state=passed wait= pass=0 pull=open joinAttempt=0", "effect notice",
 				"effect end_step task=x result=passed returnedTo=0", "effect read_attestations"},
 			control: []string{"task x: at=2 state=running wait=attestation pass=0 pull=open joinAttempt=0", "effect read_forward"}},
-		// returnsLacking: c passed, and its read of its own head lacks its input a.
-		{name: "a_passed_task_on_main_whose_read_lacks_an_input_is_not_returned",
+		// returnsLacking: c passed, and its read of its own head lacks its input a. The return sends c's
+		// own work back to its implementation step, so it is of the return rule.
+		{name: "a_passed_task_on_main_whose_read_lacks_an_input_is_not_returned", returnRule: true,
 			start: ownHeadReadPlan(ownHeadLacking, PullRequestOpen), on: []string{"c"}, event: NewSettle(100),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",
 				"task c: at=1 state=passed wait= pass=0 pull=open joinAttempt=0"},
 			control: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",
 				"task c: at=1 state=running wait= pass=1 pull=open joinAttempt=0", "effect owe_task task=c place=1", "effect open"}},
-		// rejoinsUnread: t attests, passed, with no run whose read could be asked.
+		// rejoinsUnread: t attests, passed, with no run whose read could be asked. The rejoin runs t's
+		// attesting step again and t implements nothing, so no work of t goes back: it is not of the
+		// return rule, and WasOnMain alone rejoins t as the control does.
 		{name: "a_passed_attester_on_main_with_no_run_is_not_rejoined",
 			start: unreadAttester(false), on: []string{"t"}, event: NewSettle(100),
 			want: []string{"task a: at=1 state=done wait= pass=0 pull= joinAttempt=0",
@@ -164,6 +167,39 @@ func TestOnMainTable(t *testing.T) {
 				t.Errorf("with WasOnMain alone (return rule %t) the step answered\n  %s\nwant\n  %s", c.returnRule, strings.Join(dump, "\n  "), strings.Join(want, "\n  "))
 			}
 		})
+	}
+}
+
+// The late review (tellLateReview) tells no input on main, and tells an input whose work was on main
+// by a fact that has since fallen (WasOnMain alone) as one never on main: the tell moves no work
+// back, so it is not of the return rule (neverReturns) and reads onMain alone. c's late review fails
+// a, its own pull request open, and b, returned and running again: b is told in each case, and a
+// unless the fact stands.
+func TestALateReviewReadsTheOnMainFactAlone(t *testing.T) {
+	t.Parallel()
+	report := msReviewerReport("c", "c1", "rev-1")
+	report.FailedTasks = []string{"a", "b"}
+	for _, c := range []struct {
+		name      string
+		fact, was bool
+		told      []string
+	}{
+		{name: "on main", fact: true, told: []string{"b"}},
+		{name: "WasOnMain alone", was: true, told: []string{"a", "b"}},
+		{name: "never on main", told: []string{"a", "b"}},
+	} {
+		start := msLateTwo()
+		changeTask(t, &start, "a", func(a *Task) { a.PullState, a.PassedHeadOnMain, a.WasOnMain = PullRequestOpen, c.fact, c.was })
+		_, effects := Step(start, NewReport(200, report))
+		var told []string
+		for _, e := range effects {
+			if e.Kind == EffectLateReview {
+				told = append(told, e.Late.Task)
+			}
+		}
+		if !slices.Equal(told, c.told) {
+			t.Errorf("%s: the late review told the workers of %v, want %v; effects %v", c.name, told, c.told, effectKinds(effects))
+		}
 	}
 }
 
