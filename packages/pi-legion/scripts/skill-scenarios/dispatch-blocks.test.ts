@@ -117,21 +117,23 @@ function apiModule(...declarations: string[]): string {
 
 const WITH_REQUEST =
   "func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {}";
+const WITH_ANCHOR_ENDED =
+  "func (s *server) anchorBlock(ctx context.Context, anchor *model.Anchor) (model.AnchorPosition, bool) { return model.AnchorPosition{}, false }";
 // Catches: a module dispatch-blocks.go does not build against answered with a parser anyway, or
 // refused with an error that does not name the build's own and the forms of its glue and of its
 // docs glue it built with, so a case whose commit cannot build the program would read as one
 // another parser answered; or a parser, built or kept, that another commit stamped than the one it
 // is opened for, or that names another glue's or docs glue's form than the one its module declares.
-// The module declares what the ask-state, coverage and block-id glues read, which have no form for
-// a package that declares none of it, so the selector chooses a form of each and Go runs. The
-// control is this repository's envoy module, which the tests' parser is built from and which
-// declares writeHandlerError with the request and the four names DOCS_NAMES lists: built by the
-// test, it names this repository's commit; built by Bazel (:repository_parsers), Git's null id
-// (REPOSITORY_BUILD), which that build is stamped with.
+// The module declares what the ask-state, coverage, block-id and anchor-position glues read,
+// which have no form for a package that declares none of it, so the selector chooses a form of
+// each and Go runs. The control is this repository's envoy module, which the tests' parser is
+// built from and which declares writeHandlerError with the request and the four names DOCS_NAMES
+// lists: built by the test, it names this repository's commit; built by Bazel
+// (:repository_parsers), Git's null id (REPOSITORY_BUILD), which that build is stamped with.
 test(
   "a module the program does not build against is a rig error naming the build's error",
   ...rowWithLimit(() => {
-    const module = apiModule(WITH_REQUEST);
+    const module = apiModule(WITH_REQUEST, WITH_ANCHOR_ENDED);
     const docs = path.join(module, "internal/dispatch/docs");
     mkdirSync(docs, { recursive: true });
     writeFileSync(
