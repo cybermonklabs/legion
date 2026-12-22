@@ -87,7 +87,7 @@ func (i CookieIdentity) Login(r *http.Request) (string, error) {
 				return nil, err
 			}
 			return nil, i.readSession(ctx, session, read)
-		})
+		}, nil)
 	}
 	if err != nil {
 		return "", err
@@ -169,7 +169,7 @@ func recordPerson(ctx context.Context, people auth.PeopleStore, cache *Cache, em
 			}
 			cache.KeepRecorded(email, read)
 			return nil, nil
-		}); err != nil {
+		}, nil); err != nil {
 			return "", err
 		}
 	}

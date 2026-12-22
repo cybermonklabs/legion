@@ -510,10 +510,12 @@ func (socket *liveSocket) writeFrame(ctx context.Context, frame any) bool {
 // keeps gorilla's same-origin check, so another site's page cannot open the socket with a person's
 // cookie. Its resolution of the caller is the upgrade's last piece of authentication, so the
 // upgrade's time on authentication is observed as it returns (authTime), since the upgraded
-// request runs for the socket's whole life.
+// request runs for the socket's whole life, and the socket's checks start only then
+// (liveUpgradeResolved).
 func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	actor, signedIn, err := s.optionalActor(r)
 	authTimeOf(r.Context()).observe()
+	liveUpgradeResolved(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return

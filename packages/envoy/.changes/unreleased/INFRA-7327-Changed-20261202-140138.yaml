@@ -25,14 +25,17 @@ body: |-
   `/ws/doc/{room}` with no close frame, and no answer by then closes them `4001` and `4412`, on
   which the client reopens them. A check with no answer within 3 s, whatever it waits on, closes
   its socket for a reopen the same way, and a document socket's read of its project, once each
-  15 s, runs beside the checks under the same bound, so it delays no check. A joined identity
-  read whose answer comes 5 s or more after the read began is read again rather than handed on,
-  and the caller is refused when that second read answers as late too. A personal token whose
-  time left, as the database measured it, has run out by the time its lookup's answer is used is
-  refused `401 TOKEN_EXPIRED`. Concurrent introspections of one broker token share one that runs
-  on a context of its own (`ciphertoken.Verifier.known`, bounded at
-  5 s), so a caller that gives up ends only its own wait: a request joined to a socket check's
-  introspection gets the broker's answer, and the answer is kept. A panic in that shared
+  15 s, runs beside the checks under the same bound, so it delays no check. A live socket's first
+  check starts only once its upgrade has resolved its caller, so a slow read of that caller never
+  refuses the upgrade it belongs to. A joined identity read whose answer comes 5 s or more after
+  the read began is read again rather than handed on, and the caller is refused when that second
+  read answers as late too, a socket's check by a close for a reopen; an answer that refuses the
+  credential is handed on whatever its age. A personal token whose time left, as the database
+  measured it, has run out by the time its lookup's answer is used is refused
+  `401 TOKEN_EXPIRED`. Concurrent introspections of one broker token share one that runs on a
+  context of its own (`ciphertoken.Verifier.known`, bounded at 5 s), so a caller that gives up
+  ends only its own wait: a request joined to a socket check's introspection gets the broker's
+  answer, and the answer is kept. A panic in that shared
   introspection no longer stops Dispatch or the Envoy listener: each caller waiting on it gets the
   broker-unreachable answer (a `503`, or a socket close for a reopen), and the panic is logged
   once, with its value and stack (`ciphertoken.Options.Logger`, the listener's own logger there).

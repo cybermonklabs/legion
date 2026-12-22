@@ -494,6 +494,65 @@ func TestASocketCheckPastItsBoundClosesTheSocketForAReopen(t *testing.T) {
 	}
 }
 
+// A live socket whose upgrade's read of its caller outlasts a check and that check's bound still
+// opens: no check of the socket runs before its upgrade has resolved its caller
+// (whileCallerResolves), so none joins the read the upgrade waits on and cancels it there. On B,
+// checkPerson's cookie opens a live socket while the table its sign-in's read reads,
+// user_sessions, is held under an ACCESS EXCLUSIVE lock. Once that read waits on the lock, B's
+// clock moves to the check CredentialCheck after the request came, and ten of B's bounds on a
+// check (socketCheckBound, short here) pass on the real clock with the upgrade unanswered. The
+// lock then goes, the upgrade is answered 101, the socket's first check is armed CredentialCheck
+// after its resolution, and the socket stays open through it.
+//
+// Control: the live socket mounted without awaitLiveUpgrade arms its first check at the request's
+// arrival; that check joins the held read, passes its bound and cancels the upgrade, which then
+// answers while the lock still holds its read, and the row fails there.
+func TestALiveSocketWhoseUpgradeReadOutlastsACheckStillOpens(t *testing.T) {
+	t.Parallel()
+	const check = time.Second
+	const bound = 100 * time.Millisecond
+	pair := newCheckPair(t, check)
+	pair.b.served.socketCheckBound = bound
+	arrived := pair.b.clock.Now()
+	lock, err := pair.database.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin the lock: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = lock.Rollback(context.Background()) })
+	if _, err := lock.Exec(context.Background(), `lock table user_sessions in access exclusive mode`); err != nil {
+		t.Fatalf("lock the sessions: %v", err)
+	}
+	type dialAnswer struct {
+		conn *gws.Conn
+		err  error
+	}
+	dialed := make(chan dialAnswer, 1)
+	go func() {
+		conn, _, err := gws.DefaultDialer.DialContext(t.Context(), pair.b.wsURL("/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev"), pair.cookie)
+		dialed <- dialAnswer{conn: conn, err: err}
+	}()
+	waitUntil(t, "the upgrade's read of the sign-in to wait on the lock", func() bool { return lockWaiters(t, pair.database) > 0 })
+	pair.b.clock.Set(arrived.Add(check))
+	select {
+	case got := <-dialed:
+		t.Fatalf("the upgrade answered (%v) while its read of the sign-in still waited on the lock: a check cancelled the upgrade it was there to keep", got.err)
+	case <-time.After(10 * bound):
+	}
+	if err := lock.Rollback(context.Background()); err != nil {
+		t.Fatalf("let the lock go: %v", err)
+	}
+	got := testwait.Receive(t, "the upgrade's answer once its read of the sign-in went on", dialed)
+	if got.err != nil {
+		t.Fatalf("the live socket whose upgrade's read outlasted a check and its bound was refused: %v, want 101", got.err)
+	}
+	testcleanup.Add(t, func() { _ = got.conn.Close() })
+	client := (&socketClient{conn: got.conn, frames: make(chan []byte, 4096), ended: make(chan struct{})}).read()
+	checkedThrough(t, pair.b.served, pair.b.clock, arrived.Add(2*check), 1, check, 1)
+	if !client.open() {
+		t.Fatalf("the live socket closed at its first check after its upgrade resolved: %v", client.err)
+	}
+}
+
 // The state table of revocation on a socket: a revocation committed on A closes the socket B holds
 // for the credential at the first check after B's entry for it ends, at most the entry's 5
 // seconds and one check on B's clock, and a request on B is refused after it; while the credential
@@ -506,10 +565,9 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 	t.Parallel()
 	const check = time.Second
 
-	// liveRow is a row whose credential opens a live socket on B and is revoked through A.
-	liveRow := func(t *testing.T, credential func(*checkPair) http.Header, revoke func(*testing.T, *checkPair), entry time.Duration, refusedCode string) {
+	// liveRow is a row whose credential opens a live socket on pair's B and is revoked through A.
+	liveRow := func(t *testing.T, pair *checkPair, credential func(*checkPair) http.Header, revoke func(*testing.T, *checkPair), entry time.Duration, refusedCode string) {
 		t.Helper()
-		pair := newCheckPair(t, check)
 		presented := credential(pair)
 		opened := pair.b.clock.Now()
 		client := pair.b.openLive(t, presented)
@@ -564,7 +622,7 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 
 	t.Run("1 a sign-out closes the cookie's live socket", func(t *testing.T) {
 		t.Parallel()
-		liveRow(t, cookie, signOut, identity.IdentityCacheTTL, "")
+		liveRow(t, newCheckPair(t, check), cookie, signOut, identity.IdentityCacheTTL, "")
 	})
 	t.Run("2 a sign-out closes the cookie's document socket", func(t *testing.T) {
 		t.Parallel()
@@ -572,7 +630,7 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 	})
 	t.Run("3 a sign-in Membership ends closes the cookie's live socket", func(t *testing.T) {
 		t.Parallel()
-		liveRow(t, cookie, membershipEnds, identity.IdentityCacheTTL, "")
+		liveRow(t, newCheckPair(t, check), cookie, membershipEnds, identity.IdentityCacheTTL, "")
 	})
 	t.Run("4 a sign-in Membership ends closes the cookie's document socket", func(t *testing.T) {
 		t.Parallel()
@@ -581,7 +639,7 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 	t.Run("5 a revoke closes a writing personal token's live socket", func(t *testing.T) {
 		t.Parallel()
 		var id string
-		liveRow(t, func(pair *checkPair) http.Header {
+		liveRow(t, newCheckPair(t, check), func(pair *checkPair) http.Header {
 			var secret string
 			id, secret = pair.mint(t, map[string]any{"name": "the socket's token", "scopes": []string{model.ScopePerson}})
 			return withBearer(secret)
@@ -621,28 +679,26 @@ func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *tes
 	})
 	t.Run("7 a personal token's expiry closes its live socket at the first check after it", func(t *testing.T) {
 		t.Parallel()
-		// The token expires four seconds after the database's now at its mint, so B's entry for it
-		// is cut to what the database says is left, less than its five seconds, and the first
-		// check at or past it is the fourth. That check reads the token once the database's own
-		// clock has passed the expiry, which is what a refusal of it reads.
+		// B's database clock stands at one moment (databaseClockAt), and the token expires four
+		// seconds after it, so B's upgrade reads four seconds left however long the mint and the
+		// open took: B's entry for the token is cut to them, less than its five seconds, and the
+		// first check at or past them is the fourth. The expiry then moves to the moment B's clock
+		// stands at, as that clock passing it would read, so that check misses the entry and its
+		// lookup reads the token expired, which is what a refusal of it reads.
 		const life = 4 * time.Second
-		var expiry time.Time
-		liveRow(t, func(pair *checkPair) http.Header {
-			var now time.Time
-			if err := pair.database.Pool.QueryRow(context.Background(), `select now()`).Scan(&now); err != nil {
-				t.Fatalf("read the database's now: %v", err)
-			}
-			expiry = now.Add(life)
-			_, secret := pair.mint(t, map[string]any{"name": "the expiring token", "scopes": []string{model.ScopePerson}, "expires_at": expiry.Format(time.RFC3339Nano)})
+		database := storetest.Open(t)
+		at := databaseNow(t, database.Pool).Add(time.Minute)
+		pair := &checkPair{
+			a: newCheckProcess(t, database, check), b: newCheckProcess(t, databaseClockAt(t, database, at), check),
+			database: database, cookie: seedCheckCookie(t, database),
+		}
+		var id string
+		liveRow(t, pair, func(pair *checkPair) http.Header {
+			var secret string
+			id, secret = pair.mint(t, map[string]any{"name": "the expiring token", "scopes": []string{model.ScopePerson}, "expires_at": at.Add(life).Format(time.RFC3339Nano)})
 			return withBearer(secret)
 		}, func(t *testing.T, pair *checkPair) {
-			testwait.Until(t, "the database's clock to pass the token's expiry "+expiry.Format(time.RFC3339Nano), func() (time.Time, bool) {
-				var now time.Time
-				if err := pair.database.Pool.QueryRow(context.Background(), `select now()`).Scan(&now); err != nil {
-					t.Fatalf("read the database's now: %v", err)
-				}
-				return now, now.After(expiry)
-			})
+			setTokenExpiry(t, pair.database, tokenKinds[0], id, at)
 		}, life, "TOKEN_EXPIRED")
 	})
 	t.Run("8 a broker token the broker stops holding live closes its live socket", func(t *testing.T) {
