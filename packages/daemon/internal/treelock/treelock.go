@@ -534,7 +534,7 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 		}
 		headRepos, headBranches := headArgs(scope.Heads)
 		observed := lockobserve.From(ctx).Wait("tree")
-		if err := tx.QueryRow(ctx, "select roots, projects from legion_take_trees($1, $2::text[], $3::text[], $4::text[], $5::int[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[])",
+		if err := tx.QueryRow(ctx, "select roots, projects from legion_take_trees($1, $2::text[], $3::text[], $4::text[], $5::text[], $6::int[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[])",
 			h.project, scope.Issues, scope.OptionalIssues, scope.Trees, repos, numbers, scope.Claims, headRepos, headBranches,
 			nonNil(scope.IssueKeys), nonNil(scope.Projects)).Scan(&roots, &projects); err != nil {
 			observed.Finish(nil, lockobserve.Failed)

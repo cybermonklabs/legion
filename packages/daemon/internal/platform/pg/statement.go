@@ -219,10 +219,11 @@ func placeholders(sql string) int {
 // whole with that refusal, before it sends anything. Queue queues each statement's text on a pgx
 // batch at once, as a pgx batch's caller queues its text.
 type Batch struct {
-	queued pgx.Batch
-	locks  []queuedLock
-	write  bool
-	err    error
+	queued        pgx.Batch
+	locks         []queuedLock
+	projectsIssue bool
+	write         bool
+	err           error
 }
 
 func (b *Batch) Queue(s Statement) {
@@ -236,6 +237,7 @@ func (b *Batch) Queue(s Statement) {
 	b.write = b.write || s.kind == KindWrite
 	if s.take.key != (Key{}) {
 		b.locks = append(b.locks, queuedLock{position: b.queued.Len(), statement: s})
+		b.projectsIssue = b.projectsIssue || s.take.each
 	}
 	b.queued.Queue(s.sql, s.args...)
 }

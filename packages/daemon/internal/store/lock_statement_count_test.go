@@ -79,6 +79,9 @@ func TestShippedLockEntriesCountQueriesAndPrepares(t *testing.T) {
 			_, _, err := records.ClaimRow(ctx, tx, id, time.Now(), time.Minute)
 			return err
 		}},
+		{"take_each", 1, 1, func(ctx context.Context, tx pgx.Tx) error {
+			return pg.TakeLockEach(ctx, tx, pg.KeyOutboxCatchUp, id, string(record.OutboxKindNotice))
+		}},
 		{"pause", 1, 1, func(ctx context.Context, tx pgx.Tx) error { return store.LockIssueForPause(ctx, tx, "LEGION-208") }},
 	} {
 		t.Run(row.name, func(t *testing.T) {

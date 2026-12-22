@@ -68,6 +68,9 @@ type Wait struct {
 	live     func(time.Time, Outcome)
 }
 
+// Active reports whether the wait has an observer.
+func (w Wait) Active() bool { return w.observer != nil }
+
 func Start(observer Observer, label string) Wait {
 	if observer == nil {
 		return Wait{}

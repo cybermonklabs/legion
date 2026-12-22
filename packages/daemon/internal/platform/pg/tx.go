@@ -193,7 +193,8 @@ func (t *typedTx) Query(ctx context.Context, s Statement) (Rows, error) {
 		return errRows{err}, err
 	}
 	if s.take.key != (Key{}) {
-		if scope := scopeFor(ctx, t.raw); scope != nil {
+		scope := scopeFor(ctx, t.raw)
+		if s.take.each || scope != nil {
 			wait := scope.Wait(s.take.key.Label())
 			rows, err := t.raw.Query(ctx, s.sql, s.args...)
 			return connless(observeLockRows(rows, err, s, wait)), err
@@ -208,7 +209,8 @@ func (t *typedTx) QueryRow(ctx context.Context, s Statement) Row {
 		return errRow{err: err}
 	}
 	if s.take.key != (Key{}) {
-		if scope := scopeFor(ctx, t.raw); scope != nil {
+		scope := scopeFor(ctx, t.raw)
+		if s.take.each || scope != nil {
 			wait := scope.Wait(s.take.key.Label())
 			return &lockRow{row: t.raw.QueryRow(ctx, s.sql, s.args...), wait: wait, statement: s}
 		}
@@ -222,7 +224,7 @@ func (t *typedTx) SendBatch(ctx context.Context, b *Batch) BatchResults {
 	}
 	results := t.raw.SendBatch(ctx, &b.queued)
 	if len(b.locks) != 0 {
-		if scope := scopeFor(ctx, t.raw); scope != nil {
+		if scope := scopeFor(ctx, t.raw); b.projectsIssue || scope != nil {
 			results = &lockBatchResults{BatchResults: results, scope: scope, locks: b.locks}
 		}
 	}

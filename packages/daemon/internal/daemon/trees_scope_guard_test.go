@@ -168,7 +168,7 @@ func guardRuntime(t *testing.T, pool *store.Pool) *workflowRuntime {
 	// As copyRuntime: the pool takes its daemon's own project's barrier, as the boot gives it.
 	st.Pool().UseProject(cfg.Project)
 	tokens := loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"}
-	w, err := openWorkflow(ctx, cfg, st, "project-id", sharedScratchBroker().daemonTransport(cfg.Project, nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
+	w, err := openWorkflow(ctx, cfg, st, stateTestRun, "project-id", sharedScratchBroker().daemonTransport(cfg.Project, nil), nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
 		appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, ownActs{}, coredaemon.Limits{})
 	if err != nil {
 		t.Fatalf("open the workflow: %v", err)

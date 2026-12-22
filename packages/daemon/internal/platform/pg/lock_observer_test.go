@@ -56,3 +56,69 @@ func TestTypedBatchCloseRecordsItsUnreadLockResult(t *testing.T) {
 		t.Fatalf("hold count at commit hook = %d, ended holds = %v", holdsInHook, observer.holds)
 	}
 }
+
+func TestPerRowLockKeepsItsPublicResultShape(t *testing.T) {
+	dsn := testdb.Database(t, "typed_per_row_lock")
+	ctx := Track(t.Context(), ClassAPI)
+	for _, observed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("observed=%v", observed), func(t *testing.T) {
+			var options []Option
+			observer := &testLockObserver{}
+			if observed {
+				options = append(options, WithLockObserver(observer))
+			}
+			pool, err := Open(ctx, dsn, options...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pool.Close()
+			err = pool.Write(ctx, func(ctx context.Context, tx Tx) error {
+				if _, err := tx.Exec(ctx, Write("create temporary table outbox (id bigint, issue text, kind text, payload jsonb)")); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, Write(`insert into outbox values (1, 'LEGION-208', 'notice', '{"kind":"catch-up"}')`)); err != nil {
+					return err
+				}
+				lock := LockEach(KeyOutboxCatchUp, int64(1), "notice")
+				if err := tx.QueryRow(ctx, lock).Scan(nil); err != nil {
+					return fmt.Errorf("scanning the one public lock result: %w", err)
+				}
+				rows, err := tx.Query(ctx, lock)
+				if err != nil {
+					return err
+				}
+				fields := len(rows.FieldDescriptions())
+				if !rows.Next() {
+					rows.Close()
+					return fmt.Errorf("expected the matching lock row: %v", rows.Err())
+				}
+				values, err := rows.Values()
+				if fields != 1 || len(values) != 1 || len(rows.RawValues()) != 1 {
+					rows.Close()
+					return fmt.Errorf("per-row lock exposed %d fields and %d values, want one void result", fields, len(values))
+				}
+				if err == nil {
+					err = rows.Scan(nil)
+				}
+				rows.Close()
+				if err != nil {
+					return err
+				}
+				var batch Batch
+				batch.Queue(lock)
+				results := tx.SendBatch(ctx, &batch)
+				if err := results.QueryRow().Scan(nil); err != nil {
+					_ = results.Close()
+					return fmt.Errorf("scanning the one public batched lock result: %w", err)
+				}
+				return results.Close()
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if observed && (!slices.Equal(observer.takes, []string{"catch_up"}) || !slices.Equal(observer.holds, observer.takes)) {
+				t.Fatalf("one row locked three times: takes=%v holds=%v, want one of each", observer.takes, observer.holds)
+			}
+		})
+	}
+}

@@ -50,6 +50,9 @@ type registryTake struct {
 // finish records a take without issuing a second statement for its identity. The
 // per-row statements take a lock only when their SELECT found a row.
 func (take registryTake) finish(wait lockobserve.Wait, args []any, tag pgconn.CommandTag, err error) {
+	if !wait.Active() {
+		return
+	}
 	switch {
 	case err != nil:
 		wait.Finish(nil, lockobserve.Failed)
@@ -146,7 +149,7 @@ func (b *lockBatchResults) nextLock() (Statement, lockobserve.Wait) {
 
 func (b *lockBatchResults) Exec() (pgconn.CommandTag, error) {
 	s, wait := b.nextLock()
-	if s.take.each {
+	if s.take.each && wait.Active() {
 		rows, err := b.BatchResults.Query()
 		return s.take.finishEach(wait, rows, err)
 	}
@@ -176,6 +179,9 @@ func (b *lockBatchResults) QueryRow() pgx.Row {
 }
 
 func (b *lockBatchResults) Close() error {
+	if b.scope == nil {
+		return b.BatchResults.Close()
+	}
 	for len(b.locks) != 0 {
 		if _, err := b.Exec(); err != nil {
 			return errors.Join(err, b.BatchResults.Close())
@@ -192,10 +198,23 @@ type lockRow struct {
 
 func (r *lockRow) Scan(dest ...any) error {
 	var issue string
+	if r.statement.take.each && r.wait.Active() {
+		err := r.row.Scan(lockScanArgs(dest, &issue)...)
+		r.finish(issue, err)
+		return err
+	}
 	if r.statement.take.each {
-		dest = append(dest, &issue)
+		return r.row.Scan(lockScanArgs(dest, nil)...)
 	}
 	err := r.row.Scan(dest...)
+	r.finish(issue, err)
+	return err
+}
+
+func (r *lockRow) finish(issue string, err error) {
+	if !r.wait.Active() {
+		return
+	}
 	switch {
 	case err == nil:
 		id := r.statement.take.identity(r.statement.args)
@@ -209,7 +228,15 @@ func (r *lockRow) Scan(dest ...any) error {
 		r.wait.Finish(nil, lockobserve.Failed)
 	}
 	r.wait = lockobserve.Wait{}
-	return err
+}
+
+// The final SQL column carries only the lock's identity. Keep the public
+// result shape (one void column) the same with or without an observer.
+func lockScanArgs(dest []any, identity any) []any {
+	if len(dest) == 1 {
+		return []any{dest[0], identity}
+	}
+	return append(dest, identity)
 }
 
 type lockRows struct {
@@ -228,7 +255,7 @@ func observeLockRows(rows pgx.Rows, err error, s Statement, wait lockobserve.Wai
 }
 
 func (r *lockRows) Close() {
-	if !r.done && r.statement.take.each {
+	if !r.done && r.statement.take.each && r.wait.Active() {
 		r.Next()
 	}
 	r.Rows.Close()
@@ -240,7 +267,7 @@ func (r *lockRows) Close() {
 
 func (r *lockRows) Next() bool {
 	ok := r.Rows.Next()
-	if !r.done {
+	if !r.done && r.wait.Active() {
 		r.done = true
 		if ok {
 			id := r.statement.take.identity(r.statement.args)
@@ -259,6 +286,35 @@ func (r *lockRows) Next() bool {
 	}
 	return ok
 }
+
+func (r *lockRows) FieldDescriptions() []pgconn.FieldDescription {
+	return lockColumns(r.Rows.FieldDescriptions(), r.statement.take.each)
+}
+
+func (r *lockRows) RawValues() [][]byte {
+	return lockColumns(r.Rows.RawValues(), r.statement.take.each)
+}
+
+func (r *lockRows) Values() ([]any, error) {
+	values, err := r.Rows.Values()
+	return lockColumns(values, r.statement.take.each), err
+}
+
+func (r *lockRows) Scan(dest ...any) error {
+	if r.statement.take.each {
+		return r.Rows.Scan(lockScanArgs(dest, nil)...)
+	}
+	return r.Rows.Scan(dest...)
+}
+
+func lockColumns[T any](columns []T, projected bool) []T {
+	if projected && len(columns) != 0 {
+		last := len(columns) - 1
+		return columns[:last:last]
+	}
+	return columns
+}
+
 func (p *Pool) EndSessionHold(key Key, start time.Time) {
 	if !start.IsZero() {
 		p.lockObserver.LockHeld(key.Label(), time.Since(start))
