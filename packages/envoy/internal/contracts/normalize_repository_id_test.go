@@ -115,3 +115,82 @@ func TestEveryPublishedGitHubDeliveryCarriesItsRepositorysIDs(t *testing.T) {
 		})
 	}
 }
+
+// A marker that stands for a CI delivery the hub cannot take whole carries the repository's ids as
+// every other payload of the delivery does (INFRA-979 row 76): the marker of GitHub's lane's copy
+// (GithubCICopyMarker), which the webhook route publishes for a copy past the hub's max payload,
+// of each event the lane copies, and the CI lane's own marker (GithubCIMarkerEnvelope) of a job
+// and a run. Each case is GitHub's own example of the event (recorded/), or the listener's fixture
+// of a commit status, whose repository GitHub's example names with an id and no node id, so its
+// marker carries the id alone. Control: the same body without the two ids gives markers that carry
+// neither key.
+func TestEveryCIMarkerCarriesItsRepositorysIDs(t *testing.T) {
+	t.Parallel()
+	recorded := func(name string) func(*testing.T) map[string]any {
+		return func(t *testing.T) map[string]any { t.Helper(); return recordedGitHubBody(t, name) }
+	}
+	for _, tc := range []struct {
+		name, event string
+		body        func(*testing.T) map[string]any
+		id, node    string
+	}{
+		{"check_run rerequested", "check_run", recorded("check_run-rerequested"), "1000005", "SCRUBBED_NODE_ID_3"},
+		{"check_run completed", "check_run", recorded("check_run-completed"), "1000004", "SCRUBBED_NODE_ID_5"},
+		{"check_suite requested", "check_suite", recorded("check_suite-requested"), "1000004", "SCRUBBED_NODE_ID_4"},
+		{"check_suite completed", "check_suite", recorded("check_suite-completed"), "1000003", "SCRUBBED_NODE_ID_4"},
+		{"merge_group checks_requested", "merge_group", recorded("merge_group-checks_requested"), "1000001", "SCRUBBED_NODE_ID_1"},
+		{"pull_request enqueued", "pull_request", func(t *testing.T) map[string]any {
+			t.Helper()
+			body := recordedGitHubBody(t, "pull_request-opened")
+			body["action"] = "enqueued"
+			return body
+		}, "1000005", "SCRUBBED_NODE_ID_4"},
+		{"workflow_job completed", GithubWorkflowJob, recorded("workflow_job-completed"), "1000005", "SCRUBBED_NODE_ID_2"},
+		{"workflow_run completed", GithubWorkflowRun, recorded("workflow_run-completed"), "1000002", "SCRUBBED_NODE_ID_3"},
+		{"status", "status", func(t *testing.T) map[string]any { t.Helper(); return githubFixture(t, "status-example") }, "1000002", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			body := tc.body(t)
+			markers := func() []Envelope {
+				input := GithubEnvelopeInput{Event: tc.event, Delivery: "row-76", EventID: "row-76", TraceID: "row-76", Body: body}
+				copied, ok := GithubCICopy(input, nil)
+				if !ok {
+					t.Fatalf("GitHub's lane carries no copy of the %s body", tc.event)
+				}
+				markers := []Envelope{GithubCICopyMarker(copied, input, 2<<20, "too large to publish whole")}
+				if IsCILaneEvent(tc.event) {
+					markers = append(markers, GithubCIMarkerEnvelope(input, 2<<20, "too large to publish whole"))
+				}
+				return markers
+			}
+			for _, marker := range markers() {
+				var fields map[string]any
+				if err := json.Unmarshal([]byte(marker.Payload), &fields); err != nil || fields["body_omitted"] == nil {
+					t.Fatalf("the payload on %s is no marker (%v): %s", marker.Topic, err, marker.Payload)
+				}
+				for key, want := range map[string]string{"repository_id": tc.id, "repository_node_id": tc.node} {
+					// A key whose want is "" is one GitHub sent no value of, which the marker leaves out.
+					if value, ok := fields[key]; (want == "" && ok) || (want != "" && value != want) {
+						t.Errorf("the marker on %s carries %s %v, want %q: %s", marker.Topic, key, value, want, marker.Payload)
+					}
+				}
+			}
+
+			repository := mapValue(body["repository"])
+			delete(repository, "id")
+			delete(repository, "node_id")
+			for _, marker := range markers() {
+				var fields map[string]any
+				if err := json.Unmarshal([]byte(marker.Payload), &fields); err != nil {
+					t.Fatalf("control: the payload on %s is no JSON object: %v", marker.Topic, err)
+				}
+				for _, key := range []string{"repository_id", "repository_node_id"} {
+					if value, ok := fields[key]; ok {
+						t.Errorf("control: the marker on %s of a body without the repository's ids carries %s %v", marker.Topic, key, value)
+					}
+				}
+			}
+		})
+	}
+}

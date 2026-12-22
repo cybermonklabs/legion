@@ -211,8 +211,8 @@ GitHub's lane: one row for each webhook delivery, whatever subjects the listener
 | `subject` | `String` | One subject it arrived on. |
 | `project_key` | `String` | Always empty: the listener's payload names the repository (`repo`) and no project. |
 | `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
-| `repository_id` | `UInt64` | GitHub's numeric id of the repository, which stays the same across a rename and differs for a new repository under an old name: the payload's `repository_id`, read at each insert by the column's `DEFAULT` (migration `20261222101353_github_repository_ids`). 0 where the payload carries none: a message that is no delivery, such as a checks settlement, and a delivery from a listener older than the field. |
-| `repository_node_id` | `String` | GitHub's GraphQL node id of the repository, the payload's `repository_node_id`, as `repository_id`; empty where the payload carries none. |
+| `repository_id` | `UInt64` | GitHub's numeric id of the repository, which stays the same across a rename and differs for a new repository under an old name, read at each insert by the column's `DEFAULT` (migration `20261222101353_github_repository_ids`): the payload's `repository_id` (the listener's payload, and the marker of a CI delivery too large to store whole), else its `repository.id` (a CI delivery's copy, GitHub's body whole). 0 where the payload carries none: a message that is no delivery, such as a checks settlement, and a payload or marker from a listener older than the field. |
+| `repository_node_id` | `String` | GitHub's GraphQL node id of the repository, the payload's `repository_node_id`, else its `repository.node_id`, as `repository_id`; empty where the payload carries none. |
 
 ### events.ci_jobs
 
