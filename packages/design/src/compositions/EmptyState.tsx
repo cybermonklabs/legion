@@ -21,12 +21,12 @@ export function EmptyState({
   tabIndex,
 }: EmptyStateProps) {
   const focusRing =
-    tabIndex === undefined ? "" : " outline-none focus-visible:ring-2 focus-visible:ring-focus";
+    tabIndex === undefined ? "" : "outline-none focus-visible:ring-2 focus-visible:ring-focus";
   return (
     <section
       {...marks}
       aria-label={label}
-      className={`rounded-xl border border-dashed border-border-strong bg-surface-hover px-4 py-6 text-center text-sm text-empty-state${focusRing}`}
+      className={`rounded-xl border border-dashed border-border-strong bg-surface-hover px-4 py-6 text-center text-sm text-empty-state ${focusRing}`}
       tabIndex={tabIndex}
     >
       <p {...{ elementtiming: elementTiming }}>{message}</p>

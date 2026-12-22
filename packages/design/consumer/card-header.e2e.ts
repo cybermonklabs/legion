@@ -582,6 +582,22 @@ test("the empty state keeps its dashed frame, message, and one working action", 
     "elementtiming",
     "empty-results"
   );
+  for (const [colorScheme, shade] of [
+    ["light", 600],
+    ["dark", 400],
+  ] as const) {
+    await page.emulateMedia({ colorScheme });
+    const colors = await empty.getByText("No requests yet.").evaluate((message, shade) => {
+      const reference = document.createElement("span");
+      reference.style.color = `var(--color-slate-${shade})`;
+      message.append(reference);
+      const actual = getComputedStyle(message).color;
+      const expected = getComputedStyle(reference).color;
+      reference.remove();
+      return { actual, expected };
+    }, shade);
+    expect(colors.actual, `empty-state text in ${colorScheme} mode`).toBe(colors.expected);
+  }
   await expect(empty.getByRole("button")).toHaveCount(1);
   await empty.getByRole("button", { name: "Create request" }).click();
   await expect(actionResult(page)).toHaveText("Created request");
