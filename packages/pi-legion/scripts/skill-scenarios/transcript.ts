@@ -77,13 +77,17 @@ function sessionFile(runDir: string): string | undefined {
 /** A transcript file, parsed whole. A line that does not parse is the rig's fault. Every reader of
  * a transcript file parses it through this. */
 export function parsedSession(full: string): SessionEntry[] {
-  return readFileSync(full, "utf8")
+  return parseSessionText(readFileSync(full, "utf8"), full);
+}
+
+export function parseSessionText(text: string, source: string): SessionEntry[] {
+  return text
     .split("\n")
     .filter((line) => line.trim() !== "")
     .map((line, index) => {
       const result = SessionEntry.safeParse(JSON.parse(line));
       if (!result.success)
-        throw new Error(`${full}:${index + 1} is not a record: ${result.error.message}`);
+        throw new Error(`${source}:${index + 1} is not a record: ${result.error.message}`);
       return result.data;
     });
 }

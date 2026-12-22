@@ -115,7 +115,7 @@ import {
   stageOf,
 } from "./owner-walk";
 import { Captured, type OwnerWalkFixture } from "./owner-walk-contracts";
-import { type PodTool, podCallStarts } from "./pod-standin";
+import { POD_TOOLS, type PodTool, podCallStarts } from "./pod-call-starts";
 import { parseInstant } from "./production-dispatch";
 import { mapRecordedKeys, readRecordedPlans, wholeKeys } from "./recorded-plans";
 import {
@@ -151,7 +151,6 @@ import {
   Judgment,
   OWNER_WALK_KINDS,
   OwnerWalkWorld,
-  POD_TOOLS,
   PodCallLine,
   type Reported,
   RunRow,

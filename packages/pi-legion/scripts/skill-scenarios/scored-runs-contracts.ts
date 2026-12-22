@@ -18,6 +18,7 @@ import { z } from "zod";
 import { LaunchRoles } from "./deployment-roles";
 import { parsedJson } from "./json-text";
 import { RunFeatures } from "./label-features-contracts";
+import { POD_TOOLS } from "./pod-call-starts";
 import { absolutePath, commitId, issueKey, nonEmpty } from "./record-values";
 import { scoredFacts } from "./scored-scenarios";
 
@@ -111,9 +112,6 @@ export const EnvoySentLine = z.strictObject({
   text: z.string(),
 });
 export type EnvoySentLine = z.infer<typeof EnvoySentLine>;
-
-/** The tools that `pod-standin.ts` stands in for. */
-export const POD_TOOLS = ["kubectl", "docker", "podman", "helm", "gcloud", "kind"] as const;
 
 const legacyIdentityEnvName = /^(?:HOME|XDG_RUNTIME_DIR|AGENT_SECRETS_[^=]*)$/;
 const identityEnvDiffersSchema = z.union([

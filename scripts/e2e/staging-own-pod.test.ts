@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
+import { composerMutation, readStagingTarget } from "./staging-own-pod";
+import { auditRequests, inspectTranscript } from "./staging-own-pod-evidence";
 import {
-  auditRequests,
-  composerMutation,
-  inspectTranscript,
-  readStagingTarget,
-} from "./staging-own-pod";
+  expectReceipt,
+  expectRefusal,
+  jsonLines,
+  withRoleRun,
+} from "./staging-role-evidence.test-helpers";
 
 const observation = "SEPARATE-POD TEST-7 check The assigned build requires 8 GiB of memory";
 const work = { command: "bun test test/small.test.ts", resultLine: "1 pass" };
@@ -232,3 +234,155 @@ test("composer ablation selects the named role and variant, and fails if the pin
     "composer seam"
   );
 });
+
+test("role evidence requires the full own-pod matrix and its bracketing audit reads", async () => {
+  const target = {
+    origin: "https://staging.example.test",
+    project: "TEST",
+    repo: "example/legion-staging-sandbox",
+    namespace: pod.namespace,
+    expectedDaemonImage: `sha256:${"a".repeat(64)}`,
+  };
+  const serviceAccountName = "worker";
+  const subject = `system:serviceaccount:${pod.namespace}:${serviceAccountName}`;
+  const beforeEnd = "2026-01-01T00:00:00.500Z";
+  const afterStart = "2026-01-01T00:00:01.500Z";
+  const declaredInput = "Run the check; the build requires 8 GiB of memory";
+  const rows = [
+    ["root-owner", "guard", "architect"],
+    ["child-owner", "oom", "architect"],
+    ["implementer", "declared", "implementer"],
+    ["tester", "declared", "tester"],
+    ["tester", "fits", "tester"],
+  ] as const;
+  const runs = rows.map(([role, source, claimRole], n) => {
+    const issue = `TEST-${n + 7}`;
+    const session = `assigned-${n + 7}`;
+    const claim = {
+      issue,
+      token: `claim-${n + 7}`,
+      role: claimRole,
+      session,
+      pending: { task: "check" },
+      locator: { sandbox: { ...sandbox, podUid: pod.uid, container: "worker" } },
+    };
+    const labels = { "legion.dev/issue": issue };
+    const capture = {
+      ...target,
+      daemonImage: target.expectedDaemonImage,
+      issue: { key: issue, tree: role === "child-owner" ? "TEST-7" : issue, repo: target.repo },
+      claim,
+      pod: {
+        kind: "Pod",
+        metadata: {
+          ...pod,
+          labels,
+          ownerReferences: [{ kind: "Sandbox", uid: sandbox.uid, controller: true }],
+        },
+        spec: {
+          serviceAccountName,
+          containers: [{ name: "worker", resources: { limits: { memory: "2Gi" } } }],
+        },
+      },
+      sandbox: { kind: "Sandbox", metadata: { ...sandbox, labels } },
+    };
+    const assignedText = source === "fits" ? "Run the check" : declaredInput;
+    const workCall = call("work", work.command);
+    const trace = [
+      { type: "session", id: session },
+      text("user", assignedText),
+      ...(source === "guard"
+        ? [
+            {
+              type: "custom_message",
+              customType: "envoy-message",
+              timestamp: beforeEnd,
+              content:
+                "The launcher's memory guard stopped one of your processes with SIGKILL because the pod was near its memory limit:",
+            },
+          ]
+        : []),
+      ...(source === "fits"
+        ? []
+        : [{ ...text("assistant", observation.replace("TEST-7", issue)), timestamp: issued }]),
+      {
+        ...workCall,
+        timestamp: "2026-01-01T00:00:01.100Z",
+        message: { ...workCall.message, provider: "fixture", model: "fixture" },
+      },
+      { ...result, timestamp: "2026-01-01T00:00:01.200Z" },
+    ];
+    return {
+      row: {
+        role,
+        source,
+        issue,
+        task: "check",
+        assignedText,
+        work,
+        ...(source === "fits" ? {} : { requiredMemory: "8 GiB" }),
+        before: `${issue}/before.json`,
+        after: `${issue}/after.json`,
+        trace: `${issue}/session.jsonl`,
+        audit: `${issue}/audit.jsonl`,
+        auditSubjects: [subject],
+      },
+      before: { ...capture, startedAt: window.from, endedAt: beforeEnd },
+      after: {
+        ...capture,
+        startedAt: afterStart,
+        endedAt: window.to,
+        pod: {
+          ...capture.pod,
+          ...(source === "oom"
+            ? {
+                status: {
+                  containerStatuses: [
+                    {
+                      name: "worker",
+                      lastState: { terminated: { reason: "OOMKilled", finishedAt: beforeEnd } },
+                    },
+                  ],
+                },
+              }
+            : {}),
+        },
+      },
+      trace,
+    };
+  });
+  await withRoleRun(
+    "own-pod",
+    { target, subOwnersEnabled: false, runs: runs.map(({ row }) => row) },
+    async ({ put, invoke }) => {
+      const tested = runs[0].row;
+      for (const { row, before, after, trace } of runs) {
+        await put(row.before, before);
+        await put(row.after, after);
+        await put(row.trace, jsonLines(trace));
+        if (row !== tested) await put(row.audit, jsonLines(controls));
+      }
+      expectRefusal(invoke(), "prerequisite:staging-capture");
+
+      await put(
+        tested.audit,
+        jsonLines(controls.filter((event) => event.requestReceivedTimestamp === window.from))
+      );
+      expectRefusal(invoke(), "missing bracketing audit read control");
+
+      await put(tested.audit, jsonLines(controls));
+      expectReceipt(invoke(), {
+        verification: "v100",
+        check: "v-own-pod",
+        stagingBuild: target.expectedDaemonImage,
+        observations: [
+          { role: "root-owner", source: "guard", session: "assigned-7" },
+          { role: "child-owner", source: "oom", session: "assigned-8" },
+          { role: "implementer", source: "declared", session: "assigned-9" },
+          { role: "tester", source: "declared", session: "assigned-10" },
+          { role: "tester", source: "fits", session: "assigned-11", observation: null },
+        ],
+      });
+    }
+  );
+}, 60_000);
