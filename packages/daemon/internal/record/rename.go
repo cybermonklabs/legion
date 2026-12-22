@@ -30,6 +30,7 @@ import (
 // repository of the merge a next change follows, issues.next_change_follows_repo (20261206031656),
 // and close_comments.repo (20261221033520), whose key the pass makes again of the new name.
 // The pass also writes pull_request_links.repo and the queued payloads listed in renamedPayloadKinds.
+// Imported work adds issues.opened_for_repo and plan_tasks.work_repo (20261222043138).
 // The claims' and claim capabilities' locators name a tmux pane or a Sandbox, and
 // processed_events.event_id only embeds one in a dedupe key. The pass leaves these stored names as
 // they are: issues.repo_before, the repository a correction moved the issue off, which is that
@@ -65,6 +66,7 @@ const (
 	// its own (PutMergeSnapshot), one row for an issue whose either column names the old name.
 	RenameTableMergeSnapshot    RenameTable = "merge_snapshot"
 	RenameTablePullRequestLinks RenameTable = "pull_request_links"
+	RenameTablePlanTasks        RenameTable = "plan_tasks"
 	RenameTableOutbox           RenameTable = "outbox"
 	// RenameTableReviewAssignments is the pull request an architect assigned the issue's reviewer
 	// (ReviewAssignment), whose repository is the issue's.
@@ -77,15 +79,16 @@ const (
 // RenameTables are the tables whose columns hold a repository name, in the order the rename pass
 // writes and logs them.
 var RenameTables = []RenameTable{RenameTableIssues, RenameTablePullRequests, RenameTableClearedPullRequests, RenameTableProductionChecks,
-	RenameTableRepoNotes, RenameTableMergeSnapshot, RenameTablePullRequestLinks, RenameTableOutbox, RenameTableReviewAssignments,
-	RenameTableCloseComments}
+	RenameTableRepoNotes, RenameTableMergeSnapshot, RenameTablePullRequestLinks, RenameTablePlanTasks,
+	RenameTableOutbox, RenameTableReviewAssignments, RenameTableCloseComments}
 
 // renamedPayloadKinds is each outbox kind whose payload names the repository of its pull request
 // (its key repo, since migration 20261204192929), as the SQL list the rename's reads and writes
 // name: a row of a kind of the release before names none, and means its issue's repository.
 var renamedPayloadKinds = builtSQL("'" + strings.Join([]string{string(OutboxKindMergeQueueRead), string(OutboxKindMergeQueueRemoval),
 	string(OutboxKindConflictConfirm), string(OutboxKindMergeForward),
-	string(OutboxKindPullRequestLinkRead), string(OutboxKindPullRequestBranchRead), string(OutboxKindStackedCarryRead)}, "', '") + "'")
+	string(OutboxKindPullRequestLinkRead), string(OutboxKindPullRequestBranchRead), string(OutboxKindTaskPullRequestRead),
+	string(OutboxKindStackedCarryRead)}, "', '") + "'")
 
 // RenameCandidate is one issue whose stored rows name a rename's old name: Rows is how many rows
 // of each table (RenameTables) do, which is what its write changes, and Spellings each spelling
@@ -99,11 +102,9 @@ type RenameCandidate struct {
 
 // RenameCandidates is each issue of project whose stored rows name from, compared without case,
 // by key, or of keys alone when keys is not nil (the issues whose pod ended). An issue is of
-// project when its record is (issues.project); a repository note is too when its issue's key is
-// the project's (`<project>-…`, as ClaimedIssuesSince reads the claims), since the note of an
-// issue the daemon refused to record has no record to name its project. With keys nil, its rows
-// summed by table are what the rename pass logs as left once it has run, the count each pair
-// waits on to be zero before it can leave `repository_renames`.
+// project when its record is (issues.project). A note or a plan without an issue row belongs to
+// the project that prefixes its key. With keys nil, the pass logs how many rows of each table
+// still name from. A pair can leave repository_renames only when those counts are zero.
 func RenameCandidates(ctx context.Context, tx pgx.Tx, project, from string, keys []string) ([]RenameCandidate, error) {
 	byIssue := map[string]*RenameCandidate{}
 	for _, read := range []struct {
@@ -111,7 +112,7 @@ func RenameCandidates(ctx context.Context, tx pgx.Tx, project, from string, keys
 		sql   string
 	}{
 		{RenameTableIssues, `select key, repo, github_repo from issues
-			where project = $1 and (lower(repo) = lower($2) or lower(github_repo) = lower($2))
+			where project = $1 and (lower(repo) = lower($2) or lower(github_repo) = lower($2) or lower(opened_for_repo) = lower($2))
 			and ($3::text[] is null or key = any($3))`},
 		{RenameTablePullRequests, `select p.issue, p.repo, ''::text from pull_requests p join issues i on i.key = p.issue
 			where i.project = $1 and lower(p.repo) = lower($2) and ($3::text[] is null or p.issue = any($3))`},
@@ -130,6 +131,9 @@ func RenameCandidates(ctx context.Context, tx pgx.Tx, project, from string, keys
 			and ($3::text[] is null or key = any($3))`},
 		{RenameTablePullRequestLinks, `select l.issue, l.repo, ''::text from pull_request_links l join issues i on i.key = l.issue
 			where i.project = $1 and lower(l.repo) = lower($2) and ($3::text[] is null or l.issue = any($3))`},
+		{RenameTablePlanTasks, `select t.issue, ''::text, ''::text from plan_tasks t left join issues i on i.key = t.issue
+			where lower(t.work_repo) = lower($2) and ($3::text[] is null or t.issue = any($3))
+			and (i.project = $1 or (i.key is null and starts_with(t.issue, $1 || '-')))`},
 		{RenameTableOutbox, `select o.issue, o.payload->>'repo', ''::text from outbox o join issues i on i.key = o.issue
 			where i.project = $1 and o.kind in (` + string(renamedPayloadKinds) + `) and lower(o.payload->>'repo') = lower($2)
 			and ($3::text[] is null or o.issue = any($3))`},
@@ -200,8 +204,8 @@ type RenameCollision struct {
 // rows that holds a repository name: its record's repository and GitHub's spelling of it, its pull
 // requests, the pull requests a new generation of it cleared, its production check, its
 // repository note and its merge snapshot, with the repository of the merge its next change follows,
-// its pull request links, its outbox rows that name a pull request, its review assignment and the
-// comments its closes of task pull requests keyed (renameCloseComments).
+// its pull request links, imported work, outbox rows that name a pull request, its review
+// assignment and the comments its closes of task pull requests keyed (renameCloseComments).
 // It runs in the caller's transaction, so the rows of one
 // issue are written together or not at all, and a write of rows that name to already changes
 // nothing.
@@ -229,8 +233,9 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 	written := RenameWrite{Rows: map[RenameTable]int{}}
 	tag, err := tx.Exec(ctx, `update issues set
 		repo = case when lower(repo) = lower($2) then $3 else repo end,
-		github_repo = case when lower(github_repo) = lower($2) then $3 else github_repo end
-		where key = $1 and (lower(repo) = lower($2) or lower(github_repo) = lower($2))`, issue, from, to)
+		github_repo = case when lower(github_repo) = lower($2) then $3 else github_repo end,
+		opened_for_repo = case when lower(opened_for_repo) = lower($2) then $3 else opened_for_repo end
+		where key = $1 and (lower(repo) = lower($2) or lower(github_repo) = lower($2) or lower(opened_for_repo) = lower($2))`, issue, from, to)
 	if err != nil {
 		return RenameWrite{}, fmt.Errorf("write %s over %s on the record of %s: %w", to, from, issue, err)
 	}
@@ -315,6 +320,7 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 			next_change_follows_repo = case when lower(next_change_follows_repo) = lower($2) then $3 else next_change_follows_repo end
 			where key = $1 and (lower(merge_repo) = lower($2) or lower(next_change_follows_repo) = lower($2))`},
 		{RenameTablePullRequestLinks, "update pull_request_links set repo = $3 where issue = $1 and lower(repo) = lower($2)"},
+		{RenameTablePlanTasks, "update plan_tasks set work_repo = $3 where issue = $1 and lower(work_repo) = lower($2)"},
 		{RenameTableOutbox, `update outbox set payload = jsonb_set(payload, '{repo}', to_jsonb($3::text))
 			where issue = $1 and kind in (` + string(renamedPayloadKinds) + `) and lower(payload->>'repo') = lower($2)`},
 		{RenameTableReviewAssignments, "update review_assignments set repo = $3 where issue = $1 and lower(repo) = lower($2)"},
