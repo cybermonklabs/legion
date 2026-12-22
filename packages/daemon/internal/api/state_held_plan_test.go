@@ -16,12 +16,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -49,7 +49,7 @@ func seedHeldPlanReview(t *testing.T, st *store.Store, merge record.MergeState) 
 	if err != nil {
 		t.Fatalf("project token of %s: %v", pullRequestsProject, err)
 	}
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, st.Pool(), "seed "+heldPlanIssue, treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		issue := record.Issue{Key: heldPlanIssue, Tree: heldPlanIssue, Project: pullRequestsProject, Title: heldPlanIssue, Generation: 1,
 			Status: "needs_review", Rank: "A", HandedOver: true, LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets"}
@@ -165,7 +165,7 @@ func TestTheStateOfAnIssueHeldForItsPlansNeedsIsReadWithoutWritingTheHold(t *tes
 		records := record.NewStore()
 		events := workflowtest.Core(records, workflow.New(records, workflow.Config{Project: pullRequestsProject}, nil, workflowtest.Core))
 		var settled error
-		if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := store.TransactScoped(context.Background(), st.Pool(), "settle "+heldPlanIssue, treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 			if settled = events.Settle(ctx, tx, heldPlanIssue, "held-plan-settle"); errors.Is(settled, corerun.ErrSubjectHeld) {
 				return nil
 			}
@@ -195,7 +195,7 @@ func approveHeldPlanTask(t *testing.T, st *store.Store, approved bool) {
 	if err != nil {
 		t.Fatalf("the reviewer's token of %s: %v", heldPlanIssue, err)
 	}
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, st.Pool(), "seed the review of "+heldPlanIssue, treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		a, err := recordtest.TaskOf(ctx, tx, records, heldPlanIssue, 1, "a")
 		if err != nil {
 			return err
@@ -230,7 +230,7 @@ func holdHeldPlan(t *testing.T, st *store.Store) {
 	t.Helper()
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: pullRequestsProject}, nil, workflowtest.Core)
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), st.Pool(), "hold "+heldPlanIssue, treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := records.Issue(ctx, tx, heldPlanIssue)
 		if err != nil {
 			return err
@@ -259,7 +259,7 @@ func heldPlanReadOwed(t *testing.T, st *store.Store) bool {
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: pullRequestsProject}, nil, workflowtest.Core)
 	var owed bool
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), st.Pool(), "read whether acme/widgets#41 owes a read", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		pr, err := records.PullRequestByNumber(ctx, tx, "acme/widgets", 41)
 		if err != nil {
 			return err
