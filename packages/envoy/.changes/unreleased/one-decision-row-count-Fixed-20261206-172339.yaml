@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A decision of a credential request (a person's approval or denial on the approval page, or the
+  judge's) now reads the row count of its guarded update of the request. When that update changes
+  no row, the decision answers that the request is already decided, and writes no event, grant or
+  audit row. Before, the decision discarded the count and relied on the row lock and the unique
+  index of the decision event alone.
+time: 2026-12-06T17:23:39Z
+custom:
+    Issue: INFRA-6454

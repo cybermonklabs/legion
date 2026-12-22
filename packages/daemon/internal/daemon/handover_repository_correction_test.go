@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A hand-over the outbox completes is the one door into the workflow that raises a generation with
@@ -27,8 +28,8 @@ import (
 // executor reaches that fact: Dispatch already showing the todo and the label, and the hand-over's
 // own PATCH.
 
-// handOverCorrectionRoot is the done root lingering after its sign-off, and handOverCorrectionChild
-// the member it hands to Legion as a root of its own.
+// handOverCorrectionRoot is the done root whose linger after its sign-off has ended, and
+// handOverCorrectionChild the member it hands to Legion as a root of its own.
 const handOverCorrectionRoot, handOverCorrectionChild = "LEGION-307", "LEGION-308"
 
 // handOverCorrectionMoment is the engine's clock here, so a correction is stamped with a moment the
@@ -54,18 +55,20 @@ func newHandOverCorrectionRig(t *testing.T) *handOverCorrectionRig {
 	r := &handOverCorrectionRig{t: t, pool: isolatedOutboxPool(t), records: record.NewStore()}
 	r.engine = workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: handOverCorrectionRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
-		Clock: func() time.Time { return handOverCorrectionMoment }}, quietLogger())
+		Clock: func() time.Time { return handOverCorrectionMoment }}, quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, r.engine, 1, "LEGION", quietLogger())
 	r.seed()
 	return r
 }
 
-// seed records the lingering root and the child it handed to Legion, both on acme/widgets, with
-// the durable fence the linger's hand-over wrote for it.
+// seed records the done root, its linger ended, and the child it handed to Legion, both on
+// acme/widgets, with the durable fence the linger's hand-over wrote for it.
 func (r *handOverCorrectionRig) seed() {
 	r.t.Helper()
 	ctx := context.Background()
-	until := handOverCorrectionMoment.Add(time.Hour)
+	// The hand-over row stands only once the root's linger has ended (workflow's lingerExpired), so
+	// the deadline is the engine's clock, not after it.
+	until := handOverCorrectionMoment
 	parent := handOverCorrectionRoot
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		seed := func(issue record.Issue) error {
@@ -101,7 +104,7 @@ func (r *handOverCorrectionRig) complete(shown dispatch.Issue) *outboxDispatch {
 	client := &outboxDispatch{issue: shown}
 	row := leasedOutboxRow(r.t, r.pool, r.records, mustOutboxRow(r.t, handOverCorrectionChild,
 		record.HandOverStatusWrite("todo", "in_progress", handOverCorrectionRoot, 1), handOverCorrectionMoment))
-	runner := &outbox{pool: r.pool, records: r.records, dispatch: client, handlers: []intake.Handler{r.engine, r.admission}, log: quietLogger()}
+	runner := &outbox{pool: r.pool, records: r.records, dispatch: client, handlers: []intake.Handler{r.engine, r.admission}, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runner.prepareHandover = func(_ context.Context, handover intake.Handover) (intake.Handover, error) {
 		if branch, ok := handOverCorrectionRepositories[handover.ResolvedRepo]; ok {
 			handover.RepositoryRead = &ghbranch.Repository{Name: ghrepo.MustParse(handover.ResolvedRepo), DefaultBranch: branch}

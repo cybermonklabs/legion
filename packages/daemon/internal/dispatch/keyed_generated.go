@@ -26,3 +26,8 @@ const IdempotencyKeyCommitted = "KEY_COMMITTED"
 // under the request's key, so it is Dispatch's verdict on the request and no answer to retry
 // under its key. Generated from CHECK_STATES_UNSETTLED in packages/contracts.
 const CheckStatesUnsettled = "CHECK_STATES_UNSETTLED"
+
+// DispatchHandoffBodyMax is the longest handoff body, in UTF-8 bytes, that Dispatch takes: the
+// most a completion's report may hold. Generated from DISPATCH_HANDOFF_BODY_MAX in
+// packages/contracts.
+const DispatchHandoffBodyMax = 262144

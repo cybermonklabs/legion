@@ -1,0 +1,66 @@
+{
+  "route": "github-rate",
+  "payload": {
+    "scope_kind": "installation",
+    "scope_id": "171974194",
+    "app_id": 5341305,
+    "installation_id": 171974194,
+    "account": "theorem-labs",
+    "deployment": "dispatch",
+    "project": "",
+    "program": "dispatch",
+    "process": "dispatch-6b9f7c-x2k4p/1",
+    "process_started_at": "2026-12-18T09:58:00.123456789Z",
+    "seq": 1,
+    "read_at": "2026-12-18T10:00:30Z",
+    "previous_read_at": null,
+    "leaving": false,
+    "windows": [
+      {
+        "resource": "core",
+        "limit": 15000,
+        "remaining": 14990,
+        "used": 10,
+        "reset": "2026-12-18T10:41:56Z"
+      },
+      {
+        "resource": "graphql",
+        "limit": 12500,
+        "remaining": 12480,
+        "used": 20,
+        "reset": "2026-12-18T10:38:02.5Z"
+      }
+    ],
+    "callers": [
+      {
+        "caller": "api",
+        "calls": [
+          { "resource": "core", "status_class": "2xx", "count": 5 },
+          { "resource": "core", "status_class": "304", "count": 2 }
+        ]
+      },
+      {
+        "caller": "ci_reconcile",
+        "calls": [
+          { "resource": "graphql", "status_class": "2xx", "count": 3 },
+          { "resource": "graphql", "status_class": "5xx", "count": 1 }
+        ]
+      },
+      { "caller": "token_mint", "calls": [] },
+      { "caller": "webhook_redelivery", "calls": [] }
+    ],
+    "holds_set": [
+      {
+        "hold_id": "installation:171974194@1797588012000",
+        "scope_kind": "installation",
+        "scope_id": "171974194",
+        "stops": "all",
+        "stops_name": "",
+        "started_at": "2026-12-18T10:00:12Z",
+        "until": "2026-12-18T10:01:30Z",
+        "cause": "primary_limit",
+        "detail": "x-ratelimit-remaining: 0"
+      }
+    ]
+  }
+}

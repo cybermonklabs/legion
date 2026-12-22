@@ -43,8 +43,9 @@ Change the source and regenerate; never edit these by hand.
   `schemas/dispatch-openapi.json` and `schemas/dispatch-openapi-v2.json` from them.
   The assembled bytes match the Go emitter.
   Bazel's own install (`bazel/bun/repositories.bzl`) skips that postinstall (`--ignore-scripts`)
-  on every machine, so each Bun target that reads an assembled document runs `scripts/gen-api.ts`
-  first in its copy (`GEN_API` in `bazel/bun/defs.bzl`).
+  on every machine, so `//packages/contracts:api_generated` runs `scripts/gen-api.ts` once, in a
+  cached action, and each Bun target that reads an assembled document takes its output as the
+  overlay of its copy (`API_GENERATED` in `bazel/bun/defs.bzl`).
   Go contract tests read entries directly through Dispatch's `packages/envoy/internal/dispatch/openapifiles` package.
 - `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` are rendered from those
   documents, one each, by `scripts/gen-api.ts` and are in no commit, so two branches that each add
@@ -99,6 +100,7 @@ granularity they need using wildcard patterns.
 |-----------|----------------|
 | PR opened/closed/merged, or out of the merge queue (a `dequeued` payload has an optional `reason`, GitHub's word for why the pull request left the queue; an `auto_merge_enabled` or `auto_merge_disabled` payload has GitHub's `reason` too) | `notifications.github.{owner}.{repo}.pr.{number}` |
 | PR check settlement | `notifications.github.{owner}.{repo}.pr.{number}.checks` |
+| PR head conflicts with its base: a copy on each subscribed session's own consumer, not a broadcast | logical `notifications.github.{owner}.{repo}.pr.{number}.merge_state` |
 | PR comment | `notifications.github.{owner}.{repo}.pr.{number}.comment` |
 | PR review | `notifications.github.{owner}.{repo}.pr.{number}.review` |
 | Merge group checks requested or destroyed (a `destroyed` payload has an optional `reason`: `dequeued`, `invalidated` or `merged`) | `notifications.github.{owner}.{repo}.merge_group` |
@@ -113,6 +115,7 @@ granularity they need using wildcard patterns.
 | Installation deleted or suspended | `notifications.github.unknown.unknown.installation` |
 | Repositories removed from an installation | `notifications.github.unknown.unknown.installation_repositories` |
 | GitHub App authorization revoked | `notifications.github.unknown.unknown.github_app_authorization` |
+| A CI delivery's copy, with `ENVOY_GITHUB_CI_COPIES=on`: `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status` (its state in place of the action), and a pull request's `enqueued` and `dequeued` | `notifications.github.{owner}.{repo}.ci.{event}.{action}` |
 
 ### Subscription granularity
 
@@ -120,11 +123,14 @@ granularity they need using wildcard patterns.
 |------|-------------|
 | All events for PR #42 | `notifications.github.acme.widgets.pr.42`, `notifications.github.acme.widgets.pr.42.>` |
 | All PR events in repo | `notifications.github.acme.widgets.pr.>` |
-| All events in repo | `notifications.github.acme.widgets.>` |
+| Every kind in repo but `ci` | `notifications.github.acme.widgets.>` |
+| CI copies in repo | `notifications.github.acme.widgets.ci.>` |
 | Exact resource topic | `notifications.github.acme.widgets.pr.42` |
 
 The `>` wildcard matches one or more following levels.
 The `*` wildcard matches exactly one level.
+A session's topic reaches `ci` subjects only when it names `ci` as its kind: a `*` or `>` before the owner position, a `>` at the owner or repository position, or a wildcard at the kind position does not reach them.
+A `*` in the owner or repository position does: `notifications.github.acme.*.ci.>` receives the CI copies of every repository of `acme`.
 
 `{owner}` and `{repo}` are each one level: a dot in either is written `_`, as
 `sanitizeSubjectSegment` writes one, so `sjawhar/.github` publishes under

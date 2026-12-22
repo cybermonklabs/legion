@@ -145,6 +145,18 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 			t.Errorf("the %s start logged no verified launch commits %q\n%s", start.name, want, output)
 		}
 	}
+	mergeBaseLogs := 0
+	for line := range strings.Lines(string(output)) {
+		if value, ok := strings.CutPrefix(line, "review preparation: merge-base took "); ok {
+			if _, err := time.ParseDuration(strings.TrimSpace(value)); err != nil {
+				t.Errorf("invalid merge-base duration %q: %v", value, err)
+			}
+			mergeBaseLogs++
+		}
+	}
+	if mergeBaseLogs < 2 {
+		t.Errorf("the two reviewer starts logged %d merge-base durations, want at least two\n%s", mergeBaseLogs, output)
+	}
 	if third := report["stage third"]; third == "" || strings.Contains(string(output), ": head "+third+", base ") {
 		t.Errorf("the refused start logged a verified head %q\n%s", third, output)
 	}
@@ -787,6 +799,11 @@ func setupGitProbe() {
 		first, err := os.OpenFile(filepath.Join(plan.Dir, setupFirstFetchFile), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		switch {
 		case errors.Is(err, fs.ErrExist):
+			// A retry after the first fetch: the failing cases refuse every fetch.
+			if plan.Fetch != fetchPasses {
+				fmt.Fprintln(os.Stderr, setupProbeFailure)
+				os.Exit(1)
+			}
 		case err != nil:
 			refuse("record the setup's first fetch", err)
 		default:

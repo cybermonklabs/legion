@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  In-process NATS test servers order route URLs before starting or reloading. This
+  prevents nats-server's reload comparison from reordering the live route slice while
+  a route reconnect reads it. Other clustered reload hazards remain unchanged.
+time: 2026-12-13T10:24:14Z
+custom:
+    Issue: INFRA-8632

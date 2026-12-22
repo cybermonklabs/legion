@@ -23,7 +23,7 @@ import (
 func TestAppOperationsNameEachCallerTheyWouldRefuseAtBoot(t *testing.T) {
 	t.Parallel()
 	store := memory.New(
-		policytest.TypeSecret("LEGION_APP", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)),
+		policytest.TypeSecret("LEGION_APP", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubAppKMS, policytest.TypeValue(policy.TypeGitHubAppKMS)),
 		policytest.TypeSecret("OWN_APP", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)),
 		policytest.TypeSecret("REFUSED_APP", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)),
 		policytest.Secret("PLAIN_TOKEN", policy.OwnerShared, policy.TierAgent, "plain-v1"),
@@ -43,10 +43,10 @@ func TestAppOperationsNameEachCallerTheyWouldRefuseAtBoot(t *testing.T) {
 		"refused":        {Source: "REFUSED_APP", AppID: "123456"},
 	}}
 	want := []string{
-		"missing=MISSING_APP:123456: the policy serves MISSING_APP as no github-app secret",
+		"missing=MISSING_APP:123456: the policy serves MISSING_APP as no github-app or github-app-kms secret",
 		"other-app=LEGION_APP:654321: LEGION_APP names App 123456, not the binding's",
-		"plain=PLAIN_TOKEN:123456: the policy serves PLAIN_TOKEN as no github-app secret",
-		"refused=REFUSED_APP:123456: the policy serves REFUSED_APP as no github-app secret",
+		"plain=PLAIN_TOKEN:123456: the policy serves PLAIN_TOKEN as no github-app or github-app-kms secret",
+		"refused=REFUSED_APP:123456: the policy serves REFUSED_APP as no github-app or github-app-kms secret",
 		"unbound: BROKER_API_ACCOUNTS lists it, and BROKER_GITHUB_APP_OPERATIONS binds it to no App",
 	}
 	if got := executor.Unresolved(t.Context(), current.Get(), []string{"dispatch", "unbound", "dispatch"}); !slices.Equal(got, want) {

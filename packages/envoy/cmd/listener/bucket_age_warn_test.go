@@ -29,7 +29,7 @@ func TestAListenerWarnsWhenTheBucketAgeIsShort(t *testing.T) {
 		uri := testnats.URL(t)
 		conn := testnats.Connect(t, uri)
 		t.Cleanup(conn.Close)
-		js, err := conn.JetStream()
+		js, err := conn.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatalf("jetstream: %v", err)
 		}
@@ -69,6 +69,19 @@ func TestAListenerWarnsWhenTheBucketAgeIsShort(t *testing.T) {
 			t.Errorf("/healthz session_gone_horizon = %v, want \"1h0m0s\"", got)
 		}
 	})
+}
+
+// A host's listener refuses ENVOY_SESSION_MAX_AGE (config.Load), so its warning about a short
+// bucket age names a listener with a NATS user of its own to set it, and every other listener's
+// tells it to raise the variable itself.
+func TestTheBucketAgeAdviceNamesWhoMayRaiseTheAge(t *testing.T) {
+	t.Parallel()
+	if got := bucketAgeAdvice(false); got != "raise ENVOY_SESSION_MAX_AGE" {
+		t.Fatalf("a listener's advice = %q, want it to raise ENVOY_SESSION_MAX_AGE itself", got)
+	}
+	if got := bucketAgeAdvice(true); strings.HasPrefix(got, "raise") || !strings.Contains(got, "a listener with a NATS user of its own") {
+		t.Fatalf("a host's listener's advice = %q, want it to name a listener with a NATS user of its own", got)
+	}
 }
 
 // startBucketAgeListener starts a listener as machineID on the NATS at uri and returns once it is

@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # group-held: whether the merge queue still holds the group this run of ci.yaml tests. The steps
 # that run it stop a removed group's work before it starts and withhold its verdict, while the
-# tests it already runs finish and reach the remote cache (.github/ci-notes/group-held.md).
+# tests it already runs finish and reach the remote cache, which the next group, holding most of
+# the same pull requests, reads.
 #
-# A merge-group run tests the head of its gh-readonly-queue branch; the merge bot's dispatch and a
-# named replacement dispatch on such a branch test its head too, and the train's run (a
-# workflow_dispatch of a refs/heads/force-march/ ref) the head of its branch. The queue keeps a
-# group's branch at the group's head while it holds the group, and deletes the branch when the
-# group leaves it: merged, replaced by a newer group of the same pull request, or removed. Any
-# other run tests no such branch: the script says so and exits 0.
+# A merge-group run tests the head of its gh-readonly-queue branch; a named replacement dispatch
+# on such a branch tests its head too, and the train's run (a workflow_dispatch of a
+# refs/heads/force-march/ ref) the head of its branch. The queue keeps a group's branch at the
+# group's head while it holds the group, and deletes the branch when the group leaves it: merged,
+# replaced by a newer group of the same pull request, or removed. Any other run, the merge bot's
+# staging push among them, tests no such branch: the script says so and exits 0.
 #
 # It reads the branch and the remote's HEAD (`git ls-remote` of
 # $GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git). It exits 0, held, when a read shows the branch at
