@@ -81,8 +81,11 @@ type toldCompletion struct {
 // defect it takes is answered as the workflow answers one it takes (intake.Result.Defect), since
 // the two routes answer what the workflow did with the defect.
 func (r *factRecorder) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
-	if r.err != nil {
-		return intake.Result{}, r.err
+	r.mu.Lock()
+	refusal, err := r.refusal, r.err
+	r.mu.Unlock()
+	if err != nil {
+		return intake.Result{}, err
 	}
 	note := func() {
 		r.mu.Lock()
@@ -94,8 +97,8 @@ func (r *factRecorder) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (i
 	} else {
 		note()
 	}
-	result := intake.Result{Refusal: r.refusal}
-	if r.refusal == nil {
+	result := intake.Result{Refusal: refusal}
+	if refusal == nil {
 		switch fact.(type) {
 		case intake.DefectReport:
 			result.Defect = &intake.DefectAnswer{Defect: 1, State: intake.DefectRecorded, NextChange: 2}
