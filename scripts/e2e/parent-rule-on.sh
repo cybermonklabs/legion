@@ -3,10 +3,12 @@
 # starts with the project in DISPATCH_PARENT_STATUS_RULE_PROJECTS repairs the closed parent that
 # holds an open child and logs the count, refuses a person's close of a parent while its child is
 # open, and reopens the closed ancestors of a person's reopened child; the whole daemon starts
-# nothing for the repaired parent and writes it done once, after its last child closes. The driver
+# nothing for the repaired parent and asks for its status once, after its last child closes, which
+# Dispatch takes as its one done. The driver
 # (packages/daemon/internal/daemon/parent_rule_on_live_test.go, which this script builds with
 # `-tags e2e`) makes the run twice, each on a rig of its own: with the project listed, where each
-# of its five checks must pass, and with it unlisted, the control, where each must fail. Each check
+# of its five checks must pass, and with another project listed in its place, the control, where
+# each must fail. Each check
 # prints `== <run>/<name>`, what it drove and read, and one line `ok <run>/<name>` or
 # `FAIL <run>/<name>`; scripts/e2e/docs/parent-rule-on.md says what each holds.
 #

@@ -4,9 +4,9 @@
 // that starts with the project in DISPATCH_PARENT_STATUS_RULE_PROJECTS repairs the closed parent
 // that holds an open child, refuses a parent's close while a child is open and reopens the closed
 // ancestors of a reopened child, and the whole daemon starts nothing for the repaired parent and
-// writes it done once its last child closed. The same run with the project unlisted is its
-// control, and each of its checks must fail there. scripts/e2e/parent-rule-on.sh builds this
-// driver with `-tags e2e` and owns the nats-server and the PostgreSQL it runs against.
+// writes it done once its last child closed. The same run with another project listed in its place
+// is its control, and each of its checks must fail there. scripts/e2e/parent-rule-on.sh builds
+// this driver with `-tags e2e` and owns the nats-server and the PostgreSQL it runs against.
 //
 // Dispatch is the real server this checkout builds, on a database of its own, with its events on
 // the run's broker, which the daemon consumes. The daemon is the whole daemon with dispatch_url at
@@ -42,23 +42,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// parentRuleOnRepaired is the line Dispatch logs at each start once its repair of the rule has
-// run, with how many closed issues it reopened and how many it could not.
+// parentRuleOnRepaired is the line Dispatch logs at each start the rule holds in some project, once
+// its repair has run, with how many closed issues it reopened and how many it could not.
 var parentRuleOnRepaired = regexp.MustCompile(`msg="dispatch: parent status repair finished" reopened=(\d+) failed=(\d+)`)
 
-// parentRuleOnAdmissions are the daemon's log messages that admit an issue.
-var parentRuleOnAdmissions = []string{
-	"admission: slot taken",
-	"admission: a request on a merged issue starts its next change",
-	"admission: queued a person's handover",
-}
-
-// parentRuleOnRepairActor is the actor Dispatch's start-up repair writes as.
-var parentRuleOnRepairActor = scratchActor{Kind: "system", ID: "parent-status-rule"}
+// parentRuleOnOtherProject is the project the control lists in place of the rig's, so the rule is on
+// in both runs and the control shows it acting on no project the list does not hold.
+const parentRuleOnOtherProject = "WIDE"
 
 // TestParentRuleOnLive runs the proof's five checks twice, each time on a rig of its own: with
-// the rig's project listed in DISPATCH_PARENT_STATUS_RULE_PROJECTS when Dispatch starts again,
-// where each check must pass, and with it unlisted, where each must fail.
+// the rig's project in DISPATCH_PARENT_STATUS_RULE_PROJECTS when Dispatch starts again, where each
+// check must pass, and with another project there in its place, where each must fail.
 func TestParentRuleOnLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment (fixtureenv.Live) and names each run's daemon log with t.Setenv.
 	fixtureenv.Live(t)
@@ -77,16 +71,16 @@ func TestParentRuleOnLive(t *testing.T) {
 	}{{"listed", true}, {"unlisted", false}} {
 		t.Run(run.name, func(t *testing.T) {
 			p := newParentRuleOnRun(t, natsURL, checkout, filepath.Join(evidence, run.name), run.name, run.listed)
-			p.check("repair-counted-at-start", p.repairCounted)
-			p.check("repaired-parent-starts-nothing", p.repairedParentStartsNothing)
-			p.check("close-of-a-parent-with-an-open-child-refused", p.closeRefused)
-			p.check("reopen-of-a-closed-child-reopens-its-ancestors", p.reopenReopensAncestors)
-			p.check("repaired-parent-written-done-once-after-its-last-child-closes", p.doneOnceAfterLastChild)
+			p.judge("repair-counted-at-start", p.repairCounted)
+			p.judge("repaired-parent-starts-nothing", p.repairedParentStartsNothing)
+			p.judge("close-of-a-parent-with-an-open-child-refused", p.closeRefused)
+			p.judge("reopen-of-a-closed-child-reopens-its-ancestors", p.reopenReopensAncestors)
+			p.judge("repaired-parent-written-done-once-after-its-last-child-closes", p.doneOnceAfterLastChild)
 		})
 	}
 }
 
-// parentRuleOnRun is one run of the proof: the rig, the run's name, whether the project is
+// parentRuleOnRun is one run of the proof: the rig, the run's name, whether the rig's project is
 // listed, the run's evidence directory, the person's CLI, and the issues and readings the checks
 // judge.
 type parentRuleOnRun struct {
@@ -97,9 +91,10 @@ type parentRuleOnRun struct {
 	checkout string
 	cli      cliShell
 	// parent is the rig's issue, which ran to done before child was filed under it; child stays
-	// open in backlog. top, middle and leaf are a tree of three closed issues no daemon runs.
-	parent, child, top, middle, leaf string
-	before                           parentRuleOnBefore
+	// open in backlog. top, middle and leaf are a tree of three closed issues, and openParent an
+	// issue in backlog with openChild open under it; no daemon runs any of the five.
+	parent, child, top, middle, leaf, openParent, openChild string
+	before                                                  parentRuleOnBefore
 }
 
 // parentRuleOnBefore is what the run read of the parent just before Dispatch started again.
@@ -111,10 +106,11 @@ type parentRuleOnBefore struct {
 }
 
 // newParentRuleOnRun makes a run's fixture. The rig walks its issue, the parent, through its merge
-// and the pass of its check to done; a person files the parent's child in backlog, which Dispatch
-// takes while the project is unlisted, and makes the closed tree of top, middle and leaf. Dispatch
-// then stops and starts again on the same database, with the project listed where listed says so.
-// The daemon runs throughout, as it does across a deploy of Dispatch.
+// and the pass of its check to done; while no project is listed, a person files the parent's child
+// in backlog, makes the closed tree of top, middle and leaf and the open parent with its open
+// child, and makes a second project. Dispatch then stops and starts again on the same database,
+// listing the rig's project where listed says so and the second project otherwise. The daemon runs
+// throughout, as it does across a deploy of Dispatch.
 func newParentRuleOnRun(t *testing.T, natsURL, checkout, evidence, name string, listed bool) *parentRuleOnRun {
 	t.Helper()
 	if err := os.MkdirAll(evidence, 0o700); err != nil {
@@ -130,20 +126,27 @@ func newParentRuleOnRun(t *testing.T, natsURL, checkout, evidence, name string, 
 		issues: []doneByChecksIssueSpec{{title: doneByChecksTitle, verification: doneByChecksVerification,
 			number: doneByChecksPull, head: stepRecordsHead}},
 	})
+	listedProject := parentRuleOnOtherProject
+	if listed {
+		listedProject = r.cfg.Project
+	}
 	p := &parentRuleOnRun{doneByChecksRig: r, name: name, listed: listed, evidence: evidence, checkout: checkout, parent: r.key}
-	p.note("Dispatch %s, project %s, daemon at dispatch_url %s; run %s: the project's key is in DISPATCH_PARENT_STATUS_RULE_PROJECTS when Dispatch starts again: %t",
-		r.dispatch.base, r.cfg.Project, r.cfg.DispatchURL, name, listed)
+	p.note("Dispatch %s, project %s, daemon at dispatch_url %s; run %s: Dispatch starts again with DISPATCH_PARENT_STATUS_RULE_PROJECTS=%s",
+		r.dispatch.base, r.cfg.Project, r.cfg.DispatchURL, name, listedProject)
 
 	r.walkToMerging(doneByChecksPull, stepRecordsHead)
 	r.mergeOf(p.parent, doneByChecksPull, doneByChecksMergeCommit)
 	closesOnPassOf(r, doneByChecksCheck, doneByChecksMergeCommit)
-	p.child = p.file("Retain the downstream calculator", p.parent, "backlog")
-	p.top = p.file("Ship the widget catalogue", "", "")
-	p.middle = p.file("Index the widget catalogue", p.top, "")
-	p.leaf = p.file("Sort the widget index", p.middle, "")
+	p.child = fileParentStatusChild(r, p.parent, "Retain the downstream calculator", "backlog")
+	p.top = p.fileRoot("Ship the widget catalogue", "backlog")
+	p.middle = fileParentStatusChild(r, p.top, "Index the widget catalogue", "backlog")
+	p.leaf = fileParentStatusChild(r, p.middle, "Sort the widget index", "backlog")
 	for _, key := range []string{p.leaf, p.middle, p.top} {
 		r.person(http.MethodPatch, "/api/v1/issues/"+key, map[string]string{"status": record.DoneStatus}, http.StatusOK, nil)
 	}
+	p.openParent = p.fileRoot("Catalogue the widget sizes", "backlog")
+	p.openChild = fileParentStatusChild(r, p.openParent, "Measure the widget sizes", "backlog")
+	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": parentRuleOnOtherProject, "name": "Another project"}, http.StatusCreated, nil)
 	var minted struct {
 		Token string `json:"token"`
 	}
@@ -153,40 +156,38 @@ func newParentRuleOnRun(t *testing.T, natsURL, checkout, evidence, name string, 
 	}
 	p.cli = cliShell{t: t, dir: t.TempDir(), session: "ses_parent_rule_on_person", base: r.dispatch.base, token: minted.Token}
 
-	parent, err := p.issue(p.parent)
+	parent, err := p.dispatchIssue(p.parent)
 	if err != nil {
 		t.Fatal(err)
 	}
-	child, err := p.issue(p.child)
+	child, err := p.dispatchIssue(p.child)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if parent.Status != record.DoneStatus || child.Status != "backlog" || parentRuleOnParentOf(child) != p.parent {
+	if parent.Status != record.DoneStatus || child.Status != "backlog" || liveString(child.Parent) != p.parent {
 		t.Fatalf("fixture: want %s done with its child %s open in backlog under it, got %+v and %+v", p.parent, p.child, parent, child)
 	}
 	// The reader of admission lines must find the parent's own admission before Dispatch starts
 	// again, or a reading of none after it says nothing.
-	p.before = parentRuleOnBefore{record: r.issueRow(p.parent), launches: p.launches(), admissions: len(p.admissionLines()), seq: parent.LastSeq}
+	p.before = parentRuleOnBefore{record: r.issueRow(p.parent), launches: len(r.issueLaunches(p.parent)), admissions: len(p.admissionLines()), seq: parent.LastSeq}
 	if p.before.admissions == 0 {
-		t.Fatalf("fixture: the daemon's log holds no %q line of %s from its own start, so the reader of admission lines is blind", parentRuleOnAdmissions, p.parent)
+		t.Fatalf("fixture: the daemon's log holds no %q line of %s from its own start, so the reader of admission lines is blind", issueAdmissionMessages, p.parent)
 	}
-	p.note("fixture: %s done at sequence %d, generation %d in %s, %d launches and %d admission lines; %s in backlog under it; %s, %s and %s done, each under the one before",
-		p.parent, p.before.seq, p.before.record.Generation, p.before.record.Phase, p.before.launches, p.before.admissions, p.child, p.top, p.middle, p.leaf)
+	p.note("fixture: %s done at sequence %d, generation %d in %s, %d launches and %d admission lines; %s in backlog under it; %s, %s and %s done, each under the one before; %s in backlog with %s in backlog under it",
+		p.parent, p.before.seq, p.before.record.Generation, p.before.record.Phase, p.before.launches, p.before.admissions, p.child, p.top, p.middle, p.leaf, p.openParent, p.openChild)
 
 	r.dispatch.stop()
-	if listed {
-		r.dispatch.env = append(r.dispatch.env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS="+r.cfg.Project)
-	}
+	r.dispatch.env = append(r.dispatch.env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS="+listedProject)
 	r.dispatch.start()
 	return p
 }
 
-// check runs one check between its `== <run>/<name>` line and its one line of outcome. With the
-// project listed the check must pass, and with it unlisted it must fail on what it judges; the
-// outcome line says which happened, and a run of the wrong outcome fails the test. A check that
-// could not judge (parentRuleOnUnjudged) fails in both runs, so a control never passes on a
-// command Dispatch did not answer or a read that did not answer.
-func (p *parentRuleOnRun) check(name string, run func() error) {
+// judge runs one check between its `== <run>/<name>` line and its one line of outcome. With the
+// rig's project listed the check must pass, and with another project listed it must fail on what
+// it judges; the outcome line says which happened, and a run of the wrong outcome fails the test.
+// A check that could not judge (parentRuleOnUnjudged) fails in both runs, so a control never passes
+// on a step of the check that did not happen.
+func (p *parentRuleOnRun) judge(name string, run func() error) {
 	p.t.Helper()
 	full := p.name + "/" + name
 	started := time.Now()
@@ -204,15 +205,16 @@ func (p *parentRuleOnRun) check(name string, run func() error) {
 		fmt.Printf("FAIL %s (%ds): %v\n", full, took, err)
 		p.t.Errorf("%s: %v", full, err)
 	case err != nil:
-		fmt.Printf("ok %s (%ds): fails with the project unlisted: %v\n", full, took, err)
+		fmt.Printf("ok %s (%ds): fails with another project listed: %v\n", full, took, err)
 	default:
-		fmt.Printf("FAIL %s (%ds): passes with the project unlisted\n", full, took)
-		p.t.Errorf("%s passes with the project unlisted, so it cannot tell the rule on from off", full)
+		fmt.Printf("FAIL %s (%ds): passes with another project listed\n", full, took)
+		p.t.Errorf("%s passes with another project listed, so it cannot tell the rule on in the rig's project from on elsewhere", full)
 	}
 }
 
-// parentRuleOnUnjudged is a check's failure that says nothing of the rule: Dispatch answered no
-// command of the check, or a read of Dispatch did not answer.
+// parentRuleOnUnjudged is a check's failure that says nothing of the rule: a step the check needs
+// did not happen, such as a command whose outcome is none of the check's verdicts, or a read of
+// Dispatch that did not answer.
 type parentRuleOnUnjudged struct{ error }
 
 // repairCounted: Dispatch's log of this start names the repair with one issue reopened, the
@@ -220,31 +222,30 @@ type parentRuleOnUnjudged struct{ error }
 // backlog under it; the closed tree of top, middle and leaf, which holds no open issue, is left
 // closed.
 func (p *parentRuleOnRun) repairCounted() error {
-	started := p.dispatch.output.String()
-	found := parentRuleOnRepaired.FindStringSubmatch(started)
+	found := parentRuleOnRepaired.FindStringSubmatch(p.dispatch.output.String())
 	if found == nil {
-		return fmt.Errorf("Dispatch's start log holds no line `dispatch: parent status repair finished`")
+		return parentRuleOnUnjudged{errors.New("the output of Dispatch's second start holds no line `dispatch: parent status repair finished`, though the rule is on in both runs")}
 	}
 	p.note("Dispatch's start log: %s", found[0])
 	if found[1] != "1" || found[2] != "0" {
 		return fmt.Errorf("Dispatch's repair reopened %s and failed %s, want 1 and 0", found[1], found[2])
 	}
-	parent, err := p.issue(p.parent)
+	parent, err := p.dispatchIssue(p.parent)
 	if err != nil {
 		return err
 	}
-	child, err := p.issue(p.child)
+	child, err := p.dispatchIssue(p.child)
 	if err != nil {
 		return err
 	}
 	if parent.Status != "in_progress" {
 		return fmt.Errorf("Dispatch shows %s %s after the repair, want in_progress", p.parent, parent.Status)
 	}
-	if child.Status != "backlog" || parentRuleOnParentOf(child) != p.parent {
+	if child.Status != "backlog" || liveString(child.Parent) != p.parent {
 		return fmt.Errorf("the repair moved %s or its link: %+v, want backlog under %s", p.child, child, p.parent)
 	}
 	for _, key := range []string{p.top, p.middle, p.leaf} {
-		closed, err := p.issue(key)
+		closed, err := p.dispatchIssue(key)
 		if err != nil {
 			return err
 		}
@@ -292,7 +293,7 @@ func (p *parentRuleOnRun) repairedParentStartsNothing() error {
 	if lines := p.admissionLines(); len(lines) > p.before.admissions {
 		return fmt.Errorf("the daemon logged an admission of %s after the repair: %v", p.parent, lines[p.before.admissions:])
 	}
-	if launches := p.launches(); launches != p.before.launches {
+	if launches := len(p.issueLaunches(p.parent)); launches != p.before.launches {
 		return fmt.Errorf("the daemon launched %d agents of %s after the repair, want none", launches-p.before.launches, p.parent)
 	}
 	admission := p.d.state().Admission
@@ -303,49 +304,52 @@ func (p *parentRuleOnRun) repairedParentStartsNothing() error {
 	return nil
 }
 
-// closeRefused: the person's `dispatch issue-update --status done` of the parent, with the reason
-// the command requires of a close, is refused 409 PARENT_STATUS_CONFLICT naming its open child, and
-// Dispatch still shows the parent in_progress.
+// closeRefused: the person's `dispatch issue-update --status done` of the open parent, with the
+// reason the command requires of a close, is refused 409 PARENT_STATUS_CONFLICT naming its open
+// child, and Dispatch still shows the parent in backlog. Its other verdict, the rule's absence, is a
+// close taken: the command exits 0 and Dispatch shows the parent done.
 func (p *parentRuleOnRun) closeRefused() error {
-	printed, code, err := p.run("close-parent", "issue-update", "--issue", p.parent, "--status", record.DoneStatus,
-		"--reason", "The widgets report their merge, so the parent is finished.")
+	printed, code := p.run("close-open-parent", "issue-update", "--issue", p.openParent, "--status", record.DoneStatus,
+		"--reason", "The widget sizes are catalogued, so the parent is finished.")
+	request, err := p.personsWrite(p.openParent)
 	if err != nil {
 		return err
 	}
-	if code == 0 {
-		return fmt.Errorf("the person's close of %s was taken: %s", p.parent, printed)
-	}
-	if !strings.Contains(printed, "PARENT_STATUS_CONFLICT") || !strings.Contains(printed, p.child) {
-		return fmt.Errorf("the person's close of %s exited %d without PARENT_STATUS_CONFLICT naming %s: %s", p.parent, code, p.child, printed)
-	}
-	parent, err := p.issue(p.parent)
+	parent, err := p.dispatchIssue(p.openParent)
 	if err != nil {
 		return err
 	}
-	if parent.Status != "in_progress" {
-		return fmt.Errorf("Dispatch shows %s %s after the refused close, want in_progress", p.parent, parent.Status)
+	switch {
+	case code == 1 && strings.HasSuffix(request, " 409") && strings.Contains(printed, "PARENT_STATUS_CONFLICT") &&
+		strings.Contains(printed, p.openChild) && parent.Status == "backlog":
+		p.note("Dispatch answered %s, and shows %s backlog", request, p.openParent)
+		return nil
+	case code == 0 && strings.HasSuffix(request, " 200") && parent.Status == record.DoneStatus:
+		return fmt.Errorf("the person's close of %s was taken while %s was open: Dispatch answered %s and shows it done", p.openParent, p.openChild, request)
+	default:
+		return parentRuleOnUnjudged{fmt.Errorf("the person's close of %s exited %d, Dispatch answered %s and shows it %s: %s", p.openParent, code, request, parent.Status, printed)}
 	}
-	return nil
 }
 
 // reopenReopensAncestors: the person's `dispatch issue-update --status todo` of the closed leaf
 // sets it todo and its closed middle and top in_progress, each link kept.
 func (p *parentRuleOnRun) reopenReopensAncestors() error {
-	printed, code, err := p.run("reopen-leaf", "issue-update", "--issue", p.leaf, "--status", "todo")
+	printed, code := p.run("reopen-leaf", "issue-update", "--issue", p.leaf, "--status", "todo")
+	request, err := p.personsWrite(p.leaf)
 	if err != nil {
 		return err
 	}
-	if code != 0 {
-		return fmt.Errorf("the person's reopen of %s exited %d: %s", p.leaf, code, printed)
+	if code != 0 || !strings.HasSuffix(request, " 200") {
+		return parentRuleOnUnjudged{fmt.Errorf("the person's reopen of %s exited %d and Dispatch answered %s: %s", p.leaf, code, request, printed)}
 	}
 	for _, want := range []struct{ key, status, parent string }{
 		{p.leaf, "todo", p.middle}, {p.middle, "in_progress", p.top}, {p.top, "in_progress", ""},
 	} {
-		got, err := p.issue(want.key)
+		got, err := p.dispatchIssue(want.key)
 		if err != nil {
 			return err
 		}
-		parent := parentRuleOnParentOf(got)
+		parent := liveString(got.Parent)
 		if got.Status != want.status || parent != want.parent {
 			return fmt.Errorf("after the reopen of %s, Dispatch shows %s %s under %q, want %s under %q", p.leaf, want.key, got.Status, parent, want.status, want.parent)
 		}
@@ -354,44 +358,40 @@ func (p *parentRuleOnRun) reopenReopensAncestors() error {
 	return nil
 }
 
-// doneOnceAfterLastChild: while the child is open the daemon writes no status of the parent; the
-// person's `dispatch issue-update --status done` of the child, with its reason, is taken, and the
-// daemon then writes the parent done, once, and holds it at the generation its run ended in.
+// doneOnceAfterLastChild: while the child is open the daemon asks Dispatch for no status of the
+// parent; the person's `dispatch issue-update --status done` of the child, with its reason, is
+// taken, and the daemon then asks for the parent's status once, which Dispatch takes as the
+// parent's one done; the daemon holds the parent at the generation its run ended in. The requests
+// are read from Dispatch's request log, so a write Dispatch refused, which stores no event, counts.
 func (p *parentRuleOnRun) doneOnceAfterLastChild() error {
 	writes, err := p.daemonStatusWrites()
 	if err != nil {
 		return err
 	}
-	if len(writes) != 0 {
-		return fmt.Errorf("the daemon wrote %v on %s while %s was open, want nothing", writes, p.parent, p.child)
+	if requests := p.daemonStatusRequests(); len(requests) != 0 || len(writes) != 0 {
+		return fmt.Errorf("while %s was open, the daemon asked %v of %s and Dispatch stored %v, want nothing", p.child, requests, p.parent, writes)
 	}
-	printed, code, err := p.run("close-child", "issue-update", "--issue", p.child, "--status", record.DoneStatus,
+	printed, code := p.run("close-child", "issue-update", "--issue", p.child, "--status", record.DoneStatus,
 		"--reason", "The downstream calculator is retained as it is.")
+	request, err := p.personsWrite(p.child)
 	if err != nil {
 		return err
 	}
-	if code != 0 {
-		return fmt.Errorf("the person's close of %s exited %d: %s", p.child, code, printed)
+	if code != 0 || !strings.HasSuffix(request, " 200") {
+		return parentRuleOnUnjudged{fmt.Errorf("the person's close of %s exited %d and Dispatch answered %s: %s", p.child, code, request, printed)}
 	}
-	var read error
-	testwait.Holds(doneByChecksReadWait, 200*time.Millisecond, func() bool {
-		writes, read = p.daemonStatusWrites()
-		return read == nil && len(writes) > 0
-	})
-	if read != nil {
-		return read
-	}
-	if len(writes) == 0 {
-		return fmt.Errorf("the daemon wrote no status of %s within %s of %s's close", p.parent, doneByChecksReadWait, p.child)
+	if !testwait.Holds(doneByChecksReadWait, 200*time.Millisecond, func() bool { return len(p.daemonStatusRequests()) > 0 }) {
+		return fmt.Errorf("the daemon asked Dispatch for no status of %s within %s of %s's close", p.parent, doneByChecksReadWait, p.child)
 	}
 	time.Sleep(liveSettle)
-	if writes, read = p.daemonStatusWrites(); read != nil {
-		return read
+	requests := p.daemonStatusRequests()
+	if writes, err = p.daemonStatusWrites(); err != nil {
+		return err
 	}
-	if !slices.Equal(writes, []string{record.DoneStatus}) {
-		return fmt.Errorf("the daemon's status writes of %s after %s's close are %v, want one done", p.parent, p.child, writes)
+	if len(requests) != 1 || !strings.HasSuffix(requests[0], " 200") || !slices.Equal(writes, []string{record.DoneStatus}) {
+		return fmt.Errorf("after %s's close, the daemon asked %v of %s and Dispatch stored %v, want one request answered 200 and one done", p.child, requests, p.parent, writes)
 	}
-	parent, err := p.issue(p.parent)
+	parent, err := p.dispatchIssue(p.parent)
 	if err != nil {
 		return err
 	}
@@ -400,33 +400,24 @@ func (p *parentRuleOnRun) doneOnceAfterLastChild() error {
 		return fmt.Errorf("after the daemon's done: Dispatch shows %s %s, and the daemon holds generation %d in %s, want done at generation %d",
 			p.parent, parent.Status, after.Generation, after.Phase, p.before.record.Generation)
 	}
-	p.note("the daemon wrote %s %v once %s closed; it holds generation %d done", p.parent, writes, p.child, after.Generation)
+	p.note("the daemon asked %v of %s once %s closed, and Dispatch stored %v; it holds generation %d done", requests, p.parent, p.child, writes, after.Generation)
 	p.keepEvents(p.parent)
 	return nil
 }
 
 // run runs `dispatch <args>` as the person, keeps what it printed and its exit code in the run's
-// evidence as <name>.txt, and answers them. A command that Dispatch did not answer, one that exits
-// neither 0 nor 1 with a refusal code of Dispatch's, it answers as parentRuleOnUnjudged too.
-func (p *parentRuleOnRun) run(name string, args ...string) (string, int, error) {
+// evidence as <name>.txt, and answers them.
+func (p *parentRuleOnRun) run(name string, args ...string) (string, int) {
 	p.t.Helper()
 	out, code := p.cli.bun(nil, dispatchCLI(p.checkout), args...)
 	printed := string(out.stdout) + string(out.stderr)
 	p.keep(name+".txt", fmt.Sprintf("$ dispatch %s\nexit %d\n%s", strings.Join(args, " "), code, printed))
 	p.note("dispatch %s: exit %d: %s", strings.Join(args, " "), code, strings.TrimSpace(printed))
-	if code != 0 && (code != 1 || !parentRuleOnDispatchCode.MatchString(printed)) {
-		return printed, code, parentRuleOnUnjudged{fmt.Errorf("Dispatch answered no `dispatch %s`: exit %d: %s", strings.Join(args, " "), code, printed)}
-	}
-	return printed, code, nil
+	return printed, code
 }
 
-// parentRuleOnDispatchCode is the line of a refusal Dispatch answered. The CLI prints Dispatch's
-// code and exits 1 for it, exits 1 too where it reached no Dispatch or its token trade failed, and
-// exits 2 for a call it refused before any request (packages/envoy-client/README.md).
-var parentRuleOnDispatchCode = regexp.MustCompile(`(?m)^[A-Z][A-Z0-9_]+: `)
-
-// issue is key as Dispatch shows it to the person.
-func (p *parentRuleOnRun) issue(key string) (scratchIssue, error) {
+// dispatchIssue is key as Dispatch shows it to the person.
+func (p *parentRuleOnRun) dispatchIssue(key string) (scratchIssue, error) {
 	var read scratchIssue
 	if err := p.personRead("/api/v1/issues/"+key, &read); err != nil {
 		return read, parentRuleOnUnjudged{fmt.Errorf("read %s: %w", key, err)}
@@ -459,63 +450,76 @@ func (p *parentRuleOnRun) repairEvent() (scratchEvent, error) {
 		return scratchEvent{}, err
 	}
 	for _, event := range events {
-		if event.Actor == parentRuleOnRepairActor && event.status() == "in_progress" {
+		if event.Actor == parentStatusRepairActor && event.status() == "in_progress" {
 			return event, nil
 		}
 	}
-	return scratchEvent{}, fmt.Errorf("Dispatch holds no event of %s after sequence %d by %s/%s to in_progress", p.parent, p.before.seq, parentRuleOnRepairActor.Kind, parentRuleOnRepairActor.ID)
+	return scratchEvent{}, fmt.Errorf("Dispatch holds no event of %s after sequence %d by %s/%s to in_progress", p.parent, p.before.seq, parentStatusRepairActor.Kind, parentStatusRepairActor.ID)
 }
 
-// daemonStatusWrites is each status the daemon's session wrote on the parent since Dispatch
-// started again, in order.
+// daemonStatusWrites is each status Dispatch stored on the parent from the daemon's session since
+// Dispatch started again, in order.
 func (p *parentRuleOnRun) daemonStatusWrites() ([]string, error) {
-	events, err := p.events(p.parent, p.before.seq)
+	events, err := parentStatusWrites(p.doneByChecksRig, p.parent, p.before.seq)
 	if err != nil {
-		return nil, err
+		return nil, parentRuleOnUnjudged{fmt.Errorf("read the status writes of %s: %w", p.parent, err)}
 	}
-	daemonActor := scratchActor{Kind: "session", ID: dispatch.DaemonSession(p.parent)}
-	var writes []string
+	writes := make([]string, 0, len(events))
 	for _, event := range events {
-		if event.Actor != daemonActor {
-			continue
-		}
-		if status := parentRuleOnStatusChange(event); status != "" {
-			writes = append(writes, status)
-		}
+		writes = append(writes, treeStatusChange(event))
 	}
 	return writes, nil
 }
 
-// parentRuleOnStatusChange is the status an event of an issue's log moved the issue to, "" for an
-// event that moved no status.
-func parentRuleOnStatusChange(event scratchEvent) string {
-	switch event.Type {
-	case "issue.closed":
-		return event.status()
-	case "issue.updated":
-		var payload struct {
-			Changed []string `json:"changed"`
+// statusRequests is each request of caller that can write key's status, as the request log of
+// Dispatch's second start names it: its method, its path and Dispatch's answer, in order.
+func (p *parentRuleOnRun) statusRequests(caller, key string) []string {
+	writers := []string{
+		"PATCH /api/v1/issues/" + key,
+		"PATCH /api/v2/issues/" + key,
+		"POST /api/v1/issues/" + key + "/status-change",
+		"POST /api/v1/issues/" + key + "/status-writes",
+		"POST /api/v2/issues/" + key + "/status-writes",
+	}
+	var requests []string
+	for line := range strings.Lines(p.dispatch.output.String()) {
+		if textLogValue(line, "msg") != "dispatch: request" || textLogValue(line, "caller") != caller {
+			continue
 		}
-		if json.Unmarshal(event.Payload, &payload) == nil && slices.Contains(payload.Changed, "status") {
-			return event.status()
+		if request := textLogValue(line, "method") + " " + textLogValue(line, "path"); slices.Contains(writers, request) {
+			requests = append(requests, request+" "+textLogValue(line, "status"))
 		}
 	}
-	return ""
+	return requests
 }
 
-// parentRuleOnParentOf is the key of issue's parent as Dispatch shows it, "" for none.
-func parentRuleOnParentOf(issue scratchIssue) string {
-	if issue.Parent == nil {
-		return ""
+// daemonStatusRequests is each request of the daemon's session that can write the parent's status
+// (statusRequests).
+func (p *parentRuleOnRun) daemonStatusRequests() []string {
+	return p.statusRequests(dispatch.DaemonSession(p.parent), p.parent)
+}
+
+// personsWrite is the person's one request that can write key's status, which the command the
+// check ran sent, with Dispatch's answer last; a command that sent none, or more than one, is no
+// step of the check (parentRuleOnUnjudged). Dispatch logs a request once it has answered it, so
+// the read waits up to liveSettle for the line.
+func (p *parentRuleOnRun) personsWrite(key string) (string, error) {
+	var requests []string
+	testwait.Holds(liveSettle, 50*time.Millisecond, func() bool {
+		requests = p.statusRequests(p.cli.session, key)
+		return len(requests) > 0
+	})
+	if len(requests) != 1 {
+		return "", parentRuleOnUnjudged{fmt.Errorf("Dispatch's request log holds %v of the person's requests that can write %s's status, want the one the command sent", requests, key)}
 	}
-	return *issue.Parent
+	return requests[0], nil
 }
 
-// admissionLines is each line of the daemon's log that admits the parent (parentRuleOnAdmissions).
+// admissionLines is each line of the daemon's log that admits the parent (issueAdmissionMessages).
 func (p *parentRuleOnRun) admissionLines() []map[string]any {
 	logs := p.logs.String()
 	var lines []map[string]any
-	for _, admission := range parentRuleOnAdmissions {
+	for _, admission := range issueAdmissionMessages {
 		for _, line := range loggedMessages(p.t, logs, admission) {
 			if line["issue"] == p.parent {
 				lines = append(lines, line)
@@ -525,32 +529,13 @@ func (p *parentRuleOnRun) admissionLines() []map[string]any {
 	return lines
 }
 
-// launches is how many agents of the parent the runtime spawned or resumed.
-func (p *parentRuleOnRun) launches() int {
-	count := 0
-	for _, method := range []string{"Spawn", "Resume"} {
-		for _, call := range p.rt.CallsOf(method) {
-			if call.Spec.Issue == p.parent {
-				count++
-			}
-		}
-	}
-	return count
-}
-
-// file is a person filing an issue of the project under parent ("" for none), moved to status
-// where it names one. It answers the issue's key.
-func (p *parentRuleOnRun) file(title, parent, status string) string {
+// fileRoot is a person filing an issue of the project with no parent, moved to status. It answers
+// the issue's key.
+func (p *parentRuleOnRun) fileRoot(title, status string) string {
 	p.t.Helper()
-	body := map[string]string{"project": p.cfg.Project, "title": title}
-	if parent != "" {
-		body["parent"] = parent
-	}
 	var filed createdIssue
-	p.person(http.MethodPost, "/api/v1/issues", body, http.StatusCreated, &filed)
-	if status != "" {
-		p.person(http.MethodPatch, "/api/v1/issues/"+filed.Key, map[string]string{"status": status}, http.StatusOK, nil)
-	}
+	p.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": p.cfg.Project, "title": title}, http.StatusCreated, &filed)
+	p.person(http.MethodPatch, "/api/v1/issues/"+filed.Key, map[string]string{"status": status}, http.StatusOK, nil)
 	return filed.Key
 }
 

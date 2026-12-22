@@ -5,10 +5,10 @@
   the parent-status rule switched on for a project, driven against the real Dispatch server this checkout builds, with its events on a `nats-server` of the run's own, the whole daemon booted with `dispatch_url` at it, over a PostgreSQL the caller names, and the real `dispatch` CLI run as a person:
   a Dispatch that starts again with the project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS` reopens the one closed parent that holds an open child, and its start log names that count;
   the daemon applies that reopen and starts nothing for the parent;
-  a person's close of the parent while its child is open is refused `409 PARENT_STATUS_CONFLICT` naming the child;
+  a person's close of a parent while its child is open is refused `409 PARENT_STATUS_CONFLICT` naming the child;
   a person's reopen of a closed child sets its two closed ancestors `in_progress`;
-  and once the person closes the parent's last child, the daemon writes the parent `done`, once.
-  The same run with the project unlisted is the control, and each check must fail there.
+  and once the person closes the repaired parent's last child, the daemon asks for the parent's status once, and Dispatch takes it as the parent's one `done`.
+  The same run with another project listed in its place is the control, and each check must fail there.
   No GitHub, no cluster
 
 ```sh
@@ -33,10 +33,12 @@ before them the script refuses a host with no `bun` or no `node_modules` (`requi
 
 Each run boots its own rig, the package's rig of an issue that closes when its checks pass (`doneByChecksRig`, `internal/daemon/done_by_checks_rig_test.go`), on the run's broker.
 Its project is `ACME`, and its issue `ACME-1`, the parent, walks from planning through its merge to `done` on the pass of its one check.
-A person then files the parent's child under it and moves it to `backlog`, which Dispatch takes while the project is unlisted.
-The person also makes a closed tree of three issues no daemon runs, the top, the middle under it and the leaf under that, each moved to `done` from the bottom up.
+While no project is listed, a person files the parent's child under it and moves it to `backlog`.
+The person also makes a closed tree of three issues no daemon runs, the top, the middle under it and the leaf under that, each moved to `done` from the bottom up, and an open parent in `backlog` with an open child in `backlog` under it.
+The person then makes a second project, `WIDE`, since Dispatch refuses to start with a key that no project has in the list.
 Dispatch then stops and starts again on the same database and port.
-In the `listed` run it starts with `DISPATCH_PARENT_STATUS_RULE_PROJECTS=ACME`, and in the `unlisted` run with no such setting.
+In the `listed` run it starts with `DISPATCH_PARENT_STATUS_RULE_PROJECTS=ACME`, and in the `unlisted` run with `DISPATCH_PARENT_STATUS_RULE_PROJECTS=WIDE`.
+So the rule is on in both runs, and the control shows it acting on no issue of a project the list does not hold.
 The daemon runs throughout, as it does across a deploy of Dispatch.
 
 Every write a check judges is `bun packages/envoy-client/bin/dispatch.ts issue-update ...`, run as a person of the project with a personal token that Dispatch minted with the `person` scope.
@@ -45,18 +47,18 @@ Each run of it is kept with its exit code in the run's evidence.
 
 | check | driven by | passes, in the `listed` run, when | fails, in the `unlisted` run, because |
 | :--- | :--- | :--- | :--- |
-| `repair-counted-at-start` | Dispatch's start | that start's log holds `dispatch: parent status repair finished` with `reopened=1 failed=0`; Dispatch shows the parent `in_progress` from an event of the actor `system/parent-status-rule`, the child still `backlog` under it and the closed tree still `done` | no repair runs, so the log holds no such line |
-| `repaired-parent-starts-nothing` | the repair's event on the broker | the daemon applied that event (its `processed_events` row), and after 3 seconds more it holds the parent at the generation and the phase `done` its run ended in, reading `in_progress`; its log holds no new `admission: slot taken`, `admission: a request on a merged issue starts its next change` or `admission: queued a person's handover` line of the parent; the runtime launched no agent of it; and `GET /legion/v1/state` lists it neither active nor waiting | Dispatch holds no repair event of the parent |
-| `close-of-a-parent-with-an-open-child-refused` | `issue-update --issue ACME-1 --status done` | the command exits nonzero with `PARENT_STATUS_CONFLICT` naming the child, and Dispatch still shows the parent `in_progress` | the parent is closed already, so no refusal names its child |
+| `repair-counted-at-start` | Dispatch's start | that start's log holds `dispatch: parent status repair finished` with `reopened=1 failed=0`; Dispatch shows the parent `in_progress` from an event of the actor `system/parent-status-rule`, the child still `backlog` under it and the closed tree still `done` | the repair runs for `WIDE` alone, so its line reads `reopened=0` |
+| `repaired-parent-starts-nothing` | the repair's event on the broker | the daemon applied that event (its `processed_events` row), and after 3 seconds more it holds the parent at the generation and the phase `done` its run ended in, reading `in_progress`; its log holds no new `admission: slot taken`, `admission: a request on a merged issue starts its next change` or `admission: queued a person's handover` line of the parent; the runtime launched no agent of it; and `GET /legion/v1/state` lists it neither active nor waiting | the parent was never repaired, so Dispatch holds no repair event of it |
+| `close-of-a-parent-with-an-open-child-refused` | `issue-update --status done --reason …` of the open parent | the command exits 1 with `PARENT_STATUS_CONFLICT` naming the open child, and Dispatch still shows the parent `backlog` | the close is taken: the command exits 0 and Dispatch shows the parent `done` |
 | `reopen-of-a-closed-child-reopens-its-ancestors` | `issue-update --status todo` of the leaf | the command exits 0; Dispatch shows the leaf `todo`, the middle and the top `in_progress`, and each link as it was | the reopen moves the leaf alone, and both its ancestors stay `done` |
-| `repaired-parent-written-done-once-after-its-last-child-closes` | `issue-update --status done` of the child | before the close the daemon's session wrote no status of the parent; after it the daemon writes the parent `done` within the wait for a read of its checks, and 3 seconds later that is its one status write since Dispatch started again; Dispatch shows the parent `done` and the daemon holds it `done` at the same generation | the parent was never reopened, so the daemon writes nothing |
+| `repaired-parent-written-done-once-after-its-last-child-closes` | `issue-update --status done --reason …` of the child | before the close the daemon's session sent no request that can write the parent's status and Dispatch stored none; after it, 3 seconds after the first such request, the daemon has sent exactly one, answered 200, and Dispatch stored exactly one status of the parent from it, `done`; Dispatch shows the parent `done` and the daemon holds it `done` at the same generation | the parent was never repaired, so the daemon sends no such request |
 
 Before Dispatch starts again, each run counts the parent's own admission lines from its walk, and the run ends at its fixture unless that count is at least one.
 So the reader of the daemon's log that `repaired-parent-starts-nothing` counts with is shown to find an admission of the parent before it is trusted to find none.
 A check of the `listed` run that fails prints `FAIL listed/<check>` and fails the driver; a check of the `unlisted` run that passes prints `FAIL unlisted/<check>` and fails it too.
-A check that judged nothing prints `FAIL <run>/<check>: judged nothing` in both runs: Dispatch answered no `dispatch` command of the check, or a read of Dispatch did not answer.
-A command counts as answered when it exits 0, or exits 1 printing a refusal code of Dispatch's; it exits 1 with no code where it reached no Dispatch, and 2 where it refused its own call before any request ([`packages/envoy-client/README.md`](../../../packages/envoy-client/README.md)).
-So the control never passes on a fault of its own instrument.
+Each check names its verdicts, and any other outcome judged nothing and prints `FAIL <run>/<check>: judged nothing` in both runs: a `dispatch` command whose status write Dispatch's request log does not hold once (the CLI refuses some calls itself, with a code of Dispatch's form and no request), a command whose exit, Dispatch's answer and Dispatch's reading after it are neither verdict, a read of Dispatch that did not answer, or a second start of Dispatch whose output holds no repair line.
+So the control never passes on a step of a check that did not happen.
+Both the person's and the daemon's status requests are read from Dispatch's request log of its second start (`msg="dispatch: request"`, the caller, a `PATCH` of the issue or a `POST` of its `status-change` or `status-writes` route), so a write Dispatch refused, which stores no event, counts.
 The driver prints `--- PASS: TestParentRuleOnLive` only when every check of the `listed` run passed and every check of the `unlisted` run failed on what it judges.
 
 ## Real parts and stand-ins
@@ -65,5 +67,5 @@ Dispatch is the real server this checkout builds, the daemon is the whole daemon
 The rig stands in for GitHub's REST API, the Apps' tokens and Envoy's listener, and the package's fake runtime launches every agent, which the driver plays over the daemon's worker stream and its own routes.
 
 `PARENT_RULE_ON_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log and the driver's output (`proof.log`).
-Its `listed/` and `unlisted/` directories each hold that run's `daemon.log`, `dispatch.log` with the output of each start of Dispatch, what each `dispatch` command printed (`close-parent.txt`, `reopen-leaf.txt`, `close-child.txt`), and, once the last check passed, the parent's whole Dispatch event log (`events-ACME-1.json`).
+Its `listed/` and `unlisted/` directories each hold that run's `daemon.log`, `dispatch.log` with the output of each start of Dispatch, what each `dispatch` command printed (`close-open-parent.txt`, `reopen-leaf.txt`, `close-child.txt`), and, once the last check passed, the parent's whole Dispatch event log (`events-ACME-1.json`).
 The run's own `daemon.log` stays empty.

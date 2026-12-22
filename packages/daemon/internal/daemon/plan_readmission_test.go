@@ -26,6 +26,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// parentStatusRepairActor is the actor Dispatch's start-up repair of the parent-status rule writes
+// as.
+var parentStatusRepairActor = scratchActor{Kind: "system", ID: "parent-status-rule"}
+
+// issueAdmissionMessages are the daemon's log messages that admit an issue.
+var issueAdmissionMessages = []string{
+	"admission: slot taken",
+	"admission: a request on a merged issue starts its next change",
+	"admission: queued a person's handover",
+}
+
 func TestARepairedParentStartsNoGeneration(t *testing.T) {
 	t.Parallel()
 	for _, boot := range []bool{false, true} {
@@ -66,7 +77,7 @@ func TestARepairedParentStartsNoGeneration(t *testing.T) {
 			board.start()
 			events := scratchEventsOf(t, board.base, root)
 			index := slices.IndexFunc(events, func(e scratchEvent) bool {
-				return e.Seq > closed.LastSeq && e.Type == "issue.updated" && e.Actor == (scratchActor{Kind: "system", ID: "parent-status-rule"})
+				return e.Seq > closed.LastSeq && e.Type == "issue.updated" && e.Actor == parentStatusRepairActor
 			})
 			if index < 0 {
 				t.Fatalf("Dispatch recorded no boot repair event for %s after sequence %d", root, closed.LastSeq)
@@ -107,11 +118,8 @@ func TestARepairedParentStartsNoGeneration(t *testing.T) {
 				t.Errorf("completed plan after repair = %+v, want %+v", got, finished)
 			}
 			for _, line := range loggedLines(t, r.logs.String()[logStart:], "admission:") {
-				if line["issue"] == root {
-					switch line["msg"] {
-					case "admission: slot taken", "admission: queued a person's handover", "admission: a request on a merged issue starts its next change":
-						t.Errorf("repair produced an admission for %s: %v", root, line)
-					}
+				if msg, _ := line["msg"].(string); line["issue"] == root && slices.Contains(issueAdmissionMessages, msg) {
+					t.Errorf("repair produced an admission for %s: %v", root, line)
 				}
 			}
 			if repair.status() != "in_progress" {

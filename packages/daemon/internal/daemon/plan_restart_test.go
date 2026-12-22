@@ -301,7 +301,7 @@ func (r *ownerStepsRig) holds(key string, reason record.HoldReason) {
 }
 
 // issueLaunches is every launch of a claim of key the daemon running now has made.
-func (r *ownerStepsRig) issueLaunches(key string) []string {
+func (r *stepRecordsRig) issueLaunches(key string) []string {
 	var launches []string
 	for _, call := range r.rt.Calls() {
 		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == key {
