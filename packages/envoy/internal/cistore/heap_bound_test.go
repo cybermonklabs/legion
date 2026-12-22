@@ -439,18 +439,18 @@ func TestTheCIStoreHeapServer(t *testing.T) {
 	}
 }
 
-// serveHeapBucket runs a NATS server with its store in storeDir and provisions the CI bucket as
-// the operator's create does. It writes the server's address and this process's id to out, then
-// fills the bucket at each `fill <records>` line in, answering each with what the bucket holds.
-// It returns when in ends, with the server shut down.
+// serveHeapBucket runs a real JetStream bucket in the broker's memory. Only
+// the broker's storage medium differs from the deployment: the listener
+// watches the same messages over the same protocol, in another process.
 func serveHeapBucket(in io.Reader, out io.Writer, storeDir string) error {
 	srv, err := natsserver.NewServer(&natsserver.Options{
-		Host:      testport.LoopbackIP().String(),
-		Port:      -1,
-		JetStream: true,
-		StoreDir:  storeDir,
-		NoSigs:    true,
-		NoLog:     true,
+		Host:               testport.LoopbackIP().String(),
+		Port:               -1,
+		JetStream:          true,
+		JetStreamMaxMemory: 4 << 30,
+		StoreDir:           storeDir,
+		NoSigs:             true,
+		NoLog:              true,
 	})
 	if err != nil {
 		return fmt.Errorf("make the NATS server: %w", err)
@@ -476,7 +476,13 @@ func serveHeapBucket(in io.Reader, out io.Writer, storeDir string) error {
 		return fmt.Errorf("the NATS server's JetStream: %w", err)
 	}
 	create, cancel := context.WithTimeout(context.Background(), time.Minute)
-	_, err = bus.CreateCopiedBucket(create, conn, js, bus.CIStateBucket, 1)
+	cfg, ok := bus.CopiedBucketStreamConfig(bus.CIStateBucket, 1, natsserver.VERSION)
+	if !ok {
+		cancel()
+		return errors.New("the CI bucket has no configuration")
+	}
+	cfg.Storage = natsgo.MemoryStorage
+	_, err = js.AddStream(&cfg, natsgo.Context(create))
 	cancel()
 	if err != nil {
 		return fmt.Errorf("make the CI bucket: %w", err)
