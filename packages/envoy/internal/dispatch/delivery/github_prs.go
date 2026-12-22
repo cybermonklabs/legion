@@ -651,10 +651,10 @@ func fetchSearchPage(ctx context.Context, waits pageClock, client *githubapp.Cli
 	}
 	body, status, header, err := queryGitHubPage(ctx, waits, client, token, searchPullRequestsQuery, variables)
 	if err != nil {
-		return searchPage{}, fmt.Errorf("page after %q (%s): %w", after, pageAttemptsNote(), err)
+		return searchPage{}, fmt.Errorf("page after %q: %w", after, err)
 	}
 	if err := githubapp.CheckResponse(status, header, body); err != nil {
-		return searchPage{}, fmt.Errorf("page after %q (%s): %w", after, pageAttemptsNote(), err)
+		return searchPage{}, fmt.Errorf("page after %q: %w", after, err)
 	}
 	var response searchPullRequestsResponse
 	if err := json.Unmarshal(body, &response); err != nil {

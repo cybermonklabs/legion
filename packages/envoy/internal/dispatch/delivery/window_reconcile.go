@@ -905,12 +905,13 @@ func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query stri
 		return time.Time{}, err
 	}
 	var started time.Time
-	var localErr error
-	body, status, header, err := askGitHubPage(ctx, r.clock, func(asked context.Context) ([]byte, int, http.Header, error) {
-		started, localErr = r.windowClock(asked)
-		if localErr != nil {
-			return nil, 0, nil, nil
+	body, status, header, err := askGitHubGraphQLPage(ctx, r.clock, func(asked context.Context) ([]byte, int, http.Header, githubapp.GraphQLTimes, error) {
+		at, err := r.windowClock(asked)
+		if err != nil {
+			started = time.Time{}
+			return nil, 0, nil, githubapp.GraphQLTimes{}, err
 		}
+		started = at
 		body, status, header, times, err := r.github.GraphQLTimed(asked, token, query, vars, cost.lane)
 		if times.Sent {
 			cost.queries++
@@ -923,17 +924,9 @@ func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query stri
 		}
 		if err != nil {
 			err = fmt.Errorf("POST /graphql: %w", err)
-			if !times.Sent {
-				// A local slot failure is not a GitHub timeout. Do not renew its deadline.
-				localErr = err
-				return nil, 0, nil, nil
-			}
 		}
-		return body, status, header, err
+		return body, status, header, times, err
 	})
-	if localErr != nil {
-		return started, localErr
-	}
 	if err != nil {
 		return started, err
 	}
