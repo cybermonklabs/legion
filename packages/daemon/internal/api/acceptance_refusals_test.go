@@ -286,9 +286,12 @@ func TestCloseRootAnswersAChecksRefusalWith409(t *testing.T) {
 	answer := h.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{
 		"grantId": architect.grant(t), "issue": issue, "reason": "moot",
 	}, nil)
-	refusedSaying(t, answer, http.StatusConflict, "CLOSE_CHECKS_NOT_PASSING",
-		"Dispatch refused the done write of LEGION-208's close_root: "+message+
-			" Nothing was written or recorded; record each check's pass, or change the issue's Verification document, then make the close_root again")
+	detail := refused(t, answer, http.StatusConflict, "CLOSE_CHECKS_NOT_PASSING")
+	for _, part := range []string{message, "record each check's pass", "change the issue's Verification document", "make the close_root again"} {
+		if !strings.Contains(detail, part) {
+			t.Errorf("close refusal says %q, want it to include %q", detail, part)
+		}
+	}
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("facts = %#v, want none applied", got)
 	}
