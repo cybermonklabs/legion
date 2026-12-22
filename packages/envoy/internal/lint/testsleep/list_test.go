@@ -2,6 +2,8 @@ package testsleep_test
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -25,7 +27,10 @@ const baseName = "LEGION_BASE_SHA"
 // compares the list with the base's; under none, the no-base fact of a run that has no base, and
 // under unset, a run that named none, it judges the list against the seed alone, which proves no
 // shrink-only result, but where LEGION_BASE_REQUIRED is 1 (.bazelrc's ci configuration) unset
-// fails, naming LEGION_BASE_SHA. It prints the state it compared under and, last, its result.
+// fails, naming LEGION_BASE_SHA. It prints the state it compared under and, last, its result, and
+// records the state and the sha256 of each file of the base it compared with as test attributes,
+// legion.base.state and legion.base.sha256.<path>, which a passing test's test.xml keeps where its
+// test.log is not kept.
 func TestList(t *testing.T) {
 	srcdir := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
 	workspace := os.Getenv("TEST_WORKSPACE")
@@ -56,7 +61,8 @@ func TestList(t *testing.T) {
 }
 
 // changeBase reads @testsleep_base: the list and the seed at the change base under state base,
-// nil for a run with no base, and a line that says which state the test compares under.
+// nil for a run with no base, and a line that says which state the test compares under. It records
+// the state, and the sha256 of each base file it read, as attributes of t.
 func changeBase(t *testing.T, srcdir string) (*testsleep.Base, string) {
 	t.Helper()
 	rel := os.Getenv("TESTSLEEP_BASE_STATE")
@@ -68,7 +74,9 @@ func changeBase(t *testing.T, srcdir string) (*testsleep.Base, string) {
 	if err != nil {
 		t.Fatalf("read @testsleep_base's state: %v", err)
 	}
-	switch state := strings.TrimSpace(string(text)); state {
+	state := strings.TrimSpace(string(text))
+	t.Attr("legion.base.state", state)
+	switch state {
 	case "base":
 	case "none":
 		return nil, "@testsleep_base's state is none, the no-base fact CI_COMPARISON_KIND=none"
@@ -98,6 +106,8 @@ func changeBase(t *testing.T, srcdir string) (*testsleep.Base, string) {
 			t.Fatalf("read %s at the change base: %v", each.file, err)
 		default:
 			*each.text, *each.has = string(content), true
+			sum := sha256.Sum256(content)
+			t.Attr("legion.base.sha256."+each.file, hex.EncodeToString(sum[:]))
 		}
 	}
 	return at, "@testsleep_base's state is base: the list and the seed are compared with those at " + baseName
