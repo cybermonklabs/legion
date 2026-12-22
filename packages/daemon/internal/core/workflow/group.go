@@ -233,7 +233,7 @@ func (st *stepping) enterMember(t Task, p int64, movedBack bool, carried Handoff
 		if row, stands := enteredRow(st.s, view, step); stands {
 			st.s.Rows = putRow(st.s.Rows, row)
 		}
-		st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == p && o.Role == step.Role }, core.EntrySuperseded)
+		st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == p }, core.EntrySuperseded)
 		st.waitMember(t, p, step, Owe{Claim: claim, MovedBack: movedBack, Report: carried, Reason: reason, Failed: failed,
 			GroupReports: st.carry}, st.at)
 		st.tellEnded(told)
