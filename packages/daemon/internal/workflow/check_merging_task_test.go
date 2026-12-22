@@ -247,6 +247,16 @@ func TestTheLeaveSparesTheClaimTheChecksLooksRunOn(t *testing.T) {
 
 func TestParkingAMergedChildSparesBothOpenCheckWorkers(t *testing.T) {
 	t.Parallel()
+	childLeaveSparesBothOpenCheckWorkers(t, "icebox", "suspend")
+}
+
+func TestClosingAMergedChildSparesBothOpenCheckWorkers(t *testing.T) {
+	t.Parallel()
+	childLeaveSparesBothOpenCheckWorkers(t, "done", "issue_close")
+}
+
+func childLeaveSparesBothOpenCheckWorkers(t *testing.T, status, op string) {
+	t.Helper()
 	rig, firstWorker := twoTestingTasksUnder(t)
 	rig.mergeChild()
 	rig.read(waitChild, answerOf(waitChild, nil, passing("c-after", waitChildMerge)))
@@ -264,18 +274,18 @@ func TestParkingAMergedChildSparesBothOpenCheckWorkers(t *testing.T) {
 		})
 	})
 	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-		return rig.engine.leave(ctx, tx, child, "icebox", "the person")
+		return rig.engine.leave(ctx, tx, child, status, "the person")
 	})
-	for _, row := range superviseRowsOf(t, rig.pool, waitChild, "suspend") {
+	for _, row := range superviseRowsOf(t, rig.pool, waitChild, op) {
 		token, err := row.ClaimOf("legion", waitChild)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if token == firstWorker || token == secondWorker {
-			t.Fatalf("parking the child suspended %s while its production check is open", token)
+			t.Fatalf("the child's %s queued %s for %s while its production check was open", status, op, token)
 		}
 	}
 	if suspends := issueSuspensions(t, rig.pool, waitChild); len(suspends) != 0 {
-		t.Fatalf("parking the child suspended its pod while two production checks are open: %+v", suspends)
+		t.Fatalf("the child's %s suspended its pod while two production checks were open: %+v", status, suspends)
 	}
 }
