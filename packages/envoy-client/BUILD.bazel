@@ -252,9 +252,7 @@ bun_test(
     data = _STALL_DATA,
     deadline = 900,
     env = _STALL_ENV,
-    env_inherit = ["LEGION_ENVOY_STACK_BIN"],
     script = None,
-    tags = _STALL_TAGS,
 )
 
 # Job test-arm64: the live suites against a real Dispatch, one target each, bun_test_<lane> for each
