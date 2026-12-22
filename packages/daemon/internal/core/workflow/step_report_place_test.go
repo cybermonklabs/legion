@@ -38,9 +38,12 @@ func returnedToStepThree() State {
 // numbers count per issue and role, so the entry a tester's claim still serves can be its run of the
 // other testing step of the same task, whose task of the step the task stands at has not reached it.
 // Such a report is of a step the task left in the phase the task stands in, so rule 9a refuses it 409
-// HANDOFF_NOT_CURRENT_STEP, unspent: it changed nothing. Read against the run of the step the task
-// stands at instead (rolePlace), the report is one entry behind that run, at the head the pull request
-// stands at, and rule 8 takes it as that step's.
+// HANDOFF_NOT_CURRENT_STEP, unspent: it changed nothing. Read at rolePlace instead, the earlier
+// step's report gets this same refusal from rule 9a's own-run check (its run of entry 1 is at step
+// 3), so that case holds rule 9a and not the place; the later step's report is read against step 3's
+// moved-back run of entry 3, and rule 8 refuses it HANDOFF_STALE_ENTRY and sends entry 3 again. The
+// no-hint case of TestARouteHintThatIsNoStepOfTheReportsRoleLeavesTheReportAtItsRunsStep holds the
+// place itself.
 func TestAReportOfAnotherStepOfItsTaskIsJudgedAtThatStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

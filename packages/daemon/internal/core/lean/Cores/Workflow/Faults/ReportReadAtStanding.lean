@@ -7,8 +7,10 @@ import Cores.Workflow.CaseRules
 step its own run is of. Entry numbers count per issue and role, so the entry a tester's claim serves can be its run of another
 testing step of the same task. On `twoTesterSteps` (Go's fixture of that name, `core/workflow/step_report_place_test.go`)
 the tester's pass of entry 1 is of its run of step 3, and the task stands at step 4: doc.go's place is 3 and
-`atStanding`'s is 4, so `reportPlace_rule` stated over `atStanding` is false (`refutes`). Read at 4, the pass of entry 1 is
-one entry behind step 4's run, at the head the pull request stands at, and rule 8 takes it as step 4's.
+`atStanding`'s is 4, so `reportPlace_rule` stated over `atStanding` is false (`refutes`). Read at 4, the pass of entry 1
+passes rule 8 (one entry behind step 4's run, at the head the pull request stands at), and only rule 9a's own-run check,
+which finds its run of entry 1 at step 3, refuses it; on `hidden`, where that run is gone, a reading at 4 takes it
+(`refutes_without_route`).
 
 `refutes_without_route`: `withoutRoute` reads every report at the place of its run at its entry, else at `rolePlace`, and
 never at the step the route resolved for it (`Report.place`). On `hidden`, `twoTesterSteps` with no run of entry 1 (step
