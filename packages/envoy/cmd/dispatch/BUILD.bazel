@@ -120,6 +120,20 @@ _TEST_BINARIES = [
         }],
         "command": "github-native-cost",
     },
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/cipher)",
+        }],
+        "command": "agent-secrets",
+    },
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/cipher-helper)",
+        }],
+        "command": "agent-secrets-helper",
+    },
 ] + [
     {
         "binaries": [{
@@ -365,6 +379,8 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     # (merge_bot_runtime_inputs_test.go), and a staging control mutates it
     # (merge_bot_runtime_control_anchors_test.go).
     "//:.github/workflows/ci.yaml",
+    "//packages/envoy/cmd/cipher",
+    "//packages/envoy/cmd/cipher-helper",
     "//packages/envoy/cmd/github-native-cost",
     "//packages/envoy/githubrate:all_files",
     "//packages/envoy/infra/gcp:dispatch.go",
