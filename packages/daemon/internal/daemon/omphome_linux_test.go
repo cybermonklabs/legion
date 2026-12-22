@@ -50,6 +50,11 @@ func init() {
 	os.Exit(0)
 }
 
+// ompProofSpan bounds the whole re-entered proof, not one wait of it: a proof runs its steps
+// once, or twice for an OLD row (late-completion.sh), and one run has taken up to about 275 s.
+// It is the -test.timeout live-daemon-proof.sh gives the proof itself.
+const ompProofSpan = 20 * time.Minute
+
 // Run the proof in a process group of its own, with a supervisor that adopts
 // detached browsers even after their parent exits.
 func runOwnedOmpProof(t *testing.T, proof func(string)) {
@@ -64,13 +69,13 @@ func runOwnedOmpProof(t *testing.T, proof func(string)) {
 	}
 	args := []string{"-test.run=^" + regexp.QuoteMeta(t.Name()) + "$", "-test.v"}
 	// The re-entered proof ends by its own -test.timeout, which the supervisor hands its worker:
-	// testwait.DefaultSpan and testwait.Margin from now, so each wait of the proof gives up first
-	// and the alarm's goroutine dump still reaches the output; or testwait.Margin before this
-	// binary's deadline where that is sooner, which leaves the supervisor's 10 s drain inside it.
-	// That end bounds the wait for the supervisor below, as the launcher's re-entered children
-	// are bounded (launcher's reentry): a bound of this test's own would kill the proof before
-	// its report.
-	remaining := testwait.Bounded(t, testwait.DefaultSpan+testwait.Margin, testwait.Margin)
+	// ompProofSpan from now, or testwait.Margin before this binary's deadline where that is
+	// sooner, which leaves the supervisor's 10 s drain inside it. Each wait of the proof gives up
+	// within its own span first, so its message and the alarm's goroutine dump still reach the
+	// output. That end bounds the wait for the supervisor below, as the launcher's re-entered
+	// children are bounded (launcher's reentry): a bound of this test's own would kill the proof
+	// before its report.
+	remaining := testwait.Bounded(t, ompProofSpan, testwait.Margin)
 	if remaining <= 0 {
 		t.Fatal("the proof deadline expired before the supervisor started")
 	}
