@@ -570,7 +570,6 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 		Owner: &owner,
 		Credential: &model.Credential{
 			Scopes: token.Scopes, TokenID: token.ID, TokenName: token.Name, TokenExpiresAt: token.ExpiresAt, ReadOnly: token.ReadOnly,
-			Projects: token.Projects,
 		},
 	}, nil
 }
