@@ -800,6 +800,69 @@ instance (s : State) : Decidable (MemberWaitsUniqueOnClear s) := by
   unfold MemberWaitsUniqueOnClear
   infer_instance
 
+/-- The ordinary queue writer replaces earlier waits for the task; the member writer replaces
+earlier waits at the same task and place (`core/workflow/agent_wait.go:131–148,207–215`,
+`core/workflow/group.go:252–267`). The key stays unique even when a task wait hides an episode. -/
+def CurrentOwnedKeysUnique (s : State) : Prop :=
+  (s.agentWaiters.filter fun w => w.generation == s.generation && w.episode != 0).Pairwise
+    (fun w v => ¬ (w.task = v.task ∧ w.place = v.place))
+
+instance (s : State) : Decidable (CurrentOwnedKeysUnique s) := by
+  unfold CurrentOwnedKeysUnique
+  infer_instance
+
+theorem CurrentOwnedKeysUnique.sublist {s u : State} (h : CurrentOwnedKeysUnique s)
+    (hg : u.generation = s.generation) (hw : u.agentWaiters.Sublist s.agentWaiters) :
+    CurrentOwnedKeysUnique u := by
+  unfold CurrentOwnedKeysUnique at h ⊢
+  rw [hg]
+  exact h.sublist (hw.filter _)
+
+theorem CurrentOwnedKeysUnique.memberWaitsUnique {s : State} (h : CurrentOwnedKeysUnique s)
+    (hown : ∀ w ∈ s.agentWaiters, w.episode ≠ 0) : MemberWaitsUnique s := by
+  have hLive (w : AgentWaiter) (hw : w ∈ s.agentWaiters) (hv : validMemberWait s w = true) :
+      (w.generation == s.generation && w.episode != 0) = true := by
+    have hV := ((Bool.and_eq_true _ _).mp hv).1
+    have he : invalidAgentWait s w = "" := beq_iff_eq.mp hV
+    have hg : w.generation = s.generation := by
+      by_cases hn : w.generation = s.generation
+      · exact hn
+      · rw [← staleWait_eq] at he
+        simp [staleWait, hn, Core.RunEnd] at he
+    simp [hg, hown w hw]
+  unfold CurrentOwnedKeysUnique at h
+  rw [pairwise_filter_iff] at h
+  apply (memberWaitsUnique_iff s).2
+  refine h.imp_of_mem ?_
+  intro w v hw hv hRel hValidW hValidV hKey
+  exact hRel (hLive w hw hValidW) (hLive v hv hValidV) ⟨hKey.1, hKey.2.1⟩
+
+theorem CurrentOwnedKeysUnique.memberWaitsUniqueOnClear {s : State} (h : CurrentOwnedKeysUnique s) :
+    MemberWaitsUniqueOnClear s := by
+  have hClear (w : AgentWaiter) (hv : decide (RevivableAfterTaskWaitClear s w) = true) :
+      (w.generation == s.generation && w.episode != 0) = true := by
+    obtain ⟨hg, he, _⟩ := of_decide_eq_true hv
+    simp [hg, he]
+  unfold CurrentOwnedKeysUnique at h
+  unfold MemberWaitsUniqueOnClear
+  rw [pairwise_filter_iff] at h ⊢
+  exact h.imp (fun {w v} hr hw hv => hr (hClear w hw) (hClear v hv))
+
+/-- info: 'Workflow.HeldRelease.CurrentOwnedKeysUnique.sublist' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms CurrentOwnedKeysUnique.sublist
+/--
+info: 'Workflow.HeldRelease.CurrentOwnedKeysUnique.memberWaitsUnique' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms CurrentOwnedKeysUnique.memberWaitsUnique
+/--
+info: 'Workflow.HeldRelease.CurrentOwnedKeysUnique.memberWaitsUniqueOnClear' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms CurrentOwnedKeysUnique.memberWaitsUniqueOnClear
+
 /-- A joined task uses member waits: the group branch runs before the ordinary `waitAgent` can set a task-wide wait
 (`core/workflow/step.go:444–474`, `agent_wait.go:380–400`).
 The carrier does not set `step_wait = agent` for a member (`corerun/workflowcore/carry.go:128–149,526–536`).
@@ -809,5 +872,14 @@ def NoGroupedTaskAgentWait (s : State) : Prop :=
   ∀ t ∈ s.tasks, t.wait = WaitAgent → grouped t = false
 
 instance (s : State) : Decidable (NoGroupedTaskAgentWait s) := by unfold NoGroupedTaskAgentWait; infer_instance
+
+/-- A task-wide wait at a join holds back starts for the entire group. -/
+def WaitingGroupHasNoMemberOwes (s : State) : Prop :=
+  ∀ t ∈ s.tasks, grouped t = true → t.wait ≠ "" →
+    ∀ o ∈ s.owed, o.task = t.id → o.place ∉ groupOf t
+
+instance (s : State) : Decidable (WaitingGroupHasNoMemberOwes s) := by
+  unfold WaitingGroupHasNoMemberOwes
+  infer_instance
 
 end Workflow.HeldRelease
