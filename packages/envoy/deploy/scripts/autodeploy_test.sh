@@ -619,12 +619,12 @@ printf 'PASS: %s\n' 'autodeploy_test.sh with no group, or with an unknown one, e
 }
 
 url_locale_control() {
-# CI's step 'Generate en_US.UTF-8 where the runner lacks it' runs the same test; the two must match.
 # Both URL loops below run under en_US.UTF-8, where bash's [[ =~ ]] ranges such as [a-z] and
 # [0-9] also match non-ASCII characters, so a grammar that left the locale in force would accept
-# what it should refuse. The control needs that locale installed and widening the ranges.
+# what it should refuse. The control needs that locale in the declared locale input, and it
+# needs the ranges to widen there.
 if ! LC_ALL=en_US.UTF-8 bash -c '[[ "ä" =~ ^[a-z]$ ]]' 2>/dev/null; then
-  fail 'en_US.UTF-8 is not installed here (sudo locale-gen en_US.UTF-8), so the URL loops would not test the locale'
+  fail "the declared locale at $LOCPATH holds no en_US.UTF-8 data, so the URL loops would not test the locale"
 fi
 }
 
