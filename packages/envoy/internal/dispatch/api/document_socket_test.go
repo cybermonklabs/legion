@@ -324,8 +324,9 @@ func TestADocumentSocketTakesAPresentedTokenOverACookie(t *testing.T) {
 //
 // Control: the token's caller noted as a person (accesslog.Note(KindUser, writer) in place of
 // accesslog.NoteBrokerToken) fails all three, since the session's note then carries no credential.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestADocumentSocketsAccessLogNamesItsTokenCaller(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	rig := newDocumentSocketTokenRig(t, time.Hour, nil)
 	rig.createSpec(t)
 	logged := captureLog(t)

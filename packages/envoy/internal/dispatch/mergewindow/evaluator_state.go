@@ -17,8 +17,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -106,9 +108,14 @@ func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, co
 	ctx, cancel := duty.LeaseCall()
 	defer cancel()
 	if complete {
+		e.mu.Lock()
+		told := e.lendingTold[repo]
+		e.mu.Unlock()
+		broker := e.broker()
+		var changed []model.Event
 		tx, err := lease.Begin(ctx)
 		if err == nil {
-			err = storeStackLending(ctx, tx, repo, lending, e.clock().Now().UTC())
+			changed, err = storeStackLending(ctx, tx, broker, repo, lending, e.clock().Now().UTC(), told)
 			if err == nil {
 				_, err = tx.Exec(ctx, `update merge_window_passes set completed=$2, pending='', retry_at=null, failures=0 where repo=$1`, repo, fingerprint)
 			}
@@ -118,6 +125,15 @@ func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, co
 			tx.Rollback(ctx)
 		}
 		if err == nil {
+			for _, event := range changed {
+				broker.Publish(event)
+			}
+			e.mu.Lock()
+			if e.lendingTold == nil {
+				e.lendingTold = map[string]bool{}
+			}
+			e.lendingTold[repo] = true
+			e.mu.Unlock()
 			return time.Time{}
 		}
 		e.log().Error("dispatch: merge window: record the completed input", "repository", repo, "error", err)
@@ -132,19 +148,97 @@ func (e *Evaluator) finishPass(lease *pgxpool.Conn, repo, fingerprint string, co
 	return due
 }
 
+// broker is Events, or the evaluator's own broker where Events is nil.
+func (e *Evaluator) broker() *events.Broker {
+	if e.Events != nil {
+		return e.Events
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.ownEvents == nil {
+		e.ownEvents = events.NewBroker()
+	}
+	return e.ownEvents
+}
+
+// StackLendingChangedEventType is the event a completed pass appends where it changes a
+// repository's stack lending, in the transaction that stores it, on each project that names the
+// repository (events.RepositoryProjects): the whole lending the pass leaves, so a reader holds
+// each lending from the pass that made it to the pass that ended it. A process's first completed
+// pass of a repository appends it whether or not the lending changed, so a reader learns the
+// lending that stood before the process started. It names the pull requests by number alone, and
+// no issue, which a reader of one of those projects may not see. It is quiet (events.Quiet).
+const StackLendingChangedEventType = "merge_window.stack_lending_changed"
+
+// StackLendingChangedPayload is a merge_window.stack_lending_changed's payload: the repository, the
+// pass's number and completion time, and each lending the pass leaves, in (lower, lender) order.
+// Pass is taken from merge_window_judgements, in the transaction that completes the pass, under the
+// merge window's lease, so the repository's passes are in the order of their numbers whatever the
+// replicas' clocks say, and no two share one.
+type StackLendingChangedPayload struct {
+	Repo    string             `json:"repo"`
+	Pass    int64              `json:"pass"`
+	PassAt  time.Time          `json:"pass_at"`
+	Lending []StackLendingEdge `json:"lending"`
+}
+
+// StackLendingEdge is one lending: the ready upper layer Lender lends its rank to the open lower
+// layer Lower, which it waits for, in the GitHub stack Stack whose trunk is Trunk.
+type StackLendingEdge struct {
+	Lower  int    `json:"lower"`
+	Lender int    `json:"lender"`
+	Stack  int    `json:"stack"`
+	Trunk  string `json:"trunk"`
+}
+
 // storeStackLending replaces repo's lending inside the transaction that completes its pass.
 // A completed pass that lends nothing clears the rows; a failed or incomplete pass keeps the
-// last completed pass's rows. passAt is the completion time, supplied only by finishPass.
-func storeStackLending(ctx context.Context, tx pgx.Tx, repo string, lending []deliveryrank.StackLending, passAt time.Time) error {
+// last completed pass's rows. passAt is the completion time, supplied only by finishPass. Where
+// the lending it stores differs from the rows it replaces, or told is false (this process has not
+// appended the repository's lending yet), it appends merge_window.stack_lending_changed through
+// broker and answers the events, which the caller publishes once tx commits.
+func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, lending []deliveryrank.StackLending, passAt time.Time, told bool) ([]model.Event, error) {
+	rows, err := tx.Query(ctx, `select lower_pr, lender_pr, stack_number, stack_trunk from merge_window_stack_lending
+		where repo = $1 order by lower_pr, lender_pr`, repo)
+	if err != nil {
+		return nil, err
+	}
+	stored, err := pgx.CollectRows(rows, pgx.RowToStructByPos[StackLendingEdge])
+	if err != nil {
+		return nil, err
+	}
+	edges := make([]StackLendingEdge, len(lending))
 	batch := &pgx.Batch{}
 	batch.Queue(`delete from merge_window_stack_lending where repo = $1`, repo)
-	for _, l := range lending {
+	for i, l := range lending {
 		batch.Queue(`insert into merge_window_stack_lending
 			(repo, lower_pr, lower_issue, lender_pr, lender_issue, stack_number, stack_trunk, pass_at)
 			values ($1,$2,$3,$4,$5,$6,$7,$8)`,
 			repo, l.PullRequest.Number, l.Issue, l.LenderPullRequest.Number, l.Lender, l.Stack.Number, l.Stack.Trunk, passAt)
+		edges[i] = StackLendingEdge{Lower: l.PullRequest.Number, Lender: l.LenderPullRequest.Number, Stack: l.Stack.Number, Trunk: l.Stack.Trunk}
 	}
-	return tx.SendBatch(ctx, batch).Close()
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return nil, err
+	}
+	slices.SortFunc(edges, func(a, b StackLendingEdge) int {
+		if a.Lower != b.Lower {
+			return a.Lower - b.Lower
+		}
+		return a.Lender - b.Lender
+	})
+	if told && slices.Equal(stored, edges) {
+		return nil, nil
+	}
+	projects, err := events.RepositoryProjects(ctx, tx, repo)
+	if err != nil || len(projects) == 0 {
+		return nil, err
+	}
+	var pass int64
+	if err := tx.QueryRow(ctx, `select nextval('merge_window_judgements')`).Scan(&pass); err != nil {
+		return nil, err
+	}
+	return broker.AppendOnProjects(ctx, tx, projects, model.Event{Type: StackLendingChangedEventType,
+		Actor: model.Actor{Kind: "system", ID: "merge-window"}, Payload: StackLendingChangedPayload{Repo: repo, Pass: pass, PassAt: passAt, Lending: edges}})
 }
 
 // reservePost serializes a rolling budget on the installation, not on a token, repository or

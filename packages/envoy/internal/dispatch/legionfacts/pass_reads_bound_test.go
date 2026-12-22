@@ -892,14 +892,14 @@ func writeRuns(t *testing.T, pool *store.Pool, project string, planned []planned
 				Tasks: []workflowstore.PlanTask{{ID: "work", Steps: []string{"implementer", "reviewer", "acceptance:owner"}}},
 			}
 			at := one.at
-			if _, err := workflowstore.PutPlan(ctx, tx, write, daemon, at); err != nil {
+			if _, _, err := workflowstore.PutPlan(ctx, tx, write, daemon, at); err != nil {
 				return err
 			}
 			for version := 1; version <= one.versions; version++ {
 				at = one.at.Add(time.Duration(version) * time.Hour)
 				write.Source, write.Document = new(workflowstore.PlanSourceOwner), workflowstore.PlanDocument{ArtifactID: document, Version: version}
 				write.Tasks = []workflowstore.PlanTask{{ID: "work", Steps: versionSteps[(version-1)%len(versionSteps)]}}
-				if _, err := workflowstore.PutPlan(ctx, tx, write, daemon, at); err != nil {
+				if _, _, err := workflowstore.PutPlan(ctx, tx, write, daemon, at); err != nil {
 					return err
 				}
 			}
@@ -909,11 +909,11 @@ func writeRuns(t *testing.T, pool *store.Pool, project string, planned []planned
 					ID: uuid.NewString(), Issue: one.issue, Project: &project, Task: new("work"), Place: new(place),
 					Kind: new(workflowstore.StepKindStep), Role: new("implementer"), Generation: new(one.generation), StartedAt: &started,
 				}
-				if _, err := workflowstore.PutStep(ctx, tx, step, daemon, started); err != nil {
+				if _, _, err := workflowstore.PutStep(ctx, tx, step, daemon, started); err != nil {
 					return err
 				}
 				step.StartedAt, step.Result, step.EndedAt = nil, new(workflowstore.ResultPassed), &ended
-				if _, err := workflowstore.PutStep(ctx, tx, step, daemon, ended); err != nil {
+				if _, _, err := workflowstore.PutStep(ctx, tx, step, daemon, ended); err != nil {
 					return err
 				}
 			}

@@ -407,6 +407,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [":dispatch_test_plain"] + [":" + 
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",
     # merge_bot_runtime_control_anchors_test.go: the files the staging controls mutate.
+    "//packages/envoy/internal/dispatch/checkapply:go_files",
     "//packages/envoy/internal/dispatch/mergebot:go_files",
     "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:go_files",
     "//packages/envoy/internal/dispatch/mergewindow/conflicts:go_files",
@@ -577,7 +578,6 @@ go_test(
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatsstream",
-        "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
@@ -595,18 +595,34 @@ go_test(
     ],
 )
 
-# The tests of dispatch_test's //go:build memory files, in its build with that tag. exclusive-if-local:
-# no other test runs beside its memory measurements. It takes dispatch_test's declared binaries (its
-# env) and the Postgres its services start, in the sandbox.
+# The full-margin test's paired GOGC=5 edit measurements dominate the memory suite's CPU
+# time. Give that test its own CI target; tagged discovery still runs all other memory tests.
+# Both targets use the same Dispatch and Postgres fixtures and run alone when executed locally.
+_FULL_MARGIN_MEMORY_TEST = anchored(["TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"])
+
 # keep
 go_tagged_test(
     name = "dispatch_memory_test",
     of = "dispatch_test",
+    args = [
+        "-test.skip",
+        _FULL_MARGIN_MEMORY_TEST,
+    ],
     deadline = 3600,
     tag = "memory",
     tags = [
         "cpu:16",
         "exclusive-if-local",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "dispatch_full_margin_memory_test",
+    of = "dispatch_memory_test",
+    args = [
+        "-test.run",
+        _FULL_MARGIN_MEMORY_TEST,
     ],
 )
 
@@ -999,6 +1015,7 @@ dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
     builds = {
         "DISPATCH_FIRST_ROLLOUT_BUILD": "//packages/envoy/scripts:dispatch_first_rollout_release",
+        "DISPATCH_INCLUDE_PARENT_BUILD": "//packages/envoy/scripts:dispatch_include_parent_release",
         "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
         "DISPATCH_RANK_FIRST_BUILD": "//packages/envoy/scripts:dispatch_rank_first_release",
         "DISPATCH_RETRY_ROLLBACK_BUILD": "//packages/envoy/scripts:dispatch_retry_rollback_release",
@@ -1030,6 +1047,7 @@ dispatch_build_test(
     name = "dispatch_twobuild_newest_release_test",
     builds = {
         "DISPATCH_FIRST_ROLLOUT_BUILD": "//packages/envoy/scripts:dispatch_first_rollout_release",
+        "DISPATCH_INCLUDE_PARENT_BUILD": "//packages/envoy/scripts:dispatch_include_parent_release",
         "DISPATCH_PREVIOUS_BUILD": "previous",
         "DISPATCH_RANK_FIRST_BUILD": "//packages/envoy/scripts:dispatch_rank_first_release",
         "DISPATCH_RETRY_ROLLBACK_BUILD": "//packages/envoy/scripts:dispatch_retry_rollback_release",

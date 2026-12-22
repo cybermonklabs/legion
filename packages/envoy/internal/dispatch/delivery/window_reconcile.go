@@ -2362,13 +2362,14 @@ func (r *WindowReconcile) answerLinkRead(ctx context.Context, read windowLinkRea
 
 // readChecks reads a head's checks from the listener's CI record: the view of the head's checks
 // the record renders (cistore.SummaryOf), which gives the window the head's failed, passed and
-// running check names (windowCheckResults). A record's view is reduced into that head's checks
-// fact (recordWindowObservation); an absent record, one past its 7 days included, or a failed
-// read writes no checks fact and marks checks unread, since absence is no proof that nothing
-// failed. Its reason is keyed by the head even before a checks row exists. The checks row's write
-// version is taken before the CI read, so a failure yields to any answer committed during it. A
-// successful read takes the checks reasons out in the answer's own transaction, so checks the
-// answer leaves unread keep their reason.
+// running check names (windowCheckResults) and, from the record's check_runs_by_app, the newest
+// run of each check name by each App (windowAppRuns). A record's view is reduced into that head's
+// checks fact (recordWindowObservation); an absent record, one past its 7 days included, or a
+// failed read writes no checks fact and marks checks unread, since absence is no proof that
+// nothing failed. Its reason is keyed by the head even before a checks row exists. The checks
+// row's write version is taken before the CI read, so a failure yields to any answer committed
+// during it. A successful read takes the checks reasons out in the answer's own transaction, so
+// checks the answer leaves unread keep their reason.
 func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, number int, head string, cost *windowPassCost) error {
 	held, err := r.windowChecksVersion(ctx, repo, number, head)
 	if err != nil {

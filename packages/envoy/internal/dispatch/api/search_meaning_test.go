@@ -357,9 +357,9 @@ func TestSearchStaysNonDegradedWhileEmbedqueueIsThrottled(t *testing.T) {
 // a reading of the machine's clock, which a shared runner's load moves as much as the search's own
 // work, so only this twin holds it; that each search answers at all while the drain is held is
 // the row above's, which every run proves.
+//
+//nolint:paralleltest // it holds each search's time on the machine's clock to a second, which the load of the package's parallel tests could push past.
 func TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled(t *testing.T) {
-	// Not parallel: it holds each search's time on the machine's clock to a second, which the load
-	// of the package's parallel tests could push past.
 	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), searchWhileEmbedqueueIsThrottled)
 }
 
@@ -1592,9 +1592,9 @@ func TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRo
 // answers within 5 s on the machine's clock, which a search that waits out the 15 s statement
 // bound cannot. That reading is a shared runner's load as much as the search's own work, so only
 // this twin holds it; which bound ended the read is the row above's, which every run checks.
+//
+//nolint:paralleltest // it holds the search's time on the machine's clock to 5 s, which the load of the package's parallel tests could push past.
 func TestAProjectScopedSearchBehindALockedProgressRowAnswersInsideItsLockBound(t *testing.T) {
-	// Not parallel: it holds the search's time on the machine's clock to 5 s, which the load of the
-	// package's parallel tests could push past.
 	benchtime.TimedRow(t, os.Getenv(benchtime.TimingEnv), scopedSearchBehindALockedProgressRow)
 }
 

@@ -187,38 +187,25 @@ const (
 // (dispatchConnectionsPerPod), for the connection budget's tests outside the package.
 const DispatchConnectionsPerPod = dispatchConnectionsPerPod
 
-// DispatchRollingUpdate is the resolved rolling update's bounds, for the tests outside the package.
-type DispatchRollingUpdate struct {
-	MaxUnavailable int
-	MaxSurge       int
-}
-
 // DispatchSettings is the resolved Dispatch configuration the external tests assert without
-// exporting the component's internal representation. RollingUpdate is nil unless StrategyType is
-// RollingUpdate.
+// exporting the component's internal representation.
 type DispatchSettings struct {
 	DatabaseVersion string
-	DatabaseTier    string
 	// DatabaseName and DatabaseUser are the database and the login DATABASE_URL names, and
 	// ExistingNetwork the network as the lookup compares it, "" when its input is unset.
-	DatabaseName       string
-	DatabaseUser       string
-	ExistingNetwork    string
-	DeletionProtection bool
-	Namespace          string
-	Replicas           int
-	StrategyType       string
-	RollingUpdate      *DispatchRollingUpdate
-	AgentSecretsURL    string
-	AppClientID        string
-	AppID              string
-	AppKeySecretName   string
-	AppKeySecretKey    string
-	AppCPU             string
-	AppMemory          string
-	AppEphemeral       string
-	ProxyEphemeral     string
-	PprofPort          int
+	DatabaseName     string
+	DatabaseUser     string
+	ExistingNetwork  string
+	AgentSecretsURL  string
+	AppClientID      string
+	AppID            string
+	AppKeySecretName string
+	AppKeySecretKey  string
+	AppCPU           string
+	AppMemory        string
+	AppEphemeral     string
+	ProxyEphemeral   string
+	PprofPort        int
 	// ServerURL is DISPATCH_SERVER_URL and the url output (serverURL), and OutsideOrigin the
 	// second origin as rendered, "" when unset. SignInDomain and SignInWorkspaceDomains are
 	// DISPATCH_SIGNIN_DOMAIN and DISPATCH_SIGNIN_WORKSPACE_DOMAINS' entries as rendered.
@@ -241,18 +228,12 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 	if err != nil {
 		return DispatchSettings{}, err
 	}
-	strategy := dispatchStrategyFor(s.replicas, dispatchDefaultMaxSurge)
 	budget := s.connectionBudgets[s.hostname]
 	settings := DispatchSettings{
 		DatabaseVersion:        s.databaseVersion,
-		DatabaseTier:           s.databaseTier,
 		DatabaseName:           s.databaseName,
 		DatabaseUser:           s.databaseUser,
 		ExistingNetwork:        s.existingNetwork,
-		DeletionProtection:     s.deletionProtection,
-		Namespace:              s.namespace,
-		Replicas:               s.replicas,
-		StrategyType:           strategy.strategyType,
 		AgentSecretsURL:        s.agentSecretsURL,
 		AppClientID:            s.appClientID,
 		AppID:                  s.appID,
@@ -272,9 +253,6 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 
 		GitHubLinkClientSecretName: s.githubLinkClientSecretName,
 		GitHubLinkClientSecretKey:  s.githubLinkClientSecretKey,
-	}
-	if rolling := strategy.rollingUpdate; rolling != nil {
-		settings.RollingUpdate = &DispatchRollingUpdate{MaxUnavailable: rolling.maxUnavailable, MaxSurge: rolling.maxSurge}
 	}
 	return settings, nil
 }

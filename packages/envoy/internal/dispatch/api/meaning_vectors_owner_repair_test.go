@@ -10,8 +10,9 @@ import (
 )
 
 // Removing the repair from maintenancePass leaves this queued stale vector in the old project.
+//
+//nolint:paralleltest // captureLogs replaces the process-wide default logger.
 func TestMaintenancePassRepairsMeaningVectorOwner(t *testing.T) {
-	// Not parallel: captureLogs replaces the process-wide default logger.
 	logs := captureLogs(t)
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -65,8 +66,9 @@ func TestMaintenancePassBoundsMeaningVectorOwnerRepair(t *testing.T) {
 }
 
 // A real database error in repair must not prevent the following search sweep.
+//
+//nolint:paralleltest // captureLogs replaces the process-wide default logger.
 func TestMaintenancePassContinuesAfterMeaningVectorRepairFailure(t *testing.T) {
-	// Not parallel: captureLogs replaces the process-wide default logger.
 	logs := captureLogs(t)
 	_, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
 	records := seedSearchRecords(t, database, seededSearchRecord{callerID: "alice"})
@@ -82,8 +84,9 @@ func TestMaintenancePassContinuesAfterMeaningVectorRepairFailure(t *testing.T) {
 }
 
 // An unreadable transaction horizon warns once and keeps the repair while other maintenance runs.
+//
+//nolint:paralleltest // captureLogs replaces the process-wide default logger.
 func TestMaintenancePassWarnsWhenRepairStatisticsAreUnavailable(t *testing.T) {
-	// Not parallel: captureLogs replaces the process-wide default logger.
 	logs := captureLogs(t)
 	_, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
 	ctx := context.Background()

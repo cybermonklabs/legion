@@ -381,8 +381,14 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 //
 // The sequence includes the timeout's save, bound and restore statements queued around
 // refs.CommentWrite's graph append. They change no marking rows, so they keep rule 1 too.
+//
+// store.LatestEventID qualifies currval and pg_get_serial_sequence with pg_catalog. The
+// expression reads the same event row without drawing another id under both plan-cache modes
+// (store.TestTheQualifiedLatestEventIDReadsTheSameRowWithoutDrawing), so no row moves in or out
+// of what a pass owes, the marking rule stays 1, and the digest below is of the statements with
+// the qualified text and the timeout statements above.
 var markingStatementDigests = map[int]string{
-	1: "76753e7239874e1b46a4c47f5dc54efb36b41bc23fe2d9a1ddece82d995086c5",
+	1: "53ca0eac9fdf7c5ef2a5fbdebba564ad9ee1bd49e4a64e5d29e2786febf64d04",
 }
 
 // The marking rule is held to the statements whose results decide which documents a build marks
