@@ -27,8 +27,9 @@ import (
 )
 
 // TestFirstMessageStartsFutureRolesLive drives a real daemon, listener, Dispatch and OMP sessions.
+//
+//nolint:paralleltest // startRig restores the operator's environment for this run.
 func TestFirstMessageStartsFutureRolesLive(t *testing.T) {
-	// Not parallel: startRig restores the operator's environment for this run.
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-receipt.sh", "First-message proof", nil)
 	issue := firstMessageIssue(t, r, "First-message proof", true)
 	implementer := r.token(issue, claim.RoleImplementer)
@@ -130,10 +131,16 @@ func serveFirstMessageGitHub(t *testing.T, r *rig, issue string, repo firstMessa
 // answerFirstMessageRepository answers a GET of path in repo as liveGitHub answers liveRepo's:
 // the repository with its default branch, every branch at repo.base but issue's at repo.head, no
 // role file and an empty tree at any commit, and pull request 86 from issue's branch onto the
-// default branch. It says whether path was one of these.
+// default branch. It says whether path was one of these. The repository's name is matched
+// without regard to case, as GitHub matches it: a project's default repository comes back from
+// Dispatch in lower case, and a controller reads its role file there.
 func answerFirstMessageRepository(t *testing.T, w http.ResponseWriter, path, issue string, repo firstMessageRepository) bool {
-	rest, ours := strings.CutPrefix(path, "/repos/"+repo.name)
-	if !ours {
+	prefix := "/repos/" + repo.name
+	if len(path) < len(prefix) || !strings.EqualFold(path[:len(prefix)], prefix) {
+		return false
+	}
+	rest := path[len(prefix):]
+	if rest != "" && rest[0] != '/' {
 		return false
 	}
 	var answer any

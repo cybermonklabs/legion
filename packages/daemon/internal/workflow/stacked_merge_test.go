@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -133,7 +134,7 @@ func childInMergingOn(t *testing.T, base string) (*pgxpool.Pool, *Engine) {
 
 	retro := intake.HandoffComplete{Issue: child, Generation: 1, Role: claim.RoleImplementer,
 		Claim: implementer, Summary: "retro done", Commit: "head"}
-	if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "retro", retro, completion(pool, engine, "retro"), engine, admissionStub{}); err != nil || result.Refusal != nil {
+	if result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "retro", retro, completion(pool, engine, "retro"), engine, admissionStub{}); err != nil || result.Refusal != nil {
 		t.Fatalf("ApplyFact retro = %+v, %v", result.Refusal, err)
 	}
 	if got := storedIssue(t, pool, child).Phase; got != phase.Merging {
@@ -181,7 +182,7 @@ func TestAMergeIntoAProjectBaseIsTheIssuesMerge(t *testing.T) {
 			}
 			merge := intake.PullRequestMerged{Repo: repo, Number: 43, HeadSHA: "head", MergeSHA: "merge-43", Base: tc.base,
 				MergedAt: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)}
-			if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "github", "merged", merge, engine, admissionStub{}); err != nil || result.Refusal != nil {
+			if result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "github", "merged", merge, engine, admissionStub{}); err != nil || result.Refusal != nil {
 				t.Fatalf("ApplyFact merged = %+v, %v", result.Refusal, err)
 			}
 			if pr := storedPullRequest(t, pool, repo, 43); pr == nil || pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase {
@@ -236,7 +237,7 @@ func TestAMergeIntoAnotherIssuesBranchOrAJoinBranchIsNoMergeOfTheIssue(t *testin
 			pool, engine := childInMergingOn(t, tc.base)
 			merge := intake.PullRequestMerged{Repo: repo, Number: 43, HeadSHA: "head", MergeSHA: "merge-43", Base: tc.base,
 				MergedAt: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)}
-			if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "github", "merged", merge, engine, admissionStub{}); err != nil || result.Refusal != nil {
+			if result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "github", "merged", merge, engine, admissionStub{}); err != nil || result.Refusal != nil {
 				t.Fatalf("ApplyFact merged = %+v, %v", result.Refusal, err)
 			}
 			if pr := storedPullRequest(t, pool, repo, 43); pr == nil || pr.State != record.PullRequestMerged || !pr.MergedIntoIssueBase || pr.MergedAsOwn {
@@ -300,7 +301,7 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 			engine := New(record.NewStore(), cfg, nil, testCore)
 			apply := func(source, id string, fact intake.Fact) {
 				t.Helper()
-				if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), source, id, fact, completion(pool, engine, id), engine, admissionStub{}); err != nil || result.Refusal != nil {
+				if result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), source, id, fact, completion(pool, engine, id), engine, admissionStub{}); err != nil || result.Refusal != nil {
 					t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
 				}
 			}
@@ -689,7 +690,7 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 			engine := New(record.NewStore(), cfg, nil, testCore)
 			apply := func(id string, fact intake.Fact) {
 				t.Helper()
-				if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "stacked-check", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
+				if result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "stacked-check", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
 					t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
 				}
 			}
@@ -974,7 +975,7 @@ func mergedIntoTheRootsBranch(t *testing.T) (*pgxpool.Pool, func(id string, fact
 	engine := New(record.NewStore(), Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps()}, nil, testCore)
 	apply := func(id string, fact intake.Fact) intake.Result {
 		t.Helper()
-		result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "stacked", id, fact, engine, admissionStub{})
+		result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "stacked", id, fact, engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("ApplyFact %s: %v", id, err)
 		}
@@ -1035,7 +1036,7 @@ func TestAStackedChildRunAgainIsNotReadAsMerged(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = record.NewStore().OpenTreeLifecycle(t.Context(), tx, project, root, treelifecycle.AuthorityWorkflow)
+		_, err = record.NewStore().OpenTreeLifecycle(testpg.Held(t, t.Context()), tx, project, root, treelifecycle.AuthorityWorkflow)
 		return err
 	})
 	seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: "artifact-0", LatestVersion: 1, ApprovedVersion: &approved})
@@ -1090,7 +1091,7 @@ func TestCloseRootReadsAStackedMergeAsNoMerge(t *testing.T) {
 	engine := New(record.NewStore(), Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps()}, nil, testCore)
 	apply := func(id string, fact intake.Fact) intake.Result {
 		t.Helper()
-		result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", id, fact, engine, admissionStub{})
+		result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", id, fact, engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("ApplyFact %s: %v", id, err)
 		}
@@ -1157,7 +1158,7 @@ func TestTheCheckOfARunThatLeftIsNotReadAsItsStackedMerge(t *testing.T) {
 				ProductionCheckRole: claim.RoleTester, ProductionCheckBound: checkBound}, slog.New(slog.NewTextHandler(&logged, nil)), testCore)
 			apply := func(id string, fact intake.Fact) {
 				t.Helper()
-				if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "run-left", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
+				if result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "run-left", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
 					t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
 				}
 			}

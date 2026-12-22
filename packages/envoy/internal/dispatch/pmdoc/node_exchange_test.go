@@ -1160,8 +1160,9 @@ func TestExchangeMetadataIsDataNotAuthority(t *testing.T) {
 // An element a build reads but may not create is read from an exchange as the tree holds it; the
 // write path, not the codec, refuses to create it. A build of 18 reads plan_role and check's
 // ci_repo and creates neither, which version 19 creates.
+//
+//nolint:paralleltest // it installs the process-wide manifest of the build before the raise to 19.
 func TestAStagedElementOfAnExchangeIsDataAndCreatingItIsTheWriters(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest of the build before the raise to 19.
 	restore, err := UseManifestForTest(manifestAsOf(t, 18))
 	if err != nil {
 		t.Fatal(err)
