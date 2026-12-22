@@ -484,6 +484,13 @@ def NoMergeWaits (s : State) : Prop := ∀ w ∈ s.agentWaiters, w.start.phase �
 
 instance (s : State) : Decidable (NoMergeWaits s) := by unfold NoMergeWaits; infer_instance
 
+def NoAttestationWaitAtMerge (s : State) : Prop :=
+  ∀ t ∈ s.tasks, (stepAt t t.«at»).1.phase = Merging → t.wait ≠ WaitAttestation
+
+instance (s : State) : Decidable (NoAttestationWaitAtMerge s) := by
+  unfold NoAttestationWaitAtMerge
+  infer_instance
+
 /-- The proof's form of the loader's contract on every state an event reads (README, "The input's contracts"; the
 statement reads `ContractL`, `ProgressStated.lean`, which leaves out `OwesApart`): distinct task ids
 (`plan.FromBlocks`, `plan_tasks`' key), implementation only at a step place and lines bounded (`Rows.Contract`), the
@@ -498,13 +505,17 @@ still has to run again at its merge is a step of its line that is no merge (`Rer
 decision of 2026-12-21; kept in the pair's place so that `OneMerge` keeps its position): every start owed is fresh
 against the runs of its place and role (`OwesFresh`, C1), one held start per task (`WaitsOnePerTask`), a task with
 reruns stands at its merge (`RerunsAtMerge`, E), a passed task merges nothing (`PassedMergesNothing`), and every
-reviewing step is the reviewer's (`ReviewingIsReviewer`). -/
+reviewing step is the reviewer's (`ReviewingIsReviewer`). The loader excludes attestation waits at a merge
+(`NoAttestationWaitAtMerge`), independently of the agent waiter rule. -/
 def Contract (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧
     (OneMerge s ∧ RerunPlaces s ∧ OwesFresh s ∧ WaitsOnePerTask s ∧ RerunsAtMerge s ∧ PassedMergesNothing s ∧
-      ReviewingIsReviewer s) ∧
+      ReviewingIsReviewer s ∧ NoAttestationWaitAtMerge s) ∧
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
     (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
+
+theorem Contract.noAttestationWaitAtMerge {s : State} (h : Contract s) :
+    NoAttestationWaitAtMerge s := h.2.2.2.2.1.2.2.2.2.2.2.2
 
 /-! ## No hold: the holds R29, R41 and R42 forbid (#10082) -/
 

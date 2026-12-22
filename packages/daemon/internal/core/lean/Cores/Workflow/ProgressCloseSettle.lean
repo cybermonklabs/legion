@@ -824,7 +824,8 @@ theorem uncovered_input {Z : Stepping} {S : State} (hI : Inv S) (hP : PassReadHe
       -- the waiting rejoin takes an attester on main too (`Step.lean:500`): at the fixpoint it does not stand here,
       -- nor is it held for a verifying, since it waits for its attestation
       have hmv : SettleAttest.MovesOn Z.s v := by
-        refine ⟨hws, fun h => ?_, fun _ h => by rw [hon] at h; exact absurd h (by decide)⟩
+        refine ⟨hws, fun h => ?_, fun _ h => by rw [hon] at h; exact absurd h (by decide),
+          fun ⟨hm, _⟩ => hI.1.noAttestationWaitAtMerge v hv.1 hm hwt⟩
         rcases hrule.2.1 (Or.inr ⟨h.1, hws, h.2⟩) with h' | h'
         · exact Bool.false_ne_true (h'.symm.trans hfaV)
         · exact verifyingHeld_ne (holdable_of_attesting hv.2.2) hwv h'.2
@@ -932,8 +933,9 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
       ⟨hrun, hwt, hRdZ, stepAt_of_waiting hI ht hrun hwt, workStands_of hrowZ hns⟩
     have hnr : ¬ (implements t = false ∧ (SettleAttest.WorkRejected Z.s t ∨ SettleAttest.WorkUnreported Z.s t ∨
         joinedCurrent Z.s.tasks t = false)) := fun ⟨h1, h3⟩ => rW ⟨h1, hws, h3⟩
-    refine ⟨hws, hws, hnr, fun hph hon => Classical.byContradiction fun hno => hX.approvalNotAtHead
-      ⟨t, ht, hF0, hrun, hwt, hRd, hns, fun ⟨h1, h2⟩ => hnr ⟨h1, ?_⟩, hph, hon, by rw [← hrowZ]; exact hno⟩⟩
+    refine ⟨hws, hws, hnr, ?_, fun ⟨hm, _⟩ => hI.1.noAttestationWaitAtMerge t ht hm hwt⟩
+    refine fun hph hon => Classical.byContradiction fun hno => hX.approvalNotAtHead
+      ⟨t, ht, hF0, hrun, hwt, hRd, hns, fun ⟨h1, h2⟩ => hnr ⟨h1, ?_⟩, hph, hon, by rw [← hrowZ]; exact hno⟩
     unfold SettleAttest.WorkRejected SettleAttest.WorkUnreported
     rw [hrowZ, hJCZ']
     rcases h2 with h | h | h | h

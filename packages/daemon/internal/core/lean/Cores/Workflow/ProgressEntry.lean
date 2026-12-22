@@ -783,7 +783,10 @@ theorem Contract0.passedMergesNothing {s : State} (h : Contract0 s) : PassedMerg
 /-- `Contract0`'s reviewing steps, each the reviewer's (`ReviewingIsReviewer`). -/
 theorem Contract0.reviewingIsReviewer {s : State} (h : Contract0 s) : ReviewingIsReviewer s := by
   unfold Contract0 Contract at h
-  exact h.2.2.2.2.1.2.2.2.2.2.2
+  exact h.2.2.2.2.1.2.2.2.2.2.2.1
+
+theorem Contract0.noAttestationWaitAtMerge {s : State} (h : Contract0 s) :
+    NoAttestationWaitAtMerge s := Contract.noAttestationWaitAtMerge h
 
 /-- A task stands at no merge where it owes none (`RerunsAtMerge`): the form a write of a task off its merge reads. -/
 theorem Contract0.reruns_nil {s : State} (h : Contract0 s) {t : Task} (ht : t ∈ s.tasks)
@@ -847,10 +850,11 @@ theorem merges_of_doneState {s : State} {t : Task} (h : doneState s t = TaskPass
 theorem contract0_mk {s : State} (h1 : TasksContract s) (h2 : s.runningAgentsKnown = true)
     (h6 : ∀ w ∈ s.agentWaiters, w.episode ≠ 0) (h7 : OwesApart s) (h8 : EntriesBelow s) (h9 : RunsApart s)
     (h11 : NoMergeWaits s) (h12 : RerunPlaces s) (h13 : OwesFresh s) (h14 : WaitsOnePerTask s)
-    (h15 : RerunsAtMerge s) (h16 : PassedMergesNothing s) (h17 : ReviewingIsReviewer s) : Contract0 s := by
+    (h15 : RerunsAtMerge s) (h16 : PassedMergesNothing s) (h17 : ReviewingIsReviewer s)
+    (h18 : NoAttestationWaitAtMerge s) : Contract0 s := by
   unfold Contract0 Contract
   obtain ⟨h1, h4, h5, h10⟩ := h1
-  exact ⟨h1, h2, Int64.le_refl 0, h4, ⟨h5, h12, h13, h14, h15, h16, h17⟩, h6, h7, h8, ⟨h9, h11⟩, h10⟩
+  exact ⟨h1, h2, Int64.le_refl 0, h4, ⟨h5, h12, h13, h14, h15, h16, h17, h18⟩, h6, h7, h8, ⟨h9, h11⟩, h10⟩
 
 theorem Contract0.nodup {s : State} (h : Contract0 s) : (s.tasks.map (·.id)).Nodup := h.parts.1.1.1
 theorem Contract0.episodes {s : State} (h : Contract0 s) : ∀ w ∈ s.agentWaiters, w.episode ≠ 0 := h.parts.2.2.1
@@ -867,6 +871,14 @@ theorem rerunPlaces_view {a b : State} (ht : b.tasks.map view = a.tasks.map view
   obtain ⟨-, hl, -, -, -, -, -, -, -, -, hrr⟩ := view_eq hv
   rw [← Rows.stepAt_congr hl]
   exact h t htm p (hrr ▸ hp)
+
+theorem noAttestationWaitAtMerge_view {a b : State} (ht : b.tasks.map view = a.tasks.map view)
+    (h : NoAttestationWaitAtMerge a) : NoAttestationWaitAtMerge b := by
+  intro u hu hm
+  obtain ⟨t, htm, hv⟩ := mem_of_view ht hu
+  obtain ⟨-, hl, -, hat, -, hw, -⟩ := view_eq hv
+  rw [hw]
+  exact h t htm (by rw [← hat, ← Rows.stepAt_congr hl]; exact hm)
 
 /-- No held start of `b` is a merge's where each is one of `a`'s. -/
 theorem noMergeWaits_sub {a b : State} (h : NoMergeWaits a) (hs : ∀ w ∈ b.agentWaiters, w ∈ a.agentWaiters) :
@@ -986,11 +998,11 @@ contract's other parts are given, and every reviewing step stays the reviewer's 
 theorem contract0_key {a b : State} (h : Contract0 a) (ht : b.tasks.map key3 = a.tasks.map key3)
     (hk : b.runningAgentsKnown = a.runningAgentsKnown) (h6 : ∀ w ∈ b.agentWaiters, w.episode ≠ 0)
     (h7 : OwesApart b) (h8 : EntriesBelow b) (h9 : RunsApart b) (h11 : NoMergeWaits b) (h12 : RerunPlaces b)
-    (h13 : OwesFresh b) (h14 : WaitsOnePerTask b) (h15 : RerunsAtMerge b) (h16 : PassedMergesNothing b) :
-    Contract0 b := by
+    (h13 : OwesFresh b) (h14 : WaitsOnePerTask b) (h15 : RerunsAtMerge b) (h16 : PassedMergesNothing b)
+    (h18 : NoAttestationWaitAtMerge b) : Contract0 b := by
   obtain ⟨h1, h2, -⟩ := h.parts
   exact contract0_mk (tasksContract_key ht h1) (hk ▸ h2) h6 h7 h8 h9 h11 h12 h13 h14 h15 h16
-    (reviewingIsReviewer_key ht h.reviewingIsReviewer)
+    (reviewingIsReviewer_key ht h.reviewingIsReviewer) h18
 
 theorem contract0_tasks {a b : State} (h : Contract0 a) (ht : b.tasks.map view = a.tasks.map view)
     (hk : b.runningAgentsKnown = a.runningAgentsKnown) (h6 : ∀ w ∈ b.agentWaiters, w.episode ≠ 0)
@@ -998,6 +1010,7 @@ theorem contract0_tasks {a b : State} (h : Contract0 a) (ht : b.tasks.map view =
     (h14 : WaitsOnePerTask b) : Contract0 b :=
   contract0_key h (key_of_view ht) hk h6 h7 h8 h9 h11 (rerunPlaces_view ht h.rerunPlaces) h13 h14
     (rerunsAtMerge_view ht h.rerunsAtMerge) (passedMergesNothing_view ht h.passedMergesNothing)
+    (noAttestationWaitAtMerge_view ht h.noAttestationWaitAtMerge)
 
 /-- `Contract0` reads the tasks' views, the running steps' flag, the waits, the owed starts, the open runs, the
 generation, the runs and the entries. -/
@@ -1850,7 +1863,11 @@ theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i
       first
         | exact Or.inl rfl
         | exact Or.inr fun h => absurd h (by first | decide | (dsimp only; decide))
-        | exact Or.inl (by subst_vars; rfl)) : Core Q b := by
+        | exact Or.inl (by subst_vars; rfl))
+    (hwm : (stepAt u u.«at»).1.phase = Merging → u.wait ≠ WaitAttestation := by
+      first
+      | exact fun _ => by decide
+      | exact fun hm => h.contract.noAttestationWaitAtMerge _ (getD_mem hi) hm) : Core Q b := by
   obtain ⟨-, -, h6, h7, h8, h9, h11⟩ := h.contract.parts
   have hN : (a.tasks.map (·.id)).Nodup := h.contract.nodup
   have hkey : b.tasks.map key3 = a.tasks.map key3 := by
@@ -1921,9 +1938,15 @@ theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i
       · exact merges_of_passed h.contract.passedMergesNothing hva hp
     rw [hf] at hmv
     exact Bool.false_ne_true hmv
+  have hWb : NoAttestationWaitAtMerge b := by
+    intro v hv hm
+    rcases hcases v hv with hvu | ⟨hva, -⟩
+    · rw [hvu] at hm ⊢
+      exact hwm hm
+    · exact h.contract.noAttestationWaitAtMerge v hva hm
   refine ⟨contract0_key h.contract hkey hS.known (ew ▸ h6) ?_ ?_ ?_ (noMergeWaits_sub h11 fun w hm => ew ▸ hm) hrpb
       (owesFresh_of h.contract.owesFresh (show b.owed = a.owed from hS.owed) (show b.runs = a.runs from hS.runs))
-      (waitsOne_of h.contract.waitsOne ew eg) hEb hPMb,
+      (waitsOne_of h.contract.waitsOne ew eg) hEb hPMb hWb,
     ?_, ?_, ?_⟩
   · have := h7; unfold OwesApart at this ⊢
     rw [show b.owed = a.owed from hS.owed, show b.openRuns = a.openRuns from hS.openRuns, eg]; exact this
@@ -2021,11 +2044,14 @@ theorem putTask_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps 
       first
         | exact fun _ => Or.inl rfl
         | exact fun _ => Or.inr fun h => absurd h (by first | decide | (dsimp only; decide))
-        | exact fun _ => Or.inl (by subst_vars; rfl)) :
+    (hwm : InvAt P st.s → (stepAt u u.«at»).1.phase = Merging → u.wait ≠ WaitAttestation := by
+      first
+      | exact fun _ _ => by decide
+      | exact fun hI hm => (invAt_iff.mp hI).1.contract.noAttestationWaitAtMerge _ (getD_mem hi) hm) :
     Keeps Q { st with s.tasks := putTask st.s.tasks i u } := by
   refine h.step (grows_of_eq rfl rfl) fun hI => Or.inr ?_
   exact core_task (invAt_iff.mp hI).1 hi rfl (by same_rfl) hid hl hn (hh hI) hal (ho hI) hPQ
-    (hc.imp (fun hc => ⟨hc.1, fun _ hw => absurd hw hc.2⟩) fun hc => hc hI) hrp (hE hI) (hpm hI)
+    (hc.imp (fun hc => ⟨hc.1, fun _ hw => absurd hw hc.2⟩) fun hc => hc hI) hrp (hE hI) (hpm hI) (hwm hI)
 
 theorem grows_putTask (st : Stepping) (i : Nat) (u : Task) :
     Grows st { st with s.tasks := putTask st.s.tasks i u } := grows_of_eq rfl rfl
