@@ -33,6 +33,14 @@ import (
 // second, so waiting behind a transaction cannot satisfy the size bound.
 const claimBuildBulk = 1_000_000
 
+// claimBuildOwn of the bulk's over claims are of the daemon's own project, as nearly every claim of
+// production's table is of the one project its daemon serves: the boot's read of that project's over
+// claims owing its relaunch (store.OverClaimsOwingRelaunch) meets them, and before
+// claims_relaunch_owed is built it must pass them all to find the ones that owe it. None does: the
+// boot relaunches each claim that owes one, and the read's cost is the rows it passes, not the ones
+// it returns.
+const claimBuildOwn = 250_000
+
 // Measured rigs share PostgreSQL's memory budget. Keep each rig alive alone so
 // another rig's bulk writes and heap scans cannot evict the boot's working set.
 // Small-seed CI rigs need no such restriction.
@@ -93,21 +101,22 @@ func newClaimBuildRig(t *testing.T) *claimBuildRig {
 	if _, err := st.Pool().Exec(r.ctx, claimseed.Visible); err != nil {
 		t.Fatalf("seed INFRA's claims: %v", err)
 	}
-	if r.measured {
-		if _, err := st.Pool().Exec(r.ctx, claimseed.Over(claimBuildBulk)); err != nil {
-			t.Fatalf("seed %d over claims of bulk: %v", claimBuildBulk, err)
-		}
-		var bytes int64
-		if err := st.Pool().QueryRow(r.ctx, "select pg_relation_size('claims')").Scan(&bytes); err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("the large seed adds %d bulk claims; claims heap: %d bytes (%d pages)", claimBuildBulk, bytes, bytes/8192)
-	}
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.project = project
+	if r.measured {
+		if _, err := st.Pool().Exec(r.ctx, claimseed.OverIn(claimBuildBulk, claimBuildOwn, project)); err != nil {
+			t.Fatalf("seed %d over claims, %d of them of the daemon's project: %v", claimBuildBulk, claimBuildOwn, err)
+		}
+		var bytes int64
+		if err := st.Pool().QueryRow(r.ctx, "select pg_relation_size('claims')").Scan(&bytes); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("the large seed adds %d over claims, %d of them of the daemon's project %s; claims heap: %d bytes (%d pages)",
+			claimBuildBulk, claimBuildOwn, project, bytes, bytes/8192)
+	}
 	for i := 1; i <= 5; i++ {
 		issue := fmt.Sprintf("%s-%d", cfg.Project, i)
 		token, err := claim.NewToken(project, issue, claim.RoleImplementer)
@@ -329,11 +338,12 @@ func (r *claimBuildRig) row(d *daemon, row int, builder int32, valid bool, grant
 	r.t.Logf("state-table row %d: /readyz 200; daemon stop, second-connection insert and ready-to-working committed; StepAgentClaims matches 0aa49c56; claims_architect valid=%v", row, valid)
 }
 
+// ready is whether GET /readyz answers 200 within the boot's 30 s budget from began. Where
+// LEGION_CLAIMS_MEASURE=1 and it does not, it goes on asking for up to two minutes more and logs
+// when the daemon first served, so a measured boot over its budget still says how long it took.
 func (r *claimBuildRig) ready(d *daemon, began time.Time) bool {
 	r.t.Helper()
-	ctx, cancel := context.WithDeadline(r.ctx, began.Add(30*time.Second))
-	defer cancel()
-	served := testwait.Holds(testwait.Bounded(r.t, max(time.Until(began.Add(30*time.Second)), 0), 10*time.Second), 20*time.Millisecond, func() bool {
+	answers := func(ctx context.Context) bool {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, d.base+"/readyz", nil)
 		if err != nil {
 			r.t.Fatal(err)
@@ -344,11 +354,24 @@ func (r *claimBuildRig) ready(d *daemon, began time.Time) bool {
 		}
 		response.Body.Close()
 		return response.StatusCode == http.StatusOK && ctx.Err() == nil
+	}
+	ctx, cancel := context.WithDeadline(r.ctx, began.Add(30*time.Second))
+	defer cancel()
+	served := testwait.Holds(testwait.Bounded(r.t, max(time.Until(began.Add(30*time.Second)), 0), 10*time.Second), 20*time.Millisecond, func() bool {
+		return answers(ctx)
 	})
 	if served {
 		r.t.Logf("GET /readyz answered 200 %s after the boot began (measured %t)", time.Since(began), r.measured)
+		return true
 	}
-	return served
+	if r.measured {
+		if testwait.Holds(testwait.Bounded(r.t, 2*time.Minute, 10*time.Second), 20*time.Millisecond, func() bool { return answers(r.ctx) }) {
+			r.t.Logf("GET /readyz first answered 200 %s after the boot began, past its 30 s budget (measured)", time.Since(began))
+		} else {
+			r.t.Logf("GET /readyz gave no 200 within %s of the boot's start (measured)", time.Since(began))
+		}
+	}
+	return false
 }
 
 // bootRead logs how long the boot's read of the over claims owing its relaunch
@@ -422,11 +445,13 @@ func (r *claimBuildRig) duration(logged *syncBuffer) {
 // An index built before serving makes the held writer stop the boot; a plain build
 // in a migration also queues the independent insert. Neither can pass the first row.
 // The boot serves within its 30 s budget though it reads the over claims owing its relaunch
-// before claims_relaunch_owed is built; the run logs that read's time and plan before the build
-// and after it (bootRead), on the bulk claims where LEGION_CLAIMS_MEASURE=1.
+// before claims_relaunch_owed is built. The run logs that read's time and plan before the daemon
+// starts and after the build (bootRead); where LEGION_CLAIMS_MEASURE=1 the daemon's project holds
+// claimBuildOwn of the bulk's over claims, which that read passes until the index is built.
 func TestTheClaimIndexBuildsWhileTheDaemonServes(t *testing.T) {
 	t.Parallel()
 	r := newClaimBuildRig(t)
+	r.bootRead(false)
 	holding, holder := r.hold(false)
 	logged := &syncBuffer{}
 	t.Cleanup(func() {
@@ -456,6 +481,9 @@ func TestTheClaimIndexBuildsWhileTheDaemonServes(t *testing.T) {
 		return true
 	})
 	if !waiting {
+		if r.measured {
+			r.ready(d, began)
+		}
 		t.Fatalf("the boot did not reach its claim index build within 30 s; daemon log:\n%s", logged.String())
 	}
 	writes := r.writes(1, builder)
@@ -467,7 +495,6 @@ func TestTheClaimIndexBuildsWhileTheDaemonServes(t *testing.T) {
 		t.Logf("the daemon's log:\n%s", logged.String())
 		t.FailNow()
 	}
-	r.bootRead(false)
 	grant := (&handoffRow{t: t, d: d}).controllerGrant()
 	r.phase("waiting for writers before build", holder)
 	r.row(d, 1, builder, false, grant)

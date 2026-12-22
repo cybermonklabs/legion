@@ -127,12 +127,22 @@ const DeleteDead = `delete from claims where token like '%~%' or issue = 'INFRA-
 // every page of the heap, so count sets how long each scan of such a build lasts. Some statements
 // of the daemon's boot read the whole table, record.Postgres.RecentClaimIssues among them, which
 // matches issues by a prefix no index serves, so count adds to the boot's reads too.
-func Over(count int) string {
+func Over(count int) string { return OverIn(count, 0, "bulk") }
+
+// OverIn is Over with the claims on BULK-1 to BULK-<own> of project, a project token
+// (claim.ProjectToken), instead of bulk: over claims of that project, which a read of the project's
+// claims meets, on issues of BULK, which no read of the project's issues meets. The heap is the same
+// as Over(count)'s.
+func OverIn(count, own int, project string) string {
+	if project == "" || strings.Trim(project, "abcdefghijklmnopqrstuvwxyz0123456789") != "" {
+		panic(fmt.Sprintf("claimseed: %q is not a project token", project))
+	}
 	return fmt.Sprintf(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 select 'BULK-' || n, 'BULK-' || n, 'BULK', 'bulk issue', 'done', 1, 'done', lpad(n::text, 8, '0'), 0
 from generate_series(1, %[1]d) as n;
 insert into claims (`+ClaimColumns+`)
-select format('legion-bulk-bulk-%%s-planner', n), 'bulk', 'BULK-' || n, 'BULK-' || n, 'planner', 1, 'ses-bulk-' || n, '', 'queued',
+select format('legion-%%s-bulk-%%s-planner', p, n), p, 'BULK-' || n, 'BULK-' || n, 'planner', 1, 'ses-bulk-' || n, '', 'queued',
 	repeat(md5(n::text), 28), 0, 0, 0, 0
-from generate_series(1, %[1]d) as n`, count)
+from generate_series(1, %[1]d) as n,
+	lateral (select case when n <= %[2]d then '%[3]s' else 'bulk' end as p) as o`, count, own, project)
 }
