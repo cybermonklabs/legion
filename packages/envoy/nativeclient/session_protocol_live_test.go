@@ -291,6 +291,77 @@ func TestLibsVProtocolThePositionAdvancesOnlyAfterHandlingOrADurableDeadLetter(t
 	}
 }
 
+// framesOfCopy is each message the server delivered to the tapped connections on subject live that
+// is a frame of the mailbox copy at seq, by its Nats-Sequence, connection by connection, each in
+// the order it crossed.
+func framesOfCopy(all []carried, live string, seq uint64) []wireMessage {
+	var frames []wireMessage
+	for _, m := range messagesOf(all, false) {
+		if m.subject == live && headerValue(m.header, native.HeaderNatsSequence) == native.FormatSequence(seq) {
+			frames = append(frames, m)
+		}
+	}
+	return frames
+}
+
+// libs-v-protocol-go, "The genuine republish carries Nats-TTL: 72h and is accepted" / "A mutant
+// that refuses Nats-TTL on a republish drops every genuine republish and fails": once the
+// session's connect read has ended, a copy is stored in the context's mailbox with fan-out's
+// header, and ENVOY_MAILBOXES republishes it to the live subject. The wire tap reads the frames of
+// the copy the server delivered to the session's connection: the first is the republish, with no
+// Envoy-Frame, and it carries the stored copy's Nats-TTL, native.FanoutCopyTTL. The session
+// refuses no frame, shows the host the copy, writes its position handled at it, and was sent no
+// other frame of it, so the copy the host had came from that republish. Catches: a session that
+// refuses a republish for its Nats-TTL, as it refuses a service frame that carries one, which
+// drops every genuine republish.
+func TestLibsVProtocolTheGenuineRepublishCarriesNatsTTLAndIsAccepted(t *testing.T) {
+	t.Parallel()
+	r := newLiveRig(t, true)
+	r.position()
+	tap := newWireTap()
+	s := r.startWith(r.cluster.URLs(), "nativeclient-"+t.Name(), tap.on)
+	r.awaitView(s, "the session's connect read", func(v nativeclient.ContextView) bool { return v.Held != "" && !v.Reading })
+	live, _, _ := r.subjects()
+	r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, live)
+	seq := r.store(1)
+
+	frame := awaitRecorded(t, "a frame of the copy on the session's wire", tap.carried, func(all []carried) (wireMessage, bool) {
+		frames := framesOfCopy(all, live, seq)
+		if len(frames) == 0 {
+			return wireMessage{}, false
+		}
+		return frames[0], true
+	})
+	if kind := headerValue(frame.header, native.HeaderFrame); kind != "" {
+		t.Fatalf("the first frame of copy %d the session was sent is a %s frame, want the stream's republish: %q", seq, kind, frame.header)
+	}
+	if ttl := headerValue(frame.header, native.HeaderNatsTTL); ttl != native.FanoutCopyTTL {
+		t.Fatalf("the republish of copy %d reached the session with Nats-TTL %q, want the stored copy's %s: %q", seq, ttl, native.FanoutCopyTTL, frame.header)
+	}
+	var refused []string
+	r.until("the republish judged: its copy shown the host, or a frame refused", func() bool {
+		refused = nil
+		for _, c := range r.counts.all() {
+			if c.Reason == nativeclient.CountFrameRefused {
+				refused = append(refused, c.Detail)
+			}
+		}
+		return len(refused) > 0 || len(r.host.calls.all()) > 0
+	})
+	if len(refused) != 0 {
+		t.Fatalf("the session refused frames as %q and showed the host %q, want the republish of copy %d taken", refused, shown(r.host.calls.all()), seq)
+	}
+	if got := shown(r.host.calls.all()); !slices.Equal(got, []string{copyLine(seq, 1)}) {
+		t.Fatalf("the host was shown %q, want %q", got, copyLine(seq, 1))
+	}
+	if p := r.positionOf(r.ctx, "the copy's position written", func(p native.NativePosition) bool { return p.MailboxSeq >= seq }); p.MailboxSeq != seq || p.ReadSeq != seq || p.Outcome != native.OutcomeHandled {
+		t.Fatalf("the position key holds %s, want copy %d handled", writeLine(p), seq)
+	}
+	if frames := framesOfCopy(tap.carried.all(), live, seq); len(frames) != 1 {
+		t.Fatalf("the session was sent %d frames of copy %d, want its republish alone", len(frames), seq)
+	}
+}
+
 // familyPrefix is the agent-input family's prefix under the daemon's project token of INFRA.
 const familyPrefix = "notifications.legion." + familyToken + ".input."
 

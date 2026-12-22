@@ -4,9 +4,11 @@ package nativeclient_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -1461,7 +1463,12 @@ func TestLibsVRestoreBoundaryAbsentAndZeroActivateAtTheirOwnMarkers(t *testing.T
 // libs-v-restore-move-go reload-state case and its three added contexts on the real service and a
 // role-service stand-in. Each own-mailbox retention gap names exactly the issue state of the
 // applied follows; the role gap names none, and the held follow change is not applied. Expected
-// rows are written by hand from the shared classification's rules.
+// rows are written by hand from the shared classification's rules. Each gap report is compared
+// whole: its kind, its range, its stream identity, the role gap's marker and its reload list, and
+// no other field. The context's next stored copy is the next thing the host is shown after the
+// direct mail. Catches: a gap report that names a lost message by its position or digest, or sets
+// any other field; and a library that, because the list is not empty, gives the host a copy for
+// the gap or reports the gap again as resolved.
 func TestLibsVRestoreMoveGapReloadStateUsesOnlyAppliedIssueFollows(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1539,6 +1546,8 @@ func TestLibsVRestoreMoveGapReloadStateUsesOnlyAppliedIssueFollows(t *testing.T)
 			readHold.Release()
 			r.hostShown(0, r.gapLine(), copyLine(direct, 8))
 			r.awaitView(s, "the retention read completed", func(v nativeclient.ContextView) bool { return !v.Reading && v.MailboxSeq == direct })
+			next := r.store(9)
+			r.hostShown(0, r.gapLine(), copyLine(direct, 8), copyLine(next, 9))
 			var own nativeclient.Gap
 			for _, call := range r.host.calls.all() {
 				if call.gap != nil && call.gap.RoleGap == nil {
@@ -1546,8 +1555,9 @@ func TestLibsVRestoreMoveGapReloadStateUsesOnlyAppliedIssueFollows(t *testing.T)
 					break
 				}
 			}
-			if own.Kind != native.GapKindRetention || own.MailboxStreamID != r.writer.MailboxIdentity() || own.FirstSeq != direct || !slices.Equal(own.ReloadableIssueState, tc.want) {
-				t.Fatalf("own gap %+v, want retention from %d and exactly reloadable issue state %+v", own, direct, tc.want)
+			wantOwn := nativeclient.Gap{Kind: native.GapKindRetention, MailboxStreamID: r.writer.MailboxIdentity(), FirstSeq: direct, ReloadableIssueState: tc.want}
+			if !reflect.DeepEqual(own, wantOwn) {
+				t.Fatalf("own gap %+v, want %+v: retention from %d with exactly the reloadable issue state", own, wantOwn, direct)
 			}
 			if role != nil {
 				role.push(stored{seq: 12, gapKind: native.GapKindRetention, from: 4, through: 9})
@@ -1559,8 +1569,21 @@ func TestLibsVRestoreMoveGapReloadStateUsesOnlyAppliedIssueFollows(t *testing.T)
 					}
 					return nativeclient.Gap{}, false
 				})
-				if g.Kind != native.GapKindRetention || g.MailboxSubject != role.subject || g.RoleGap.Form != native.GapFormRange || *g.RoleGap.From != 4 || *g.RoleGap.Through != 9 || len(g.ReloadableIssueState) != 0 {
-					t.Fatalf("role gap %+v %+v, want retention (4,9] and no reloadable state", g, g.RoleGap)
+				from, through := uint64(4), uint64(9)
+				digest, err := native.GapRangeDigest(role.subject, r.writer.MailboxIdentity(), from, through)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := nativeclient.Gap{
+					Kind: native.GapKindRetention, MailboxStreamID: r.writer.MailboxIdentity(), MailboxSubject: role.subject, MailboxSeq: 12,
+					RoleGap: &native.FrameGap{Kind: native.GapKindRetention, Form: native.GapFormRange, From: &from, Through: &through, Digest: digest},
+				}
+				state := g.ReloadableIssueState
+				g.ReloadableIssueState = nil
+				if len(state) != 0 || !reflect.DeepEqual(g, want) {
+					got, _ := json.Marshal(g.RoleGap)
+					wanted, _ := json.Marshal(want.RoleGap)
+					t.Fatalf("role gap %+v %s with reloadable state %+v, want %+v %s: retention (4,9] under its marker 12 and no reloadable state", g, got, state, want, wanted)
 				}
 				pendingTopic(t, "the unapplied follow", followDone)
 				cancel()

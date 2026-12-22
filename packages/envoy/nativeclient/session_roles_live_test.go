@@ -939,6 +939,31 @@ func TestLibsVRoleRetentionCase6GapEvidenceAtOrBelowAMovedPositionIsReported(t *
 	}
 }
 
+// libs-v-role-retention-go, the outcome of cases 1 and 6 for a read whose copy's predecessor is
+// passed, on real NATS: at committed position 20, the ordered role read the session starts as it
+// connects returns copy 30, whose predecessor 20 is passed, and its answer names an expired gap
+// for 20, the message just below that copy. The host is shown the gap for 20, under the scalar gap
+// digest of 20, before copy 30, nothing names 20 as handled, and receipt 30 commits. Catches: a
+// session that gives a read's copy to the host as its frame arrives, once its predecessor is
+// passed, so the answer's gap evidence below it reaches the host after it.
+func TestLibsVRoleRetentionARoleReadGivesTheHostNoCopyBeforeItsAnswerPlacesTheGapBelowIt(t *testing.T) {
+	t.Parallel()
+	r := startRoleLive(t, liveHeldRole(1, 7, 20), func(svc *roleService) {
+		svc.items = []stored{roleCopy(30, 20)}
+		svc.gaps = []native.FrameGap{scalarGap(native.GapKindExpired, 20)}
+	})
+	r.wantShown("gap expired 20", "copy 30")
+	gap := r.gapOf("gap expired 20")
+	if want, _ := native.GapDigest(r.svc.subject, r.svc.stream, 20); gap.RoleGap.Digest != want || gap.MailboxSubject != r.svc.subject {
+		t.Fatalf("gap %+v %+v, want the scalar gap digest of 20 under %s", gap, gap.RoleGap, r.svc.stream)
+	}
+	r.noRecordNames(20)
+	r.svc.commit(r.wantReceipt(30, 1, 1, 7))
+	r.awaitRole("receipt 30 committed", func(v nativeclient.RoleView) bool { return v.Committed == 30 && v.Pending == 0 })
+	r.svc.wantWrites(30)
+	r.noRecordNames(20)
+}
+
 // libs-v-role-retention-go case 7 on real NATS: at position 20 the mailbox stores gap marker 25
 // for copy 20 and copy 30 whose predecessor is 25. Once the host records the marker's gap, under
 // the gap digest of 20, the marker counts as passed and releases 30, and receipt 30 commits; no

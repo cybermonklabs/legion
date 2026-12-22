@@ -866,6 +866,76 @@ func TestLibsVClocksAnUnavailableCatchupReadIsAskedAgainOnlyOnceTheHeldClockReac
 	}
 }
 
+// libs-v-clocks-go, the reconnect on controlled clocks: the session's clock stands half a
+// ReconnectPeriod ahead of the wall clock, moved on before the start, so a deadline taken from a
+// wall-clock read lands half a period off. Once the session's connect read has ended, the proxy
+// cuts its connection, and the session arms its next dial one ReconnectPeriod after the loss, on
+// its clock; a copy stored meanwhile is republished to no subscription of the session's. Moved to
+// a second short of the period, the clock fires nothing: the session dials no connection, holds no
+// subscription, sends no tail request and shows the host nothing. Moved to it, the clock fires it:
+// the session dials a second connection, subscribes its three subjects on it and reads its tail
+// again, whose real answer names the copy above the cursor, and the read brings the copy to the
+// host. Catches: a reconnect armed from a wall-clock read or on the wall clock, which no move of
+// the session's clock fires at its period, one that dials before its period, and a reconnect that
+// does not subscribe again or read the tail again.
+func TestLibsVClocksALostConnectionIsDialledAgainOnlyWhenTheHeldClockReachesTheReconnectPeriod(t *testing.T) {
+	t.Parallel()
+	const period = 20 * time.Minute
+	r := newLiveRig(t, true)
+	r.position()
+	r.clock.Advance(period / 2)
+	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
+	tap := newWireTap()
+	name := "nativeclient-" + t.Name()
+	s := r.startWith([]string{proxy.URL()}, name, func(cfg *nativeclient.SessionConfig) {
+		tap.on(cfg)
+		cfg.ReconnectPeriod = period
+	})
+	r.awaitView(s, "the connect's tail answer and read", func(v nativeclient.ContextView) bool { return v.Held != "" && !v.Reading })
+	r.readsEnded()
+
+	before := r.clock.Now()
+	proxy.Cut()
+	r.view(s, "the lost connection", func(v nativeclient.ContextView) bool { return !v.Subscribed })
+	reconnectAt := armedWithin(t, r.clock, "the reconnect one period after the loss", before.Add(period), r.clock.Now().Add(period))
+	proxy.Restore()
+	seq := r.store(1)
+
+	tail := serviceSubject(t, listenerwire.CatchupVerbTail, r.ctx)
+	r.clock.Set(reconnectAt.Add(-time.Second))
+	if !slices.Contains(r.clock.Armed(), reconnectAt) {
+		t.Fatalf("the reconnect at %s fired a second short of it", reconnectAt)
+	}
+	if n := tap.conns.Load(); n != 1 {
+		t.Fatalf("the session dialled %d connections a second short of its reconnect period, want the first alone", n)
+	}
+	if n := len(sentOn(tap.carried.all(), tail)); n != 1 {
+		t.Fatalf("the session sent %d tail requests a second short of its reconnect period, want the connect's", n)
+	}
+	if v := r.view(s, "the session's view", func(nativeclient.ContextView) bool { return true }); v.Subscribed {
+		t.Fatalf("the session holds a subscription a second short of its reconnect period: %+v", v)
+	}
+	if calls := r.host.calls.all(); len(calls) != 0 {
+		t.Fatalf("the host was shown %q before the reconnect", shown(calls))
+	}
+
+	r.clock.Set(reconnectAt)
+	r.hostShown(0, copyLine(seq, 1))
+	if n := tap.conns.Load(); n != 2 {
+		t.Fatalf("the session dialled %d connections in all, want one more at its reconnect period", n)
+	}
+	if n := len(sentOn(tap.carried.all(), tail)); n != 2 {
+		t.Fatalf("the session sent %d tail requests, want one on each connection", n)
+	}
+	live, control, prefix := r.subjects()
+	subs := r.subscriptions(name)
+	for _, want := range []string{live, control, prefix + ".*"} {
+		if !slices.Contains(subs, want) {
+			t.Fatalf("the new connection holds %q, which lacks %s", subs, want)
+		}
+	}
+}
+
 // wallWaits are the functions of package time that wait on the wall clock.
 var wallWaits = []string{"Sleep", "After", "AfterFunc", "NewTimer", "NewTicker", "Tick"}
 
