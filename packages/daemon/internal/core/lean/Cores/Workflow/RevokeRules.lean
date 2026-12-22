@@ -59,7 +59,7 @@ theorem returnAttested_claims (st : Stepping) (ti : Nat) (c : Handoff) (ha : st.
     (himp : implements (st.s.tasks.getD ti default) = false)
     (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
     (hf : failedFor st ti ≠ []) : (returnAttested st ti c).1 = true :=
-  (returnAttested_answers st ti c).2.1 ha himp hin hf
+  returnAttested_nonimplementing st ti c himp hf
 
 theorem onMain_refused {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) (hcl : Current s r ∨ Left s r)
     (hl : s.lingers = false) (hR : ¬ ReturnRefused s r) (hF : ¬ ForwardFenced s r)

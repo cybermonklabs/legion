@@ -309,8 +309,15 @@ structure Rej (sa sb : State) : Prop where
 
 theorem attestedInputs_rej {sa sb : State} (h : Rej sa sb) (t : Task) (p : Int64) :
     attestedInputs sb t p = attestedInputs sa t p := by
-  unfold attestedInputs
+  unfold attestedInputs attestationTargets
   rw [h.attests, integrationAttestationTargets_congr h.tasks.ids rfl rfl h.tasks.implements_at]
+
+theorem listedRetry_rej {sa sb : State} (h : Rej sa sb) (t : Task) (role : String)
+    (he : (entryRun sb.runs t.id t.«at» role).1.entry = (entryRun sa.runs t.id t.«at» role).1.entry) :
+    retriesListedInput sb t role = retriesListedInput sa t role := by
+  unfold retriesListedInput
+  rw [he, failedInputs_eq_filter, failedInputs_eq_filter, attestedInputs_rej h]
+  simp only [failedEvidence, h.evidence]
 
 theorem attesterCovered_rejoined (s : State) (u : Task) : attesterCovered s (Rejoined u) = attesterCovered s u := rfl
 

@@ -8,6 +8,7 @@ import Cores.Workflow.SettleAttest
 import Cores.Workflow.ProgressAttestPass
 import Cores.Workflow.ProgressSettle
 import Cores.Workflow.SettleFixpoint
+import Cores.Workflow.ProgressCloseAvail
 
 /-!
 # The close of a fact: its settle's last pass, and the state that pass reads (INFRA-6532)
@@ -236,30 +237,17 @@ def ReturnedBy (X Y : Task) : Prop :=
   ∃ w, (w = "" ∨ w = WaitAgent) ∧
     Y = { X with «at» := lastImplementation X, state := TaskRunning, wait := w, pass := X.pass + 1 }
 
-/-- What a rejoin writes of the tasks where no task verifies (`aTaskVerifies`): the task at `n` rejoined where it
-implements nothing and its first attesting place is a step; else nothing. While a task verifies, the rejoin is the wait
-for that verifying (`SettleAttest.rejoin_verifying`). -/
+/-- Without a verifying task, a rejoin updates one row only when its chosen place is a step. -/
 theorem rejoinAttester_tasks (x : Stepping) (n : Nat) (hv : aTaskVerifies x.s.tasks = false) :
     (rejoinAttester x n).s.tasks =
-      if implements (x.s.tasks.getD n default) = false ∧
-          (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = true
+      if (stepAt (x.s.tasks.getD n default) (SettleAttest.rejoinPlace (x.s.tasks.getD n default))).2 = true
       then x.s.tasks.set n (SettleAttest.Rejoined (x.s.tasks.getD n default)) else x.s.tasks := by
-  unfold rejoinAttester
-  dsimp only [Id.run, pure, bind]
-  generalize hT : x.s.tasks.getD n default = T
-  generalize hS : stepAt T (firstAttesting T) = p
-  obtain ⟨step, ok⟩ := p
-  dsimp only
-  by_cases hi : implements T = true
-  · simp [hi]
-  · have hi' : implements T = false := by simpa using hi
-    cases ok
-    · simp [hi']
-    · simp only [hi', hv, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte, and_self,
-        emit, clearRejoinedRound_eq]
-      show (putTask (mootOwed x (fun o => o.task == T.id) Core.EntrySuperseded).s.tasks n _) = _
-      rw [SettleFrame.mootOwed_tasks]
-      rfl
+  split
+  · rename_i hok
+    rw [SettleAttest.rejoin_full_at x n hok]
+    exact SettleStill.rejoinedFrom_tasks hv
+  · rename_i hok
+    rw [SettleAttest.rejoin_noop x n (Bool.of_not_eq_true hok)]
 
 /-- The rejoin of the task at `n`, which implements nothing, where no task verifies: only index `n` written
 (`RejoinedBy`). -/
@@ -269,13 +257,14 @@ theorem rejoinAttester_spec (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
     (∀ j, j ≠ n → (rejoinAttester x n).s.tasks.getD j default = x.s.tasks.getD j default) ∧
     RejoinedBy (x.s.tasks.getD n default) ((rejoinAttester x n).s.tasks.getD n default) := by
   have ht := rejoinAttester_tasks x n hv
+  simp only [SettleAttest.rejoinPlace, hi, Bool.false_eq_true, ↓reduceIte] at ht
   by_cases hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = true
-  · rw [ite_eq_left_of_eq_true _ _ (eq_true ⟨hi, hok⟩)] at ht
+  · rw [if_pos hok] at ht
     rw [ht]
     refine ⟨by simp, fun j hj => ?_, fun _ => ?_, fun h => absurd hok (by rw [h]; decide)⟩
     · simp [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hj)]
     · simp [List.getD_eq_getElem?_getD, hn]
-  · rw [ite_eq_right_of_eq_false _ _ (eq_false (fun h => hok h.2))] at ht
+  · rw [if_neg hok] at ht
     rw [ht]
     exact ⟨rfl, fun _ _ => rfl, fun h => absurd h hok, fun _ => rfl⟩
 
@@ -322,6 +311,144 @@ theorem rowsOf_returnInput (st : Stepping) (id : String) (place : Int64) (why : 
       exact hx)
   intro p r
   rw [hT p r, hLr]
+
+theorem runEntries_returnInput_other (st : Stepping) (id : String) (place : Int64)
+    (why : FailedInput) (carried : Handoff) (hf : (taskIndex st.s.tasks id).2 = true)
+    {x : String} (hx : id ≠ x) (p : Int64) (r : String) :
+    runEntries x p r (returnInput st id place why carried).s.runs = runEntries x p r st.s.runs := by
+  let T := st.s.tasks.getD (taskIndex st.s.tasks id).1 default
+  let L := leftFrom st T place
+  let U := { T with «at» := place, state := TaskRunning, wait := "", pass := T.pass + 1 }
+  let k := (taskIndex st.s.tasks id).1
+  let B := { L with s.tasks := L.s.tasks.set k U }
+  have hk := SettleFrame.taskIndex_bound hf
+  have htid : T.id = id := SettleFrame.taskIndex_found hf
+  have hL : L.s.tasks = st.s.tasks := by unfold L; exact leftFrom_tasks _ _ _
+  have hr : L.s.runs = st.s.runs := by
+    unfold L
+    rw [leftFrom_leavesFor]
+    unfold LeavesFor
+    split <;> rfl
+  have hBi : taskIndex B.s.tasks U.id = (taskIndex st.s.tasks id) := by
+    unfold B
+    change taskIndex (L.s.tasks.set k U) U.id = _
+    rw [hL, show U.id = id from htid, taskIndex_of_ids _ (SettleFrame.map_id_set rfl)]
+  have hBU : B.s.tasks.getD (taskIndex B.s.tasks U.id).1 default = U := by
+    rw [hBi]
+    change (L.s.tasks.set k U).getD k default = U
+    rw [hL, SettleFrame.getD_set_self hk]
+  have he := runEntries_enter_other B U true carried "" default
+    (show U.id ≠ x from htid ▸ hx) p r (by rw [hBU]; exact ⟨rfl, rfl, rfl⟩)
+  rw [Rows.returnInput_eq]
+  change runEntries x p r (Rows.inputTail L id U why carried).s.runs = _
+  rw [ProgressEntry.inputTail_loop]
+  obtain ⟨_, hw⟩ := markAgentWait_eq _ _ _ _
+  rw [hw]
+  change runEntries x p r (enter { L with s.tasks := L.s.tasks.set (taskIndex L.s.tasks id).1 U } U
+    true carried "" default).s.runs = _
+  rw [show taskIndex L.s.tasks id = taskIndex st.s.tasks id by rw [hL]]
+  exact he.trans (by change runEntries x p r L.s.runs = _; rw [hr])
+
+private theorem writeShape_ids {st out : Stepping} {k : Nat} {t : Task}
+    (h : WriteShape st out k t) (hk : (st.s.tasks.getD k default).id = t.id) :
+    out.s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
+  rcases h.2.2.1 with he | ⟨u, he, huid, -, -⟩
+  · rw [he]
+  · rw [he]
+    exact SettleFrame.map_id_set (hk.trans huid.symm)
+
+theorem returnInput_ids (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff)
+    (hf : (taskIndex st.s.tasks id).2 = true) :
+    (returnInput st id place why carried).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
+  let k := (taskIndex st.s.tasks id).1
+  let T := st.s.tasks.getD k default
+  let L := leftFrom st T place
+  let U := { T with «at» := place, state := TaskRunning, wait := "", pass := T.pass + 1 }
+  let B := { L with s.tasks := L.s.tasks.set k U }
+  have hk := SettleFrame.taskIndex_bound hf
+  have htid : U.id = id := SettleFrame.taskIndex_found hf
+  have hL : L.s.tasks = st.s.tasks := leftFrom_tasks _ _ _
+  have hB : B.s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
+    change (L.s.tasks.set k U).map (·.id) = st.s.tasks.map (·.id)
+    rw [hL]
+    exact SettleFrame.map_id_set rfl
+  have hidx : (taskIndex B.s.tasks U.id).1 = k := by rw [htid, taskIndex_of_ids _ hB]; rfl
+  have hget : B.s.tasks.getD (taskIndex B.s.tasks U.id).1 default = U := by
+    rw [hidx]
+    change (L.s.tasks.set k U).getD k default = U
+    rw [hL, SettleFrame.getD_set_self hk]
+  have hE : (enter B U true carried "" default).s.tasks.map (·.id) = B.s.tasks.map (·.id) := by
+    obtain ⟨pre, hs, _, he | he⟩ := enter_parts B U true carried "" default
+    · exact writeShape_ids he (congrArg Task.id hget)
+    · have hpre := writeShape_ids hs (congrArg Task.id hget)
+      let u := pre.s.tasks.getD (taskIndex pre.s.tasks U.id).1 default
+      have hu : (taskIndex pre.s.tasks U.id).2 = true := by
+        rw [htid, taskIndex_of_ids _ (hpre.trans hB)]
+        exact hf
+      have hget' : u.id = U.id := SettleFrame.taskIndex_found hu
+      exact (writeShape_ids he (by
+        change (pre.s.tasks.getD (taskIndex pre.s.tasks u.id).1 default).id = u.id
+        rw [hget']
+        exact hget')).trans hpre
+  rw [Rows.returnInput_eq, ProgressEntry.inputTail_loop]
+  obtain ⟨_, hw⟩ := markAgentWait_eq _ _ _ _
+  rw [hw]
+  change (enter { L with s.tasks := L.s.tasks.set (taskIndex L.s.tasks id).1 U } U
+    true carried "" default).s.tasks.map (·.id) = _
+  rw [show taskIndex L.s.tasks id = taskIndex st.s.tasks id by rw [hL]]
+  exact hE.trans hB
+
+private theorem runs_waitVerifying (st : Stepping) (i : Nat) : (waitVerifying st i).s.runs = st.s.runs := by
+  unfold waitVerifying
+  split <;> rfl
+
+private theorem runs_rejoinAttester (st : Stepping) (i : Nat) (carried : Bool) :
+    (rejoinAttester st i carried).s.runs = st.s.runs := by
+  unfold rejoinAttester
+  dsimp only [Id.run, pure, bind]
+  split
+  · rfl
+  · split
+    · exact runs_waitVerifying _ _
+    · rw [emit_eq, clearRejoinedRound_eq, mootOwed_eq]
+
+/-- The last pass can write a new run only for a task it returns. Rejoins and forward reads do not
+change the selected entry. -/
+theorem returnLacking_entry (st : Stepping) (id : String) (p : Int64) (r : String)
+    (h : ∀ t ∈ st.s.tasks, t.id = id → returnsLacking st.s t = false ∨ aTaskVerifies st.s.tasks = true) :
+    (entryRun (returnLacking st).s.runs id p r).1.entry = (entryRun st.s.runs id p r).1.entry := by
+  apply entryRun_entry_eq
+  rw [returnLacking_eq]
+  split
+  · rfl
+  · let P := fun q : Stepping => q.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
+        runEntries id p r q.s.runs = runEntries id p r st.s.runs
+    refine (forIn_invariant_mem _ _ _ P ⟨rfl, rfl⟩ ?_).2
+    intro t ht q hq
+    have hf := (taskIndex_found (tasks := q.s.tasks) (id := t.id) (by
+      rw [hq.1]
+      exact List.mem_map_of_mem ht)).1
+    unfold lackingStep
+    split
+    · rename_i hg
+      split
+      · exact ⟨(waitVerifying_tasks _ _).2.1.trans hq.1,
+          (congrArg (runEntries id p r) (runs_waitVerifying _ _)).trans hq.2⟩
+      · rename_i hv
+        have hne : t.id ≠ id := by
+          intro he
+          rcases h t ht he with hn | hh
+          · simp [hn] at hg
+          · exact hv hh
+        rw [← returnInput_moved]
+        exact ⟨(returnInput_ids _ _ _ _ _ hf).trans hq.1,
+          (runEntries_returnInput_other _ _ _ _ _ hf hne p r).trans hq.2⟩
+    · split
+      · exact ⟨(rejoin_frame _ _ _).1.1.2.2.1.trans hq.1,
+          (congrArg (runEntries id p r) (runs_rejoinAttester _ _ _)).trans hq.2⟩
+      · split
+        · exact readForward_of hq (fun _ _ => hq) _ _
+        · exact hq
 
 /-- **The settle's last pass**, task by task: where no task verifies, each task it returns stands returned
 (`ReturnedBy`), each it rejoins stands rejoined (`RejoinedBy`); every other task is as it was; and the rows of each task
@@ -494,7 +621,10 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
             y.s.tasks = (rejoinAttester x n).s.tasks ∧ y.s.rows = (rejoinAttester x n).s.rows := by
           by_cases hl : (X n).line = []
           · have hnoop : rejoinAttester x n = x :=
-              SettleAttest.rejoin_noop x n (by rw [hxn]; exact stepAt_nil hl)
+              SettleAttest.rejoin_noop x n (by
+                rw [hxn]
+                unfold SettleAttest.rejoinPlace
+                exact stepAt_nil hl)
             have hguardRe : (rejoinsUnread st.s (st.s.tasks.getD n default) &&
                 !(lackingTask x (st.s.tasks.getD n default)).line.isEmpty) = false := by
               rw [hlt, hl]
@@ -578,7 +708,9 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
             -- A rejoin that enters no step writes no rows, even if this pass asks a forward read.
             cases hok : (stepAt (X j) (firstAttesting (X j))).2
             · have hrows : y.s.rows = x.s.rows := by
-                rw [hyr, SettleAttest.rejoin_noop x j (by rw [hxn]; exact hok)]
+                rw [hyr, SettleAttest.rejoin_noop x j (by
+                  rw [hxn]
+                  simpa [SettleAttest.rejoinPlace, hi] using hok)]
               exact ((hall j hj).2.2.2 fun ⟨h1, h2⟩ => hnot ⟨by omega, h2⟩).trans
                 (SettleAttest.RowsOf.of_eq hrows)
             · exact absurd ⟨Nat.lt_succ_self _, Or.inr ⟨hu, hok⟩⟩ hnot
@@ -764,7 +896,7 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
     ((Z.s.tasks.getD j default).state = TaskPassed →
         ¬ SettleAttest.AttestationComplete Z.s (Z.s.tasks.getD j default)) ∧
       (SettleAttest.Rejoins Z.s (Z.s.tasks.getD j default) →
-        (stepAt (Z.s.tasks.getD j default) (firstAttesting (Z.s.tasks.getD j default))).2 = false ∨
+        (stepAt (Z.s.tasks.getD j default) (SettleAttest.rejoinPlace (Z.s.tasks.getD j default))).2 = false ∨
           aTaskVerifies (SettleAttest.settleAt Z j).s.tasks = true ∧
             verifyingHeld (Z.s.tasks.getD j default) = Z.s.tasks.getD j default) ∧
       (SettleAttest.MovesOn Z.s (Z.s.tasks.getD j default) →
@@ -776,11 +908,11 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
   -- no task the rule rejoins at its first attesting place; while a task verifies, its hold is already recorded
   have noRej : ∀ k, k < Z.s.tasks.length →
       SettleAttest.Rejoins Z.s (Z.s.tasks.getD k default) →
-      (stepAt (Z.s.tasks.getD k default) (firstAttesting (Z.s.tasks.getD k default))).2 = false ∨
+      (stepAt (Z.s.tasks.getD k default) (SettleAttest.rejoinPlace (Z.s.tasks.getD k default))).2 = false ∨
         aTaskVerifies (SettleAttest.settleAt Z k).s.tasks = true ∧
           verifyingHeld (Z.s.tasks.getD k default) = Z.s.tasks.getD k default := by
     intro k hk hr
-    cases hok : (stepAt (Z.s.tasks.getD k default) (firstAttesting (Z.s.tasks.getD k default))).2
+    cases hok : (stepAt (Z.s.tasks.getD k default) (SettleAttest.rejoinPlace (Z.s.tasks.getD k default))).2
     · exact Or.inl rfl
     · right
       obtain ⟨hno, hyes⟩ := (hR k hk).2.1 hr hok
@@ -945,6 +1077,16 @@ theorem settleInput_fix (s : State) («at» : Core.Time) (hs : Inv s) (hid : Ids
       release_none s «at» hs hid]
   rw [he, hJ (by rw [hE]; exact hl), hE]
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+theorem settleInput_runs (s : State) («at» : Core.Time) (hs : Inv s)
+    (hid : IdsPositive (step s (NewSettle «at»)).2) :
+    (settleInput s «at»).s.runs = (settleFix s «at»).s.runs := by
+  have hl : (settleFix s «at»).s.lingers = false := (settleFix_keeps s «at» hs.1.1.1).2.2.trans hs.2.1.1
+  have hE := ProgressSettle.endOverRuns_eq (settleFix s «at») none
+  obtain ⟨-, hJ⟩ := SettleKeeps.joinedAgain_joinCarried (endOverRuns (settleFix s «at») none)
+  unfold settleInput
+  rw [show settleAttestations (releaseVerifying { s, effects := [], «at» := «at» }) = settleFix s «at» from rfl,
+    release_none s «at» hs hid, hJ (by rw [hE]; exact hl), hE]
 
 /-- A task the carried joins wrote is the settle's stepping's of the same view, running and waiting for its join. -/
 theorem joinedTask_cases (t : Task) :

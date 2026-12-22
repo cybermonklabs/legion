@@ -381,6 +381,26 @@ def NoMergeWaits (s : State) : Prop := ∀ w ∈ s.agentWaiters, w.start.phase �
 
 instance (s : State) : Decidable (NoMergeWaits s) := by unfold NoMergeWaits; infer_instance
 
+/-- A stored explicit target is among the work the plan supplies. `plan/blocks.go:233–241` and
+`plan/validate.go:330–334` refuse an entry without its need; `plan/attests_test.go:18–55` tests both
+the refusal and the admitted control. `corerun/workflowcore/load.go:312–313` copies the stored lists.
+The pre-release backfill walks the needs in `store/migrations/20261221101726_plan_task_attests.up.sql:88–115`;
+`corerun/workflowcore/attests_upgrade_test.go` checks direct and transitive inputs after loading. -/
+def LoadedAttestationTargets (s : State) : Prop :=
+  ∀ t ∈ s.tasks, ∀ id ∈ t.attestationTargets.getD [], id ∈ t.needs ++ implementationInputs s.tasks t
+
+instance (s : State) : Decidable (LoadedAttestationTargets s) := by
+  unfold LoadedAttestationTargets
+  infer_instance
+
+private def targetContractExample (needs : List String) : State :=
+  let input : Task := { (default : Task) with id := "a", line := [{ (default : LineStep) with implements := true }] }
+  let tester : Task := { (default : Task) with id := "tester", needs, attestationTargets := some ["a"] }
+  { (default : State) with tasks := [input, tester] }
+
+example : ¬ LoadedAttestationTargets (targetContractExample []) := by decide +kernel
+example : LoadedAttestationTargets (targetContractExample ["a"]) := by decide +kernel
+
 /-- The proof's form of the loader's contract on every state an event reads (README, "The input's contracts"; the
 statement reads `ContractL`, `ProgressStated.lean`, which leaves out `OwesApart`): distinct task ids
 (`plan.FromBlocks`, `plan_tasks`' key), implementation only at a step place and lines bounded (`Rows.Contract`), the
@@ -394,7 +414,14 @@ contract keeps its shape for the proofs that read its parts by position), and ev
 def Contract (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
-    (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
+    (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n) ∧ LoadedAttestationTargets s
+
+theorem Contract.loadedAttestationTargets {s : State} (h : Contract s) : LoadedAttestationTargets s :=
+  h.2.2.2.2.2.2.2.2.2.2
+
+theorem Contract.knownNeeds {s : State} (h : Contract s) :
+    ∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n :=
+  h.2.2.2.2.2.2.2.2.2.1
 
 /-! ## No hold: the holds R29, R41 and R42 forbid (#10082) -/
 
@@ -434,12 +461,28 @@ def IdleCarried (s : State) (t : Task) : Prop :=
       onMainByOwnPullRequest t = true ∧ s.closeHeld = true)) ∨
     t.«at» = 0
 
+/-- A listed failure still belongs to this step's entry and join attempt. A direct external-only failure
+waits without returning its own work (`returnAttested`); `moveOn` can also reach the waiting step after
+its own work is repaired, while the earlier listed failure still needs a retry. -/
+def PendingListedAttestation (s : State) (t : Task) : Prop :=
+  let role := (stepAt t t.«at»).1.role
+  let entry := (entryRun s.runs t.id t.«at» role).1.entry
+  let failed := failedInputs s t t.«at» entry
+  (failed ≠ [] ∧ failed.headD "" ≠ t.id) ∨ retriesListedInput s t role = true
+
+instance (s : State) (t : Task) : Decidable (PendingListedAttestation s t) := by
+  unfold PendingListedAttestation
+  infer_instance
+
+theorem pendingListedAttestation_wait (s : State) (t : Task) (w : String) :
+    PendingListedAttestation s { t with wait := w } ↔ PendingListedAttestation s t := Iff.rfl
+
 /-- What each task carries: a state the core writes, a wait it writes, a running task at a step, a passed task or a wait
 for attestation only on a plan that attests (`doneState`, `waitAttestation` is reached through `passAttested` and
 `returnAttested` only where `attests` holds), and the history of an idle task (`IdleCarried`) and of a task waiting
 for its agent (a held start, M2). A task the verifying guard holds (`holdable`, `waitVerifying`) waits for the verifying,
-running or passed, and carries what it carried before the hold: the plan attests, and a running one merges if it
-implements, as it did while it waited for its attestation, which the end of the hold gives back (`releasedTask`). -/
+running or passed. A running implementing task either merges or has a pending listed failure at its waiting step.
+The end of the verifying hold returns it to the attestation wait (`releasedTask`). -/
 def Carried (s : State) (t : Task) : Prop :=
   (t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone) ∧
     (t.wait = "" ∨ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = WaitJoin ∨ t.wait = WaitAttestation) ∨
@@ -448,17 +491,17 @@ def Carried (s : State) (t : Task) : Prop :=
     (t.state = TaskPassed ∨ t.wait = WaitAttestation ∨ t.wait = WaitVerifying → s.attests = true) ∧
     (t.state = TaskPassed → Int64.ofNat t.line.length < t.«at» + 1 ∧ 0 < t.line.length) ∧
     (t.wait = WaitAttestation ∨ t.state = TaskRunning ∧ t.wait = WaitVerifying → implements t = true →
-      merges t = true) ∧
+      merges t = true ∨ PendingListedAttestation s t) ∧
     (Idle t → phaseAt t = Merging → t.pullState = PullRequestMerged →
       t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true) ∧
     (Idle t → IdleCarried s t) ∧
     (t.state = TaskRunning → t.wait = WaitAgent → ∃ i, HeldStart s t i)
 
-/-- A task the verifying guard holds (`holdable`: passed, or running and waiting for its attestation) carries, waiting
-for the verifying, what it carried, in any state whose plan attests as it did: it is neither idle nor waiting for its
-agent, so no other field of the state is read. -/
+/-- A verifying hold carries the attestation wait if the pending evidence it reads still belongs to the step. -/
 theorem Carried.held {s s' : State} {T : Task} (h : Carried s T) (hh : holdable T = true)
-    (ha : s'.attests = s.attests) : Carried s' { T with wait := WaitVerifying } := by
+    (ha : s'.attests = s.attests)
+    (hinputs : PendingListedAttestation s T → PendingListedAttestation s' T) :
+    Carried s' { T with wait := WaitVerifying } := by
   obtain ⟨c1, -, c3, c4, c5, c6, -, -, -⟩ := h
   have hst : T.state = TaskPassed ∨ T.state = TaskRunning ∧ T.wait = WaitAttestation := by
     unfold holdable at hh
@@ -483,13 +526,12 @@ theorem Carried.held {s s' : State} {T : Task} (h : Carried s T) (hh : holdable 
     · exact absurd (show WaitVerifying = WaitAttestation from hw) (by decide)
     · rcases hst with hp | ⟨-, hwa⟩
       · exact absurd (hp.symm.trans hr) (by decide)
-      · exact c6 (Or.inl hwa) hi
+      · exact (c6 (Or.inl hwa) hi).imp id fun hp => (pendingListedAttestation_wait _ _ _).mpr (hinputs hp)
 
-/-- A task that waits for a verifying, as the end of the hold leaves it (`releasedTask`: passed and waiting for nothing,
-or waiting for its attestation again), carries what it must in any state whose plan attests as it did:
-it is neither idle nor waiting for its agent, so no other field of the state is read. -/
+/-- Ending the verifying hold preserves the attestation wait if it still reads the same pending failure. -/
 theorem Carried.released {s s' : State} {T : Task} (h : Carried s T) (hv : T.wait = WaitVerifying)
-    (ha : s'.attests = s.attests) : Carried s' (releasedTask T) := by
+    (ha : s'.attests = s.attests)
+    (hinputs : PendingListedAttestation s T → PendingListedAttestation s' T) : Carried s' (releasedTask T) := by
   obtain ⟨c1, c2, c3, c4, c5, c6, -, -, -⟩ := h
   have hrp : T.state = TaskRunning ∨ T.state = TaskPassed := by
     rcases c2 with hw | ⟨-, hw | hw | hw⟩ | ⟨hs, -⟩
@@ -509,7 +551,8 @@ theorem Carried.released {s s' : State} {T : Task} (h : Carried s T) (hv : T.wai
     rw [hif]
     have hne : WaitAttestation ≠ ("" : String) := by decide
     refine ⟨c1, Or.inr (Or.inl ⟨hr, Or.inr (Or.inr rfl)⟩), fun _ => Or.inl ?_, fun _ => ?_, c5,
-      fun _ hi => c6 (Or.inr ⟨hr, hv⟩) hi, fun hi => absurd hi.2 hne, fun hi => absurd hi.2 hne,
+      (fun _ hi => (c6 (Or.inr ⟨hr, hv⟩) hi).imp id fun hp =>
+        (pendingListedAttestation_wait _ _ _).mpr (hinputs hp)), fun hi => absurd hi.2 hne, fun hi => absurd hi.2 hne,
       fun _ hw => absurd (show WaitAttestation = WaitAgent from hw) (by decide)⟩
     · rcases c3 hr with hs | ⟨-, hw'⟩
       · exact hs
