@@ -998,12 +998,15 @@ func TestXidWindowRouteTable(t *testing.T) {
 // measureRouteXidWindow readies row on a traced server with the harness's large spec, waits for
 // every settlement the seeding owed to finish and for the server's background work to end (for a
 // closed issue, for that work alone; awaitQuietDatabase), so the request is measured alone, and
-// judges the transactions the request ran against the row's window.
+// judges the transactions the request ran against the row's window. The server is one whose
+// process runs the search items worker, as production's does (searchItemsWorkerRuns), so a route
+// whose write runs the related-item check opens no transaction of the drain of search_items_queue
+// that only a server without that worker sends (relatedStatementsNow).
 func measureRouteXidWindow(t *testing.T, row routeXidWindowCase) {
 	t.Helper()
 	tracer := xidwindowtest.NewXidTracer()
 	spec, _ := xidSpec(1)
-	write := row.ready(t, routeFixture{options: testServerOptions{tracer: tracer}, spec: spec})
+	write := row.ready(t, routeFixture{options: testServerOptions{tracer: tracer, searchItemsWorkerRuns: true}, spec: spec})
 	awaitQuietDatabase(t, write.database, !row.closedIssue)
 	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		write.server.ServeHTTP(w, r.WithContext(xidwindowtest.MarkXid(r.Context())))
