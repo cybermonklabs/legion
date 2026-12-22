@@ -143,12 +143,12 @@ type AgentSecretsHello struct {
 
 // Hello2 authenticates a reverse-dialed shim: its first line, carrying the boot token the daemon
 // minted for the pane or pod, and the pod's identity when the shim was started with
-// --agent-secrets-key-dir (a tmux pane never is, and sends none). ModelTotals says that the shim
-// counts its launch's calls by model and answers ModelTotals. An older shim leaves it out.
+// --agent-secrets-key-dir. A shim advertises AdoptRef only if it can check out an imported ref.
 type Hello2 struct {
 	BootToken    string             `json:"bootToken"`
 	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
 	ModelTotals  bool               `json:"modelTotals,omitempty"`
+	AdoptRef     bool               `json:"adoptRef,omitempty"`
 }
 
 // AgentSecretsEnrollment hands the shim the broker's enrollment id for this pod generation; the
@@ -1010,18 +1010,15 @@ type ToolExecutionEnd struct {
 // when the shim's grace runs out. The shim acts on it and never forwards it.
 type Shutdown struct{}
 
-// AdoptWorkingCopy asks the shim to run the working-copy adoption under the given jj identity, in
-// the working copy of the task whose branch Branch is. The daemon names the identity, the branch
-// and the budget, never a command or a path: the shim derives the working copy's directory from
-// its own workspace and the branch. Branch "" is the issue's own working copy, the shim's own
-// workspace, and is left off the wire, so a shim built before the key reads such a frame as it
-// always has.
+// AdoptWorkingCopy names a task's directory by Branch, never by its checkout ref. AdoptRef in the
+// shim's hello is required before the daemon sends Ref, since an older shim ignores that field.
 type AdoptWorkingCopy struct {
 	ID        string `json:"id"`
 	JJUser    string `json:"jjUser"`
 	JJEmail   string `json:"jjEmail"`
 	TimeoutMs int    `json:"timeoutMs"`
 	Branch    string `json:"branch,omitempty"`
+	Ref       string `json:"ref,omitempty"`
 }
 
 // AdoptWorkingCopyResult answers AdoptWorkingCopy (worker-shim.ts:332-341).
@@ -1429,10 +1426,7 @@ func (f Hello) Validate() error {
 	return nil
 }
 
-// Validate refuses an adoption request the shim would refuse. The daemon is its only sender, so
-// a malformed one is a bug to name rather than a condition to paper over
-// (worker-shim.ts:171-180). A branch is "" or one claim.BranchTask reads as an issue's or a task's,
-// since the shim derives a directory from it.
+// Validate keeps the imported ref out of the directory name.
 func (f AdoptWorkingCopy) Validate() error {
 	switch {
 	case f.ID == "":
@@ -1442,9 +1436,16 @@ func (f AdoptWorkingCopy) Validate() error {
 	case f.TimeoutMs <= 0:
 		return fmt.Errorf("%w: adopt-working-copy timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
 	}
-	if f.Branch != "" {
-		if _, _, ok := claim.BranchTask(f.Branch); !ok {
-			return fmt.Errorf("%w: adopt-working-copy branch %q is no branch of an issue or of a task of one", ErrMalformedFrame, f.Branch)
+	_, part, ok := claim.BranchTask(f.Branch)
+	if f.Branch != "" && !ok {
+		return fmt.Errorf("%w: adopt-working-copy branch %q is no branch of an issue or of a task of one", ErrMalformedFrame, f.Branch)
+	}
+	if f.Ref != "" {
+		if part == "" {
+			return fmt.Errorf("%w: adopt-working-copy names ref %q without a task branch for its working copy", ErrMalformedFrame, f.Ref)
+		}
+		if !claim.ValidImportedRef(f.Ref) {
+			return fmt.Errorf("%w: adopt-working-copy ref %q is not a literal Git branch name", ErrMalformedFrame, f.Ref)
 		}
 	}
 	return nil

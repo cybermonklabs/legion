@@ -71,6 +71,8 @@ type SuperviseRequest struct {
 	// adopts none and names it as the branch it works on (supervise.Delivery.BranchOf). Empty means
 	// the issue's own branch.
 	Branch string `json:"branch,omitempty"`
+	// Ref is the origin ref to check out in an imported pull request's task copy.
+	Ref string `json:"ref,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
 	// (workflow.Engine.ParkedDecisionTask). The start settles them once it has run (the outbox's
 	// settleKept): a task the root architect's claim queued forgets them

@@ -275,6 +275,28 @@ func TestADeliveryRoundTripsThePlanTaskItsStartNamed(t *testing.T) {
 	}
 }
 
+func TestADeliveryRetainsItsImportedRefUntilTheNextDelivery(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := migratedStore(t)
+	held := tmuxClaim("legion-LEGION-209-tester")
+	d := supervise.Delivery{ID: "delivery-1", Task: "Test the imported pull request.",
+		Phase: phase.Testing, Generation: 4, Entry: 2, PlanTask: "b", QueuedAt: at(1),
+		Branch: "legion/LEGION-209.b", Ref: "deps/x"}
+	if err := store.PutClaimAndDelivery(ctx, held, d); err != nil {
+		t.Fatal(err)
+	}
+	if got := onlyClaim(t, store).Pending; got == nil || got.Branch != d.Branch || got.Ref != "deps/x" {
+		t.Fatalf("the pending delivery read back = %+v, want branch %s and ref deps/x", got, d.Branch)
+	}
+	if _, err := store.Pool().Exec(ctx, `update pending_task_deliveries set delivery_id = 'delivery-2' where claim_token = $1`, string(held.Token)); err != nil {
+		t.Fatal(err)
+	}
+	if got := onlyClaim(t, store).Pending; got == nil || got.ID != "delivery-2" || got.Ref != "" {
+		t.Fatalf("a delivery replaced without writing the ref read back = %+v, want no ref", got)
+	}
+}
+
 // The record of this task's sends that never reached a turn round-trips with the delivery: how
 // many failed, when the last of them failed and the error it failed with. A restart rebuilds
 // every claim from this table, so a record lost here is a claim that has waited days on a send

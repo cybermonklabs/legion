@@ -189,6 +189,7 @@ type Conn struct {
 	// modelTotals is the hello saying that the shim counts its launch's calls by model, and
 	// answers a read of them (ModelTotals).
 	modelTotals bool
+	adoptRef    bool
 	claim       claim.Token
 	nc          net.Conn
 	writer      *shimwire.Writer
@@ -435,14 +436,15 @@ func (c *Conn) Shutdown(ctx context.Context) error {
 	return c.write(shimwire.Shutdown{})
 }
 
-// AdoptWorkingCopy asks the shim to set the author of the working copy of the task whose branch
-// is branch, "" for the issue's own. The shim runs the command within timeout; the answer is
-// awaited for that plus the RPC timeout, the round trip (worker-rpc.ts:492-505).
-func (c *Conn) AdoptWorkingCopy(ctx context.Context, identity runtime.GitIdentity, branch string, timeout time.Duration) error {
+// AdoptWorkingCopy waits for the shim's command budget plus the stream's round-trip budget.
+func (c *Conn) AdoptWorkingCopy(ctx context.Context, identity runtime.GitIdentity, branch, ref string, timeout time.Duration) error {
 	id := rand.Text()
-	frame := shimwire.AdoptWorkingCopy{ID: id, JJUser: identity.Name, JJEmail: identity.Email, TimeoutMs: int(timeout.Milliseconds()), Branch: branch}
+	frame := shimwire.AdoptWorkingCopy{ID: id, JJUser: identity.Name, JJEmail: identity.Email, TimeoutMs: int(timeout.Milliseconds()), Branch: branch, Ref: ref}
 	if err := frame.Validate(); err != nil {
 		return fmt.Errorf("worker-stream: %s: %w", c.claim, err)
+	}
+	if ref != "" && !c.adoptRef {
+		return fmt.Errorf("worker-stream: %s: the shim does not support adopting ref %q; update the worker image or shim binary", c.claim, ref)
 	}
 	answer, err := c.request(ctx, frame, id, "", timeout+c.rpcTimeout)
 	if err != nil {

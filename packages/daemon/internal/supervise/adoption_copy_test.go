@@ -18,6 +18,34 @@ const (
 	taskBCopy = "legion/LEGION-209.b"
 )
 
+func TestAPhaseTaskAdoptsAnImportedRefEvenForARoleThatDoesNotCommit(t *testing.T) {
+	const ref = "deps/x"
+	took := make(chan AdoptionCopy, 1)
+	h, _ := newReviewerHarness(t, "head-1")
+	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
+		return runtime.GitIdentity{Name: "reviewer", Email: "reviewer@example.test"}, nil
+	}
+	h.deps.TakeAdoption = func(copy AdoptionCopy) (claim.Token, bool) {
+		took <- copy
+		return "", true
+	}
+	h.restart()
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: "review the imported pull request", Phase: phase.Reviewing, Generation: 5, Branch: taskBCopy, Ref: ref})
+	adoption := h.wantCalls("AdoptWorkingCopy", 1)[0]
+	if adoption.Branch != taskBCopy || adoption.Ref != ref {
+		t.Fatalf("runtime adoption = %+v, want branch %s, ref %s", adoption, taskBCopy, ref)
+	}
+	select {
+	case copy := <-took:
+		if copy.Branch != taskBCopy || copy.Ref != ref {
+			t.Fatalf("adoption slot was taken for %+v, want branch %s, ref %s", copy, taskBCopy, ref)
+		}
+	default:
+		t.Fatal("sent an adoption without taking its slot")
+	}
+}
+
 // copyRig is two claims of one issue, each a machine of its own: the implementer, which takes the
 // phase task of task a in the issue's own working copy, and the tester, whose phase task adopts
 // the working copy its branch names. The tester's machine reads the implementer's published view

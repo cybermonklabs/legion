@@ -31,7 +31,7 @@ type gatedAdoption struct {
 	most    int
 }
 
-func (g *gatedAdoption) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
+func (g *gatedAdoption) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch, ref string) error {
 	g.mu.Lock()
 	g.running++
 	g.most = max(g.most, g.running)
@@ -47,7 +47,7 @@ func (g *gatedAdoption) AdoptWorkingCopy(ctx context.Context, loc runtime.Locato
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	return g.Runtime.AdoptWorkingCopy(ctx, loc, id, branch)
+	return g.Runtime.AdoptWorkingCopy(ctx, loc, id, branch, ref)
 }
 
 // mostAtOnce is the most adoptions that ran at one time so far.

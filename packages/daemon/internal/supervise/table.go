@@ -970,6 +970,7 @@ type RequestDeliver struct {
 	Task   string
 	ID     string
 	Branch string
+	Ref    string
 	Phase  phase.Phase
 	// Generation is the issue generation the task belongs to, and is what a completion reported
 	// for it is attributed to. An operator's own task names none.

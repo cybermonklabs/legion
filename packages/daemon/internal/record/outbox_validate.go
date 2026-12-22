@@ -299,6 +299,14 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				return fmt.Errorf("a supervise %s on %s names branch %q; only a start of a task or a start for news can name a task branch of its own issue", value.Op, issue, value.Branch)
 			}
 		}
+		if value.Ref != "" {
+			if value.Branch == "" {
+				return fmt.Errorf("a supervise %s on %s names ref %q without a task branch for its working copy", value.Op, issue, value.Ref)
+			}
+			if !claim.ValidImportedRef(value.Ref) {
+				return fmt.Errorf("a supervise %s on %s names ref %q, not a literal Git branch name", value.Op, issue, value.Ref)
+			}
+		}
 		if (value.Op == "tree_close") != (value.Linger != 0) {
 			return fmt.Errorf("a tree close, and only a tree close, names the root generation of its linger")
 		}

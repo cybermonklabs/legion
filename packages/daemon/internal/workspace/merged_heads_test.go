@@ -287,7 +287,7 @@ func TestAReadGivenEachTasksMergedHeadCountsOnlyTheUnmergedTask(t *testing.T) {
 	for _, task := range []string{"a", "b", "c"} {
 		branch := Bookmark("WIDGETS-42") + "." + task
 		heads[task] = pushRemoteBranch(t, run.remote, branch, task+".txt")
-		provisioned, err := ProvisionTask(ctx, ctx, run, f.issue.Dir, branch, func(line string) { t.Logf("provisioning logged: %s", line) })
+		provisioned, err := ProvisionTask(ctx, ctx, run, f.issue.Dir, branch, "", func(line string) { t.Logf("provisioning logged: %s", line) })
 		if err != nil {
 			t.Fatalf("ProvisionTask(%s): %v", branch, err)
 		}

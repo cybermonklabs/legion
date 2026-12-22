@@ -225,7 +225,7 @@ func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) error {
 	}
 	defer done()
 	jj := opened.jj
-	dir, err := s.adoptionDir(opened.ctx, budget, jj, opened.dir, request.Branch)
+	dir, err := s.adoptionDir(opened.ctx, budget, jj, opened.dir, request.Branch, request.Ref)
 	if err != nil {
 		return err
 	}
@@ -242,24 +242,9 @@ func (s *shim) runAdoption(request shimwire.AdoptWorkingCopy) error {
 	return err
 }
 
-// adoptionDir is the working copy the adoption of branch runs in, derived from the role's
-// workspace dir (LEGION_WORKSPACE, the issue's own workspace for every role) and the branch, never
-// from a path the daemon sends: dir itself for "" — the frame of a daemon before the branch — and
-// for the issue's own branch, and the task's working copy beside the issue's own workspace
-// otherwise; a branch of another issue is refused. A task's
-// working copy goes through workspace.ProvisionTask at every adoption, with the git and jj of
-// PATH, started through the shim's guard as every child it waits for is (shim.children): it makes
-// the working copy where it is not there, a workspace of the issue's clone on the task's branch as
-// origin has it, and brings one that is there up to date, so a checkout that the adoption's budget
-// or a stop of the shim cut short, which leaves a registered working copy with no file, is
-// finished by the next adoption. The wait for the clone's lock and each command before the
-// checkout hold the adoption's context and budget (ctx, budget); the checkout holds
-// workspace.CheckoutTimeout under the shim's command context (s.commands), which ends with the
-// shim, since a whole checkout outlives an adoption's budget. Such an adoption then fails at its
-// next command, as the daemon, which waits for the budget, has read it, and the next adoption
-// finds the working copy whole. Each task's working copy is warmed for CodeGraph as the issue's is
-// (warmCodegraphOf).
-func (s *shim) adoptionDir(ctx context.Context, budget time.Duration, jj, dir, branch string) (string, error) {
+// adoptionDir uses the copy's branch for the path even when the copy is on an imported ref.
+// Provisioning and checkout have separate deadlines: a whole checkout can outlive the adoption.
+func (s *shim) adoptionDir(ctx context.Context, budget time.Duration, jj, dir, branch, ref string) (string, error) {
 	if branch == "" {
 		return dir, nil
 	}
@@ -281,7 +266,7 @@ func (s *shim) adoptionDir(ctx context.Context, budget time.Duration, jj, dir, b
 	} else {
 		run = workspace.NewRunner(s.children.Starter(), budget, tools)
 	}
-	task, err := workspace.ProvisionTask(ctx, s.commands, run, dir, branch, func(line string) { s.log.Printf("[worker-shim] %s", line) })
+	task, err := workspace.ProvisionTask(ctx, s.commands, run, dir, branch, ref, func(line string) { s.log.Printf("[worker-shim] %s", line) })
 	if err != nil {
 		return "", fmt.Errorf("worker-shim: make the working copy of %s: %w", branch, err)
 	}

@@ -1,6 +1,8 @@
 package record
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -46,6 +48,37 @@ func TestASuperviseClaimIsAClaimOfItsOwnIssue(t *testing.T) {
 			}
 			if !tc.ok && err == nil {
 				t.Errorf("validateOutboxPayload of %s = nil, want it refused", tc.name)
+			}
+		})
+	}
+}
+
+func TestASuperviseRefRequiresAStartInATaskCopy(t *testing.T) {
+	const issue = "LEGION-208"
+	for _, tc := range []struct {
+		name    string
+		payload string
+		refused bool
+	}{
+		{"imported ref", `{"op":"start","task":"test","branch":"legion/LEGION-208.d","ref":"deps/x"}`, false},
+		{"no ref", `{"op":"start","task":"test","branch":"legion/LEGION-208.d"}`, false},
+		{"not a start", `{"op":"suspend","ref":"deps/x"}`, true},
+		{"no task copy", `{"op":"start","task":"test","ref":"deps/x"}`, true},
+		{"Legion branch ref", `{"op":"start","task":"test","branch":"legion/LEGION-208.d","ref":"legion/OTHER-42"}`, false},
+		{"qualified ref", `{"op":"start","task":"test","branch":"legion/LEGION-208.d","ref":"refs/heads/deps/x"}`, true},
+		{"invalid ref", `{"op":"start","task":"test","branch":"legion/LEGION-208.d","ref":"deps/../x"}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := SuperviseRequest{Tree: issue, Role: claim.RoleTester, Generation: 1}
+			if err := json.Unmarshal([]byte(tc.payload), &row); err != nil {
+				t.Fatal(err)
+			}
+			err := validateOutboxPayload(issue, row)
+			if tc.refused && (err == nil || !strings.Contains(err.Error(), "ref")) {
+				t.Fatalf("validateOutboxPayload = %v, want a refusal naming the ref", err)
+			}
+			if !tc.refused && err != nil {
+				t.Fatalf("validateOutboxPayload = %v, want nil", err)
 			}
 		})
 	}

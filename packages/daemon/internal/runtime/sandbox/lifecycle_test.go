@@ -424,13 +424,13 @@ func TestAdoptWorkingCopyAsksTheRecordedProcess(t *testing.T) {
 	g.conns.Register(workerToken, conn)
 	loc := g.spawn(workerSpec(t))
 	id := runtime.GitIdentity{Name: "legion-implement[bot]", Email: "1+legion-implement[bot]@users.noreply.github.com"}
-	if err := g.r.AdoptWorkingCopy(g.ctx, loc, id, "legion/INFRA-1.d"); err != nil {
+	if err := g.r.AdoptWorkingCopy(g.ctx, loc, id, "legion/INFRA-1.d", "deps/x"); err != nil {
 		t.Fatal(err)
 	}
-	if adoptions := conn.Adoptions(); len(adoptions) != 1 || adoptions[0].Identity != id || adoptions[0].Branch != "legion/INFRA-1.d" {
+	if adoptions := conn.Adoptions(); len(adoptions) != 1 || adoptions[0].Identity != id || adoptions[0].Branch != "legion/INFRA-1.d" || adoptions[0].Ref != "deps/x" {
 		t.Fatalf("adoptions %+v, want one of %s for legion/INFRA-1.d", adoptions, id.Name)
 	}
-	if err := g.r.AdoptWorkingCopy(g.ctx, sandboxLocator(workerToken, "uid-pod-stale"), id, ""); err == nil {
+	if err := g.r.AdoptWorkingCopy(g.ctx, sandboxLocator(workerToken, "uid-pod-stale"), id, "", ""); err == nil {
 		t.Fatal("a stale locator's adoption was asked")
 	}
 }

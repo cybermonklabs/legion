@@ -631,6 +631,38 @@ func TestAnAdoptionFrameRefusesABranchThatIsNoTasks(t *testing.T) {
 	}
 }
 
+func TestAnAdoptionFrameRefusesAnInvalidImportedRef(t *testing.T) {
+	for _, tc := range []struct {
+		branch string
+		ref    string
+	}{
+		{"legion/INFRA-1.d", "deps/../x"},
+		{"legion/INFRA-1.d", "refs/heads/deps/x"},
+		{"legion/INFRA-1.d", " \x00"},
+		{"legion/INFRA-1", "deps/x"},
+		{"", "deps/x"},
+	} {
+		line := fmt.Sprintf(`{"type":"adopt-working-copy","id":"r4","jjUser":"legion","jjEmail":"legion@example.com","timeoutMs":30000,"branch":%s,"ref":%s}`,
+			jsonString(t, tc.branch), jsonString(t, tc.ref))
+		frame, err := Decode([]byte(line))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := frame.(AdoptWorkingCopy).Validate(); !errors.Is(err, ErrMalformedFrame) {
+			t.Errorf("an adoption of branch %q at ref %q: Validate = %v, want ErrMalformedFrame", tc.branch, tc.ref, err)
+		}
+	}
+}
+
+func jsonString(t *testing.T, s string) []byte {
+	t.Helper()
+	value, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return value
+}
+
 // The daemon is the one sender of a start at the branch, and the shim the one writer of its answer,
 // so a malformed one is a bug to name. The answer's two commits come from the role's jj, and the
 // daemon reads each as a commit id and nothing else (runtime.StartedAt).

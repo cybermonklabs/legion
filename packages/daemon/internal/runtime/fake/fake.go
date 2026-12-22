@@ -53,6 +53,7 @@ type Call struct {
 	// Branch is AdoptWorkingCopy's branch: the task's whose working copy it adopts, "" for the
 	// issue's own.
 	Branch string
+	Ref    string
 	// Tree is CleanupTree's tree.
 	Tree string
 	// Issue is IssuePod's, WorkspaceWork's and ReplaceIssuePod's issue.
@@ -954,10 +955,10 @@ func copyKnown(k runtime.Known) runtime.Known {
 	return k
 }
 
-func (r *Runtime) AdoptWorkingCopy(_ context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
+func (r *Runtime) AdoptWorkingCopy(_ context.Context, loc runtime.Locator, id runtime.GitIdentity, branch, ref string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "AdoptWorkingCopy", Locator: loc, Identity: id, Branch: branch})
+	r.calls = append(r.calls, Call{Method: "AdoptWorkingCopy", Locator: loc, Identity: id, Branch: branch, Ref: ref})
 	return r.failures["AdoptWorkingCopy"]
 }
 

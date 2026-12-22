@@ -189,7 +189,7 @@ func TestEachRefusalIsOnlyTheSentinelOfTheCommandItRefused(t *testing.T) {
 			drive: func(h *harness, p *peer) error {
 				conn := h.conn()
 				result := async(func() error {
-					return conn.AdoptWorkingCopy(context.Background(), identity, "", time.Second)
+					return conn.AdoptWorkingCopy(context.Background(), identity, "", "", time.Second)
 				})
 				request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
 				p.send(shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: false, Error: staleLock})
@@ -204,7 +204,7 @@ func TestEachRefusalIsOnlyTheSentinelOfTheCommandItRefused(t *testing.T) {
 			drive: func(h *harness, p *peer) error {
 				conn := h.conn()
 				result := async(func() error {
-					return conn.AdoptWorkingCopy(context.Background(), identity, "", time.Second)
+					return conn.AdoptWorkingCopy(context.Background(), identity, "", "", time.Second)
 				})
 				request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
 				p.send(shimwire.Response{ID: request.ID, Command: shimwire.TypeAdoptWorkingCopy,
@@ -227,7 +227,7 @@ func TestEachRefusalIsOnlyTheSentinelOfTheCommandItRefused(t *testing.T) {
 			drive: func(h *harness, p *peer) error {
 				conn := h.conn()
 				result := async(func() error {
-					return conn.AdoptWorkingCopy(context.Background(), identity, "", time.Second)
+					return conn.AdoptWorkingCopy(context.Background(), identity, "", "", time.Second)
 				})
 				p.expect(shimwire.TypeAdoptWorkingCopy)
 				p.conn.Close()
@@ -1001,7 +1001,7 @@ func TestAdoptWorkingCopyAsksTheShimAndReadsItsResult(t *testing.T) {
 	conn := h.conn()
 	identity := runtime.GitIdentity{Name: "legion-bot", Email: "bot@legion.dev"}
 
-	result := async(func() error { return conn.AdoptWorkingCopy(context.Background(), identity, "", 3*time.Second) })
+	result := async(func() error { return conn.AdoptWorkingCopy(context.Background(), identity, "", "", 3*time.Second) })
 	request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
 	if request.JJUser != "legion-bot" || request.JJEmail != "bot@legion.dev" || request.TimeoutMs != 3000 || request.ID == "" {
 		t.Fatalf("adopt-working-copy frame = %#v", request)
@@ -1011,7 +1011,7 @@ func TestAdoptWorkingCopyAsksTheShimAndReadsItsResult(t *testing.T) {
 		t.Fatalf("AdoptWorkingCopy: %v", err)
 	}
 
-	result = async(func() error { return conn.AdoptWorkingCopy(context.Background(), identity, "", 3*time.Second) })
+	result = async(func() error { return conn.AdoptWorkingCopy(context.Background(), identity, "", "", 3*time.Second) })
 	request = p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
 	p.send(shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: false, Error: "jj metaedit exited 1"})
 	err := awaitResult(t, result)
@@ -1020,10 +1020,10 @@ func TestAdoptWorkingCopyAsksTheShimAndReadsItsResult(t *testing.T) {
 		t.Fatalf("AdoptWorkingCopy = %v, want a RefusedError carrying the shim's error", err)
 	}
 
-	if err := conn.AdoptWorkingCopy(context.Background(), runtime.GitIdentity{}, "", time.Second); err == nil {
+	if err := conn.AdoptWorkingCopy(context.Background(), runtime.GitIdentity{}, "", "", time.Second); err == nil {
 		t.Fatal("AdoptWorkingCopy sent a frame with no identity")
 	}
-	if err := conn.AdoptWorkingCopy(context.Background(), identity, "main", time.Second); !errors.Is(err, shimwire.ErrMalformedFrame) {
+	if err := conn.AdoptWorkingCopy(context.Background(), identity, "main", "", time.Second); !errors.Is(err, shimwire.ErrMalformedFrame) {
 		t.Fatalf("AdoptWorkingCopy of the branch main = %v, want the frame refused before it is sent", err)
 	}
 }
@@ -1052,7 +1052,7 @@ func TestARefusalCarriesABoundedPartOfWhatTheShimWrote(t *testing.T) {
 			wrote := mark + strings.Repeat("Q", 1<<20)
 
 			result := async(func() error {
-				return conn.AdoptWorkingCopy(context.Background(), runtime.GitIdentity{Name: "legion-bot", Email: "bot@legion.dev"}, "", 3*time.Second)
+				return conn.AdoptWorkingCopy(context.Background(), runtime.GitIdentity{Name: "legion-bot", Email: "bot@legion.dev"}, "", "", 3*time.Second)
 			})
 			request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
 			p.sendChunked("adopt-refused-1", mustJSON(t, shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: false, Error: wrote}))
@@ -1150,7 +1150,7 @@ func TestARefusalTheShimCutKeepsTheShimsCount(t *testing.T) {
 		}},
 		{"a refusal of an adoption", func(t *testing.T, p *peer, conn *Conn) error {
 			result := async(func() error {
-				return conn.AdoptWorkingCopy(context.Background(), runtime.GitIdentity{Name: "legion-bot", Email: "bot@legion.dev"}, "", 3*time.Second)
+				return conn.AdoptWorkingCopy(context.Background(), runtime.GitIdentity{Name: "legion-bot", Email: "bot@legion.dev"}, "", "", 3*time.Second)
 			})
 			request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
 			p.send(shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: false, Error: answered})
@@ -1411,7 +1411,7 @@ func TestAnAdoptionFrameCarriesItsBranch(t *testing.T) {
 	conn := h.conn()
 	identity := runtime.GitIdentity{Name: "legion-bot", Email: "bot@legion.dev"}
 	for _, branch := range []string{"legion/INFRA-1.d", ""} {
-		result := async(func() error { return conn.AdoptWorkingCopy(context.Background(), identity, branch, 3*time.Second) })
+		result := async(func() error { return conn.AdoptWorkingCopy(context.Background(), identity, branch, "", 3*time.Second) })
 		request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
 		p.send(shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: true})
 		if err := awaitResult(t, result); err != nil {
@@ -1432,6 +1432,45 @@ func TestAnAdoptionFrameCarriesItsBranch(t *testing.T) {
 			t.Errorf("the adoption of the issue's own working copy went on the wire as %s, want no branch key", line)
 		}
 	}
+}
+
+func TestAnAdoptionFrameCarriesItsRefOnlyToAShimThatOffersIt(t *testing.T) {
+	const branch, ref = "legion/INFRA-1.d", "deps/x"
+	identity := runtime.GitIdentity{Name: "legion-bot", Email: "bot@legion.dev"}
+	t.Run("offers imported refs", func(t *testing.T) {
+		h := startListener(t, harnessOptions{})
+		p := h.connectWith(shimwire.Hello2{BootToken: testToken, AdoptRef: true})
+		conn := h.conn()
+		result := async(func() error { return conn.AdoptWorkingCopy(t.Context(), identity, branch, ref, time.Second) })
+		request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
+		if request.Branch != branch || request.Ref != ref {
+			t.Fatalf("adoption names branch %q and ref %q, want %q and %q", request.Branch, request.Ref, branch, ref)
+		}
+		p.send(shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: true})
+		if err := awaitResult(t, result); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("does not offer imported refs", func(t *testing.T) {
+		h := startListener(t, harnessOptions{})
+		p := h.connect(testToken)
+		conn := h.conn()
+		if err := conn.AdoptWorkingCopy(t.Context(), identity, branch, ref, time.Second); err == nil ||
+			!strings.Contains(err.Error(), "shim does not support") || !strings.Contains(err.Error(), ref) {
+			t.Fatalf("adopting %q through an older shim returned %v, want a capability refusal naming the ref", ref, err)
+		}
+		result := async(func() error { return conn.AdoptWorkingCopy(t.Context(), identity, branch, "", time.Second) })
+		request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)
+		p.send(shimwire.AdoptWorkingCopyResult{ID: request.ID, OK: true})
+		if err := awaitResult(t, result); err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range p.lines() {
+			if strings.Contains(line, `"ref"`) {
+				t.Fatalf("the older shim received %s, want no ref field", line)
+			}
+		}
+	})
 }
 
 // The start at the branch is a request the shim answers itself: the frame names the bookmark, the
@@ -1519,7 +1558,7 @@ func TestAnUnansweredAdoptionOrStartEndsAtItsBudgetAndTheRPCTimeout(t *testing.T
 	}{
 		{name: "the adoption of a task's working copy",
 			ask: func(conn *Conn) error {
-				return conn.AdoptWorkingCopy(context.Background(), identity, "legion/ACME-1.d", timeout)
+				return conn.AdoptWorkingCopy(context.Background(), identity, "legion/ACME-1.d", "", timeout)
 			},
 			read: func(p *peer) (string, int) {
 				request := p.expect(shimwire.TypeAdoptWorkingCopy).(shimwire.AdoptWorkingCopy)

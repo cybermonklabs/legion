@@ -380,8 +380,8 @@ func (l *taskCopiesLive) implementerGone(c *stepClaimant) (*stepClaimant, taskSt
 type branchlessPod struct{ *tasksPod }
 
 // AdoptWorkingCopy is the pod's adoption (tasksPod.AdoptWorkingCopy) of no branch.
-func (p branchlessPod) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, _ string) error {
-	return p.tasksPod.AdoptWorkingCopy(ctx, loc, id, "")
+func (p branchlessPod) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, _, _ string) error {
+	return p.tasksPod.AdoptWorkingCopy(ctx, loc, id, "", "")
 }
 
 // bootBranchless is the rig's boot (tasksRig.boot) with the daemon's runtime the rig's pod as

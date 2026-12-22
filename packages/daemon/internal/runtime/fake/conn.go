@@ -27,12 +27,11 @@ type Prompt struct {
 	Request    string
 }
 
-// Adoption is one working-copy adoption the daemon asked the agent's side to perform: the
-// identity, the branch of the task whose working copy it is ("" for the issue's own) and the
-// budget.
+// Adoption is one working-copy adoption the daemon asked the shim to perform.
 type Adoption struct {
 	Identity runtime.GitIdentity
 	Branch   string
+	Ref      string
 	Timeout  time.Duration
 }
 
@@ -138,10 +137,10 @@ func (c *Conn) GetState(_ context.Context) (runtime.ConnState, error) {
 
 func (c *Conn) Shutdown(_ context.Context) error { return nil }
 
-func (c *Conn) AdoptWorkingCopy(_ context.Context, id runtime.GitIdentity, branch string, timeout time.Duration) error {
+func (c *Conn) AdoptWorkingCopy(_ context.Context, id runtime.GitIdentity, branch, ref string, timeout time.Duration) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.adoptions = append(c.adoptions, Adoption{Identity: id, Branch: branch, Timeout: timeout})
+	c.adoptions = append(c.adoptions, Adoption{Identity: id, Branch: branch, Ref: ref, Timeout: timeout})
 	return c.failures["AdoptWorkingCopy"]
 }
 

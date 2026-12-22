@@ -46,6 +46,7 @@ func TestTheAbandonedSessionsSentenceNamesTheDeliverysBranch(t *testing.T) {
 		want string
 	}{
 		{&Delivery{Branch: "legion/LEGION-208.b"}, "your branch legion/LEGION-208.b "},
+		{&Delivery{Branch: "legion/LEGION-208.b", Ref: "deps/x"}, `the imported ref "deps/x" `},
 		{&Delivery{}, "your branch legion/LEGION-208 "},
 		{nil, "your branch legion/LEGION-208 "},
 	} {

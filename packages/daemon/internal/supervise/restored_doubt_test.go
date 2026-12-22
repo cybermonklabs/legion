@@ -275,7 +275,7 @@ type firstAdoptionGate struct {
 	calls   atomic.Int32
 }
 
-func (g *firstAdoptionGate) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
+func (g *firstAdoptionGate) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch, ref string) error {
 	if g.calls.Add(1) == 1 {
 		g.entered <- string(loc.Claim)
 		select {
@@ -287,7 +287,7 @@ func (g *firstAdoptionGate) AdoptWorkingCopy(ctx context.Context, loc runtime.Lo
 			return ctx.Err()
 		}
 	}
-	return g.Runtime.AdoptWorkingCopy(ctx, loc, id, branch)
+	return g.Runtime.AdoptWorkingCopy(ctx, loc, id, branch, ref)
 }
 
 // adoptingInDoubt is a phase task whose send waits at its adoption of the working copy

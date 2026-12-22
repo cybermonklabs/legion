@@ -151,6 +151,7 @@ type Delivery struct {
 	Task string
 	// Branch names the task's working copy. Empty means the issue's own working copy.
 	Branch string
+	Ref    string
 	// WaitID identifies the declaration whose time produced this task.
 	WaitID string
 	// Generation is the issue generation this task belongs to, from the start row that queued it.
@@ -443,8 +444,7 @@ func startedNote(at runtime.StartAt, started runtime.StartedAt) string {
 	return strings.Join(sentences, " ") + "\n\n"
 }
 
-// BranchOf is the GitHub branch this delivery works on, for the issue keyed issue: d.Branch when
-// non-empty, or the issue's own branch (claim.IssueBranch) when d is nil or d.Branch is empty.
+// BranchOf identifies the working copy independently of the ref checked out there.
 func (d *Delivery) BranchOf(issue string) string {
 	if d != nil && d.Branch != "" {
 		return d.Branch
@@ -1008,7 +1008,8 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry, Role: role,
 		PhaseAssignment: request.PhaseAssignment, PhaseAssignmentEntry: request.PhaseAssignmentEntry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask, WaitID: request.WaitID,
-		QueuedAt: m.deps.Clock.Now(), RoundNamed: request.RoundNamed, Branch: request.Branch, Agent: request.Agent, StartAt: StartAt{StartAt: request.StartAt}}
+		QueuedAt: m.deps.Clock.Now(), RoundNamed: request.RoundNamed, Branch: request.Branch, Ref: request.Ref,
+		Agent: request.Agent, StartAt: StartAt{StartAt: request.StartAt}}
 	if request.Row > 0 || request.Entry > 0 || request.PhaseAssignment {
 		// The claim records the row, the entry and its handshake only once the store has them
 		// with the delivery: a write that failed leaves the row undelivered and the entry ungiven,
@@ -2558,7 +2559,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 	// pod runtime and the repository's on the tmux runtime. A send another claim's adoption holds is
 	// not started; the task waits, unsent and charged nothing, for that adoption's end, which wakes
 	// it (Deps.ReleaseAdoption), or for the next sweep.
-	adoption := AdoptionCopy{Issue: m.claim.Issue, Branch: d.BranchOf(m.claim.Issue), Claim: token}
+	adoption := AdoptionCopy{Issue: m.claim.Issue, Branch: d.BranchOf(m.claim.Issue), Ref: d.Ref, Claim: token}
 	if repo := m.claim.WorkingRepository; repo != nil {
 		adoption.Repository = repo.StringOrEmpty()
 	}
@@ -2778,9 +2779,11 @@ func (m *Machine) reviewsRecordedHead(ctx context.Context) (bool, error) {
 // the workspace from whichever role is working in it. A daemon with no GitHub Apps adopts
 // nothing. The controller has no checkout, and a review role (the reviewer, or a role of type
 // review the issue's plan defines) reads evidence without writing a phase commit
-// to the issue's workspace.
+// to the issue's workspace. A delivery that names a ref (Delivery.Ref) adopts for any role: the
+// task's work is an existing pull request, its copy is the task's own checked out at that pull
+// request's head, and a review may be the task's first step, so the copy must exist before it reads.
 func (m *Machine) adopts(d Delivery, commits bool) bool {
-	return m.deps.Identity != nil && d.Phase != "" && commits
+	return m.deps.Identity != nil && d.Phase != "" && (commits || d.Ref != "")
 }
 
 // issueInTurn names another claim of this claim's issue whose turn or send holds this claim's
@@ -2823,12 +2826,7 @@ func (m *Machine) releaseAdoption(adoption AdoptionCopy) {
 // read as the transport's silence: it is raised here, before any frame leaves the daemon, and the
 // send's refusal is logged by that name (table.go's refused).
 //
-// An adoption the shim answers ok is logged here, once, at Info: the task, its phase, the App's git
-// name — never a token — and how long the call to adopt took (Runtime.AdoptWorkingCopy): the
-// runtime's own check of where the claim's process runs, then the round trip to the shim and back,
-// with the shim's own work inside it. The refusals are logged where the send's outcome is
-// (refused); without this line nothing in the log tells which tasks adopted the working copy,
-// which is what a production check reads to see the rule held (dispatch://INFRA-2695).
+// Keep the successful adoption's duration separate from the prompt round trip.
 func (m *Machine) adopt(ctx context.Context, role claim.Role, loc *runtime.Locator, d *Delivery) error {
 	if loc == nil {
 		return fmt.Errorf("adopt the working copy of %s: the claim has no locator", m.claim.Token)
@@ -2838,11 +2836,11 @@ func (m *Machine) adopt(ctx context.Context, role claim.Role, loc *runtime.Locat
 		return fmt.Errorf("%w: the git identity of %s: %w", runtime.ErrIdentityUnavailable, m.claim.Token, err)
 	}
 	started := m.deps.Clock.Now()
-	if err := m.deps.Runtime.AdoptWorkingCopy(ctx, *loc, id, d.Branch); err != nil {
+	if err := m.deps.Runtime.AdoptWorkingCopy(ctx, *loc, id, d.Branch, d.Ref); err != nil {
 		return err
 	}
 	m.log.Info("supervise: the working copy was adopted for the phase task",
-		"delivery", d.ID, "phase", string(d.Phase), "branch", d.Branch, "identity", id.Name, "took", m.deps.Clock.Now().Sub(started))
+		"delivery", d.ID, "phase", string(d.Phase), "branch", d.Branch, "ref", d.Ref, "identity", id.Name, "took", m.deps.Clock.Now().Sub(started))
 	return nil
 }
 
@@ -3383,9 +3381,13 @@ func abandonedTask(c Claim, d *Delivery, last bool) string {
 	if c.Role == claim.RoleController {
 		return controllerAbandonedTask(c, last)
 	}
-	read := fmt.Sprintf("read the issue, then your branch %s and the handoff records its phases wrote on "+
+	branch := "your branch " + d.BranchOf(c.Issue)
+	if d != nil && d.Ref != "" {
+		branch = fmt.Sprintf("the imported ref %q", d.Ref)
+	}
+	read := fmt.Sprintf("read the issue, then %s and the handoff records its phases wrote on "+
 		"the issue, which `dispatch handoff-read --issue %s --phase <word>` reads (%s)",
-		d.BranchOf(c.Issue), c.Issue, handoffWords())
+		branch, c.Issue, handoffWords())
 	another := c.Abandoned.OfAnotherAgent(c.SessionAgent)
 	var sentence string
 	if another {

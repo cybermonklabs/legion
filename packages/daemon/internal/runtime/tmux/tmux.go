@@ -859,11 +859,8 @@ func (r *Runtime) verifiedConn(ctx context.Context, loc runtime.Locator, pane st
 	return conn, nil
 }
 
-// AdoptWorkingCopy has the agent's shim set the author of the working copy of the task whose branch
-// is branch, "" for the issue's own — the shared `jj metaedit --update-author` run in that working
-// copy — over the claim's connection, bounded by the adoption timeout. The recorded process must
-// still verify: the connection is its.
-func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
+// AdoptWorkingCopy verifies the pane still holds the recorded process before using its shim.
+func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch, ref string) error {
 	pane, inc, err := r.paneOf(loc)
 	if err != nil {
 		return err
@@ -872,7 +869,7 @@ func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id 
 	if err != nil {
 		return fmt.Errorf("adopt %s's working copy: %w", loc.Claim, err)
 	}
-	if err := conn.AdoptWorkingCopy(ctx, id, branch, r.adoptTimeout); err != nil {
+	if err := conn.AdoptWorkingCopy(ctx, id, branch, ref, r.adoptTimeout); err != nil {
 		return fmt.Errorf("adopt %s's working copy for %s <%s>: %w", loc.Claim, id.Name, id.Email, err)
 	}
 	return nil

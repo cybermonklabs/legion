@@ -69,6 +69,7 @@ const adoptionOutstandingTurnLog = "supervise: the agent is in a turn the daemon
 type AdoptionCopy struct {
 	Issue  string
 	Branch string
+	Ref    string
 	Claim  claim.Token
 	// Repository is the repository the adopting claim's process works, as its launch recorded it
 	// (Claim.WorkingRepository), "" where it recorded none. A send reads it once, under the
@@ -151,7 +152,7 @@ func (m *Machine) AdoptionClaim(adoption AdoptionCopy) (Claim, bool) {
 // claims before the slower reads and again after them, so they do not widen the gap between the
 // check and the send.
 func (m *Machine) adoptionHeld(ctx context.Context, conn runtime.Conn, delivery Delivery, asked bool) (bool, error) {
-	adoption := AdoptionCopy{Issue: m.claim.Issue, Branch: delivery.BranchOf(m.claim.Issue), Claim: m.claim.Token}
+	adoption := AdoptionCopy{Issue: m.claim.Issue, Branch: delivery.BranchOf(m.claim.Issue), Ref: delivery.Ref, Claim: m.claim.Token}
 	if held, err := m.adoptionHeldByTurn(ctx, delivery, adoption); held || err != nil {
 		return held, err
 	}

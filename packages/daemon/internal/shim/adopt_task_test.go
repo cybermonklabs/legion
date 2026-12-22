@@ -63,6 +63,101 @@ func TestTheAdoptionOfATasksBranchMakesItsWorkingCopy(t *testing.T) {
 	}
 }
 
+func TestTheShimOffersImportedRefAdoptionInItsHello(t *testing.T) {
+	path := socketPath(t)
+	daemon := listen(t, path)
+	run(t, config(t, path, newOMP(t)), newClock())
+	hello, ok := daemon.accept(t).next(t).(shimwire.Hello2)
+	if !ok || hello.BootToken != bootToken || !hello.AdoptRef {
+		t.Fatalf("the shim sent hello %#v, want it to offer imported-ref adoption", hello)
+	}
+}
+
+func TestAdoptionUsesTheTaskDirectoryForAnImportedRef(t *testing.T) {
+	testbin.RequireJJFilters(t)
+	pod := newTaskPod(t)
+	const branch = "legion/INFRA-1.imported"
+	const ref = "refs/heads/deps/x"
+	const adoption = `{"type":"adopt-working-copy","id":"adopt-imported","jjUser":"legion-reviewer[bot]","jjEmail":"reviewer@example.test","timeoutMs":120000,"branch":"legion/INFRA-1.imported","ref":"deps/x"}`
+	p := pod.shim(t, nil)
+	dir, err := workspace.TaskDir(pod.issue, branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(filepath.Dir(pod.issue), "infra-1.imported"); dir != want {
+		t.Fatalf("TaskDir(%q) = %s, want %s", branch, dir, want)
+	}
+	for _, task := range []string{"d", "b.2"} {
+		head := pod.heads["legion/INFRA-1."+task]
+		pod.git(t, pod.remote, "update-ref", ref, head)
+		before := pod.git(t, pod.remote, "show-ref")
+		p.sendLine(t, adoption)
+		if got := p.next(t); got != (shimwire.AdoptWorkingCopyResult{ID: "adopt-imported", OK: true}) {
+			t.Fatalf("adopting deps/x at %s answered %#v", head, got)
+		}
+		if parent := pod.jj(t, dir, "log", "--ignore-working-copy", "-r", "@-", "--no-graph", "-T", "commit_id"); parent != head {
+			t.Fatalf("the working copy in %s is at %s, want origin's deps/x head %s", dir, parent, head)
+		}
+		if content, err := os.ReadFile(filepath.Join(dir, task+".txt")); err != nil || string(content) != task+"\n" {
+			t.Fatalf("the working copy at %s lacks %s.txt: %q, %v", head, task, content, err)
+		}
+		if author := pod.jj(t, dir, "log", "--ignore-working-copy", "-r", "@", "--no-graph", "-T", "author.email()"); author != "reviewer@example.test" {
+			t.Fatalf("the working copy is authored by %q, want reviewer@example.test", author)
+		}
+		if after := pod.git(t, pod.remote, "show-ref"); after != before {
+			t.Fatalf("adoption changed origin's refs:\nbefore:\n%s\nafter:\n%s", before, after)
+		}
+	}
+	if local := pod.jj(t, dir, "log", "--ignore-working-copy", "-r", `bookmarks(exact:"legion/INFRA-1.imported") | bookmarks(exact:"deps/x")`, "--no-graph", "-T", "commit_id"); local != "" {
+		t.Fatalf("adoption created a local bookmark at %s", local)
+	}
+	pod.git(t, pod.remote, "update-ref", "-d", ref)
+	p.sendLine(t, adoption)
+	if got, ok := p.next(t).(shimwire.AdoptWorkingCopyResult); !ok || got.OK || !strings.Contains(got.Error, "deps/x") {
+		t.Fatalf("adopting deps/x after origin deleted it answered %#v, want a refusal naming deps/x", got)
+	}
+}
+
+func TestAdoptionUsesTheTaskDirectoryForAnImportedLegionBranch(t *testing.T) {
+	testbin.RequireJJFilters(t)
+	pod := newTaskPod(t)
+	const branch, ref = "legion/INFRA-1.imported-legion", "legion/INFRA-1.d"
+	before := pod.git(t, pod.remote, "show-ref")
+	pod.jj(t, pod.clone, "config", "set", "--repo", "remotes.origin.auto-track-bookmarks", `"*"`)
+	p := pod.shim(t, nil)
+	p.send(t, shimwire.AdoptWorkingCopy{ID: "adopt-legion-head", JJUser: adoptUser, JJEmail: adoptEmail,
+		TimeoutMs: 120_000, Branch: branch, Ref: ref})
+	if got := p.next(t); got != (shimwire.AdoptWorkingCopyResult{ID: "adopt-legion-head", OK: true}) {
+		t.Fatalf("adopting %s answered %#v", ref, got)
+	}
+	dir, err := workspace.TaskDir(pod.issue, branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head := pod.jj(t, dir, "log", "--ignore-working-copy", "-r", "@-", "--no-graph", "-T", "commit_id"); head != pod.heads[ref] {
+		t.Fatalf("the working copy in %s starts at %s, want %s at %s", dir, head, ref, pod.heads[ref])
+	}
+	if after := pod.git(t, pod.remote, "show-ref"); after != before {
+		t.Fatalf("adoption changed origin's refs:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+	if bookmarks := pod.jj(t, dir, "bookmark", "list", "--all-remotes", "exact:legion/INFRA-1.d", "--ignore-working-copy",
+		"-T", `remote ++ "|" ++ tracked ++ "\n"`); bookmarks != "origin|false" {
+		t.Fatalf("imported bookmark = %q, want only origin's untracked bookmark", bookmarks)
+	}
+}
+
+func TestAdoptionRefusesAnInvalidImportedRef(t *testing.T) {
+	testbin.RequireJJFilters(t)
+	pod := newTaskPod(t)
+	p := pod.shim(t, nil)
+	p.sendLine(t, `{"type":"adopt-working-copy","id":"adopt-invalid","jjUser":"legion-reviewer[bot]","jjEmail":"reviewer@example.test","timeoutMs":120000,"branch":"legion/INFRA-1.d","ref":"../d"}`)
+	got, ok := p.next(t).(shimwire.AdoptWorkingCopyResult)
+	if !ok || got.ID != "adopt-invalid" || got.OK || !strings.Contains(got.Error, "../d") {
+		t.Fatalf("adopting ../d answered %#v, want a refusal naming ../d", got)
+	}
+	pod.requireNoTaskCopy(t)
+}
+
 func TestTaskAdoptionUsesGitRoutingOnlyInPods(t *testing.T) {
 	// Not parallel: newTaskPod and the test set the process's Git environment.
 	testbin.RequireJJFilters(t)
