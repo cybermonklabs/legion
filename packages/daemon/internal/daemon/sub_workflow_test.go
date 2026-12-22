@@ -1116,8 +1116,8 @@ func (w *boundWorkflow) requireOpenBeforePass() {
 		if err := r.personRead("/api/v1/issues/"+issue, &current); err != nil || current.Status == "" {
 			r.t.Fatalf("cannot read the open issue %s before the check: status %q (%v)", issue, current.Status, err)
 		}
-		if current.Status == "done" {
-			r.t.Fatalf("workflow closed before its production check passed: %s", issue)
+		if closes := w.closeEvents(issue); current.Status == "done" || len(closes) != 0 {
+			r.t.Fatalf("workflow closed before its production check passed: %s, close events: %+v", issue, closes)
 		}
 	}
 }
@@ -1135,17 +1135,19 @@ func (w *boundWorkflow) passVerification() {
 	childChecks.awaitResultFact(check)
 	awaitDispatchStatus(r.t, r.dispatch.base, w.child, "done")
 	awaitDispatchStatus(r.t, r.dispatch.base, w.parent, "done")
+	if closes := w.closeEvents(w.child); len(closes) != 1 {
+		r.t.Fatalf("the canonical child closed %d times after its production verification; want once", len(closes))
+	}
+}
+
+func (w *boundWorkflow) closeEvents(issue string) []scratchEvent {
+	r := w.r
+	r.t.Helper()
 	var events []scratchEvent
-	if err := r.personRead("/api/v1/issues/"+w.child+"/events", &events); err != nil {
+	if err := r.personRead("/api/v1/issues/"+issue+"/events", &events); err != nil {
 		r.t.Fatal(err)
 	}
-	var closes int
-	for _, event := range events {
-		if event.Type == "issue.updated" && event.status() == "done" {
-			closes++
-		}
-	}
-	if closes != 1 {
-		r.t.Fatalf("the canonical child closed %d times after its production verification; want once", closes)
-	}
+	return slices.DeleteFunc(events, func(event scratchEvent) bool {
+		return event.Type != "issue.closed" || event.status() != "done"
+	})
 }

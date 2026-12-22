@@ -70,18 +70,31 @@ func TestPassedBoundChildStaysOpenForItsContainingMerge(t *testing.T) {
 			rig.seedChild(waitChild, phase.Testing, "testing")
 			const task = "work"
 			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+				if err := rig.engine.store.DeletePlan(t.Context(), tx, waitChild, waitGeneration); err != nil {
+					return err
+				}
 				version := record.PlanVersion{Issue: waitChild, Generation: waitGeneration, Version: 1,
 					Source: record.PlanSourceOwner, ArtifactID: "child-plan", GivenAt: rig.now, PartsOnly: partsOnly}
 				rows := []record.PlanTask{{Issue: waitChild, Generation: waitGeneration, Task: task, PlanVersion: 1,
-					BlockID: task, State: record.TaskPassed, Place: stepPlace(2), PassedHead: headTwo}}
+					BlockID: task, State: record.TaskPassed, Place: stepPlace(2)}}
 				steps := []record.PlanStep{
 					{Issue: waitChild, Generation: waitGeneration, Task: task, Position: 1, Role: "implementer", Agent: "implementer"},
 					{Issue: waitChild, Generation: waitGeneration, Task: task, Position: 2, Role: "tester", Agent: "tester"},
 				}
-				return rig.engine.store.PutPlan(t.Context(), tx, version, rows, steps)
+				if err := rig.engine.store.PutPlan(t.Context(), tx, version, rows, steps); err != nil {
+					return err
+				}
+				return rig.engine.store.SetPassedHead(t.Context(), tx, waitChild, waitGeneration, task, headTwo)
 			})
 			child := rig.issue(waitChild)
-			applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+			factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+				stored, err := rig.engine.store.Plan(ctx, tx, waitChild, waitGeneration)
+				if err != nil {
+					return err
+				}
+				if stored == nil || len(stored.Tasks) != 1 || stored.Tasks[0].State != record.TaskPassed {
+					t.Fatalf("expected a single passed task before projecting child standing: %+v", stored)
+				}
 				return rig.engine.PutTaskStanding(ctx, tx, child, task)
 			})
 			child = rig.issue(waitChild)
