@@ -2898,7 +2898,10 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 			next(w, r)
 			return
 		}
-		if queryDecoded {
+		// A decoded row's decoder refuses a key its query does not declare, as_of among them, so
+		// the gate reads as_of only where the row answers it and its query declares it
+		// (asOfQuery): GET /api/v2/me/inbox (v2AsOf).
+		if queryDecoded && !answers {
 			next(w, r)
 			return
 		}
