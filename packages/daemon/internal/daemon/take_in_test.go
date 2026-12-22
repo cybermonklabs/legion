@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -468,10 +469,12 @@ func TestTakeInRefusesLiveAndSilentArchitectsWithoutWriting(t *testing.T) {
 				return snapshot
 			}
 			lifecycleBefore := readLifecycle()
-			status, body := r.d.request(http.MethodPost, takeInPath, takeInBody(owner.grant(), root, child), false)
-			if status != http.StatusConflict || !strings.Contains(string(body), "TAKE_IN_HELD") || !strings.Contains(string(body), holder.session) {
-				t.Fatalf("take_in = %d %s, want 409 TAKE_IN_HELD naming session %s", status, body, holder.session)
-			}
+			terms := takeoverTerms{Issue: child, Tree: root, Parent: root, Operation: uuid.NewString()}
+			grant := owner.grant()
+			beforeRefusal := readTakeoverSnapshot(r, child)
+			status, body := terms.takeIn(r, grant)
+			requireTakeoverTerms(t, status, body, terms, holder.session)
+			beforeRefusal.unchanged(r, child)
 			r.person(http.MethodGet, path, nil, http.StatusOK, &after)
 			claimAfter, found, err := r.st.ReadClaim(t.Context(), holder.token)
 			if err != nil || !found {

@@ -1,0 +1,520 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+const acknowledgeTakeoverPath = "/legion/v1/children/acknowledge-takeover"
+
+type takeoverTerms struct {
+	Issue     string `json:"issue"`
+	Tree      string `json:"tree"`
+	Parent    string `json:"parent,omitempty"`
+	Revision  uint64 `json:"revision"`
+	Operation string `json:"operation"`
+}
+
+func (terms takeoverTerms) acknowledge(r *tasksRig, grant string) (int, []byte) {
+	return r.d.request(http.MethodPost, acknowledgeTakeoverPath, struct {
+		GrantID string `json:"grantId"`
+		takeoverTerms
+	}{grant, terms}, false)
+}
+
+func (terms takeoverTerms) takeIn(r *tasksRig, grant string) (int, []byte) {
+	return r.d.request(http.MethodPost, takeInPath, api.TakeInRequest{
+		GrantID: grant, Issue: terms.Issue, Parent: terms.Parent, Operation: terms.Operation,
+	}, false)
+}
+
+func acceptTakeoverAcknowledgement(t *testing.T, operation string, status int, body []byte) {
+	t.Helper()
+	var answer struct{ Operation, State string }
+	if status != http.StatusOK || json.Unmarshal(body, &answer) != nil || answer.Operation != operation || answer.State != "acknowledged" {
+		t.Fatalf("acknowledge_takeover = %d %s, want the live manager's acknowledgement route to accept operation %s", status, body, operation)
+	}
+}
+
+func takeOver(r *tasksRig, terms takeoverTerms, taker *stepClaimant, wantParent *string) {
+	r.t.Helper()
+	status, body := terms.takeIn(r, taker.grant())
+	var answer struct{ Operation, Kind, State string }
+	if status != http.StatusOK || json.Unmarshal(body, &answer) != nil || answer.Operation != terms.Operation ||
+		answer.Kind != "takeover" || (answer.State != "pending" && answer.State != "taken") {
+		r.t.Fatalf("take_in = %d %s, want takeover %s to preserve the existing workflow, not refuse it or start a new generation", status, body, terms.Operation)
+	}
+	awaitTakeInOutcome(r, terms.Operation, "taken")
+	var shown scratchIssue
+	r.person(http.MethodGet, "/api/v1/issues/"+terms.Issue, nil, http.StatusOK, &shown)
+	if !reflect.DeepEqual(shown.Parent, wantParent) {
+		r.t.Fatalf("Dispatch parent after takeover of %s = %v, want %v", terms.Issue, shown.Parent, wantParent)
+	}
+	var revision uint64
+	if err := r.st.Pool().QueryRow(r.t.Context(), `select count(*) from take_ins
+		where kind = 'takeover' and state = 'taken' and $1 = any(issues)`, terms.Issue).
+		Scan(&revision); err != nil || revision != terms.Revision+1 {
+		r.t.Fatalf("management revision of %s = %d (err %v), want %d", terms.Issue, revision, err, terms.Revision+1)
+	}
+}
+
+func assertTakeoverJoined(r *tasksRig, issue, tree string, generation uint64) {
+	r.t.Helper()
+	after := r.d.state().Issues[issue]
+	if after.Tree != tree || after.Generation != generation {
+		r.t.Fatalf("environment of %s = %s at generation %d, want it to join %s without changing generation %d", issue, after.Tree, after.Generation, tree, generation)
+	}
+	var managedSeparately bool
+	if err := r.st.Pool().QueryRow(r.t.Context(), `select exists(select from issue_managers where issue = $1)`, issue).
+		Scan(&managedSeparately); err != nil || managedSeparately {
+		r.t.Fatalf("%s still has separately recorded management after joining %s (exists=%t err=%v)", issue, tree, managedSeparately, err)
+	}
+}
+
+type takeoverSnapshot struct {
+	issue, claims, reservations, plans string
+	shown                              map[string]any
+	events                             []scratchEvent
+	holders                            []dispatch.RoleHolder
+}
+
+func readTakeoverSnapshot(r *tasksRig, issue string) takeoverSnapshot {
+	r.t.Helper()
+	var s takeoverSnapshot
+	path := "/api/v1/issues/" + issue
+	r.person(http.MethodGet, path, nil, http.StatusOK, &s.shown)
+	r.person(http.MethodGet, path+"/events?limit=200", nil, http.StatusOK, &s.events)
+	var holders struct{ Holders []dispatch.RoleHolder }
+	r.person(http.MethodGet, path+"/role-holders", nil, http.StatusOK, &holders)
+	s.holders = holders.Holders
+	if len(s.events) == 0 || s.shown["key"] != issue {
+		r.t.Fatalf("snapshot of %s did not read the issue and its Dispatch history", issue)
+	}
+	if err := r.st.Pool().QueryRow(r.t.Context(), `select
+		coalesce((select to_jsonb(i) from issues i where key = $1), 'null')::text,
+		coalesce((select jsonb_agg(jsonb_build_array(token, tree, generation, tree_epoch, session, state, locator, last_start_row) order by token)
+			from claims where issue = $1), '[]')::text,
+		coalesce((select jsonb_agg(to_jsonb(t) order by operation) from take_ins t where issue = $1 or $1 = any(issues)), '[]')::text,
+		coalesce((select jsonb_agg(to_jsonb(p) order by generation, version) from issue_plans p where issue = $1), '[]')::text`, issue).
+		Scan(&s.issue, &s.claims, &s.reservations, &s.plans); err != nil {
+		r.t.Fatalf("snapshot of %s's issue, claims, take_ins and plans: %v", issue, err)
+	}
+	return s
+}
+
+func (before takeoverSnapshot) unchanged(r *tasksRig, issue string) {
+	r.t.Helper()
+	after := readTakeoverSnapshot(r, issue)
+	if before.issue != after.issue {
+		r.t.Errorf("refusal changed %s's issue record: %s -> %s", issue, before.issue, after.issue)
+	}
+	if before.claims != after.claims || !reflect.DeepEqual(before.holders, after.holders) {
+		r.t.Errorf("refusal changed %s's claims or Dispatch role holders: %s %v -> %s %v", issue, before.claims, before.holders, after.claims, after.holders)
+	}
+	if before.reservations != after.reservations {
+		r.t.Errorf("refusal changed %s's take_ins rows: %s -> %s", issue, before.reservations, after.reservations)
+	}
+	if before.plans != after.plans {
+		r.t.Errorf("refusal changed %s's plan versions: %s -> %s", issue, before.plans, after.plans)
+	}
+	if !reflect.DeepEqual(before.shown, after.shown) || !reflect.DeepEqual(before.events, after.events) {
+		r.t.Errorf("refusal changed %s in Dispatch or its events (sequence %v -> %v, %d -> %d events)", issue,
+			before.shown["last_seq"], after.shown["last_seq"], len(before.events), len(after.events))
+	}
+}
+
+func requireTakeoverRefusal(t *testing.T, act string, status int, body []byte, wantStatus int, codes ...string) {
+	t.Helper()
+	var answer struct{ Code string }
+	if status != wantStatus || json.Unmarshal(body, &answer) != nil || !slices.Contains(codes, answer.Code) {
+		t.Fatalf("%s = %d %s, want %d %v", act, status, body, wantStatus, codes)
+	}
+}
+
+func requireTakeoverTerms(t *testing.T, status int, body []byte, terms takeoverTerms, session string) {
+	t.Helper()
+	requireTakeoverRefusal(t, "take_in without the manager's acknowledgement", status, body, http.StatusConflict, "TAKE_IN_HELD")
+	parent := terms.Parent
+	if parent == "" {
+		parent = "none"
+	}
+	for _, want := range []string{session, "acknowledge_takeover", "operation " + terms.Operation, "issue " + terms.Issue,
+		"tree " + terms.Tree, "parent " + parent, fmt.Sprintf("revision %d", terms.Revision)} {
+		if !strings.Contains(string(body), want) {
+			t.Errorf("take_in = %d %s, want the handover terms to name %q", status, body, want)
+		}
+	}
+}
+
+func TestLiveHandoverRequiresExactAcknowledgement(t *testing.T) {
+	r := newTakeInRig(t, 4, nil)
+	destination, source, other, alternate := r.key, r.issues[1].key, r.issues[2].key, r.issues[3].key
+	taker := r.workerOf(destination, claim.RoleArchitect)
+	manager := r.workerOf(source, claim.RoleArchitect)
+	unrelated := r.workerOf(other, claim.RoleArchitect)
+	manager.waitState(supervise.StateIdle)
+	unrelated.waitState(supervise.StateIdle)
+
+	generation := r.d.state().Issues[source].Generation
+	terms := takeoverTerms{Issue: source, Tree: destination, Operation: uuid.NewString()}
+	status, body := terms.acknowledge(r, manager.grant())
+	acceptTakeoverAcknowledgement(t, terms.Operation, status, body)
+	takeOver(r, terms, taker, nil)
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the quiescent source to join after the old architect's session ends", func() bool {
+		return r.d.state().Issues[source].Tree == destination
+	})
+	assertTakeoverJoined(r, source, destination, generation)
+
+	terms = takeoverTerms{Issue: other, Tree: destination, Operation: uuid.NewString()}
+	takerGrant, managerGrant := taker.grant(), unrelated.grant()
+	t.Run("no acknowledgement", func(t *testing.T) {
+		before := readTakeoverSnapshot(r, other)
+		status, body := terms.takeIn(r, takerGrant)
+		requireTakeoverTerms(t, status, body, terms, unrelated.session)
+		before.unchanged(r, other)
+	})
+
+	for _, tc := range []struct {
+		name   string
+		change func(*takeoverTerms)
+	}{
+		{"destination", func(ack *takeoverTerms) { ack.Tree = alternate }},
+		{"parent", func(ack *takeoverTerms) { ack.Parent = destination }},
+		{"revision", func(ack *takeoverTerms) { ack.Revision++ }},
+		{"operation", func(ack *takeoverTerms) { ack.Operation = uuid.NewString() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attempt := terms
+			attempt.Operation = uuid.NewString()
+			ack := attempt
+			tc.change(&ack)
+			status, body := ack.acknowledge(r, managerGrant)
+			acceptTakeoverAcknowledgement(t, ack.Operation, status, body)
+			before := readTakeoverSnapshot(r, other)
+			status, body = attempt.takeIn(r, takerGrant)
+			if tc.name == "destination" || tc.name == "parent" {
+				requireTakeoverRefusal(t, "take_in with acknowledgement for another "+tc.name, status, body, http.StatusConflict, "OPERATION_REUSED")
+			} else {
+				requireTakeoverTerms(t, status, body, attempt, unrelated.session)
+			}
+			before.unchanged(r, other)
+		})
+	}
+
+	t.Run("another session cannot acknowledge", func(t *testing.T) {
+		before := readTakeoverSnapshot(r, other)
+		status, body := terms.acknowledge(r, takerGrant)
+		requireTakeoverRefusal(t, "acknowledge_takeover by the receiving architect", status, body, http.StatusForbidden, "TAKEOVER_NOT_MANAGER")
+		before.unchanged(r, other)
+		status, body = terms.takeIn(r, takerGrant)
+		requireTakeoverTerms(t, status, body, terms, unrelated.session)
+		before.unchanged(r, other)
+	})
+}
+
+func TestTakingOverAnAdmittedUnclaimedWorkflowKeepsItsGeneration(t *testing.T) {
+	r := newTakeInRig(t, 1, nil)
+	destination, source := r.key, newTakeInChild(r)
+	holdTakeInRootStarts(r)
+	queueTakeInRoot(r, source)
+	awaitTakeInSlot(r, source)
+	before := r.d.state().Issues[source]
+	if before.Phase != phase.Admitted || before.Tree != source || before.Generation == 0 {
+		t.Fatalf("%s before takeover = %+v, want its own admitted root at a nonzero generation", source, before)
+	}
+	noRootLaunch(r, source)
+	artifact := r.documentOf(source, "plan.md", planOf("implementer"))
+	ctx := t.Context()
+	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		generation := before.Generation
+		v := record.PlanVersion{Issue: source, Generation: generation, Version: 1, Source: record.PlanSourceOwner,
+			ArtifactID: artifact, GivenBy: r.tokenOf(source, claim.RoleArchitect), GivenAt: time.Now(), Added: []string{"a"}}
+		task := record.PlanTask{Issue: source, Generation: generation, Task: "a", PlanVersion: 1, BlockID: "a",
+			BlockText: "Make the change the issue asks for.", Merges: true, State: record.TaskWaiting}
+		steps := []record.PlanStep{{Issue: source, Generation: generation, Task: "a", Position: 1, Role: string(claim.RoleImplementer),
+			Type: record.BuiltinDeployment.Roles[string(claim.RoleImplementer)].Type, Agent: claim.RoleAgentName(claim.RoleImplementer)}}
+		if err := r.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		stored, err := r.records.Plan(ctx, tx, source, generation)
+		if err != nil {
+			return err
+		}
+		a, ok := stored.TaskOf("a")
+		if !ok {
+			return fmt.Errorf("the admitted plan of %s has no task a", source)
+		}
+		_, err = r.records.AssignTaskBranch(ctx, tx, a.ID)
+		return err
+	}); err != nil {
+		t.Fatalf("seed the admitted generation's selected plan: %v", err)
+	}
+	r.key = source
+	r.repo.Commit(t, claim.IssueBranch(source), map[string]string{"diagnostics.txt": "Preserve the original diagnostics.\n"}, "Keep the admitted workflow's work")
+	planBefore := r.storedPlan(source, before.Generation)
+	branches, runs, refs := r.branchesOfTasks(), r.stepStartsOf(source), takeoverBranchRefs(r)
+	terms := takeoverTerms{Issue: source, Tree: destination, Parent: destination, Operation: uuid.NewString()}
+	takeOver(r, terms, r.workerOf(destination, claim.RoleArchitect), &destination)
+	assertTakeoverJoined(r, source, destination, before.Generation)
+	if after := r.d.state().Issues[source]; after.Phase != before.Phase {
+		t.Fatalf("takeover changed %s's execution position: %s -> %s", source, before.Phase, after.Phase)
+	}
+	assertTakeoverPlanKept(r, source, planBefore)
+	if got := r.stepStartsOf(source); !slices.Equal(got, runs) {
+		t.Fatalf("takeover changed the admitted workflow's runs: %v -> %v", runs, got)
+	}
+	if got := r.branchesOfTasks(); !maps.Equal(got, branches) || takeoverBranchRefs(r) != refs {
+		t.Fatalf("takeover changed the admitted workflow's branches or heads: %v -> %v", branches, got)
+	}
+	noRootLaunch(r, source)
+}
+
+func TestRegisteredWorkflowHandoverKeepsActiveStepAndUsesNewManager(t *testing.T) {
+	r := newTakeInRig(t, 2, nil)
+	destination, source := r.key, r.issues[1].key
+	manager := r.workerOf(source, claim.RoleArchitect)
+	taker := r.workerOf(destination, claim.RoleArchitect)
+	roleTopic := notify.RoleTopicPrefix + string(manager.token)
+	r.notices.holds(string(manager.token), manager.session)
+	r.notices.holds(string(taker.token), taker.session)
+	r.on(source)
+	steps := map[string]string{"a": "implementer:work tester:check", "finish": "tester"}
+	artifact := r.documentOf(source, "plan.md", r.planText(tasksPlan{order: []string{"a", "finish"}, needs: map[string][]string{"finish": {"a"}}, steps: steps}))
+	if status, body := r.registerPlanOf(source, artifact, 1); status != http.StatusOK {
+		t.Fatalf("register source plan = %d %s, want 200", status, body)
+	}
+	r.openGate(phase.Implementing)
+	implementer, implementation := r.stepWhere("task a's implementation", func(s taskStep) bool {
+		return s.task == "a" && s.phase == string(phase.Implementing) && s.place == 1
+	})
+	r.workStep(implementer, implementation)
+	worker, step := r.stepWhere("task a's tester to start", func(s taskStep) bool {
+		return s.task == "a" && s.phase == string(phase.Testing) && s.place == 2
+	})
+	// A stopped dependent leaves no next run to delay the environment move.
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop", api.TaskStopRequest{
+		GrantID: manager.grant(), Issue: source, Task: "finish",
+	}, false); status != http.StatusOK {
+		t.Fatalf("stop the waiting finish task before the handover = %d %s, want 200", status, body)
+	}
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the old architect to receive news of the completed implementation", func() bool {
+		return slices.ContainsFunc(r.notices.acceptedOn(roleTopic), func(n listenerPublish) bool {
+			return n.Message == noticeSummary("phase-finished", source) && strings.Contains(n.Payload, "implemented task a")
+		})
+	})
+	manager.waitState(supervise.StateIdle)
+	var ask scratchAsk
+	askPath := "/api/v1/issues/" + source + "/asks"
+	r.person(http.MethodPost, askPath, map[string]string{"question": "Which file format should these diagnostics use?"}, http.StatusCreated, &ask)
+	if ask.ID == "" || ask.State != "open" {
+		t.Fatalf("the source question was not open before takeover: %+v", ask)
+	}
+	openInDaemon := func() bool {
+		var open bool
+		return r.st.Pool().QueryRow(t.Context(), `select open from root_asks where issue = $1 and ask = $2`, source, ask.ID).Scan(&open) == nil && open
+	}
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the daemon to record the source's open question", openInDaemon)
+	before := r.d.state().Issues[source]
+	planBefore := r.storedPlan(source, before.Generation)
+	runs, launches, branches, refs := r.stepStartsOf(source), r.issueLaunches(source), r.branchesOfTasks(), takeoverBranchRefs(r)
+	podLaunches, pods := r.podLaunches()
+	workerBefore, found, err := r.st.ReadClaim(t.Context(), worker.token)
+	if err != nil || !found || workerBefore.Session != worker.session || workerBefore.State != supervise.StateWorking ||
+		len(runs) == 0 || len(launches) == 0 || len(pods) == 0 || branches[step.task] != step.branch {
+		t.Fatalf("source fixture has no active worker with its run, branch and pod: claim found=%t err=%v, runs=%v launches=%v pods=%v branches=%v", found, err, runs, launches, pods, branches)
+	}
+	r.notices.mu.Lock()
+	directNoticeMark := len(r.notices.accepted)
+	r.notices.mu.Unlock()
+	oldPrompts := func() int {
+		manager.mu.Lock()
+		defer manager.mu.Unlock()
+		return len(manager.alone) + len(manager.prompts)
+	}
+	oldPromptMark := oldPrompts()
+	terms := takeoverTerms{Issue: source, Tree: destination, Parent: destination, Operation: uuid.NewString()}
+	oldGrant := manager.grant()
+	status, body := terms.acknowledge(r, oldGrant)
+	acceptTakeoverAcknowledgement(t, terms.Operation, status, body)
+	takeOver(r, terms, taker, &destination)
+	if after := r.d.state().Issues[source]; after.Tree != before.Tree || after.Generation != before.Generation || after.Phase != before.Phase {
+		t.Fatalf("takeover moved the worker's tree, generation or position: %s/%d/%s -> %s/%d/%s", before.Tree, before.Generation, before.Phase, after.Tree, after.Generation, after.Phase)
+	}
+	var managedBy, operation string
+	if err := r.st.Pool().QueryRow(t.Context(), `select tree, operation::text from issue_managers where issue = $1`, source).
+		Scan(&managedBy, &operation); err != nil || managedBy != destination || operation != terms.Operation {
+		t.Fatalf("while the original worker is running, %s's manager = %s operation %s (err %v), want %s operation %s",
+			source, managedBy, operation, err, destination, terms.Operation)
+	}
+	workerAfter, found, err := r.st.ReadClaim(t.Context(), worker.token)
+	if err != nil || !found || workerAfter.State != supervise.StateWorking || workerAfter.Session != workerBefore.Session ||
+		workerAfter.Tree != workerBefore.Tree || workerAfter.Generation != workerBefore.Generation || workerAfter.LastStartRow != workerBefore.LastStartRow ||
+		!reflect.DeepEqual(workerAfter.Locator, workerBefore.Locator) {
+		t.Fatalf("takeover suspended, restarted or moved the original worker %s (found=%t err=%v, state=%s session=%s tree=%s generation=%d start=%d)",
+			worker.token, found, err, workerAfter.State, workerAfter.Session, workerAfter.Tree, workerAfter.Generation, workerAfter.LastStartRow)
+	}
+	assertTakeoverPlanKept(r, source, planBefore)
+	if got := r.stepStartsOf(source); !slices.Equal(got, runs) {
+		t.Fatalf("takeover changed the active step attempts: %v -> %v", runs, got)
+	}
+	if got := r.branchesOfTasks(); !maps.Equal(got, branches) || takeoverBranchRefs(r) != refs {
+		t.Fatalf("takeover changed task branches or their heads: %v -> %v", branches, got)
+	}
+	if got := r.issueLaunches(source); !slices.Equal(got, launches) {
+		t.Fatalf("takeover launched a source worker: %v -> %v", launches, got)
+	}
+	if gotLaunches, gotPods := r.podLaunches(); !reflect.DeepEqual(gotLaunches, podLaunches) || !slices.Equal(gotPods, pods) {
+		t.Fatalf("takeover changed pod launches or created a pod: launches %d -> %d, creates %v -> %v", len(podLaunches), len(gotLaunches), pods, gotPods)
+	}
+	var asks []scratchAsk
+	r.person(http.MethodGet, askPath+"?state=all", nil, http.StatusOK, &asks)
+	if !openInDaemon() || !slices.ContainsFunc(asks, func(got scratchAsk) bool { return got.ID == ask.ID && got.State == "open" }) {
+		t.Fatalf("takeover did not retain the original open question %s: %+v", ask.ID, asks)
+	}
+
+	steps["b"] = "implementer:work tester:check acceptance:owner"
+	if id := r.documentOf(source, "plan.md", r.planText(tasksPlan{order: []string{"a", "b", "finish"}, needs: map[string][]string{"finish": {"a", "b"}}, steps: steps})); id != artifact {
+		t.Fatalf("the edit created another plan %s, want a new version of %s", id, artifact)
+	}
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the old architect's session and capability to be cleared at settle", func() bool {
+		held, found, err := r.st.ReadClaim(t.Context(), manager.token)
+		return err == nil && found && held.State == supervise.StateSuspended && held.Session == "" && len(held.CapabilityHash) == 0
+	})
+	assertOldManagerRefused(r, source, artifact, oldGrant)
+
+	r.workStep(worker, step)
+	assertTakeoverJoined(r, source, destination, before.Generation)
+	var completedBy string
+	if err := r.st.Pool().QueryRow(t.Context(), `select handoff_session from phases where issue = $1 and step_task = $2
+		and step_place = $3 and handoff_commit = $4`, source, step.task, step.place, r.lasts[step.task]).Scan(&completedBy); err != nil || completedBy != workerBefore.Session {
+		t.Fatalf("the original step's completion belongs to %q, want the original worker session %s: %v", completedBy, workerBefore.Session, err)
+	}
+	if !openInDaemon() {
+		t.Fatalf("the question %s was lost when %s joined %s", ask.ID, source, destination)
+	}
+
+	r.on(destination)
+	if status, body := r.registerPlanOf(source, artifact, 2); status != http.StatusOK {
+		t.Fatalf("new manager's register_plan of version 2 = %d %s, want 200", status, body)
+	}
+	r.on(source)
+	r.ended[worker.token] = true
+	r.ended[implementer.token] = true
+	r.ended[manager.token] = true
+	added, addedStep := r.stepWhere("version 2's added task b", func(s taskStep) bool {
+		return s.task == "b" && s.phase == string(phase.Implementing) && s.place == 1
+	})
+	if added.issue != source || added.tree != destination || addedStep.branch == step.branch {
+		t.Fatalf("the added step ran for %s in %s on %s, want %s in %s on a branch separate from %s",
+			added.issue, added.tree, addedStep.branch, source, destination, step.branch)
+	}
+	r.workStep(added, addedStep)
+	checker, check := r.stepWhere("version 2's tester of task b", func(s taskStep) bool {
+		return s.task == "b" && s.phase == string(phase.Testing) && s.place == 2
+	})
+	if checker.tree != destination || checker.token != worker.token || checker.session != workerBefore.Session {
+		t.Fatalf("task b's tester ran in %s as %s/%s, want %s as %s/%s", checker.tree, checker.token, checker.session,
+			destination, worker.token, workerBefore.Session)
+	}
+	if r.claims[manager.token] != manager {
+		t.Fatalf("the source architect was relaunched before task b reached acceptance")
+	}
+	r.notices.mu.Lock()
+	toOldRole := onTopic(r.notices.accepted[directNoticeMark:], roleTopic)
+	delete(r.notices.holders, string(manager.token))
+	r.notices.mu.Unlock()
+	if len(toOldRole) != 0 {
+		t.Fatalf("notices after takeover were still delivered to the old architect %s: %+v", manager.session, toOldRole)
+	}
+	ownerStepMessage := noticeSummary(record.OwnerStepNotice, source)
+	// The fake listener learns a new holder from the test, not from the agent's registration.
+	r.notices.refuseFirstOf(roleTopic, ownerStepMessage, 100)
+	r.workStep(checker, check)
+
+	r.waitPhaseOf(source, phase.Accepting)
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "task b's acceptance to start the source architect's claim", func() bool {
+		r.attach()
+		return r.claims[manager.token] != manager
+	})
+	replacement := r.claims[manager.token]
+	if replacement.session == "" || replacement.session == manager.session || replacement.tree != destination {
+		t.Fatalf("task b's acceptance ran as session %q in %s, want a fresh session in %s, not the previous manager %s",
+			replacement.session, replacement.tree, destination, manager.session)
+	}
+	r.notices.holds(string(manager.token), replacement.session)
+	r.notices.refuseFirstOf(roleTopic, ownerStepMessage, 0)
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "task b's acceptance notice to reach the fresh architect", func() bool {
+		var session string
+		return r.st.Pool().QueryRow(t.Context(), `select owner_told_session from step_starts
+			where issue = $1 and generation = $2 and task = 'b' and kind = 'step' and place = 3 and run = 'open'`,
+			source, before.Generation).Scan(&session) == nil && session == replacement.session
+	})
+	if got := oldPrompts(); got != oldPromptMark {
+		t.Fatalf("tasks sent to the old architect session %s after takeover: %d -> %d", manager.session, oldPromptMark, got)
+	}
+	r.notices.mu.Lock()
+	delivered := slices.Clone(r.notices.accepted[directNoticeMark:])
+	r.notices.mu.Unlock()
+	for _, n := range delivered {
+		if strings.HasPrefix(n.Topic, "notifications.agent.") && strings.HasSuffix(n.Topic, "."+manager.session) {
+			t.Fatalf("notice after takeover was sent directly to the old architect %s: %+v", manager.session, n)
+		}
+	}
+	var shown scratchIssue
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "Dispatch to show task b waiting for sign-off", func() bool {
+		return r.personRead("/api/v1/issues/"+source, &shown) == nil && shown.Status == "needs_review"
+	})
+	awaitTakeInObservation(r, source, shown.LastSeq)
+	assertOldManagerRefused(r, source, artifact, oldGrant)
+}
+
+func assertOldManagerRefused(r *tasksRig, issue, artifact, grant string) {
+	r.t.Helper()
+	before := readTakeoverSnapshot(r, issue)
+	status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
+		GrantID: grant, Issue: issue, ArtifactID: artifact, Version: 2,
+	}, false)
+	requireTakeoverRefusal(r.t, "old manager's register_plan", status, body, http.StatusForbidden, "GRANT_REVOKED")
+	before.unchanged(r, issue)
+	status, body = r.d.request(http.MethodPost, "/legion/v1/signoff", api.SignOffRequest{GrantID: grant, Issue: issue, Task: "b"}, false)
+	requireTakeoverRefusal(r.t, "old manager's sign_off", status, body, http.StatusForbidden, "GRANT_REVOKED")
+	before.unchanged(r, issue)
+}
+
+func takeoverBranchRefs(r *tasksRig) string {
+	r.t.Helper()
+	return r.git.Run(r.repo.Dir(), "git", "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/")
+}
+
+func assertTakeoverPlanKept(r *tasksRig, issue string, before *record.StoredPlan) {
+	r.t.Helper()
+	if before == nil || before.Version.Version != 1 || len(before.Tasks) == 0 {
+		r.t.Fatalf("%s had no selected plan v1 before takeover: %+v", issue, before)
+	}
+	after := r.storedPlan(issue, before.Version.Generation)
+	if after == nil || after.Version.ArtifactID != before.Version.ArtifactID || after.Version.Version != before.Version.Version ||
+		!reflect.DeepEqual(after.Tasks, before.Tasks) || !reflect.DeepEqual(after.Steps, before.Steps) ||
+		!slices.Contains(after.Version.Givers(), before.Version.GivenBy) {
+		r.t.Fatalf("takeover changed %s's selected plan, tasks, steps or original giver: %+v -> %+v", issue, before, after)
+	}
+}
