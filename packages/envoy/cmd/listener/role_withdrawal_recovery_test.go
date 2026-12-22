@@ -388,7 +388,26 @@ func runRecoveryResolutionFence(t *testing.T, name string) {
 		},
 	})
 	old := rig.relayed(origin, answerDone)
-	testwait.Receive(t, "recovery's live holder snapshot before its resolution returns", held)
+	// origin's relay recovers the original before it acknowledges it (sessionRelays.takeOverFrame),
+	// so while the snapshot is held its ack floor cannot reach the original. A floor that does
+	// means the relay settled the original without recovering it, and the consumer never delivers
+	// an acknowledged message again.
+	what := "recovery's live holder snapshot before its resolution returns"
+	testwait.Until(t, what, func() (string, bool) {
+		select {
+		case <-held:
+			return "", true
+		default:
+		}
+		info, err := rig.consumers.Info(ctx, origin)
+		if err != nil {
+			return err.Error(), false
+		}
+		if info.AckFloor.Stream >= original.Sequence {
+			t.Fatalf("%s's relay acknowledged the original at %d (floor %d) before %s", origin, original.Sequence, info.AckFloor.Stream, what)
+		}
+		return fmt.Sprintf("%s's ack floor is %d", origin, info.AckFloor.Stream), false
+	})
 	if !stillHolds {
 		storeSessionHeartbeat(t, cfg.client, holder, rig.harness.sessionClock.Now().Add(-session.GoneHorizon-time.Minute))
 		rig.claim(claimMux, next, role)

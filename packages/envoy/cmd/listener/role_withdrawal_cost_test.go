@@ -236,7 +236,7 @@ func runIndexCost(t *testing.T, entry, state string, length int, age time.Durati
 		}})
 		answered := make(chan *httptest.ResponseRecorder, 1)
 		go func() { answered <- rig.send(mux, http.MethodPost, "/v1/messages/publish", body) }()
-		testwait.Receive(t, "recovery's live holder snapshot before its resolution returns", resolving)
+		beforeAnswer(t, "recovery's live holder snapshot before its resolution returns", resolving, answered)
 		if state == "fence return over a standing copy" {
 			// The claim moves on, so the fence publishes the replacement's mark, which meets the
 			// copy standing and leaves the replacement accepted at the fence return.
