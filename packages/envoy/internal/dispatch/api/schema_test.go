@@ -144,11 +144,11 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	if issue, declared := served.Types[3].Attributes.Lookup("issue"); !declared || issue.Kind != pmdoc.BlockAttributeIssue || issue.Since != 17 || issue.CreatableSince != 19 {
 		t.Fatalf("plan_task issue = %+v (declared %v), want the issue scalar read from 17 and created from 19", issue, declared)
 	}
-	// plan_task's workspace, an enum of issue, worktree and pod, is read from version 20 and
-	// created from 22, so this build reads a task that names one and refuses a write that adds one.
+	// plan_task's workspace, an enum of issue, worktree and pod, is read from version 22 and
+	// created from 23, so this build reads a task that names one and refuses a write that adds one.
 	if workspace, declared := served.Types[3].Attributes.Lookup("workspace"); !declared || workspace.Kind != pmdoc.BlockAttributeEnum ||
-		!slices.Equal(workspace.Choices, []string{"issue", "worktree", "pod"}) || workspace.Default != nil || workspace.Since != 20 || workspace.CreatableSince != 22 {
-		t.Fatalf("plan_task workspace = %+v (declared %v), want an enum of issue, worktree and pod with no default, read from 20 and created from 22", workspace, declared)
+		!slices.Equal(workspace.Choices, []string{"issue", "worktree", "pod"}) || workspace.Default != nil || workspace.Since != 22 || workspace.CreatableSince != 23 {
+		t.Fatalf("plan_task workspace = %+v (declared %v), want an enum of issue, worktree and pod with no default, read from 22 and created from 23", workspace, declared)
 	}
 
 	types := map[string][]storeAttributeRead{}

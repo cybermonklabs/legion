@@ -1,5 +1,5 @@
 {
-  "version": 20,
+  "version": 22,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -176,8 +176,8 @@
         "workspace": {
           "kind": "enum",
           "choices": ["issue", "worktree", "pod"],
-          "since": 20,
-          "creatable_since": 22
+          "since": 22,
+          "creatable_since": 23
         }
       },
       "since": 3,

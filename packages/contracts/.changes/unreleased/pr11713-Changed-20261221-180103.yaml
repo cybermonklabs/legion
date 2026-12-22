@@ -3,8 +3,8 @@ body: |-
   The help of `dispatch issue`, `dispatch doc-edit` and `dispatch artifact` names a `plan_task`'s
   `workspace`, where the task works: `issue`, its issue's working copy, which an absent
   `workspace` also means; `worktree`, a working copy of its own; or `pod`, a pod of its own.
-  It says that Dispatch reads `workspace` from block schema 20 and refuses to introduce it before
-  schema 22.
+  It says that Dispatch reads `workspace` from block schema 22 and refuses to introduce it before
+  schema 23.
   The help of `dispatch read` lists `workspace` among a `plan_task`'s attributes.
 time: 2026-12-21T18:01:03Z
 custom:

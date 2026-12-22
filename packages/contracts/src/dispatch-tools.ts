@@ -864,7 +864,7 @@ const PLAN_TASK_WRITE_RULES =
   "a write refuses any other form, such as a unit (90m, 1h30m), a fraction, a sign or a zero. " +
   "A plan_task's issue names one issue, written as dispatch://<KEY>. " +
   "A plan_task's workspace says where the task works: issue, its issue's working copy, which an absent workspace also means; worktree, a working copy of its own; or pod, a pod of its own. " +
-  "Dispatch reads workspace from block schema 20 and refuses to introduce it before schema 22. " +
+  "Dispatch reads workspace from block schema 22 and refuses to introduce it before schema 23. " +
   PLAN_ROLE_WRITE_RULE;
 
 /** Which check CI proves, written once for the two tools that record and read results, each

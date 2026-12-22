@@ -538,7 +538,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
   - This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
     This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
-    This build serves manifest version 20.
+    This build serves manifest version 22.
 
   - Task attributes.
     Block schema version 16 reads three optional `plan_task` values: `skills` and `docs`, each a list of strings, which it creates, and `size`, the task's estimate, a whole number of minutes from 1 to 10000.
@@ -557,9 +557,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
     An omitted `size` stays absent; an empty list records no extra skills or documents.
 
   - Where a task works.
-    Version 20 reads a task's optional `workspace`, where the task works: `issue`, its issue's working copy, which its steps share; `worktree`, a working copy of its own; or `pod`, a pod of its own.
+    Version 22 reads a task's optional `workspace`, where the task works: `issue`, its issue's working copy, which its steps share; `worktree`, a working copy of its own; or `pod`, a pod of its own.
     The manifest gives it no default: an omitted `workspace` stays absent, and means `issue`.
-    Versions 20 and 21 keep a `workspace` a document holds on every edit, and refuse a write that introduces it into a document that holds none; creation is staged for version 22.
+    Version 22 keeps a `workspace` a document holds on every edit, and refuses a write that introduces it into a document that holds none; creation is staged for version 23.
     No build creates it before every Legion daemon that reads plans from this Dispatch places a task by it: an older daemon reads no `workspace`, so it would put a task that asks for a working copy or a pod of its own in the copy it chooses itself.
 
   - The roll from 15 to 16.
@@ -588,9 +588,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
     A rollback is the image alone: the nodes, their tuples and the migration record stay, a build of 18 reads every document this build writes, since it reads all five, refuses again a write that first introduces `plan_role`, `ci_repo`, `branches` or `issue`, and writes a size as the release before does.
     This build serves only once production serves `legion-envoy-v40.3.0` or a later release, so a rollback reaches a build of 18 that writes and reads sizes as F0 does: `legion-envoy-v37.0.0` reads a size only in its hours-and-minutes grammar, which the plain count this build writes (`size="90"`) does not match, so a task this build sized would fail its read there.
     The roll from 18 to 19 makes no page read-only: a process of 19 registers 19/18, a process of 18 registers 18/16, and each page's R is at most every live process's V and at most the highest R among them, and each page's V at least every live process's R (Stored documents: the document socket, below).
-    [Migration `20261221174949`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261221174949_graph_supertags_plan_task_workspace.up.sql) adds `plan_task`'s `workspace`, read from 20 and created from 22, and moves every block type from 19 to 20.
-    A rollback is the image alone: a build of 19 installs the store's schema at its own version, without `workspace`, reads and writes every document that holds none, and answers `409 DOC_NEWER_CONTENT` for a document that holds one; no build before 22 creates `workspace` outside a test process, so no document a deployment serves holds one before then.
-    The roll from 19 to 20 makes no page read-only: a process of 20 registers 20/18, since it creates no element that 19 does not, and a process of 19 registers 19/18.
+    [Migration `20261221174949`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261221174949_graph_supertags_plan_task_workspace.up.sql) adds `plan_task`'s `workspace`, read from 22 and created from 23, and moves every block type from 19 to 22.
+    Versions 20 and 21 are left to two other schema raises; one that lands after it takes a version above 22.
+    A rollback is the image alone: a build of 19 installs the store's schema at its own version, without `workspace`, reads and writes every document that holds none, and answers `409 DOC_NEWER_CONTENT` for a document that holds one; no build before 23 creates `workspace` outside a test process, so no document a deployment serves holds one before then.
+    The roll from 19 to 22 makes no page read-only: a process of 22 registers 22/18, since it creates no element that 19 does not, and a process of 19 registers 19/18.
 
   - An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
     A build that still meets an element it does not know answers `409 DOC_NEWER_CONTENT` for that document, and its document socket closes with `4425` (`contracts.DocumentNewerContentCloseCode`; `DocNewerContent` in the [API error codes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/apicode/codes.go)).

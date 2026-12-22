@@ -42,7 +42,7 @@ const (
 const taskIssueWriter = `{"kind": "system", "id": "block-schema-plan-task-issue"}`
 
 // taskWorkspaceWriter is the writer of the type migration that adds plan_task's workspace at
-// schema 20 and moves every block type to 20.
+// schema 22 and moves every block type to 22.
 const taskWorkspaceWriter = `{"kind": "system", "id": "block-schema-plan-task-workspace"}`
 
 // requireTreeSchemaVersions checks the versions this tree's own declarations name: the decision
