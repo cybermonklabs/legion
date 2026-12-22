@@ -10,22 +10,26 @@
 #
 # On one private kind cluster with Agent Sandbox and gVisor (lib/kind-sandbox.sh), it runs the
 # driver (TestBacklogFreezeInIssuePod, packages/daemon/internal/daemon/
-# backlog_freeze_kind_live_test.go, -tags e2e) twice, through lib/live-rig.sh's live_rig_proof in
-# a container of the candidate's worker image on the kind network, as first-message-pod-kind.sh
-# runs its driver:
-#   control   the candidate with the freeze taken out (testdata/backlog-freeze-kind-no-freeze.patch,
-#             so only the end of each session stops its writers): its verdict line must say
-#             background-writer=FAIL, and a verdict of INCONCLUSIVE is no valid control
-#   positive  the candidate itself: its verdict line must say verdict=PASS, and INCONCLUSIVE is no
-#             pass
-# The control runs first. --control or --positive runs that one alone.
+# backlog_freeze_kind_live_test.go, -tags e2e) three times, each through lib/live-rig.sh's
+# live_rig_proof in a container of the candidate's worker image on the kind network, as
+# first-message-pod-kind.sh runs its driver:
+#   control            the candidate with the freeze taken out (testdata/backlog-freeze-kind-no-
+#                      freeze.patch, so only the end of each session stops its writers): its
+#                      verdict line must say background-writer=FAIL, and a verdict of INCONCLUSIVE
+#                      is no valid control
+#   positive           the candidate itself: its verdict line must say verdict=PASS, and
+#                      INCONCLUSIVE is no pass
+#   queue-fault-merge  the candidate itself, with the merge-queue stand-in merging the task's pull
+#                      request right after the move (BACKLOG_FREEZE_QUEUE_FAULT=merge): its verdict
+#                      line must say verdict=INCONCLUSIVE and queue-place=INCONCLUSIVE
+# in that order, and passes only where all three end as each must; it prints the three verdict
+# lines. --control, --positive or --queue-fault merge|head runs that one alone, the head fault
+# moving the pull request to another head instead.
 #
 # A run is INCONCLUSIVE when the task's pull request merged, left the merge queue or stood at
 # another head by the read 30 seconds after the move, as a queue whose minimum is one entry merges
-# it once its required check passes: the queue then shows nothing of the move. --queue-fault merge
-# or --queue-fault head runs the candidate once with the merge-queue stand-in making that happen
-# right after the move (BACKLOG_FREEZE_QUEUE_FAULT), and passes only when the verdict line says
-# verdict=INCONCLUSIVE and queue-place=INCONCLUSIVE.
+# it once its required check passes: the queue then shows nothing of the move. The queue-fault
+# run drives that branch end to end.
 #
 # The candidate is <rev> (HEAD by default): its tree, taken with `git archive`, with this
 # checkout's two driver files laid over it, so a candidate from before the driver runs the same
@@ -36,7 +40,7 @@
 #
 # Needs an amd64 Linux host with docker, git, tar, bun, patch, kubectl, curl, jq, zstd and a tar
 # that supports --zstd. BACKLOG_FREEZE_KIND_EVIDENCE_DIR (default a fresh directory, kept and
-# printed) holds control/ and positive/, each a live_rig_proof evidence directory with the
+# printed) holds a directory of each run's name, each a live_rig_proof evidence directory with the
 # driver's backlog-freeze-verdict.txt, its readings and the daemon's log; on a failure the cluster
 # state is in cluster-at-failure.txt.
 set -euo pipefail
@@ -58,8 +62,7 @@ refuse() {
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
 candidate=HEAD
-runs=(control positive)
-queue_fault=''
+runs=(control positive queue-fault-merge)
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --candidate)
@@ -85,8 +88,7 @@ while [ "$#" -gt 0 ]; do
         merge | head) ;;
         *) refuse "--queue-fault takes merge or head" ;;
       esac
-      queue_fault=$2
-      runs=(positive)
+      runs=("queue-fault-$2")
       shift 2
       ;;
     *)
@@ -96,7 +98,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 started=$SECONDS
-label="backlog freeze kind e2e (${runs[*]}${queue_fault:+, queue fault $queue_fault})"
+label="backlog freeze kind e2e (${runs[*]})"
 driver_files=(
   packages/daemon/internal/daemon/backlog_freeze_kind_live_test.go
   packages/daemon/internal/daemon/backlog_freeze_judge_test.go
@@ -174,11 +176,10 @@ make_tree() {
 
 check=trees
 for run in "${runs[@]}"; do
-  if [ "$run" = control ]; then
-    make_tree control "$control_patch"
-  else
-    make_tree positive
-  fi
+  case "$run" in
+    control) make_tree control "$control_patch" ;;
+    *) [ -d "$work/positive" ] || make_tree positive ;;
+  esac
 done
 
 check=cluster
@@ -200,11 +201,12 @@ host=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end
 [ -n "$host" ] || fail "the run's PostgreSQL container has no kind-network address"
 kubectl_bin=$(command -v kubectl)
 
-# run_driver RUN EXPECT: one run of the driver, over RUN's tree, into RUN's evidence; EXPECT is
-# live_rig_proof's (pass, or fail, which holds only that the test ran). The legion namespace is
-# emptied of what an earlier run left first.
+# run_driver RUN TREE FAULT EXPECT: one run of the driver, named RUN, over TREE's tree, with the
+# queue stand-in's FAULT (empty for none), into RUN's evidence; EXPECT is live_rig_proof's (pass,
+# or fail, which holds only that the test ran). The legion namespace is emptied of what an
+# earlier run left first.
 run_driver() {
-  local run=$1 expect=$2 tree=$work/$1 out=$evidence/$1
+  local run=$1 tree=$work/$2 fault=$3 expect=$4 out=$evidence/$1
   mkdir -p "$out"
   rm -f "$out/backlog-freeze-verdict.txt"
   kind_k -n legion delete sandboxes --all --wait=true --timeout=300s >/dev/null ||
@@ -214,7 +216,7 @@ run_driver() {
   docker run --rm --name "$kind_cluster-driver-$run" --network "container:$pg" --user "$(id -u):$(id -g)" \
     --cpus 4 --memory 8g -v "$work:$work" -v "$out:$out" \
     -v "$kubectl_bin:/usr/local/bin/kubectl:ro" -w "$tree" \
-    -e HOME="$work" -e TMPDIR="$work/tmp" -e BACKLOG_FREEZE_RUN="$run" -e BACKLOG_FREEZE_QUEUE_FAULT="$queue_fault" -e LEGION_OMP_PATH=/opt/omp/bin/omp \
+    -e HOME="$work" -e TMPDIR="$work/tmp" -e BACKLOG_FREEZE_RUN="$run" -e BACKLOG_FREEZE_QUEUE_FAULT="$fault" -e LEGION_OMP_PATH=/opt/omp/bin/omp \
     -e LEGION_TEST_PG_DSN='postgres://postgres:pw@127.0.0.1:5432/postgres?sslmode=disable' \
     -e LEGION_E2E_STREAM_HOST="$host" -e LEGION_E2E_IMAGE="$image" \
     -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="kind-$kind_cluster" \
@@ -231,41 +233,51 @@ verdict_of() {
   head -n 1 "$file"
 }
 
+# Each run's verdict line, printed together once every run has ended as it must.
+verdicts=()
 for run in "${runs[@]}"; do
   check=$run
-  if [ "$run" = control ]; then
-    run_driver control fail || fail "the control run did not run its test; see $evidence/control"
-    line=$(verdict_of control)
-    [ -n "$line" ] || fail "the control run wrote no verdict line: its driver ended before its reads; see $evidence/control/proof.log"
-    note "$line"
-    case " $line " in
-      *" verdict=INCONCLUSIVE "*) fail "the control is INCONCLUSIVE, so it is no valid control: the task's pull request merged, left the queue or moved to another head before the read; $line" ;;
-      *" background-writer=FAIL "*) note "the control fails at the background writer, as the check says it must" ;;
-      *) fail "the control's verdict does not fail at the background writer, so this run cannot show the freeze: $line" ;;
-    esac
-  elif [ -n "$queue_fault" ]; then
-    run_driver positive fail || fail "the queue fault run did not run its test; see $evidence/positive"
-    line=$(verdict_of positive)
-    [ -n "$line" ] || fail "the queue fault run wrote no verdict line: its driver ended before its reads; see $evidence/positive/proof.log"
-    note "$line"
-    case " $line " in
-      *" verdict=INCONCLUSIVE "*" queue-place=INCONCLUSIVE "*) note "the queue fault $queue_fault makes the run INCONCLUSIVE, and no pass" ;;
-      *) fail "the queue fault $queue_fault did not make the run INCONCLUSIVE at queue-place: $line" ;;
-    esac
-  else
-    if ! run_driver positive pass; then
-      line=$(verdict_of positive)
+  case "$run" in
+    control)
+      run_driver control control '' fail || fail "the control run did not run its test; see $evidence/control"
+      line=$(verdict_of control)
+      [ -n "$line" ] || fail "the control run wrote no verdict line: its driver ended before its reads; see $evidence/control/proof.log"
+      note "$line"
       case " $line " in
-        *" verdict=INCONCLUSIVE "*) fail "the positive run is INCONCLUSIVE, which is no freeze pass: the task's pull request merged, left the queue or moved to another head before the read; $line" ;;
-        *) fail "the positive run failed; its verdict: ${line:-none}; see $evidence/positive" ;;
+        *" verdict=INCONCLUSIVE "*) fail "the control is INCONCLUSIVE, so it is no valid control: the task's pull request merged, left the queue or moved to another head before the read; $line" ;;
+        *" background-writer=FAIL "*) note "the control fails at the background writer, as the check says it must" ;;
+        *) fail "the control's verdict does not fail at the background writer, so this run cannot show the freeze: $line" ;;
       esac
-    fi
-    line=$(verdict_of positive)
-    note "$line"
-    case " $line " in
-      *" verdict=PASS "*) ;;
-      *) fail "the positive run passed its driver but its verdict line does not say PASS: ${line:-none}" ;;
-    esac
-  fi
+      ;;
+    queue-fault-*)
+      run_driver "$run" positive "${run#queue-fault-}" fail || fail "the $run run did not run its test; see $evidence/$run"
+      line=$(verdict_of "$run")
+      [ -n "$line" ] || fail "the $run run wrote no verdict line: its driver ended before its reads; see $evidence/$run/proof.log"
+      note "$line"
+      case " $line " in
+        *" verdict=INCONCLUSIVE "*" queue-place=INCONCLUSIVE "*) note "the queue fault ${run#queue-fault-} makes the run INCONCLUSIVE, and no pass" ;;
+        *) fail "the queue fault ${run#queue-fault-} did not make the run INCONCLUSIVE at queue-place: $line" ;;
+      esac
+      ;;
+    positive)
+      if ! run_driver positive positive '' pass; then
+        line=$(verdict_of positive)
+        case " $line " in
+          *" verdict=INCONCLUSIVE "*) fail "the positive run is INCONCLUSIVE, which is no freeze pass: the task's pull request merged, left the queue or moved to another head before the read; $line" ;;
+          *) fail "the positive run failed; its verdict: ${line:-none}; see $evidence/positive" ;;
+        esac
+      fi
+      line=$(verdict_of positive)
+      note "$line"
+      case " $line " in
+        *" verdict=PASS "*) ;;
+        *) fail "the positive run passed its driver but its verdict line does not say PASS: ${line:-none}" ;;
+      esac
+      ;;
+  esac
+  verdicts+=("$line")
 done
+check=verdicts
+printf 'the verdict lines of the %d runs, each as it must end:\n' "${#verdicts[@]}"
+printf '%s\n' "${verdicts[@]}"
 run_end
