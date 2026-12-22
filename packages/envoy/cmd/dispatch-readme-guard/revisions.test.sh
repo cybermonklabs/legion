@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Harness for revisions.sh over scratch repositories: no base (unset) and the no-base fact (none)
-# write no revision, and the fact beside a base is refused; a README unchanged since the base writes
-# none; a run of one change writes the base; a run of a merged range writes the revisions below and
-# at each entry that edits the README beside other files, though a later entry puts the README back,
-# none for an entry that edits the README alone, and none for the working tree; each tree holds the
-# commit's packages/envoy and its module files, leaves out a symbolic link, and is the same bytes
-# for the same files at another commit and on another run; a blobless clone's trees are read in
-# full; and a base no one holds, a base that is no commit id and bad arguments are refused.
+# write no revision and no step, and the fact beside a base is refused; a README unchanged since the
+# base writes none; a run of one change writes the base and one step, the base's build against the
+# working tree's; a run of a merged range writes the revisions below and at each entry that edits
+# the README beside other files, and a step for each that names the entry by its commit and subject,
+# though a later entry puts the README back, none for an entry that edits the README alone, and none
+# for the working tree; each step lists the migrations its change adds and not one it edits; each
+# tree holds the commit's packages/envoy and its module files, leaves out a symbolic link, and is the
+# same bytes for the same files at another commit and on another run; a blobless clone's trees are
+# read in full; and a base no one holds, a base that is no commit id and bad arguments are refused.
 #
 # Run from anywhere: bash packages/envoy/cmd/dispatch-readme-guard/revisions.test.sh
 set -euo pipefail
@@ -41,6 +43,19 @@ run() {
   err=$(cat "$work/stderr")
   revisions=$(cut -d ' ' -f 1 "$out/revisions" 2> /dev/null | paste -sd ' ' || true)
   keys=$(cut -d ' ' -f 2 "$out/revisions" 2> /dev/null | paste -sd ' ' || true)
+  steps=$(cat "$out/steps" 2> /dev/null || true)
+}
+
+# step <below> <at> <migrations> <name>: the line of steps for a change from the revision below to
+# the one at it (empty for the working tree), as the run into $out keyed them.
+step() {
+  local below_key at_key="" below_label=$1 at_label=head
+  below_key=$(key_of "$out" "$1")
+  [ "$1" != "$base" ] || below_label=base
+  if [ -n "$2" ]; then
+    at_key=$(key_of "$out" "$2") at_label=$2
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\t%s' "$below_key" "$at_key" "$below_label" "$at_label" "$3" "$4"
 }
 
 # key_of <out> <commit>: the key the run into out wrote for the commit.
@@ -74,11 +89,13 @@ run "$repo" "$out"
 check "no base: it exits 0" "$(is "$status" 0)"
 check "the state is unset" "$(is "$(cat "$out/state")" unset)"
 check "it writes no revision" "$(is "$revisions" "")"
+check "it writes no step" "$(is "$steps" "")"
 out=$work/none
 run "$repo" "$out" CI_COMPARISON_KIND=none
 check "the fact: it exits 0" "$(is "$status" 0)"
 check "the state is none" "$(is "$(cat "$out/state")" none)"
 check "it writes no revision" "$(is "$revisions" "")"
+check "it writes no step" "$(is "$steps" "")"
 out=$work/both
 run "$repo" "$out" CI_COMPARISON_KIND=none LEGION_BASE_SHA="$base"
 check "the fact beside a base: it exits 1" "$(is "$status" 1)"
@@ -92,6 +109,7 @@ run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=head
 check "it exits 0" "$(is "$status" 0)"
 check "the state is base" "$(is "$(cat "$out/state")" base)"
 check "it writes no revision" "$(is "$revisions" "")"
+check "it writes no step, so it names no commit" "$(is "$steps" "")"
 check "it writes no tree" "$(is "$(find "$out" -name '*.tar' | wc -l)" 0)"
 
 echo "case: one change that edits the README beside code"
@@ -101,6 +119,7 @@ out=$work/one
 run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=head
 check "it exits 0" "$(is "$status" 0)"
 check "it writes the base alone" "$(is "$revisions" "$base")"
+check "it writes one step, the base's build against the working tree's, with no name" "$(is "$steps" "$(step "$base" "" "" "")")"
 tar=$(tar_of "$out" "$base")
 check "the base's key is a sha256" "$([[ $(key_of "$out" "$base") =~ ^[0-9a-f]{64}$ ]] && echo true || echo false)"
 check "and is the sha256 of its tree's bytes" \
@@ -150,9 +169,11 @@ out=$work/readme-alone
 run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=merged-range
 check "it exits 0" "$(is "$status" 0)"
 check "it writes no revision" "$(is "$revisions" "")"
+check "it writes no step" "$(is "$steps" "")"
 out=$work/readme-alone-head
 run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=head
 check "the same commits as one change write the base" "$(is "$revisions" "$base")"
+check "and one step, with no name" "$(is "$steps" "$(step "$base" "" "" "")")"
 
 echo "case: a merged range whose first entry edits the README beside code"
 git -C "$repo" checkout -q "$base"
@@ -167,6 +188,8 @@ check "it writes the base and the first entry" "$(is "$revisions" "$base $first"
 check "each has its own key and tree" "$(is "$(find "$out/trees" -name '*.tar' | wc -l)" 2)"
 check "the entry's tree holds the entry's bytes" \
   "$(is "$(tar -xOf "$(tar_of "$out" "$first")" ./cmd/dispatch/main.go)" "package main // first")"
+check "it writes one step, the base's build against the entry's, named by its commit and subject" \
+  "$(is "$steps" "$(step "$base" "$first" "" "$first (entry 1: README and code)")")"
 
 echo "case: a merged range whose README edit beside code a later entry puts back"
 # HEAD's README is the base's, so a run of one change builds nothing; a merged range judges the
@@ -182,19 +205,23 @@ out=$work/put-back
 run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=merged-range
 check "it exits 0" "$(is "$status" 0)"
 check "it writes the base and the entry that edits the README" "$(is "$revisions" "$base $edited")"
+check "and the entry's step" "$(is "$steps" "$(step "$base" "$edited" "" "$edited (entry 1: README and code)")")"
 out=$work/put-back-head
 run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=head
 check "the same commits as one change write none" "$(is "$revisions" "")"
+check "and no step" "$(is "$steps" "")"
 
 echo "case: a merged range whose last entry edits the README beside code"
 git -C "$repo" checkout -q "$route"
 printf 'package main // last\n' > "$repo/packages/envoy/cmd/dispatch/main.go"
 printf '# Dispatch\n\nLast.\n' > "$repo/$readme"
-commit "entry 2: README and code" > /dev/null
+last=$(commit "entry 2: README and code")
 out=$work/last-entry
 run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=merged-range
 check "it writes the entry below it alone: the working tree's build is the workspace's" \
   "$(is "$revisions" "$route")"
+check "its step is the entry below against the working tree's build, named by the last entry" \
+  "$(is "$steps" "$(step "$route" "" "" "$last (entry 2: README and code)")")"
 
 echo "case: a merged range with no entry, whose README edit is the working tree's"
 git -C "$repo" checkout -q "$base"
@@ -202,6 +229,7 @@ printf '# Dispatch\n\nUncommitted.\n' > "$repo/$readme"
 out=$work/no-entry
 run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=merged-range
 check "it writes the base" "$(is "$revisions" "$base")"
+check "and one step, with no name" "$(is "$steps" "$(step "$base" "" "" "")")"
 git -C "$repo" checkout -q -- "$readme"
 
 echo "case: a merged range whose revisions hold the same files at two commits"
@@ -235,6 +263,34 @@ check "the three revisions of the same go.mod and go.sum share one module key" \
   "$([ "$(mods_of "$out" "$base")" = "$(mods_of "$out" "$one")" ] && [ "$(mods_of "$out" "$one")" = "$(mods_of "$out" "$two")" ] && echo true || echo false)"
 check "a change to go.sum makes another module key, so two module trees" \
   "$([ "$(mods_of "$out" "$three")" != "$(mods_of "$out" "$two")" ] && [ "$(find "$out/mods" -mindepth 1 -maxdepth 1 -type d | wc -l)" = 2 ] && echo true || echo false)"
+check "it writes a step for each entry that edits the README, in order" \
+  "$(is "$steps" "$(step "$base" "$one" "" "$one (entry 1: README and code)")
+$(step "$two" "$three" "" "$three (entry 3: README, code and go.sum)")")"
+
+echo "case: the migrations a change adds"
+migrations=packages/envoy/internal/dispatch/store/migrations
+git -C "$repo" checkout -q "$base"
+mkdir -p "$repo/$migrations"
+printf 'SELECT 1;\n' > "$repo/$migrations/0001_held.up.sql"
+saved_base=$base
+base=$(commit "a base that holds a migration")
+printf '# Dispatch\n\nMigrations.\n' > "$repo/$readme"
+printf -- '-- edited\nSELECT 1;\n' > "$repo/$migrations/0001_held.up.sql"
+printf 'SELECT 2;\n' > "$repo/$migrations/0002_added.up.sql"
+printf 'SELECT 3;\n' > "$repo/$migrations/0003_added.up.sql"
+git -C "$repo" add -- "$migrations"
+out=$work/migrations
+run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=head
+check "it exits 0" "$(is "$status" 0)"
+check "its step lists the migrations the change adds, and not the one it edits" \
+  "$(is "$steps" "$(step "$base" "" "0002_added.up.sql/0003_added.up.sql" "")")"
+entry=$(commit "entry 1: README and migrations")
+out=$work/migrations-entry
+run "$repo" "$out" LEGION_BASE_SHA="$base" REGISTRY_MODE=merged-range
+check "an entry's step lists the migrations the entry adds" \
+  "$(is "$steps" "$(step "$base" "" "0002_added.up.sql/0003_added.up.sql" "$entry (entry 1: README and migrations)")")"
+git -C "$repo" checkout -q "$saved_base"
+base=$saved_base
 
 echo "case: a blobless clone"
 git -C "$repo" config uploadpack.allowFilter true
@@ -267,4 +323,4 @@ status=0
 bash "$tool" "$repo" > /dev/null 2>&1 || status=$?
 check "one argument: it exits 2" "$(is "$status" 2)"
 
-summary "revisions.sh writes the trees dispatch-readme-guard builds, as the guard picks them"
+summary "revisions.sh writes the changes dispatch-readme-guard judges and the trees it builds"

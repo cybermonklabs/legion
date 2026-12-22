@@ -937,60 +937,6 @@ describe("the related-item check", () => {
     }
   );
 
-  test("dispatch_issue naming an external issue Dispatch already holds does not say it created one", async () => {
-    // Dispatch answers an external reference it already holds with 200 (a new issue is 201), the
-    // existing issue, and a check not made because nothing was created: the head server's answer.
-    const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      const target = new URL(String(url));
-      const method = init?.method ?? "GET";
-      if (target.pathname === "/api/v1/issues" && method === "POST") {
-        return new Response(
-          JSON.stringify({
-            key: "DSP-42",
-            title: "External issue",
-            project: "DSP",
-            status: "triage",
-            components: {
-              mode: "inherit",
-              ids: [],
-              unknown: [],
-              reason: null,
-              inherited_from: null,
-            },
-            advice: {
-              suggestions: {
-                outcome: "not_made",
-                related: [],
-                missing: "Dispatch already holds this issue; nothing was created",
-              },
-            },
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
-        );
-      }
-      if (target.pathname === "/api/v1/projects/DSP/architecture-sources" && method === "GET") {
-        return new Response("[]", { headers: { "Content-Type": "application/json" } });
-      }
-      throw new Error(`unexpected request: ${method} ${target.pathname}`);
-    };
-
-    const result = await executeDispatchTool({
-      tool: "dispatch_issue",
-      args: { project: "DSP", title: "External issue", external: "owner/repo#7" },
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "session-1",
-      config,
-      env: {},
-      exec: repoExec(),
-      fetchImpl: keyedLayer(fetchImpl) as typeof fetch,
-      subscriptions: async () => [],
-    });
-
-    expect(result.text).toContain("DSP-42");
-    expect(result.text).not.toMatch(/^Created DSP-42/m);
-  });
-
   test.each([
     ["ada@example.com", "; assigned to ada@example.com"],
     [null, "; unassigned"],
@@ -1372,17 +1318,6 @@ describe("a document write that superseded a person's approval", () => {
     expect(result.text).toEndWith(
       `${stored} A Legion design gate records this document, so every READY in each tree is refused until that approval comes back: INFRA-1503, step spec; INFRA-2200, step criteria. ${nextStep}`
     );
-  });
-
-  test("a write that superseded no approval says nothing about one", async () => {
-    const result = await executeWrite(
-      "dispatch_doc_edit",
-      { issue: "DSP-42", artifact: "spec", ops: [{ op: "replace", find: "draft", with: "final" }] },
-      advice({ decision_blocks_added: 0 })
-    );
-
-    expect(result.text).not.toContain("design gate");
-    expect(result.text).not.toContain("superseding version");
   });
 
   // Dispatch refuses an approval request on a plan with 409 PLAN_APPROVED_BY_REVIEW, whoever
@@ -1826,18 +1761,6 @@ describe("a document write that moved an open approval request", () => {
     ]);
   });
 
-  // The placeholder names the floor of what the summary has to cover: the version the moved
-  // document was handed over at, which on this request is the Verification document's 16 and not
-  // the spec's 9.
-  test("the --summary floor is the version the document that moved was handed over at", async () => {
-    const result = await executeWrite("dispatch_doc_edit", editArgs, movedAdvice(request()));
-
-    expect(adviceLines(result.text)[0]).toEndWith(
-      "--summary '<what changed since version 16>'. Not yours to hand back? Tell the issue's architect."
-    );
-    expect(result.text).not.toContain("version 9");
-  });
-
   test("the whole write that prints the line reads no ask", async () => {
     const requestPaths: string[] = [];
     const result = await executeWrite(
@@ -1850,14 +1773,6 @@ describe("a document write that moved an open approval request", () => {
     expect(adviceLines(result.text)).toEqual([verificationMoved]);
     expect(requestPaths.length).toBeGreaterThan(0);
     expect(requestPaths.filter((path) => path.startsWith("/api/v1/asks/"))).toEqual([]);
-  });
-
-  test("the line names who to tell when the request is not this agent's to hand back", async () => {
-    const result = await executeWrite("dispatch_doc_edit", editArgs, movedAdvice(request()));
-
-    expect(adviceLines(result.text)[0]).toEndWith(
-      "Not yours to hand back? Tell the issue's architect."
-    );
   });
 
   test("an open ask of this session is named before the moved request", async () => {

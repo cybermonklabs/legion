@@ -200,8 +200,9 @@ export function useIssueHeaderWrites(
   };
   // Every status write of the header goes through the rule's question (`useIssueStatusMove`):
   // the pick (`statusWrite`, below), and Close and Reopen through the drafts (`updateIssue`). A
-  // status write Dispatch refused under the rule - the page read the parent or the children before
-  // they changed - asks the rule's question, as a refused dry run does (`statusMove.onError`).
+  // status write Dispatch refused under the rule - the page read the children before they changed,
+  // or could not see an open issue below a closed child - asks the rule's question, as a refused
+  // dry run does (`statusMove.onError`).
   const statusMove = useIssueStatusMove(issue);
   const updateIssue = useKeyedWrite({
     ...fieldWrite,
