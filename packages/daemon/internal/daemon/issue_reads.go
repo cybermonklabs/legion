@@ -201,9 +201,6 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string
 		return nil, fmt.Errorf("list the open pull requests of %s on %s: %w", issue.GitHubRepo, branch, err)
 	}
 	if len(pulls) == 0 {
-		if err := w.recoverTaskCIRef(ctx, recorded); err != nil {
-			return nil, err
-		}
 		w.tellMissing(ctx, recorded, pr)
 		return nil, nil
 	}
@@ -819,8 +816,7 @@ func (w *workflowRuntime) unlinkedRowIssues(ctx context.Context, tx pgx.Tx, prs 
 // which the start reads by their branch (issuePullRequest). Each is named by its stored task, as
 // the hand-offs the start lists name it by the task of their run
 // (record.Store.HandedOffWithoutOpenOrMergedPullRequest), so one read reads it.
-// A task that has begun and opened no pull request is also checked for a live CI
-// branch when that check is enabled. It tells nobody while its implementer has not completed.
+// It tells nobody while the task's implementer has not completed.
 func (w *workflowRuntime) taskBranchesUnrecorded(ctx context.Context, tx pgx.Tx) ([]taskRead, error) {
 	issues, err := w.records.LiveIssues(ctx, tx, w.dispatchProject)
 	if err != nil {

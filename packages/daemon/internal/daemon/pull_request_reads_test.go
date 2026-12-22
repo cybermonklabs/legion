@@ -274,6 +274,58 @@ func TestTheReadTakesNoPullRequestOfAFork(t *testing.T) {
 	}
 }
 
+func TestCIFixCompletionReadsTheNumberedPullRequestAfterItsSourceRefChanges(t *testing.T) {
+	t.Parallel()
+	const (
+		key         = "CAPTURE-1"
+		repository  = "acme/widgets"
+		repoAPI     = "/repos/" + repository
+		replacement = "legion/replacement"
+		head        = "2222222222222222222222222222222222222222"
+		branchHead  = "3333333333333333333333333333333333333333"
+	)
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	seedCapture(t, pool, phase.Testing, "testing", record.PhaseRow{Issue: key, Role: claim.RoleTester, Claim: "test-claim"})
+	_, pr := capturePhase(t, pool)
+	if pr == nil || pr.Branch != "legion/CAPTURE-1" || pr.HeadSHA == head {
+		t.Fatalf("fixture needs the pull request at its old ref and head, got %+v", pr)
+	}
+
+	updated := pr.HeadUpdatedAt.Add(time.Hour).Format(time.RFC3339)
+	var numbered, refs, activity atomic.Int32
+	github := githubtest.Server(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == repoAPI+"/pulls/86":
+			numbered.Add(1)
+			_, _ = fmt.Fprintf(w, `{"number":86,"state":"open","html_url":"https://github.com/acme/widgets/pull/86","body":"Dispatch: CAPTURE-1",`+
+				`"base":{"ref":"main","repo":{"full_name":"acme/widgets"}},"head":{"ref":%q,"sha":%q,"repo":{"full_name":"acme/widgets"}},`+
+				`"updated_at":%q,"mergeable":true,"mergeable_state":"clean"}`, replacement, head, updated)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, repoAPI+"/git/ref/heads/"):
+			refs.Add(1)
+			branch := strings.TrimPrefix(r.URL.Path, repoAPI+"/git/ref/heads/")
+			_, _ = fmt.Fprintf(w, `{"ref":%q,"object":{"type":"commit","sha":%q}}`, "refs/heads/"+branch, branchHead)
+		case r.Method == http.MethodGet && r.URL.Path == repoAPI+"/activity":
+			activity.Add(1)
+			_, _ = fmt.Fprintf(w, `[{"ref":%q,"activity_type":"push","before":"1111111111111111111111111111111111111111","after":%q,"timestamp":%q,"actor":{"login":"implementer","type":"User"}}]`, r.URL.Query().Get("ref"), branchHead, updated)
+		default:
+			http.NotFound(w, r)
+		}
+	}})
+
+	err := readRuntime(pool, github, quietLogger()).recoverCompletionHead(ctx, *pr)
+	if numbered.Load() == 0 || refs.Load() != 0 || activity.Load() != 0 {
+		t.Fatalf("repair read acme/widgets#86 %d times, Git refs %d times, and branch activity %d times; want the numbered pull request and no branch reads (refresh error: %v)",
+			numbered.Load(), refs.Load(), activity.Load(), err)
+	}
+	if err != nil {
+		t.Fatalf("repair could not refresh acme/widgets#86 at its live head %s: %v", head, err)
+	}
+	if _, held := capturePhase(t, pool); held == nil || held.Repo != repository || held.Number != 86 || held.HeadSHA != head {
+		t.Fatalf("repair refreshed %+v, want acme/widgets#86 at the pull request head %s, not the branch head %s", held, head, branchHead)
+	}
+}
+
 // LateLifecycle lets a clock equal to the record's through, so a read can be no newer than a
 // webhook that moved the record after the read listed it. followHead then keeps the record: the
 // read is no newer than what moved it, and following it could move the head back. A read newer
@@ -339,6 +391,49 @@ func seedUnrecorded(t *testing.T, pool *store.Pool, handoff string) {
 			StepTask: step.Task, StepPlace: step.Place.Position, HandoffCommit: handoff, Summary: "implemented", CompletedAt: completed})
 	}); err != nil {
 		t.Fatalf("seed the issue: %v", err)
+	}
+}
+
+func TestBootDoesNotReadTaskBranchCIWithoutAnOpenPullRequest(t *testing.T) {
+	t.Parallel()
+	const (
+		branch = "legion/CAPTURE-1"
+		repo   = "/repos/acme/widgets"
+		ref    = "refs/heads/" + branch
+		before = "1111111111111111111111111111111111111111"
+		head   = "2222222222222222222222222222222222222222"
+	)
+	pool := isolatedOutboxPool(t)
+	seedUnrecorded(t, pool, "")
+	pushedAt := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
+	var listed, refs, activity atomic.Int32
+	github := githubtest.Server(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == repo+"/pulls":
+			if query := r.URL.Query(); query.Get("head") != "acme:"+branch || query.Get("state") != "open" {
+				t.Errorf("listed pull requests with %q, want the open ones on acme:%s", r.URL.RawQuery, branch)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			listed.Add(1)
+			_, _ = fmt.Fprint(w, `[]`)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, repo+"/git/ref/heads/"):
+			refs.Add(1)
+			_, _ = fmt.Fprintf(w, `{"ref":%q,"object":{"type":"commit","sha":%q}}`, ref, head)
+		case r.Method == http.MethodGet && r.URL.Path == repo+"/activity":
+			activity.Add(1)
+			_, _ = fmt.Fprintf(w, `[{"ref":%q,"activity_type":"push","before":%q,"after":%q,"timestamp":%q,"actor":{"login":"implementer","type":"User"}}]`, ref, before, head, pushedAt)
+		default:
+			http.NotFound(w, r)
+		}
+	}})
+
+	readRuntime(pool, github, quietLogger()).readIssuesAtStart(t.Context())
+	if listed.Load() == 0 {
+		t.Fatal("boot did not list the running task's open pull requests")
+	}
+	if refs, activity := refs.Load(), activity.Load(); refs != 0 || activity != 0 {
+		t.Fatalf("boot read task branch CI after an empty pull request list: %d ref reads, %d activity reads; want neither", refs, activity)
 	}
 }
 

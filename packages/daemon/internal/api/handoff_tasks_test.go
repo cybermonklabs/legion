@@ -248,31 +248,27 @@ func TestACompletionOfNoTaskOfItsPlanIsRefusedAndRecordsNothing(t *testing.T) {
 	}
 }
 
-func TestMismatchedCompletionsBackOffGitHubReadsPerTask(t *testing.T) {
-	now := time.Now().UTC()
+func TestNonMergingImplementationRecordsItsReportWithoutPullRequestHeadRecovery(t *testing.T) {
 	github := newHandoffGitHub(t)
 	github.set(func(g *handoffGitHub) { g.pullState = "closed" })
-	var reads []string
 	h, facts := newHandoffHarnessWith(t, github, nil, nil, func(opts *Options) {
-		opts.Now = func() time.Time { return now }
-		opts.ReadCompletionHead = func(_ context.Context, task record.TaskID, _, _ string, _ *record.PullRequest) error {
-			reads = append(reads, task.String())
-			return nil // GitHub still has the already recorded head.
+		opts.ReadCompletionHead = func(_ context.Context, pr record.PullRequest) error {
+			t.Errorf("ordinary implementation completion attempted head recovery for %+v", pr)
+			return nil
 		}
 	})
-	const key, branchB = "LEGION-211", "legion/LEGION-211.b"
+	const key = "LEGION-211"
 	seedIssueAt(t, h, key, phase.Implementing)
 	records := record.NewStore()
+	now := time.Now().UTC()
 	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		plan := record.PlanVersion{Issue: key, Generation: 1, Version: 1, Source: record.PlanSourceOwner, GivenBy: "owner", GivenAt: now}
 		tasks := []record.PlanTask{
-			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Implement the first input.", State: record.TaskWaiting},
-			{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Implement the second input.", State: record.TaskWaiting},
-			{Issue: key, Generation: 1, Task: "merge", PlanVersion: 1, BlockText: "Integrate both inputs.", Needs: []string{"a", "b"}, State: record.TaskWaiting},
+			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Implement the input.", State: record.TaskWaiting},
+			{Issue: key, Generation: 1, Task: "merge", PlanVersion: 1, BlockText: "Integrate the input.", Needs: []string{"a"}, State: record.TaskWaiting},
 		}
 		steps := []record.PlanStep{
 			{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
-			{Issue: key, Generation: 1, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
 			{Issue: key, Generation: 1, Task: "merge", Position: 1, Role: "tester", Type: "testing", Agent: "tester"},
 		}
 		if err := records.PutPlan(ctx, tx, plan, tasks, steps); err != nil {
@@ -281,85 +277,27 @@ func TestMismatchedCompletionsBackOffGitHubReadsPerTask(t *testing.T) {
 		if err := records.MarkRunStarted(ctx, tx, key, 1, key, now, true); err != nil {
 			return err
 		}
-		for _, task := range []string{"a", "b"} {
-			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, task),
-				record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
-				return err
-			}
-		}
-		_, err := tx.Exec(ctx, `update plan_tasks set ci_branch_head = $2, ci_branch_pushed_at = $3,
-			branch = case when task = 'b' then $4 else branch end
-			where issue = $1 and generation = 1 and task in ('a', 'b')`, key, headSHA, now, branchB)
-		return err
+		return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"),
+			record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	a := newLiveClaim(t, h, key, claim.RoleImplementer)
-	ranStep(t, h, key, "a", 1, a.token, true)
-	token, err := claim.AgentToken(testProject, key, "implementer-2")
-	if err != nil {
-		t.Fatal(err)
+	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
+	ranStep(t, h, key, "a", 1, implementer.token, true)
+	report := implementer.report("implement", 1)
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: pushedSHA, Report: report}))
+	if got := github.serves(); !slices.Equal(got, []string{"pulls"}) {
+		t.Fatalf("GitHub requests = %q, want only the list of open pull requests", got)
 	}
-	token, boot := h.launchAs(key, key, claim.RoleImplementer, token)
-	b := liveClaim{h: h, token: token, session: "ses_implementer_2", tree: key, issue: key}
-	b.secret = h.registered(boot, b.session).Secret
-	working(t, h, b.token, key)
-	ranStep(t, h, key, "b", 1, b.token, true)
-	send := func(c liveClaim, commit string) string {
-		t.Helper()
-		response := h.complete(HandoffCompleteRequest{GrantID: c.grant(t), Summary: "implemented", Commit: commit,
-			Report: c.report("implement", 1)})
-		refused(t, response, http.StatusConflict, "HANDOFF_BRANCH_HEAD_CHANGED")
-		return response.Header().Get("Retry-After")
+	got := facts.recorded()
+	if len(got) != 1 {
+		t.Fatalf("want one completion and no GitHub facts; got %+v", got)
 	}
-	for i := range 8 {
-		send(a, fmt.Sprintf("%040x", 100+i)) // Changing the claimed SHA must not reset the window.
+	fact, ok := got[0].(intake.HandoffComplete)
+	if !ok || fact.Task != "a" || fact.Role != claim.RoleImplementer || fact.Commit != pushedSHA ||
+		fact.Report != report || fact.HandoffRecord != h.writtenRecord(report).ID || fact.GitHubUnread {
+		t.Fatalf("completion = %+v, want the implementer's ordinary report for task a at %s after reading GitHub", got[0], pushedSHA)
 	}
-	send(b, pushedSHA)
-	now = now.Add(29 * time.Second)
-	retry := send(a, pushedSHA)
-	if want := []string{"a", "b"}; !slices.Equal(reads, want) {
-		t.Fatalf("GitHub recovery attempts before the window closes = %v, want %v", reads, want)
-	}
-	if got := github.serves(); len(got) != 10 || slices.ContainsFunc(got, func(path string) bool { return path != "pulls" }) {
-		t.Errorf("each request may list open pull requests, including during branch backoff: got %v, want ten lists", got)
-	}
-	if retry != "1" {
-		t.Fatalf("a throttled request with one second remaining names retry %q, want 1", retry)
-	}
-	now = now.Add(time.Second)
-	send(a, pushedSHA)
-	if want := []string{"a", "b", "a"}; !slices.Equal(reads, want) {
-		t.Fatalf("the first task may read again when its window closes: got %v, want %v", reads, want)
-	}
-	completion(t, h.complete(HandoffCompleteRequest{GrantID: a.grant(t), Summary: "implemented", Commit: headSHA,
-		Report: a.report("implement", 1)}))
-	if got := facts.recorded(); len(got) != 1 || len(reads) != 3 {
-		t.Fatalf("the recorded head must still complete without recovery: facts %v; reads %v", got, reads)
-	}
-
-	// A pull request can open while b's branch recovery backs off. Submit
-	// the same completion, with no opened fact and with the clock unchanged.
-	send(b, pushedSHA)
-	github.set(func(g *handoffGitHub) {
-		g.pullState, g.pullHead, g.pullBranch, g.pullUpdatedAt = "open", pushedSHA, branchB, now
-	})
-	t.Run("an unrecorded pull request wins over branch backoff", func(t *testing.T) {
-		req := HandoffCompleteRequest{GrantID: b.grant(t), Summary: "implemented", Commit: pushedSHA, Report: b.report("implement", 1)}
-		completion(t, h.complete(req))
-		got := facts.recorded()
-		if len(got) != 3 {
-			t.Fatalf("want first completion, recovered pull request and second completion; got %+v", got)
-		}
-		opened, ok := got[1].(intake.PullRequestOpened)
-		if !ok || opened.Branch != branchB || opened.Number != 42 || opened.HeadSHA != pushedSHA {
-			t.Fatalf("the handoff did not recover the open pull request: %+v", got[1])
-		}
-		completed, ok := got[2].(intake.HandoffComplete)
-		if !ok || completed.Task != "b" || completed.Commit != pushedSHA || len(reads) != 4 {
-			t.Fatalf("the pull request did not let task b complete without branch recovery: fact %+v; reads %v", got[2], reads)
-		}
-	})
 }
 
 // The completion route tells the daemon's hook (Options.HandoffCompleted) the issue and the task

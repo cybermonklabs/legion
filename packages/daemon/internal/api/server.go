@@ -313,9 +313,9 @@ type Options struct {
 	// before the route answers the agent, so it returns at once, and this package reads no GitHub
 	// for it.
 	HandoffCompleted func(issue, task string)
-	// ReadCompletionHead recovers a missed task head observation from GitHub
-	// before the completion is recorded. Nil leaves the stored head unchanged.
-	ReadCompletionHead func(ctx context.Context, task record.TaskID, repo, branch string, pull *record.PullRequest) error
+	// ReadCompletionHead refreshes the head of the repair task's open pull
+	// request before recording completion. Nil leaves the stored head unchanged.
+	ReadCompletionHead func(ctx context.Context, pull record.PullRequest) error
 	// ConfirmReportedMerge reads GitHub and applies the existing merge fact if the answer matches.
 	ConfirmReportedMerge func(ctx context.Context, pr record.PullRequest, head, mergeCommit string) (bool, error)
 	// WorkingCopyArg is the working copy, quoted for the shell, that the jj commands of a
@@ -532,7 +532,7 @@ type server struct {
 	claimReady  func(c supervise.Claim)
 	// handoffCompleted is Options.HandoffCompleted.
 	handoffCompleted     func(issue, task string)
-	readCompletionHead   func(context.Context, record.TaskID, string, string, *record.PullRequest) error
+	readCompletionHead   func(context.Context, record.PullRequest) error
 	completionHeadMu     sync.Mutex
 	completionHeadReads  map[record.TaskID]time.Time
 	completionHeadSweep  time.Time

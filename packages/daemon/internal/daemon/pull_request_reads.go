@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/classify"
@@ -57,18 +58,10 @@ import (
 // the record holds what the store kept of the head the synchronize named: compared as GitHub sent
 // it, a head the store had to change would read as a move at every read.
 func (w *workflowRuntime) followHead(ctx context.Context, github githubrest.Client, pr record.PullRequest, pull githubPullRequest) (record.PullRequest, error) {
-	head := storetext.Text(pull.Head.SHA)
-	if pull.State != "open" || head == "" || head == pr.HeadSHA {
-		return pr, nil
+	pr, head, err := w.headMoveOfRead(ctx, &pr, &pull)
+	if err != nil || head == "" {
+		return pr, err
 	}
-	current, err := w.openRecord(ctx, pr)
-	if err != nil || current.HeadSHA == head {
-		return current, err
-	}
-	if current.HeadSHA != pr.HeadSHA && !pull.UpdatedAt.After(current.HeadUpdatedAt) {
-		return current, nil
-	}
-	pr = current
 	pushes, err := w.headPushes(ctx, github, pr, head, pull.baseRepository())
 	if err != nil {
 		return pr, err
@@ -80,13 +73,54 @@ func (w *workflowRuntime) followHead(ctx context.Context, github githubrest.Clie
 			return pr, fmt.Errorf("apply the push to %s: %w", push.fact.After, err)
 		}
 	}
-	eventID := fmt.Sprintf("head-read:%s:%s:%s#%d:%d", w.dispatchProject, w.bootID, pr.Repo, pr.Number, time.Now().UnixNano())
-	fact := intake.PullRequestSynchronized{Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, HeadSHA: head, Body: pull.Body, UpdatedAt: pull.UpdatedAt,
-		ReadHeadSHA: current.HeadSHA, ReadHeadUpdatedAt: current.HeadUpdatedAt}
-	if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID, fact, w.handlers...); err != nil {
-		return pr, fmt.Errorf("apply the synchronize to %s: %w", head, err)
+	if err := w.synchronizeReadHead(ctx, &pr, &pull, head); err != nil {
+		return pr, err
 	}
 	return w.openRecord(ctx, pr)
+}
+
+func (w *workflowRuntime) headMoveOfRead(ctx context.Context, pr *record.PullRequest, pull *githubPullRequest) (record.PullRequest, string, error) {
+	head := storetext.Text(pull.Head.SHA)
+	if pull.State != "open" || head == "" || head == pr.HeadSHA {
+		return *pr, "", nil
+	}
+	current, err := w.openRecord(ctx, *pr)
+	if err != nil || current.HeadSHA == head {
+		return current, "", err
+	}
+	if current.HeadSHA != pr.HeadSHA && !pull.UpdatedAt.After(current.HeadUpdatedAt) {
+		return current, "", nil
+	}
+	return current, head, nil
+}
+
+func (w *workflowRuntime) synchronizeReadHead(ctx context.Context, pr *record.PullRequest, pull *githubPullRequest, head string) error {
+	eventID := fmt.Sprintf("head-read:%s:%s:%s#%d:%d", w.dispatchProject, w.bootID, pr.Repo, pr.Number, time.Now().UnixNano())
+	fact := intake.PullRequestSynchronized{Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, HeadSHA: head, Body: pull.Body, UpdatedAt: pull.UpdatedAt,
+		ReadHeadSHA: pr.HeadSHA, ReadHeadUpdatedAt: pr.HeadUpdatedAt}
+	if _, err := intake.ApplyFact(ctx, w.pool, "github", eventID, fact, w.handlers...); err != nil {
+		return fmt.Errorf("apply the synchronize to %s: %w", head, err)
+	}
+	return nil
+}
+
+// A repair compares its report to the numbered pull request's head. The webhook
+// can supply push history later; that history does not decide which head to use.
+func (w *workflowRuntime) recoverCompletionHead(ctx context.Context, pr record.PullRequest) error {
+	read, cancel := context.WithTimeout(ctx, issueRead)
+	defer cancel()
+	_, pull, err := w.readPullRequest(read, pr)
+	if err != nil {
+		return err
+	}
+	if pull.Number != pr.Number || pull.State != "open" || !commitid.Valid(pull.Head.SHA) || commitid.Zero(pull.Head.SHA) {
+		return fmt.Errorf("GitHub did not answer an open head for %s#%d", pr.Repo, pr.Number)
+	}
+	current, head, err := w.headMoveOfRead(read, &pr, &pull)
+	if err != nil || head == "" {
+		return err
+	}
+	return w.synchronizeReadHead(read, &current, &pull, head)
 }
 
 // openRecord is pr's record as it stands now, read by its repository and number

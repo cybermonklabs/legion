@@ -49,10 +49,10 @@ import (
 // commit the implementer stands on for retro; and the head GitHub merged for a merger's report.
 // The workflow core's entry rule reads the completion's commit against the head the record holds.
 // The implementer's completion is held to an open pull request on its branch at its commit, or a
-// merged one recorded (implementationPullRequest: HANDOFF_NO_PULL_REQUEST). An input task that
-// does not merge can instead complete at the exact head of its branch. A CI fix or branch-only
-// implementation report can recover a head directly from GitHub when the record does not yet
-// match. If the task needs a pull request against a particular base, that base must match
+// merged one recorded (implementationPullRequest: HANDOFF_NO_PULL_REQUEST). An eligible
+// non-merging task without a pull request can submit its report without a branch check. A repair
+// can refresh the head of the task's open pull request when the recorded head does not match the
+// report. If the task needs a pull request against a particular base, that base must match
 // (HANDOFF_PULL_REQUEST_BASE).
 // A check report carries no commit and no report and a Verdict of pass, pending or fail. The
 // workflow core judges a tester's Verdict, pass or fail, as sent. Where Dispatch's answer to the write
@@ -700,9 +700,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		// implementer's completion of implementing that carries no report is one the core refuses
 		// whatever GitHub shows (HANDOFF_REPORT_REQUIRED), so it reads nothing.
 		if !position.lingers && position.ciFix {
-			const code = "HANDOFF_CI_HEAD_CHANGED"
-			whole, allowed := s.checkCompletionHeadBackoff(w, r, position, req.Commit, code)
-			if !allowed || !s.requireTaskCompletionHead(w, r, position, req.Commit, code, whole) {
+			if !s.requireRepairCompletionHead(w, r, position, req.Commit) {
 				return
 			}
 		} else if role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers && req.Report != "" {
@@ -1059,6 +1057,8 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 //   - none, with the record holding the pull request merged: the completion is applied and moves
 //     the issue to its task's next step. The work landed, its merge told the architect
 //     (pr-merged), and the workflow runs on.
+//   - none for an eligible non-merging task that records no pull request: record the ordinary
+//     completion report without checking its commit against a branch.
 //   - none otherwise: HANDOFF_NO_PULL_REQUEST, 409, and nothing is applied, so the completion at
 //     the same commit is applied once the pull request is open at it. When the record holds the
 //     pull request closed without merging, the refusal names it: the close told the architect,
@@ -1140,13 +1140,8 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		return goesOnUnread(err)
 	}
 	if len(pulls) == 0 {
-		if position.usesTaskBranchCompletion() {
-			const branchHeadChanged = "HANDOFF_BRANCH_HEAD_CHANGED"
-			whole, allowed := s.checkCompletionHeadBackoff(w, r, position, commit, branchHeadChanged)
-			if !allowed {
-				return false, false
-			}
-			return s.requireTaskCompletionHead(w, r, position, commit, branchHeadChanged, whole), false
+		if position.allowsNoPullRequestCompletion() {
+			return true, false
 		}
 		// This read is GitHub's own answer on an open pull request, so of the states that let the
 		// implementation move on (record.LetsImplementationMove) only merged still does here: a
@@ -1221,25 +1216,8 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	return s.recordOtherPullRequests(ctx, w, r, issue, branch, pulls, pull.Number, at), false
 }
 
-// A mismatched report may need several GitHub requests to recover its head.
-// Give the webhook or the previous read time to arrive before trying again.
+// Give the webhook time to arrive before repeating a pull request read for a mismatched report.
 const completionHeadReadInterval = 30 * time.Second
-
-func (s *server) checkCompletionHeadBackoff(w http.ResponseWriter, r *http.Request, position completionPosition, commit, code string) (whole, allowed bool) {
-	whole = commitid.Valid(commit) && !commitid.Zero(commit)
-	if !whole || commit == position.taskHead || s.readCompletionHead == nil {
-		return whole, true
-	}
-	if wait := s.reserveCompletionHeadRead(position.taskID); wait > 0 {
-		seconds := (wait + time.Second - 1) / time.Second
-		w.Header().Set("Retry-After", fmt.Sprintf("%d", seconds))
-		s.writeFailure(w, r, http.StatusConflict, code, fmt.Sprintf(
-			"A check of the GitHub head was already requested for task %s. Nothing was recorded. Retry after %d seconds, or when Legion records the push.",
-			position.task, seconds))
-		return whole, false
-	}
-	return whole, true
-}
 
 func (s *server) reserveCompletionHeadRead(task record.TaskID) time.Duration {
 	s.completionHeadMu.Lock()
@@ -1264,35 +1242,47 @@ func (s *server) reserveCompletionHeadRead(task record.TaskID) time.Duration {
 	return 0
 }
 
-// A whole commit that differs from the held head can still be a valid
-// completion: GitHub may have taken its push before the webhook got here.
-func (s *server) requireTaskCompletionHead(w http.ResponseWriter, r *http.Request, position completionPosition, commit, code string, whole bool) bool {
-	if whole && commit != position.taskHead && s.readCompletionHead != nil {
+// A whole commit that differs from the recorded pull request's head can still
+// be valid: GitHub may show the new head before the webhook arrives.
+func (s *server) requireRepairCompletionHead(w http.ResponseWriter, r *http.Request, position completionPosition, commit string) bool {
+	const code = "HANDOFF_CI_HEAD_CHANGED"
+	pull := position.repairPull
+	whole := commitid.Valid(commit) && !commitid.Zero(commit)
+	if pull != nil && whole && commit != pull.HeadSHA && s.readCompletionHead != nil {
+		if wait := s.reserveCompletionHeadRead(position.taskID); wait > 0 {
+			seconds := (wait + time.Second - 1) / time.Second
+			w.Header().Set("Retry-After", fmt.Sprintf("%d", seconds))
+			s.writeFailure(w, r, http.StatusConflict, code, fmt.Sprintf(
+				"Legion already requested the pull request's head for task %s. Nothing was recorded. Retry after %d seconds or when Legion records the new head.",
+				position.task, seconds))
+			return false
+		}
 		ctx := githubrate.WithCaller(r.Context(), handoffPullRequestCaller)
-		err := s.readCompletionHead(ctx, position.taskID, position.issue.GitHubRepo, position.branch, position.taskPull)
+		err := s.readCompletionHead(ctx, *pull)
 		if err == nil {
 			err = store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-				head, _, err := s.taskCompletionHead(ctx, tx, position.issue, position)
+				live, err := s.openRepairPullRequest(ctx, tx, position.issue, position.taskID)
 				if err == nil {
-					position.taskHead = head
+					pull = live
 				}
 				return err
 			})
 		}
 		if err != nil {
-			s.log.Warn("api: could not refresh the completing task's GitHub head", "issue", position.issue.Key, "task", position.task, "error", err)
+			s.log.Warn("api: could not refresh the completing task's pull request head", "issue", position.issue.Key, "task", position.task, "error", err)
 		}
 	}
-	if whole && commit == position.taskHead {
+	if pull == nil {
+		s.writeFailure(w, r, http.StatusConflict, code, fmt.Sprintf(
+			"Task %s has no recorded open pull request. Nothing was recorded. Retry after Legion records its open pull request.", position.task))
+		return false
+	}
+	if whole && commit == pull.HeadSHA {
 		return true
 	}
-	current := position.taskHead
-	if current == "" {
-		current = "not yet recorded"
-	}
 	s.writeFailure(w, r, http.StatusConflict, code, fmt.Sprintf(
-		"task %s on branch %s has head %s, not %s. Nothing was recorded. Push the branch if needed and send the completion again with the whole commit id of its current head.",
-		position.task, position.branch, current, commit))
+		"Pull request %s#%d for task %s has head %s, not %s. Nothing was recorded. Retry with the whole commit ID of its current head.",
+		pull.Repo, pull.Number, position.task, pull.HeadSHA, commit))
 	return false
 }
 

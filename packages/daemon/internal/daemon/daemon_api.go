@@ -100,7 +100,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// (workflow.Engine.WorkingCopyArg); a daemon without a workflow names the issue's for every
 	// branch.
 	var workingCopyArg func(record.Issue, string) string
-	var readCompletionHead func(context.Context, record.TaskID, string, string, *record.PullRequest) error
+	var readCompletionHead func(context.Context, record.PullRequest) error
 	if workflow != nil {
 		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants

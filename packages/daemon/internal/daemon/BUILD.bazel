@@ -91,7 +91,6 @@ go_library(
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/checknames",
-        "//packages/envoy/cievidence",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/commitid",

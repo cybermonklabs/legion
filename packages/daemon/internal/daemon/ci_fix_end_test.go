@@ -121,108 +121,6 @@ func TestCIFixReturnsToAdmissionWhenTheCapIsFull(t *testing.T) {
 	})
 }
 
-func TestCIFixFollowsARealTaskBranchWithoutAPullRequest(t *testing.T) {
-	r := newCIFixEndRigWith(t, endCIOnly)
-	r.giveExplicitCIFixPlan(fmt.Sprintf(`:::plan_task{#a steps="implementer" merges="false"}
-Prepare the work of A.
-:::
-
-:::plan_task{#c steps="tester" merges="true" needs="dispatch://%[1]s/artifact/plan-md#b-a" attests="dispatch://%[1]s/artifact/plan-md#b-a"}
-Test A and merge the issue's work.
-:::
-`, r.key), false, "c", "a")
-	r.openGate(phase.Implementing)
-	original, step := r.takeStep("a", phase.Implementing)
-	commit := func(description string) string {
-		r.inPod(step.dir, "commit", "--quiet", "--allow-empty", "-m", description)
-		r.inPod(step.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+step.branch)
-		return r.inPod(step.dir, "rev-parse", "HEAD")
-	}
-	base, err := r.repo.TryHead(step.branch)
-	if err != nil {
-		base = strings.Repeat("0", 40)
-	}
-	now := time.Now().UTC().Truncate(time.Second)
-	first := commit("A's first branch commit")
-	r.publishTaskBranchPush(step, base, first, now)
-	r.settleCI(0, first, "not_completed")
-	r.finishStep(original, "implement", api.HandoffCompleteRequest{Summary: "A is ready to test", Commit: first})
-	r.awaitTaskState("a", record.TaskPassed)
-
-	middle := commit("A's second branch commit")
-	current := commit("A's third branch commit")
-	r.publishTaskBranchPush(step, middle, current, now.Add(2*time.Second))
-	r.publishTaskBranchPush(step, first, middle, now.Add(time.Second))
-	page := r.settleCI(0, current, "failure")
-	fixer, fix := r.takeStep("a", phase.Implementing)
-	if fixer.token != original.token || fix.branch != step.branch || fix.dir != step.dir ||
-		r.repo.Head(t, step.branch) != current || r.openPullOf(step.branch) != 0 {
-		t.Fatalf("the repair left its original agent or branch: original %s at %+v; fix %s at %+v", original.token, step, fixer.token, fix)
-	}
-	for _, word := range []string{endCICheck, endCIJob, current, page} {
-		if !strings.Contains(fix.text, word) {
-			t.Fatalf("the repair at the new branch head omits %q: %s", word, fix.text)
-		}
-	}
-	r.assertFixStarts("a", current, 1)
-	r.finishStep(fixer, "implement", api.HandoffCompleteRequest{Summary: "The failure is outside this change; no commit.", Commit: current})
-	r.awaitOwnerNotice("ci-failed", endCICheck)
-	r.assertFixStarts("a", "", 1)
-}
-
-func TestBranchOnlyImplementationCompletesWhenThePushEventWasLost(t *testing.T) {
-	r := newCIFixEndRigWith(t, endCIOnly)
-	r.giveExplicitCIFixPlan(fmt.Sprintf(`:::plan_task{#a steps="implementer" merges="false"}
-Prepare the work of A.
-:::
-
-:::plan_task{#c steps="tester" merges="true" needs="dispatch://%[1]s/artifact/plan-md#b-a" attests="dispatch://%[1]s/artifact/plan-md#b-a"}
-Test A and merge the issue's work.
-:::
-`, r.key), false, "c", "a")
-	r.openGate(phase.Implementing)
-	c, work := r.takeStep("a", phase.Implementing)
-	before := r.inPod(work.dir, "rev-parse", "HEAD")
-	r.inPod(work.dir, "commit", "--quiet", "--allow-empty", "-m", "Prepare the input")
-	r.inPod(work.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+work.branch)
-	head := r.repo.Head(t, work.branch)
-	if head == before || r.openPullOf(work.branch) != 0 {
-		t.Fatalf("the fixture needs a changed branch without a pull request: %s at %s", work.branch, head)
-	}
-	r.mu.Lock()
-	r.branchMoves = append(r.branchMoves, githubrest.Activity{Ref: "refs/heads/" + work.branch, Before: before, After: head,
-		Timestamp: time.Now().UTC().Truncate(time.Second)})
-	r.mu.Unlock()
-
-	r.finishStep(c, "implement", api.HandoffCompleteRequest{Summary: "A is ready.", Commit: head})
-	r.awaitTaskState("a", record.TaskPassed)
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "Dispatch to record the branch-only completion", func() bool {
-		for _, step := range r.readStepHistory() {
-			if step.Task == "a" && step.Step == 1 && step.Result == "passed" && step.EndCommit != nil && *step.EndCommit == head {
-				return true
-			}
-		}
-		return false
-	})
-}
-
-func (r *ciFixEndRig) publishTaskBranchPush(step taskStep, before, after string, at time.Time) {
-	r.t.Helper()
-	subject := intake.GitHubRepositoryPrefix(r.issueRepo()) + ".push.branch." + strings.ReplaceAll(step.branch, ".", "_")
-	id := r.publish(subject, "github", "ci-fix-head-"+after, string(r.encode(map[string]string{
-		"kind": "push", "repo": liveRepo, "ref": "refs/heads/" + step.branch,
-		"before": before, "after": after, "pushed_at": at.Format(time.RFC3339),
-		"pusher": "legion-implement[bot]", "sender": "legion-implement[bot]",
-	})))
-	testwait.WithinPolling(r.t, stepRecordsWait, 50*time.Millisecond, "the daemon to apply "+id, func() bool {
-		var known bool
-		if err := r.st.Pool().QueryRow(r.t.Context(), `select exists (select 1 from processed_events where source = 'github' and event_id = $1)`, id).Scan(&known); err != nil {
-			r.t.Fatal(err)
-		}
-		return known
-	})
-}
-
 func TestCIMergingTaskStillRequiresAPullRequest(t *testing.T) {
 	r := newCIFixEndRigWith(t, endCIOnly)
 	r.givePlan("implementer", "tester")
@@ -302,6 +200,67 @@ func TestCIFixCompletesWhenGitHubHasThePushButLegionMissedIt(t *testing.T) {
 	})
 }
 
+func TestCIFixCompletionRecoversThePullRequestHeadWithoutReadingBranchHistory(t *testing.T) {
+	const repo = "/repos/" + liveRepo
+	var mu sync.Mutex
+	var reads []string
+	recordRead := func(req *http.Request) {
+		if req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, repo+"/") {
+			mu.Lock()
+			reads = append(reads, req.URL.RequestURI())
+			mu.Unlock()
+		}
+	}
+	r := newCIFixEndRigWithGitHubReads(t, endVerification, 8, recordRead)
+	_, _, before, number := r.passTesterWhileCIRuns()
+	r.settleCI(number, before, "failure")
+	fixer, fix := r.takeStep("a", phase.Implementing)
+	r.inPod(fix.dir, "commit", "--quiet", "--allow-empty", "-m", "Repair the failed job")
+	r.inPod(fix.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+fix.branch)
+	head := r.inPod(fix.dir, "rev-parse", "HEAD")
+	if head == before || r.repo.Head(t, fix.branch) != head {
+		t.Fatalf("repair did not push a new head on %s: old %s, pushed %s", fix.branch, before, head)
+	}
+	var recorded string
+	if err := r.st.Pool().QueryRow(t.Context(), `select head_sha from pull_requests
+		where issue = $1 and repo = $2 and number = $3`, r.key, liveRepo, number).Scan(&recorded); err != nil {
+		t.Fatal(err)
+	}
+	if recorded != before {
+		t.Fatalf("the fixture must withhold synchronize: recorded %s, want old head %s", recorded, before)
+	}
+	r.mu.Lock()
+	move := githubrest.Activity{Ref: "refs/heads/" + fix.branch, Type: "push", Before: before, After: head, Timestamp: time.Now().UTC().Truncate(time.Second)}
+	move.Actor.Login = "legion-implement[bot]"
+	r.branchMoves = append(r.branchMoves, move)
+	r.mu.Unlock()
+
+	req := api.HandoffCompleteRequest{Summary: "Repaired the job.", Commit: head, Report: r.report(fixer.session, "implement")}
+	mu.Lock()
+	start := len(reads)
+	mu.Unlock()
+	status, body := r.complete(fixer, req)
+	mu.Lock()
+	observed := slices.Clone(reads[start:])
+	mu.Unlock()
+
+	numbered := fmt.Sprintf("%s/pulls/%d", repo, number)
+	if !slices.Contains(observed, numbered) {
+		t.Fatalf("repair did not read its pull request at %s: got %v; completion = %d %s", numbered, observed, status, body)
+	}
+	if slices.ContainsFunc(observed, func(path string) bool {
+		route, _, _ := strings.Cut(path, "?")
+		return route == repo+"/activity" || strings.HasPrefix(route, repo+"/git/ref/heads/")
+	}) {
+		t.Errorf("repair read branch history or a branch ref: got %v; want neither", observed)
+	}
+	if status != http.StatusOK {
+		t.Fatalf("repair completion at %s = %d %s; want 200", head, status, body)
+	}
+	fixer.endTurn()
+	r.awaitPullHead(number, head)
+}
+
 type ciFixEndRig struct {
 	*tasksRig
 	ci          jetstream.KeyValue
@@ -324,6 +283,11 @@ func newCIFixEndRigWith(t *testing.T, verification string) *ciFixEndRig {
 }
 
 func newCIFixEndRigAtCap(t *testing.T, verification string, cap int) *ciFixEndRig {
+	t.Helper()
+	return newCIFixEndRigWithGitHubReads(t, verification, cap, nil)
+}
+
+func newCIFixEndRigWithGitHubReads(t *testing.T, verification string, cap int, recordRead func(*http.Request)) *ciFixEndRig {
 	t.Helper()
 	broker := testnats.URL(t)
 	proof := newLiveProofWith(t, broker, false, true)
@@ -348,7 +312,7 @@ func newCIFixEndRigAtCap(t *testing.T, verification string, cap int) *ciFixEndRi
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	})
 	mux.HandleFunc("/", tasks.serveGitHub)
-	tasks.githubURL = githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	tasks.githubURL = githubtest.Server(t, githubtest.Spec{Record: recordRead, Handle: mux.ServeHTTP})
 	dispatch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: broker, github: tasks.githubURL,
 		env: []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}})
 	tasks.ownerStepsRig = seededOwnerStepsRig(t, proof, dispatch, 1, config.Project{}, nil)
@@ -550,10 +514,6 @@ func (r *ciFixEndRig) settleCI(number int, head, ciCase string) string {
 		r.t.Fatalf("unsupported fixture CI case %q", ciCase)
 	}
 	owner, repository, _ := strings.Cut(liveRepo, "/")
-	scope, keySegment := fmt.Sprint(number), fmt.Sprintf("pr%d", number)
-	if number == 0 {
-		scope, keySegment = "branch", "branch"
-	}
 	r.mu.Lock()
 	r.runs[head] = map[string]any{"id": id, "name": endCIJob, "status": status, "conclusion": conclusion,
 		"html_url": page, "started_at": at, "app": map[string]any{"id": 1, "slug": "github-actions"},
@@ -563,19 +523,14 @@ func (r *ciFixEndRig) settleCI(number int, head, ciCase string) string {
 	}
 	r.mu.Unlock()
 	encoded := r.encode(map[string]any{
-		"owner": owner, "repo": repository, "number": scope, "sha": head,
+		"owner": owner, "repo": repository, "number": fmt.Sprint(number), "sha": head,
 		"checks": map[string]any{endCIJob: map[string]any{"name": endCIJob, "check_run_id": id,
 			"url": page, "status": status, "conclusion": conclusion, "observed_at": at, "started_at": at, "app_id": "1"}},
 		"suites": map[string]any{}, "last_event_at": now.UnixMilli(), "generation": 1, "schema": 1, "webhook": true, "webhook_at": now.UnixMilli(),
 	})
-	key := fmt.Sprintf("%s.%s.%s.%s", owner, repository, keySegment, head)
+	key := fmt.Sprintf("%s.%s.pr%d.%s", owner, repository, number, head)
 	if _, err := r.ci.Put(r.t.Context(), key, encoded); err != nil {
 		r.t.Fatalf("write CI record %s: %v", key, err)
-	}
-	if number == 0 {
-		// Dispatch watches the branch record itself; there is no PR settlement.
-		r.awaitCheck(head, endCICheck, wantState, ciCase, before)
-		return page
 	}
 	payload := map[string]any{
 		"kind": "checks", "repo": liveRepo, "number": fmt.Sprint(number), "sha": head,

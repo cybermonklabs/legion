@@ -96,11 +96,10 @@ type completionPosition struct {
 	plan            *record.StoredPlan
 	refused         []workflowcore.RefusedStart
 	ciFix           bool
-	taskHead        string
-	taskPull        *record.PullRequest
+	repairPull      *record.PullRequest
 }
 
-func (p completionPosition) usesTaskBranchCompletion() bool {
+func (p completionPosition) allowsNoPullRequestCompletion() bool {
 	return p.plan != nil && p.plan.TaskAttestations && p.task != "" && !p.merges && p.pullRequest == nil
 }
 
@@ -275,8 +274,8 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 			if pr := pos.pullRequest; pr != nil && record.LeftBehind(issue, pr, s.renames.Same) {
 				pos.pullRequest = nil
 			}
-			if pos.ciFix || pos.phase == phase.Implementing && pos.usesTaskBranchCompletion() {
-				pos.taskHead, pos.taskPull, err = s.taskCompletionHead(ctx, tx, issue, pos)
+			if pos.ciFix {
+				pos.repairPull, err = s.openRepairPullRequest(ctx, tx, issue, pos.taskID)
 				if err != nil {
 					return err
 				}
@@ -321,19 +320,16 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 	return position, err
 }
 
-func (s *server) taskCompletionHead(ctx context.Context, tx pgx.Tx, issue *record.Issue, pos completionPosition) (string, *record.PullRequest, error) {
-	if pos.ciFix {
-		// The run can still name a pull request the task no longer uses.
-		live, err := s.records.PullRequestRowOfTask(ctx, tx, pos.taskID)
-		if err != nil {
-			return "", nil, err
-		}
-		if live != nil && live.State == record.PullRequestOpen && !record.LeftBehind(issue, live, s.renames.Same) {
-			return live.HeadSHA, live, nil
-		}
+func (s *server) openRepairPullRequest(ctx context.Context, tx pgx.Tx, issue *record.Issue, task record.TaskID) (*record.PullRequest, error) {
+	// The run can still name a pull request the task no longer uses.
+	live, err := s.records.PullRequestRowOfTask(ctx, tx, task)
+	if err != nil {
+		return nil, err
 	}
-	head, _, _, err := record.TaskCI(ctx, tx, pos.taskID)
-	return head, nil, err
+	if live == nil || live.State != record.PullRequestOpen || record.LeftBehind(issue, live, s.renames.Same) {
+		return nil, nil
+	}
+	return live, nil
 }
 
 // selectCompletion supplies the phase a completion is of and the run of any no-phase retro c
