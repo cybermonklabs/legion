@@ -224,7 +224,8 @@ func TestADeliveryGivenUpAtGitHubsKeepIsLoggedWithItsHookSenderIDAndTime(t *test
 
 // Each hook's sweep keeps its own hold (Sweeper.key), so a rate limit one App meets holds that
 // App's sweep alone: the other sweep keeps listing and asking, and the bucket keeps no hold for
-// it.
+// it. Once the hold ends, the other App's sweep that finishes clear of it deletes it, the hold it
+// read under its own key (readHold), so its next limit starts the doubling again.
 func TestOneAppsRateLimitHoldsOnlyItsOwnSweep(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -251,5 +252,14 @@ func TestOneAppsRateLimitHoldsOnlyItsOwnSweep(t *testing.T) {
 	otherListed := other.webhook.Listings()
 	if inside := other.sweep(h); !inside.RateLimitedUntil.Equal(report.RateLimitedUntil) || other.webhook.Listings() != otherListed {
 		t.Fatalf("the other App's sweep inside its own hold sent %d listing requests: %+v", other.webhook.Listings()-otherListed, inside)
+	}
+
+	other.webhook.Limit(http.MethodPost, 0, nil)
+	h.clock.Advance(11 * time.Minute)
+	if after := other.sweep(h); !after.Complete || !after.RateLimitedUntil.IsZero() {
+		t.Fatalf("the other App's sweep after its hold: %+v, want complete and clear of any limit", after)
+	}
+	if held, kept := h.holdAt("other-app.hold"); kept {
+		t.Fatalf("the other App's sweep that finished clear of its hold left it in the bucket: %+v", held)
 	}
 }
