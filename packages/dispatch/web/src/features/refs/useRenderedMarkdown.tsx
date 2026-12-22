@@ -1,6 +1,5 @@
 import {
   carryCellLineWidths,
-  type DOMSerializer,
   drawCellLineWidths,
   type ProseMirrorNode,
 } from "@legion/proof-editor/display";
@@ -123,20 +122,25 @@ function collectAskHosts(element: HTMLElement, parsed: ProseMirrorNode): readonl
   return paired.map(({ host }) => host);
 }
 
+/** A pass over the serialized nodes before either painter puts them in its element. */
+export type BeforeMarkdownAttach = (body: ParentNode) => void;
+
 /** How a surface fills an element that is not yet on the page from the parsed document:
  *  `MarkdownBody` serializes the whole tree, `MarkdownPreview` one line of inline content. The
- *  serializer is the engine's: the schema's own, except that it writes a Dispatch picture as the
- *  placeholder a `DispatchPicture` portals into (`markdown-engine.ts`). `taskComments` says which
- *  of the tree's `<!-- -->` nodes are the task form's comment, which every paint draws as nothing
+ *  engine is the one that parsed it, whose serializer is the schema's own, except that it writes a
+ *  Dispatch picture as the placeholder a `DispatchPicture` portals into (`markdown-engine.ts`), and
+ *  whose `renderSpec` opens a node as that serializer does. `taskComments` says which of the
+ *  tree's `<!-- -->` nodes are the task form's comment, which every paint draws as nothing
  *  (`./task-comments.ts`). `identifier` is the `elementtiming` value the paint tags each text
  *  holder it builds with, in an Inbox open's scope (`useInboxOpenElementTiming`); undefined
  *  elsewhere. */
 export type PaintMarkdown = (
   element: HTMLElement,
   parsed: ProseMirrorNode,
-  serializer: DOMSerializer,
+  engine: Pick<MarkdownEngine, "renderSpec" | "serializer">,
   taskComments: TaskCommentScope,
-  identifier: string | undefined
+  beforeAttach?: BeforeMarkdownAttach,
+  identifier?: string
 ) => void;
 
 export interface RenderedMarkdown {
@@ -1309,13 +1313,13 @@ export function useRenderedMarkdown(
       // each cell it sees come in the animation callbacks of the next frame, before that frame
       // paints it, so no width written later moves a cell the open has seen painted.
       if (inboxOpenTiming !== undefined && holdsTable(parsed)) drawCellLines();
+      const beforeAttach = references === undefined ? prepareDraftMarkdown : undefined;
       const askDocument = references === undefined || Card === undefined ? undefined : parsed;
       const reparse = (source: string) => engine.parse(source, softBreaks, rawHtml);
-      /** Runs the draft pass where the body links no references (`prepareDraftMarkdown`), the link
-       *  pass, the host's pass over what it linked, `decorate` and the picture pass over `draft`, a
-       *  paint not yet on the page, and finds its decision cards' shells. */
+      /** Runs the link pass, the host's pass over what it linked, `decorate` and the picture pass
+       *  over `draft`, a paint not yet on the page that `beforeAttach` has seen, and finds its
+       *  decision cards' shells. */
       const readyPortals = (draft: HTMLElement): PreparedPaint => {
-        if (references === undefined) prepareDraftMarkdown(draft);
         return {
           asks: askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(draft, askDocument),
           ...portalAnchors(draft, decorate, transformReferences, references, host),
@@ -1372,6 +1376,7 @@ export function useRenderedMarkdown(
         const rebuild = (function* (): Generator<PaintYield> {
           try {
             const built = yield* buildInSlices(parsed, engine, taskComments, inboxOpenTiming);
+            beforeAttach?.(built);
             rebuilt = prepare(built);
             // Its portals are on the new blocks by the next task: React renders them at the end
             // of the commit that set them, or `stage` rendered them already.
@@ -1422,7 +1427,7 @@ export function useRenderedMarkdown(
         }
         if (replaceInSlices === undefined) {
           const draft = document.createElement("div");
-          paint(draft, parsed, engine.serializer, taskComments, inboxOpenTiming);
+          paint(draft, parsed, engine, taskComments, beforeAttach, inboxOpenTiming);
           const prepared = prepare(draft);
           element.replaceChildren(...draft.childNodes);
           painted.current = markdown;
@@ -1435,6 +1440,7 @@ export function useRenderedMarkdown(
         let running = true;
         const stop = paintAcrossTasks(
           replaceInSlices(element, parsed, engine, taskComments, inboxOpenTiming, (built) => {
+            beforeAttach?.(built);
             prepared = prepare(built);
             return paintOutlets(prepared);
           }),
@@ -1506,7 +1512,8 @@ export function useRenderedMarkdown(
         const draft = inSlices
           ? yield* retained.build(parsed, engine, taskComments, inboxOpenTiming)
           : document.createElement("div");
-        if (!inSlices) paint(draft, parsed, engine.serializer, taskComments, inboxOpenTiming);
+        if (!inSlices) paint(draft, parsed, engine, taskComments, undefined, inboxOpenTiming);
+        beforeAttach?.(draft);
         // Run the link pass on fresh nodes so it cannot empty a retained portal's host.
         const prepared = readyPortals(draft);
         drafted = prepared;

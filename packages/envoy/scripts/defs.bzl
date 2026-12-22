@@ -127,8 +127,8 @@ def dispatch_build_test(
       test: run the one top-level test of this name, and fail unless it passed, alone, in the
         run's own events. Exactly one of tag and test.
       deadline: seconds the whole test, preparation included, may take (deadline_test); the
-        inner's Go timeout is what is left of it once the builds are prepared, which
-        bazel/go/wrapper.sh gives the inner as TEST_TIMEOUT.
+        inner's Go timeout is what is left of deadline.sh's budget, the deadline less 5 s, once
+        the builds are prepared, which bazel/go/wrapper.sh gives the inner as TEST_TIMEOUT.
       data: files the tests read beyond the inner test's own data.
       declare: each variable the tests read a file of the target's from, mapped to the file: a
         label, or a pair of a label of a directory and a path in it. The runner exports each as
