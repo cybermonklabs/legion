@@ -98,21 +98,15 @@ const processReadBound = 5 * time.Second
 // raises the relaunch (judge, repoint). A give-back that fails is logged, as a clear whose write
 // failed is.
 //
-// The give-back is the compaction's end, owed since the false death and made where the death is
-// found false, and it does not meet what a door does next: the doors act only on a read that
-// found the process gone, and refuse a process found running with the code CLAIM_IN_A_TURN (api's
-// recoveryWorkingRefusal) — a claim still stored working after this read as a claim in a turn
-// (api's recoveryWorkingRefusal), and one no longer working after it, as this give-back can leave
-// it, with a sentence that says the claim is no longer stored working and names the state it is in
-// (api's recoveryWorkingRefusal) — so no caller acts on the claim this give-back left.
+// The give-back is the compaction's end, owed since the false death. Neither recovery acts
+// on a process this read found running: recoveryWorkingRefusal names either the turn the claim
+// still appears to be in, or the state the compaction returned it to.
 //
 // The read is not the refusal a caller gives on its answer (dispatch://INFRA-3161 R3): that
-// refusal stops, suspends, forgets, takes back and starts nothing (api's recoveryWorkingRefusal).
-// Nothing else is judged: no death, no displacement, no repoint, and no relaunch or timer but the
-// ones the compaction's end makes in the give-back (compactionOver). What the answer means is the
-// caller's — the recovery it is read for suspends the claim and starts it again — and a read that
-// relaunched would start a process the caller is about to replace, so the read reports and the
-// caller decides.
+// refusal stops, forgets, takes back and starts nothing (api's recoveryWorkingRefusal).
+// The read judges no death, displacement or repoint, and starts no relaunch or timer except as
+// part of the compaction's give-back (compactionOver). A fresh session may replace the process,
+// so the read reports what it found and leaves that decision to its caller.
 func (m *Machine) ReadProcess(ctx context.Context) ProcessRead {
 	m.mu.Lock()
 	defer m.unlock()

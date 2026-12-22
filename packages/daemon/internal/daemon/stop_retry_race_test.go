@@ -1,13 +1,10 @@
 package daemon
 
-// A stop row that reads its claim failed or retired gives up only once a decision in flight has
-// ended (claimToStop). The outbox's suspend and release rows and a pause's stop each read the
-// claim's published view first (supervise.Machine.View), and an operator's retry of a failed claim
-// (supervise.RequestAskedRetry, api's retryStartEffect) leaves that view reading failed until the
-// retry's launch is first written: a stop that gave up on that read would leave the retry to launch
-// the claim the stop was for (dispatch://INFRA-5297). The workflow's own start of a failed claim is
-// no such competitor for these rows: it runs on the issue's lifecycle lane, one row at a time with
-// them.
+// An end_session row or a project's pause stop must wait for an in-flight retry before giving up
+// on a claim that appears to run nothing (claimToStop). The claim's published view stays failed
+// until the operator's retry (supervise.RequestAskedRetry, the API's retryStartEffect) writes its
+// launch. Giving up on that view would let the launch run after the stop. A workflow start does
+// not race these rows on the issue's lifecycle lane.
 
 import (
 	"context"
@@ -195,25 +192,20 @@ const pauseHeldLine = "supervise: the project is paused; its gate holds this cla
 // acting. The tester's process is never asked of the runtime.
 func TestAStopRowStopsTheClaimARetryInFlightLaunches(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		row  func(t *testing.T, r *podStopRig) record.OutboxRow
-	}{
-		{name: "the outbox's suspend row", row: testerSuspendRow},
-	} {
+	t.Run("an end_session row", func(t *testing.T) {
 		// The retry's launch parks at the pod's gate behind the load (supervise's askPod), so the
 		// stop takes it out of the gate.
-		t.Run(tc.name, func(t *testing.T) {
-			r := newPodStopRig(t, podIssueRecord(), true)
-			held := holdingLaunch(t, r.sup, mustClaimToken(t, pauseIssue, claim.RoleTester))
-			pair := loadingPair(t, r.sup, supervise.StateFailed)
+		r := newPodStopRig(t, podIssueRecord(), true)
+		held := holdingLaunch(t, r.sup, mustClaimToken(t, pauseIssue, claim.RoleTester))
+		pair := loadingPair(t, r.sup, supervise.StateFailed)
 
-			if err := stopRacingARetry(t, r.runner, held, pair, func() record.OutboxRow { return tc.row(t, r) }); err != nil {
-				t.Fatalf("%s: %v", tc.name, err)
-			}
-			pair.wantStopped(t, r.rt, r.logs, supervise.StateQueued)
-		})
-	}
+		if err := stopRacingARetry(t, r.runner, held, pair, func() record.OutboxRow {
+			return testerSuspendRow(t, r)
+		}); err != nil {
+			t.Fatalf("end the tester's session: %v", err)
+		}
+		pair.wantStopped(t, r.rt, r.logs, supervise.StateQueued)
+	})
 
 	// The project is paused once the operator's retry has passed the pause's check, and the
 	// pause's stop of the tester is a `pause_stop` row made by hand: production writes one for a
