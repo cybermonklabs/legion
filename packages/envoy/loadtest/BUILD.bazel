@@ -207,6 +207,18 @@ filegroup(
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
+# Job test-x86_64: migration and build-record paths over fakes, without a stack.
+# keep
+harness_test(
+    name = "stack_test",
+    src = "stack.test.sh",
+    data = [
+        "testdata/build-record-before-migrate-step.json",
+        "testdata/build-record-migrate-step.json",
+        ":common_scripts",
+    ],
+)
+
 # Job test-x86_64: cluster.sh's seven parts (fakes kubectl, gh and curl; no cluster): harness.sh
 # runs each part that --parts prints, spread over four shards, and hands the parts of a shard one
 # deadline, LEGION_PROOF_DEADLINE_MS, the shard's own timeout less 30 s. Part open-docs reads the

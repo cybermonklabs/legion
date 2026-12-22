@@ -114,7 +114,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		t.Helper()
 		registration, err := processes.Register(ctx, database.Pool, processes.Instance{
 			Commit: commit, SigningKeys: []string{"freeze-warm-fixture-key"},
-		})
+		}, nil)
 		if err != nil {
 			t.Fatalf("register the health fixture: %v", err)
 		}

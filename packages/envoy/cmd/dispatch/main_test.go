@@ -284,7 +284,7 @@ func TestResolveBootConfigReadsTheDomainSignIn(t *testing.T) {
 func TestResolveBootConfigRefusesAPartialSignIn(t *testing.T) {
 	t.Parallel()
 	_, err := resolveBootConfig(envGetter(signInEnvironment(map[string]string{"DISPATCH_SIGNIN_GROUP": ""})))
-	if want := "Google sign-in needs DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET and one of DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN: DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET set, DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN missing"; err == nil || err.Error() != want {
+	if want := "the Google sign-in needs DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET and one of DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN: DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET set, DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN missing"; err == nil || err.Error() != want {
 		t.Fatalf("sign-in with neither a group nor a domain: err = %v, want %q", err, want)
 	}
 }
@@ -294,7 +294,7 @@ func TestResolveBootConfigRefusesAPartialSignIn(t *testing.T) {
 // malformed domain, a group under Google's issuer.
 func TestResolveBootConfigRefusesSignInSettingsItCannotUse(t *testing.T) {
 	t.Parallel()
-	const lead = "Google sign-in needs DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET and one of DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN: "
+	const lead = "the Google sign-in needs DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET and one of DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN: "
 	const both = "DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN are both set; set one: a Cognito pool's group, or a Google Workspace domain"
 	noSignIn := map[string]string{"DATABASE_URL": "postgres://dispatch", "DISPATCH_AGENT_TOKEN": "agent-token"}
 	issuerUserinfo := "madeUpIssuerUser0123:madeUpIssuerSecret0123" + "@"
@@ -667,8 +667,12 @@ func TestDispatchsURLRefusalsPrintNoCredential(t *testing.T) {
 		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 		"ENVOY_URL":                        "dispatch:" + secret + at + "envoy.invalid:9020",
 	}))
-	_, embedErr := resolveAzureEmbedder(envGetter(map[string]string{"DISPATCH_AZURE_EMBED_ENDPOINT": "embed:" + secret + at + "resource.openai.azure.com/models"}))
-	_, chatErr := resolveWritingSettings(envGetter(anthropicGroup(commandBarModel, map[string]string{commandBarModel + "ENDPOINT": "chat:" + secret + at + "chat.example/v1"})), false)
+	embedProblems := settingProblems{firstOnly: true}
+	collectAzureEmbedder(envGetter(map[string]string{"DISPATCH_AZURE_EMBED_ENDPOINT": "embed:" + secret + at + "resource.openai.azure.com/models"}), &embedProblems)
+	embedErr := embedProblems.first()
+	chatProblems := settingProblems{firstOnly: true}
+	resolveWritingSettings(envGetter(anthropicGroup(commandBarModel, map[string]string{commandBarModel + "ENDPOINT": "chat:" + secret + at + "chat.example/v1"})), false, &chatProblems)
+	chatErr := chatProblems.first()
 	for setting, err := range map[string]error{"ENVOY_URL=": envoyErr, "DISPATCH_AZURE_EMBED_ENDPOINT=": embedErr, commandBarModel + "ENDPOINT=": chatErr} {
 		if err == nil || !strings.Contains(err.Error(), setting) {
 			t.Errorf("the refusal = %v, want one naming %s", err, setting)
@@ -1577,8 +1581,8 @@ func highestMigrationFile(t *testing.T) int {
 // is cancelled. The probe therefore takes its connection from a pool of its own, and the short
 // client timeout here is what tells a queued probe from an answered one. The shared pool here
 // holds four connections: the property holds at any size, and holding all of production's
-// sixty-four while the other packages' tests share the server would push a default Postgres
-// past its hundred.
+// shared pool (store's sharedPoolSize) while the other packages' tests share the server would
+// push a default Postgres past its hundred.
 func TestHealthzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1806,19 +1810,7 @@ const maxPostgresFirstMessage = 4 + 10_000
 // and pumps both ways.
 func slowPostgresConnection(client net.Conn, upstream string, dialDelay time.Duration, delayEveryDial bool, dials *slowPostgresDials) {
 	defer client.Close()
-	var length [4]byte
-	if _, err := io.ReadFull(client, length[:]); err != nil {
-		return
-	}
-	size := binary.BigEndian.Uint32(length[:])
-	if size < 8 || size > maxPostgresFirstMessage {
-		return
-	}
-	first := make([]byte, size)
-	copy(first, length[:])
-	if _, err := io.ReadFull(client, first[4:]); err != nil {
-		return
-	}
+	first := readPostgresFirstMessage(client)
 	switch action := slowPostgresFirstMessage(first); action {
 	case postgresForward, postgresDelay:
 		if delayEveryDial || action == postgresDelay {
@@ -1833,6 +1825,31 @@ func slowPostgresConnection(client net.Conn, upstream string, dialDelay time.Dur
 	default:
 		return
 	}
+	forwardPostgresStartup(client, upstream, first)
+}
+
+// readPostgresFirstMessage reads one complete startup packet, or returns nil for an invalid
+// length or a connection that ends before the packet is complete.
+func readPostgresFirstMessage(client net.Conn) []byte {
+	var length [4]byte
+	if _, err := io.ReadFull(client, length[:]); err != nil {
+		return nil
+	}
+	size := binary.BigEndian.Uint32(length[:])
+	if size < 8 || size > maxPostgresFirstMessage {
+		return nil
+	}
+	first := make([]byte, size)
+	copy(first, length[:])
+	if _, err := io.ReadFull(client, first[4:]); err != nil {
+		return nil
+	}
+	return first
+}
+
+// forwardPostgresStartup sends the startup packet already read from client, then pumps both
+// ways until a connection ends. Its caller closes client.
+func forwardPostgresStartup(client net.Conn, upstream string, first []byte) {
 	server, err := net.Dial("tcp", upstream)
 	if err != nil {
 		return
@@ -1890,9 +1907,7 @@ func slowPostgresFirstMessage(message []byte) postgresFirstAction {
 // socket, so the wait is not a connection the client sees refused; it is the answer taking its time.
 func proxyPostgresConnection(client net.Conn, upstream string, blackholed *atomic.Bool) {
 	defer client.Close()
-	for blackholed.Load() {
-		time.Sleep(20 * time.Millisecond)
-	}
+	holdWhileBlackholed(blackholed)
 	server, err := net.Dial("tcp", upstream)
 	if err != nil {
 		return
@@ -1902,6 +1917,14 @@ func proxyPostgresConnection(client net.Conn, upstream string, blackholed *atomi
 	go pumpUntilBlackholed(server, client, blackholed, done)
 	go pumpUntilBlackholed(client, server, blackholed, done)
 	<-done
+}
+
+// holdWhileBlackholed returns once the link is no longer black-holed: a dropped packet is held, not
+// refused, so the proxy waits rather than closing anything.
+func holdWhileBlackholed(blackholed *atomic.Bool) {
+	for blackholed.Load() {
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // pumpUntilBlackholed copies src to dst, freezing while the link is black-holed rather than
@@ -1919,6 +1942,8 @@ func pumpUntilBlackholed(dst, src net.Conn, blackholed *atomic.Bool, done chan<-
 		}
 		read, err := src.Read(buffer)
 		if read > 0 {
+			// The link may have been cut while Read was waiting for these bytes.
+			holdWhileBlackholed(blackholed)
 			if _, err := dst.Write(buffer[:read]); err != nil {
 				return
 			}
@@ -2910,7 +2935,7 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 		const commit = "restore0commit"
 		registration, err := processes.Register(t.Context(), database.Pool, processes.Instance{
 			Commit: commit, SigningKeys: []string{"keyword-versions-restore-test-key"},
-		})
+		}, nil)
 		if err != nil {
 			t.Fatalf("register a live server process of this build: %v", err)
 		}

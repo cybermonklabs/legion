@@ -1188,3 +1188,18 @@ func TestACredentialPageWithAnUnreadableAccountTokenDoesNotBlameTheBroker(t *tes
 		})
 	}
 }
+
+func TestTheMigrateStepSettingTakesOnlyOnOrOff(t *testing.T) {
+	t.Parallel()
+	requireConfigCheck(t, nil, 0, "OK")
+	for _, value := range []string{"on", "off"} {
+		t.Run(value, func(t *testing.T) {
+			requireConfigCheck(t, map[string]string{"DISPATCH_MIGRATE_STEP": value}, 0, "OK")
+		})
+	}
+	requireConfigCheck(t, map[string]string{"DISPATCH_MIGRATE_STEP": ""}, 1, "DISPATCH_MIGRATE_STEP: invalid")
+	t.Run("invalid", func(t *testing.T) {
+		refusedWith(t, map[string]string{"DISPATCH_MIGRATE_STEP": "yes"}, "DISPATCH_MIGRATE_STEP")
+		requireConfigCheck(t, map[string]string{"DISPATCH_MIGRATE_STEP": "yes"}, 1, "DISPATCH_MIGRATE_STEP: invalid")
+	})
+}

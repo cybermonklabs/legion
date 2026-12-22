@@ -5,6 +5,7 @@ load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test", "dispatch_next_release_build", "dispatch_tree_build")  # keep
 load(":checkout_builds.bzl", "dispatch_checkout_builds")  # keep
+load(":planted_migration_builds.bzl", "dispatch_planted_migration_builds")  # keep
 
 # gazelle:build_tags basebuild
 # gazelle:build_tags e2e
@@ -87,12 +88,14 @@ EVENT_STORE = [
 # its environment ask cmdtest for (cmdtest.BuildStamped): by each go_binary's name, the command name
 # the tests ask with and the commit they stamp, natsDownCommit (nats_unreachable_test.go,
 # native_receipts_test.go), groupCancelCommit (merge_group_cancel_harness_test.go), fleetBuildC1
-# and fleetBuildC2 (multiprocess_test.go), and factsReleaseC1 and factsReleaseC2
-# (legion_facts_build_multiprocess_test.go).
+# and fleetBuildC2 (multiprocess_test.go), factsReleaseC1 and factsReleaseC2
+# (legion_facts_build_multiprocess_test.go), and the non-commit stamp decisions-build-b
+# (step_boot_test.go).
 # keep
 _STAMPED = {
     "dispatch_test_c1": ("envoy-dispatch-c1", "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"),
     "dispatch_test_c2": ("envoy-dispatch-c2", "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"),
+    "dispatch_test_decisions_b": ("envoy-dispatch-decisions-b", "decisions-build-b"),
     "dispatch_test_facts_c1": ("envoy-dispatch-facts-c1", "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"),
     "dispatch_test_facts_c2": ("envoy-dispatch-facts-c2", "f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2"),
     "dispatch_test_merge_group_cancel": ("envoy-dispatch-merge-group-cancel", "6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c"),
@@ -232,6 +235,7 @@ go_library(
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/prclose",
         "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/reviewer",
@@ -320,6 +324,15 @@ go_binary(
 
 # keep
 go_binary(
+    name = "dispatch_test_decisions_b",
+    embed = [":dispatch_lib"],
+    gotags = [_SERVER_TAG],
+    race = "off",
+    x_defs = {"main.buildCommit": _STAMPED["dispatch_test_decisions_b"][1]},
+)
+
+# keep
+go_binary(
     name = "dispatch_test_facts_c1",
     embed = [":dispatch_lib"],
     gotags = [_SERVER_TAG],
@@ -386,6 +399,7 @@ dispatch_checkout_builds(
 _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     ":dispatch_test_c1",
     ":dispatch_test_c2",
+    ":dispatch_test_decisions_b",
     ":dispatch_test_facts_c1",
     ":dispatch_test_facts_c2",
     ":dispatch_test_merge_group_cancel",
@@ -481,6 +495,7 @@ go_test(
         "//packages/envoy/internal/dispatch/brokertokens",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/config",
+        "//packages/envoy/internal/dispatch/dashboard",
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
@@ -529,6 +544,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
         "//packages/envoy/internal/dispatch/prclose",
         "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/retry",
@@ -834,10 +850,11 @@ harness_test(
 # as a Bazel output and read nothing else of the machine: the pinned releases
 # (//packages/envoy/scripts:dispatch_*_release), this tree's own build (dispatch_current_build),
 # this tree's servers, CLI bundle and broker (_CURRENT), release N+1 for the next-release rows
-# (dispatch_next_release_builds), a Postgres server of their own and the pinned Bun. No row builds
-# anything. So they run in the sandbox, and Bazel reuses a result whose inputs did not change. The
-# newest-release scenario builds from git history with the host go in the checkout (testcheckout),
-# reads the job's Postgres at DISPATCH_TEST_DATABASE_URL, and stays external. It reads
+# (dispatch_next_release_builds), this tree with each migration a lane row plants
+# (dispatch_planted_migration_builds), a Postgres server of their own and the pinned Bun. No row
+# builds anything. So they run in the sandbox, and Bazel reuses a result whose inputs did not change.
+# The newest-release scenario builds from git history with the host go in the checkout
+# (testcheckout), reads the job's Postgres at DISPATCH_TEST_DATABASE_URL, and stays external. It reads
 # _TWO_BUILD_DATA beyond its inner's data. Its current-build receipts (twobuild_consumption_test.go)
 # record the commit the checkout stood on when it built envoy-dispatch and dispatch.js: GITHUB_SHA
 # puts the commit CI checked out into the test spawn's environment, which Bazel's execution log
@@ -932,8 +949,9 @@ dispatch_tree_build(
 # This tree's current side as the cacheable scenarios declare it (twoBuildCurrentSource): its
 # commit, its envoy-dispatch builds through cmdtest (ENVOY_TEST_BINARIES: the unstamped
 # same-source control, the stamped server, and the delivery-rank cutover row's stamped build), its
-# CLI bundle, its envoy-broker, and release N+1 of each set of migrations a next-release row edits
-# (nextRelease, twobuild_migrations_test.go).
+# CLI bundle, its envoy-broker, release N+1 of each set of migrations a next-release row edits
+# (nextRelease, twobuild_migrations_test.go), and this tree with each migration a lane row plants
+# (candidateWithLaneMigration, twobuild_step_test.go).
 _CURRENT_ENV = {
     "DISPATCH_CURRENT_COMMIT": _CURRENT_COMMIT,
     "ENVOY_TEST_BINARIES": json.encode([
@@ -983,6 +1001,7 @@ _CURRENT_DECLARE = {
     "DISPATCH_CURRENT_BROKER": "//packages/envoy/cmd/cipherd:cipherd",
     "DISPATCH_CURRENT_CLI": ("//packages/envoy-client:dispatch_cli_bundle", "dispatch.js"),
     "DISPATCH_NEXT_RELEASE_BUILDS": ":dispatch_next_release_builds",
+    "DISPATCH_PLANTED_MIGRATION_BUILDS": ":dispatch_planted_migration_builds",
 }
 
 # Release N+1 of each set of migrations a next-release row edits: this tree with those shipped
@@ -1000,6 +1019,20 @@ dispatch_next_release_build(
     stamp = _CURRENT_COMMIT,
 )
 
+# This tree with each migration a lane row plants added to the store's, a version after every
+# release so no earlier build has run it, built offline from this command's sources
+# (planted_migration_builds.bzl), unstamped and with testhooks as the row's go build -overlay
+# is. The rows run these; none builds.
+dispatch_planted_migration_builds(
+    name = "dispatch_planted_migration_builds",
+    migrations = "packages/envoy/internal/dispatch/store/migrations",
+    plants = {
+        "20991231235959_twobuild_blocked.up.sql": "alter table projects add column twobuild_pending int;",
+        "20991231235959_twobuild_unreadable.up.sql": "alter table projects rename column name to lane_project_name;",
+    },
+    sources = ":dispatch_go_sources",
+)
+
 # keep
 go_source_tree(
     name = "dispatch_go_sources",
@@ -1012,8 +1045,10 @@ go_source_tree(
 # The previous release: every test the twobuild tag adds, this tree beside the release
 # PREVIOUS_RELEASE_COMMIT pins, with the protocol-0 first-rollout build for the owner lock refusal
 # rows (twobuild_owner_lock_test.go), the keyed-write rollback build (RETRY_ROLLBACK_COMMIT) for
-# TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback and the rank-first build
-# (RANK_FIRST_COMMIT) for the rows of twobuild_ranks_across_projects_test.go.
+# TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback, the rank-first build
+# (RANK_FIRST_COMMIT) for the rows of twobuild_ranks_across_projects_test.go and the rollback floor
+# (ROLLBACK_FLOOR_COMMIT) for the step rows that run a release older than the migrate step
+# (twobuild_migrate_step_test.go, and forEachEarlierBuild's rows in twobuild_step_test.go).
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
@@ -1023,6 +1058,7 @@ dispatch_build_test(
         "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
         "DISPATCH_RANK_FIRST_BUILD": "//packages/envoy/scripts:dispatch_rank_first_release",
         "DISPATCH_RETRY_ROLLBACK_BUILD": "//packages/envoy/scripts:dispatch_retry_rollback_release",
+        "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
     },
     data = _CURRENT_DATA,
     deadline = 1800,
@@ -1055,6 +1091,7 @@ dispatch_build_test(
         "DISPATCH_PREVIOUS_BUILD": "previous",
         "DISPATCH_RANK_FIRST_BUILD": "//packages/envoy/scripts:dispatch_rank_first_release",
         "DISPATCH_RETRY_ROLLBACK_BUILD": "//packages/envoy/scripts:dispatch_retry_rollback_release",
+        "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
     },
     data = _TWO_BUILD_DATA,
     deadline = 1800,
@@ -1127,8 +1164,8 @@ dispatch_build_test(
 # The same-build pairing: the twobuild tests again, with this tree's own build as the previous
 # build, so an assertion that holds only across a version boundary fails in the change that breaks
 # it rather than once a release carries that change. The owner lock refusal rows skip here, since
-# DISPATCH_FIRST_ROLLOUT_BUILD is unset, and so do the rank-first rows, since
-# DISPATCH_RANK_FIRST_BUILD is unset.
+# DISPATCH_FIRST_ROLLOUT_BUILD is unset, the rank-first rows, since DISPATCH_RANK_FIRST_BUILD is
+# unset, and the rollback-floor step rows, since DISPATCH_ROLLBACK_FLOOR_BUILD is unset.
 # Its builds held 3,362 MB at once (run 50592398535's test-x86_64 (13), 06:57:24Z),
 # so it reserves 3,700 MB and two CPUs.
 # keep
@@ -1199,6 +1236,21 @@ filegroup(
     ),
     visibility = [
         "//packages/envoy/internal/textcheck:__pkg__",
+    ],
+)
+
+# Files the component's setting inventory parses, excluding tests.
+# keep
+filegroup(
+    name = "files_settings_any_go_but_all_any_test_go",
+    srcs = glob(
+        ["settings_*.go"],
+        exclude = [
+            "**/*_test.go",
+        ],
+    ),
+    visibility = [
+        "//packages/envoy/infra/gcp:__pkg__",
     ],
 )
 
