@@ -1963,10 +1963,9 @@ task as it stood, so each reads its task as the pass began. -/
 def oweCarriedReruns (st : Stepping) : Stepping :=
   (List.range st.s.tasks.length).foldl oweCarriedRerun st
 
-/-- Go's `settle` (`settle.go`): the attestation settle, the end of the runs that are over, the release of the retro
-held for children, the join of the tasks whose join wait a re-admission carried, the start of each stale step a
-re-admission carried that nothing starts (`oweCarriedReruns`, ee7c1f79), and the return of each task whose own head's
-read lacks an input. -/
+/-- Release verification waits before settling attestations. End the runs that are over, release the retro held for
+children, and join tasks whose join wait survived readmission. Start any carried rerun with no current start, then
+return work whose own head's read lacks an input (`core/workflow/settle.go:34–43`). -/
 def settle (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
   let st := returnLacking (oweCarriedReruns (joinCarried (releaseHeldRetro
