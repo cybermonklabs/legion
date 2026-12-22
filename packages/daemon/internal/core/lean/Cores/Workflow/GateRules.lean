@@ -30,11 +30,10 @@ def view (u : Task) : String × List String × List LineStep × String × String
 
 /-! ## A task whose attestation is complete -/
 
-/-- doc.go lines 623-634: a task's attestation is complete where its needs are done, its join is current, every
-attester of it and of each input they co-read covered its inputs, where it implements or merges its join holds each head
-required by the current plan's attesters that do not read it (`containsAttestationHeads`, LEGION's ruling of
-2026-12-18 08:34Z), and its own head is current: a read of it stands for the inputs it needs now (`readStands`, main's
-`ReadStands` at cybermonklabs/legion#9982's 22fa0ba1). -/
+/-- A task's attestation is complete when its needs are done, its join is current, and its
+attesters and each attester of the inputs they co-read covered their inputs. If the task
+implements or merges, its join also holds every required head from a step of the current plan
+whose task does not read it. The read of its own head must stand for the inputs it needs now. -/
 def AttestationComplete (s : State) (t : Task) : Prop :=
   inputsDone s.tasks t = true ∧ joinedCurrent s.tasks t = true ∧ taskAttested s t.id = true ∧
     attesterCovered s t = true ∧ containsAttestationHeads s t = true ∧ passedHeadCurrent s t = true

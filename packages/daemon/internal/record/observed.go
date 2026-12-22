@@ -53,20 +53,15 @@ func waitingOnOf(w Awaiting) *WaitingOnView {
 	return view
 }
 
-// IssueObservation is what Dispatch observes of an issue's own record: the four fields of the
-// issue's view on the state route that the issue's record decides (the slot and the claims are rows
-// of their own). Each field is the value the route serves at that issue, and each encodes as a
-// state event names it (StateFieldChange): Phase is the phase string; Tree the root key of the
-// issue's tree, nil for an issue that names none, which the route leaves out; WaitingOn the view of
-// what the issue waits on from a person, nil unless the issue is a root in awaiting_person
-// (Issue.AwaitingPerson), which the route leaves out too; StepRole the role of the running step of
-// an issue at step or held from it (Issue.ObservedStepRole), a role the issue's plan defines, and empty at
-// every other phase, whose role the phase names, as the route serves it (`stepRole`).
+// IssueObservation contains the fields of the issue record Dispatch observes in both snapshots and
+// events. StepRole names the role from the issue's plan when the issue is at step or held from it.
+// Generation is zero when the issue has no run. Slots and claims have their own records.
 type IssueObservation struct {
-	Phase     phase.Phase
-	Tree      *string
-	WaitingOn *WaitingOnView
-	StepRole  string
+	Phase      phase.Phase
+	Tree       *string
+	WaitingOn  *WaitingOnView
+	StepRole   string
+	Generation uint64
 }
 
 // ObservationOf is what Dispatch observes of issue (IssueObservation), read from the record: the
@@ -77,21 +72,18 @@ type IssueObservation struct {
 // stands at no step (observedStepRoleColumn), and which PutStanding writes into
 // issues.observed_step_role in the same write as the copy of the phase (putIssueSQL). A state
 // event's values are not read from it: PutStanding compares the observation it scans from the issues
-// row before and after the write (scanObservedIssue), which reads the phase, the tree and the wait
-// as this does and the step role from that column, since the role lives in the step-run rows the
-// workflow moves before it writes the issue. So the route and the events name one step role, also
-// for a task stopped at a step, which has no running step (Issue.Running).
+// row before and after the write (scanObservedIssue). The scan reads the phase, tree, wait and
+// generation as the route does, but takes the step role from the stored column. The workflow
+// moves the step-run rows before it writes the issue. Both views name one step role, even for
+// a task stopped at a step, which has no running step (Issue.Running).
 func ObservationOf(issue Issue) IssueObservation {
-	return observationAt(issue.Phase, issue.Tree, issue.Awaiting, string(issue.ObservedStepRole))
+	return observationAt(issue.Phase, issue.Tree, issue.Awaiting, string(issue.ObservedStepRole), issue.Generation)
 }
 
-// observationAt is the observation of an issue standing at at, of tree, waiting on awaiting and
-// observed at stepRole (ObservationOf, scanObservedIssue): the wait is named only where the issue
-// waits on a person, at awaiting_person with a wait recorded (Issue.AwaitingPerson's rule over at),
-// and the step role as it is given, which its one function leaves empty where the issue stands at
-// no step.
-func observationAt(at phase.Phase, tree string, awaiting *Awaiting, stepRole string) IssueObservation {
-	observed := IssueObservation{Phase: at, StepRole: stepRole}
+// observationAt builds the observation shared by ObservationOf and scanObservedIssue.
+// A wait is only shown when its record stands in awaiting_person.
+func observationAt(at phase.Phase, tree string, awaiting *Awaiting, stepRole string, generation uint64) IssueObservation {
+	observed := IssueObservation{Phase: at, StepRole: stepRole, Generation: generation}
 	if tree != "" {
 		observed.Tree = &tree
 	}
@@ -103,7 +95,7 @@ func observationAt(at phase.Phase, tree string, awaiting *Awaiting, stepRole str
 
 // observedIssueFields is the fields of an issue a state change of PutStanding can name, in the order
 // it names them, which is the order IssueObservation.encoded answers their values in.
-var observedIssueFields = [...]StateField{StateFieldPhase, StateFieldTree, StateFieldWaitingOn, StateFieldStepRole}
+var observedIssueFields = [...]StateField{StateFieldPhase, StateFieldTree, StateFieldWaitingOn, StateFieldStepRole, stateevent.FieldGeneration}
 
 // encoded is each field of o as a state event carries it, in the order of observedIssueFields: the
 // JSON the state route serves at the issue, and null where it serves none.
@@ -113,7 +105,11 @@ func (o IssueObservation) encoded() ([len(observedIssueFields)]json.RawMessage, 
 	if o.StepRole != "" {
 		stepRole = &o.StepRole
 	}
-	for i, value := range [...]any{o.Phase, o.Tree, o.WaitingOn, stepRole} {
+	var generation *uint64
+	if o.Generation != 0 {
+		generation = &o.Generation
+	}
+	for i, value := range [...]any{o.Phase, o.Tree, o.WaitingOn, stepRole, generation} {
 		encoded, err := json.Marshal(value)
 		if err != nil {
 			return values, fmt.Errorf("encode the %s Dispatch observes: %w", observedIssueFields[i], err)
@@ -123,11 +119,7 @@ func (o IssueObservation) encoded() ([len(observedIssueFields)]json.RawMessage, 
 	return values, nil
 }
 
-// issueChanges is each field of an issue's observation that a write moved from before to after,
-// in the order phase, tree, waitingOn, stepRole, each with its encoded old and new value; none when
-// the write moved nothing Dispatch observes. A nil before is an issue the write recorded for the
-// first time: each of its fields was null, so a field whose first value is null too is named by
-// none.
+// issueChanges encodes the fields that moved; the first write compares against null for every field.
 func issueChanges(before *IssueObservation, after IssueObservation) ([]StateFieldChange, error) {
 	news, err := after.encoded()
 	if err != nil {
@@ -152,17 +144,14 @@ func issueChanges(before *IssueObservation, after IssueObservation) ([]StateFiel
 	return changes, nil
 }
 
-// observedIssueColumns is the issues columns an IssueObservation is read from, as
-// scanObservedIssue scans them: the phase, the tree, each awaiting_* column the waitingOn view
-// carries or that says whether the issue waits at all (Issue.AwaitingPerson asks for an ask or a
-// gate version), and observed_step_role, the step role the last write of the copy of the issue's
-// phase recorded. awaiting_answered_detail and awaiting_since_seq are not among them: the view
-// carries neither, so a write that moves one of them alone moves nothing Dispatch observes. The
-// step role is the one field read from a column of its own rather than computed as the issue's
+// observedIssueColumns lists the columns scanObservedIssue reads: phase, tree, the columns
+// waitingOn uses, the stored step role, and generation. The wait does not expose
+// awaiting_answered_detail or awaiting_since_seq, so a write to either alone moves nothing
+// Dispatch observes. The step role is read from a column of its own rather than computed as the issue's
 // read computes it (observedStepRoleColumn): it lives in the step-run rows, which the workflow
 // moves before it writes the issue, so only the column still holds the role before the write
 // (PutStanding writes it from the same function, putIssueSQL).
-const observedIssueColumns = `phase, tree, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), awaiting_since, observed_step_role`
+const observedIssueColumns = `phase, tree, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), awaiting_since, observed_step_role, generation`
 
 // scanObservedIssue reads one row of observedIssueColumns, then extra: the destinations of any
 // columns the statement selects after them. It builds the record's wait from the columns as
@@ -174,12 +163,13 @@ func scanObservedIssue(row scanner, extra ...any) (IssueObservation, error) {
 	var awaitingGate *int
 	var awaitingArtifact, answeredBy string
 	var answeredAt, since *time.Time
+	var generation int64
 	if err := row.Scan(append([]any{&phaseValue, &tree, &awaitingAsk, &awaitingGate, &awaitingArtifact, &answeredAt,
-		&answeredBy, &since, &stepRole}, extra...)...); err != nil {
+		&answeredBy, &since, &stepRole, &generation}, extra...)...); err != nil {
 		return IssueObservation{}, err
 	}
 	awaiting := awaitingOf(awaitingAsk, awaitingGate, awaitingArtifact, answeredAt, answeredBy, "", nil, since)
-	return observationAt(phase.Phase(phaseValue), tree, awaiting, stepRole), nil
+	return observationAt(phase.Phase(phaseValue), tree, awaiting, stepRole, uint64(generation)), nil
 }
 
 // awaitingOf is the record's wait as the issues row stores it, nil for a row that names neither an

@@ -102,6 +102,7 @@ go_library(
 
 go_test(
     name = "sandbox_test",
+    size = "large",  # keep
     srcs = [
         "account_drift_test.go",
         "act_read_test.go",
@@ -198,6 +199,8 @@ go_test(
         "origin_held_test.go",
         "out_of_memory_test.go",
         "overlay_holding_test.go",
+        "pause_stopped_launch_test.go",
+        "pause_stopped_merged_heads_test.go",
         "plain_cause_test.go",
         "plan_inventory_test.go",
         "plan_read_test.go",
@@ -265,7 +268,10 @@ go_test(
         "resources:memory:2100",
         "x86_64",
     ],  # keep
+    # git: the workspace reads of its origin_held and round-read tests run `git --no-lazy-fetch`,
+    # which a runner's older host git refuses (exit 129).
     tools = [
+        "git",
         "jj",
         "omp",
         "uv",

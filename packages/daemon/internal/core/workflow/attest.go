@@ -1536,12 +1536,10 @@ func taskAttested(s State, task string) bool {
 	return true
 }
 
-// containsAttestationHeads is the attestation-head fence: where t implements or merges, its join
-// holds the head at which each of its inputs was attested by an attester that does not read it
-// (heldAttestationHeads). A task that does neither is not held to it, as the first task that
-// implements or merges after it on each path to the merge is held to every head it would ask: a
-// tester's sibling attests on a branch the tester's head never holds, so its fence would never be
-// met, while the merge task holds each tester's head through its joins.
+// containsAttestationHeads holds an implementing or merging task's join to each current attestation
+// head required by heldAttestationHeads. Other tasks are not held to those heads. The first task that
+// implements or merges on each path to the merge checks them instead, so sibling testers can finish
+// without each having to contain the other's head.
 func containsAttestationHeads(s State, t Task) bool {
 	return !implements(t) && !Merges(t) || heldAttestationHeads(s, t)
 }
@@ -1565,10 +1563,11 @@ func heldAttestationHeads(s State, t Task) bool {
 	return true
 }
 
-// neededAttestationHeads lists the current passes of t's implementation inputs from steps that
-// still attest those inputs and do not read t. It returns each attestation's read head under the
-// key attestation:<input>:<attester>:<position>, in key order. The loader's read compares these
-// heads for every task, even one whose join need not hold them (readStands).
+// neededAttestationHeads lists the heads at which t's implementation inputs passed attestation
+// by a step that still attests that input in the current plan and whose task does not read t.
+// Each head is under its attestation:<input>:<attester>:<position> key, in key order. The fence
+// applies only when t implements or merges, but the read compares these inputs for every task,
+// matching the inputs the loader recovers from record.StoredPlan.ReadInputs.
 func neededAttestationHeads(s State, t Task) []Input {
 	inputs := implementationInputs(s.Tasks, t)
 	var heads []Input

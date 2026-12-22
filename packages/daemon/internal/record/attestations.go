@@ -22,9 +22,8 @@ func AttestingStep(step PlanStep) bool {
 	return step.Role != "acceptance" && !step.PlanAgent().Owner() && (step.Type == plan.TypeTesting || step.Type == plan.TypeReview)
 }
 
-// ImplementationInputs resolves needs through tasks that do not implement. Each implementation
-// task occurs once, in plan order. An implementing task's own review reads its own diff, not its
-// upstream tasks' diffs.
+// ImplementationInputs follows needs through integration tasks to the tasks that own the work
+// read, including tasks for existing pull requests. Each input occurs once, in plan order.
 func (p *StoredPlan) ImplementationInputs(task string) []string {
 	if p == nil {
 		return nil
@@ -37,14 +36,16 @@ func (p *StoredPlan) ImplementationInputs(task string) []string {
 			return
 		}
 		seen[id] = true
-		if p.Implements(id) {
+		row, ok := p.TaskOf(id)
+		if !ok {
+			return
+		}
+		if !row.PullRequest.IsZero() || p.Implements(id) {
 			inputs[id] = true
 			return
 		}
-		if row, ok := p.TaskOf(id); ok {
-			for _, need := range row.Needs {
-				visit(need)
-			}
+		for _, need := range row.Needs {
+			visit(need)
 		}
 	}
 	if row, ok := p.TaskOf(task); ok {
@@ -61,12 +62,10 @@ func (p *StoredPlan) ImplementationInputs(task string) []string {
 	return result
 }
 
-// AttestedInputs is the work this step reads: its own implementation, once the task's last step
-// of the type implementation (StepOfPlace of the retro) is behind it, or the resolved needs of a
-// task with no implementation. A testing or review step before that step, such as a deployment's
-// critic before the implementer, reads no implementation of its task yet, whose passed head the
-// last implementation step records, so it attests nothing. The immutable run flag is the only
-// mode selector.
+// AttestedInputs is the work this step reads: its own existing pull request, its own work after
+// its last implementation step, or the resolved needs of a task with no work of its own.
+// A step before its task's last implementation attests nothing. The immutable run flag is the
+// only mode selector.
 func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
 		return nil
@@ -305,12 +304,10 @@ type Attestation struct {
 	Report     string
 }
 
-// NeededAttestationHeads returns the heads at which task's inputs were attested. ReadInputs
-// compares them beside the implementation heads. The workflow core holds a task that implements
-// or merges to those heads (containsAttestationHeads); a task that does neither leaves the check
-// to the next task that implements or merges. Only steps that attest the input in the current plan
-// and do not read task count. Task's own steps and the steps of tasks that need it, directly or
-// through another task, read its head, so that head cannot contain theirs.
+// NeededAttestationHeads lists the heads an ancestry read compares alongside the join's inputs.
+// A pass counts only if the current plan still names the attesting step for the input and the
+// attester does not read task. The workflow holds only an implementing or merging task's join
+// to these heads. The set of compared inputs does not depend on that scope.
 func (p *StoredPlan) NeededAttestationHeads(task string, evidence []Attestation) map[string]string {
 	heads := map[string]string{}
 	inputs := p.ImplementationInputs(task)

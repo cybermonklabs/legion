@@ -580,7 +580,7 @@ def StepKeepsOneLiveStart (stepFn : State → Event → State × List Effect) : 
 /-! ## A late report behind its role's entry (rule 8c, "HANDOFF_STALE_ENTRY")
 
 LEGION's decision of 2026-12-16 16:31Z: the branch sends the run's entry again only where the run's task runs at the
-run's place and waits for nothing (`runsFreeAt`); a task in any wait gets the refusal alone, and the release of its
+run's place and waits for nothing (`freeTaskAt`); a task in any wait gets the refusal alone, and the release of its
 wait owes a fresh entry. The cases below are kernel-checked on the copy's `step`; the copy before the decision is the
 planted fault `Faults/StaleEntryReowes.lean`.
 

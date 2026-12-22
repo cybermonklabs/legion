@@ -88,7 +88,23 @@ func (g *codecGen) state() workflow.State {
 		Entries: codecList(g, func(g *codecGen) workflow.RoleEntry {
 			return workflow.RoleEntry{Role: g.text(), Entry: g.num()}
 		}), AgentWaiters: codecList(g, (*codecGen).agentWaiter), RunningAgentsKnown: g.flag(),
-		RunningAgents: codecList(g, (*codecGen).agentOccupant)}
+		RunningAgents: codecList(g, (*codecGen).agentOccupant), OpenRuns: codecList(g, (*codecGen).openRun),
+		TreeWaits: g.flag(), MergeCannotLand: g.flag(), OpenStep: g.stepEntry(),
+		LostWorkers: codecList(g, (*codecGen).lostWorker)}
+}
+
+func (g *codecGen) openRun() workflow.OpenRun {
+	return workflow.OpenRun{Generation: g.num(), Task: g.text(), Place: g.num(), Role: g.text(),
+		Claim: g.text(), Entry: g.num(), RetroOpen: g.flag()}
+}
+
+func (g *codecGen) stepEntry() workflow.StepEntry {
+	return workflow.StepEntry{Task: g.text(), Kind: g.text(), Place: g.num(), Starts: g.num()}
+}
+
+func (g *codecGen) lostWorker() workflow.LostWorker {
+	return workflow.LostWorker{Claim: g.text(), Task: g.text(), Place: g.num(), Entry: g.num(),
+		At: core.Time(g.num()), N: g.num()}
 }
 
 func (g *codecGen) mergerReceipt() workflow.MergerReceipt {
@@ -162,10 +178,11 @@ func (g *codecGen) task() workflow.Task {
 		State: workflow.TaskState(g.text()), Pass: g.num(), OwnersRetro: g.flag(),
 		RetroHeldTold: codecList(g, (*codecGen).text), Needs: codecList(g, (*codecGen).text),
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
-		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
+		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), JoinUnqueued: g.flag(),
+		PullState: g.text(), PullHead: g.text(),
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
 		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input),
-		ReadComparedKnown: g.flag(), Forward: g.forward(), PullRequestWork: g.flag(),
+		ReadComparedKnown: g.flag(), PullRepo: g.text(), PullNumber: g.num(), Forward: g.forward(), PullRequestWork: g.flag(),
 		ForwardHistory: codecList(g, (*codecGen).forward)}
 }
 
@@ -214,7 +231,7 @@ func (g *codecGen) owed() workflow.Owed {
 }
 
 func (g *codecGen) agentOccupant() workflow.AgentOccupant {
-	return workflow.AgentOccupant{Task: g.text(), Agent: g.text(), ClaimAgent: g.text(), ChildrenHeld: g.flag()}
+	return workflow.AgentOccupant{Task: g.text(), Place: g.num(), Agent: g.text(), ClaimAgent: g.text(), ChildrenHeld: g.flag()}
 }
 
 func (g *codecGen) agentWaiter() workflow.AgentWaiter {
@@ -231,7 +248,22 @@ func (g *codecGen) agentWaitIdentity() workflow.AgentWaitIdentity {
 func (g *codecGen) event() workflow.Event {
 	return workflow.Event{Kind: workflow.EventKind(g.text()), At: core.Time(g.num()), Report: g.report(),
 		Effect: core.EffectID(g.num()), Point: g.workPoint(), PullRequest: g.pullRequestEvent(),
-		AgentGeneration: g.num()}
+		AgentGeneration: g.num(), AgentStart: g.owe(),
+		Starting: workflow.StartPlace{Task: g.text(), Place: g.num(), Entry: g.num(), Role: g.text()},
+		Backward: g.backward(), Retry: g.retry(), WorkerLost: g.workerLost()}
+}
+
+func (g *codecGen) backward() workflow.Backward {
+	return workflow.Backward{Task: g.text(), Role: g.text(), To: workflow.Phase(g.text()), ReturnTo: g.num(),
+		Reason: g.text(), By: g.text(), Entry: g.num(), Generation: g.num(), Run: g.stepEntry()}
+}
+
+func (g *codecGen) retry() workflow.Retry {
+	return workflow.Retry{Task: g.text(), Role: g.text(), Claim: g.text(), Fresh: g.flag(), Reason: g.text()}
+}
+
+func (g *codecGen) workerLost() workflow.WorkerLost {
+	return workflow.WorkerLost{Claim: g.text(), Role: g.text(), Limit: g.num()}
 }
 
 func (g *codecGen) workPoint() workflow.WorkPoint {
@@ -271,7 +303,7 @@ func (g *codecGen) effect() workflow.Effect {
 func (g *codecGen) stepRecord() workflow.StepRecord {
 	return workflow.StepRecord{Task: g.text(), Place: g.num(), Role: g.text(), Claim: g.text(), Entry: g.num(),
 		Result: g.text(), ReturnedTo: g.num(), Record: g.text(), Commit: g.text(), Rating: g.num(),
-		Reason: g.text()}
+		Reason: g.text(), Generation: g.num()}
 }
 
 func (g *codecGen) pullRequestKey() workflow.PullRequestKey {
@@ -293,7 +325,7 @@ func (g *codecGen) readInputs() workflow.ReadInputs {
 
 func (g *codecGen) join() workflow.Join {
 	return workflow.Join{Task: g.text(), Attempt: g.num(), Role: g.text(), Place: g.num(),
-		Phase: workflow.Phase(g.text()), From: workflow.Phase(g.text()), Reason: g.text()}
+		Phase: workflow.Phase(g.text()), From: workflow.Phase(g.text()), Reason: g.text(), Carried: g.flag()}
 }
 
 func (g *codecGen) message() workflow.Message {
@@ -303,7 +335,7 @@ func (g *codecGen) message() workflow.Message {
 func (g *codecGen) owe() workflow.Owe {
 	return workflow.Owe{Claim: g.text(), Role: g.text(), Task: g.text(), Place: g.num(),
 		Phase: workflow.Phase(g.text()), Entry: g.num(), MovedBack: g.flag(), Report: g.handoff(),
-		Reason: g.text(), Failed: g.failedInput(), Resent: g.flag(), FromAgentWait: g.flag()}
+		Reason: g.text(), Failed: g.failedInput(), Resent: g.flag(), FromAgentWait: g.flag(), Fresh: g.flag()}
 }
 
 func (g *codecGen) failedInput() workflow.FailedInput {

@@ -45,12 +45,9 @@ def attestationKey (a : Attestation) : String := s!"attestation:{a.task}:{a.atte
 of its last own pass, and its record names that head under `T`'s own key, which only the ancestry read of that head
 writes — and that read found every input `T`'s attesters need. Each input `T`'s join takes now (each need and
 implementation input at the head it passed at, and a need's work head, `joinInputs`) is `T`'s own head or is held under
-its key; and, where `T` implements or merges, for each passed attestation of an implementation input of `T` by a step
-named for that input in the current plan, whose task does not read `T`, the head it read at the input's passed head is
-`T`'s own or is held under its key. A task that does neither is not held to those heads: the first task that implements
-or merges on each path from it to the merge is held to each of them, as an attester that does not read the task reads
-none of the tasks that build on it (LEGION's ruling of 2026-12-18 08:34Z, #10082: "the attestation-head check applies
-only to a task that implements or merges", `containsAttestationHeads`). -/
+its key. Where `T` implements or merges, the read also holds the head from each step that passed an
+implementation input at its passed head, that the plan still names for that input, and whose task does
+not read `T`. A task that neither implements nor merges is not held to those attestation heads. -/
 def ReadFound (s : State) (T : Task) : Prop :=
   T.joinedHead ≠ "" ∧ headOf T.joinedInputs (ownKey T) = T.joinedHead ∧
     (joinInputs s.tasks T).2 = true ∧
@@ -193,8 +190,8 @@ theorem containsAttestationHeads_spec {s : State} {t : Task} (h : containsAttest
   heldAttestationHeads_spec (by unfold containsAttestationHeads at h; simpa [hf] using h)
 
 /-- The gate of the settle and of the merge reads `ReadFound`: a task whose attestation is complete has a read of its
-own current head standing, which found each input its join takes now and, where it implements or merges, the head at
-which each input was attested by an attester that does not read it. -/
+own current head standing. The read found every input its join takes now and, where it implements or merges,
+the required heads from attesters still named by the plan that do not read it. -/
 theorem readFound_of_complete {s : State} {T : Task} (h : AttestationComplete s T) : ReadFound s T := by
   obtain ⟨-, hjc, -, -, hcah, hphc⟩ := h
   obtain ⟨h1, h2⟩ := passedHeadCurrent_spec hphc
