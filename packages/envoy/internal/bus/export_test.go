@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"reflect"
 	"runtime"
 	"testing"
@@ -10,7 +9,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // ReconnectRecheck is reconnectRecheck, the longest a send waiting for a reconnect
@@ -149,15 +147,6 @@ func WithBeforeRequestWait(before func(loss <-chan struct{})) ConnectOption {
 // with it, so the client hears of the loss first. It is compiled into the package's tests only.
 func BeforeReportEndsLife(conn *nats.Conn, before func()) {
 	lifeOf(conn).reportTaken.Store(&before)
-}
-
-// RequireLostWithTheConnection is requireLostWithTheConnection (request_lost_test.go) for a test
-// outside the package: call's request on conn is dropped by relay, the link is then cut, and call
-// must answer ErrRequestLostWithConnection no later than lostRequestAfterReconnect after the
-// reconnect: at the drop.
-func RequireLostWithTheConnection(t *testing.T, relay *testnats.UnansweredRelay, conn *nats.Conn, what string, call func(context.Context) error) {
-	t.Helper()
-	requireLostWithTheConnection(t, relay, conn, what, call)
 }
 
 // WithBeforeCoreSendFlush runs before on the goroutine of a send of the core subscription

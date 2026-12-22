@@ -124,11 +124,11 @@ func newHandoffGitHub(t *testing.T) *handoffGitHub {
 				return
 			}
 		}
-		switch {
-		case path == "pulls/42":
+		switch path {
+		case "pulls/42":
 			_, _ = fmt.Fprintf(w, `{"head":{"sha":%q},"base":{"ref":"main"},"mergeable_state":%q,"state":%q,"merged":%t,"updated_at":%q}`,
 				g.pullHead, g.mergeableState, g.pullState, g.merged, g.pullUpdatedAt.Format(time.RFC3339))
-		case path == "pulls":
+		case "pulls":
 			owner, _, _ := strings.Cut(g.repo, "/")
 			var listed []string
 			if g.fork {
@@ -142,7 +142,7 @@ func newHandoffGitHub(t *testing.T) *handoffGitHub {
 					g.repo, g.pullHead, g.repo, g.repo, g.pullUpdatedAt.Format(time.RFC3339)))
 			}
 			_, _ = fmt.Fprintf(w, "[%s]", strings.Join(listed, ","))
-		case path == "pulls/42/files":
+		case "pulls/42/files":
 			_, _ = io.WriteString(w, g.pullFiles)
 		default:
 			http.NotFound(w, r)
@@ -1303,19 +1303,6 @@ func TestHandoffCompleteRefusesALooksCallWhereNoCheckIsOpen(t *testing.T) {
 	refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: "pass", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}), http.StatusConflict, "CHECK_NOT_OPEN")
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("facts = %#v, want none", got)
-	}
-}
-
-// The engine's refusal of a check report — a new look started between the route's read and the
-// report's fact — is answered as the engine wrote it.
-func TestHandoffCompleteAnswersTheEnginesRefusalOfACheckReport(t *testing.T) {
-	h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, &intake.Refusal{Status: http.StatusConflict, Code: "CHECK_LOOK_NOT_OPEN", Message: "look 2 of LEGION-208's production check is not open"})
-	seedIssueAt(t, h, "LEGION-208", phase.Done)
-	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
-	implementer := newCheckLookClaim(t, h, "LEGION-208", claim.RoleImplementer, 2)
-
-	if message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: "pending", WakeAt: &checkWakeAt, CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}), http.StatusConflict, "CHECK_LOOK_NOT_OPEN"); message != "look 2 of LEGION-208's production check is not open" {
-		t.Fatalf("refusal = %q, want the engine's sentence", message)
 	}
 }
 

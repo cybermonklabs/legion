@@ -111,7 +111,7 @@ test:ci --test_timeout=60,300,900,4200
 # The environment the tests read to decide whether a missing tool fails or skips the test. A bare
 # --test_env passes a variable only where the job sets it. The URLs of the databases and NATS
 # servers a job starts reach no test from here: the test macros add them to the env_inherit of an
-# external test and of a service owner's job_services alone (bazel/go/services.bzl#JOB_URLS), so a
+# external test that starts no servers of its own alone (bazel/go/services.bzl#JOB_URLS), so a
 # test whose result may be reused reads none. Nor do the paths of the pinned Oh My Pi and uv
 # (LEGION_TEST_OMP, LEGION_TEST_UV): each install action puts the pinned bytes at a path that names
 # them (the archive's digest, or the pinned release), and only the targets that run the tool
@@ -126,10 +126,10 @@ test:ci --test_env=GITHUB_ACTIONS
 # test:ci entries, which every ordinary/fresh invocation reads after this file. Never inherit a
 # LEGION_SERVICE_* variable on a target: env_inherit would override the frozen value.
 # Source/data/tool edges and public-test attributes key the target's remaining declared inputs.
-# Uncovered host, job-service and generated-payload dependencies retain external protection;
-# these identities alone do not make a job-service or kernel-dependent test cacheable. A test that
-# starts containers is cacheable as requires-docker alone (bazel/sh/defs.bzl), whose images are
-# declared inputs and whose Docker the runner closes.
+# Uncovered host, job-server and generated-payload dependencies retain external protection;
+# these identities alone do not make a test that reads a job's server, or a kernel-dependent test,
+# cacheable. A test that starts containers is cacheable as requires-docker alone
+# (bazel/sh/defs.bzl), whose images are declared inputs and whose Docker the runner closes.
 test:ci --test_env=LEGION_RUNNER_TOOLS
 test:ci --test_env=LEGION_SERVICE_IMAGES
 test:ci --test_env=LEGION_SERVICE_SETTINGS
@@ -147,13 +147,35 @@ test:ci --test_env=GOROOT
 # A test that compares with the change base fails where LEGION_BASE_SHA is unset (bazel/change_base.bzl's state unset).
 test:ci --test_env=LEGION_BASE_REQUIRED=1
 
+# A run on an operator's executor service, which an operator's file names (bazel/remote/README.md):
+# `bazel --bazelrc=<the operator's file> test --config=remote …`. This repository names no executor,
+# instance or credential. The runner of each architecture adds --extra_execution_platforms and
+# --platforms of its //bazel/remote platform. Each pull request's graph checks run
+# `bazel test --config=remote` with no operator file, so an option below that this Bazel refuses
+# fails the pull request (.github/scripts/graph-checks.sh).
+# One run names every failure: a failed action stops no other.
+build:remote --keep_going
+# An action the executor refuses fails; it never runs on the client, whose machine is not the one
+# the test asked for.
+build:remote --noremote_local_fallback
+# Of the executor's outputs, the client fetches the test logs alone.
+build:remote --remote_download_regex=.*testlogs/.*
+build:remote --experimental_remote_merkle_tree_cache
+build:remote --remote_timeout=120s
+build:remote --remote_retries=3
+# The build event file records every action, so a reader finds each failure in it.
+build:remote --build_event_publish_all_actions
+# About twice the executor slots of the first default pool (16 executors of 8 slots, and 4), so no
+# executor waits on the client.
+build:remote --jobs=256
+
 # The race detector for a whole run. A race target sets race = "on" itself.
 build:race --@rules_go//go/config:race
 
 # One configuration for each Go build tag a unit's bazel test step runs tests under; each builds
 # the files of that tag into the go_test targets of the run. A target of a tag's tests sets the
 # tag itself (gotags, go_tagged_test). A go vet target passes its tags in its own args (modellive,
-# moto), forced-order.sh its own -tags odatrace to the host go, and the daemon cores' Lean targets
+# moto), forced-order.sh its own -tags odatrace to the go tool, and the daemon cores' Lean targets
 # (packages/daemon/internal/core/lean/cores.bzl) build their go_test targets with the tag leancopy,
 # which links the Lean copies, through a transition of their own, so none of them has a
 # configuration here.

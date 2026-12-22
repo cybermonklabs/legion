@@ -274,6 +274,35 @@ func TestGoTestResultBindsAsBefore(t *testing.T) {
 	})
 }
 
+// verifyOutputBinding holds the member and the stream to one producer itself: an output of the
+// same path and bytes in another job's artifact is refused.
+func TestVerifyOutputBindingRefusesAMemberOfAnotherProducer(t *testing.T) {
+	t.Parallel()
+	member := "testlogs/packages/contracts/bun_test/test.xml"
+	name := filepath.Join(t.TempDir(), "test.xml")
+	if err := os.WriteFile(name, []byte("<testsuites/>\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result := &bep.TestResult{Outputs: []bep.File{{Name: "test.xml", URI: "file:///b/execroot/_main/bazel-out/k8-fastbuild/" + member}}}
+	for _, c := range []struct {
+		name string
+		job  int64
+		want string
+	}{
+		{"the stream's own job", 11, ""},
+		{"another job", 12, "BEP and test.xml have different source producers"},
+	} {
+		files := &sourceFiles{paths: map[inputRef]string{{"other", member}: name}, specs: map[string]sourceInput{
+			"leg":   {Key: "leg", RunID: 1, Attempt: 1, JobID: 11, HeadSHA: fixtureHead},
+			"other": {Key: "other", RunID: 1, Attempt: 1, JobID: c.job, HeadSHA: fixtureHead},
+		}}
+		err := verifyOutputBinding(files, inputRef{"leg", "bep.json"}, inputRef{"other", member}, result, "test.xml")
+		if c.want == "" && err != nil || c.want != "" && (err == nil || err.Error() != c.want) {
+			t.Errorf("%s: %v, want %q", c.name, err, c.want)
+		}
+	}
+}
+
 func TestARaceAPIResultOfAWrappedGoTestBindsAndReadsItsOwnLog(t *testing.T) {
 	for _, kind := range []string{"sh_test rule", "go_test rule"} {
 		for _, log := range []struct {

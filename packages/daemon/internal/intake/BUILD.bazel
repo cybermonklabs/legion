@@ -59,7 +59,9 @@ go_library(
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/treelock",
         "//packages/envoy/cicase",
+        "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
         "//packages/envoy/listenerwire",
@@ -103,6 +105,7 @@ go_test(
         "checks_concluded_test.go",
         "checks_skipped_test.go",
         "checks_statuses_test.go",
+        "ci_copies_test.go",
         "commit_outcome_test.go",
         "consumer_lag_judge_test.go",
         "consumer_lag_test.go",
@@ -136,6 +139,7 @@ go_test(
         "facts_test.go",
         "failing_fact_alone_test.go",
         "first_message_wake_test.go",
+        "github_caught_up_test.go",
         "giveup_consume_test.go",
         "giveup_inventory_test.go",
         "giveup_reconcile_test.go",
@@ -156,6 +160,7 @@ go_test(
         "lag_test.go",
         "legacy_subjects_test.go",
         "linked_pull_requests_test.go",
+        "lock_order_test.go",
         "main_test.go",
         "no_transaction_test.go",
         "nul_consume_test.go",
@@ -163,7 +168,6 @@ go_test(
         "outdated_issue_fact_test.go",
         "outdated_redelivery_test.go",
         "own_write_asker_test.go",
-        "parallel_rule_test.go",
         "person_actor_test.go",
         "plan_refusals_test.go",
         "position_test.go",
@@ -199,20 +203,23 @@ go_test(
     deadline = 900,  # keep
     embed = [":intake"],
     # Its pool is the target's nats_jetstream_pool service (testnats), eight servers, since 55 of
-    # its pool tests run in parallel, not the job's NATS, which is core-only nats 2.15.1; the rows
-    # that need a server of their own start one in the test process (the consumer-lag row's nkey
-    # server, the refusal row's server announcing v2.10.29). Its Postgres is still the job's
-    # (job_services), so it stays external. The test binaries its tests start come from Bazel,
-    # named here.
+    # its pool tests run in parallel; the rows that need a server of their own start one in the test
+    # process (the consumer-lag row's nkey server, the refusal row's server announcing v2.10.29).
+    # Its Postgres is the target's postgres service, a server of its own
+    # (bazel/postgres/pg_server.sh), so it reads no server a job runs and Bazel may reuse its
+    # result; intake_check_states_test takes both services from it. The test binaries its tests
+    # start come from Bazel, named here.
     env = {
         "LEGION_TEST_BUILD_BAZEL": "1",
         "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
         "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
         "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
     },  # keep
-    job_services = ["postgres"],
     race = "on",  # keep
-    services = ["nats_jetstream_pool"],
+    services = [
+        "nats_jetstream_pool",
+        "postgres",
+    ],
     tags = ["x86_64"],  # keep
     # forced-order.sh's run of this package compiles its tests (go_srcs of
     # //packages/envoy/scripts:forced_order_intake_go_srcs).
@@ -246,6 +253,7 @@ go_test(
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
         "//packages/envoy/consumernames",
@@ -256,12 +264,12 @@ go_test(
         "//packages/envoy/natsversion",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsinprocess",
-        "//packages/envoy/testparallel",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
         "@org_golang_google_api//option",
         "@org_golang_x_sync//errgroup",
     ],

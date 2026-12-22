@@ -210,6 +210,8 @@ fail() {
 # lib/process-tree.sh with them.
 # shellcheck source-path=SCRIPTDIR source=rig.sh
 . "$root/scripts/e2e/lib/rig.sh"
+# shellcheck source-path=SCRIPTDIR source=host-tools.sh
+. "$root/scripts/e2e/lib/host-tools.sh"
 
 # pane_rig_setup LABEL SLUG EVIDENCE makes the run's directories, lays out what the daemon and
 # its panes read, starts the transcript and takes the EXIT trap. LABEL begins the run's last
@@ -250,6 +252,12 @@ pane_rig_setup() {
   project_token=${project_token//[^a-z0-9]/}
   daemon_socket=legion-$project_token
   outer_socket=$project_token-outer
+  # The daemon, the outer tmux server and the panes run under the run's own HOME, and the outer
+  # pane starts python3 by name, as the daemon runs the tmux LEGION_TMUX_PATH names (below,
+  # `command -v tmux`); so the real python3 and tmux go first on PATH, each by its own path
+  # (lib/host-tools.sh), before the two PATHs below are made from it.
+  PATH=$(host_tools "$work/host-bin" python3 tmux):$PATH ||
+    fail "python3 or tmux has no path of its own; host_tool said why above"
   # The two PATHs: the daemon's own and the one `pane_env` gives every pane, each led by the
   # launcher directory (legion_path, lib/rig.sh), and no two of them the same string.
   daemon_path=$(legion_path "$state_dir")
@@ -519,7 +527,7 @@ pane_rig_launch_daemon() {
   local command
   pane_rig_daemon_environment
   command="exec python3 $(printf '%q' "$root/scripts/e2e/lib/held-port.py") exec"
-  command+=" --from $(printf '%q' "$work/daemon_keeper.sock") --fd-env LEGION_LISTEN_FD"
+  command+=" --from $(printf '%q' "${rig_keeper_socket[daemon_keeper]}") --fd-env LEGION_LISTEN_FD"
   command+=" --env TMUX_TMPDIR=$(printf '%q' "$tmux_tmpdir") --"
   command+=" $(printf '%q' "$legion") start --config $(printf '%q' "$work/legion.yaml")"
   command+=" >>$(printf '%q' "$evidence/logs/daemon.log") 2>&1"

@@ -32,6 +32,24 @@ func askAgentAction(t *testing.T, h *harness, route, issue string, role claim.Ro
 	return h.request(http.MethodPost, route, ClaimRequest{GrantID: controllerGrant(t, h).GrantID, Issue: issue, Role: string(role)}, nil)
 }
 
+func TestAgentDoorReleasesItsClaimPin(t *testing.T) {
+	h := freshSessionHarness(t, &phaseRestarter{})
+	readyImplementer(t, h)
+	grant := controllerGrant(t, h)
+	released := 0
+	h.supervisor.mu.Lock()
+	h.supervisor.onRelease = func() { released++ }
+	h.supervisor.mu.Unlock()
+	recorder := h.request(http.MethodPost, "/legion/v1/agents/stop",
+		ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: string(claim.RoleImplementer)}, nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("stop = %d; body %s", recorder.Code, recorder.Body)
+	}
+	if released != 1 {
+		t.Errorf("the agent request released %d pins, want one", released)
+	}
+}
+
 // wantAgentActionAnswer holds a success of the controller's agent actions to its status and
 // its body: the claim's state after the request.
 func wantAgentActionAnswer(t *testing.T, recorder *httptest.ResponseRecorder, status int, want AgentActionResponse) {
@@ -188,7 +206,7 @@ func TestTheControllerStopsAnAgentAndRetriesIt(t *testing.T) {
 	token := readyImplementer(t, h)
 
 	wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/stop", "LEGION-209", claim.RoleImplementer),
-		http.StatusOK, AgentActionResponse{State: "retired"})
+		http.StatusOK, AgentActionResponse{State: "retired", Claim: string(token)})
 	if got := h.stored(token); got.State != supervise.StateRetired || got.Session != "ses_implementer" {
 		t.Fatalf("the stopped agent's claim is %s on session %q, want it retired with its session kept", got.State, got.Session)
 	}

@@ -1,4 +1,6 @@
 load("@gazelle//:def.bzl", "gazelle", "gazelle_test")
+load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "step_test")
 
 # Gazelle writes the BUILD.bazel file of every Go package, and //:gazelle_test, which a test leg
@@ -34,6 +36,11 @@ load("//bazel/sh:defs.bzl", "step_test")
 # .github/scripts holds no Go source; its BUILD.bazel is written by hand, and Gazelle would rewrite
 # the order of that file's lists.
 # gazelle:exclude .github/scripts
+#
+# packages/envoy/infra/frontdoor-tailscale/servetest is a Go module of its own, outside go.work,
+# that requires tailscale.com, which no Bazel repository holds: only its image's build runs its
+# test (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile).
+# gazelle:exclude packages/envoy/infra/frontdoor-tailscale/servetest
 gazelle(name = "gazelle")
 
 # The Gazelle diff, which `bazel run --config=ci //:gazelle -- -mode=diff` gave before: gazelle
@@ -57,18 +64,12 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The selector's base-worktree control reads the current rc as fixture input.
-exports_files(
-    [".bazelrc"],
-    visibility = ["//.github/scripts:__pkg__"],
-)
-
-# A file of CI's reach (.github/scripts/check-ci-images.sh): its oci.pull calls fetch the images a
-# requires-docker test loads, and the CI images checks hold it in their data (families/images.bzl).
+# Every file of this package, visible to every package: a target of another package names the file
+# it reads in its own data, so a file added here, or a new reader of one, needs no edit of this file.
 # keep
 exports_files(
-    ["MODULE.bazel"],
-    visibility = ["//.github/scripts:__pkg__"],
+    glob(["**"]),
+    visibility = ["//visibility:public"],
 )
 
 # What decides the install a Bun target runs on (bazel/bun/repositories.bzl reads each of
@@ -122,12 +123,6 @@ genrule(
     visibility = ["//visibility:public"],
 )
 
-# The Bun version every Bun target holds (bazel/bun/defs.bzl), the targets with no install too.
-exports_files(
-    [".bun-version"],
-    visibility = ["//visibility:public"],
-)
-
 # The workspace and module files a host go reads: a Bun or shell test that runs `go build` or
 # `go run` itself holds them beside the go_srcs of what it builds (bazel/go/srcs.bzl).
 filegroup(
@@ -168,79 +163,14 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The files of this package the Bun targets of other packages read, one filegroup for each
-# package whose targets read them, named in those targets' data. The files of .github/scripts and
-# .github/actions are in those packages' own filegroups.
-filegroup(
-    name = "reads_claude_envoy",
-    srcs = [
-        # tests/envoy-channel-server.test.ts imports both marketplace manifests.
-        ".agents/plugins/marketplace.json",
-        # The Claude Code release tests/answers-claude.test.ts runs.
-        ".claude-code-pin",
-        ".claude-plugin/marketplace.json",
-    ],
-    visibility = ["//packages/claude-envoy:__pkg__"],
-)
-
-filegroup(
-    name = "reads_claude_envoy_build",
-    srcs = [
-        # tests/build-inputs.test.ts holds its $CLAUDE_ENVOY_VERSION_ARGS to scripts/build-inputs.txt.
-        ".github/workflows/release.yaml",
-    ],
-    visibility = ["//packages/claude-envoy:__pkg__"],
-)
-
-filegroup(
-    name = "reads_dispatch_harness",
-    srcs = [
-        # e2e/__tests__/shard-split.test.ts reads the shard job's matrix.
-        ".github/workflows/dispatch-browser.yaml",
-        # e2e/__tests__/census-scripts.test.ts runs the census's scripts group over this
-        # repository, including the testing index and its per-rule guides.
-        "docs/testing.md",
-    ] + glob(["docs/testing/*.md"]),
-    visibility = ["//packages/dispatch:__pkg__"],
-)
-
-filegroup(
-    name = "reads_pi_legion",
-    srcs = [
-        # scripts/skill-scenarios/rig.test.ts's judge-omp rows (rig.sh's judge_profiles) and its
-        # controller profile row (cmd_profile) copy this repository's Oh My Pi pin.
-        ".omp-pin",
-    ],
-    visibility = ["//packages/pi-legion:__pkg__"],
-)
-
-filegroup(
-    name = "reads_pi_shared",
-    srcs = [
-        # test/skills-partition.test.ts parses it for the rows that hold its skill lists.
-        ".github/workflows/release.yaml",
-    ],
-    visibility = ["//packages/pi-shared:__pkg__"],
-)
-
+# The guides of this package that scripts/semantic-line-breaks.guides.test.ts holds to semantic line
+# breaks. Each package's ARCHITECTURE.md is named in the test's own data, so this group holds files
+# of this one package and an edit to another package's guide selects nothing through it.
 filegroup(
     name = "reads_scripts_guides",
     srcs = [
-        # The guides scripts/semantic-line-breaks.guides.test.ts holds to semantic line breaks.
         "AGENTS.md",
         "ARCHITECTURE.md",
-        "//packages/cipher-client:ARCHITECTURE.md",
-        "//packages/claude-envoy:ARCHITECTURE.md",
-        "//packages/contracts:ARCHITECTURE.md",
-        "//packages/daemon:ARCHITECTURE.md",
-        "//packages/dispatch:ARCHITECTURE.md",
-        "//packages/envoy:ARCHITECTURE.md",
-        "//packages/envoy-client:ARCHITECTURE.md",
-        "//packages/pi-envoy:ARCHITECTURE.md",
-        "//packages/pi-legion:ARCHITECTURE.md",
-        "//packages/pi-shared:ARCHITECTURE.md",
-        "//packages/proof-editor:ARCHITECTURE.md",
-        "//packages/test-fixtures:ARCHITECTURE.md",
         "CONTRIBUTING.md",
         "docs/kubernetes.md",
         "docs/testing.md",
@@ -253,15 +183,6 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
-filegroup(
-    name = "reads_scripts_e2e_lib",
-    srcs = [
-        # install-plugin-profile.sh runs the Oh My Pi build the pin names when no --omp is given.
-        ".omp-pin",
-    ],
-    visibility = ["//scripts/e2e/lib:__pkg__"],
-)
-
 # The prose under docs/ that is this package's (docs/site is its own), which the embedding queue's
 # coverage-scale test loads as its corpus (internal/dispatch/embedqueue/coverage_scale_test.go,
 # repositoryProse), with //docs/site:all_files and //skills:tree.
@@ -269,231 +190,50 @@ filegroup(
 filegroup(
     name = "files_docs_all",
     srcs = glob(["docs/**"]),
-    visibility = ["//packages/envoy/internal/dispatch/embedqueue:__pkg__"],
+    visibility = ["//visibility:public"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+# Not .git: in a linked worktree it is a file naming the main repository's git directory (REPO.bazel
+# leaves out .git only where it is a directory, as in CI's clone), and a copy of the tree that holds
+# it, as bazel/bun/runner.sh makes for //:tree, would read and write the checkout's own repository:
+# its git_index `git init` reinitialized it and indexed the copy into the worktree's index
+# (INFRA-7852).
+# keep
 filegroup(
     name = "all_files",
-    srcs = glob(["**"]),
+    srcs = glob(
+        ["**"],
+        exclude = [".git"],
+    ),
     visibility = ["//visibility:public"],
 )
 
-# Files the tests of other packages read, each named in the data of that test. The release targets
-# file is also //packages/envoy:pack_envoy_binaries's.
-# keep
-exports_files(
-    [
-        ".github/go-release-targets.json",
-        ".github/workflows/release.yaml",
-        "deploy/kubernetes/daemon/legion.yaml.example",
-    ],
-    visibility = [
-        "//.github/scripts:__pkg__",
-        "//packages/daemon/cmd/legion:__pkg__",
-        "//packages/envoy:__pkg__",
-    ],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()
 
-# The configuration //packages/envoy:squawk_migrations reads.
-# keep
-exports_files(
-    [
-        ".squawk.toml",
-    ],
-    visibility = [
-        "//packages/envoy:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "docs/deployment.md",
-    ],
-    visibility = [
-        "//packages/daemon/internal/appauth:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        ".gitignore",
-    ],
-    visibility = [
-        "//packages/envoy/deploy/scripts:__pkg__",
-        "//packages/pi-legion:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "deploy/kubernetes/daemon/controller.yaml.example",
-    ],
-    visibility = [
-        "//packages/daemon/internal/config:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "deploy/kubernetes/operator-route/pod.yml",
-    ],
-    visibility = [
-        "//packages/daemon/internal/config:__pkg__",
-        "//packages/daemon/internal/runtime/sandbox:__pkg__",
-    ],
-)
-
-# The root manifest: the tests of other packages that read it name it in their data, and a Bun test
-# that runs in the root holds it (bazel/bun/defs.bzl).
-# keep
-exports_files(
-    [
-        "package.json",
-    ],
+# docs/testing.md and its per-rule guides under docs/testing, for the targets that read them all.
+filegroup(
+    name = "testing_guides",
+    srcs = ["docs/testing.md"] + glob(["docs/testing/*.md"]),
     visibility = ["//visibility:public"],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "bun.lock",
-    ],
-    visibility = [
-        "//.github/scripts:__pkg__",
-        "//packages/daemon/internal/daemon:__pkg__",
-        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
-        "//packages/pi-shared:__pkg__",
-        "//packages/proof-editor:__pkg__",
-        "//tools/moves/internal/tsbridge:__pkg__",
-        "//tools/quality/internal/tools:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        ".github/workflows/dispatch-browser.yaml",
-    ],
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        ".gitattributes",
-    ],
-    visibility = ["//tools/quality/internal/census:__pkg__"],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        ".dependency-cruiser.json",
-        ".markdownlint.jsonc",
-        ".ryl.toml",
-        ".sqruff",
-    ],
-    visibility = [
-        "//tools/quality/internal/tools:__pkg__",
-    ],
-)
-
-# Files the harnesses of .github/scripts read, each named in the data of the harness that reads it;
-# and //packages/envoy:squawk_migrations, which reads Squawk's image from .github/ci-images.yaml.
-# The tests of packages/envoy/internal/testnats read .github/ci-images.yaml for the clustered hub's
-# NATS image.
-# keep
-exports_files(
-    [
-        ".github/changelog-packages",
-        ".github/ci-images.yaml",
-        ".github/docker/browser.Dockerfile",
-        ".github/e2e-scripts.json",
-        ".github/private-names.toml",
-        ".github/workflows/ci-image-build.yaml",
-        ".github/workflows/ci.yaml",
-        ".github/workflows/main-bypass-check.yaml",
-        ".github/workflows/release-envoy-listener.yaml",
-        ".github/workflows/worker-image.yaml",
-    ],
-    visibility = [
-        "//.github/scripts:__pkg__",
-        "//packages/envoy:__pkg__",
-        # TestMergeBotStagingRuntime's GitHub stand-in admits only the dispatch inputs ci.yaml declares.
-        "//packages/envoy/cmd/dispatch:__pkg__",
-        # The merge bot runner's checks_inventory_test holds RequiredChecks to ci.yaml's group-route steps.
-        "//packages/envoy/internal/dispatch/mergebot/runner:__pkg__",
-        "//packages/envoy/internal/testnats:__pkg__",
-    ],
-)
-
-# The shared contract of the merge-group cancel decision: Dispatch's Go case-table tests and the
-# reference decision's harness (//.github/scripts:merge_group_cancels_test) read it.
-# keep
-exports_files(
-    [".github/merge-group-cancels.cases.json"],
-    visibility = [
-        "//.github/scripts:__pkg__",
-        "//packages/envoy/internal/dispatch/mergewindow/cancel:__pkg__",
-        "//packages/envoy/mergegroupcancel:__pkg__",
-    ],
-)
-
-# Files the tests of other packages read, each named in the data of that test: among them the image
-# targets' context files (.dockerignore, which shapes the root context, and .omp-pin, which the
-# worker image copies), the Claude Code release (.claude-code-pin, which the capabilities test
-# holds the worker image's pin to), and actionlint's configuration (//.github/scripts:actionlint).
-# keep
-exports_files(
-    [
-        ".claude-code-pin",
-        ".dockerignore",
-        ".github/actionlint.yaml",
-        ".github/agent-secrets-client-targets.json",
-        ".github/envoy-infra-targets.json",
-        ".github/workflows/private-names.yaml",
-        ".omp-pin",
-    ],
-    visibility = [
-        "//.github/scripts:__pkg__",
-        "//packages/daemon:__pkg__",
-        "//packages/daemon/internal/capabilities:__pkg__",
-        "//packages/envoy:__pkg__",
-    ],
-)
-
-# deploy/kubernetes, which the docs site's generator reads whole (//docs/site:build).
+# deploy/kubernetes, for the targets that read it whole, such as the docs site's generator
+# (//docs/site:build).
 # keep
 filegroup(
     name = "deploy_kubernetes",
     srcs = glob(["deploy/kubernetes/**"]),
-    visibility = ["//docs/site:__pkg__"],
+    visibility = ["//visibility:public"],
 )
 
 # The browser image's build recipe, which ci_images.recipe_sha256 hashes whole: every file of
-# .github/docker, for the harnesses that hash it.
+# .github/docker, for the targets that hash it.
 # keep
 filegroup(
     name = "github_docker",
     srcs = glob([".github/docker/**"]),
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
+    visibility = ["//visibility:public"],
 )
 
 # Browser shards read these setup declarations as well as their package data. These pins
@@ -505,15 +245,30 @@ filegroup(
     name = "dispatch_browser_runtime_inputs",
     srcs = [
         ".github/ci-images.yaml",
-        ".github/ci-tools.yaml",
         ".github/docker/browser.Dockerfile",
+        ":dispatch_browser_ci_tools_excerpt",
         "//.github/actions/setup-bazel:non_build_files",
         "//.github/actions/setup-bun:non_build_files",
         "//.github/scripts:ci-tools.sh",
     ],
-    visibility = [
-        "//packages/design:__pkg__",
-        "//packages/dispatch:__pkg__",
+    visibility = ["//visibility:public"],
+)
+
+# The rows of .github/ci-tools.yaml whose tools the shard job sets up before a shard runs, for the
+# x86_64 runner it runs on alone (ci.yaml's test-browser job and dispatch-browser.yaml's
+# shard-share job each run on ubuntu-24.04): .github/actions/setup-bazel's bazelisk, Bazel and
+# bazel-remote (the job asks for no bazel-diff), and .github/actions/setup-bun's Bun, whose row is
+# the baseline one on a CPU without avx2. An edit to any other row, an -aarch64 row among them,
+# re-keys no shard; a job moved to an arm64 runner moves these rows with it.
+ci_tools_excerpt(
+    name = "dispatch_browser_ci_tools_excerpt",
+    ci_tools = ".github/ci-tools.yaml",
+    rows = [
+        "bazelisk",
+        "bazel",
+        "bazel-remote",
+        "bun-linux-x64",
+        "bun-linux-x64-baseline",
     ],
 )
 
@@ -522,9 +277,7 @@ filegroup(
 filegroup(
     name = "github_pgvector_textsearch",
     srcs = glob([".github/pgvector-textsearch/**"]),
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
+    visibility = ["//visibility:public"],
 )
 
 # The tar-build image's complete context, hashed by ci_images.recipe_sha256.
@@ -532,9 +285,7 @@ filegroup(
 filegroup(
     name = "github_tar_build",
     srcs = glob([".github/tar-build/**"]),
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
+    visibility = ["//visibility:public"],
 )
 
 # No test builds the images of .github/ci-images.yaml's `built:` rows
@@ -548,33 +299,22 @@ filegroup(
 # must run the new image. A build here would download from apt, PGDG, Alpine and GitHub on every
 # merge group, and no job would run what it built.
 
-# Every workflow, for the harnesses of .github/scripts that read each of them (the workflow file
-# check's and actionlint's among them) and the spec-check guard
-# (//packages/envoy/cmd/spec-check:guard_repository).
+# Every workflow, for the targets that read each of them.
 # keep
 filegroup(
     name = "github_workflows",
     srcs = glob([".github/workflows/**"]),
-    visibility = [
-        "//.github/scripts:__pkg__",
-        "//packages/envoy/cmd/spec-check:__pkg__",
-    ],
+    visibility = ["//visibility:public"],
 )
 
 # Every architecture note, which //packages/envoy/cmd/architecture-check:architecture_notes judges
-# whole (.github/actions/architecture-check/action.yml, inputs.path.default), among which
-# //.github/scripts:dispatch_boundary reads the module notes, and which the tests of
-# cmd/dispatch-modules and internal/dispatch/tables read in the checkout.
+# whole (.github/actions/architecture-check/action.yml, inputs.path.default), for the targets that
+# read the notes.
 # keep
 filegroup(
     name = "dispatch_architecture",
     srcs = glob([".dispatch/architecture/**"]),
-    visibility = [
-        "//.github/scripts:__pkg__",
-        "//packages/envoy/cmd/architecture-check:__pkg__",
-        "//packages/envoy/cmd/dispatch-modules:__pkg__",
-        "//packages/envoy/internal/dispatch/tables:__pkg__",
-    ],
+    visibility = ["//visibility:public"],
 )
 
 # Every spec file, which //packages/envoy/cmd/spec-check:spec_files judges whole
@@ -586,874 +326,5 @@ filegroup(
         [".dispatch/spec/**"],
         allow_empty = True,
     ),
-    visibility = ["//packages/envoy/cmd/spec-check:__pkg__"],
-)
-
-# The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
-# under this directory.
-# keep
-filegroup(
-    name = "tree",
-    srcs = [
-        ":all_files",
-        "//.github/actions:all_files",
-        "//.github/actions/architecture-check:all_files",
-        "//.github/actions/bun-test-reports-upload:all_files",
-        "//.github/actions/dispatch-results:all_files",
-        "//.github/actions/install-changie:all_files",
-        "//.github/actions/install-crane:all_files",
-        "//.github/actions/install-docker-plugin:all_files",
-        "//.github/actions/install-elan:all_files",
-        "//.github/actions/install-gotestsum:all_files",
-        "//.github/actions/install-helm:all_files",
-        "//.github/actions/install-jj:all_files",
-        "//.github/actions/install-model-tools:all_files",
-        "//.github/actions/install-omp:all_files",
-        "//.github/actions/install-pulumi:all_files",
-        "//.github/actions/install-strace:all_files",
-        "//.github/actions/install-tmux:all_files",
-        "//.github/actions/install-uv:all_files",
-        "//.github/actions/install-zsh:all_files",
-        "//.github/actions/private-names-packed-plugin:all_files",
-        "//.github/actions/private-names-release-notes:all_files",
-        "//.github/actions/pull-test-images:all_files",
-        "//.github/actions/remote-cache-drain:all_files",
-        "//.github/actions/setup-bazel:all_files",
-        "//.github/actions/setup-bun:all_files",
-        "//.github/actions/spec-check:all_files",
-        "//.github/scripts:all_files",
-        "//bazel:all_files",
-        "//bazel/bun:all_files",
-        "//bazel/deb:all_files",
-        "//bazel/go:all_files",
-        "//bazel/go/testdata/narrow:all_files",
-        "//bazel/go/testdata/wrapped:all_files",
-        "//bazel/images:all_files",
-        "//bazel/nats:all_files",
-        "//bazel/patches:all_files",
-        "//bazel/postgres:all_files",
-        "//bazel/seaweedfs:all_files",
-        "//bazel/sh:all_files",
-        "//bazel/tools:all_files",
-        "//docs/site:all_files",
-        "//packages/cipher-client:all_files",
-        "//packages/claude-envoy:all_files",
-        "//packages/contracts:all_files",
-        "//packages/daemon:all_files",
-        "//packages/daemon/cmd/legion:all_files",
-        "//packages/daemon/docker/kubectl:all_files",
-        "//packages/daemon/docker/kubectl/image-check:all_files",
-        "//packages/daemon/internal/admit:all_files",
-        "//packages/daemon/internal/agenthistory:all_files",
-        "//packages/daemon/internal/alertline:all_files",
-        "//packages/daemon/internal/answer:all_files",
-        "//packages/daemon/internal/answerloop:all_files",
-        "//packages/daemon/internal/api:all_files",
-        "//packages/daemon/internal/apifixture:all_files",
-        "//packages/daemon/internal/appauth:all_files",
-        "//packages/daemon/internal/backoff:all_files",
-        "//packages/daemon/internal/blockers:all_files",
-        "//packages/daemon/internal/bootprobe:all_files",
-        "//packages/daemon/internal/capabilities:all_files",
-        "//packages/daemon/internal/capabilities/capabilitiestest:all_files",
-        "//packages/daemon/internal/cipher:all_files",
-        "//packages/daemon/internal/claim:all_files",
-        "//packages/daemon/internal/classify:all_files",
-        "//packages/daemon/internal/claudebridge:all_files",
-        "//packages/daemon/internal/claudelaunch:all_files",
-        "//packages/daemon/internal/clock:all_files",
-        "//packages/daemon/internal/clock/clocktest:all_files",
-        "//packages/daemon/internal/config:all_files",
-        "//packages/daemon/internal/controller:all_files",
-        "//packages/daemon/internal/core:all_files",
-        "//packages/daemon/internal/core/daemon:all_files",
-        "//packages/daemon/internal/core/daemon/leancopy:all_files",
-        "//packages/daemon/internal/core/lean:all_files",
-        "//packages/daemon/internal/core/lean/leancores:all_files",
-        "//packages/daemon/internal/core/leancodec:all_files",
-        "//packages/daemon/internal/core/leancopy:all_files",
-        "//packages/daemon/internal/core/leanlink:all_files",
-        "//packages/daemon/internal/core/workflow:all_files",
-        "//packages/daemon/internal/core/workflow/leancopy:all_files",
-        "//packages/daemon/internal/corerun:all_files",
-        "//packages/daemon/internal/corerun/workflowcore:all_files",
-        "//packages/daemon/internal/credential:all_files",
-        "//packages/daemon/internal/daemon:all_files",
-        "//packages/daemon/internal/dispatch:all_files",
-        "//packages/daemon/internal/dispatch/dispatchtest:all_files",
-        "//packages/daemon/internal/dispatchtool:all_files",
-        "//packages/daemon/internal/envlisting:all_files",
-        "//packages/daemon/internal/execfile:all_files",
-        "//packages/daemon/internal/experiment:all_files",
-        "//packages/daemon/internal/fault:all_files",
-        "//packages/daemon/internal/fixtureenv:all_files",
-        "//packages/daemon/internal/fixturegit:all_files",
-        "//packages/daemon/internal/fleetalert:all_files",
-        "//packages/daemon/internal/ghbranch:all_files",
-        "//packages/daemon/internal/ghconfig:all_files",
-        "//packages/daemon/internal/ghrepo:all_files",
-        "//packages/daemon/internal/ghroute:all_files",
-        "//packages/daemon/internal/ghroute/ghroutetest:all_files",
-        "//packages/daemon/internal/ghtool:all_files",
-        "//packages/daemon/internal/githubrest:all_files",
-        "//packages/daemon/internal/githubtest:all_files",
-        "//packages/daemon/internal/intake:all_files",
-        "//packages/daemon/internal/issuelock:all_files",
-        "//packages/daemon/internal/launcher:all_files",
-        "//packages/daemon/internal/launcher/reviewclonereplay:all_files",
-        "//packages/daemon/internal/leakguard:all_files",
-        "//packages/daemon/internal/leakguard/leakguardtest:all_files",
-        "//packages/daemon/internal/lookpath:all_files",
-        "//packages/daemon/internal/memoryguard:all_files",
-        "//packages/daemon/internal/modelfake:all_files",
-        "//packages/daemon/internal/modeltoken:all_files",
-        "//packages/daemon/internal/natsauth:all_files",
-        "//packages/daemon/internal/notify:all_files",
-        "//packages/daemon/internal/notify/publishcapture:all_files",
-        "//packages/daemon/internal/notify/publishfixture:all_files",
-        "//packages/daemon/internal/ompdirs:all_files",
-        "//packages/daemon/internal/omplaunch:all_files",
-        "//packages/daemon/internal/omprpc:all_files",
-        "//packages/daemon/internal/ompsessions:all_files",
-        "//packages/daemon/internal/paneuser:all_files",
-        "//packages/daemon/internal/paneuser/paneusertest:all_files",
-        "//packages/daemon/internal/pause:all_files",
-        "//packages/daemon/internal/phase:all_files",
-        "//packages/daemon/internal/plan:all_files",
-        "//packages/daemon/internal/platform/pg:all_files",
-        "//packages/daemon/internal/pods:all_files",
-        "//packages/daemon/internal/podsafety:all_files",
-        "//packages/daemon/internal/procgroup:all_files",
-        "//packages/daemon/internal/programbound:all_files",
-        "//packages/daemon/internal/projection:all_files",
-        "//packages/daemon/internal/promptrefs:all_files",
-        "//packages/daemon/internal/prompts:all_files",
-        "//packages/daemon/internal/record:all_files",
-        "//packages/daemon/internal/record/recordtest:all_files",
-        "//packages/daemon/internal/redact:all_files",
-        "//packages/daemon/internal/redial:all_files",
-        "//packages/daemon/internal/registry:all_files",
-        "//packages/daemon/internal/registrywrite:all_files",
-        "//packages/daemon/internal/reopenreport:all_files",
-        "//packages/daemon/internal/repocache:all_files",
-        "//packages/daemon/internal/repocache/fakegcs:all_files",
-        "//packages/daemon/internal/repocache/fakegcs/cmd/fakegcs:all_files",
-        "//packages/daemon/internal/reviewround:all_files",
-        "//packages/daemon/internal/rolefile:all_files",
-        "//packages/daemon/internal/runtime:all_files",
-        "//packages/daemon/internal/runtime/fake:all_files",
-        "//packages/daemon/internal/runtime/sandbox:all_files",
-        "//packages/daemon/internal/runtime/sandbox/rolegitconfig:all_files",
-        "//packages/daemon/internal/runtime/shellprefix:all_files",
-        "//packages/daemon/internal/runtime/tmux:all_files",
-        "//packages/daemon/internal/runtime/workerbin:all_files",
-        "//packages/daemon/internal/sessionproxy:all_files",
-        "//packages/daemon/internal/shim:all_files",
-        "//packages/daemon/internal/shimwire:all_files",
-        "//packages/daemon/internal/signals:all_files",
-        "//packages/daemon/internal/startwalk:all_files",
-        "//packages/daemon/internal/stateevent:all_files",
-        "//packages/daemon/internal/store:all_files",
-        "//packages/daemon/internal/store/migrations:all_files",
-        "//packages/daemon/internal/store/noticelog:all_files",
-        "//packages/daemon/internal/store/storetext:all_files",
-        "//packages/daemon/internal/stream:all_files",
-        "//packages/daemon/internal/subreaper:all_files",
-        "//packages/daemon/internal/supervise:all_files",
-        "//packages/daemon/internal/supervise/supervisetest:all_files",
-        "//packages/daemon/internal/termsafe:all_files",
-        "//packages/daemon/internal/testbin:all_files",
-        "//packages/daemon/internal/testbinary:all_files",
-        "//packages/daemon/internal/testbuild:all_files",
-        "//packages/daemon/internal/testdoc:all_files",
-        "//packages/daemon/internal/testenvoy:all_files",
-        "//packages/daemon/internal/testfifo:all_files",
-        "//packages/daemon/internal/testgolden:all_files",
-        "//packages/daemon/internal/testkernel:all_files",
-        "//packages/daemon/internal/testlog:all_files",
-        "//packages/daemon/internal/testnats:all_files",
-        "//packages/daemon/internal/testnkeys:all_files",
-        "//packages/daemon/internal/testpg:all_files",
-        "//packages/daemon/internal/testpg/claimseed:all_files",
-        "//packages/daemon/internal/testpg/commitfixture:all_files",
-        "//packages/daemon/internal/testpg/pgplan:all_files",
-        "//packages/daemon/internal/testpg/testdb:all_files",
-        "//packages/daemon/internal/testport:all_files",
-        "//packages/daemon/internal/testrank:all_files",
-        "//packages/daemon/internal/testrollback:all_files",
-        "//packages/daemon/internal/testtmp:all_files",
-        "//packages/daemon/internal/testtypes:all_files",
-        "//packages/daemon/internal/testwait:all_files",
-        "//packages/daemon/internal/textcheck:all_files",
-        "//packages/daemon/internal/timewords:all_files",
-        "//packages/daemon/internal/treelifecycle:all_files",
-        "//packages/daemon/internal/volumestat:all_files",
-        "//packages/daemon/internal/wait:all_files",
-        "//packages/daemon/internal/wakepace:all_files",
-        "//packages/daemon/internal/websearch:all_files",
-        "//packages/daemon/internal/workflow:all_files",
-        "//packages/daemon/internal/workflow/workflowtest:all_files",
-        "//packages/daemon/internal/workspace:all_files",
-        "//packages/daemon/internal/xdgstate:all_files",
-        "//packages/daemon/internal/yamlerr:all_files",
-        "//packages/design:all_files",
-        "//packages/dispatch:all_files",
-        "//packages/envoy:all_files",
-        "//packages/envoy-client:all_files",
-        "//packages/envoy/agentloop:all_files",
-        "//packages/envoy/agentloop/anthropicsdk:all_files",
-        "//packages/envoy/agentloop/protocols:all_files",
-        "//packages/envoy/agentloop/responsessdk:all_files",
-        "//packages/envoy/awsbody:all_files",
-        "//packages/envoy/cicase:all_files",
-        "//packages/envoy/cievidence:all_files",
-        "//packages/envoy/cievidence/kvask:all_files",
-        "//packages/envoy/cipheraddr:all_files",
-        "//packages/envoy/cipherappops:all_files",
-        "//packages/envoy/cipherclient:all_files",
-        "//packages/envoy/ciphertest:all_files",
-        "//packages/envoy/clitest:all_files",
-        "//packages/envoy/cmd:all_files",
-        "//packages/envoy/cmd/architecture-check:all_files",
-        "//packages/envoy/cmd/ci-report:all_files",
-        "//packages/envoy/cmd/cipher:all_files",
-        "//packages/envoy/cmd/cipher-devrelay:all_files",
-        "//packages/envoy/cmd/cipher-helper:all_files",
-        "//packages/envoy/cmd/cipher-refgen:all_files",
-        "//packages/envoy/cmd/cipherd:all_files",
-        "//packages/envoy/cmd/code-rules:all_files",
-        "//packages/envoy/cmd/dev-oidc-issuer:all_files",
-        "//packages/envoy/cmd/dev-proxy-stands:all_files",
-        "//packages/envoy/cmd/dispatch:all_files",
-        "//packages/envoy/cmd/dispatch-freeze-test:all_files",
-        "//packages/envoy/cmd/dispatch-grant:all_files",
-        "//packages/envoy/cmd/dispatch-modules:all_files",
-        "//packages/envoy/cmd/dispatch-readme-guard:all_files",
-        "//packages/envoy/cmd/dispatch-route-adopt:all_files",
-        "//packages/envoy/cmd/dispatch-seed:all_files",
-        "//packages/envoy/cmd/dispatch/nextrelease:all_files",
-        "//packages/envoy/cmd/github-native-cost:all_files",
-        "//packages/envoy/cmd/intake-receiver:all_files",
-        "//packages/envoy/cmd/listener:all_files",
-        "//packages/envoy/cmd/mcp:all_files",
-        "//packages/envoy/cmd/merge-bot-check:all_files",
-        "//packages/envoy/cmd/merge-window:all_files",
-        "//packages/envoy/cmd/merge-window-replay:all_files",
-        "//packages/envoy/cmd/natsprobe:all_files",
-        "//packages/envoy/cmd/natstail:all_files",
-        "//packages/envoy/cmd/spec-check:all_files",
-        "//packages/envoy/consumernames:all_files",
-        "//packages/envoy/consumernames/pgstore:all_files",
-        "//packages/envoy/deploy/scripts:all_files",
-        "//packages/envoy/dispatchblocks:all_files",
-        "//packages/envoy/dispatchbody:all_files",
-        "//packages/envoy/dispatchwire/live:all_files",
-        "//packages/envoy/envoybus:all_files",
-        "//packages/envoy/fileerr:all_files",
-        "//packages/envoy/githubrate:all_files",
-        "//packages/envoy/going:all_files",
-        "//packages/envoy/going/chips:all_files",
-        "//packages/envoy/going/goingtest:all_files",
-        "//packages/envoy/hosttool:all_files",
-        "//packages/envoy/httpoutage:all_files",
-        "//packages/envoy/infra:all_files",
-        "//packages/envoy/infra/aws:all_files",
-        "//packages/envoy/infra/aws/rendering:all_files",
-        "//packages/envoy/infra/buckets:all_files",
-        "//packages/envoy/infra/cmd/envoy-infra:all_files",
-        "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:all_files",
-        "//packages/envoy/infra/core:all_files",
-        "//packages/envoy/infra/gcp:all_files",
-        "//packages/envoy/infra/host:all_files",
-        "//packages/envoy/infra/host/heldportwrapper:all_files",
-        "//packages/envoy/infra/internal/flagerr:all_files",
-        "//packages/envoy/infra/internal/natschart:all_files",
-        "//packages/envoy/infra/internal/providers:all_files",
-        "//packages/envoy/infra/internal/pulumitest:all_files",
-        "//packages/envoy/infra/internal/textcheck:all_files",
-        "//packages/envoy/infra/nats:all_files",
-        "//packages/envoy/infra/provider:all_files",
-        "//packages/envoy/infra/render:all_files",
-        "//packages/envoy/infra/roles:all_files",
-        "//packages/envoy/infra/routes:all_files",
-        "//packages/envoy/infra/scripts:all_files",
-        "//packages/envoy/infra/seed:all_files",
-        "//packages/envoy/infra/topology:all_files",
-        "//packages/envoy/internal/alonetest:all_files",
-        "//packages/envoy/internal/bodybudget:all_files",
-        "//packages/envoy/internal/buildversion:all_files",
-        "//packages/envoy/internal/bus:all_files",
-        "//packages/envoy/internal/bus/bustest:all_files",
-        "//packages/envoy/internal/bus/holdsseedallocs:all_files",
-        "//packages/envoy/internal/bus/kvrecords:all_files",
-        "//packages/envoy/internal/bus/signedrecord:all_files",
-        "//packages/envoy/internal/census:all_files",
-        "//packages/envoy/internal/cipher/answer:all_files",
-        "//packages/envoy/internal/cipher/api:all_files",
-        "//packages/envoy/internal/cipher/api/unreadablekeysettest:all_files",
-        "//packages/envoy/internal/cipher/appops:all_files",
-        "//packages/envoy/internal/cipher/approval:all_files",
-        "//packages/envoy/internal/cipher/approvalload:all_files",
-        "//packages/envoy/internal/cipher/awssdk:all_files",
-        "//packages/envoy/internal/cipher/ciphertest:all_files",
-        "//packages/envoy/internal/cipher/ciphertest/podclient:all_files",
-        "//packages/envoy/internal/cipher/ciphertest/requestseed:all_files",
-        "//packages/envoy/internal/cipher/config:all_files",
-        "//packages/envoy/internal/cipher/dispatchread:all_files",
-        "//packages/envoy/internal/cipher/e2e:all_files",
-        "//packages/envoy/internal/cipher/enroll:all_files",
-        "//packages/envoy/internal/cipher/enroll/enrolltest:all_files",
-        "//packages/envoy/internal/cipher/exchange:all_files",
-        "//packages/envoy/internal/cipher/githubname:all_files",
-        "//packages/envoy/internal/cipher/githubname/githubnametest:all_files",
-        "//packages/envoy/internal/cipher/groups:all_files",
-        "//packages/envoy/internal/cipher/groups/groupstest:all_files",
-        "//packages/envoy/internal/cipher/helper:all_files",
-        "//packages/envoy/internal/cipher/hold:all_files",
-        "//packages/envoy/internal/cipher/identity:all_files",
-        "//packages/envoy/internal/cipher/identity/boot:all_files",
-        "//packages/envoy/internal/cipher/identity/github:all_files",
-        "//packages/envoy/internal/cipher/identity/google:all_files",
-        "//packages/envoy/internal/cipher/identity/identitytest:all_files",
-        "//packages/envoy/internal/cipher/identity/kubernetes:all_files",
-        "//packages/envoy/internal/cipher/judge:all_files",
-        "//packages/envoy/internal/cipher/kmssign:all_files",
-        "//packages/envoy/internal/cipher/kmssign/kmssigntest:all_files",
-        "//packages/envoy/internal/cipher/leasetime:all_files",
-        "//packages/envoy/internal/cipher/logmask:all_files",
-        "//packages/envoy/internal/cipher/machine:all_files",
-        "//packages/envoy/internal/cipher/natscallout:all_files",
-        "//packages/envoy/internal/cipher/natshold:all_files",
-        "//packages/envoy/internal/cipher/netaddr:all_files",
-        "//packages/envoy/internal/cipher/oauth:all_files",
-        "//packages/envoy/internal/cipher/oauthstore:all_files",
-        "//packages/envoy/internal/cipher/oauthwire:all_files",
-        "//packages/envoy/internal/cipher/placeholder:all_files",
-        "//packages/envoy/internal/cipher/podperson:all_files",
-        "//packages/envoy/internal/cipher/podperson/podpersontest:all_files",
-        "//packages/envoy/internal/cipher/policy:all_files",
-        "//packages/envoy/internal/cipher/policy/policytest:all_files",
-        "//packages/envoy/internal/cipher/policyrev:all_files",
-        "//packages/envoy/internal/cipher/projectaccess:all_files",
-        "//packages/envoy/internal/cipher/projectaccess/projectaccesstest:all_files",
-        "//packages/envoy/internal/cipher/projectrepos:all_files",
-        "//packages/envoy/internal/cipher/proof:all_files",
-        "//packages/envoy/internal/cipher/proxy:all_files",
-        "//packages/envoy/internal/cipher/proxyrules:all_files",
-        "//packages/envoy/internal/cipher/proxyrules/proxyrulestest:all_files",
-        "//packages/envoy/internal/cipher/record:all_files",
-        "//packages/envoy/internal/cipher/requests:all_files",
-        "//packages/envoy/internal/cipher/reread:all_files",
-        "//packages/envoy/internal/cipher/rulehost:all_files",
-        "//packages/envoy/internal/cipher/secrets:all_files",
-        "//packages/envoy/internal/cipher/secrets/secretstest:all_files",
-        "//packages/envoy/internal/cipher/secretstore:all_files",
-        "//packages/envoy/internal/cipher/secretstore/aws:all_files",
-        "//packages/envoy/internal/cipher/secretstore/aws/awstest:all_files",
-        "//packages/envoy/internal/cipher/secretstore/backends:all_files",
-        "//packages/envoy/internal/cipher/secretstore/gcp:all_files",
-        "//packages/envoy/internal/cipher/secretstore/gcp/gcptest:all_files",
-        "//packages/envoy/internal/cipher/secretstore/memory:all_files",
-        "//packages/envoy/internal/cipher/secretstore/onepassword:all_files",
-        "//packages/envoy/internal/cipher/secretstore/onepassword/onepasswordtest:all_files",
-        "//packages/envoy/internal/cipher/secretstore/secretstoretest:all_files",
-        "//packages/envoy/internal/cipher/settingsfields:all_files",
-        "//packages/envoy/internal/cipher/store:all_files",
-        "//packages/envoy/internal/cipher/store/storetest:all_files",
-        "//packages/envoy/internal/cipher/wake:all_files",
-        "//packages/envoy/internal/cipher/wire:all_files",
-        "//packages/envoy/internal/cipherclient:all_files",
-        "//packages/envoy/internal/cipherclient/accountsessiontest:all_files",
-        "//packages/envoy/internal/cipherclient/repeatprobe:all_files",
-        "//packages/envoy/internal/ciphertoken:all_files",
-        "//packages/envoy/internal/ciphertoken/ciphertokentest:all_files",
-        "//packages/envoy/internal/cistore:all_files",
-        "//packages/envoy/internal/clock:all_files",
-        "//packages/envoy/internal/clock/clocktest:all_files",
-        "//packages/envoy/internal/cmdtest:all_files",
-        "//packages/envoy/internal/config:all_files",
-        "//packages/envoy/internal/containerhelper:all_files",
-        "//packages/envoy/internal/containerhelper/containerlog:all_files",
-        "//packages/envoy/internal/contracts:all_files",
-        "//packages/envoy/internal/cputest:all_files",
-        "//packages/envoy/internal/ctxlock:all_files",
-        "//packages/envoy/internal/dedupe:all_files",
-        "//packages/envoy/internal/dispatch:all_files",
-        "//packages/envoy/internal/dispatch/access:all_files",
-        "//packages/envoy/internal/dispatch/accesslog:all_files",
-        "//packages/envoy/internal/dispatch/accesslog/accesslogtest:all_files",
-        "//packages/envoy/internal/dispatch/agentstream:all_files",
-        "//packages/envoy/internal/dispatch/agentstream/agentstreamtest:all_files",
-        "//packages/envoy/internal/dispatch/answerswindow:all_files",
-        "//packages/envoy/internal/dispatch/api:all_files",
-        "//packages/envoy/internal/dispatch/api/apicode:all_files",
-        "//packages/envoy/internal/dispatch/api/apitest:all_files",
-        "//packages/envoy/internal/dispatch/architecture:all_files",
-        "//packages/envoy/internal/dispatch/architecture/notes:all_files",
-        "//packages/envoy/internal/dispatch/architecture/notes/notestest:all_files",
-        "//packages/envoy/internal/dispatch/asks:all_files",
-        "//packages/envoy/internal/dispatch/asof:all_files",
-        "//packages/envoy/internal/dispatch/auth:all_files",
-        "//packages/envoy/internal/dispatch/benchtime:all_files",
-        "//packages/envoy/internal/dispatch/boardrank:all_files",
-        "//packages/envoy/internal/dispatch/brokertokens:all_files",
-        "//packages/envoy/internal/dispatch/bytelru:all_files",
-        "//packages/envoy/internal/dispatch/cipher:all_files",
-        "//packages/envoy/internal/dispatch/cireconcile:all_files",
-        "//packages/envoy/internal/dispatch/cmd/seed-issue-shape:all_files",
-        "//packages/envoy/internal/dispatch/config:all_files",
-        "//packages/envoy/internal/dispatch/dashboard:all_files",
-        "//packages/envoy/internal/dispatch/decisionread:all_files",
-        "//packages/envoy/internal/dispatch/delivery:all_files",
-        "//packages/envoy/internal/dispatch/delivery/citebody:all_files",
-        "//packages/envoy/internal/dispatch/delivery/deliveryseed:all_files",
-        "//packages/envoy/internal/dispatch/delivery/deliverytest:all_files",
-        "//packages/envoy/internal/dispatch/delivery/distinct:all_files",
-        "//packages/envoy/internal/dispatch/delivery/linearhistory:all_files",
-        "//packages/envoy/internal/dispatch/delivery/measures:all_files",
-        "//packages/envoy/internal/dispatch/deliveryaudit:all_files",
-        "//packages/envoy/internal/dispatch/deliveryrank:all_files",
-        "//packages/envoy/internal/dispatch/displaymodel:all_files",
-        "//packages/envoy/internal/dispatch/docs:all_files",
-        "//packages/envoy/internal/dispatch/docs/docspeer:all_files",
-        "//packages/envoy/internal/dispatch/docs/docstest:all_files",
-        "//packages/envoy/internal/dispatch/docs/docstest/newerversion:all_files",
-        "//packages/envoy/internal/dispatch/duty:all_files",
-        "//packages/envoy/internal/dispatch/embed:all_files",
-        "//packages/envoy/internal/dispatch/embed/embedtest:all_files",
-        "//packages/envoy/internal/dispatch/embedqueue:all_files",
-        "//packages/envoy/internal/dispatch/envoy:all_files",
-        "//packages/envoy/internal/dispatch/evals/independent:all_files",
-        "//packages/envoy/internal/dispatch/evals/independent/cmd:all_files",
-        "//packages/envoy/internal/dispatch/events:all_files",
-        "//packages/envoy/internal/dispatch/files:all_files",
-        "//packages/envoy/internal/dispatch/files/filestest:all_files",
-        "//packages/envoy/internal/dispatch/githubapi:all_files",
-        "//packages/envoy/internal/dispatch/githubapp:all_files",
-        "//packages/envoy/internal/dispatch/githubapp/ratelimit:all_files",
-        "//packages/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest:all_files",
-        "//packages/envoy/internal/dispatch/githubauthority:all_files",
-        "//packages/envoy/internal/dispatch/githuboauth:all_files",
-        "//packages/envoy/internal/dispatch/githubreads:all_files",
-        "//packages/envoy/internal/dispatch/graphcensus:all_files",
-        "//packages/envoy/internal/dispatch/graphcensus/censustest:all_files",
-        "//packages/envoy/internal/dispatch/graphstore:all_files",
-        "//packages/envoy/internal/dispatch/graphstore/graphseedtest:all_files",
-        "//packages/envoy/internal/dispatch/graphstore/graphstoretest:all_files",
-        "//packages/envoy/internal/dispatch/hnswfreeze:all_files",
-        "//packages/envoy/internal/dispatch/hnswfreeze/freezetest:all_files",
-        "//packages/envoy/internal/dispatch/horizontest:all_files",
-        "//packages/envoy/internal/dispatch/identity:all_files",
-        "//packages/envoy/internal/dispatch/issuelist:all_files",
-        "//packages/envoy/internal/dispatch/issuerecords:all_files",
-        "//packages/envoy/internal/dispatch/itemblocks:all_files",
-        "//packages/envoy/internal/dispatch/legion:all_files",
-        "//packages/envoy/internal/dispatch/legion/legionbench:all_files",
-        "//packages/envoy/internal/dispatch/legion/legionbench/cmd:all_files",
-        "//packages/envoy/internal/dispatch/legion/legiontest:all_files",
-        "//packages/envoy/internal/dispatch/legion/metrics:all_files",
-        "//packages/envoy/internal/dispatch/legion/statetoken:all_files",
-        "//packages/envoy/internal/dispatch/legionfacts:all_files",
-        "//packages/envoy/internal/dispatch/legionfacts/independent:all_files",
-        "//packages/envoy/internal/dispatch/legionfacts/independent/cmd:all_files",
-        "//packages/envoy/internal/dispatch/memorybudget:all_files",
-        "//packages/envoy/internal/dispatch/mergebot:all_files",
-        "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:all_files",
-        "//packages/envoy/internal/dispatch/mergebot/mergebotstore:all_files",
-        "//packages/envoy/internal/dispatch/mergebot/runner:all_files",
-        "//packages/envoy/internal/dispatch/mergewindow:all_files",
-        "//packages/envoy/internal/dispatch/mergewindow/cancel:all_files",
-        "//packages/envoy/internal/dispatch/mergewindow/conflicts:all_files",
-        "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest:all_files",
-        "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest:all_files",
-        "//packages/envoy/internal/dispatch/model:all_files",
-        "//packages/envoy/internal/dispatch/modelpace:all_files",
-        "//packages/envoy/internal/dispatch/modelrun:all_files",
-        "//packages/envoy/internal/dispatch/modeltest:all_files",
-        "//packages/envoy/internal/dispatch/openapifiles:all_files",
-        "//packages/envoy/internal/dispatch/outbox:all_files",
-        "//packages/envoy/internal/dispatch/outbox/copyrule:all_files",
-        "//packages/envoy/internal/dispatch/outbox/threadreach:all_files",
-        "//packages/envoy/internal/dispatch/platform/routing:all_files",
-        "//packages/envoy/internal/dispatch/pmdoc:all_files",
-        "//packages/envoy/internal/dispatch/pmdoc/gen:all_files",
-        "//packages/envoy/internal/dispatch/pmdoc/genviews:all_files",
-        "//packages/envoy/internal/dispatch/pmdoc/heavybodies:all_files",
-        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest:all_files",
-        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted:all_files",
-        "//packages/envoy/internal/dispatch/pmdoc/schemanodes:all_files",
-        "//packages/envoy/internal/dispatch/prclose:all_files",
-        "//packages/envoy/internal/dispatch/prioritystore:all_files",
-        "//packages/envoy/internal/dispatch/processes:all_files",
-        "//packages/envoy/internal/dispatch/processes/processestest:all_files",
-        "//packages/envoy/internal/dispatch/prompttags:all_files",
-        "//packages/envoy/internal/dispatch/rank:all_files",
-        "//packages/envoy/internal/dispatch/redeliver:all_files",
-        "//packages/envoy/internal/dispatch/refs:all_files",
-        "//packages/envoy/internal/dispatch/refs/refstest:all_files",
-        "//packages/envoy/internal/dispatch/rerank:all_files",
-        "//packages/envoy/internal/dispatch/retry:all_files",
-        "//packages/envoy/internal/dispatch/reviewer:all_files",
-        "//packages/envoy/internal/dispatch/routefile:all_files",
-        "//packages/envoy/internal/dispatch/routes:all_files",
-        "//packages/envoy/internal/dispatch/searchorigin:all_files",
-        "//packages/envoy/internal/dispatch/sessionanswers:all_files",
-        "//packages/envoy/internal/dispatch/specform:all_files",
-        "//packages/envoy/internal/dispatch/specform/ste:all_files",
-        "//packages/envoy/internal/dispatch/specgraph:all_files",
-        "//packages/envoy/internal/dispatch/specgraph/specgraphtest:all_files",
-        "//packages/envoy/internal/dispatch/specreport:all_files",
-        "//packages/envoy/internal/dispatch/specresults:all_files",
-        "//packages/envoy/internal/dispatch/specsource:all_files",
-        "//packages/envoy/internal/dispatch/startup:all_files",
-        "//packages/envoy/internal/dispatch/store:all_files",
-        "//packages/envoy/internal/dispatch/store/accessrule:all_files",
-        "//packages/envoy/internal/dispatch/store/cmd/coldmigration:all_files",
-        "//packages/envoy/internal/dispatch/store/cmd/connections:all_files",
-        "//packages/envoy/internal/dispatch/store/commitfaulttest:all_files",
-        "//packages/envoy/internal/dispatch/store/dpopreplay:all_files",
-        "//packages/envoy/internal/dispatch/store/peoplestore:all_files",
-        "//packages/envoy/internal/dispatch/store/projectowners:all_files",
-        "//packages/envoy/internal/dispatch/store/searchtest:all_files",
-        "//packages/envoy/internal/dispatch/store/storetest:all_files",
-        "//packages/envoy/internal/dispatch/store/storetest/lockstep:all_files",
-        "//packages/envoy/internal/dispatch/tables:all_files",
-        "//packages/envoy/internal/dispatch/telemetry:all_files",
-        "//packages/envoy/internal/dispatch/telemetry/telemetrytest:all_files",
-        "//packages/envoy/internal/dispatch/testlimits:all_files",
-        "//packages/envoy/internal/dispatch/text:all_files",
-        "//packages/envoy/internal/dispatch/text/fencecases:all_files",
-        "//packages/envoy/internal/dispatch/text/mentions:all_files",
-        "//packages/envoy/internal/dispatch/text/nuljson:all_files",
-        "//packages/envoy/internal/dispatch/texttreefill:all_files",
-        "//packages/envoy/internal/dispatch/texttrees:all_files",
-        "//packages/envoy/internal/dispatch/textversions:all_files",
-        "//packages/envoy/internal/dispatch/textversions/textversionstest:all_files",
-        "//packages/envoy/internal/dispatch/toolspec:all_files",
-        "//packages/envoy/internal/dispatch/workflowstore:all_files",
-        "//packages/envoy/internal/dispatch/writingcheck/plainwords:all_files",
-        "//packages/envoy/internal/dispatch/xidwindowtest:all_files",
-        "//packages/envoy/internal/dockercanary:all_files",
-        "//packages/envoy/internal/dpopproof:all_files",
-        "//packages/envoy/internal/dpopproof/dpopprooftest:all_files",
-        "//packages/envoy/internal/envconf:all_files",
-        "//packages/envoy/internal/eventstoreimage:all_files",
-        "//packages/envoy/internal/eventstoreimage/helper:all_files",
-        "//packages/envoy/internal/explaintest:all_files",
-        "//packages/envoy/internal/fileowner:all_files",
-        "//packages/envoy/internal/fixtureenv:all_files",
-        "//packages/envoy/internal/fold:all_files",
-        "//packages/envoy/internal/forcedorder:all_files",
-        "//packages/envoy/internal/ghrename:all_files",
-        "//packages/envoy/internal/githubappjwt:all_files",
-        "//packages/envoy/internal/githubtest:all_files",
-        "//packages/envoy/internal/googleidentity:all_files",
-        "//packages/envoy/internal/goroutinetest:all_files",
-        "//packages/envoy/internal/holdrecord:all_files",
-        "//packages/envoy/internal/holdrecord/holdrecordtest:all_files",
-        "//packages/envoy/internal/id:all_files",
-        "//packages/envoy/internal/intake/bodies:all_files",
-        "//packages/envoy/internal/intake/delivery:all_files",
-        "//packages/envoy/internal/intake/importtest:all_files",
-        "//packages/envoy/internal/intake/intaketest:all_files",
-        "//packages/envoy/internal/intake/receiver:all_files",
-        "//packages/envoy/internal/intake/stores:all_files",
-        "//packages/envoy/internal/integration:all_files",
-        "//packages/envoy/internal/kvchunk:all_files",
-        "//packages/envoy/internal/kvchunk/kvchunktest:all_files",
-        "//packages/envoy/internal/kvwatch:all_files",
-        "//packages/envoy/internal/kvwatch/kvwatchtest:all_files",
-        "//packages/envoy/internal/legionagents:all_files",
-        "//packages/envoy/internal/legionclaim:all_files",
-        "//packages/envoy/internal/lint:all_files",
-        "//packages/envoy/internal/lint/appendonly:all_files",
-        "//packages/envoy/internal/lint/approvalreaders:all_files",
-        "//packages/envoy/internal/lint/askedofexpr:all_files",
-        "//packages/envoy/internal/lint/boardreadpath:all_files",
-        "//packages/envoy/internal/lint/changekindarms:all_files",
-        "//packages/envoy/internal/lint/changekinds:all_files",
-        "//packages/envoy/internal/lint/changelocktakers:all_files",
-        "//packages/envoy/internal/lint/copylockorder:all_files",
-        "//packages/envoy/internal/lint/copyrule:all_files",
-        "//packages/envoy/internal/lint/decisionblock:all_files",
-        "//packages/envoy/internal/lint/decisionsdoc:all_files",
-        "//packages/envoy/internal/lint/deletedwriters:all_files",
-        "//packages/envoy/internal/lint/errorbody:all_files",
-        "//packages/envoy/internal/lint/evalsimports:all_files",
-        "//packages/envoy/internal/lint/eventinsert:all_files",
-        "//packages/envoy/internal/lint/eventtypes:all_files",
-        "//packages/envoy/internal/lint/expectsreply:all_files",
-        "//packages/envoy/internal/lint/fixtureimports:all_files",
-        "//packages/envoy/internal/lint/formgate:all_files",
-        "//packages/envoy/internal/lint/gatenames:all_files",
-        "//packages/envoy/internal/lint/goingauthorrule:all_files",
-        "//packages/envoy/internal/lint/headcuts:all_files",
-        "//packages/envoy/internal/lint/headsreads:all_files",
-        "//packages/envoy/internal/lint/historytypes:all_files",
-        "//packages/envoy/internal/lint/indexwriters:all_files",
-        "//packages/envoy/internal/lint/internal/astread:all_files",
-        "//packages/envoy/internal/lint/internal/linttest:all_files",
-        "//packages/envoy/internal/lint/internal/program:all_files",
-        "//packages/envoy/internal/lint/internal/report:all_files",
-        "//packages/envoy/internal/lint/internal/routes:all_files",
-        "//packages/envoy/internal/lint/internal/sqltext:all_files",
-        "//packages/envoy/internal/lint/issuecolumns:all_files",
-        "//packages/envoy/internal/lint/issueroute:all_files",
-        "//packages/envoy/internal/lint/itemwriters:all_files",
-        "//packages/envoy/internal/lint/keyedwrite:all_files",
-        "//packages/envoy/internal/lint/livecommits:all_files",
-        "//packages/envoy/internal/lint/lockorderdoc:all_files",
-        "//packages/envoy/internal/lint/newestreview:all_files",
-        "//packages/envoy/internal/lint/ownerlocks:all_files",
-        "//packages/envoy/internal/lint/projectionwrites:all_files",
-        "//packages/envoy/internal/lint/punctdoc:all_files",
-        "//packages/envoy/internal/lint/querykeys:all_files",
-        "//packages/envoy/internal/lint/regexguard:all_files",
-        "//packages/envoy/internal/lint/revieworder:all_files",
-        "//packages/envoy/internal/lint/reviewwrite:all_files",
-        "//packages/envoy/internal/lint/revisionfence:all_files",
-        "//packages/envoy/internal/lint/routefacts:all_files",
-        "//packages/envoy/internal/lint/routefiles:all_files",
-        "//packages/envoy/internal/lint/schemawake:all_files",
-        "//packages/envoy/internal/lint/searchcallers:all_files",
-        "//packages/envoy/internal/lint/searchlabel:all_files",
-        "//packages/envoy/internal/lint/senderlocks:all_files",
-        "//packages/envoy/internal/lint/specgraphimports:all_files",
-        "//packages/envoy/internal/lint/storereads:all_files",
-        "//packages/envoy/internal/lint/storewriters:all_files",
-        "//packages/envoy/internal/lint/testsleep:all_files",
-        "//packages/envoy/internal/lint/testsleep/sleeplist:all_files",
-        "//packages/envoy/internal/lint/threadwrites:all_files",
-        "//packages/envoy/internal/lint/v2rawquery:all_files",
-        "//packages/envoy/internal/listenertest:all_files",
-        "//packages/envoy/internal/logging:all_files",
-        "//packages/envoy/internal/logtest:all_files",
-        "//packages/envoy/internal/mcpbridge:all_files",
-        "//packages/envoy/internal/measurebounds:all_files",
-        "//packages/envoy/internal/measurebounds/census:all_files",
-        "//packages/envoy/internal/mergestate:all_files",
-        "//packages/envoy/internal/metrics:all_files",
-        "//packages/envoy/internal/nettimeout:all_files",
-        "//packages/envoy/internal/oauthrefusal:all_files",
-        "//packages/envoy/internal/oidc:all_files",
-        "//packages/envoy/internal/oidc/oidctest:all_files",
-        "//packages/envoy/internal/ordertest:all_files",
-        "//packages/envoy/internal/pglisten:all_files",
-        "//packages/envoy/internal/pgmigrate:all_files",
-        "//packages/envoy/internal/pgmigrate/cmd/edited-migrations:all_files",
-        "//packages/envoy/internal/pgmigrate/gitfs:all_files",
-        "//packages/envoy/internal/pgmigrate/pgmigratetest:all_files",
-        "//packages/envoy/internal/principal:all_files",
-        "//packages/envoy/internal/procgroup:all_files",
-        "//packages/envoy/internal/ratelimit:all_files",
-        "//packages/envoy/internal/redact:all_files",
-        "//packages/envoy/internal/redirects:all_files",
-        "//packages/envoy/internal/roles:all_files",
-        "//packages/envoy/internal/routing:all_files",
-        "//packages/envoy/internal/runnerlog:all_files",
-        "//packages/envoy/internal/serverwait:all_files",
-        "//packages/envoy/internal/serviceboot:all_files",
-        "//packages/envoy/internal/session:all_files",
-        "//packages/envoy/internal/shapetest:all_files",
-        "//packages/envoy/internal/shellword:all_files",
-        "//packages/envoy/internal/smoke:all_files",
-        "//packages/envoy/internal/smoke/systemroots:all_files",
-        "//packages/envoy/internal/sockettest:all_files",
-        "//packages/envoy/internal/stacktest:all_files",
-        "//packages/envoy/internal/store:all_files",
-        "//packages/envoy/internal/testbaseline:all_files",
-        "//packages/envoy/internal/testcleanup:all_files",
-        "//packages/envoy/internal/testnats:all_files",
-        "//packages/envoy/internal/testnats/cmd/calloutd:all_files",
-        "//packages/envoy/internal/testnats/cmd/clickhouserig:all_files",
-        "//packages/envoy/internal/testnats/cmd/fixturebuckets:all_files",
-        "//packages/envoy/internal/testnats/cmd/loopbackhost:all_files",
-        "//packages/envoy/internal/testnats/cmd/natsd:all_files",
-        "//packages/envoy/internal/testnats/cmd/natsimage:all_files",
-        "//packages/envoy/internal/testnats/cmd/natsimage/helper:all_files",
-        "//packages/envoy/internal/testnats/cmd/refillrig:all_files",
-        "//packages/envoy/internal/testnats/hooktest:all_files",
-        "//packages/envoy/internal/testnats/hooktest/skiponly:all_files",
-        "//packages/envoy/internal/testpg:all_files",
-        "//packages/envoy/internal/testpg/testdb:all_files",
-        "//packages/envoy/internal/testport:all_files",
-        "//packages/envoy/internal/tests3:all_files",
-        "//packages/envoy/internal/testsocks5:all_files",
-        "//packages/envoy/internal/testtmp:all_files",
-        "//packages/envoy/internal/testwait:all_files",
-        "//packages/envoy/internal/textcheck:all_files",
-        "//packages/envoy/internal/topology:all_files",
-        "//packages/envoy/internal/topology/realhub:all_files",
-        "//packages/envoy/internal/verify:all_files",
-        "//packages/envoy/internal/webhook:all_files",
-        "//packages/envoy/internal/weborigin:all_files",
-        "//packages/envoy/internal/wirecheck:all_files",
-        "//packages/envoy/legiontasks:all_files",
-        "//packages/envoy/listenerwire:all_files",
-        "//packages/envoy/listenfd:all_files",
-        "//packages/envoy/loadtest:all_files",
-        "//packages/envoy/loadtest/browsertype:all_files",
-        "//packages/envoy/loadtest/cmd/webhook-corpus:all_files",
-        "//packages/envoy/loadtest/listenerclient:all_files",
-        "//packages/envoy/loadtest/natsmem:all_files",
-        "//packages/envoy/lockwaittest:all_files",
-        "//packages/envoy/mergegroupcancel:all_files",
-        "//packages/envoy/mergegroupcancel/mergegroupcanceltest:all_files",
-        "//packages/envoy/migrationid:all_files",
-        "//packages/envoy/modelreplay:all_files",
-        "//packages/envoy/modelreplay/fixturelock:all_files",
-        "//packages/envoy/natsconn:all_files",
-        "//packages/envoy/natscred:all_files",
-        "//packages/envoy/natsgrant:all_files",
-        "//packages/envoy/natsurl:all_files",
-        "//packages/envoy/natsversion:all_files",
-        "//packages/envoy/natsversion/cmd/natsfloor:all_files",
-        "//packages/envoy/oplimit:all_files",
-        "//packages/envoy/pgdsn:all_files",
-        "//packages/envoy/poolguard:all_files",
-        "//packages/envoy/programfile:all_files",
-        "//packages/envoy/rolegeneration:all_files",
-        "//packages/envoy/rolegeneration/rolegenerationtest:all_files",
-        "//packages/envoy/roleholder:all_files",
-        "//packages/envoy/scripts:all_files",
-        "//packages/envoy/scripts/approve:all_files",
-        "//packages/envoy/sessiontiming:all_files",
-        "//packages/envoy/startgate:all_files",
-        "//packages/envoy/steprecord:all_files",
-        "//packages/envoy/subjectforms:all_files",
-        "//packages/envoy/testcheckout:all_files",
-        "//packages/envoy/testexec:all_files",
-        "//packages/envoy/testnatscallout:all_files",
-        "//packages/envoy/testnatsinprocess:all_files",
-        "//packages/envoy/testnatsstream:all_files",
-        "//packages/envoy/testparallel:all_files",
-        "//packages/envoy/testpool:all_files",
-        "//packages/envoy/testservicetiming:all_files",
-        "//packages/envoy/testtransport:all_files",
-        "//packages/envoy/testwait:all_files",
-        "//packages/envoy/tlsalert:all_files",
-        "//packages/envoy/tlsalert/tlsalerttest:all_files",
-        "//packages/envoy/tlstimeout:all_files",
-        "//packages/envoy/tlstimeout/tlstimeouttest:all_files",
-        "//packages/envoy/topology:all_files",
-        "//packages/pi-envoy:all_files",
-        "//packages/pi-legion:all_files",
-        "//packages/pi-shared:all_files",
-        "//packages/proof-editor:all_files",
-        "//packages/test-fixtures:all_files",
-        "//patches:all_files",
-        "//scripts:all_files",
-        "//scripts/conflicts:all_files",
-        "//scripts/dispatch:all_files",
-        "//scripts/e2e/lib:all_files",
-        "//scripts/github-apps:all_files",
-        "//scripts/owner-proxy:all_files",
-        "//scripts/owner-proxy-audit:all_files",
-        "//scripts/red-at-base:all_files",
-        "//scripts/search-measure:all_files",
-        "//scripts/sessions:all_files",
-        "//skills:all_files",
-        "//tests/models:all_files",
-        "//tools:all_files",
-        "//tools/bazelci/bep:all_files",
-        "//tools/bazelci/ciruns:all_files",
-        "//tools/bazelci/cmd/bazel-cache:all_files",
-        "//tools/bazelci/cmd/bazel-capture:all_files",
-        "//tools/bazelci/cmd/ci-executed:all_files",
-        "//tools/bazelci/cmd/ci-size:all_files",
-        "//tools/bazelci/cmd/ci-test-results:all_files",
-        "//tools/bazelci/cmd/runtime-inputs:all_files",
-        "//tools/bazelci/cmd/tagged-tests:all_files",
-        "//tools/bazelci/cmd/test-times:all_files",
-        "//tools/bazelci/cmd/workflow-limits:all_files",
-        "//tools/bazelci/execlog:all_files",
-        "//tools/bazelci/github:all_files",
-        "//tools/bazelci/inputidentity:all_files",
-        "//tools/bazelci/internal/actionlintexpr:all_files",
-        "//tools/bazelci/internal/shell:all_files",
-        "//tools/bazelci/repositoryinputs:all_files",
-        "//tools/bazelci/runtimeinputs:all_files",
-        "//tools/internal/testcheckout:all_files",
-        "//tools/models/cmd/models:all_files",
-        "//tools/models/internal/buildjob:all_files",
-        "//tools/models/internal/checker:all_files",
-        "//tools/models/internal/manifest:all_files",
-        "//tools/models/internal/modeltools:all_files",
-        "//tools/models/internal/report:all_files",
-        "//tools/models/internal/runner:all_files",
-        "//tools/models/internal/selection:all_files",
-        "//tools/models/internal/verdict:all_files",
-        "//tools/moves/cmd/legion-carry:all_files",
-        "//tools/moves/gosplit:all_files",
-        "//tools/moves/internal/carry:all_files",
-        "//tools/moves/internal/check:all_files",
-        "//tools/moves/internal/gitx:all_files",
-        "//tools/moves/internal/manifest:all_files",
-        "//tools/moves/internal/refuse:all_files",
-        "//tools/moves/internal/splittest:all_files",
-        "//tools/moves/internal/testrepo:all_files",
-        "//tools/moves/internal/transform:all_files",
-        "//tools/moves/internal/tsbridge:all_files",
-        "//tools/moves/internal/vcs:all_files",
-        "//tools/moves/registry:all_files",
-        "//tools/quality/cmd/quality:all_files",
-        "//tools/quality/internal/census:all_files",
-        "//tools/quality/internal/diag:all_files",
-        "//tools/quality/internal/gitx:all_files",
-        "//tools/quality/internal/jobstart:all_files",
-        "//tools/quality/internal/plant:all_files",
-        "//tools/quality/internal/process:all_files",
-        "//tools/quality/internal/processtest:all_files",
-        "//tools/quality/internal/replay:all_files",
-        "//tools/quality/internal/report:all_files",
-        "//tools/quality/internal/run:all_files",
-        "//tools/quality/internal/runs:all_files",
-        "//tools/quality/internal/testgit:all_files",
-        "//tools/quality/internal/textout:all_files",
-        "//tools/quality/internal/tools:all_files",
-        "//tools/testservices/porttaker:all_files",
-        "//tools/testservices/sandboxcanary:all_files",
-        "//tools/testservices/seaweedready:all_files",
-    ],
     visibility = ["//visibility:public"],
-)
-
-# The workspace files go list reads, for the tests that run it (textcheck_go_list_test and
-# pg_source_walk_test), and the worker
-# image's build, which copies them.
-# keep
-exports_files(
-    [
-        "go.work",
-        "go.work.sum",
-    ],
-    visibility = [
-        "//packages/daemon:__pkg__",
-        "//packages/daemon/internal/platform/pg:__pkg__",
-        "//packages/daemon/internal/textcheck:__pkg__",
-    ],
-)
-
-# The paths the model manifest names, for its test (tools/models/internal/manifest), the tool
-# list the harnesses of .github/scripts and the formal-model steps' installers read, and
-# fixturegit's pin of jj, which every test that runs the pinned jj reads.
-# keep
-exports_files(
-    [".github/ci-tools.yaml"],
-    visibility = [
-        "//.github/scripts:__pkg__",
-        "//packages/daemon/internal/fixturegit:__pkg__",
-        "//packages/envoy/internal/cipher/proxyrules:__pkg__",
-        "//packages/envoy/modelreplay:__pkg__",
-        "//packages/envoy/modelreplay/fixturelock:__pkg__",
-        "//tools/models/internal/manifest:__pkg__",
-    ],
-)
-
-# The store's behavioral rollback test runs the operator's SQL without an extracted copy.
-# keep
-exports_files(
-    ["docs/rollbacks/20261130141605_deployment_roles.md"],
-    visibility = ["//packages/daemon/internal/store:__pkg__"],
 )

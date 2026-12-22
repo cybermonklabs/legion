@@ -430,10 +430,10 @@ type lockHeldKey struct{}
 // its own across them: a session's lock (cmd/listener's sessionLocks), a role's keep guard
 // (roleKeepGuards). A call made under it while its connection is down sends nothing and answers the
 // loss at once, unsent, rather than wait for the connection with that lock held: a request's wait
-// for its connection (connForRequest), BoundedOn's and BoundedOnConnection's, and the resend a
-// stored publish makes once its connection is back (sendStored), which it leaves to its caller. The
-// caller lets its lock go, waits for the connection (Reconnected)
-// and takes the lock again before it makes the call again.
+// for its connection (connForRequest), a stored forward's (startStoredForward), BoundedOn's and
+// BoundedOnConnection's, and the resend a stored publish makes once its connection is back
+// (sendStored), which it leaves to its caller. The caller lets its lock go, waits for the
+// connection (Reconnected) and takes the lock again before it makes the call again.
 // Every request on the session consumers' client answers so, marked or not,
 // since every caller of that client holds such a lock (withLossAtOnce). The mark is a value of ctx,
 // so a context made from ctx carries it, context.WithoutCancel's among them.

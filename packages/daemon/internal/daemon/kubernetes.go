@@ -439,7 +439,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		}
 	}
 	opts := sandbox.Options{
-		Namespace: k.Namespace, Project: project, Image: k.Image, StorageClass: k.StorageClass, IssueVolume: issueVolume,
+		Namespace: k.Namespace, Project: project, DispatchProject: cfg.Project, Image: k.Image, StorageClass: k.StorageClass, IssueVolume: issueVolume,
 		Scheduling: sandbox.Scheduling{NodeSelector: k.Scheduling.NodeSelector, Tolerations: tolerations, PriorityClass: k.Scheduling.PriorityClass},
 		Sandbox:    sandboxConfig(k.Sandbox),
 		Resources:  sandbox.PodResources{Issue: issue, Controller: controller},
@@ -487,6 +487,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		VolumeTrim:             volumeTrim,
 		Log:                    log,
 	}
+	opts.RetireProjectRulesConfigMap, _ = lookup("LEGION_RETIRE_PROJECT_RULES_CONFIGMAP")
 	opts.ExperimentVariants = experiment.DeclaredVariants(cfg.ExperimentsDeclared())
 	return opts, nil
 }
@@ -494,19 +495,18 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 // sandboxContracts is what the Sandbox runtime reads a pod's record of its maker against:
 //   - this daemon's contract, which each pod it makes records;
 //   - the floor and first floor of internal/api's version.go;
-//   - the number of the entry from which a pod's shim adopts a task's own branch
-//     (api.DaemonAPITaskBranchAdoption);
 //   - the entry from which a pod's shim and launcher leave a workspace read's merged heads out
 //     (api.DaemonAPIWorkspaceMergedHeads);
-//   - the task-branch entry as the known-support threshold for --resume-in-cwd: its worker image
-//     already pins an Oh My Pi that takes the flag, and the probe requires that image's plugin contract;
+//   - the task-branch-adoption entry (api.DaemonAPITaskBranchAdoption) as the known-support
+//     threshold for --resume-in-cwd: its worker image already pins an Oh My Pi that takes the
+//     flag, and the probe requires that image's plugin contract;
 //   - the capability whose role-init prepares the recorded review commits of a review role a
 //     deployment defines (api.DaemonAPIReviewRoles);
 //   - the window of contracts whose issue pods were made with gh directories for their task's
 //     owners alone (api.DaemonAPINarrowedGitHub up to api.DaemonAPIInstallationWideGitHub).
 func sandboxContracts() sandbox.Contracts {
 	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
-		TaskBranch: api.DaemonAPITaskBranchAdoption(), MergedHeads: api.DaemonAPIWorkspaceMergedHeads(),
+		MergedHeads: api.DaemonAPIWorkspaceMergedHeads(),
 		ResumeInCWD: api.DaemonAPITaskBranchAdoption(), ReviewRoles: api.DaemonAPIReviewRoles(),
 		GitHubNarrowed: api.DaemonAPINarrowedGitHub(), GitHubInstallationWide: api.DaemonAPIInstallationWideGitHub()}
 }
@@ -697,8 +697,12 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 	installed *appauth.Installed, left *appauth.LeftOut, githubAPI string, kills *memoryGuardKills,
 	reports *volumeTrimReports, leakCheckBuilt func(sandbox.LeakCheckReader)) runtimeFactory {
 	return func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
-		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
+		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
+		held func() bool) (runtime.Runtime, error) {
 		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories, opts.RepositoryRenames = listener, address, st, cached, renames
+		// The project release's mark, which the runtime reads at every act that would make a pod
+		// of the project, so no path that skips the launch check makes one while it holds.
+		opts.ProjectReleaseHolds = held
 		// The boot's one reader of a role's App, which the credential and each walk's memo of
 		// bundles read alike: the deployment's roles, and a role of an issue's plan from the store.
 		opts.RoleApps = roleApps

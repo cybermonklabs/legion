@@ -69,11 +69,13 @@ ext.pin(file = "//:tool.pin")
 	write("leg/tools.txt", "//tools:x.go\n//tools:BUILD.bazel\n")
 	write("leg/ci-executed.json", `{"Files":[".github/workflows/ci.yaml"],"Data":[],"Tools":["//tools:x"]}`)
 	write("leg/rules.jsonl", `{"type":"RULE","rule":{"name":"//a:a_test","ruleClass":"sh_test","attribute":[{"name":"tags","stringListValue":[]},{"name":"local","type":"BOOLEAN","booleanValue":false}]}}`+"\n")
+	// The out-of-memory killer's count before and after the run, unchanged, as ci-leg.sh writes it.
+	write("leg/oom-kills.json", `{"vmstat":{"before":3,"after":3},"cgroup":{"before":0,"after":0}}`+"\n")
 	leg := filepath.Join(dir, "leg")
 	return legWorkspace{dir: dir, in: failedTargetsInput{
 		verdict: filepath.Join(leg, "verdict.json"), inputs: filepath.Join(leg, "inputs"),
 		tools: filepath.Join(leg, "tools.txt"), executed: filepath.Join(leg, "ci-executed.json"),
-		rules: filepath.Join(leg, "rules.jsonl"), workspace: ws,
+		rules: filepath.Join(leg, "rules.jsonl"), oomKills: filepath.Join(leg, "oom-kills.json"), workspace: ws,
 	}}
 }
 
@@ -489,10 +491,16 @@ func TestFailedTargetsCapsTheFileBelowTheReadersLimit(t *testing.T) {
 // One rule decides an unknown cause for the whole verdict (legInfrastructure), and the table holds
 // every path by which a failure that names no member reaches the reader: an exit of none of 0, 1
 // and 3, an infrastructure class, no class, no log line, such a target that the writer leaves out
-// for inputs that did not read whole, and one that the cut to the reader's size drops. In each, a
-// failed test //b:b_test that #8 alone reaches stays in the file, and the cause is still unknown,
-// for the group and for #8 alone, so no member leaves. The control, a compile error with its log
-// line, names #7 and #8.
+// for inputs that did not read whole, one that the cut to the reader's size drops, a spawn a
+// signal ended (exit 128 or more), a run during which the kernel's out-of-memory killer ended a
+// process, on the machine's count or the job cgroup's, as when it kills the compiler that
+// rules_go's builder runs and the builder exits 1, and a run whose two counts did not read, or
+// whose counts' file is missing, so that such a kill cannot be ruled out. In each, a failed test
+// //b:b_test that #8 alone reaches stays in the file, and the cause is still unknown, for the group
+// and for #8 alone, so no member leaves. The controls, a compile error with its log line, with
+// the counts unchanged or with one of them unread and the other unchanged, and two failed tests
+// beside a kill or beside unread counts, which R5 leaves to the members they reach, name #7 and
+// #8, and the file records an unread count as null, never as 0.
 func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 	t.Parallel()
 	const line = "a/a_test.sh:1: syntax error"
@@ -535,25 +543,62 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 			t.Fatalf("%s: %s leaving %v (unknown %q), want an unknown cause that splits", class, verdict, leave, c.Unknown)
 		}
 	}
+	const unchanged = `{"machine":0,"cgroup":0}`
 	paths := []struct {
-		name    string
-		failure string // //a:a_test's verdict entry after its label, or "" to keep its failed test
-		exit    bool   // the run exited 36
-		omit    bool   // no query names //a:a_test's inputs
-		cut     bool   // cut until the file holds //b:b_test alone
-		mark    string
-		kept    []string
+		name     string
+		failure  string // //a:a_test's verdict entry after its label, or "" to keep its failed test
+		exit     bool   // the run exited 36
+		omit     bool   // no query names //a:a_test's inputs
+		cut      bool   // cut until the file holds //b:b_test alone
+		oom      string // ci-leg.sh's oom-kills.json, or "" for counts that did not change
+		noOOM    bool   // the file --oom-kills names is missing
+		mark     string
+		kept     []string
+		oomKills string // the file's oom_kills
+		control  string // the file's oom_control
 	}{
-		{name: "an exit of none of 0, 1 and 3", exit: true, mark: "Bazel exited 36, none of 0, 1 and 3", kept: []string{"//a:a_test", "//b:b_test"}},
+		{name: "an exit of none of 0, 1 and 3", exit: true, mark: "Bazel exited 36, none of 0, 1 and 3", kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged},
 		{name: "an infrastructure class", failure: `"spawn.REMOTE_CACHE_EVICTED","log":"` + line + `"`,
-			mark: "//a:a_test failed to build for a cause of infrastructure (spawn.REMOTE_CACHE_EVICTED)", kept: []string{"//a:a_test", "//b:b_test"}},
-		{name: "no class", failure: `"","log":"` + line + `"`, mark: "//a:a_test failed to build with no failure class", kept: []string{"//a:a_test", "//b:b_test"}},
-		{name: "no log line", failure: `"spawn.NON_ZERO_EXIT","log":""`, mark: "//a:a_test failed to build with no log (spawn.NON_ZERO_EXIT)", kept: []string{"//a:a_test", "//b:b_test"}},
+			mark: "//a:a_test failed to build for a cause of infrastructure (spawn.REMOTE_CACHE_EVICTED)", kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged},
+		{name: "no class", failure: `"","log":"` + line + `"`, mark: "//a:a_test failed to build with no failure class", kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged},
+		{name: "no log line", failure: `"spawn.NON_ZERO_EXIT","log":""`, mark: "//a:a_test failed to build with no log (spawn.NON_ZERO_EXIT)", kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged},
 		{name: "left out by the writer", failure: `"spawn.NON_ZERO_EXIT","log":""`, omit: true,
-			mark: "//a:a_test failed to build with no log (spawn.NON_ZERO_EXIT)", kept: []string{"//b:b_test"}},
+			mark: "//a:a_test failed to build with no log (spawn.NON_ZERO_EXIT)", kept: []string{"//b:b_test"}, oomKills: unchanged},
 		{name: "cut to the reader's size", failure: `"spawn.NON_ZERO_EXIT","log":""`, cut: true,
-			mark: "//a:a_test failed to build with no log (spawn.NON_ZERO_EXIT)", kept: []string{"//b:b_test"}},
-		{name: "control: the action's own error", failure: `"spawn.NON_ZERO_EXIT","log":"` + line + `"`, kept: []string{"//a:a_test", "//b:b_test"}},
+			mark: "//a:a_test failed to build with no log (spawn.NON_ZERO_EXIT)", kept: []string{"//b:b_test"}, oomKills: unchanged},
+		{name: "a spawn a signal ended", failure: `"spawn.NON_ZERO_EXIT","log":"` + line + `","exit":137`,
+			mark: "//a:a_test failed to build when a signal ended it (signal 9, exit 137)", kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged},
+		{name: "an exit of 128 or more that no signal gives", failure: `"spawn.NON_ZERO_EXIT","log":"` + line + `","exit":255`,
+			mark: "//a:a_test failed to build with exit 255, 128 or more, as a signal or a crash leaves it", kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged},
+		{name: "the out-of-memory killer on the machine's count", failure: `"spawn.NON_ZERO_EXIT","log":"` + line + `","exit":1`,
+			oom:  `{"vmstat":{"before":3,"after":4},"cgroup":{"before":0,"after":0}}`,
+			mark: "the kernel's out-of-memory killer ended 1 process while the run lasted (/proc/vmstat oom_kill 3 to 4)", kept: []string{"//a:a_test", "//b:b_test"},
+			oomKills: `{"machine":1,"cgroup":0}`},
+		{name: "the out-of-memory killer on the job cgroup's count alone", failure: `"spawn.NON_ZERO_EXIT","log":"` + line + `","exit":1`,
+			oom:  `{"vmstat":{"before":null,"after":null},"cgroup":{"before":0,"after":2}}`,
+			mark: "the kernel's out-of-memory killer ended 2 processes while the run lasted (the job cgroup's memory.events oom_kill 0 to 2)", kept: []string{"//a:a_test", "//b:b_test"},
+			oomKills: `{"machine":null,"cgroup":2}`},
+		{name: "the out-of-memory counts unread", failure: `"spawn.NON_ZERO_EXIT","log":"` + line + `","exit":1`,
+			oom:  `{"vmstat":{"before":null,"after":7},"cgroup":{"before":null,"after":null}}`,
+			mark: "the kernel's out-of-memory kill counts did not read before and after the run, so a kill during it cannot be ruled out", kept: []string{"//a:a_test", "//b:b_test"},
+			oomKills: `{"machine":null,"cgroup":null}`},
+		{name: "the out-of-memory counts' file missing", failure: `"spawn.NON_ZERO_EXIT","log":"` + line + `","exit":1`, noOOM: true,
+			mark: "the kernel's out-of-memory kill counts did not read before and after the run, so a kill during it cannot be ruled out", kept: []string{"//a:a_test", "//b:b_test"},
+			oomKills: `{"machine":null,"cgroup":null}`},
+		{name: "control: the action's own error", failure: `"spawn.NON_ZERO_EXIT","log":"` + line + `","exit":1`, kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged},
+		{name: "control: the machine's count unchanged, the job cgroup's unread", failure: `"spawn.NON_ZERO_EXIT","log":"` + line + `","exit":1`,
+			oom: `{"vmstat":{"before":3,"after":3},"cgroup":{"before":null,"after":null}}`, kept: []string{"//a:a_test", "//b:b_test"}, oomKills: `{"machine":0,"cgroup":null}`},
+		{name: "control: a kill beside failed tests alone", oom: `{"vmstat":{"before":3,"after":4},"cgroup":{"before":0,"after":0}}`,
+			kept: []string{"//a:a_test", "//b:b_test"}, oomKills: `{"machine":1,"cgroup":0}`},
+		{name: "control: the counts unread beside failed tests alone", oom: `{"vmstat":{"before":null,"after":null},"cgroup":{"before":null,"after":null}}`,
+			kept: []string{"//a:a_test", "//b:b_test"}, oomKills: `{"machine":null,"cgroup":null}`},
+		{name: "control: the planted kill did not run, the counts unchanged as read", failure: `"spawn.NON_ZERO_EXIT","log":"` + line + `","exit":1`,
+			oom:  `{"vmstat":{"before":3,"after":3},"cgroup":{"before":0,"after":0},"control":"not_run (exit 1)"}`,
+			kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged, control: "not_run (exit 1)"},
+		{name: "the planted kill did not run, and a count rose as read", failure: `"spawn.NON_ZERO_EXIT","log":"` + line + `","exit":1`,
+			oom:  `{"vmstat":{"before":3,"after":4},"cgroup":{"before":0,"after":0},"control":"not_run (exit 1)"}`,
+			mark: "the kernel's out-of-memory killer ended 1 process while the run lasted (/proc/vmstat oom_kill 3 to 4)", kept: []string{"//a:a_test", "//b:b_test"},
+			oomKills: `{"machine":1,"cgroup":0}`, control: "not_run (exit 1)"},
 	}
 	members := []mergebot.MemberChange{{Number: 7, Files: []string{"a/a_test.sh"}}, {Number: 8, Files: []string{"b/BUILD.bazel"}}}
 	for _, tc := range paths {
@@ -589,6 +634,16 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if tc.noOOM {
+				if err := os.Remove(w.in.oomKills); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.oom != "" {
+				if err := os.WriteFile(w.in.oomKills, []byte(tc.oom+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
 			file := failedTargetsFile(w.in)
 			if tc.cut {
 				whole, err := json.Marshal(file)
@@ -605,8 +660,13 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 			for _, target := range file.Targets {
 				kept = append(kept, target.Label)
 			}
-			if !slices.Equal(kept, tc.kept) || file.Infrastructure != tc.mark {
-				t.Fatalf("the file keeps %q and has the mark %q; want %q and %q (%s)", kept, file.Infrastructure, tc.kept, tc.mark, file.Reason)
+			oomKills, err := json.Marshal(file.OOMKills)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(kept, tc.kept) || file.Infrastructure != tc.mark || string(oomKills) != tc.oomKills || file.OOMControl != tc.control {
+				t.Fatalf("the file keeps %q, has the mark %q, oom_kills %s and oom_control %q; want %q, %q, %s and %q (%s)",
+					kept, file.Infrastructure, oomKills, file.OOMControl, tc.kept, tc.mark, tc.oomKills, tc.control, file.Reason)
 			}
 			b, err := json.Marshal(file)
 			if err != nil {

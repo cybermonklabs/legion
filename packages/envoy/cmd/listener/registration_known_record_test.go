@@ -332,12 +332,12 @@ func TestRegistrationCompletionObservation(t *testing.T) {
 		var once sync.Once
 		rig.deps.consumers.beforeRepairPlan = func() {
 			once.Do(func() {
-				admission, err := rig.known.AdmitRegistration(ctx, sessionID, "service:"+gateService)
+				admission, err := rig.known.AdmitRegistration(ctx, sessionID, "service:"+gateService, nil, nil)
 				if err == nil {
 					err = rig.known.RecordRegistrationWithin(ctx, admission, session.KnownSession{
 						SessionID: sessionID,
 						Principal: "service:" + gateService,
-					})
+					}, nil)
 				}
 				raced <- err
 			})
@@ -549,9 +549,9 @@ func TestARecordWriteThatLandedAndLostItsAnswerIsAnswered200AfterItsRetry(t *tes
 		// allows, made here through the store with this fault out of its way.
 		landing.Store(true)
 		defer landing.Store(false)
-		admission, err := rig.known.AdmitRegistration(ctx, sessionID, "")
+		admission, err := rig.known.AdmitRegistration(ctx, sessionID, "", nil, nil)
 		if err == nil {
-			err = rig.known.RecordRegistrationWithin(ctx, admission, session.KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.lost"}})
+			err = rig.known.RecordRegistrationWithin(ctx, admission, session.KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.lost"}}, nil)
 		}
 		if err != nil {
 			return fmt.Errorf("the row could not land the first attempt: %w", err)

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // pauseStartsAt is where a pause harness's clock starts.
@@ -425,6 +427,64 @@ func TestPauseRoutes(t *testing.T) {
 		h.wantActs(1, 1, "controller", "ses_controller")
 	})
 
+	t.Run("a pause while a project release runs answers PROJECT_RELEASING and is taken once it finished", func(t *testing.T) {
+		h := newPauseHarness(t, pauseCapable())
+		grant := h.controllerSession()
+		implementer, _ := h.launch("LEGION-208", claim.RoleImplementer)
+		h.ready(implementer, "ses_implementer", 1)
+		started := pauseStartsAt.Add(-5 * time.Minute)
+		release, _, _, err := h.store.StartProjectRelease(h.ctx, testDispatchProject, func() time.Time { return started }, 30*time.Minute)
+		if err != nil {
+			t.Fatalf("record the release: %v", err)
+		}
+		before, err := testpg.ClaimSnapshot(h.ctx, h.store, testProject)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, door := range []struct {
+			target string
+			body   any
+			header http.Header
+		}{
+			{controllerPauseRoute, ProjectPauseRequest{GrantID: grant, Reason: "the controller's outage"}, nil},
+			{operatorPauseRoute, OperatorPauseRequest{Reason: "the operator's outage"}, bearer},
+		} {
+			refused := h.pauseRefused(door.target, door.body, door.header, http.StatusConflict, pause.CodeReleasing)
+			if !strings.Contains(refused.Error, fmt.Sprintf("project release %d runs", release.ID)) || refused.Pause != nil || len(refused.HeldPods) != 0 {
+				t.Fatalf("POST %s refused %+v, want it to name release %d and nothing beside its sentence", door.target, refused, release.ID)
+			}
+		}
+		after, err := testpg.ClaimSnapshot(h.ctx, h.store, testProject)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(after, before) {
+			t.Fatalf("the refused pauses changed the claims:\nbefore %+v\nafter  %+v", before, after)
+		}
+		for _, table := range []string{"project_pauses", "project_pause_stops", "outbox where payload->>'op' = 'pause_stop'"} {
+			var n int
+			if err := h.store.Pool().QueryRow(h.ctx, `select count(*) from `+table).Scan(&n); err != nil || n != 0 {
+				t.Fatalf("the refused pauses left %d rows of %s (%v), want none", n, table, err)
+			}
+		}
+		if _, open := h.svc.Paused(); open {
+			t.Fatal("a refused pause set the pause flag")
+		}
+		h.wantActs(0, 0, "", "")
+
+		if err := h.store.FinishProjectRelease(h.ctx, release.ID, []byte(`{}`), pauseStartsAt); err != nil {
+			t.Fatalf("finish the release: %v", err)
+		}
+		began := beganPause(t, h.pauseOK(operatorPauseRoute, OperatorPauseRequest{Reason: "after the release"}, bearer))
+		if id, open := h.svc.Paused(); !open || id != began.ID {
+			t.Fatalf("the flag reads %d, %t after the pause the finished release let through, want pause %d", id, open, began.ID)
+		}
+		var stops int
+		if err := h.store.Pool().QueryRow(h.ctx, `select count(*) from project_pause_stops where claim = $1`, string(implementer)).Scan(&stops); err != nil || stops != 1 {
+			t.Fatalf("the pause after the release asked %d stops of %s (%v), want one", stops, implementer, err)
+		}
+	})
+
 	// While the project is paused, every request that would start a turn of a role but the
 	// controller's answers PROJECT_PAUSED and changes nothing, and a stop, a suspension, an issue's
 	// status and the daemon's own status still work.
@@ -446,7 +506,7 @@ func TestPauseRoutes(t *testing.T) {
 		controllerClaim, _ := h.launchController()
 
 		began := beganPause(t, h.pauseOK(operatorPauseRoute, OperatorPauseRequest{Reason: "a provider outage"}, bearer))
-		before, err := h.store.EveryClaimOfProject(h.ctx, testProject)
+		before, err := snapshotClaims(h.ctx, h.store, testProject)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -476,7 +536,7 @@ func TestPauseRoutes(t *testing.T) {
 				t.Fatalf("%s refused %+v, want it to name pause %d", request.name, failure, began.ID)
 			}
 		}
-		after, err := h.store.EveryClaimOfProject(h.ctx, testProject)
+		after, err := snapshotClaims(h.ctx, h.store, testProject)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -553,7 +613,7 @@ func TestPauseRoutes(t *testing.T) {
 		}
 
 		began := beganPause(t, h.pauseOK(operatorPauseRoute, OperatorPauseRequest{Reason: "a provider outage"}, bearer))
-		before, err := h.store.EveryClaimOfProject(h.ctx, testProject)
+		before, err := snapshotClaims(h.ctx, h.store, testProject)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -577,7 +637,7 @@ func TestPauseRoutes(t *testing.T) {
 				t.Fatalf("%s of a claim of another project's issue refused %+v, want it to name pause %d", request.name, failure, began.ID)
 			}
 		}
-		after, err := h.store.EveryClaimOfProject(h.ctx, testProject)
+		after, err := snapshotClaims(h.ctx, h.store, testProject)
 		if err != nil {
 			t.Fatal(err)
 		}

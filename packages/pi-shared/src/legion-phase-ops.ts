@@ -6,6 +6,10 @@ import {
 } from "@legion/contracts";
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract";
 import {
+  COMMIT_ID_PATTERN,
+  COMMIT_ID_RULE_WORDS,
+} from "@legion/contracts/dispatch-tools-constants";
+import {
   LEGION_PHASE_BACKWARD_TARGETS,
   LEGION_PLAN_RATING_LEAST,
   LEGION_PLAN_RATING_MOST,
@@ -121,15 +125,15 @@ const checkOpening = rfc3339String(
   "handoff_complete's check_opened_at is the RFC 3339 time, with seconds, its look task names"
 );
 
-/** The refusal of a `head` that is not the 40 lower-case hex characters of a full commit. */
-const DEFECT_HEAD_REFUSAL =
-  "report_defect's head is the 40-character lower-case commit the pull request's head stood at when you saw the defect";
+/** The refusal of a `head` that is no whole commit id (COMMIT_ID_PATTERN, in its words). */
+const DEFECT_HEAD_REFUSAL = `report_defect's head is the whole commit id the pull request's head stood at when you saw the defect: ${COMMIT_ID_RULE_WORDS}`;
 
 /** `report_defect`'s `head`: the head of the pull request when the role saw the defect, as the
- * daemon takes it (`DEFECT_HEAD_REQUIRED`): a full commit in lower-case hex. A blank one is
- * refused as missing alone (requiredString). */
+ * daemon takes it (`DEFECT_HEAD_REQUIRED`, from the sha256-defect-heads contract entry on): a
+ * whole commit id, the one rule the contracts hold Dispatch and the daemon to (COMMIT_ID_PATTERN,
+ * envoy's `commitid.Valid`). A blank one is refused as missing alone (requiredString). */
 const defectHead = requiredString("report_defect", "head").refine(
-  (value) => value.trim() === "" || /^[0-9a-f]{40}$/.test(value),
+  (value) => value.trim() === "" || COMMIT_ID_PATTERN.test(value),
   { error: DEFECT_HEAD_REFUSAL }
 );
 
@@ -322,6 +326,14 @@ export const PhaseOpArguments = z.discriminatedUnion(
           error: "failed_tasks must name distinct implementation inputs",
         })
         .optional(),
+      merged_pull_request: z
+        .strictObject({
+          repo: z.string().regex(/^[^/\s]+\/[^/\s]+$/),
+          number: z.number().int().positive(),
+          head: z.string().regex(COMMIT_ID_PATTERN),
+          merge_commit: z.string().regex(COMMIT_ID_PATTERN),
+        })
+        .optional(),
     })
       // A rating of the plan carries its reason, and the daemon takes neither alone
       // (PLAN_RATING_INPUT, the contract's `legionPlanRatingLoneField`): one without the other is
@@ -482,13 +494,17 @@ export const PHASE_OP_SENTENCES = {
   readRecord:
     "read_record returns the record of `issue` from the daemon's record route for that issue, your own issue when you leave `issue` out. " +
     "A held issue names in `heldFrom` the phase the hold took it out of, and in `holdReason` why it is held when its hold has a reason: " +
-    "`escalated` (its architect sent it to the controller), `task-stopped` (its owner stopped its task with stop_task) or `children` (it " +
-    "waits, after its last step passed, for the issues beneath it, the roots that rest on its approval or its open Dispatch children). A failed claim carries `failure`: the " +
+    "`escalated` (its architect sent it to the controller), `task-stopped` (its owner stopped its task with stop_task), `children` (it " +
+    "waits, after its last step passed, for the issues beneath it, the roots that rest on its approval or its open Dispatch children) or " +
+    "`plan-sinks` (its plan has two or more tasks and records no needs among them, and not one of them stands at its merge with " +
+    "every other done, so no task of it would merge). A failed claim carries `failure`: the " +
     "`cause` word for what failed it, the `detail` sentence beside that word, `at`, when it failed, and " +
     "`attempts`, the four counts it failed with. A todo written on a held root releases the hold and starts " +
     "that phase again, as the architect's retry_or_escalate with retry does, but a root held `task-stopped` starts its task again at its " +
-    "first step (a task that never started waits for its gate and its line, as any task does before its first step), and a root held " +
-    "`children` stays held until none of those holds it any longer. " +
+    "first step (a task that never started waits for its gate and its line, as any task does before its first step), a root held " +
+    "`children` stays held until none of those holds it any longer, and a root held `plan-sinks` stays held: a todo does not end that hold, " +
+    "and only a later version of its plan does, since every version intake takes records the needs of two or more tasks or holds one " +
+    "task. " +
     "`submittedReviews` lists, newest first, each review the daemon posted as the review App for a claim of the issue (`submit_review`): " +
     "the pull request (`repo`, `number`), `reviewId`, `event`, the `head` it read, the `claim` and `session` whose review it is, the round's `entry` and `submittedAt`. " +
     "Nothing else says that a review App review is a role's. ",
@@ -506,7 +522,9 @@ export const PHASE_OP_SENTENCES = {
     "A move to `step` goes to the one earlier step that runs as `step`. Where two do, `return_to` names the one, by its place in the task. ",
   reportDefect:
     "report_defect (`issue`, `defect`, `head`, and `check` where the defect is about a check) records a defect of the change of `issue`, found once its task's last step passed: " +
-    "`defect` says what is wrong, with its evidence, `head` is the 40-character lower-case commit the pull request's head stood at when you saw it, " +
+    "`defect` says what is wrong, with its evidence, `head` is the whole commit id the pull request's head stood at when you saw it (" +
+    COMMIT_ID_RULE_WORDS +
+    "), " +
     "and `check` is the block id of the issue's check it is about; the answer is the defect's id, whether the daemon `recorded` it, found it the " +
     "`same` as one it holds or `joined` it to one, and `nextChange`, the change that will carry it, and the call moves no phase, so go on with your step. " +
     "The daemon refuses it before the issue's last step passed (DEFECT_BEFORE_LAST_STEP), from a role or an issue that may not report it " +
@@ -564,6 +582,17 @@ export const STALE_ENTRY_INSTRUCTION =
 export const RUN_SUPERSEDED_INSTRUCTION = "end this turn without completing and tell the architect";
 
 /**
+ * What a worker whose completion is refused PLAN_SINKS_HELD does, word for word the text the
+ * daemon ends that refusal with (`PlanSinksHeldInstruction` in
+ * `packages/daemon/internal/record/record_holds.go`). The daemon's golden test writes its constant
+ * to `packages/contracts/fixtures/daemon-api/plan-sinks-held.json`, and `legion-phase-ops.test.ts`
+ * holds the description below to that file.
+ */
+export const PLAN_SINKS_HELD_INSTRUCTION =
+  "do not give up and keep your work: end this turn without completing, and send this same completion again once the " +
+  "architect has registered the new version of the plan";
+
+/**
  * What a worker whose completion is refused HANDOFF_NOT_CURRENT_STEP does, word for word the text
  * the daemon ends that refusal with (`NotCurrentStepInstruction` in
  * `packages/daemon/internal/core/workflow/words.go`). The daemon's golden test writes its constant
@@ -610,11 +639,12 @@ export function legionToolDescription(host: {
     "The daemon writes it as the phase's handoff record on the Dispatch issue, naming your session as the step's, and hands it to the next step. " +
     "This call reads the phase the daemon's record names for your claim's completion (`completionPhase`), the phase you work or, once the issue has moved on, the one your run left, " +
     "and sends `commit`, the head your report names; in implementing, the implementer's must be the commit its " +
-    "working copy stands on, `@-`, pushed to its task's branch at origin (`legion/<issue>@origin` for the task that holds the issue's own branch), so push the branch first; the merger's completion, a step of a role of the deployment or of the issue's plan, and the completion of the phase retro, which a run that started before this release keeps before the merge, send the commit the working copy stands on, and the daemon refuses a report on any of them (HANDOFF_REPORT_UNEXPECTED); a phase you left, completed with no report, sends that commit too. It " +
+    "working copy stands on, `@-`, pushed to its task's branch at origin (`legion/<issue>@origin` for the task that holds the issue's own branch), so push the branch first. A step of a role of the deployment or of the issue's plan, and a phase retro before the merge, send the commit the working copy stands on. They carry no `report` (HANDOFF_REPORT_UNEXPECTED). A phase you left, completed with no report, sends its working copy commit too. The tool " +
     `refuses, posting nothing, a \`report\` that is not one JSON object or is longer than ${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, a record of the issue that names no \`completionPhase\` for your claim (upgrade the daemon where it is older than that key; a newer daemon names none where your claim runs no run of the issue), a planning, implementing, testing or reviewing phase you work with no \`report\`, an implement report naming no head, and, in implementing, an ` +
     "implementer's `@-` not yet on that branch at origin, or an implement report whose head is not that pushed `@-`, each naming the remedy. " +
     "Once the daemon records the task's pull request merged and GitHub deleted its branch, a completion whose `@-` is the merged head and whose report names it is not refused for that, and one whose `@-` is another commit is refused naming that head. " +
     "That deleted-branch exception permits completion of the merged work, not resolution of a next change without its own pull request. " +
+    "After GitHub reports a pull request merged, the merger calls handoff_complete with `merged_pull_request`: `repo` (owner/name), `number`, `head` and `merge_commit` from GitHub. This needs only `summary` beside it. The daemon reads GitHub before it records the merge. " +
     "A production check report gives `check_opened_at` and `look_id`. " +
     "Copy both from the task of its look, the `Production check of <KEY>` task. " +
     "`check_opened_at` is the RFC 3339 opening time in that task. Keep its stored microseconds unchanged. " +
@@ -647,6 +677,9 @@ export function legionToolDescription(host: {
     `again while your turn ran, and nothing was recorded. ${STALE_ENTRY_INSTRUCTION}), ` +
     "HANDOFF_RUN_SUPERSEDED (a later start of your step, whose role or model the deployment no longer defines, supersedes the run this " +
     `completion is read against, and nothing was recorded; ${RUN_SUPERSEDED_INSTRUCTION}), ` +
+    "PLAN_SINKS_HELD (the issue's plan has two or more tasks and records no needs among them, and not one of them stands at its " +
+    "merge with every other done, so Legion holds the issue and steps none of " +
+    `its work until its architect registers a new version, and nothing was recorded; ${PLAN_SINKS_HELD_INSTRUCTION}), ` +
     "HANDOFF_NOT_CURRENT_STEP (this completion is not of your task's own current run at the step it stands at: a run of another " +
     "of its steps, a role its line has no step for, or a step whose start waits for its agent, and no completion fact " +
     `was recorded; ${NOT_CURRENT_STEP_INSTRUCTION}), the implementer's completion of implementing with no open ` +
@@ -654,7 +687,7 @@ export function legionToolDescription(host: {
     "merged, or with the open one at another head than its commit (HANDOFF_NO_PULL_REQUEST: for an open one at another head, which " +
     "the refusal names, with `<copy>` your task's working copy (the directory the `Working copy:` line of your task names, " +
     '`"$LEGION_WORKSPACE"` for the task that holds the issue\'s own branch) and `<branch>` its branch: when that head holds your ' +
-    "commit, `jj -R <copy> git fetch`, then `jj -R <copy> new <branch>@origin`, and complete again with your report's `head` set to it; " +
+    'commit, `jj -R <copy> git fetch`, then, if it succeeds, `jj -R <copy> new \'exactly(remote_bookmarks(exact:"<branch>", exact:"origin"), 1)\'`, and complete again with your report\'s `head` set to it; ' +
     "when your commit is newer, GitHub did not move the pull request onto your push, so carry it with an empty " +
     "commit of your own (`jj -R <copy> new --no-edit --insert-after @- -m '<issue>: carry the pull request to the pushed commit'`), " +
     "push it and complete at that new `@-` with a report that names it; one naming a closed pull request is the architect's to " +
@@ -1098,7 +1131,7 @@ export async function executePhaseOp(
 }
 
 /** A release woken again within this of its release is churn: the pod was given up and paid for
- * again at once (`docs/kubernetes.md`, "Idle release"). */
+ * again at once (`docs/kubernetes/idle-release.md`, "Idle release"). */
 const WOKEN_SOON_MS = 10 * 60 * 1000;
 
 /** How many rows of each `key`, the key's own order kept. */
@@ -1257,6 +1290,29 @@ async function completeHandoff(
   rating: PlanRatingGiven | undefined
 ): Promise<Readonly<Record<string, unknown>>> {
   const { daemon, claim } = runtime;
+  if (args.merged_pull_request !== undefined) {
+    if (
+      claim.role !== "merger" ||
+      namesCheck(args) ||
+      args.verdict !== undefined ||
+      args.report !== undefined ||
+      args.wake_at !== undefined ||
+      args.failed_tasks !== undefined ||
+      rating !== undefined
+    ) {
+      throw new Error(
+        "Only the merger may report a merged_pull_request. Send only summary and merged_pull_request."
+      );
+    }
+    const { repo, number, head, merge_commit: mergeCommit } = args.merged_pull_request;
+    return daemon.handoffComplete({
+      grantId: await mintClaimGrant(daemon, claim),
+      summary: args.summary,
+      verdict: "",
+      commit: head,
+      mergedPullRequest: { repo, number, mergeCommit },
+    });
+  }
   // Only the explicit field selects a look report. No record read chooses the call or adds a
   // handoff to it; the daemon checks the named check, its role, the look id and its last-look
   // state. A report that gives no look_id is sent as it is, so the daemon's own answer
