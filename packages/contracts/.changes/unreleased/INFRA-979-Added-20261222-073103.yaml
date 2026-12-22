@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The `DispatchEvent` union gains `deploy.written`: Dispatch's record of each write of a deploy row,
+  appended on each project that names the deploy's repository (`issue_key` null, `project` that
+  project), its payload the `Deploy` that `GET /api/v1/deploys` answers. It never notifies.
+time: 2026-12-22T07:31:03Z
+custom:
+    Issue: INFRA-979
