@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  A broker token held through a machine that cannot get a trade out for minutes, such as one whose
+  name lookups stall, now survives the outage where the retry's wait and a trade the broker answers
+  both fit in what the token has left when the failed trade ends: the token client trades again once
+  half the token's life has passed, as the Go client now does, not five minutes before it lapses, so
+  a 900 s token leaves the retry loop 450 s, and while the token in hand is live the loop's waits
+  are at most half of what is left of it and at least a second (a `Retry-After` wait still wins).
+  The NATS keeper's retries halve toward the token's expiry the same way, it renews at the token
+  client's own moment for the token in hand however long after the landing it attached, and a
+  CONNECT made after the keeper's token lapsed presents a token the token client renewed for another
+  caller rather than none. A trade not
+  answered within its 30 s now says how far it got: still reading the identity, its request's body
+  not yet read by this machine's runtime, that body read with no response headers back, or
+  answered and still being read. `ready`'s deadline says the same. The fallback to no credential
+  is unchanged.
+time: 2026-12-21T04:40:18Z
+custom:
+    Issue: INFRA-7414

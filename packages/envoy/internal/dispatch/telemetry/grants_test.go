@@ -11,7 +11,8 @@ import (
 // by the first migration, and RoleBusWriter holds exactly BusWriterGrants: a deployment grants its
 // users these names and, for the reader's, may grant it BusWriterGrants directly, so a migration
 // that makes, renames or drops a role, or grants or revokes RoleBusWriter anything, fails here
-// until the exported values follow it.
+// until the exported values follow it. A migration may change the settings of a role SchemaGrants
+// holds ALTER ROLE on, and of no other, since the schema login can alter no other.
 func TestTheMigrationsMakeTheThreeRolesAndGrantTheBusWriterExactlyBusWriterGrants(t *testing.T) {
 	t.Parallel()
 	migrations, err := embeddedSchema()
@@ -19,9 +20,16 @@ func TestTheMigrationsMakeTheThreeRolesAndGrantTheBusWriterExactlyBusWriterGrant
 		t.Fatalf("load the embedded schema: %d migrations, %v", len(migrations), err)
 	}
 	createRole := regexp.MustCompile(`^CREATE ROLE IF NOT EXISTS (\w+) ON CLUSTER events\b`)
+	alterRole := regexp.MustCompile(`^ALTER ROLE (.+?) ON CLUSTER events ADD SETTINGS\b`)
 	grant := regexp.MustCompile(`^GRANT ON CLUSTER events (.+?) ON (\S+) TO (.+?)( WITH GRANT OPTION)?$`)
 	namesRole := regexp.MustCompile(`\bROLE\b`)
 	namesBusWriter := regexp.MustCompile(`\b` + RoleBusWriter + `\b`)
+	var alterable []string
+	for _, g := range SchemaGrants {
+		if g.Privileges == "ALTER ROLE" {
+			alterable = append(alterable, g.On)
+		}
+	}
 	var made []string
 	var busWriter []Grant
 	for index, migration := range migrations {
@@ -38,8 +46,16 @@ func TestTheMigrationsMakeTheThreeRolesAndGrantTheBusWriterExactlyBusWriterGrant
 				made = append(made, match[1])
 				continue
 			}
+			if match := alterRole.FindStringSubmatch(code); match != nil {
+				for _, role := range strings.Split(match[1], ", ") {
+					if !slices.Contains(alterable, role) {
+						t.Errorf("%s changes the settings of %s, which SchemaGrants holds no ALTER ROLE on: %s", migration.Name, role, code)
+					}
+				}
+				continue
+			}
 			if namesRole.MatchString(code) {
-				t.Errorf("%s changes a role outside a CREATE ROLE this test reads: %s", migration.Name, code)
+				t.Errorf("%s changes a role outside a CREATE ROLE or an ALTER ROLE of settings this test reads: %s", migration.Name, code)
 			}
 			if !namesBusWriter.MatchString(code) {
 				continue
