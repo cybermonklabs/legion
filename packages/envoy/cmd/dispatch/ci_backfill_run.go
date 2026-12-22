@@ -592,7 +592,8 @@ func (r *ciBackfillRun) writeLastLine(read, notWhole, running, noCI int) {
 }
 
 // statusAnswerBody is the body of the one status answer the backfill publishes for status, a status
-// of the commit's status list (contracts.StatusListAnswerBody).
+// of the commit's status list (contracts.StatusListAnswerBody), with the creator GitHub lists left
+// out: the record keeps none.
 func statusAnswerBody(status github.RepoStatus) (json.RawMessage, error) {
 	encoded, err := json.Marshal(status)
 	if err != nil {
@@ -604,5 +605,6 @@ func statusAnswerBody(status github.RepoStatus) (json.RawMessage, error) {
 	if err := decoder.Decode(&fields); err != nil {
 		return nil, err
 	}
+	delete(fields, "creator")
 	return contracts.StatusListAnswerBody([]map[string]any{fields}), nil
 }
