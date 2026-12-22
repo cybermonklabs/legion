@@ -637,9 +637,9 @@ module promise {
   // copy of each source older than the one a rule below names, and a rebuild from it misses none;
   // each rule gives 1 where it finds none.
   // After a restore of ENVOY_MAILBOXES (restore, and the forced restart that follows one), fan-out
-  // reads the restored stream for its newest copy (newestCopy in store/recovery.go): a marker
-  // records no source and an expired copy is gone, so the source of the newest unexpired copy is
-  // the newest one it can know.
+  // reads the restored stream for the partition's newest copy (newestCopy in store/recovery.go),
+  // which reads only the partition's copies, never a marker (partitionCopy), and an expired copy is
+  // gone, so the source of the newest unexpired copy is the newest one it can know.
   def rebuildFromCopy(kept: List[Item]): int =
     kept.foldl(1, (m, w) => if (w.kind == "copy" and not(w.expired)) max2(m, w.src) else m)
 
@@ -1708,9 +1708,10 @@ module deliveryPromise {
   // its copy fence, so the owner stops with no stream_replaced marker stored. The forced restart
   // activates term 3, above every fence: it marks O, which its checkpoint registers, at once, and
   // normal copying marks N right after it applies N's registration again. Its rebuild starts at D2,
-  // the newest copy the restored stream holds, since N's registration marker records no source,
-  // and drops D2's copy, which O's mailbox holds, before rebuild_complete. A restart that kept term
-  // 1 would keep its copy fence's term across the restore and go on marking O and N.
+  // the newest copy the restored stream holds, since fan-out reads only the partition's copies, not
+  // N's registration marker, and drops D2's copy, which O's mailbox holds, before rebuild_complete.
+  // A restart that kept term 1 would keep its copy fence's term across the restore and go on
+  // marking O and N.
   run restoredCopyFenceTest = initProfile("restartRestore")
     .then(registerN).then(publish(msg("D"))).then(copyStep(1)).then(restartOwner)
     .expect(fanout.owner == { term: 2, phase: "active", rev: 3 } and proc(1).role == "retired" and

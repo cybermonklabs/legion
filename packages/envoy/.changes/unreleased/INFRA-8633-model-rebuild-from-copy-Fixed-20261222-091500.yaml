@@ -2,8 +2,8 @@ kind: Fixed
 body: |-
   The delivery-promise model in `tests/models/delivery-promise` starts a rebuild after a restore of
   ENVOY_MAILBOXES, and after the forced restart that follows one, at the newest unexpired copy the
-  restored mailbox stream holds (`rebuildFromCopy`), as fan-out does: a marker records no source and
-  an expired copy is gone, so neither can say where fan-out's copies end. Before, it started at the
+  restored mailbox stream holds (`rebuildFromCopy`), as fan-out does: fan-out reads only the
+  partition's copies there, never a marker, and an expired copy is gone. Before, it started at the
   newest source any kept message named, an expired copy or a marker included, so its replays
   expected fewer copies again than fan-out stores. After a restore of ENVOY_NOTIFICATIONS alone, or
   of `envoy_fanout`, the rebuild still starts at the newest source any message names.
