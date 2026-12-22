@@ -327,7 +327,6 @@ const tablesIfPresent = [
   "merge_bot_judgements",
   "merge_bot_outcome_claims",
   "merge_bot_outcomes",
-  "merge_bot_person_order_journal",
   "merge_bot_queue_reads",
   "merge_bot_run_causes",
   // Staging state is optional for older schemas; list dependent rows before stagings.

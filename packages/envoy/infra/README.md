@@ -2184,26 +2184,22 @@ does not name it.
 Setting, changing or unsetting it replaces the app's pods as any change to its pod
 template does.
 
-`parentStatusRule`, `false` by default, turns on Dispatch's parent-status rule: `true` renders
-`DISPATCH_PARENT_STATUS_RULE=on` on the `envoy-dispatch` container alone, in every mode that runs
-Dispatch, right after `DISPATCH_SERVER_URL` and the variables that follow it:
+`parentStatusRuleProjects`, empty by default, lists the projects that Dispatch's parent-status
+rule holds in: a list renders `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, the keys joined by commas,
+on the `envoy-dispatch` container alone, in every mode that runs Dispatch, right after
+`DISPATCH_SERVER_URL` and the variables that follow it:
 `DISPATCH_SERVED_ORIGINS` and `DISPATCH_FORMER_ORIGINS` where a list renders, `DISPATCH_OUTSIDE_ORIGIN` with `outsideOrigin`, `DISPATCH_SIGNIN_PASSKEY` with `signInPasskey`, then `DISPATCH_TRUSTED_PROXY_RANGES` with `trustedProxyRanges` and `DISPATCH_CONVERSATION_FRAME_ORIGINS` with `conversationFrameOrigins`.
-With it Dispatch refuses a write that leaves a parent's status out of line with
-its children's, and at boot it runs the one-time fix of the parents and children that break the
-rule. The fix runs once per database, so turning the input off and on again runs nothing: a
-parent and a child that came to break the rule while it was off still break it once it is on
-again, and each status move of that child is refused until a person takes the child off that
-parent or closes it (`docs/site/src/content/docs/dispatch/server/processes.md`, the parent status fix's bullet). Set
-it only when two conditions hold. First, each Legion daemon that writes to this Dispatch runs
-the releases with the daemon's side of the rule, which send the parent-status options. Second,
-each project's instructions retry a failed root architect with a status write of `todo` alone,
-not `backlog` and then `todo`, and that project's daemon and controller have read them. The
-rule refuses that `backlog` while an issue under the root is in work. Set it with no process
-of the earlier setting serving beside the new one ([The pods](#the-pods)). Unset, nothing is
-rendered, so a deployment that leaves it unset renders the pod it always had. An `envoyImage`
-whose `envoy-dispatch` predates the setting ignores it, as it ignores every variable its
-settings table (`packages/envoy/cmd/dispatch/settings_<feature>.go`) does not list. Setting or
-unsetting it replaces the app's pods as any change to its pod template does.
+In a listed project, a closed issue cannot have an open descendant, even in another project.
+Dispatch refuses a close over an open descendant and a create or move that would put an open issue below a closed issue in a listed project.
+Reopening an issue also reopens its closed ancestors in listed projects.
+At startup, Dispatch [repairs existing trees](../../../docs/site/src/content/docs/dispatch/server/processes.md#parent-status-repair) without changing their links.
+
+List a project only after each Legion daemon that writes to it can read the rule's refusals.
+Use a Dispatch image that reads the setting, and stop the processes with the earlier list before adding a project (see [The pods](#the-pods)).
+Pulumi preview rejects a malformed project key, including an entry with surrounding whitespace or a comma.
+Dispatch checks at startup that each listed project exists.
+An empty list renders no variable, and changing the list replaces the app's pods.
+Remove any `parentStatusRule` input and any nonempty `DISPATCH_PARENT_STATUS_RULE` value before deploying an image that reads the project list.
 
 Dispatch takes a Legion issue's status write, the removal of its `legion` label and its move out
 from under every labelled issue from every credential that may write the project, and the
@@ -2839,11 +2835,12 @@ event is final. A build from before that change (#2392) reads past an event stil
 newest one, so during a roll that first brings the change, at more than one replica, an old pod's
 live stream and delivery hub can skip an event a new pod commits out of id order; deploy that
 release at one replica, which recreates the pod, and raise the count afterwards.
-`parentStatusRule` makes a crossing too: a process with the rule off still takes writes that
-break it after the one fix at boot has run, and the fix does not run again. So no process of the
-earlier setting may serve once a process of the new one does, whether the apply changes the input
-or first brings an image that reads it. At one replica the app's `Recreate` strategy stops the
-old pod before the new one starts; at more replicas, scale the app to zero before that apply.
+Adding a project to `parentStatusRuleProjects` makes a crossing too: a process whose list lacks
+the project still takes writes that break the rule there, and only the next start repairs them.
+So no process of the earlier setting may serve once a process of the new one does, whether the
+apply changes the input or first brings an image that reads it. At one replica the app's
+`Recreate` strategy stops the old pod before the new one starts; at more replicas, scale the app
+to zero before that apply.
 Each process closes a client connection after its next response once the connection is 60
 seconds old, so after a roll the front door's and the in-cluster callers' keep-alive connections
 spread onto the pods that have just come up.
@@ -4165,7 +4162,10 @@ ECS injects its secrets from their ARNs: `ENVOY_GITHUB_WEBHOOK_SECRET` with `git
 Each alarm pages the alarm topic (`alarmTopicArn`, or `<N>-alarms`) on one matching line in five minutes (`Sum` over 300 s at least 1,
 missing data not breaching) and sends the OK transition there too, so the channel sees the signal
 stop: `<N>-publish-failure` (a JetStream publish that did not complete), `<N>-webhook-refused` (a
-delivery NATS can never take, answered 422), `<N>-reconnect-hooks-stalled` (a KV watch rebuild that
+delivery NATS can never take, answered 422; also a held CI refusal, a run or suite that names no
+pull request refused by a record of its commit that it would take past its bound, logged and
+counted the same way, though the refusal alone does not fail the delivery),
+`<N>-reconnect-hooks-stalled` (a KV watch rebuild that
 has not succeeded for a minute after a NATS reconnect, so the listener's caches serve what they
 last held and `/healthz` answers 200 `degraded`; or, in the fixed consumer naming mode, a read of
 the cutover marker that keeps failing after the rebuild, which `/healthz` names as the `cutover
@@ -4184,7 +4184,11 @@ That WARN raises the alarm for one five-minute period; it clears even while the 
 first failure or refusal in each listener task: a later one of the same delivery, such as each of
 the redeliveries Dispatch's sweep asks for over 72 hours, is logged
 `redelivery <delivery>: <action> refused` (or `failed`), which no filter counts, so one delivery
-pages once per task, and again after a restart. Each description names `logGroupName` as the log
+pages once per task, and again after a restart. A held CI refusal alone does not fail its
+delivery, so the refusal is counted once. A later failure of the same delivery, such as a failed
+envelope publish, still answers it 503 and Dispatch asks for it again; the refusal it meets then
+is logged with the `redelivery` prefix and not counted. A later delivery that the same record
+refuses is a new delivery, counted again. Each description names `logGroupName` as the log
 to read, and assumes the wiring of the deployment the alarms were written for: that GitHub
 deliveries come from Dispatch's GitHub App (`legion-envoy`), whose redelivery sweep retries them,
 and that Slack retries an event three times.
@@ -7013,10 +7017,12 @@ This set holds no subject of the task bucket `legion_tasks` (`packages/envoy/leg
 `ListenerPermissions(machineID)`, the session consumers' left out, the info,
 filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `delivery-jobs` and
 `legion-state-events` durables (`core.DispatchDurables()`; the last is the Legion state intake's,
-on every Legion daemon's state lane); the key-value calls for `envoy_webhook_redelivery`;
-publication of every session's agent-stream control subject; subscription to every session's
-agent-stream frames; and publication and subscription on `dispatch.rooms.>` for document-room
-messages and their replies under the same prefix. A `gcp:NatsHub` user with `dispatchMachineId`
+on every Legion daemon's state lane); the info, both create forms, pull and acknowledgements of
+`merge-bot-runner-events`, but no delete of that durable; the key-value calls for
+`envoy_webhook_redelivery`; publication of every session's agent-stream control subject;
+subscription to every session's agent-stream frames; and publication and subscription on
+`dispatch.rooms.>` for document-room messages and their replies under the same prefix. A
+`gcp:NatsHub` user with `dispatchMachineId`
 holds it. No session shares the user, so it holds none of `SessionPermissions`: it is a direct
 publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
 Its publish deny is the base entries' with Dispatch's lane, `notifications.dispatch.>`, and the CI
