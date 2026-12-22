@@ -58,11 +58,16 @@ while (( SECONDS < done_by )) && IFS= read -r -t "$((done_by - SECONDS))" line <
 done
 [[ $restored == 1 && $serving == 1 && $key =~ ^[A-Z]+-[0-9]+$ ]] || fail 'no matching real startup before the smoke timeout'
 "${http[@]}" "$base/healthz" | jq -e --arg commit "$COMMIT" '.ok == true and .commit == $commit' >/dev/null
+unauth=$(curl -q --noproxy '*' -sS --max-time 4 -o /dev/null -w '%{http_code}' \
+  --connect-to "$PREVIEW_SERVICE.svc.cluster.local:80:$PREVIEW_POD_IP:8768" "$base/api/v1/issues/$key")
+[[ $unauth == 401 ]] || fail "the unsigned Service request returned $unauth instead of 401"
 # Feed the session cookie back over stdin, never into the log or the process arguments.
 if ! "${http[@]}" -c - -o /dev/null "$base/auth/_dev/signin?login=alice&next=/" |
   "${http[@]}" -b /dev/stdin "$base/api/v1/issues/$key" | jq -e --arg key "$key" '.key == $key' >/dev/null; then
   fail 'the signed-in Service path could not read the seeded issue'
 fi
+socket=/run/s7a-preview/run/pg/.s.PGSQL.55432
+[[ -S $socket ]] || fail 'no live owned database socket'
 kill -TERM "$pid"
 status=0
 wait "$pid" || status=$?
@@ -70,8 +75,12 @@ pid=''
 [[ $status == 143 ]] || fail "shutdown returned $status instead of 143"
 IFS= read -r -t 1 line <&3 || fail 'no shutdown result'
 [[ $line == 'PREVIEW-STOPPED status=143' ]] || fail 'no clean shutdown receipt'
+[[ ! -S $socket ]] || fail 'the owned database socket remains after shutdown'
 for endpoint in 127.0.0.1:8766 127.0.0.1:8767 "$PREVIEW_POD_IP:8768"; do
-  if timeout 2 bash -c 'exec 4<>"/dev/tcp/$1/$2"' _ "${endpoint%:*}" "${endpoint##*:}" 2>/dev/null; then
+  if timeout 2 bash -s -- "${endpoint%:*}" "${endpoint##*:}" 2>/dev/null <<'BASH'
+exec 4<>"/dev/tcp/$1/$2"
+BASH
+  then
     fail "a listener still answers at $endpoint after shutdown"
   fi
 done

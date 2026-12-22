@@ -21,6 +21,43 @@ Two Jobs on the MultiKueue manager, in the namespace `builds`, and one program r
   into the harness itself, reached by `kubectl port-forward`, through the browser suite's client
   (`e2e/api.ts`), as the people and sessions who wrote each item.
 
+## Disposable command-worker preview
+
+The disposable preview seeds synthetic issues from its image. It does not use the shared
+serving Job or the copy tool. The image build installs `serve-seeded.sh` and
+`dispatch-native-exec.sh` as executables under `/opt/s7a` and copies its verified
+`build-inputs.json` there. The server entrypoint is `/opt/s7a/serve-seeded.sh`; the
+worker still executes `/work/runtime/packages/envoy/dispatch-e2e agent` directly.
+Run both from the image digest as user and group `1000`, with a read-only root
+filesystem. The image must have a passwd entry for user `1000` so `initdb` can
+run. Only the server needs a fresh writable mount at `/run/s7a-preview`.
+
+The server requires the original `PREVIEW_DEADLINE` in UTC (the same absolute
+expiry for any replacement), the receipt's `COMMIT` and `ARCHIVE_SHA256`,
+`PREVIEW_SERVICE=dispatch-preview.<namespace>`, and `PREVIEW_POD_IP` from the pod.
+Supply `DISPATCH_AGENT_LISTEN_ADDR=0.0.0.0:8767`, the tested projected-token
+`DISPATCH_AGENT_OIDC_ISSUER`, its dedicated HTTPS `DISPATCH_AGENT_OIDC_AUDIENCE`,
+and `DISPATCH_AGENT_NAMESPACE` and `DISPATCH_AGENT_SERVICE_ACCOUNT`. Mount the private
+certificate, key and scoped worker chat key read-only in this server alone; pass
+their paths in `DISPATCH_AGENT_TLS_CERT_FILE`, `DISPATCH_AGENT_TLS_KEY_FILE` and
+`DISPATCH_AGENT_CHAT_TOKEN_FILE`. The private TLS check uses system trust, or a
+read-only CA file at `S7A_PRIVATE_TLS_CA_FILE` for a separately issued test certificate.
+The synthetic seed and sign-in checks do not need a live model provider.
+
+The image needs the approved archive's harness, Bun, compiled Dispatch and web
+assets at their installed paths. It must also provide PostgreSQL 18, `vector` and
+the PostgreSQL 18 build of `pg_textsearch`, including its extension SQL. The seeded
+archive builder does not install `pg_textsearch`; the reviewed image build must
+supply it before serving this schema. The launcher installs nothing.
+
+Run `bash seeded-runtime-smoke.sh deadline`, then `bash seeded-runtime-smoke.sh receipt`
+and `bash seeded-runtime-smoke.sh serve` inside the disposable image with the same
+user, mounts and inputs. The first two runs refuse before restore. The last reads
+the seed through the Service host name at the pod address, then stops the launcher
+and checks that its listeners and database socket are gone. This does not test routing
+from another pod or authenticate a projected worker token; run those checks separately
+with the stage's admitted network and issuer.
+
 ## The copy scope
 
 `scope.json` names the issues and the projects they may come from: INFRA-1196 and INFRA-1253, of
