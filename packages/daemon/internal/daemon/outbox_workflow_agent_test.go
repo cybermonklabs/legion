@@ -11,9 +11,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -57,8 +58,8 @@ func TestAWorkflowStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
 		Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
-	factCtx := engine.OpenFact(pg.InClass(ctx, pg.ClassFacts))
-	if err := store.Transact(factCtx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	factCtx := engine.OpenFact(ctx)
+	if err := store.TransactScoped(factCtx, pool, "the first phase's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := engine.StartFirstPhase(ctx, tx, issue, nil); err != nil {
 			return err
 		}
@@ -94,7 +95,7 @@ func TestAWorkflowStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 	if !found {
 		t.Fatal("the start row created no claim for the implementer")
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if got := machine.Claim().SessionAgent; got != stepAgent {
 		t.Fatalf("the implementer's claim records the agent %q of its session, want the step's agent %q the start named", got, stepAgent)
 	}

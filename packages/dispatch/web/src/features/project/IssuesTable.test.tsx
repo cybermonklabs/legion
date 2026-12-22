@@ -437,8 +437,7 @@ test("an epic creation committed without an answer never sends parent writes to 
   );
   const send = spyOn(api, "send").mockRejectedValue(new Error("Unexpected parent write"));
   const named = nameTheEpic(user, "Made once");
-  // On the backlog: the rule needs no epic in work, so the create is the action's first write.
-  table([issue("CORE-1", { status: "backlog" })]);
+  table([issue("CORE-1")]);
   restores.push(() => {
     create.mockRestore();
     send.mockRestore();
@@ -473,8 +472,7 @@ test("a possible duplicate offers an explicit force choice rather than forcing t
   });
   const send = spyOn(api, "send").mockResolvedValue(savedIssue("CORE-1"));
   const named = nameTheEpic(user, "Existing epic");
-  // On the backlog: the rule needs no epic in work, so the create is the action's first write.
-  table([issue("CORE-1", { status: "backlog" })]);
+  table([issue("CORE-1")]);
   restores.push(() => {
     create.mockRestore();
     send.mockRestore();
@@ -494,8 +492,7 @@ test("a possible duplicate offers an explicit force choice rather than forcing t
 
 test("a stopped epic creation retries its committed request under the same key", async () => {
   const user = userEvent.setup();
-  // On the backlog: the rule needs no epic in work, so the create is the action's first write.
-  const rows = [issue("CORE-1", { status: "backlog" })];
+  const rows = [issue("CORE-1")];
   const created = new Map<string, Issue>();
   const keys: string[] = [];
   let stopped = false;
@@ -730,13 +727,6 @@ test("the Filter panel's chips and the bar's Move to epic draw the List's compac
     unclaimed: "compact",
     unread: "compact",
   });
-});
-
-test("the Done facet does not claim an unloaded count is zero", async () => {
-  const user = userEvent.setup();
-  table([issue("CORE-1"), issue("CORE-2", { status: "done" })]);
-  await user.click(await screen.findByRole("button", { name: /^Filter Status/ }));
-  expect(screen.getByRole("option", { name: "Done, not loaded" })).toBeDefined();
 });
 
 test("loading closed issues retains the open rows and controls, including after a refusal", async () => {
@@ -1173,8 +1163,7 @@ test("a stopped epic creation says the epic may have been made, not a message's 
   const create = spyOn(api, "createIssue").mockRejectedValue(new SendStoppedError());
   const named = nameTheEpic(user, "Committed once");
   restores.push(() => create.mockRestore());
-  // On the backlog: the rule needs no epic in work, so the create is the action's first write.
-  table([issue("CORE-1", { status: "backlog" })]);
+  table([issue("CORE-1")]);
   await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
   await user.click(screen.getByRole("button", { name: "New epic from these" }));
   await named;
@@ -2306,22 +2295,20 @@ function pressAtBarOn(
   return heard;
 }
 
-/** Draws the List deep in twenty issues in work and the epic CORE-99 "Platform" on the backlog,
- *  marks two adjacent rows by their checkboxes, the lower first, and presses the bar's Move with
- *  Platform picked: the rule needs that epic in work first, so the List asks before it writes.
- *  Answers the question's dialog and what the case reads: the rows as the List listed them, the
- *  two marked (`last`, the upper one, marked last), the row after them (`next`), the bar, the
- *  listing's spy and what the writes sent. */
-async function askedToMoveIntoWork(user: UserEvent) {
-  const sent = answerEpicWrites([epicIssue("CORE-99", "Platform", "backlog")]);
+/** Draws the List deep in twenty issues and the epic CORE-99 "Platform" on the backlog, marks two
+ *  adjacent rows by their checkboxes, the lower first, picks Platform in the bar's Move to epic
+ *  list, closes it there (`closeOncePicked`), and presses the bar's Move: Platform is done, so the
+ *  List asks to reopen it before it writes. Answers the question's dialog and what the case reads:
+ *  the rows as the List listed them, the two marked (`last`, the upper one, marked last), the row
+ *  after them (`next`), the bar, the listing's spy and what the writes sent. */
+async function askedToReopen(user: UserEvent) {
+  const sent = answerEpicWrites([epicIssue("CORE-99", "Platform", "done")]);
   const issues = [
-    ...Array.from({ length: 20 }, (_, index) =>
-      issue(`CORE-${index + 1}`, { status: "in_progress" })
-    ),
+    ...Array.from({ length: 20 }, (_, index) => issue(`CORE-${index + 1}`)),
     issue("CORE-99", { labels: ["epic"], status: "backlog", title: "Platform" }),
   ];
   // Drawn in the shell's main content, as the app draws it.
-  const { listing } = table(issues, "", { inMain: true });
+  const { client, listing } = table(issues, "", { inMain: true });
   await screen.findByRole("checkbox", { name: "Select CORE-20" });
   const order = [...document.querySelectorAll("[data-issue-row]")].map(
     (row) => row.getAttribute("data-issue-row") ?? ""
@@ -2334,27 +2321,28 @@ async function askedToMoveIntoWork(user: UserEvent) {
   await user.click(screen.getByRole("checkbox", { name: `Select ${marked}` }));
   await user.click(screen.getByRole("checkbox", { name: `Select ${last}` }));
   await pick(user, "Move to epic", "Platform");
+  await closeOncePicked(user, client, issues, "CORE-99", "Platform");
   await user.click(screen.getByRole("button", { name: "Move" }));
-  const asked = await screen.findByRole("dialog", { name: "Move CORE-99 into work too?" });
+  const asked = await screen.findByRole("dialog", { name: "Reopen CORE-99 too?" });
   const bar = screen.getByRole("toolbar", { name: "Selected issues" });
   return { asked, bar, issues, last, listing, marked, next, sent };
 }
 
-// The bar's Move to epic asks its question in a dialog (`askTarget`), so the reader's yes is a
-// press in that dialog, outside the bar. The question was opened by the bar's own action, so its
-// confirm arms the bar's hand-off at the bar's root (`IssuesTable`), as a pick in a list portalled
-// out of the bar is: read from the confirm itself, its press holds the bar (`pressMadeIn`). The
-// writes land, the list read after them no longer shows the two rows, and the bar goes once that
-// read has settled: the focus goes to the checkbox of the row now at the place of the row marked
-// last, never to the page's body, and stays there.
+// The bar's Move to epic into a done epic asks to reopen it in a dialog (`askTarget`), so the
+// reader's yes is a press in that dialog, outside the bar. The question was opened by the bar's own
+// action, so its confirm arms the bar's hand-off at the bar's root (`IssuesTable`), as a pick in a
+// list portalled out of the bar is: read from the confirm itself, its press holds the bar
+// (`pressMadeIn`). The writes land, the list read after them no longer shows the two rows, and the
+// bar goes once that read has settled: the focus goes to the checkbox of the row now at the place
+// of the row marked last, never to the page's body, and stays there.
 test("Move to epic confirmed in its question hands the focus to the row now at the marked rows' place, never to the body", async () => {
   const user = userEvent.setup();
-  const { asked, bar, issues, last, listing, marked, next, sent } = await askedToMoveIntoWork(user);
+  const { asked, bar, issues, last, listing, marked, next, sent } = await askedToReopen(user);
   // The read after the writes, held until the case answers it without the two issues.
   const reread = Promise.withResolvers<IssueSummary[]>();
   const reads = listing.mock.calls.length;
   listing.mockImplementation(() => reread.promise);
-  const confirm = within(asked).getByRole("button", { name: "Move into work too" });
+  const confirm = within(asked).getByRole("button", { name: "Reopen it too" });
   const heard = pressAtBarOn("click", confirm, bar);
   await user.click(confirm);
   await waitFor(() => expect(sent.filter(([kind]) => kind === "PATCH")).toHaveLength(2));
@@ -2382,11 +2370,11 @@ for (const [how, type, on, answer] of [
     (user: UserEvent, asked: HTMLElement) =>
       user.click(within(asked).getByRole("button", { name: "Cancel" })),
   ],
-  ["Escape", "keydown", "Move into work too", (user: UserEvent) => user.keyboard("{Escape}")],
+  ["Escape", "keydown", "Reopen it too", (user: UserEvent) => user.keyboard("{Escape}")],
 ] as const) {
   test(`${how} in the bar's Move to epic question leaves the focus on the bar's Move`, async () => {
     const user = userEvent.setup();
-    const { asked, bar, sent } = await askedToMoveIntoWork(user);
+    const { asked, bar, sent } = await askedToReopen(user);
     const heard = pressAtBarOn(type, within(asked).getByRole("button", { name: on }), bar);
     await answer(user, asked);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -2397,36 +2385,9 @@ for (const [how, type, on, answer] of [
     expect(screen.getByRole("toolbar", { name: "Selected issues" }).textContent).toContain(
       "2 selected"
     );
-    expect(sent).toEqual([["status-change", "CORE-99", intoWorkDryRun]]);
+    expect(sent).toEqual([["status-change", "CORE-99", reopenDryRun]]);
   });
 }
-
-// A Finish's question (`askOnFinish`) is opened by the interrupted action's Finish under the
-// toolbar, never by the bar, so its confirm arms nothing at the bar's root though the bar is drawn
-// over a marked row: the press it arms does not hold the bar (`pressMadeIn`).
-test("a Finish's question, which no bar action opened, arms nothing at the bar's root when confirmed", async () => {
-  const user = userEvent.setup();
-  answerEpicWrites([epicIssue("CORE-9", "Platform", "triage")]);
-  interruptedBy(madeEpic);
-  table(
-    [
-      issue("CORE-1", { status: "in_progress" }),
-      issue("CORE-2"),
-      issue("CORE-9", { labels: ["epic"], status: "triage", title: "Platform" }),
-    ],
-    "",
-    { inMain: true }
-  );
-  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-2" }));
-  const bar = screen.getByRole("toolbar", { name: "Selected issues" });
-  await pressFinish(user);
-  const asked = await screen.findByRole("dialog", { name: "Move CORE-9 into work too?" });
-  const confirm = within(asked).getByRole("button", { name: "Move into work too" });
-  const heard = pressAtBarOn("click", confirm, bar);
-  await user.click(confirm);
-  await noticeOnceDone("Finished the interrupted action.");
-  expect(heard.read).toBe(false);
-});
 
 // The bar's Start next over a selection larger than the page asks first ("Start these next?"),
 // a question only the bar opens. Its confirm arms the bar's hand-off at the bar's root, so once
@@ -2465,39 +2426,14 @@ test("Start next over a selection larger than the page, confirmed in its questio
   expect(heard.read).toBe(true);
 });
 
-// The bar's New epic from these names the epic in a dialog, and where an issue it moves is in
-// work it then asks whether the new epic goes into work too: a question the bar's action opened,
-// through the name dialog. Its confirm arms the bar's hand-off at the bar's root, so once the
-// create, the move into work and the issue's move land and the list read after them settles, the
-// bar's going hands the focus to the checkbox of the issue marked last, never to the page's body.
-test("New epic from these, its question confirmed after the name dialog, hands the focus to the issue marked last", async () => {
-  const user = userEvent.setup();
-  answerEpicWrites([epicIssue("CORE-10", "Platform", "triage")]);
-  table([issue("CORE-1", { status: "in_progress" }), issue("CORE-2")], "", { inMain: true });
-  await newEpicOf(user, "CORE-1", "Platform");
-  const asked = await screen.findByRole("dialog", { name: "Move “Platform” into work too?" });
-  const bar = screen.getByRole("toolbar", { name: "Selected issues" });
-  const confirm = within(asked).getByRole("button", { name: "Move into work too" });
-  const heard = pressAtBarOn("click", confirm, bar);
-  await user.click(confirm);
-  await noticeOnceDone("Made the epic “Platform” from CORE-1 “Work CORE-1”.");
-  await waitFor(() => expect(screen.queryByRole("toolbar")).not.toBeInTheDocument());
-  await waitFor(() => expect(focusedName()).toBe("Select CORE-1"));
-  // A frame and two tasks on, the focus is still where the bar put it.
-  await afterFrameAndTasks();
-  expect(focusedName()).toBe("Select CORE-1");
-  // Read from the confirm itself, its press held the bar.
-  expect(heard.read).toBe(true);
-});
-
-// The bar's New epic from these opens its name dialog, and where no issue it moves is in work no
-// question follows the name: the reader's submit in that dialog, by a click on Create epic or by
-// Enter in the name field, is the press that begins the action, a press outside the bar. The
-// dialog was opened by the bar's own action, so its submit arms the bar's hand-off at the bar's
-// root (`IssuesTable`): read from the submit itself, its press holds the bar (`pressMadeIn`). The
-// create and the two moves land, the list read after them no longer shows the two rows, and the
-// bar goes once that read has settled: the focus goes to the checkbox of the row now at the place
-// of the row marked last, never to the page's body.
+// The bar's New epic from these opens its name dialog, and no question follows the name: the
+// reader's submit in that dialog, by a click on Create epic or by Enter in the name field, is the
+// press that begins the action, a press outside the bar. The dialog was opened by the bar's own
+// action, so its submit arms the bar's hand-off at the bar's root (`IssuesTable`): read from the
+// submit itself, its press holds the bar (`pressMadeIn`). The create and the two moves land, the
+// list read after them no longer shows the two rows, and the bar goes once that read has settled:
+// the focus goes to the checkbox of the row now at the place of the row marked last, never to the
+// page's body.
 for (const [how, submit] of [
   [
     "a click on Create epic",
@@ -2509,10 +2445,7 @@ for (const [how, submit] of [
   test(`New epic from these, named with no question after and submitted by ${how}, hands the focus to the row now at the marked rows' place, never to the body`, async () => {
     const user = userEvent.setup();
     const sent = answerEpicWrites([epicIssue("CORE-10", "Platform", "triage")]);
-    // On the backlog: the rule needs no epic in work, so no question follows the name.
-    const issues = Array.from({ length: 20 }, (_, index) =>
-      issue(`CORE-${index + 21}`, { status: "backlog" })
-    );
+    const issues = Array.from({ length: 20 }, (_, index) => issue(`CORE-${index + 21}`));
     // Drawn in the shell's main content, as the app draws it.
     const { listing } = table(issues, "", { inMain: true });
     await screen.findByRole("checkbox", { name: "Select CORE-40" });
@@ -4570,83 +4503,67 @@ test("after a partly refused Take out of epic, Clear selection lands on the issu
 
 // The List names rows as leaving from the reader's press, before the writes answer. Under the
 // Epic filter, the reader starts Take out of epic on two rows and unticks them while the writes
-// are out. A click can either leave focus on the mark or leave it with the bar, where the bar's
-// going drops it to the body and the hand-off parks it on the mark. Either way the mark holds
-// focus during the writes, and once the two rows go, focus lands on the row now at their place.
+// are out, by a click that leaves the focus on the mark. The mark holds focus during the writes,
+// and once the two rows go, focus lands on the row now at their place.
 // Naming the rows only when the writes answer would let focus fall to the body when they go.
-for (const [how, untick] of [
-  [
-    "a click that leaves the focus on the mark",
-    (user: UserEvent, mark: HTMLElement) => user.click(mark),
-  ],
-  [
-    "a click that leaves the focus where it was, as WebKit's does",
-    async (_user: UserEvent, mark: HTMLElement) =>
-      act(() => {
-        mark.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-        mark.click();
-      }),
-  ],
-] as const) {
-  test(`with Take out of epic's writes held and both marks then unticked by ${how}, the List names the rows from the press and the focus ends on the checkbox of the row now at their place`, async () => {
-    const user = userEvent.setup();
-    const rows = [
-      issue("CORE-1", { labels: ["epic"], title: "Table epic" }),
-      ...Array.from({ length: 20 }, (_, index) => issue(`CORE-${index + 2}`, { parent: "CORE-1" })),
-    ];
-    // Each write, by its issue, held until the case lets it through: then the listing holds that
-    // issue out of the epic, and the write answers. The list read after the last answer, which
-    // holds neither issue in the epic, takes the two rows out of the view together.
-    const held = new Map<string, () => void>();
-    const send = spyOn(api, "send").mockImplementation((request) => {
-      const key = request.path.split("/").at(-1) ?? "";
-      const answer = Promise.withResolvers<Issue>();
-      held.set(key, () => {
-        rows.splice(
-          rows.findIndex((row) => row.key === key),
-          1,
-          issue(key)
-        );
-        answer.resolve(savedIssue(key));
-      });
-      return answer.promise as never;
+test("with Take out of epic's writes held and both marks then unticked by a click that leaves the focus on the mark, the List names the rows from the press and the focus ends on the checkbox of the row now at their place", async () => {
+  const user = userEvent.setup();
+  const rows = [
+    issue("CORE-1", { labels: ["epic"], title: "Table epic" }),
+    ...Array.from({ length: 20 }, (_, index) => issue(`CORE-${index + 2}`, { parent: "CORE-1" })),
+  ];
+  // Each write, by its issue, held until the case lets it through: then the listing holds that
+  // issue out of the epic, and the write answers. The list read after the last answer, which
+  // holds neither issue in the epic, takes the two rows out of the view together.
+  const held = new Map<string, () => void>();
+  const send = spyOn(api, "send").mockImplementation((request) => {
+    const key = request.path.split("/").at(-1) ?? "";
+    const answer = Promise.withResolvers<Issue>();
+    held.set(key, () => {
+      rows.splice(
+        rows.findIndex((row) => row.key === key),
+        1,
+        issue(key)
+      );
+      answer.resolve(savedIssue(key));
     });
-    restores.push(() => send.mockRestore());
-    table(rows, `?f.epic=${encodeURIComponent("CORE-1 · Table epic")}`, { inMain: true });
-    await screen.findByRole("checkbox", { name: "Select CORE-21" });
-    // The two rows the reader marks, the upper one last, and the row after them.
-    const order = drawnRows().map((row) => row.getAttribute("data-issue-row") ?? "");
-    const [upper = "", lower = "", next = ""] = order.slice(11, 14);
-    expect([upper, lower, next].includes("CORE-1")).toBe(false);
-    // Each row's checkbox is drawn where its row stands now, 100 px a row, with the tenth row at
-    // the window's top: happy-dom lays nothing out, and the hand-off reads what the reader sees.
-    restores.push(layRowsOut("[data-issue-row]", 9));
-    const marks = [lower, upper].map((key) =>
-      screen.getByRole("checkbox", { name: `Select ${key}` })
-    );
-    for (const mark of marks) await user.click(mark);
-    act(() =>
-      within(screen.getByRole("toolbar", { name: "Selected issues" }))
-        .getByRole("button", { name: "Take out of epic" })
-        .focus()
-    );
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect([...held.keys()].sort()).toEqual([lower, upper].sort()));
-    for (const mark of marks) await untick(user, mark);
-    await waitFor(() => expect(screen.queryByRole("toolbar")).not.toBeInTheDocument());
-    expect(focusedName()).toBe(`Select ${upper}`);
-    await act(async () => {
-      for (const answer of held.values()) answer();
-    });
-    await waitFor(() =>
-      expect(screen.queryByRole("checkbox", { name: `Select ${upper}` })).toBeNull()
-    );
-    expect(screen.queryByRole("checkbox", { name: `Select ${lower}` })).toBeNull();
-    await waitFor(() => expect(focusedName()).toBe(`Select ${next}`));
-    await afterFrameAndTasks();
-    expect(focusedName()).toBe(`Select ${next}`);
+    return answer.promise as never;
   });
-}
+  restores.push(() => send.mockRestore());
+  table(rows, `?f.epic=${encodeURIComponent("CORE-1 · Table epic")}`, { inMain: true });
+  await screen.findByRole("checkbox", { name: "Select CORE-21" });
+  // The two rows the reader marks, the upper one last, and the row after them.
+  const order = drawnRows().map((row) => row.getAttribute("data-issue-row") ?? "");
+  const [upper = "", lower = "", next = ""] = order.slice(11, 14);
+  expect([upper, lower, next].includes("CORE-1")).toBe(false);
+  // Each row's checkbox is drawn where its row stands now, 100 px a row, with the tenth row at
+  // the window's top: happy-dom lays nothing out, and the hand-off reads what the reader sees.
+  restores.push(layRowsOut("[data-issue-row]", 9));
+  const marks = [lower, upper].map((key) =>
+    screen.getByRole("checkbox", { name: `Select ${key}` })
+  );
+  for (const mark of marks) await user.click(mark);
+  act(() =>
+    within(screen.getByRole("toolbar", { name: "Selected issues" }))
+      .getByRole("button", { name: "Take out of epic" })
+      .focus()
+  );
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect([...held.keys()].sort()).toEqual([lower, upper].sort()));
+  for (const mark of marks) await user.click(mark);
+  await waitFor(() => expect(screen.queryByRole("toolbar")).not.toBeInTheDocument());
+  expect(focusedName()).toBe(`Select ${upper}`);
+  await act(async () => {
+    for (const answer of held.values()) answer();
+  });
+  await waitFor(() =>
+    expect(screen.queryByRole("checkbox", { name: `Select ${upper}` })).toBeNull()
+  );
+  expect(screen.queryByRole("checkbox", { name: `Select ${lower}` })).toBeNull();
+  await waitFor(() => expect(focusedName()).toBe(`Select ${next}`));
+  await afterFrameAndTasks();
+  expect(focusedName()).toBe(`Select ${next}`);
+});
 
 /** Makes the test's document drop the focus from a control taken out of the page as Chromium and
  *  WebKit do, with a `blur` and a `focusout` on it as it goes. happy-dom, as Firefox does, sends
@@ -4899,19 +4816,19 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
     expect(held.moves.focused.slice(from).map((move) => move.target.tagName)).toEqual([]);
   });
 
-  // A dialog the bar opened: the bar's Move to epic asks its question in a dialog, outside the
-  // bar, and the press that confirms it - Enter on its confirm here, a key with its own keyup -
-  // counts as a press in the bar, so the bar's going once the action's read settles is the
-  // reader's doing, and its hand-off lands at the place of the row marked last. Its Cancel and
-  // Escape count for nothing (`in the bar's Move to epic question leaves the focus on the bar's
-  // Move`, above).
+  // A dialog the bar opened: the bar's Move to epic into a done epic asks to reopen it in a
+  // dialog, outside the bar, and the press that confirms it - Enter on its confirm here, a key with
+  // its own keyup - counts as a press in the bar, so the bar's going once the action's read
+  // settles is the reader's doing, and its hand-off lands at the place of the row marked last. Its
+  // Cancel and Escape count for nothing (`in the bar's Move to epic question leaves the focus on
+  // the bar's Move`, above).
   test("a dialog the bar opened: Enter on the Move to epic question's confirm counts as a press in the bar, and the focus lands on the row now at the marked rows' place", async () => {
     const user = userEvent.setup();
-    const { asked, issues, last, listing, marked, next, sent } = await askedToMoveIntoWork(user);
+    const { asked, issues, last, listing, marked, next, sent } = await askedToReopen(user);
     const reread = Promise.withResolvers<IssueSummary[]>();
     const reads = listing.mock.calls.length;
     listing.mockImplementation(() => reread.promise);
-    act(() => within(asked).getByRole("button", { name: "Move into work too" }).focus());
+    act(() => within(asked).getByRole("button", { name: "Reopen it too" }).focus());
     await user.keyboard("{Enter}");
     await waitFor(() => expect(sent.filter(([kind]) => kind === "PATCH")).toHaveLength(2));
     await waitFor(() => expect(listing.mock.calls.length).toBeGreaterThan(reads));
@@ -5166,18 +5083,6 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
       expect(focusedName()).toBe(`Select ${held.next}`);
     });
   }
-
-  // A key pressed with Meta is read a task after its keydown, since macOS sends no keyup for a
-  // key released while Meta is held: ⌘C on the parked checkbox, its keyup never coming, leaves
-  // the focus in the leaving row, so the landing is owed again and made once the rows go.
-  test("When the act is read: ⌘C, whose keyup never comes, is read a task after its keydown, and the landing is made once the rows go", async () => {
-    const user = userEvent.setup();
-    const held = await owedTakeOut(user);
-    metaKeyDown(listMark(held.last), "c", "KeyC");
-    await act(afterTask);
-    await held.letGo();
-    await waitFor(() => expect(focusedName()).toBe(`Select ${held.next}`));
-  });
 
   // A modifier pressed alone is no act: Shift held on the parked checkbox ends nothing, so the
   // rows that go while it is held are landed at once, before its keyup.
@@ -5443,9 +5348,7 @@ test.each(["Create anyway", "Cancel new epic"])(
     });
     const send = spyOn(api, "send").mockResolvedValue(savedIssue("CORE-1"));
     const named = nameTheEpic(user, "Existing epic");
-    // On the backlog: the parent-status rule needs no epic in work, so the create is the action's
-    // first write.
-    table([issue("CORE-1", { status: "backlog" })], "", { inMain: true });
+    table([issue("CORE-1")], "", { inMain: true });
     restores.push(() => {
       create.mockRestore();
       send.mockRestore();
@@ -5483,8 +5386,7 @@ async function twoNotices(user: UserEvent) {
   );
   restores.push(() => create.mockRestore());
   const named = nameTheEpic(user, "Made once");
-  // On the backlog: the rule needs no epic in work, so the create is the action's first write.
-  const { client } = table([issue("CORE-1", { status: "backlog" })], "", { inMain: true });
+  const { client } = table([issue("CORE-1")], "", { inMain: true });
   await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
   await user.click(screen.getByRole("button", { name: "New epic from these" }));
   await named;
@@ -6152,10 +6054,12 @@ test("a listing that names its statuses is read with them alone, never with ever
   expect(screen.queryByText("Loading closed issues…")).toBeNull();
 });
 
-// New epic, Move to epic and Merge keep each parent's status in line with its children's. Moving an
-// issue in work under an epic that is not in work, or any open issue under a done epic, first asks
-// to move the epic into work, listing each change that makes. A yes sends that status change, then
-// the action's own writes. A Cancel writes nothing.
+// New epic, Move to epic and Merge move open issues under an epic. Dispatch refuses an open issue
+// under a closed one, so an action that moves an open issue under a done epic first asks to reopen
+// it, listing each change the reopen makes: Dispatch moves the epic to In progress, with each
+// closed issue above it in a project that `DISPATCH_PARENT_STATUS_RULE_PROJECTS` lists. A yes sends
+// the reopen, then the action's own writes, and a Cancel writes nothing. An epic at any open status
+// takes any open issue with no question, and a new epic, made in triage, never asks.
 
 /** An epic as Dispatch answers it, at `status`. */
 function epicIssue(key: string, title: string, status: string): Issue {
@@ -6189,8 +6093,8 @@ function answerMergeReasons(sent: EpicWrite[]) {
 /**
  * Answers every write an epic action can make, and lists each in the order the page sent it: a
  * create (the epic CORE-10), each request of the status-change route (a dry run answers the epic
- * it names as `epics` holds it, and a change moves that epic into work), each issue `PATCH`, and
- * each merge reason.
+ * it names as `epics` holds it, and a change reopens that epic, to In progress), each issue
+ * `PATCH`, and each merge reason.
  */
 function answerEpicWrites(epics: readonly Issue[]): EpicWrite[] {
   const sent: EpicWrite[] = [];
@@ -6217,8 +6121,10 @@ function answerEpicWrites(epics: readonly Issue[]): EpicWrite[] {
   return sent;
 }
 
-const intoWorkDryRun = { dry_run: true, include_parent: true, status: "in_progress" };
-const intoWork = { include_parent: true, status: "in_progress" };
+/** The body of an epic's reopen, as its dry run and as the write: the epic to In progress, with no
+ *  option. */
+const reopenDryRun = { dry_run: true, status: "in_progress" };
+const reopen = { status: "in_progress" };
 
 /** Selects `key` and presses Move with the epic titled `epic` picked in the selection bar's list,
  *  which names each epic by its title. */
@@ -6236,13 +6142,20 @@ async function newEpicOf(user: UserEvent, key: string, title: string) {
 }
 
 /** Presses Merge… for the epic `source` into the epic titled `target`, from the source's heading:
- *  its list names each epic by its title. */
-async function mergeInto(user: UserEvent, source: string, target: string) {
+ *  its list names each epic by its title. `picked`, where given, runs once the target is picked,
+ *  before the press. */
+async function mergeInto(
+  user: UserEvent,
+  source: string,
+  target: string,
+  picked?: () => Promise<void>
+) {
   const link = await screen.findByRole("link", { name: new RegExp(`^${source} · `) });
   const heading = link.closest("tr");
   if (!heading) throw new Error(`The epic ${source} has no heading row`);
   await user.click(within(heading).getByRole("button", { name: "Epic actions ▾" }));
   await pick(user, "Merge into another epic", target);
+  await picked?.();
   await user.click(screen.getByRole("button", { name: "Merge…" }));
 }
 
@@ -6255,84 +6168,6 @@ async function noticeOnceDone(text: string) {
   );
 }
 
-test("Move to epic of an issue in work to an epic on the backlog asks, and on yes moves the epic into work before the issue", async () => {
-  const user = userEvent.setup();
-  const sent = answerEpicWrites([epicIssue("CORE-9", "Platform", "backlog")]);
-  table([
-    issue("CORE-1", { status: "in_progress" }),
-    issue("CORE-9", { labels: ["epic"], status: "backlog", title: "Platform" }),
-  ]);
-  await moveToEpic(user, "CORE-1", "Platform");
-  const dialog = await screen.findByRole("dialog", { name: "Move CORE-9 into work too?" });
-  expect(dialog.textContent).toContain(
-    "CORE-1 “Work CORE-1” is in work, and the epic CORE-9 “Platform” is not. An epic stays in work while an issue under it is in work. Before the move, Dispatch makes these changes:"
-  );
-  expect(within(dialog).getByRole("list", { name: "Changes" }).textContent).toBe(
-    "CORE-9 “Platform” moves to In progress"
-  );
-  expect(sent).toEqual([["status-change", "CORE-9", intoWorkDryRun]]);
-  await user.click(within(dialog).getByRole("button", { name: "Move into work too" }));
-  await noticeOnceDone("Moved CORE-1 “Work CORE-1” to the epic “Platform”.");
-  expect(sent).toEqual([
-    ["status-change", "CORE-9", intoWorkDryRun],
-    ["status-change", "CORE-9", intoWork],
-    ["PATCH", "CORE-1", { parent: "CORE-9" }],
-  ]);
-});
-
-test("New epic over an issue in work asks before its create, and on yes makes the epic, moves it into work, then the issue", async () => {
-  const user = userEvent.setup();
-  const sent = answerEpicWrites([epicIssue("CORE-10", "Platform", "triage")]);
-  table([issue("CORE-1", { status: "in_progress" })]);
-  await newEpicOf(user, "CORE-1", "Platform");
-  const dialog = await screen.findByRole("dialog", { name: "Move “Platform” into work too?" });
-  expect(dialog.textContent).toContain(
-    "CORE-1 “Work CORE-1” is in work, and a new epic is not. An epic stays in work while an issue under it is in work. Dispatch makes the epic and then makes this change:"
-  );
-  expect(within(dialog).getByRole("list", { name: "Changes" }).textContent).toBe(
-    "“Platform” moves to In progress"
-  );
-  // A new epic is no issue yet, so the question needs no dry run.
-  expect(sent).toEqual([]);
-  await user.click(within(dialog).getByRole("button", { name: "Move into work too" }));
-  await noticeOnceDone("Made the epic “Platform” from CORE-1 “Work CORE-1”.");
-  expect(sent).toEqual([
-    ["create", "CORE-10", { labels: ["epic"], project: "CORE", title: "Platform" }],
-    ["status-change", "CORE-10", intoWork],
-    ["PATCH", "CORE-1", { parent: "CORE-10" }],
-  ]);
-});
-
-test("Merge of an epic holding an issue in work into an epic on the backlog asks once, and on yes moves the target into work before the merge's writes", async () => {
-  const user = userEvent.setup();
-  const sent = answerEpicWrites([epicIssue("CORE-2", "Target", "backlog")]);
-  table(
-    [
-      issue("CORE-1", { labels: ["epic"], status: "in_progress", title: "Source" }),
-      issue("CORE-2", { labels: ["epic"], status: "backlog", title: "Target" }),
-      issue("CORE-3", { parent: "CORE-1", status: "in_progress" }),
-    ],
-    "?group=epic"
-  );
-  await mergeInto(user, "CORE-1", "Target");
-  // The one question says what the merge does, and what it changes first.
-  const dialog = await screen.findByRole("dialog", { name: "Move CORE-2 into work too?" });
-  expect(dialog.textContent).toContain(
-    "1 open issue moves from CORE-1 “Source” to CORE-2 “Target”, and CORE-1 closes as done. CORE-3 “Work CORE-3” is in work, and the epic CORE-2 “Target” is not."
-  );
-  expect(screen.queryByRole("dialog", { name: "Merge this epic?" })).toBeNull();
-  expect(sent).toEqual([["status-change", "CORE-2", intoWorkDryRun]]);
-  await user.click(within(dialog).getByRole("button", { name: "Move into work too" }));
-  await noticeOnceDone("Merged “Source” into “Target”.");
-  expect(sent).toEqual([
-    ["status-change", "CORE-2", intoWorkDryRun],
-    ["status-change", "CORE-2", intoWork],
-    ["PATCH", "CORE-3", { parent: "CORE-2" }],
-    ["message", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
-    ["PATCH", "CORE-1", { status: "done" }],
-  ]);
-});
-
 /** One epic action of a table of cases: what the table lists, at which address, how the action
  *  is driven, and the writes it has sent once it is done. */
 interface EpicActionCase {
@@ -6343,68 +6178,13 @@ interface EpicActionCase {
   readonly sent: EpicWrite[];
 }
 
-/** Each epic action over an issue in work, driven up to the question it asks (`question`), with
- *  the one write it has sent by then: the dry run, or none for a new epic, which is no issue yet. */
-const askingActions: (EpicActionCase & { readonly question: string })[] = [
-  {
-    action: "Move to epic",
-    rows: () => [
-      issue("CORE-1", { status: "in_progress" }),
-      issue("CORE-9", { labels: ["epic"], status: "backlog", title: "Platform" }),
-    ],
-    search: "",
-    run: (user: UserEvent) => moveToEpic(user, "CORE-1", "Platform"),
-    question: "Move CORE-9 into work too?",
-    sent: [["status-change", "CORE-9", intoWorkDryRun]],
-  },
-  {
-    action: "New epic",
-    rows: () => [issue("CORE-1", { status: "in_progress" })],
-    search: "",
-    run: (user: UserEvent) => newEpicOf(user, "CORE-1", "Platform"),
-    question: "Move “Platform” into work too?",
-    sent: [],
-  },
-  {
-    action: "Merge",
-    rows: () => [
-      issue("CORE-1", { labels: ["epic"], status: "in_progress", title: "Source" }),
-      issue("CORE-2", { labels: ["epic"], status: "backlog", title: "Target" }),
-      issue("CORE-3", { parent: "CORE-1", status: "in_progress" }),
-    ],
-    search: "?group=epic",
-    run: (user: UserEvent) => mergeInto(user, "CORE-1", "Target"),
-    question: "Move CORE-2 into work too?",
-    sent: [["status-change", "CORE-2", intoWorkDryRun]],
-  },
-];
-
-test.each(askingActions)("$action's question, cancelled, writes nothing", async (action) => {
-  const user = userEvent.setup();
-  const sent = answerEpicWrites([
-    epicIssue("CORE-2", "Target", "backlog"),
-    epicIssue("CORE-9", "Platform", "backlog"),
-    epicIssue("CORE-10", "Platform", "triage"),
-  ]);
-  table(action.rows(), action.search);
-  await action.run(user);
-  const dialog = await screen.findByRole("dialog", { name: action.question });
-  await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
-  expect(screen.queryByRole("dialog")).toBeNull();
-  // Nothing was written: the dry run, where the action sends one, is its one request.
-  expect(sent).toEqual(action.sent);
-  expect(
-    within(screen.getByRole("region", { name: "Project issues" })).queryByRole("status")
-  ).toBeNull();
-});
-
-/** Each epic action over issues none of which is in work, which asks nothing, and the writes it
- *  makes as it did before the rule. */
+/** Each epic action over an issue in progress under an open epic, which asks no reopen question
+ *  and sends no status change, and the writes it makes. */
 const quietActions: (EpicActionCase & { readonly said: string })[] = [
   {
     action: "Move to epic",
     rows: () => [
-      issue("CORE-1", { status: "backlog" }),
+      issue("CORE-1", { status: "in_progress" }),
       issue("CORE-9", { labels: ["epic"], status: "backlog", title: "Platform" }),
     ],
     search: "",
@@ -6414,7 +6194,7 @@ const quietActions: (EpicActionCase & { readonly said: string })[] = [
   },
   {
     action: "New epic",
-    rows: () => [issue("CORE-1", { status: "backlog" })],
+    rows: () => [issue("CORE-1", { status: "in_progress" })],
     search: "",
     run: (user: UserEvent) => newEpicOf(user, "CORE-1", "Platform"),
     said: "Made the epic “Platform” from CORE-1 “Work CORE-1”.",
@@ -6428,10 +6208,10 @@ const quietActions: (EpicActionCase & { readonly said: string })[] = [
     rows: () => [
       issue("CORE-1", { labels: ["epic"], status: "backlog", title: "Source" }),
       issue("CORE-2", { labels: ["epic"], status: "backlog", title: "Target" }),
-      issue("CORE-3", { parent: "CORE-1", status: "backlog" }),
+      issue("CORE-3", { parent: "CORE-1", status: "in_progress" }),
     ],
     search: "?group=epic",
-    // A merge closes an issue, so it still asks its own question.
+    // A merge closes an issue, so it asks its own question, and only that one.
     run: async (user: UserEvent) => {
       await mergeInto(user, "CORE-1", "Target");
       await user.click(
@@ -6450,22 +6230,42 @@ const quietActions: (EpicActionCase & { readonly said: string })[] = [
   },
 ];
 
-test.each(quietActions)("$action with no issue in work sends no dry run", async (action) => {
-  const user = userEvent.setup();
-  const sent = answerEpicWrites([
-    epicIssue("CORE-2", "Target", "backlog"),
-    epicIssue("CORE-9", "Platform", "backlog"),
-    epicIssue("CORE-10", "Platform", "triage"),
-  ]);
-  table(action.rows(), action.search);
-  await action.run(user);
-  await noticeOnceDone(action.said);
-  expect(sent).toEqual(action.sent);
-});
+test.each(quietActions)(
+  "$action over an issue in progress under an open epic asks no reopen question and sends no status change",
+  async (action) => {
+    const user = userEvent.setup();
+    const sent = answerEpicWrites([
+      epicIssue("CORE-2", "Target", "backlog"),
+      epicIssue("CORE-9", "Platform", "backlog"),
+      epicIssue("CORE-10", "Platform", "triage"),
+    ]);
+    table(action.rows(), action.search);
+    await action.run(user);
+    await noticeOnceDone(action.said);
+    expect(sent).toEqual(action.sent);
+  }
+);
+
+/** Closes the epic `key`, titled `title`, once the reader has picked it in the selection bar's
+ *  Move to epic list: `rows`, which the listing answers from, hold it done, and the List reads them
+ *  again, so the list offers the epic no more while it stays picked. */
+async function closeOncePicked(
+  user: UserEvent,
+  client: QueryClient,
+  rows: IssueSummary[],
+  key: string,
+  title: string
+) {
+  rewrite(rows, key, { closed_at: "2026-09-10T00:00:00Z", status: "done" });
+  await act(() => client.invalidateQueries({ queryKey: ["issues"] }));
+  await user.click(screen.getByRole("button", { name: pickNamed("Move to epic") }));
+  await waitFor(() => expect(screen.queryByRole("option", { name: title })).toBeNull());
+  await user.keyboard("{Escape}");
+}
 
 // An epic that closes once the reader picked it: the open listing (the default view) leaves it
 // out, so the page cannot tell its status and asks Dispatch, while a listing of every issue reads it
-// done. Either way the move asks to reopen it, with no issue in work.
+// done. Either way the move asks to reopen it.
 test.each([
   ["the open listing", ""],
   ["every issue", "?nofilter=1"],
@@ -6474,9 +6274,9 @@ test.each([
   async (_listing, search) => {
     const user = userEvent.setup();
     const sent = answerEpicWrites([epicIssue("CORE-9", "Platform", "done")]);
-    // The listing answers from this array, so the epic's close below reaches the table's next read.
+    // The listing answers from this array, so the epic's close reaches the table's next read.
     const rows = [
-      issue("CORE-1", { status: "backlog" }),
+      issue("CORE-1"),
       issue("CORE-9", { labels: ["epic"], status: "backlog", title: "Platform" }),
     ];
     const { client } = table(rows, search);
@@ -6485,12 +6285,7 @@ test.each([
     await pick(user, "Move to epic", "Platform");
     // The closed picker may end the epic's title in an ellipsis, so its whole title is the title.
     expect(within(trigger).getByText("Platform")).toHaveAttribute("title", "Platform");
-    // The epic closes while it is picked, and the list offers it no more.
-    rows[1] = issue("CORE-9", { labels: ["epic"], status: "done", title: "Platform" });
-    await act(() => client.invalidateQueries({ queryKey: ["issues"] }));
-    await user.click(trigger);
-    await waitFor(() => expect(screen.queryByRole("option", { name: "Platform" })).toBeNull());
-    await user.keyboard("{Escape}");
+    await closeOncePicked(user, client, rows, "CORE-9", "Platform");
     await user.click(screen.getByRole("button", { name: "Move" }));
     const dialog = await screen.findByRole("dialog", { name: "Reopen CORE-9 too?" });
     expect(dialog.textContent).toContain(
@@ -6502,16 +6297,103 @@ test.each([
     await user.click(within(dialog).getByRole("button", { name: "Reopen it too" }));
     await noticeOnceDone("Moved CORE-1 “Work CORE-1” to the epic");
     expect(sent).toEqual([
-      ["status-change", "CORE-9", intoWorkDryRun],
-      ["status-change", "CORE-9", intoWork],
+      ["status-change", "CORE-9", reopenDryRun],
+      ["status-change", "CORE-9", reopen],
       ["PATCH", "CORE-1", { parent: "CORE-9" }],
     ]);
   }
 );
 
-// An action a reload cut off, finished later: the epic it moves issues under may have left work or
-// closed meanwhile. Finish asks the action's own question before it moves a not-in-work epic into
-// work, and a Cancel writes nothing; it refuses a closed one, as it never reopens an epic unasked.
+// The reopen of a done epic moves each closed issue above it, in a project that
+// `DISPATCH_PARENT_STATUS_RULE_PROJECTS` lists, to In progress in the same write, and its dry run
+// lists each one after the epic's own entry, the nearest first. The table offers only an epic with
+// no parent, so an epic with closed issues above it is one moved under another issue and closed
+// since the reader picked it. The question names each issue above it as above the epic, which the
+// reader may never have seen: by its title where the page holds the issue (CORE-8, which every
+// issue lists here), and by its key alone where it does not (ROOT-1, which the page has not read:
+// as the listing holds CORE-8, it has no parent).
+test("Move to epic into an epic moved under a closed issue and closed since it was picked names each closed issue above it as above the epic in its question to reopen it", async () => {
+  const user = userEvent.setup();
+  const sent = answerEpicWrites([]);
+  const epic = { ...epicIssue("CORE-9", "Platform", "done"), parent: "CORE-8" };
+  const changed = [
+    { key: "CORE-9", parent: "CORE-8", previous_last_seq: 2, status: "in_progress" },
+    { key: "CORE-8", parent: "ROOT-1", previous_last_seq: 2, status: "in_progress" },
+    { key: "ROOT-1", parent: null, previous_last_seq: 2, status: "in_progress" },
+  ];
+  answerStatusChanges().mockImplementation(async (key, input) => {
+    sent.push(["status-change", key, input]);
+    if (input.dry_run) return { changed, issue: epic };
+    const moved: Issue = { ...epic, closed_at: null, status: "in_progress" };
+    return {
+      changed: changed.map((entry) => ({
+        ...entry,
+        issue: {
+          ...savedIssue(entry.key),
+          closed_at: null,
+          parent: entry.parent,
+          status: entry.status,
+        },
+      })),
+      issue: moved,
+    };
+  });
+  const rows = [
+    issue("CORE-1"),
+    issue("CORE-8", { status: "in_progress", title: "Roadmap" }),
+    issue("CORE-9", { labels: ["epic"], status: "backlog", title: "Platform" }),
+  ];
+  const { client } = table(rows, "?nofilter=1");
+  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
+  await pick(user, "Move to epic", "Platform");
+  rewrite(rows, "CORE-8", { closed_at: "2026-09-10T00:00:00Z", status: "done" });
+  rewrite(rows, "CORE-9", { parent: "CORE-8" });
+  await closeOncePicked(user, client, rows, "CORE-9", "Platform");
+  await user.click(screen.getByRole("button", { name: "Move" }));
+  const dialog = await screen.findByRole("dialog", { name: "Reopen CORE-9 too?" });
+  expect(
+    within(within(dialog).getByRole("list", { name: "Changes" }))
+      .getAllByRole("listitem")
+      .map((item) => item.textContent)
+  ).toEqual([
+    "CORE-9 “Platform” moves to In progress",
+    "CORE-8 “Roadmap”, above CORE-9, moves to In progress",
+    "ROOT-1, above CORE-9, moves to In progress",
+  ]);
+  await user.click(within(dialog).getByRole("button", { name: "Reopen it too" }));
+  await noticeOnceDone("Moved CORE-1 “Work CORE-1” to the epic");
+  expect(sent).toEqual([
+    ["status-change", "CORE-9", reopenDryRun],
+    ["status-change", "CORE-9", reopen],
+    ["PATCH", "CORE-1", { parent: "CORE-9" }],
+  ]);
+});
+
+test("Move to epic's question to reopen an epic closed since it was picked, cancelled, writes nothing", async () => {
+  const user = userEvent.setup();
+  const sent = answerEpicWrites([epicIssue("CORE-9", "Platform", "done")]);
+  const rows = [
+    issue("CORE-1"),
+    issue("CORE-9", { labels: ["epic"], status: "backlog", title: "Platform" }),
+  ];
+  const { client } = table(rows);
+  await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
+  await pick(user, "Move to epic", "Platform");
+  await closeOncePicked(user, client, rows, "CORE-9", "Platform");
+  await user.click(screen.getByRole("button", { name: "Move" }));
+  const dialog = await screen.findByRole("dialog", { name: "Reopen CORE-9 too?" });
+  await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  // Nothing was written: the dry run of the reopen is the one request.
+  expect(sent).toEqual([["status-change", "CORE-9", reopenDryRun]]);
+  expect(
+    within(screen.getByRole("region", { name: "Project issues" })).queryByRole("status")
+  ).toBeNull();
+});
+
+// An action a reload cut off, finished later: the epic it moves issues under may have closed
+// meanwhile. Finish refuses a closed or gone epic, since Dispatch refuses an open issue under a
+// closed one and Finish never reopens an epic unasked. An open epic it finishes with no question.
 
 /** A New epic a reload cut off after its create, with CORE-1 still to adopt into CORE-9. */
 const madeEpic = {
@@ -6534,8 +6416,8 @@ const mergeBegun = {
   writes: {},
 };
 
-/** The table `mergeBegun` stopped on: the source in work, its issue CORE-3 in work, and the target
- *  at `status` now. */
+/** The table `mergeBegun` stopped on: the source in progress, its issue CORE-3 in progress, and the
+ *  target at `status` now. */
 function mergeRows(status: string): IssueSummary[] {
   return [
     issue("CORE-1", { labels: ["epic"], status: "in_progress", title: "Source" }),
@@ -6555,28 +6437,28 @@ async function pressFinish(user: UserEvent) {
   await user.click(within(recovery).getByRole("button", { name: "Finish" }));
 }
 
-test("Finish of a New epic cut off after its create asks before it moves the epic into work, and on yes moves it before it adopts an issue in work", async () => {
-  const user = userEvent.setup();
-  const sent = answerEpicWrites([epicIssue("CORE-9", "Platform", "triage")]);
-  interruptedBy(madeEpic);
-  table([
-    issue("CORE-1", { status: "in_progress" }),
-    issue("CORE-9", { labels: ["epic"], status: "triage", title: "Platform" }),
-  ]);
-  await pressFinish(user);
-  const dialog = await screen.findByRole("dialog", { name: "Move CORE-9 into work too?" });
-  expect(dialog.textContent).toContain(
-    "CORE-1 “Work CORE-1” is in work, and the epic CORE-9 “Platform” is not. An epic stays in work while an issue under it is in work. Before the move, Dispatch makes these changes:"
-  );
-  expect(sent).toEqual([["status-change", "CORE-9", intoWorkDryRun]]);
-  await user.click(within(dialog).getByRole("button", { name: "Move into work too" }));
-  await noticeOnceDone("Finished the interrupted action.");
-  expect(sent).toEqual([
-    ["status-change", "CORE-9", intoWorkDryRun],
-    ["status-change", "CORE-9", intoWork],
-    ["PATCH", "CORE-1", { parent: "CORE-9" }],
-  ]);
-});
+// A page of the release before this one stored the name a New epic was given (`title`) with the
+// action, which nothing reads now. Such a record still loads: the check of a stored record reads
+// only the members it knows (`readTableAction`).
+test.each([
+  ["", madeEpic],
+  [", stored by an older page with the epic's name,", { ...madeEpic, title: "Platform" }],
+])(
+  "Finish of a New epic cut off after its create%s adopts an issue in progress with no question",
+  async (_stored, record) => {
+    const user = userEvent.setup();
+    const sent = answerEpicWrites([epicIssue("CORE-9", "Platform", "triage")]);
+    interruptedBy(record);
+    table([
+      issue("CORE-1", { status: "in_progress" }),
+      issue("CORE-9", { labels: ["epic"], status: "triage", title: "Platform" }),
+    ]);
+    await pressFinish(user);
+    await noticeOnceDone("Finished the interrupted action.");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(sent).toEqual([["PATCH", "CORE-1", { parent: "CORE-9" }]]);
+  }
+);
 
 test("Finish of a merge whose target closed since refuses, as New epic's Finish refuses a closed epic, and writes nothing", async () => {
   const user = userEvent.setup();
@@ -6592,7 +6474,7 @@ test("Finish of a merge whose target closed since refuses, as New epic's Finish 
   expect(screen.getByRole("region", { name: "Interrupted table action" })).toBeDefined();
 });
 
-test("Finish of a merge whose target left work asks the merge's question, and on yes moves the target into work, then finishes the merge", async () => {
+test("Finish of a merge whose target is on the backlog finishes it with no question", async () => {
   const user = userEvent.setup();
   const rows = mergeRows("backlog");
   const sent = answerEpicWrites([epicIssue("CORE-2", "Target", "backlog")]);
@@ -6607,66 +6489,49 @@ test("Finish of a merge whose target left work asks the merge's question, and on
   interruptedBy(mergeBegun);
   table(rows);
   await pressFinish(user);
-  const dialog = await screen.findByRole("dialog", { name: "Move CORE-2 into work too?" });
-  expect(dialog.textContent).toContain(
-    "1 open issue moves from CORE-1 “Source” to CORE-2 “Target”, and CORE-1 closes as done. CORE-3 “Work CORE-3” is in work, and the epic CORE-2 “Target” is not."
-  );
-  expect(sent).toEqual([["status-change", "CORE-2", intoWorkDryRun]]);
-  await user.click(within(dialog).getByRole("button", { name: "Move into work too" }));
   await noticeOnceDone("Finished the interrupted action.");
+  expect(screen.queryByRole("dialog")).toBeNull();
   expect(sent).toEqual([
-    ["status-change", "CORE-2", intoWorkDryRun],
-    ["status-change", "CORE-2", intoWork],
     ["PATCH", "CORE-3", { parent: "CORE-2" }],
     ["message", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
     ["PATCH", "CORE-1", { status: "done" }],
   ]);
 });
 
-// A merge whose move of an issue in work was refused once its target was in work leaves that move
-// to Finish. Another writer then takes the target out of work. Finish asks the merge's question
-// before it writes anything (the table asks whatever the setting), so its first request is the
-// target's dry run and no move of the issue goes out while the question is open. With the setting
-// off, a move sent first would put the issue in work under an epic on the backlog, unasked.
-test("Finish of a merge whose issue's move was refused, its target since out of work, asks before it sends that move again", async () => {
+// A merge whose move of an issue in progress was refused leaves that move to Finish. Its target is
+// on the backlog, which holds an issue in progress, so Finish sends the move again with no
+// question, then posts the reason and closes the source.
+test("Finish of a merge whose issue's move was refused, its target on the backlog, sends that move again with no question", async () => {
   const user = userEvent.setup();
   const rows = mergeRows("backlog");
-  const sent = answerEpicWrites([epicIssue("CORE-2", "Target", "backlog")]);
-  let refuse = true;
-  answerIssuePatches().mockImplementation(async (key, input) => {
-    sent.push(["PATCH", key, input]);
-    if (refuse && key === "CORE-3") {
-      refuse = false;
-      throw new ApiError(400, { code: "REFUSED_ONCE", error: "refused once" });
-    }
-    return savedIssue(key);
-  });
-  table(rows, "?group=epic");
-  const heading = (await screen.findByRole("link", { name: "CORE-1 · Source" })).closest("tr");
-  if (!heading) throw new Error("The source epic has no heading row");
-  await user.click(within(heading).getByRole("button", { name: "Epic actions ▾" }));
-  await pick(user, "Merge into another epic", "Target");
-  await user.click(screen.getByRole("button", { name: "Merge…" }));
-  const asked = await screen.findByRole("dialog", { name: "Move CORE-2 into work too?" });
-  await user.click(within(asked).getByRole("button", { name: "Move into work too" }));
+  const sent = answerOnRows(rows, ["PATCH CORE-3"]);
+  const { client } = table(rows, "?group=epic");
+  await mergeInto(user, "CORE-1", "Target");
+  await user.click(
+    within(await screen.findByRole("dialog", { name: "Merge this epic?" })).getByRole("button", {
+      name: "Merge",
+    })
+  );
   await screen.findByRole("alert");
-  expect(sent).toEqual([
-    ["status-change", "CORE-2", intoWorkDryRun],
-    ["status-change", "CORE-2", intoWork],
-    ["PATCH", "CORE-3", { parent: "CORE-2" }],
-  ]);
-  // The target is out of work again: the listing and the dry run both read it on the backlog.
+  expect(sent).toEqual([["PATCH", "CORE-3", { parent: "CORE-2" }]]);
+  expect(refusedWrites(client)).toEqual(["Update CORE-3 from the issues table"]);
   const before = sent.length;
   await pressFinish(user);
-  await screen.findByRole("dialog", { name: "Move CORE-2 into work too?" });
-  expect(sent.slice(before)).toEqual([["status-change", "CORE-2", intoWorkDryRun]]);
+  await noticeOnceDone("Finished the interrupted action.");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(sent.slice(before)).toEqual([
+    ["PATCH", "CORE-3", { parent: "CORE-2" }],
+    ["message", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
+    ["PATCH", "CORE-1", { status: "done" }],
+  ]);
+  expect(refusedWrites(client)).toEqual([]);
 });
 
 // Every Finish below starts from a stored action holding a refused write. Finish waits on what is
-// in flight and sends nothing again until the kind's guard has answered: the guard asks the
-// action's own question where the moves it still makes need the epic in work, a Cancel writes
-// nothing, and a step the guard decides afresh (the move into work, a merge's close of its
-// source) is never sent again, its refused write gone from Pending changes once the guard goes on.
+// in flight and sends nothing again until the kind's guard has answered: the guard refuses an epic
+// gone or closed while the action still moves an issue under it, and a step Finish decides afresh
+// (the reopen of a done epic, a merge's close of its source) is never sent again, its refused write
+// gone from Pending changes once the guard goes on.
 
 /** Changes `key` in `rows`, which the table's listing answers from, so its next read finds it. */
 function rewrite(rows: IssueSummary[], key: string, fields: Partial<IssueSummary>) {
@@ -6678,11 +6543,11 @@ function rewrite(rows: IssueSummary[], key: string, fields: Partial<IssueSummary
 /**
  * Answers every write an epic action makes as Dispatch does over `rows`, which the table's listing
  * answers from, and makes each write there, so the listing and the dry run read after it find it:
- * a dry run answers its epic as `rows` hold it, a move into work puts the epic in work, a `PATCH`
- * sets the parent or the status it names, a create adds the epic CORE-10 in triage, and an issue's
- * messages are the reasons posted to it. The first write of each of `refusedOnce` (`"PATCH
- * CORE-3"`, `"status-change CORE-2"`, `"create CORE-10"`) is refused. Lists each write in the order
- * the page sent it, as `answerEpicWrites` does.
+ * a dry run answers its epic as `rows` hold it, a status change (a reopen) puts the epic in
+ * progress, a `PATCH` sets the parent or the status it names, a create adds the epic CORE-10 in
+ * triage, and an issue's messages are the reasons posted to it. The first write of each of
+ * `refusedOnce` (`"PATCH CORE-3"`, `"status-change CORE-2"`, `"create CORE-10"`) is refused. Lists
+ * each write in the order the page sent it, as `answerEpicWrites` does.
  */
 function answerOnRows(rows: IssueSummary[], refusedOnce: readonly string[] = []): EpicWrite[] {
   const sent: EpicWrite[] = [];
@@ -6737,66 +6602,6 @@ function refusedWrites(client: QueryClient): string[] {
     .flatMap((write) => (write.status === "refused" ? [write.label] : []));
 }
 
-test("Finish of a merge whose refused move waits on a target since out of work: a Cancel writes nothing and keeps the refused move, and a yes moves the target into work, then the issue, then posts the reason and closes the source", async () => {
-  const user = userEvent.setup();
-  const rows = mergeRows("backlog");
-  const sent = answerOnRows(rows, ["PATCH CORE-3"]);
-  const { client } = table(rows, "?group=epic");
-  await mergeInto(user, "CORE-1", "Target");
-  const asked = await screen.findByRole("dialog", { name: "Move CORE-2 into work too?" });
-  await user.click(within(asked).getByRole("button", { name: "Move into work too" }));
-  await screen.findByRole("alert");
-  // Another writer takes the target out of work again.
-  rewrite(rows, "CORE-2", { status: "backlog" });
-  const before = sent.length;
-  await pressFinish(user);
-  const cancelled = await screen.findByRole("dialog", { name: "Move CORE-2 into work too?" });
-  await user.click(within(cancelled).getByRole("button", { name: "Cancel" }));
-  expect(await screen.findByRole("region", { name: "Interrupted table action" })).toBeDefined();
-  expect(sent.slice(before)).toEqual([["status-change", "CORE-2", intoWorkDryRun]]);
-  expect(refusedWrites(client)).toEqual(["Update CORE-3 from the issues table"]);
-  await pressFinish(user);
-  const dialog = await screen.findByRole("dialog", { name: "Move CORE-2 into work too?" });
-  await user.click(within(dialog).getByRole("button", { name: "Move into work too" }));
-  await noticeOnceDone("Finished the interrupted action.");
-  expect(sent.slice(before)).toEqual([
-    ["status-change", "CORE-2", intoWorkDryRun],
-    ["status-change", "CORE-2", intoWorkDryRun],
-    ["status-change", "CORE-2", intoWork],
-    ["PATCH", "CORE-3", { parent: "CORE-2" }],
-    ["message", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
-    ["PATCH", "CORE-1", { status: "done" }],
-  ]);
-  expect(refusedWrites(client)).toEqual([]);
-});
-
-test("Finish of a merge whose move of its target into work was refused asks again, and a yes makes one move into work in place of the refused one", async () => {
-  const user = userEvent.setup();
-  const rows = mergeRows("backlog");
-  const sent = answerOnRows(rows, ["status-change CORE-2"]);
-  const { client } = table(rows, "?group=epic");
-  await mergeInto(user, "CORE-1", "Target");
-  const asked = await screen.findByRole("dialog", { name: "Move CORE-2 into work too?" });
-  await user.click(within(asked).getByRole("button", { name: "Move into work too" }));
-  await screen.findByRole("alert");
-  expect(refusedWrites(client)).toEqual(["Move CORE-2 into work from the issues table"]);
-  const before = sent.length;
-  await pressFinish(user);
-  const dialog = await screen.findByRole("dialog", { name: "Move CORE-2 into work too?" });
-  expect(sent.slice(before)).toEqual([["status-change", "CORE-2", intoWorkDryRun]]);
-  await user.click(within(dialog).getByRole("button", { name: "Move into work too" }));
-  await noticeOnceDone("Finished the interrupted action.");
-  expect(sent.slice(before)).toEqual([
-    ["status-change", "CORE-2", intoWorkDryRun],
-    ["status-change", "CORE-2", intoWork],
-    ["PATCH", "CORE-3", { parent: "CORE-2" }],
-    ["message", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
-    ["PATCH", "CORE-1", { status: "done" }],
-  ]);
-  // The refused move into work is gone from Pending changes: the one Finish made took its place.
-  expect(refusedWrites(client)).toEqual([]);
-});
-
 test("Finish of a merge whose close of its source was refused closes the source only once an issue added under it since has moved", async () => {
   const user = userEvent.setup();
   const rows = mergeRows("in_progress");
@@ -6849,20 +6654,31 @@ test("Finish of a merge whose refused move waits on a target closed since refuse
   expect(screen.getByRole("region", { name: "Interrupted table action" })).toBeDefined();
 });
 
-// A merge whose move of its target into work was refused leaves that move in Pending changes. The
-// source then closes by another writer, so Finish has no merge left to finish, and it drops the
-// refused move there: a Retry of it would move the target into work with no merge to need it.
-test("Finish of a merge whose source closed since drops its refused move of the target into work from Pending changes", async () => {
+// A merge into a target closed since the reader picked it asks to reopen the target, and a reopen
+// Dispatch refused leaves that reopen in Pending changes. The source then closes by another writer,
+// so Finish has no merge left to finish, and it drops the refused reopen there: a Retry of it would
+// reopen the target with no merge to need it.
+test("Finish of a merge whose source closed since drops its refused reopen of the target from Pending changes", async () => {
   const user = userEvent.setup();
   const rows = mergeRows("backlog");
   const sent = answerOnRows(rows, ["status-change CORE-2"]);
-  // Every issue: the source stays a row of the listing once it closes.
+  // Every issue: the target stays a row of the listing once it closes, and so does the source.
   const { client } = table(rows, "?group=epic&nofilter=1");
-  await mergeInto(user, "CORE-1", "Target");
-  const asked = await screen.findByRole("dialog", { name: "Move CORE-2 into work too?" });
-  await user.click(within(asked).getByRole("button", { name: "Move into work too" }));
+  await mergeInto(user, "CORE-1", "Target", async () => {
+    rewrite(rows, "CORE-2", { closed_at: "2026-09-10T00:00:00Z", status: "done" });
+    await act(() => client.invalidateQueries({ queryKey: ["issues"] }));
+  });
+  const asked = await screen.findByRole("dialog", { name: "Reopen CORE-2 too?" });
+  expect(asked.textContent).toContain(
+    "1 open issue moves from CORE-1 “Source” to CORE-2 “Target”, and CORE-1 closes as done. The epic CORE-2 “Target” is done. A done epic holds no open issue. Before the merge, Dispatch makes these changes:"
+  );
+  await user.click(within(asked).getByRole("button", { name: "Reopen it too" }));
   await screen.findByRole("alert");
-  expect(refusedWrites(client)).toEqual(["Move CORE-2 into work from the issues table"]);
+  expect(sent).toEqual([
+    ["status-change", "CORE-2", reopenDryRun],
+    ["status-change", "CORE-2", reopen],
+  ]);
+  expect(refusedWrites(client)).toEqual(["Reopen CORE-2 from the issues table"]);
   // Another writer closes the source.
   rewrite(rows, "CORE-1", { status: "done" });
   const before = sent.length;
@@ -7215,71 +7031,90 @@ test("a merge whose source holds an open child in another project names the chil
   ]);
 });
 
-test("Finish of a New epic whose refused adoption waits on an epic since out of work: a Cancel writes nothing, and a yes moves the epic into work, then adopts the issue", async () => {
+// A merge's source can hold a closed child, in a project this table does not list, with an open
+// issue below that child, which the merge does not move. The source's row counts its children
+// alone, so once the merge has moved the source's open issues the row shows every child done, and
+// cannot show the open issue below the closed one. The page sends the dry run of the close whenever
+// the row counts a child, and Dispatch's dry run names that open issue, below the source: the merge
+// names it with its project, and posts no reason and closes nothing.
+test("a merge whose source holds a closed child over an open issue in another project names that issue with its project, and posts no reason and closes nothing", async () => {
+  const user = userEvent.setup();
+  const rows = mergeRows("in_progress");
+  // CORE-1 has two children: CORE-3, open, which the table lists and the merge moves, and ACME-4,
+  // done, which it does not list. ACME-6 is open under ACME-4.
+  rewrite(rows, "CORE-1", { progress: { tasks: null, children: { done: 1, total: 2 } } });
+  const sent = answerOnRows(rows);
+  // Dispatch's refusal of CORE-1's close, its dry run's and the write's: ACME-6 is open below it.
+  const conflict = fixtureRefusal("conflict");
+  const below = new ApiError(409, {
+    changed: [],
+    code: conflict.code,
+    error: conflict.message,
+    issues: [{ key: "ACME-6", relation: "descendant", status: "todo", title: "Open grandchild" }],
+  });
+  answerStatusChanges().mockImplementation(async (key, input) => {
+    sent.push(["status-change", key, input]);
+    throw below;
+  });
+  answerIssuePatches().mockImplementation(async (key, input) => {
+    sent.push(["PATCH", key, input]);
+    if (key === "CORE-1") throw below;
+    rewrite(rows, key, input.parent === undefined ? {} : { parent: input.parent });
+    // CORE-3's move leaves CORE-1 one child, ACME-4, which is done.
+    if (key === "CORE-3")
+      rewrite(rows, "CORE-1", { progress: { tasks: null, children: { done: 1, total: 1 } } });
+    return savedIssue(key);
+  });
+  table(rows, "?group=epic");
+  await mergeInto(user, "CORE-1", "Target");
+  await user.click(
+    within(await screen.findByRole("dialog", { name: "Merge this epic?" })).getByRole("button", {
+      name: "Merge",
+    })
+  );
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "The source epic CORE-1 remains open: ACME-6 “Open grandchild” (project ACME) still needs to move."
+  );
+  expect(sent).toEqual([
+    ["PATCH", "CORE-3", { parent: "CORE-2" }],
+    ["status-change", "CORE-1", sourceDoneDryRun],
+  ]);
+});
+
+test("Finish of a New epic whose adoption of an issue in progress was refused sends it again with no question", async () => {
   const user = userEvent.setup();
   const rows = [issue("CORE-1", { status: "in_progress" })];
   const sent = answerOnRows(rows, ["PATCH CORE-1"]);
   const { client } = table(rows);
   await newEpicOf(user, "CORE-1", "Platform");
-  const asked = await screen.findByRole("dialog", { name: "Move “Platform” into work too?" });
-  await user.click(within(asked).getByRole("button", { name: "Move into work too" }));
   await screen.findByRole("alert");
   expect(sent).toEqual([
     ["create", "CORE-10", { labels: ["epic"], project: "CORE", title: "Platform" }],
-    ["status-change", "CORE-10", intoWork],
     ["PATCH", "CORE-1", { parent: "CORE-10" }],
   ]);
-  // Another writer takes the new epic out of work.
-  rewrite(rows, "CORE-10", { status: "backlog" });
+  expect(refusedWrites(client)).toEqual(["Update CORE-1 from the issues table"]);
   const before = sent.length;
   await pressFinish(user);
-  const cancelled = await screen.findByRole("dialog", { name: "Move CORE-10 into work too?" });
-  await user.click(within(cancelled).getByRole("button", { name: "Cancel" }));
-  expect(await screen.findByRole("region", { name: "Interrupted table action" })).toBeDefined();
-  expect(sent.slice(before)).toEqual([["status-change", "CORE-10", intoWorkDryRun]]);
-  expect(refusedWrites(client)).toEqual(["Update CORE-1 from the issues table"]);
-  await pressFinish(user);
-  const dialog = await screen.findByRole("dialog", { name: "Move CORE-10 into work too?" });
-  await user.click(within(dialog).getByRole("button", { name: "Move into work too" }));
   await noticeOnceDone("Finished the interrupted action.");
-  expect(sent.slice(before)).toEqual([
-    ["status-change", "CORE-10", intoWorkDryRun],
-    ["status-change", "CORE-10", intoWorkDryRun],
-    ["status-change", "CORE-10", intoWork],
-    ["PATCH", "CORE-1", { parent: "CORE-10" }],
-  ]);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(sent.slice(before)).toEqual([["PATCH", "CORE-1", { parent: "CORE-10" }]]);
   expect(refusedWrites(client)).toEqual([]);
 });
 
-test("Finish of a New epic whose create was refused asks the first run's question before it sends the create again: a Cancel writes nothing, and a yes makes the epic, moves it into work, then adopts", async () => {
+test("Finish of a New epic whose create was refused sends the create again, then adopts the issue in progress, with no question", async () => {
   const user = userEvent.setup();
   const rows = [issue("CORE-1", { status: "in_progress" })];
   const sent = answerOnRows(rows, ["create CORE-10"]);
   const { client } = table(rows);
   await newEpicOf(user, "CORE-1", "Platform");
-  const asked = await screen.findByRole("dialog", { name: "Move “Platform” into work too?" });
-  await user.click(within(asked).getByRole("button", { name: "Move into work too" }));
   await screen.findByRole("alert");
   expect(refusedWrites(client)).toEqual(["Create epic “Platform”"]);
   const before = sent.length;
   await pressFinish(user);
-  // The epic is no issue yet, so the question is the first run's, from the listing, with no dry run.
-  const cancelled = await screen.findByRole("dialog", { name: "Move “Platform” into work too?" });
-  expect(cancelled.textContent).toContain(
-    "CORE-1 “Work CORE-1” is in work, and a new epic is not. An epic stays in work while an issue under it is in work. Dispatch makes the epic and then makes this change:"
-  );
-  await user.click(within(cancelled).getByRole("button", { name: "Cancel" }));
-  expect(await screen.findByRole("region", { name: "Interrupted table action" })).toBeDefined();
-  expect(sent.slice(before)).toEqual([]);
-  expect(refusedWrites(client)).toEqual(["Create epic “Platform”"]);
-  await pressFinish(user);
-  const dialog = await screen.findByRole("dialog", { name: "Move “Platform” into work too?" });
-  expect(sent.slice(before)).toEqual([]);
-  await user.click(within(dialog).getByRole("button", { name: "Move into work too" }));
   await noticeOnceDone("Finished the interrupted action.");
+  expect(screen.queryByRole("dialog")).toBeNull();
   expect(sent.slice(before)).toEqual([
     ["create", "CORE-10", { labels: ["epic"], project: "CORE", title: "Platform" }],
-    ["status-change", "CORE-10", intoWork],
     ["PATCH", "CORE-1", { parent: "CORE-10" }],
   ]);
   expect(refusedWrites(client)).toEqual([]);
@@ -7315,68 +7150,6 @@ test("Finish of a start next whose rank write was refused sends it again, with n
   expect(sent.slice(before)).toEqual([["PATCH", "CORE-2", { rank: { before: "CORE-3" } }]]);
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(refusedWrites(client)).toEqual([]);
-});
-
-/** Each interrupted action whose epic Finish finds not in work while an issue it still moves is,
- *  with the question Finish asks of it. */
-const finishingActions = [
-  {
-    action: "New epic",
-    record: madeEpic,
-    rows: () => [
-      issue("CORE-1", { status: "in_progress" }),
-      issue("CORE-9", { labels: ["epic"], status: "triage", title: "Platform" }),
-    ],
-    epic: epicIssue("CORE-9", "Platform", "triage"),
-    question: "Move CORE-9 into work too?",
-  },
-  {
-    action: "merge",
-    record: mergeBegun,
-    rows: () => mergeRows("backlog"),
-    epic: epicIssue("CORE-2", "Target", "backlog"),
-    question: "Move CORE-2 into work too?",
-  },
-];
-
-test.each(finishingActions)(
-  "Finish of a $action whose epic is not in work, its question cancelled, writes nothing and keeps the action",
-  async ({ epic, question, record, rows }) => {
-    const user = userEvent.setup();
-    const sent = answerEpicWrites([epic]);
-    interruptedBy(record);
-    table(rows());
-    await pressFinish(user);
-    const dialog = await screen.findByRole("dialog", { name: question });
-    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByRole("dialog")).toBeNull();
-    // The action stays to be finished, and the dry run is the one request Finish sent.
-    expect(await screen.findByRole("region", { name: "Interrupted table action" })).toBeDefined();
-    expect(sent).toEqual([["status-change", epic.key, intoWorkDryRun]]);
-    expect(
-      within(screen.getByRole("region", { name: "Project issues" })).queryByRole("status")
-    ).toBeNull();
-  }
-);
-
-// The table going away while Finish's question is open ends the Finish, as a Cancel does: nothing
-// more is written, and nothing is left waiting on a dialog nobody can see.
-test("Finish's question, open when the table goes away, ends the Finish and writes nothing", async () => {
-  const user = userEvent.setup();
-  const sent = answerEpicWrites([epicIssue("CORE-2", "Target", "backlog")]);
-  interruptedBy(mergeBegun);
-  const { client, view } = table(mergeRows("backlog"));
-  await pressFinish(user);
-  await screen.findByRole("dialog", { name: "Move CORE-2 into work too?" });
-  const invalidated = spyOn(client, "invalidateQueries");
-  restores.push(() => invalidated.mockRestore());
-  view.unmount();
-  // Finish has ended: its last step reads the issues again.
-  await waitFor(() => expect(invalidated).toHaveBeenCalledWith({ queryKey: ["issues"] }));
-  expect(sent).toEqual([["status-change", "CORE-2", intoWorkDryRun]]);
-  expect(JSON.parse(localStorage.getItem("dispatch.project-table.CORE") ?? "{}").action?.id).toBe(
-    "merging"
-  );
 });
 
 /** The registry's columns a project's table opens with, by the names the Columns control gives

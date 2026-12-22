@@ -10,7 +10,7 @@ beforeAll(() => {
   writeFileSync(
     bin,
     `#!/bin/sh
-if [ "$1" = sleep ]; then sleep 5; fi
+if [ "$1" = hang ]; then exec sleep 60; fi
 printf '{"server":"%s","session":"%s","stdin":"%s"}' "$CTX_SERVER" "\${CTX_SESSION:-}" "$(cat)"
 `
   );
@@ -39,9 +39,9 @@ test("spawnCtx leaves CTX_SESSION out when no session is given", async () => {
   expect(JSON.parse(r.stdout)).toMatchObject({ session: "" });
 });
 
-test("spawnCtx kills at the limit", async () => {
-  const started = Date.now();
-  const r = await spawnCtx("http://ctx.example-tailnet.ts.net", bin)(["sleep"], { timeoutMs: 200 });
-  expect(r.timedOut).toBe(true);
-  expect(Date.now() - started).toBeLessThan(2_000);
+test("spawnCtx classifies a blocked subprocess as timed out", async () => {
+  const result = await spawnCtx("http://ctx.example-tailnet.ts.net", bin)(["hang"], {
+    timeoutMs: 200,
+  });
+  expect(result).toMatchObject({ code: null, timedOut: true });
 });

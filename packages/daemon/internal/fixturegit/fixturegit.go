@@ -31,13 +31,16 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // Runner runs a fixture's git or jj commands under one environment. Env is the whole environment
 // of each child, as exec.Cmd takes it, so a fixture that hands its commands a handful of variables
 // of its own passes them as they are. There is no binary: argv[0] names it, so a fixture that runs
-// a pinned git or jj passes that path itself. Ctx, when set, bounds each command: the command is
-// killed when Ctx ends, and its failure names Ctx's cause (context.Cause) before what was run.
+// a pinned git or jj passes that path itself. Each command is bounded: a Ctx with a deadline of its
+// own bounds it alone; otherwise it is killed at the end of testwait's span from its start
+// (testwait.Context), or when Ctx, when set, ends first. Its failure then names that end's cause
+// (context.Cause) before what was run.
 type Runner struct {
 	TB  testing.TB
 	Env []string
@@ -120,11 +123,11 @@ func compiled(tb testing.TB, name string) string {
 
 // With is the runner with extra added to its environment, as a copy, so the one it was made from
 // is unchanged and two runners of one fixture do not share an array. A key in extra wins over the
-// same key in Env, as exec.Cmd takes the last value of a key.
+// same key in Env, as exec.Cmd takes the last value of a key. The copy keeps the runner's Ctx.
 func (r Runner) With(extra ...string) Runner {
 	env := make([]string, 0, len(r.Env)+len(extra))
 	env = append(append(env, r.Env...), extra...)
-	return Runner{TB: r.TB, Env: env}
+	return Runner{TB: r.TB, Env: env, Ctx: r.Ctx}
 }
 
 // Run runs argv in dir and returns its combined output, trimmed, failing the test when the command
@@ -138,9 +141,10 @@ func (r Runner) Run(dir string, argv ...string) string {
 // a trim would take away, or a line count.
 func (r Runner) Raw(dir string, argv ...string) string {
 	r.TB.Helper()
-	output, err := r.command(dir, argv).CombinedOutput()
+	command, ctx := r.command(dir, argv)
+	output, err := command.CombinedOutput()
 	if err != nil {
-		r.TB.Fatalf("%s%s in %s: %v\n%s", r.cause(), strings.Join(argv, " "), dir, err, output)
+		r.TB.Fatalf("%s%s in %s: %v\n%s", causeOf(ctx), strings.Join(argv, " "), dir, err, output)
 	}
 	return string(output)
 }
@@ -150,12 +154,12 @@ func (r Runner) Raw(dir string, argv ...string) string {
 // part of the value. What the command printed on stderr appears in the failure instead.
 func (r Runner) Out(dir string, argv ...string) string {
 	r.TB.Helper()
-	command := r.command(dir, argv)
+	command, ctx := r.command(dir, argv)
 	var stderr strings.Builder
 	command.Stderr = &stderr
 	output, err := command.Output()
 	if err != nil {
-		r.TB.Fatalf("%s%s in %s: %v\n%s", r.cause(), strings.Join(argv, " "), dir, err, stderr.String())
+		r.TB.Fatalf("%s%s in %s: %v\n%s", causeOf(ctx), strings.Join(argv, " "), dir, err, stderr.String())
 	}
 	return string(output)
 }
@@ -165,33 +169,42 @@ func (r Runner) Out(dir string, argv ...string) string {
 // fails is an answer rather than a failure, takes the error.
 func (r Runner) Try(dir string, argv ...string) (string, error) {
 	r.TB.Helper()
-	output, err := r.command(dir, argv).CombinedOutput()
+	command, _ := r.command(dir, argv)
+	output, err := command.CombinedOutput()
 	return string(output), err
 }
 
-// command is argv in dir under the runner's environment. With Ctx set the command leads a process
-// group of its own, and when Ctx ends the whole group is killed, so no child the command started
-// (a git that a jj runs, say) outlives it; a child that still holds the output then is cut off a
-// second later (WaitDelay), so the wait ends too.
-func (r Runner) command(dir string, argv []string) *exec.Cmd {
-	command := exec.Command(argv[0], argv[1:]...)
-	if r.Ctx != nil {
-		command = exec.CommandContext(r.Ctx, argv[0], argv[1:]...)
-		command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
-		command.WaitDelay = time.Second
+// command is argv in dir under the runner's environment, and the context that bounds it: one that
+// ends at the end of testwait's span from this call (testwait.Context), or at Ctx's end where Ctx
+// is set and ends first; a Ctx with a deadline of its own bounds the command alone. The command
+// leads a process group of its own, and when that context ends the whole group is killed, so no
+// child the command started (a git that a jj runs, say) outlives it; a child that still holds the
+// output then is cut off a second later (WaitDelay), so the wait ends too.
+func (r Runner) command(dir string, argv []string) (*exec.Cmd, context.Context) {
+	ctx := r.Ctx
+	if ctx == nil {
+		ctx = testwait.Context(r.TB)
+	} else if _, bounded := ctx.Deadline(); !bounded {
+		end, _ := testwait.Context(r.TB).Deadline()
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, end)
+		r.TB.Cleanup(cancel)
 	}
+	command := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
+	command.WaitDelay = time.Second
 	command.Dir = dir
 	command.Env = r.Env
-	return command
+	return command, ctx
 }
 
-// cause is Ctx's cause and a separator once Ctx has ended, and nothing before.
-func (r Runner) cause() string {
-	if r.Ctx == nil || r.Ctx.Err() == nil {
+// causeOf is ctx's cause and a separator once ctx has ended, and nothing before.
+func causeOf(ctx context.Context) string {
+	if ctx.Err() == nil {
 		return ""
 	}
-	return fmt.Sprintf("%v: ", context.Cause(r.Ctx))
+	return fmt.Sprintf("%v: ", context.Cause(ctx))
 }
 
 // InitBare is the argv of a bare git repository in dir, which is what a fixture's remote is: a

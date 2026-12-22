@@ -103,10 +103,9 @@ type leftSessionClaimsLive struct {
 
 // TestLeftSessionClaimsLive drives the proof's steps against one booted daemon, one Dispatch and
 // one listener.
+//
+//nolint:paralleltest // a live proof whose daemon, scratch Dispatch and listener run on the one NATS server LEGION_E2E_NATS_URL names, and which writes the file LEGION_E2E_DAEMON_LOG names and the dispatch.log and listener.log beside it, which a proof beside it would share.
 func TestLeftSessionClaimsLive(t *testing.T) {
-	// Not parallel: a live proof whose daemon, scratch Dispatch and listener run on the one NATS
-	// server LEGION_E2E_NATS_URL names, and which writes the file LEGION_E2E_DAEMON_LOG names and the
-	// dispatch.log and listener.log beside it, which a proof beside it would share.
 	r := newLeftSessionClaimsLive(t)
 	r.step("a-fresh-session-releases-the-left-session", r.freshSessionReleasesTheLeftSession)
 	r.step("a-move-releases-its-trees-claim", r.moveReleasesTheTreesClaim)

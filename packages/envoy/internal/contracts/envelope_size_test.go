@@ -47,24 +47,29 @@ func (c noCI) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.
 
 // The listener publishes each envelope to NATS whole, and the server refuses a message past its max
 // payload, 1 MiB by default, which would lose the event on every delivery. The normalizer bounds
-// every text an envelope copies from its webhook at MaxEnvelopeTextRunes. Each kind of event the
-// daemon reads is posted to the listener's handler here with every text it copies past that bound,
-// under the longest owner (39 characters) and repository name (100) GitHub allows, so its envelope
-// is the largest the normalizer makes: in 4-byte runes, and in `<`, which costs the most bytes a
-// rune once the payload is a JSON string inside the envelope's JSON (`\\u003c`, 7 bytes). Each is
-// answered 200 and stored by a real NATS server at the default max payload. A workflow run's file
-// name, a segment of its subject, is the longest a filesystem keeps (255 bytes); a checks
-// settlement has its own bound, which the CI store's tests publish at.
+// every text an envelope copies from its webhook at MaxEnvelopeTextRunes, and a review's or a
+// comment's body at MaxEnvelopeBodyRunes. Each kind of event the daemon reads, and each comment, is
+// posted to the listener's handler here with every text it copies past its bound, under the longest
+// owner (39 characters) and repository name (100) GitHub allows, so its envelope is the largest the
+// normalizer makes: in 4-byte runes, and in `<`, which costs the most bytes a rune once the payload
+// is a JSON string inside the envelope's JSON (`\\u003c`, 7 bytes). Each is answered 200 and stored
+// by a real NATS server at the default max payload. A workflow run's file name, a segment of its
+// subject, is the longest a filesystem keeps (255 bytes); a checks settlement has its own bound,
+// which the CI store's tests publish at.
 func TestTheLargestEnvelopeOfEachKindTheDaemonReadsIsStored(t *testing.T) {
 	t.Parallel()
 	owner, repo := strings.Repeat("o", 39), strings.Repeat("r", 100)
 	repository := object{"name": repo, "full_name": owner + "/" + repo, "owner": object{"login": owner}}
 	for _, filler := range []struct{ name, rune string }{{"4-byte runes", "𝔸"}, {"<", "<"}} {
 		over := strings.Repeat(filler.rune, contracts.MaxEnvelopeTextRunes+500)
+		longBody := strings.Repeat(filler.rune, contracts.MaxEnvelopeBodyRunes+500)
 		for _, tc := range []struct {
 			event  string
 			body   object
 			capped []string
+			// wholeBody is whether the event's body is a review's or a comment's, which the
+			// normalizer bounds at MaxEnvelopeBodyRunes rather than MaxEnvelopeTextRunes.
+			wholeBody bool
 		}{
 			{
 				event: "pull_request",
@@ -80,11 +85,30 @@ func TestTheLargestEnvelopeOfEachKindTheDaemonReadsIsStored(t *testing.T) {
 				body: object{"action": over, "repository": repository,
 					"pull_request": object{"number": 42, "title": over, "head": object{"sha": over}},
 					"review": object{
-						"id": 77, "body": over, "user": object{"login": over}, "html_url": over, "state": over,
+						"id": 77, "body": longBody, "user": object{"login": over}, "html_url": over, "state": over,
 						"submitted_at": over, "commit_id": over,
 					},
 				},
-				capped: []string{"action", "title", "body", "author", "url", "state", "submitted_at", "commit_id", "head_sha"},
+				capped:    []string{"action", "title", "body", "author", "url", "state", "submitted_at", "commit_id", "head_sha"},
+				wholeBody: true,
+			},
+			{
+				event: "issue_comment",
+				body: object{"action": over, "repository": repository,
+					"issue":   object{"number": 42, "title": over, "pull_request": object{}},
+					"comment": object{"body": longBody, "user": object{"login": over}, "html_url": over},
+				},
+				capped:    []string{"action", "title", "body", "author", "url"},
+				wholeBody: true,
+			},
+			{
+				event: "pull_request_review_comment",
+				body: object{"action": over, "repository": repository,
+					"pull_request": object{"number": 42, "title": over, "head": object{"sha": over}},
+					"comment":      object{"body": longBody, "user": object{"login": over}, "html_url": over, "path": over, "line": 3},
+				},
+				capped:    []string{"action", "title", "body", "author", "url", "path", "head_sha"},
+				wholeBody: true,
 			},
 			{
 				event: "push",
@@ -149,8 +173,12 @@ func TestTheLargestEnvelopeOfEachKindTheDaemonReadsIsStored(t *testing.T) {
 				// Every text the test made too long reaches the envelope at its bound, so the envelope
 				// stored is the largest the normalizer makes.
 				for _, field := range tc.capped {
-					if runes := utf8.RuneCountInString(payload[field]); runes < contracts.MaxEnvelopeTextRunes {
-						t.Errorf("payload %s is %d runes, want it at the %d-rune bound", field, runes, contracts.MaxEnvelopeTextRunes)
+					bound := contracts.MaxEnvelopeTextRunes
+					if field == "body" && tc.wholeBody {
+						bound = contracts.MaxEnvelopeBodyRunes
+					}
+					if runes := utf8.RuneCountInString(payload[field]); runes < bound {
+						t.Errorf("payload %s is %d runes, want it at the %d-rune bound", field, runes, bound)
 					}
 				}
 				t.Logf("the stored %s is %d bytes on a %d-byte subject", tc.event, len(stored.Data), len(stored.Subject))
