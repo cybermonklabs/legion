@@ -548,6 +548,13 @@ func (s *Sweeper) Sweep(ctx context.Context) (Report, error) {
 			run.stopShort(cursor, cursorRevision)
 			return run.report, err
 		}
+		// A delivery held for its answer (Decision.held) keeps its index entry where it is. The
+		// cursor a complete sweep writes sets the next index read's floor at now less
+		// cursorOverlap, down to its minute (openDue), and an entry below that no sweep reads
+		// again. So a sweep that holds a delivery whose entry lies there is not complete.
+		if !run.decided[open.guid] && open.at.Before(minute(now.Add(-cursorOverlap))) {
+			run.report.Complete = false
+		}
 	}
 	if limited, err := run.readOwed(); limited || err != nil {
 		run.stopShort(cursor, cursorRevision)

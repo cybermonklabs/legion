@@ -960,8 +960,10 @@ func TestAReadBackTheCapCutsShortIsTakenUpBeforeTheNextRequest(t *testing.T) {
 // back-fill then indexes the older record, due since 09:59:48. The sweep at 10:04:00 holds it
 // while the read-back is unfinished; the sweep at 10:06:00 ends the read-back, which reached
 // 09:59:30 and not the older request's 09:57:30, asks for the second delivery again and holds the
-// older one (checkpoint older-not-served); the sweep at 10:08:00 reads back to the older request,
-// finds its answer and closes the record without asking GitHub for it (checkpoint older-read).
+// older one (checkpoint older-not-served). That sweep is not complete: its cursor would move the
+// next index read's floor to 10:04:00, above the older record's entry at 09:59, and no sweep would
+// read the record again. The sweep at 10:08:00 reads back to the older request, finds its answer
+// and closes the record without asking GitHub for it (checkpoint older-read).
 func TestACarriedReadBackServesOnlyTheRequestsItReadsDownTo(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

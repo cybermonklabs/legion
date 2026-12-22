@@ -193,10 +193,13 @@ func ValidHook(name string) error {
 // which a bucket may still hold; gate is the key Dispatch writes for the App hook (gateKey).
 var appHookTokens = []string{strings.TrimSuffix(recordPrefix, "."), strings.TrimSuffix(pendingPrefix, "."), cursorKey, indexKey, progressKey, "since", holdKey, answersKey, gateKey}
 
+// openRecord is a due delivery: its record and revision, and at, the minute of the index entry
+// that named it (openDue), zero for one no entry named.
 type openRecord struct {
 	guid     string
 	record   record
 	revision uint64
+	at       time.Time
 }
 
 // sortOpenRecords puts the newest delivery first, the order a listing returns them in.
