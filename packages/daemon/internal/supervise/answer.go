@@ -19,16 +19,13 @@ type sessionAnswer struct {
 
 // answered keeps the model that just answered, under the session the claim records now: the fence
 // has dropped an answer of a launch before that session's spawn (Machine.fence, sessionFrom), so
-// this one is of a launch of that session, the one that spawned it or a resume of it. It keeps too
-// whether the answer stopped on the provider's failure, which the last answer of a run says of the
-// run (Machine.runErrored), whether an abort ended it (Machine.runAborted), and that a model
-// answered since the task's take (Machine.answeredSinceTake): they say at the turn's end whether
-// the task was worked (turnEnded). It writes nothing to the store and leaves the claim exactly
-// where it found it.
+// this one is of a launch of that session, the one that spawned it or a resume of it. It keeps
+// the last answer's stop reason and that a model answered since the task's take, so the turn's
+// end can decide whether the task was worked (classifyTaskTurnEnd).
 func answered(m *Machine, _ context.Context, ev Event) error {
 	a := ev.(StreamAnswered)
 	m.answer.Store(&sessionAnswer{Answer: Answer{Model: a.Model}, session: m.claim.Session})
-	m.runErrored, m.runAborted = a.StopReason == stopReasonError, a.StopReason == stopReasonAborted
+	m.runStopReason = a.StopReason
 	m.answeredSinceTake = true
 	m.cardsAnswered()
 	return nil

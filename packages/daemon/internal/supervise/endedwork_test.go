@@ -542,7 +542,8 @@ func TestARelaunchRecordsAReportOlderThanTheCutTurnAsNoReport(t *testing.T) {
 			if !p.Interrupted {
 				t.Fatalf("the task after the death is %+v, want it taken back from the turn", p)
 			}
-			message, _ := p.message(h.claim())
+			prefix, body, _ := p.message(h.claim())
+			message := prefix + body
 			wantSays(t, message, row.says...)
 			wantSaysNot(t, message, row.saysNot...)
 		})
@@ -680,7 +681,8 @@ func TestARelaunchRecordsAReportOlderThanATakesTurnAsNoReport(t *testing.T) {
 			if !p.Interrupted || !p.ConfirmedAt.IsZero() {
 				t.Fatalf("the task after the death is %+v, want it taken back from the turn its take opened", p)
 			}
-			message, _ := p.message(h.claim())
+			prefix, body, _ := p.message(h.claim())
+			message := prefix + body
 			wantSays(t, message, row.says...)
 			wantSaysNot(t, message, row.saysNot...)
 		})

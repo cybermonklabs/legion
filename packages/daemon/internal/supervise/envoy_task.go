@@ -84,14 +84,11 @@ func replacesTask(replaced string) string {
 // seenCard is an Envoy card the agent took while a publish of the pending task was in flight,
 // whose event id names no publication the machine has been answered for yet (cardTaken): the
 // card can reach the machine before the send's goroutine posts the answer that names it.
-// Keep whether a model answered and how the turn ended: a later publish answer must settle
-// the task as the turn's end would have, without recording completion for an abort.
+// Keep the turn's result so that a late publish answer settles the task as the turn's end would.
 type seenCard struct {
 	eventID  string
 	answered bool
-	ended    bool
-	errored  bool
-	aborted  bool
+	result   taskTurnResult
 }
 
 // seenCardsKept is how many such cards a machine keeps. A send is in flight for one RPC bound at
@@ -129,20 +126,43 @@ func textHash(text string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// copyTask is the sentence a copy of a task under its text's own key opens with
-// (Delivery.EarlierEventID, message): the holder may be shown the earlier copy too. Another agent
-// reads it, so it follows ASD-STE100.
+// copyTask is the sentence in front of the body of a copy under the task text's own key
+// (Delivery.EarlierEventID, startSend): the holder may be shown the earlier copy too. Another
+// agent reads it, so it follows ASD-STE100.
 func copyTask(id string) string {
 	return "This message replaces the earlier copy of task " + id + ". If you see both copies, do this task one time only.\n\n"
 }
 
+// The zero result means no terminal end has reached the card yet.
+type taskTurnResult uint8
+
+const (
+	taskTurnOpen taskTurnResult = iota
+	taskTurnRetry
+	taskTurnAborted
+	taskTurnCompleted
+)
+
+// A turn that ended before a model answered after the take has not read the task, even if its
+// last answer was an abort. Like a provider failure, it leaves the task owed.
+func classifyTaskTurnEnd(stopReason string, unansweredTake bool) taskTurnResult {
+	switch {
+	case stopReason == stopReasonError || unansweredTake:
+		return taskTurnRetry
+	case stopReason == stopReasonAborted:
+		return taskTurnAborted
+	default:
+		return taskTurnCompleted
+	}
+}
+
 // cardsEnded keeps the first terminal end after each card so a later run cannot change how
 // that card's task settles. A turn without an answer since the card leaves the task unworked.
-func (m *Machine) cardsEnded(errored, aborted bool) {
+func (m *Machine) cardsEnded() {
 	for i := range m.cards {
 		card := &m.cards[i]
-		if !card.ended {
-			card.ended, card.errored, card.aborted = true, errored || !card.answered, aborted
+		if card.result == taskTurnOpen {
+			card.result = classifyTaskTurnEnd(m.runStopReason, !card.answered)
 		}
 	}
 }
@@ -150,23 +170,10 @@ func (m *Machine) cardsEnded(errored, aborted bool) {
 // cardsAnswered marks every kept card a turn has not ended as answered by a model (answered).
 func (m *Machine) cardsAnswered() {
 	for i := range m.cards {
-		if !m.cards[i].ended {
+		if m.cards[i].result == taskTurnOpen {
 			m.cards[i].answered = true
 		}
 	}
-}
-
-// turnLeftTaskUnworked is whether the turn now ending took the pending task and leaves it
-// unworked: its last run's last answer stopped on the provider's failure (Machine.runErrored), or
-// no model answered at all since the take (Machine.answeredSinceTake). The second is a run Oh My
-// Pi ended before its first request to the provider — a cost cap, no route — which writes no
-// answer, and whose agent never read the task.
-func (m *Machine) turnLeftTaskUnworked() bool {
-	p := m.claim.Pending
-	if p == nil || p.ConfirmedAt.IsZero() || m.turnsDelivery != p.ID {
-		return m.runErrored
-	}
-	return m.runErrored || !m.answeredSinceTake
 }
 
 // publicationStands is whether a publication of p stands on its holder's subject, waiting for the
@@ -272,8 +279,7 @@ func cardTaken(m *Machine, ctx context.Context, ev Event) error {
 // named by it. Where it is ready or idle, the card came between runs, folded in ahead of the run
 // that reads it, so the take opens the task's turn (startTurn), as an agent_start does, and that
 // run's start is a run of it (turnStartedWhileBusy). A take matched once the turn that read it
-// has ended (seenCard.ended) is settled by that end: the task retires, or a provider's failure
-// keeps it (turnEnded).
+// has ended is settled by the result recorded at that end (cardsEnded).
 func (m *Machine) takeTask(ctx context.Context, card seenCard) error {
 	p := m.claim.Pending
 	m.disarm(TimerTurn)
@@ -289,11 +295,11 @@ func (m *Machine) takeTask(ctx context.Context, card seenCard) error {
 		return m.confirmCarrying(ctx, news)
 	}
 	switch {
-	case card.ended:
+	case card.result != taskTurnOpen:
 		if err := confirm(ctx); err != nil {
 			return err
 		}
-		return m.endTaskTurn(ctx, card.errored, card.aborted)
+		return m.endTaskTurn(ctx, card.result)
 	case m.claim.State == StateWorking:
 		m.turnsDelivery, m.answeredSinceTake = p.ID, card.answered
 		return confirm(ctx)
@@ -311,24 +317,19 @@ func (m *Machine) takeTask(ctx context.Context, card seenCard) error {
 	return m.putStep(ctx, StepRecord{TurnStartedAt: m.deps.Clock.Now()})
 }
 
-// endTaskTurn is the end of the turn that read the pending task, which a take confirmed: a turn
-// that left it unworked (turnLeftTaskUnworked) leaves the task owed, and it is kept and published
-// again after the ladder's wait (taskErrored); any other end is the task's work done, recorded on
-// the delivery's row (Delivery.Ran, markDeliveryRan), which makes the credit of its news final,
-// and as the completion of its phase assignment (completedTask), which the retirement settle
-// makes reads — but for a turn an abort ended (Machine.runAborted), a person's stop among them,
-// whose task retires with no completion: the agent read it, so what it said of the approved design
-// is told, but it did not finish it, and whoever stopped it decides what comes next.
-func (m *Machine) endTaskTurn(ctx context.Context, errored, aborted bool) error {
+// endTaskTurn settles the confirmed task. An unworked task is kept and sent again after the
+// ladder's wait (taskErrored). An abort retires the task without completing its phase assignment:
+// the agent read it, so the credit of its news is final, but the agent did not finish the work.
+func (m *Machine) endTaskTurn(ctx context.Context, result taskTurnResult) error {
 	p := m.claim.Pending
-	if p == nil || p.ConfirmedAt.IsZero() {
+	if p == nil || p.ConfirmedAt.IsZero() || result == taskTurnOpen {
 		return nil
 	}
-	if errored {
+	if result == taskTurnRetry {
 		return m.taskErrored(ctx)
 	}
 	p.Ran = true
-	if aborted {
+	if result == taskTurnAborted {
 		m.log.Info("supervise: an abort ended the turn that took the task; it retires with no completion", "delivery", p.ID)
 	} else {
 		m.completedTask = p.ID
@@ -336,10 +337,9 @@ func (m *Machine) endTaskTurn(ctx context.Context, errored, aborted bool) error 
 	return m.markDeliveryRan(ctx)
 }
 
-// taskErrored keeps the task whose turn left it unworked (turnLeftTaskUnworked): the stream's
-// assistant message stopped on "error" in the last run of the turn that took it (StreamAnswered,
-// Machine.runErrored), or no model answered at all after the take, so its work is owed still. The
-// confirmation goes back (takeBackPending), the task counts one more attempt and carries the
+// taskErrored keeps the task whose turn left it unworked (classifyTaskTurnEnd): the last run's
+// assistant message stopped on "error", or no model answered after the take.
+// The confirmation goes back (takeBackPending), the task counts one more attempt and carries the
 // sentence that says why it comes again (providerErrorClears), and the ladder's wait holds it
 // before its next publish, under the key the take-back gives it (renewPublishKey): the message the
 // turn took is written into the session already, so a repeat of it would reach nobody. The
@@ -435,9 +435,9 @@ func cardBeforeReady(m *Machine, _ context.Context, ev Event) error {
 }
 
 // runBeforeReady is a run's start before the agent said ready: what the last run's answers said
-// goes (Machine.runErrored, Machine.runAborted), as at any run's start.
+// goes (Machine.runStopReason), as at any run's start.
 func runBeforeReady(m *Machine, _ context.Context, _ Event) error {
-	m.runErrored, m.runAborted = false, false
+	m.runStopReason = ""
 	return nil
 }
 
@@ -448,7 +448,7 @@ func runEndedBeforeReady(m *Machine, _ context.Context, ev Event) error {
 	if ev.(StreamTurnEnd).Continues {
 		return nil
 	}
-	m.cardsEnded(m.runErrored, m.runAborted)
-	m.runErrored, m.runAborted = false, false
+	m.cardsEnded()
+	m.runStopReason = ""
 	return nil
 }

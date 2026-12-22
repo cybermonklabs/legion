@@ -331,7 +331,7 @@ func (m *Machine) giveBackHeld() {
 // (armWindowEnd).
 //
 // Built, among the rest, is what the machine knew of the pending task's publication and take
-// (published, lapsed, cards, runErrored, runEnded, belowEnvoyContract): the rebuilt machine reads
+// (published, lapsed, cards, runStopReason, runEnded, belowEnvoyContract): the rebuilt machine reads
 // the row's delivery as a daemon start does, whose event id (Delivery.EventID) says whether a
 // publication of it stands.
 //

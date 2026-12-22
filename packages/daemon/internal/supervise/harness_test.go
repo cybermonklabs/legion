@@ -1181,7 +1181,7 @@ func (h *harness) restart() {
 //
 // A turn the agent ends after it took a task had a model answer the task in it: Oh My Pi writes
 // an assistant message for every request it makes, and a turn that took a task and wrote none
-// left it unworked (turnLeftTaskUnworked). Most cases here are about other rules and post no
+// left it unworked (classifyTaskTurnEnd). Most cases here are about other rules and post no
 // answer, so the last run's end of a turn that took a card, with no answer posted since the card,
 // is preceded here by an answer that names no model and stopped clean, as Oh My Pi's assistant
 // message of that turn would be. A case about a turn with no answer sets silentTurns.

@@ -533,9 +533,9 @@ func (d Delivery) SupersededByPlanTask(request RequestDeliver) bool {
 // confirmCarrying reads).
 type sentences struct{ abandoned, ended bool }
 
-// message is the text a delivery is published as, and which of the claim's two untold records it
-// tells (sentences): its task, behind the sentences the claim's state gives it that say what
-// became of the agent's earlier work, and then the provider's. In order:
+// message returns the prefix, body and carried-record marks of a task. It leaves out the copy
+// sentence so the sender can hash the same text whether or not it announces an earlier copy.
+// The sentences in front of the body say what became of the agent's earlier work, in order:
 //
 //   - The first task the agent that replaced an abandoned session is given names that session
 //     (abandonedTask), and says that everything of the old session is gone. A record that still
@@ -642,7 +642,7 @@ type sentences struct{ abandoned, ended bool }
 // One case still sends a stale note: the previous release's upsert carries no out_of_memory
 // column, so if an image rollback takes a marked task back again for another end, the row keeps
 // the mark, and a roll-forward sends the note for that end.
-func (d Delivery) message(c Claim) (string, sentences) {
+func (d Delivery) message(c Claim) (string, string, sentences) {
 	text, carried := d.Task, sentences{}
 	relaunch := d.Relaunch()
 	if relaunch && c.EndedWork.Tells() {
@@ -694,10 +694,7 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	if d.Again {
 		prefix += againTask(d.ID)
 	}
-	if d.EarlierEventID != "" {
-		prefix += copyTask(d.ID)
-	}
-	return workingCopyLine(d) + prefix + text, carried
+	return workingCopyLine(d) + prefix, text, carried
 }
 
 // HashBootToken is the one hash a boot token is stored and looked up by. A launch mints the token
@@ -2348,10 +2345,9 @@ func (m *Machine) startSend(ctx context.Context) error {
 	// task (Delivery.EarlierEventID). A fresh session is another holder, which the key's repeat
 	// does not reach, so its task goes under its key as it is. The hash is of the text without the sentence a
 	// copy opens with, so the next send compares like with like.
-	bare := d
-	bare.EarlierEventID = ""
-	text, _ := bare.message(m.claim)
-	hash := textHash(text)
+	prefix, body, carried := d.message(m.claim)
+	message := prefix + body
+	hash := textHash(message)
 	if p := m.claim.Pending; p != nil && p.ID == d.ID && p.ConfirmedAt.IsZero() && p.EventID != "" &&
 		p.PublishedGeneration >= m.sessionFrom && p.PublishedHash != "" && p.PublishedHash != hash {
 		p.PublishKey, p.EarlierEventID, p.EventID = p.ID+"."+hash, p.EventID, ""
@@ -2359,7 +2355,9 @@ func (m *Machine) startSend(ctx context.Context) error {
 		m.unsaved = true
 		d = *p
 	}
-	message, carried := d.message(m.claim)
+	if d.EarlierEventID != "" {
+		message = prefix + copyTask(d.ID) + body
+	}
 	m.carried.abandoned = m.carried.abandoned || carried.abandoned
 	m.carried.ended = m.carried.ended || carried.ended
 	if p := m.claim.Pending; p != nil && p.ID == d.ID {

@@ -89,7 +89,7 @@ type StreamToolStep struct {
 // step reads it from memory, and a restarted daemon knows no model until the agent answers again.
 // StopReason is why the model stopped (stream.Answered.StopReason): a run whose last answer
 // stopped on "error" ended on the provider's failure, so a task that run took is owed still
-// (Machine.runErrored, turnEnded).
+// (classifyTaskTurnEnd).
 // Generation is the launch whose connection read the frame (stream.Answered).
 type StreamAnswered struct {
 	Claim      claim.Token
@@ -1423,7 +1423,7 @@ func fillTable(t *builder) {
 	t.ignore(onPublished, noSend, unready...)
 	t.ignore(onPublished, noSend, gone...)
 
-	t.row(onRefused, "the task was not published (charged only for a refused adoption): it waits for the next trigger", refused,
+	t.row(onRefused, "the task was not published: it waits for the next trigger, charged nothing", refused,
 		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, StateReady, StateIdle, StateWorking)
 	t.ignore(onRefused, noSend, unready...)
 	t.ignore(onRefused, noSend, gone...)
@@ -1996,10 +1996,10 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 //
 // The start first clears the compaction a gone verdict dropped (Machine.lostCompaction): the
 // claim now works for a turn, so an end that cuts that working off records a turn cut off
-// (endState). A run that starts clears what the last one's answers said (Machine.runErrored).
+// (endState). A run that starts clears what the last one's answers said (Machine.runStopReason).
 func turnStarted(m *Machine, ctx context.Context, _ Event) error {
 	m.lostCompaction = nil
-	m.runErrored, m.runAborted = false, false
+	m.runStopReason = ""
 	// A step in this turn can delay the card, so the next idle period starts a full bound.
 	m.disarm(TimerTurn)
 	m.claim.State = StateWorking
@@ -2120,7 +2120,7 @@ func (m *Machine) staleStep(s StreamToolStep) bool {
 // turn cut off (endState).
 func turnStartedWhileBusy(m *Machine, ctx context.Context, _ Event) error {
 	m.lostCompaction = nil
-	m.runErrored, m.runAborted = false, false
+	m.runStopReason = ""
 	if _, open := m.claim.OpenTurn(); m.compacting == nil && open {
 		switch {
 		case m.runEnded:
@@ -2234,9 +2234,11 @@ func turnEnded(m *Machine, ctx context.Context, ev Event) error {
 		m.runContinues()
 		return nil
 	}
-	errored, aborted := m.turnLeftTaskUnworked(), m.runAborted
-	m.cardsEnded(m.runErrored, aborted)
-	m.runErrored, m.runEnded, m.answeredSinceTake, m.runAborted = false, false, false, false
+	p := m.claim.Pending
+	unansweredTake := p != nil && !p.ConfirmedAt.IsZero() && m.turnsDelivery == p.ID && !m.answeredSinceTake
+	result := classifyTaskTurnEnd(m.runStopReason, unansweredTake)
+	m.cardsEnded()
+	m.runStopReason, m.runEnded, m.answeredSinceTake = "", false, false
 	m.clearTurnUndo()
 	m.endTurn()
 	m.claim.LastTurnEnd = m.deps.Clock.Now()
@@ -2247,7 +2249,7 @@ func turnEnded(m *Machine, ctx context.Context, ev Event) error {
 	// The task's end is decided in memory first, and the turn's end goes on whatever its write
 	// did: a write the rule owes leaves the delivery unsaved for the settle to write, and the claim
 	// is idle all the same, since the agent's turn is over.
-	taskErr := m.endTaskTurn(ctx, errored, aborted)
+	taskErr := m.endTaskTurn(ctx, result)
 	if m.compacting != nil {
 		m.log.Info("supervise: a turn ended while this claim's session is being compacted; the claim stays working until the compaction ends")
 		m.compacting.inTurn, m.compacting.back = false, StateIdle
@@ -2362,6 +2364,7 @@ func blindTurnEnded(m *Machine, ctx context.Context, ev Event) error {
 	if ev.(StreamTurnEnd).Continues {
 		return nil
 	}
+	m.runStopReason = ""
 	m.reviewTurnEnded(ctx)
 	p := m.claim.Pending
 	if p == nil || !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {

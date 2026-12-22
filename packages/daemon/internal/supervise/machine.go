@@ -2197,18 +2197,12 @@ type Machine struct {
 	// names one takes the task (taskPublished). A take, a let-go and a retirement clear it. It is
 	// memory only.
 	cards []seenCard
-	// runErrored is whether the last answer of the run now running stopped on the provider's
-	// failure (StreamAnswered.StopReason, answered), read where the run ends: the last run of a
-	// turn that ends so leaves the task the turn took owed (turnEnded, endTaskTurn). runEnded is
-	// whether the last run's end said its turn goes on (StreamTurnEnd.Continues), so the next run's
-	// start writes its start line (turnStartedWhileBusy). A run's start clears both. They are
-	// memory only.
-	runErrored, runEnded bool
-	// runAborted is whether the last answer of the run now running was ended by an abort, a
-	// person's stop among them (StreamAnswered.StopReason, answered): the task the turn took is
-	// read but not finished, and its turn's end retires it with no completion (endTaskTurn). A
-	// run's start and a turn's end clear it. It is memory only.
-	runAborted bool
+	// runStopReason is the last answer's stop reason in the current run (answered). The terminal
+	// end uses it to decide whether to retry the task or retire it (classifyTaskTurnEnd).
+	runStopReason string
+	// runEnded says the last run ended but its turn went on (StreamTurnEnd.Continues), so the next
+	// run's start writes its start line (turnStartedWhileBusy).
+	runEnded bool
 	// repeatEventID is the event id the listener answered the last publish of the pending task
 	// with where that publish was a repeat (taskPublished): the bound that runs out after it gives
 	// the task a key of its own (noTake). "" where the last publish stored a message. It is memory
@@ -2216,7 +2210,7 @@ type Machine struct {
 	repeatEventID string
 	// answeredSinceTake is whether a model answered since the agent took the pending task
 	// (takeTask, answered): a turn that took it and ends with none left it unworked
-	// (turnLeftTaskUnworked). It is memory only.
+	// (classifyTaskTurnEnd). It is memory only.
 	answeredSinceTake bool
 	// belowEnvoyContract is the pending delivery whose send this machine held for a plugin that
 	// reads no task from an Envoy card (sendPending, Deps.EnvoyTaskContract), so the line that says
@@ -2838,8 +2832,8 @@ func (m *Machine) build(c Claim) {
 	m.send, m.helloDuringSend, m.unsaved, m.owedWrite = nil, false, false, nil
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.carryPending = false
-	m.published, m.lapsed, m.cards, m.runErrored, m.runEnded = "", "", nil, false, false
-	m.belowEnvoyContract, m.answeredSinceTake, m.runAborted, m.repeatEventID = "", false, false, ""
+	m.published, m.lapsed, m.cards, m.runStopReason, m.runEnded = "", "", nil, "", false
+	m.belowEnvoyContract, m.answeredSinceTake, m.repeatEventID = "", false, ""
 	m.completedTask = ""
 	m.workAdvance = WorkAdvance{}
 	m.restoredTurn, m.unansweredAsks = false, 0
@@ -6974,7 +6968,7 @@ const (
 // found it running (EndedWork.SentAgain): the next process is sent the task anew, and its message
 // says nothing of a process read wrongly as ended. So do the marks of the sentences a message to
 // it carried (carried): the next process has been sent nothing yet. So do the cards a publish
-// in flight may name (Machine.cards), and what the last run's answers said (runErrored, runEnded).
+// in flight may name (Machine.cards), and what the last run's answers said (runStopReason).
 //
 // The pending task's publication stands no more (Machine.lapsed): the next process is published
 // the task again under its key, which reaches a fresh session's new holder as a message of its
@@ -7011,7 +7005,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	if p := m.claim.Pending; p != nil {
 		m.lapsed = p.ID
 	}
-	m.cards, m.runErrored, m.runEnded = nil, false, false
+	m.cards, m.runStopReason, m.runEnded = nil, "", false
 	m.held, m.heldLaunch = nil, false
 	m.staleRelaunch, m.turnRepoint = nil, nil
 	m.turnsDelivery, m.turnStartRead, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", false, "", sentences{}, ""
