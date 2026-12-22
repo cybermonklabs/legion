@@ -112,8 +112,9 @@ func (r *edgeLogRig) send(t *testing.T, method, target string, headers http.Head
 // The named reverts: log r.RequestURI or r.URL.String() as the path, and the query's planted value
 // is in the line; log a header the line does not name, and its planted value is; drop the access
 // log from edgeHandler, and the request writes no line.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (main.newEdgeLogRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestTheEdgeAccessLogNamesTheRequestsFieldsAndNothingElse(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.newEdgeLogRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	const (
 		userAgent    = "agent-secrets/1.2.3 (edge access log row)"
 		forwardedFor = "198.51.100.7, 203.0.113.70, 35.191.0.1"
@@ -199,8 +200,9 @@ func TestTheEdgeAccessLogNamesTheRequestsFieldsAndNothingElse(t *testing.T) {
 // The named reverts: write the line before next has returned, and the refused login's line says
 // 200; drop the access log from edgeHandler, and no row writes a line; let the line go unwritten
 // when the handler panics, and the last row writes none.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (main.newEdgeLogRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestTheEdgeAccessLogWritesALineForEveryAnswer(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.newEdgeLogRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/oauth/device_authorization", func(w http.ResponseWriter, r *http.Request) {
 		// As the edge's gate refuses a person of the Workspace: before any bucket, quiet.
@@ -265,8 +267,9 @@ func TestTheEdgeAccessLogWritesALineForEveryAnswer(t *testing.T) {
 //
 // The named reverts: cut X-Forwarded-For from its start, and the balancer's entries are lost;
 // write any of the four fields uncut, and the line passes the bound.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (main.newEdgeLogRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestTheEdgeAccessLogCutsWhatTheCallerWrote(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.newEdgeLogRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	const entryLimit = 256 << 10
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(http.ResponseWriter, *http.Request) {})
@@ -316,8 +319,9 @@ func TestTheEdgeAccessLogCutsWhatTheCallerWrote(t *testing.T) {
 // The named reverts: drop edgeAnswer's Flush, and the caller reads nothing until the handler
 // returns, so the handler gives up waiting for that read; drop its Unwrap, and SetWriteDeadline
 // answers http.ErrNotSupported.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (main.newEdgeLogRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestTheEdgeAccessLogPassesTheWriterOn(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.newEdgeLogRig, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	read := make(chan struct{})
 	released := make(chan bool, 1)
 	controlled := make(chan error, 1)

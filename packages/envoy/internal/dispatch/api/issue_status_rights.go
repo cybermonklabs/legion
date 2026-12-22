@@ -15,14 +15,16 @@ import (
 )
 
 const childStatusRightsText = "In projects the parent-status rule lists, a status change on a child Legion runs " +
-	"needs a person, the child's proven project controller, or (while it is still unstarted and unpaused) " +
-	"a proven architect above it in its Legion tree setting it to todo. The daemon keeps lifecycle writes " +
-	"for children already in Todo or in flight, not moves to backlog, icebox or triage. A move of a Legion " +
-	"root to backlog also needs a person or its proven controller. A refusal is 403 STATUS_WRITE_NOT_PERMITTED. " +
+	"needs a person (a person's own credential, not a person's pod token), the child's proven project controller, " +
+	"or (while it is still unstarted and unpaused) a proven architect above it in its Legion tree setting it to todo. " +
+	"The daemon keeps lifecycle writes for children already in Todo or in flight, not moves to backlog, icebox or " +
+	"triage. A move of a Legion root to backlog also needs a person or its proven controller. A refusal is " +
+	"403 STATUS_WRITE_NOT_PERMITTED. " +
 	"An event for an actual transition by a proven project status controller carries status_role: controller. "
 
-const legionLabelRightsText = "Removing the legion label (case-insensitive) needs a person or the issue's proven " +
-	"project controller, or the entire patch is refused with 403 LEGION_LABEL_NOT_PERMITTED. "
+const legionLabelRightsText = "Removing the legion label (case-insensitive) needs a person (a person's own " +
+	"credential, not a person's pod token) or the issue's proven project controller, or the entire patch is " +
+	"refused with 403 LEGION_LABEL_NOT_PERMITTED. "
 
 func personOrStatusRepair(writer issueWriter) bool {
 	return writer.credential.IsPerson() || writer.actor == parentStatusRuleActor

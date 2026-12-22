@@ -100,6 +100,11 @@ func requireReopenedRuleParent(t *testing.T, rig ruleRig, parent string) {
 	}
 }
 
+// An agent's reopen of a closed child in a listed tree is refused through every door, and so is a
+// person's pod's: its token holds the person scope, but its agent acts for its person and is not
+// that person (model.Credential.IsPerson). The person's own credentials, a person-scoped broker
+// token, the pod's token's twin but for PersonPod, and a personal token holding person, reopen the
+// child in every tree.
 func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{parentStatusRuleProjects: []string{ruleProject}, documentClock: clocktest.Held()})
@@ -109,6 +114,33 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 		token := liveNamedToken(agent.jkt)
 		token.Projects = []string{project}
 		rig.broker.Says(project, token)
+	}
+	const podToken, personToken = "person-pod-token", "person-scoped-token"
+	pod := personScopedTokenAnswer(agent.jkt)
+	pod.PersonPod = true
+	rig.broker.Says(podToken, pod)
+	rig.broker.Says(personToken, personScopedTokenAnswer(agent.jkt))
+	personal := personalTokenHolding(t, rig.database, model.ScopePerson)
+	presenting := func(token func(project string) string) func(t *testing.T, method, path, project string, body map[string]any) *httptest.ResponseRecorder {
+		return func(t *testing.T, method, path, project string, body map[string]any) *httptest.ResponseRecorder {
+			return rig.serve(agent.presenting(t, method, path, token(project), body))
+		}
+	}
+	writers := []struct {
+		name string
+		// person is a writer the rule takes as the person: its reopen is taken in every tree.
+		person bool
+		// plainPatchOnly writes through the two plain PATCH doors alone.
+		plainPatchOnly bool
+		serve          func(t *testing.T, method, path, project string, body map[string]any) *httptest.ResponseRecorder
+	}{
+		{name: "agent", serve: presenting(func(project string) string { return project })},
+		{name: "person's pod", serve: presenting(func(string) string { return podToken })},
+		{name: "person-scoped token", person: true, serve: presenting(func(string) string { return personToken })},
+		{name: "personal token", person: true, plainPatchOnly: true, serve: func(t *testing.T, method, path, _ string, body map[string]any) *httptest.ResponseRecorder {
+			body["actor"] = map[string]any{"kind": "session", "id": "ses_reopen_personal"}
+			return rig.serve(brokerRequest(t, method, path, body, "Bearer "+personal, ""))
+		}},
 	}
 	issues := ruleRig{handler: rig.handler, database: rig.database}
 	for _, tree := range []struct {
@@ -121,51 +153,61 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 		{"entirely unlisted tree", ruleUnlistedProject, ruleUnlistedProject, "done", false},
 	} {
 		t.Run(tree.name, func(t *testing.T) {
-			for _, door := range []struct{ name, method, version, suffix string }{
-				{"v1 patch", http.MethodPatch, "v1", ""},
-				{"v2 patch", http.MethodPatch, "v2", ""},
-				{"v1 marked write", http.MethodPost, "v1", "/status-writes"},
-				{"v2 marked write", http.MethodPost, "v2", "/status-writes"},
-				{"v1 status change", http.MethodPost, "v1", "/status-change"},
-				{"v2 cascade", http.MethodPatch, "v2", ""},
+			for _, door := range []struct {
+				name, method, version, suffix string
+				// includeChildren asks the v2 PATCH to cascade the status to the children.
+				includeChildren bool
+			}{
+				{name: "v1 patch", method: http.MethodPatch, version: "v1"},
+				{name: "v2 patch", method: http.MethodPatch, version: "v2"},
+				{name: "v1 marked write", method: http.MethodPost, version: "v1", suffix: "/status-writes"},
+				{name: "v2 marked write", method: http.MethodPost, version: "v2", suffix: "/status-writes"},
+				{name: "v1 status change", method: http.MethodPost, version: "v1", suffix: "/status-change"},
+				{name: "v2 cascade", method: http.MethodPatch, version: "v2", includeChildren: true},
 			} {
-				t.Run(door.name, func(t *testing.T) {
-					label := door.name + " " + tree.name
-					parent := issues.fileIn(t, tree.parentProject, label+" parent", "in_progress", "")
-					under := parent
-					if tree.parentProject != tree.childProject {
-						under = issues.fileIn(t, tree.childProject, label+" middle", "in_progress", parent)
+				plainPatch := door.method == http.MethodPatch && door.suffix == "" && !door.includeChildren
+				for _, writer := range writers {
+					if writer.plainPatchOnly && !plainPatch {
+						continue
 					}
-					child := issues.fileIn(t, tree.childProject, label+" child", "done", under)
-					if under != parent {
-						setIssueStatus(t, rig.handler, under, "done")
-					}
-					if tree.parentStatus == "done" {
-						setIssueStatus(t, rig.handler, parent, "done")
-					}
-					body := map[string]any{"status": "todo"}
-					if door.suffix == "/status-writes" {
-						body["write_id"] = uuid.NewString()
-						body["expected_sequence"] = issueLastSeq(t, rig.database, child)
-					}
-					if door.name == "v2 cascade" {
-						body["include_children"] = true
-					}
-					path := "/api/" + door.version + "/issues/" + child + door.suffix
-					got := rig.serve(agent.presenting(t, door.method, path, tree.childProject, body))
-					want := "todo"
-					if tree.refused {
-						want = "done"
-						requireChildStatusRefusal(t, got, "STATUS_WRITE_NOT_PERMITTED", "closed child")
-					} else {
-						requireTaken(t, "reopen outside listed projects", got, http.StatusOK)
-					}
-					read := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+child, nil)
-					requireTaken(t, "read child status", read, http.StatusOK)
-					if status := decodeBody[model.Issue](t, read).Status; status != want {
-						t.Errorf("child after %s: %s, want %s", door.name, status, want)
-					}
-				})
+					t.Run(door.name+"/"+writer.name, func(t *testing.T) {
+						label := door.name + " " + writer.name + " " + tree.name
+						parent := issues.fileIn(t, tree.parentProject, label+" parent", "in_progress", "")
+						under := parent
+						if tree.parentProject != tree.childProject {
+							under = issues.fileIn(t, tree.childProject, label+" middle", "in_progress", parent)
+						}
+						child := issues.fileIn(t, tree.childProject, label+" child", "done", under)
+						if under != parent {
+							setIssueStatus(t, rig.handler, under, "done")
+						}
+						if tree.parentStatus == "done" {
+							setIssueStatus(t, rig.handler, parent, "done")
+						}
+						body := map[string]any{"status": "todo"}
+						if door.suffix == "/status-writes" {
+							body["write_id"] = uuid.NewString()
+							body["expected_sequence"] = issueLastSeq(t, rig.database, child)
+						}
+						if door.includeChildren {
+							body["include_children"] = true
+						}
+						path := "/api/" + door.version + "/issues/" + child + door.suffix
+						got := writer.serve(t, door.method, path, tree.childProject, body)
+						want := "todo"
+						if tree.refused && !writer.person {
+							want = "done"
+							requireChildStatusRefusal(t, got, "STATUS_WRITE_NOT_PERMITTED", "closed child")
+						} else {
+							requireTaken(t, "reopen by the "+writer.name, got, http.StatusOK)
+						}
+						read := rig.asPerson(t, http.MethodGet, "/api/v1/issues/"+child, nil)
+						requireTaken(t, "read child status", read, http.StatusOK)
+						if status := decodeBody[model.Issue](t, read).Status; status != want {
+							t.Errorf("child after %s by the %s: %s, want %s", door.name, writer.name, status, want)
+						}
+					})
+				}
 			}
 		})
 	}

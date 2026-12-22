@@ -62,18 +62,16 @@ type patchReopenDecision uint8
 const (
 	reopenNoCheck patchReopenDecision = iota
 	reopenAsController
-	reopenAcceptanceUndo
 	reopenUndoKept
 )
 
 // decidePatchReopen judges who may reopen the closed issue before, while the write holds the
-// owner locks of the issue and of each issue above it (chain). It answers one of four decisions:
+// owner locks of the issue and of each issue above it (chain). It answers one of three decisions:
 //   - reopenNoCheck: the reopen needs no controller. Neither the issue's project nor the project of
 //     an issue above it is listed, the issue has no parent, or the writer is a person or
-//     Dispatch's start-up repair.
-//   - reopenAcceptanceUndo: the project's proven daemon restores, with a status-only PATCH fenced
-//     by expected_sequence, the status before its own current acceptance close
-//     (canUndoAcceptanceClose). That rollback asks for no new work, so it needs no controller
+//     Dispatch's start-up repair. So does the project's proven daemon where it restores, with a
+//     status-only PATCH fenced by expected_sequence, the status before its own current acceptance
+//     close (canUndoAcceptanceClose): that rollback asks for no new work, so it needs no controller
 //     binding.
 //   - reopenUndoKept: that same undo, after a person closed an ancestor of the issue later than
 //     the daemon's close. The write keeps the issue as it stands and answers it with no event: the
@@ -98,7 +96,7 @@ func (rule ParentStatusRule) decidePatchReopen(ctx context.Context, tx pgx.Tx, c
 		case kept:
 			return reopenUndoKept, nil
 		case undo:
-			return reopenAcceptanceUndo, nil
+			return reopenNoCheck, nil
 		}
 	}
 	return reopenAsController, requireChildReopenController(projectStatusControllerMatches(ctx, tx, call.writer, before.Project))
@@ -152,9 +150,11 @@ func (call issueWriteCall) canUndoAcceptanceClose(ctx context.Context, q queryer
 }
 
 // childReopenNeedsController covers a closed child in, or under an issue in, a listed project.
-// A person's own writes and Dispatch's startup repair do not use the published controller.
+// A person's own writes (model.Credential.IsPerson) and Dispatch's startup repair do not use the
+// published controller. A person's pod's token is no person, so its reopen needs the controller
+// as an agent's does.
 func (rule ParentStatusRule) childReopenNeedsController(writer issueWriter, issue model.Issue, ancestors []string) bool {
-	if !rule.On() || issue.Parent == nil || writer.actor == parentStatusRuleActor || writer.credential.Holds(model.ScopePerson) {
+	if !rule.On() || issue.Parent == nil || writer.actor == parentStatusRuleActor || writer.credential.IsPerson() {
 		return false
 	}
 	return rule.holds(issue.Project) || slices.ContainsFunc(ancestors, func(key string) bool {
