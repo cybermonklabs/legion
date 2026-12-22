@@ -503,7 +503,7 @@ func refuseUncoveredCheck(ctx context.Context, q queryer, caller, checkIssue, ch
 	if err != nil {
 		return err
 	}
-	if !access.CredentialCovers(access.Credential{Listed: []string{caller}}, project, private) {
+	if !access.CredentialCovers(listedCredential(ctx, caller), project, private) {
 		return unknownCheck(check)
 	}
 	return nil
