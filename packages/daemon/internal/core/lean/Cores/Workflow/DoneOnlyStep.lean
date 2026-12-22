@@ -430,7 +430,8 @@ theorem doneOut_restartOut (s : State) (t : Core.Time) (j : Restart) (hN : (s.ta
     exact doneOut_keeps ha (KeepsDone.emit (KeepsDone.keepLost hk))
   | awaitChildren ti reason =>
     rw [S6Judge.restartOut_awaitChildren_eq]
-    exact doneOut_keeps ha (KeepsDone.awaitChildren hk (hk.task ti))
+    exact doneOut_keeps ha (KeepsDone.awaitChildren
+      (KeepsDone.forgetRunningAgent (task := (s.tasks.getD ti default).id) hk) (hk.task ti))
 
 /-- Every step of the copy, from a state with distinct task ids, writes what `DoneSince` reads. -/
 theorem step_doneOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) : DoneOut s (step s e) := by

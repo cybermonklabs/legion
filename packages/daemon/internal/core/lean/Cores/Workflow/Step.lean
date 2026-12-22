@@ -1381,7 +1381,8 @@ def keepLost (st : Stepping) : Option LostWorker → Stepping
 
 /-- Go's `restartOut`: what a retry's or a lost worker's decision does. A start held again is held as a hand-off of a
 busy agent's start holds it (`awaitAgent`): the task's owes at its place and role withdrawn, its running agent
-forgotten, and the start waiting for its agent (`waitAgent`), whose earlier wait it ends. A lost worker's re-owe and
+forgotten, and the start waiting for its agent (`waitAgent`), whose earlier wait it ends. A retry held for open
+children also forgets the running agent: the task no longer reserves it while it waits. A lost worker's re-owe and
 stop keep its point first. -/
 def restartOut (s : State) («at» : Core.Time) : Restart → State × List Effect
   | .refused status code words => refuse { s, effects := [], «at» } status code words
@@ -1415,7 +1416,8 @@ def restartOut (s : State) («at» : Core.Time) : Restart → State × List Effe
   | .awaitChildren ti reason =>
     let t := s.tasks.getD ti default
     let step := (stepAt t t.«at»).1
-    let st := Workflow.awaitChildren { s, effects := [], «at» } ti t false default
+    let st := forgetRunningAgent { s, effects := [], «at» } t.id
+    let st := Workflow.awaitChildren st ti t false default
       { (default : Notice) with phase := step.phase, role := step.role, why := reason } reason
     (st.s, st.effects)
 
