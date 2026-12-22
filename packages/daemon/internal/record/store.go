@@ -785,13 +785,18 @@ var ErrIssueUnreadable = errors.New("the stored issue record is unreadable")
 
 // keptCounts is the validity rule as SQL: the claim and the hold a kept row carries count only
 // while they stand in the same tree as the row's own issue. row is the kept row's alias and owner
-// the alias of the issues row of its issue, which is where the tree it is owed to is read. A void
-// claim or hold is ignored, so a hand-over, an orphaning, an adoption or a grandchild's
-// hand-over leaves nothing to move: the tree the row's issue stands in now names it.
+// the alias of the issues row of its issue, which is where the tree it is owed to is read. A claim
+// names an outbox row or a raise (a catch-up is a raise, message_raises, whose id comes from the
+// outbox's sequence), so a claimer is either. A void claim or hold is ignored, so a hand-over, an
+// orphaning, an adoption or a grandchild's hand-over leaves nothing to move: the tree the row's
+// issue stands in now names it.
 func keptCounts(row, owner string) string {
-	return `(` + row + `.claimed_by is null or not exists (
+	return `(` + row + `.claimed_by is null or (not exists (
 		select 1 from outbox claimer join issues claimed on claimed.key = claimer.issue
-		where claimer.id = ` + row + `.claimed_by and claimed.tree = ` + owner + `.tree))
+		where claimer.id = ` + row + `.claimed_by and claimed.tree = ` + owner + `.tree)
+		and not exists (
+		select 1 from message_raises claimer join issues claimed on claimed.key = claimer.issue
+		where claimer.id = ` + row + `.claimed_by and claimed.tree = ` + owner + `.tree)))
 		and (` + row + `.held_by_claim is null or not exists (
 		select 1 from claims holder join pending_task_deliveries held on held.claim_token = holder.token
 		where holder.token = ` + row + `.held_by_claim and held.delivery_id = ` + row + `.held_by_delivery
