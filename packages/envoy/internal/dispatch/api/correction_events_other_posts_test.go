@@ -14,31 +14,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// correctionDeleteRoutes is the path of the route that deletes each kind of post, read from the
-// route declarations: every DELETE route of a post itself, its pattern ending at the post's
-// {id}, whose ID names a kind that keeps a body history (postHistoryOwner). That history is where
-// a delete keeps the body it clears (clearDeletedPostBody), so a route that deletes a post of a
-// new kind joins both, and TestEveryIDRouteIsNamed holds every route with an id the server serves
-// to declaring one. A DELETE under a post's path, such as a session leaving the thread a comment
-// is in (/api/v1/comments/{id}/followers/{session_id}), deletes no post and is left out. It fails
-// t when two routes delete one kind: each post is deleted once, so a second route needs posts of
-// its own in the test that reads this.
-func correctionDeleteRoutes(t *testing.T) map[refs.ItemKind]string {
-	t.Helper()
-	routes := map[refs.ItemKind]string{}
+// correctionDeleteRoutes is the kind of post each route that deletes a post deletes, by the
+// route's path, read from the route declarations: every DELETE route of a post itself, its pattern
+// ending at the post's {id}, whose ID names a kind that keeps a body history (postHistoryOwner).
+// That history is where a delete keeps the body it clears (clearDeletedPostBody), so a route that
+// deletes a post of a new kind joins both, and TestEveryIDRouteIsNamed holds every route with an
+// id the server serves to declaring one. A DELETE under a post's path, such as a session leaving
+// the thread a comment is in (/api/v1/comments/{id}/followers/{session_id}), deletes no post and
+// is left out. Two routes can delete one kind - a message route's id names the comment with the
+// same id, so DELETE /api/v1/messages/{id} deletes a comment as DELETE /api/v1/comments/{id} does -
+// and each post is deleted once, so the test that reads this gives each route posts of its own.
+func correctionDeleteRoutes() map[string]refs.ItemKind {
+	routes := map[string]refs.ItemKind{}
 	for _, declared := range routeRegistry {
 		if declared.Method != http.MethodDelete || declared.ID == nil || !strings.HasSuffix(declared.Pattern, "/{id}") {
 			continue
 		}
-		path := declared.Pattern
 		kind := refs.ItemKind(declared.ID.Kind)
 		if _, _, err := postHistoryOwner(kind); err != nil {
 			continue
 		}
-		if held, twice := routes[kind]; twice {
-			t.Fatalf("two routes delete a %s, %s and %s: give the second posts of its own", kind, held, path)
-		}
-		routes[kind] = path
+		routes[declared.Pattern] = kind
 	}
 	return routes
 }
@@ -50,13 +46,14 @@ func correctionDeleteRoutes(t *testing.T) map[refs.ItemKind]string {
 // renamed (renamed_version, the architect's ruling of 2026-11-20 09:18Z), a pending insert
 // suggestion with a comment anchored on the words it inserted, and a comment of a project
 // document with a reply to its first block - each with words of its own. It deletes each one
-// through the route the route table names for its kind (correctionDeleteRoutes), every reply
-// while the post it answers still stands and the comment on the inserted words while the insert
-// does, and takes the event kinds a correction writes from what each delete appended about the
-// posts made here, not from a list of names: the insert's delete appends the anchor refresh of the
-// comment on its words, which its reject's removal of the words orphans, a correction event about
-// another post. Then it reads every event of those kinds the issue and the project document hold,
-// as the events table stores it and as GET /api/v1/issues/{key}/events and
+// through the route of the route table (correctionDeleteRoutes) that its kind of post is written
+// on - a message through the message route, every other post through the comment route - every
+// reply while the post it answers still stands and the comment on the inserted words while the
+// insert does, and takes the event kinds a correction writes from what each delete appended about
+// the posts made here, not from a list of names: the insert's delete appends the anchor refresh of
+// the comment on its words, which its reject's removal of the words orphans, a correction event
+// about another post. Then it reads every event of those kinds the issue and the project document
+// hold, as the events table stores it and as GET /api/v1/issues/{key}/events and
 // GET /api/v1/artifacts/{id}/events give it - a project document belongs to no issue, so its
 // comments' events are the document's own - and fails on any that carries a phrase of a post other
 // than the one the event is about. The ask a reply answers is a post no route deletes, so its
@@ -74,7 +71,7 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 	t.Parallel()
 	documentService, handler, database := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Every correction event", "The zarquoninsertedwords quick brown fox")
-	routes := correctionDeleteRoutes(t)
+	routes := correctionDeleteRoutes()
 
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "zarquonmessageroot opens the thread\n\nIts second paragraph.",
@@ -151,44 +148,50 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 	// holds and another comment quotes as document text, while the plain suggestion's replacement,
 	// which no anchor quotes, stands for a suggestion's own words. froze is the phrase of another
 	// post the post's creation carries - a reply's preview of the post it answers - "" for a post
-	// whose creation carries none. standing is a post no route deletes.
+	// whose creation carries none. route is the DELETE route that deletes it, the one of the route
+	// table its kind of post is written on: a message route's post is a comment, deleted through
+	// the message route. standing is a post no route deletes, whose route is "".
 	type madePost struct {
 		name, id, author string
 		kind             refs.ItemKind
+		route            string
 		words            []string
 		froze            string
 		standing         bool
 	}
+	const messageRoute, commentRoute = "/api/v1/messages/{id}", "/api/v1/comments/{id}"
 	// The posts in the order they are deleted, every reply ahead of the post it answers, and the
 	// insert ahead of the comment anchored on its words.
 	posts := []madePost{
-		{name: "the message's plain reply", id: messageReply.ID, author: "bob", kind: refs.ItemMessage,
-			words: []string{"zarquonmessagereply"}, froze: "zarquonmessageroot"},
-		{name: "the message's block reply", id: messageBlockReply.ID, author: "bob", kind: refs.ItemMessage,
+		// A message route's plain reply is a comment's plain reply, whose comment.created carries
+		// no preview of the post it answers, as the comment's plain reply's does not.
+		{name: "the message's plain reply", id: messageReply.ID, author: "bob", kind: refs.ItemComment, route: messageRoute,
+			words: []string{"zarquonmessagereply"}},
+		{name: "the message's block reply", id: messageBlockReply.ID, author: "bob", kind: refs.ItemComment, route: messageRoute,
 			words: []string{"zarquonmessageblockreply"}, froze: "zarquonmessageroot"},
-		{name: "the comment's plain reply", id: commentReply.ID, author: "bob", kind: refs.ItemComment,
+		{name: "the comment's plain reply", id: commentReply.ID, author: "bob", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquoncommentreply"}},
-		{name: "the comment's block reply", id: commentBlockReply.ID, author: "bob", kind: refs.ItemComment,
+		{name: "the comment's block reply", id: commentBlockReply.ID, author: "bob", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquoncommentblockreply"}, froze: "zarquoncommentroot"},
-		{name: "the ask's reply", id: askReply.ID, author: "alice", kind: refs.ItemComment,
+		{name: "the ask's reply", id: askReply.ID, author: "alice", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquonaskreply"}, froze: "zarquonaskoption"},
-		{name: "the message", id: message.ID, author: "alice", kind: refs.ItemMessage,
+		{name: "the message", id: message.ID, author: "alice", kind: refs.ItemComment, route: messageRoute,
 			words: []string{"zarquonmessageroot"}},
-		{name: "the comment", id: comment.ID, author: "alice", kind: refs.ItemComment,
+		{name: "the comment", id: comment.ID, author: "alice", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquoncommentroot"}},
-		{name: "the anchored comment", id: anchored.ID, author: "alice", kind: refs.ItemComment,
+		{name: "the anchored comment", id: anchored.ID, author: "alice", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquonanchored"}},
-		{name: "the suggestion", id: suggestion.ID, author: "alice", kind: refs.ItemComment,
+		{name: "the suggestion", id: suggestion.ID, author: "alice", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquonsuggestion", "zarquonsuggestedwords"}},
-		{name: "the accepted suggestion", id: accepted.ID, author: "alice", kind: refs.ItemComment,
+		{name: "the accepted suggestion", id: accepted.ID, author: "alice", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquonacceptedbody"}},
-		{name: "the pending insert", id: insert.ID, author: "alice", kind: refs.ItemComment,
+		{name: "the pending insert", id: insert.ID, author: "alice", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquoninsertbody"}},
-		{name: "the comment on the inserted words", id: onInsert.ID, author: "bob", kind: refs.ItemComment,
+		{name: "the comment on the inserted words", id: onInsert.ID, author: "bob", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquonquoter"}},
-		{name: "the document comment's block reply", id: documentReply.ID, author: "bob", kind: refs.ItemComment,
+		{name: "the document comment's block reply", id: documentReply.ID, author: "bob", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquondocumentreply"}, froze: "zarquondocumentroot"},
-		{name: "the document comment", id: documentRoot.ID, author: "alice", kind: refs.ItemComment,
+		{name: "the document comment", id: documentRoot.ID, author: "alice", kind: refs.ItemComment, route: commentRoute,
 			words: []string{"zarquondocumentroot"}},
 		{name: "the ask", id: ask.ID, kind: refs.ItemAsk,
 			words: []string{"zarquonaskquestion", "zarquonaskoption"}, standing: true},
@@ -199,13 +202,21 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 	for _, post := range posts {
 		names[post.id] = post.name
 		deletedHere[post.id] = !post.standing
-		if _, deletable := routes[post.kind]; deletable == post.standing {
-			t.Fatalf("a route deletes a %s: %t; %s is made here as standing: %t", post.kind, deletable, post.name, post.standing)
+		if post.standing {
+			for path, kind := range routes {
+				if kind == post.kind {
+					t.Fatalf("DELETE %s deletes a %s, and %s is made here as standing", path, kind, post.name)
+				}
+			}
+			continue
+		}
+		if kind, listed := routes[post.route]; !listed || kind != post.kind {
+			t.Fatalf("%s, a %s, is deleted through DELETE %s, which the route table lists as deleting a %q (%t)", post.name, post.kind, post.route, kind, listed)
 		}
 	}
-	for kind, path := range routes {
-		if !slices.ContainsFunc(posts, func(post madePost) bool { return post.kind == kind }) {
-			t.Fatalf("the route table deletes a %s (DELETE %s), and this test makes none: make one", kind, path)
+	for path, kind := range routes {
+		if !slices.ContainsFunc(posts, func(post madePost) bool { return post.route == path }) {
+			t.Fatalf("the route table deletes a %s (DELETE %s), and this test deletes none through it: make one", kind, path)
 		}
 	}
 	for _, post := range posts {
@@ -232,9 +243,9 @@ func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 			continue
 		}
 		before := lastEventID(t, database)
-		path := strings.Replace(routes[post.kind], "{id}", post.id, 1)
+		path := strings.Replace(post.route, "{id}", post.id, 1)
 		if response := dispatchRequest(t, handler, http.MethodDelete, path, nil, post.author); response.Code != http.StatusOK {
-			t.Fatalf("delete %s through DELETE %s: status=%d body=%s", post.name, routes[post.kind], response.Code, response.Body.String())
+			t.Fatalf("delete %s through DELETE %s: status=%d body=%s", post.name, post.route, response.Code, response.Body.String())
 		}
 		appended, err := database.Pool.Query(context.Background(), `
 			select type, coalesce(payload->>'id', '') from events where id > $1 order by id

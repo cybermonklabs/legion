@@ -14,7 +14,8 @@ import (
 // recovered post alone (replayAgentMessage). Both read the post as it stands (freshComment), with
 // the block its reply names (hydrateCommentSideTables); a replay that read the post's row alone
 // would answer reply_block null, and a double press would lose the block the reader pressed Reply
-// on.
+// on. A message route's post is the comment with the same id, so the block is the comment's: its
+// node and its reference name the comment.
 func TestARepeatOfAKeyedMessageReplyAnswersItsBlockAgain(t *testing.T) {
 	t.Parallel()
 	live := true
@@ -27,8 +28,8 @@ func TestARepeatOfAKeyedMessageReplyAnswersItsBlockAgain(t *testing.T) {
 	t.Run("an issue message", func(t *testing.T) {
 		root := createIssueMessage(t, handler, issue, map[string]any{"body": "One.\n\nTwo."}, "alice")
 		two := &model.ReplyBlock{
-			Node:    "message/" + root.ID + "#b2",
-			Ref:     "dispatch://" + issue + "/message/" + root.ID + "#b-b2",
+			Node:    "comment/" + root.ID + "#b2",
+			Ref:     "dispatch://" + issue + "/comment/" + root.ID + "#b-b2",
 			BlockID: "b2",
 			Text:    "Two.",
 		}
@@ -52,7 +53,7 @@ func TestARepeatOfAKeyedMessageReplyAnswersItsBlockAgain(t *testing.T) {
 			"body": "Direct one.\n\nDirect two.", "delivery": "btw",
 		}, "alice"))
 		// A direct message has no address, so the block it holds has a node id and no reference.
-		two := &model.ReplyBlock{Node: "message/" + direct.ID + "#b2", BlockID: "b2", Text: "Direct two."}
+		two := &model.ReplyBlock{Node: "comment/" + direct.ID + "#b2", BlockID: "b2", Text: "Direct two."}
 		input := map[string]any{
 			"body": "On direct two.", "delivery": "btw", "in_reply_to": direct.ID, "in_reply_to_block": "b2",
 		}

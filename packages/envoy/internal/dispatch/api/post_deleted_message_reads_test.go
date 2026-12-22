@@ -39,8 +39,10 @@ func TestEveryReadOfADeletedIssueMessageSaysItIsDeletedAndGivesNoneOfIt(t *testi
 	plain := createIssueMessage(t, f.handler, f.issue, map[string]any{"body": "A plain answer.", "in_reply_to": message}, "bob")
 	reference := "dispatch://" + f.issue + "/message/" + message
 
-	// thread is a read of the thread: the message itself and bob's quote of its first block.
-	thread := postCopies{kind: "message", id: message, by: "alice", posts: 1, quotes: 1, edited: true}
+	// thread is a read of the thread: the message itself and bob's quote of its first block. A
+	// message route's post is the comment with the same id, so the block bob quotes is the
+	// comment's, and his quote names it by the comment's node.
+	thread := postCopies{kind: "comment", id: message, by: "alice", posts: 1, quotes: 1, edited: true}
 	// node is a read of the reference graph: the message's own node.
 	node := postCopies{kind: "message", id: message, by: "alice", posts: 1, edited: true}
 	rows := []struct {
