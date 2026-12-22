@@ -249,6 +249,8 @@ export const issueEventChangesFields = {
   write_id: z.uuid().optional(),
   /** The status that a project's proven Legion daemon can restore when it undoes this close. */
   acceptance_previous_status: issueFields.status.optional(),
+  /** On an `issue.closed`, the status the close replaced. */
+  previous_status: issueFields.status.optional(),
   /** Present only on a close whose writer's credential held the person scope and was no person's
    *  pod's token: a person's close that the proven daemon's undo keeps, though a bearer records
    *  its actor as a session. */
@@ -258,6 +260,9 @@ export const issueEventChangesFields = {
    *  person's write, which the proven daemon takes as a person's though a bearer records its actor
    *  as a session and Dispatch marks a person's child status as it marks the managing architect's. */
   by_person: z.literal(true).optional(),
+  /** Present only when a person's own credential changed the status. A session actor's owner
+   *  names the person; a person's pod token does not qualify. */
+  status_by_person: z.literal(true).optional(),
   /** Revision of this issue's delivery-rank inputs at the event. */
   rank_revision: z.number().int().nonnegative().optional(),
   /** The board move that rewrote this issue's rank without changing its place. */
@@ -424,6 +429,13 @@ export const ChildStatusEventPayloadSchema = z.object({
 export const ChildEventPayloadSchema = z.strictObject({ child_key: z.string() }).readonly();
 
 export type ChildEventPayload = z.output<typeof ChildEventPayloadSchema>;
+
+/** Ancestors of the former parent, starting with its parent. An older stored event can omit them. */
+export const ChildRemovedEventPayloadSchema = z
+  .strictObject({ child_key: z.string(), ancestors: issueEventChangesFields.ancestors })
+  .readonly();
+
+export type ChildRemovedEventPayload = z.output<typeof ChildRemovedEventPayloadSchema>;
 
 /** `result.recorded`: one result recorded against a check, appended on the **check's** issue and
  *  naming in `issue` the issue it was recorded on. */

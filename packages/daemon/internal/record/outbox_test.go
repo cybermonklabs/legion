@@ -522,7 +522,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
 		OutboxKindConflictConfirm, OutboxKindMergeForward,
-		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
+		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindStackedCarryRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
 		OutboxKindCorePoint, OutboxKindGatewayClass)
@@ -670,6 +670,9 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		OutboxKindMergeRead: "",
 		// The Dispatch forward read records its answer without starting a turn.
 		OutboxKindForwardMergeRead: "",
+		// The stacked carry read reads GitHub and applies what it read as a fact, as the merge read
+		// does, and starts no turn; the notice its fact may write is held.
+		OutboxKindStackedCarryRead: "",
 		// A retro's bound ends a retro nobody reported: a stop that starts no turn, so the pause lets
 		// it run, as it lets a stop of any other kind.
 		OutboxKindRetroBound: "",

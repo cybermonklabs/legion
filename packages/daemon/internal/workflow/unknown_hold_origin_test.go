@@ -19,13 +19,14 @@ func legacyHeldRoot(t *testing.T, pool *pgxpool.Pool, key string, heldFrom any) 
 	legacyRoot(t, pool, key, phase.Held, heldFrom, "in_progress")
 }
 
-// legacyRoot records a generation-one root in the release-before columns and opens its lifecycle.
+// legacyRoot records a generation-one root in the release-before columns and opens its lifecycle,
+// both as the release before wrote them (legacyTreeLifecycle).
 func legacyRoot(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, heldFrom any, status string) {
 	t.Helper()
 	execSQL(t, pool, `insert into issues (key, tree, project, title, phase, held_from, generation, status, rank, last_dispatch_seq,
 		repo, default_branch, github_repo) values ($1, $1, 'LEGION', $1, $2, $3, 1, $4, 'U', 1, 'sjawhar/legion', 'main',
 		'sjawhar/legion')`, key, string(at), heldFrom, status)
-	seedTreeLifecycle(t, pool, key)
+	legacyTreeLifecycle(t, pool, key)
 }
 
 // An issue the release before held with no phase for its hold (held_from null), or held from

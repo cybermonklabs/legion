@@ -17,11 +17,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -469,11 +470,12 @@ func mnwRootAtDone(t *testing.T, pool *pgxpool.Pool, status string, closePending
 	seedLifecycle(t, pool, mnwRoot)
 	if !closePending {
 		inTx(t, pool, func(tx pgx.Tx) {
-			reserved, err := treelifecycle.ReserveCleanup(context.Background(), tx, "legion", mnwRoot, treelifecycle.AuthorityWorkflow)
+			ctx := testpg.Held(t, context.Background())
+			reserved, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", mnwRoot, treelifecycle.AuthorityWorkflow)
 			if err != nil {
 				t.Fatalf("reserve the cleanup of %s's tree: %v", mnwRoot, err)
 			}
-			if err := treelifecycle.ConfirmCleanup(context.Background(), tx, "legion", mnwRoot, reserved.Epoch); err != nil {
+			if err := treelifecycle.ConfirmCleanup(ctx, tx, "legion", mnwRoot, reserved.Epoch); err != nil {
 				t.Fatalf("confirm the cleanup of %s's tree: %v", mnwRoot, err)
 			}
 		})
@@ -504,7 +506,7 @@ func mnwLifecycle(t *testing.T, pool *pgxpool.Pool) treelifecycle.Lifecycle {
 
 func mnwConfirmCleanup(t *testing.T, pool *pgxpool.Pool, admission *Admission, epoch uint64) {
 	t.Helper()
-	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(t.Context(), testpg.ForProject(pool), "confirm the tree cleanup", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := treelifecycle.ConfirmCleanup(ctx, tx, "legion", mnwRoot, epoch); err != nil {
 			return err
 		}
@@ -641,7 +643,7 @@ func mnwListMove(t *testing.T, pool *pgxpool.Pool, admission *Admission, move in
 		t.Fatalf("the listing has no readable status move at its sequence: %+v, %v", source, err)
 	}
 	listed.TakeStatusSource(source)
-	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(t.Context(), testpg.ForProject(pool), "reconcile the boot listing", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, admission)
 		if _, err := admission.Reconcile(ctx, tx, []intake.DispatchIssue{listed}, 1, intake.DispatchConsumerPosition{Idle: true}); err != nil {
 			return err
@@ -778,9 +780,13 @@ func mnwRunPlacement(t *testing.T, place mnwPlacement, door, writer string, memb
 	}
 
 	if authorized {
-		mnwStarted(t, pool, place.subject, place.generation+1, place.tree, place.parent, wantRole)
-		if row := mnwOneRequest(t, pool, place.subject); row.person != wantPerson || row.withdrawn != "" || row.merged {
-			t.Fatalf("%s's new request = %+v, want an open request of %q", place.subject, row, wantPerson)
+		started := mnwStarted(t, pool, place.subject, place.generation+1, place.tree, place.parent, wantRole)
+		request := mnwOneRequest(t, pool, place.subject)
+		if request.person != wantPerson || request.withdrawn != "" || request.merged {
+			t.Fatalf("%s's new request = %+v, want an open request of %q", place.subject, request, wantPerson)
+		}
+		if started.NextChangeRequestID != request.id {
+			t.Fatalf("%s's change names initiating request %d, want %d", place.subject, started.NextChangeRequestID, request.id)
 		}
 		if place.reopens || place.parked {
 			if lifecycle := mnwLifecycle(t, pool); !lifecycle.OpenUnderWorkflow() || lifecycle.Epoch != epoch+1 {
@@ -2074,25 +2080,40 @@ func TestARequestAfterAParkedChangeLeavesNoRequestBehind(t *testing.T) {
 		mnwClosedRoot(t, pool, true, false)
 		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
 		mnwStarted(t, pool, mnwRoot, 2, mnwRoot, nil, record.RequesterPerson)
+		original := mnwOneRequest(t, pool, mnwRoot)
 		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "backlog", mnwSeq+2, "controller"))
 		got := issue(t, pool, mnwRoot)
 		if got.Generation != 2 || got.NextChange != 2 || got.NextChanges != 1 || got.Phase != phase.Done || got.Status != "backlog" {
 			t.Fatalf("%s after the controller's backlog = generation %d, phase %s, status %s, change %d; want change 2 parked at backlog",
 				mnwRoot, got.Generation, got.Phase, got.Status, got.NextChange)
 		}
-		if requests := mnwRequests(t, pool, mnwRoot); len(requests) != 1 || requests[0].withdrawn != "" {
+		if requests := mnwRequests(t, pool, mnwRoot); len(requests) != 1 || requests[0] != original {
 			t.Fatalf("the requests of %s after the controller's backlog = %+v, want the person's one, open", mnwRoot, requests)
 		}
 		mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+3, "controller"))
-		if got := issue(t, pool, mnwRoot); got.Generation != 3 || got.NextChange != 3 || got.NextChanges != 2 {
+		resumed := issue(t, pool, mnwRoot)
+		if resumed.Generation != 3 || resumed.NextChange != 3 || resumed.NextChanges != 2 {
 			t.Fatalf("%s resumed at generation %d with change %d of %d, want the next generation carrying the parked reasons",
-				mnwRoot, got.Generation, got.NextChange, got.NextChanges)
+				mnwRoot, resumed.Generation, resumed.NextChange, resumed.NextChanges)
 		}
 		requests := mnwRequests(t, pool, mnwRoot)
-		if !slices.ContainsFunc(requests, func(r mnwRequest) bool {
-			return r.role == record.RequesterPerson && r.carriedBy == 3 && r.withdrawn == ""
-		}) {
-			t.Fatalf("the restart's carried requests = %+v, want the original person's request in generation 3", requests)
+		if len(requests) != 2 || requests[0].id != original.id || requests[0].role != record.RequesterPerson ||
+			requests[0].carriedBy != 3 || requests[0].withdrawn != "" || requests[0].merged {
+			t.Fatalf("the restart's carried requests = %+v, want the original person's request open in generation 3", requests)
+		}
+		if request := requests[1]; request.role != claim.RoleController || request.id != resumed.NextChangeRequestID || request.carriedBy != 3 {
+			t.Fatalf("the restart's initiating request = %d, requests = %+v; want the controller's new request", resumed.NextChangeRequestID, requests)
+		}
+
+		rcMerging(t, pool, mnwRoot, 30)
+		rcMerge(t, pool, admission, mnwRoot, 30)
+		rcRead(t, pool, admission, mnwRoot, 3, time.Second, rcCheck(mnwRoot, 30, ""))
+		if got := issue(t, pool, mnwRoot); got.Generation != 3 || got.NextChange != 0 || got.NextChangeRequestID != 0 || got.NextChanges != 2 {
+			t.Fatalf("%s after the matching merge and check: generation %d, change %d of %d, initiating request %d; want only the two started changes and none open",
+				mnwRoot, got.Generation, got.NextChange, got.NextChanges, got.NextChangeRequestID)
+		}
+		if requests := mnwRequests(t, pool, mnwRoot); len(requests) != 2 || slices.ContainsFunc(requests, func(r mnwRequest) bool { return !r.merged || r.withdrawn != "" }) {
+			t.Fatalf("the requests of %s after change 3 merged = %+v; want both ended by that merge, none withdrawn", mnwRoot, requests)
 		}
 	})
 

@@ -592,9 +592,6 @@ func TestTheRecordWatchMarksTheWaitingIssueOfAMergedHead(t *testing.T) {
 	t.Parallel()
 	r := newRecordWatchRig(t, testnats.URL(t))
 	r.openBucket()
-	if _, err := r.pool.Exec(r.ctx, `update issues set status = 'testing' where key = $1`, marksIssue); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := r.pool.Exec(r.ctx, `update pull_request_heads set state = 'merged' where repo = $1 and number = $2`, marksRepo, watchedPull); err != nil {
 		t.Fatal(err)
 	}
@@ -604,8 +601,15 @@ func TestTheRecordWatchMarksTheWaitingIssueOfAMergedHead(t *testing.T) {
 	r.row("a run of the former head", false, func() {
 		r.recordRun("acme", "tools", watchedPull, watchH2, "unit", 701, "in_progress", "")
 	})
-	r.recordRun("acme", "tools", watchedPull, watchH1, "lint", 702, "in_progress", "")
-	r.barrier()
+	r.row("a run with no active holder", false, func() {
+		r.recordRun("acme", "tools", watchedPull, watchH1, "lint", 702, "in_progress", "")
+	})
+	if got := keptRuns(t, r.ctx, r.pool, watchH1); len(got) != 0 {
+		t.Fatalf("the watch kept partial CI for the merged head with no active holder: %+v", got)
+	}
+	if _, err := r.pool.Exec(r.ctx, `update issues set status = 'testing' where key = $1`, marksIssue); err != nil {
+		t.Fatal(err)
+	}
 	clearMarks(t, r.ctx, r.pool)
 	r.recordRun("acme", "tools", watchedPull, watchH1, "unit", 703, "completed", "success")
 	attributed, linked := r.holders()
@@ -614,6 +618,20 @@ func TestTheRecordWatchMarksTheWaitingIssueOfAMergedHead(t *testing.T) {
 	}
 	if got := keptRuns(t, r.ctx, r.pool, watchH1)["unit"]; got.id != 703 || got.conclusion != "success" {
 		t.Fatalf("the wake did not keep the passing run of the final merged head: %+v", got)
+	}
+
+	if _, err := r.pool.Exec(r.ctx, `update issues set status = case when key = $1 then 'todo' else 'testing' end
+		where key in ($1, $2)`, marksIssue, marksLinked); err != nil {
+		t.Fatal(err)
+	}
+	clearMarks(t, r.ctx, r.pool)
+	r.recordRun("acme", "tools", watchedPull, watchH1, "unit", 704, "completed", "failure")
+	attributed, linked = r.holders()
+	if attributed != 0 || linked != 1 {
+		t.Fatalf("the watch marked the queued attributed holder %d times and the verifying linked holder %d times; want 0 and 1", attributed, linked)
+	}
+	if got := keptRuns(t, r.ctx, r.pool, watchH1)["unit"]; got.id != 704 || got.conclusion != "failure" {
+		t.Fatalf("the watch did not keep the new run for the linked issue: %+v", got)
 	}
 }
 

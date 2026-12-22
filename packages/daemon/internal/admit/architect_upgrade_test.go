@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -58,7 +57,7 @@ func applyArchitectUpgrade(t *testing.T, pool *pgxpool.Pool) {
 	if _, err := pool.Exec(ctx, embeddedMigration(t, architectUpgradeVersion)); err != nil {
 		t.Fatalf("run the fill of migration %d: %v", architectUpgradeVersion, err)
 	}
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the record store: %v", err)
 	}
@@ -116,7 +115,7 @@ func sweepAt(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID str
 func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the record store: %v", err)
 	}
@@ -624,7 +623,7 @@ func TestTheArchitectUpgradeRunsAgainAfterTheWayBackAndARollForward(t *testing.T
 				t.Fatalf("run the phase entry's way back as its one transaction: %v", err)
 			}
 
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the record store: %v", err)
 			}
@@ -855,7 +854,7 @@ func TestTheReviewedCommitsWayBackDropsItAndTheRollForwardAddsItAgainEmpty(t *te
 		t.Fatalf("after the way back the reviewer's pending delivery holds %q, want %q, without the daemon's last two sentences", delivered, base)
 	}
 
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the record store: %v", err)
 	}

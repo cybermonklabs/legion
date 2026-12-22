@@ -1,0 +1,10 @@
+kind: Fixed
+custom:
+  Issue: INFRA-3570
+body: |-
+  The daemon publishes whether an issue's close waits in state and state events (daemon API entry
+  20261222071537). For a change with no pull request it publishes the person whose Todo started it,
+  not someone whose older request the change also carries. The request is recorded with the change
+  and survives restart. Dispatch uses the same decision to refuse an unauthorized close before it
+  changes the issue. If Dispatch already accepted the close and refuses the daemon's attempt to
+  restore the issue's status, the daemon stops retrying and tells the architect the close stayed.

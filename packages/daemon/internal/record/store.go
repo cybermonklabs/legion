@@ -177,12 +177,10 @@ func (s *Postgres) ProcessedOf(ctx context.Context, tx pgx.Tx, source string, ev
 // and the move of a task that leaves the issue held for another task's hold); the lookup runs only
 // where the copy names the phase the hold came from (held_from), so a hold whose origin the record
 // does not know, which began before this release and which no move of it begins, reads no time an
-// earlier hold left in the table (Hold). Its last three columns are no columns of issues: the tasks
-// of the plan rows of its generation that stand at a join holding the reviewer's step
-// (pods.JoinedReviewColumn), which
-// scanIssue reads as Issue.JoinedReviewTasks, and the read of the issue's running steps from those
-// plan rows (pods.RunningColumn), one row for each task whose step runs, which scanIssue reads
-// as Issue.Running, and whether a merge_read outbox row stands, read as Issue.MergeReadWaits.
+// earlier hold left in the table (Hold). The remaining reads include the tasks that stand at
+// a join holding the reviewer's step (Issue.JoinedReviewTasks), the running steps (Issue.Running),
+// whether a merge_read outbox row stands (Issue.MergeReadWaits), the observed close decision,
+// and the request ID that started the next change.
 // Each statement selecting issueColumns is built once.
 var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.issue_state, generation, status, rank, handed_over, taken_back, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
 	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
@@ -193,7 +191,7 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.JoinedReviewColumn("issues.key", "issues.generation") + `, ` +
 	pods.RunningColumn("issues.key", "issues.generation") + `, ` +
-	`exists(select 1 from outbox where outbox.issue = issues.key and outbox.kind = '` + string(OutboxKindMergeRead) + `')`)
+	`exists(select 1 from outbox where outbox.issue = issues.key and outbox.kind = '` + string(OutboxKindMergeRead) + `'), coalesce(observed_close_waits, false), coalesce(observed_close_wait_requester, ''), coalesce(next_change_request_id, 0)`)
 
 // observedStepRoleColumn is the step role of the issue of the outer row of issues, as its read
 // computes it from the issue's step-run rows (stepRoleSQL, the one function of it), where those
@@ -306,6 +304,7 @@ var slottedIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
 // so a root's next individual change does not move its members to another run.
 // Keep the maximum newest_next_change after a run ends: AssignTaskBranch needs to know
 // which generation opened the newest change even after next_change is cleared.
+// The initiating request ID ($68) is stored only while its next change ($48) is open.
 //
 // The answered document's three columns (awaiting_answered_version, awaiting_answered_artifact
 // and awaiting_answered_step) are written with the answer's own moment beside them
@@ -339,7 +338,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		close_wait_since, close_wait, closed_on_checks_at, next_change, next_change_follows, next_changes, merger_completion_owed, standing_told_at, tree_generation,
 		observed_step_role, readmitted_generation, readmitted_seq, children_wait_readmission, issue_state, next_change_follows_repo,
 		next_change_start_number, next_change_start_base, next_change_start_head, children_wait_owner,
-		children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, newest_next_change)
+		children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, newest_next_change, next_change_request_id)
 		values ($1, $2, $3, $4, $5, $6::text, $7, $8, $9, $10, $11, $12::text, $13,
 		nullif($14::text, ''), $15, $16, $17, $18, $19, $20, $21, $22, nullif($23::text, ''), nullif($24::text, ''), $25, $26,
 		coalesce($27::text[], '{}'), $28, nullif($29::text, ''), nullif($30::integer, 0), $31, nullif($32::text, ''), nullif($33::text, ''), nullif($34::text, ''),
@@ -347,7 +346,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		coalesce(nullif($54::bigint, 0), $7),
 		case when $53::boolean then ` + stepRoleSQL("$1", "$7") + ` else '' end, $55, $56, $57, $58, nullif($59::text, ''),
 		nullif($60::integer, 0), case when $60::integer > 0 then nullif($61::text, '') end, case when $60::integer > 0 then nullif($62::text, '') end,
-		$63::text, $64::boolean, $65::text, $66::integer, $48::bigint)
+		$63::text, $64::boolean, $65::text, $66::integer, $48::bigint, case when $48::bigint <> 0 then nullif($68::bigint, 0) end)
 		on conflict (key) do update set tree = excluded.tree, project = excluded.project, title = excluded.title,
 		parent = excluded.parent, phase = excluded.phase, generation = excluded.generation,
 		status = excluded.status, rank = excluded.rank, handed_over = excluded.handed_over, taken_back = excluded.taken_back,
@@ -369,6 +368,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		priority_from = excluded.priority_from,
 		close_wait_since = excluded.close_wait_since, close_wait = excluded.close_wait, closed_on_checks_at = excluded.closed_on_checks_at,
 		next_change = excluded.next_change, next_change_follows = excluded.next_change_follows,
+		next_change_request_id = excluded.next_change_request_id,
 		next_change_follows_repo = excluded.next_change_follows_repo, next_changes = excluded.next_changes,
 		newest_next_change = greatest(issues.newest_next_change, excluded.newest_next_change),
 		merger_completion_owed = excluded.merger_completion_owed,
@@ -497,7 +497,8 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
 		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &issue.DesignNewsPlacement, &treeReopenedEpoch, &heldSince, &issue.JoinedReviewTasks, &running, &issue.MergeReadWaits); err != nil {
+		&bindingHead, &bindingAt, &bindingOwed, &issue.DesignNewsPlacement, &treeReopenedEpoch, &heldSince, &issue.JoinedReviewTasks, &running, &issue.MergeReadWaits,
+		&issue.ObservedCloseWaits, &issue.ObservedCloseWaitRequester, &issue.NextChangeRequestID); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)

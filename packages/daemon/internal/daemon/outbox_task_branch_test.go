@@ -218,7 +218,7 @@ func (rig *taskBranchRig) executeAt(id int64, now time.Time) error {
 		if ran == nil {
 			return rig.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
 		}
-		return rig.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, now, ran.Error(), nil)
+		return rig.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, now, ran.Error(), record.OutboxRetry{})
 	}); err != nil {
 		return err
 	}

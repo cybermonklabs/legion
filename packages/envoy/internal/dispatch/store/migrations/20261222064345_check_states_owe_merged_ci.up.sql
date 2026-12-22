@@ -1,6 +1,5 @@
--- Marks issued by the durable write of a merged pull request's final-head CI are separate from
--- the open-head marks: a former-head write cannot stand for a merge. The board status can lag
--- the merge, so active statuses are eligible; the daemon checks its own phase before reading.
+-- A partial CI record of a final merged head is kept only if it marks an active holder.
+-- The board status can lag the merge, so the daemon checks its own phase before reading.
 --
 -- Image rollback leaves this overload unused. For a schema rollback after the image rollback:
 -- drop function check_states_owe_pull_request(text, integer, text);
@@ -13,7 +12,7 @@ create function check_states_merged_ci_active(p_issue text) returns boolean lang
   )
 $$;
 
-create function check_states_owe_pull_request(p_repo text, p_number integer, p_merged_head text) returns void language plpgsql as $$
+create function check_states_owe_pull_request(p_repo text, p_number integer, p_merged_head text) returns boolean language plpgsql as $$
 begin
   perform check_states_owe(h.issue_key)
   from (
@@ -32,4 +31,5 @@ begin
     from holders h cross join winner w
     where w.state = 'merged' and w.head_sha = p_merged_head and check_states_merged_ci_active(h.issue_key)
   ) h;
+  return found;
 end $$;

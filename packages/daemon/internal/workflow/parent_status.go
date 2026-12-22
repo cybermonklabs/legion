@@ -65,12 +65,7 @@ func (e *Engine) applyVerifyingStatus(ctx context.Context, tx pgx.Tx, issue *rec
 		return nil
 	}
 	status := PhaseStatus(phase.Verifying)
-	if issue.Status == record.DoneStatus {
-		// A verification read must use a fenced set-back to replace a status outside the workflow.
-		if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(status, issue.Status, issue.LastDispatchSeq)); err != nil {
-			return err
-		}
-	} else if err := e.status(ctx, tx, *issue, status, reason); err != nil {
+	if err := e.status(ctx, tx, *issue, status, reason); err != nil {
 		return err
 	}
 	issue.Status = status

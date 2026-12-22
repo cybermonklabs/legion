@@ -176,9 +176,8 @@ func (w *setBackWorld) showThrough(cut walkEvent) {
 		Labels: []string{dispatch.LegionLabel}, HandedOver: true}
 }
 
-// showThroughBearer is showThrough with cut made by a person through a person-scoped token: the
-// event of cut names the token's session and carries by_person, as Dispatch writes it.
-func (w *setBackWorld) showThroughBearer(cut walkEvent) {
+// showThroughBearer gives the status event a session actor and one of Dispatch's person stamps.
+func (w *setBackWorld) showThroughBearer(cut walkEvent, stamp, owner string) {
 	w.t.Helper()
 	w.showThrough(cut)
 	rewritten := 0
@@ -193,7 +192,11 @@ func (w *setBackWorld) showThroughBearer(cut walkEvent) {
 		if int64(seq) != cut.seq || payload == nil || !strings.HasPrefix(typ, "issue.") {
 			continue
 		}
-		event["actor"], payload["by_person"] = map[string]string{"kind": "session", "id": "ses-persons-token"}, true
+		actor := map[string]string{"kind": "session", "id": "ses-persons-token"}
+		if owner != "" {
+			actor["owner"] = owner
+		}
+		event["actor"], payload[stamp] = actor, true
 		encoded, err := json.Marshal(event)
 		if err != nil {
 			w.t.Fatal(err)
@@ -383,21 +386,34 @@ func TestASetBackFinishedWithoutWritingQueuesTheWaitingSeeds(t *testing.T) {
 		}
 	})
 
-	t.Run("the person's retro through a person-scoped token", func(t *testing.T) {
-		t.Parallel()
-		w := newSetBackWorld(t)
-		w.showThroughBearer(w.moves.personsRetro)
+	for _, tc := range []struct {
+		name, stamp string
+		named       bool
+	}{
+		{name: "the person's retro through a person-scoped token", stamp: "by_person"},
+		{name: "the person's bearer writes retro", stamp: "status_by_person", named: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newSetBackWorld(t)
+			actor := w.moves.personsRetro
+			var owner string
+			if tc.named {
+				owner = actor.actor.ID
+			}
+			w.showThroughBearer(actor, tc.stamp, owner)
 
-		w.drain(basisSeedAncestor, record.OutboxKindDispatchStatus)
-		w.wroteNothing()
-		if got := w.queuedSeeds(); got != 1 {
-			t.Fatalf("pending-basis seeds of %s after the set-back = %d, want 1: the newest change is a person's retro", basisSeedRoot, got)
-		}
-		w.drain(basisSeedRoot, record.OutboxKindPendingBasisSeed)
-		if gate := w.rig.gate(); gate.PendingOnBasis() {
-			t.Fatalf("the spec step after the seed = %#v, want its wait ended", gate)
-		}
-	})
+			w.drain(basisSeedAncestor, record.OutboxKindDispatchStatus)
+			w.wroteNothing()
+			if seeds := pendingBasisSeedsOf(t, w.rig.pool, basisSeedRoot); len(seeds) != 1 || seeds[0] != basisSeedPending(1) {
+				t.Fatalf("pending-basis seeds after the person's bearer wrote retro = %v; want the waiting step's seed", seeds)
+			}
+			w.drain(basisSeedRoot, record.OutboxKindPendingBasisSeed)
+			if gate := w.rig.gate(); gate.PendingOnBasis() {
+				t.Fatalf("the spec step after the seed = %#v, want its wait ended", gate)
+			}
+		})
+	}
 
 	t.Run("person-done-between-read-and-write", func(t *testing.T) {
 		t.Parallel()

@@ -11,11 +11,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // Dispatch releases an issue's claim when the issue closes and at no other departure, so a park —
@@ -192,7 +192,7 @@ func applyInTx(t *testing.T, pool *pgxpool.Pool, engine *Engine, apply func(ctx 
 // writes what the store held before the daemon booted calls it alone.
 func factTx(t *testing.T, pool *pgxpool.Pool, engine *Engine, apply func(ctx context.Context, tx pgx.Tx) error) {
 	t.Helper()
-	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), testpg.Counted(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(t.Context(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = engine.OpenFact(ctx)
 		if err := apply(ctx, tx); err != nil {
 			return fmt.Errorf("leave: %w", err)
@@ -216,7 +216,7 @@ func seedOperatorTree(t *testing.T, pool *pgxpool.Pool, key string) {
 		if err != nil {
 			return err
 		}
-		_, err = record.NewStore().OpenTreeLifecycle(t.Context(), tx, project, key, treelifecycle.AuthorityOperator)
+		_, err = record.NewStore().OpenTreeLifecycle(testpg.Held(t, t.Context()), tx, project, key, treelifecycle.AuthorityOperator)
 		return err
 	})
 }

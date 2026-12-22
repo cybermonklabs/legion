@@ -23,6 +23,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -32,7 +34,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -934,6 +938,148 @@ func TestAWriteToItsOwnIssueIsTakenWhileTheIssueWaits(t *testing.T) {
 	r.awaitIssue(r.key, "the merge", inVerifying)
 	closesOnPassOf(r, doneByChecksOpenItemsCheck, doneByChecksMergeCommit)
 	openItemsRefused(r, implementer)
+}
+
+func TestDispatchTakesOnlyTheInitiatingPersonsCloseAfterDaemonRestart(t *testing.T) {
+	t.Parallel()
+	testDispatchTakesOnlyTheInitiatingPersonsCloseAfterDaemonRestart(t, false)
+}
+
+func TestDispatchTakesOnlyTheInitiatingPersonsBearerCloseAfterDaemonRestart(t *testing.T) {
+	t.Parallel()
+	testDispatchTakesOnlyTheInitiatingPersonsCloseAfterDaemonRestart(t, true)
+}
+
+func testDispatchTakesOnlyTheInitiatingPersonsCloseAfterDaemonRestart(t *testing.T, bearer bool) {
+	t.Helper()
+	const older, initiator = "older-person", "initiating-person"
+	r := newDoneByChecksRigWith(t, doneByChecksOptions{issues: []doneByChecksIssueSpec{
+		{title: doneByChecksTitle, verification: doneByChecksVerification, number: doneByChecksPull, head: stepRecordsHead},
+	}})
+	key := r.key
+	r.walkToMerging(doneByChecksPull, stepRecordsHead)
+	merged, status, body := r.mergeAndComplete(doneByChecksPull, doneByChecksMergeCommit)
+	if status != http.StatusOK {
+		t.Fatalf("complete the merge: %d %s", status, body)
+	}
+	r.awaitCloseRead(key, "the merge", merged, namesMerge(doneByChecksCheck, doneByChecksMergeCommit))
+	awaitParentBoardStatus(r, "testing")
+	before := r.issueRow(key)
+	if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := r.records.PutDefect(ctx, tx, record.Defect{
+			Issue: key, Generation: before.Generation, CarriedBy: before.Generation, Kind: record.DefectKindRequest,
+			Role: record.RequesterPerson, Person: older, Text: "An older request still needs work.", ReportedAt: time.Now(),
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v2/issues/" + key
+	patchAs := func(login string, move map[string]string) (int, []byte) {
+		return r.dispatchRequest(http.MethodPatch, path, move, "X-Dispatch-User", login)
+	}
+	if bearer {
+		sign := map[string]func(*http.Request){
+			older: personStatusBearer(t, older), initiator: personStatusBearer(t, initiator),
+		}
+		patchAs = func(login string, move map[string]string) (int, []byte) {
+			return dispatchAnswerWith(t, r.dispatch.base, http.MethodPatch, path, move, sign[login])
+		}
+	}
+	status, response := patchAs(initiator, map[string]string{"status": "todo"})
+	if status != http.StatusOK {
+		t.Fatalf("the initiating Todo = %d %s, want 200", status, response)
+	}
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "both requests to ride the next change", func() bool {
+		issue := r.issueRow(key)
+		if issue.NextChange != before.Generation+1 {
+			return false
+		}
+		var count int
+		err := r.st.Pool().QueryRow(t.Context(), "select count(*) from defects where issue = $1 and kind = 'request' and carried_by = $2 and person in ($3, $4)",
+			key, issue.NextChange, older, initiator).Scan(&count)
+		return err == nil && count == 2
+	})
+
+	// Configure Dispatch to read the restarted daemon's real observed state. No fixture writes
+	// the close decision into Dispatch.
+	tokens := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tokens, r.cfg.Project), []byte(testOperatorToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.restart()
+	r.dispatch.stop()
+	r.dispatch.env = append(r.dispatch.env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS="+r.cfg.Project,
+		"DISPATCH_LEGION_STATE_TOKEN_DIR="+tokens, "DISPATCH_LEGION_STATE_TOKEN_URLS="+r.cfg.Project+"="+r.cfg.DaemonURL)
+	r.dispatch.start()
+	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/legion/daemon",
+		map[string]string{"state_url": r.cfg.DaemonURL}, http.StatusOK, nil)
+	board, err := pgx.Connect(t.Context(), r.dispatch.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer board.Close(context.Background())
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to read the observed close wait and its requester", func() bool {
+		var waits, requester string
+		err := board.QueryRow(t.Context(), `select coalesce(max(value::text) filter (where field = 'close_waits'), ''),
+			coalesce(max(value #>> '{}') filter (where field = 'close_wait_requester'), '')
+			from legion_current where project = $1 and issue_key = $2`, r.cfg.Project, key).Scan(&waits, &requester)
+		return err == nil && waits == "true" && requester == initiator
+	})
+
+	move := map[string]string{"status": "done"}
+	status, response = patchAs(older, move)
+	if status != http.StatusForbidden || !strings.Contains(string(response), "STATUS_WRITE_NOT_PERMITTED") ||
+		!strings.Contains(string(response), initiator) {
+		t.Fatalf("older requester's close = %d %s, want 403 naming %s", status, response, initiator)
+	}
+	if shown, err := r.dispatchStatus(key); err != nil || shown == "done" {
+		t.Fatalf("after refusal Dispatch shows %q (%v), want the issue still open", shown, err)
+	}
+	status, response = patchAs(initiator, move)
+	if status != http.StatusOK {
+		t.Fatalf("initiator's close after restart = %d %s, want 200", status, response)
+	}
+	awaitParentBoardStatus(r, "done")
+	r.awaitIssue(key, "the initiator's close after restart", func(issue api.Issue) error {
+		if issue.Phase != phase.Done || issue.Status != record.DoneStatus {
+			return fmt.Errorf("the issue stands in %s with status %s, want done with status done", issue.Phase, issue.Status)
+		}
+		return nil
+	})
+	for login, want := range map[string]string{older: "", initiator: record.DefectClosedByPerson} {
+		var got string
+		if err := r.st.Pool().QueryRow(t.Context(), `select coalesce(withdraw_reason, '') from defects
+			where issue = $1 and kind = 'request' and carried_by = $2 and person = $3`,
+			key, before.Generation+1, login).Scan(&got); err != nil || got != want {
+			t.Errorf("withdrawal of %s's request = %q (%v), want %q", login, got, err, want)
+		}
+	}
+}
+
+// personStatusBearer mints a person's own credential at the fixture broker. Dispatch still
+// verifies the proof and resolves the person and their scopes itself.
+func personStatusBearer(t *testing.T, login string) func(*http.Request) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := sharedScratchBroker().store(ciphertest.Introspection{
+		Active: true, Session: "person-status:" + login, Person: login, ProjectScope: "person",
+		ClientID: "dispatch-token-exchange", Thumbprint: keyThumbprint(t, key), ExpiresAt: time.Now().Add(time.Hour).Unix(),
+	})
+	signer := cipherclient.NewDPoPTransport(key, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Request: req}, nil
+	}))
+	return func(req *http.Request) {
+		req.Header.Set("Authorization", "DPoP "+token)
+		signed, err := signer.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("sign %s %s: %v", req.Method, req.URL, err)
+		}
+		req.Header.Set("DPoP", signed.Request.Header.Get("DPoP"))
+	}
 }
 
 // editOpenItems is c's edit of the issue's open items, which Dispatch must take while the issue

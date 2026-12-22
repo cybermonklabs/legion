@@ -51,13 +51,11 @@ type inventoryRow struct {
 // the warn line names the delivery, and the message is acknowledged once, with no termination and
 // no nak; stored, the fact applied, recorded under the envelope's id and handed to the preparers is
 // the fact the delivered envelope decodes to, which proves that the decoder reads the feed's
-// answer as it reads the envelope; and stored with its sequence and one more field changed, the
-// fact applied is the stored event's, not the delivery's. A row with no fields (the child removal,
-// whose fact holds only the former parent) shows instead that its changed payload leaves the fact
-// unchanged. A person's approval also takes the not-stored deliveries that may have an open
-// failure: a redelivery, and the first delivery of a consumer made again, whose delete of the open
-// failure, refused, is a nak and, answered, comes before the acknowledgement. The read is by the
-// subject's key, not the envelope's topic, and the subject's project form is read back as its
+// answer as it reads the envelope; and stored with fields changed, the fact applied is the stored
+// event's, not the delivery's. A person's approval also takes not-stored deliveries that may have
+// an open failure: a redelivery and the first delivery of a rebuilt consumer. A refused deletion
+// of the open failure naks; a successful deletion comes before the acknowledgement. The read is
+// by the subject's key, not the envelope's topic, and the subject's project form is read back as its
 // key-alone form is. A variant that decodes to no fact makes no read.
 func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 	t.Parallel()
@@ -91,8 +89,8 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 		{name: "issue.closed", eventType: "issue.closed", want: "DispatchIssue", variant: "issue-closed",
 			fields: []string{"Seq", "Status"}, diverge: status},
 		{name: "child.removed", eventType: "child.removed", want: "DispatchChildRemoved", pair: childRemovalPair,
-			diverge: storedWith(func(t *testing.T, event map[string]any) {
-				object(t, event, "payload")["child_key"] = "OTHER-10"
+			fields: []string{"CloseIssues"}, diverge: storedWith(func(t *testing.T, event map[string]any) {
+				object(t, event, "payload")["ancestors"] = []string{"OTHER-3", "ACME-5"}
 			})},
 		{name: "artifact.approved by a person at the browser", eventType: "artifact.approved", want: "DispatchArtifact approved",
 			variant: "artifact-approved-person", fields: []string{"Mark.Seq", "Actor"}, diverge: actor, failures: true},
@@ -236,17 +234,11 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 				requireStoredApplies(t, pair)
 			})
 			change := strings.Join(row.fields, " and ")
-			if change == "" {
-				change = "unused fields"
-			}
 			t.Run("stored with its "+change+" changed", func(t *testing.T) {
 				t.Parallel()
 				storedEvent, envelope := row.diverge(t, pair)
 				stored := decodedEvent(t, pair.key, storedEvent)
 				delivered := decodedEnvelope(t, pair.subject, envelope)
-				if len(row.fields) == 0 && !reflect.DeepEqual(stored, delivered) {
-					t.Errorf("unused fields changed the cue from %#v to %#v", delivered, stored)
-				}
 				for _, field := range row.fields {
 					if same := factField(t, stored, field); reflect.DeepEqual(same, factField(t, delivered, field)) {
 						t.Fatalf("the stored event's %s is the delivered one's, %+v: the row cannot tell them apart", field, same)
@@ -405,7 +397,7 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 
 func childRemovalPair(t *testing.T) capturedPair {
 	t.Helper()
-	const event = `{"id":303,"issue_key":"ACME-1","seq":32,"notify":true,"type":"child.removed","payload":{"child_key":"OTHER-9"}}`
+	const event = `{"id":303,"issue_key":"ACME-1","seq":32,"notify":true,"type":"child.removed","payload":{"child_key":"OTHER-9","ancestors":["ACME-4"]}}`
 	pair := pairOf(t, []byte(event), envelopeJSON(t, "dispatch-303", "dispatch", event))
 	pair.subject = "notifications.dispatch.issue.ACME-1.child.removed"
 	return pair

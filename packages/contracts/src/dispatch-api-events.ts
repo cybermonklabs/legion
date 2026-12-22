@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Actor, AskResolution, Project } from "./dispatch-api.generated";
+import type { Actor, AskResolution, Deploy, Project } from "./dispatch-api.generated";
 import type {
   AskAnsweredEventPayload,
   AskEditEventPayload,
@@ -44,6 +44,7 @@ import type {
   CheckResultRetractedEventPayload,
   CheckStateChangedEventPayload,
   ChildEventPayload,
+  ChildRemovedEventPayload,
   ChildStatusEventPayload,
   DeployRecordedEventPayload,
   IssueClaimEventPayload,
@@ -361,6 +362,52 @@ export type DispatchEvent =
       readonly type: "deploy.recorded";
       readonly payload: DeployRecordedEventPayload;
     })
+  /** Each write of a deploy row, in the write's transaction, on each project that names the
+   *  deploy's repository as its default or as one of its issues' own: `issue_key` is null and
+   *  `project` that project. The payload is the row as the write left it, the shape
+   *  `GET /api/v1/deploys` answers; a production run's rerun that moves its row writes it again
+   *  under the same `id`. It never notifies. */
+  | (DispatchEventBase & {
+      readonly type: "deploy.written";
+      readonly payload: Deploy;
+    })
+  /** Each group the merge bot records for a repository (a new group of a pass), in the record's
+   *  transaction, on each project that names the repository: `issue_key` is null. Its pull
+   *  requests by number alone, with the member each member is stacked on (`lower`, 0 for none),
+   *  and each pull request the group leaves out because it waits for the layer below it
+   *  (`behind`). Each group is the whole set at its pass; groups are in the order of `judgement`,
+   *  then `pass_at`, never of `pass_at` alone. It never notifies. */
+  | (DispatchEventBase & {
+      readonly type: "merge_bot.group_recorded";
+      readonly payload: {
+        readonly repo: string;
+        readonly group: string;
+        readonly judgement: number;
+        readonly pass_at: string;
+        readonly mode: string;
+        readonly members: readonly { readonly number: number; readonly lower: number }[];
+        readonly waits: readonly { readonly number: number; readonly behind: number }[];
+      };
+    })
+  /** A completed merge window pass that changes a repository's stack lending, and a process's
+   *  first completed pass of it, on each project that names the repository: `issue_key` is null.
+   *  Each lending the pass leaves: the ready upper layer `lender` lends its rank to the open lower
+   *  layer `lower`, which it waits for, in GitHub stack `stack` on trunk `trunk`. Passes are in the
+   *  order of `pass`, never of `pass_at`. It never notifies. */
+  | (DispatchEventBase & {
+      readonly type: "merge_window.stack_lending_changed";
+      readonly payload: {
+        readonly repo: string;
+        readonly pass: number;
+        readonly pass_at: string;
+        readonly lending: readonly {
+          readonly lower: number;
+          readonly lender: number;
+          readonly stack: number;
+          readonly trunk: string;
+        }[];
+      };
+    })
   | (DispatchEventBase & {
       readonly type: "handoff.recorded";
       readonly payload: HandoffRecordedPayload;
@@ -580,7 +627,7 @@ export type DispatchEvent =
     })
   | (DispatchEventBase & {
       readonly type: "child.removed";
-      readonly payload: ChildEventPayload;
+      readonly payload: ChildRemovedEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "subscription.remove_requested";

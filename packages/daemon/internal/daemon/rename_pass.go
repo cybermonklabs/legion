@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The lines the rename pass logs. Each line of one issue or one read names the old name and the
@@ -52,8 +53,8 @@ const (
 // issues it runs over still names the pair's `from` (run), so a pass with nothing to write has no
 // transfer to prove and reads nothing of GitHub.
 //
-// Each issue is written in one transaction of its own, under the lock every fact applies under
-// (intake.SerializeFacts), so no fact applies with a copy of the issue read before the pass wrote
+// Each issue is written in one transaction of its own, under the project barrier held exclusive
+// (store.TransactScoped), so no fact applies with a copy of the issue read before the pass wrote
 // it. An issue whose pod may still be live is left as it is (keep), so a role launched into that
 // pod keeps the workspace the pod made under the old name; the issue's next pod starts under the
 // new one. An issue whose volume the runtime keeps for its next pod is left as it is too, since
@@ -77,8 +78,9 @@ type renamePass struct {
 	// (pg.OnCommit): the refresher's read of the live records (wakeLive), so the cache set and
 	// the heard set name the new names. A write whose reply is lost and that the store says
 	// committed still wakes it, and its retry, which finds no row on the `from`, wakes nothing.
-	written func()
-	log     *slog.Logger
+	written           func()
+	refreshCloseWaits func(context.Context, pgx.Tx, string) error
+	log               *slog.Logger
 }
 
 // renameKeep is a rename pass's live-pod rule (renamePass.keep).
@@ -305,13 +307,13 @@ func (p renamePass) candidates(ctx context.Context, from string, keys []string) 
 }
 
 // write writes to over from on issue's rows (record.RenameIssueRepository) in one transaction
-// under the lock every fact applies under (serializedTx), bounded by bootTimeout. The line of each
-// pull request row it deleted, and the written hook, are hooks of its commit.
+// under the lock every fact applies under (store.TransactScoped), bounded by bootTimeout. The line
+// of each pull request row it deleted, and the written hook, are hooks of its commit.
 func (p renamePass) write(ctx context.Context, issue, from, to string) (record.RenameWrite, error) {
 	attempt, cancel := context.WithTimeout(ctx, programbound.Of(&bootTimeout))
 	defer cancel()
 	var written record.RenameWrite
-	err := serializedTx(attempt, p.pool, "serialize the rename of "+issue+" with every fact", func(ctx context.Context, tx pgx.Tx) error {
+	err := store.TransactScoped(attempt, p.pool, "rename "+issue+"'s repository", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if written, err = record.RenameIssueRepository(ctx, tx, issue, from, to); err != nil {
 			return err
@@ -322,6 +324,11 @@ func (p renamePass) write(ctx context.Context, issue, from, to string) (record.R
 		}
 		if !wrote {
 			return nil
+		}
+		if p.refreshCloseWaits != nil {
+			if err := p.refreshCloseWaits(ctx, tx, issue); err != nil {
+				return err
+			}
 		}
 		deleted := written.Deleted
 		pg.OnCommit(ctx, func() {
@@ -355,7 +362,11 @@ func (w *workflowRuntime) renamePass(keep renameKeep) renamePass {
 	if log == nil {
 		log = slog.Default()
 	}
-	return renamePass{pool: w.pool, project: w.dispatchProject, renames: w.renames(), transferred: w.renameTransfer, keep: keep, written: w.wakeLive, log: log}
+	pass := renamePass{pool: w.pool, project: w.dispatchProject, renames: w.renames(), transferred: w.renameTransfer, keep: keep, written: w.wakeLive, log: log}
+	if w.engine != nil {
+		pass.refreshCloseWaits = w.engine.RefreshCloseWaits
+	}
+	return pass
 }
 
 // renameTransfer is whether GitHub shows that pair's transfer has happened, the rename pass's

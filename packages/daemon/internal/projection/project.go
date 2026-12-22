@@ -1077,6 +1077,8 @@ func (l *listedIssue) showWorker(role claim.Role, worker shownWorker) {
 // view names none.
 func (l listedIssue) putListed(view *api.Issue, views map[claim.Token]api.ClaimView) {
 	view.Phase, view.WaitingOn, view.StepRole = l.observed.Phase, l.observed.WaitingOn, l.observed.StepRole
+	view.CloseWaits = l.observed.CloseWaits
+	view.CloseWaitRequester = l.observed.CloseWaitRequester
 	if l.observed.Tree != nil {
 		view.Tree = *l.observed.Tree
 	}

@@ -122,8 +122,9 @@ type Tell struct {
 
 // LateReview is the report of a review whose request for changes returned its inputs before the
 // reviewer completed, sent to the worker of each input it failed: the Claim and Role of that
-// input's implementation step, the input Task, the Reviewed task, the Report, and the review's
-// head and body.
+// input's implementation step, the input Task, the Reviewed task, the Report with its record, and
+// the review's head and body. It carries all its carrier tells, since the step that emits it may
+// join the reviewed task again and clear the reviewer's row (rejoinedRow) before the carrier runs.
 type LateReview struct {
 	Claim      string
 	Role       string
@@ -1231,7 +1232,7 @@ func (st *stepping) settlePass() {
 		}
 		owed := len(st.effects)
 		st.moveOn(ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
-			Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
+			Verdict: row.Verdict, Summary: row.Summary, Body: row.Report, Record: row.Record}, ended, worked)
 		st.acceptedMove(step.Phase, t, owed)
 	}
 }

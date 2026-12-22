@@ -531,6 +531,213 @@ func TestOnlyAPersonOrTheControllerRemovesTheLegionLabel(t *testing.T) {
 	}
 }
 
+func mergedWorkWaiting(t *testing.T, rig *legionStatusRig, parent string, at time.Time) string {
+	t.Helper()
+	var labels []string
+	if parent == "" {
+		labels = []string{"legion"}
+	}
+	key := rig.issue(t, labels, parent, "testing")
+	seedLegionObservation(t, rig.database, brokerTestProject, key, "close_waits", "true", at)
+	return key
+}
+
+func TestOnlyLegionsCompletionOrAPersonClosesMergedWorkThatWaits(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	nameLegionDaemon(t, rig.handler, brokerTestProject, "http://legion.example.invalid")
+	controller := rig.provenSession(t, childStatusController)
+	session := rig.provenSession(t, childStatusArchitect)
+	person := rig.credential(t, "a personal token holding person")
+	daemon := rig.credential(t, legionDaemonToken)
+	root := rig.issue(t, []string{"legion"}, "", "in_progress")
+	patch := childStatusRoutes[0]
+	now := time.Now()
+	for _, tree := range []struct{ name, parent string }{{"child", root}, {"root", ""}} {
+		t.Run(tree.name, func(t *testing.T) {
+			for _, cleared := range []string{"null", "false"} {
+				t.Run("cleared to "+cleared, func(t *testing.T) {
+					passed := mergedWorkWaiting(t, rig, tree.parent, now)
+					if cleared == "false" {
+						seedLegionObservation(t, rig.database, brokerTestProject, passed, legion.FieldPhase, `"verifying"`, now)
+					}
+					seedLegionObservation(t, rig.database, brokerTestProject, passed, "close_waits", cleared, now.Add(time.Second))
+					requireTaken(t, "the controller closes it once the daemon no longer reports that the close waits", patch.write(t, rig, controller, passed, "done", false), http.StatusOK)
+					(ruleRig{database: rig.database}).requireIssue(t, passed, "done", tree.parent)
+				})
+			}
+
+			refused := []legionCredential{controller}
+			if tree.parent == "" {
+				refused = append(refused, session)
+			}
+			for _, route := range childStatusRoutes {
+				t.Run(route.name, func(t *testing.T) {
+					waiting := mergedWorkWaiting(t, rig, tree.parent, now)
+					before := childStatusSnapshotOf(t, rig, root, waiting)
+					for _, as := range refused {
+						if route.cascade {
+							requireChildStatusRefusal(t, route.write(t, rig, as, waiting, "done", true), "STATUS_WRITE_NOT_PERMITTED", "close waits")
+						}
+						requireChildStatusRefusal(t, route.write(t, rig, as, waiting, "done", false), "STATUS_WRITE_NOT_PERMITTED", "close waits")
+						requireChildStatusUnchanged(t, rig, before, root, waiting)
+					}
+				})
+			}
+
+			waiting := mergedWorkWaiting(t, rig, tree.parent, now)
+			requireTaken(t, "a person closes merged work that waits", patch.write(t, rig, person, waiting, "done", false), http.StatusOK)
+			(ruleRig{database: rig.database}).requireIssue(t, waiting, "done", tree.parent)
+
+			completed := mergedWorkWaiting(t, rig, tree.parent, now)
+			requireTaken(t, "the daemon's completion", patch.write(t, rig, daemon, completed, "done", false), http.StatusOK)
+			(ruleRig{database: rig.database}).requireIssue(t, completed, "done", tree.parent)
+		})
+	}
+}
+
+func TestAControllersRefusedCloseSettlesNoDocument(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	nameLegionDaemon(t, rig.handler, brokerTestProject, "http://legion.example.invalid")
+	controller := rig.provenSession(t, childStatusController)
+	root := rig.issue(t, []string{"legion"}, "", "in_progress")
+	child := rig.personIssue(t, map[string]any{"parent": root, "spec": "Context\n"})
+	setChildStatusAsPerson(t, rig, child.Key, "testing")
+	if _, err := replaceDocumentText(rig.database, rig.served.deps.Docs, child.PrimaryArtifactID,
+		"Context\n\n:::ask{#waiting-close urgency=\"high\" multiple=\"false\"}\nShip it now?\n:::\n",
+		model.Actor{Kind: "user", ID: brokerTestPerson}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	seedLegionObservation(t, rig.database, brokerTestProject, child.Key, "close_waits", "true", now)
+	before := childStatusSnapshotOf(t, rig, root, child.Key)
+	versions := uploadedVersionCount(t, rig.database, child.PrimaryArtifactID)
+	patch := childStatusRoutes[1]
+	requireChildStatusRefusal(t, patch.write(t, rig, controller, child.Key, "done", false), "STATUS_WRITE_NOT_PERMITTED", "close waits")
+	if after := uploadedVersionCount(t, rig.database, child.PrimaryArtifactID); after != versions {
+		t.Errorf("the refused close left %d document versions, want %d", after, versions)
+	}
+	requireChildStatusUnchanged(t, rig, before, root, child.Key)
+
+	seedLegionObservation(t, rig.database, brokerTestProject, child.Key, "close_waits", "null", now.Add(time.Second))
+	requireTaken(t, "the same close after the observation clears", patch.write(t, rig, controller, child.Key, "done", false), http.StatusOK)
+	(ruleRig{database: rig.database}).requireIssue(t, child.Key, "done", root)
+	if after := uploadedVersionCount(t, rig.database, child.PrimaryArtifactID); after <= versions {
+		t.Errorf("the accepted close left %d document versions, want more than %d: the pending edit did not settle", after, versions)
+	}
+}
+
+func TestACloseThatWaitsInAnUnlistedProjectUnderAListedAncestor(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	createTestProject(t, rig.handler, ruleUnlistedProject)
+	nameLegionDaemon(t, rig.handler, ruleUnlistedProject, "http://legion-other.example.invalid")
+	agent := rig.brokerCredential(t, "agent of the unlisted project", func(answer *ciphertoken.Introspection) {
+		answer.Projects = []string{ruleUnlistedProject}
+	})
+	issues := ruleRig{handler: rig.handler, database: rig.database}
+	root := rig.issue(t, nil, "", "in_progress")
+	parent := issues.fileIn(t, ruleUnlistedProject, "Unlisted parent below a listed issue", "in_progress", root)
+	child := issues.fileIn(t, ruleUnlistedProject, "Unlisted child whose close waits", "testing", parent)
+	now := time.Now()
+	patch := childStatusRoutes[1]
+	seedLegionObservation(t, rig.database, ruleUnlistedProject, child, "close_waits", "true", now)
+	before := childStatusSnapshotOf(t, rig, root, parent, child)
+	requireChildStatusRefusal(t, patch.write(t, rig, agent, child, "done", false), "STATUS_WRITE_NOT_PERMITTED", "close waits")
+	requireChildStatusUnchanged(t, rig, before, root, parent, child)
+
+	seedLegionObservation(t, rig.database, ruleUnlistedProject, child, "close_waits", "null", now.Add(time.Second))
+	requireTaken(t, "close the same child after the observation clears", patch.write(t, rig, agent, child, "done", false), http.StatusOK)
+	issues.requireIssue(t, child, "done", parent)
+
+	otherParent := issues.fileIn(t, ruleUnlistedProject, "Parent with no listed ancestor", "in_progress", "")
+	otherChild := issues.fileIn(t, ruleUnlistedProject, "Child with no listed ancestor", "testing", otherParent)
+	seedLegionObservation(t, rig.database, ruleUnlistedProject, otherChild, "close_waits", "true", now)
+	requireTaken(t, "close under only unlisted projects", patch.write(t, rig, agent, otherChild, "done", false), http.StatusOK)
+	issues.requireIssue(t, otherChild, "done", otherParent)
+}
+
+func TestAControllersCascadeLeavesTheParentOpenWhenAChildsCloseWaits(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	nameLegionDaemon(t, rig.handler, brokerTestProject, "http://legion.example.invalid")
+	controller := rig.provenSession(t, childStatusController)
+	issues := ruleRig{database: rig.database}
+	for _, route := range childStatusRoutes[2:4] {
+		t.Run(route.name, func(t *testing.T) {
+			parent := rig.issue(t, nil, "", "in_progress")
+			child := rig.issue(t, []string{"legion"}, parent, "testing")
+			now := time.Now()
+			seedLegionObservation(t, rig.database, brokerTestProject, child, "close_waits", "true", now)
+			before := childStatusSnapshotOf(t, rig, parent, child)
+			requireChildStatusRefusal(t, route.write(t, rig, controller, parent, "done", false), "STATUS_WRITE_NOT_PERMITTED", "close waits")
+			requireChildStatusUnchanged(t, rig, before, parent, child)
+
+			seedLegionObservation(t, rig.database, brokerTestProject, child, "close_waits", "null", now.Add(time.Second))
+			requireTaken(t, "cascade after the child no longer waits", route.write(t, rig, controller, parent, "done", false), http.StatusOK)
+			issues.requireIssue(t, parent, "done", "")
+			issues.requireIssue(t, child, "done", parent)
+		})
+	}
+}
+
+func TestDeletingTheDaemonSettingLeavesNoCloseRestriction(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	nameLegionDaemon(t, rig.handler, brokerTestProject, "http://legion.example.invalid")
+	controller := rig.provenSession(t, childStatusController)
+	root := rig.issue(t, nil, "", "in_progress")
+	child := mergedWorkWaiting(t, rig, root, time.Now())
+	patch := childStatusRoutes[1]
+	before := childStatusSnapshotOf(t, rig, root, child)
+	requireChildStatusRefusal(t, patch.write(t, rig, controller, child, "done", false), "STATUS_WRITE_NOT_PERMITTED", "close waits")
+	requireChildStatusUnchanged(t, rig, before, root, child)
+
+	requireTaken(t, "remove the daemon setting", rig.asPerson(t, http.MethodDelete,
+		"/api/v2/projects/"+brokerTestProject+"/legion/daemon", nil), http.StatusNoContent)
+	var stored string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select value::text from legion_current
+		where project = $1 and issue_key = $2 and field = 'close_waits'`, brokerTestProject, child).Scan(&stored); err != nil || stored != "true" {
+		t.Fatalf("leftover close_waits = %q, error %v; want true after removing the setting", stored, err)
+	}
+	requireTaken(t, "close with no configured daemon", patch.write(t, rig, controller, child, "done", false), http.StatusOK)
+	(ruleRig{database: rig.database}).requireIssue(t, child, "done", root)
+}
+
+func TestOnlyThePersonWhoRequestedTheChangeCanCloseItWithoutAPullRequest(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	nameLegionDaemon(t, rig.handler, brokerTestProject, "http://legion.example.invalid")
+	person := rig.credential(t, legionBrowserSignIn)
+	daemon := rig.credential(t, legionDaemonToken)
+	root := rig.issue(t, []string{"legion"}, "", "in_progress")
+	for _, tc := range []struct {
+		requester string
+		writer    legionCredential
+		want      int
+	}{
+		{requester: "other-person", writer: person, want: http.StatusForbidden},
+		{requester: brokerTestPerson, writer: person, want: http.StatusOK},
+		{requester: "other-person", writer: daemon, want: http.StatusOK},
+		{writer: person, want: http.StatusOK},
+	} {
+		child := mergedWorkWaiting(t, rig, root, time.Now())
+		if tc.requester != "" {
+			seedLegionObservation(t, rig.database, brokerTestProject, child, "close_wait_requester", fmt.Sprintf("%q", tc.requester), time.Now())
+		}
+		before := childStatusSnapshotOf(t, rig, root, child)
+		answer := childStatusRoutes[1].write(t, rig, tc.writer, child, "done", false)
+		if tc.want == http.StatusForbidden {
+			requireChildStatusRefusal(t, answer, "STATUS_WRITE_NOT_PERMITTED", tc.requester)
+			requireChildStatusUnchanged(t, rig, before, root, child)
+		} else {
+			requireTaken(t, "the requester, the daemon, or a person for an unnamed request can close", answer, http.StatusOK)
+			(ruleRig{database: rig.database}).requireIssue(t, child, "done", root)
+		}
+	}
+}
+
 func TestAReplacedManagersStatusWriteCommitsNothing(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)
@@ -812,4 +1019,45 @@ func TestAPersonsPodTokenHasNoPersonsStatusRights(t *testing.T) {
 	requireChildStatusUnchanged(t, rig, before, root, child)
 	requireTaken(t, "the person's own token parks the child", rig.serve(caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, "person-token",
 		map[string]any{"status": "backlog"})), http.StatusOK)
+}
+
+func TestStatusEventsIdentifyAPersonsOwnBearerWrites(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	caller := newBrokerCaller(t)
+	own := personScopedTokenAnswer(caller.jkt)
+	own.Person = strings.ToUpper(brokerTestPerson)
+	pod := own
+	pod.PersonPod = true
+	rig.broker.Says("person-token", own)
+	rig.broker.Says("pod-token", pod)
+
+	issue := rig.issue(t, nil, "", "triage")
+	for _, tc := range []struct {
+		name, token, status, typ string
+		personMove, personClose  string
+		expectPreviousStatus     string
+	}{
+		{"the person moves to todo", "person-token", "todo", "issue.updated", "true", "", ""},
+		{"the person writes the same status", "person-token", "todo", "issue.updated", "", "", ""},
+		{"the person's pod moves to in progress", "pod-token", "in_progress", "issue.updated", "", "", ""},
+		{"the person closes", "person-token", "done", "issue.closed", "true", "true", "in_progress"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requireTaken(t, tc.name, rig.serve(caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+issue, tc.token,
+				map[string]any{"status": tc.status})), http.StatusOK)
+			var kind, owner, personMove, personClose, previousStatus string
+			if err := rig.database.Pool.QueryRow(t.Context(), `select actor->>'kind', actor->>'owner',
+				coalesce((payload->'status_by_person')::text, ''), coalesce((payload->'closed_by_person')::text, ''),
+				coalesce(payload->>'previous_status', '')
+				from events where issue_key = $1 and type = $2 and seq = (select last_seq from issues where key = $1)`,
+				issue, tc.typ).Scan(&kind, &owner, &personMove, &personClose, &previousStatus); err != nil {
+				t.Fatalf("read %s's event: %v", issue, err)
+			}
+			if kind != "session" || owner != brokerTestPerson || personMove != tc.personMove || personClose != tc.personClose || previousStatus != tc.expectPreviousStatus {
+				t.Errorf("event = %s owned by %q, status_by_person %q, closed_by_person %q, previous_status %q; want session owned by %q, %q, %q, %q",
+					kind, owner, personMove, personClose, previousStatus, brokerTestPerson, tc.personMove, tc.personClose, tc.expectPreviousStatus)
+			}
+		})
+	}
 }

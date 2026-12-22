@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -236,13 +237,16 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// observation is recorded with the status kept (keepStatus), which stops admission at its
 	// sequence fence, and the fact decides the close, taken or with the route writing the status
 	// back.
-	if closeRootWriteAhead(issue, fact) && !controllerStatusWrite(fact) {
+	if closeRootWriteAhead(issue, fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	// The echo of a phase status the daemon wrote before a close it has recorded since, applied
 	// after that close (echoUnderClose), is no move of the issue's own: the observation is recorded
 	// with the committed done kept, so the record reads the close until Dispatch echoes it.
 	if echoUnderClose(issue, fact) {
+		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
+	}
+	if echoOfCloseUndo(issue, fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	if setBack, err := e.closeWaitDoor(ctx, tx, *issue, fact); err != nil || setBack {
@@ -278,7 +282,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if fact.Status == record.DoneStatus {
 			switch {
 			case issue.Phase == phase.Verifying || record.OnNextChange(*issue):
-				if err := e.personClosedPast(ctx, tx, issue, fact.DispatchUser()); err != nil {
+				if err := e.personClosedPast(ctx, tx, issue, fact); err != nil {
 					return intake.Result{}, err
 				}
 			case issue.Phase == phase.Done:
@@ -363,34 +367,28 @@ func (e *Engine) retireSupersededSetBacks(ctx context.Context, tx pgx.Tx, fact i
 	return nil
 }
 
-// Dispatch's reopen gate refuses the daemon's undo of a marked child close.
+// Dispatch refuses unauthorized closes at the source. This guard also keeps the
+// daemon's workflow open if an earlier close reaches it before that source check.
 func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
 	controller := controllerStatusWrite(fact)
-	canSetBack := fact.Status != record.DoneStatus || fact.Parent == "" || !fact.StatusRights
-	if fact.Status == record.DoneStatus && !fact.DaemonActor && !fact.PersonsOwnStatus() &&
-		(controller || fact.StatusSession() != "") {
-		request, err := e.personsOpenRequest(ctx, tx, issue)
-		if err != nil {
-			return false, err
-		}
-		if request != nil {
-			return true, e.keepPersonsRequest(ctx, tx, issue, fact, request, canSetBack)
-		}
-	}
-	if !canSetBack {
-		return false, nil
-	}
-	if !record.OutOfWorkflow(fact.Status) || fact.PersonsOwnStatus() ||
-		(controller && fact.Status != record.DoneStatus) || (!controller && fact.StatusSession() == "") {
+	if fact.DaemonActor || !record.OutOfWorkflow(fact.Status) {
 		return false, nil
 	}
 	waits := issue.Phase == phase.Verifying || record.OnNextChange(issue)
-	if !waits && fact.Status == record.DoneStatus && (controller || !claim.IsTreeRoot(issue.Key, issue.Tree)) {
+	requester := ""
+	if fact.Status == record.DoneStatus {
+		if !controller && fact.ActorSession == "" && (!fact.PersonsOwnStatus() || !record.OnNextChange(issue)) {
+			return false, nil
+		}
 		var err error
-		waits, err = e.mergedThisGeneration(ctx, tx, issue)
-		if err != nil {
+		if waits, requester, err = e.CloseWaits(ctx, tx, issue); err != nil {
 			return false, err
 		}
+		if fact.PersonsOwnStatus() && (requester == "" || sameCloseRequester(requester, fact.DispatchUser())) {
+			return false, nil
+		}
+	} else if controller || fact.PersonsOwnStatus() || fact.StatusSession() == "" {
+		return false, nil
 	}
 	if !waits {
 		return false, nil
@@ -398,7 +396,27 @@ func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 		return false, err
 	}
-	return true, e.setBackAndJudge(ctx, tx, issue.Key, fact)
+	return true, e.setBackAndJudge(ctx, tx, issue.Key, fact, requester)
+}
+
+// sameCloseRequester matches Dispatch's fold.Login: trim space and fold only ASCII letters.
+func sameCloseRequester(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if len(a) != len(b) {
+		return false
+	}
+	lower := func(c byte) byte {
+		if 'A' <= c && c <= 'Z' {
+			return c + ('a' - 'A')
+		}
+		return c
+	}
+	for i := range len(a) {
+		if lower(a[i]) != lower(b[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 func controllerStatusWrite(fact intake.DispatchIssue) bool {
@@ -556,6 +574,14 @@ func echoUnderClose(recorded *record.Issue, fact intake.DispatchIssue) bool {
 		}
 	}
 	return false
+}
+
+// echoOfCloseUndo records the restored board status without starting or parking work.
+// A status request the daemon relays still names who asked for it.
+func echoOfCloseUndo(recorded *record.Issue, fact intake.DispatchIssue) bool {
+	return recorded.DispatchStatus == record.DoneStatus && fact.Status != record.DoneStatus &&
+		recorded.ObservedCloseWaits && (recorded.Phase == phase.Verifying || record.InWorkflow(*recorded)) &&
+		fact.DaemonActor && fact.Requester == "" && fact.PersonActor == ""
 }
 
 // askAncestorsReadOnShownChange asks each issue above issue in verifying to read its checks

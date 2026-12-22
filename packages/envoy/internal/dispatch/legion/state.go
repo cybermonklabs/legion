@@ -154,8 +154,10 @@ func (admission *Admission) UnmarshalJSON(value []byte) error {
 
 // Issue is one issue of the daemon's record, in the fields Dispatch observes.
 type Issue struct {
-	Key   string `json:"key"`
-	Phase string `json:"phase"`
+	Key                string `json:"key"`
+	Phase              string `json:"phase"`
+	CloseWaits         bool   `json:"closeWaits,omitempty"`
+	CloseWaitRequester string `json:"closeWaitRequester,omitempty"`
 	// StepRole is the role of the step the issue's task runs at PhaseStep, a role the deployment
 	// defines, and of a hold taken from it; absent elsewhere, and from every daemon before it.
 	StepRole string `json:"stepRole,omitempty"`
@@ -190,9 +192,11 @@ type Worker struct {
 
 // The fields a read observes, one row of legion_observations each where the value moved.
 const (
-	FieldPhase     = "phase"
-	FieldSlot      = "slot"
-	FieldWaitingOn = "waiting_on"
+	FieldPhase              = "phase"
+	FieldSlot               = "slot"
+	FieldWaitingOn          = "waiting_on"
+	FieldCloseWaits         = "close_waits"
+	FieldCloseWaitRequester = "close_wait_requester"
 	// FieldStepRole is the role of the step an issue at PhaseStep runs (Issue.StepRole), which
 	// metric 2 puts that step's hours on. It is observed on every issue, `null` where the issue
 	// runs no such step, so the role a step left is a change like a phase.
@@ -273,9 +277,9 @@ type Observation struct {
 // AdmissionKey: the admission block and the settings the daemon reports, neither of which belongs
 // to an issue.
 //
-// Phase, the step role, slot and the wait are observed on every issue, `null` where the issue
-// carries none, so a slot released, a wait answered or a step's role left is a change like any
-// other; a first `null` writes no row (store.go's insert). A claim is observed for each role the read names — the architect and each
+// Phase, the step role, slot, the wait and close_waits are observed on every issue, `null` where
+// the issue carries none. A first `null` writes no row (recordObservations).
+// A claim is observed for each role the read names — the architect and each
 // worker — and a tree only for an issue the daemon named one for. A field this list does not
 // carry is one the read no longer holds — an issue gone from the daemon's state, a role's claim
 // gone from an issue, a tree the daemon stopped naming — and the store writes it `null` where its
@@ -288,8 +292,7 @@ type Observation struct {
 // passes through too (state_message.go), so a read and an event never encode one value differently.
 func (s State) Observations() []Observation {
 	keys := slices.Sorted(maps.Keys(s.Issues))
-	// The four fields every issue carries and one claim each, and the project's two.
-	observations := make([]Observation, 0, len(keys)*5+2)
+	observations := make([]Observation, 0, len(keys)*6+2)
 	observations = append(observations,
 		Observation{IssueKey: AdmissionKey, Field: FieldAdmission, Value: admissionValue(s.Admission)},
 		Observation{IssueKey: AdmissionKey, Field: FieldSettings, Value: settingsValue(s.Settings)},
@@ -300,6 +303,8 @@ func (s State) Observations() []Observation {
 			observations = append(observations, Observation{IssueKey: key, Field: field, Value: value})
 		}
 		add(FieldPhase, phaseValue(issue.Phase))
+		add(FieldCloseWaits, closeWaitsValue(issue.CloseWaits))
+		add(FieldCloseWaitRequester, closeWaitRequesterValue(issue.CloseWaitRequester))
 		add(FieldStepRole, stepRoleValue(issue.StepRole))
 		if issue.Tree != nil {
 			add(FieldTree, treeValue(issue.Tree))
@@ -323,6 +328,17 @@ func (s State) Observations() []Observation {
 
 // phaseValue is an issue's phase.
 func phaseValue(phase string) json.RawMessage { return encodeValue(phase) }
+
+func closeWaitsValue(waits bool) json.RawMessage {
+	if waits {
+		return json.RawMessage("true")
+	}
+	return json.RawMessage("null")
+}
+
+func closeWaitRequesterValue(requester string) json.RawMessage {
+	return encodeValue(optional(requester))
+}
 
 // stepRoleValue is the role of the step an issue at PhaseStep runs, `null` where it runs none.
 func stepRoleValue(role string) json.RawMessage { return encodeValue(optional(role)) }

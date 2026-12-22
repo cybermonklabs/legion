@@ -1,0 +1,12 @@
+-- Keep a refused close undo's retry state apart from its error text.
+--
+-- Stop the daemons before the way back. Remove the new payload member before booting a release
+-- that cannot decode it. For a rollback of one project while others still run this release,
+-- remove that member only from that project's status rows and leave the column in place.
+--
+-- begin;
+-- update outbox set payload = payload - 'previousStatus' where kind = 'dispatch_status' and payload ? 'previousStatus';
+-- alter table outbox drop column close_undo_refused;
+-- delete from schema_version where version = 20261222130013;
+-- commit;
+alter table outbox add column close_undo_refused boolean not null default false;

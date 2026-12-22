@@ -921,7 +921,7 @@ func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at pha
 			issue.OwnState, issue.Running = record.IssueStateNone, nil
 			at, hold, judgeChange = issue.Phase, issue.Hold, true
 		} else {
-			merged, err := e.ownPullRequestMergedInRun(ctx, tx, issue)
+			merged, err := e.ownPullRequestMergedInRun(ctx, tx, record.CloseWaitInputOf(issue))
 			if err != nil {
 				return record.Issue{}, err
 			}
@@ -1017,6 +1017,9 @@ func (e *Engine) putStanding(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	}
 	prior := issue
 	issue.Phase, issue.Hold = at, hold
+	if err := e.refreshCloseWaitsOutsideFact(ctx, tx, &issue); err != nil {
+		return record.Issue{}, err
+	}
 	if record.HeldFor(issue, record.HoldPlanSinks) && !record.HeldFor(prior, record.HoldPlanSinks) {
 		if err := e.sinksHoldBegan(ctx, tx, prior, issue); err != nil {
 			return record.Issue{}, err

@@ -717,8 +717,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			if err != nil {
 				return issueWriteResult{}, err
 			}
-			// The daemon's undo of its own acceptance close that a person's later close of an
-			// ancestor supersedes writes nothing: it answers the issue as it stands.
+			// The daemon's undo of a close that a person's later close of an ancestor supersedes
+			// writes nothing: it answers the issue as it stands.
 			if reopen == reopenUndoKept {
 				return issueWriteResult{issue: before, previousLastSeq: before.LastSeq}, nil
 			}
@@ -1145,9 +1145,12 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// event below carries: every other event the write appends builds a payload of its own.
 	payload.WriteID = call.writeID
 	payload.AcceptancePreviousStatus = call.acceptancePreviousStatus(before, after, closing)
-	// A person's pod's token holds the person scope, but its write is no person's own
-	// (model.Credential.IsPerson).
+	if eventType == "issue.closed" {
+		payload.PreviousStatus = before.Status
+	}
+	// A person's pod acts for them but is not their own credential.
 	payload.ByPerson = call.writer.credential.IsPerson()
+	payload.StatusByPerson = statusChanged && payload.ByPerson
 	payload.ClosedByPerson = closing && payload.ByPerson
 	// nil on a write that left the assignee alone, which is what names the status move's logins
 	// and nobody else. A move names the person the issue's questions reached before it and the
@@ -1300,8 +1303,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	appended = append(appended, aboveEvents...)
 	if parentChanged {
 		if before.Parent != nil {
-			removedEvent, err := s.queueEvent(ledger, issueOwner(*before.Parent).event(
-				"child.removed", actor, map[string]any{"child_key": after.Key},
+			formerParent := *before.Parent
+			ancestors, err := refs.IssueAncestors(ctx, tx, formerParent)
+			if err != nil {
+				return issueWriteResult{}, err
+			}
+			removedEvent, err := s.queueEvent(ledger, issueOwner(formerParent).event(
+				"child.removed", actor, map[string]any{"child_key": after.Key, "ancestors": ancestors},
 			))
 			if err != nil {
 				return issueWriteResult{}, err

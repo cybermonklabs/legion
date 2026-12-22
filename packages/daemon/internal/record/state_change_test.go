@@ -32,8 +32,7 @@ const (
 	changeRun = "5e0c8a7d-2b4f-4d61-9c3e-8f1a6b2d7e94"
 )
 
-// routeFields is the five fields Dispatch observes of an issue, by field, each as the state route
-// serves it at the issue: the JSON value, or null where the route serves none.
+// Each route field is its wire value, or null where the route omits it.
 type routeFields map[record.StateField]string
 
 // changeRig is one migrated store, and the record store that writes through it with the state
@@ -126,7 +125,7 @@ func (r *changeRig) view(t *testing.T, key string) routeFields {
 	t.Helper()
 	ctx := context.Background()
 	fields := routeFields{record.StateFieldPhase: "null", record.StateFieldTree: "null", record.StateFieldSlot: "null", record.StateFieldWaitingOn: "null",
-		stepRoleField: "null"}
+		stepRoleField: "null", record.StateFieldCloseWaits: "null"}
 	var state api.State
 	if err := pgx.BeginTxFunc(ctx, r.st.Pool(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var err error
@@ -148,7 +147,7 @@ func (r *changeRig) view(t *testing.T, key string) routeFields {
 		t.Fatalf("decode the view of %s: %v", key, err)
 	}
 	for field, name := range map[record.StateField]string{record.StateFieldPhase: "phase", record.StateFieldTree: "tree", record.StateFieldWaitingOn: "waitingOn",
-		stepRoleField: "stepRole"} {
+		stepRoleField: "stepRole", record.StateFieldCloseWaits: "closeWaits"} {
 		if value, ok := wire[name]; ok {
 			fields[field] = canonical(t, value)
 		}
@@ -219,7 +218,7 @@ func canonical(t *testing.T, raw json.RawMessage) string {
 // It answers the change's values, field by field: where each named field went from, and to.
 func assertMoved(t *testing.T, key string, got moved, want ...record.StateField) (from, to routeFields) {
 	t.Helper()
-	for _, field := range []record.StateField{record.StateFieldPhase, record.StateFieldTree, record.StateFieldSlot, record.StateFieldWaitingOn, stepRoleField} {
+	for _, field := range []record.StateField{record.StateFieldPhase, record.StateFieldTree, record.StateFieldSlot, record.StateFieldWaitingOn, stepRoleField, record.StateFieldCloseWaits} {
 		if slices.Contains(want, field) == (got.before[field] == got.after[field]) {
 			t.Fatalf("the route serves %s's %s as %s before and %s after the write, want it moved exactly when the test names it (%v): the test's premise",
 				key, field, got.before[field], got.after[field], want)

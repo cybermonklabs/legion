@@ -171,7 +171,7 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
     st := acceptedMove step.phase t st.effects.length
       (moveOnGate gate st ti { word, version := row.version, role := row.role, session := row.session,
                                head := row.commit, verdict := row.verdict, summary := row.summary,
-                               body := row.report } ended worked)
+                               body := row.report, record := row.record } ended worked)
   return st
 
 /-- `settleSignOffs` (`Step.lean`) over the gate `gate`. -/
@@ -237,7 +237,7 @@ def pullRequestEventGate (gate : Stepping → Nat → Bool × Stepping) (s : Sta
         let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
         st := applyOnMainGate gate st «at» ti { word, version := row.version, role := row.role, session := row.session,
                                                 head := row.commit, verdict := row.verdict, summary := row.summary,
-                                                body := row.report } ended worked (mainHead t pr)
+                                                body := row.report, record := row.record } ended worked (mainHead t pr)
       else
         st := endHold st ti (settledPullRequestWords t.id row.commit pr)
           (endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2
@@ -249,7 +249,7 @@ def pullRequestEventGate (gate : Stepping → Nat → Bool × Stepping) (s : Sta
       let (ended, worked) := endingOf s t Implementing row entry
       st := moveOnGate gate st ti { word, version := row.version, role := row.role, session := row.session,
                                     head := row.commit, verdict := row.verdict, summary := row.summary,
-                                    body := row.report } ended worked
+                                    body := row.report, record := row.record } ended worked
   else if p.tells && pr.state == PullRequestOpen then
     st := tellPullRequestAtAnotherHead st t row.commit pr
   return (st.s, st.effects)
@@ -379,7 +379,8 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
   if !takes then
     word := ""
   let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
-                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
+                             head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
+                             record := row.record }
   if lateReview then
     let (run, _) := reportedRun s r
     st := tellLateReview st ti run.entry carried row

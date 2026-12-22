@@ -14,7 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 var ksBlockers = []string{"LEGION-750", "LEGION-751"}
@@ -26,12 +29,16 @@ func ksParkedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	mnwSnapshot(t, pool, mnwRoot)
 	mnwGate(t, pool, mnwRoot)
 	seedLifecycle(t, pool, mnwRoot)
-	inTx(t, pool, func(tx pgx.Tx) {
-		_, err := treelifecycle.ReserveCleanup(context.Background(), tx, "legion", mnwRoot, treelifecycle.AuthorityWorkflow)
+	// Reserve cleanup as the daemon does, but leave it pending until the test confirms it.
+	if err := store.TransactScoped(t.Context(), testpg.ForProject(pool), "reserve the parked tree's cleanup", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", mnwRoot, treelifecycle.AuthorityWorkflow)
 		if err != nil {
-			t.Fatalf("reserve the cleanup of %s's tree: %v", mnwRoot, err)
+			return fmt.Errorf("reserve the cleanup of %s's tree: %w", mnwRoot, err)
 		}
-	})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	putClaimRow(t, pool, mnwRoot, mnwRoot, "", claim.RoleArchitect, 1, "retired")
 	child := mnwIssue(mnwChild, mnwRoot, new(mnwRoot), phase.Verifying, "testing", 1)
 	child.HandedOver = false

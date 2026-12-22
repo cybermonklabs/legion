@@ -18,17 +18,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The fixture seeds legacy waits through current record writers, which need the later
-// design-news placement and fresh-start columns before the wait conversion runs.
+// storeBeforeTheLegacyWaitConversion leaves legacy waits unconverted but applies the later
+// design-news placement, fresh-start and close-wait migrations that current record writers
+// need to seed the fixture. Store.Migrate runs the conversion after the fixture records the wait.
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Database(t, "legion_legacy_wait_deploy"))
+	st, err := testpg.OpenStore(ctx, testdb.Database(t, "legion_legacy_wait_deploy"))
 	if err != nil {
 		t.Fatalf("open the store of the release before: %v", err)
 	}
@@ -41,6 +43,7 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	widened := false
 	for _, migration := range all {
 		if migration.Version >= legacyAgentWaitsMigration && migration.Version != designNewsPlacementStamp &&
+			migration.Version != migrations.ObservedCloseWaits && migration.Version != migrations.NextChangeRequest &&
 			!strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
 			continue
 		}

@@ -340,6 +340,36 @@ func TestANextChangeEndsWhenItsLastReasonIsWithdrawn(t *testing.T) {
 	}
 }
 
+func TestRecoveryEndsAParentsOpenChangeWithoutWaitingForAnotherRead(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	mergedRoot(t, rig)
+	defect := rig.seedDefect(waitRoot, "The page is blank after a save.")
+	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+	rig.started(waitRoot, changeGeneration, 1)
+	changeInImplementing(t, rig)
+
+	children := []dispatch.IssueChild{{Key: waitChild, Status: "backlog", SubtreeTotal: 1}}
+	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, children, passing("c-after", waitRootMerge)))
+	before, wait := rig.issue(waitRoot), rig.stored(waitRoot)
+	if before.Phase != phase.Implementing || before.NextChange != changeGeneration || !wait.HasChildren {
+		t.Fatalf("before recovery: phase %s, change %d, HasChildren %t; want an open change in implementing with a child",
+			before.Phase, before.NextChange, wait.HasChildren)
+	}
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		ok, err := record.NewStore().WithdrawDefect(t.Context(), tx, waitRoot, defect, "same as the merged fix", rig.now)
+		if err == nil && !ok {
+			t.Fatal("the change's last defect was not withdrawn")
+		}
+		return err
+	})
+
+	mustTake(t, "recover the already withdrawn change", rig.fact(intake.ControllerTick{}))
+	if got := rig.issue(waitRoot); got.Phase != phase.Verifying || got.NextChange != 0 {
+		t.Fatalf("after recovery without another read: phase %s, change %d; want verifying with no open change", got.Phase, got.NextChange)
+	}
+}
+
 // parkedChangeStands parks the rig's root with a person's backlog while its change stands in
 // implementing, then withdraws defect, its last reported defect, has a new version of the
 // Verification document come, and lands a read of the checks queued before the park. It fails the

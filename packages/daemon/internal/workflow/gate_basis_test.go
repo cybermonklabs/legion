@@ -213,7 +213,7 @@ func TestARegistrationOfAnOpenBasisStepAgainKeepsTheMomentItOpened(t *testing.T)
 // register_gate reads the ancestor not accepted and builds its fact outside any transaction, so
 // the ancestor's sign-off can commit between that read and the registration's commit. The
 // registration reads the ancestor again in its own transaction, under the lock every fact applies
-// under (intake.SerializeFacts), finds it accepted, and is refused. No gate row, mirrored request,
+// under (the project barrier), finds it accepted, and is refused. No gate row, mirrored request,
 // view fact or outbox row is written, and its event is left unmarked so it can be judged again.
 func TestARegistrationOnAnAncestorAcceptedSinceItsReadIsRefused(t *testing.T) {
 	t.Parallel()

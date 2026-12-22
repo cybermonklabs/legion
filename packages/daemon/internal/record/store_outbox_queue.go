@@ -104,7 +104,7 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 // try did not end in a wait for its pod (OutboxRow.AwaitsPodSince), and the three state columns
 // are null on every row but a committed state row's (OutboxRow.StateSeq).
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
-	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx`
+	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx, close_undo_refused`
 
 // enqueueOutboxSQL is EnqueueID's insert of an outbox row, created_at its $7 or the column's own
 // now() where $7 is null, and enqueueGatewayClassConflictSQL the clause a gateway_class row adds to it.

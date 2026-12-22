@@ -147,7 +147,7 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
-	noteIssueWrite(ctx, issue)
+	noteIssueChanges(ctx, issue, settleAndRefresh)
 	if err := putSettledHeads(ctx, tx, pr); err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
@@ -226,7 +226,7 @@ func (s *Postgres) ClearStackedCheckWaits(ctx context.Context, tx pgx.Tx, issue 
 // a row matched (fact_writes.go): a pull request the record holds no row of writes nothing, and
 // keeps no mark.
 func (s *Postgres) SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo string, number int, after string) error {
-	return writePullRequestOf(ctx, tx, fmt.Sprintf("record that the base of pull request %s#%d moved to %s", repo, number, after),
+	return writePullRequestOf(ctx, tx, settleIssueWrite, fmt.Sprintf("record that the base of pull request %s#%d moved to %s", repo, number, after),
 		`update pull_requests set base_moved = $3 where lower(repo) = lower($1) and number = $2 returning issue`, repo, number, after)
 }
 
@@ -236,7 +236,7 @@ func (s *Postgres) SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo 
 // request's issue among the writes of ctx only where a row matched (fact_writes.go): a pull request
 // the record holds no row of moves nothing, and keeps no mark.
 func (s *Postgres) MovePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int, to string) error {
-	return writePullRequestOf(ctx, tx, fmt.Sprintf("move pull request %s#%d to %s", repo, number, to),
+	return writePullRequestOf(ctx, tx, settleAndRefresh, fmt.Sprintf("move pull request %s#%d to %s", repo, number, to),
 		`with moved as (update pull_requests set repo = $3 where lower(repo) = lower($1) and number = $2 returning issue),
 		named as (update step_starts s set pr_repo = $3 from moved
 			where s.issue = moved.issue and lower(s.pr_repo) = lower($1) and s.pr_number = $2)
@@ -247,13 +247,13 @@ func (s *Postgres) MovePullRequest(ctx context.Context, tx pgx.Tx, repo string, 
 // the pull request's issue among the writes of ctx only where it deleted a row (fact_writes.go): a
 // pull request the record holds no row of deletes nothing, and keeps no mark.
 func (s *Postgres) DeletePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int) error {
-	return writePullRequestOf(ctx, tx, fmt.Sprintf("delete pull request %s#%d", repo, number),
+	return writePullRequestOf(ctx, tx, settleAndRefresh, fmt.Sprintf("delete pull request %s#%d", repo, number),
 		`delete from pull_requests where lower(repo) = lower($1) and number = $2 returning issue`, repo, number)
 }
 
 // writePullRequestOf runs statement, a write of one pull request's row that returns its issue,
-// and names that issue among the writes of ctx where it matched a row (noteIssueWrite).
-func writePullRequestOf(ctx context.Context, tx pgx.Tx, describe, statement string, args ...any) error {
+// and keeps its change flags where it matched a row (noteIssueChanges).
+func writePullRequestOf(ctx context.Context, tx pgx.Tx, change issueWriteFlags, describe, statement string, args ...any) error {
 	var issue string
 	err := tx.QueryRow(ctx, statement, args...).Scan(&issue)
 	switch {
@@ -262,7 +262,7 @@ func writePullRequestOf(ctx context.Context, tx pgx.Tx, describe, statement stri
 	case err != nil:
 		return fmt.Errorf("%s: %w", describe, err)
 	}
-	noteIssueWrite(ctx, issue)
+	noteIssueChanges(ctx, issue, change)
 	return nil
 }
 
@@ -308,6 +308,9 @@ func (s *Postgres) ReopenPullRequestsEndedWhileLeft(ctx context.Context, tx pgx.
 		return nil, nil, fmt.Errorf("%s: %w", describe, err)
 	}
 	noteRowsWritten(ctx, rows.CommandTag())
+	if len(reopened) != 0 {
+		noteCloseWaitsInput(ctx, issue)
+	}
 	slices.Sort(reopened)
 	rows, err = tx.Query(ctx, `select number from pull_requests
 		where issue = $1 and lower(repo) = lower($2) and state = $3 and not `+pullRequestLinked+` order by number`, issue, repo, PullRequestOpen)
@@ -327,14 +330,19 @@ func (s *Postgres) ReopenPullRequestsEndedWhileLeft(ctx context.Context, tx pgx.
 // close the row holds is a late redelivery. Its caller reopens only a closed row (workflow's
 // reopenLeftRow), since GitHub never reopens a merge.
 func (s *Postgres) ReopenPullRequestEndedWhileLeft(ctx context.Context, tx pgx.Tx, repo string, number int, reopenedAt *time.Time) (bool, error) {
-	tag, err := tx.Exec(ctx, `update pull_requests set state = $3, merge_sha = '', merged_at = null, ended_while_left = false,
+	var issue string
+	err := tx.QueryRow(ctx, `update pull_requests set state = $3, merge_sha = '', merged_at = null, ended_while_left = false,
 		head_updated_at = greatest(head_updated_at, $4)
 		where lower(repo) = lower($1) and number = $2 and ended_while_left
-		and ($4::timestamptz is null or head_updated_at is null or head_updated_at <= $4)`,
-		repo, number, PullRequestOpen, reopenedAt)
+		and ($4::timestamptz is null or head_updated_at is null or head_updated_at <= $4) returning issue`,
+		repo, number, PullRequestOpen, reopenedAt).Scan(&issue)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
 		return false, fmt.Errorf("set open again pull request %s#%d, which ended while its issue worked on another repository: %w", repo, number, err)
 	}
-	noteRowsWritten(ctx, tag)
-	return tag.RowsAffected() > 0, nil
+	noteRecordWrite(ctx)
+	noteCloseWaitsInput(ctx, issue)
+	return true, nil
 }

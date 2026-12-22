@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func TestRepairsAndRetryLeaveACancelledSameRoleTaskAlone(t *testing.T) {
@@ -56,7 +57,7 @@ func TestRepairsAndRetryLeaveACancelledSameRoleTaskAlone(t *testing.T) {
 				if boundary == "admission owes the entry" {
 					tick(t, pool, quiet(t, 2), "same-role-after-cancellation")
 				} else {
-					if boot, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine); err != nil || boot.Refusal != nil {
+					if boot, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine); err != nil || boot.Refusal != nil {
 						t.Fatalf("boot: %+v, %v", boot, err)
 					}
 					if boundary == "retry after boot" {
@@ -64,7 +65,7 @@ func TestRepairsAndRetryLeaveACancelledSameRoleTaskAlone(t *testing.T) {
 							t.Fatalf("boot queued %q for idle claims; want no starts before the explicit retry", got)
 						}
 						retry := func(id string, token claim.Token) intake.Result {
-							result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", id, intake.RestartPhase{Issue: twoStepsKey, Role: claim.RoleReviewer, Claim: token}, engine)
+							result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", id, intake.RestartPhase{Issue: twoStepsKey, Role: claim.RoleReviewer, Claim: token}, engine)
 							if err != nil {
 								t.Fatalf("retry %s: %v", token, err)
 							}
@@ -156,7 +157,7 @@ func TestBootRepairsTheOpenTerminalWorkerNotTheIssueDisplayPhase(t *testing.T) {
 				}
 			})
 			engine := twoStepsEngine()
-			if got, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine); err != nil || got.Refusal != nil {
+			if got, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine); err != nil || got.Refusal != nil {
 				t.Fatalf("boot: %+v, %v", got, err)
 			}
 			starts := roleStarts(t, pool, twoStepsKey, tc.role)

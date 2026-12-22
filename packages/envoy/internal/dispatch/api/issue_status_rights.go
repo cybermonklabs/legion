@@ -12,14 +12,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 const childStatusRightsText = "In projects the parent-status rule lists, a status change on a child Legion runs " +
 	"needs a person (a person's own credential, not a person's pod token), the child's proven project controller, " +
 	"or (while it is still unstarted and unpaused) a proven architect above it in its Legion tree setting it to todo. " +
 	"The daemon keeps lifecycle writes for children already in Todo or in flight, not moves to backlog, icebox or " +
-	"triage. A move of a Legion root to backlog also needs a person or its proven controller. A refusal is " +
-	"403 STATUS_WRITE_NOT_PERMITTED. " +
+	"triage. A move of a Legion root to backlog also needs a person or its proven controller. " +
+	"In a listed project or below an issue of a listed project, Dispatch refuses Done from anyone except a person " +
+	"or the issue's proven Legion daemon while that daemon reports the close waits. The controller is refused too. " +
+	"The daemon reports this during verification, while the issue's open next change has a pull request, after its own pull request " +
+	"merges in the current workflow generation, or while a person's request for a next change is open without a pull request. " +
+	"If the daemon names the person who requested a change with no pull request, no other person may close it. " +
+	"A refusal is 403 STATUS_WRITE_NOT_PERMITTED. " +
 	"An event for an actual transition by a proven project status controller carries status_role: controller. "
 
 const legionLabelRightsText = "Removing the legion label (case-insensitive) needs a person (a person's own " +
@@ -93,9 +99,59 @@ func readChildStatusScope(ctx context.Context, q queryer, key string, parent *st
 	return scope, nil
 }
 
+var closeWaitsAncestorsSQL = `select ` + refs.IssueAncestorsTerm("$1::text")
+
+// The daemon decides whether the close waits. Refuse it at the source because the reopen gate
+// can prevent the daemon from restoring the child's prior status.
+func (rule ParentStatusRule) refuseMergedWorkClose(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep) error {
+	if !rule.On() || !step.changesStatus() || *step.statusAfter != "done" ||
+		writer.actor == parentStatusRuleActor || writer.provesProjectDaemon(step.project) {
+		return nil
+	}
+	parent := step.parentBefore
+	if step.reparent {
+		parent = step.parentAfter
+	}
+	listed := rule.holds(step.project)
+	if !listed && parent == nil {
+		return nil
+	}
+	waits, requester, err := legion.CloseWaits(ctx, q, step.project, step.key)
+	if err != nil {
+		return fmt.Errorf("read whether the close of %s waits: %w", step.key, err)
+	}
+	if !waits {
+		return nil
+	}
+	if !listed {
+		var ancestors []string
+		if err := q.QueryRow(ctx, closeWaitsAncestorsSQL, *parent).Scan(&ancestors); err != nil {
+			return fmt.Errorf("read the ancestors of %s: %w", step.key, err)
+		}
+		if !rule.holdsAncestor(ancestors) {
+			return nil
+		}
+	}
+	if requester != "" {
+		person, _ := actorPerson(writer.actor)
+		if writer.credential.IsPerson() && person == model.CanonicalLogin(requester) {
+			return nil
+		}
+		return statusWriteRefusal(fmt.Sprintf("%s stays %s: only %s's own close or a merged pull request ends this change.",
+			step.key, step.statusBefore, requester))
+	}
+	if writer.credential.IsPerson() {
+		return nil
+	}
+	return statusWriteRefusal(fmt.Sprintf("%s stays %s: Legion reports that its close waits. Only the daemon or a person can close it.", step.key, step.statusBefore))
+}
+
 // The cascade preflights without locks on the controller row. The issue write keeps the issue
 // and ancestor locks throughout, and rechecks the controller binding when the write phase starts.
 func (s *server) authorizeChildStatus(ctx context.Context, q queryer, writer issueWriter, step issueWriteStep, labels *[]string, attribute bool) (statusAuthorization, error) {
+	if err := s.deps.ParentStatusRule.refuseMergedWorkClose(ctx, q, writer, step); err != nil {
+		return statusAuthorization{}, err
+	}
 	if !step.changesStatus() || !s.deps.ParentStatusRule.holds(step.project) {
 		return statusAuthorization{}, nil
 	}
@@ -197,7 +253,7 @@ func childTriageHold(ctx context.Context, q queryer, key, project string) (strin
 // that already lacks permission must not cause that settlement. The write still rechecks under
 // its locks; this read grants nothing.
 func (s *server) refuseUnauthorizedCloseBeforeSettlement(ctx context.Context, call issueWriteCall, parentProvided bool, parent *string, replacement *[]string, added []string) error {
-	if personOrStatusRepair(call.writer) || (!s.deps.ParentStatusRule.On() && replacement == nil) {
+	if call.writer.actor == parentStatusRuleActor || (!s.deps.ParentStatusRule.On() && replacement == nil) {
 		return nil
 	}
 	status := "done"

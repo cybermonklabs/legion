@@ -337,7 +337,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	waitingIssue := withStoredWait(t, record.Issue{
 		Key: waiting, Tree: waiting, Project: "OTHER", Phase: phase.Verifying, Generation: 3, Status: "testing",
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		CloseWaitSince: &mergedAt, NextChanges: 2,
+		CloseWaitSince: &mergedAt, NextChanges: 2, ObservedCloseWaits: true, ObservedCloseWaitRequester: "requester",
 	}, record.StoredWait{
 		Entered:          mergedAt,
 		Checks:           []record.WaitCheck{{ID: "c-after", When: "after_merge", Answer: "no", Reason: "fail", Since: mergedAt}},

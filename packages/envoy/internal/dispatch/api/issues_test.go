@@ -1697,9 +1697,6 @@ func TestIssuePatchExternalLinksRemovalOnClosedIssue(t *testing.T) {
 	}
 }
 
-// PATCH `parent` is tri-state: a key moves the issue, null clears it. The issue's own
-// issue.updated carries the new parent, the old parent hears child.removed, and the new
-// parent hears child.added.
 func TestIssuePatchParentSetClearAndEvents(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -1720,7 +1717,9 @@ func TestIssuePatchParentSetClearAndEvents(t *testing.T) {
 		}
 		return decodeBody[model.Issue](t, response)
 	}
-	oldParent := create("Old parent", nil)
+	root := create("Root", nil)
+	branch := create("Branch", map[string]any{"parent": root.Key})
+	oldParent := create("Old parent", map[string]any{"parent": branch.Key})
 	newParent := create("New parent", nil)
 	child := create("Child", map[string]any{"parent": oldParent.Key})
 
@@ -1747,31 +1746,33 @@ func TestIssuePatchParentSetClearAndEvents(t *testing.T) {
 	if last.Type != "issue.updated" || last.Payload.Parent == nil || *last.Payload.Parent != newParent.Key {
 		t.Fatalf("child's newest event = %#v, want issue.updated carrying parent %s", last, newParent.Key)
 	}
-	childEvents := func(key string) map[string]string {
+	type childPayload struct {
+		ChildKey  string   `json:"child_key"`
+		Ancestors []string `json:"ancestors"`
+	}
+	childEvents := func(key string) map[string]childPayload {
 		t.Helper()
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/events", nil, "alice")
 		var log []struct {
-			Type    string `json:"type"`
-			Payload struct {
-				ChildKey string `json:"child_key"`
-			} `json:"payload"`
+			Type    string       `json:"type"`
+			Payload childPayload `json:"payload"`
 		}
 		if err := json.NewDecoder(response.Body).Decode(&log); err != nil {
 			t.Fatalf("decode %s events: %v", key, err)
 		}
-		found := map[string]string{}
+		found := map[string]childPayload{}
 		for _, event := range log {
 			if event.Type == "child.added" || event.Type == "child.removed" {
-				found[event.Type] = event.Payload.ChildKey
+				found[event.Type] = event.Payload
 			}
 		}
 		return found
 	}
-	if events := childEvents(oldParent.Key); events["child.removed"] != child.Key {
-		t.Fatalf("old parent events = %#v, want child.removed for %s", events, child.Key)
+	if removed := childEvents(oldParent.Key)["child.removed"]; removed.ChildKey != child.Key || !slices.Equal(removed.Ancestors, []string{branch.Key, root.Key}) {
+		t.Errorf("old parent's child.removed = %+v, want child %s and ancestors [%s %s]", removed, child.Key, branch.Key, root.Key)
 	}
-	if events := childEvents(newParent.Key); events["child.added"] != child.Key {
-		t.Fatalf("new parent events = %#v, want child.added for %s", events, child.Key)
+	if added := childEvents(newParent.Key)["child.added"]; added.ChildKey != child.Key {
+		t.Fatalf("new parent's child.added = %+v, want child %s", added, child.Key)
 	}
 
 	cleared := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{
@@ -1783,8 +1784,8 @@ func TestIssuePatchParentSetClearAndEvents(t *testing.T) {
 	if parent := decodeBody[model.Issue](t, cleared).Parent; parent != nil {
 		t.Fatalf("cleared issue parent = %q, want null", *parent)
 	}
-	if events := childEvents(newParent.Key); events["child.removed"] != child.Key {
-		t.Fatalf("new parent events after clear = %#v, want child.removed for %s", events, child.Key)
+	if removed := childEvents(newParent.Key)["child.removed"]; removed.ChildKey != child.Key || removed.Ancestors == nil || len(removed.Ancestors) != 0 {
+		t.Errorf("root's child.removed = %#v, want child %s and an empty ancestors array", removed, child.Key)
 	}
 }
 

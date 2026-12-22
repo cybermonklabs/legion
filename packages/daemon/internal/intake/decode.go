@@ -133,14 +133,13 @@ type envoyEnvelope struct {
 	TraceID        string `json:"trace_id"`
 }
 
-// decodeMessage checks the envelope, then decodes the subject's payload. An issue event of
-// another project is decided from the issue key its subject names before the envelope is read: it
-// is a ForeignIssue only where rankWatch, admission's watch of its rank read (nil for none), takes
-// it, and no fact otherwise, and one that does not decode is no fact either, so another project's
-// message is never a give-up of this daemon's (decodeWatchedForeignIssue). For GitHub, an event
-// outside the configured repositories is no fact. links is the decoder's index of the pull
-// requests the issues link (linkIndex), nil for none. On a branch no issue's name gives, a pull
-// request event is a fact only of a pull request an issue links (decodePullRequest), and a push is
+// decodeMessage routes another project's issue event by the key in its subject. A foreign issue
+// change can reach this daemon through admission's rank watch or through a close read for an
+// ancestor in this project. An envelope that does not decode is no fact, not a give-up of this
+// daemon's (decodeWatchedForeignIssue). A GitHub event outside the configured repositories is no
+// fact. links is the decoder's index of the pull requests the issues link (linkIndex), nil for
+// none. On a branch no issue's name gives, a pull request event is a fact only of a pull request
+// an issue links (decodePullRequest), and a push is
 // a Push only where it moves the head branch of such a pull request to a commit, else a BasePush
 // (decodePush). A message of cipher's GitHub Event Streams subscriber, on a GitHub subject whose
 // fifth token is `stream`, is decoded from its subject before any webhook's source check, since
@@ -213,14 +212,10 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 		ForeignHead: foreign, IssueKey: issueKey, ProjectKey: projectKey, ClaimedSeq: claimedSeq}, nil
 }
 
-// rankEventID is the processed-event id of a rank input that more than one project's daemon
-// applies: a project's `project.updated`, which its own daemon and each daemon whose decision read
-// its setting hear, and another project's issue event a rank watch takes (ForeignIssue). The
-// processed events of every daemon of one database share one table keyed by source and event id
-// (record.Store.MarkProcessed), so the id names the daemon's own project: without it the first
-// daemon to apply the event would make it a duplicate for the others, and their decisions would
-// stand on an input that moved. An issue event of the daemon's own project keeps Dispatch's id,
-// since one daemon alone applies it.
+// rankEventID scopes project updates and foreign issue cues to the daemon that applies them.
+// Daemons that share a database share the processed-events table (record.Store.MarkProcessed),
+// so an unscoped id would let the first daemon suppress the event for the others. A daemon
+// processing an event of its own issue uses Dispatch's id.
 func rankEventID(project, eventID string) string {
 	return "rank:" + project + ":" + eventID
 }
@@ -465,13 +460,11 @@ func (event projectEvent) decoded(subject string) (dispatchDecoded, error) {
 	return dispatchDecoded{fact: ProjectUpdated{Project: event.Project, Seq: event.Seq, RankRevision: project.RankRevision}, id: event.ID, seq: event.Seq}, nil
 }
 
-// decodeWatchedForeignIssue is another project's issue event as admission's rank read takes it
-// (decodeMessage): a ForeignIssue of the fields that read needs, its key, sequence, status and
-// blockers, where watch takes the key or one of its blockers, and no fact otherwise. Another
-// project's message is never a give-up of this daemon's, so a message that does not decode, or
-// whose event names no issue row, is no fact too; an event type other than an issue's own
-// changes no rank. daemon is the daemon's own project, which the fact's processed-event id names
-// (rankEventID).
+// decodeWatchedForeignIssue accepts another project's issue change as a ForeignIssue if watch
+// takes its key or a blocker, or if the change cues a close read for an ancestor in the daemon's
+// project. A child removal cues only close reads, never a rank read. A malformed foreign envelope
+// is no fact. The processed-event id names the daemon's project so another daemon's handling
+// cannot suppress this one (rankEventID).
 func decodeWatchedForeignIssue(key, daemon string, legacy bool, data []byte, watch func(string, []string) bool) decodedMessage {
 	decoded := decodedMessage{LegacyName: legacy}
 	var envelope envoyEnvelope
@@ -498,6 +491,7 @@ func decodeForeignIssueEvent(key, project string, payload []byte, watch func(str
 		IssueKey string `json:"issue_key"`
 		Seq      int64  `json:"seq"`
 		Payload  struct {
+			ChildKey     string   `json:"child_key"`
 			Status       string   `json:"status"`
 			RankRevision *int64   `json:"rank_revision"`
 			Blockers     []string `json:"blocked_by"`
@@ -509,11 +503,17 @@ func decodeForeignIssueEvent(key, project string, payload []byte, watch func(str
 		return dispatchDecoded{}, fmt.Errorf("decode Dispatch foreign issue event: %w", err)
 	}
 	decoded := dispatchDecoded{id: event.ID, seq: event.Seq}
-	if !IsIssueEvent(event.Type) {
+	removal := event.Type == "child.removed"
+	if !removal && !IsIssueEvent(event.Type) {
 		return decoded, nil
 	}
-	if event.ID <= 0 || event.IssueKey != key || event.Seq <= 0 || event.Payload.Status == "" {
+	if event.ID <= 0 || event.IssueKey != key || event.Seq <= 0 || (!removal && event.Payload.Status == "") {
 		return dispatchDecoded{}, fmt.Errorf("invalid Dispatch foreign issue event of %s", key)
+	}
+	if removal {
+		fact, err := childRemovalCue(project, key, event.Payload.ChildKey, event.Payload.Ancestors)
+		decoded.fact = fact
+		return decoded, err
 	}
 	var ancestors []string
 	if CuesAncestorsRead(event.Type, statusChanged(event.Type, event.Payload.Changed), slices.Contains(event.Payload.Changed, "parent")) {
@@ -530,13 +530,34 @@ func decodeForeignIssueEvent(key, project string, payload []byte, watch func(str
 	return decoded, nil
 }
 
+func childRemovalCue(project, formerParent, child string, ancestors []string) (Fact, error) {
+	if !claim.IsIssueKey(child) {
+		return nil, fmt.Errorf("Dispatch child.removed payload has no valid child_key")
+	}
+	closeIssues := ancestors[:0]
+	if projectIssueKey(formerParent, project) {
+		closeIssues = make([]string, 1, len(ancestors)+1)
+		closeIssues[0] = formerParent
+	}
+	for _, ancestor := range ancestors {
+		if projectIssueKey(ancestor, project) {
+			closeIssues = append(closeIssues, ancestor)
+		}
+	}
+	if len(closeIssues) == 0 {
+		return nil, nil
+	}
+	return DispatchChildRemoved{CloseIssues: closeIssues}, nil
+}
+
 type dispatchEvent struct {
 	ID       int64  `json:"id"`
 	IssueKey string `json:"issue_key"`
 	Seq      int64  `json:"seq"`
 	Actor    struct {
-		Kind string `json:"kind"`
-		ID   string `json:"id"`
+		Kind  string `json:"kind"`
+		ID    string `json:"id"`
+		Owner string `json:"owner"`
 	} `json:"actor"`
 	Notify *bool  `json:"notify"`
 	Type   string `json:"type"`
@@ -544,6 +565,10 @@ type dispatchEvent struct {
 	// event shares it with the review's own row, which Dispatch writes in the same transaction.
 	CreatedAt time.Time       `json:"created_at"`
 	Payload   json.RawMessage `json:"payload"`
+}
+
+func (e dispatchEvent) actor() dispatch.Actor {
+	return dispatch.Actor{Kind: e.Actor.Kind, ID: e.Actor.ID}
 }
 
 // mark is the event's place in its issue's event log.
@@ -593,7 +618,7 @@ func decodeDispatchIssueEvent(key, project string, payload []byte) (dispatchDeco
 		return dispatchDecoded{}, fmt.Errorf("Dispatch durable subject key %s disagrees with event issue_key %s", key, event.IssueKey)
 	}
 	var unread []string
-	fact, err := decodeDispatchEvent(event, &unread)
+	fact, err := decodeDispatchEvent(event, project, &unread)
 	if err != nil {
 		return dispatchDecoded{}, err
 	}
@@ -649,7 +674,7 @@ var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 // decodeDispatchEvent decodes a checked Dispatch event of the daemon's project by its type, adding
 // to unread each field it took as unknown. It reads dispatchFactTypes as IsIssueEvent reads
 // issueEventTypes: an event of a type outside the list decodes to no fact.
-func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
+func decodeDispatchEvent(event dispatchEvent, project string, unread *[]string) (Fact, error) {
 	if !slices.Contains(dispatchFactTypes, event.Type) {
 		return nil, nil
 	}
@@ -669,7 +694,6 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			// (issueEventResolved). Changed is the event's list of the fields it changed.
 			ResolvedPriority json.RawMessage `json:"resolved_priority"`
 			PriorityFrom     *string         `json:"priority_from"`
-			Changed          []string        `json:"changed"`
 			Labels           []string        `json:"labels"`
 			ResolvedRepo     json.RawMessage `json:"resolved_repo"`
 			// An event retained from a Dispatch that did not yet send blocked_by decodes to no
@@ -678,15 +702,10 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			BlockedBy []string `json:"blocked_by"`
 			// Claim is present on every issue event of a Dispatch that has claims (null for none),
 			// and absent from an event retained from before it did, which says nothing of the claim.
-			Claim        json.RawMessage `json:"claim"`
-			StatusRights bool            `json:"status_rights"`
-			StatusRole   string          `json:"status_role"`
-			PersonScoped bool            `json:"by_person"`
+			Claim json.RawMessage `json:"claim"`
 			// ExternalLinks is the issue's links (issueEventLinks).
 			ExternalLinks json.RawMessage `json:"external_links"`
-			// WriteID is on the issue of the event of a marked status write alone
-			// (DispatchIssue.WriteID), and absent from every other event.
-			WriteID string `json:"write_id"`
+			statusEventPayload
 		}
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return nil, fmt.Errorf("decode Dispatch issue payload: %w", err)
@@ -713,9 +732,18 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			parent = *issue.Parent
 		}
 		daemonActor := event.daemonActor()
-		actor := dispatch.Actor(event.Actor)
-		actorSession := sessionOf(actor, daemonActor)
+		actor := event.actor()
+		changed := statusChanged(event.Type, issue.Changed)
+		bearerPerson := issue.bearerPerson(event, changed, daemonActor)
 		personActor := personOf(actor)
+		if bearerPerson != "" {
+			personActor = bearerPerson
+		}
+		actorSession := sessionOf(actor, daemonActor, bearerPerson)
+		previousStatus := ""
+		if event.Type == "issue.closed" && issue.Status == "done" {
+			previousStatus = issue.PreviousStatus
+		}
 		claimedBy, claimKnown := issueEventClaim(issue.Claim, unread)
 		links, linksKnown := issueEventLinks(issue.ExternalLinks, unread)
 		// The event that carries a write id is that write's status event, so its own sequence is
@@ -724,29 +752,28 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if issue.WriteID != "" {
 			writeSeq = event.Seq
 		}
-		return DispatchIssue{Key: event.IssueKey, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
+		fact := DispatchIssue{Key: event.IssueKey, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
 			ParentChanged: slices.Contains(issue.Changed, "parent"),
 			Priority:      issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
-			StatusRights: issue.StatusRights, PersonScoped: issue.PersonScoped, Requester: statusRequester(actorSession, issue.StatusRole),
+			StatusRights: issue.StatusRights, PersonScoped: issue.PersonScoped, PreviousStatus: previousStatus,
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
-			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed),
-			CloseAncestors: issue.Ancestors,
-			ParentReopened: dispatch.Actor(event.Actor).ParentStatusReopen()}, nil
+			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: changed,
+			CloseAncestors: issue.Ancestors, ParentReopened: actor.ParentStatusReopen()}
+		fact.Requester = statusRequester(fact.StatusSession(), issue.StatusRole)
+		return fact, nil
 	}
 	switch event.Type {
 	case "child.removed":
 		var payload struct {
-			ChildKey string `json:"child_key"`
+			ChildKey  string   `json:"child_key"`
+			Ancestors []string `json:"ancestors"`
 		}
 		if err := json.Unmarshal(event.Payload, &payload); err != nil {
 			return nil, fmt.Errorf("decode Dispatch child.removed payload: %w", err)
 		}
-		if !claim.IsIssueKey(payload.ChildKey) {
-			return nil, fmt.Errorf("Dispatch child.removed payload has no valid child_key")
-		}
-		return DispatchChildRemoved{CloseIssues: []string{event.IssueKey}}, nil
+		return childRemovalCue(project, event.IssueKey, payload.ChildKey, payload.Ancestors)
 	case "artifact.approved", "artifact.changes_requested":
 		// kind and carries_version are Dispatch's record of the review, each read as the raw value
 		// of its key, so an absent key reads apart from a present null (dispatch.DecodeReviewKind,
@@ -780,7 +807,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			kind = DispatchArtifactChangesRequested
 		}
 		return DispatchArtifact{Key: event.IssueKey, ArtifactID: artifact.ArtifactID, Kind: kind, Version: artifact.Version, Reason: artifact.Reason,
-			Actor: dispatch.Actor(event.Actor), Mark: event.mark(), ReviewKind: dispatch.DecodeReviewKind(artifact.Kind), CarriesVersion: carries,
+			Actor: event.actor(), Mark: event.mark(), ReviewKind: dispatch.DecodeReviewKind(artifact.Kind), CarriesVersion: carries,
 			CarryKnown: carryKnown}, nil
 	case "artifact.version":
 		// digest_owed and content_sha256 are Dispatch's hash gate (R1 of dispatch://INFRA-6065):
@@ -804,7 +831,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			return nil, fmt.Errorf("Dispatch artifact.version payload has no positive integer version.number")
 		}
 		return DispatchArtifact{Key: event.IssueKey, ArtifactID: artifact.ArtifactID, Kind: DispatchArtifactVersion, Version: artifact.Version.Number,
-			Mark: event.mark(), Actor: dispatch.Actor(event.Actor), DigestOwed: artifact.DigestOwed, ContentSHA256: artifact.ContentSHA256}, nil
+			Mark: event.mark(), Actor: event.actor(), DigestOwed: artifact.DigestOwed, ContentSHA256: artifact.ContentSHA256}, nil
 	case "artifact.digest":
 		// Dispatch's verdict on a version, which its fill writes after the version (R1 and R3 of
 		// dispatch://INFRA-6065): whether the approval of the document stands for it. Its
@@ -830,7 +857,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			return nil, fmt.Errorf("Dispatch artifact.digest payload has no approval_current")
 		}
 		return DispatchArtifact{Key: event.IssueKey, ArtifactID: digest.ArtifactID, Kind: DispatchArtifactDigest, Version: digest.Version,
-			Verdict: digest.ApprovalCurrent, Mark: event.mark(), Actor: dispatch.Actor(event.Actor), ContentSHA256: digest.ContentSHA256,
+			Verdict: digest.ApprovalCurrent, Mark: event.mark(), Actor: event.actor(), ContentSHA256: digest.ContentSHA256,
 			ApprovedSHA256: digest.ApprovedSHA256}, nil
 	case "ask.opened":
 		ask, err := decodeAskPayload(event, unread)
@@ -883,7 +910,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			return nil, nil
 		}
 		closed := DispatchAskClosed{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), State: strings.TrimPrefix(event.Type, "ask."),
-			Actor: dispatch.Actor(event.Actor), Mark: event.mark()}
+			Actor: event.actor(), Mark: event.mark()}
 		// A person's decline is the one resolution the daemon acts on: it resumes the root's
 		// architect with Dispatch's own words and the person's note (workflow's resumeTask), so
 		// both travel as data from Dispatch rather than as a copy of four sentences here. Any
@@ -900,7 +927,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			return nil, err
 		}
 		return DispatchAskReply{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), WaitingOn: "human",
-			Actor: dispatch.Actor(event.Actor), Mark: event.mark()}, nil
+			Actor: event.actor(), Mark: event.mark()}, nil
 	case "ask.edited":
 		// An edit changes an ask's turn only when it moves an approval request: Dispatch appends
 		// ask.edited in a version's own transaction for the document's open approval request
@@ -964,7 +991,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			*unread = append(*unread, fmt.Sprintf("ask_state %q disagrees with ask_waiting_on %q", comment.State, comment.WaitingOn))
 			return nil, nil
 		}
-		return DispatchAskReply{Key: event.IssueKey, Ask: comment.Ask, WaitingOn: comment.WaitingOn, Actor: dispatch.Actor(event.Actor),
+		return DispatchAskReply{Key: event.IssueKey, Ask: comment.Ask, WaitingOn: comment.WaitingOn, Actor: event.actor(),
 			Mark: event.mark(), Comment: comment.ID}, nil
 	case "issue.claimed", "issue.released":
 		var payload struct {

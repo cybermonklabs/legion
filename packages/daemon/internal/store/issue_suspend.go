@@ -9,8 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -27,13 +26,12 @@ type IssueClose struct {
 }
 
 // IssueSuspension decides whether a workflow close may suspend its issue's Sandbox now, in one
-// short transaction under the shared serializer: false, finishing the close without acting, once
-// the run it closed is over (the root is no longer out of the workflow at its generation, and the issue is no
-// child that left the workflow done), a start that will start the issue was written, or the tree's
-// cleanup is reserved, which deletes the Sandbox this close would; a wait while one of the close's
-// role stops (a suspend, an issue close, or a role stop of an idle release) is unfinished or a
-// stored claim of the issue may still hold a process. The close deletes the issue's Sandbox once
-// its pod is gone, which costs a claim of the issue nothing it still holds: the role Secrets go
+// short transaction under the project barrier. It finishes without acting if either generation
+// no longer matches, if neither the root nor this child has left the workflow, if a qualifying
+// start superseded the close, or if the tree's cleanup is reserved to delete the Sandbox. It
+// waits for unfinished role stops and for any stored claim of the issue that may still hold a
+// process. The close deletes the issue's Sandbox once its pod is gone, which costs a claim of
+// the issue nothing it still holds: the role Secrets go
 // with it and the issue's next launch writes its own, and no session lives there — an issue pod's
 // disk goes with the pod. The caller holds the runtime's launch turn of the issue's pod through
 // this check and its Sandbox patch, never this transaction. outOfWorkflow is the workflow's rule
@@ -65,10 +63,7 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 		return false, errors.New("issue suspension requires issue, tree, both generations and its outbox row")
 	}
 	var act bool
-	err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelifecycle.Serialize(ctx, tx); err != nil {
-			return err
-		}
+	err := TransactScoped(ctx, s.pool, "issue suspend", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var issueGeneration, rootGeneration int64
 		var issuePhase, status string
 		var rootLeft bool

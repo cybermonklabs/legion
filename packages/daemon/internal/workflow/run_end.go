@@ -177,7 +177,10 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 			}
 		}
 		if len(own) == 0 {
-			return e.giveStarts(ctx, tx, runs, "")
+			if err := e.giveStarts(ctx, tx, runs, ""); err != nil {
+				return err
+			}
+			return e.refreshWrittenCloseWaits(ctx, tx)
 		}
 		if err := e.settleBeside(ctx, tx, runs, own, settled, stopped); err != nil {
 			return err

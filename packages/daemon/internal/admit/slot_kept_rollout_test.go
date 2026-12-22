@@ -15,11 +15,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -70,7 +71,7 @@ func TestWorkPastReviewAtTheReleaseKeepsItsOldRule(t *testing.T) {
 	// The start is made in a fact and settled as a fact's application settles it: the engine hands
 	// a promoted start to the workflow core, which makes it at the fact's settle.
 	acceptingIssue := issue(t, pool, accepting)
-	if err := store.Transact(old.engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(old.engine.OpenFact(t.Context()), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		s, err := old.engine.PromotedScope(ctx, tx, acceptingIssue, claim.RoleArchitect)
 		if err != nil {
 			return fmt.Errorf("scope the accepting start: %w", err)
@@ -191,7 +192,7 @@ func retryKeptStart(t *testing.T, pool *pgxpool.Pool, id int64) {
 		t.Fatalf("could not claim start %d to schedule its retry", id)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().RetryOutbox(t.Context(), tx, id, row.LeaseToken, fixedNow, "retry the delivery", nil); err != nil {
+		if err := record.NewStore().RetryOutbox(t.Context(), tx, id, row.LeaseToken, fixedNow, "retry the delivery", record.OutboxRetry{}); err != nil {
 			t.Fatalf("schedule the retry of start %d: %v", id, err)
 		}
 	})

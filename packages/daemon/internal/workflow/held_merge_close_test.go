@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // recordedPullRequestOf is the pull request of task of key as the record reads it whole, nil for
@@ -51,9 +53,14 @@ func heldChild(t *testing.T, tasks ...planTask) *waitRig {
 // branch its start gave it, or, where a never ran, on the child's own branch, which a takes at its
 // first start where it needs no other task (record.StoredPlan.TaskOfBranch).
 func heldChildIn(rig *waitRig, tasks ...planTask) *waitRig {
+	rig.seedRoot(phase.Implementing, "in_progress")
+	seedHeldChild(rig, tasks...)
+	return rig
+}
+
+func seedHeldChild(rig *waitRig, tasks ...planTask) {
 	t := rig.t
 	t.Helper()
-	rig.seedRoot(phase.Implementing, "in_progress")
 	parent := waitRoot
 	seedIssue(t, rig.pool, record.Issue{Key: waitChild, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
 		Title: waitChild, Parent: &parent, Phase: phase.Held, Hold: &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped},
@@ -77,7 +84,6 @@ func heldChildIn(rig *waitRig, tasks ...planTask) *waitRig {
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitChild, Repo: waitRepo, Number: waitChildNumber,
 		Branch: merges, Base: "main", HeadSHA: headTwo, Failing: []string{}})
 	seedArchitectClaim(t, rig.pool, waitRoot)
-	return rig
 }
 
 // heldMergedChild applies the own pull request's merge without a Dispatch status request.
@@ -198,6 +204,173 @@ func TestAReplayOfTheEarlierMergeDoesNotEndAHeldChildsNextChange(t *testing.T) {
 	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "a", record.TaskStopped, record.TaskPlace{})
 }
 
+func TestAnArchitectsDoneEndsAHeldControllerChangeThatMergedNothingOfItsOwn(t *testing.T) {
+	t.Parallel()
+	rig := heldChildFollowingItsMerge(t)
+	child := rig.issue(waitChild)
+	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		id, err := record.NewStore().PutDefect(ctx, tx, record.Defect{Issue: child.Key, Generation: child.Generation,
+			Kind: record.DefectKindRequest, Role: claim.RoleController, Text: "Please revise the change.", ReportedAt: rig.now,
+			CarriedBy: child.Generation})
+		if err != nil {
+			return err
+		}
+		child.NextChangeRequestID = id
+		return rig.engine.WriteIssue(ctx, tx, child)
+	})
+	rig.mergeChild()
+	staysHeld(rig, phase.Admitted, "todo", "the earlier merge")
+	rig.fact(observedHeldChildClose(rig, "session-architect"))
+	if got := rig.issue(waitChild); got.Phase != phase.Done || got.Generation != child.Generation || got.NextChange != 0 {
+		t.Fatalf("the architect's close left the controller's change in %+v, want done at generation %d with no open change", got, child.Generation)
+	}
+	if rows := rig.defectRows(waitChild); len(rows) != 1 || rows[0].id != child.NextChangeRequestID || rows[0].merged || !rows[0].withdrawn {
+		t.Fatalf("the reasons after the close = %+v, want request %d withdrawn, not merged", rows, child.NextChangeRequestID)
+	}
+	if rig.stored(waitChild).Ended != nil || rig.reassertions(waitChild, "todo") != 0 {
+		t.Fatal("the architect's close recorded a change end by merge or queued a set-back")
+	}
+}
+
+func TestAHeldChangeWithoutAPullRequestNamesItsRequesterInTheSetBack(t *testing.T) {
+	t.Parallel()
+	rig := heldChild(t, stoppedBeforeItsFirstStep)
+	child := rig.issue(waitChild)
+	const requester = "the-asker"
+	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.DeletePullRequest(ctx, tx, waitRepo, waitChildNumber); err != nil {
+			return err
+		}
+		id, err := records.PutDefect(ctx, tx, record.Defect{Issue: child.Key, Generation: child.Generation,
+			Kind: record.DefectKindRequest, Role: record.RequesterPerson, Person: requester, Text: "Please revise the change.",
+			ReportedAt: rig.now, CarriedBy: child.Generation})
+		if err != nil {
+			return err
+		}
+		child.NextChange, child.NextChanges, child.NextChangeRequestID = child.Generation, 1, id
+		return rig.engine.WriteIssue(ctx, tx, child)
+	})
+	done := observedHeldChildClose(rig, "")
+	done.PersonActor = "another-person"
+	rig.fact(done)
+	staysHeld(rig, phase.Admitted, child.Status, "the other person's close")
+	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "a", record.TaskStopped, record.TaskPlace{})
+	want := record.ReassertStatusWrite(child.Status, record.DoneStatus, done.Seq)
+	want.PreviousStatus = done.PreviousStatus
+	if got := statusWrites(t, rig.pool, waitChild); !slices.Equal(got, []record.StatusWrite{want}) {
+		t.Fatalf("status writes = %+v, want only the proved restore %+v", got, want)
+	}
+	if rows := rig.defectRows(waitChild); len(rows) != 1 || rows[0].id != child.NextChangeRequestID || rows[0].merged || rows[0].withdrawn {
+		t.Fatalf("the reasons after the refused close = %+v, want request %d unchanged", rows, child.NextChangeRequestID)
+	}
+	if told := noticesOfKind(t, rig.pool, waitChild, "close-waits"); len(told) != 1 ||
+		!strings.Contains(told[0].Reason, "Only "+requester+" closes the issue") ||
+		strings.Contains(told[0].Reason, "Its pull request merged") {
+		t.Fatalf("close-waits notices = %+v, want one naming %s as the requester without claiming a merge", told, requester)
+	}
+}
+
+// observedHeldChildClose models an older close event reaching the daemon. Dispatch's source
+// refusals are exercised at the Dispatch boundary, not by this workflow rig.
+func observedHeldChildClose(rig *waitRig, session string) intake.DispatchIssue {
+	rig.t.Helper()
+	child := rig.issue(waitChild)
+	return intake.DispatchIssue{Key: child.Key, ResolvedRepo: child.Repo, Seq: child.LastDispatchSeq + 1,
+		Type: "issue.closed", Status: record.DoneStatus, Title: child.Title, Parent: waitRoot, Rank: child.Rank,
+		ActorSession: session, StatusRights: true, StatusChanged: true, PreviousStatus: child.DispatchStatus}
+}
+
+func TestAMergedParentWaitsForAHeldMergedChildItsArchitectMarkedDone(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Merging, "retro")
+	rig.mergeRoot()
+	seedHeldChild(rig, stoppedBeforeItsFirstStep)
+	rig.mergeChild()
+	rig.fact(observedHeldChildClose(rig, "session-architect"))
+	if child := rig.issue(waitChild); child.Phase != phase.Verifying || child.DispatchStatus != record.DoneStatus {
+		t.Fatalf("the child after the observed close = %s/%s, want verifying with the close observed", child.Phase, child.DispatchStatus)
+	}
+	children := []dispatch.IssueChild{{Key: waitChild, Status: record.DoneStatus, SubtreeDone: 1, SubtreeTotal: 1}}
+	rig.read(waitRoot, answerOf(waitRoot, children, passing("c-after", waitRootMerge)))
+	assertPhase(t, rig.pool, phase.Verifying)
+	if beneath := rig.stored(waitRoot).Beneath; len(beneath) != 1 || beneath[0].Key != waitChild {
+		t.Fatalf("the parent's stored wait names %+v beneath it, want %s", beneath, waitChild)
+	}
+	rig.read(waitChild, answerOf(waitChild, nil, passing("c-child", waitChildMerge)))
+	rig.stands(waitChild, phase.Done, record.DoneStatus)
+	rig.read(waitRoot, answerOf(waitRoot, children, passing("c-after", waitRootMerge)))
+	closedOnChecks(t, rig, waitRoot)
+}
+
+func TestTheSetBackOfAHeldMergedChildsDoneDoesNotRestartIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, session, told, noticeStart string
+		role                             claim.Role
+	}{
+		{name: "owning architect", session: "session-architect", told: waitRoot, noticeStart: "You set "},
+		{name: "worker", session: "session-implementer", told: waitChild, noticeStart: "Session session-implementer set ", role: claim.RoleImplementer},
+		{name: "child architect", session: "ses", told: waitChild, noticeStart: "You set ", role: claim.RoleArchitect},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
+			switch tc.role {
+			case claim.RoleImplementer:
+				seedRunClaim(t, rig.pool, waitChild, tc.role, waitGeneration, "working", "", tc.session)
+			case claim.RoleArchitect:
+				seedArchitectClaimIn(t, rig.pool, waitRoot, waitChild, waitGeneration, supervise.StateWorking, "")
+			}
+			rig.read(waitChild, answerOf(waitChild, nil, noResult("c-child", waitChildMerge)))
+			shown := echoStatusWrites(rig, "todo", 1)
+			if shown != "testing" {
+				t.Fatalf("before the close, Dispatch shows %s, want testing after the counted read", shown)
+			}
+			rig.ranOut(waitChild, string(record.OutboxKindDispatchStatus))
+			done := observedHeldChildClose(rig, tc.session)
+			done.StatusRights = tc.role != claim.RoleImplementer
+			rig.fact(done)
+			want := record.ReassertStatusWrite("testing", record.DoneStatus, done.Seq)
+			want.PreviousStatus = "testing"
+			if writes := statusWrites(t, rig.pool, waitChild); !slices.Equal(writes, []record.StatusWrite{want}) {
+				t.Fatalf("status writes after the observed close = %+v, want only %+v", writes, want)
+			}
+			if told := noticesOfKind(t, rig.pool, tc.told, "close-waits"); !slices.ContainsFunc(told, func(n record.Notice) bool {
+				return strings.HasPrefix(n.Reason, tc.noticeStart+waitChild+" to done. The daemon will try to restore its status.")
+			}) {
+				t.Fatalf("close-waits notices on %s = %+v, want the refused close named", tc.told, told)
+			}
+			if shown := echoStatusWrites(rig, record.DoneStatus, done.Seq); shown != "testing" {
+				t.Fatalf("Dispatch shows %s after the set-back, want testing", shown)
+			}
+			const grandchild = "LEGION-210"
+			rig.read(waitChild, answerOf(waitChild, []dispatch.IssueChild{{Key: grandchild, Status: "backlog"}}, passing("c-child", waitChildMerge)))
+			rig.stands(waitChild, phase.Verifying, "testing")
+			if got := rig.issue(waitChild); got.Generation != waitGeneration || got.NextChange != 0 {
+				t.Fatalf("the set-back echo re-entered %s: %+v", waitChild, got)
+			}
+			if wait := rig.stored(waitChild); len(wait.OpenChildren) != 1 || wait.OpenChildren[0].Key != grandchild {
+				t.Fatalf("counted read has open children %+v, want %s", wait.OpenChildren, grandchild)
+			}
+		})
+	}
+}
+
+func TestTheDaemonsRestoreOfTodoDoesNotRequestANewChangeInVerifying(t *testing.T) {
+	t.Parallel()
+	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
+	done := observedHeldChildClose(rig, "session-architect")
+	rig.fact(done)
+	if shown := echoStatusWrites(rig, record.DoneStatus, done.Seq); shown != "todo" {
+		t.Fatalf("Dispatch shows %s after the set-back before a counted read, want todo", shown)
+	}
+	rig.stands(waitChild, phase.Verifying, "todo")
+	if got := rig.issue(waitChild); got.DispatchStatus != "todo" || got.LastDispatchSeq != done.Seq+1 || got.Generation != waitGeneration || got.NextChange != 0 {
+		t.Fatalf("after the daemon restored todo, the child = %+v, want the same verifying generation at the echo's sequence", got)
+	}
+}
+
 func TestAHeldMergedChildClosesOnItsChecks(t *testing.T) {
 	t.Parallel()
 	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
@@ -277,7 +450,7 @@ func echoStatusWrites(rig *waitRig, shown string, seq int64) string {
 			continue
 		}
 		shown, seq = write.Status, seq+1
-		rig.fact(intake.DispatchIssue{Key: waitChild, Seq: seq, Type: "issue.updated", Status: shown, Title: waitChild, Parent: waitRoot, Rank: "V",
+		rig.observe(intake.DispatchIssue{Key: waitChild, Seq: seq, Type: "issue.updated", Status: shown, Title: waitChild, Parent: waitRoot, Rank: "V",
 			ResolvedRepo: waitRepo, HandedOver: true, DaemonActor: true, ClaimKnown: true, StatusChanged: true})
 	}
 	rig.t.Fatalf("%s's status writes did not settle in 10 writes", waitChild)
@@ -324,6 +497,14 @@ func TestAHeldChildsMergeWaitsForAnotherOpenTask(t *testing.T) {
 	})
 	mergeInRun(rig)
 	staysHeld(rig, phase.Admitted, PhaseStatus(phase.Implementing), "the merge")
+	done := observedHeldChildClose(rig, "session-architect")
+	rig.fact(done)
+	staysHeld(rig, phase.Admitted, PhaseStatus(phase.Implementing), "the architect's close")
+	want := record.ReassertStatusWrite(PhaseStatus(phase.Implementing), record.DoneStatus, done.Seq)
+	want.PreviousStatus = done.PreviousStatus
+	if got := statusWrites(t, rig.pool, waitChild); !slices.Contains(got, want) {
+		t.Fatalf("the architect's close queued status writes %+v, want its proved restore %+v", got, want)
+	}
 	tasks := tasksOf(t, rig.pool, rig.engine, waitChild)
 	assertTask(t, tasks, "a", record.TaskStopped, record.TaskPlace{})
 	assertTask(t, tasks, "b", record.TaskStopped, stepPlace(1))

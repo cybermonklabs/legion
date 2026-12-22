@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // treeClosesSince is the close of key's part of its tree in the rows newer than mark: its tree_close
@@ -127,7 +128,7 @@ func TestARootsCloseClosesItsTreeOnceItsRetrosHaveEnded(t *testing.T) {
 		}
 		r.clock.now = due.Add(time.Minute)
 		mark = r.mark(t)
-		if _, err := intake.ApplyFact(context.Background(), countedFixturePool(r.pool), "outbox", id, fact, r.engine, admissionStub{}); err != nil {
+		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(r.pool), "outbox", id, fact, r.engine, admissionStub{}); err != nil {
 			t.Fatalf("apply the close row: %v", err)
 		}
 		assertTreeClosed(t, r.pool, mark, "LEGION-208", "LEGION-209")

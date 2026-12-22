@@ -17,6 +17,7 @@ import {
   BlockInvalidEventPayloadSchema,
   CHECK_STATES_UNSETTLED,
   type ChangedReference,
+  ChildRemovedEventPayloadSchema,
   type Comment,
   CommentEventPayloadSchema,
   CommentSchema,
@@ -728,6 +729,20 @@ test("keeps the ancestors of a claim and a release, [] for a root, and accepts a
   expect(IssueReleasedEventPayloadSchema.parse(older)).toEqual(older);
 });
 
+test("a child removal reads its former parent's ancestors and accepts an older payload", () => {
+  const legacy = { child_key: "CORE-4" };
+  for (const payload of [
+    { ...legacy, ancestors: ["CORE-2", "CORE-1"] },
+    { ...legacy, ancestors: [] },
+    legacy,
+  ]) {
+    expect(ChildRemovedEventPayloadSchema.parse(payload)).toEqual(payload);
+  }
+  expect(ChildRemovedEventPayloadSchema.safeParse({ ...legacy, ancestors: "CORE-1" }).success).toBe(
+    false
+  );
+});
+
 // An issue carries its due date, a day or null, on every read and every issue.* event of a
 // Dispatch that has the field, and a Dispatch older than due dates sends no member. IssueSchema
 // and WrittenIssueEventPayloadSchema refuse a member they do not declare, so each must take all
@@ -825,6 +840,11 @@ test("an issue event parses with status-write fields and without them", () => {
       "a person's parent move through a bearer",
       { parent: "ACME-1", changed: ["parent"], by_person: true },
     ],
+    ["a person's status move through a bearer", { status_by_person: true }],
+    [
+      "a close records the status it replaced",
+      { status: "done", closed_at: issue.updated_at, previous_status: "testing" },
+    ],
     ["no member, as every other write's event and an older Dispatch's send it", {}],
   ] as const) {
     const payload = { ...issue, ...fields };
@@ -847,6 +867,9 @@ test("an issue event parses with status-write fields and without them", () => {
     WrittenIssueEventPayloadSchema.safeParse({ ...issue, write_id: "write-1" }).success,
     "WrittenIssueEventPayloadSchema, a write_id that is no UUID"
   ).toBe(false);
+  expect(WrittenIssueEventPayloadSchema.safeParse({ ...issue, status_by_person: false }).success).toBe(
+    false
+  );
 });
 
 test("an issue event keeps a board move cause and rejects malformed causes", () => {

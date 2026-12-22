@@ -497,14 +497,14 @@ func TestACloseWaitNoticeWhoseIssueCameBackToVerifyingIsPublished(t *testing.T) 
 	}
 }
 
-// The fixture queues a close-waits notice on the recipient's issue rather than the issue
-// named by the notice. The recipient's phase cannot decide whether that notice is current.
+// Only standing and no-result notices confirm that the issue still waits before delivery.
+// This notice is queued on the recipient's issue, not the issue it names.
 func TestANoticeOfAnotherKindPublishesWithNoIssueRead(t *testing.T) {
 	t.Parallel()
 	r := newCloseWaitRig(t, claim.RoleTester)
 	r.publisher.setAbsent()
 	notice := record.Notice{Kind: "close-waits", Role: claim.RoleArchitect,
-		Reason: "The daemon set your done on LEGION-2 back. Its pull request merged, so its checks or a person close it. Read what its close waits for in close-wait.md."}
+		Reason: "You set LEGION-2 to done. The daemon will try to restore its status."}
 	row := r.enqueue("LEGION-1", notice)
 	r.attempt(row)
 	r.published(row, notice, nil)

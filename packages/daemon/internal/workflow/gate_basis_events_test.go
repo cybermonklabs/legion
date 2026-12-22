@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // basisPerson is the person whose acts on LEGION-100's document these tests apply.
@@ -442,7 +443,7 @@ func TestTheDaemonsOwnRetroOnAnAncestorItHasNotAcceptedEndsNoPendingBasis(t *tes
 	}
 
 	seedMirrorChild(t, pool, "LEGION-301", "todo", basisAncestor)
-	result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "signoff", rootsSignOff(t, pool, engine, basisAncestor), engine, admissionStub{})
+	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "signoff", rootsSignOff(t, pool, engine, basisAncestor), engine, admissionStub{})
 	if err != nil || result.Refusal == nil || result.Refusal.Code != signOffChildOpen || !strings.Contains(result.Refusal.Message, "LEGION-301") {
 		t.Fatalf("the sign-off of %s = %+v, %v; want %s for LEGION-301", basisAncestor, result.Refusal, err, signOffChildOpen)
 	}

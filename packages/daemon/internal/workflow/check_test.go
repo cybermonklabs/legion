@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -728,7 +729,7 @@ func TestTheTreesCloseWaitsForAnOpenCheckAndRunsOnceItCloses(t *testing.T) {
 	}
 	rig.clock.now = checkOpened.Add(time.Hour)
 	due := intake.TreeCloseDue{Issue: "LEGION-208", Generation: 7}
-	_, err := intake.ApplyFact(context.Background(), countedFixturePool(rig.pool), "outbox", TreeCloseEventID("LEGION-208", 7, 1), due, rig.engine, admissionStub{})
+	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(rig.pool), "outbox", TreeCloseEventID("LEGION-208", 7, 1), due, rig.engine, admissionStub{})
 	if !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the tree's close with an open check = %v, want a wait", err)
 	}
@@ -747,7 +748,7 @@ func TestTheTreesCloseWaitsForAnOpenCheckAndRunsOnceItCloses(t *testing.T) {
 	if len(closes) != 1 || !closes[0].nextAt.Equal(rig.clock.now) {
 		t.Fatalf("tree close rows after the check's close = %+v, want one due now", closes)
 	}
-	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(rig.pool), "outbox", TreeCloseEventID("LEGION-208", 7, closes[0].id), due, rig.engine, admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(rig.pool), "outbox", TreeCloseEventID("LEGION-208", 7, closes[0].id), due, rig.engine, admissionStub{}); err != nil {
 		t.Fatalf("the tree's close once the check closed: %v", err)
 	}
 	everyClaim := map[string]int{}
@@ -1209,7 +1210,7 @@ func TestARootsCloseWaitsOnNoCheckThatARunClosed(t *testing.T) {
 				t.Fatalf("tree_close rows after the root's park = %v, want none while the close waits on %s's check", got, tc.waits)
 			}
 			rig.clock.now = rig.clock.now.Add(2 * time.Hour)
-			_, err := intake.ApplyFact(context.Background(), countedFixturePool(rig.pool), "outbox", TreeCloseEventID("LEGION-208", 7, 1),
+			_, err := intake.ApplyFact(context.Background(), testpg.ForProject(rig.pool), "outbox", TreeCloseEventID("LEGION-208", 7, 1),
 				intake.TreeCloseDue{Issue: "LEGION-208", Generation: 7}, rig.engine, admissionStub{})
 			if at, ok := wait.UntilAt(err); !errors.Is(err, wait.ErrWaiting) || !ok || check.MergeSHA != tc.waits || !at.Equal(check.BoundAt.Add(CheckLookBound)) ||
 				!strings.Contains(err.Error(), "member LEGION-209's open production check") {

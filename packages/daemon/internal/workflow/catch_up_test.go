@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // An admitted root's architect is launched with the start admission queues, which carries its
@@ -394,7 +395,7 @@ func claimReady(t *testing.T, pool *pgxpool.Pool, engine *Engine, issue string, 
 	if err != nil {
 		t.Fatalf("claim token: %v", err)
 	}
-	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", fmt.Sprintf("supervise:%s:%d:ready", token, launch),
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", fmt.Sprintf("supervise:%s:%d:ready", token, launch),
 		intake.ClaimReady{Issue: issue, Role: role, Launch: uint64(launch)}, engine, admissionStub{}); err != nil {
 		t.Fatalf("apply the ready of %s: %v", token, err)
 	}
@@ -481,7 +482,7 @@ func TestAPacedReadysCatchUpIsWrittenHeldForTheWakePacing(t *testing.T) {
 			if err != nil {
 				t.Fatalf("claim token: %v", err)
 			}
-			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "outbox", fmt.Sprintf("start-running:%s:1", token),
+			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "outbox", fmt.Sprintf("start-running:%s:1", token),
 				intake.ClaimReady{Issue: "LEGION-1", Role: claim.RoleArchitect, Launch: 1, Paced: tc.paced}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the ready: %v", err)
 			}
@@ -582,7 +583,7 @@ func TestAReadyTesterHoldingAnEndedLooksTaskIsSentItsPhaseTask(t *testing.T) {
 	}
 
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:tester:2:ready",
+	if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:tester:2:ready",
 		intake.ClaimReady{Issue: issue.Key, Role: claim.RoleTester, Launch: 2}, engine, admissionStub{}); err != nil {
 		t.Fatalf("apply the ready: %v", err)
 	}

@@ -21,60 +21,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestChildRemovalReadBackPreparesItsCloseRead(t *testing.T) {
+func TestChildRemovalReadBackUsesStoredAncestors(t *testing.T) {
 	t.Parallel()
-	pair := childRemovalPair(t)
-	for _, tc := range []struct {
-		name   string
-		failAt string
-		reads  []string
-		keys   []string
-	}{
-		{"read ancestors across a project boundary", "", []string{"ACME-1", "OTHER-3", "ACME-4"}, []string{"ACME-1", "ACME-4"}},
-		{"the former parent could not be read", "ACME-1", []string{"ACME-1"}, []string{"ACME-1"}},
-		{"an ancestor could not be read", "ACME-4", []string{"ACME-1", "OTHER-3", "ACME-4"}, []string{"ACME-1"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := newRankReadBack(t, "ACME")
-			r.setIssueAnswer([]byte("[" + string(pair.event) + "]"))
-			var reads []string
-			var deadline time.Time
-			r.run.spec.ReadDispatchIssueRow = func(ctx context.Context, key string) (dispatch.Issue, error) {
-				at, ok := ctx.Deadline()
-				switch {
-				case !ok:
-					t.Error("the issue-row read had no deadline")
-				case deadline.IsZero():
-					deadline = at
-				case !deadline.Equal(at):
-					t.Errorf("the read of %s changed the preparation deadline from %v to %v", key, deadline, at)
-				}
-				reads = append(reads, key)
-				if key == tc.failAt {
-					return dispatch.Issue{}, context.DeadlineExceeded
-				}
-				switch key {
-				case "ACME-1":
-					return dispatch.Issue{Key: key, Parent: new("OTHER-3")}, nil
-				case "OTHER-3":
-					return dispatch.Issue{Key: key, Parent: new("ACME-4")}, nil
-				case "ACME-4":
-					return dispatch.Issue{Key: key}, nil
-				default:
-					t.Fatalf("unexpected issue-row read of %s", key)
-					return dispatch.Issue{}, nil
-				}
-			}
-			d := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
-			requireAsked(t, d, 1, 0, 0)
-			r.requireRankReads(t, nil, []feedRead{pair.asked()})
-			if !reflect.DeepEqual(reads, tc.reads) {
-				t.Errorf("issue-row reads = %v, want %v", reads, tc.reads)
-			}
-			r.requireApplied(t, DispatchChildRemoved{CloseIssues: tc.keys})
-		})
-	}
+	const subject = "notifications.dispatch.issue.ACME.ACME-1.child.removed"
+	const delivered = `{"id":303,"issue_key":"ACME-1","seq":31,"notify":true,"type":"child.removed","payload":{"child_key":"OTHER-9","ancestors":["RANK-2"]}}`
+	const stored = `{"id":303,"issue_key":"ACME-1","seq":32,"notify":true,"type":"child.removed","payload":{"child_key":"OTHER-9","ancestors":["OTHER-3","RANK-4"]}}`
+	r := newRankReadBack(t, "RANK")
+	r.setIssueAnswer([]byte("[" + stored + "]"))
+	d := r.deliver(r.message(subject, envelopeJSON(t, "dispatch-303", "dispatch", delivered), 10, readBackStored))
+	requireAsked(t, d, 1, 0, 0)
+	r.requireRankReads(t, nil, []feedRead{{"ACME-1", 303}})
+	r.requireApplied(t, DispatchChildRemoved{CloseIssues: []string{"RANK-4"}})
+	r.requireProcessedOnce(t, "rank:RANK:dispatch-303")
+	r.requireNothingPrepared(t)
 }
 
 // Rank cues authenticate their raw envelope id before they can consume a scoped processed marker.

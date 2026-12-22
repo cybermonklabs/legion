@@ -37,6 +37,8 @@ type ChangePlace struct {
 	// (KeepRequest, StartRequestedChange). StartNextChange writes its row (requestRow) and the
 	// change carries it as its reason. The only other writer of a request row is KeepRequest.
 	Request *Request
+	// requestID is the initiating todo's row when its door already kept the request.
+	requestID int64
 }
 
 // ChangeInPlace is the placement of a change that starts where the issue already stands: its own
@@ -113,6 +115,7 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 			return nil, err
 		}
 		reasons = append(slices.Clone(reasons), request)
+		place.requestID = request.ID
 		if place.WaitsSince == nil {
 			place.WaitsSince = &now
 		}
@@ -145,6 +148,7 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	started := issue
 	started.NextChangeStart = start
 	started.Generation, started.NextChange = next, next
+	started.NextChangeRequestID = place.requestID
 	started.NextChanges++
 	started.SetChildrenWait(nil)
 	started.OwnState, started.Awaiting = record.IssueAdmitted, nil
@@ -502,7 +506,7 @@ func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue
 	if err != nil || pr == nil {
 		return true, err
 	}
-	return e.followedMerge(issue, pr), nil
+	return e.followedMerge(pr, issue.NextChangeFollowsRepo, issue.NextChangeFollows), nil
 }
 
 // followedMerge says whether pr, a pull request row of issue, is the merged pull request issue's
@@ -513,9 +517,8 @@ func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue
 // row that is not open (record.Store.ClearChangeGeneration) but a row whose end was written while
 // its issue worked elsewhere (record's notOpen), and its opened and its merge delivered again write
 // it back, so the row cannot end the open change as its own merge.
-func (e *Engine) followedMerge(issue record.Issue, pr *record.PullRequest) bool {
-	return pr.State == record.PullRequestMerged && pr.Number == issue.NextChangeFollows &&
-		e.sameRepository(pr.Repo, issue.NextChangeFollowsRepo)
+func (e *Engine) followedMerge(pr *record.PullRequest, repo string, number int) bool {
+	return pr.State == record.PullRequestMerged && pr.Number == number && e.sameRepository(pr.Repo, repo)
 }
 
 // changeCause is why an open next change stays open, as its stays-open log names it
@@ -630,7 +633,7 @@ func productionRecovered(issue record.Issue, defect record.Defect, checks []reco
 func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
 	now := e.now()
 	ended := issue
-	ended.NextChange = 0
+	ended.NextChange, ended.NextChangeRequestID = 0, 0
 	// The change's held start goes with it, whichever phase held it: the hold, which the end of
 	// each task ends on its row (endTasks), a wait on a person, and a start held on the wait on open
 	// children (ChildrenWait), owner and all, whose task the end of the change ends, as
@@ -699,7 +702,7 @@ func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err := e.store.MergeDefects(ctx, tx, issue.Key, carried, at); err != nil {
 		return issue, nil, err
 	}
-	issue.NextChange = 0
+	issue.NextChange, issue.NextChangeRequestID = 0, 0
 	number := 0
 	if pr != nil {
 		number = pr.Number
@@ -802,7 +805,9 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 			return false, err
 		}
 	}
-	started, err := e.StartNextChange(ctx, tx, *issue, reasons, ChangeInPlace(*issue))
+	place := ChangeInPlace(*issue)
+	place.requestID, _ = keptRequestForStart(reasons)
+	started, err := e.StartNextChange(ctx, tx, *issue, reasons, place)
 	return started != nil, err
 }
 

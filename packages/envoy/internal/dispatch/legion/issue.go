@@ -198,6 +198,19 @@ func ChildStartHistory(ctx context.Context, q interface {
 	return started, paused, err
 }
 
+// CloseWaits ignores observations left after the project's daemon setting is removed.
+func CloseWaits(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, project, key string) (waits bool, requester string, err error) {
+	err = q.QueryRow(ctx, `select
+		coalesce(bool_or(c.field = $3 and c.value = 'true'::jsonb), false),
+		coalesce(max(c.value #>> '{}') filter (where c.field = $4 and jsonb_typeof(c.value) = 'string'), '')
+		from legion_settings s join legion_current c on c.project = s.project
+		where s.project = $1 and c.issue_key = $2 and c.field in ($3, $4)`,
+		project, key, FieldCloseWaits, FieldCloseWaitRequester).Scan(&waits, &requester)
+	return waits, requester, err
+}
+
 // Blockers is the issues `admission.blocked` names as holding each issue, by that issue, each list
 // in the order the daemon stored it, never sorted, and nil for a nil Admission. It is the one rule
 // of which entry names an issue's blockers: the map is filled in the block's stored order, so an

@@ -1062,6 +1062,7 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		}
 	}
 	noteRecordWrite(ctx)
+	noteCloseWaitsInput(ctx, v.Issue)
 	return nil
 }
 
@@ -1900,6 +1901,7 @@ func (s *Postgres) DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, gen
 		return fmt.Errorf("%s: give back the carries of the removed tasks: %w", describe, err)
 	}
 	noteRecordWrite(ctx)
+	noteCloseWaitsInput(ctx, issue)
 	return nil
 }
 

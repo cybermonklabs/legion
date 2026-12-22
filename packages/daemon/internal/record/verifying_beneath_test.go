@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -26,7 +27,7 @@ func TestAFirstRunStartsUnderASignedOffParent(t *testing.T) {
 		}
 		approved := 1
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved}))
-		if _, err := treelifecycle.Open(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
+		if _, err := treelifecycle.Open(testpg.Held(t, ctx), tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the tree of %s: %v", root, err)
 		}
 	})
@@ -60,6 +61,7 @@ func TestAChildInVerifyingDoesNotHoldItsParentsFirstPhase(t *testing.T) {
 		{name: "waiting in verifying", stands: phase.Verifying, status: "testing", beneath: true},
 		{name: "verification parked in backlog", stands: phase.Verifying, status: "backlog", beneath: true},
 		{name: "verification parked in icebox", stands: phase.Verifying, status: "icebox", beneath: true},
+		{name: "verification pending after the architect wrote done", stands: phase.Verifying, status: "done", beneath: true},
 		{name: "control: at work in implementing", stands: phase.Implementing, status: "in_progress", open: true, beneath: true, works: true},
 		{name: "control: done", stands: phase.Done, status: "done"},
 	} {

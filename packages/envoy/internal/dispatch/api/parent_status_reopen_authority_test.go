@@ -2,10 +2,12 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -389,4 +391,124 @@ func TestADaemonCanOnlyUndoItsOwnFencedAcceptanceClose(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestADaemonCanUndoAnAgentsCloseThatLandedBeforeItsObservation(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	nameLegionDaemon(t, rig.handler, brokerTestProject, "http://legion.example.invalid")
+	controller := rig.provenSession(t, childStatusController)
+	daemon := rig.credential(t, legionDaemonToken)
+	person := rig.credential(t, "a personal token holding person")
+	browser := rig.credential(t, legionBrowserSignIn)
+	issues := ruleRig{database: rig.database}
+	patch := childStatusRoutes[0]
+	for _, row := range []struct {
+		name, observation, wantStatus string
+		requester                     string
+		closer, undoer                legionCredential
+		withoutFence, staleFence      bool
+		unknownPerson                 bool
+		legacy, staleHistory          bool
+		withSidecar, personReclose    bool
+		personAncestor                bool
+		want                          int
+	}{
+		{name: "no observation", closer: controller, undoer: daemon, want: http.StatusForbidden},
+		{name: "cleared observation", observation: "null", closer: controller, undoer: daemon, want: http.StatusForbidden},
+		{name: "person token closes the issue", observation: "true", closer: person, undoer: daemon, want: http.StatusForbidden},
+		{name: "newest close is by a person", observation: "true", closer: controller, undoer: daemon, personReclose: true, want: http.StatusForbidden},
+		{name: "daemon closes the issue", observation: "true", closer: daemon, undoer: daemon, want: http.StatusForbidden},
+		{name: "wrong prior status", observation: "true", closer: controller, undoer: daemon, wantStatus: "todo", want: http.StatusForbidden},
+		{name: "no fence", observation: "true", closer: controller, undoer: daemon, withoutFence: true, want: http.StatusForbidden},
+		{name: "stale fence", observation: "true", closer: controller, undoer: daemon, staleFence: true, want: http.StatusConflict},
+		{name: "not a status-only patch", observation: "true", closer: controller, undoer: daemon, withSidecar: true, want: http.StatusForbidden},
+		{name: "not the daemon", observation: "true", closer: controller, undoer: rig.provenSession(t, "ses-not-the-daemon"), want: http.StatusForbidden},
+		{name: "person later closes the ancestor", observation: "true", closer: controller, undoer: daemon, personAncestor: true, want: http.StatusOK},
+		{name: "restore the prior status", observation: "true", closer: controller, undoer: daemon, want: http.StatusOK},
+		{name: "the close's prior status overrides older history", observation: "true", closer: controller, undoer: daemon, staleHistory: true, want: http.StatusOK},
+		{name: "a legacy close still restores its prior status", observation: "true", closer: controller, undoer: daemon, legacy: true, want: http.StatusOK},
+		{name: "a different known person closed before publication", observation: "true", requester: "other-person", closer: browser, undoer: daemon, want: http.StatusOK},
+		{name: "the requester closed before publication", observation: "true", requester: brokerTestPerson, closer: browser, undoer: daemon, want: http.StatusForbidden},
+		{name: "unprovable author of a person's close", observation: "true", requester: "other-person", closer: person, undoer: daemon, unknownPerson: true, want: http.StatusForbidden},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			parent := rig.issue(t, []string{"legion"}, "", "in_progress")
+			child := rig.issue(t, nil, parent, "todo")
+			setChildStatusAsPerson(t, rig, child, "testing")
+			beforeClose := issueLastSeq(t, rig.database, child)
+			requireTaken(t, "close before Dispatch observes the wait", patch.write(t, rig, row.closer, child, "done", false), http.StatusOK)
+			if row.staleHistory {
+				var prior string
+				if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(payload->>'previous_status', '')
+					from events where issue_key = $1 and type = 'issue.closed'`, child).Scan(&prior); err != nil || prior != "testing" {
+					t.Errorf("the close carries prior status %q (%v), want testing", prior, err)
+				}
+				if _, err := rig.database.Pool.Exec(t.Context(), `update events
+					set payload = jsonb_set(payload, '{status}', '"todo"')
+					where issue_key = $1 and seq = $2`, child, beforeClose); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row.legacy {
+				if _, err := rig.database.Pool.Exec(t.Context(), `update events set payload = payload - 'previous_status'
+					where issue_key = $1 and type = 'issue.closed'`, child); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row.unknownPerson {
+				if _, err := rig.database.Pool.Exec(t.Context(), `update events set actor = actor - 'owner'
+					where issue_key = $1 and type = 'issue.closed'`, child); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row.personReclose {
+				setChildStatusAsPerson(t, rig, child, "testing")
+				setChildStatusAsPerson(t, rig, child, "done")
+			}
+			if row.personAncestor {
+				setChildStatusAsPerson(t, rig, parent, "done")
+			}
+			if row.observation != "" {
+				seedLegionObservation(t, rig.database, brokerTestProject, child, "close_waits", row.observation, time.Now())
+			}
+			if row.requester != "" {
+				seedLegionObservation(t, rig.database, brokerTestProject, child, "close_wait_requester", fmt.Sprintf("%q", row.requester), time.Now())
+			}
+			target := row.wantStatus
+			if target == "" {
+				target = "testing"
+			}
+			fence := issueLastSeq(t, rig.database, child)
+			body := map[string]any{"status": target}
+			if row.staleFence {
+				body["expected_sequence"] = beforeClose
+			} else if !row.withoutFence {
+				body["expected_sequence"] = fence
+			}
+			if row.withSidecar {
+				body["external_links"] = []any{}
+			}
+			before := childStatusSnapshotOf(t, rig, child, parent)
+			answer := row.undoer.send(t, http.MethodPatch, "/api/v2/issues/"+child, body)
+			switch {
+			case row.want == http.StatusConflict:
+				requireRefused(t, answer, http.StatusConflict, "ISSUE_CHANGED")
+				requireChildStatusUnchanged(t, rig, before, child, parent)
+			case row.want == http.StatusForbidden:
+				requireChildStatusRefusal(t, answer, "STATUS_WRITE_NOT_PERMITTED", "closed child")
+				requireChildStatusUnchanged(t, rig, before, child, parent)
+			case row.personAncestor:
+				requireTaken(t, "settle the undo without moving the issue", answer, http.StatusOK)
+				if issue := decodeBody[model.Issue](t, answer); issue.Status != "done" || issue.LastSeq != fence {
+					t.Errorf("undo answered %s at sequence %d, want done at %d", issue.Status, issue.LastSeq, fence)
+				}
+				requireChildStatusUnchanged(t, rig, before, child, parent)
+			default:
+				requireTaken(t, "restore the status before the agent's close", answer, http.StatusOK)
+				issues.requireIssue(t, child, "testing", parent)
+				issues.requireIssue(t, parent, "in_progress", "")
+			}
+		})
+	}
 }

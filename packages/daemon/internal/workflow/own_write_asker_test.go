@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // takenFacts keeps each Dispatch issue fact as the handlers after the asker's take receive it.
@@ -64,7 +65,7 @@ func TestAWriteBacksEventTakesItsArchitectAskerAsTheRoutesOwnFactDoes(t *testing
 			seen := &takenFacts{}
 			for i, fact := range order {
 				bootBefore(t, rig.pool, rig.engine)
-				if _, err := intake.ApplyFact(context.Background(), countedFixturePool(rig.pool), "dispatch", fmt.Sprintf("write-back-%d", i), fact,
+				if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(rig.pool), "dispatch", fmt.Sprintf("write-back-%d", i), fact,
 					rig.engine, admissionStub{}, seen); err != nil {
 					t.Fatalf("apply fact %d: %v", i, err)
 				}

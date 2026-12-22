@@ -325,11 +325,12 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // the merge at once (closeMerged), so the issue waits in verifying for its close while the retro
 // goes on (retroMergedTask), unless a link of the issue's set holds that close, or this process's
 // boot has not yet taken the running issues' links (AwaitBoot), and then the move starts the
-// merger (retroClosePlan.linkHolds, retroBesideMergeTask). The outbox fences the retro's start on
-// the run's open retro and on where the issue stands (retroHolds, record.RetroTaskHolds),
-// resumes a suspended claim, relaunches a retired one in its kept session and creates one that
-// never launched. The start of the retro beside the merge of a run with plan rows names, as the
-// merger's start beside it does, the task that merges (record.SuperviseRequest.PlanTask), whose
+// merger (retroClosePlan.linkHolds, retroBesideMergeTask). A merge into another issue's branch
+// or into a join branch does not start a merger or close the issue (retroStackedMergeTask).
+// The outbox fences the retro's start on the run's open retro and on where the issue stands
+// (retroHolds, record.RetroTaskHolds). It resumes a suspended claim, relaunches a retired one
+// in its kept session, or creates one that never launched. Like the merger's start, the retro's
+// start beside the merge names the task that merges (record.SuperviseRequest.PlanTask), whose
 // text the send reads by it (the daemon's taskText, SentTask), and that task's branch where it is
 // not the issue's own (record.SuperviseRequest.Branch). The retro is a task of no phase: the start
 // names the task's branch for what its delivery says of the branch it works on
@@ -370,7 +371,7 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 		if err != nil {
 			return err
 		}
-		text = retroStackedMergeTask(stood, at, topic)
+		text = retroStackedMergeTask(stood, at, topic, pr.Base)
 	default:
 		text = retroBesideMergeTask(stood, at)
 	}
@@ -553,12 +554,16 @@ func retroMergedTask(stood record.Issue, at Standing) string {
 }
 
 // retroStackedMergeTask is the task of the retro beside the merge of stood's issue (retroTask)
-// where its pull request already merged into another Legion issue's branch
-// (record.MergedInMerging, record.PullRequest.MergedIntoIssueBase). The issue never reaches a next
-// change, so the retro sends its findings to the tree's root architect on topic (findingsClause).
-func retroStackedMergeTask(stood record.Issue, at Standing, topic string) string {
+// when its pull request already merged into another issue's branch or into a join branch.
+// The retro moves the issue nowhere and sends its findings to the tree's root architect.
+func retroStackedMergeTask(stood record.Issue, at Standing, topic, base string) string {
+	ending := mergeEndingOf(base, claim.IsTreeRoot(stood.Key, stood.Tree))
+	if ending == noEndJoin {
+		return retroTask(stood, at, findingsClause(topic), " This issue is not closed: its pull request merged into the join branch `"+base+"`. "+
+			joinMergeWords+" The retro moves the issue nowhere.")
+	}
 	closer := "a person or the project's controller writes done."
-	if claim.IsTreeRoot(stood.Key, stood.Tree) {
+	if ending == endRoot {
 		closer = "a person writes done: `close_root` refuses it once its phase has started."
 	}
 	return retroTask(stood, at, findingsClause(topic), " This issue is not closed: its pull request merged into another issue's branch, "+

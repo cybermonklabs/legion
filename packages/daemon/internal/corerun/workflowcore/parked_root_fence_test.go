@@ -36,7 +36,7 @@ func TestAParkedRootFencesItsMembersStartsUntilItsReadmission(t *testing.T) {
 	t.Parallel()
 	const root, member = "LEGION-207", "LEGION-209"
 	pool := testpg.ClonePool(t, "legion_workflowcore_test")
-	facts := store.NewPool(pool)
+	facts := testpg.ForProject(pool).(*store.Pool)
 	parent := root
 	recordtest.Seed(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root,
 		Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",

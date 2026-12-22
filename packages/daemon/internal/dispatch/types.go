@@ -1453,6 +1453,11 @@ func NoRouteAtV2(err error) bool {
 
 const noRouteAtV2Code = "NO_ROUTE"
 
+func StatusWriteForbidden(err error) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusForbidden && refusal.Code == StatusWriteNotPermitted
+}
+
 // PermanentRefusal is a write Dispatch will refuse the same way however many times it is made:
 // the issue is gone, or what it carries is something Dispatch will not take. Only a refusal
 // Dispatch itself made counts, which is a 4xx carrying one of its error codes.

@@ -48,3 +48,43 @@ func TestAStateEventsStepRoleIsObservedAsAWholeReadObservesIt(t *testing.T) {
 		t.Errorf("the move out of the step observes %v, want phase \"retro\" and step_role null", left)
 	}
 }
+
+func TestCloseWaitsIsObservedFromWholeReadsAndStateEvents(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, issue, value, requester string }{
+		{"waiting", `{"key":"LEGION-240","phase":"testing","closeWaits":true,"closeWaitRequester":"alice"}`, "true", `"alice"`},
+		{"cleared", `{"key":"LEGION-240","phase":"testing"}`, "null", "null"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const key = "LEGION-240"
+			var state State
+			if err := json.Unmarshal([]byte(`{"issues":{"LEGION-240":`+row.issue+`}}`), &state); err != nil {
+				t.Fatal(err)
+			}
+			events, err := decodeEvents(json.RawMessage(`[
+				{"seq":7,"kind":"change","issue":"LEGION-240","changes":[{"field":"closeWaits","new":` + row.value + `},
+				{"field":"closeWaitRequester","new":` + row.requester + `}]}]`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []struct {
+				name         string
+				observations []Observation
+			}{
+				{"whole read", state.Observations()},
+				{"state event", events[0].observations},
+			} {
+				got := make(map[string]string)
+				for _, observation := range path.observations {
+					if observation.IssueKey == key {
+						got[observation.Field] = string(observation.Value)
+					}
+				}
+				if got[FieldCloseWaits] != row.value || got[FieldCloseWaitRequester] != row.requester {
+					t.Errorf("%s observes closeWaits=%q, closeWaitRequester=%q, want %q and %q",
+						path.name, got[FieldCloseWaits], got[FieldCloseWaitRequester], row.value, row.requester)
+				}
+			}
+		})
+	}
+}

@@ -118,6 +118,17 @@ func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, numb
 	if len(keys) == 0 {
 		return nil
 	}
+	// The same active holders that receive a mark authorize retention before settlement.
+	// No mark can reach the settler unless the run commits in this transaction too.
+	if source == mergedHeadSourceWatch {
+		var marked bool
+		if err := tx.QueryRow(ctx, `select check_states_owe_pull_request($1, $2, $3)`, repo, number, sha).Scan(&marked); err != nil {
+			return fmt.Errorf("mark the waiting issues of %s#%d before keeping its CI runs at %s: %w", repo, number, sha, err)
+		}
+		if !marked {
+			return nil
+		}
+	}
 	if _, err := tx.Exec(ctx, `
 		insert into ci_merged_head_runs
 		  (repo, head_sha, check_key, name, check_run_id, status, conclusion, url, app_id, observed_at, pull_request, source)
@@ -131,12 +142,6 @@ func RecordMergedHeadCI(ctx context.Context, pool *store.Pool, repo string, numb
 		  written_at = excluded.written_at`,
 		repo, sha, number, source, keys, names, ids, statuses, conclusions, urls, appIDs, observed); err != nil {
 		return fmt.Errorf("write the kept CI runs of %s#%d at %s: %w", repo, number, sha, err)
-	}
-	// A settlement already wakes the daemon; a second mark could race its in-flight read.
-	if source == mergedHeadSourceWatch {
-		if _, err := tx.Exec(ctx, `select check_states_owe_pull_request($1, $2, $3)`, repo, number, sha); err != nil {
-			return fmt.Errorf("mark the issues of %s#%d after keeping its CI runs at %s: %w", repo, number, sha, err)
-		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the kept CI runs of %s#%d at %s: %w", repo, number, sha, err)

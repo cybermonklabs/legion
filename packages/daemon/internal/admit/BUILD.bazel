@@ -280,6 +280,7 @@ go_test(
         "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
         "@com_github_google_uuid//:uuid",
@@ -336,4 +337,11 @@ go_test_part(
 go_srcs(
     name = "record_go_srcs",
     deps = ["//packages/daemon/internal/record"],
+)
+
+# The workflow close census reads this source file as data.
+# keep
+exports_files(
+    ["admit.go"],
+    visibility = ["//packages/daemon/internal/workflow:__pkg__"],
 )

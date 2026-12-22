@@ -90,9 +90,7 @@ func TestTheStepRunWitnessAnswersOnEverySchema(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := emptyStore(t)
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
+	migrateThrough(t, st, noLingerVersion)
 	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 		('ACME-1', 'ACME-1', 'ACME', 'a closed root', 'done', 2, 'done', 'A', 1),
 		('ACME-2', 'ACME-1', 'ACME', 'its member', 'implementing', 1, 'in_progress', 'B', 1),

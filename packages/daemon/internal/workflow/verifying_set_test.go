@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -224,7 +225,7 @@ func TestTheCloseWaitsNoticeNamesTheMergeItsChecksRead(t *testing.T) {
 // before the change's run began (decision
 // dispatch://INFRA-5910/comment/4247e846-a1ee-4a26-98d5-7ea34578bc64). It answers when GitHub made
 // that merge, before that run began. The rig's clock stands at 4:30 past retroOpened.
-func relinkedEarlierRunMerge(t *testing.T, r *retroRig) time.Time {
+func relinkedEarlierRunMerge(t *testing.T, r *retroRig, requester claim.Role) time.Time {
 	t.Helper()
 	const child = "LEGION-209"
 	r.root(t, phase.Implementing)
@@ -240,7 +241,14 @@ func relinkedEarlierRunMerge(t *testing.T, r *retroRig) time.Time {
 	mustSpend(t, "the merge of #43 after the done", r.apply("merged-43", intake.PullRequestMerged{Repo: own.Repo, Number: own.Number,
 		MergeSHA: "merge-43", HeadSHA: retroHead(43), Base: "main", MergedAt: merge}))
 	r.at(3 * time.Hour)
-	r.person(t, child, "todo")
+	request := r.moved(t, child, "todo", "")
+	request.StatusChanged, request.StatusMoveSeq = true, request.Seq
+	if requester == record.RequesterPerson {
+		request.PersonActor = "operator"
+	} else {
+		request.ActorSession, request.Requester, request.StatusRights = "ses-controller", requester, true
+	}
+	mustSpend(t, "the request for a next change", r.apply("next-change-todo", request))
 	nextChangeOf43(t, r.pool)
 	r.at(4 * time.Hour)
 	read := linkRead(child, own.Repo, own.Number, record.PullRequestMerged, "legion/"+child)
@@ -375,7 +383,7 @@ func TestAnOwnMergeOfAnEarlierRunMovesNothingIntoVerifying(t *testing.T) {
 		end func(t *testing.T, r *retroRig, merge time.Time)
 	}{
 		{name: "a link removed and added again", drive: func(t *testing.T, r *retroRig) time.Time {
-			merge := relinkedEarlierRunMerge(t, r)
+			merge := relinkedEarlierRunMerge(t, r, record.RequesterPerson)
 			earlierRunToldNothing(t, r.pool, "the read of the new link of #43")
 			mustSpend(t, "the open of #44", r.apply("opened-44", intake.PullRequestOpened{Repo: "sjawhar/legion", Number: 44, Branch: "legion/" + child,
 				Base: "main", HeadSHA: retroHead(44), UpdatedAt: retroOpened.Add(4*time.Hour + 40*time.Minute)}))
@@ -680,6 +688,19 @@ func TestAMergeAReleaseBeforeRecordedBeforeTheRunsStartMovesTheIssueAsOnMain(t *
 				t.Fatalf("premise: the run_retros row of %s = %+v (found %t), want its start at %s, after #43's merge", child, row, found, retroOpened.Format(time.RFC3339))
 			}
 			r.at(3 * time.Hour)
+			r.seedOwner(t)
+			ownerDone := r.moved(t, child, record.DoneStatus, ownerSession)
+			ownerDone.Type = "issue.closed"
+			ownerDone.StatusChanged, ownerDone.StatusRights, ownerDone.PreviousStatus = true, true, issue.Status
+			mustSpend(t, "the architect's close", r.apply("owner-close", ownerDone))
+			if got := issueAt(t, r.pool, child); got != phase.Reviewing {
+				t.Fatalf("after the architect's close, %s stands in %s, want reviewing", child, got)
+			}
+			if !slices.ContainsFunc(noticesOf(t, r.pool, "LEGION-208", "close-waits"), func(n record.Notice) bool {
+				return strings.Contains(n.Reason, "You set "+child+" to done. The daemon will try to restore its status.")
+			}) {
+				t.Fatalf("the architect was not told that restoration of %s's status was queued", child)
+			}
 			personClosesChild(t, r, child)
 			if got := issueRecord(t, r.pool, child); got.Phase != phase.Done || got.Status != record.DoneStatus || got.Generation != issue.Generation {
 				t.Fatalf("after the person's close, %s = %s/%s at generation %d; want done in generation %d",
@@ -700,9 +721,8 @@ func TestAPersonsDoneOnAChildsNextChangeDoesNotCheckARelinkedEarlierRunMerge(t *
 	t.Parallel()
 	const child = "LEGION-209"
 	r := newRetroRig(t)
-	relinkedEarlierRunMerge(t, r)
+	relinkedEarlierRunMerge(t, r, record.RequesterPerson)
 	before := issueRecord(t, r.pool, child).Generation
-
 	r.at(5 * time.Hour)
 	personClosesChild(t, r, child)
 	if got := issueRecord(t, r.pool, child); got.Phase != phase.Done || got.Status != record.DoneStatus || got.Generation != before {
@@ -711,6 +731,39 @@ func TestAPersonsDoneOnAChildsNextChangeDoesNotCheckARelinkedEarlierRunMerge(t *
 	}
 	if check := productionCheck(t, r.pool, child); check != nil {
 		t.Fatalf("after the person's close, %s has check %+v; want none for #43, merged before this run", child, check)
+	}
+}
+
+// Relinking an earlier generation's merge does not make the controller's change wait for a check.
+func TestAnArchitectsDoneAfterARelinkedEarlierMergeDependsOnWhoRequestedTheChange(t *testing.T) {
+	t.Parallel()
+	const child = "LEGION-209"
+	for _, requester := range []claim.Role{claim.RoleController, record.RequesterPerson} {
+		t.Run(string(requester), func(t *testing.T) {
+			r := newRetroRig(t)
+			relinkedEarlierRunMerge(t, r, requester)
+			r.seedOwner(t)
+			r.at(5 * time.Hour)
+			before := issueRecord(t, r.pool, child)
+			done := r.moved(t, child, record.DoneStatus, ownerSession)
+			done.Type, done.StatusRights, done.StatusChanged, done.PreviousStatus = "issue.closed", true, true, before.Status
+			mustSpend(t, "the architect's close", r.apply("owner-close", done))
+			got := issueRecord(t, r.pool, child)
+			told := noticesOf(t, r.pool, "LEGION-208", "close-waits")
+			setBack := slices.ContainsFunc(told, func(notice record.Notice) bool {
+				return strings.Contains(notice.Reason, "You set "+child+" to done. The daemon will try to restore its status.")
+			})
+			if requester == record.RequesterPerson {
+				if got.Phase != before.Phase || got.NextChange != before.NextChange || !setBack {
+					t.Fatalf("the person's change did not survive the architect's close: issue %+v, notices %+v", got, told)
+				}
+			} else if got.Phase != phase.Done || record.OnNextChange(*got) || setBack {
+				t.Fatalf("the architect's close did not end the controller's change: issue %+v, notices %+v", got, told)
+			}
+			if check := productionCheck(t, r.pool, child); check != nil {
+				t.Fatalf("after the architect's close, %s has check %+v; want none for #43, merged before this run", child, check)
+			}
+		})
 	}
 }
 

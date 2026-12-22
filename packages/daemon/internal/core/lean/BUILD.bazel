@@ -54,6 +54,12 @@ lean_cores(
         ],
         "step-workflow": ["//packages/daemon/internal/core/workflow/leancopy:leancopy_test"],
     },
+    sizes = {
+        "harness": "small",
+        "models": "small",
+        "step-daemon": "medium",
+        "step-workflow": "small",
+    },
 )
 
 sh_binary(
@@ -64,12 +70,10 @@ sh_binary(
     data = [":step_workflow_go_tests"],
 )
 
-# entry-test.sh's deep fuzz runs four workers whatever CPU count the box reports.
-# entry-test.sh's run targets' contract (the leancompare line, a non-zero exit on a difference, a run
-# of no seed or no fuzz execution, and a planted difference) and the fuzz run's four workers
-# whatever CPU count the box reports, with stand-ins for the binaries.
+# Check replay verdicts, the comparison commands' summaries and the fuzzer's worker limit.
 harness_test(
     name = "entry_test_test",
+    size = "small",
     src = "entry-test.test.sh",
     data = ["entry-test.sh"],
 )
@@ -78,6 +82,10 @@ harness_test(
 # directory, the exit status and last line passed on, and its scratch directory removed.
 harness_test(
     name = "compare_test",
+    size = "small",
     src = "compare.test.sh",
-    data = ["compare.sh"],
+    data = [
+        "compare.sh",
+        "//bazel/sh:deadline.sh",
+    ],
 )

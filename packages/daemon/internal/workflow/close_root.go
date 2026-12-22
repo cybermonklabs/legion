@@ -74,15 +74,17 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 	if !claim.IsTreeRoot(root.Key, root.Tree) {
 		return refused("ROOT_REQUIRED", fmt.Sprintf("%s is a child of %s. close_root ends a tree root.", root.Key, root.Tree)+" "+record.ChildCloseRule).Refusal, nil
 	}
-	merged, err := e.mergedThisGeneration(ctx, tx, root)
+	waits, requester, err := e.CloseWaits(ctx, tx, root)
 	if err != nil {
 		return nil, err
 	}
-	if merged {
-		return refused("CLOSE_AFTER_MERGE", fmt.Sprintf("Pull request #%d of %s merged, so %s closes by the checks of its goal. "+
-			"Withdraw each defect you judge moot with its reason, then ask a person, whose done closes it. "+
-			"A check you judge wrong goes into a new version of the Verification document that a person approves.",
-			root.Merge.Number, root.Key, root.Key)).Refusal, nil
+	if requester != "" {
+		return refused("CLOSE_AFTER_MERGE", fmt.Sprintf("Only %s's own close or a merged pull request ends the change on %s.", requester, root.Key)).Refusal, nil
+	}
+	if waits || record.OnNextChange(root) {
+		return refused("CLOSE_AFTER_MERGE", fmt.Sprintf("%s has a close that waits for its checks or a person's decision. "+
+			"Withdraw each defect you judge moot with its reason, or ask a person to close it. "+
+			"A check you judge wrong goes into a new version of the Verification document that a person approves.", root.Key)).Refusal, nil
 	}
 	// The route checks refusals the record can decide before it reads branches from GitHub.
 	leaving := record.OutOfWorkflow(root.Status)
@@ -105,7 +107,7 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 	}
 	if beneath := record.OpenBeneath(root, members); len(beneath) > 0 {
 		return refused(signOffChildInWorkflow, fmt.Sprintf("%s is not closed while these issues beneath it are still in the workflow: %s. "+
-			"Closing it would linger the tree and stop them mid-turn. Close the tree again when each of them has left the workflow. %s",
+			"Closing it would stop the tree during their work. Close the tree again when each of them has left the workflow. %s",
 			root.Key, strings.Join(beneath, ", "), endChildrenFirst("close"))).Refusal, nil
 	}
 	open, err := e.childrenOpen(ctx, tx, root, members)

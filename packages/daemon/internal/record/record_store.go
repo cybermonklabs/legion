@@ -85,6 +85,10 @@ type Store interface {
 	// (Issue.NextChangeStart) only where it records a new issue, and leaves a recorded issue's to
 	// PutNextChangeStart and FillNextChangeStartHead.
 	PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) error
+	SetObservedCloseWaits(ctx context.Context, tx pgx.Tx, key string, waits bool, requester string) error
+	// CloseWaitInput and IssuesWithoutCloseWaits read no running steps or claims.
+	CloseWaitInput(ctx context.Context, tx pgx.Tx, key string) (*CloseWaitInput, error)
+	IssuesWithoutCloseWaits(ctx context.Context, tx pgx.Tx, project string) ([]CloseWaitInput, error)
 	// PutStandingNotingGatewayClass writes issue as PutStanding does, and answers the outbox key
 	// (OutboxRow.Issue) of the gateway_class row the write queued, where it is a first write of an
 	// issue that starts now (Issue.StartsNow) or a write that moves the issue's gateway class, or ""
@@ -518,6 +522,9 @@ type Store interface {
 	// StackedCheckWaits reads only closes in this project waiting for this repository and branch,
 	// each with the branch of the row that holds it.
 	StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error)
+	// StackedCheckWaitsOf returns issue's standing waits on its pull requests of repo, in branch
+	// order.
+	StackedCheckWaitsOf(ctx context.Context, tx pgx.Tx, issue, repo string) ([]StackedCheckWait, error)
 	// ProductionCheckAt reads the check of issue opened at openedAt, nil for none. A zero time
 	// is a legacy look fence and can name only the newest check, and only at generation zero.
 	ProductionCheckAt(ctx context.Context, tx pgx.Tx, issue string, openedAt time.Time) (*ProductionCheck, error)
@@ -976,6 +983,9 @@ type Store interface {
 	// of kind DefectKindRequest whose role is RequesterPerson, as OpenDefects would answer it),
 	// true by its key, in one read.
 	OpenPersonRequests(ctx context.Context, tx pgx.Tx, keys []string) (map[string]bool, error)
+	// OpenCarriedPersonRequest reads the initiating request if it is an open person's request
+	// carried by this change. Otherwise it reads the first such carried request, if any.
+	OpenCarriedPersonRequest(ctx context.Context, tx pgx.Tx, key string, generation uint64, requestID int64) (*Defect, error)
 	// Defects is every reason of a next change the issue holds, of any kind and whatever its
 	// state, oldest first: the judge of the close reads it before it records a check's fail as a
 	// reason, so a fail whose deciding result an earlier change carried records none.
@@ -990,8 +1000,8 @@ type Store interface {
 	// end. The wait holds each until then, so a write of the wait between the withdrawal or the end
 	// and that upload loses it from no version, and a withdrawal or an end the wait gained since
 	// that version was rendered stays. It writes the wait only where it takes something out. The
-	// caller holds the lock the workflow writes the wait under (treelifecycle.Serialize), so no
-	// write of it falls between this read and this write.
+	// caller holds the lock the workflow writes the wait under (the project barrier), so no write of
+	// it falls between this read and this write.
 	ClearWaitShown(ctx context.Context, tx pgx.Tx, issue string, shown StoredWait) error
 	// WithdrawDefect ends the open reported defect or request id of issue with reason, at at. It
 	// answers false where issue holds no such row: none of that id, a check's or a production
@@ -1651,6 +1661,10 @@ type Store interface {
 	// next. The earliest waiting row is the one answered, and it is held until tx ends, so no lane
 	// claims it before the change that relies on it commits.
 	OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (OutboxRow, bool, error)
+	// StackedCarryReadWaiting says whether a stacked_carry_read row of issue that no live lease holds
+	// asks read itself: the same wait, merge and commits. The row found is held until tx ends, as
+	// OutboxWaiting holds its own.
+	StackedCarryReadWaiting(ctx context.Context, tx pgx.Tx, issue string, read StackedCarryRead) (bool, error)
 	// UnfinishedLanes is each (issue, lane) with a row of project still in the outbox, by issue
 	// then lane.
 	UnfinishedLanes(ctx context.Context, tx pgx.Tx, project string) ([]LaneKey, error)
@@ -1707,7 +1721,7 @@ type Store interface {
 	// again (UndeliveredHookPrompts.Message), leaving when it is due as it is. With no window to
 	// join it opens one: a new row made at now and due window after now.
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
-	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
+	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, retry OutboxRetry) error
 	RecordLiveStartFailure(ctx context.Context, tx pgx.Tx, token claim.Token, identity supervise.StartObligation, launchGeneration uint64, lastErr string) (bool, error)
 	RecordRefusedStart(ctx context.Context, tx pgx.Tx, project, issue string, generation uint64, owedEffect int64, why string) (bool, error)
 	StartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) (string, bool, error)

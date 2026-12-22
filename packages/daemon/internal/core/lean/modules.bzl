@@ -1520,10 +1520,10 @@ MODULES = {
         "Cores.Workflow.SettleAttest",
         "Cores.Workflow.Witnesses.OwnHeadRead",
     ],
-    "Cores.Workflow.ParentStatus": [],
     "Cores.Workflow.OwnPullChange": [
         "Cores.Workflow.Step",
     ],
+    "Cores.Workflow.ParentStatus": [],
     "Cores.Workflow.Progress": [
         "Cores.Workflow.Fact",
         "Cores.Workflow.Rows.Inputs",

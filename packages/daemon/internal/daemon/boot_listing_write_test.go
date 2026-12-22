@@ -68,6 +68,9 @@ func editEvent(seq int64, by, status string) json.RawMessage {
 	return childEvent(seq, by, status, "", "title")
 }
 
+// childEvent leaves the child at status, names the changed field, and carries writeID where set.
+// The bearer fixtures distinguish an unnamed person-scoped write, a named personal status write
+// and a session whose owner is named but whose credential proves no personal write.
 func childEvent(seq int64, by, status, writeID, changed string) json.RawMessage {
 	actor := map[string]string{"kind": "user", "id": "a-person"}
 	switch by {
@@ -81,11 +84,14 @@ func childEvent(seq int64, by, status, writeID, changed string) json.RawMessage 
 		actor = map[string]string{"kind": "user", "id": "b-person"}
 	case "person-token":
 		actor = map[string]string{"kind": "session", "id": "ses_persons_token"}
+	case "person-bearer", "session-with-owner":
+		actor = map[string]string{"kind": "session", "id": "person-cli", "owner": "a-person"}
+	}
+	typ := "issue.updated"
+	if status == record.DoneStatus && (by == "person-bearer" || by == "session-with-owner") {
+		typ = "issue.closed"
 	}
 	payload := map[string]any{"key": writeChild, "status": status, "title": writeChild, "external_links": []any{}}
-	// Dispatch marks each status change it authorized on a managed child (status_rights): the
-	// controller's, and the daemon's own. A person's write through a person-scoped token names the
-	// token's session, and Dispatch marks it by_person.
 	switch {
 	case by == "controller":
 		payload["status_rights"] = true
@@ -94,6 +100,8 @@ func childEvent(seq int64, by, status, writeID, changed string) json.RawMessage 
 		payload["status_rights"] = true
 	case by == "person-token":
 		payload["by_person"] = true
+	case by == "person-bearer":
+		payload["status_by_person"] = true
 	}
 	if changed != "" {
 		payload["changed"] = []string{changed}
@@ -101,7 +109,7 @@ func childEvent(seq int64, by, status, writeID, changed string) json.RawMessage 
 	if writeID != "" {
 		payload["write_id"] = writeID
 	}
-	raw, err := json.Marshal(map[string]any{"id": seq, "issue_key": writeChild, "seq": seq, "type": "issue.updated", "actor": actor, "notify": true,
+	raw, err := json.Marshal(map[string]any{"id": seq, "issue_key": writeChild, "seq": seq, "type": typ, "actor": actor, "notify": true,
 		"payload": payload})
 	if err != nil {
 		panic(err)
@@ -591,7 +599,9 @@ func TestABootListingsRequestNamesThePersonWhoseTodoTheLogShows(t *testing.T) {
 		requester        claim.Role
 	}{
 		{name: "a person's todo", by: "person", person: "a-person", requester: record.RequesterPerson},
+		{name: "a person's bearer todo", by: "person-bearer", person: "a-person", requester: record.RequesterPerson},
 		{name: "the controller's todo", by: "controller", requester: claim.RoleController},
+		{name: "an unstamped session with an owner", by: "session-with-owner"},
 		{name: "an unproven session's todo", by: "session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -676,6 +686,8 @@ func TestABootListingsPersonsDoneEndsThatPersonsRequest(t *testing.T) {
 		icebox              bool
 	}{
 		{name: "the asker's done", by: "person", withdrawn: record.DefectClosedByPerson},
+		{name: "the asker's bearer done", by: "person-bearer", withdrawn: record.DefectClosedByPerson},
+		{name: "an unstamped session with an owner", by: "session-with-owner"},
 		{name: "another person's done", by: "b-person"},
 		{name: "the asker's icebox, then done", by: "person", withdrawn: record.DefectClosedByPerson, icebox: true},
 	} {
@@ -737,12 +749,85 @@ func TestABootListingsPersonsDoneEndsThatPersonsRequest(t *testing.T) {
 	}
 }
 
-// personsMoveReads is the store with its reads of whose move decides an issue out of the workflow
-// counted (workflow.Engine.PersonsMoveDecides): an issue's open defects, and the batched read of
-// open requests of a person.
+func TestABootListingTakesAPersonsBearerCloseOfAVerifyingChild(t *testing.T) {
+	t.Parallel()
+	w, client, _ := writeBoard(t, noIdentity, "", record.DoneStatus, 2,
+		[]json.RawMessage{writeEvent(2, "person-bearer", record.DoneStatus, "")}, nil)
+	child := closedWriteChild()
+	child.Phase, child.Status, child.DispatchStatus = phase.Verifying, "testing", "testing"
+	putOutboxIssue(t, w.pool, w.records, child)
+
+	if err := w.reconcile(t.Context()); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if got := client.logReads[writeChild]; got != 1 {
+		t.Fatalf("the event log of %s was read %d times, want once", writeChild, got)
+	}
+	if got := readIssue(t, w.pool, writeChild); got == nil || got.Phase != phase.Done || got.Status != record.DoneStatus {
+		t.Fatalf("after the listing, the child = %+v, want it closed", got)
+	}
+	if got := writeReasserts(t, w.pool); len(got) != 0 {
+		t.Fatalf("the daemon queued set-backs of a person's done: %+v", got)
+	}
+}
+
+func TestABootListingJudgesTheNamedRequestersBearerClose(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, requester string
+		taken           bool
+	}{
+		{"same requester", "a-person", true},
+		{"same requester with ASCII capitals and surrounding space", " A-PERSON\t", true},
+		{"another person", "b-person", false},
+		{"a different login with a Unicode long s", "a-perſon", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, client, _ := writeBoard(t, noIdentity, "", record.DoneStatus, 2,
+				[]json.RawMessage{writeEvent(2, "person-bearer", record.DoneStatus, "")}, nil)
+			child := readIssue(t, w.pool, writeChild)
+			if child == nil {
+				t.Fatalf("%s has no record before the listing", writeChild)
+			}
+			seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+				id, err := records.PutDefect(ctx, tx, record.Defect{
+					Issue: writeChild, Generation: child.Generation, CarriedBy: child.Generation,
+					Kind: record.DefectKindRequest, Text: "more work", Role: record.RequesterPerson,
+					Person: tc.requester, ReportedAt: catchUpClock(),
+				})
+				if err != nil {
+					return err
+				}
+				_, err = tx.Exec(ctx, `update issues set next_change_request_id = $2 where key = $1`, writeChild, id)
+				return err
+			})
+			if err := w.reconcile(t.Context()); err != nil {
+				t.Fatalf("reconcile: %v", err)
+			}
+			if got := client.logReads[writeChild]; got != 1 {
+				t.Fatalf("the event log of %s was read %d times, want once", writeChild, got)
+			}
+			got := readIssue(t, w.pool, writeChild)
+			if got == nil {
+				t.Fatalf("%s has no record after the listing", writeChild)
+			}
+			if done := got.Phase == phase.Done && got.Status == record.DoneStatus; done != tc.taken {
+				t.Fatalf("after a-person's done with requester %q the child is %s at %s; want close taken: %t",
+					tc.requester, got.Phase, got.Status, tc.taken)
+			}
+			if reasserts := writeReasserts(t, w.pool); (len(reasserts) == 0) != tc.taken {
+				t.Fatalf("after a-person's done with requester %q set-backs = %+v; want close taken: %t", tc.requester, reasserts, tc.taken)
+			}
+		})
+	}
+}
+
+// personsMoveReads counts the listing's authority reads and the targeted request lookup
+// that a resulting new change needs to publish its close decision.
 type personsMoveReads struct {
 	record.Store
-	openDefects, openPersonRequests atomic.Int64
+	openDefects, openPersonRequests           atomic.Int64
+	carriedRequests, unrelatedCarriedRequests atomic.Int64
 }
 
 func (s *personsMoveReads) OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]record.Defect, error) {
@@ -755,10 +840,17 @@ func (s *personsMoveReads) OpenPersonRequests(ctx context.Context, tx pgx.Tx, ke
 	return s.Store.OpenPersonRequests(ctx, tx, keys)
 }
 
-// The boot listing reads whose move decides once for the whole listing: three closed children out
-// of the workflow, each behind a listing whose done matches its record's, as a comment after the
-// close leaves one, cost one batched read and no read of one issue's defects. Only the child that
-// holds a person's open request has its event log read (listedWrite).
+func (s *personsMoveReads) OpenCarriedPersonRequest(ctx context.Context, tx pgx.Tx, issue string, generation uint64, requestID int64) (*record.Defect, error) {
+	s.carriedRequests.Add(1)
+	if issue != writeChild {
+		s.unrelatedCarriedRequests.Add(1)
+	}
+	return s.Store.OpenCarriedPersonRequest(ctx, tx, issue, generation, requestID)
+}
+
+// Three closed children with a newer listing cost one batched authority read and no full
+// defect reads. Only the child with a person's request needs an event log read and a
+// targeted lookup for the close decision of its next change.
 func TestABootListingReadsWhoseMoveDecidesOnceForTheListing(t *testing.T) {
 	t.Parallel()
 	reads := &personsMoveReads{Store: record.NewStore()}
@@ -788,6 +880,9 @@ func TestABootListingReadsWhoseMoveDecidesOnceForTheListing(t *testing.T) {
 	}
 	if got := reads.openPersonRequests.Load(); got != 1 {
 		t.Fatalf("the listing read the open requests of a person %d times, want once", got)
+	}
+	if got, unrelated := reads.carriedRequests.Load(), reads.unrelatedCarriedRequests.Load(); got != 1 || unrelated != 0 {
+		t.Fatalf("the listing looked up %d carried requests (%d for other issues), want one for %s", got, unrelated, writeChild)
 	}
 	for _, key := range append([]string{writeChild}, others...) {
 		want := 0

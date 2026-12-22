@@ -111,13 +111,15 @@ type StateField = stateevent.Field
 // The six fields Dispatch observes of an issue, named as the state route serves them, and the
 // design gate's answer at one step, which the lane carries beside them (stateevent.FieldDesignGate).
 const (
-	StateFieldPhase      = stateevent.FieldPhase
-	StateFieldTree       = stateevent.FieldTree
-	StateFieldSlot       = stateevent.FieldSlot
-	StateFieldWaitingOn  = stateevent.FieldWaitingOn
-	StateFieldClaim      = stateevent.FieldClaim
-	StateFieldStepRole   = stateevent.FieldStepRole
-	StateFieldDesignGate = stateevent.FieldDesignGate
+	StateFieldPhase              = stateevent.FieldPhase
+	StateFieldTree               = stateevent.FieldTree
+	StateFieldSlot               = stateevent.FieldSlot
+	StateFieldWaitingOn          = stateevent.FieldWaitingOn
+	StateFieldClaim              = stateevent.FieldClaim
+	StateFieldStepRole           = stateevent.FieldStepRole
+	StateFieldCloseWaits         = stateevent.FieldCloseWaits
+	StateFieldCloseWaitRequester = stateevent.FieldCloseWaitRequester
+	StateFieldDesignGate         = stateevent.FieldDesignGate
 )
 
 // StateFieldChange is one field a write moved (stateevent.FieldChange).

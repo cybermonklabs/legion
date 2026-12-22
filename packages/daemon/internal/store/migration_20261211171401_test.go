@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 const savedStartPullVersion = 20261211171401
@@ -25,7 +26,8 @@ const savedStartColumns = `select count(*)::text from information_schema.columns
 	or table_name = 'plan_tasks' and column_name in ('start_pull_known', 'start_pull_repo', 'start_pull_number', 'start_first')
 	or table_name = 'step_starts' and column_name in ('given_pull_known', 'given_pull_repo', 'given_pull_number'))`
 
-// Keep the columns that current record readers require on both sides of this migration.
+// Install the columns the current readers require without applying the migration under test.
+// That migration must preserve saved work and add only the unknown snapshot and provenance.
 func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
@@ -33,7 +35,9 @@ func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T)
 	applyVersion(t, st, coreAgentWaitVersion)
 	applyVersion(t, st, designNewsPlacementVersion)
 	applyVersion(t, st, startFreshVersion)
+	applyVersion(t, st, migrations.ObservedCloseWaits)
 	applyVersion(t, st, noLingerVersion)
+	applyVersion(t, st, migrations.NextChangeRequest)
 	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
 		repo, github_repo, default_branch, children_wait_start, children_wait_task, children_wait_reason,
 		children_wait_since, children_wait_owner, children_wait_children)

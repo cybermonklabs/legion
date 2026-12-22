@@ -53,25 +53,22 @@ type Change struct {
 // Field names one field of an issue that a state change can move.
 type Field string
 
-// The six fields Dispatch observes of an issue, named as the state route serves them. stepRole is
-// the role of the running step of an issue at step or held from it, a role the deployment defines.
-//
-// designGate is a seventh field, which Dispatch does not observe: whether one step of the issue's
-// design gate stands open (record.GateOpen), the answer the daemon holds the tree's work on. The
-// lane carries it so that a reader of the bus that keeps the lane's history can tell when each
-// gate opened and closed, a fact that no other record keeps: the gate's row holds its answer now.
+// The state route omits designGate: the event lane keeps the history of the gate's answer, while
+// the gate's row holds only the current answer.
 const (
-	FieldPhase      Field = "phase"
-	FieldTree       Field = "tree"
-	FieldSlot       Field = "slot"
-	FieldWaitingOn  Field = "waitingOn"
-	FieldClaim      Field = "claim"
-	FieldStepRole   Field = "stepRole"
-	FieldDesignGate Field = "designGate"
+	FieldPhase              Field = "phase"
+	FieldTree               Field = "tree"
+	FieldSlot               Field = "slot"
+	FieldWaitingOn          Field = "waitingOn"
+	FieldClaim              Field = "claim"
+	FieldStepRole           Field = "stepRole"
+	FieldCloseWaits         Field = "closeWaits"
+	FieldCloseWaitRequester Field = "closeWaitRequester"
+	FieldDesignGate         Field = "designGate"
 )
 
 // Fields is every Field, which is every field a change may name.
-var Fields = []Field{FieldPhase, FieldTree, FieldSlot, FieldWaitingOn, FieldClaim, FieldStepRole, FieldDesignGate}
+var Fields = []Field{FieldPhase, FieldTree, FieldSlot, FieldWaitingOn, FieldClaim, FieldStepRole, FieldCloseWaits, FieldCloseWaitRequester, FieldDesignGate}
 
 // The two values of a designGate change, beside Null for a step whose gate the issue holds no row
 // of: its first registration's Old, and the New of a clear that deletes the row.

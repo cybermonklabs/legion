@@ -272,6 +272,9 @@ type Issue struct {
 	// (workflow's personClosedPast). It is 0 while none is open. A park during a change leaves it
 	// set, and a request for new work takes it as ended (workflow's StartRequestedChange).
 	NextChange uint64
+	// NextChangeRequestID is the request that started the open next change. Zero means
+	// no request started it or no initiating request is known.
+	NextChangeRequestID int64
 	// NextChangeFollows is the number of the merged pull request the issue's newest next change
 	// started from: Merge's number at that start (workflow's StartNextChange), 0 where none
 	// started. With NextChangeFollowsRepo beside it, it tells the change's own pull request from
@@ -331,7 +334,9 @@ type Issue struct {
 	// function and nothing of this field, the copy a state event compares before and after a write
 	// (scanObservedIssue), since a move writes the rows before the issue: so the route and the
 	// events answer with one value.
-	ObservedStepRole claim.Role
+	ObservedStepRole           claim.Role
+	ObservedCloseWaits         bool
+	ObservedCloseWaitRequester string
 	// ClaimLeft is why the newest claim release that judged the issue's Dispatch holder left that
 	// holder's claim (ClaimRelease, which the outbox's releaseClaim runs), nil for none: a release
 	// that took the claim, or that found none, clears it. Only Store.RecordClaimLeft writes it, and

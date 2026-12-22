@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The `dispatch_issue_update` tool describes which closes Dispatch refuses in or below an issue in
+  a listed project. Only a person or the issue's proven Legion daemon can close it while the daemon
+  reports the close waits: during verification, while an open next change has a pull request, after the issue's own pull
+  request merges in the current workflow generation, or with a person's next-change request open
+  and no pull request yet. The proven daemon can restore the status before another agent's close
+  with a status-only API PATCH and the current event sequence, unless a person closed an ancestor later.
+time: 2026-12-22T04:44:04Z
+custom:
+  Issue: INFRA-3570

@@ -48,7 +48,7 @@ func queueTriedStartNaming(t *testing.T, st *Store, id int64, role claim.Role, n
 		awaitsPodAt = &now
 	}
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().RetryOutbox(ctx, tx, id, "tried", time.Now().UTC(), lastError, awaitsPodAt)
+		return record.NewStore().RetryOutbox(ctx, tx, id, "tried", time.Now().UTC(), lastError, record.OutboxRetry{AwaitsPodAt: awaitsPodAt})
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -298,7 +298,8 @@ func testerReport(change func(*Report)) Report {
 }
 
 func testHandoff(verdict, summary, body string) Handoff {
-	return Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "h2", Verdict: verdict, Summary: summary, Body: body}
+	return Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "h2", Verdict: verdict, Summary: summary, Body: body,
+		Record: "rec-test"}
 }
 
 // reviewerSubject is the obligation subject of the reviewer's task of its first entry.
@@ -483,7 +484,8 @@ func reviewedRow(decision, head string) Row {
 }
 
 func reviewHandoff() Handoff {
-	return Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "h2", Summary: "reviewed", Body: reviewBody}
+	return Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "h2", Summary: "reviewed", Body: reviewBody,
+		Record: "rec-review"}
 }
 
 // atImplementing is task a at its implementing step, the implementer's first entry given.
@@ -1372,7 +1374,7 @@ func sequences() []sequence {
 				}), []Effect{
 					{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 5, Phase: Retro,
 						Entry: 2, Report: Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "h1",
-							Summary: "reviewed", Body: reviewBody}}},
+							Summary: "reviewed", Body: reviewBody, Record: "rec-review"}}},
 					openStep(2, "LEG-7/a/5/implementer/2", 1),
 					finished(3, "a", 4, Reviewer, Reviewing, "reviewed", ""),
 					reviewerEnd(4, ResultPassed, 0),
@@ -1444,7 +1446,8 @@ func sequences() []sequence {
 					s.Owed = []Owed{{Effect: 1, Claim: cTester, Task: "a", Place: 3, Role: Tester, Entry: 1}}
 					s.LastEffect = 4
 				}), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cTester, Role: Tester, Task: "a", Place: 3, Phase: Testing, Entry: 1,
-					Report: Handoff{Word: "implement", Version: 1, Role: Implementer, Session: "s-impl", Head: "h2", Summary: "implemented", Body: implBody}}},
+					Report: Handoff{Word: "implement", Version: 1, Role: Implementer, Session: "s-impl", Head: "h2", Summary: "implemented", Body: implBody,
+						Record: "rec-impl"}}},
 					openStep(2, "LEG-7/a/3/tester/1", 1), finished(3, "a", 2, Implementer, Implementing, "implemented", ""),
 					stepEnd(4, StepRecord{Task: "a", Place: 2, Role: Implementer, Claim: cImplementer, Entry: 1, Result: ResultPassed,
 						Record: "rec-impl", Commit: "h2"})}},

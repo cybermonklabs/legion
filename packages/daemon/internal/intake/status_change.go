@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // StatusChange is what one event of an issue's Dispatch event log says about the issue's status:
@@ -41,18 +42,23 @@ type StatusChange struct {
 	// issue.closed, empty on every other event and on the event of every other write. The outbox's
 	// recovery read of a next change's todo looks for its own write's UUID among them.
 	WriteID string
+	// PreviousStatus is the status an issue.closed event replaced, where Dispatch recorded it.
+	PreviousStatus string
+	personBearer   string
 }
 
-// Person is the Dispatch user who made the change, by the rule the decoder names its event's
-// author by (DispatchIssue.PersonActor), "" where no person did.
+// Person is the person who wrote the event, named directly by a user actor or proved by
+// Dispatch's status stamp on a bearer write. It is empty when the event names no person.
 func (c StatusChange) Person() string {
+	if c.personBearer != "" {
+		return c.personBearer
+	}
 	return personOf(c.Actor)
 }
 
-// ByPerson says a person made the change: a user actor, or a person through a bearer
-// (PersonScoped), whose event names a session.
+// ByPerson reports a user or a proved personal bearer, even if its event names no person.
 func (c StatusChange) ByPerson() bool {
-	return c.Actor.Person() || c.PersonScoped
+	return !c.DaemonActor && (c.Actor.Person() || c.PersonScoped || c.personBearer != "")
 }
 
 // personOf is the person actor names as an event's author: only a user actor with an id is one.
@@ -63,9 +69,31 @@ func personOf(actor dispatch.Actor) string {
 	return ""
 }
 
-func sessionOf(actor dispatch.Actor, daemon bool) string {
-	if actor.Kind == "session" && !daemon {
+func sessionOf(actor dispatch.Actor, daemon bool, bearerPerson string) string {
+	if actor.Kind == "session" && !daemon && bearerPerson == "" {
 		return actor.ID
+	}
+	return ""
+}
+
+// statusEventPayload is the part of an issue event needed to read its status change and author.
+type statusEventPayload struct {
+	Changed        []string `json:"changed"`
+	WriteID        string   `json:"write_id"`
+	PreviousStatus string   `json:"previous_status"`
+	StatusRights   bool     `json:"status_rights"`
+	StatusRole     string   `json:"status_role"`
+	PersonScoped   bool     `json:"by_person"`
+	StatusByPerson bool     `json:"status_by_person"`
+	ClosedByPerson bool     `json:"closed_by_person"`
+}
+
+// bearerPerson is the owner Dispatch proved made this status change with their own credential.
+// A session's owner alone is not proof. Older personal closes carry only closed_by_person.
+func (p statusEventPayload) bearerPerson(event dispatchEvent, changed, daemonActor bool) string {
+	if changed && !daemonActor && event.Actor.Kind == "session" &&
+		(p.StatusByPerson || event.Type == "issue.closed" && p.ClosedByPerson) {
+		return event.Actor.Owner
 	}
 	return ""
 }
@@ -81,17 +109,11 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 	if err := json.Unmarshal(raw, &event); err != nil {
 		return StatusChange{}, fmt.Errorf("decode Dispatch event: %w", err)
 	}
-	change := StatusChange{Seq: event.Seq, Actor: dispatch.Actor(event.Actor), DaemonActor: event.daemonActor()}
+	change := StatusChange{Seq: event.Seq, Actor: event.actor(), DaemonActor: event.daemonActor()}
 	if event.Type != "issue.updated" && event.Type != "issue.closed" {
 		return change, nil
 	}
-	var issue struct {
-		Changed      []string `json:"changed"`
-		WriteID      string   `json:"write_id"`
-		StatusRights bool     `json:"status_rights"`
-		StatusRole   string   `json:"status_role"`
-		PersonScoped bool     `json:"by_person"`
-	}
+	var issue statusEventPayload
 	if len(event.Payload) > 0 {
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return StatusChange{}, fmt.Errorf("decode the issue payload of Dispatch event %d: %w", event.Seq, err)
@@ -100,6 +122,10 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 	change.WriteID = issue.WriteID
 	change.StatusRights, change.StatusRole, change.PersonScoped = issue.StatusRights, issue.StatusRole, issue.PersonScoped
 	change.Changed = statusChanged(event.Type, issue.Changed)
+	change.personBearer = issue.bearerPerson(event, change.Changed, change.DaemonActor)
+	if event.Type == "issue.closed" {
+		change.PreviousStatus = issue.PreviousStatus
+	}
 	return change, nil
 }
 
@@ -186,8 +212,11 @@ func NewestStatusChange(events []json.RawMessage, upTo int64) (*StatusChange, er
 // move either.
 func (f *DispatchIssue) TakeStatusSource(source StatusChange) {
 	f.StatusRights, f.DaemonActor, f.StatusSourced, f.StatusSourceSeq = source.StatusRights, source.DaemonActor, true, source.Seq
-	f.ActorSession, f.PersonActor, f.PersonScoped = sessionOf(source.Actor, source.DaemonActor), source.Person(), source.PersonScoped
-	f.Requester = statusRequester(f.ActorSession, source.StatusRole)
+	f.ActorSession, f.PersonActor, f.PersonScoped = sessionOf(source.Actor, source.DaemonActor, source.personBearer), source.Person(), source.PersonScoped
+	f.Requester = statusRequester(f.StatusSession(), source.StatusRole)
+	if f.Status == record.DoneStatus {
+		f.PreviousStatus = source.PreviousStatus
+	}
 	if !source.DaemonActor && (source.ByPerson() || source.StatusRights || f.Requester != "") {
 		f.StatusMoveSeq = source.Seq
 	}

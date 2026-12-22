@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -49,8 +50,8 @@ func refusalWorkflow(pool *store.Pool, log *slog.Logger) *workflowRuntime {
 	return &workflowRuntime{pool: pool, records: records, log: log, handlers: []intake.Handler{engine}}
 }
 
-// holdFactLock takes the lock every fact applies under in a transaction of the test's own, as a
-// long fact holds it, and rolls that transaction back when the test ends.
+// holdFactLock holds the exclusive project barrier in the test's own transaction and rolls that
+// transaction back when the test ends.
 func holdFactLock(t *testing.T, pool *store.Pool) pgx.Tx {
 	t.Helper()
 	fact, err := pool.BeginTx(pg.InClass(context.Background(), pg.ClassFacts), pgx.TxOptions{})
@@ -58,8 +59,8 @@ func holdFactLock(t *testing.T, pool *store.Pool) pgx.Tx {
 		t.Fatalf("begin the fact's transaction: %v", err)
 	}
 	t.Cleanup(func() { _ = fact.Rollback(context.Background()) })
-	if err := intake.SerializeFacts(context.Background(), fact); err != nil {
-		t.Fatalf("take the fact lock: %v", err)
+	if err := testpg.TakeExclusive(context.Background(), fact); err != nil {
+		t.Fatalf("take the exclusive project barrier: %v", err)
 	}
 	return fact
 }
@@ -83,7 +84,7 @@ func factLockWaitedWithin(pool *store.Pool, bound time.Duration) bool {
 }
 
 // toldNew hands w the refusal r while the test holds the lock every fact applies under
-// (intake.SerializeFacts), and returns once the apply that call started has ended: the apply runs
+// (the project barrier, treelock), and returns once the apply that call started has ended: the apply runs
 // on a goroutine of its own (applySessionFact), so it waits on the held lock, the test lets the
 // lock go, and then takes it itself, which it is granted only once that apply's transaction has
 // ended. What the outbox holds after it is what the telling wrote.
@@ -169,7 +170,7 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			// A controller notice is published only to a registered controller session that holds
 			// the controller's role live (the outbox's controllerHolds), as in
 			// TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController.
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
 			}

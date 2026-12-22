@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -35,7 +36,7 @@ const (
 // does, settles the pass it owes (settleOwedPasses), and answers its result.
 func rcApply(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string, fact intake.Fact) intake.Result {
 	t.Helper()
-	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "test", id, fact, admission.engine, admission)
+	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "test", id, fact, admission.engine, admission)
 	if err != nil {
 		t.Fatalf("apply %s: %v", id, err)
 	}
@@ -260,11 +261,12 @@ func TestACheckReasonAReadmissionLeftCarriedIsNoReasonAgain(t *testing.T) {
 	apply(t, pool, admission, "rc-root-backlog", mnwMove(rcRoot, "", "backlog", 2, "person"), admission.engine)
 	apply(t, pool, admission, "rc-root-done", mnwMove(rcRoot, "", record.DoneStatus, 3, "person"), admission.engine)
 	inTx(t, pool, func(tx pgx.Tx) {
-		lifecycle, err := treelifecycle.ReserveCleanup(t.Context(), tx, "legion", rcRoot, treelifecycle.AuthorityWorkflow)
+		ctx := testpg.Held(t, t.Context())
+		lifecycle, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", rcRoot, treelifecycle.AuthorityWorkflow)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := treelifecycle.ConfirmCleanup(t.Context(), tx, "legion", rcRoot, lifecycle.Epoch); err != nil {
+		if err := treelifecycle.ConfirmCleanup(ctx, tx, "legion", rcRoot, lifecycle.Epoch); err != nil {
 			t.Fatal(err)
 		}
 	})

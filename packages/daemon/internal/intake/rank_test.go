@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -117,23 +118,44 @@ func TestDispatchDescendantCuesReachTheParentsProject(t *testing.T) {
 
 func TestAChildRemovalDecodesAsAnOldParentCloseRead(t *testing.T) {
 	t.Parallel()
-	const raw = `{"id":303,"issue_key":"CAPTURE-7","seq":32,"notify":true,"type":"child.removed","payload":{"child_key":"OTHER-9"}}`
 	const subject = "notifications.dispatch.issue.CAPTURE.CAPTURE-7.child.removed"
-	data := envelopeJSON(t, "dispatch-303", "dispatch", raw)
-	got, err := decodeMessage(subject, "CAPTURE", nil, nil, data, nil)
-	if err != nil || got.Fact == nil {
-		t.Fatalf("decode child.removed = %#v, %v, want a close-read cue", got.Fact, err)
-	}
-	if key, ok := IssueOf(got.Fact); !ok || key != "CAPTURE-7" {
-		t.Fatalf("close-read cue names %q, %t, want the old parent CAPTURE-7", key, ok)
-	}
-	stored, _, err := DecodeDispatchEvent("CAPTURE", "CAPTURE-7", []byte(raw))
-	if err != nil || !reflect.DeepEqual(stored, got.Fact) {
-		t.Fatalf("stored event = %#v, %v, want the delivered cue %#v", stored, err, got.Fact)
-	}
-	foreign, err := decodeMessage(subject, "OTHER", nil, nil, data, func(string, []string) bool { return true })
-	if err != nil || foreign.Fact != nil {
-		t.Fatalf("child.removed in the child's project = %#v, %v, want no cue", foreign.Fact, err)
+	const foreignSubject = "notifications.dispatch.issue.OTHER.OTHER-7.child.removed"
+	for _, tc := range []struct {
+		name, subject, parent, payload string
+		want                           []string
+	}{
+		{"former parent and local ancestors", subject, "CAPTURE-7", `{"child_key":"OTHER-9","ancestors":["CAPTURE-4","OTHER-3","CAPTURE-2"]}`, []string{"CAPTURE-7", "CAPTURE-4", "CAPTURE-2"}},
+		{"older event", subject, "CAPTURE-7", `{"child_key":"OTHER-9"}`, []string{"CAPTURE-7"}},
+		{"local ancestors above a foreign former parent", foreignSubject, "OTHER-7", `{"child_key":"CAPTURE-9","ancestors":["OTHER-4","CAPTURE-3","CAPTURE-2"]}`, []string{"CAPTURE-3", "CAPTURE-2"}},
+		{"no local ancestor", foreignSubject, "OTHER-7", `{"child_key":"CAPTURE-9","ancestors":["OTHER-4"]}`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := fmt.Sprintf(`{"id":303,"issue_key":%q,"seq":32,"notify":true,"type":"child.removed","payload":%s}`, tc.parent, tc.payload)
+			data := envelopeJSON(t, "dispatch-303", "dispatch", raw)
+			var watch func(string, []string) bool
+			if tc.want == nil {
+				watch = func(string, []string) bool { return true }
+			}
+			got, err := decodeMessage(tc.subject, "CAPTURE", nil, nil, data, watch)
+			var want Fact
+			if tc.want != nil {
+				want = DispatchChildRemoved{CloseIssues: tc.want}
+			}
+			if err != nil || !reflect.DeepEqual(got.Fact, want) {
+				t.Fatalf("decode child.removed = %#v, %v, want %#v", got.Fact, err, want)
+			}
+			if tc.want != nil {
+				if key, ok := IssueOf(got.Fact); !ok || key != tc.want[0] {
+					t.Fatalf("close-read cue names %q, %t, want %s", key, ok, tc.want[0])
+				}
+			}
+			if tc.subject == subject {
+				stored, _, err := DecodeDispatchEvent("CAPTURE", tc.parent, []byte(raw))
+				if err != nil || !reflect.DeepEqual(stored, want) {
+					t.Fatalf("stored child.removed = %#v, %v, want %#v", stored, err, want)
+				}
+			}
+		})
 	}
 	const missingChild = `{"id":303,"issue_key":"CAPTURE-7","seq":32,"notify":true,"type":"child.removed","payload":{}}`
 	invalid, err := decodeMessage(subject, "CAPTURE", nil, nil, envelopeJSON(t, "dispatch-303", "dispatch", missingChild), nil)
@@ -233,7 +255,7 @@ func TestRankProjectFiltersKeepAnIssueOnlyDurablesPosition(t *testing.T) {
 	}
 	last := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
 
-	consumers, err := OpenConsumers(ctx, js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("upgrade the issue-only consumer: %v", err)
 	}

@@ -584,6 +584,7 @@ func (s *Postgres) clearPullRequests(ctx context.Context, tx pgx.Tx, selects, de
 			rows.Close()
 			return fmt.Errorf("%s: read the pull requests to delete: %w", describe, err)
 		}
+		noteCloseWaitsInput(ctx, pr.Issue)
 		if pr.State != PullRequestMerged || pr.MergedIntoIssueBase {
 			continue
 		}

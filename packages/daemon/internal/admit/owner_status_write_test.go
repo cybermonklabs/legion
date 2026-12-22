@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -571,7 +572,7 @@ func (r *ownerRig) readPasses(key string, number int) {
 			r.t.Fatalf("seed the recorded production check of %s: %v", key, err)
 		}
 	})
-	if result, err := intake.ApplyFact(context.Background(), countedFixturePool(r.pool), "outbox", "read-"+key, intake.CloseChecksRead{Issue: key, Generation: recorded.Generation,
+	if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(r.pool), "outbox", "read-"+key, intake.CloseChecksRead{Issue: key, Generation: recorded.Generation,
 		ReadAt: fixedNow.Add(time.Second), Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key}}}, r.engine, r.admission); err != nil || result.Refusal != nil {
 		r.t.Fatalf("read the checks of %s: %+v, %v", key, result.Refusal, err)
 	}
@@ -596,6 +597,63 @@ func TestAPersonsDoneOnAMergedChildClosesItWithItsCheckOpen(t *testing.T) {
 	}
 	if writes := payloadsOf[record.StatusWrite](rowsFor(effects(t, rig.pool), ownerChild)); len(writes) != 0 {
 		t.Fatalf("status writes after a person's done on %s = %+v, want none", ownerChild, writes)
+	}
+}
+
+// A session's close does not bypass verification. Its set-back records the status the close
+// replaced, while the first counted check read decides when Legion can write testing.
+func TestTheOwningArchitectsDoneOnAChildWhosePullRequestMergedIsSetBack(t *testing.T) {
+	t.Parallel()
+	rig := seedOwnerTree(t, func(issues map[string]*record.Issue) {
+		child := issues[ownerChild]
+		child.Phase, child.Status, child.DispatchStatus = phase.Merging, "retro", "retro"
+		delete(issues, ownerGrandchild)
+	})
+	rig.pullRequest(ownerChild, 42, record.PullRequestOpen)
+	rig.merge(ownerChild, 42)
+	before := issue(t, rig.pool, ownerChild)
+	if before.Phase != phase.Verifying || before.Status != "retro" {
+		t.Fatalf("%s after its merge = phase %s, status %s, want verifying at retro", ownerChild, before.Phase, before.Status)
+	}
+	fact := intake.DispatchIssue{Key: ownerChild, ResolvedRepo: before.Repo, Seq: before.LastDispatchSeq + 1,
+		Type: "issue.closed", Status: record.DoneStatus, PreviousStatus: "retro", ActorSession: rootArchitect,
+		Title: before.Title, Rank: before.Rank, Parent: ownerRoot, HandedOver: before.HandedOver, StatusChanged: true}
+	rig.applyEvent("architect-closed-verifying-child", fact)
+	if got := issue(t, rig.pool, ownerChild); got.Phase != before.Phase || got.Status != before.Status ||
+		got.Generation != before.Generation || got.LastDispatchSeq != fact.Seq || got.DispatchStatus != record.DoneStatus {
+		t.Fatalf("%s after the architect's close = %+v, want the verifying run at retro with Dispatch done at %d", ownerChild, got, fact.Seq)
+	}
+	undo := record.ReassertStatusWrite("retro", "done", fact.Seq)
+	undo.PreviousStatus = "retro"
+	rows := rowsFor(effects(t, rig.pool), ownerChild)
+	if writes := payloadsOf[record.StatusWrite](rows); !reflect.DeepEqual(writes, []record.StatusWrite{undo}) {
+		t.Fatalf("status writes after the architect's close = %+v, want the set-back %+v alone", writes, undo)
+	}
+	for _, op := range []record.SuperviseOp{"suspend", "issue_close", "tree_close"} {
+		if roles := rolesOf(rows, op); len(roles) != 0 {
+			t.Fatalf("%s requests after the architect's close = %v, want none", op, roles)
+		}
+	}
+	if len(payloadsOf[record.IssueSuspend](rows)) != 0 || len(payloadsOf[record.ClaimRelease](rows)) != 0 {
+		t.Fatal("the architect's close suspended the child's pod or released its Dispatch claim")
+	}
+
+	answer := record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: ownerChild, Checks: []dispatch.CheckBlock{{
+		BlockID: "c-after", When: dispatch.CheckAfterMerge,
+		ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: "merge-" + ownerChild}},
+		PassStands:   dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult},
+	}}}}
+	if result, err := intake.ApplyFact(t.Context(), testpg.ForProject(rig.pool), "outbox", "counted-child-read", intake.CloseChecksRead{
+		Issue: ownerChild, Generation: before.Generation, ReadAt: fixedNow.Add(time.Second), Answer: &answer,
+	}, rig.engine, rig.admission); err != nil || result.Refusal != nil {
+		t.Fatalf("read the checks of %s: %+v, %v", ownerChild, result.Refusal, err)
+	}
+	if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Verifying || got.Status != "testing" {
+		t.Fatalf("%s after a counted read = phase %s, status %s, want verifying at testing", ownerChild, got.Phase, got.Status)
+	}
+	want := []record.StatusWrite{undo, record.OrdinaryStatusWrite("testing", "retro", "")}
+	if writes := payloadsOf[record.StatusWrite](rowsFor(effects(t, rig.pool), ownerChild)); !reflect.DeepEqual(writes, want) {
+		t.Fatalf("status writes for %s after the counted read = %+v, want %+v in order", ownerChild, writes, want)
 	}
 }
 

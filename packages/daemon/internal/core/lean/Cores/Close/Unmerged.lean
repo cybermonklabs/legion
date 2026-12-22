@@ -45,7 +45,7 @@ theorem ruled_no_close_unmerged : NoCloseOverUnmerged Rules.closeWaitOf := fun f
 /-- **No door closes over an unmerged head**: a door writes done for a merged issue whose facts hold a task's passed head
 that no merged head holds only as a person's close. -/
 theorem no_close_over_unmerged (d : Door) (f : Facts) (by_ : DoneBy) (h : writesDone (Doors.decide d) f = some by_)
-    (hu : f.unmerged ≠ []) : by_ = .personsClose ∧ ∃ s, d = .status .person s := by
+    (hu : f.unmerged ≠ []) : by_ = .personsClose ∧ d.authorizedPersonClose = true := by
   rcases doors_sound d f by_ h with ⟨-, hdone⟩ | hp
   · exact absurd (ruled_no_close_unmerged f hdone) hu
   · exact hp
@@ -220,7 +220,7 @@ theorem main_gate_change :
 
 /-- No door but a person's close writes done for `mainGate`'s issue. -/
 theorem main_gate_no_door_closes (d : Door) (by_ : DoneBy) (h : writesDone (Doors.decide d) mainGateFacts = some by_) :
-    by_ = .personsClose ∧ ∃ s, d = .status .person s :=
+    by_ = .personsClose ∧ d.authorizedPersonClose = true :=
   no_close_over_unmerged d mainGateFacts by_ h (by decide)
 
 namespace CarryCases

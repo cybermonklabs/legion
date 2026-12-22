@@ -436,16 +436,22 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 		return nil, err
 	}
 	if issue.Phase == phase.Done && record.OnNextChange(*issue) {
-		issue.NextChange = 0
+		issue.NextChange, issue.NextChangeRequestID = 0, 0
 	}
 	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, err
 	}
-	kept := slices.ContainsFunc(open, func(d record.Defect) bool {
-		return d.Open() && d.Kind == record.DefectKindRequest && d.Role == request.Requester && d.Text == request.Text
+	kept := slices.IndexFunc(open, func(d record.Defect) bool {
+		return d.Kind == record.DefectKindRequest && d.Role == request.Requester && d.Person == request.Person && d.Text == request.Text
 	})
-	if kept || request.Recorded && slices.ContainsFunc(open, keptRequest) {
+	hasKept := kept >= 0
+	if hasKept {
+		place.requestID = open[kept].ID
+	} else if request.Recorded {
+		place.requestID, hasKept = keptRequestForStart(open)
+	}
+	if hasKept {
 		now := e.now()
 		place.WaitsSince = &now
 	} else {
@@ -497,6 +503,20 @@ func (e *Engine) KeepRequest(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // uncarried.
 func keptRequest(d record.Defect) bool {
 	return d.Kind == record.DefectKindRequest && d.CarriedBy == 0
+}
+
+// keptRequestForStart identifies a single kept todo without choosing between several.
+func keptRequestForStart(reasons []record.Defect) (id int64, found bool) {
+	for _, reason := range reasons {
+		if !keptRequest(reason) {
+			continue
+		}
+		if found {
+			return 0, true
+		}
+		id, found = reason.ID, true
+	}
+	return id, found
 }
 
 // requestCarriedOn says whether d is an open request (record.DefectKindRequest) that a run of its
@@ -639,6 +659,13 @@ func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.
 		"issue", issue.Key, "status", fact.Status, "class", history.Class)
 	if err := e.WriteIssue(ctx, tx, kept); err != nil {
 		return true, err
+	}
+	// The keep returns the record to done from a status under which no merge carried a wait of the
+	// issue (openStackedChecks) and no stacked carry read decided anything (stackedCarryRead).
+	if issue.Status != record.DoneStatus {
+		if err := e.carryStandingWaits(ctx, tx, kept); err != nil {
+			return true, err
+		}
 	}
 	// Only a retro's agent is kept here, since a move that is no done starts and runs no retro
 	// (retroAtClose). Nothing here stops a claim, so a check of a merge its read could not confirm

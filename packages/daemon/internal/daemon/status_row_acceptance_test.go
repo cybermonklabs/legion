@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A status row queued while the issue stood in accepting with Dispatch at its sign-off's retro —
@@ -140,6 +144,192 @@ func TestASetBackOverACloseTheRecordHoldsWritesNothing(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAForbiddenCloseSetBackRetriesOnlyWhileItCanLand(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: "LEGION"}, nil, workflowtest.Core)
+	for _, tc := range []struct {
+		name, key, code                 string
+		lastErrorAfterFirst             string
+		waits, acceptsOnRetry, waitEnds bool
+		daemonClosed                    bool
+		writes                          int
+		finished, notice                bool
+	}{
+		{name: "state arrives before retry", key: "LEGION-811", code: "STATUS_WRITE_NOT_PERMITTED", waits: true, acceptsOnRetry: true, writes: 2, finished: true},
+		{name: "refusal persists", key: "LEGION-812", code: "STATUS_WRITE_NOT_PERMITTED", waits: true, writes: 3, finished: true, notice: true},
+		{name: "close no longer waits", key: "LEGION-813", code: "STATUS_WRITE_NOT_PERMITTED", waits: true, waitEnds: true, writes: 1, finished: true, notice: true},
+		{name: "outside the close wait", key: "LEGION-814", code: "STATUS_WRITE_NOT_PERMITTED", writes: 1, finished: true, notice: true},
+		{name: "credential refusal", key: "LEGION-815", code: "FORBIDDEN", writes: 3},
+		{name: "undo retry survives changed diagnostic text", key: "LEGION-817", code: "STATUS_WRITE_NOT_PERMITTED", waits: true,
+			waitEnds: true, writes: 1, finished: true, notice: true, lastErrorAfterFirst: "the saved diagnostic was replaced"},
+		{name: "credential failure does not acquire an undo retry", key: "LEGION-818", code: "FORBIDDEN", writes: 3,
+			lastErrorAfterFirst: "STATUS_WRITE_NOT_PERMITTED: this diagnostic is not a policy"},
+		{name: "the daemon's committed close supersedes the retry", key: "LEGION-819", code: "STATUS_WRITE_NOT_PERMITTED",
+			waits: true, waitEnds: true, daemonClosed: true, writes: 1, finished: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			issue := record.Issue{Key: tc.key, Tree: tc.key, Project: "LEGION", Title: tc.key, Repo: "acme/widgets",
+				GitHubRepo: "acme/widgets", DefaultBranch: "main", Generation: 1, Status: "in_progress", DispatchStatus: "done"}
+			write := func(waits bool) {
+				t.Helper()
+				issue.OwnState, issue.Phase = "", phase.Admitted
+				if waits {
+					issue.OwnState, issue.Phase = record.IssueVerifying, phase.Verifying
+				} else if tc.daemonClosed {
+					issue.Phase, issue.Status = phase.Done, record.DoneStatus
+				}
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					return engine.WriteIssue(ctx, tx, issue)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(tc.waits)
+			row := mustOutboxRow(t, tc.key, record.ReassertStatusWrite("in_progress", "done", 9), now)
+			enqueueOutbox(t, pool, records, row)
+			if err := pool.QueryRow(ctx, "select id from outbox where issue = $1 and kind = $2", tc.key, row.Kind).Scan(&row.ID); err != nil {
+				t.Fatal(err)
+			}
+			client := &outboxDispatch{issue: dispatch.Issue{Key: tc.key, Status: "done", LastSeq: 9},
+				statusErr: &dispatch.Error{Status: http.StatusForbidden, Code: tc.code, Message: "status write refused"}}
+			r := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(),
+				issueLocks: &issuelock.Locks{}, now: func() time.Time { return now }}
+			for run := range 3 {
+				if err := r.runRow(ctx, row); err != nil {
+					t.Fatal(err)
+				}
+				var attempts int
+				var next time.Time
+				err := pool.QueryRow(ctx, "select attempts, next_at from outbox where id = $1", row.ID).Scan(&attempts, &next)
+				if errors.Is(err, pgx.ErrNoRows) {
+					break
+				}
+				if err != nil || attempts != run+1 || !next.Equal(now.Add(retryDelay(row.Kind, run))) {
+					t.Fatalf("after try %d, attempts and next due = %d, %v (%v); want the status lane's backoff", run+1, attempts, next, err)
+				}
+				now = next
+				if tc.acceptsOnRetry {
+					client.statusErr, client.statusApplied = nil, true
+				}
+				if run == 0 && tc.lastErrorAfterFirst != "" {
+					if _, err := pool.Exec(ctx, "update outbox set last_error = $1 where id = $2", tc.lastErrorAfterFirst, row.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.waitEnds {
+					write(false)
+				}
+			}
+			if got := len(client.statuses); got != tc.writes {
+				t.Fatalf("Dispatch status writes = %d, want %d", got, tc.writes)
+			}
+			if finished := outboxRowsOfKind(t, pool, tc.key, record.OutboxKindDispatchStatus) == 0; finished != tc.finished {
+				t.Fatalf("status row finished = %t, want %t", finished, tc.finished)
+			}
+			var reason string
+			err := pool.QueryRow(ctx, "select payload->>'reason' from outbox where issue = $1 and kind = $2", tc.key, record.OutboxKindNotice).Scan(&reason)
+			switch {
+			case tc.notice && (err != nil || !strings.Contains(reason, "Dispatch kept "+tc.key+" closed. The daemon did not restore")):
+				t.Fatalf("architect's notice = %q, %v; want that Dispatch kept the close", reason, err)
+			case !tc.notice && !errors.Is(err, pgx.ErrNoRows):
+				t.Fatalf("architect's notice = %q, %v; want none", reason, err)
+			}
+		})
+	}
+}
+
+// A close that beats the published wait can interrupt the move to testing. Dispatch only lets
+// the daemon undo that close to the status it replaced.
+func TestASetBackToTestingRestoresTheStatusAWaitingCloseReplaced(t *testing.T) {
+	t.Parallel()
+	t.Run("legacy close", func(t *testing.T) {
+		t.Parallel()
+		testSetBackRestoresPriorStatus(t, false)
+	})
+	t.Run("close carries its prior status", func(t *testing.T) {
+		t.Parallel()
+		testSetBackRestoresPriorStatus(t, true)
+	})
+}
+
+func testSetBackRestoresPriorStatus(t *testing.T, priorFromEvent bool) {
+	t.Helper()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	const key = "LEGION-816"
+	issue := record.Issue{Key: key, Tree: key, Project: "LEGION", Repo: "acme/widgets",
+		DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Verifying, OwnState: record.IssueVerifying,
+		Generation: 1, Status: "testing", DispatchStatus: "done"}
+	putOutboxIssue(t, pool, records, issue)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.SetObservedCloseWaits(ctx, tx, issue.Key, true, "")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	row := mustOutboxRow(t, key, record.ReassertStatusWrite("testing", "done", 9), now)
+	if priorFromEvent {
+		var err error
+		row.Payload, err = json.Marshal(struct {
+			record.StatusWrite
+			PreviousStatus string `json:"previousStatus"`
+		}{record.ReassertStatusWrite("testing", "done", 9), "in_progress"})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	enqueueOutbox(t, pool, records, row)
+	if err := pool.QueryRow(ctx, "select id from outbox where issue = $1 and kind = $2", key, row.Kind).Scan(&row.ID); err != nil {
+		t.Fatal(err)
+	}
+	client := &strictCloseUndoDispatch{outboxDispatch: outboxDispatch{
+		issue: dispatch.Issue{Key: key, Status: "done", LastSeq: 9},
+		eventLog: []json.RawMessage{
+			json.RawMessage(`{"seq":8,"type":"issue.updated","payload":{"key":"LEGION-816","status":"in_progress","changed":["status"]}}`),
+			json.RawMessage(`{"seq":9,"type":"issue.closed","actor":{"kind":"session","id":"controller"},"payload":{"key":"LEGION-816","status":"done"}}`),
+		},
+	}}
+	runner := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(),
+		issueLocks: &issuelock.Locks{}, now: func() time.Time { return now }}
+	if err := runner.runRow(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	if client.issue.Status != "testing" || !slices.Equal(client.statuses, []string{"testing", "in_progress", "testing"}) ||
+		!slices.Equal(client.statusSeqs, []int64{9, 9, 10}) {
+		t.Fatalf("Dispatch shows %q after writes %v at %v; want the undo to in_progress at 9, then testing at 10",
+			client.issue.Status, client.statuses, client.statusSeqs)
+	}
+	if priorFromEvent && slices.Contains(client.afters, int64(0)) {
+		t.Fatalf("a close carrying its prior status read history from sequence 0: %v", client.afters)
+	}
+}
+
+type strictCloseUndoDispatch struct{ outboxDispatch }
+
+func (d *strictCloseUndoDispatch) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
+	events, err := d.EventsAfter(ctx, key, after)
+	return dispatch.EventPage{Events: events, Last: d.issue.LastSeq}, err
+}
+
+func (d *strictCloseUndoDispatch) SetStatusAt(_ context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
+	d.statuses = append(d.statuses, status)
+	d.statusSeqs = append(d.statusSeqs, issue.LastSeq)
+	if issue.LastSeq != d.issue.LastSeq {
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED"}
+	}
+	if d.issue.Status == "done" && status != "in_progress" {
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusForbidden, Code: "STATUS_WRITE_NOT_PERMITTED"}
+	}
+	d.issue.Status = status
+	d.issue.LastSeq++
+	return d.issue, nil
 }
 
 // A set-back the lane leased, and that waits on its issue's lock while the act holds it, is

@@ -1781,10 +1781,8 @@ const (
 	ReasonRepositoryUnreadable  = "repository_unreadable"
 	ReasonReadFailed            = "read_failed"
 	ReasonNotMerged             = "not_merged"
-	// ReasonNoPullRequestOnBranches means no open or merged pull request matches the check's branches.
+	// ReasonNoPullRequestOnBranches means no open or merged pull request is on a branch the check applies to.
 	ReasonNoPullRequestOnBranches = "no_pull_request_on_branches"
-	// ReasonNotYetDue means a whole-issue check is waiting for an open part to merge.
-	ReasonNotYetDue = "not_yet_due"
 )
 
 // CommitAtBasis, CommitOtherCommit and CommitUnknown are where one result's commit stands: at
@@ -2090,8 +2088,8 @@ const (
 // conclusion), one sentence naming that case, and the line the pull-request body carries for the
 // check. With no named commit, Dispatch reads it at each subject, and each subject carries its
 // own read. The check's own `ci` comes from the highest-numbered open pull request in scope or
-// the sole merged subject. A check that is not yet due has no `ci` or pull-request line. A check
-// that carries `ci_repo` is read at the heads of the issue's pull requests in that repository
+// the sole merged subject. A check that carries `ci_repo` is read at the heads of the issue's
+// pull requests in that repository
 // alone.
 //
 // With `?at=`, Dispatch reads the issue-wide heads: every open head, or if none is open, the
@@ -2900,6 +2898,8 @@ type IssueEventPayload struct {
 	// AcceptancePreviousStatus is set only on the close a project's proven Legion daemon makes
 	// with the acceptance guard. Its own fenced undo can restore that status, and no other.
 	AcceptancePreviousStatus string `json:"acceptance_previous_status,omitempty"`
+	// PreviousStatus is the status replaced by this issue.closed event.
+	PreviousStatus string `json:"previous_status,omitempty"`
 	// ClosedByPerson is set only on a close whose writer's credential holds the person scope and is
 	// no person's pod's token, whose agent acts for its person and is not that person (PersonPod). A
 	// bearer records its actor as a session even when a person writes with it, so the actor's kind
@@ -2910,6 +2910,9 @@ type IssueEventPayload struct {
 	// the person (Credential.PersonPod). The proven daemon takes such a write, a status or a parent
 	// move among them, as a person's, not as a session's, for the reason ClosedByPerson gives.
 	ByPerson bool `json:"by_person,omitempty"`
+	// StatusByPerson marks an actual status change made with a credential that IsPerson.
+	// For a session actor, Owner is the person who made the change.
+	StatusByPerson bool `json:"status_by_person,omitempty"`
 	// Cause is present only on an issue.updated that another issue's write appended on this one: a
 	// board move between equal neighbours rewrites the rank of each issue of their run, in any
 	// project, and appends one issue.updated on each, whose Changed is ["rank"], whose actor is the

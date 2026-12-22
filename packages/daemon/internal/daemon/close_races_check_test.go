@@ -657,16 +657,33 @@ func awaitCloseRaceRead(r *doneByChecksRig, gate *closeRaceReadGate, news string
 	})
 }
 
-func awaitCloseRaceSettlement(r *doneByChecksRig, stream jetstream.Stream, subject string, after uint64, want closeRaceRun) []byte {
+func closeRaceSettlementBoundary(t *testing.T, stream jetstream.Stream) uint64 {
+	t.Helper()
+	info, err := stream.Info(t.Context())
+	if err != nil {
+		t.Fatalf("read the notification stream's position before the webhook: %v", err)
+	}
+	return info.State.LastSeq
+}
+
+func awaitCloseRaceSettlement(r *doneByChecksRig, listener *testenvoy.Listener, stream jetstream.Stream, subject, head string, after uint64, want closeRaceRun) []byte {
 	t := r.t
 	t.Helper()
 	var data []byte
 	var eventID string
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, fmt.Sprintf("the GitHub settlement of run %d at the merged head", want.ID), func() bool {
-		msg, err := stream.GetLastMsgForSubject(t.Context(), subject)
-		if err != nil || msg.Sequence <= after {
+	at := "at " + head
+	if head == stepRecordsHead {
+		at = "at the merged head"
+	}
+	// The listener settles each commit separately on the same PR subject. A later
+	// settlement for a different head must not hide the envelope we are waiting for.
+	next := after + 1
+	if !testwait.Holds(stepRecordsWait, testwait.Poll, func() bool {
+		msg, err := stream.GetMsg(t.Context(), next, jetstream.WithGetMsgSubject(subject))
+		if err != nil {
 			return false
 		}
+		next = msg.Sequence + 1
 		var wire struct {
 			EventID string `json:"event_id"`
 			Payload string `json:"payload"`
@@ -676,7 +693,7 @@ func awaitCloseRaceSettlement(r *doneByChecksRig, stream jetstream.Stream, subje
 			CheckRuns []closeRaceRun `json:"check_runs"`
 		}
 		if json.Unmarshal(msg.Data, &wire) != nil || wire.EventID == "" ||
-			json.Unmarshal([]byte(wire.Payload), &settlement) != nil || settlement.SHA != stepRecordsHead ||
+			json.Unmarshal([]byte(wire.Payload), &settlement) != nil || settlement.SHA != head ||
 			!slices.ContainsFunc(settlement.CheckRuns, func(run closeRaceRun) bool {
 				return run.ID == want.ID && run.Name == want.Name && run.Conclusion == want.Conclusion
 			}) {
@@ -684,9 +701,12 @@ func awaitCloseRaceSettlement(r *doneByChecksRig, stream jetstream.Stream, subje
 		}
 		data, eventID = msg.Data, wire.EventID
 		return true
-	})
+	}) {
+		t.Fatalf("timed out waiting for the GitHub settlement of run %d %s on %s after sequence %d\nlistener output:\n%s",
+			want.ID, at, subject, after, listener.Output())
+	}
 	r.awaitProcessed("github", eventID)
-	t.Logf("the daemon processed GitHub settlement %s for run %d at the merged head", eventID, want.ID)
+	t.Logf("the daemon processed GitHub settlement %s for run %d %s", eventID, want.ID, at)
 	return data
 }
 
@@ -936,6 +956,11 @@ func TestCloseRacesCIEvidence(t *testing.T) {
 				}
 				closeRaceAssertOpen(r, r.key, "one required check still active")
 			} else {
+				// Keep Dispatch's CI record but drop its check-state wake during this part
+				// of the test. Only the right GitHub settlement may bring the retry forward.
+				settlementOnly.Store(true)
+				retry := delayCloseRaceRead(r)
+				previous := closeRaceSettlementBoundary(t, stream)
 				for _, input := range []struct{ repo, head string }{
 					{liveRepo, doneByChecksBranchLaterCommit}, {"unrelated/widgets", stepRecordsHead},
 				} {
@@ -946,6 +971,12 @@ func TestCloseRacesCIEvidence(t *testing.T) {
 					}
 					postCloseRaceRun(t, listener, input.repo, input.head, wrong, true)
 					closeRaceCIRecord(r, input.repo, input.head, wrong)
+					if input.repo == liveRepo {
+						// Finish the stale settlement before arming the read for the right
+						// head. The unrelated repository has a different subject and is
+						// not in the daemon's GitHub consumer filter.
+						awaitCloseRaceSettlement(r, listener, stream, subject, input.head, previous, wrong)
+					}
 					var board dispatch.IssueResults
 					r.person(http.MethodGet, "/api/v1/issues/"+r.key+"/results", nil, http.StatusOK, &board)
 					if err := closeRaceCIAnswer(doneByChecksRead{answer: record.CheckReadAnswer{Results: board}}, closeRaceUnitCheck, dispatch.PassStandsNo, 0); err != nil {
@@ -953,17 +984,20 @@ func TestCloseRacesCIEvidence(t *testing.T) {
 					}
 					closeRaceAssertOpen(r, r.key, "a passing event at the wrong repository or head")
 				}
-				// For the first correct settlement, keep the webhook and its CI record in
-				// Dispatch but exclude the alternate check-state wake from the daemon.
-				// The retry is not due, so the settlement must move the scheduled read to now.
-				settlementOnly.Store(true)
-				delayCloseRaceRead(r)
+				var due time.Time
+				if err := r.st.Pool().QueryRow(t.Context(), `select next_at from outbox where issue = $1 and kind = 'close_read'`, r.key).Scan(&due); err != nil ||
+					!due.Equal(retry.Truncate(time.Microsecond)) {
+					t.Fatalf("wrong-head or unrelated CI changed the close read due at %s to %s: %v", retry, due, err)
+				}
+				previous = closeRaceSettlementBoundary(t, stream)
 				failed := armCloseRaceRead(&armed, false)
 				at := time.Now()
 				postCloseRaceRun(t, listener, liveRepo, stepRecordsHead, unit, true)
 				closeRaceCIRecord(r, liveRepo, stepRecordsHead, unit)
-				awaitCloseRaceSettlement(r, stream, subject, 0, unit)
+				t.Logf("the listener recorded run %d in the CI bucket at the merged head", unit.ID)
+				awaitCloseRaceSettlement(r, listener, stream, subject, stepRecordsHead, previous, unit)
 				awaitCloseRaceRead(r, failed, "the settlement with no pull request list")
+				t.Log("the settlement with no pull request list asked for an authoritative read before the retry")
 				published.Store(&[]closeRaceRun{unit})
 				var board dispatch.IssueResults
 				r.person(http.MethodGet, "/api/v1/issues/"+r.key+"/results", nil, http.StatusOK, &board)
@@ -978,14 +1012,12 @@ func TestCloseRacesCIEvidence(t *testing.T) {
 					return err == nil && strings.Contains(reason, closeRaceReadFailure)
 				})
 				closeRaceAssertOpen(r, r.key, "an unavailable authoritative answer")
+				t.Log("the daemon recorded the failed authoritative read and kept the issue open")
 				settlementOnly.Store(false)
 				unit.ID++
 			}
 
-			previous := uint64(0)
-			if msg, err := stream.GetLastMsgForSubject(t.Context(), subject); err == nil {
-				previous = msg.Sequence
-			}
+			previous := closeRaceSettlementBoundary(t, stream)
 			gate := armCloseRaceRead(&armed, false)
 			final := unit
 			if tc.active {
@@ -1019,7 +1051,7 @@ func TestCloseRacesCIEvidence(t *testing.T) {
 			r.awaitIssue(r.key, "passing CI evidence at the last merged head", inPhase(phase.Done))
 			awaitParentBoardStatus(r, record.DoneStatus)
 			awaitParentStatusRows(r)
-			envelope := awaitCloseRaceSettlement(r, stream, subject, previous, final)
+			envelope := awaitCloseRaceSettlement(r, listener, stream, subject, stepRecordsHead, previous, final)
 			consumer, err := stream.Consumer(t.Context(), "legion-go-"+r.cfg.Project+"-github")
 			if err != nil {
 				t.Fatalf("open the daemon's GitHub consumer: %v", err)

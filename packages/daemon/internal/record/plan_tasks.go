@@ -131,6 +131,7 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 		return "", fmt.Errorf("%s: %w", describe, err)
 	}
 	noteRecordWrite(ctx)
+	noteCloseWaitsInput(ctx, task.issue)
 	return branch, nil
 }
 

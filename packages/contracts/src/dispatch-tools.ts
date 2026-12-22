@@ -1670,8 +1670,14 @@ export const dispatchToolSpecs = [
       "an issue moves each closed issue above it in such a project to in_progress in the same " +
       "write. In a listed Legion tree, a child that has not started or been paused can be moved to todo " +
       "by its managing architect on a proven session. Other agent status changes on those children and " +
-      "agent reopens of closed children are refused with STATUS_WRITE_NOT_PERMITTED. Only a person or " +
-      "the project's controller removes the legion label (LEGION_LABEL_NOT_PERMITTED). " +
+      "agent reopens of closed children are refused with STATUS_WRITE_NOT_PERMITTED. In a listed project " +
+      "or below an issue of a listed project, only a person or the issue's proven Legion daemon can close it " +
+      "while that daemon reports the close waits. This includes verification, an open next change with a pull request, the issue's " +
+      "own pull request merged in the current workflow generation, or a person's open request for a next change " +
+      "without a pull request. If the daemon names the requester, no other person may close the issue. " +
+      "The refusal code is STATUS_WRITE_NOT_PERMITTED. A status-only API PATCH with expected_sequence lets the proven daemon restore the prior " +
+      "status after an earlier agent's close or a close by a person it can prove is not the named requester. " +
+      "A person's later close of an ancestor stays in effect. Only a person or the project's controller removes the legion label (LEGION_LABEL_NOT_PERMITTED). " +
       "include_children and unlink_children tell Dispatch what to do with the open issues under " +
       "the issue. Each goes with status alone, with reason when the status is done, and with " +
       "expected_sequence when it is not, and include_children does not go with unlink_children. " +
@@ -3225,16 +3231,15 @@ export const dispatchToolSpecs = [
       "Print each check of an issue's Verification document with every result recorded against " +
       "it, newest first. " +
       "Each check's first line lists its branches, if it names any. The output says what " +
-      "Dispatch compared its results with. A before_merge check compares with open and merged " +
-      "pull request heads, limited to its branches if it names any. " +
+      "Dispatch compared its results with. A before_merge check compares with the open and " +
+      "merged heads of the pull requests it applies to. " +
       "Its pass must stand at each open head, or at the final head of the last matching pull " +
-      "request to merge if none is open. A check without branches is not yet due while an open " +
-      "pull request matches another check's branches within that other check's ci_repo scope, " +
-      "if named. A check that names a repository in ci_repo is a check of that repository alone: " +
-      "it compares only with that repository's heads, and without branches it is not yet due " +
-      "only while such a pull request is open there. An after_merge result counts only at a " +
-      "commit that holds the work's merge on the compared branch. A default_branch check names " +
-      "the default branch alone. " +
+      "request to merge if none is open. A check that names branches applies to the pull requests " +
+      "on those branches, and a check that names none to each pull request on a branch that no " +
+      "check names. A check that names a repository in ci_repo is a check of that repository alone: " +
+      "it compares only with that repository's heads. Its answer here also decides when the issue " +
+      "is done. An after_merge result counts only at a commit that holds the work's merge on the " +
+      "compared branch. A default_branch check names the default branch alone. " +
       "With no known merge, an after_merge check compares with nothing and says so. " +
       "A read that failed is not known, never a pass or a fail. The newest branch result decides " +
       "and names its id and commit. A pass and fail at that commit are not known until retraction. " +
@@ -3269,9 +3274,10 @@ export const dispatchToolSpecs = [
       `${CHECK_PROVED_BY_CI}. ` +
       "An agent's record for a verified absent job counts only at its repository and commit. " +
       "Dispatch reads GitHub at the heads where the check's pass must stand, each in its own " +
-      "repository. If GitHub later shows the named job ran there, that job decides the result. It reads none for a check that is not " +
-      "yet due. Where the issue has no open or merged pull request in a check's ci_repo, that " +
-      "check reads no_head. The derived result at the open pull request of the highest " +
+      "repository, and reads no run at a head the check does not apply to. A later run of the " +
+      "named job decides the result at that head. Where the issue has no open or merged pull " +
+      "request in a check's ci_repo, that check reads no_head. The derived result at the open " +
+      "pull request of the highest " +
       "number prints as `- <id> (before_merge): <verdict> at " +
       "<commit> by ci (CI run <name>, <conclusion>), <where that commit stands>. <the check's " +
       "words>`, then the `A pass stands:` line a recorded check prints, then the line of each " +

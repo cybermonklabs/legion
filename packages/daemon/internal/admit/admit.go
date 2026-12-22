@@ -371,8 +371,8 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // reads (record.RecordsWritten) or the pass pays the owe of a fact that wrote one (paysWrite), and
 // where it exists to judge the block whatever it wrote: the controller tick. A fact that wrote
 // such a record and ran no pass owes the judgement with the pass (the pass that pays the owe
-// judges it, whether or not the pause stops that pass), so it reads nothing
-// of the project (finalJudgement) under the lock every fact takes (intake.SerializeFacts). Any
+// judges it, whether or not the pause stops that pass), so it reads nothing of the project
+// (finalJudgement) under the barrier every fact holds exclusive (treelock). Any
 // other fact took neither and wrote no record the block reads, so judging it would cost that read
 // for a block no write of its own moved. So neither an owed pass that runs no pass nor a pass the
 // pause stops that pays only the owes of facts that wrote nothing judges the block.
@@ -2099,7 +2099,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	stored.TreeGeneration = stored.Generation
 	// A start resets a claim's launch-failure window only once per Dispatch move.
 	stored.ReadmittedGeneration, stored.ReadmittedSeq = stored.Generation, o.Seq
-	stored.NextChange, stored.MergerCompletionOwed = 0, false
+	stored.NextChange, stored.NextChangeRequestID, stored.MergerCompletionOwed = 0, 0, false
 	stored.Status, stored.DispatchStatus = "todo", "todo"
 	stored.Rank = o.Rank
 	stored.Priority = o.Priority

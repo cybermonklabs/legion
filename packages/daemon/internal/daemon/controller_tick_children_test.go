@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -157,7 +158,7 @@ func TestTheTickRereadReadsTheChildrenOfAParentHeldBeforeItsRetro(t *testing.T) 
 		t.Fatalf("project token: %v", err)
 	}
 	started := time.Now().UTC().Add(-time.Hour)
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(_ context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		version := record.PlanVersion{Issue: startedParent, Generation: 1, Source: record.PlanSourceDefault, GivenAt: started}
 		task := record.PlanTask{Issue: startedParent, Generation: 1, Task: "default", BlockText: "The project's default steps.", StepsByDefault: true,
@@ -190,6 +191,9 @@ func TestTheTickRereadReadsTheChildrenOfAParentHeldBeforeItsRetro(t *testing.T) 
 		// The child as the copy last read it: filed under the parent in triage, never released.
 		if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: filedChild, Project: "CAPTURE", Seq: 1,
 			Status: record.Carry("triage"), Parent: record.Carry(startedParent), Blockers: record.Carry[[]string](nil)}); err != nil {
+			return err
+		}
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
 		_, err = records.OpenTreeLifecycle(ctx, tx, token, startedParent, treelifecycle.AuthorityWorkflow)
@@ -237,8 +241,11 @@ func seedStartedParent(t *testing.T, pool *store.Pool, key string) {
 	if err != nil {
 		t.Fatalf("project token: %v", err)
 	}
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(_ context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := records.OpenTreeLifecycle(ctx, tx, token, key, treelifecycle.AuthorityWorkflow); err != nil {
 			return err
 		}

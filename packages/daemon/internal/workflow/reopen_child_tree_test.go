@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -33,7 +34,7 @@ func TestAChildRequestReopensItsClosedTreeOnce(t *testing.T) {
 			const root, child = "LEGION-208", "LEGION-209"
 			ctx := t.Context()
 			pool := migratedPool(t)
-			facts := countedFixturePool(pool)
+			facts := testpg.ForProject(pool)
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			records := record.NewStore()
 			seedAt(t, pool, record.Issue{Key: root, Tree: root, Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -148,7 +149,7 @@ func TestTheLastMemberClosesAReopenedTree(t *testing.T) {
 			const root, first, last = "LEGION-208", "LEGION-209", "LEGION-210"
 			ctx := t.Context()
 			pool := migratedPool(t)
-			facts := countedFixturePool(pool)
+			facts := testpg.ForProject(pool)
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			records := record.NewStore()
 			seedAt(t, pool, record.Issue{Key: root, Tree: root, Project: "LEGION", Repo: "acme/widgets", GitHubRepo: "acme/widgets",
