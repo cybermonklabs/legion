@@ -784,17 +784,18 @@ theorem Ph.tellStuckMergeState {st : Stepping} {t : Task} {row : Row} {r : Round
   ok_unfold [Workflow.tellStuckMergeState]
   repeat' ph_step
 
-theorem Ph.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
-    {words : String → String → String} (h : Ph st) : Ph (tellReviewerOnce st t row other kind words) := by
-  ok_unfold [Workflow.tellReviewerOnce]
-  repeat' ph_step
+theorem Ph.tellReviewerOnce {st : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String} {prompt : Bool}
+    {words : String → String → String} (h : Ph st) : Ph (tellReviewerOnce st t row other kind prompt words) := by
+  by_cases hp : prompt = true
+  all_goals ok_unfold [Workflow.tellReviewerOnce, hp, eq_self_iff_true]
+  all_goals repeat' ph_step
 
 theorem Ph.tellClarification {st : Stepping} {t : Task} {row : Row} {inputs : List String} (h : Ph st) :
     Ph (tellClarification st t row inputs) := by
   ok_unfold [Workflow.tellClarification]
   repeat' ph_step
 
-theorem Ph.openRound {st : Stepping} {ti : Nat} {w : StepRecord} (h : Ph st) : Ph (openRound st ti w) := by
+theorem Ph.openRound {st : Stepping} {ti : Nat} (h : Ph st) : Ph (openRound st ti) := by
   ok_unfold [Workflow.openRound]
   repeat' ph_step
 
@@ -803,13 +804,29 @@ theorem Ph.stuckRound {st : Stepping} {t : Task} {row : Row} {r : Round} {by_ : 
   ok_unfold [Workflow.stuckRound]
   repeat' ph_step
 
-theorem Ph.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Ph st) :
-    Ph (tellRejection st t row other) := by
+theorem Ph.tellRejection {st : Stepping} {t : Task} {row : Row} {other : Nat} {by_ : String} (h : Ph st) :
+    Ph (tellRejection st t row other by_) := by
   unfold Workflow.tellRejection
   split
   · split
-    · exact Ph.tellClarification h
+    · split
+      · exact Ph.tellClarification h
+      · exact h
     · exact Ph.tellReviewerOnce h
+  · exact h
+
+theorem Ph.tellStuck {st : Stepping} {t : Task} {row : Row} {r : Round} {by_ : String} (h : Ph st) :
+    Ph (tellStuck st t row r by_) := by
+  unfold Workflow.tellStuck
+  split
+  · exact Ph.tellStuckMergeState h
+  · exact Ph.stuckRound h
+
+theorem Ph.tellDeferredReviewExpired {st : Stepping} {t : Task} {row : Row} {at' : Core.Time} (h : Ph st) :
+    Ph (tellDeferredReviewExpired st t row at') := by
+  unfold Workflow.tellDeferredReviewExpired
+  split
+  · exact Ph.tellStuck h
   · exact h
 
 /-- A bind whose first part meets an invariant `I` every continuation reads. -/
@@ -907,7 +924,7 @@ theorem Ph.waitVerifying {st : Stepping} {ti : Nat} (h : Ph st) : Ph (waitVerify
   ok_unfold [Workflow.waitVerifying]
   repeat' ph_step
 
-theorem Ph.rejoinAttester {st : Stepping} {ti : Nat} (h : Ph st) : Ph (rejoinAttester st ti) := by
+theorem Ph.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Ph st) : Ph (rejoinAttester st ti c) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' ph_step
 
@@ -952,10 +969,13 @@ theorem Ph.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : 
   ok_unfold [Workflow.enter]
   repeat' ph_step
 
-theorem Ph.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Ph st) :
-    Ph (moveOn st ti c n w) := by
-  ok_unfold [Workflow.moveOn]
+theorem Ph.moveOnWithApproval {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} {pull : Int64} (h : Ph st) : Ph (moveOnWithApproval st ti c n w head pull) := by
+  ok_unfold [Workflow.moveOnWithApproval]
   repeat' ph_step
+
+theorem Ph.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Ph st) :
+    Ph (moveOn st ti c n w) := Ph.moveOnWithApproval h
 
 theorem Ph.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
     (h : Ph st) : Ph (returnInput st id place why c) := by
@@ -1164,7 +1184,9 @@ theorem Ph.applyOnMain {st : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff
 theorem Ph.clearReruns {st : Stepping} {ti : Nat} (h : Ph st) : Ph (clearReruns st ti) := h
 
 /-- The task's round obligation cleared (`clearRound`) writes a task only. -/
-theorem Ph.clearRound {st : Stepping} {ti : Nat} (h : Ph st) : Ph (clearRound st ti) := h
+theorem Ph.clearRound {st : Stepping} {ti : Nat} (h : Ph st) : Ph (clearRound st ti).2 := by
+  unfold Workflow.clearRound
+  split <;> exact h
 
 /-- The round obligation ended (`endRound`) writes a moot and the task's `round`. -/
 theorem Ph.endRound {st : Stepping} {ti : Nat} (h : Ph st) : Ph (endRound st ti) := by
@@ -1177,15 +1199,16 @@ theorem Ph.rerunPassed {st : Stepping} {ti : Nat} {place : Int64} {w : StepRecor
   ok_unfold [Workflow.rerunPassed]
   repeat' ph_step
 
-theorem Ph.roundOpens {st : Stepping} {ti : Nat} {by_ : String} {w : StepRecord} (h : Ph st) :
-    Ph (roundOpens st ti by_ w) := by
+theorem Ph.roundOpens {st : Stepping} {ti : Nat} {by_ : String} (h : Ph st) :
+    Ph (roundOpens st ti by_) := by
   unfold Workflow.roundOpens
   split
   · exact Ph.openRound h
   · exact h
 
 theorem Ph.settleRound {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at' : Core.Time} {c : Handoff}
-    {n : Notice} {w : StepRecord} (h : Ph st) : Ph (settleRound st ti row by_ at' c n w) := by
+    {n : Notice} {w : StepRecord} {back : Int64} (h : Ph st) :
+    Ph (settleRound st ti row by_ at' c n w back) := by
   ok_unfold [Workflow.settleRound]
   repeat' ph_step
 
