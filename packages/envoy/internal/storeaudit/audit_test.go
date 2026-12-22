@@ -97,13 +97,12 @@ func opensOf(list storesites.List, p string, run storesites.Settings) []storesit
 
 // The repository's shards split a target by top-level test, so each test of the audit is one
 // process's, and a process's own-hub runs are split over parts (ownHubParts). rules_go's test main
-// gives shard k of the target's 28 the tests whose place in the binary's list, file by file in name
-// order and each file in source order, is k modulo 28 (testsInShard): this file's 17 tests, then
-// launch_added_test.go's 6, then ownhub_test.go's 15. So the first ten below share their shards with
+// gives shard k of the target's 26 the tests whose place in the binary's list, file by file in name
+// order and each file in source order, is k modulo 26 (testsInShard): this file's 17 tests, then
+// launch_added_test.go's 6, then ownhub_test.go's 13. So the first ten below share their shards with
 // the last ten of ownhub_test.go, which pairs a short test with a long one, and every other test has a
-// shard of its own. Each shard's measured time stays under 450 s, but for the added settings of
-// Dispatch, which the architect gave a shard alone; a test added or moved before the last one
-// moves every later test to another shard.
+// shard of its own. Each shard's measured time stays under 450 s; a test added or moved before the
+// last one moves every later test to another shard.
 
 // TestNoProcessMaySubscribeOnTheTargetsInboxes holds targetInbox to the release, without a hub: the
 // grant it renders for each process of R1 allows no subscription that a reply under targetInbox

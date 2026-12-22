@@ -105,7 +105,7 @@ func ownHubUnits(list storesites.List, p storesites.Process) []ownHubUnit {
 // in a builds Job, so two in one part would pass the 450 s a shard may take: each part takes one.
 var ownHubParts = map[string]int{
 	storesites.WebhookListener:  8,
-	storesites.DispatchListener: 4,
+	storesites.DispatchListener: 2,
 	storesites.Dispatch:         2,
 }
 
@@ -154,14 +154,6 @@ func TestTheListenerBesideDispatchServesOnItsOwnHubPart1(t *testing.T) {
 
 func TestTheListenerBesideDispatchServesOnItsOwnHubPart2(t *testing.T) {
 	servesOnItsOwnHub(t, storesites.DispatchListener, 2)
-}
-
-func TestTheListenerBesideDispatchServesOnItsOwnHubPart3(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.DispatchListener, 3)
-}
-
-func TestTheListenerBesideDispatchServesOnItsOwnHubPart4(t *testing.T) {
-	servesOnItsOwnHub(t, storesites.DispatchListener, 4)
 }
 
 func TestTheWebhookListenerServesOnItsOwnHubPart5(t *testing.T) {
