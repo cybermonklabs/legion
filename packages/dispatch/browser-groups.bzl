@@ -453,8 +453,9 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 123,
+        "seconds": 157,
         "specs": [
+            "e2e/inbox-open-completion.e2e.ts",
             "e2e/inbox-reading-pane.e2e.ts",
             "e2e/spec-form.e2e.ts",
         ],
@@ -497,10 +498,9 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 188,
+        "seconds": 170,
         "specs": [
             "e2e/inbox-document-place.e2e.ts",
-            "e2e/inbox-open-completion.e2e.ts",
             "e2e/inbox-open-facts.e2e.ts",
             "e2e/inbox-thread-parity.e2e.ts",
         ],
