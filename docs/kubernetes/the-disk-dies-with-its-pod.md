@@ -459,7 +459,7 @@ An idle release keeps the volume too, but takes the pod only once the workspace 
 At each role start on a kept volume, the store records the pod and its volume in `issue_pod_disks` (`store.StartKeptPod`) and marks the pod if it already recorded another pod of the issue on that volume.
 A Sandbox runs one pod at a time, so that other pod came before it.
 The first pod of a volume is never marked, and no later write clears a mark.
-No role starts in a pod of a kept volume while the store cannot write that pod's record: the runtime refuses the start before it sends it, with a sentence that names the pod and its volume's creation (`runtime.KeptPodUnrecorded`), and the supervisor charges it as a launch failure, so a claim whose launches run out on it fails with that sentence as its start failure, which the held and worker-died notices of that failure carry.
+No role starts in a pod of a kept volume while the store cannot write that pod's record: the runtime refuses the start before it sends it, with a sentence that names the pod and its volume's creation (`runtime.KeptPodUnrecorded`), and the supervisor charges it as a launch failure, so a claim whose launches run out on it fails with that sentence as its start failure, which the worker-died notice of that failure carries.
 Whom an end names reads the mark of the round's pod from the store (`store.PodHoldsEarlierWork`).
 The mark records that the shared workspace is on the same disk, not which roles left unpushed work on it.
 An end of a round over a marked pod can therefore name any member that had not answered and has a session or a pod in its set, even if it was suspended and never registered in the round's pod.

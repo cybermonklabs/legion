@@ -154,10 +154,11 @@ func (admission *Admission) UnmarshalJSON(value []byte) error {
 
 // Issue is one issue of the daemon's record, in the fields Dispatch observes.
 type Issue struct {
-	Key   string `json:"key"`
-	Phase string `json:"phase"`
-	// StepRole is the role of the step the issue's task runs at PhaseStep, a role the issue's plan
-	// defines, and of a hold taken from it; absent elsewhere, and from every daemon before it.
+	Key        string `json:"key"`
+	Phase      string `json:"phase"`
+	Generation int64  `json:"generation,omitempty"`
+	// StepRole is the built-in or plan-defined role that runs the issue's step, including
+	// while held from that step. It is absent elsewhere and from daemons before the field.
 	StepRole string `json:"stepRole,omitempty"`
 	// Tree is the issue's tree root (dispatch://INFRA-980), absent from every daemon before it: a
 	// pointer so "the daemon sent no tree field" and "the daemon named a root" stay apart.
@@ -201,6 +202,8 @@ const (
 	// observed only for an issue carrying one: a daemon that sends none leaves the reader to the
 	// parent chain rather than to a guess.
 	FieldTree = "tree"
+	// FieldGeneration records the issue's workflow generation even before it starts a step.
+	FieldGeneration = "generation"
 	// FieldAdmission is the daemon's whole admission block, observed once per read under
 	// AdmissionKey rather than on any issue: the waiting line's order, the blockers and the cap
 	// belong to the project, not to one issue.
@@ -301,6 +304,9 @@ func (s State) Observations() []Observation {
 		}
 		add(FieldPhase, phaseValue(issue.Phase))
 		add(FieldStepRole, stepRoleValue(issue.StepRole))
+		if issue.Generation > 0 {
+			add(FieldGeneration, generationValue(issue.Generation))
+		}
 		if issue.Tree != nil {
 			add(FieldTree, treeValue(issue.Tree))
 		}
@@ -323,6 +329,14 @@ func (s State) Observations() []Observation {
 
 // phaseValue is an issue's phase.
 func phaseValue(phase string) json.RawMessage { return encodeValue(phase) }
+
+// generationValue is the issue's generation, or null when the daemon records none.
+func generationValue(generation int64) json.RawMessage {
+	if generation <= 0 {
+		return encodeValue(nil)
+	}
+	return encodeValue(generation)
+}
 
 // stepRoleValue is the role of the step an issue at PhaseStep runs, `null` where it runs none.
 func stepRoleValue(role string) json.RawMessage { return encodeValue(optional(role)) }

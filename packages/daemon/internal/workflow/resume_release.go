@@ -280,7 +280,7 @@ func (e *Engine) startStoppedLook(ctx context.Context, tx pgx.Tx, project string
 	issue, check := stopped.issue, *stopped.out.Look
 	for _, queued := range run.Queued {
 		look := supervise.CheckLook{Look: queued.Request.CheckLook, OpenedAt: queued.Request.CheckOpenedAt}
-		if queued.Request.Op == "start" && record.LookHolds(&issue, &check, look, queued.Request.LookID) {
+		if queued.Request.Op == "start" && record.LookHolds(&issue, &check, stopped.held.Role, look, queued.Request.LookID) {
 			return nil
 		}
 	}
