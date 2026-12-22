@@ -111,7 +111,9 @@ function mark(page: Page, id: string): Locator {
 function markedIds(within: Page | Locator): Promise<string[]> {
   return rows(within).evaluateAll((nodes) =>
     nodes
-      .filter((node) => node.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked)
+      .filter((node) =>
+        node.querySelector('input[type="checkbox"]:checked, [role="checkbox"][aria-checked="true"]')
+      )
       .map((node) => node.getAttribute("data-inbox-row") ?? "")
   );
 }
@@ -182,7 +184,9 @@ function firstMarkInSight(page: Page): Promise<string | undefined> {
   return inboxList(page).evaluate((list) => {
     const seen = list.getBoundingClientRect();
     return [...list.querySelectorAll<HTMLElement>("[data-inbox-row]")].find((node) => {
-      const box = node.querySelector('input[type="checkbox"]')?.getBoundingClientRect();
+      const box = node
+        .querySelector('input[type="checkbox"], [role="checkbox"]')
+        ?.getBoundingClientRect();
       return box !== undefined && box.top >= seen.top && box.bottom <= seen.bottom;
     })?.dataset.inboxRow;
   });
@@ -323,7 +327,7 @@ async function focusWords(page: Page, order: readonly string[] = []): Promise<st
       return { inRow, kind: "body" };
     }
     if (active.hasAttribute("data-inbox-row")) return { inRow, kind: "row" };
-    if (inRow !== null && active instanceof HTMLInputElement && active.type === "checkbox") {
+    if (inRow !== null && active.matches('input[type="checkbox"], [role="checkbox"]')) {
       return { inRow, kind: "checkbox" };
     }
     if (active.hasAttribute("data-inbox-empty")) return { inRow, kind: "empty" };

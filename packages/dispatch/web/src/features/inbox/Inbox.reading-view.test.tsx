@@ -355,7 +355,7 @@ test("below 1280 px a short row's checkbox marks the row without opening it, and
     await user.keyboard("{Escape}");
     await screen.findByText("2 selected");
     for (const id of ["ask-a", "ask-b"]) {
-      expect((within(shortRow(id)).getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
+      expect(within(shortRow(id)).getByRole("checkbox")).toBeChecked();
     }
   } finally {
     unmount();
@@ -391,10 +391,9 @@ test("below 1280 px with a row open and a row marked, Clear selection on the bar
       const view = await screen.findByTestId("inbox-reading-view");
       expect(view.getAttribute("data-inbox-reading-row")).toBe("ask-b");
       const mark = within(view).getByTestId("inbox-pane-scroller");
-      expect(
-        (within(shortRow("ask-b")).getByRole("checkbox", { hidden: true }) as HTMLInputElement)
-          .checked
-      ).toBe(marked === "ask-b");
+      const rowMark = within(shortRow("ask-b")).getByRole("checkbox", { hidden: true });
+      if (marked === "ask-b") expect(rowMark).toBeChecked();
+      else expect(rowMark).not.toBeChecked();
 
       await user.click(screen.getByRole("button", { name: "Clear selection" }));
       await waitFor(() =>

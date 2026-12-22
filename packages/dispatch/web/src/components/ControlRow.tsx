@@ -1,8 +1,12 @@
+import { Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui";
 import {
+  type ComponentType,
   type FocusEvent,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
+  useCallback,
+  useContext,
   useId,
   useLayoutEffect,
   useRef,
@@ -11,11 +15,12 @@ import {
 
 import { focusOnDocument } from "../features/shell/roving";
 import { observeStrip } from "../hooks/observe-strip";
+import { inputMethodKey } from "../hooks/inputMethodKey";
 import { useLeavingWatch } from "../hooks/useFocusHandOff";
 import { borderDefault, borderTransparent, card } from "../theme/shell-classes";
 import { AnchoredPanel } from "./AnchoredPanel";
 import { BarAction, type BarActionProps } from "./BarAction";
-import { barButton, FUNNEL_GLYPH, INFO_GLYPH, SLIDERS_GLYPH } from "./bar-look";
+import { type BarTone, badged, barButton, FUNNEL_GLYPH, INFO_GLYPH, SLIDERS_GLYPH } from "./bar-look";
 import { Chip } from "./Chip";
 import { ColumnsMenu, type ColumnsMenuProps } from "./ColumnsMenu";
 import { CONTROL, type ControlSize, controlIn, controlSidePadding } from "./control-names";
@@ -24,7 +29,8 @@ import { type FilterChip, filterChips } from "./filter-chips";
 import { ARM_ON_PRESS, landWhole, useFocusPlace } from "./focus-place";
 import { MoreMenu } from "./MoreMenu";
 import { useNarrowBar } from "./narrow-bar";
-import { PANEL_FRAME, PanelTrigger } from "./PanelTrigger";
+import { closeUnderDialogs, EnclosingPanel } from "./panel-nesting";
+import { PANEL_FRAME, PanelTrigger, type PanelTriggerProps } from "./PanelTrigger";
 import { SEARCH_HINT_ROOM, SearchBox, type SearchBoxProps } from "./SearchBox";
 import { SegmentedControl, type SegmentedControlProps } from "./SegmentedControl";
 import { ViewPanel, type ViewPanelProps } from "./ViewPanel";
@@ -35,10 +41,116 @@ const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2 ${card}`;
 
 /** The page's panel trigger as a page passes it: the row writes its word itself (`FILTER_WORD`),
  *  so every page's says **Filter** and none can name it another way. */
-export type FilterTriggerProps = Omit<ViewPanelProps, "label">;
+export type FilterTriggerProps = Omit<ViewPanelProps, "label"> & {
+  readonly renderPanel?: ComponentType<ViewPanelProps>;
+};
 
 /** The word on every page's panel trigger, which also names the panel it opens. */
 const FILTER_WORD = "Filter";
+
+interface ControlPopoverProps
+  extends Pick<
+    PanelTriggerProps,
+    | "actionName"
+    | "align"
+    | "appearance"
+    | "control"
+    | "count"
+    | "label"
+    | "onOpenChange"
+    | "open"
+    | "openOnArrow"
+    | "panelClassName"
+    | "panelLabel"
+    | "role"
+    | "size"
+  > {
+  readonly children: (close: () => void, container: RefObject<HTMLDivElement | null>) => ReactNode;
+}
+
+const NO_INNER_PORTALS: ReadonlySet<HTMLElement> = new Set();
+
+export function ControlPopover({
+  actionName,
+  align = "left",
+  appearance,
+  children,
+  control = CONTROL.panelTrigger,
+  count,
+  label,
+  onOpenChange,
+  open,
+  openOnArrow,
+  panelClassName,
+  panelLabel,
+  role,
+  size = "comfortable",
+}: ControlPopoverProps): ReactNode {
+  const anchor = useRef<HTMLButtonElement>(null);
+  const popup = useRef<HTMLDivElement>(null);
+  const hold = useContext(EnclosingPanel);
+  // Options and More must count this portal as their content when they check outside presses.
+  const attachPopup = useCallback(
+    (node: HTMLDivElement | null) => {
+      popup.current = node;
+      if (node === null) return;
+      const release = hold?.(node);
+      const closeUnderLegacyDialog = closeUnderDialogs(node, anchor, NO_INNER_PORTALS, () =>
+        onOpenChange(false)
+      );
+      return () => {
+        release?.();
+        closeUnderLegacyDialog();
+        popup.current = null;
+      };
+    },
+    [hold, onOpenChange]
+  );
+  const look = appearance?.kind === "bar" ? appearance.look : undefined;
+  const countShown = count !== undefined && count > 0;
+  const tone: BarTone = look?.filled ? "filled" : countShown ? "tint" : "quiet";
+  const name = panelLabel ?? (typeof label === "string" ? label : undefined);
+  const triggerName = countShown && name !== undefined ? `${name} · ${count}` : name;
+  const glyph = look?.icon;
+  const className =
+    appearance?.kind === "class" ? appearance.className : barButton(size, tone, glyph !== undefined);
+  return (
+    <Popover onOpenChange={onOpenChange} open={open}>
+      <PopoverTrigger
+        aria-label={triggerName}
+        className={className}
+        data-control={control}
+        data-dd-action-name={actionName}
+        onKeyDown={(event) => {
+          if (!openOnArrow || open || inputMethodKey(event)) return;
+          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+          event.preventDefault();
+          event.stopPropagation();
+          onOpenChange(true);
+        }}
+        ref={anchor}
+        render={<button role={role} type="button" />}
+      >
+        {glyph === undefined ? (
+          <>
+            {label}
+            {countShown ? ` · ${count}` : null}
+          </>
+        ) : (
+          badged(glyph, count)
+        )}
+      </PopoverTrigger>
+      <PopoverPopup
+        align={align === "left" ? "start" : "end"}
+        aria-label={name}
+        className={`overflow-visible! ${panelClassName ?? ""}`}
+        ref={attachPopup}
+      >
+        {open ? children(() => onOpenChange(false), popup) : null}
+      </PopoverPopup>
+    </Popover>
+  );
+}
 
 /** The panel a phone's bar opens (`ControlRowPhone`): a card over the page, as a filter panel is
  *  (`PANEL_FRAME`), that holds what the page puts first and the row's first line under it. */
@@ -759,13 +871,14 @@ export function ControlRow<TData = unknown>({
   // above the page's own fields, each with its remove control.
   let triggerSlot: ReactNode = null;
   if (trigger !== undefined) {
-    const tinted = trigger.count !== undefined && trigger.count > 0;
+    const { renderPanel: Trigger = PanelTrigger, ...panel } = trigger;
+    const tinted = panel.count !== undefined && panel.count > 0;
     const clearShown = clear !== undefined && !narrowBar;
-    const fields = trigger.children;
+    const fields = panel.children;
     triggerSlot = (
       <div className="flex shrink-0 items-stretch" data-row-slot="">
-        <PanelTrigger
-          {...trigger}
+        <Trigger
+          {...panel}
           appearance={{
             kind: "bar",
             look: { icon: narrowControls ? FUNNEL_GLYPH : undefined, joined: clearShown },
@@ -781,7 +894,7 @@ export function ControlRow<TData = unknown>({
               {fields(close)}
             </>
           )}
-        </PanelTrigger>
+        </Trigger>
         {clearShown ? (
           // **Clear filters** watches its click through the commit and lands the trigger; the
           // doc of `components/focus-place.ts` states the hand-off rule.

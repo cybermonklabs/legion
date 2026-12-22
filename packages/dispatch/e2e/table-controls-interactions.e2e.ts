@@ -5144,7 +5144,7 @@ test("a second Enter on the held Snooze selected asks leaves the focus where the
       const name = `${focused.tagName.toLowerCase()} "${words}"`;
       const row = focused.closest<HTMLElement>("[data-inbox-row]")?.dataset.inboxRow;
       if (row === undefined) return { body: false, name, place: name };
-      const what = focused.matches('input[type="checkbox"]')
+      const what = focused.matches('input[type="checkbox"], [role="checkbox"]')
         ? "the checkbox"
         : `a ${focused.tagName.toLowerCase()}`;
       return { body: false, name, place: `${what} of ${slots[row] ?? "a row no pick seeded"}` };
@@ -5810,7 +5810,7 @@ test("at 390 the selection bar's return to the row marked last, with its checkbo
     await clearAndRead(
       `Inbox with the checkbox cut by the window's ${edge} edge`,
       rowBar,
-      `[data-inbox-row="${upper}"] input[type="checkbox"]`,
+      `[data-inbox-row="${upper}"] :is(input[type="checkbox"], [role="checkbox"])`,
       edge
     );
   }
@@ -5887,7 +5887,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
   const checkboxRect = (id: string) =>
     page.evaluate((id) => {
       const own = document
-        .querySelector(`[data-inbox-row="${id}"] input[type="checkbox"]`)
+        .querySelector(`[data-inbox-row="${id}"] :is(input[type="checkbox"], [role="checkbox"])`)
         ?.getBoundingClientRect();
       return {
         bottom: own?.bottom ?? Number.NaN,
@@ -6016,7 +6016,7 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
   const checkboxRect = (id: string) =>
     page.evaluate((id) => {
       const own = document
-        .querySelector(`[data-inbox-row="${id}"] input[type="checkbox"]`)
+        .querySelector(`[data-inbox-row="${id}"] :is(input[type="checkbox"], [role="checkbox"])`)
         ?.getBoundingClientRect();
       return {
         bottom: own?.bottom ?? Number.NaN,
@@ -6219,7 +6219,7 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
   const checkboxRect = (id: string) =>
     page.evaluate((id) => {
       const own = document
-        .querySelector(`[data-inbox-row="${id}"] input[type="checkbox"]`)
+        .querySelector(`[data-inbox-row="${id}"] :is(input[type="checkbox"], [role="checkbox"])`)
         ?.getBoundingClientRect();
       return {
         bottom: own?.bottom ?? Number.NaN,
@@ -6417,7 +6417,7 @@ test("at 390 the Inbox selection bar replaces the reading strip, and clearing it
   // The row marked is the hidden one, and the open row's own checkbox, in the hidden list, is not
   // marked. The view's scroller, which opening the row focused, has given the focus up to the
   // bar's Clear selection before the press.
-  const openMark = inboxRow(page, open).locator('input[type="checkbox"]').first();
+  const openMark = inboxRow(page, open).getByRole("checkbox").first();
   const scroller = paneScroller(page);
   await expect(openMark).not.toBeChecked();
   await expect(bar).toContainText("1 selected");
@@ -6844,7 +6844,9 @@ test("after the Inbox bar's Snooze lands with the pointer travelling over the li
   await expect(bar).toBeVisible();
   // The row marked last's checkbox a fifth of the way down the list's box, the reader's row below it.
   await list.evaluate((box, id) => {
-    const mark = box.querySelector(`[data-inbox-row="${id}"] input[type="checkbox"]`);
+    const mark = box.querySelector(
+      `[data-inbox-row="${id}"] :is(input[type="checkbox"], [role="checkbox"])`
+    );
     if (mark === null) return;
     const frame = box.getBoundingClientRect();
     box.scrollTop += mark.getBoundingClientRect().top - (frame.top + frame.height * 0.2);
@@ -7071,7 +7073,7 @@ test("with rows of the project List marked, a landing of the Inbox drawer's sele
   const listBar = page.getByRole("toolbar", { name: "Selected issues" });
   const drawerBar = page.getByRole("toolbar", { name: "Selected rows" });
   const aside = page.getByTestId("inbox-drawer");
-  const markOf = (id: string) => aside.locator(`[data-inbox-row="${id}"] input[type="checkbox"]`);
+  const markOf = (id: string) => aside.locator(`[data-inbox-row="${id}"]`).getByRole("checkbox");
   /** Opens the drawer over the List, marks two of its rows, the mark of the row marked last 30 px
    *  above the drawer's bottom edge, and presses the drawer bar's Clear selection: gives how far
    *  that landing scrolled the drawer's list and whether the focus is on that mark. */
@@ -7081,7 +7083,7 @@ test("with rows of the project List marked, a landing of the Inbox drawer's sele
     await expect.poll(() => aside.locator("[data-inbox-row]").count()).toBeGreaterThanOrEqual(10);
     const ids = await aside.evaluate((node) =>
       [...node.querySelectorAll<HTMLElement>("[data-inbox-row]")]
-        .filter((row) => row.querySelector('input[type="checkbox"]') !== null)
+        .filter((row) => row.querySelector('input[type="checkbox"], [role="checkbox"]') !== null)
         .map((row) => row.getAttribute("data-inbox-row") ?? "")
     );
     const last = ids[7] ?? "";

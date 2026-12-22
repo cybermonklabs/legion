@@ -1,3 +1,5 @@
+/** @stack real The phone controls narrow and mark the signed-in reader's seeded Inbox. */
+
 import { inboxList, inboxRow } from "./inbox-pane";
 import { heightOf, seedPhoneBar, topOf } from "./table-controls";
 import { expect, type Locator, test } from "./test";

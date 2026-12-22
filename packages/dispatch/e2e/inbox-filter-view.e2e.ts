@@ -1,3 +1,5 @@
+/** @stack real The Filter and View menus act on the signed-in reader's seeded Inbox. */
+
 import { CONTROL } from "../web/src/components/control-names";
 import { control, displayTrigger, listOf, openDisplayMenu, rowControls } from "./filters";
 import { openFilterFields, pressDone, showPhoneOptions } from "./inbox-filter";

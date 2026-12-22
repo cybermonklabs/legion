@@ -696,10 +696,9 @@ test("the bulk bar offers Snooze for the asks among the selection and Dismiss fo
   expect(screen.queryByLabelText("Snooze selected asks")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Dismiss selected threads" })).toBeTruthy();
 
-  const asksMark = [...document.querySelectorAll<HTMLElement>('input[type="checkbox"]')].find(
-    (box) => box.getAttribute("aria-label")?.startsWith("Select Root") !== true
-  );
-  await user.click(asksMark as HTMLElement);
+  const askRow = document.querySelector<HTMLElement>('[data-inbox-row="ask-1"]');
+  if (askRow === null) throw new Error("Missing ask row");
+  await user.click(within(askRow).getByRole("checkbox"));
   await screen.findByText("2 selected");
   expect(screen.getByLabelText("Snooze selected asks")).toBeTruthy();
 
@@ -1101,8 +1100,9 @@ test("a bulk snooze the reader stopped says it may have been saved, not that it 
   try {
     await screen.findByText("Which approach?");
     const user = userEvent.setup();
-    const asksMark = [...document.querySelectorAll<HTMLElement>('input[type="checkbox"]')][0];
-    await user.click(asksMark as HTMLElement);
+    const askRow = document.querySelector<HTMLElement>('[data-inbox-row="ask-1"]');
+    if (askRow === null) throw new Error("Missing ask row");
+    await user.click(within(askRow).getByRole("checkbox"));
     await screen.findByText("1 selected");
     jest.useFakeTimers();
     const picker = screen.getByLabelText("Snooze selected asks");

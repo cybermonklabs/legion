@@ -1,4 +1,4 @@
-/** @stack real: a question and a reply read from Dispatch, and navigation through actual Inbox rows. */
+/** @stack real A question and a reply read from Dispatch, and navigation through actual Inbox rows. */
 import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject } from "./api";
 import { nextFrames } from "./frames";

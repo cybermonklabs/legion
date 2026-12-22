@@ -1,5 +1,13 @@
 @import "tailwindcss";
 @import "@legion/design/theme.css";
+@source "../../../design/src/compositions/Row.tsx";
+@source "../../../design/src/forms";
+@source "../../../design/src/ui/Checkbox.tsx";
+@source "../../../design/src/ui/list-row.ts";
+@source "../../../design/src/ui/Popover.tsx";
+@source "../../../design/src/ui/Menu.tsx";
+@source "../../../design/src/ui/Combobox.tsx";
+@source "../../../design/src/ui/layers.ts";
 @plugin "@tailwindcss/typography";
 
 /* A screen too narrow or too short for a wide sticky panel: a phone in either orientation, or a

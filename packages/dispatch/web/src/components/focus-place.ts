@@ -435,7 +435,7 @@ function rowsAround(element: Element): Element[] {
 
 /** The one checkbox a row draws for its mark (the project List's `Select <key>`, the Inbox's
  *  mark): the reader empties a selection from a row by it, from the bar itself otherwise. */
-const MARK = 'input[type="checkbox"]';
+const MARK = 'input[type="checkbox"], [data-row-part="selection"] button[role="checkbox"]';
 
 /** Whether `element` is a row's mark: the one checkbox a row draws (`MARK`), inside a row by
  *  `row-marker.ts`'s one rule (`ROW_SELECTOR`). A press on one is read apart (`pressOnRowMark`),
@@ -1300,7 +1300,8 @@ export function armHandOff(
 export function armAtRowMarks(accepts: (mark: Element) => boolean): () => void {
   const armOnMark = (event: Event) => {
     const { target } = event;
-    if (target instanceof Element && isRowMark(target) && accepts(target)) armHandOff(target);
+    const mark = target instanceof Element ? target.closest(MARK) : null;
+    if (mark !== null && isRowMark(mark) && accepts(mark)) armHandOff(mark);
   };
   document.addEventListener("click", armOnMark, true);
   document.addEventListener("change", armOnMark, true);
