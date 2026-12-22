@@ -19,7 +19,8 @@ import (
 )
 
 // The guard reads every pending migration of a run before the run applies any, so a refused run
-// leaves the database wholly on the earlier schema. Unless AdmittedAnySize admits a migration as
+// leaves the database wholly on the earlier schema. Unless the store's list of landed texts
+// (Store.admittedTexts, AdmittedAnySize outside a test) admits a migration as
 // written, it refuses at any size each statement pgmigrate.AnySizeRefusal names, a call of a
 // function whose body runs a statement other than a data statement, and an attach or a partition
 // of that makes a partition tree deeper than one level: each can change a fact at a point the
@@ -99,6 +100,7 @@ const (
 	fixUnresolved            = "name a table of public that exists, or that an earlier statement of the run creates or renames to, so the guard can read its size"
 	fixTypeAttribute         = "a new type, and a column of it by the new-column route (store/README.md, \"Rolling releases\")"
 	fixInBody                = "move the statement out of the body or the execute to the top level of a migration, outside any do block, function or procedure, where the guard judges it in the run's order and where its own fix applies (a marked build for an index); a body and an execute run data statements alone: row writes, reads, truncate and lock, with PL/pgSQL's control and messages, and the statements that name no relation, such as create role"
+	fixDoBody                = fixInBody + "; DDL a do body runs because it depends on the data or on the server, such as a bound counted from rows, takes instead an entry of store.AdmittedAnySize in its pull request, with its version, the checksum of its text and a reason, and each such statement is written out or a format template in the plain shape whose relation and object names are literal"
 	fixCalledBody            = "define the called function again, before the call, with a body of data statements alone (row writes, reads, truncate and lock, with PL/pgSQL's control and messages), and run its other statement at the top level of a migration, where the guard judges it in the run's order"
 	fixPublicNames           = "make each relation, function, procedure, type, domain and schema the migration creates or changes an object of public, reached by names that need no search_path, leave search_path and standard_conforming_strings as they are, and define no function, procedure, type or domain under a pg_catalog function's or type's name"
 	fixNestedPartition       = "make the partition of a partition a partition of the tree's root, so every partition tree is one level deep"
@@ -135,7 +137,7 @@ func (s *Store) guardRun(ctx context.Context, conn *pgx.Conn, run pgmigrate.Lock
 	if err != nil {
 		return guardPlan{}, err
 	}
-	reads := readPending(pending, overloads)
+	reads := readPending(pending, overloads, s.admittedTexts())
 	var statements []pgmigrate.Statement
 	for _, read := range reads {
 		for _, piece := range read.pieces {
@@ -451,24 +453,29 @@ func catalogFunction(name, oid, text string) pgmigrate.CreateFunction {
 	return pgmigrate.CreateFunction{Name: pgmigrate.RelationName{Name: name}, Args: "the catalog's oid " + oid, Language: "unread"}
 }
 
-// migrationRead is a pending migration as the guard reads it: whether AdmittedAnySize admits it as
-// written, and each piece of its text.
+// migrationRead is a pending migration as the guard reads it: whether the store's list admits it as
+// a landed text, written as it is, or lists it as a new text, whose do bodies' DDL alone the entry
+// lifts (pgmigrate.BodyDDL), and each piece of its text.
 type migrationRead struct {
 	migration pgmigrate.Migration
 	admitted  bool
+	listed    bool
 	pieces    []pieceRead
 }
 
 // pieceRead is one piece of a migration's text, a top-level statement's text
 // (pgmigrate.StatementTexts): the text, each statement it runs with its place, or why the reader
-// cannot read it, and the statements of each body its calls reach (pgmigrate.FollowCalls), or why
-// the guard cannot follow one.
+// cannot read it, the statements of each body its calls reach (pgmigrate.FollowCalls), or why the
+// guard cannot follow one, and whether it calls a function that may run SQL (callsSQL): any but the
+// pg_catalog functions pgmigrate.RunsNoSQL admits, a call an execute template's placeholder names
+// included.
 type pieceRead struct {
 	text       string
 	placed     []pgmigrate.Placed
 	err        error
 	followed   []pgmigrate.FollowedStatement
 	unfollowed error
+	callsSQL   bool
 }
 
 // pieceText is a piece of a migration's text as the reader reads it alone: each statement it runs
@@ -530,18 +537,20 @@ func onProcessors(count int, read func(i int)) {
 	wait.Wait()
 }
 
-// readPending reads each pending migration (readPieces) and, but for one AdmittedAnySize admits,
-// follows each call of its pieces in order to the definitions of overloads, which each top-level
-// definition of a piece joins for the pieces after it.
-func readPending(pending []pgmigrate.Migration, overloads *overloads) []migrationRead {
+// readPending reads each pending migration (readPieces), with its entry of admitted, and, but for a
+// landed text, follows each call of its pieces in order to the definitions of overloads, which each
+// top-level definition of a piece joins for the pieces after it.
+func readPending(pending []pgmigrate.Migration, overloads *overloads, admitted pgmigrate.AdmittedTexts) []migrationRead {
 	var bodies pgmigrate.FunctionBodies
 	reads := make([]migrationRead, len(pending))
 	for i, pieces := range readPieces(pending) {
-		read := migrationRead{migration: pending[i], admitted: AdmittedAnySize.Admits(pending[i])}
+		entry, ok := admitted.Entry(pending[i])
+		read := migrationRead{migration: pending[i], admitted: ok && entry.Landed, listed: ok && !entry.Landed}
 		for _, piece := range pieces {
 			p := pieceRead{text: piece.text, placed: piece.placed, err: piece.err}
 			if piece.err == nil && !read.admitted {
 				p.followed, p.unfollowed = bodies.FollowCalls(piece.calls, overloads.define)
+				p.callsSQL = slices.ContainsFunc(piece.calls, func(call pgmigrate.RelationName) bool { return !pgmigrate.RunsNoSQL(call) })
 			}
 			read.pieces = append(read.pieces, p)
 			for _, placed := range piece.placed {
@@ -814,7 +823,11 @@ func readGuardFacts(ctx context.Context, q pgmigrate.Querier, run pgmigrate.Lock
 	request := factsRequest{Relations: []string{}, Columns: []columnRequest{}, Types: []string{}, Functions: []string{}}
 	seen := map[any]bool{}
 	for _, statement := range statements {
-		for _, n := range namesOf(statement) {
+		names := namesOf(statement)
+		if s, ok := statement.(pgmigrate.DML); ok {
+			names = append(names, slices.DeleteFunc(slices.Clone(s.Reads), func(n pgmigrate.RelationName) bool { return !inPublic(n) })...)
+		}
+		for _, n := range names {
 			if !seen["relation "+n.Name] {
 				seen["relation "+n.Name] = true
 				request.Relations = append(request.Relations, n.Name)
@@ -995,7 +1008,11 @@ func (g *runGuard) lookup(n pgmigrate.RelationName) *runRelation {
 // guard judges on its table (judge), a call it cannot follow and a call of a body that runs a
 // statement other than a data statement. It follows each top-level statement it judged (apply),
 // and plans a measure of each it admitted only by its table's size at the step (measured). A
-// migration AdmittedAnySize admits it does not judge (admit).
+// landed text the store's list admits it does not judge (admit). For a new text the list names it
+// lifts only the refusal of a do body's DDL (pgmigrate.BodyDDL), which it judges as a top-level
+// statement (judgeBodyDDL), measures right before the do statement, and does not follow: a loop or
+// a branch of the body decides whether and when it ran, so each fact it changes is unknown for the
+// whole body and the rest of the run.
 func (g *runGuard) judgeMigration(read migrationRead) []error {
 	if read.admitted {
 		g.admit(read)
@@ -1014,11 +1031,42 @@ func (g *runGuard) judgeMigration(read migrationRead) []error {
 			text = piece.text
 		}
 		function := ""
-		for _, p := range piece.placed {
+		// filled says that another statement of the do body, wherever it stands, may write rows or
+		// change a table the body does not name: a row write, a truncate, another DDL statement, a
+		// read of a view or a call of a function that may run SQL can, through a trigger, a cascade
+		// or a function, and a loop can run a statement written later before one written earlier.
+		// Then each table of each DDL statement the entry lifts counts as above the bound.
+		var lifted []int
+		changes := 0
+		for k, p := range piece.placed {
+			if read.listed && pgmigrate.BodyDDL(p) && pgmigrate.AnySizeRefusal(p) != "" {
+				lifted = append(lifted, k)
+			}
+			if p.InBody && !p.Function && !g.bodyReads(p.Statement) {
+				changes++
+			}
+		}
+		filled := piece.callsSQL || changes > 1
+		for k, p := range piece.placed {
 			if f, ok := p.Statement.(pgmigrate.CreateFunction); ok && !p.InBody && !p.Template {
 				function = written(f.Name)
 			}
 			switch why := pgmigrate.AnySizeRefusal(p); {
+			case why != "" && slices.Contains(lifted, k):
+				before := len(g.touches)
+				for _, other := range lifted {
+					if other != k {
+						g.touches = append(g.touches, g.unknownAfter(piece.placed[other].Statement)...)
+					}
+				}
+				refusal := g.judgeBodyDDL(m, p.Statement, filled)
+				g.touches = g.touches[:before]
+				if refusal != nil {
+					refusals = append(refusals, refusal)
+				} else if planned, ok := g.measured(m, p.Statement); ok {
+					planned.piece = i
+					measures = append(measures, planned)
+				}
 			case why != "":
 				refusals = append(refusals, g.anySizeRefusal(m, p, why, function))
 			case p.InBody || p.Template:
@@ -1031,6 +1079,9 @@ func (g *runGuard) judgeMigration(read migrationRead) []error {
 				}
 				g.apply(p.Statement, text)
 			}
+		}
+		for _, k := range lifted {
+			g.touches = append(g.touches, g.unknownAfter(piece.placed[k].Statement)...)
 		}
 		if piece.unfollowed != nil {
 			refusals = append(refusals, &LargeTableRefusal{Migration: m.Name, Statement: "a call the guard cannot follow", Limit: g.bound, Fix: fixCallUnread, why: piece.unfollowed.Error(), atAnySize: true})
@@ -1068,6 +1119,63 @@ func (g *runGuard) measured(m pgmigrate.Migration, st pgmigrate.Statement) (meas
 	return measure{table: ref.rel.name, tree: recurses(st), refusal: *refusal}, true
 }
 
+// judgeBodyDDL is the guard's decision on st, a do body's DDL that a new text's entry lifts: as on
+// a top-level statement (judge), but where another statement of the body may write rows or change a
+// table (filled), st's table counts as above the bound whatever its size at the step, since what
+// the body does reaches it before the runner can measure it.
+func (g *runGuard) judgeBodyDDL(m pgmigrate.Migration, st pgmigrate.Statement, filled bool) *LargeTableRefusal {
+	if refusal := g.judge(m, st); refusal != nil || !filled {
+		return refusal
+	}
+	ref, known := g.tableOf(st)
+	if !known || ref == nil {
+		return nil
+	}
+	why := "another statement of the do body writes rows, truncates, runs DDL, reads a view or calls a function that may run SQL (any but the pg_catalog functions pgmigrate.RunsNoSQL admits), whose trigger, cascade or body can fill or change " + written(ref.name) + ", so the guard counts the table above the bound"
+	if inPart := pgmigrate.ReadInPart(st); inPart != "" {
+		return g.refusal(m, st, *ref, why+", and the reader read the statement only in part ("+inPart+")", fixReadWhole)
+	}
+	if refusal := g.largeTableRule(m, st, *ref); refusal != nil {
+		refusal.why = why + ": " + refusal.why
+		return refusal
+	}
+	return nil
+}
+
+// bodyReads says whether st, a statement of a do body, only reads: a read of tables and pg_catalog
+// relations, and lock table. A read of a relation the run's map holds as no table of public, such
+// as a view, does not count, since its rule or a function it calls may write.
+func (g *runGuard) bodyReads(st pgmigrate.Statement) bool {
+	switch s := st.(type) {
+	case pgmigrate.DML:
+		return len(s.Writes) == 0 && !slices.ContainsFunc(s.Reads, func(read pgmigrate.RelationName) bool {
+			rel := g.lookup(read)
+			return inPublic(read) && (rel == nil || !rel.isTable())
+		})
+	case pgmigrate.TableStatement:
+		return s.Kind == pgmigrate.TableLock
+	}
+	return false
+}
+
+// unknownAfter is st's touches, st a do body's DDL that a new text's entry lifts, and a change of
+// each relation st names, so each fact st may change is unknown for the body's other statements
+// and the rest of the run: a loop or a branch of the body decides whether and when st ran, so the
+// run's map does not follow it.
+func (g *runGuard) unknownAfter(st pgmigrate.Statement) []runTouch {
+	touches := g.touchesOf(st)
+	for _, name := range namesOf(st) {
+		rel := g.lookup(name)
+		if rel != nil && rel.isIndex() {
+			rel = rel.table
+		}
+		if rel != nil {
+			touches = append(touches, runTouch{kind: pgmigrate.TouchRelation, rel: rel})
+		}
+	}
+	return touches
+}
+
 // anySizeRefusal is the refusal of p, a statement of migration m that pgmigrate.AnySizeRefusal
 // refuses for why; function is the function or procedure whose body holds p where the piece
 // defines one, else "".
@@ -1088,9 +1196,13 @@ func (g *runGuard) anySizeRefusal(m pgmigrate.Migration, p pgmigrate.Placed, why
 	return r
 }
 
-// anySizeFix is the fix of p, a statement refused at any size: its kind's; else, in a body or an
-// execute, a move to top level, and for a data statement an execute template names a part of by a
-// placeholder, that part written out; else objects of public reached by names that need no path.
+// anySizeFix is the fix of p, a statement refused at any size: its kind's; for a data statement an
+// execute template names a part of by a placeholder, that part written out; for a statement that
+// names no table and that the reader refuses wherever it stands, such as a set_config of
+// search_path in a body, objects of public reached by names that need no path, which moving it to
+// top level would not give; else, in a do body, a move to top level or an entry of the list for DDL
+// that depends on the data, and in a function's body or an execute, a move to top level, where the
+// statement's own fix applies; else objects of public reached by names that need no path.
 func anySizeFix(p pgmigrate.Placed) string {
 	switch p.Statement.(type) {
 	case pgmigrate.DynamicSQL:
@@ -1110,8 +1222,15 @@ func anySizeFix(p pgmigrate.Placed) string {
 			return fixPlaceholder
 		}
 		return fixPublicNames
+	case pgmigrate.NoTable:
+		if pgmigrate.AnySizeRefusal(pgmigrate.Placed{Statement: p.Statement}) != "" {
+			return fixPublicNames
+		}
 	}
-	if p.InBody || p.Template {
+	switch {
+	case p.InBody && !p.Function:
+		return fixDoBody
+	case p.InBody || p.Template:
 		return fixInBody
 	}
 	return fixPublicNames
@@ -1126,7 +1245,7 @@ func (g *runGuard) calledBodyRefusals(m pgmigrate.Migration, followed []pgmigrat
 	refused := map[string]bool{}
 	for _, f := range followed {
 		function := written(f.Function)
-		why := pgmigrate.AnySizeRefusal(pgmigrate.Placed{Statement: f.Statement, InBody: true, Template: f.Template})
+		why := pgmigrate.AnySizeRefusal(pgmigrate.Placed{Statement: f.Statement, InBody: true, Function: true, Template: f.Template})
 		if why == "" || refused[function] {
 			continue
 		}
@@ -1141,7 +1260,7 @@ func (g *runGuard) calledBodyRefusals(m pgmigrate.Migration, followed []pgmigrat
 	return refusals
 }
 
-// admit follows a migration AdmittedAnySize admits as written, which it does not judge: the run's
+// admit follows a migration the store's list admits as written, which it does not judge: the run's
 // map follows its top-level statements, and every fact of each relation its statements other than
 // data statements change, at any place, is unknown for the rest of the run, since the guard follows
 // no body of it. The runner measures such a relation at each later statement as any other

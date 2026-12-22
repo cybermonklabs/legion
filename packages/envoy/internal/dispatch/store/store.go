@@ -97,6 +97,10 @@ type Store struct {
 	// never judges. Nil, as Open leaves it and as in a Store literal, is SupersededMigrations(); a
 	// store test sets a list of its own, an empty one included.
 	superseded []SupersededMigration
+	// admitted is the store's list of landed texts its guard admits as written (admittedTexts). Nil,
+	// as Open leaves it and as in a Store literal, is AdmittedAnySize; a store test sets a list of
+	// its own, an empty one included.
+	admitted pgmigrate.AdmittedTexts
 	// owedIndexBuildTimeout is the lock bound of the background job's builds (BuildOwedIndexes).
 	// Zero, as Open leaves it and as in a Store literal, is owedIndexBuildLockTimeout. A store test
 	// sets a shorter one.
