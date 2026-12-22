@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // lookFence is a test stub for Deps.LookHolds: it holds a single open look and id while the issue
@@ -161,7 +162,7 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 				}
 
 				gated.release <- struct{}{}
-				h.m.Wait()
+				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 				// Second half: once L1's send is answered, L2's retry replaces L1 as row 3.
 				h.conns.Register(testToken, h.conn)
@@ -200,7 +201,7 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 					t.Fatal("TimerTurn is still armed after L1 retirement")
 				}
 				gated.release <- struct{}{}
-				h.m.Wait()
+				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			},
 		},
 		{
@@ -254,7 +255,7 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 
 				// The busy answer takes L2's confirmation back.
 				gated.release <- struct{}{}
-				h.m.Wait()
+				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 				if p := h.pending(); p.ID != reqL2.ID || !p.ConfirmedAt.IsZero() {
 					t.Fatalf("pending after busy answer = %+v, want L2 confirmation taken back", p)
 				}
@@ -660,7 +661,7 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 				}
 
 				gated.release <- struct{}{}
-				h.m.Wait()
+				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 				retired, err := h.m.RetireLookTask(h.ctx, look1, false)
 				if err != nil || !retired {

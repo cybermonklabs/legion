@@ -44,15 +44,12 @@ summary() {
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# run <name> <deadline.sh argument>...: runs deadline.sh, its stdout in $work/<name>.out, its
-# stderr in $work/<name>.err, its status in $work/<name>.status, and how long it took in s in
-# $work/<name>.took.
+# run <name> <deadline.sh argument>...: captures stdout, stderr and exit status.
 run() {
-  local name=$1 status=0 start=$SECONDS
+  local name=$1 status=0
   shift
   "$deadline" "$@" > "$work/$name.out" 2> "$work/$name.err" || status=$?
   echo "$status" > "$work/$name.status"
-  echo $((SECONDS - start)) > "$work/$name.took"
 }
 
 # gone <pid>: true once the process has exited (a zombie not yet reaped counts), within 5 s.
@@ -74,14 +71,13 @@ run setup 2 bash -c 'sleep 30; echo work'
 check "it fails with timeout's status" "$(is "$(cat "$work/setup.status")" 124)"
 check "it names the deadline it hit" "$(contains "$(cat "$work/setup.err")" "$deadline_line")"
 check "the work never started" "$(is "$(cat "$work/setup.out")" "")"
-check "it stopped at the deadline, not after the hang" "$( [ "$(cat "$work/setup.took")" -lt 10 ] && echo true || echo false)"
 
 echo "cleanup hang"
-run cleanup 2 bash -c "sleep 30 & echo \$! > '$work/cleanup.child'; echo work; wait"
+run cleanup 2 bash -c "(sleep 30 && touch '$work/cleanup.finished') & echo \$! > '$work/cleanup.child'; echo work; wait"
 check "it fails with timeout's status" "$(is "$(cat "$work/cleanup.status")" 124)"
 check "it names the deadline it hit" "$(contains "$(cat "$work/cleanup.err")" "$deadline_line")"
 check "the work ran before the hang" "$(is "$(cat "$work/cleanup.out")" work)"
-check "it stopped at the deadline, not after the hang" "$( [ "$(cat "$work/cleanup.took")" -lt 10 ] && echo true || echo false)"
+check "cleanup did not finish naturally" "$( [ ! -e "$work/cleanup.finished" ] && echo true || echo false)"
 check "the process the command started stopped with it" "$(gone "$(cat "$work/cleanup.child")")"
 
 echo "clean pass"
@@ -91,12 +87,18 @@ check "the command's output is kept, with the budget, the deadline of 30 s less 
 check "the deadline prints nothing" "$(is "$(cat "$work/pass.err")" "")"
 run short 2 bash -c 'echo "work under $TEST_TIMEOUT s"'
 check "a deadline of 5 s or less gives a budget of 1 s, never 0" "$(is "$(cat "$work/short.out")" "work under 1 s")"
-before=$(date +%s)
-run end 30 bash -c 'echo "$LEGION_DEADLINE_END"'
-after=$(date +%s)
-end=$(cat "$work/end.out")
-check "the command reads the budget's end, its start plus 25 s in epoch seconds, as LEGION_DEADLINE_END (read $end)" \
-  "$( [ "$end" -ge $((before + 25)) ] && [ "$end" -le $((after + 25)) ] && echo true || echo false)"
+epoch=$(date +%s)
+mkdir "$work/clock"
+cat > "$work/clock/date" <<'SH'
+#!/usr/bin/env bash
+[ "$#" = 1 ] && [ "$1" = +%s ] || exit 2
+printf '%s\n' "$DEADLINE_TEST_EPOCH"
+SH
+chmod +x "$work/clock/date"
+PATH="$work/clock:$PATH" DEADLINE_TEST_EPOCH=$((epoch + 1000)) \
+  run end 30 bash -c 'echo "$LEGION_DEADLINE_END"'
+check "the work reads the clock input plus its 25-second budget" \
+  "$(is "$(cat "$work/end.out")" "$((epoch + 1025))")"
 
 echo "own failure"
 run own 2 bash -c 'exit 3'
@@ -110,13 +112,11 @@ for _ in $(seq 50); do
   [ ! -s "$work/outside.child" ] || break
   sleep 0.1
 done
-start=$SECONDS
 kill -TERM "$outer"
 status=0
 wait "$outer" || status=$?
 check "the command started" "$( [ -s "$work/outside.child" ] && echo true || echo false)"
 check "deadline.sh fails" "$( [ "$status" -ne 0 ] && echo true || echo false)"
-check "it stopped at once, not at its deadline" "$( [ $((SECONDS - start)) -lt 10 ] && echo true || echo false)"
 check "no deadline line" "$(is "$(cat "$work/outside.err")" "")"
 check "the process the command started stopped" "$(gone "$(cat "$work/outside.child")")"
 

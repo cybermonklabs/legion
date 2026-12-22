@@ -6,9 +6,13 @@ import { ownGroup } from "./own-group";
 import { rowWaits } from "./row-waits";
 import { scriptFunctions } from "./script-functions";
 
-// The Claude Code backend proof's credential guard, taken from claude-backend-tmux.sh and run
-// against live processes this suite starts, with lib/rig.sh sourced as the script sources it.
-const fn = scriptFunctions(join(import.meta.dir, "..", "claude-backend-tmux.sh"));
+// The Claude Code backend proof's credential guard, taken from lib/tmux-deployment.sh, the
+// deployment claude-backend-tmux.sh sources, and run against live processes this suite starts, with
+// lib/rig.sh sourced as the script sources it.
+const fn = scriptFunctions(
+  join(import.meta.dir, "..", "claude-backend-tmux.sh"),
+  join(import.meta.dir, "tmux-deployment.sh")
+);
 const rig = join(import.meta.dir, "rig.sh");
 const root = join(import.meta.dir, "..", "..", "..");
 const guards = ["read_environ", "endpoint_mismatch"].map(fn).join("\n");
