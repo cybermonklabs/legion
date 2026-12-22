@@ -2829,18 +2829,20 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 	}
 }
 
-// refuseOptionMovedOutOfOpenAsk refuses a move of the block carrying id out of the options of the
-// open ask that holds it in before, naming the ask: such a move took the option from the list a
-// person answers from, and the ask record stopped listing it, with no refusal (INFRA-4345 R4, from
-// dispatch://INFRA-2374/comment/4a18cde4-4982-4477-bec4-23ed8bdaf332, item 2). A move within the
-// ask's options stands, as does a move of a block no open ask holds.
+// refuseOptionMovedOutOfOpenAsk refuses a move of the block carrying id out of the options of its
+// open owner in before (openAskHolding), naming the owner: the move would take the option from the
+// list a person answers from, and the ask record would stop listing it. The move stands where the
+// block's owner in after is the same block and keeps every direct option (keepsDirectOptions), so
+// a move within the owner's options stands, and a move into another waiting block's options, an
+// outer one's included, or under another option is refused. A move of a block whose owner is not
+// open, or that has none, stands.
 func refuseOptionMovedOutOfOpenAsk(before, after *pmdoc.Node, id string) error {
 	ask := openAskHolding(before, id)
 	if ask == nil {
 		return nil
 	}
 	askID := ask.ID()
-	if held := blockWithID(after, askID, "ask"); held != nil && holdsBlockID(held, id) {
+	if owner := optionOwner(after, id); owner != nil && owner.ID() == askID && owner.Type == ask.Type && keepsDirectOptions(ask, owner) {
 		return nil
 	}
 	return &ErrInvalidOp{Field: "block", Reason: fmt.Sprintf(
@@ -2849,44 +2851,91 @@ func refuseOptionMovedOutOfOpenAsk(before, after *pmdoc.Node, id string) error {
 	)}
 }
 
-// openAskHolding is the open ask block of tree holding a block carrying id among its options, or
-// nil where none does.
-func openAskHolding(tree *pmdoc.Node, id string) *pmdoc.Node {
-	var found *pmdoc.Node
-	var walk func(node, ask *pmdoc.Node)
-	walk = func(node, ask *pmdoc.Node) {
-		if found != nil {
-			return
-		}
-		if node.Type == "ask" {
-			ask = nil
-			if state, _ := pmdoc.AskOf(node).State(); state == "" || state == asks.StateOpen {
-				ask = node
-			}
-		}
-		if ask != nil && node.Type == "bullet_list" && holdsBlockID(node, id) {
-			found = ask
-			return
-		}
-		for _, child := range node.Children {
-			walk(child, ask)
+// keepsDirectOptions reports whether every direct option of a waiting block in before is still a
+// direct option of it in after. The ask record lists only the direct items of the block's option
+// list (parseAskBlock), so a move that takes one into a sub-list under another option, or the
+// whole option list under one, takes it off the options a person answers from; a move that adds
+// one, such as a sub-item's promotion, keeps them all.
+func keepsDirectOptions(before, after *pmdoc.Node) bool {
+	kept := directOptions(after)
+	for _, id := range directOptions(before) {
+		if !slices.Contains(kept, id) {
+			return false
 		}
 	}
-	walk(tree, nil)
-	return found
+	return true
 }
 
-// holdsBlockID reports whether node or a block under it carries id.
-func holdsBlockID(node *pmdoc.Node, id string) bool {
-	if node.ID() == id {
-		return true
-	}
-	for _, child := range node.Children {
-		if holdsBlockID(child, id) {
-			return true
+// directOptions is the ids of the direct items of block's own option lists.
+func directOptions(block *pmdoc.Node) []string {
+	var ids []string
+	for _, child := range block.Children {
+		if child.Type != "bullet_list" {
+			continue
+		}
+		for _, item := range child.Children {
+			if id := item.ID(); id != "" {
+				ids = append(ids, id)
+			}
 		}
 	}
-	return false
+	return ids
+}
+
+// openAskHolding is the owner of the block of tree carrying id (optionOwner) where that owner is
+// open, else nil.
+func openAskHolding(tree *pmdoc.Node, id string) *pmdoc.Node {
+	owner := optionOwner(tree, id)
+	if owner == nil {
+		return nil
+	}
+	if state, _ := pmdoc.AskOf(owner).State(); state != "" && state != asks.StateOpen {
+		return nil
+	}
+	return owner
+}
+
+// optionOwner is the block of tree whose options hold the block carrying id, whatever its state:
+// the nearest block above it of a type the installed manifest makes wait on a person
+// (pmdoc.TypeWaitsOnPerson) with a bullet list between the two, the block itself counted as the
+// list when it is one. A waiting block nested in an option owns its own options, while its
+// question is content of the outer block's option: where a waiting block holds the block outside a
+// list, the walk goes on up. It is nil where no block carries id or no such block stands above it.
+func optionOwner(tree *pmdoc.Node, id string) *pmdoc.Node {
+	path := pathToBlock(tree, id)
+	for at := len(path) - 2; at >= 0; at-- {
+		if !pmdoc.TypeWaitsOnPerson(path[at].Type) {
+			continue
+		}
+		if slices.ContainsFunc(path[at+1:], func(node *pmdoc.Node) bool { return node.Type == "bullet_list" }) {
+			return path[at]
+		}
+	}
+	return nil
+}
+
+// pathToBlock is the nodes of tree from tree down to the block carrying id, both included, or nil
+// where no block carries id.
+func pathToBlock(tree *pmdoc.Node, id string) []*pmdoc.Node {
+	var path []*pmdoc.Node
+	var walk func(node *pmdoc.Node) bool
+	walk = func(node *pmdoc.Node) bool {
+		path = append(path, node)
+		if node.ID() == id {
+			return true
+		}
+		for _, child := range node.Children {
+			if walk(child) {
+				return true
+			}
+		}
+		path = path[:len(path)-1]
+		return false
+	}
+	if id == "" || !walk(tree) {
+		return nil
+	}
+	return path
 }
 
 // listItemSelected is the id of the list item a find's list marker selected (resolveEditQuote's
