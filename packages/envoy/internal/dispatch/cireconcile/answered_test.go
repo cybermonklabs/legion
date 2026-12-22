@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // stampedLine is the INFO line a pass writes for each head it stamps from what its read of GitHub
@@ -744,11 +745,11 @@ func TestABucketThatKeepsRecordsForEverStampsARecordUntilInfinityAndAHeadWithNon
 }
 
 // A stamp from a read takes, for a head the bucket holds a record of (#7), that record's expiry:
-// the put time the bucket answered plus its MaxAge, not the time of the stamp plus MaxAge, though
-// the stamp's write comes 50 ms after the bucket answers. And it moves no deadline back: a head
-// GitHub answers nothing for (#8), whose row holds a deadline three hours on, keeps it. The
-// controls are a stamp that writes the database's now() plus MaxAge for a head with a record, and
-// one that writes its deadline over a later one.
+// the put time the bucket answered plus its MaxAge, not the time of the stamp plus MaxAge. The
+// database clock must be at least 50 ms past that put time before the pass can write. The
+// stamp does not move a later deadline back: the head GitHub answers nothing for (#8) keeps
+// its three-hour deadline. The controls use now() plus MaxAge for the record's expiry or
+// overwrite a later deadline.
 func TestAStampFromItsReadTakesTheRecordsExpiryAndKeepsALaterDeadline(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -758,7 +759,19 @@ func TestAStampFromItsReadTakesTheRecordsExpiryAndKeepsALaterDeadline(t *testing
 		listsPulls(checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"), gitHubRepository, 7))
 	h.exec(`update pull_request_heads set ci_record_expires_at = now() + interval '3 hours' where repo = $1 and number = 8`, gitHubRepository)
 	writer := h.bindAnswerWriter()
-	writer.pause = 50 * time.Millisecond
+	writer.afterHasRecord = func(number string, created time.Time) {
+		if number != "7" {
+			return
+		}
+		writer.afterHasRecord = nil
+		testwait.Eventually(t, "the database clock to pass the record's put time by 50 ms", func() bool {
+			var ready bool
+			if err := h.pool.QueryRow(t.Context(), `select clock_timestamp() >= $1`, created.Add(50*time.Millisecond)).Scan(&ready); err != nil {
+				t.Fatal(err)
+			}
+			return ready
+		})
+	}
 
 	h.pass()
 

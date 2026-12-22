@@ -9,11 +9,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// answerWriter is the writer the pass binds (Reconciler.Open) with the faults and the pauses the
-// tests of a stamp from a read's answer need around the real one: the bucket's MaxAge answered as
-// maxAge says (the bucket's own where nil), a hook that runs once before the next HasRecord, a
-// HasRecord that fails, a pause after each HasRecord answers, a failure of the first ReadHead
-// after a RecordRuns, the read of the record after the read's writes (takeUpHead), and a hook
+// answerWriter is the writer the pass binds (Reconciler.Open) with the faults and hooks tests
+// need: an optional MaxAge override, one hook before the next HasRecord, a HasRecord error, a
+// hook after HasRecord finds a record, a failure of the first ReadHead after a RecordRuns, and a hook
 // that runs once after the first CarriesHead that follows a RecordRuns, the look after the read's
 // writes, before that read of the record. With lagging, ReadHead answers as a copy of the bucket
 // one write behind its leader would: after the first RecordRuns, the record as the first ReadHead
@@ -25,7 +23,7 @@ type answerWriter struct {
 	maxAge             func() (time.Duration, error)
 	beforeHasRecord    func()
 	hasRecordErr       error
-	pause              time.Duration
+	afterHasRecord     func(number string, created time.Time)
 	created            map[string]time.Time
 	failReadAfterWrite bool
 	failNextRead       bool
@@ -72,8 +70,10 @@ func (w *answerWriter) HasRecord(ctx context.Context, owner, repo, number, sha s
 	exists, created, err := w.Writer.HasRecord(ctx, owner, repo, number, sha)
 	if exists {
 		w.created[number] = created
+		if hook := w.afterHasRecord; hook != nil {
+			hook(number, created)
+		}
 	}
-	time.Sleep(w.pause)
 	return exists, created, err
 }
 
