@@ -616,6 +616,50 @@ func TestCoreMoveHasOneWriter(t *testing.T) {
 	})
 }
 
+// The ready path's starts raise the entry observation of their own kind after the start, so the
+// core judges each one's merge forward (entryApplied) and the engine judges none: the gate's first
+// start of a task raises one EntryApplied{first_start} at the place it started, and a person's
+// restart of a task its owner stopped raises one EntryApplied{restart_from_stop} at step 1. Planted
+// faults it catches: a first start or a restart that raises no observation, or one of another kind.
+func TestTheReadyPathRaisesEachStartsOwnEntry(t *testing.T) {
+	t.Parallel()
+	t.Run("the gate's first start raises first_start", func(t *testing.T) {
+		t.Parallel()
+		const key = "LEGION-208"
+		r, entries, _ := newEntryRig(t)
+		r.root(t, phase.Admitted)
+		generation := issueRecord(t, r.pool, key).Generation
+		seedStepsPlan(t, r.pool, key, generation, "implementer", "tester")
+		firstStep(t, r.pool, r.engine, key)
+		if a := coreTaskOf(t, r.pool, r.engine, key, "a"); a.At != 1 || a.State != coreworkflow.TaskRunning {
+			t.Fatalf("control: the first start left task a of %s at %d, %s; want it running at its first step", key, a.At, a.State)
+		}
+		want := coreworkflow.EntryApplied{Generation: int64(generation), Task: "a", Place: 1, Kind: coreworkflow.EntryFirstStart}
+		if seen := entries.of(key, "a"); len(seen) != 1 || seen[0].entry != want {
+			t.Errorf("the first start raised the entry observations %+v; want the one %+v", seen, want)
+		}
+	})
+	t.Run("the restart of a stopped task raises restart_from_stop", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		engine := gatedStepEngine(config.DesignGateRootIssues, nil)
+		entries := recordEntries(engine)
+		root := stoppedWithItsGateOpen(t, pool, engine)
+		before := len(entries.entries)
+		restartsAtStepOne(t, pool, engine, root.Key)
+		var seen []recordedEntry
+		for _, e := range entries.entries[before:] {
+			if e.issue == root.Key {
+				seen = append(seen, e)
+			}
+		}
+		want := coreworkflow.EntryApplied{Generation: int64(root.Generation), Task: "a", Place: 1, Kind: coreworkflow.EntryRestartFromStop}
+		if len(seen) != 1 || seen[0].entry != want {
+			t.Errorf("the restart raised the entry observations %+v; want the one %+v", seen, want)
+		}
+	})
+}
+
 // readyEventsKept counts the core_events rows the runner keeps under the keys of the ready events
 // (workflowcore.ReadyKey, ReadyFirstStartKey): a spent key would leave one, and its event again would
 // be answered from it, never reaching the core.
