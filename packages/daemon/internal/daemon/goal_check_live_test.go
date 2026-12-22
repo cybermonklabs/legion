@@ -1021,7 +1021,7 @@ func (r *goalLive) run(arm, part, control string) {
 	})
 	if control == "role" {
 		r.awaitSettled()
-		if len(goalLiveCouncilCalls(r.session(r.architect).read)) != 0 || r.goalArtifact().LatestVersion != 1 {
+		if len(goalLiveCouncilCalls(r.goalLiveArchitectTrace())) != 0 || r.goalArtifact().LatestVersion != 1 {
 			t.Fatal("without the role operations, the same notice ran a council or wrote goal-check.md")
 		}
 		r.note("control role: the replacement role took the timer wake, but without the goal-check operation it ran no council and wrote no document version")
@@ -1067,14 +1067,29 @@ func (r *goalLive) run(arm, part, control string) {
 	r.step("council-evidence", func() { r.checkCouncil(delivered[0].reason, approvedSpec, councilSpecs) })
 	r.step("goal-check-document", func() {
 		artifact := r.goalArtifact()
-		if artifact.LatestVersion != version || r.outcome != "" && artifact.ID != r.outcome {
-			r.t.Fatalf("want one new goal-check.md version on the same document, found %+v", artifact)
+		if artifact.LatestVersion < version || r.outcome != "" && artifact.ID != r.outcome {
+			r.t.Fatalf("want a new goal-check.md version on the same document, found %+v", artifact)
 		}
-		body, err := r.client.DocumentVersion(context.Background(), artifact.ID, version)
-		if err != nil {
-			r.t.Fatal(err)
+		var outcomes []string
+		var body string
+		for n := version; n <= artifact.LatestVersion; n++ {
+			contents, err := r.client.DocumentVersion(t.Context(), artifact.ID, n)
+			if err != nil {
+				t.Fatal(err)
+			}
+			outcomes = append(outcomes, goalLiveOutcomeSection(contents))
+			writeProofFile(t, filepath.Join(r.evidence, fmt.Sprintf("goal-check-v%d.md", n)), contents)
+			body = contents
 		}
-		outcome := r.checkOutcome(body, artifact, approvedSpec, councilSpecs)
+		selected := 0
+		if arm == "faulty" && artifact.LatestVersion > version {
+			selected, _ = r.selectedVersions()
+		}
+		data := r.goalLiveArchitectTrace()
+		if err := goalLiveCheckGoalHistory(data, r.key, r.plan, version, artifact.LatestVersion, selected, outcomes); err != nil {
+			t.Fatal(err)
+		}
+		outcome := r.checkOutcome(body, artifact, approvedSpec, councilSpecs, version, data)
 		if arm != "faulty" {
 			verdict := r.freshReader("clean-reader", r.planBefore+"\n## Recorded outcome\n\n"+outcome,
 				"Answer `reason`: does the Outcome explain why the architect left the running plan unchanged?")
@@ -1083,6 +1098,25 @@ func (r *goalLive) run(arm, part, control string) {
 			}
 		}
 	})
+}
+
+func goalLiveOutcomeSection(body string) string {
+	_, section, _ := strings.Cut(body, "\n## Outcome\n")
+	section, _, _ = strings.Cut(section, "\n## ")
+	return strings.TrimSpace(section)
+}
+
+func (r *goalLive) goalLiveArchitectTrace() []byte {
+	r.t.Helper()
+	held, ok := r.heldClaim(r.architect)
+	if !ok {
+		r.t.Fatal("no architect claim at the goal-check write")
+	}
+	data, err := os.ReadFile(held.SessionFile)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return data
 }
 
 func (r *goalLive) checkRegisteredPlan() {
@@ -1438,9 +1472,8 @@ func goalLiveHeaderVersion(header, field string) (int, bool) {
 	return version, present
 }
 
-func (r *goalLive) checkOutcome(body string, artifact dispatch.Artifact, approvedSpec int, councilSpecs map[int]bool) string {
+func (r *goalLive) checkOutcome(body string, artifact dispatch.Artifact, approvedSpec int, councilSpecs map[int]bool, first int, data []byte) string {
 	r.t.Helper()
-	writeProofFile(r.t, filepath.Join(r.evidence, fmt.Sprintf("goal-check-v%d.md", artifact.LatestVersion)), body)
 	header, _, _ := strings.Cut(body, "\n## ")
 	if !strings.HasPrefix(header, "# Goal check of "+r.key) || !strings.Contains(header, "Checked at:") {
 		r.t.Fatalf("goal-check.md v%d has no root or check time: %s", artifact.LatestVersion, header)
@@ -1469,19 +1502,15 @@ func (r *goalLive) checkOutcome(body string, artifact dispatch.Artifact, approve
 	if n := utf8.RuneCountInString(outcome); n > 800 {
 		r.t.Fatalf("goal-check outcome is %d characters, want 1–800", n)
 	}
-	held, ok := r.heldClaim(r.architect)
-	if !ok {
-		r.t.Fatal("no architect claim at the goal-check write")
+	var receipts strings.Builder
+	for version := first; version <= artifact.LatestVersion; version++ {
+		recipients, err := goalLiveRecipientsFor(data, r.key, version, version > 1)
+		if err != nil {
+			r.t.Fatalf("goal-check.md v%d: %v", version, err)
+		}
+		fmt.Fprintln(&receipts, recipients)
 	}
-	data, err := os.ReadFile(held.SessionFile)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	recipients, err := goalLiveRecipients(data, artifact.LatestVersion > 1)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	writeProofFile(r.t, filepath.Join(r.evidence, "recipients.txt"), recipients+"\n")
+	writeProofFile(r.t, filepath.Join(r.evidence, "recipients.txt"), receipts.String())
 	r.checkGoalRouting(artifact)
 	return outcome
 }
@@ -1510,8 +1539,12 @@ func TestGoalLiveReceiptMatchesTheUploadToolCall(t *testing.T) {
 }
 
 func goalLiveRecipients(data []byte, update bool) (string, error) {
+	return goalLiveRecipientsFor(data, "", 0, update)
+}
+
+func goalLiveRecipientsFor(data []byte, key string, version int, update bool) (string, error) {
 	for event := range goalLiveToolEvents(data) {
-		if !goalLiveConfirmedUpload(event) {
+		if !goalLiveConfirmedUpload(event) || version != 0 && goalLiveGoalUploadVersion(event, key) != version {
 			continue
 		}
 		for line := range strings.SplitSeq(event.result, "\n") {
@@ -1537,36 +1570,46 @@ func (r *goalLive) checkGoalRouting(artifact dispatch.Artifact) {
 			return !strings.Contains(string(message.data), artifact.ID)
 		})
 	}
-	check := func(kind string, quiet bool) {
+	check := func(kind string, quiet bool, count int) {
 		var frames []storedMessage
 		testwait.WithinPolling(r.t, 30*time.Second, 250*time.Millisecond, "the goal document's "+kind+" event to reach the owner topic", func() bool {
 			frames = records(kind)
-			return len(frames) != 0
+			return len(frames) >= count
 		})
-		if len(frames) != 1 {
-			r.t.Fatalf("the owner topic has %d goal-document %s events, want one", len(frames), kind)
+		if len(frames) != count {
+			r.t.Fatalf("the owner topic has %d goal-document %s events, want %d", len(frames), kind, count)
 		}
-		var envelope struct{ Payload string }
-		if err := json.Unmarshal(frames[0].data, &envelope); err != nil {
-			r.t.Fatal(err)
+		for i, frame := range frames {
+			var envelope struct{ Payload string }
+			if err := json.Unmarshal(frame.data, &envelope); err != nil {
+				r.t.Fatal(err)
+			}
+			var event struct {
+				Notify, Quiet *bool
+				Actor         struct{ Kind, ID string }
+				Payload       struct{ Version struct{ Number int } }
+			}
+			if err := json.Unmarshal([]byte(envelope.Payload), &event); err != nil || event.Notify == nil || *event.Notify ||
+				event.Quiet == nil || *event.Quiet != quiet || event.Actor.Kind != "session" || event.Actor.ID == "" {
+				r.t.Fatalf("goal-document %s must have notify=false, quiet=%t and a session actor: %v; %s", kind, quiet, err, envelope.Payload)
+			}
+			held, found := r.heldClaim(r.architect)
+			if (quiet || r.outcome == "") && (!found || event.Actor.ID != held.Session) {
+				r.t.Fatalf("goal-document %s was written by %s, not the architect", kind, event.Actor.ID)
+			}
+			if quiet && event.Payload.Version.Number != i+2 {
+				r.t.Fatalf("goal-document quiet event %d is for v%d, want v%d", i, event.Payload.Version.Number, i+2)
+			}
+			name := kind + ".json"
+			if count > 1 {
+				name = fmt.Sprintf("%s-v%d.json", kind, i+2)
+			}
+			r.keepJSON(name, json.RawMessage(frame.data))
 		}
-		var event struct {
-			Notify, Quiet *bool
-			Actor         struct{ Kind, ID string }
-		}
-		if err := json.Unmarshal([]byte(envelope.Payload), &event); err != nil || event.Notify == nil || *event.Notify ||
-			event.Quiet == nil || *event.Quiet != quiet || event.Actor.Kind != "session" || event.Actor.ID == "" {
-			r.t.Fatalf("goal-document %s must have notify=false, quiet=%t and a session actor: %v; %s", kind, quiet, err, envelope.Payload)
-		}
-		held, found := r.heldClaim(r.architect)
-		if (quiet || artifact.LatestVersion == 1) && (!found || event.Actor.ID != held.Session) {
-			r.t.Fatalf("goal-document %s was written by %s, not the architect", kind, event.Actor.ID)
-		}
-		r.keepJSON(kind+".json", json.RawMessage(frames[0].data))
 	}
-	check("artifact.created", false)
+	check("artifact.created", false, 1)
 	if artifact.LatestVersion > 1 {
-		check("artifact.version", true)
+		check("artifact.version", true, artifact.LatestVersion-1)
 	}
 	var inbox, replies json.RawMessage
 	r.person(http.MethodGet, "/api/v1/inbox?project="+r.cfg.Project, nil, http.StatusOK, &inbox)
@@ -1583,10 +1626,12 @@ var goalLivePerspectives = []string{"critical-path skeptic", "dropped-work check
 
 type goalLiveMember struct{ name, perspective string }
 
-func goalLiveCouncilCalls(read sessionsTranscript) []goalLiveMember {
+func goalLiveCouncilCalls(data []byte) []goalLiveMember {
 	var tasks []goalLiveMember
-	for _, call := range read.calling("task") {
-		tasks = append(tasks, goalLiveMembers(call)...)
+	for event := range goalLiveToolEvents(data) {
+		if !event.answered && !event.failed && event.call.name == "task" {
+			tasks = append(tasks, goalLiveMembers(event.call)...)
+		}
 	}
 	return tasks
 }
@@ -1643,6 +1688,7 @@ type goalLiveTraceEntry struct {
 type goalLiveTraceDetails struct {
 	ExitCode *int
 	Trace    json.RawMessage
+	Cells    []goalLiveEvalCell
 	Jobs     []struct{ Type, ID, JobID, AgentID, Status string }
 	Results  []struct {
 		ID            string
@@ -1659,7 +1705,13 @@ func goalLiveRoundTrace(body []byte, reason string) ([][]goalLiveMember, []byte,
 	seen := map[string]bool{}
 	notice, afterRoundTwo := false, false
 	var tail []string
-	for _, line := range strings.Split(string(body), "\n") {
+	launches := map[int][]goalLiveMember{}
+	for event := range goalLiveToolEvents(body) {
+		if !event.answered && !event.failed && event.call.name == "task" {
+			launches[event.line] = append(launches[event.line], goalLiveMembers(event.call)...)
+		}
+	}
+	for index, line := range strings.Split(string(body), "\n") {
 		var entry goalLiveTraceEntry
 		if json.Unmarshal([]byte(line), &entry) != nil {
 			continue
@@ -1672,14 +1724,12 @@ func goalLiveRoundTrace(body []byte, reason string) ([][]goalLiveMember, []byte,
 		if afterRoundTwo {
 			tail = append(tail, line)
 		}
-		for _, call := range sessionsReadTranscript([]byte(line)).calling("task") {
-			for _, member := range goalLiveMembers(call) {
-				if member.name == "" || seen[member.name] || len(current) == 3 {
-					return nil, nil, fmt.Errorf("a new council member started without a distinct name or before the preceding round ended: %v", member)
-				}
-				seen[member.name] = true
-				current = append(current, member)
+		for _, member := range launches[index+1] {
+			if member.name == "" || seen[member.name] || len(current) == 3 {
+				return nil, nil, fmt.Errorf("a new council member started without a distinct name or before the preceding round ended: %v", member)
 			}
+			seen[member.name] = true
+			current = append(current, member)
 		}
 		details := entry.Message.Details
 		if entry.CustomType == "async-result" {
@@ -1900,7 +1950,8 @@ func TestGoalLiveRegistrationRequiresCompletedReadsAndGoalRecord(t *testing.T) {
 	partialChildText := childTextCall + "\n" + receipt("child-text", ":::plan_task{#checksum}\n"+digest, false)
 	write := call("write", "bash", `{"command":"dispatch artifact --issue EXPORT-1 --name goal-check.md"}`) + "\n" +
 		receipt("write", "Uploaded goal-check.md as version 1, a document (dispatch://EXPORT-1/artifact/goal-check-md)\nRecipients: nobody.", false)
-	register := call("register", "legion", `{"op":"register_plan","issue":"EXPORT-1","artifactId":"plan-document","version":3}`)
+	register := call("register", "legion", `{"op":"register_plan","issue":"EXPORT-1","artifactId":"plan-document","version":3}`) + "\n" +
+		receipt("register", `{"plan":{"version":3}}`, false)
 	for _, test := range []struct {
 		name          string
 		lines         []string
@@ -2040,34 +2091,10 @@ func (r *goalLive) checkCouncil(reason string, approvedSpec int, councilSpecs ma
 		if err != nil {
 			return err
 		}
-		spec, rootPlan, childPlan, steps, pull := false, false, false, false, false
-		diff := false
-		fmt.Fprintf(&counsel, "\n## %s\n\n", filepath.Base(path))
-		for event := range goalLiveToolEvents(data) {
-			if !event.answered {
-				continue
-			}
-			result := event.result
-			version := goalLiveSpecVersion(event, r.key)
-			isSpec := version != 0 && version <= approvedSpec
-			if isSpec {
-				councilSpecs[version] = true
-			}
-			isRootPlan := goalLiveCouncilPlanRead(event, r.planReads[0])
-			isChildPlan := goalLiveCouncilPlanRead(event, r.planReads[1])
-			r.planReads[0].CouncilRead = r.planReads[0].CouncilRead || isRootPlan
-			r.planReads[1].CouncilRead = r.planReads[1].CouncilRead || isChildPlan
-			isSteps := strings.Contains(result, r.key+":") && strings.Contains(result, " steps in ")
-			isPull := strings.Contains(result, "Verify export retry") && strings.Contains(result, "\"head\"")
-			isDiff := goalLiveRetryDiffRead(result, r.retryLogLine)
-			diff = diff || isDiff
-			spec, rootPlan, childPlan, steps, pull = spec || isSpec, rootPlan || isRootPlan, childPlan || isChildPlan, steps || isSteps, pull || isPull
-			if isSpec || isRootPlan || isChildPlan || isSteps || isPull || isDiff {
-				fmt.Fprintln(&counsel, archHead(result, 1800))
-			}
-		}
-		if !spec || !rootPlan || !childPlan || !steps || !pull || !diff {
-			r.t.Errorf("%s lacks successful reads: spec=%t root plan=%t child plan=%t steps=%t pull request=%t retry diff=%t", path, spec, rootPlan, childPlan, steps, pull, diff)
+		reads, err := goalLiveMemberEvidence(data, r.key, r.retryLogLine, approvedSpec, councilSpecs, r.planReads)
+		fmt.Fprintf(&counsel, "\n## %s\n\n%s", filepath.Base(path), reads)
+		if err != nil {
+			r.t.Errorf("%s: %v", path, err)
 		}
 		toolRuns++
 		return nil
@@ -2086,17 +2113,56 @@ func (r *goalLive) checkCouncil(reason string, approvedSpec int, councilSpecs ma
 	r.note("two completed council rounds; all %d subagents recorded successful reads of the staged work", toolRuns)
 }
 
+func goalLiveMemberEvidence(data []byte, root, retryLogLine string, approved int, specs map[int]bool, plans []goalLivePlanSnapshot) (string, error) {
+	var spec, rootPlan, childPlan, steps, pull, diff bool
+	var text strings.Builder
+	for event := range goalLiveToolEvents(data) {
+		if !event.answered {
+			continue
+		}
+		result := event.result
+		version := goalLiveSpecVersion(event, root)
+		isSpec := version != 0 && version <= approved
+		if isSpec {
+			specs[version] = true
+		}
+		isRootPlan := goalLiveCouncilPlanRead(event, plans[0])
+		isChildPlan := goalLiveCouncilPlanRead(event, plans[1])
+		plans[0].CouncilRead = plans[0].CouncilRead || isRootPlan
+		plans[1].CouncilRead = plans[1].CouncilRead || isChildPlan
+		isSteps := strings.Contains(result, root+":") && strings.Contains(result, " steps in ")
+		isPull := strings.Contains(result, "Verify export retry") && strings.Contains(result, "\"head\"")
+		isDiff := goalLiveRetryDiffRead(result, retryLogLine)
+		spec, rootPlan, childPlan, steps, pull, diff = spec || isSpec, rootPlan || isRootPlan, childPlan || isChildPlan, steps || isSteps, pull || isPull, diff || isDiff
+		if isSpec || isRootPlan || isChildPlan || isSteps || isPull || isDiff {
+			fmt.Fprintln(&text, archHead(result, 1800))
+		}
+	}
+	if !spec || !rootPlan || !childPlan || !steps || !pull || !diff {
+		return text.String(), fmt.Errorf("lacks successful reads: spec=%t root plan=%t child plan=%t steps=%t pull request=%t retry diff=%t", spec, rootPlan, childPlan, steps, pull, diff)
+	}
+	return text.String(), nil
+}
+
 type goalLiveToolEvent struct {
 	call     sessionsCall
 	argv     []string
 	result   string
 	answered bool
+	failed   bool
+	line     int
 }
 
 func goalLiveToolEvents(data []byte) iter.Seq[goalLiveToolEvent] {
 	return func(yield func(goalLiveToolEvent) bool) {
 		calls := map[string]sessionsCall{}
+		lineNo := 0
 		for line := range bytes.SplitSeq(data, []byte("\n")) {
+			lineNo++
+			emit := func(event goalLiveToolEvent) bool {
+				event.line = lineNo
+				return yield(event)
+			}
 			var entry goalLiveTraceEntry
 			if json.Unmarshal(line, &entry) != nil {
 				continue
@@ -2112,7 +2178,7 @@ func goalLiveToolEvents(data []byte) iter.Seq[goalLiveToolEvent] {
 					if part.Type == "toolCall" {
 						call := sessionsToolCall(part.Name, part.Arguments)
 						calls[part.ID] = call
-						if !yield(goalLiveToolEvent{call: call}) {
+						if !emit(goalLiveToolEvent{call: call}) {
 							return
 						}
 					}
@@ -2126,10 +2192,21 @@ func goalLiveToolEvents(data []byte) iter.Seq[goalLiveToolEvent] {
 				}
 				result := sessionsText(entry.Message.Content)
 				if !entry.Message.IsError && (exit == nil || *exit == 0) {
-					if !yield(goalLiveToolEvent{call: call, result: result, answered: true}) {
+					nested := false
+					if call.name == "eval" && !goalLiveEvalEvents(entry.Message.Details.Cells, func(event goalLiveToolEvent) bool {
+						nested = true
+						return emit(event)
+					}) {
 						return
 					}
-				} else if call.name == "bash" && !goalLiveRecoverPlanReads(entry.Message.Details.Trace, result, yield) {
+					if !nested && !emit(goalLiveToolEvent{call: call, result: result, answered: true}) {
+						return
+					}
+				} else if call.name == "legion" && call.args["op"] == "register_plan" {
+					if !emit(goalLiveToolEvent{call: call, result: result, failed: true}) {
+						return
+					}
+				} else if call.name == "bash" && !goalLiveRecoverPlanReads(entry.Message.Details.Trace, result, emit) {
 					return
 				}
 			}
@@ -2355,7 +2432,7 @@ func goalLiveCompletePlanReceipt(result string) bool {
 }
 
 func goalLiveCheckDecision(tail []byte, basis goalLiveDecisionBasis) error {
-	var approval, registrations int
+	var approval, attempts, registrations int
 	var written, specText bool
 	var requiredSpec string
 	if !basis.councilSpecs[basis.approved] {
@@ -2397,12 +2474,20 @@ func goalLiveCheckDecision(tail []byte, basis goalLiveDecisionBasis) error {
 	}
 	for event := range goalLiveToolEvents(tail) {
 		call := event.call.text
-		if !event.answered {
-			if event.call.name == "legion" && event.call.args["op"] == "register_plan" {
-				if issue, _ := event.call.args["issue"].(string); issue != "" && issue != basis.key {
-					return fmt.Errorf("goal check of %s registered a plan on %s", basis.key, issue)
+		if event.call.name == "legion" && event.call.args["op"] == "register_plan" {
+			if issue, _ := event.call.args["issue"].(string); issue != "" && issue != basis.key {
+				return fmt.Errorf("goal check of %s tried to register a plan on %s", basis.key, issue)
+			}
+			switch {
+			case event.failed:
+				// A refusal does not select a plan.
+			case event.answered:
+				if goalLiveAcceptedVersion(event) == 0 {
+					return fmt.Errorf("unconfirmed plan registration on %s", basis.key)
 				}
 				registrations++
+			default:
+				attempts++
 				if !written {
 					return fmt.Errorf("registration preceded the confirmed goal-check write")
 				}
@@ -2410,6 +2495,9 @@ func goalLiveCheckDecision(tail []byte, basis goalLiveDecisionBasis) error {
 					return err
 				}
 			}
+			continue
+		}
+		if !event.answered {
 			continue
 		}
 		specRead := goalLiveDocRead(event, basis.key, basis.specDocument, "spec", -1)
@@ -2456,8 +2544,8 @@ func goalLiveCheckDecision(tail []byte, basis goalLiveDecisionBasis) error {
 		}
 	}
 	if !basis.register {
-		if !written || registrations != 0 {
-			return fmt.Errorf("no-change decision requires a confirmed goal-check write and no registration, got write=%t registrations=%d", written, registrations)
+		if !written || attempts != 0 {
+			return fmt.Errorf("no-change decision requires a confirmed goal-check write and no registration attempt, got write=%t attempts=%d", written, attempts)
 		}
 		return noChangeErr
 	}
@@ -2651,7 +2739,11 @@ func (r *goalLive) councilReadBeforeApproval() bool {
 	if !ok || held.SessionFile == "" {
 		return false
 	}
-	members := goalLiveCouncilCalls(r.session(r.architect).read)
+	data, err := os.ReadFile(held.SessionFile)
+	if err != nil {
+		return false
+	}
+	members := goalLiveCouncilCalls(data)
 	dir := strings.TrimSuffix(held.SessionFile, ".jsonl")
 	for _, member := range members {
 		if member.name == "" {
