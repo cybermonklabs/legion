@@ -252,8 +252,12 @@ def ContractL (s : State) : Prop :=
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
     (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
 
+def LingerLoadClosed (s : State) : Prop :=
+  s.lingers = true → ∀ r ∈ s.openRuns, runOver s r none = false
+
 def InvL (s : State) : Prop :=
-  ContractL s ∧ (NoHolds s → Occupants s ∧ (¬ Writes.ReadmitStalls s → Ledger [] s))
+  ContractL s ∧ LingerLoadClosed s ∧
+    (NoHolds s → Occupants s ∧ (¬ Writes.ReadmitStalls s → Ledger [] s))
 
 def ActsL (stepFn : State → Event → State × List Effect) (guard : State → Act → Prop) (final : State → Prop) :
     State → List (String × Int64) → List Act → Prop
@@ -380,13 +384,15 @@ def planned : Report :=
 
 def plannedFact : List Act := [.event (NewReport 200 planned)]
 
-def lingering : State := { planning implementStep with lingers := true }
+def lingering : State :=
+  { planning implementStep with lingers := true, openRuns := [], owed := [], runningAgents := [] }
 
 -- ProgressHolds.lean:609–617,648–657.
 theorem staged_linger_stalls :
     InvL lingering ∧ Kept lingering ∧ FactActsL step 300 [] [] lingering [] plannedFact ∧
     StagedLinger lingering ∧ ∀ reaches, ¬ Progressing reaches (factOf step lingering plannedFact 300 [] []) := by
-  refine ⟨⟨by contractL_dec, fun h => (NoHolds.not_staged h rfl).elim⟩, kept_empty rfl, ?_, rfl, fun reaches => ?_⟩
+  refine ⟨⟨by contractL_dec, by unfold LingerLoadClosed lingering; decide +kernel,
+    fun h => (NoHolds.not_staged h rfl).elim⟩, kept_empty rfl, ?_, rfl, fun reaches => ?_⟩
   · simp only [plannedFact, FactActsL, ActsL, CloseOKL]
     decide +kernel
   · exact not_progressing (by decide +kernel) (by decide +kernel)
