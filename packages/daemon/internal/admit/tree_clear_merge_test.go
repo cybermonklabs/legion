@@ -11,10 +11,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The tree of the tree-clear case: tcRoot runs with tcMember mid-merge. tcMember's own pull request
@@ -204,27 +206,57 @@ func TestReadmissionOfATakenOverMembersRoots(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			pool := migratedPool(t)
-			admission := newAdmission(t, 2, nil)
+			records := record.NewStore()
+			engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
+				Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
+			admission := New(records, engine, 2, testProject, nil)
+			admission.now = func() time.Time { return fixedNow }
 			treeClearMemberClosed(t, pool, admission)
 			seedSlotted(t, pool, manager, "A")
 			seedGate(t, pool, record.DesignGate{Issue: manager, ArtifactID: "artifact-662", LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
 			seedGate(t, pool, record.DesignGate{Issue: tcMember, ArtifactID: "artifact-661", LatestVersion: 2})
-			seedEntryRun(t, pool, tcMember, claim.RoleMerger, record.RunEntry{Entry: 7, Task: "Finish the merge already underway"}, fixedNow.Add(-time.Hour))
 			token := roleToken(t, tcMember, claim.RoleMerger)
-			if _, err := pool.Exec(ctx, `update claims set given_entry = 7 where token = $1`, token); err != nil {
-				t.Fatal(err)
-			}
+			// The closed-pull-request fixture may have already ended a merge attempt.
+			// Open a real attempt before parking either root. A merge can still land
+			// inside this test's unexpired linger, so that park must leave its run open.
+			inTx(t, pool, func(tx pgx.Tx) {
+				open, err := records.OpenRuns(ctx, tx, []string{tcMember})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, run := range open {
+					if run.Role == claim.RoleMerger {
+						if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				at := fixedNow.Add(-time.Minute)
+				place := record.TaskPlace{Kind: record.PlaceMerge}
+				task := storedTaskID(t, tx, records, tcMember, 1, "default")
+				if _, err := records.StartRun(ctx, tx, task, place, record.RunStart{Claim: token, StartedAt: at,
+					Entry: record.RunEntry{Entry: 7, Task: "Finish the merge already underway"},
+					Record: func(ref record.StepRef) record.StepRecord {
+						return record.StepRecord{ID: workflow.StepID(tcMember, 1, ref.Place(), ref.Starts()), Generation: 1,
+							Task: task.String(), Kind: place.Kind, Role: string(claim.RoleMerger), Agent: string(token), StartedAt: &at}
+					},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tx.Exec(ctx, `update claims set given_entry = 7 where token = $1`, token); err != nil {
+					t.Fatal(err)
+				}
+			})
 			park := func() {
 				applyFact(t, pool, admission, "park", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets",
 					Seq: 10, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "B", HandedOver: handed})
-				if got := issue(t, pool, root); got.Status != "backlog" || !got.Lingers() {
-					t.Fatalf("premise: %s in %s, lingering %t; want backlog and lingering", root, got.Status, got.Lingers())
+				if got := issue(t, pool, root); got.Status != "backlog" || !record.Lingering(got, fixedNow) {
+					t.Fatalf("premise: %s in %s, linger deadline %v; want backlog and an unexpired linger", root, got.Status, got.LingerUntil)
 				}
 			}
 			if root == tcRoot {
 				park()
 			}
-			records := record.NewStore()
 			inTx(t, pool, func(tx pgx.Tx) {
 				if err := records.PutTakeIn(ctx, tx, record.TakeIn{Operation: operation, Issue: tcMember, Tree: manager,
 					Parent: manager, ExpectedParent: record.ParentOf(tcRoot), Kind: record.TakeInKindTakeover,

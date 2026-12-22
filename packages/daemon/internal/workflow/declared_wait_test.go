@@ -294,6 +294,7 @@ func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 						receiving.Phase, receiving.Status, receiving.LingerUntil = phase.Done, "done", &until
 					}
 					for _, root := range []record.Issue{source, receiving} {
+						root.Repo, root.DefaultBranch, root.GitHubRepo = issue.Repo, issue.DefaultBranch, issue.GitHubRepo
 						if _, err := recordtest.SeedAt(ctx, tx, records, root, root.Phase); err != nil {
 							return err
 						}

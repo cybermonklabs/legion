@@ -481,7 +481,7 @@ func (e *Engine) moveIntoTree(ctx context.Context, tx pgx.Tx, member, root recor
 		return 0, err
 	}
 	if member.Status == "todo" || child.TakenIn && !record.OutOfWorkflow(member.Status) {
-		if err := e.enterChild(ctx, tx, root, fact, next, false, recordedResolution(member)); err != nil {
+		if err := e.enterChild(ctx, tx, root.Tree, root.Project, fact, next, false, recordedResolution(member)); err != nil {
 			return 0, err
 		}
 		return next, nil

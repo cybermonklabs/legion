@@ -207,9 +207,12 @@ func TestManagingArchitectsDoneCanCloseAnUnjoinedFormerRoot(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
+	before := rig.statusWrites(waitChild, "in_progress")
 	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild,
 		Parent: waitRoot, Rank: "V", ActorSession: "session-architect"})
-	rig.stands(waitChild, phase.Done, "done")
+	if got := rig.issue(waitChild).Phase; got != phase.Done || rig.statusWrites(waitChild, "in_progress") != before {
+		t.Fatalf("the managing architect's done left its former root in phase %s or queued a status set-back", got)
+	}
 }
 
 // A child run again keeps the merge snapshot of an earlier generation (record.Issue.Merge), which no

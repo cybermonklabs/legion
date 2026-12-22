@@ -72,7 +72,7 @@ func (e *Engine) enterUnrecordedChild(ctx context.Context, tx pgx.Tx, root recor
 	if err != nil || resolution.Refusal != "" {
 		return resolution, err
 	}
-	if err := e.enterChild(ctx, tx, root, fact, root.TreeRun(), false, resolution); err != nil {
+	if err := e.enterChild(ctx, tx, root.Tree, root.Project, fact, root.TreeRun(), false, resolution); err != nil {
 		return resolution, err
 	}
 	e.HearRepository(ctx, resolution.GitHubRepo)
@@ -171,9 +171,7 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	// move (intake.DispatchIssue.Requester): the count resets for a retry by a person or the
 	// controller alone, as the architect's retry of a held phase resets nothing.
 	readmitted := fact.Requester != claim.RoleArchitect
-	environment := *root
-	environment.Tree = child.Tree
-	if err := e.enterChild(ctx, tx, environment, fact, next, readmitted, recordedResolution(child)); err != nil {
+	if err := e.enterChild(ctx, tx, child.Tree, child.Project, fact, next, readmitted, recordedResolution(child)); err != nil {
 		return err
 	}
 	if err := e.CarryOpenRequests(ctx, tx, child.Key, next); err != nil {
@@ -202,10 +200,10 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 // It draws nothing: the one entry the daemon holds no record of the child before is
 // enterUnrecordedChild's, which draws that child's issue-unit experiments in this same transaction
 // once this has recorded it.
-func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchIssue, generation uint64,
+func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, tree, project string, fact intake.DispatchIssue, generation uint64,
 	readmitted bool, at Resolution) error {
 	parentKey := fact.Parent
-	child := record.Issue{Key: fact.Key, Tree: root.Tree, Project: root.Project, Title: fact.Title, Parent: &parentKey, OwnState: record.IssueAdmitted,
+	child := record.Issue{Key: fact.Key, Tree: tree, Project: project, Title: fact.Title, Parent: &parentKey, OwnState: record.IssueAdmitted,
 		Generation: generation, Status: fact.Status, Rank: fact.Rank, Priority: fact.Priority, Resolved: fact.Resolved, HandedOver: fact.HandedOver, LastDispatchSeq: fact.Seq, DispatchStatus: fact.Status,
 		Repo: at.Repo, DefaultBranch: at.DefaultBranch, GitHubRepo: at.GitHubRepo}
 	if readmitted {

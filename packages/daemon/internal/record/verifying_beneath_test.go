@@ -99,6 +99,7 @@ func TestOnlyAParentChangingTakeoverMovesLifecycleMembership(t *testing.T) {
 			{Key: child, Tree: old, Parent: ParentOf(old), Phase: phase.Verifying},
 		} {
 			issue.Project, issue.Status, issue.Generation = "LEGION", "in_progress", 1
+			issue.Repo, issue.DefaultBranch, issue.GitHubRepo = "acme/widgets", "main", "acme/widgets"
 			must(t, records.PutStanding(ctx, tx, issue, PhaseCopy{Phase: issue.Phase}))
 		}
 		manager := Manager{Tree: next, Operation: "3ae6dd72-0c24-4408-b826-fc10ba2f3d93"}
