@@ -3085,7 +3085,10 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 	standby.signal(t, syscall.SIGCONT)
 	resumed = true
 	for _, durable := range deliveryDurables {
-		standby.awaitLog(t, logLine("dispatch delivery: NATS consumer bound", "name", durable))
+		testwait.Until(t, "a text-form bind line of "+durable, func() (*cmdtest.LockedBuffer, bool) {
+			out := standby.Output.String()
+			return standby.Output, strings.Contains(out, `msg="dispatch delivery: NATS consumer bound"`) && strings.Contains(out, "name="+durable)
+		})
 		if binding := readDurableBinding(t, pair, js, durable); !binding.bound() || binding.subject == subjects[durable] {
 			t.Errorf("the standby logged a bind for %s, but NATS and PostgreSQL report %s; want a live binding on a fresh subject, not %s",
 				durable, binding, subjects[durable])
