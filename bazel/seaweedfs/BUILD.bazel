@@ -1,5 +1,6 @@
 load("@rules_itest//:itest.bzl", "itest_service")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":collection.bzl", "FILER_COLLECTION")
 
 # The S3-compatible server a file-store test can run: SeaweedFS 3.97, from the release archive
@@ -69,9 +70,5 @@ itest_service(
     visibility = ["//visibility:public"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

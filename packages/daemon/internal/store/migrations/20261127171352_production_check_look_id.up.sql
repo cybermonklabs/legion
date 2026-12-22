@@ -25,7 +25,7 @@
 --
 -- There is no down file. This directory keeps none: migrations here are forward-only and no
 -- .down.sql file exists. The release's way back is the last paragraph of this header
--- (migrations.WayBack); docs/kubernetes.md, "Rolling back the release whose look report gives its
+-- (migrations.WayBack); docs/rollbacks/20261127171352_production_check_look_id.md, "Rolling back the release whose look report gives its
 -- look id", says when and how an operator runs it. internal/store's
 -- TestTheWayBackStripsTheLookIDRowsAndClosesTheChecksOfChildrenThatRunAgain and
 -- TestTheLookIDColumnsArriveEmptyAndTheWayBackStripsWhatTheReleaseBeforeRefuses run it.

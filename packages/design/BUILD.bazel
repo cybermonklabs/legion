@@ -1,5 +1,6 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")
 
 # Job test-arm64: the package's test script (`bun run test`): the design rules over the files each
@@ -8,10 +9,16 @@ load("//bazel/tools:defs.bzl", "with_tools_test")
 # (consumer/design.test.ts).
 bun_test(
     name = "bun_test",
-    srcs = glob(["**/*.test.ts"]),
+    srcs = glob([
+        "**/*.test.ts",
+        "**/*.test.tsx",
+    ]),
     data = glob(
         ["**"],
-        exclude = ["**/*.test.ts"],
+        exclude = [
+            "**/*.test.ts",
+            "**/*.test.tsx",
+        ],
     ),
 )
 
@@ -47,7 +54,8 @@ sh_binary(
 
 # Job test-browser: the consumer page's browser rows, placed as packages/dispatch/BUILD.bazel places
 # its stub browser group: the declared Bun and install (bun_checkout); browser, the browser image's
-# container class, whose browsers PLAYWRIGHT_BROWSERS_PATH names; exclusive, alone in its leg.
+# container class, whose browsers PLAYWRIGHT_BROWSERS_PATH names; exclusive-if-local with cpu:16,
+# alone in its leg.
 # e2e-lane and e2e-shard: the identity ci-ok's browser row reader owes the records under,
 # design-consumer-shard-1, a lane of this one target. It stays external, never served from the
 # cache: it runs outside the sandbox and reads browsers no input declares (INFRA-8839 plan v36).
@@ -68,10 +76,10 @@ with_tools_test(
     ],
     tags = [
         "browser",
-        "cpu:4",
+        "cpu:16",
         "e2e-lane:design-consumer",
         "e2e-shard:1",
-        "exclusive",
+        "exclusive-if-local",
         "no-sandbox",
     ],
     test = ":consumer_browser_command",
@@ -81,8 +89,8 @@ with_tools_test(
     ],
 )
 
-# The sources a package that imports @legion/design reads: the checks and the theme, the manifest,
-# whose exports map names them, and its tsconfig.json.
+# The sources a package that imports @legion/design reads: the checks, theme, controls, manifest
+# and tsconfig.json.
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -92,6 +100,7 @@ filegroup(
         ],
         exclude = [
             "**/*.test.ts",
+            "**/*.test.tsx",
             "checks/fixtures/**",
         ],
     ) + [
@@ -114,9 +123,5 @@ exports_files(
     visibility = ["//packages/envoy:__pkg__"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

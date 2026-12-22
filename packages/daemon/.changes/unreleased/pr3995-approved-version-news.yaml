@@ -37,8 +37,7 @@ body: |-
   waited, and the member's next holder is told instead. If the gate closes and opens again while a
   holder's news task waits, that task carries the opening, so the holder gets the opening once.
   After a restart, the daemon sends a news task that no prompt reached the agent with. A turn the
-  agent started by itself does not count as that task's turn. A send whose working-copy adoption
-  or identity mint failed counts as no prompt.
+  agent started by itself does not count as that task's turn.
 
   A turn records as told only what the prompt of that turn carried. A later send can render more
   of the news, such as an opening the gate owes since, and the turn that starts can still be the

@@ -33,7 +33,20 @@ done
 [ -n "$module" ] && [ -n "$package" ] && [ -n "$lake" ] && [ -n "$row" ] && [ -n "$out" ] || { echo "$usage" >&2; exit 2; }
 
 execroot=$PWD
-scratch=$(mktemp -d)
+# Lake writes the project's absolute path into the module's outputs: its trace and setup.json, and
+# the .olean of a module whose elaboration records its source file. A project under mktemp's random
+# name made two builds of one module differ in those bytes, so an unchanged module wrote new
+# outputs to the cache. The project sits at one path per package and module instead, and a lock
+# keeps two actions of the same module on one machine (where /tmp is shared, as without
+# linux-sandbox's hermetic /tmp) from building in it at once.
+key=$(printf '%s\n%s\n' "$package" "$module" | sha256sum | cut -c1-16)
+root=/tmp/legion-lean-module
+mkdir -p "$root"
+exec 9>"$root/$key.lock"
+flock 9
+scratch=$root/$key
+rm -rf "$scratch"
+mkdir -p "$scratch"
 trap 'rm -rf "$scratch"' EXIT
 project=$scratch/project
 mkdir -p "$project"
