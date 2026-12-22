@@ -925,8 +925,8 @@ func (c *comparisonReader) appliesTo(issueKey, repo, branch string) []string {
 const keepFetchedBound = 30 * time.Second
 
 // keepFetched keeps, for a writer's read whose request ended under learn, once every fetch has
-// returned, each answer its speculative reads (prefetchCommitPulls) returned before the request
-// ended (commitPullRead.whole), for a pair whose read-through the walk did not finish
+// returned, each answer its speculative reads (prefetchCommitPulls) returned whole
+// (commitPullRead.whole), for a pair whose read-through the walk did not finish
 // (askedPulls), in the planning order. It passes over a pair whose stored heads it cannot read or
 // whose stored heads at the commit hold a row and none unattributed for the issue, and a pair
 // another read's claim holds; it applies each other answer under the claim it is granted
@@ -982,9 +982,10 @@ func (c *comparisonReader) readThroughKey(ctx context.Context, result displaymod
 // (askedPulls): before the walk reached it, while the walk waited for it to land, or while the
 // walk's store of it was under way. issue is the issue of the result the fetch was planned for,
 // whose read-through the walk would have applied it to first; order is that fetch's place in the
-// plan; and whole is whether the fetch returned while its request stood, so no part of it was cut
-// short by the request's end. landed is closed once the fetch has written pulls, err, fetched and
-// whole, or was passed over unfetched, and none of the four is read before.
+// plan; and whole is whether the fetch returned before the context it ran on ended, so no part of
+// it was cut short by that end, though a fetch the read's GitHub deadline cut returns whole, with
+// the deadline's error. landed is closed once the fetch has written pulls, err, fetched and whole,
+// or was passed over unfetched, and none of the four is read before.
 type commitPullRead struct {
 	repo, sha, issue string
 	order            int
@@ -1039,7 +1040,12 @@ func (f commitPullFetches) wait() {
 // refuses a fetch.
 // They read the read's answers as planning left them (delivery.HeadAnswers.Clone), since the walk
 // adds to those while they run. A fetch the pool guard refuses, that a test refuses at its start
-// (resultsFetchRefused), or that the request's end passes over lands unfetched.
+// (resultsFetchRefused), or that the request's end passes over lands unfetched. A writer's fetches
+// in flight when the request ends run on to the read's GitHub deadline, so keepFetched can keep
+// what they bring whole; their own end, keepFetchedBound past that deadline, lets a call the
+// deadline cuts still name it (storeClaimed) and keeps a database that stops answering from holding
+// the read's slot. A read-only caller's fetches end with its request, since keepFetched keeps
+// nothing for it.
 func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []displaymodel.CheckBlock) commitPullFetches {
 	if c.server.deps.GitHub == nil {
 		return commitPullFetches{}
@@ -1089,13 +1095,18 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 	for index := range reads {
 		fetches.reads[[2]string{reads[index].repo, reads[index].sha}] = &reads[index]
 	}
-	var refused func(index int) bool
-	if hook := c.server.resultsFetchRefused; hook != nil {
-		refused = func(index int) bool { return hook(reads[index].repo, reads[index].sha) }
+	hook := c.server.resultsFetchRefused
+	refused := func(index int) bool {
+		return ctx.Err() != nil || hook != nil && hook(reads[index].repo, reads[index].sha)
 	}
-	fetching, answers := poolguard.ForConcurrentWorker(ctx), c.answers.Clone()
+	fetching, end := poolguard.ForConcurrentWorker(ctx), context.CancelFunc(func() {})
+	if !c.readOnly {
+		fetching, end = c.server.clock().WithTimeout(context.WithoutCancel(fetching), c.server.gitHubDeadline()+keepFetchedBound)
+	}
+	answers := c.answers.Clone()
 	go func() {
 		defer close(fetches.done)
+		defer end()
 		fetchSideBySide(fetching, c.server.callSlots(), len(reads), refused, func(fetchCtx context.Context, index int) {
 			read := &reads[index]
 			read.pulls, read.err = c.server.deps.Attributor.ReadCommitPulls(

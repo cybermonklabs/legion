@@ -251,10 +251,13 @@ func (c *latencyCalls) exact(t *testing.T, keys []string) {
 	}
 }
 
-// A held batch proves concurrency by arrival order rather than a wall-clock speed threshold.
-// Cancellation releases every held fetch and leaves no claims for work never applied. Each read is
-// held to eight calls (server.resultsCallSlots), the batch the row waits for.
-func TestCancelledResultsPrefetchLeavesNoClaimsOrStoredAnswers(t *testing.T) {
+// A held batch proves concurrency by arrival order rather than a wall-clock speed threshold. Each
+// read is held to eight calls (server.resultsCallSlots), the batch the row waits for, and its
+// caller leaves once the batch has arrived. A writer's fetches of commits' pull requests in flight
+// then run on: their eight answers land whole and are kept and recorded for every process, while
+// the nine commits whose fetch had not started are neither asked about nor claimed. A branch
+// compare's fetches end with the caller and leave no claims or stored answers.
+func TestACancelledResultsPrefetchKeepsOnlyTheCommitAnswersItHadInFlight(t *testing.T) {
 	t.Parallel()
 	for _, branch := range []bool{false, true} {
 		t.Run(fmt.Sprintf("branch=%t", branch), func(t *testing.T) {
@@ -277,8 +280,16 @@ func TestCancelledResultsPrefetchLeavesNoClaimsOrStoredAnswers(t *testing.T) {
 			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification)
 			commits, _ := latencyResults(t, handler, issue.Key, check, 17)
 			awaitBackgroundWrites(t, served)
+			var mu sync.Mutex
+			var asked []string
 			if github != nil {
-				github.answers(func(string, string) string { held(); return `[]` })
+				github.answers(func(_, sha string) string {
+					mu.Lock()
+					asked = append(asked, sha)
+					mu.Unlock()
+					held()
+					return `[]`
+				})
 			}
 			before := parityStored(t, database)
 			ctx, cancel := context.WithCancel(t.Context())
@@ -292,12 +303,34 @@ func TestCancelledResultsPrefetchLeavesNoClaimsOrStoredAnswers(t *testing.T) {
 			cancel()
 			free()
 			testwait.Receive(t, "the cancelled results read to return", response)
-			if got := parityStored(t, database); got != before {
-				t.Errorf("cancelled read changed stored answers\nbefore %s\nafter %s", before, got)
+			if branch {
+				if got := parityStored(t, database); got != before {
+					t.Errorf("cancelled read changed stored answers\nbefore %s\nafter %s", before, got)
+				}
+				for _, sha := range commits {
+					if served.commitPulls.Refuses(parityRepo, sha, clock.Now()) {
+						t.Errorf("cancelled unapplied fetch claimed %s", sha)
+					}
+				}
+				return
+			}
+			mu.Lock()
+			inFlight := slices.Clone(asked)
+			mu.Unlock()
+			if len(inFlight) != 8 {
+				t.Errorf("the cancelled read asked GitHub about %d commits, want the 8 whose fetches were in flight at the cancel", len(inFlight))
+			}
+			answered, err := delivery.AnsweredCommitPulls(t.Context(), database.Pool, commits, clock.Now())
+			if err != nil {
+				t.Fatal(err)
 			}
 			for _, sha := range commits {
-				if served.commitPulls.Refuses(parityRepo, sha, clock.Now()) {
-					t.Errorf("cancelled unapplied fetch claimed %s", sha)
+				fetched := slices.Contains(inFlight, sha)
+				if _, recorded := answered[[2]string{parityRepo, sha}]; recorded != fetched {
+					t.Errorf("the cancelled read recorded %s answered for every process %t, want %t (in flight at the cancel: %t)", sha, recorded, fetched, fetched)
+				}
+				if claimed := served.commitPulls.Refuses(parityRepo, sha, clock.Now()); claimed != fetched {
+					t.Errorf("the cancelled read left %s claimed %t, want %t (in flight at the cancel: %t)", sha, claimed, fetched, fetched)
 				}
 			}
 		})
