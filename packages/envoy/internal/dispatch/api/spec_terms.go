@@ -191,6 +191,10 @@ var approvedSpecTextsQuery = `
 // while it stays marked: of the documents read, only the root's terms.md can carry such a mark,
 // since no build deletes a spec or a Verification document (artifactRowIsUntouched refuses both).
 func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string) (approvedSpec, error) {
+	// Every reader's judgment is one judgment: the walk binds no viewer, so the terms of every
+	// issue under the root are read, named and refused by whoever asks, and the rule a request
+	// meets does not depend on who reads it. What a reader is answered is held to that reader
+	// where the answer is made (specFormAnswerFor), the root's own key and terms.md included.
 	issues, err := refs.IssueDescendants(ctx, q, everyReader, root)
 	if err != nil {
 		return approvedSpec{}, fmt.Errorf("read the issues under %s: %w", root, err)
@@ -602,6 +606,7 @@ func firstGoverning(definitions []approvedTerm, named []requestTerm, skip map[st
 		if !skip[definition.artifactID] {
 			return requestTerm{artifactID: definition.artifactID, Term: specform.Term{
 				Name: definition.Term, Definition: definition.Definition, Where: listedWhere(definition.Document, definition.Version, definition.Issue),
+				Issue: definition.Issue,
 			}}, true
 		}
 		if at := slices.IndexFunc(named, func(term requestTerm) bool { return term.artifactID == definition.artifactID }); at >= 0 {
