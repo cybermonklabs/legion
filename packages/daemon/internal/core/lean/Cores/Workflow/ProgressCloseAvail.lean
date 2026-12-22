@@ -75,6 +75,86 @@ theorem runsHeld_beforeWait (runs : List Run) :
     RunsHeld runs (runs.map fun run => { run with beforeWait := true }) :=
   runsHeld_of_mem fun _ hx => ⟨_, List.mem_map_of_mem hx, rfl, rfl⟩
 
+/-- Only these entry numbers, in this order, can affect the entry seen by a report at the indexed step. -/
+def runEntries (id : String) (place : Int64) (role : String) (runs : List Run) : List Int64 :=
+  (runs.filter fun run => run.task == id && run.place == place && run.role == role).map (·.entry)
+
+theorem entryRun_entry_eq {a b : List Run} {id : String} {place : Int64} {role : String}
+    (h : runEntries id place role a = runEntries id place role b) :
+    (entryRun a id place role).1.entry = (entryRun b id place role).1.entry := by
+  let scan := fun (old : Run × Bool) (run : Run) =>
+    if run.task == id && run.place == place && run.role == role && (!old.2 || run.entry > old.1.entry)
+    then (run, true) else old
+  let choose := fun (old : Int64 × Bool) (n : Int64) =>
+    if !old.2 || n > old.1 then (n, true) else old
+  let project := fun (old : Run × Bool) => (old.1.entry, old.2)
+  have scan_eq (runs : List Run) (old : Run × Bool) :
+      project (runs.foldl scan old) = (runEntries id place role runs).foldl choose (project old) := by
+    induction runs generalizing old with
+    | nil => rfl
+    | cons x xs ih =>
+      rw [List.foldl_cons, ih]
+      unfold runEntries
+      simp only [List.filter_cons, List.map_cons]
+      by_cases hx : (x.task == id && x.place == place && x.role == role) = true
+      · simp only [hx, ↓reduceIte, List.map_cons, List.foldl_cons, scan, choose, project, Bool.true_and]
+        split <;> rfl
+      · simp [Bool.of_not_eq_true hx, scan]
+  have select_eq (runs : List Run) (old : Run × Bool) :
+      Id.run (forIn runs old fun run p => pure (.yield (scan p run))) = runs.foldl scan old := by
+    induction runs generalizing old with
+    | nil => rfl
+    | cons run runs ih => simp only [List.forIn_cons, Id.run_pure, Id.run_bind, List.foldl_cons, ih]
+  have eq (runs : List Run) : project (entryRun runs id place role) =
+      (runEntries id place role runs).foldl choose (project (default, false)) := by
+    rw [← scan_eq, ← select_eq]
+    rfl
+  exact congrArg Prod.fst (calc
+    project (entryRun a id place role) = _ := eq a
+    _ = (runEntries id place role b).foldl choose (project (default, false)) := by rw [h]
+    _ = project (entryRun b id place role) := (eq b).symm)
+
+theorem runEntries_beforeWait (runs : List Run) (id : String) (place : Int64) (role : String) :
+    runEntries id place role (runs.map fun run => { run with beforeWait := true }) =
+      runEntries id place role runs := by
+  induction runs with
+  | nil => rfl
+  | cons run runs ih =>
+    unfold runEntries at ih ⊢
+    simp only [List.map_cons, List.filter_cons]
+    split <;> simp only [*, List.map_cons]
+
+theorem runEntries_put_other (runs : List Run) (run : Run) (id : String) (place : Int64) (role : String)
+    (hne : run.task ≠ id) : runEntries id place role (putRun runs run) = runEntries id place role runs := by
+  let p := fun r : Run => r.task == id && r.place == place && r.role == role
+  have hnew : p run = false := by simp [p, hne]
+  have hset (l : List Run) (i : Nat) (h : p (l.getD i default) = false) :
+      (l.set i run).filter p = l.filter p := by
+    induction l generalizing i with
+    | nil => rfl
+    | cons x xs ih =>
+      cases i with
+      | zero => simp [List.set, hnew, show p x = false from h]
+      | succ i =>
+        have hx := ih i (show p (xs.getD i default) = false from h)
+        simp only [List.set, List.filter_cons, hx]
+  unfold runEntries
+  change ((putRun runs run).filter p).map Run.entry = (runs.filter p).map Run.entry
+  congr 1
+  unfold putRun put
+  let cmp := fun x y : Run => (compare x.task y.task).then <| (compare x.place y.place).then <|
+    (compare x.role y.role).then (compare x.entry y.entry)
+  have hf := @binarySearchFunc_found Run Run _ runs run cmp
+  rcases he : binarySearchFunc runs run cmp with ⟨i, found⟩
+  change (if (binarySearchFunc runs run cmp).2 then runs.set (binarySearchFunc runs run cmp).1 run
+    else runs.take (binarySearchFunc runs run cmp).1 ++ run :: runs.drop (binarySearchFunc runs run cmp).1).filter p = _
+  rw [he] at hf ⊢
+  cases found
+  · simp only [Bool.false_eq_true, ↓reduceIte, List.filter_append, List.filter_cons, hnew]
+    rw [← List.filter_append, List.take_append_drop]
+  · have htask := Std.LawfulEqOrd.eq_of_compare (Ordering.then_eq_eq.mp (hf rfl).2).1
+    exact hset runs i (by simp [p, htask, hne])
+
 /-- `b` keeps `a`'s Attests, Lingers, Evidence, Beneath, Resting, OpenChildren, Generation, PullRequest,
 OutOfWorkflow and CloseHeld, and holds a run at every task and place `a` holds one. -/
 def Fields (a b : Stepping) : Prop :=
@@ -641,6 +721,35 @@ theorem rowOf_enterReady_agent (st : Stepping) (t : Task) (step : LineStep) (cla
     apply key
     rw [rows_takeMerge]
 
+theorem runs_tellEnded (st : Stepping) (ended : Notice) : (tellEnded st ended).s.runs = st.s.runs := by
+  unfold tellEnded
+  split <;> rfl
+
+theorem runs_takeMerge (st : Stepping) (t : Task) (step : LineStep) (claim : String) (ended : Notice) :
+    (takeMerge st t step claim ended).s.runs = st.s.runs := by
+  unfold takeMerge
+  dsimp only [Id.run, pure, bind]
+  rcases entryRun st.s.runs t.id t.«at» step.role with ⟨run, hr⟩
+  rcases taskIndex st.s.tasks t.id with ⟨i, hi⟩
+  exact runs_tellEnded _ _
+
+theorem runEntries_enterReady_agent (st : Stepping) (t : Task) (step : LineStep) (claim reason : String)
+    (mb : Bool) (c : Handoff) (n : Notice) (failed : FailedInput) {x : String} (hx : t.id ≠ x)
+    (p : Int64) (r : String) :
+    runEntries x p r (enterReady st t step claim mb c reason n true failed).s.runs =
+      runEntries x p r st.s.runs := by
+  cases ht : (step.phase == Merging && takesMergeAtMove st.s t)
+  · cases hmb : (step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase)
+    · rw [enterReady_agent_owe st t step claim mb c reason n failed ht hmb]
+      dsimp only
+      have hremember (q : Stepping) : (rememberRunningAgent q t step claim).s.runs = q.s.runs := by
+        obtain ⟨_, he⟩ := rememberRunningAgent_eq q t step claim
+        rw [he]
+      split <;> simp only [show ∀ q e, (emit q e).2.s.runs = q.s.runs from fun _ _ => rfl,
+        runs_tellEnded, hremember] <;> exact runEntries_put_other _ _ _ _ _ hx
+    · rw [enterReady_agent_mergedBase st t step claim mb c reason n failed ht hmb, runs_tellEnded]
+  · rw [enterReady_agent_take st t step claim mb c reason n failed ht, runs_takeMerge]
+
 /-- Where no tree hold stands, a release writes only the task its held start names, at the index of its id: released
 from its wait, and verifying where the entry takes a merge; and only the rows of that task. -/
 theorem releaseFree_tasks {st : Stepping} {i : Nat} (hb : st.s.beneath = []) (hr : st.s.resting = [])
@@ -649,7 +758,9 @@ theorem releaseFree_tasks {st : Stepping} {i : Nat} (hb : st.s.beneath = []) (hr
       ((∃ r, Z = { heldT st i with wait := "", retroHeldTold := r }) ∨
        (∃ r, Z = { heldT st i with wait := "", retroHeldTold := r, state := TaskVerifying } ∧
          phaseAt (heldT st i) = Merging)) ∧
-      ∀ x, (heldT st i).id ≠ x → ∀ p r, rowOf (releaseFree st i).s.rows x p r = rowOf st.s.rows x p r := by
+      ∀ x, (heldT st i).id ≠ x → ∀ p r,
+        rowOf (releaseFree st i).s.rows x p r = rowOf st.s.rows x p r ∧
+        runEntries x p r (releaseFree st i).s.runs = runEntries x p r st.s.runs := by
   have hid : (heldT st i).id = (heldW st i).task := SettleFrame.taskIndex_found hf
   have hj : heldIdx st i < st.s.tasks.length := SettleFrame.taskIndex_bound hf
   have hRt : (released st i).s.tasks = st.s.tasks.set (heldIdx st i) { heldT st i with wait := "" } := rfl
@@ -674,11 +785,18 @@ theorem releaseFree_tasks {st : Stepping} {i : Nat} (hb : st.s.beneath = []) (hr
     rw [hHt]; exact SettleFrame.getD_set_self hj
   have hHids : (heldHold st i).2.s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
     rw [hHt]; exact SettleFrame.map_id_set rfl
-  have hrows : ∀ x, (heldT st i).id ≠ x → ∀ p r, rowOf (releaseFree st i).s.rows x p r = rowOf st.s.rows x p r := by
+  have hrows : ∀ x, (heldT st i).id ≠ x → ∀ p r,
+      rowOf (releaseFree st i).s.rows x p r = rowOf st.s.rows x p r ∧
+      runEntries x p r (releaseFree st i).s.runs = runEntries x p r st.s.runs := by
     intro x hx p r'
-    show rowOf (enterReady (heldHold st i).2 ((heldHold st i).2.s.tasks.getD (heldIdx st i) default) _ _ _ _ _ _
-      true _).s.rows x p r' = _
-    rw [rowOf_enterReady_agent _ _ _ _ _ _ _ _ _ (by rw [hHg]; exact hx), hHr]
+    have hne : ((heldHold st i).2.s.tasks.getD (heldIdx st i) default).id ≠ x := by rw [hHg]; exact hx
+    constructor
+    · unfold releaseFree
+      rw [rowOf_enterReady_agent _ _ _ _ _ _ _ _ _ hne, hHr]
+    · have hruns : (heldHold st i).2.s.runs = st.s.runs := by
+        rcases hH with h | h <;> rw [h] <;> rfl
+      unfold releaseFree
+      rw [runEntries_enterReady_agent _ _ _ _ _ _ _ _ _ hne, hruns]
   rcases enterReady_agent_tasks (heldHold st i).2 ((heldHold st i).2.s.tasks.getD (heldIdx st i) default)
       (stepAt (heldT st i) (heldT st i).«at»).1 (heldW st i).claim (heldW st i).start.reason
       (heldW st i).start.movedBack (heldW st i).start.report default (heldW st i).start.failed with h | ⟨hph, h⟩
@@ -717,10 +835,11 @@ def Inv2 (st0 b : Stepping) : Prop :=
     (∀ k, b.s.tasks.getD k default = st0.s.tasks.getD k default ∨
       Released (st0.s.tasks.getD k default) (b.s.tasks.getD k default)) ∧
     ∀ x, (∀ u ∈ st0.s.tasks, u.id = x → ¬ (u.state = TaskRunning ∧ u.wait = WaitAgent)) →
-      ∀ p r, rowOf b.s.rows x p r = rowOf st0.s.rows x p r
+      ∀ p r, rowOf b.s.rows x p r = rowOf st0.s.rows x p r ∧
+        runEntries x p r b.s.runs = runEntries x p r st0.s.runs
 
 theorem Inv2.refl (st0 : Stepping) : Inv2 st0 st0 :=
-  ⟨Fields.refl st0, rfl, fun _ => Or.inl rfl, fun _ _ _ _ => rfl⟩
+  ⟨Fields.refl st0, rfl, fun _ => Or.inl rfl, fun _ _ _ _ => ⟨rfl, rfl⟩⟩
 
 theorem wait_ne : WaitAgent ≠ "" := by decide
 
@@ -764,8 +883,9 @@ theorem inv2_releaseFree {st0 st : Stepping} {i : Nat} (hb : st0.s.beneath = [])
       refine hxu _ (Rows.getD_mem hj0) (by rw [← hx]; exact he) ⟨?_, ?_⟩
       · rw [← hx]; exact hrun
       · rw [← hx]; exact hwait
-    rw [hrows x hne p r]
-    exact hR x hxu p r
+    obtain ⟨hr, he⟩ := hrows x hne p r
+    obtain ⟨hr₀, he₀⟩ := hR x hxu p r
+    exact ⟨hr.trans hr₀, he.trans he₀⟩
 
 /-- The first loop withdraws stale held starts only: no task changes. -/
 theorem moot_loop {st0 : Stepping} (l : List AgentWaiter) (b0 : Stepping × Nat) (h0 : Inv2 st0 b0.1) :
@@ -900,7 +1020,16 @@ theorem agentAvailable_frame (s : State) (at_ : Core.Time) (g : Int64)
     show (agentAvailable s at_ g none).1 = st.s
     rw [hst]
   rw [hout]
-  exact ⟨SettleFrame.length_of_ids hI, hT, hF.2.2.2.2.2.2.2.2.2.2, hR⟩
+  exact ⟨SettleFrame.length_of_ids hI, hT, hF.2.2.2.2.2.2.2.2.2.2, fun x h p r => (hR x h p r).1⟩
+
+theorem agentAvailable_entry {s : State} (at_ : Core.Time) (g : Int64)
+    (hb : s.beneath = []) (hr : s.resting = []) (hc : s.openChildren = [])
+    (x : String) (h : ∀ u ∈ s.tasks, u.id = x → ¬ (u.state = TaskRunning ∧ u.wait = WaitAgent))
+    (p : Int64) (r : String) :
+    (entryRun (agentAvailable s at_ g none).1.runs x p r).1.entry = (entryRun s.runs x p r).1.entry := by
+  obtain ⟨st, hst, _, _, _, hR⟩ := agentAvailable_inv s at_ g hb hr hc
+  rw [hst]
+  exact entryRun_entry_eq (hR x h p r).2
 
 /-- **What the close's `AgentAvailable` keeps of the state.** -/
 theorem agentAvailable_fields (s : State) (at_ : Core.Time) (g : Int64) :
