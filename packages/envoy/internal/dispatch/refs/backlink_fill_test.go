@@ -477,6 +477,99 @@ func TestFillResumesAfterACrash(t *testing.T) {
 	requireBacklinkCountsAreQ(t, database, first.Definition, backlinkReaders)
 }
 
+// TestTheFillMakesItsClaimRowsAsItsPassesReachThem holds a round's claim rows to the chunks of its
+// order its passes have reached (backlinkFillClaimChunk), over the fill's seed with ACME-7 to
+// ACME-518 of no link:
+//
+//   - at the first count of a round with one pass, after its slot and before its claim, the issues
+//     with claim rows are the first chunk of the round's order: a prefix of it, and not all of it;
+//   - that round is stopped at its count of the 101st issue of its order, as a crash there would
+//     stop it, and a new worker's round with N = 3 ranks the issues it did not store, more than one
+//     chunk of them, and counts every one of them, each pass's claim finding its issue's row, made
+//     before the pass's snapshot, and ends the fill; every issue then has its claim row.
+//
+// The stopped round has one pass, as the other checks of a stop have: the stop of a round of
+// several cancels its other passes mid-statement, and a claim one of them holds stays held until
+// the server sees its connection go, which a round right after would skip.
+func TestTheFillMakesItsClaimRowsAsItsPassesReachThem(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const passes = 3
+	database := newFillSeed(t)
+	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+		execFixture(t, tx, "create ACME-7 to ACME-518", `
+			insert into issues (key, project_key, number, title, created_by, rank)
+			select 'ACME-' || n, 'ACME', n, 'Filled', '{"kind":"user","id":"alice"}', 'U' from pg_catalog.generate_series(7, 518) n
+		`)
+	})
+	claimRows := func(ctx context.Context) ([]string, error) {
+		rows, err := database.Pool.Query(ctx, `select issue_key from issue_backlink_count_claims`)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowTo[string])
+	}
+	first := newBacklinkWorker(t, database, "definition")
+	order := fillUnstored(t, database.Pool, first.Definition)
+	if len(order) != 518 {
+		t.Fatalf("the round ranks %d issues, want the seed's 518", len(order))
+	}
+	stop := order[100]
+	var firstCount sync.Once
+	var claimed []string
+	var claimedErr error
+	firstOrder := &filledInOrder{}
+	recordFilled(first, firstOrder, func(ctx context.Context, point backlinkPoint, _ pgx.Tx, issue string) error {
+		if point != backlinkFillAfterSlot {
+			return nil
+		}
+		firstCount.Do(func() { claimed, claimedErr = claimRows(ctx) })
+		if claimedErr != nil {
+			return fmt.Errorf("read the claim rows at the round's first count: %w", claimedErr)
+		}
+		if issue == stop {
+			return errBacklinkStopped
+		}
+		return nil
+	})
+	if _, err := first.fill(ctx, 1); !errors.Is(err, errBacklinkStopped) {
+		t.Fatalf("the round stopped at its count of %s answered %v, want the fault that stopped it", stop, err)
+	}
+	chunk := len(claimed)
+	if chunk == 0 || chunk == len(order) {
+		t.Fatalf("at the round's first count %d of its %d issues had claim rows, want the first chunk of its order alone", chunk, len(order))
+	}
+	if want := order[:chunk]; !slices.Equal(slices.Sorted(slices.Values(claimed)), slices.Sorted(slices.Values(want))) {
+		t.Fatalf("at the round's first count the issues with claim rows were %q, want the first %d of its order, %q", claimed, chunk, want)
+	}
+	counted := firstOrder.read()
+	left := len(order) - len(counted)
+	if left <= chunk {
+		t.Fatalf("the stopped round left %d issues unstored, want more than one chunk of %d for the next round: the seed is too small for the chunk", left, chunk)
+	}
+
+	next := &BacklinkWorker{Pool: database.Pool, Definition: first.Definition, Process: "backlink-test-next", Logger: first.Logger, build: first.build}
+	nextOrder := &filledInOrder{}
+	recordFilled(next, nextOrder, nil)
+	round, err := next.fill(ctx, passes)
+	if err != nil {
+		t.Fatalf("the new worker's round: %v", err)
+	}
+	if !round.ended || round.counted != left {
+		t.Errorf("the new worker's round counted %d issues and ended %t, want every issue the stopped round did not store, %d, and the fill's end", round.counted, round.ended, left)
+	}
+	if both := append(counted, nextOrder.read()...); !slices.Equal(slices.Sorted(slices.Values(both)), slices.Sorted(slices.Values(order))) {
+		t.Errorf("the two rounds counted %d issues, want each of the %d issues once", len(both), len(order))
+	}
+	rows, err := claimRows(ctx)
+	if err != nil {
+		t.Fatalf("read the claim rows after the fill: %v", err)
+	}
+	if !slices.Equal(slices.Sorted(slices.Values(rows)), slices.Sorted(slices.Values(order))) {
+		t.Errorf("after the fill %d issues have claim rows, want each of the %d issues", len(rows), len(order))
+	}
+}
+
 // TestHotWriteDuringFill holds a write into the issue the fill counts at that moment: the fill
 // stands after it has counted ACME-3, the first of its order, and before its store, while a write
 // citing ACME-3 commits without waiting for it; the fill stores what its snapshot held, leaves the
