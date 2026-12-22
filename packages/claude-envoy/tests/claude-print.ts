@@ -5,9 +5,9 @@ import { collected } from "./row-deadline"
  * One `claude -p --output-format json` run of `claude` (the binary and its flags) to its exit; a
  * failed run throws with what Claude Code printed. It waits for the exit as a fact, until the row's
  * deadline (`settled`: the command's guard, or the row's own by `useRowGuard`): the one process is
- * Claude Code's start-up, its SessionStart hooks, the turn, its Stop hook and its exit, and on a
- * loaded host that took more than a minute while Claude Code did what it was asked, so a bound on
- * the process of its own would fail the row on the host's load rather than on what the row checks.
+ * Claude Code's start-up, its SessionStart hooks, the turn, its Stop hook and its exit, a sum that
+ * grows with the host's load, so a bound on the process of its own would fail the row on the load
+ * rather than on what the row checks.
  * A run the deadline ends is killed, and the row fails naming it, with what Claude Code had printed
  * by then.
  */

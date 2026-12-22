@@ -18,8 +18,7 @@ import hooks from "../hooks/hooks.json" with { type: "json" }
 // `timeout` is the 20 s of the hooks beside it at SessionStart and SubagentStart all the same: the
 // `timeout` counts Bun's start-up of the hook, which on a starved host takes seconds, and a hook
 // cancelled before it exits loses its list. Where Bun starts it later than the hooks beside it,
-// the session waits for it, up to 20 s: it prints within `ANSWERS_LEAST_WAIT_MS` of its code's
-// start and exits `ANSWERS_SETTLE_MS` after that. The session-title hook resolves nothing and makes
+// the session waits for it, up to 20 s. The session-title hook resolves nothing and makes
 // no network call while Claude Code blocks the prompt on it, so it gets the short bound, and a
 // bundle of its own: the arguments are pinned whole here, since which file each hook runs is half
 // of what this row guards.
