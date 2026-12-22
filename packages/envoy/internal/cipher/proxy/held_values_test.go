@@ -12,6 +12,7 @@ package proxy
 import (
 	"context"
 	"crypto/ecdsa"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"strings"
@@ -19,7 +20,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -118,6 +121,106 @@ func (b *heldBroker) grant(t *testing.T) (grantID, password, held string) {
 		t.Fatalf("Values(%s) = %+v, %v; want it held behind the proxy", heldName, release, err)
 	}
 	return *request.GrantID, release.Airlock.ProxyPassword, placeholderOf(t, release.Airlock, heldName, requests.SlotValue)
+}
+
+func TestAirlockBasicCredentialDoesNotWrap(t *testing.T) {
+	b := newHeldBroker(t)
+	grantID, _, held := b.grant(t)
+	password := "airlock-" + strings.Repeat("A", 32)
+	// A newer issuer will write the compact password in this grant's own
+	// lookup table. Plant that record without changing this broker's issuer.
+	tag, err := b.st.Pool.Exec(t.Context(), `insert into airlock_placeholders
+		(placeholder_sha256, placeholder, grant_id, name, slot, expires_at)
+		select $1, $2, id, $3, '~proxy-password', expires_at from grants where id = $4`,
+		placeholder.Hash(password), password, heldName, grantID)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("plant a compact credential for the live grant: %v, %v", tag, err)
+	}
+	const target = boundHost + ":443"
+	const header = "Proxy-Authorization: Basic "
+
+	// Python's encodebytes adds an LF after each 76 output bytes. The SDK
+	// strips the trailing LF, but any LF between chunks goes on the wire.
+	mime := func(credential string) string {
+		encoded := base64.StdEncoding.EncodeToString([]byte(credential))
+		var lines []string
+		for len(encoded) > 76 {
+			lines = append(lines, encoded[:76])
+			encoded = encoded[76:]
+		}
+		return strings.Join(append(lines, encoded), "\n")
+	}
+	for _, prefix := range []string{
+		"agent-secrets-placeholder-",
+		"agent-secrets-placeholder-result-",
+		"agent-secrets-placeholder-approve-",
+	} {
+		old := cipheraddr.AirlockProxyUser + ":" + prefix + strings.Repeat("A", 32)
+		wrapped := mime(old)
+		if !strings.Contains(wrapped, "\n") {
+			t.Fatalf("old %d-byte password did not wrap", len(old)-len(cipheraddr.AirlockProxyUser)-1)
+		}
+		answer, _ := b.requestRaw(http.MethodConnect, target, target, header+wrapped+"\r\n")
+		if answer.StatusCode != http.StatusBadRequest {
+			t.Errorf("wrapped credential answered %d; want 400", answer.StatusCode)
+		}
+		answer, _ = b.requestRaw(http.MethodConnect, target, target, header+strings.ReplaceAll(wrapped, "\n", "")+"\r\n")
+		if answer.StatusCode != http.StatusProxyAuthRequired {
+			t.Errorf("same unwrapped credential answered %d; want 407", answer.StatusCode)
+		}
+	}
+
+	// A client that already holds the old password and sends it without wrapping
+	// must be able to use the grant until it ends.
+	legacy := cipheraddr.AirlockProxyUser + ":" + held
+	legacyAnswer, legacyConn, _ := b.connectRaw(target, header+base64.StdEncoding.EncodeToString([]byte(legacy))+"\r\n")
+	legacyConn.Close()
+	if legacyAnswer.StatusCode != http.StatusOK {
+		t.Fatalf("unwrapped application placeholder answered %d; want 200", legacyAnswer.StatusCode)
+	}
+
+	credential := cipheraddr.AirlockProxyUser + ":" + password
+	encoded := mime(credential)
+	if len(credential) > 57 || strings.Contains(encoded, "\n") {
+		t.Fatalf("compact %d-byte credential; want at most 57 bytes and one Base64 line", len(credential))
+	}
+	answer, conn, _ := b.connectRaw(target, header+encoded+"\r\n")
+	conn.Close()
+	if answer.StatusCode != http.StatusOK {
+		t.Fatalf("compact credential answered %d; want 200", answer.StatusCode)
+	}
+	client := b.client(password)
+	b.call(client, held).served(t, "separate proxy password and application placeholder")
+	const route = "https://" + boundHost + "/v1/things"
+	for _, row := range []struct {
+		name, url string
+		headers   []string
+	}{
+		{name: "query", url: route + "?probe=before" + password},
+		{name: "decoded Basic header", url: route, headers: []string{
+			"X-Proxy-Canary", "Basic " + base64.StdEncoding.EncodeToString([]byte("user:before"+password)),
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := len(b.requests())
+			fields := append([]string{"Authorization", "Bearer " + held}, row.headers...)
+			resp, _ := b.get(client, row.url, fields...)
+			if resp.StatusCode != http.StatusForbidden || resp.Header.Get(codeHeader) != codePlaceholderLeft || len(b.requests()) != before {
+				t.Fatalf("the proxy let a credential reach the service or gave the wrong refusal: status=%d code=%s upstream=%d",
+					resp.StatusCode, resp.Header.Get(codeHeader), len(b.requests())-before)
+			}
+		})
+	}
+
+	last := byte('A')
+	if password[len(password)-1] == last {
+		last = 'B'
+	}
+	wrong := cipheraddr.AirlockProxyUser + ":" + password[:len(password)-1] + string(last)
+	answer, _ = b.requestRaw(http.MethodConnect, target, target, header+mime(wrong)+"\r\n")
+	if answer.StatusCode != http.StatusProxyAuthRequired {
+		t.Errorf("one-byte-different credential answered %d; want 407", answer.StatusCode)
+	}
 }
 
 // heldCall is what one call of the bound host through the proxy came back with: its status, the
@@ -220,7 +323,7 @@ func TestACachedValueIsNotANewRelease(t *testing.T) {
 	if got := b.grantUsed(t, grantID); got != used+1 {
 		t.Fatalf("the cached calls wrote %d grant.used rows; want none", got-used-1)
 	}
-	if err := b.grants.RevokeGrant(t.Context(), grantID, b.enrollmentID); err != nil {
+	if err := b.grants.RevokeGrant(t.Context(), grantID, b.enrollmentID, nil); err != nil {
 		t.Fatalf("revoke the grant: %v", err)
 	}
 	if after := b.call(client, held); after.status != http.StatusProxyAuthRequired || after.code != codeGrantNotLive || len(after.seen) != 0 {

@@ -784,11 +784,9 @@ func (r *idleWakeRig) toolsDir() string {
 }
 
 // idleRigAppTokens is the package's workflow token source with one thing filled in: each lease's
-// git identity carries an email as well as a login. The daemon asks a role's shim to adopt the
-// working copy under that identity before it prompts it, and shimwire refuses an
-// `adopt-working-copy` whose identity has no email ("adopt-working-copy carries no jj identity"),
-// which loses every prompt. A real App's lease carries `<id>+<login>@users.noreply.github.com`
-// (appauth.GitIdentity).
+// git identity carries an email as well as a login, as a real App's lease carries
+// `<id>+<login>@users.noreply.github.com` (appauth.GitIdentity), which a launch hands its role as
+// its commit identity.
 type idleRigAppTokens struct{ *workflowTokenRecorder }
 
 func (t idleRigAppTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
@@ -903,31 +901,6 @@ func (r *idleWakeRig) newPrompts(issue idleRigIssue) []idleRigMessage {
 		return nil
 	}
 	return prompts[from:]
-}
-
-// adoptionsAhead is every adopt-working-copy frame the issue's role was sent ahead of the task at
-// index i of its prompts: after the task before that one was given, and before that one was.
-func (r *idleWakeRig) adoptionsAhead(issue idleRigIssue, i int) []idleRigAdoption {
-	var ahead []idleRigAdoption
-	for _, adoption := range r.agents.adoptions(issue.key, string(issue.role)) {
-		if adoption.Ahead == i {
-			ahead = append(ahead, adoption)
-		}
-	}
-	return ahead
-}
-
-// newAdoptions is every adopt-working-copy frame the issue's role was sent after the tasks
-// markPrompts counted: the frames ahead of each task newPrompts holds, and any ahead of a task
-// still to come. None of the frames the rig's start brought is among them.
-func (r *idleWakeRig) newAdoptions(issue idleRigIssue) []idleRigAdoption {
-	var since []idleRigAdoption
-	for _, adoption := range r.agents.adoptions(issue.key, string(issue.role)) {
-		if adoption.Ahead >= r.baseline[issue.key] {
-			since = append(since, adoption)
-		}
-	}
-	return since
 }
 
 // quiet back-dates when every claim of the project was last written, so the next pass of the

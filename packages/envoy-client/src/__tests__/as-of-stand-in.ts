@@ -380,7 +380,7 @@ function issueListing(when: When): Answered {
  *  for an ask whose wording a restore changed with no event. The query's reading is the one every
  *  answer carries, at a cut too: no operator for this query, and `broadened`, which Dispatch's
  *  `model.SearchQueryReading` always sends, false for a query that writes none. */
-export function searchResults(when: When): Answered {
+function searchResults(when: When): Answered {
   const hit = {
     kind: "ask",
     owner: { kind: "issue", key: ISSUE, title: "Native workspace", status: "todo" },
