@@ -147,7 +147,7 @@ func wakePluginNoRate(t *testing.T) {
 		wakePluginEvidence(r, "pause.json", json.RawMessage(body))
 		wakePluginAwait(r, "real-processes-stopped", paneReady, func() bool {
 			for _, token := range tokens {
-				if before[token].running() || r.claim(token).State != "suspended" {
+				if before[token].running() || r.claim(token).State != string(api.ClaimQueued) {
 					return false
 				}
 			}

@@ -136,7 +136,7 @@ func TestARefreshWhoseWorkIsNoLongerOwedKeepsTheProcess(t *testing.T) {
 
 	h.wantState(StateReady)
 	h.wantCalls("Resume", 0)
-	h.wantCalls("Suspend", 0)
+	h.wantCalls("Stop", 0)
 	if got := h.locator(); got != kept {
 		t.Fatalf("the wake replaced %v with %v after its work ended", kept, got)
 	}

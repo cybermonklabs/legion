@@ -397,7 +397,7 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 
 				h.wantState(StateWorking)
 				h.wantCalls("Resume", 0)
-				h.wantCalls("Suspend", 0)
+				h.wantCalls("Stop", 0)
 				if got := h.claim().Locator; got == nil || *got != kept {
 					t.Fatalf("the claim records %+v, want the process it is working on, %+v", got, kept)
 				}

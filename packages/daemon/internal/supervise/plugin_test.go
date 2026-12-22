@@ -238,7 +238,7 @@ func TestAMarkedLaunchRegisteringBelowItsFloorIsAccepted(t *testing.T) {
 			h.wantState(StateReady)
 			h.wantNoFailure()
 			h.wantBudgets(Budgets{})
-			h.wantCalls("Suspend", 0)
+			h.wantCalls("Stop", 0)
 			h.wantCalls("Resume", 0)
 			h.wantCalls("Spawn", 1)
 			if c := h.claim(); c.PluginContract != declared || c.Locator == nil || *c.Locator != registered {

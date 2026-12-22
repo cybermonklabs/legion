@@ -327,7 +327,7 @@ func TestAMarkedLaunchAcceptsRegistrationBelowItsFloor(t *testing.T) {
 	if n := launchesOf(h); n != 1 {
 		t.Fatalf("the runtime was asked for %d launches of %s, want the one launch that registered", n, token)
 	}
-	if stops := len(h.runtime.CallsOf("Suspend")) + len(h.runtime.CallsOf("Release")); stops != 0 {
+	if stops := len(h.runtime.CallsOf("Stop")) + len(h.runtime.CallsOf("Release")); stops != 0 {
 		t.Fatalf("the runtime was asked to stop %d processes, want none: the process that registered keeps running", stops)
 	}
 	if c := h.stored(token); c.State != supervise.StateReady || c.Generation != launched.Generation || c.PluginContract != old || c.FailureCause != "" {
