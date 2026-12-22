@@ -8,8 +8,8 @@ import Cores.Workflow.LackingForward
 # The settle's last pass leaves no return and no rejoin for the next
 
 `returnLacking`, the settle's last pass, decides every task from the state the pass begins with. Its returns and rejoins
-create no new return or rejoin case. A forward read that remains due is asked again only if no return or rejoin branch
-holds the task. One more pass with nothing between changes nothing (`returnLacking_again`).
+create no new return or rejoin case. A due forward read is asked after a stall tell or where neither return nor rejoin
+is selected. One more pass with nothing between changes nothing (`returnLacking_again`).
 
 - `RunsAt`: every run of the input stands in the output at its task and place. Each function the pass calls keeps it
   (one lemma per function, chosen by the head of the term, as `SettleKeeps.Kept`): the only writes of `Runs` are a put

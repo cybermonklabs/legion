@@ -294,7 +294,8 @@ def partialGateTask : Task :=
       { key := "v", head := "hv" }, { key := "w", head := "hw" }]
     needed := [{ key := "attestation:w:v:1", head := "r" }, { key := "attestation:w:v:2", head := "r-extra" }]
   }
-  { tTask with wait := WaitAttestation,
+  { tTask with
+    wait := WaitAttestation,
     joinedInputs := [{ key := "attestation:w:v:1", head := "r" }, { key := "head:t", head := "h" },
       { key := "v", head := "hv" }, { key := "w", head := "hw" }],
     readCompared := [{ key := "attestation:w:v:1", head := "r" }, { key := "attestation:w:v:2", head := "r-extra" },
@@ -302,7 +303,8 @@ def partialGateTask : Task :=
     gateSnapshot := snapshot }
 
 def partialGateState : State :=
-  { r0 with tasks := [wTask, { vTask with line := [testV, testV] }, partialGateTask],
+  { r0 with
+    tasks := [wTask, { vTask with line := [testV, testV] }, partialGateTask],
     evidence := [vPassW, { vPassW with position := 2, readHead := "r-extra" }] }
 
 /-- A standing read that found one captured head names only the other as missing. -/
@@ -316,8 +318,8 @@ def movedGateTask : Task :=
   { partialGateTask with pullHead := "h-moved", forward := { «from» := "h", to := "h-moved", carries := false } }
 
 def gatePassRow : Row :=
-  { (default : Row) with task := "t", place := 1, role := Tester, commit := "h",
-    verdict := VerdictPass, completed := 6 }
+  { (default : Row) with
+    task := "t", place := 1, role := Tester, commit := "h", verdict := VerdictPass, completed := 6 }
 
 def movedGateState : State :=
   let v := { vTask with line := [testV, testV] }
@@ -338,12 +340,12 @@ theorem gate_moved_pass_precedes_notice :
   all_goals decide +kernel
 
 def movedWorkGateTask : Task :=
-  { movedGateTask with joinBlocked := true,
-    joinedInputs := [{ key := "head:t", head := "h" }, { key := "v", head := "hv" }] }
+  { movedGateTask with
+    joinBlocked := true, joinedInputs := [{ key := "head:t", head := "h" }, { key := "v", head := "hv" }] }
 
 def stableWorkGateTask : Task :=
-  { partialGateTask with joinBlocked := true,
-    joinedInputs := [{ key := "head:t", head := "h" }, { key := "v", head := "hv" }] }
+  { partialGateTask with
+    joinBlocked := true, joinedInputs := [{ key := "head:t", head := "h" }, { key := "v", head := "hv" }] }
 
 def movedWorkGateState : State :=
   { movedGateState with tasks := [wTask, { vTask with line := [testV, testV] }, movedWorkGateTask] }
@@ -656,7 +658,8 @@ def pendingMerger : Task :=
     pullState := PullRequestMerged, pullHead := "hm", pullRepo := "o/r", pullNumber := 17 }
 
 def pendingStart : State :=
-  { blockedWorkGate with tasks := [wTask, pendingWaiter, pendingMerger],
+  { blockedWorkGate with
+    tasks := [wTask, pendingWaiter, pendingMerger],
     pullRequest := { (default : PullRequest) with
       task := "m", state := PullRequestMerged, head := "hm", repo := "o/r", number := 17 } }
 
@@ -749,8 +752,8 @@ theorem pending_hold_next_settle_records_wait : PendingHoldRecordsWait step := b
 notice and keeps its attestation wait, not a verifying hold or a duplicate notice. -/
 theorem pending_hold_no_verifier_control :
     let m := { pendingMerger with pullState := PullRequestOpen }
-    let s := { pendingStart with tasks := [wTask, pendingWaiter, m],
-      pullRequest.state := PullRequestOpen }
+    let s := { pendingStart with
+      tasks := [wTask, pendingWaiter, m], pullRequest.state := PullRequestOpen }
     let out := step s (NewSettle 300)
     aTaskVerifies out.1.tasks = false ∧ out.1.tasks.getD 1 default = pendingWaiter ∧
       (out.2.filter (fun e => e.kind == EffectNotice)).map (·.notice) =
