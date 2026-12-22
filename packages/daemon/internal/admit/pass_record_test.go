@@ -181,17 +181,18 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 				}
 				inTx(t, pool, func(tx pgx.Tx) {
 					records := record.NewStore()
-					if _, err := records.OpenTreeLifecycle(context.Background(), tx, token, "ACME-12", treelifecycle.AuthorityOperator); err != nil {
+					ctx := testpg.Held(t, context.Background())
+					if _, err := records.OpenTreeLifecycle(ctx, tx, token, "ACME-12", treelifecycle.AuthorityOperator); err != nil {
 						t.Fatalf("open the operator's tree under ACME-12: %v", err)
 					}
 					for _, opened := range []struct {
 						key       string
 						authority treelifecycle.Authority
 					}{{"ACME-13", treelifecycle.AuthorityWorkflow}, {"ACME-15", treelifecycle.AuthorityOperator}} {
-						if _, err := records.OpenTreeLifecycle(context.Background(), tx, token, opened.key, opened.authority); err != nil {
+						if _, err := records.OpenTreeLifecycle(ctx, tx, token, opened.key, opened.authority); err != nil {
 							t.Fatalf("open the %s tree of %s: %v", opened.authority, opened.key, err)
 						}
-						if _, err := treelifecycle.ReserveCleanup(context.Background(), tx, token, opened.key, opened.authority); err != nil {
+						if _, err := treelifecycle.ReserveCleanup(ctx, tx, token, opened.key, opened.authority); err != nil {
 							t.Fatalf("reserve the cleanup of %s's tree: %v", opened.key, err)
 						}
 					}

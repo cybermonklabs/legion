@@ -537,15 +537,15 @@ func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write f
 		return err
 	}
 	registered, first, uncertain, before := 0, 0, 0, 0
-	var held *treelock.Held
-	mark := false
 	if scope != nil {
 		registered, first, uncertain, before = len(scope.hooks), len(scope.first), len(scope.unknown), len(scope.beforeRelease)
-		// PostgreSQL releases the advisory locks a rolled-back savepoint took.
-		held = treelock.HeldOf(ctx)
-		if held != nil {
-			mark = held.Mark()
-		}
+	}
+	// PostgreSQL releases the advisory locks a rolled-back savepoint took, so the held record forgets
+	// them too.
+	held := treelock.HeldOf(ctx)
+	mark := false
+	if held != nil {
+		mark = held.Mark()
 	}
 	written := write(ctx, savepoint)
 	ending, stop := commitContext(ctx)

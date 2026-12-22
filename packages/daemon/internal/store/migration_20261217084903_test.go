@@ -21,8 +21,8 @@ const coreRunnerVersion = 20261217084903
 // coreRunnerVersion-1, run newest first for the project LEGION on a store that holds every
 // migration, delete each core_outage and core_point row and each of the three notices, take the
 // three keys off each queued start and keep every other row and key, the alert's message on its
-// issue among them, and leave the release before's schema plus migrations that carry no way
-// back. The control is each way back without its delete or strip, so that row or key stays.
+// issue among them. They leave the schema of the release before plus migrations with no way back.
+// The control is each way back without its delete or its strip, under which that row or key stays.
 func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

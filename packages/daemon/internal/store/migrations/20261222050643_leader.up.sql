@@ -1,5 +1,4 @@
--- 20261219060021_leader.up.sql — the leader epoch of each project, which fences a deposed daemon's
--- writes.
+-- The leader epoch of each project fences a deposed daemon's writes.
 --
 -- A daemon's boot takes the next epoch of its project after the project hold and the migrations
 -- (platform/pg's TakeEpoch): it writes epoch 1 for a project with no row, and one more for each
