@@ -603,8 +603,8 @@ func TestAHeldTasksMergeOpensTheStackedCheckWaitingOnItsBranch(t *testing.T) {
 // record keeps goes back over the todo with the words that name the version that ends the hold.
 // Before, the release of a held root read the task that merges, which such a plan has not got, and
 // the fact failed with "its plan of 2 tasks holds no one task that merges", so a person could not
-// move the board at all. The control that the release itself still works is the todo on a root
-// held for a stopped task, which starts that task again (held_task_test.go's todo cases).
+// move the board at all. The control that the todo route itself still works is the todo on a root
+// held for a stopped task, which starts that task again (TestATodoOnAStoppedRootStartsItsTaskAtStepOne).
 func TestATodoOnARootHeldForItsPlansTasksKeepsTheHold(t *testing.T) {
 	t.Parallel()
 	pool, engine, root, _ := seedMergeShape(t, mergeShape{tasks: []planTask{atMerge("a", record.TaskRunning), atMerge("b", record.TaskRunning)}})

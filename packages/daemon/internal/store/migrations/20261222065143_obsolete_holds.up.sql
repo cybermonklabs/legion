@@ -7,9 +7,13 @@
 -- The project table and point rows use the shapes in
 -- 20261218200127_legacy_agent_waits, with DeliverBound for an entered step and StartBound only for
 -- an unentered agent wait. The ordinary child-input wait holds a terminal place that never entered.
--- An issue held for its plan's unrecorded needs (hold reason plan-sinks) holds no obsolete hold:
--- the workflow core keeps that hold from boot on, so this migration takes no such issue, releases
--- no task held beneath it and queues no start there while the plan's needs stay unrecorded.
+-- An issue held for its plan's unrecorded needs (hold reason plan-sinks) keeps that hold, which the
+-- workflow core keeps from boot on, and its copy. Each task held beneath it is released as any
+-- other, and an unentered retro or merge gets the ordinary child-input wait, but no start,
+-- obligation or point is written for the issue while its plan's needs stay unrecorded. The version
+-- that records them ends the hold and starts each released task that stands at a step with no
+-- open run (workflow's endSinksHold); a step whose run stays open under a failed claim is the
+-- ordinary failed claim, which `legion claims retry` starts again.
 --
 -- Way back to the preceding release, with all daemons sharing this database stopped: leave the
 -- ordinary starts, obligations, points, run identities and receipts in place. Do not restore holds
@@ -36,10 +40,10 @@
 create temporary table obsolete_hold_issues on commit drop as
 select i.key as issue, i.generation, i.phase = 'held' and coalesce(i.hold_reason, '') in ('', 'escalated', 'children') as held_copy,
   coalesce(i.held_from, 'admitted') as old_place,
-  not exists (select 1 from issue_plans p where p.issue = i.key and p.generation = i.generation) as unplanned
+  not exists (select 1 from issue_plans p where p.issue = i.key and p.generation = i.generation) as unplanned,
+  i.phase = 'held' and coalesce(i.hold_reason, '') = 'plan-sinks' as sinks_held
 from issues i
 where i.issue_state not in ('done', 'verifying') and i.phase not in ('done', 'verifying') and i.status <> 'done'
-  and not (i.phase = 'held' and coalesce(i.hold_reason, '') = 'plan-sinks')
   and (i.phase = 'held' and coalesce(i.hold_reason, '') in ('', 'escalated', 'children')
     or exists (select 1 from plan_tasks t where t.issue = i.key and t.generation = i.generation
       and t.state = 'held' and t.hold_reason in ('', 'escalated', 'children')));
@@ -64,7 +68,7 @@ select t.*, i.project, i.tree, i.next_change, i.next_change_start_number, i.next
   i.next_change_start_head, i.default_branch, i.slot_binding_tree, i.slot_binding_generation,
   coalesce(nullif(t.branch, ''), 'legion/' || i.key) as work_branch,
   coalesce(retro.retro_beside_merge, false) as beside_merge, retro.opened_at as retro_opened_at,
-  case when h.held_copy then held.held_at end as held_at, i.moved_at,
+  case when h.held_copy then held.held_at end as held_at, i.moved_at, h.sinks_held,
   coalesce(i.children_wait_owner=t.task and i.children_wait_start is not null,false) as kept_child_wait,
   regexp_replace(lower(i.project), '[^a-z0-9]', '', 'g') as project_token
 from obsolete_hold_issues h
@@ -229,6 +233,11 @@ begin
           raise exception 'obsolete terminal start cannot replace another child-input wait: issue %, generation %, task %, place %, existing owner %, existing place %',
             w.issue,w.generation,w.task,v_queue_phase,v_wait_owner,v_wait_phase;
         end if;
+        continue;
+      end if;
+      if w.sinks_held then
+        -- The issue's hold for its plan's unrecorded needs stands: the task is released below, and
+        -- the version that ends the hold starts what then stands with no open run.
         continue;
       end if;
       if v_has_run and w.running_kind='merge' then
@@ -494,12 +503,13 @@ from obsolete_hold_tasks h where (t.issue,t.generation,t.task)=(h.issue,h.genera
 -- migration released and that runs stands the issue at its phase, and with none running the
 -- stopped task keeps the copy held for its stop. A held copy is held from the phase of its task's
 -- place, admitted at no act, or from no phase where the task's hold came from none the record knows
--- (plan_tasks.hold_origin_unknown), as record.TaskStanding gives it.
+-- (plan_tasks.hold_origin_unknown), as record.TaskStanding gives it. An issue held for its plan's
+-- unrecorded needs keeps its copy: the workflow core writes it again at the boot.
 with standing as (
   select h.issue,h.generation,h.held_copy,h.old_place,
     best.state,best.phase,best.hold_reason,best.role,best.origin_unknown,i.children_wait_start is not null as child_wait,
     not h.unplanned as planned
-  from obsolete_hold_issues h join issues i on i.key=h.issue and i.generation=h.generation
+  from obsolete_hold_issues h join issues i on i.key=h.issue and i.generation=h.generation and not h.sinks_held
   left join lateral (
     select t.state, (case t.running_kind when 'retro' then 'retro' when 'merge' then 'merging'
       when 'step' then coalesce(p.phase,'step') else 'admitted' end) as phase,
