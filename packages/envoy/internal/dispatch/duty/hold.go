@@ -161,11 +161,13 @@ type Hold struct {
 	expired  bool
 	lost     chan struct{}
 
-	// tokenMu serializes SetToken and guards write and unanswered: write is the id of the write of
-	// this hold's token it last saw land, the take's and then each SetToken's that answered, and
-	// unanswered the ids of the SetTokens since then whose commit ended with an error, which may
-	// have landed: an error can be an answer that was lost.
-	tokenMu    sync.Mutex
+	// tokenGate serializes SetToken and guards write and unanswered: a SetToken holds its one slot
+	// while it runs, and waits for the slot only until its context ends, so a SetToken queued behind
+	// another still returns within its budget. write is the id of the write of this hold's token it
+	// last saw land, the take's and then each SetToken's that answered, and unanswered the ids of the
+	// SetTokens since then whose commit ended with an error, which may have landed: an error can be
+	// an answer that was lost.
+	tokenGate  chan struct{}
 	write      uuid.UUID
 	unanswered []uuid.UUID
 }
@@ -192,15 +194,16 @@ func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts 
 	}
 	renewing, stop := context.WithCancel(context.Background())
 	h := &Hold{
-		db:       db,
-		name:     name,
-		holder:   holder,
-		opts:     opts,
-		stop:     stop,
-		done:     make(chan struct{}),
-		deadline: sent.Add(opts.TTL - opts.Margin),
-		lost:     make(chan struct{}),
-		write:    write,
+		db:        db,
+		name:      name,
+		holder:    holder,
+		opts:      opts,
+		stop:      stop,
+		done:      make(chan struct{}),
+		deadline:  sent.Add(opts.TTL - opts.Margin),
+		lost:      make(chan struct{}),
+		tokenGate: make(chan struct{}, 1),
+		write:     write,
 	}
 	h.mu.Lock()
 	h.timer = opts.Clock.AfterFunc(h.deadline.Sub(opts.Clock.Now()), h.expire)
@@ -226,7 +229,8 @@ func (h *Hold) Deadline() time.Time {
 }
 
 // SetTokenMargin is how far past its budget SetToken's context ends: the last guard, for the
-// waits no statement_timeout covers, the acquire of a connection and the begin.
+// waits no statement_timeout covers, the wait for the hold's earlier SetToken, the acquire of a
+// connection and the begin.
 const SetTokenMargin = time.Second
 
 // errTokenBudgetSpent is SetToken finding less than a millisecond of its budget left before a
@@ -256,15 +260,19 @@ var errTokenBudgetSpent = errors.New("less than 1ms of the token write's budget 
 // answered by then and nothing commits the write later. A statement_timeout of the whole budget
 // would not hold it: Postgres starts each statement's timer only when that statement starts, after
 // the acquire, the begin and the statements before it have waited. The call's context ends
-// SetTokenMargin past the budget, the last guard for the acquire and the begin, which no
-// statement_timeout covers.
+// SetTokenMargin past the budget, the last guard for the wait for the hold's earlier SetToken, the
+// acquire and the begin, which no statement_timeout covers.
 func (h *Hold) SetToken(ctx context.Context, conns Leases, token string, within time.Duration) error {
 	started := h.opts.Clock.Now()
 	budget := min(within, h.Deadline().Sub(started))
 	ctx, cancel := h.opts.Clock.WithTimeout(ctx, budget+SetTokenMargin)
 	defer cancel()
-	h.tokenMu.Lock()
-	defer h.tokenMu.Unlock()
+	select {
+	case h.tokenGate <- struct{}{}:
+	case <-ctx.Done():
+		return fmt.Errorf("set hold %q token: wait for the hold's earlier token write: %w", h.name, ctx.Err())
+	}
+	defer func() { <-h.tokenGate }()
 	conn, err := conns.Acquire(ctx)
 	if err != nil {
 		return fmt.Errorf("set hold %q token: %w", h.name, err)

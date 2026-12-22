@@ -56,10 +56,8 @@ func RunLeasedUnderGate(ctx context.Context, name string, interval time.Duration
 // Run is WokenLoop.run, the loop with an Exclusive of the test's own in place of the real one.
 func (l WokenLoop) Run(ctx context.Context, exclusive ExclusiveFunc) { l.run(ctx, exclusive) }
 
-// TokenGuard is the ids of the writes h's next SetToken expects the row to record: the last one h
-// saw land, then each since whose commit ended with an error.
 func (h *Hold) TokenGuard() []uuid.UUID {
-	h.tokenMu.Lock()
-	defer h.tokenMu.Unlock()
+	h.tokenGate <- struct{}{}
+	defer func() { <-h.tokenGate }()
 	return append([]uuid.UUID{h.write}, h.unanswered...)
 }
