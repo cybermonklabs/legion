@@ -848,8 +848,9 @@ type LineFacts struct {
 	// blockers.waitsOf reads). ReadLineFacts reads it (readDeclaredWaits), and each read of the
 	// facts judges it again.
 	DeclaredWaits map[string]RunWait
-	// DeclaredWaitReturns is each issue a pass released for a wait (Issue.ReleasedForWaitAt) that
-	// may no longer wait on a declaration, while a declaration of its runs ended since the release
+	// DeclaredWaitReturns is each issue a pass released for its workers' declared waits alone
+	// (Issue.ReleasedForWaitAt, Issue.ReleasedForDeclaredWait) that may no longer wait on a
+	// declaration, while a declaration of its runs ended since the release
 	// or has no recorded end: its worker's wait ended, or an act beside a standing declaration
 	// needs the slot. Its return is within its admitted run, so it takes its row back whatever the
 	// cap (admit's capHold), once nothing it waits on holds it. ReadLineFacts reads it beside

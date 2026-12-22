@@ -1187,9 +1187,7 @@ func TestRegisterPlanRefusesAnAttestsWordThatNamesNoTaskOfThePlan(t *testing.T) 
 
 // Two testers that each need the two merging tasks a and b and attest opposite ones make a cycle
 // of waits: each tester waits for the merge of the task the other attests, and each merge waits for
-// the other tester's pass. Legion cannot run it, so it is refused, naming the four tasks (R14). Main
-// refuses a plan of more than one merging task first, so the case skips until the one-merge limit
-// is lifted (p-several-merges).
+// the other tester's pass. Legion cannot run it, so it is refused, naming the four tasks (R14).
 func TestRegisterPlanRefusesTheCycleBetweenTwoExplicitAttesters(t *testing.T) {
 	w := newPlanWorld(t, true)
 	w.givesWithSlug()
@@ -1204,11 +1202,6 @@ func TestRegisterPlanRefusesTheCycleBetweenTwoExplicitAttesters(t *testing.T) {
 	}
 	var refusal PlanRefusal
 	decodeInto(t, answer, &refusal)
-	if slices.ContainsFunc(refusal.Reasons, func(reason PlanReason) bool {
-		return strings.Contains(reason.Reason, "this release merges one task of an issue")
-	}) {
-		t.Skip("the single-merge limit must be lifted before this plan can reach the wait-cycle check (p-several-merges)")
-	}
 	if !slices.ContainsFunc(refusal.Reasons, func(reason PlanReason) bool {
 		return reason.Task == "a" && strings.Contains(reason.Reason, "task a") && strings.Contains(reason.Reason, "task b") &&
 			strings.Contains(reason.Reason, "task ta") && strings.Contains(reason.Reason, "task tb")

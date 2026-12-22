@@ -974,6 +974,11 @@ const (
 	taskStartedBaseVersion   = 20261222064132
 )
 
+// releasedForDeclaredWaitVersion names the migration that adds issues.released_for_declared_wait,
+// which record's reads of an issue name (issueColumns), so a fixture below it that reads an issue
+// through record applies it first (applyVersion).
+const releasedForDeclaredWaitVersion = 20261222134103
+
 // phaseRowOf is the phases row of role on issue, read through st as the record reads a role's row
 // now where no run raised an entry (record.RoleRowNowRun over no runs: the row with the highest entry,
 // which the releases these migrations meet raised on the row, of rows level on it the later step),

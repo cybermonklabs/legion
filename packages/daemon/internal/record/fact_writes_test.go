@@ -212,7 +212,7 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 		{name: "a slot released for a wait", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.PutSlot(ctx, tx, slot))
 		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.ReleaseSlotForWait(ctx, tx, key, at))
+			must(t, store.ReleaseSlotForWait(ctx, tx, key, at, false))
 		}, marks: true},
 		{name: "the release for a wait cleared", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.ClearReleasedForWait(ctx, tx, key))

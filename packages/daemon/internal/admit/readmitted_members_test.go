@@ -563,7 +563,7 @@ func earlierReleasePromotes(t *testing.T, pool *pgxpool.Pool, admission *Admissi
 func releaseForWait(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().ReleaseSlotForWait(context.Background(), tx, key, fixedNow); err != nil {
+		if err := record.NewStore().ReleaseSlotForWait(context.Background(), tx, key, fixedNow, false); err != nil {
 			t.Fatalf("release the slot of %s for a wait: %v", key, err)
 		}
 	})

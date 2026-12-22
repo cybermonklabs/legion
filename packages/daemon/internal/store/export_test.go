@@ -31,4 +31,5 @@ const (
 	AuxiliaryAttestationRunsVersion = auxiliaryAttestationRunsVersion
 	PlanNeedsRecordedVersion        = planNeedsRecordedVersion
 	TaskStartedBaseVersion          = taskStartedBaseVersion
+	ReleasedForDeclaredWaitVersion  = releasedForDeclaredWaitVersion
 )
