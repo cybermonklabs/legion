@@ -377,22 +377,12 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	refused := false
-	read, _, err := s.readCommentThread(r.Context(), who, r.PathValue("id"), commentThreadOptions{
-		trees: wantsDisplayTrees(r),
-		hold: func(comment model.Comment) error {
-			if _, ok := s.readsOwningDocument(w, r, comment.ArtifactID, s.writeNoRow); !ok {
-				refused = true
-				return errCommentRefused
-			}
-			return nil
-		},
-	})
-	if refused {
-		return
-	}
+	read, _, err := s.readCommentThread(r.Context(), who, r.PathValue("id"), commentThreadOptions{trees: wantsDisplayTrees(r)})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if _, ok := s.readsOwningDocument(w, r, read.Comment.ArtifactID, s.writeNoRow); !ok {
 		return
 	}
 	read.ReplacedSession, err = s.commentDeliveryPredecessor(r, read.Comment)
@@ -470,15 +460,7 @@ type commentThreadOptions struct {
 	trees         bool
 	v2            bool
 	includeBlocks bool
-	// hold, where set, runs on the comment's row once the first stage has read it (the row and its
-	// replies, read by the comment's id), before the second stage reads anything of the comment's
-	// document; an error it answers ends the read. It reads through the pool, so a read with blocks,
-	// which holds a transaction, sets none.
-	hold func(model.Comment) error
 }
-
-// errCommentRefused ends a comment read whose hold has written the request's answer.
-var errCommentRefused = errors.New("the comment's hold answered the request")
 
 // readCommentThread reads a comment and its replies with mentions, deliveries and
 // reply blocks. It reads the root's anchor position and, when requested, its indexed
@@ -516,11 +498,6 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	stages := func(send func(*pgx.Batch) pgx.BatchResults) error {
 		if err := send(&first).Close(); err != nil {
 			return err
-		}
-		if opts.hold != nil {
-			if err := opts.hold(comments[0]); err != nil {
-				return err
-			}
 		}
 		var second pgx.Batch
 		var err error
