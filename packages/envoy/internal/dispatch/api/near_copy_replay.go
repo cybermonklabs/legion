@@ -5,46 +5,25 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
-	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestNearCopyRefusalReplay replays a project's history against the near-copy gate, to set and to
-// keep the two bars in duplicates.go. It is env-gated, so CI never runs it.
-//
-// The corpus is what scripts/near-copy-replay.sh exported, and it is frozen: a second export
-// holds more issues and gives another false-refusal rate, which would no longer match the
-// threshold in code. The corpus this tree calibrated on is attached to dispatch://INFRA-1160.
-//
-// DISPATCH_NEARCOPY_CORPUS   the corpus file (required; without it the test skips)
-// DISPATCH_TEST_DATABASE_URL a Postgres of the run's own (required by every store test)
-// DISPATCH_NEARCOPY_DUPLICATES
-//
-//	the comma-separated keys of the replayed creates the implementer marked real duplicates,
-//	which the 5% ceiling leaves out. The pairs the corpus names are always marked.
-//
-// The project's term statistics are refreshed on the corpus's own clock, every
-// SearchTermStatsInterval of replayed time, which is the cadence a live server keeps
-// (RunSearchTermStatsRefresh). Refreshing by a count of creates instead lets the statistics lag
-// a create meets in production: INFRA's window holds about one create every twenty minutes,
-// so a create there meets current statistics, and a replay that lags refuses a pair the
-// current statistics do not (dispatch://INFRA-1160 test handoff version 1, k4).
-
 // nearCopyRecord is one line of the corpus: an issue, a query (a create to replay) or a pair.
 type nearCopyRecord struct {
+	number        int
 	Record        string            `json:"record"`
 	Key           string            `json:"key"`
 	CreatedAt     time.Time         `json:"created_at"`
-	SpecArtifact  string            `json:"spec_artifact"`
 	StatusHistory []nearCopyStatus  `json:"status_history"`
 	ParentHistory []nearCopyParent  `json:"parent_history"`
 	TitleHistory  []nearCopyTitle   `json:"title_history"`
@@ -82,11 +61,10 @@ type nearCopyCorpus struct {
 	pairs   []nearCopyRecord
 }
 
-func readNearCopyCorpus(t *testing.T, path string) nearCopyCorpus {
-	t.Helper()
+func readNearCopyCorpus(path string) (nearCopyCorpus, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		t.Fatalf("open the near-copy corpus: %v", err)
+		return nearCopyCorpus{}, fmt.Errorf("open the near-copy corpus: %w", err)
 	}
 	defer file.Close()
 	corpus := nearCopyCorpus{issues: map[string]nearCopyRecord{}}
@@ -95,39 +73,37 @@ func readNearCopyCorpus(t *testing.T, path string) nearCopyCorpus {
 	for scanner.Scan() {
 		var record nearCopyRecord
 		if err := json.Unmarshal(scanner.Bytes(), &record); err != nil {
-			t.Fatalf("decode a near-copy corpus line: %v", err)
+			return nearCopyCorpus{}, fmt.Errorf("decode a near-copy corpus line: %w", err)
 		}
 		switch record.Record {
 		case "issue":
+			project, number, err := replayIssueKey(record.Key)
+			if err != nil {
+				return nearCopyCorpus{}, err
+			}
+			record.number = number
 			corpus.issues[record.Key] = record
-			corpus.project = record.Key[:strings.LastIndex(record.Key, "-")]
+			corpus.project = project
 		case "query":
 			corpus.queries = append(corpus.queries, record.Key)
 		case "pair":
 			corpus.pairs = append(corpus.pairs, record)
 		default:
-			t.Fatalf("near-copy corpus record %q is none of issue, query or pair", record.Record)
+			return nearCopyCorpus{}, fmt.Errorf("near-copy corpus record %q is none of issue, query or pair", record.Record)
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		t.Fatalf("read the near-copy corpus: %v", err)
+		return nearCopyCorpus{}, fmt.Errorf("read the near-copy corpus: %w", err)
 	}
 	if len(corpus.issues) == 0 || len(corpus.queries) == 0 {
-		t.Fatal("the near-copy corpus holds no issue or no query")
+		return nearCopyCorpus{}, errors.New("the near-copy corpus holds no issue or no query")
 	}
-	return corpus
-}
-
-// specAt is the issue's spec as the corpus holds it at the given time: the latest exported
-// version created by then.
-func (corpus nearCopyCorpus) specAt(key string, at time.Time) string {
-	spec := ""
-	for _, version := range corpus.issues[key].SpecVersions {
-		if !version.CreatedAt.After(at) {
-			spec = version.Markdown
+	for _, key := range corpus.queries {
+		if _, exists := corpus.issues[key]; !exists {
+			return nearCopyCorpus{}, fmt.Errorf("the near-copy corpus holds no issue for query %s", key)
 		}
 	}
-	return spec
+	return corpus, nil
 }
 
 func (corpus nearCopyCorpus) firstSpec(key string) string {
@@ -238,13 +214,18 @@ var nearCopyMarkedDuplicates = []string{
 	"INFRA-451", "INFRA-756", "INFRA-454", "INFRA-757", "INFRA-70", "INFRA-453",
 }
 
-func TestNearCopyRefusalReplay(t *testing.T) {
-	t.Parallel()
-	path := os.Getenv("DISPATCH_NEARCOPY_CORPUS")
-	if path == "" {
-		t.Skip("DISPATCH_NEARCOPY_CORPUS must name a file scripts/near-copy-replay.sh wrote")
+// MeasureNearCopyReplay runs the near-copy gate against each create in a corpus from
+// scripts/near-copy-replay.sh. Use the frozen corpus attached to dispatch://INFRA-1160 to
+// reproduce the calibration. duplicateKeys adds confirmed duplicates to those already marked.
+// databaseURL must name a PostgreSQL server on which the command can create a database.
+func MeasureNearCopyReplay(ctx context.Context, out io.Writer, databaseURL, corpusPath string, duplicateKeys []string) (err error) {
+	if corpusPath == "" {
+		return errors.New("--corpus must name a file scripts/near-copy-replay.sh wrote")
 	}
-	corpus := readNearCopyCorpus(t, path)
+	corpus, err := readNearCopyCorpus(corpusPath)
+	if err != nil {
+		return err
+	}
 	marked := map[string]bool{}
 	for _, pair := range corpus.pairs {
 		marked[pair.Query] = true
@@ -252,22 +233,29 @@ func TestNearCopyRefusalReplay(t *testing.T) {
 	for _, key := range nearCopyMarkedDuplicates {
 		marked[key] = true
 	}
-	for _, key := range strings.Split(os.Getenv("DISPATCH_NEARCOPY_DUPLICATES"), ",") {
+	for _, key := range duplicateKeys {
 		if key = strings.TrimSpace(key); key != "" {
 			marked[key] = true
 		}
 	}
 
-	ctx := context.Background()
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
+	fixture, err := openMeasurementFixture(ctx, databaseURL, nil, replayDocumentSettle)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, fixture.close()) }()
+	database := fixture.database
+	served := fixture.served
+	output := corpusOutput{out: out}
 	// The related-item check is not what is being measured, and it runs on every create: give it
 	// an allowance already spent, so each create answers that it was not made and the replay pays
 	// only for the gate.
-	served.suggestionTimeout = spentRelatedAllowance
+	served.suggestionTimeout = -time.Nanosecond
 	served.duplicateBound = nearCopyGateBound
-	srv := directServer(deps)
-	srv.duplicateBound = nearCopyGateBound
-	createSuggestionProject(t, handler, corpus.project)
+	srv := &server{deps: served.deps, lifetime: ctx, duplicateBound: nearCopyGateBound}
+	if err := createReplayProject(ctx, fixture.handler, corpus.project); err != nil {
+		return err
+	}
 
 	queries := map[string]bool{}
 	for _, key := range corpus.queries {
@@ -275,7 +263,6 @@ func TestNearCopyRefusalReplay(t *testing.T) {
 	}
 	scores := make([]nearCopyScore, 0, len(corpus.queries))
 	present := map[string]bool{}
-	created := 0
 	started := time.Now()
 	var refreshedAt time.Time
 	refreshes := 0
@@ -284,44 +271,57 @@ func TestNearCopyRefusalReplay(t *testing.T) {
 		// the corpus's own time, before the create that first passes the interval, so each
 		// replayed create meets statistics no older than production's.
 		if refreshedAt.IsZero() || event.at.Sub(refreshedAt) >= SearchTermStatsInterval {
-			refreshNearCopyStats(t, ctx, database, corpus.project)
+			if err := refreshNearCopyStats(ctx, database, corpus.project); err != nil {
+				return err
+			}
 			refreshedAt = event.at
 			refreshes++
 		}
+		var eventErr error
 		switch event.kind {
 		case "create":
 			if queries[event.key] {
-				scores = append(scores, replayNearCopyGate(t, srv, corpus, event.key))
+				score, err := replayNearCopyGate(ctx, srv, corpus, event.key)
+				if err != nil {
+					return err
+				}
+				scores = append(scores, score)
 			}
-			insertNearCopyIssue(t, ctx, database, handler, corpus, event, present)
+			eventErr = insertNearCopyIssue(ctx, database, fixture.handler, corpus, event, present)
 			present[event.key] = true
-			created++
 		case "title":
-			execNearCopy(t, ctx, database, `update issues set title = $2, updated_at = $3 where key = $1`,
+			_, eventErr = database.Pool.Exec(ctx, `update issues set title = $2, updated_at = $3 where key = $1`,
 				event.key, event.title, event.at)
 		case "status":
 			closedAt := any(nil)
 			if event.status == "done" {
 				closedAt = event.at
 			}
-			execNearCopy(t, ctx, database,
+			_, eventErr = database.Pool.Exec(ctx,
 				`update issues set status = $2, closed_at = $3, updated_at = $4 where key = $1`,
 				event.key, event.status, closedAt, event.at)
 		case "parent":
 			if event.parent == nil || present[*event.parent] {
-				execNearCopy(t, ctx, database, `update issues set parent_key = $2 where key = $1`,
+				_, eventErr = database.Pool.Exec(ctx, `update issues set parent_key = $2 where key = $1`,
 					event.key, event.parent)
 			}
 		case "spec":
-			insertNearCopySpec(t, ctx, database, event.key, event.version)
+			eventErr = insertNearCopySpec(ctx, database, event.key, event.version)
+		}
+		if eventErr != nil {
+			return fmt.Errorf("replay %s for %s: %w", event.kind, event.key, eventErr)
 		}
 	}
-	refreshNearCopyStats(t, ctx, database, corpus.project)
-	t.Logf("replayed %d creates over %d issues in %v (term statistics refreshed %d times, every %v of replayed time)",
+	if err := refreshNearCopyStats(ctx, database, corpus.project); err != nil {
+		return err
+	}
+	output.printf("replayed %d creates over %d issues in %v (term statistics refreshed %d times, every %v of replayed time)",
 		len(scores), len(corpus.issues), time.Since(started).Round(time.Second), refreshes, SearchTermStatsInterval)
 
-	measureNearCopyGate(t, ctx, srv, database, corpus)
-	reportNearCopyReplay(t, corpus, scores, marked, refreshes)
+	if err := measureNearCopyGate(ctx, &output, srv, database, corpus); err != nil {
+		return err
+	}
+	return reportNearCopyReplay(&output, corpusPath, corpus, scores, marked, refreshes)
 }
 
 // measureNearCopyGate times the gate on the loaded project, which holds the whole history the
@@ -329,9 +329,8 @@ func TestNearCopyRefusalReplay(t *testing.T) {
 // three parts the gate is made of beside the whole of it, for an ordinary text and for a very
 // long spec, and prints the scoring statement's plan.
 func measureNearCopyGate(
-	t *testing.T, ctx context.Context, srv *server, database *store.Store, corpus nearCopyCorpus,
-) {
-	t.Helper()
+	ctx context.Context, out *corpusOutput, srv *server, database *store.Store, corpus nearCopyCorpus,
+) error {
 	const runs = 20
 	// An ordinary text: the longest-specced create of the replay, and a very long one built from
 	// the corpus's own words, as a 10,000-word spec would be.
@@ -354,7 +353,7 @@ func measureNearCopyGate(
 	// the plan below are of the parameters the gate really sends (nearCopyScoreTerms).
 	keyLexemes, err := duplicateKeyLexemes(ctx, database.Pool, corpus.project)
 	if err != nil {
-		t.Fatalf("read the project's issue-key lexemes: %v", err)
+		return fmt.Errorf("read the project's issue-key lexemes: %w", err)
 	}
 
 	for name, text := range texts {
@@ -366,20 +365,20 @@ func measureNearCopyGate(
 		for run := range runs + 1 {
 			started := time.Now()
 			if _, err := srv.readDuplicateCandidates(ctx, corpus.project, title, text, nil, nearCopyGateBound, duplicateNudgeScore); err != nil {
-				t.Fatalf("the gate did not answer for %s: %v", name, err)
+				return fmt.Errorf("the gate did not answer for %s: %w", name, err)
 			}
 			gate := time.Since(started)
 
 			started = time.Now()
 			if _, err := refs.IssueAncestors(ctx, database.Pool, corpus.queries[len(corpus.queries)-1]); err != nil {
-				t.Fatalf("read the ancestors: %v", err)
+				return fmt.Errorf("read the ancestors: %w", err)
 			}
 			ancestor := time.Since(started)
 
 			started = time.Now()
 			picked, err := srv.pickRelatedTerms(ctx, database.Pool, corpus.project, text, title, relatedExclusion{}, priceUnknownTerms)
 			if err != nil {
-				t.Fatalf("pick the terms for %s: %v", name, err)
+				return fmt.Errorf("pick the terms for %s: %w", name, err)
 			}
 			pick := time.Since(started)
 
@@ -388,10 +387,10 @@ func measureNearCopyGate(
 			rows, err := database.Pool.Query(ctx, duplicateScoreQuery,
 				corpus.project, lexemes, weights, []string{}, duplicateNudgeScore, title)
 			if err != nil {
-				t.Fatalf("score for %s: %v", name, err)
+				return fmt.Errorf("score for %s: %w", name, err)
 			}
 			if _, err := scanDuplicateCandidates(rows); err != nil {
-				t.Fatalf("read the scores for %s: %v", name, err)
+				return fmt.Errorf("read the scores for %s: %w", name, err)
 			}
 			score := time.Since(started)
 
@@ -408,7 +407,7 @@ func measureNearCopyGate(
 			"the term pick": picks, "the scoring statement": scoring,
 		} {
 			slices.Sort(times)
-			t.Logf("latency, %s, %s over %d runs: p50 %v, p95 %v, max %v", name, label, len(times),
+			out.printf("latency, %s, %s over %d runs: p50 %v, p95 %v, max %v", name, label, len(times),
 				times[len(times)/2].Round(time.Millisecond),
 				times[min(int(0.95*float64(len(times))), len(times)-1)].Round(time.Millisecond),
 				times[len(times)-1].Round(time.Millisecond))
@@ -418,33 +417,36 @@ func measureNearCopyGate(
 	title, _, _ := strings.Cut(ordinary, "\n")
 	picked, err := srv.pickRelatedTerms(ctx, database.Pool, corpus.project, ordinary, title, relatedExclusion{}, priceUnknownTerms)
 	if err != nil {
-		t.Fatalf("pick the terms for the plan: %v", err)
+		return fmt.Errorf("pick the terms for the plan: %w", err)
 	}
 	lexemes, weights := nearCopyScoreTerms(picked, keyLexemes)
 	plan, err := database.Pool.Query(ctx, "explain (analyze, buffers) "+duplicateScoreQuery,
 		corpus.project, lexemes, weights, []string{}, duplicateNudgeScore, title)
 	if err != nil {
-		t.Fatalf("explain the scoring statement: %v", err)
+		return fmt.Errorf("explain the scoring statement: %w", err)
 	}
 	defer plan.Close()
 	for plan.Next() {
 		var line string
 		if err := plan.Scan(&line); err != nil {
-			t.Fatalf("read the plan: %v", err)
+			return fmt.Errorf("read the plan: %w", err)
 		}
-		t.Logf("plan: %s", line)
+		out.printf("plan: %s", line)
 	}
+	if err := plan.Err(); err != nil {
+		return fmt.Errorf("read the plan: %w", err)
+	}
+	return out.err
 }
 
 // replayNearCopyGate runs the real gate for one create, against the project as the walk has left
 // it: the create's own issue is not inserted yet, so it is no competitor of its own text.
-func replayNearCopyGate(t *testing.T, srv *server, corpus nearCopyCorpus, key string) nearCopyScore {
-	t.Helper()
+func replayNearCopyGate(ctx context.Context, srv *server, corpus nearCopyCorpus, key string) (nearCopyScore, error) {
 	issue := corpus.issues[key]
 	started := time.Now()
 	// From zero, not from the gate's own floor: the replay must see the whole distribution to
 	// report the rate at a bar below today's.
-	candidates, err := srv.readDuplicateCandidates(context.Background(), corpus.project,
+	candidates, err := srv.readDuplicateCandidates(ctx, corpus.project,
 		corpus.firstTitle(key), corpus.firstSpec(key), issue.Ancestors, nearCopyGateBound, 0)
 	score := nearCopyScore{key: key, answered: err == nil, took: time.Since(started)}
 	if err != nil {
@@ -452,31 +454,24 @@ func replayNearCopyGate(t *testing.T, srv *server, corpus nearCopyCorpus, key st
 		// with no check made: that is the gate's own behaviour, not a fault, and its share is
 		// what the bound is judged on, so the replay counts it and goes on. Any other error is
 		// the change's and fails the run.
-		if !nearCopyBoundHit(err) {
-			t.Fatalf("the gate did not answer for %s: %v", key, err)
+		if ctx.Err() != nil || !nearCopyBoundHit(err) {
+			return score, fmt.Errorf("the gate did not answer for %s: %w", key, err)
 		}
-		return score
+		return score, nil
 	}
 	if len(candidates) > 0 {
 		closest := candidates[0]
 		score.candidate, score.score, score.shared = closest.Key, closest.Score, closest.SharedTerms
 		score.candidateTitle = closest.Title
 	}
-	return score
+	return score, nil
 }
 
-func execNearCopy(t *testing.T, ctx context.Context, database *store.Store, statement string, arguments ...any) {
-	t.Helper()
-	if _, err := database.Pool.Exec(ctx, statement, arguments...); err != nil {
-		t.Fatalf("%s: %v", strings.SplitN(strings.TrimSpace(statement), "\n", 2)[0], err)
-	}
-}
-
-func refreshNearCopyStats(t *testing.T, ctx context.Context, database *store.Store, project string) {
-	t.Helper()
+func refreshNearCopyStats(ctx context.Context, database *store.Store, project string) error {
 	if _, err := refreshSearchTermStats(ctx, database.Pool, project); err != nil {
-		t.Fatalf("refresh the term statistics: %v", err)
+		return fmt.Errorf("refresh the term statistics: %w", err)
 	}
+	return nil
 }
 
 // insertNearCopyIssue creates the issue through the API, under its own key, then sets the
@@ -484,44 +479,34 @@ func refreshNearCopyStats(t *testing.T, ctx context.Context, database *store.Sto
 // filed in. The create is forced, so the gate never refuses one; its own gate run is the price
 // of going through the real write path.
 func insertNearCopyIssue(
-	t *testing.T, ctx context.Context, database *store.Store, handler http.Handler,
+	ctx context.Context, database *store.Store, handler http.Handler,
 	corpus nearCopyCorpus, event nearCopyEvent, present map[string]bool,
-) {
-	t.Helper()
-	number := nearCopyNumber(t, event.key)
-	execNearCopy(t, ctx, database, `update projects set next_number = $2 where key = $1`, corpus.project, number)
-	body := map[string]any{
-		"project": corpus.project, "title": event.title,
-		"spec": corpus.firstSpec(event.key), "force": true,
-	}
+) error {
+	body := replayIssueInput{Project: corpus.project, Title: event.title, Spec: corpus.firstSpec(event.key), Force: true}
 	// A parent the walk has not reached yet is left off: an event log that lost its issue.created
 	// gives the parent a later update set, and the create would be refused for an issue that does
 	// not exist. No read of the gate's is on issues.parent_key - the ancestors it leaves out come
 	// from the corpus - so the link only has to be right where the history has it.
 	if event.parent != nil && present[*event.parent] {
-		body["parent"] = *event.parent
+		body.Parent = event.parent
 	}
-	response := createIssueRequest(t, handler, body)
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create %s: status=%d body=%s", event.key, response.Code, response.Body.String())
-	}
-	if created := decodeBody[model.Issue](t, response).Key; created != event.key {
-		t.Fatalf("created %s, want %s", created, event.key)
+	if err := createReplayIssue(ctx, database, handler, event.key, corpus.issues[event.key].number, body); err != nil {
+		return err
 	}
 	closedAt := any(nil)
 	if event.status == "done" {
 		closedAt = event.at
 	}
-	execNearCopy(t, ctx, database, `
+	_, err := database.Pool.Exec(ctx, `
 		update issues set created_at = $2, updated_at = $2, status = $3, closed_at = $4 where key = $1
 	`, event.key, event.at, event.status, closedAt)
+	return err
 }
 
 // insertNearCopySpec adds one later version of an issue's primary document, as the server's own
 // write does; the document_search trigger keeps the latest version's vector.
-func insertNearCopySpec(t *testing.T, ctx context.Context, database *store.Store, key string, version nearCopyVersion) {
-	t.Helper()
-	execNearCopy(t, ctx, database, `
+func insertNearCopySpec(ctx context.Context, database *store.Store, key string, version nearCopyVersion) error {
+	_, err := database.Pool.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown, authors, created_at, doc_update_version)
 		select a.id, $2, $3, (select authors from artifact_versions where artifact_id = a.id and number = 1), $4,
 		       coalesce((select max(version) from doc_updates where artifact_id = a.id), 0)
@@ -529,27 +514,18 @@ func insertNearCopySpec(t *testing.T, ctx context.Context, database *store.Store
 		 where a.issue_key = $1 and a.is_primary
 		on conflict (artifact_id, number) do update set markdown = excluded.markdown
 	`, key, version.Number, version.Markdown, version.CreatedAt)
-}
-
-func nearCopyNumber(t *testing.T, key string) int {
-	t.Helper()
-	number, err := strconv.Atoi(key[strings.LastIndex(key, "-")+1:])
-	if err != nil {
-		t.Fatalf("read the number of %s: %v", key, err)
-	}
-	return number
+	return err
 }
 
 // reportNearCopyReplay prints the report the pull request and the artifact carry, then holds the
 // two bars in code to what it measured.
 func reportNearCopyReplay(
-	t *testing.T, corpus nearCopyCorpus, scores []nearCopyScore, marked map[string]bool, refreshes int,
-) {
-	t.Helper()
+	out *corpusOutput, corpusPath string, corpus nearCopyCorpus, scores []nearCopyScore, marked map[string]bool, refreshes int,
+) error {
 	// A create whose gate ran past its bound got no check at all, so it is no evidence of a bar:
 	// it is counted and reported on its own, and the rates below are of the creates the gate
 	// answered. Its share is what says whether the bound is set where the creates meet it.
-	answered := make([]nearCopyScore, 0, len(scores))
+	answered := scores[:0]
 	boundHits := 0
 	for _, score := range scores {
 		if score.answered {
@@ -557,10 +533,10 @@ func reportNearCopyReplay(
 			continue
 		}
 		boundHits++
-		t.Logf("the bound: %s got no check; the gate's read took %v",
+		out.printf("the bound: %s got no check; the gate's read took %v",
 			score.key, score.took.Round(time.Millisecond))
 	}
-	t.Logf("the bound (%v): %d of %d replayed creates got no check (%.2f%%)",
+	out.printf("the bound (%v): %d of %d replayed creates got no check (%.2f%%)",
 		nearCopyGateBound, boundHits, len(scores), 100*float64(boundHits)/float64(max(len(scores), 1)))
 	scores = answered
 	byKey := map[string]nearCopyScore{}
@@ -574,7 +550,7 @@ func reportNearCopyReplay(
 		at := func(share float64) time.Duration {
 			return took[min(int(share*float64(len(took))), len(took)-1)]
 		}
-		t.Logf("the gate's own time over %d answered creates: p50 %v, p95 %v, max %v",
+		out.printf("the gate's own time over %d answered creates: p50 %v, p95 %v, max %v",
 			len(took), at(0.5).Round(time.Millisecond), at(0.95).Round(time.Millisecond),
 			took[len(took)-1].Round(time.Millisecond))
 		// The replay runs under a bound of its own, so these creates all answered. What a
@@ -586,7 +562,7 @@ func reportNearCopyReplay(
 				overBound++
 			}
 		}
-		t.Logf("production's bound (%v): %d of %d answered creates read that long or longer (%.2f%%), and would have got no check",
+		out.printf("production's bound (%v): %d of %d answered creates read that long or longer (%.2f%%), and would have got no check",
 			duplicateGateTimeout, overBound, len(took), 100*float64(overBound)/float64(len(took)))
 	}
 	for _, pair := range corpus.pairs {
@@ -595,7 +571,7 @@ func reportNearCopyReplay(
 		if score.score >= duplicateRefuseScore {
 			verdict = "refused"
 		}
-		t.Logf("named pair: %s against %s: closest %s at %.3f (%d shared terms), %s",
+		out.printf("named pair: %s against %s: closest %s at %.3f (%d shared terms), %s",
 			pair.Query, pair.Target, score.candidate, score.score, score.shared, verdict)
 	}
 
@@ -606,7 +582,7 @@ func reportNearCopyReplay(
 	}
 	for bucket, count := range buckets {
 		if count > 0 {
-			t.Logf("histogram: score in [%.2f, %.2f): %d creates", float64(bucket)/20, float64(bucket+1)/20, count)
+			out.printf("histogram: score in [%.2f, %.2f): %d creates", float64(bucket)/20, float64(bucket+1)/20, count)
 		}
 	}
 
@@ -621,7 +597,7 @@ func reportNearCopyReplay(
 	}
 	slices.SortFunc(named, func(a, b nearCopyScore) int { return cmp.Compare(b.score, a.score) })
 	for _, score := range named {
-		t.Logf("named: %.3f %s %q -> %s %q (%d shared terms)",
+		out.printf("named: %.3f %s %q -> %s %q (%d shared terms)",
 			score.score, score.key, corpus.firstTitle(score.key), score.candidate, score.candidateTitle, score.shared)
 	}
 
@@ -656,17 +632,17 @@ func reportNearCopyReplay(
 	}
 	for bar := 0.50; bar <= 0.96; bar += 0.05 {
 		refused, false_ := rateAt(bar)
-		t.Logf("refuse bar %.2f: %d refused, %d of them not marked duplicates (%.2f%% of the %d creates not marked)",
+		out.printf("refuse bar %.2f: %d refused, %d of them not marked duplicates (%.2f%% of the %d creates not marked)",
 			bar, refused, false_, 100*float64(false_)/float64(notDuplicates), notDuplicates)
 	}
 	for bar := 0.30; bar < duplicateRefuseScore+0.001; bar += 0.05 {
 		nudged := nudgedAt(bar, duplicateRefuseScore)
-		t.Logf("nudge bar %.2f (refuse %.2f): %d nudged (%.2f%% of %d creates)",
+		out.printf("nudge bar %.2f (refuse %.2f): %d nudged (%.2f%% of %d creates)",
 			bar, duplicateRefuseScore, nudged, 100*float64(nudged)/float64(total), total)
 	}
-	t.Logf("corpus: %s; creates replayed: %d; marked duplicates: %d; term statistics refreshed %d times, every %v of replayed time",
-		os.Getenv("DISPATCH_NEARCOPY_CORPUS"), total, len(marked), refreshes, SearchTermStatsInterval)
-	t.Logf("distortions a later reader must know: in a project with no term statistics the gate prices every "+
+	out.printf("corpus: %s; creates replayed: %d; marked duplicates: %d; term statistics refreshed %d times, every %v of replayed time",
+		corpusPath, total, len(marked), refreshes, SearchTermStatsInterval)
+	out.printf("distortions a later reader must know: in a project with no term statistics the gate prices every "+
 		"lexeme at document frequency 1, nothing being priced, and reads N as 0, since it prices rather than probes; "+
 		"document frequency is counted per project while the index scan is not; every lexeme an issue key "+
 		"contributes is dropped; the picker keeps at most %d terms, spends at most %d document frequency, "+
@@ -678,19 +654,21 @@ func reportNearCopyReplay(
 		"A change to any of those invalidates this calibration.",
 		relatedTermLimit, relatedMatchBudget, relatedCommonFloor, duplicateMinTerms)
 
+	var problems []error
 	for _, pair := range corpus.pairs {
 		if byKey[pair.Query].score < duplicateRefuseScore {
-			t.Errorf("the named pair %s against %s scores %.3f, under the refuse bar %.2f",
-				pair.Query, pair.Target, byKey[pair.Query].score, duplicateRefuseScore)
+			problems = append(problems, fmt.Errorf("the named pair %s against %s scores %.3f, under the refuse bar %.2f",
+				pair.Query, pair.Target, byKey[pair.Query].score, duplicateRefuseScore))
 		}
 	}
 	_, falseRefusals := rateAt(duplicateRefuseScore)
 	if share := float64(falseRefusals) / float64(notDuplicates); share > 0.05 {
-		t.Errorf("the refuse bar %.2f refuses %.2f%% of the creates not marked duplicates, over the 5%% ceiling",
-			duplicateRefuseScore, 100*share)
+		problems = append(problems, fmt.Errorf("the refuse bar %.2f refuses %.2f%% of the creates not marked duplicates, over the 5%% ceiling",
+			duplicateRefuseScore, 100*share))
 	}
 	if share := float64(nudgedAt(duplicateNudgeScore, duplicateRefuseScore)) / float64(total); share > 0.15 {
-		t.Errorf("the nudge bar %.2f nudges %.2f%% of the creates, over the 15%% ceiling",
-			duplicateNudgeScore, 100*share)
+		problems = append(problems, fmt.Errorf("the nudge bar %.2f nudges %.2f%% of the creates, over the 15%% ceiling",
+			duplicateNudgeScore, 100*share))
 	}
+	return errors.Join(out.err, errors.Join(problems...))
 }

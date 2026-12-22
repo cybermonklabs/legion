@@ -140,7 +140,7 @@ func TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes(t *testing.T) {
 			subject := searchParameters{text: word, project: "FILL", limit: searchDefaultLimit, viewer: everyProjectViewer}
 			arguments := searchQueryArguments(ctx, subject)
 			// main's text takes the eight parameters it knew, the first eight of this build's.
-			want := readStatementAnswer(t, ctx, database, mainSearchQuery, arguments[:8], nil).rows
+			want := readStatementAnswer(t, ctx, database, oldSearchSQL().searchKeyword, arguments[:8], nil).rows
 			// This build's page carries total_capped last (searchPageAndTailReading), which main's
 			// text predates, so the rows are compared without it.
 			got := readStatementAnswer(t, ctx, database, weighted, arguments, nil).uncapped

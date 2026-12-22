@@ -407,11 +407,11 @@ stand-ins of `curl`, `gh`, `gcloud` and `sleep` that reach nothing past the host
 on R1's corpus of production's counts it holds that each load of the priority page sends a first
 page of at most 200 rows, and measures the reads the page draws its first rows from, which must
 answer within 75 ms at p90, the lab's stand-in for production's 200 ms. It runs where Postgres,
-Go, Bun and Playwright's Chromium are installed, a build Job, with `DISPATCH_TEST_DATABASE_URL`
+Go, Bazel, Bun and Playwright's Chromium are installed, with `DISPATCH_TEST_DATABASE_URL`
 naming a loopback Postgres server, from `packages/dispatch`:
 
-1. `TestWriteTheListCorpusForABrowser` (`packages/envoy/internal/dispatch/api`) writes the corpus
-   and fills `priority_members` into a database of the run's own and leaves it there;
+1. The `corpus-measure browser-list-corpus` command writes the corpus and fills `priority_members`
+   in a database of the run's own and leaves it there;
 2. `e2e/harness-up.ts` serves it through `e2e/run-server.sh`, over the web app the script builds,
    with the server's access log in a file of the run, and the last open issue of `priority-01` in
    the server's order is given an assignee no other issue has;

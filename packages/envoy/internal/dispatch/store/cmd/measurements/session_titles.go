@@ -8,7 +8,6 @@ import (
 	"io"
 	"math"
 	"net/url"
-	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -32,6 +31,7 @@ var sessionTitlesSliceVersions = []int{20261117100008, 20261117100010, 202611171
 type scaleInputs struct {
 	newest, floor, load int64
 	sessions            []int
+	node                string
 }
 
 func parseScaleInputs(newestArg, sessionsArg, loadArg string) (scaleInputs, error) {
@@ -208,7 +208,7 @@ func runSessionTitlesScale(ctx context.Context, stdout io.Writer, database *stor
 	fmt.Fprintf(stdout, "session-titles-scale: %s: node %s, %d CPUs, PostgreSQL %s; production's newest event id %d, floor %d; "+
 		"events %d (heap %d MiB, TOAST %d MiB, payload %d bytes as text and %d stored, on average), sessions %d, issues %d; "+
 		"migrations %.3f s, fill %.3f s, span %.3f s of %s, margin %.3f s\n",
-		verdict, cmp.Or(os.Getenv("NODE_NAME"), "unknown"), runtime.NumCPU(), version, scale.newest, scale.floor,
+		verdict, cmp.Or(scale.node, "unknown"), runtime.NumCPU(), version, scale.newest, scale.floor,
 		events, heapBytes>>20, toastBytes>>20, payloadBytes, payloadStored, sessions, sessionTitlesScaleIssues,
 		migrated.Seconds(), fill.Seconds(), span.Seconds(), sessionTitlesScaleBound, (sessionTitlesScaleBound - span).Seconds())
 	return errors.Join(failures...)

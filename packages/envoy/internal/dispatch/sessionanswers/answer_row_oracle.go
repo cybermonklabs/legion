@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -88,7 +89,7 @@ func (r answerRows) without(index int) answerRows {
 
 // queryAnswerRows runs either SQL text with the same inputs as List and collects its raw rows.
 func queryAnswerRows(ctx context.Context, database *store.Store, statement, session string, since time.Time) (answerRows, error) {
-	rows, err := database.Pool.Query(ctx, statement, session, since, agentTopic(session))
+	rows, err := database.Pool.Query(ctx, statement, session, since, contracts.LegacyAgentSubject(session))
 	if err != nil {
 		return answerRows{}, fmt.Errorf("read %s's answers: %w", session, err)
 	}

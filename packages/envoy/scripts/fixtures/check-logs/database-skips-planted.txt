@@ -2,9 +2,9 @@
     planted_test.go:9: the allowance is the documented bound
 --- PASS: TestTheDeploymentsRelatedCheckAllowanceIsTheDocumentedBound (0.00s)
 === NAME  
-=== RUN   TestSearchLatencyOnCorpus
-    planted_test.go:13: needs DISPATCH_BENCH_DATABASE_URL, a restored corpus copy
---- SKIP: TestSearchLatencyOnCorpus (0.00s)
+=== RUN   TestCountedWorkOfOneWalkOfTheList
+    planted_test.go:13: DISPATCH_COUNTED_WALK is unset: the walks of the list of terms run this test in their counted test binary
+--- SKIP: TestCountedWorkOfOneWalkOfTheList (0.00s)
 === NAME  
 === RUN   TestPlantedSkip
     planted_test.go:17: the planted skip

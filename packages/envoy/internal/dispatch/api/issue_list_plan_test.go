@@ -25,43 +25,6 @@ import (
 // "CTE <term>", and a scan of one names its term. A Sort node's keys, an index-only scan's reads of
 // the table's heap and each node's actual time on a loop are what a page of one priority's issues
 // is held to (TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex).
-type analyzedNode struct {
-	NodeType         string         `json:"Node Type"`
-	Relationship     string         `json:"Parent Relationship,omitempty"`
-	SubplanName      string         `json:"Subplan Name,omitempty"`
-	RelationName     string         `json:"Relation Name,omitempty"`
-	IndexName        string         `json:"Index Name,omitempty"`
-	CTEName          string         `json:"CTE Name,omitempty"`
-	ScanDirection    string         `json:"Scan Direction,omitempty"`
-	IndexCond        string         `json:"Index Cond,omitempty"`
-	Filter           string         `json:"Filter,omitempty"`
-	SortKey          []string       `json:"Sort Key,omitempty"`
-	Rows             float64        `json:"Actual Rows"`
-	Loops            float64        `json:"Actual Loops"`
-	TotalTime        float64        `json:"Actual Total Time,omitempty"`
-	HeapFetches      float64        `json:"Heap Fetches,omitempty"`
-	RemovedByFilter  float64        `json:"Rows Removed by Filter,omitempty"`
-	RemovedByJoin    float64        `json:"Rows Removed by Join Filter,omitempty"`
-	RemovedByRecheck float64        `json:"Rows Removed by Index Recheck,omitempty"`
-	SharedHitBlocks  float64        `json:"Shared Hit Blocks,omitempty"`
-	SharedReadBlocks float64        `json:"Shared Read Blocks,omitempty"`
-	TempReadBlocks   float64        `json:"Temp Read Blocks,omitempty"`
-	TempWriteBlocks  float64        `json:"Temp Written Blocks,omitempty"`
-	Plans            []analyzedNode `json:"Plans,omitempty"`
-}
-
-// name is the node as a failure cites it: the type, and the relation or index it reads.
-func (node analyzedNode) name() string {
-	described := node.NodeType
-	if node.RelationName != "" {
-		described += " on " + node.RelationName
-	}
-	if node.IndexName != "" {
-		described += " using " + node.IndexName
-	}
-	return described
-}
-
 // attachSpine is every join that attaches a value to the rows the caller gets: the joins on the
 // plan's outer edge, read from the top down. Each of them takes the rows below it and adds one
 // relation's columns, so its own row count is the answer's. A join inside the relation being
@@ -85,15 +48,6 @@ func (node analyzedNode) attachSpine() []analyzedNode {
 		}
 		node = node.Plans[outer]
 	}
-}
-
-// everyNode is every node of the plan, the CTE and subplan subtrees included.
-func (node analyzedNode) everyNode() []analyzedNode {
-	nodes := []analyzedNode{node}
-	for _, child := range node.Plans {
-		nodes = append(nodes, child.everyNode()...)
-	}
-	return nodes
 }
 
 // joinTypes is every node that attaches one relation's rows to another's. A listing's six

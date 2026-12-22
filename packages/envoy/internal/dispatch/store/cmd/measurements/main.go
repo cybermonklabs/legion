@@ -40,6 +40,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	newest := flags.String("newest-event-id", "", "production's newest event ID, read through GET /api/v1/events/log (required for session-titles-scale)")
 	sessions := flags.String("sessions", "110000 11000", "space-separated session counts for session-titles-scale")
 	load := flags.String("load", "", "event count for the session-titles-scale negative control (default: load the required floor)")
+	node := flags.String("node", "unknown", "node name to print in the session-titles-scale reading")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -61,6 +62,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "%s: %v\n", sessionTitlesScale, err)
 			return 2
 		}
+		scale.node = *node
 	case *measurement != carriesVersionSize:
 		fmt.Fprintln(stderr, "store measurements: --measurement must be carries-version-size or session-titles-scale")
 		return 2

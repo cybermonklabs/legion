@@ -2117,10 +2117,14 @@ In the build's `scripts` list, use an entry like this:
 To compare `main` with `head`, add `packages/envoy/scripts/search-latency-compare.sh`
 to the `head` build's `scripts` list with `["{main_tree}"]` as its `args`.
 The Job runs it as the evaluation account on the same copy and sets `DISPATCH_BENCH_DATABASE_URL`.
-It runs `TestSearchLatencyOnCorpus` from each, alternately, for five rounds by default, prints
-every run's p50 and p95, and exits 1 when this checkout's median p95 is more than 10% above the
-base's. A copy answers in whatever time the machine and its load allow, so the bound is relative,
-never a fixed number of milliseconds.
+It alternates the `search-latency` measurement from each checkout for five rounds by default.
+For a baseline that predates the command, it uses the baseline's equivalent Go test.
+It prints every run's p50 and p95 and exits 1 when this checkout's median p95 is more than 10% above the baseline's.
+To measure one checkout directly:
+
+```bash
+bazel run //packages/envoy/cmd/corpus-measure -- search-latency --database-url "$DATABASE_URL"
+```
 
 See the [copy-run script entry](../../../scripts/search-measure/README.md#run-spec).
 
@@ -2666,9 +2670,9 @@ rm -rf -- "$released" "$captures"
 
 ## Measuring the related-item check on a project's duplicates
 
-`related-recall.sh` copies one project's pairs of issues closed one into the other, and every other
-issue of the project they compete with, from a Dispatch server into a JSONL file, for
-`TestRelatedRecallOnDuplicates` (`internal/dispatch/api`). A pair is a done issue whose close
+`related-recall.sh` copies one project's pairs of issues closed one into the other, and the rest of that
+project's issues, from a Dispatch server into a JSONL file for `corpus-measure related-recall`.
+A pair is a done issue whose close
 reason names one other issue that covers it: `Duplicate of`, `Duplicate:`, `Folded into`,
 `Covered by` or `Superseded by`, in any case, followed by a Dispatch issue reference
 (a Dispatch link to `<KEY>`, a bare `<KEY>` of one of the server's projects, or an `/issues/<KEY>` link).
@@ -2694,22 +2698,24 @@ DISPATCH_URL=<server> DISPATCH_TOKEN_FILE=<token file> \
   packages/envoy/scripts/related-recall.sh <project> "$TMPDIR/recall.jsonl"
 ```
 
-The file is production data: it is written with mode 600 and never committed. The test loads it
-into a fresh test database, every issue open, under its own key, with its latest title and spec.
+The file is production data: it is written with mode 600 and never committed. The command loads it
+into a disposable database under the original issue keys, with the latest titles and specs. It preserves
+issue statuses unless you pass `--load-open`, which imports every issue as open.
 For each pair it sets the target's title and spec to their text at the query's filing, takes the
 query out of the search, refreshes the term statistics, runs the check's old 40-word OR query and
 its keyword search over the query's text, then puts both issues back. It prints each pair's
 wording, direction, the target's rank in each search and whether each lists it among its three
-related items, then the counts per wording and over every pair. An idf-weighted coordination rank
-of the same terms is printed beside them as an experiment. `DISPATCH_RECALL_REQUIRE_NO_LOSS=1`
-fails it if the keyword search lists fewer targets than the old query.
-`TestRelatedCheckLatencyOnRecallCorpus` loads the same corpus and prints the keyword search's p50,
-p95 and max over 20 runs for the text of the issue `DISPATCH_RECALL_LATENCY_ISSUE` names and for a
-10,000-word spec, and the refresh's duration.
+related items, then the counts per wording and over every pair. `--require-no-loss` fails the
+command if the keyword search lists fewer recorded-open targets than the old query.
+`related-check-latency` loads the same corpus and prints p50, p95 and maximum for term selection
+and keyword search over 20 runs, on the text of the issue `--issue` names and on a 10,000-word
+spec. It also prints the initial term statistics refresh and five more refresh readings.
 
 ```bash
-cd packages/envoy && DISPATCH_TEST_DATABASE_URL=<test database> DISPATCH_RECALL_CORPUS="$TMPDIR/recall.jsonl" \
-  go test ./internal/dispatch/api -run 'TestRelatedRecallOnDuplicates|TestRelatedCheckLatencyOnRecallCorpus' -v -count=1 -timeout 60m
+bazel run //packages/envoy/cmd/corpus-measure -- related-recall \
+  --database-url "$DATABASE_URL" --corpus "$TMPDIR/recall.jsonl"
+bazel run //packages/envoy/cmd/corpus-measure -- related-check-latency \
+  --database-url "$DATABASE_URL" --corpus "$TMPDIR/recall.jsonl" --issue "$ISSUE_KEY"
 ```
 
 Both exports, this one and `near-copy-replay.sh`, read each spec version through
@@ -2722,47 +2728,48 @@ fake Dispatch, with the real curl, in about a second; the `test-x86_64` legs run
 
 ## Measuring Dispatch's statements and its write routes on the seeded database
 
-These are INFRA-325's own measurements: every changed statement's plan and time (A8), and the
-median wall time of the six write routes the new triggers slow (A9). Both run against the seeded
-measurement database `cmd/dispatch-seed` fills, never against a test database and never against
-production. `DISPATCH_BENCH_DATABASE_URL` is the one gate: CI leaves it unset, so CI runs no
-measurement.
+These commands report statement plans and timings and the median wall time of six write routes.
+Run them on a disposable database seeded with `cmd/dispatch-seed`, never on production.
 
 ### The statement timings
 
-`internal/dispatch/benchtime` is the runner, and each package that owns statement texts carries
-its own `statement_timing_test.go`, all named `TestStatementTimings`: `internal/dispatch/api`,
-`internal/dispatch/refs`, `internal/dispatch/docs`, `internal/dispatch/sessionanswers` and
-`internal/dispatch/legion/metrics`, whose one run takes a database `main`'s seeder filled and migrates it itself (its doc comment says how).
+`internal/dispatch/benchtime` runs the statement comparisons. The metrics command migrates its copy
+before measuring it, so give it a disposable copy of the earlier seed.
 `Pair` takes a named pair of statement texts with their arguments, runs `EXPLAIN (ANALYZE, BUFFERS)` of each alternately on one connection, reports planning plus execution as the median of runs 2 to 12, prints both plans and fails when the after text's median is not below the before text's.
 `Report` is that same two-sided reading with no bound, for a statement whose gain is real but smaller than the run-to-run spread of the parts it shares a statement with: the gate then sits on the piece whose text differs, as a pair of its own.
 `PairBuffers` reads the shared buffers of each side's top plan node, under the plan made for its values and under the generic plan, prints each count with its plan, and fails when the after text does not read fewer under each plan.
 The runner records the server settings it found and the subjects it bound (the largest project, its most heavily linked issue, the most anchored document, five sessions, an embedding, three words, and the start of the agents' answers window with its three sessions), each read from the database at run time, so a re-seed moves them with it.
-A database seeded before the seed wrote deliveries holds no answers subjects, so every package's `TestStatementTimings` then fails when it binds its subjects: seed the database again with this checkout's `cmd/dispatch-seed`.
+A database seeded before the seed wrote deliveries holds no answers subjects. Seed it again before running the statement measurements.
 
 ```bash
-cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> \
-  go test -run TestStatementTimings -v -count=1 -timeout 90m \
-  ./internal/dispatch/api ./internal/dispatch/refs ./internal/dispatch/docs ./internal/dispatch/sessionanswers
+bazel run //packages/envoy/cmd/corpus-measure -- statement-timings --database-url "$DATABASE_URL"
+bazel run //packages/envoy/cmd/refs-measure -- --database-url "$DATABASE_URL"
+bazel run //packages/envoy/cmd/docs-measure -- --database-url "$DATABASE_URL"
+bazel run //packages/envoy/cmd/sessionanswers-measure -- --database-url "$DATABASE_URL"
+bazel run //packages/envoy/cmd/metrics-measure -- --database-url "$METRICS_DATABASE_URL" --commit "$MEASURED_COMMIT"
 ```
+
+The metrics statement measurement takes a disposable database seeded at commit `6fe28d84`.
+It migrates that database before measuring it. For `--insert-cost`, use that migrated database
+or another seed at the current schema. The server must preload `pg_stat_statements` and set
+`pg_stat_statements.track=all`. Pass `--commit` in either mode to label the reading.
+The refs command also accepts `--excerpt-plans` and `--repair-plans` to print the excerpt plans.
 
 A statement whose gain needs a table a migration of this release adds has no such pair, because one schema cannot hold both sides of it.
 `Before` and `After` measure one side of such a statement alone, with its plan and no bound, each line naming the side it read: the after side on a database at this release's schema, the before side on one migrated from the release before it.
-Running this same test against each of the two databases is what puts the two sides together.
+Run the measurement against each database to compare the two sides.
 A statement whose gain needs only an index is a pair all the same, as `benchtime`'s package comment says: its before side's `Setup` drops that index, or puts back the one the release before read through, in the measuring transaction, which the run rolls back, so one database holds both sides.
-Each test file says which statement is under which protocol and why.
+The measurement sources identify the protocol for each statement.
 
-`TestRelatedTermsRefreshTiming`, in `internal/dispatch/api`, measures the related-terms refresh,
+`corpus-measure related-terms-refresh` measures the related-terms refresh,
 which has no statement pair: it times one whole pass of the release before this one, one whole
 pass of this build with no change, and eleven rounds each preceded by a hundred item writes
 outside the timed part, and reports the median of the eleven. It writes 1,100 items to the
 database it measures and leaves them there, so run it after the statement timings.
-Its verdict is the wall time of those passes, which a loaded machine moves as much as the code
-does, so it also needs `DISPATCH_BENCH_TIMING` set, and it skips without it.
+Run it on a quiet machine: the wall clock reflects other work on the host, too.
 
 ```bash
-cd packages/envoy && DISPATCH_BENCH_DATABASE_URL=<seeded database> DISPATCH_BENCH_TIMING=1 \
-  go test -run TestRelatedTermsRefreshTiming -v -count=1 -timeout 90m ./internal/dispatch/api
+bazel run //packages/envoy/cmd/corpus-measure -- related-terms-refresh --database-url "$DATABASE_URL"
 ```
 
 ### The write routes
@@ -2794,10 +2801,9 @@ before anything reads a row count again. `--requests`, `--body-bytes`, `--artifa
 
 ### The split of search's buffer reads
 
-`TestSearchReadSplitScript` and `TestSearchReadSplitReport` (`internal/dispatch/api/search_split_test.go`)
-split the shared buffer reads of search's keyword statement and meaning statement.
+The `search-split-script` and `search-split-report` commands split the shared buffer reads of search's keyword statement and meaning statement.
 For the rare, the medium and the common word, in the every-project form and the one-project form,
-they compare `main`'s statements at 497581c7 (`search_oracle_test.go`) with the head's. The head's
+they compare the frozen statements at 497581c7 (`search_split_baseline.go`) with the current ones. The current
 side is statements built from the keyword and meaning bodies that a search at a past time and the
 related-item check share, over the items' own tables' keyword arms ranked by `ts_rank_cd`; no
 route runs those exact statements, and a search of the present ranks its keyword half by BM25 in a
@@ -2806,32 +2812,30 @@ ranking, the keyword arms' reads of their matches, each meaning arm, the page an
 The ranking is the keyword arms' reads less those of the same statement with a constant rank in
 place of `ts_rank_cd`. Unlike the measurements above, this one also runs against
 production: psql runs every statement, so the production run needs only the read login's command
-(below). The tests skip unless their variable is set, so CI runs neither.
+(below). Neither command runs in the test suite.
 
-The pipeline has five steps. `$OUT` is an empty directory under `$TMPDIR`, and `$URL` is the
-database measured.
+Run these steps from the repository root. `$OUT` is an empty directory and `$URL` is the seeded
+database measured. `$FIXTURE_URL` is a login that can create and drop a disposable database for preparing statements.
 
 ```bash
-cd packages/envoy
 # 1. Write subjects.sql: benchtime's rules for the project, its issue's vector and the three words.
-DISPATCH_SEARCH_SPLIT_OUT=$OUT go test -count=1 -run '^TestSearchReadSplitScript$' ./internal/dispatch/api
+bazel run //packages/envoy/cmd/corpus-measure -- search-split-script --corpus "$OUT"
 # 2. Read the subjects of the database measured.
 psql "$URL" -X -q -At -v ON_ERROR_STOP=1 -f "$OUT/subjects.sql" -o "$OUT/subjects.json"
-# 3. Write split.sql and split.json. The test prepares each statement on a migrated database of its own
-#    to learn its parameter types; on the seeded database it also holds subjects.json to benchtime's rules.
-DISPATCH_SEARCH_SPLIT_OUT=$OUT DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" DISPATCH_BENCH_DATABASE_URL="$URL" \
-  go test -count=1 -run '^TestSearchReadSplitScript$' -v ./internal/dispatch/api
+# 3. Prepare each statement on the fixture database and check the subjects against the seeded database.
+bazel run //packages/envoy/cmd/corpus-measure -- search-split-script \
+  --corpus "$OUT" --database-url "$URL" --fixture-database-url "$FIXTURE_URL"
 # 4. Explain every run; psql writes each plan under $OUT/plans.
 psql "$URL" -X -q -v ON_ERROR_STOP=1 -f "$OUT/split.sql"
 # 5. Print each part's medians, spreads and match counts, and apply the rule.
-DISPATCH_SEARCH_SPLIT_IN=$OUT go test -count=1 -run '^TestSearchReadSplitReport$' -v ./internal/dispatch/api
+bazel run //packages/envoy/cmd/corpus-measure -- search-split-report --corpus "$OUT"
 ```
 
 Each run is `explain (analyze, buffers, verbose, format json) execute` of a statement prepared once,
 in a read-only transaction that is rolled back, under `plan_cache_mode = force_custom_plan` and the
 meaning scan's settings without the server's 15 s bound. The meaning statement is the one the
 server picks for the form, from whether the embeddings `project_key` fill is done (`filled` in
-`subjects.json`). Each side takes 5 runs of each statement unless `DISPATCH_SEARCH_SPLIT_RUNS`
+`subjects.json`). Each side takes 5 runs of each statement unless `--runs`
 says otherwise, alternating `main`'s side and the head's, and each run is followed by its run with
 the constant rank. The 240 plans of 5 runs at `--scale 0.01` took one minute in the pod.
 
@@ -2868,8 +2872,8 @@ same `$OUT`:
 
 - `subjects-read.sql`, written at step 1: the read of `subjects.sql`, which also writes each name
   with its schema (`public.issues`), with the words to pass over written in in place of psql's
-  variable. `DISPATCH_SEARCH_SPLIT_PASS_OVER` lists them, comma-separated, for step 1; unset or
-  empty, it passes over none. It prints the same JSON as `subjects.sql`.
+  variable. `--pass-over` lists them, comma-separated. Omit it to pass over none.
+  It prints the same JSON as `subjects.sql`.
 - `split-read/NNN-<name>.sql`, written at step 3: one file for each explain, numbered in the order
   `split.sql` runs them. A file holds `set local search_path = public`, the run's settings and one
   `explain (analyze, buffers, verbose, format json)` of the server's statement text byte for byte,
@@ -2910,23 +2914,22 @@ The 248 files took 3 minutes in the pod.
 
 The production run, outside the agents' peak hours. `read_file` is the read login's command with
 the `PGPASSWORD` line of `reads.md`, its query read from the file `$1` and its answer written to
-`$2`. Step 3 takes 3 runs a side, and has no `DISPATCH_BENCH_DATABASE_URL`:
+`$2`. Step 3 takes 3 runs a side and does not connect to the measured database.
 
 ```bash
-cd packages/envoy
 read_file() {
   PGPASSWORD="$(<the token command of reads.md>)" \
     psql -X -q -w -v ON_ERROR_STOP=1 -A -t --single-transaction -c 'SET TRANSACTION READ ONLY' -f - "<the conninfo of reads.md>" \
     < "$1" > "$2" 2> "$2.err"
 }
 # 1. Write subjects.sql and subjects-read.sql.
-DISPATCH_SEARCH_SPLIT_PASS_OVER='<word>,...' DISPATCH_SEARCH_SPLIT_OUT=$OUT \
-  go test -count=1 -run '^TestSearchReadSplitScript$' ./internal/dispatch/api
+bazel run //packages/envoy/cmd/corpus-measure -- search-split-script \
+  --corpus "$OUT" --pass-over '<word>,...'
 # 2. Read the subjects: one run of the command.
 (cd "$OUT" && read_file subjects-read.sql subjects.json) || cat "$OUT/subjects.json.err"
 # 3. Write split.sql, split.json and split-read/.
-DISPATCH_SEARCH_SPLIT_OUT=$OUT DISPATCH_SEARCH_SPLIT_RUNS=3 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
-  go test -count=1 -run '^TestSearchReadSplitScript$' -v ./internal/dispatch/api
+bazel run //packages/envoy/cmd/corpus-measure -- search-split-script \
+  --corpus "$OUT" --runs 3 --fixture-database-url "$FIXTURE_URL" --pass-over '<word>,...'
 # 4. One run of the command for each file, in turn, in list.tsv's order.
 (cd "$OUT" && while IFS=$'\t' read -r file output part <&3; do
   if [ -s "$output" ] || [ -e "$output.refused" ]; then continue; fi    # written, or recorded as cut, by an earlier pass of this loop
@@ -2945,7 +2948,7 @@ DISPATCH_SEARCH_SPLIT_OUT=$OUT DISPATCH_SEARCH_SPLIT_RUNS=3 DISPATCH_TEST_DATABA
   rm -f "$output.err"
 done 3< split-read/list.tsv)
 # 5. Print each part's medians, spreads and match counts, apply the rule, and print the joined plans.
-DISPATCH_SEARCH_SPLIT_IN=$OUT go test -count=1 -run '^TestSearchReadSplitReport$' -v ./internal/dispatch/api
+bazel run //packages/envoy/cmd/corpus-measure -- search-split-report --corpus "$OUT"
 ```
 
 Step 4 keeps the read login's rules. Runs take turns: it runs one file at a time, one `psql` for
@@ -2968,13 +2971,13 @@ Times the coverage counts' fill and recount (`CountsDeps.fill` and `CountsDeps.r
 the recount in six states of `embeddings`, four of its visibility map and statistics and two after an embedder change,
 and judges them against the bounds the counts loop holds them to:
 four times the fill at the largest scale must stay within `coverageFillTimeout`, and four times the longest whole recount there within `coverageRecountTimeout`.
-The route reads the kept counts and never `main`'s coverage statement, so the test no longer times that statement as the route's.
-It runs `TestCoverageStatementScale` (`internal/dispatch/embedqueue`), which builds a synthetic corpus in a database of its own at each scale:
+The route reads the kept counts; the measurement reads the full statements that fill or recount them.
+The `coverage-measure scale` command builds a synthetic corpus in a database of its own at each scale:
 `testdata/coverage_corpus.sql`, production's counts and proportions of 2026-11-17 times the scale
 (11,151 issues, 216,414 document versions and 984,012 window rows at scale 1),
 with texts cut from this repository's `docs/` and `skills/` and each issue's spec of a size sampled from real specs.
 The load runs with its tables' triggers off, so no count holds anything of the corpus, as at the first deploy of the counts.
-Autovacuum is off on `embeddings`, so nothing but the test sets its visibility map or its statistics.
+Autovacuum is off on `embeddings` so the command controls its visibility map and statistics.
 Once the corpus is loaded and the record step has run, it drops the two window indexes, `embeddings_window_embedded_since` and `embeddings_window_unembedded_since`, and builds each again with its migration's own statement, read from its file under `internal/dispatch/store/migrations` and run outside a transaction as the migration runner runs it,
 timing each build and reading each index's size:
 the downtime a deploy of those migrations takes, since Dispatch migrates before it serves.
@@ -2987,7 +2990,7 @@ On each corpus it then times the whole recount in six states in turn:
 so no page is all-visible while the statistics still record about half of them all-visible;
 `embedder`, the configured embedder changed to another identity, whose identity step (`dropForeignVectors`, over every covered kind) drops every vector the corpus holds, with no analyze after it, so the statistics are the `stale` state's;
 and `embedder-analyzed`, the same table analyzed.
-The test fails the `stale` state unless its statistics record at least 0.3 of the pages all-visible (`laggingVisibleShare`), the share from which an earlier version of `main`'s coverage statement read the windows by index-only scans, which fetched every window row from the heap one at a time in such a state,
+The command fails the `stale` state unless its statistics record at least 0.3 of the pages all-visible (`laggingVisibleShare`), the share from which an earlier version of `main`'s coverage statement read the windows by index-only scans, which fetched every window row from the heap one at a time in such a state,
 and the `embedder` state unless the identity step dropped a vector; it logs how many it dropped.
 The fill and each recount run under a bound of 3 hours rather than their own, so each is timed to its end, on a pool whose statements a tracer times, so each group statement's time is read too:
 the refresh of the issues' state rows, then the issue's group, the window kinds' group and each not-indexed kind's.
@@ -2998,10 +3001,9 @@ It runs as a Job in the cluster's `builds` namespace, never in an issue pod.
 It starts a Postgres of its own on 127.0.0.1:5433 with `legion-testpg ensure`, where an issue pod's own test server already listens,
 and a corpus of production's size is more disk than an issue pod may use;
 the script refuses to start where a server already answers on that port.
-It needs the worker image, which carries Go, the PostgreSQL 18 server with pgvector and `legion-testpg`,
-and a scratch disk of about 10 GB for scales 1 and 2:
-one scale's database at a time, the write-ahead log, the Go caches and the clone;
-under `COVERAGE_SCALE_SERVE=1`, room for a second database at the largest scale, the copy below.
+The worker needs Bazel or Bazelisk, PostgreSQL 18 with pgvector, `legion-testpg`, and a scratch disk.
+Allow about 10 GB for the databases at scales 1 and 2, their write-ahead log and the checkout.
+With `COVERAGE_SCALE_SERVE=1`, allow room for the second database at the largest scale.
 The Job runs it from `packages/envoy` of a clone:
 
 ```bash
@@ -3009,15 +3011,27 @@ cd packages/envoy && COVERAGE_SCALE_SCRATCH=/scratch scripts/coverage-scale.sh
 ```
 
 `COVERAGE_SCALE_SCRATCH` (default `/scratch`) names the scratch disk.
-The server's data directory (`LEGION_TESTPG_DIR`), `GOCACHE`, `GOTMPDIR`, `GOMODCACHE` and the tests' logs, `coverage-scale.log` and `coverage-fill.log`, go under it.
-`DISPATCH_COVERAGE_SCALES` (default `1 2`) lists the scales, space-separated, and reaches the test as it is.
+The server's data directory (`LEGION_TESTPG_DIR`), Bazel's output root (`bazel/`) and the logs
+`coverage-scale.log` and `coverage-fill.log` go under it.
+`DISPATCH_COVERAGE_SCALES` (default `1 2`) lists the scales, space-separated.
 The fit needs two scales, so a run names at least two.
-The script sets `LEGION_TEST_PG_DSN` and `DISPATCH_COVERAGE_SCALE_URL` itself,
-both to `postgres://legion_test@127.0.0.1:5433/legion_test?sslmode=disable`.
+The script starts its own server and supplies its URL to the command. For a separate disposable server:
+
+```bash
+bazel run //packages/envoy/internal/dispatch/embedqueue/cmd/coverage-measure -- scale \
+  --database-url "$DB_URL" --repo-root "$PWD" --scales '1 2'
+```
+
+Use the `reads` operation to compare the route's buffer reads with the baseline statement on a seeded database:
+
+```bash
+bazel run //packages/envoy/internal/dispatch/embedqueue/cmd/coverage-measure -- reads \
+  --database-url "$SEEDED_URL"
+```
 
 It prints the server's version and the settings the times depend on
 (`shared_buffers`, `work_mem`, `maintenance_work_mem`, `jit`, `max_parallel_workers_per_gather`, `effective_cache_size`),
-then the test's output: for each scale the corpus's counts, each window index's build time and size, the fill's time, the report kind by kind and the items;
+then the command's output: for each scale the corpus's counts, each window index's build time and size, the fill's time, the report kind by kind and the items;
 and for each state how many vectors its embedder change dropped, how many pages of `embeddings` the statistics record as all-visible and that share, the database's size,
 and the whole recount's time with each of its statements'.
 Each scale ends with a line that starts `coverage-scale: scale`, which names its items, the fill's time and each state's whole recount, each with its statements' times.
@@ -3033,31 +3047,35 @@ It ends with the slowest state, the one with the smallest multiple, with the cor
 or the states where the recount did not grow between the two scales and no fit is defined.
 `pass` means four times the fill at S is within `coverageFillTimeout` and four times the longest whole recount at S within `coverageRecountTimeout`;
 `FAIL` means one of them is not.
-The script exits with the test's own status, and with 1 when the test printed no `coverage-scale:` line.
-CI never runs it: the test skips while `DISPATCH_COVERAGE_SCALE_URL` is unset.
+The script exits with the command's status, and with 1 if it printed no `coverage-scale:` line.
 
 ### A server's start at the largest scale (`COVERAGE_SCALE_SERVE=1`)
 
-`COVERAGE_SCALE_SERVE=1`, which reaches the test as it is, adds the fill-length check's start of the head's server on the corpus at S, the largest scale (`TestTheServerFillsTheCoverageCountsAtScale`):
+`COVERAGE_SCALE_SERVE=1` adds the fill-length check against the largest scale, S:
 
 ```bash
 cd packages/envoy && COVERAGE_SCALE_SCRATCH=/scratch COVERAGE_SCALE_SERVE=1 DISPATCH_COVERAGE_SCALES="1 $S" scripts/coverage-scale.sh
 ```
 
 At S, once the corpus is loaded, analyzed, its issues' sources recorded and the corpus checked, and before the window indexes are built again or anything is counted,
-the test closes every connection to that scale's database and copies it (`create database <name>_serve template <name> strategy file_copy`).
+the command closes every connection to that scale's database and copies it (`create database <name>_serve template <name> strategy file_copy`).
 The load ran with its tables' triggers off, so the copy holds the corpus with every vector and no row of `search_coverage_filled`, `search_coverage_counts`, `search_coverage_deltas` or `search_coverage_issues`:
 `done_at` is unset, as the first deploy of the counts finds production.
-On a connection of its own, closed before the test goes on, it makes the copy what a production database is beside that:
+On a separate connection, closed before the measurement continues, the command prepares the copy:
 autovacuum on `embeddings` as the migrations leave it, every session committing synchronously,
 the boot's `document_search` pass (`store.FillDocumentSearch`) recorded as done, as on every database a server has booted on since that table's release
 (the load writes the document versions with their triggers off, so none holds the search vector the pass copies, and the pass would end the boot),
-and the corpus's tables vacuumed and analyzed, so the server's fill reads pages whose hint bits and visibility map are set, as the scale test's own fill does.
+and the corpus's tables vacuumed and analyzed, so the server's fill reads pages with hint bits and a visibility map, as the scale measurement's own fill does.
 It prints the copy's name on a line that starts `coverage-scale-database:` and leaves the copy.
 
-The script then runs `TestTheServerFillsTheCoverageCountsAtScale` (`cmd/dispatch/coverage_fill_scale_test.go`) with `DISPATCH_COVERAGE_FILL_URL` naming the copy, whatever the scale test's verdict,
-and drops the copy after it.
-The test starts the head's binary on the copy, reads from the server's own lines `since_start_ms` of `dispatch: listening`,
+The script runs `dispatch-measure` against the copy regardless of the scale measurement's verdict, then drops the copy.
+To check an existing prepared copy, run from the repository root:
+
+```bash
+bazel run //packages/envoy/cmd/dispatch/cmd/dispatch-measure -- --database-url "$COPY_URL"
+```
+
+The command starts the current Dispatch binary on the copy. It reads `since_start_ms` from the server's `dispatch: listening` line,
 the timeout the fill's start line names (`coverageFillTimeout` in force), the fill's `elapsed_ms`, and the fill's end against the listening line's time,
 and stops the server once the fill line is logged.
 It starts it again, now with `done_at` set, and reads whether it logged a fill, `since_start_ms`, the timeout the recount's start line names (`coverageRecountTimeout` in force), the recount's `elapsed_ms`, and the recount's end against the listening line's time.
@@ -3065,18 +3083,18 @@ It prints one line that starts `fill-length:` for each of these, and last a line
 A missing line fails it at once.
 The first start fails it when the server listened after its fill ended, when the fill failed or reached its timeout, or when `coverageFillTimeout` is less than four times the fill's time;
 the second when it logged a fill, when the server listened after its recount ended, when the recount failed or reached its bound, or when `coverageRecountTimeout` is less than four times the recount's time.
-The test hands `DISPATCH_TEST_COVERAGE_FILL_TIMEOUT`, when its own environment sets it, to both starts: the negative control's way to run the server with a fill timeout below four times the fill.
+Use `--fill-timeout` to give both starts a shorter fill timeout for a negative control. The wrapper forwards `DISPATCH_TEST_COVERAGE_FILL_TIMEOUT` to that flag.
 
-The script prints the `coverage-scale:` lines again and then the `fill-length:` lines, each test's verdict last.
-It exits with the scale test's status when that is not 0, and otherwise with the server test's;
-and with 1 also when the test printed no `coverage-scale-database:` line, when the server test printed no `fill-length:` line, or when the copy was not dropped.
+The script prints the `coverage-scale:` lines again and then the `fill-length:` lines, each verdict last.
+It exits with the scale command's status when it is nonzero, otherwise with the fill command's status.
+It exits with 1 if the copy name or fill reading was missing or the copy could not be dropped.
 
 ## session-titles-scale.sh
 
 Times what the first boot of the release that carries `session_titles` does before it listens, on a store larger than production's (R4 of that release's scale contract).
 That release is the one whose last migration is `20261117100016`, and the four migrations the timed span applies are `20261117100008`, `20261117100010`, `20261117100015` and `20261117100016`.
 The timed span applies those four with `store.MigrateThrough` at `20261117100016`, which runs the same internal runner as the boot's `store.Migrate`, stopped at that version, and then runs the unchanged `store.FillSessionTitles`.
-It runs `TestSessionTitlesBootScale` (`internal/dispatch/store`), one run for each session count, each on a database of its own, which it creates and drops.
+The command runs once for each session count and creates and drops a database for each run.
 A run migrates its database with every shipped migration up to `20261117100016` but those four, and with none of a later release, which may depend on them.
 It writes 15,000 issues across 22 projects (161 open and 540 done P0 issues among them, production's counts of 2026-11-23),
 and writes the floor of events: the larger of 1,500,000 and 1.25 times production's newest event id, every one a `comment.created` event by a session actor that stamps a title, spread evenly over the run's sessions.
@@ -3086,7 +3104,7 @@ A run fails when its store holds fewer events than the floor, when the span's ru
 the bound that, with the boot's 30 s database probe and its other steps before `/healthz`, keeps the boot inside the compose deployer's 90 s (`wait_for_health` in `deploy/scripts/autodeploy.sh`).
 
 It runs as a Job in the cluster's `builds` namespace, beside a Postgres of the Job's own, never against a server that holds anything of value.
-The Job runs it from `packages/envoy` of a clone of the commit under test:
+Install Bazel or Bazelisk on the worker, then run from `packages/envoy` in the checkout:
 
 ```bash
 cd packages/envoy && DISPATCH_SESSION_TITLES_SCALE_URL=postgres://postgres:<password>@127.0.0.1:5432/postgres?sslmode=disable \
@@ -3096,14 +3114,23 @@ cd packages/envoy && DISPATCH_SESSION_TITLES_SCALE_URL=postgres://postgres:<pass
 `DISPATCH_SESSION_TITLES_SCALE_NEWEST_EVENT_ID` is production's newest event id on the day of the run, read through `GET /api/v1/events/log?after=<id>&limit=1` (the highest `after` that still answers an event).
 `DISPATCH_SESSION_TITLES_SCALE_SESSIONS` (default `110000 11000`) lists the session counts, space-separated.
 `DISPATCH_SESSION_TITLES_SCALE_LOAD` is the negative control's alone: each run loads that many events instead of the floor, and must fail its count check.
-`SESSION_TITLES_SCALE_SCRATCH` (default `/scratch`) holds `GOCACHE`, `GOTMPDIR` and the test's log, `session-titles-scale.log`.
+`SESSION_TITLES_SCALE_SCRATCH` (default `/scratch`) holds `session-titles-scale.log`.
 A run needs room on the server's disk for its database and write-ahead log at the event floor it loads, and that grows with the floor; size the disk from a measurement at that input, not from a fixed figure.
 
-It prints the server's version and the settings the times depend on, then the test's output, then each run's line that starts `session-titles-scale:` again, last.
+It prints the server's version and the settings the times depend on, then the command's output, then each line that starts `session-titles-scale:` again, last.
 That line names the verdict, the node (`NODE_NAME`), the CPUs, the server's version, production's newest event id, the floor, the event count, the heap's and the TOAST table's sizes, the mean payload, the sessions and the issues,
 and the time of the migrations, the time of the fill, the span and its margin under 60 s.
-The script exits with the test's own status, and with 1 when the test printed fewer such lines than the runs it was given.
-CI never runs it: the test skips while `DISPATCH_SESSION_TITLES_SCALE_URL` is unset.
+The script exits with the command's status, and with 1 if it printed fewer summary lines than the number of requested runs.
+Run either storage measurement directly from the repository root:
+
+```bash
+bazel run //packages/envoy/internal/dispatch/store/cmd/measurements -- \
+  --measurement=session-titles-scale --database-url "$DATABASE_URL" --newest-event-id "$NEWEST_EVENT_ID"
+bazel run //packages/envoy/internal/dispatch/store/cmd/measurements -- \
+  --measurement=carries-version-size --database-url "$DATABASE_URL"
+```
+
+Pass `--node` for the summary to name the worker. The wrapper passes `NODE_NAME` when it is set.
 
 ## going-smoke.sh
 

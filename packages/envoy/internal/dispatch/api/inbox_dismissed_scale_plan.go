@@ -3,30 +3,19 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 	"sync"
-	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-
-	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// What a14 holds the plans to and counts them by: every statement each of its six operations'
-// requests sends, as the server sends it (dismissedScaleTrace), the work each read does under both
-// plans a connection runs it with (dismissedScaleWork), the index each read the test names must
-// read, the table it may not scan and the sort no plan may make, and the negative control - the
-// shape this change replaced, counted at the pile's own size and held to being outside the bound.
-// What each count is held to is api/inbox_dismissed_scale_test.go's, and the seed they run over
-// api/inbox_dismissed_scale_seed_test.go's.
-//
-// It is a file of its own because a plan is held to different things than the operation is: a
-// plan off its index, or a count that does not repeat, is read here, where the statement, its
-// index and its plan are, and the file that holds the counts to their bounds stays short enough to
-// read in one sitting.
+// The plan checks replay every read sent by the six requests under both plan modes.
+// Named statements also have an access path or ordering requirement.
 
 // dismissedScaleExplained is one statement the test names, with what its plan is held to: the
 // index it must read, the table it may not scan, and the column no Sort key may name. Each is
@@ -64,7 +53,7 @@ type dismissedScaleCount struct {
 	buffers float64
 }
 
-func (c *dismissedScaleCount) add(work speedWork) {
+func (c *dismissedScaleCount) add(work dismissedStatementWork) {
 	c.rows += work.rows
 	c.buffers += work.buffers
 }
@@ -233,13 +222,11 @@ func dismissedScaleKind(sql string) (string, bool) {
 // sort rule; on the baselines those are printed and held to nothing, since a scan of an empty table
 // is the right plan for an empty table.
 func explainDismissedScale(
-	t *testing.T, shape *dismissedScaleShape, operation string, sent []dismissedScaleSent, hold bool,
-) dismissedScaleWork {
-	t.Helper()
-	ctx := context.Background()
+	ctx context.Context, out io.Writer, shape *dismissedScaleShape, operation string, sent []dismissedScaleSent, hold bool,
+) (dismissedScaleWork, error) {
 	connection, err := shape.database.Pool.Acquire(ctx)
 	if err != nil {
-		t.Fatalf("acquire a connection for the plans: %v", err)
+		return dismissedScaleWork{}, fmt.Errorf("acquire a connection for the plans: %w", err)
 	}
 	defer connection.Release()
 	named := map[string]dismissedScaleExplained{}
@@ -250,6 +237,7 @@ func explainDismissedScale(
 	}
 	found := map[string]bool{}
 	work := dismissedScaleWork{statements: len(sent)}
+	var failures error
 	for index, statement := range sent {
 		name := fmt.Sprintf("%s / statement %d @ %s", operation, index+1, shape.name)
 		explained, isNamed := named[statement.sql]
@@ -258,75 +246,82 @@ func explainDismissedScale(
 			name = operation + " / " + explained.half + " @ " + shape.name
 		}
 		if statement.err != nil {
-			t.Fatalf("%s failed in the route: %v\n%s", name, statement.err, statement.sql)
+			return work, errors.Join(failures, fmt.Errorf("%s failed in the route: %w\n%s", name, statement.err, statement.sql))
 		}
 		kind, known := dismissedScaleKind(statement.sql)
 		if !known {
-			t.Fatalf("%s is a statement this row can neither count as a read nor as a change, so its cost would go uncounted:\n%s", name, statement.sql)
+			return work, errors.Join(failures, fmt.Errorf("%s is a statement this row can neither count as a read nor as a change, so its cost would go uncounted:\n%s", name, statement.sql))
 		}
 		if kind == dismissedScaleEffect {
 			work.effects += statement.rows
-			t.Logf("%s, not a read: %d rows changed or locked: %s", name, statement.rows, dismissedScaleFirstLine(statement.sql))
+			fmt.Fprintf(out, "%s, not a read: %d rows changed or locked: %s\n", name, statement.rows, dismissedScaleFirstLine(statement.sql))
 			continue
 		}
-		custom, plan := countDismissedScale(t, connection.Conn(), name, statement.sql, statement.args, false)
-		generic, genericPlan := countDismissedScale(t, connection.Conn(), name+", generic plan", statement.sql, statement.args, true)
-		for _, counted := range []speedWork{custom, generic} {
+		custom, _, plan, err := countDismissedScale(ctx, out, connection.Conn(), name, statement.sql, statement.args, false)
+		if err != nil {
+			return work, errors.Join(failures, err)
+		}
+		generic, _, genericPlan, err := countDismissedScale(ctx, out, connection.Conn(), name+", generic plan", statement.sql, statement.args, true)
+		if err != nil {
+			return work, errors.Join(failures, err)
+		}
+		for _, counted := range []dismissedStatementWork{custom, generic} {
 			if int64(counted.answered) != statement.rows {
-				t.Fatalf("%s answered %.0f rows counted and %d rows in the route: the count did not read what the route read, so nothing was measured\n%s",
-					counted.name, counted.answered, statement.rows, statement.sql)
+				return work, errors.Join(failures, fmt.Errorf("%s answered %.0f rows counted and %d rows in the route: the count did not read what the route read, so nothing was measured\n%s",
+					counted.name, counted.answered, statement.rows, statement.sql))
 			}
 		}
 		work.custom.add(custom)
 		work.generic.add(generic)
-		text := explainDismissedScaleText(t, connection.Conn(), name, statement.sql, statement.args)
-		t.Logf("%s; under the generic plan %.0f rows and %.0f buffer accesses (%s):\n%s",
-			custom, generic.rows, generic.buffers, dismissedScalePlanNodes(t, genericPlan), text)
+		text, err := explainDismissedScaleText(ctx, connection.Conn(), name, statement.sql, statement.args)
+		if err != nil {
+			return work, errors.Join(failures, err)
+		}
+		fmt.Fprintf(out, "%s; under the generic plan %.0f rows and %.0f buffer accesses (%s):\n%s\n",
+			custom, generic.rows, generic.buffers, dismissedScalePlanNodes(genericPlan), text)
 		if !hold || !isNamed {
 			continue
 		}
-		if explained.relation != "" && explaintest.SeqScansRelation(t, plan, explained.relation) {
-			t.Errorf("%s scans %s:\n%s", name, explained.relation, text)
-		}
-		readsIndex := planReadsIndex(t, plan, explained.index)
-		if !readsIndex && explained.sql == inboxReadReplyThreads {
-			readsIndex = planReadsIndex(t, plan, "user_threads_unread")
-		}
-		if !readsIndex {
-			t.Errorf("%s does not read the expected index for %s:\n%s", name, explained.index, text)
-		}
-		if explained.onceOver != "" {
-			if loops := planLoopsOver(t, plan, explained.onceOver); loops > 1 {
-				t.Errorf("%s reads %s %.0f times over, want once: the Inbox's own reads take the person's marks as one set rather than one read a root, which is what stops them growing with the pile:\n%s",
-					name, explained.onceOver, loops, text)
+		readsIndex := false
+		var loops float64
+		for _, node := range plan.everyNode() {
+			if node.NodeType == "Seq Scan" && explained.relation != "" && node.RelationName == explained.relation {
+				failures = errors.Join(failures, fmt.Errorf("%s scans %s:\n%s", name, explained.relation, text))
 			}
-		}
-		for _, key := range planSortKeys(t, plan) {
-			if explained.noSortOn == "" {
-				t.Errorf("%s sorts on %s, which its index already answers in:\n%s", name, key, text)
+			if node.IndexName == explained.index || explained.sql == inboxReadReplyThreads && node.IndexName == "user_threads_unread" {
+				readsIndex = true
+			}
+			if explained.onceOver != "" && node.RelationName == explained.onceOver {
+				loops = max(loops, node.Loops)
+			}
+			if node.NodeType != "Sort" {
 				continue
 			}
-			if strings.Contains(key, explained.noSortOn) {
-				t.Errorf("%s sorts on %s, which %s already answers in:\n%s", name, key, explained.index, text)
+			key := strings.Join(node.SortKey, ", ")
+			if explained.noSortOn == "" {
+				failures = errors.Join(failures, fmt.Errorf("%s sorts on %s, which its index already answers in:\n%s", name, key, text))
+			} else if strings.Contains(key, explained.noSortOn) {
+				failures = errors.Join(failures, fmt.Errorf("%s sorts on %s, which %s already answers in:\n%s", name, key, explained.index, text))
 			}
+		}
+		if !readsIndex {
+			failures = errors.Join(failures, fmt.Errorf("%s does not read the expected index for %s:\n%s", name, explained.index, text))
+		}
+		if loops > 1 {
+			failures = errors.Join(failures, fmt.Errorf("%s reads %s %.0f times over, want once:\n%s", name, explained.onceOver, loops, text))
 		}
 	}
 	for _, explained := range dismissedScaleStatements() {
 		if explained.operation == operation && !found[explained.sql] {
-			t.Errorf("%s / %s @ %s: the request did not send the statement the test names, so its plan is held to nothing", operation, explained.half, shape.name)
+			failures = errors.Join(failures, fmt.Errorf("%s / %s @ %s: the request did not send the named statement, so its plan is held to nothing", operation, explained.half, shape.name))
 		}
 	}
-	return work
+	return work, failures
 }
 
 // dismissedScalePlanNodes names every node of a plan, top down, with the relation or index it
 // reads: how a reader sees which plan a count was of without its whole text.
-func dismissedScalePlanNodes(t *testing.T, planJSON json.RawMessage) string {
-	t.Helper()
-	var top analyzedNode
-	if err := json.Unmarshal(planJSON, &top); err != nil {
-		t.Fatalf("decode a plan: %v", err)
-	}
+func dismissedScalePlanNodes(top analyzedNode) string {
 	names := []string{}
 	for _, node := range top.everyNode() {
 		names = append(names, node.name())
@@ -343,28 +338,17 @@ func dismissedScaleFirstLine(sql string) string {
 	return ""
 }
 
-// planLoopsOver is the greatest number of times any one node of an analysed plan read relation:
-// one for a table the read visits once, and a row count for one it visits per row.
-func planLoopsOver(t *testing.T, planJSON json.RawMessage, relation string) float64 {
-	t.Helper()
-	var node struct {
-		Relation string            `json:"Relation Name"`
-		Loops    float64           `json:"Actual Loops"`
-		Plans    []json.RawMessage `json:"Plans"`
-	}
-	if err := json.Unmarshal(planJSON, &node); err != nil {
-		t.Fatalf("decode plan node: %v", err)
-	}
-	most := float64(0)
-	if node.Relation == relation {
-		most = node.Loops
-	}
-	for _, child := range node.Plans {
-		if loops := planLoopsOver(t, child, relation); loops > most {
-			most = loops
-		}
-	}
-	return most
+type dismissedStatementWork struct {
+	name     string
+	nodes    int
+	walks    int
+	rows     float64
+	buffers  float64
+	answered float64
+}
+
+func (w dismissedStatementWork) String() string {
+	return fmt.Sprintf("%s: %.0f rows and %.0f buffer accesses over %d plan nodes", w.name, w.rows, w.buffers, w.nodes)
 }
 
 // countDismissedScale counts one statement's work under one of its two plans (speedWork) on one
@@ -383,52 +367,57 @@ func planLoopsOver(t *testing.T, planJSON json.RawMessage, relation string) floa
 // node, is one this read could not see into, so the test stops on either rather than hold an
 // operation to its bound. A statement over an empty table can access no buffer at all - the
 // Dismissed view's Agent page with no dismissal reads none - so a count of nothing is held where
-// it is compared, against a baseline or at the pile (TestDismissedScaleHoldsTheInboxsReads). It
-// answers the counted plan too, which the plan checks read.
+// it is compared, against a baseline or at the pile. The counted plan also feeds the plan checks.
 func countDismissedScale(
-	t *testing.T, connection *pgx.Conn, name, statement string, args []any, generic bool,
-) (speedWork, json.RawMessage) {
-	t.Helper()
-	ctx := context.Background()
+	ctx context.Context, out io.Writer, connection *pgx.Conn, name, statement string, args []any, generic bool,
+) (_ dismissedStatementWork, _ json.RawMessage, _ analyzedNode, err error) {
 	explain, bound := "explain (analyze, buffers, format json) "+statement, args
 	if generic {
 		if _, err := connection.Exec(ctx, "set plan_cache_mode = force_generic_plan"); err != nil {
-			t.Fatalf("force the generic plan for %s: %v", name, err)
-		}
-		described, err := connection.Prepare(ctx, "dismissed_scale", statement)
-		if err != nil {
-			t.Fatalf("prepare %s: %v", name, err)
+			return dismissedStatementWork{}, nil, analyzedNode{}, fmt.Errorf("force the generic plan for %s: %w", name, err)
 		}
 		defer func() {
-			if err := connection.Deallocate(ctx, "dismissed_scale"); err != nil {
-				t.Errorf("deallocate after counting %s: %v", name, err)
-			}
-			if _, err := connection.Exec(ctx, "reset plan_cache_mode"); err != nil {
-				t.Errorf("reset plan_cache_mode after counting %s: %v", name, err)
+			if _, resetErr := connection.Exec(context.WithoutCancel(ctx), "reset plan_cache_mode"); resetErr != nil {
+				err = errors.Join(err, fmt.Errorf("reset plan_cache_mode after counting %s: %w", name, resetErr))
 			}
 		}()
-		explain = "explain (analyze, buffers, format json) execute dismissed_scale" +
-			dismissedScaleLiterals(t, connection, name, described.ParamOIDs, args)
+		described, err := connection.Prepare(ctx, "dismissed_scale", statement)
+		if err != nil {
+			return dismissedStatementWork{}, nil, analyzedNode{}, fmt.Errorf("prepare %s: %w", name, err)
+		}
+		defer func() {
+			if deallocateErr := connection.Deallocate(context.WithoutCancel(ctx), "dismissed_scale"); deallocateErr != nil {
+				err = errors.Join(err, fmt.Errorf("deallocate after counting %s: %w", name, deallocateErr))
+			}
+		}()
+		literals, err := dismissedScaleLiterals(connection, name, described.ParamOIDs, args)
+		if err != nil {
+			return dismissedStatementWork{}, nil, analyzedNode{}, err
+		}
+		explain = "explain (analyze, buffers, format json) execute dismissed_scale" + literals
 		bound = nil
 	}
-	count := func() (speedWork, json.RawMessage) {
+	count := func() (dismissedStatementWork, json.RawMessage, analyzedNode, error) {
 		tx, err := connection.Begin(ctx)
 		if err != nil {
-			t.Fatalf("begin the count of %s: %v", name, err)
+			return dismissedStatementWork{}, nil, analyzedNode{}, fmt.Errorf("begin the count of %s: %w", name, err)
 		}
-		defer tx.Rollback(ctx)
+		defer tx.Rollback(context.WithoutCancel(ctx))
 		var raw []byte
 		if err := tx.QueryRow(ctx, explain, bound...).Scan(&raw); err != nil {
-			t.Fatalf("explain %s: %v", name, err)
+			return dismissedStatementWork{}, nil, analyzedNode{}, fmt.Errorf("explain %s: %w", name, err)
 		}
 		var plans []struct {
-			Plan analyzedNode `json:"Plan"`
+			Plan json.RawMessage `json:"Plan"`
 		}
 		if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
-			t.Fatalf("read the plan of %s: %d plans, %v", name, len(plans), err)
+			return dismissedStatementWork{}, nil, analyzedNode{}, fmt.Errorf("read the plan of %s: %d plans, %v", name, len(plans), err)
 		}
-		top := plans[0].Plan
-		work := speedWork{name: name, answered: top.Rows * max(top.Loops, 1), buffers: top.SharedHitBlocks + top.SharedReadBlocks}
+		var top analyzedNode
+		if err := json.Unmarshal(plans[0].Plan, &top); err != nil || top.NodeType == "" {
+			return dismissedStatementWork{}, nil, analyzedNode{}, fmt.Errorf("read the plan node of %s: %v", name, err)
+		}
+		work := dismissedStatementWork{name: name, answered: top.Rows * max(top.Loops, 1), buffers: top.SharedHitBlocks + top.SharedReadBlocks}
 		for _, node := range top.everyNode() {
 			work.nodes++
 			if node.NodeType == "Recursive Union" {
@@ -436,16 +425,24 @@ func countDismissedScale(
 			}
 			work.rows += node.Loops * (node.Rows + node.RemovedByFilter + node.RemovedByJoin + node.RemovedByRecheck)
 		}
-		return work, explaintest.OnePlan(t, raw)
+		return work, plans[0].Plan, top, nil
 	}
-	count()
-	least, plan := count()
+	if _, _, _, err := count(); err != nil {
+		return dismissedStatementWork{}, nil, analyzedNode{}, err
+	}
+	least, plan, top, err := count()
+	if err != nil {
+		return dismissedStatementWork{}, nil, analyzedNode{}, err
+	}
 	counts := []string{fmt.Sprintf("%.0f rows and %.0f buffer accesses", least.rows, least.buffers)}
 	differ := false
 	for range dismissedScaleCounts - 1 {
-		next, _ := count()
+		next, _, _, err := count()
+		if err != nil {
+			return dismissedStatementWork{}, nil, analyzedNode{}, err
+		}
 		if next.nodes != least.nodes || next.walks != least.walks || next.answered != least.answered {
-			t.Fatalf("%s ran %d plan nodes answering %.0f rows, then %d answering %.0f: its plan changed between counts, so nothing was measured",
+			return dismissedStatementWork{}, nil, analyzedNode{}, fmt.Errorf("%s ran %d plan nodes answering %.0f rows, then %d answering %.0f: its plan changed between counts, so nothing was measured",
 				name, least.nodes, least.answered, next.nodes, next.answered)
 		}
 		counts = append(counts, fmt.Sprintf("%.0f rows and %.0f buffer accesses", next.rows, next.buffers))
@@ -453,12 +450,9 @@ func countDismissedScale(
 		least.rows, least.buffers = min(least.rows, next.rows), min(least.buffers, next.buffers)
 	}
 	if differ {
-		t.Logf("%s counted %s; the least of each is held", name, strings.Join(counts, ", then "))
+		fmt.Fprintf(out, "%s counted %s; the least of each is held\n", name, strings.Join(counts, ", then "))
 	}
-	if least.nodes == 0 {
-		t.Fatalf("%s counted no plan node: the plan was not read, so nothing was measured", name)
-	}
-	return least, plan
+	return least, plan, top, nil
 }
 
 // dismissedScaleCounts is how many times each statement is counted after its warm-up run.
@@ -467,13 +461,12 @@ const dismissedScaleCounts = 3
 // dismissedScaleLiterals writes a statement's arguments as the literals an EXECUTE names: each
 // value encoded as text by the connection's own types for the parameter type Postgres described,
 // quoted, and cast to that type, so any value a route binds is written as it was sent.
-func dismissedScaleLiterals(t *testing.T, connection *pgx.Conn, name string, oids []uint32, args []any) string {
-	t.Helper()
+func dismissedScaleLiterals(connection *pgx.Conn, name string, oids []uint32, args []any) (string, error) {
 	if len(oids) != len(args) {
-		t.Fatalf("%s takes %d parameters and was sent %d arguments", name, len(oids), len(args))
+		return "", fmt.Errorf("%s takes %d parameters and was sent %d arguments", name, len(oids), len(args))
 	}
 	if len(args) == 0 {
-		return ""
+		return "", nil
 	}
 	types := connection.TypeMap()
 	literals := make([]string, 0, len(args))
@@ -482,13 +475,13 @@ func dismissedScaleLiterals(t *testing.T, connection *pgx.Conn, name string, oid
 		// so a non-nil empty buffer keeps an empty string apart from a NULL.
 		encoded, err := types.Encode(oids[index], pgx.TextFormatCode, argument, make([]byte, 0, 64))
 		if err != nil {
-			t.Fatalf("write argument %d of %s (%T) as text: %v", index+1, name, argument, err)
+			return "", fmt.Errorf("write argument %d of %s (%T) as text: %w", index+1, name, argument, err)
 		}
 		typeName := "unknown"
 		if known, ok := types.TypeForOID(oids[index]); ok {
 			typeName = known.Name
 		} else {
-			t.Fatalf("argument %d of %s has a type (oid %d) this connection does not know", index+1, name, oids[index])
+			return "", fmt.Errorf("argument %d of %s has a type (oid %d) this connection does not know", index+1, name, oids[index])
 		}
 		if encoded == nil {
 			literals = append(literals, "null::"+typeName)
@@ -496,36 +489,34 @@ func dismissedScaleLiterals(t *testing.T, connection *pgx.Conn, name string, oid
 		}
 		literals = append(literals, "'"+strings.ReplaceAll(string(encoded), "'", "''")+"'::"+typeName)
 	}
-	return "(" + strings.Join(literals, ", ") + ")"
+	return "(" + strings.Join(literals, ", ") + ")", nil
 }
 
 // explainDismissedScaleText is one statement's plan made for its arguments, run under EXPLAIN
 // (ANALYZE, BUFFERS) as text, which the report prints, inside a transaction it rolls back.
-func explainDismissedScaleText(t *testing.T, connection *pgx.Conn, name, statement string, args []any) string {
-	t.Helper()
-	ctx := context.Background()
+func explainDismissedScaleText(ctx context.Context, connection *pgx.Conn, name, statement string, args []any) (string, error) {
 	tx, err := connection.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the explain of %s: %v", name, err)
+		return "", fmt.Errorf("begin the explain of %s: %w", name, err)
 	}
 	defer tx.Rollback(ctx)
 	rows, err := tx.Query(ctx, "explain (analyze, buffers) "+statement, args...)
 	if err != nil {
-		t.Fatalf("explain %s as text: %v", name, err)
+		return "", fmt.Errorf("explain %s as text: %w", name, err)
 	}
 	defer rows.Close()
 	lines := []string{}
 	for rows.Next() {
 		var line string
 		if err := rows.Scan(&line); err != nil {
-			t.Fatalf("scan a plan line of %s: %v", name, err)
+			return "", fmt.Errorf("scan a plan line of %s: %w", name, err)
 		}
 		lines = append(lines, line)
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("explain %s as text: %v", name, err)
+		return "", fmt.Errorf("explain %s as text: %w", name, err)
 	}
-	return strings.Join(lines, "\n")
+	return strings.Join(lines, "\n"), nil
 }
 
 // dismissedScaleStatements is the statements the test names, with the index each is held to: the
@@ -608,25 +599,27 @@ const dismissedScaleControlAgentCount = `
 // the bound would mean these counts cannot tell the shape this change replaced from the one it
 // holds, and so prove nothing about the one they passed.
 func dismissedScaleNegativeControl(
-	t *testing.T, shape *dismissedScaleShape, page, baseline dismissedScaleCount, held dismissedScaleHeld,
-) {
-	t.Helper()
-	ctx := context.Background()
+	ctx context.Context, out io.Writer, shape *dismissedScaleShape, page, baseline dismissedScaleCount, held dismissedScaleHeld,
+) error {
 	connection, err := shape.database.Pool.Acquire(ctx)
 	if err != nil {
-		t.Fatalf("acquire a connection for the negative control: %v", err)
+		return fmt.Errorf("acquire a connection for the negative control: %w", err)
 	}
 	defer connection.Release()
-	control, _ := countDismissedScale(t, connection.Conn(),
+	control, _, _, err := countDismissedScale(ctx, out, connection.Conn(),
 		"negative control (the per-root Agent count over the recursive thread query) @ "+shape.name,
 		dismissedScaleControlAgentCount, []any{dismissedScaleLogin, dismissedScaleLogin, nil}, false)
+	if err != nil {
+		return err
+	}
 	with := page
 	with.add(control)
 	rows, buffers := with.rows/baseline.rows, with.buffers/baseline.buffers
-	t.Logf("%s; the first Dismissed page with it is %s, %.2fx the rows and %.2fx the buffer accesses of the page at %s (%s), held to %s",
+	fmt.Fprintf(out, "%s; the first Dismissed page with it is %s, %.2fx the rows and %.2fx the buffer accesses of the page at %s (%s), held to %s\n",
 		control, with, rows, buffers, held.baselineShape, baseline, held.bound())
 	if !dismissedScaleOver(rows, held.rows) && !dismissedScaleOver(buffers, held.buffers) {
-		t.Errorf("the control's page is %.2fx the rows and %.2fx the buffer accesses of its baseline, inside its bound (%s): the counts cannot tell the shape it replaced from the one it holds, so the bounds above prove nothing",
+		return fmt.Errorf("the control's page is %.2fx the rows and %.2fx the buffer accesses of its baseline, inside its bound (%s): the counts cannot tell the shape it replaced from the one it holds, so the bounds above prove nothing",
 			rows, buffers, held.bound())
 	}
+	return nil
 }

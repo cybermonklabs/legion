@@ -6,6 +6,12 @@ load(":counted-walk.bzl", "counted_walk_binary")  # keep
 
 # gazelle:build_tags basebuild
 
+_MEASUREMENT_ONLY_SRCS = [
+    "related_terms_refresh_measurement.go",
+    "search_split_measure.go",
+    "statement_measurement.go",
+]
+
 go_library(
     name = "api",
     # Every Go file of the directory but its tests: a file added, renamed or removed later is in the
@@ -13,8 +19,9 @@ go_library(
     # the glob (keep) and still writes deps.
     srcs = glob(
         ["*.go"],
-        exclude = ["*_test.go"],
+        exclude = ["*_test.go"] + _MEASUREMENT_ONLY_SRCS,
     ),  # keep
+    embedsrcs = ["testdata/asof_corpus_derive.test.sql"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -101,6 +108,7 @@ go_library(
         "//packages/envoy/internal/dispatch/text/mentions",
         "//packages/envoy/internal/dispatch/text/nuljson",
         "//packages/envoy/internal/dispatch/texttrees",
+        "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/toolspec",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
@@ -112,6 +120,7 @@ go_library(
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/routing",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/pgdsn",
         "//packages/envoy/poolguard",
         "//packages/envoy/roleholder",
         "@com_github_google_go_github_v93//github",
@@ -121,6 +130,7 @@ go_library(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
+        "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_swaggest_jsonschema_go//:jsonschema-go",
         "@com_github_swaggest_openapi_go//openapi31",
         "@org_golang_x_sync//errgroup",
@@ -130,6 +140,18 @@ go_library(
         "@org_golang_x_text//message",
         "@org_golang_x_text//unicode/norm",
     ],
+)
+
+# Only the operator command enables testhooks and the SQL measurement runner. Ordinary API tests
+# continue to share the frozen statements and non-measurement fixture helpers through :api.
+# keep
+go_library(
+    name = "api_measurement",
+    srcs = _MEASUREMENT_ONLY_SRCS,
+    embed = [":api"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api",
+    visibility = ["//packages/envoy/cmd/corpus-measure:__pkg__"],
+    deps = ["//packages/envoy/internal/dispatch/benchtime"],
 )
 
 # The tests that open no database, run no command and read no checkout, which
@@ -176,31 +198,6 @@ COUNTED_WALK_PACKAGES = [
     "maps",
 ]
 
-# The measurement on a restored corpus copy that DISPATCH_BENCH_DATABASE_URL names
-# (scripts/corpus-copy.sh makes one; scripts/search-latency-compare.sh runs it from two
-# checkouts). No CI configuration gives that database, so the test runs only in
-# api_corpus_measurement_test, tagged manual, and no CI run reports its skip as a pass.
-# keep
-CORPUS_MEASUREMENTS = [
-    "TestAnIssuesLegionLiveViewOnTheClock",
-    "TestAsOfCostOnACorpusCopy",
-    "TestAsOfMeaningCostOnASyntheticCorpus",
-    "TestCaptureSearchTaskOriginBaseline",
-    "TestDismissedScaleHoldsTheInboxsReads",
-    "TestExpertPressRoutesOnSeededCorpus",
-    "TestNearCopyRefusalReplay",
-    "TestRelatedCheckLatencyOnRecallCorpus",
-    "TestRelatedRecallOnDuplicates",
-    "TestRelatedTermsRefreshTiming",
-    "TestSearchLatencyOnCorpus",
-    "TestSearchReadSplitReport",
-    "TestSearchReadSplitScript",
-    "TestStatementTimings",
-    "TestTheLegionReadMatchesACapturedDaemonState",
-    "TestThreadPagesHoldTheirBoundOnTheLargestIssues",
-    "TestWriteTheListCorpusForABrowser",
-]
-
 # The append-cost measurement (priority_members_append_cost_test.go, //go:build !race), which skips
 # unless a person sets DISPATCH_APPEND_COST to 1: api_norace_test runs it, and its database-skip
 # count holds the skip to its EXPECTED_SKIPS line (packages/envoy/scripts/database-skips.sh). The
@@ -224,14 +221,12 @@ go_test(
     # Every _test.go file of the directory: a test file added, renamed or removed later is in
     # api_test with no edit here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
-    # Every test of the package but the tests that need no database, the dispatch command's test,
-    # the access-plan check and the corpus measurements, each a part of its own below, dealt over
-    # the shards by rules_go's test main (shards): a test added later lands in a shard with no
-    # edit, and api_test_shards_test holds each test to exactly one shard. APPEND_COST says why it
-    # is here.
+    # The race shards run every test except the no-database tests, the dispatch command's test,
+    # the access-plan check and APPEND_COST. api_test_shards_test holds each selected test to
+    # exactly one shard.
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS + APPEND_COST),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + APPEND_COST),
     ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -556,39 +551,6 @@ go_test_part(
         "bun",
         "bun_checkout",
         "source_tree",
-    ],
-)
-
-# CORPUS_MEASUREMENTS, by hand only: tagged manual, so no CI selection names it. Run it with
-# DISPATCH_BENCH_DATABASE_URL naming a restored corpus copy
-# (bazel test --test_env=DISPATCH_BENCH_DATABASE_URL=<url> :api_corpus_measurement_test).
-# keep
-go_test_part(
-    name = "api_corpus_measurement_test",
-    of = "api_test",
-    args = [
-        "-test.run",
-        anchored(CORPUS_MEASUREMENTS),
-    ],
-    env_inherit = [
-        "DISPATCH_ASOF_CORPUS_URL",
-        "DISPATCH_ASOF_SYNTHETIC_URL",
-        "DISPATCH_BENCH_DATABASE_URL",
-        "DISPATCH_BENCH_TIMING",
-        "DISPATCH_EXPERT_PRESS_DATABASE_URL",
-        "DISPATCH_LIST_CORPUS_URL",
-        "DISPATCH_NEARCOPY_CORPUS",
-        "DISPATCH_RECALL_CORPUS",
-        "DISPATCH_RECALL_LATENCY_ISSUE",
-        "DISPATCH_SEARCH_ORIGINS_CAPTURE",
-        "DISPATCH_SEARCH_SPLIT_IN",
-        "DISPATCH_SEARCH_SPLIT_OUT",
-        "LEGION_SCALE_TEST",
-        "LEGION_STATE_CAPTURE",
-    ],
-    tags = [
-        "ci-excluded",
-        "manual",
     ],
 )
 

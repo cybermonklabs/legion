@@ -1,27 +1,28 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
-	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// How c-bound's database is built: R7's two issues and the issues around them, written with the
-// store's own statements rather than through the routes, each item with what its route's reads
-// need, then settled and vacuumed. The measurement itself is api/thread_pages_bound_test.go's; this
-// file is what was in the database when it ran.
+// The thread-page corpus consists of two measured issues and the issues around them. The seed
+// writes each item with what its route needs, then settles the blocks and vacuums the database.
 
 // The counts R7 names, and the issues around them that make a scan of a table cost more than a
 // read of its index (the plan's decision 11).
@@ -131,38 +132,86 @@ func (item boundItem) to(target string) boundItem    { item.target = &target; re
 // seedBound builds the whole database: the two issues of R7, the 40 around them, every item's
 // blocks settled, and statistics as a production table has them. It asserts the counts before the
 // caller times anything, because a measurement over a seed that did not land is worse than none.
-func seedBound(t *testing.T, handler http.Handler, database *store.Store) *boundShape {
-	t.Helper()
+func seedBound(ctx context.Context, out io.Writer, handler http.Handler, database *store.Store, origins text.Origins) (*boundShape, error) {
 	started := time.Now()
-	large := createInteractionIssue(t, handler, boundProject, "The largest thread counts together", "A spec")
-	second := createProjectIssue(t, handler, boundProject, "The heaviest first pages", "A spec")
-	shape := &boundShape{handler: handler, database: database, large: large.Key, second: second}
-	seedBoundLargeIssue(t, shape)
-	secondComments, secondAsks := seedBoundSecondIssue(t, shape)
-	seedBoundOtherIssues(t, database)
+	if _, err := postBoundSeed(ctx, handler, "/api/v1/projects", map[string]string{
+		"key": boundProject, "name": boundProject + " project",
+	}); err != nil {
+		return nil, err
+	}
+	var issueKeys [2]string
+	for i, title := range [...]string{"The largest thread counts together", "The heaviest first pages"} {
+		body, err := postBoundSeed(ctx, handler, "/api/v1/issues", map[string]string{
+			"project": boundProject, "title": title, "spec": "A spec",
+		})
+		if err != nil {
+			return nil, err
+		}
+		var issue struct {
+			Key string `json:"key"`
+		}
+		if err := json.Unmarshal(body, &issue); err != nil {
+			return nil, fmt.Errorf("decode seeded issue %q: %w", title, err)
+		}
+		issueKeys[i] = issue.Key
+	}
+	shape := &boundShape{handler: handler, database: database, large: issueKeys[0], second: issueKeys[1]}
+	if err := seedBoundLargeIssue(ctx, shape); err != nil {
+		return nil, err
+	}
+	secondComments, secondAsks, err := seedBoundSecondIssue(ctx, shape)
+	if err != nil {
+		return nil, err
+	}
+	if err := seedBoundOtherIssues(ctx, database); err != nil {
+		return nil, err
+	}
 	// The second issue is fitted before anything is indexed, so each block is indexed from the
 	// body the item is left holding.
-	fitBoundRows(t, shape, second, "comments", "&person=in", boundSecondCommentBytes, secondComments)
-	fitBoundRows(t, shape, second, "asks", "&thread=1", boundSecondAskBytes, secondAsks)
-	settleBoundItems(t, database)
+	if err := fitBoundRows(ctx, out, shape, shape.second, "comments", "&person=in", boundSecondCommentBytes, secondComments); err != nil {
+		return nil, err
+	}
+	if err := fitBoundRows(ctx, out, shape, shape.second, "asks", "&thread=1", boundSecondAskBytes, secondAsks); err != nil {
+		return nil, err
+	}
+	if err := settleBoundItems(ctx, database, origins); err != nil {
+		return nil, err
+	}
 	// A freshly loaded table has no all-visible page, so the planner avoids an index-only scan on
 	// it however good its statistics are (docs/site/src/content/docs/dispatch/server/large-test-database.md,
 	// "A large test database").
-	if _, err := database.Pool.Exec(context.Background(), "vacuum (analyze)"); err != nil {
-		t.Fatalf("vacuum the seed: %v", err)
+	if _, err := database.Pool.Exec(ctx, "vacuum (analyze)"); err != nil {
+		return nil, fmt.Errorf("vacuum the seed: %w", err)
 	}
-	assertBoundSeed(t, shape)
-	t.Logf("seeded in %s: %s holds %d agent posts, %d daemon threads and %d asks above %d threads of each kind a person wrote in and %d between agents; %s is the heavy first pages; %d issues around them",
+	if err := assertBoundSeed(ctx, shape); err != nil {
+		return nil, err
+	}
+	_, err = fmt.Fprintf(out, "seeded in %s: %s holds %d agent posts, %d daemon threads and %d asks above %d threads of each kind a person wrote in and %d between agents; %s is the heavy first pages; %d issues around them\n",
 		time.Since(started).Round(time.Millisecond), shape.large, boundAgentComments, boundDaemonThreads,
 		boundAgentAsks, boundPersonThreads, boundPersonThreads, shape.second, boundOtherIssues)
-	return shape
+	return shape, err
+}
+
+func postBoundSeed(ctx context.Context, handler http.Handler, target string, fields map[string]string) ([]byte, error) {
+	body, err := json.Marshal(fields)
+	if err != nil {
+		return nil, fmt.Errorf("encode POST %s: %w", target, err)
+	}
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set(identity.UserHeader, boundPerson)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusCreated {
+		return nil, fmt.Errorf("POST %s: status=%d body=%s", target, response.Code, response.Body.String())
+	}
+	return response.Body.Bytes(), nil
 }
 
 // seedBoundLargeIssue writes R7's issue, oldest first: under everything, the threads a person
 // wrote in and the agents' own message threads; then the 213 asks; then the daemon's 1,022
 // threads; then the 9,252 agent posts, newest of all.
-func seedBoundLargeIssue(t *testing.T, shape *boundShape) {
-	t.Helper()
+func seedBoundLargeIssue(ctx context.Context, shape *boundShape) error {
 	var comments, messages, asks []boundItem
 	for i := range boundPersonThreads {
 		step := time.Duration(i) * time.Minute
@@ -208,19 +257,25 @@ func seedBoundLargeIssue(t *testing.T, shape *boundShape) {
 		}
 		comments = append(comments, boundEntry(author, boundText("Agent post", i, boundBodyBytes), boundAt(72*time.Hour+time.Duration(i)*10*time.Second)))
 	}
-	writeBoundAsks(t, shape.database, shape.large, asks)
-	writeBoundComments(t, shape.database, shape.large, comments)
-	writeBoundMessages(t, shape.database, shape.large, messages)
+	if err := writeBoundAsks(ctx, shape.database, shape.large, asks); err != nil {
+		return err
+	}
+	if err := writeBoundComments(ctx, shape.database, shape.large, comments); err != nil {
+		return err
+	}
+	if err := writeBoundMessages(ctx, shape.database, shape.large, messages); err != nil {
+		return err
+	}
 	for _, ids := range [][]string{shape.personComments, shape.personMessages, shape.agentMessages, shape.agentAsks, shape.personAsks} {
 		slices.Reverse(ids)
 	}
+	return nil
 }
 
 // seedBoundSecondIssue writes the second issue of R7 with short bodies, which fitBoundRows then
 // sizes: 7 comment threads a person is in (an agent's review and three replies, two of them the
 // person's) and 20 asks, each with the person's reply and an agent's. It writes no message.
-func seedBoundSecondIssue(t *testing.T, shape *boundShape) (comments, asks []boundRow) {
-	t.Helper()
+func seedBoundSecondIssue(ctx context.Context, shape *boundShape) (comments, asks []boundRow, err error) {
 	var commentItems, askItems, askComments []boundItem
 	short := func(label string, n int) string { return boundText(label, n, boundShortBody) }
 	for i := range boundSecondComments {
@@ -248,16 +303,18 @@ func seedBoundSecondIssue(t *testing.T, shape *boundShape) (comments, asks []bou
 			boundRow{table: "comments", item: reply, weight: 1},
 			boundRow{table: "comments", item: note, weight: 1})
 	}
-	writeBoundAsks(t, shape.database, shape.second, askItems)
-	writeBoundComments(t, shape.database, shape.second, append(commentItems, askComments...))
-	return comments, asks
+	if err := writeBoundAsks(ctx, shape.database, shape.second, askItems); err != nil {
+		return nil, nil, err
+	}
+	if err := writeBoundComments(ctx, shape.database, shape.second, append(commentItems, askComments...)); err != nil {
+		return nil, nil, err
+	}
+	return comments, asks, nil
 }
 
 // seedBoundOtherIssues files the 40 issues around R7's two, each with 1,000 comments in 500
 // threads, 300 message threads and 50 asks, dated before both.
-func seedBoundOtherIssues(t *testing.T, database *store.Store) {
-	t.Helper()
-	ctx := context.Background()
+func seedBoundOtherIssues(ctx context.Context, database *store.Store) error {
 	if _, err := database.Pool.Exec(ctx, `
 		with filed as (
 			insert into issues (key, project_key, number, title, created_by, rank)
@@ -267,7 +324,7 @@ func seedBoundOtherIssues(t *testing.T, database *store.Store) {
 		)
 		update projects set next_number = (select max(number) + 1 from filed) where key = $1
 	`, boundProject, boundPersonActor, boundOtherIssues); err != nil {
-		t.Fatalf("file the other issues: %v", err)
+		return fmt.Errorf("file the other issues: %w", err)
 	}
 	for issue := range boundOtherIssues {
 		key := fmt.Sprintf("%s-%d", boundProject, issue+3)
@@ -295,10 +352,17 @@ func seedBoundOtherIssues(t *testing.T, database *store.Store) {
 		for i := range boundOtherAsks {
 			asks = append(asks, boundEntry(boundAgentActor, boundText("Neighbour question", i, boundBodyBytes), boundAt(origin+time.Duration(i)*time.Minute+20*time.Second)))
 		}
-		writeBoundAsks(t, database, key, asks)
-		writeBoundComments(t, database, key, comments)
-		writeBoundMessages(t, database, key, messages)
+		if err := writeBoundAsks(ctx, database, key, asks); err != nil {
+			return err
+		}
+		if err := writeBoundComments(ctx, database, key, comments); err != nil {
+			return err
+		}
+		if err := writeBoundMessages(ctx, database, key, messages); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // boundColumns are a batch's columns, as the unnest of each writer below takes them.
@@ -313,37 +377,37 @@ func boundColumns(items []boundItem) (ids, authors, bodies []string, parents, as
 
 // writeBoundComments inserts comments in batches, parents before their replies. A reply answers
 // its root, as the create route records it.
-func writeBoundComments(t *testing.T, database *store.Store, issue string, items []boundItem) {
-	t.Helper()
+func writeBoundComments(ctx context.Context, database *store.Store, issue string, items []boundItem) error {
 	for batch := range slices.Chunk(items, boundBatch) {
 		ids, authors, bodies, parents, asks, _, ats := boundColumns(batch)
-		tag, err := database.Pool.Exec(context.Background(), `
+		tag, err := database.Pool.Exec(ctx, `
 			insert into comments (id, issue_key, author, body, reply_to, answers, ask_id, created_at)
 			select u.id::uuid, $1, u.author::jsonb, u.body, u.parent::uuid, u.parent::uuid, u.ask::uuid, u.at
 			from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::timestamptz[])
 			     as u(id, author, body, parent, ask, at)
 		`, issue, ids, authors, bodies, parents, asks, ats)
 		if err != nil || tag.RowsAffected() != int64(len(batch)) {
-			t.Fatalf("seed %d comments on %s: %v (%d written)", len(batch), issue, err, tag.RowsAffected())
+			return fmt.Errorf("seed %d comments on %s: %v (%d written)", len(batch), issue, err, tag.RowsAffected())
 		}
 	}
+	return nil
 }
 
 // writeBoundMessages inserts issue messages in batches, roots before their replies.
-func writeBoundMessages(t *testing.T, database *store.Store, issue string, items []boundItem) {
-	t.Helper()
+func writeBoundMessages(ctx context.Context, database *store.Store, issue string, items []boundItem) error {
 	for batch := range slices.Chunk(items, boundBatch) {
 		ids, authors, bodies, parents, _, targets, ats := boundColumns(batch)
-		tag, err := database.Pool.Exec(context.Background(), `
+		tag, err := database.Pool.Exec(ctx, `
 			insert into messages (id, issue_key, author, body, target, in_reply_to, created_at)
 			select u.id::uuid, $1, u.author::jsonb, u.body, u.target, u.parent::uuid, u.at
 			from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::timestamptz[])
 			     as u(id, author, body, target, parent, at)
 		`, issue, ids, authors, bodies, targets, parents, ats)
 		if err != nil || tag.RowsAffected() != int64(len(batch)) {
-			t.Fatalf("seed %d messages on %s: %v (%d written)", len(batch), issue, err, tag.RowsAffected())
+			return fmt.Errorf("seed %d messages on %s: %v (%d written)", len(batch), issue, err, tag.RowsAffected())
 		}
 	}
+	return nil
 }
 
 // writeBoundAsks inserts asks in batches, each batch in one transaction with the ask.opened event
@@ -351,14 +415,12 @@ func writeBoundMessages(t *testing.T, database *store.Store, issue string, items
 // (events.AskOpenedEventIDSQL), and every other read by events.OpenedEventIDs's statement. The
 // events take their sequences from issues.last_seq, as events.Append does, so the issue's counter
 // stays the highest.
-func writeBoundAsks(t *testing.T, database *store.Store, issue string, items []boundItem) {
-	t.Helper()
-	ctx := context.Background()
+func writeBoundAsks(ctx context.Context, database *store.Store, issue string, items []boundItem) error {
 	for batch := range slices.Chunk(items, boundBatch) {
 		ids, authors, questions, _, _, _, ats := boundColumns(batch)
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
-			t.Fatalf("begin the asks of %s: %v", issue, err)
+			return fmt.Errorf("begin the asks of %s: %w", issue, err)
 		}
 		asked, err := tx.Exec(ctx, `
 			insert into asks (id, issue_key, author, question, created_at)
@@ -367,7 +429,7 @@ func writeBoundAsks(t *testing.T, database *store.Store, issue string, items []b
 		`, issue, ids, authors, questions, ats)
 		if err != nil || asked.RowsAffected() != int64(len(batch)) {
 			_ = tx.Rollback(ctx)
-			t.Fatalf("seed %d asks on %s: %v (%d written)", len(batch), issue, err, asked.RowsAffected())
+			return fmt.Errorf("seed %d asks on %s: %v (%d written)", len(batch), issue, err, asked.RowsAffected())
 		}
 		opened, err := tx.Exec(ctx, `
 			with bumped as (
@@ -380,12 +442,13 @@ func writeBoundAsks(t *testing.T, database *store.Store, issue string, items []b
 		`, issue, ids, authors, ats)
 		if err != nil || opened.RowsAffected() != int64(len(batch)) {
 			_ = tx.Rollback(ctx)
-			t.Fatalf("seed the opened events of %d asks on %s: %v (%d written)", len(batch), issue, err, opened.RowsAffected())
+			return fmt.Errorf("seed the opened events of %d asks on %s: %v (%d written)", len(batch), issue, err, opened.RowsAffected())
 		}
 		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit the asks of %s: %v", issue, err)
+			return fmt.Errorf("commit the asks of %s: %w", issue, err)
 		}
 	}
+	return nil
 }
 
 // boundRow is one text of a second-issue row that fitBoundRows sizes: the table it is stored in,
@@ -399,15 +462,26 @@ type boundRow struct {
 // fitBoundRows sizes the texts of one first page so its rows weigh want bytes, and at most 0.5 %
 // more, read through the route with display trees. A text of these words weighs two bytes on the
 // page per character, once as itself and once in its tree, so the first fit is read from the
-// page's weight at the short bodies and the last text then takes up what is left. It never fails:
-// a page whose rows do not grow as rows should is what the measurement reports.
-func fitBoundRows(t *testing.T, shape *boundShape, issue, route, filters string, want int, rows []boundRow) {
-	t.Helper()
+// page's weight at the short bodies and the last text then takes up what is left. The measurement
+// checks the fitted page's size.
+func fitBoundRows(ctx context.Context, out io.Writer, shape *boundShape, issue, route, filters string, want int, rows []boundRow) error {
 	aim := want + want/400
-	weigh := func() int {
-		return readBoundPage(t, boundTarget(issue, route, filters), boundRead(t, shape, issue, route, filters).body).rowBytes()
+	target := boundTarget(issue, route, filters)
+	weigh := func() (int, error) {
+		read, err := boundRead(ctx, shape, issue, route, target)
+		if err != nil {
+			return 0, err
+		}
+		page, err := readBoundPage(target, read.body)
+		if err != nil {
+			return 0, err
+		}
+		return page.rowBytes(), nil
 	}
-	weighed := weigh()
+	weighed, err := weigh()
+	if err != nil {
+		return err
+	}
 	chars, shares := 0, 0
 	for _, row := range rows {
 		chars, shares = chars+len(row.item.body), shares+row.weight
@@ -422,23 +496,30 @@ func fitBoundRows(t *testing.T, shape *boundShape, issue, route, filters string,
 		spent += size
 		rows[i].item.body = boundText("Fitted", i, size)
 	}
-	resizeBoundRows(t, shape.database, rows)
+	if err := resizeBoundRows(ctx, shape.database, rows); err != nil {
+		return err
+	}
 	for tries := 0; ; tries++ {
-		weighed = weigh()
+		weighed, err = weigh()
+		if err != nil {
+			return err
+		}
 		if weighed >= want && weighed <= aim+want/400 || tries == 3 {
 			break
 		}
 		last := &rows[len(rows)-1]
 		last.item.body = boundText("Fitted", len(rows)-1, max(len(last.item.body)+(aim-weighed)/2, boundShortBody))
-		resizeBoundRows(t, shape.database, rows[len(rows)-1:])
+		if err := resizeBoundRows(ctx, shape.database, rows[len(rows)-1:]); err != nil {
+			return err
+		}
 	}
-	t.Logf("fitted %s: its rows weigh %d bytes, for %d", boundTarget(issue, route, filters), weighed, want)
+	_, err = fmt.Fprintf(out, "fitted %s: its rows weigh %d bytes, for %d\n", target, weighed, want)
+	return err
 }
 
 // resizeBoundRows stores each row's text in its column. Each write marks its item's blocks owed,
 // which settleBoundItems settles with the rest.
-func resizeBoundRows(t *testing.T, database *store.Store, rows []boundRow) {
-	t.Helper()
+func resizeBoundRows(ctx context.Context, database *store.Store, rows []boundRow) error {
 	for _, column := range [][2]string{{"comments", "body"}, {"asks", "question"}} {
 		var ids, texts []string
 		for _, row := range rows {
@@ -449,23 +530,22 @@ func resizeBoundRows(t *testing.T, database *store.Store, rows []boundRow) {
 		if len(ids) == 0 {
 			continue
 		}
-		tag, err := database.Pool.Exec(context.Background(), `
+		tag, err := database.Pool.Exec(ctx, `
 			update `+column[0]+` set `+column[1]+` = u.text
 			from unnest($1::text[], $2::text[]) as u(id, text) where `+column[0]+`.id = u.id::uuid
 		`, ids, texts)
 		if err != nil || tag.RowsAffected() != int64(len(ids)) {
-			t.Fatalf("size %d %s: %v (%d written)", len(ids), column[0], err, tag.RowsAffected())
+			return fmt.Errorf("size %d %s: %v (%d written)", len(ids), column[0], err, tag.RowsAffected())
 		}
 	}
+	return nil
 }
 
 // settleBoundItems indexes every item the triggers marked owed, with the server's own indexers -
 // refs.IndexItem for a comment's and a message's body, as cmd/dispatch-seed does, and for an ask
 // refs.IndexItemIfOwed, the drain of its parts - in batches of one transaction each, walking the
 // ids upwards so every pass moves on.
-func settleBoundItems(t *testing.T, database *store.Store) {
-	t.Helper()
-	ctx := context.Background()
+func settleBoundItems(ctx context.Context, database *store.Store, origins text.Origins) error {
 	for _, owed := range []struct {
 		kind               refs.ItemKind
 		table, state, item string
@@ -485,51 +565,52 @@ func settleBoundItems(t *testing.T, database *store.Store) {
 				where s.owed_at is not null and i.id > $1::uuid order by i.id limit $2
 			`, after, boundBatch)
 			if err != nil {
-				t.Fatalf("read the owed %s: %v", owed.table, err)
+				return fmt.Errorf("read the owed %s: %w", owed.table, err)
 			}
 			var batch []boundItem
 			for rows.Next() {
 				var item boundItem
 				if err := rows.Scan(&item.id, &item.body, &item.at); err != nil {
-					t.Fatalf("read the owed %s: %v", owed.table, err)
+					rows.Close()
+					return fmt.Errorf("read the owed %s: %w", owed.table, err)
 				}
 				batch = append(batch, item)
 			}
 			if rows.Err() != nil {
-				t.Fatalf("read the owed %s: %v", owed.table, rows.Err())
+				return fmt.Errorf("read the owed %s: %w", owed.table, rows.Err())
 			}
 			if len(batch) == 0 {
 				break
 			}
 			tx, err := database.Pool.Begin(ctx)
 			if err != nil {
-				t.Fatalf("begin indexing %s: %v", owed.table, err)
+				return fmt.Errorf("begin indexing %s: %w", owed.table, err)
 			}
 			for _, item := range batch {
 				if owed.kind == refs.ItemAsk {
-					_, err = refs.IndexItemIfOwed(ctx, tx, refs.ItemAsk, item.id, testOrigins)
+					_, err = refs.IndexItemIfOwed(ctx, tx, refs.ItemAsk, item.id, origins)
 				} else {
-					_, err = refs.IndexItem(ctx, tx, owed.kind, item.id, item.body, testOrigins, item.at, text.ExtractAt(item.body, testOrigins), nil)
+					_, err = refs.IndexItem(ctx, tx, owed.kind, item.id, item.body, origins, item.at, text.ExtractAt(item.body, origins), nil)
 				}
 				if err != nil {
 					_ = tx.Rollback(ctx)
-					t.Fatalf("index %s %s: %v", owed.kind, item.id, err)
+					return fmt.Errorf("index %s %s: %w", owed.kind, item.id, err)
 				}
 			}
 			if err := tx.Commit(ctx); err != nil {
-				t.Fatalf("commit the index of %d %s: %v", len(batch), owed.table, err)
+				return fmt.Errorf("commit the index of %d %s: %w", len(batch), owed.table, err)
 			}
 			after = batch[len(batch)-1].id
 		}
 	}
+	return nil
 }
 
 // assertBoundSeed holds the seed to R7's counts and to the state a settled server leaves, before
 // anything is timed.
-func assertBoundSeed(t *testing.T, shape *boundShape) {
-	t.Helper()
+func assertBoundSeed(ctx context.Context, shape *boundShape) error {
 	var posts, daemon, threads, asks, unopened, owed, neighbours int
-	if err := shape.database.Pool.QueryRow(context.Background(), `
+	if err := shape.database.Pool.QueryRow(ctx, `
 		select
 			(select count(*) from comments c where c.issue_key = $1 and c.ask_id is null and c.reply_to is null
 			   and c.anchor is null and c.author->>'kind' = 'session'
@@ -545,12 +626,13 @@ func assertBoundSeed(t *testing.T, shape *boundShape) {
 			 + (select count(*) from ask_block_state where owed_at is not null),
 			(select count(distinct issue_key) from comments where issue_key not in ($1, $2))
 	`, shape.large, shape.second, boundDaemonActor).Scan(&posts, &daemon, &threads, &asks, &unopened, &owed, &neighbours); err != nil {
-		t.Fatalf("count the seed: %v", err)
+		return fmt.Errorf("count the seed: %w", err)
 	}
 	if posts != boundAgentComments || daemon != boundDaemonThreads || threads != boundDaemonThreads+2*boundPersonThreads ||
 		asks != boundAgentAsks+boundPersonThreads || unopened != 0 || owed != 0 || neighbours != boundOtherIssues {
-		t.Fatalf("seed: %d agent posts with no reply, %d daemon roots, %d message threads, %d asks, %d asks with no opened event, %d items owed their blocks, %d other issues with comments; want %d, %d, %d, %d, 0, 0, %d",
+		return fmt.Errorf("seed: %d agent posts with no reply, %d daemon roots, %d message threads, %d asks, %d asks with no opened event, %d items owed their blocks, %d other issues with comments; want %d, %d, %d, %d, 0, 0, %d",
 			posts, daemon, threads, asks, unopened, owed, neighbours, boundAgentComments, boundDaemonThreads,
 			boundDaemonThreads+2*boundPersonThreads, boundAgentAsks+boundPersonThreads, boundOtherIssues)
 	}
+	return nil
 }

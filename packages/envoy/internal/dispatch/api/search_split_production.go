@@ -11,15 +11,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"testing"
 	"text/tabwriter"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// This file is the production form of the split of search's buffer reads (search_split_test.go,
+// This file is the production form of the split of search's buffer reads (search_split.go,
 // steps 1 and 3 of its pipeline), and the report of the joined statement's plans beside the split.
 //
 // The production form follows the rules of the production read-only login (the deployment
@@ -36,26 +35,28 @@ import (
 // either form alike.
 
 // searchSplitSubjectsRead is subjects-read.sql, the production form: searchSplitSubjectsQuery
-// with the words passOver lists (searchSplitPassOverEnv, a comma list) written in as a text
-// array, and no psql variable or backslash command. psql prints the JSON alone with -A and -t.
-func searchSplitSubjectsRead(t *testing.T, passOver string) string {
-	t.Helper()
+// with the words passOver lists written in as a text array. psql prints the JSON alone with -A and -t.
+func searchSplitSubjectsRead(passOver string) string {
 	words := []string{}
 	for word := range strings.SplitSeq(passOver, ",") {
 		if word = strings.TrimSpace(word); word != "" {
 			words = append(words, word)
 		}
 	}
-	return `-- The subjects of search's split, the production form of subjects.sql (TestSearchReadSplitScript,
--- search_split_test.go): the same read, each name of the database written with its schema, and the
--- words passed over (` + searchSplitPassOverEnv + `) written in. Run it as one read of the read
+	quoted := make([]string, len(words))
+	for i, word := range words {
+		quoted[i] = store.QuoteLiteral(word)
+	}
+	return `-- The subjects of search's split, the production form of subjects.sql:
+-- the same read, with schema-qualified names and the --pass-over words written in.
+-- Run it as one read of the read
 -- login's command, with -A and -t so that psql prints the JSON alone:
 --   psql -X -q -w -v ON_ERROR_STOP=1 -A -t --single-transaction -c 'SET TRANSACTION READ ONLY' -f - "$CONNINFO" < subjects-read.sql > subjects.json
-` + searchSplitSubjectsQuery(searchSplitLiteral(t, words, "")+"::text[]")
+` + searchSplitSubjectsQuery("array["+strings.Join(quoted, ",")+"]::text[]")
 }
 
 // searchSplitJoinedFile is one plan of the joined meaning statement in the one-project form, on
-// one side (the head's weighted joined statement, search_split_test.go says what runs it, and
+// one side (the head's weighted joined statement, search_split.go says what runs it, and
 // main's mainAt4975SearchQueryMeaningJoined). Main's search ran it for a project while the
 // embeddings project_key fill was not done, and for every request that named a filter
 // (meaningStatementFor), and under Postgres's default auto plan cache its plan
@@ -84,14 +85,17 @@ type searchSplitJoinedFile struct {
 // meaning statement, runs custom runs a side of the joined one for each word, alternating the
 // sides; for each word and side its custom plan explained without ANALYZE; and for each side its
 // generic plan, under searchMeaningScan's settings alone. split.sql runs none of them.
-func searchSplitJoinedRuns(t *testing.T, subjects searchSplitSubjects, runs int, settings []string,
-	statements map[string]map[string]searchSplitSQL) []searchSplitExplain {
-	t.Helper()
+func searchSplitJoinedRuns(ctx context.Context, subjects searchSplitSubjects, runs int, settings []string,
+	statements map[string]map[string]searchSplitSQL) ([]searchSplitExplain, error) {
 	words := subjects.words()
 	values := map[string][]string{}
 	for _, word := range words {
 		for _, side := range searchSplitSides {
-			_, values[side+" "+word.class] = searchSplitBound(t, subjects, word, subjects.oneProject(), searchSplitMeaning, side)
+			_, bound, err := searchSplitBound(ctx, subjects, word, subjects.oneProject(), searchSplitMeaning, side)
+			if err != nil {
+				return nil, err
+			}
+			values[side+" "+word.class] = bound
 		}
 	}
 	joined := func(kind searchSplitPlanKind, file string, word searchSplitWord, side string, run int) searchSplitExplain {
@@ -121,7 +125,7 @@ func searchSplitJoinedRuns(t *testing.T, subjects searchSplitSubjects, runs int,
 		generic.settings = searchMeaningScan
 		list = append(list, generic)
 	}
-	return list
+	return list, nil
 }
 
 // writeSearchSplitRead writes the production form, split-read/ under out: one file for each of
@@ -130,16 +134,15 @@ func searchSplitJoinedRuns(t *testing.T, subjects searchSplitSubjects, runs int,
 // with its values written in is prepared again on connection, which must find no parameter left,
 // and each generic plan is explained there with its parameters, so that a text Postgres could not
 // read fails here rather than on production.
-func writeSearchSplitRead(t *testing.T, connection *pgxpool.Conn, out string, explains []searchSplitExplain,
-	types map[string][]string) {
-	t.Helper()
+func writeSearchSplitRead(ctx context.Context, connection *pgx.Conn, out string, explains []searchSplitExplain,
+	types map[string][]string) error {
 	dir := filepath.Join(out, searchSplitReadDir)
 	if err := os.RemoveAll(dir); err != nil {
-		t.Fatalf("empty %s: %v", dir, err)
+		return fmt.Errorf("empty %s: %w", dir, err)
 	}
 	for _, made := range []string{dir, filepath.Join(out, "joined")} {
 		if err := os.MkdirAll(made, 0o755); err != nil {
-			t.Fatalf("make %s: %v", made, err)
+			return fmt.Errorf("make %s: %w", made, err)
 		}
 	}
 	width := max(3, len(strconv.Itoa(len(explains))))
@@ -149,16 +152,26 @@ func writeSearchSplitRead(t *testing.T, connection *pgxpool.Conn, out string, ex
 		generic := explain.kind == searchSplitPlanGeneric
 		text := explain.sql
 		if !generic {
-			text = searchSplitWrittenIn(t, text, types[explain.name], explain.values)
+			var err error
+			text, err = searchSplitWrittenIn(text, types[explain.name], explain.values)
+			if err != nil {
+				return fmt.Errorf("%s: %w", explain.file, err)
+			}
 		}
 		if !checked[text] {
 			checked[text] = true
 			if generic {
-				if err := connection.Conn().PgConn().Exec(context.Background(), "explain (generic_plan) "+text).Close(); err != nil {
-					t.Fatalf("%s: explain (generic_plan) of %s: %v", explain.file, explain.name, err)
+				if err := connection.PgConn().Exec(ctx, "explain (generic_plan) "+text).Close(); err != nil {
+					return fmt.Errorf("%s: explain (generic_plan) of %s: %w", explain.file, explain.name, err)
 				}
-			} else if left := statementTypes(t, connection, text); len(left) != 0 {
-				t.Fatalf("%s: %s with its values written in still takes %d parameters", explain.file, explain.name, len(left))
+			} else {
+				left, err := searchSplitStatementTypes(ctx, connection, text)
+				if err != nil {
+					return fmt.Errorf("%s: %w", explain.file, err)
+				}
+				if len(left) != 0 {
+					return fmt.Errorf("%s: %s with its values written in still takes %d parameters", explain.file, explain.name, len(left))
+				}
 			}
 		}
 		var file strings.Builder
@@ -168,10 +181,12 @@ func writeSearchSplitRead(t *testing.T, connection *pgxpool.Conn, out string, ex
 		}
 		fmt.Fprintf(&file, "explain (%s) %s;\n", explain.kind.options, text)
 		name := filepath.Join(searchSplitReadDir, fmt.Sprintf("%0*d-%s.sql", width, index+1, strings.TrimSuffix(filepath.Base(explain.file), ".json")))
-		writeSearchSplitFile(t, filepath.Join(out, name), file.String())
+		if err := writeSearchSplitFile(filepath.Join(out, name), file.String()); err != nil {
+			return err
+		}
 		fmt.Fprintf(&list, "%s\t%s\t%s\n", name, explain.file, explain.kind.part)
 	}
-	writeSearchSplitFile(t, filepath.Join(dir, "list.tsv"), list.String())
+	return writeSearchSplitFile(filepath.Join(dir, "list.tsv"), list.String())
 }
 
 // searchSplitValues is literals as the production form writes them in: split.sql's own, so both
@@ -202,10 +217,9 @@ var searchSplitParameter = regexp.MustCompile(`\$[0-9]+`)
 // dollars in constants (the regular expressions `'...{12}$'`) and apostrophes in comments
 // (`-- a document's`). A dollar and digits that an identifier byte touches on the left is part of
 // that identifier.
-func searchSplitWrittenIn(t *testing.T, statement string, types, values []string) string {
-	t.Helper()
+func searchSplitWrittenIn(statement string, types, values []string) (string, error) {
 	if len(types) != len(values) {
-		t.Fatalf("the statement takes %d parameters and %d values were given", len(types), len(values))
+		return "", fmt.Errorf("the statement takes %d parameters and %d values were given", len(types), len(values))
 	}
 	var written strings.Builder
 	for span := range sqlSpans(statement) {
@@ -220,7 +234,7 @@ func searchSplitWrittenIn(t *testing.T, statement string, types, values []string
 			}
 			number, err := strconv.Atoi(span.text[at[0]+1 : at[1]])
 			if err != nil || number < 1 || number > len(values) {
-				t.Fatalf("the statement names the parameter %s; it takes %d", span.text[at[0]:at[1]], len(values))
+				return "", fmt.Errorf("the statement names the parameter %s; it takes %d", span.text[at[0]:at[1]], len(values))
 			}
 			written.WriteString(span.text[last:at[0]])
 			fmt.Fprintf(&written, "(%s::%s)", values[number-1], types[number-1])
@@ -228,7 +242,7 @@ func searchSplitWrittenIn(t *testing.T, statement string, types, values []string
 		}
 		written.WriteString(span.text[last:])
 	}
-	return written.String()
+	return written.String(), nil
 }
 
 // reportSearchSplitJoined prints the joined statement's plans (searchSplitJoinedFile), apart from
@@ -240,10 +254,9 @@ func searchSplitWrittenIn(t *testing.T, statement string, types, values []string
 // (packages/envoy/scripts/README.md, "The split of search's buffer reads"), and is printed as cut
 // with it. A plan file that is not there is printed as not run: split.sql runs none of the plans
 // beside the split, which the production form runs.
-func reportSearchSplitJoined(t *testing.T, in string, manifest searchSplitManifest) {
-	t.Helper()
+func reportSearchSplitJoined(output *splitReport, in string, manifest searchSplitManifest) {
 	if len(manifest.Joined) == 0 {
-		t.Log("split.json names no plan of the joined statement beside the split")
+		output.printf("split.json names no plan of the joined statement beside the split")
 		return
 	}
 	type group struct{ side, word string }
@@ -269,7 +282,7 @@ func reportSearchSplitJoined(t *testing.T, in string, manifest searchSplitManife
 		if !file.Extra {
 			source += " (the split's own run)"
 		}
-		summary, state := readSearchSplitSummary(t, filepath.Join(in, file.File))
+		summary, state := readSearchSplitSummary(output, filepath.Join(in, file.File))
 		summaries[file], states[file] = summary, state
 		if state != "" {
 			label, refusal, _ := strings.Cut(state, ": ")
@@ -284,7 +297,8 @@ func reportSearchSplitJoined(t *testing.T, in string, manifest searchSplitManife
 			file.Side, word, file.Plan, run, summary.node, summary.cost, milliseconds, buffers, source)
 	}
 	if err := table.Flush(); err != nil {
-		t.Fatalf("print the joined statement's plans: %v", err)
+		output.problem("print the joined statement's plans: %v", err)
+		return
 	}
 	planOf := func(side, word, plan string) string {
 		for _, file := range manifest.Joined {
@@ -325,7 +339,7 @@ func reportSearchSplitJoined(t *testing.T, in string, manifest searchSplitManife
 		fmt.Fprintf(&report, "  %s's side, %s word: custom plan %s; explained without ANALYZE: %s; generic plan: %s\n",
 			key.side, key.word, custom, planOf(key.side, key.word, searchSplitPlanPlain.name), planOf(key.side, "", searchSplitPlanGeneric.name))
 	}
-	t.Log(report.String())
+	output.printf("%s", report.String())
 }
 
 // searchSplitSummary is what the report names a plan by: its top node and total cost, and for a
@@ -340,11 +354,10 @@ type searchSplitSummary struct {
 // readSearchSplitSummary reads the plan file at path, or answers why it has none: "cut" with the
 // refusal a `.refused` file beside it holds, or "not run". An empty plan file is one psql opened
 // for a run that wrote nothing.
-func readSearchSplitSummary(t *testing.T, path string) (searchSplitSummary, string) {
-	t.Helper()
+func readSearchSplitSummary(output *splitReport, path string) (searchSplitSummary, string) {
 	raw, err := os.ReadFile(path)
 	if err != nil && !os.IsNotExist(err) {
-		t.Errorf("read %s: %v", path, err)
+		output.problem("read %s: %v", path, err)
 		return searchSplitSummary{}, "unreadable"
 	}
 	if len(raw) == 0 {
@@ -363,7 +376,7 @@ func readSearchSplitSummary(t *testing.T, path string) (searchSplitSummary, stri
 		ExecutionTime *float64 `json:"Execution Time"`
 	}
 	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
-		t.Errorf("%s holds no one plan (%d plans, %v):\n%.400s", path, len(plans), err, raw)
+		output.problem("%s holds no one plan (%d plans, %v):\n%.400s", path, len(plans), err, raw)
 		return searchSplitSummary{}, "no plan"
 	}
 	plan := plans[0]

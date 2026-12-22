@@ -48,7 +48,7 @@ fixtures="$here/fixtures/database-skips"
 api=github.com/sjawhar/envoy/internal/dispatch/api
 # A test of the API package that passes, and the expected skip the fixtures hold beside it.
 anchor=TestTheDeploymentsRelatedCheckAllowanceIsTheDocumentedBound
-expected=TestSearchLatencyOnCorpus
+expected=TestCountedWorkOfOneWalkOfTheList
 
 work="$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/database-skips-report.XXXXXX")"
 trap 'rm -rf "$work"' EXIT

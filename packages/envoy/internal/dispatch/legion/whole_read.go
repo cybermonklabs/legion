@@ -272,10 +272,9 @@ func stateToken(dir, project string) (string, error) {
 }
 
 // ReadWhole is the intake's whole read (Intake.readWhole) of setting's daemon for reason, made once
-// and on Dispatch's wall clock, for a caller that is not on the project's runner. It is the test
-// seam of the read's record: the record's tests outside this package (api/legion_board_test.go,
-// api/legion_issue_capture_test.go) and this package's own tests drive the intake's own read
-// through it, and the intake itself calls readWhole. Its intake is built as NewIntake builds one,
+// and on Dispatch's wall clock, for a caller that is not on the project's runner. The board
+// tests and the legion-capture measurement use this entry point to record a whole read.
+// Its intake is built as NewIntake builds one,
 // with every map, but for the durable and with no directory of read-only bearers (newIntake), so
 // its read presents no bearer: a daemon that has daemon API contract entry 20261130025255 refuses
 // it with 403, which the read records as a failed read. Its record clears every reason the

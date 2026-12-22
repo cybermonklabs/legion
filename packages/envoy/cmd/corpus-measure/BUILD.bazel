@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_binary")
+
+go_binary(
+    name = "corpus-measure",
+    srcs = [
+        "main.go",
+        "search_latency.go",
+    ],
+    gotags = ["testhooks"],  # keep
+    importpath = "github.com/sjawhar/envoy/cmd/corpus-measure",
+    deps = [
+        "//packages/envoy/internal/dispatch/api:api_measurement",  # keep
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/identity",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/peoplestore",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/pgdsn",
+    ],
+)

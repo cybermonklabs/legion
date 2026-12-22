@@ -22,6 +22,7 @@
 # runs, space-separated.
 # DISPATCH_SESSION_TITLES_SCALE_LOAD, the negative control's alone, makes each run load that many
 # events instead of the floor, which each run must then refuse.
+# NODE_NAME (default "unknown") identifies the node in the reading.
 # SESSION_TITLES_SCALE_SCRATCH (default /scratch) holds session-titles-scale.log.
 #
 # The command prints the server's settings and the readings. The script repeats the lines that
@@ -40,6 +41,7 @@ args=(
   --database-url="$DISPATCH_SESSION_TITLES_SCALE_URL"
   --newest-event-id="$DISPATCH_SESSION_TITLES_SCALE_NEWEST_EVENT_ID"
   --sessions="$sessions"
+  --node="${NODE_NAME:-unknown}"
 )
 if [[ -n "${DISPATCH_SESSION_TITLES_SCALE_LOAD:-}" ]]; then
   args+=(--load="$DISPATCH_SESSION_TITLES_SCALE_LOAD")

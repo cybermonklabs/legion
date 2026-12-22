@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# Copies one project's history from a Dispatch server into a JSONL file, for
-# TestNearCopyRefusalReplay (internal/dispatch/api) to replay the near-copy refusal over: it walks
-# the project forward in time, applies every title, spec, status and parent change up to each
-# create, and runs the real gate for that create against the project as it stood then.
+# Copies one project's history from a Dispatch server into a JSONL file for the corpus-measure
+# command near-copy-replay. The command walks the project forward in time, applies every title,
+# spec, status and parent change up to each create, and runs the real gate for that create
+# against the project as it stood then.
 #
-# This is its own record set, not related-recall.sh's. That harness is run at main as well as at a
-# head, and main's reader fails on a record kind it does not know, so neither script may read the
-# other's file.
+# This export has different records from related-recall.sh. Give each command the file its
+# export script produced.
 #
 # Per issue of the project the file carries its key, its creation time, its primary document's
 # id, and the four histories the replay applies:

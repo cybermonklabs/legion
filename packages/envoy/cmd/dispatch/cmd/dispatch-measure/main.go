@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -14,17 +15,27 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/testlimits"
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 const coverageFillTimeoutHook = "DISPATCH_TEST_COVERAGE_FILL_TIMEOUT"
 
 func main() {
-	flags := flag.NewFlagSet("dispatch-measure", flag.ExitOnError)
+	flags := flag.NewFlagSet("dispatch-measure", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "PostgreSQL URL of the unfilled scale corpus copy (required)")
 	binary := flags.String("dispatch-bin", "", "path to a Dispatch executable built with testhooks (defaults to the declared Bazel executable)")
 	timeout := flags.Duration("timeout", 3*time.Hour, "deadline for both starts and readings")
 	fillTimeout := flags.Duration("fill-timeout", 0, "override the server's fill timeout for a negative control (zero keeps the server default)")
-	_ = flags.Parse(os.Args[1:])
+	if err := flags.Parse(os.Args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			flags.SetOutput(os.Stdout)
+			flags.PrintDefaults()
+			return
+		}
+		fmt.Fprintln(os.Stderr, pgdsn.FlagRefusal(flags.Name(), err))
+		os.Exit(2)
+	}
 	if err := run(flags.Args(), *databaseURL, *binary, *timeout, *fillTimeout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -33,7 +44,7 @@ func main() {
 
 func run(args []string, databaseURL, binary string, timeout, fillTimeout time.Duration) error {
 	if len(args) != 0 {
-		return fmt.Errorf("unexpected arguments: %s", strings.Join(args, " "))
+		return errors.New("unexpected positional arguments; give the database as --database-url")
 	}
 	if strings.TrimSpace(databaseURL) == "" {
 		return errors.New("dispatch-measure: --database-url must name the unfilled corpus copy from coverage-measure scale --serve (packages/envoy/scripts/coverage-scale.sh with COVERAGE_SCALE_SERVE=1)")

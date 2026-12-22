@@ -9,6 +9,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -31,7 +32,7 @@ func MeasureStatements(ctx context.Context, databaseURL string, out io.Writer) e
 	var failures error
 	for _, session := range subjects.AnswerSessions {
 		name := "the answers read for " + session.Name
-		args := []any{session.Session, subjects.AnswersSince, agentTopic(session.Session)}
+		args := []any{session.Session, subjects.AnswersSince, contracts.LegacyAgentSubject(session.Session)}
 		mains := benchtime.Statement{SQL: mainQuery, Args: args}
 		reads := benchtime.Statement{SQL: query, Args: args}
 		failures = errors.Join(failures, checkAnswerRows(ctx, out, database, session, subjects.AnswersSince), runner.Pair(name, mains, reads))
@@ -61,4 +62,3 @@ func checkAnswerRows(ctx context.Context, out io.Writer, database *store.Store, 
 	}, "the read for "+session.String(), got, want)
 	return failures
 }
-

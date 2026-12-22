@@ -8,28 +8,23 @@ A Markdown file used by an ask case supplies the question alone; it is the same 
 It does not depend on a checkout preserving literal carriage returns.
 `biome.json` leaves this directory out: `main.json` holds each input file's SHA-256 at the capture, so a formatter that rewrote a source's bytes would break the baseline.
 
-## Capture on the pinned main
+## Capture new observations
 
-Use a checkout whose HEAD is `f6e969538d9747d457ad3cf40e39593b7e7e07c6`.
-The successful baseline capture used only the capture harness and this directory overlaid on that checkout, with no producer changes.
-The command below is the command recorded in `main.json`.
-The producer subsequently migrated the harness to `SearchCut.Markdown` and shared its seeding with the live API invariant; repeating the pinned-main capture requires the original harness overlay retained with the capture Job, not that migrated file.
-`DISPATCH_TEST_DATABASE_URL` must already name a real PostgreSQL server on which the test login can create databases and use Dispatch's extensions.
-The API package's existing `storetest` harness makes a file-copy database with JIT off and drops its database when the test binary ends.
-No database URL or credential is written into the capture.
+Run `search-origin-capture` from the repository root. It creates and drops a database on the PostgreSQL server named by `--database-url`. The login needs permission to create a database and use Dispatch's PostgreSQL extensions.
+Use a separate output path so the recorded baseline is not overwritten.
 
 ```bash
-cd packages/envoy && DISPATCH_TEST_DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" DISPATCH_SEARCH_ORIGINS_BASE=f6e969538d9747d457ad3cf40e39593b7e7e07c6 DISPATCH_SEARCH_ORIGINS_CAPTURE="$PWD/internal/dispatch/api/testdata/search_task_origins/main.json" go test -count=1 -timeout=10m -run '^TestCaptureSearchTaskOriginBaseline$' -v ./internal/dispatch/api/
+CORPUS_DIR="$PWD/packages/envoy/internal/dispatch/api/testdata/search_task_origins"
+OUTPUT="$TMPDIR/search-origins.json"
+bazel run //packages/envoy/cmd/corpus-measure -- search-origin-capture \
+  --database-url "$SCRATCH_PG_URL" --corpus "$CORPUS_DIR" --output "$OUTPUT" \
+  --base f6e969538d9747d457ad3cf40e39593b7e7e07c6
 ```
 
-The output is `packages/envoy/internal/dispatch/api/testdata/search_task_origins/main.json`, beside these sources.
-`main.json` is the immutable raw baseline returned by the successful PostgreSQL 18.6 capture.
-Do not regenerate it from the producer or hand-edit its headline/tree records.
-With no `DISPATCH_SEARCH_ORIGINS_CAPTURE`, the capture test skips and writes nothing.
-The base environment variable is a required declaration; the test does not run Git to establish the checkout's identity.
-The Job must establish that identity before overlaying the harness.
+`--base` declares the baseline being compared. It does not switch or verify the checkout. No database URL or credential is written into the capture.
+`main.json` is the immutable record taken on PostgreSQL 18.6 with the original harness overlaid on the pinned main. The old command is in its `command` field. Use the original harness overlay retained with that capture to reproduce it, not the current producer's command.
 
-The JSON contains the exact command above, the declared base, PostgreSQL's version, `lc_collate`, `lc_ctype`, and one `records` element per named case.
+The JSON contains the command, the declared base, PostgreSQL's version, `lc_collate`, `lc_ctype`, and one `records` element per named case.
 Each element has the input-file SHA-256, source kind, actual full `raw_source`, PostgreSQL's one-based character `window_start`, `raw_window`, the real statement's `normalized_window`, its `ts_headline` and sentinel pair, `marked_markdown` from main's `SearchSnippet`, and the API's `snippet` and `snippet_tree`.
 Ask records also contain the authored fields read from the database, including the actual node answer used by `askSearchTextOf`.
 `statement_snippet` and `statement_snippet_tree` preserve the scanner's reading before the past-time absent-field policy.
@@ -40,7 +35,7 @@ Each source gets its own project and owner issue.
 Documents use real artifacts and byte-exact `artifact_versions` inserts, the older-build insertion pattern in `document_search_trigger_test.go`, so canonical rendering cannot remove uppercase boxes, normalize CRLF or move a boundary.
 The production triggers index those versions.
 This setup captures a reader of stored source, not what main's current upload writer accepts.
-`ask-question-crlf` alone also restores its authored question bytes in the test's private database after the real route creates the ask, then reads them back and requires all five carriage returns.
+`ask-question-crlf` alone also restores its authored question bytes in the scratch database after the real route creates the ask, then reads them back and requires all five carriage returns.
 Builds before writes stopped storing new carriage returns could store this shape; a current write cannot create it.
 Every other ask fixture keeps its real write.
 The document-at-cut case inserts its second source after taking the cut and searches at the earlier cut.
@@ -54,7 +49,7 @@ A separate PostgreSQL expression returns the window's character start and raw sl
 It does not reimplement PostgreSQL casing, character positions or normalization in Go.
 It also checks the recomputed snippet/tree against the actual API response wherever the API supplies them.
 
-After writing all records, the test checks the intended SQL-window prefixes/suffixes and Go-cut contents in `cases.json`.
+After writing all records, the command checks the intended SQL-window prefixes/suffixes and Go-cut contents in `cases.json`.
 A failed intended boundary leaves the observed records available for diagnosis and fails the capture; it must not be counted as coverage of that boundary.
 The filler tokens keep the SQL-boundary windows short in whitespace-separated words while separating the search term from the boundary by PostgreSQL characters.
 The trailing-text and lazy-continuation fixtures put the comment's closing `>` at character 4,000, so the full-source paragraph and its truncated window differ in sole-content status.
@@ -90,8 +85,6 @@ Every reused source still produces a separate document/ask record.
 The existing fixtures and test commands remain unchanged.
 At this baseline, `api/search_headline_test.go` and `api/search_snippet_tags_test.go` obtain their headlines on real PostgreSQL; the measured headline/tag literals are in `pmdoc/fragment_test.go`, `pmdoc/headline_tags_test.go` and `pmdoc/display_json_test.go`.
 Those API files do not read a headline/tag JSON golden or expose a capture environment variable.
-This capture follows the existing opt-in database-test command pattern in `TestSearchReadSplitScript` and `testdata/search_split/README.md`, and the command/base/input-hash record pattern of `pmdoc/attribute_encodings_test.go`.
-It adds a sibling of the existing `api/testdata/search_split` captures, not a replacement for their records or for the measured tag literals.
 
 The existing real-PostgreSQL headline/tag cases can still be run from the repository root with:
 

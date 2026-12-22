@@ -2,8 +2,8 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"strings"
-	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -86,25 +86,23 @@ returning items`
 // does it: the claim, the row lock, the clear and the rebuild, the four statements of main's
 // refreshSearchTermStats, in one transaction. It answers the project's item count, the picker's
 // N.
-func runMainSearchTermStatsRebuild(t *testing.T, database *store.Store, project string) int {
-	t.Helper()
-	ctx := context.Background()
+func runMainSearchTermStatsRebuild(ctx context.Context, database *store.Store, project string) (int, error) {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the old release's rebuild of %s: %v", project, err)
+		return 0, fmt.Errorf("begin the old release's rebuild of %s: %w", project, err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	for _, statement := range searchTermStatsBeforeSnapshotsPrelude {
 		if _, err := tx.Exec(ctx, statement, project); err != nil {
-			t.Fatalf("the old release's rebuild of %s: %v", project, err)
+			return 0, fmt.Errorf("the old release's rebuild of %s: %w", project, err)
 		}
 	}
 	var items int
 	if err := tx.QueryRow(ctx, searchTermStatsRebuildBeforeSnapshots, project, searchTermItemsBeforeSnapshotsTSStat).Scan(&items); err != nil {
-		t.Fatalf("the old release's rebuild of %s: %v", project, err)
+		return 0, fmt.Errorf("the old release's rebuild of %s: %w", project, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the old release's rebuild of %s: %v", project, err)
+		return 0, fmt.Errorf("commit the old release's rebuild of %s: %w", project, err)
 	}
-	return items
+	return items, nil
 }

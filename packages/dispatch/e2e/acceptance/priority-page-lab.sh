@@ -25,8 +25,8 @@
 # first page of what the run would read whole. It prints the form it reads in.
 #
 # Its steps, in order:
-#   1. The seed: TestWriteTheListCorpusForABrowser (packages/envoy/internal/dispatch/api) writes
-#      the corpus and fills priority_members into that database, and leaves it there.
+#   1. The seed: the corpus-measure browser-list-corpus command writes the corpus and fills
+#      priority_members into that database, then leaves it there.
 #   2. The server: e2e/harness-up.ts, whose Dispatch server is e2e/run-server.sh over that
 #      database with the web app this step builds; the server's access log goes to a file of the
 #      run. The last open issue of priority-01 in the server's order (status, then rank) is given
@@ -162,12 +162,12 @@ env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE psql "$admin_url" -v ON_ERROR_ST
 made_database=1
 
 # First, the seed.
-(cd ../envoy && DISPATCH_LIST_CORPUS_URL="$corpus_url" go test ./internal/dispatch/api \
-  -run '^TestWriteTheListCorpusForABrowser$' -count=1 -v -timeout 40m) >"$work/seed.log" 2>&1
+(cd ../.. && timeout 40m bazel run //packages/envoy/cmd/corpus-measure -- \
+  browser-list-corpus --database-url "$corpus_url") >"$work/seed.log" 2>&1
 seeded=$?
-grep -q '^--- PASS: TestWriteTheListCorpusForABrowser ' "$work/seed.log" && ((seeded == 0)) ||
-  cannot_measure "the seed did not write the corpus (go test exited $seeded): $(tail -c 1500 "$work/seed.log")"
-corpus_line="$(grep -o 'corpus: [0-9]* issues.*' "$work/seed.log" | head -1)"
+((seeded == 0)) && grep -q '^corpus: [0-9]* issues' "$work/seed.log" ||
+  cannot_measure "the seed did not write the corpus (command exited $seeded): $(tail -c 1500 "$work/seed.log")"
+corpus_line="$(grep -m1 '^corpus: [0-9]* issues' "$work/seed.log")"
 printf 'seed: %s\n' "${corpus_line:0:200}"
 
 # Second, the server, over the built web app.

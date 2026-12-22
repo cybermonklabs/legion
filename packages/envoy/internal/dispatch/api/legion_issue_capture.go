@@ -1,7 +1,11 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -9,21 +13,11 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-// a-c-real-state: GET /api/v1/issues/{key}/legion against a real daemon's state. The test reads a
-// capture of one daemon's GET /legion/v1/state, which LEGION_STATE_CAPTURE names: `legion state
-// --json --operator-token-file <file> > "$TMPDIR/state.json"` writes the state as the daemon
-// LEGION_DAEMON_URL names serves it, read with the operator's bearer, since the route answers no
-// caller without a credential of the daemon (daemon API contract entry 20261130025255). The test
-// serves the capture's bytes unchanged as the project's daemon, lets the base's own whole read
-// record it, and holds the route's answer for every issue of the file to the file's own record of
-// that issue. CI has no capture, so the test skips there (packages/envoy/scripts/database-skips.sh
-// names it in EXPECTED_SKIPS); it has no build tag, so the race build still compiles it.
 
 // capturedState is the part of a daemon's state the comparison reads, decoded from the capture in
 // the daemon's own wire shape (packages/daemon/internal/api/state.go's State, Issue, ClaimView,
@@ -65,46 +59,44 @@ type capturedIssue struct {
 // defect that makes every issue disagree would print some thousands of lines, so the first
 // captureDisagreementsShown are printed and the rest counted.
 type captureDisagreements struct {
-	t     *testing.T
-	count int
+	details []error
+	count   int
 }
 
 // captureDisagreementsShown is how many disagreements are printed in full.
 const captureDisagreementsShown = 50
 
 func (d *captureDisagreements) add(format string, args ...any) {
-	d.t.Helper()
 	d.count++
 	if d.count <= captureDisagreementsShown {
-		d.t.Errorf(format, args...)
+		d.details = append(d.details, fmt.Errorf(format, args...))
 	}
 }
 
-// done reports how many disagreements were not printed.
-func (d *captureDisagreements) done() {
-	d.t.Helper()
+func (d *captureDisagreements) err() error {
 	if d.count > captureDisagreementsShown {
-		d.t.Errorf("... and %d more disagreements with the capture, %d in all", d.count-captureDisagreementsShown, d.count)
+		d.details = append(d.details, fmt.Errorf("... and %d more disagreements with the capture, %d in all", d.count-captureDisagreementsShown, d.count))
 	}
+	return errors.Join(d.details...)
 }
 
 // capturedProject is the one project every key of the capture names, the prefix before its first
 // `-`: a daemon keeps the records of its own project only, so a capture of two is no one daemon's
 // state.
-func capturedProject(t *testing.T, keys []string) string {
-	t.Helper()
+func capturedProject(keys []string) (string, error) {
 	projects := map[string]int{}
 	for _, key := range keys {
 		project, _, found := strings.Cut(key, "-")
-		if !found {
-			t.Fatalf("the capture holds the key %q, which names no project", key)
+		if !found || project == "" {
+			return "", fmt.Errorf("the capture holds the key %q, which names no project", key)
 		}
 		projects[project]++
 	}
 	if len(projects) != 1 {
-		t.Fatalf("the capture's keys name the projects %v, want the one project of one daemon's state", projects)
+		return "", fmt.Errorf("the capture's keys name the projects %v, want the one project of one daemon's state", projects)
 	}
-	return slices.Collect(maps.Keys(projects))[0]
+	project, _, _ := strings.Cut(keys[0], "-")
+	return project, nil
 }
 
 // capturedJSON is raw decoded, or nil for a member the daemon left out or sent null.
@@ -122,7 +114,6 @@ func capturedJSON(raw json.RawMessage) (any, error) {
 // (answerWaitOf): the capture's gateVersion with the answer's gate_version, and so on, and no
 // member of another name.
 func compareCapturedIssue(report *captureDisagreements, key string, issue capturedIssue, blockedBy []string, answer wireLegionIssue) {
-	report.t.Helper()
 	if !answer.Configured {
 		report.add("C-1 %s: the answer is not configured, and its project names the capture's server as its daemon", key)
 	}
@@ -188,49 +179,51 @@ func compareCapturedIssue(report *captureDisagreements, key string, issue captur
 	}
 }
 
-// TestTheLegionReadMatchesACapturedDaemonState is a-c-real-state. It seeds the capture's project
-// and one Dispatch issue for every captured key, names a server of the file's bytes as the
-// project's daemon through the settings API, and reads it whole, at the URL that API stored
-// (legion.GetSettings), through the Legion intake's own whole read (legion.ReadWhole), which
-// records the rows the route reads as production records them. The capture must carry
-// `daemon.stateSeq`, `daemon.stateId` and `settings.dispatch_url`: a whole read of a state without
-// one of them is a failed read (ErrNoStateSeq, ErrNoStateID, ErrNoDispatchURL), and the test stops
-// there. Then for every captured issue it compares the route's answer with the capture (C-1 to
-// C-6), and each card of one board answer with that issue's answer (C-7). It prints how many
-// issues it compared, which is how many the file holds, the file's size, how many issues carry a
-// waitingOn, and the median and largest time of one GET.
-func TestTheLegionReadMatchesACapturedDaemonState(t *testing.T) {
-	t.Parallel()
-	path := os.Getenv("LEGION_STATE_CAPTURE")
-	if path == "" {
-		t.Skip(`LEGION_STATE_CAPTURE is unset: it names a capture of a daemon's GET /legion/v1/state ` +
-			`(legion state --json --operator-token-file <file> > "$TMPDIR/state.json"), which CI does not have`)
+// MeasureLegionCapture compares one daemon state capture to each issue's Dispatch API response
+// and to one board response. Capture it with `legion state --json --operator-token-file <file>`.
+// The input must carry daemon.stateSeq, daemon.stateId, and settings.dispatch_url for the
+// production whole read. The PostgreSQL URL must allow creation of a scratch database.
+func MeasureLegionCapture(ctx context.Context, out io.Writer, databaseURL, corpusPath string) error {
+	if corpusPath == "" {
+		return errors.New("--corpus must name a capture of a daemon's GET /legion/v1/state")
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(corpusPath)
 	if err != nil {
-		t.Fatalf("read the capture LEGION_STATE_CAPTURE names: %v", err)
+		return fmt.Errorf("read the capture --corpus names: %w", err)
 	}
 	var captured capturedState
 	if err := json.Unmarshal(raw, &captured); err != nil {
-		t.Fatalf("the capture %s is not a daemon's state document: %v", path, err)
+		return fmt.Errorf("the capture %s is not a daemon's state document: %w", corpusPath, err)
 	}
 	keys := slices.Sorted(maps.Keys(captured.Issues))
 	if len(keys) == 0 {
-		t.Fatalf("the capture %s holds no issue, so nothing would be compared", path)
+		return fmt.Errorf("the capture %s holds no issue, so nothing would be compared", corpusPath)
 	}
-	project := capturedProject(t, keys)
+	project, err := capturedProject(keys)
+	if err != nil {
+		return err
+	}
+	return withLegionMeasurementDatabase(ctx, databaseURL, func(database *store.Store, _ string) error {
+		return withLegionMeasurementServer(ctx, database, func(handler http.Handler, _ *server) error {
+			return measureLegionCapture(ctx, out, handler, database, raw, captured, keys, project)
+		})
+	})
+}
 
-	handler, database := newTestHandlerWithStore(t)
-	seedLegionProjects(t, handler, project)
-	// Every captured key as a Dispatch issue, in one statement, with the columns
-	// seedLegionIssue writes.
-	legionExec(t, database, `
+func measureLegionCapture(ctx context.Context, out io.Writer, handler http.Handler, database *store.Store, raw []byte, captured capturedState, keys []string, project string) error {
+	if err := legionMeasurementProject(ctx, handler, project); err != nil {
+		return err
+	}
+	// Seed every captured key in one statement; setup must scale to the entire capture.
+	if _, err := database.Pool.Exec(ctx, `
 		insert into issues (key, project_key, number, title, status, rank, priority, parent_key, created_by)
 		select captured.key, $2, split_part(captured.key, '-', 2)::int, 'The captured issue ' || captured.key,
 			'in_progress', lpad(split_part(captured.key, '-', 2), 12, '0'), null, null,
 			'{"kind":"user","id":"alice"}'::jsonb
 		from unnest($1::text[]) as captured(key)
-	`, keys, project)
+	`, keys, project); err != nil {
+		return fmt.Errorf("seed the captured issues: %w", err)
+	}
 	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/legion/v1/state" {
 			http.NotFound(w, r)
@@ -239,18 +232,26 @@ func TestTheLegionReadMatchesACapturedDaemonState(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(raw)
 	}))
-	testcleanup.Add(t, daemon.Close)
-	nameLegionDaemon(t, handler, project, daemon.URL)
-	readLegionWhole(t, database, project)
+	defer daemon.Close()
+	if err := legionMeasurementNameDaemon(ctx, handler, project, daemon.URL); err != nil {
+		return err
+	}
+	setting, err := legion.GetSettings(ctx, database.Pool, project)
+	if err != nil {
+		return fmt.Errorf("read the Legion setting of %s: %w", project, err)
+	}
+	if err := legion.ReadWhole(ctx, database.Pool, setting, legion.ReadReasonStart); err != nil {
+		return fmt.Errorf("read the daemon of %s whole: %w", project, err)
+	}
 	var ok bool
 	var failure *string
-	if err := database.Pool.QueryRow(t.Context(), `
+	if err := database.Pool.QueryRow(ctx, `
 		select ok, error from legion_reads where project = $1 order by read_at desc, id desc limit 1
 	`, project).Scan(&ok, &failure); err != nil {
-		t.Fatalf("read the whole read's record: %v", err)
+		return fmt.Errorf("read the whole read's record: %w", err)
 	}
 	if !ok {
-		t.Fatalf("the whole read of the capture failed: %s", deref(failure))
+		return fmt.Errorf("the whole read of the capture failed: %s", deref(failure))
 	}
 
 	blockers := map[string][]string{}
@@ -259,19 +260,24 @@ func TestTheLegionReadMatchesACapturedDaemonState(t *testing.T) {
 			blockers[blocked.Issue] = blocked.BlockedBy
 		}
 	}
-	report := &captureDisagreements{t: t}
+	report := &captureDisagreements{}
 	answers := make(map[string]wireLegionIssue, len(keys))
 	took := make([]time.Duration, 0, len(keys))
 	waiting := 0
 	for _, key := range keys {
 		began := time.Now()
-		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/legion", nil, "alice")
+		rawAnswer, err := legionMeasurementRequest(ctx, handler, http.MethodGet, "/api/v1/issues/"+key+"/legion", nil, http.StatusOK)
 		took = append(took, time.Since(began))
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET /api/v1/issues/%s/legion: status=%d body=%s, want 200", key, response.Code, response.Body.String())
+		if err != nil {
+			return err
 		}
-		answer := decodeLegionIssue(t, response.Body.Bytes())
-		requireLegionNames(t, key, answer)
+		answer, err := readLegionWire(rawAnswer)
+		if err != nil {
+			return fmt.Errorf("%s: %w", key, err)
+		}
+		if err := checkLegionNames(key, answer); err != nil {
+			return err
+		}
 		answers[key] = answer
 		issue := captured.Issues[key]
 		if value, err := capturedJSON(issue.WaitingOn); err == nil && value != nil {
@@ -284,8 +290,16 @@ func TestTheLegionReadMatchesACapturedDaemonState(t *testing.T) {
 		compareCapturedIssue(report, key, issue, blockedBy, answer)
 	}
 	// C-7: one board answer, each card of which agrees with its issue's answer.
+	boardRaw, err := legionMeasurementRequest(ctx, handler, http.MethodGet, "/api/v1/projects/"+project+"/legion/board", nil, http.StatusOK)
+	if err != nil {
+		return err
+	}
+	var board legionBoardResponse
+	if err := json.Unmarshal(boardRaw, &board); err != nil {
+		return fmt.Errorf("decode the board of %s: %w", project, err)
+	}
 	cards := 0
-	for _, column := range legionBoardOf(t, handler, project).Columns {
+	for _, column := range board.Columns {
 		for _, card := range column.Cards {
 			cards++
 			answer, held := answers[card.Key]
@@ -298,14 +312,15 @@ func TestTheLegionReadMatchesACapturedDaemonState(t *testing.T) {
 			}
 		}
 	}
-	report.done()
 
 	slices.Sort(took)
 	median := took[len(took)/2]
 	if len(took)%2 == 0 {
 		median = (took[len(took)/2-1] + took[len(took)/2]) / 2
 	}
-	t.Logf("compared %d issues of the %d the capture holds, and %d cards of one board answer", len(answers), len(captured.Issues), cards)
-	t.Logf("the capture is %d bytes; %d of its issues carry a waitingOn", len(raw), waiting)
-	t.Logf("one GET /api/v1/issues/{key}/legion took %s at the median and %s at the most", median, took[len(took)-1])
+	_, writeErr := fmt.Fprintf(out, "compared %d issues of the %d the capture holds, and %d cards of one board answer\n"+
+		"the capture is %d bytes; %d of its issues carry a waitingOn\n"+
+		"one GET /api/v1/issues/{key}/legion took %s at the median and %s at the most\n",
+		len(answers), len(captured.Issues), cards, len(raw), waiting, median, took[len(took)-1])
+	return errors.Join(report.err(), writeErr)
 }

@@ -49,7 +49,11 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	vector := embed.Literal(queryVector())
 	literals := make([]string, len(arguments))
 	for index, argument := range arguments {
-		literals[index] = searchSplitLiteral(t, argument, vector)
+		literal, err := searchSplitLiteral(argument, vector)
+		if err != nil {
+			t.Fatal(err)
+		}
+		literals[index] = literal
 	}
 	explain := "explain (analyze, format json) execute " + prepared + "(" +
 		strings.Join(searchSplitValues(literals, vector), ", ") + ")"
@@ -542,8 +546,8 @@ func planTreeOf(
 // top of this file gives: a fixture's handful of rows is read whole and sorted however the
 // statement is written, so without those two the plan says nothing about the statement's shape.
 // So this proves that the statement's shape permits the index scan, which is the claim under
-// test, not what a real corpus's planner would choose. No test measures this statement on a real
-// corpus: search_bench_test.go's TestSearchLatencyOnCorpus times GET /api/v1/search alone.
+// test, not what a real corpus's planner would choose. The corpus-measure search-latency
+// operation times GET /api/v1/search, not this statement on its own.
 func TestTheCrossProjectQuestionStatementReadsTheHNSWIndex(t *testing.T) {
 	t.Parallel()
 	embedder := newCrossProjectEmbedder()
@@ -827,7 +831,9 @@ func TestASearchAtACutReadsEachArmOnceAtSmallScale(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	database.TextVersionsReachMargin = asOfReachMargin
-	buildAsOfSyntheticCorpus(t, database, asOfProductionCounts.scaled(0.01), "128MB", 0)
+	if _, err := buildAsOfSyntheticCorpus(t.Context(), t.Output(), database, asOfProductionCounts.scaled(0.01), "128MB", 0); err != nil {
+		t.Fatal(err)
+	}
 	var newest time.Time
 	if err := database.Pool.QueryRow(t.Context(), `select max(created_at) from public.events`).Scan(&newest); err != nil {
 		t.Fatal(err)
@@ -1118,16 +1124,9 @@ func statementLiterals(t *testing.T, connection *pgxpool.Conn, statement string,
 // server's own description of the statement as pgx reads it before it binds one.
 func statementTypes(t *testing.T, connection *pgxpool.Conn, statement string) []string {
 	t.Helper()
-	ctx := context.Background()
-	description, err := connection.Conn().PgConn().Prepare(ctx, "", statement, nil)
+	types, err := searchSplitStatementTypes(context.Background(), connection.Conn(), statement)
 	if err != nil {
-		t.Fatalf("describe the statement's parameters: %v", err)
-	}
-	types := make([]string, len(description.ParamOIDs))
-	for index, oid := range description.ParamOIDs {
-		if err := connection.QueryRow(ctx, "select format_type($1, null)", oid).Scan(&types[index]); err != nil {
-			t.Fatalf("name the type of $%d: %v", index+1, err)
-		}
+		t.Fatal(err)
 	}
 	return types
 }

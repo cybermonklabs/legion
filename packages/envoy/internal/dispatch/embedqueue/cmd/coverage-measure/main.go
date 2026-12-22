@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/pgdsn"
 )
 
 func main() {
@@ -31,7 +33,8 @@ func run(args []string) error {
 		return errors.New(usage)
 	}
 	mode := args[0]
-	flags := flag.NewFlagSet("coverage-measure "+mode, flag.ExitOnError)
+	flags := flag.NewFlagSet("coverage-measure "+mode, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "PostgreSQL URL for this measurement (required)")
 	timeout := flags.Duration("timeout", 3*time.Hour, "deadline for the measurement")
 	var scales, repoRoot, identity *string
@@ -43,9 +46,16 @@ func run(args []string) error {
 	} else {
 		identity = flags.String("identity", "", "embedding identity (defaults to the seeded issue's model)")
 	}
-	_ = flags.Parse(args[1:])
+	if err := flags.Parse(args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			flags.SetOutput(os.Stdout)
+			flags.PrintDefaults()
+			return nil
+		}
+		return errors.New(pgdsn.FlagRefusal(flags.Name(), err))
+	}
 	if flags.NArg() != 0 {
-		return fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
+		return errors.New("unexpected positional arguments; give the database as --database-url")
 	}
 	if strings.TrimSpace(*databaseURL) == "" {
 		if mode == "scale" {

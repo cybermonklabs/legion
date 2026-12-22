@@ -35,10 +35,6 @@ func dismissedBy(t *testing.T, response *httptest.ResponseRecorder) int {
 // caller's own user_threads.version, and for an Agent row the newest session reply in the root's
 // thread with the ids drawn as unread there, read through the list route's own lateral
 // (myAgentRootsWithFacts), so a test draws what the page draws.
-const seenReplyVersions = `
-	select t.thread_id::text, t.version from user_threads t
-	where t.login = $1 and t.thread_id = any($2::uuid[])`
-
 var seenAgentDrawn = myAgentMarks + `
 	roots as (select $3::uuid as root_id)
 	select agent.reply_id::text, agent.unread_reply_ids` + myAgentRootsWithFacts

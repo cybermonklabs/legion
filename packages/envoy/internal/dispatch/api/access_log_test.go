@@ -884,8 +884,12 @@ func TestTheRepliesReadNamesItsStateAndPage(t *testing.T) {
 	// One dismissed thread more than a Dismissed page holds, so the first page answers the
 	// next_cursor the second page reads from.
 	shape := &dismissedScaleShape{handler: handler, database: database, issue: issue.Key}
-	dismissedScaleCommentPairs(t, shape, dismissedScalePileLabel, myRepliesDismissedPage+1, dismissedScalePileAge)
-	markDismissedScaleThreads(t, shape, myRepliesDismissedPage+1)
+	if err := dismissedScaleCommentPairs(t.Context(), shape, dismissedScalePileLabel, myRepliesDismissedPage+1, dismissedScalePileAge); err != nil {
+		t.Fatal(err)
+	}
+	if err := markDismissedScaleThreads(t.Context(), shape, myRepliesDismissedPage+1); err != nil {
+		t.Fatal(err)
+	}
 	token := mintPersonalToken(t, handler, "alice", "inbox reader", []string{model.ScopePerson}).Token
 	const route = "/api/v1/me/replies"
 	var cursor string

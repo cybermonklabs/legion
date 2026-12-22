@@ -1,22 +1,24 @@
+//go:build testhooks
+
 package api
 
 import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
-	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
-	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -26,17 +28,10 @@ const (
 	// the push-down was written for.
 	issueListTimingLimit  = 20
 	issueListTimingOffset = 0
-	// relatedTermsRefreshRounds and relatedTermsRefreshWrites are protocol 3's eleven rounds and
-	// the hundred items each one is preceded by: twenty each of title edits, document versions,
-	// comments, asks and messages.
-	relatedTermsRefreshRounds = 11
-	relatedTermsRefreshWrites = 20
 )
 
-// TestStatementTimings measures this package's changed statements on the seeded measurement
-// database (benchtime), which DISPATCH_BENCH_DATABASE_URL names. CI never sets that variable, so
-// CI never runs a measurement; search_bench_test.go and related_recall_test.go are gated the
-// same way.
+// MeasureStatementTimings compares the current statements with their frozen baselines on
+// the measurement database filled by dispatch-seed.
 //
 // Which protocol each statement is under, and why:
 //
@@ -86,11 +81,20 @@ const (
 // there rather than copied a second time: two copies of one statement drift apart, and those
 // oracles are what the package's equality tests are held to. The newest event's before text is
 // main's, which priority_newest_event_test.go holds as its oracle in the same way.
-//
-//nolint:paralleltest // its assertion compares two timings. Each pair fails unless the after text's median is below the before text's (benchtime.Pair, PairSeries) or within a bound of it (PairWithin), and a reading taken beside another test's work is that test's reading too.
-func TestStatementTimings(t *testing.T) {
-	runner := benchtime.Open(t, os.Getenv(benchtime.DatabaseURLEnv))
+func MeasureStatementTimings(ctx context.Context, out io.Writer, databaseURL string) error {
+	runner, err := benchtime.Connect(ctx, databaseURL, out)
+	if err != nil {
+		return err
+	}
+	defer runner.Close()
+	var failures error
+	record := func(err error) {
+		if err != nil {
+			failures = errors.Join(failures, err)
+		}
+	}
 	subjects := runner.Subjects()
+	baseline := oldSearchSQL()
 
 	// The eight filters main's listing took, narrowed to the project and nothing else: the list a
 	// dashboard opens. listIssues' arguments are those eight, the closed window, the `advances`
@@ -100,45 +104,48 @@ func TestStatementTimings(t *testing.T) {
 	filters := []any{subjects.Project, "", "", nil, []string{}, false, []int16{}, false}
 	listArguments := slices.Concat(filters, []any{nil, nil, []string{}, false, false, false, false, "", ""})
 	listArguments[1] = []string{}
-	runner.Pair(t, "the issue list, unpaged",
+	record(runner.Pair("the issue list, unpaged",
 		benchtime.Statement{SQL: mainListIssuesQuery, Args: filters},
-		benchtime.Statement{SQL: listingTextsV1.walk.unpaged, Args: listArguments})
+		benchtime.Statement{SQL: listingTextsV1.walk.unpaged, Args: listArguments}))
 	// The paged read's before side is the one text the release before this change had: it
 	// answered a paged request by reading every matching issue, resolving all of them and
 	// cutting the page in Go, so the push-down is measured against the read it replaced rather
 	// than against itself.
-	runner.Pair(t, "the issue list, the first page of 20",
+	record(runner.Pair("the issue list, the first page of 20",
 		benchtime.Statement{SQL: mainListIssuesQuery, Args: filters},
 		benchtime.Statement{SQL: listingTextsV1.walk.paged,
-			Args: slices.Concat(listArguments, []any{issueListTimingLimit, issueListTimingOffset})})
+			Args: slices.Concat(listArguments, []any{issueListTimingLimit, issueListTimingOffset})}))
 
-	runner.Pair(t, "the project list",
+	record(runner.Pair("the project list",
 		benchtime.Statement{SQL: mainProjectList},
-		benchtime.Statement{SQL: projectListQuery})
+		benchtime.Statement{SQL: projectListQuery}))
 
-	runner.Pair(t, "agentLastActivity",
+	record(runner.Pair("agentLastActivity",
 		benchtime.Statement{SQL: mainAgentLastActivityQuery, Args: []any{subjects.Sessions}},
-		benchtime.Statement{SQL: agentLastActivityQuery, Args: []any{subjects.Sessions}})
+		benchtime.Statement{SQL: agentLastActivityQuery, Args: []any{subjects.Sessions}}))
 
-	runner.Pair(t, "the issue's children",
+	record(runner.Pair("the issue's children",
 		benchtime.Statement{SQL: mainIssueChildrenQuery, Args: []any{subjects.Issue}},
-		benchtime.Statement{SQL: issueChildrenStatement, Args: []any{subjects.Issue}})
+		benchtime.Statement{SQL: issueChildrenStatement, Args: []any{subjects.Issue}}))
 
 	// Which side these three readings are is the schema's answer, not the statement's: their
 	// text is the same on both databases, and what differs is whether the indexes a migration
 	// of this release adds are there. The same answer chooses the document arm's branch below,
 	// so it is read once.
-	thisReleasesSchema := databaseHoldsDocumentSearch(t, runner)
+	thisReleasesSchema, err := databaseHoldsDocumentSearch(ctx, runner)
+	if err != nil {
+		return errors.Join(failures, err)
+	}
 	oneSide := runner.After
 	if !thisReleasesSchema {
 		oneSide = runner.Before
 	}
-	oneSide(t, "listIssueAsksQueryAll",
-		benchtime.Statement{SQL: listIssueAsksQueryAll, Args: []any{subjects.Issue}})
-	oneSide(t, "listIssueRootMessagesQuery",
-		benchtime.Statement{SQL: listIssueRootMessagesQuery, Args: []any{subjects.Issue}})
-	oneSide(t, "listArtifactAsksQueryOpen",
-		benchtime.Statement{SQL: listArtifactAsksQueryOpen, Args: []any{subjects.AnchoredDocument}})
+	record(oneSide("listIssueAsksQueryAll",
+		benchtime.Statement{SQL: listIssueAsksQueryAll, Args: []any{subjects.Issue}}))
+	record(oneSide("listIssueRootMessagesQuery",
+		benchtime.Statement{SQL: listIssueRootMessagesQuery, Args: []any{subjects.Issue}}))
+	record(oneSide("listArtifactAsksQueryOpen",
+		benchtime.Statement{SQL: listArtifactAsksQueryOpen, Args: []any{subjects.AnchoredDocument}}))
 
 	// Search is measured on the middling word: a word in a handful of items ranks almost
 	// nothing, and the commonest word is a query nobody runs. The related-item check is measured
@@ -173,8 +180,8 @@ func TestStatementTimings(t *testing.T) {
 	// Search's own two statements bind the search bar's filters and the issues a query names by
 	// key beside the eight and eleven main binds (searchQueryArguments). Every one of them is
 	// empty here, so the before and after texts are measured on the same subject.
-	afterParameters := searchParameters{text: word, project: subjects.Project, limit: searchDefaultLimit, viewer: everyProjectViewer}
-	afterSearchArguments := searchQueryArguments(t.Context(), afterParameters)
+	afterParameters := searchParameters{text: word, project: subjects.Project, limit: searchDefaultLimit, viewer: *model.ServerViewer}
+	afterSearchArguments := searchQueryArguments(ctx, afterParameters)
 	afterSearchMeaningArguments := slices.Concat(afterSearchArguments[:8], meaning, afterSearchArguments[8:])
 	relatedKeywordArguments := slices.Concat(relatedArguments, []any{lexemes, weights})
 	relatedMeaningArguments := slices.Concat(relatedArguments, meaning, []any{lexemes, weights})
@@ -225,20 +232,20 @@ func TestStatementTimings(t *testing.T) {
 	// finds the older main's text under its own name on the old schema, and this schema's
 	// readings under names that say which before text they are.
 	if !thisReleasesSchema {
-		runner.Before(t, "searchQuery, keywords only",
-			benchtime.Statement{SQL: mainSearchQuery, Args: searchArguments})
-		runner.Before(t, "searchQueryMeaning",
-			benchtime.Statement{SQL: mainSearchQueryMeaning, Args: searchMeaningArguments})
-		runner.Before(t, "relatedKeywordQuery, the whole statement",
-			benchtime.Statement{SQL: mainRelatedKeywordQuery, Args: relatedKeywordArguments})
-		runner.Before(t, "relatedMeaningQuery, the whole statement", benchtime.Statement{
-			SQL:   mainRelatedMeaningQuery,
+		record(runner.Before("searchQuery, keywords only",
+			benchtime.Statement{SQL: baseline.searchKeyword, Args: searchArguments}))
+		record(runner.Before("searchQueryMeaning",
+			benchtime.Statement{SQL: baseline.searchMeaning, Args: searchMeaningArguments}))
+		record(runner.Before("relatedKeywordQuery, the whole statement",
+			benchtime.Statement{SQL: baseline.relatedKeyword, Args: relatedKeywordArguments}))
+		record(runner.Before("relatedMeaningQuery, the whole statement", benchtime.Statement{
+			SQL:   baseline.relatedMeaning,
 			Args:  relatedMeaningArguments,
 			Setup: meaningSetup,
-		})
-		runner.Before(t, "relatedProbeSQL",
-			benchtime.Statement{SQL: mainRelatedProbeSQL, Args: probeArguments})
-		return
+		}))
+		record(runner.Before("relatedProbeSQL",
+			benchtime.Statement{SQL: mainRelatedProbeSQL, Args: probeArguments}))
+		return failures
 	}
 
 	// A search of the present sends three statements in one transaction:
@@ -253,26 +260,38 @@ func TestStatementTimings(t *testing.T) {
 	// server's work_mem. The before side, which counts inside its one statement, runs at the count's
 	// work_mem (countWorkMem), so the count compares under one setting and the after side's other
 	// statements have no more memory than the before side's.
-	database := benchtime.OpenStore(t, os.Getenv(benchtime.DatabaseURLEnv))
-	present := searchKinds(0).statements()
-	engine, err := readSearchEngine(context.Background(), database.Pool, afterParameters.text)
+	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
-		t.Fatalf("read %q: %v", afterParameters.text, err)
+		return errors.Join(failures, fmt.Errorf("open the measurement database: %w", err))
+	}
+	defer database.Pool.Close()
+	present := searchKinds(0).statements()
+	engine, err := readSearchEngine(ctx, database.Pool, afterParameters.text)
+	if err != nil {
+		return errors.Join(failures, fmt.Errorf("read %q: %w", afterParameters.text, err))
 	}
 	if !afterParameters.namesProjects() {
-		t.Fatalf("the pairs measure a scoped search of the present, but afterParameters names no project")
+		return errors.Join(failures, errors.New("the pairs measure a scoped search of the present, but afterParameters names no project"))
 	}
 	countWorkMem := afterParameters.countScan()
-	afterRead, afterPath := bm25ReadOf(t, database, afterParameters)
+	afterPath, err := readSearchPath(ctx, database, afterParameters)
+	if err != nil {
+		return errors.Join(failures, err)
+	}
+	afterRead, _ := afterParameters.bm25Read(afterPath)
 	read := benchtime.Statement{SQL: afterRead, Args: searchBM25ReadArguments(afterParameters, engine, present.bm25ReadNames[afterPath]),
 		Setup: afterParameters.readScan(nil)}
 	count := benchtime.Statement{SQL: present.bm25Count, Args: searchBM25CountArguments(afterParameters, engine),
 		Setup: append([]string{searchBM25ReadPlanReset}, countWorkMem...)}
 	countReset := []string{searchCountWorkMemReset}
-	runner.PairSeries(t, "searchQuery, keywords only",
-		benchtime.Statement{SQL: mainSearchQuery, Args: searchArguments, Setup: countWorkMem},
-		[]benchtime.Statement{read, count, {SQL: present.keyword, Setup: countReset,
-			Args: bm25ReadAnswered(t, context.Background(), database, afterParameters, afterSearchArguments)}})
+	keywordArguments, err := readBM25MeasurementArguments(ctx, database, afterParameters, afterSearchArguments)
+	if err != nil {
+		record(err)
+	} else {
+		record(runner.PairSeries("searchQuery, keywords only",
+			benchtime.Statement{SQL: baseline.searchKeyword, Args: searchArguments, Setup: countWorkMem},
+			[]benchtime.Statement{read, count, {SQL: present.keyword, Setup: countReset, Args: keywordArguments}}))
+	}
 	// The before side is main's meaning statement at 497581c7 (mainAt4975SearchQueryMeaningScoped),
 	// written out whole, not the older main's frozen meaning text: this release moved meaning
 	// search to one vector per window and deletes the whole-text rows four of the older main's
@@ -289,11 +308,15 @@ func TestStatementTimings(t *testing.T) {
 	// a scoped search of the present, and sets the count's work_mem around the count alone.
 	meaningRead := read
 	meaningRead.Setup = afterParameters.readScan(meaningSetup)
-	runner.PairSeries(t, "searchQueryMeaning, main's at 497581c7",
-		benchtime.Statement{SQL: mainAt4975SearchQueryMeaningScoped, Args: mainAt4975Arguments(afterSearchMeaningArguments, true),
-			Setup: slices.Concat(meaningSetup, countWorkMem)},
-		[]benchtime.Statement{meaningRead, count, {SQL: present.meaningScoped, Setup: countReset,
-			Args: bm25ReadAnswered(t, context.Background(), database, afterParameters, afterSearchMeaningArguments)}})
+	meaningArguments, err := readBM25MeasurementArguments(ctx, database, afterParameters, afterSearchMeaningArguments)
+	if err != nil {
+		record(err)
+	} else {
+		record(runner.PairSeries("searchQueryMeaning, main's at 497581c7",
+			benchtime.Statement{SQL: mainAt4975SearchQueryMeaningScoped, Args: mainAt4975Arguments(afterSearchMeaningArguments, true),
+				Setup: slices.Concat(meaningSetup, countWorkMem)},
+			[]benchtime.Statement{meaningRead, count, {SQL: present.meaningScoped, Setup: countReset, Args: meaningArguments}}))
+	}
 	// relatedKeywordQuery and relatedMeaningQuery are gated on the document arm they share
 	// rather than on either whole statement. The arm is the piece whose text differs, and it is
 	// a fraction of a second of a statement of about ten, whose other four arms, fusion, page
@@ -312,37 +335,42 @@ func TestStatementTimings(t *testing.T) {
 	// the gate asks for next. The after side of each report is the excluding shape, the text a
 	// write runs; each report's name is its before text's, which is what a reader lines up
 	// against the Before branch's reading on the older schema.
-	documentLegArguments := []any{lexemeQuery, subjects.Project, lexemes, weights, access.VisibilityArgument(everyProjectViewer)}
-	runner.Pair(t, "the document arm relatedKeywordQuery and relatedMeaningQuery share",
+	documentLegArguments := []any{lexemeQuery, subjects.Project, lexemes, weights, access.VisibilityArgument(*model.ServerViewer)}
+	record(runner.Pair("the document arm relatedKeywordQuery and relatedMeaningQuery share",
 		benchtime.Statement{
-			SQL:  documentLegStatement(mainRelatedDocumentKeywordLeg, mainRelatedTermWeights),
+			SQL:  documentLegStatement(mainDocumentKeywordLeg(mainRelatedCoordinationRank), mainRelatedTermWeights),
 			Args: documentLegArguments,
 		},
 		benchtime.Statement{
-			SQL:  documentLegStatement(relatedDocumentKeywordLeg, relatedTermWeights),
+			SQL:  documentLegStatement(searchDocumentKeywordLeg(relatedCoordinationRank), relatedTermWeights),
 			Args: documentLegArguments,
-		})
-	runner.Report(t, "relatedKeywordQuery, the whole statement",
-		benchtime.Statement{SQL: mainRelatedKeywordQuery, Args: relatedKeywordArguments},
-		benchtime.Statement{SQL: relatedKeywordExcludingQuery, Args: relatedKeywordExcludingArguments})
+		}))
+	record(runner.Report("relatedKeywordQuery, the whole statement",
+		benchtime.Statement{SQL: baseline.relatedKeyword, Args: relatedKeywordArguments},
+		benchtime.Statement{SQL: relatedKeywordExcludingQuery, Args: relatedKeywordExcludingArguments}))
 	// The before side is main's scoped meaning statement at 497581c7, written out whole, which
 	// binds the acting credential at $14 (documentSearchSeen), and the after side the scoped
 	// excluding shape: relatedArguments binds the subject's project, which is what the check
 	// sends such a call (relatedMeaningStatementFor).
-	runner.Report(t, "relatedMeaningQuery, the whole statement, main's at 497581c7",
-		benchtime.Statement{SQL: mainAt4975RelatedMeaningScopedQuery, Args: withoutViewer(searchArgumentsWithoutOrigins(slices.Concat(relatedMeaningArguments, documentSearchSeen()))),
+	meaningBaseline := slices.Concat(relatedMeaningArguments, documentSearchSeen())
+	record(runner.Report("relatedMeaningQuery, the whole statement, main's at 497581c7",
+		benchtime.Statement{SQL: mainAt4975RelatedMeaningScopedQuery, Args: meaningBaseline[:len(meaningBaseline)-3],
 			Setup: meaningSetup},
-		benchtime.Statement{SQL: relatedMeaningScopedExcludingQuery, Args: relatedMeaningExcludingArguments, Setup: meaningSetup})
+		benchtime.Statement{SQL: relatedMeaningScopedExcludingQuery, Args: relatedMeaningExcludingArguments, Setup: meaningSetup}))
 
-	runner.Pair(t, "relatedProbeSQL",
+	record(runner.Pair("relatedProbeSQL",
 		benchtime.Statement{SQL: mainRelatedProbeSQL, Args: probeArguments},
-		benchtime.Statement{SQL: relatedProbeSQL, Args: probeArguments})
+		benchtime.Statement{SQL: relatedProbeSQL, Args: probeArguments}))
 
 	// The newest event, the backlog move and the walk all read the priorities read's live
 	// priorities and their relations, read once here through the pool on the measurement database.
-	ids, keys, priorities := priorityReadSeed(t, database)
-	measurePriorityNewestEvent(t, runner, database, ids, keys, priorities)
-	measureBacklogMoveAndMemberWalk(t, runner, ids, keys, priorities)
+	ids, keys, priorities, err := priorityReadSeed(ctx, out, database)
+	if err != nil {
+		return errors.Join(failures, err)
+	}
+	record(measurePriorityNewestEvent(ctx, out, runner, database, ids, keys, priorities))
+	record(measureBacklogMoveAndMemberWalk(out, runner, ids, keys, priorities))
+	return failures
 }
 
 // priorityNewestEventTiming names the pair of the priorities read's whole walking statement
@@ -356,70 +384,6 @@ const (
 	priorityKeyedWalkTiming   = priorityNewestEventTiming + ", newest event alone with the walk keyed"
 	mainKeyedWalkTiming       = priorityNewestEventTiming + ", main's text with the walk keyed"
 )
-
-// keyedMemberTerms is the walk over the members of each priority keyed through
-// issues_parent_key, in the place of priorityMemberTerms: the seed (members_seed), which reads the
-// relations from two arrays by their subscripts ($1 the issue keys, $2 the priority ids) where
-// priorityMemberTerms reads them from the tuple log for the live priorities ($1), the step from
-// each member to its children by a lateral probe of issues_parent_key that `offset 0` keeps the
-// planner from flattening into a join it may hash (members_spread), and the distinct members
-// (members). It is the one text of that walk, which priorityNewestEventKeyedWalkQuery,
-// keyedWalkOverMainsNewestEventQuery and keyedMemberWalkQuery are each built from, so the three
-// take the same walk by construction. It is written out whole, with the depth cap
-// (parentDepthCapSQL) as it stands at this commit, for the reason
-// priorityNewestEventKeyedWalkQuery is.
-const keyedMemberTerms = `members_seed as (
-		select ($1::text[])[i] as key, ($2::text[])[i] as priority
-		from generate_subscripts($1::text[], 1) as seed(i)
-	), members_spread as (
-		select s.key, s.priority, 0 as depth from members_seed s
-		union all
-		select c.key, m.priority, m.depth + 1
-		from members_spread m
-		cross join lateral (
-			select c.key from issues c where c.parent_key = m.key offset 0
-		) c
-		where m.depth < 32
-	), members as (
-		select distinct key, priority from members_spread
-	)`
-
-// priorityNewestEventKeyedWalkQuery is the newest event alone, as #5316 read it in a statement of
-// its own, with every read of issues keyed: a candidate that TestStatementTimings measures beside
-// the priorities read's statement, on the seed and on production, and that the plan test
-// (TestPriorityNewestEventReadsOneEventOfEachMember) holds to one event of each member issue and
-// an index condition on every scan (requireOneEventOfEachMember, requireEveryScanKeyed). The walk
-// steps from each member to its children through issues_parent_key, and each member issue's own
-// issues row is read through issues_pkey, each written as a lateral probe that `offset 0` keeps
-// the planner from flattening into a join it may hash; the event of last_seq is read by a probe
-// like that of priorityReadQuery (last_seq_event). The issues row and the event are read inside a
-// materialized CTE (member_event) for the distinct keys of `members` (member_issue), and the one
-// time of each issue is joined back to `members`. The event's probe names i alone, but i is
-// itself a lateral on member_issue, so the probe too runs only after the walk and its dedupe; the
-// fence keeps the join to `members` above both probes, so each runs once for each member issue.
-// Its walk is keyedMemberTerms, the walk keyedMemberWalkQuery reads alone. It takes the relations
-// as two arrays ($1 the issue keys, $2 the priority ids) and the projects as $3. The text and its
-// walk are written out rather than built from the server's constants, with the depth cap
-// (parentDepthCapSQL) and the project filter as they stand at this commit, because a run on
-// production takes the text from the measurement's log and checks it by its sha256.
-const priorityNewestEventKeyedWalkQuery = `with recursive ` + keyedMemberTerms + `, member_event as materialized (
-		select member_issue.key, last_seq_event.created_at
-		from (select distinct key from members) member_issue
-		cross join lateral (
-			select i.key, i.last_seq, i.project_key from issues i where i.key = member_issue.key offset 0
-		) i
-		cross join lateral (
-			select last_seq_event.created_at
-			from events last_seq_event
-			where last_seq_event.issue_key = i.key and last_seq_event.seq = i.last_seq
-			limit 1
-		) last_seq_event
-		where (cardinality($3::text[]) = 0 or i.project_key = any($3::text[]))
-	)
-	select m.priority, max(member_event.created_at)
-	from members m
-	join member_event on member_event.key = m.key
-	group by m.priority`
 
 // keyedWalkOverMainsNewestEventQuery is main's text (mainPriorityNewestEventQuery) with its
 // walk keyed as priorityNewestEventKeyedWalkQuery keys it: it is built from that text's walk,
@@ -466,8 +430,7 @@ const keyedWalkOverMainsNewestEventQuery = `with recursive ` + keyedMemberTerms 
 // (benchtime.Runner.ReportCachedPlans). That bounds nothing: it shows whether the probe of each
 // member's event holds once Postgres may run its cached generic plan, which pgx's prepared
 // statements reach from their sixth run.
-func measurePriorityNewestEvent(t *testing.T, runner *benchtime.Runner, database *store.Store, ids, keys, priorities []string) {
-	t.Helper()
+func measurePriorityNewestEvent(ctx context.Context, out io.Writer, runner *benchtime.Measurement, database *store.Store, ids, keys, priorities []string) error {
 	arguments := []any{keys, priorities, []string{}}
 	texts := []struct{ name, sql, memberIssueSubplan string }{
 		{"main's text (mainPriorityNewestEventQuery)", mainPriorityNewestEventQuery, ""},
@@ -476,52 +439,59 @@ func measurePriorityNewestEvent(t *testing.T, runner *benchtime.Runner, database
 		{"main's text with the walk keyed (keyedWalkOverMainsNewestEventQuery)", keyedWalkOverMainsNewestEventQuery, ""},
 	}
 	for _, text := range texts {
-		t.Logf("%s: %s, sha256 %x:\n%s", priorityNewestEventTiming, text.name, sha256.Sum256([]byte(text.sql)), text.sql)
+		fmt.Fprintf(out, "%s: %s, sha256 %x:\n%s\n", priorityNewestEventTiming, text.name, sha256.Sum256([]byte(text.sql)), text.sql)
 	}
 	mains := benchtime.Statement{SQL: mainPriorityNewestEventQuery, Args: arguments}
 	reads := benchtime.Statement{SQL: priorityReadWalkQuery, Args: []any{ids, []string{}}}
 	keyed := benchtime.Statement{SQL: priorityNewestEventKeyedWalkQuery, Args: arguments}
 	mainsKeyed := benchtime.Statement{SQL: keyedWalkOverMainsNewestEventQuery, Args: arguments}
 
-	runner.Pair(t, priorityNewestEventTiming, mains, reads)
-	runner.Report(t, priorityKeyedWalkTiming, mains, keyed)
-	runner.Report(t, mainKeyedWalkTiming, mains, mainsKeyed)
+	failures := errors.Join(runner.Pair(priorityNewestEventTiming, mains, reads),
+		runner.Report(priorityKeyedWalkTiming, mains, keyed),
+		runner.Report(mainKeyedWalkTiming, mains, mainsKeyed))
 	for _, keyedWalk := range []struct {
 		name, text, wantName string
-		want                 func(t *testing.T) map[string]time.Time
+		want                 func() (map[string]time.Time, error)
 	}{
-		{priorityKeyedWalkTiming, priorityNewestEventKeyedWalkQuery, "the priorities read's walking statement", func(t *testing.T) map[string]time.Time {
-			return priorityReadNewestEvents(t, database, priorityReadWalkQuery, ids, []string{})
+		{priorityKeyedWalkTiming, priorityNewestEventKeyedWalkQuery, "the priorities read's walking statement", func() (map[string]time.Time, error) {
+			return readPriorityNewestEvents(ctx, database, priorityReadWalkQuery, ids, []string{})
 		}},
-		{mainKeyedWalkTiming, keyedWalkOverMainsNewestEventQuery, "main's text", func(t *testing.T) map[string]time.Time {
-			return newestEventTimes(t, database, mainPriorityNewestEventQuery, keys, priorities, []string{})
+		{mainKeyedWalkTiming, keyedWalkOverMainsNewestEventQuery, "main's text", func() (map[string]time.Time, error) {
+			return readNewestEventTimes(ctx, database, mainPriorityNewestEventQuery, keys, priorities, []string{})
 		}},
 	} {
-		t.Run(keyedWalk.name+", its rows", func(t *testing.T) {
-			want := keyedWalk.want(t)
-			got := newestEventTimes(t, database, keyedWalk.text, keys, priorities, []string{})
-			t.Logf("%s answers %d priorities, and the text with the walk keyed %d", keyedWalk.wantName, len(want), len(got))
-			if len(want) == 0 {
-				t.Errorf("%s answers no priority over the %d relations, so the comparison holds nothing", keyedWalk.wantName, len(keys))
-			}
-			if !maps.EqualFunc(got, want, time.Time.Equal) {
-				t.Errorf("the text with the walk keyed answers\n%v\nwant %s's\n%v", got, keyedWalk.wantName, want)
-			}
-		})
+		want, err := keyedWalk.want()
+		if err != nil {
+			failures = errors.Join(failures, fmt.Errorf("%s: %w", keyedWalk.name, err))
+			continue
+		}
+		got, err := readNewestEventTimes(ctx, database, keyedWalk.text, keys, priorities, []string{})
+		if err != nil {
+			failures = errors.Join(failures, fmt.Errorf("%s: %w", keyedWalk.name, err))
+			continue
+		}
+		fmt.Fprintf(out, "%s answers %d priorities, and the text with the walk keyed %d\n", keyedWalk.wantName, len(want), len(got))
+		if len(want) == 0 {
+			failures = errors.Join(failures, fmt.Errorf("%s answers no priority over the %d relations, so the comparison holds nothing", keyedWalk.wantName, len(keys)))
+		}
+		if !maps.EqualFunc(got, want, time.Time.Equal) {
+			failures = errors.Join(failures, fmt.Errorf("the text with the walk keyed answers\n%v\nwant %s's\n%v", got, keyedWalk.wantName, want))
+		}
 	}
-	t.Run(priorityNewestEventTiming+", its top node's buffers", func(t *testing.T) {
-		mainBuffers, readBuffers := runner.PairBuffers(t, priorityNewestEventTiming, mains, reads)
-		keyedBuffers := runner.ReportBuffers(t, priorityKeyedWalkTiming, mainBuffers, keyed)
-		mainsKeyedBuffers := runner.ReportBuffers(t, mainKeyedWalkTiming, mainBuffers, mainsKeyed)
-		for index, buffers := range []benchtime.Buffers{mainBuffers, readBuffers, keyedBuffers, mainsKeyedBuffers} {
-			for _, plan := range buffers.Plans() {
-				logNewestEventWalk(t, texts[index].name, texts[index].memberIssueSubplan, plan)
+	mainBuffers, readBuffers, err := runner.PairBuffers(priorityNewestEventTiming, mains, reads)
+	failures = errors.Join(failures, err)
+	keyedBuffers, err := runner.ReportBuffers(priorityKeyedWalkTiming, mainBuffers, keyed)
+	failures = errors.Join(failures, err)
+	mainsKeyedBuffers, err := runner.ReportBuffers(mainKeyedWalkTiming, mainBuffers, mainsKeyed)
+	failures = errors.Join(failures, err)
+	for index, buffers := range []benchtime.Buffers{mainBuffers, readBuffers, keyedBuffers, mainsKeyedBuffers} {
+		for _, plan := range buffers.Plans() {
+			if len(plan.Plan) != 0 {
+				failures = errors.Join(failures, logNewestEventWalk(out, texts[index].name, texts[index].memberIssueSubplan, plan))
 			}
 		}
-	})
-	t.Run(priorityNewestEventTiming+", its cached plans", func(t *testing.T) {
-		runner.ReportCachedPlans(t, priorityNewestEventTiming, mains, reads)
-	})
+	}
+	return errors.Join(failures, runner.ReportCachedPlans(priorityNewestEventTiming, mains, reads))
 }
 
 // priorityReadSeed reads what the priorities read binds for every live priority with no project
@@ -529,31 +499,20 @@ func measurePriorityNewestEvent(t *testing.T, runner *benchtime.Runner, database
 // term reads them (priorityCorpusSeed), the pair of arrays main's text and the texts with the
 // walk keyed take. It logs how many of each it read. A database that holds no relation fails the
 // measurement, since every statement over the relations would then read nothing.
-func priorityReadSeed(t *testing.T, database *store.Store) (ids, keys, priorities []string) {
-	t.Helper()
-	ids = livePriorityIDs(t, database)
-	keys, priorities = priorityCorpusSeed(t, database, ids)
-	if len(keys) == 0 {
-		t.Fatalf("the database holds %d live priorities and no advances relation of one, so every statement over the priorities read's relations reads nothing; is it the database cmd/dispatch-seed filled?",
-			len(ids))
-	}
-	t.Logf("the priorities read's seed: %d live priorities and %d advances relations, with no project named", len(ids), len(keys))
-	return ids, keys, priorities
-}
-
-// livePriorityIDs is the id of each live priority of database, in the order the priorities read
-// lists them (prioritystore.List).
-func livePriorityIDs(t *testing.T, database *store.Store) []string {
-	t.Helper()
-	nodes, err := prioritystore.List(context.Background(), database.Pool)
+func priorityReadSeed(ctx context.Context, out io.Writer, database *store.Store) (ids, keys, priorities []string, err error) {
+	ids, err = readLivePriorityIDs(ctx, database)
 	if err != nil {
-		t.Fatalf("read the live priorities: %v", err)
+		return nil, nil, nil, err
 	}
-	ids := make([]string, 0, len(nodes))
-	for _, node := range nodes {
-		ids = append(ids, node.ID)
+	keys, priorities, err = readPriorityCorpusSeed(ctx, database, ids)
+	if err != nil {
+		return nil, nil, nil, err
 	}
-	return ids
+	if len(keys) == 0 {
+		return nil, nil, nil, fmt.Errorf("the database holds %d live priorities and no advances relation of one, so every statement over the priorities read's relations reads nothing; is it the database cmd/dispatch-seed filled?", len(ids))
+	}
+	fmt.Fprintf(out, "the priorities read's seed: %d live priorities and %d advances relations, with no project named\n", len(ids), len(keys))
+	return ids, keys, priorities, nil
 }
 
 // backlogMoveTiming names the group of the readings of the backlog move (backlogMoveLateral)
@@ -617,54 +576,44 @@ const keyedMemberWalkQuery = `with recursive ` + keyedMemberTerms + `
 // reads for each call. The two walks are read under the same two plans and by the same timing, so
 // each reading compares with the other directly; nothing here bounds either. Each text is logged
 // with its sha256.
-func measureBacklogMoveAndMemberWalk(t *testing.T, runner *benchtime.Runner, ids, keys, priorities []string) {
-	t.Helper()
-	t.Run(backlogMoveTiming, func(t *testing.T) {
-		project := runner.Subjects().Project
-		t.Logf("%s: the listing of project %s, with no other filter, and moved true", backlogListingTiming, project)
-		for _, text := range []struct{ name, sql string }{
-			{backlogFaultTiming + ": priorityReadWalkQuery", priorityReadWalkQuery},
-			{backlogListingTiming + ": listingTextsV1.walk.unpaged", listingTextsV1.walk.unpaged},
-			{memberWalkTiming + ": memberWalkQuery", memberWalkQuery},
-			{keyedMemberWalkTiming + ": keyedMemberWalkQuery", keyedMemberWalkQuery},
-		} {
-			t.Logf("%s, sha256 %x:\n%s", text.name, sha256.Sum256([]byte(text.sql)), text.sql)
-		}
-		withoutIndex := []string{dropBacklogMoveIndex}
-		pairBuffers := func(name string, before, after benchtime.Statement) {
-			t.Run(name+", its top node's buffers", func(t *testing.T) {
-				runner.PairBuffers(t, name, before, after)
-			})
-		}
-		fault := []any{ids, []string{}}
-		faultBefore := benchtime.Statement{SQL: priorityReadWalkQuery, Args: fault, Setup: withoutIndex}
-		faultAfter := benchtime.Statement{SQL: priorityReadWalkQuery, Args: fault}
-		runner.PairWithin(t, backlogFaultTiming, []benchtime.Statement{faultBefore}, []benchtime.Statement{faultAfter})
-		pairBuffers(backlogFaultTiming, faultBefore, faultAfter)
-		listing := projectListingArguments(project, true)
-		listingBefore := benchtime.Statement{SQL: listingTextsV1.walk.unpaged, Args: listing, Setup: withoutIndex}
-		listingAfter := benchtime.Statement{SQL: listingTextsV1.walk.unpaged, Args: listing}
-		runner.PairWithin(t, backlogListingTiming, []benchtime.Statement{listingBefore}, []benchtime.Statement{listingAfter})
-		pairBuffers(backlogListingTiming, listingBefore, listingAfter)
-		for _, walk := range []struct {
-			name, sql string
-			arguments []any
-		}{
-			{memberWalkTiming, memberWalkQuery, []any{ids}},
-			{keyedMemberWalkTiming, keyedMemberWalkQuery, []any{keys, priorities}},
-		} {
-			statement := benchtime.Statement{SQL: walk.sql, Args: walk.arguments}
-			runner.After(t, walk.name, statement)
-			t.Run(walk.name+", its top node's buffers", func(t *testing.T) {
-				runner.AfterBuffers(t, walk.name, statement)
-			})
-		}
-	})
+func measureBacklogMoveAndMemberWalk(out io.Writer, runner *benchtime.Measurement, ids, keys, priorities []string) error {
+	project := runner.Subjects().Project
+	fmt.Fprintf(out, "%s: %s: the listing of project %s, with no other filter, and moved true\n", backlogMoveTiming, backlogListingTiming, project)
+	for _, text := range []struct{ name, sql string }{
+		{backlogFaultTiming + ": priorityReadWalkQuery", priorityReadWalkQuery},
+		{backlogListingTiming + ": listingTextsV1.walk.unpaged", listingTextsV1.walk.unpaged},
+		{memberWalkTiming + ": memberWalkQuery", memberWalkQuery},
+		{keyedMemberWalkTiming + ": keyedMemberWalkQuery", keyedMemberWalkQuery},
+	} {
+		fmt.Fprintf(out, "%s, sha256 %x:\n%s\n", text.name, sha256.Sum256([]byte(text.sql)), text.sql)
+	}
+	withoutIndex := []string{dropBacklogMoveIndex}
+	var failures error
+	for _, read := range []struct {
+		name, sql string
+		arguments []any
+	}{
+		{backlogFaultTiming, priorityReadWalkQuery, []any{ids, []string{}}},
+		{backlogListingTiming, listingTextsV1.walk.unpaged, projectListingArguments(project, true)},
+	} {
+		before := benchtime.Statement{SQL: read.sql, Args: read.arguments, Setup: withoutIndex}
+		after := benchtime.Statement{SQL: read.sql, Args: read.arguments}
+		failures = errors.Join(failures, runner.PairWithin(read.name, []benchtime.Statement{before}, []benchtime.Statement{after}))
+		_, _, err := runner.PairBuffers(read.name, before, after)
+		failures = errors.Join(failures, err)
+	}
+	for _, walk := range []struct {
+		name, sql string
+		arguments []any
+	}{
+		{memberWalkTiming, memberWalkQuery, []any{ids}},
+		{keyedMemberWalkTiming, keyedMemberWalkQuery, []any{keys, priorities}},
+	} {
+		statement := benchtime.Statement{SQL: walk.sql, Args: walk.arguments}
+		failures = errors.Join(failures, runner.After(walk.name, statement), runner.AfterBuffers(walk.name, statement))
+	}
+	return failures
 }
-
-// newestEventWalkCTE is the name EXPLAIN gives the plan of the walk over each priority's members,
-// the recursive CTE every newest event text descends through.
-const newestEventWalkCTE = "CTE members_spread"
 
 // logNewestEventWalk logs the walk's share of plan's top-node buffers: the buffers of the plan of
 // newestEventWalkCTE, which descends from the stated issues to every member, and the buffers of
@@ -684,11 +633,10 @@ const newestEventWalkCTE = "CTE members_spread"
 // so a CTE's are its own top node's. A plan with no one plan of the walk, or with no one plan of
 // memberIssueSubplan where one is named, fails the test, since its share would then be read off
 // nothing.
-func logNewestEventWalk(t *testing.T, text, memberIssueSubplan string, plan benchtime.PlanBuffers) {
-	t.Helper()
+func logNewestEventWalk(out io.Writer, text, memberIssueSubplan string, plan benchtime.PlanBuffers) error {
 	var top analyzedNode
 	if err := json.Unmarshal(plan.Plan, &top); err != nil {
-		t.Fatalf("read the plan of %s under %s: %v", text, plan.Mode, err)
+		return fmt.Errorf("read the plan of %s under %s: %w", text, plan.Mode, err)
 	}
 	var walks, memberIssues int
 	var walk, members int64
@@ -712,12 +660,10 @@ func logNewestEventWalk(t *testing.T, text, memberIssueSubplan string, plan benc
 	}
 	visit(top, false, false)
 	if walks != 1 {
-		t.Errorf("%s under %s holds %d plans of %s, want one:\n%s", text, plan.Mode, walks, newestEventWalkCTE, plan.Explained)
-		return
+		return fmt.Errorf("%s under %s holds %d plans of %s, want one:\n%s", text, plan.Mode, walks, newestEventWalkCTE, plan.Explained)
 	}
 	if memberIssueSubplan != "" && memberIssues != 1 {
-		t.Errorf("%s under %s holds %d plans of %s, want one:\n%s", text, plan.Mode, memberIssues, memberIssueSubplan, plan.Explained)
-		return
+		return fmt.Errorf("%s under %s holds %d plans of %s, want one:\n%s", text, plan.Mode, memberIssues, memberIssueSubplan, plan.Explained)
 	}
 	share := func(buffers int64) string {
 		if plan.Shared() == 0 {
@@ -725,9 +671,10 @@ func logNewestEventWalk(t *testing.T, text, memberIssueSubplan string, plan benc
 		}
 		return strconv.FormatFloat(100*float64(buffers)/float64(plan.Shared()), 'f', 1, 64) + "%"
 	}
-	t.Logf("%s: %s under %s reads %d shared buffers at its top node; the walk over the members (%s) reads %d of them (%s), each member's own issues row %d (%s), and the two together %d (%s)",
+	_, err := fmt.Fprintf(out, "%s: %s under %s reads %d shared buffers at its top node; the walk over the members (%s) reads %d of them (%s), each member's own issues row %d (%s), and the two together %d (%s)\n",
 		priorityNewestEventTiming, text, plan.Mode, plan.Shared(), newestEventWalkCTE, walk, share(walk),
 		members, share(members), walk+members, share(walk+members))
+	return err
 }
 
 // documentLegStatement is the smallest statement that runs one keyword document arm and nothing
@@ -768,205 +715,21 @@ with q as materialized (select $1::tsquery as tsq, ''::text as term, '{}'::text[
 select count(*) from document_arm`
 }
 
-// relatedDocumentKeywordLeg is the document arm of the related-item check's keyword legs alone:
-// searchDocumentKeywordLeg under relatedCoordinationRank, the rank relatedKeywordQuery and
-// relatedMeaningQuery rank their arms by, which makes it the after side of that arm's pair. It
-// is built here rather than beside those two statements because this measurement is its only
-// reader, and a server would otherwise build it at start for nothing.
-var relatedDocumentKeywordLeg = searchDocumentKeywordLeg(relatedCoordinationRank)
-
 // databaseHoldsDocumentSearch answers whether the database under measurement holds
 // document_search (migration 20261101182447), which is what decides how the five document-arm
 // statements are measured: a database migrated from the release before this change runs only
 // that release's text of them, and a database at this release's schema runs both texts. The
 // table is read from the catalogue rather than from a caught error, so a statement that fails
 // for its own reason still fails the run.
-func databaseHoldsDocumentSearch(t *testing.T, runner *benchtime.Runner) bool {
-	t.Helper()
+func databaseHoldsDocumentSearch(ctx context.Context, runner *benchtime.Measurement) (bool, error) {
 	var present bool
-	if err := runner.Conn().QueryRow(context.Background(), `
+	if err := runner.Conn().QueryRow(ctx, `
 		select exists (
 			select 1 from information_schema.tables
 			where table_schema = current_schema() and table_name = 'document_search'
 		)
 	`).Scan(&present); err != nil {
-		t.Fatalf("read whether this database holds document_search: %v", err)
+		return false, fmt.Errorf("read whether this database holds document_search: %w", err)
 	}
-	return present
-}
-
-// TestRelatedTermsRefreshTiming is protocol 3, the refresh's own, and it is a Go test rather
-// than a measurement script because the pass it times is Go: refreshSearchTermStats is
-// unexported in this package, and nothing outside it can run one pass of this build.
-//
-// The refresh has no statement pair. The released refresh is a per-project ts_stat rebuild and
-// this build's is a drain whose time follows the queue depth, so an empty queue would make it
-// trivially faster. The protocol is therefore the wall time of one whole pass before (the
-// released full rebuild of every project, runMainSearchTermStatsRebuild), the wall time of one
-// whole pass after with no change, and eleven rounds each preceded by a hundred item writes
-// outside the timed part - twenty each of title edits, document versions, comments, asks and
-// messages - with the median of the eleven reported. Each timed pass after must be below the
-// pass before.
-//
-// It writes 1,100 items to the database it measures and leaves them there, which is what the
-// protocol asks for: run it after the statement timings, and re-seed before measuring a row
-// count or a checksum. The settling pass between the released rebuild and the first timed pass
-// is untimed on purpose: that rebuild moves refreshed_at and writes no snapshot, so the pass
-// after it counts every project in full by this build's own rule, and timing that would measure
-// a first-use full build rather than the steady state.
-//
-// Its verdict is the passes' wall time, and no count of the work that the test can read stands
-// for it: each side sends the same few statements per project, and the items a pass reports it
-// applied are what its statement answers, not the rows Postgres read to apply them, so a step
-// that read every item of the project would still report the queue's depth. A reading of the
-// clock is the machine's load as much as the pass's work, so the protocol runs only where
-// DISPATCH_BENCH_TIMING is set as well as DISPATCH_BENCH_DATABASE_URL: a person runs it on a quiet
-// machine, and CI never does.
-//
-//nolint:paralleltest // its assertion compares two timings, the rounds' medians against the pass with no change, and a reading taken beside another test's work is that test's reading too. It runs only where DISPATCH_BENCH_TIMING is set, which CI never sets, and the marker holds all the same: the rule is about what the test does when it runs, not how often it does.
-func TestRelatedTermsRefreshTiming(t *testing.T) {
-	benchtime.Timing(t, os.Getenv(benchtime.TimingEnv))
-	runner := benchtime.Open(t, os.Getenv(benchtime.DatabaseURLEnv))
-	project := runner.Subjects().Project
-	// The refresh runs each project of a pass in a transaction of its own, so it takes a pool
-	// rather than the one connection the statement timings share.
-	database := benchtime.OpenStore(t, os.Getenv(benchtime.DatabaseURLEnv))
-	projects := refreshTimingProjects(t, database)
-
-	before := mainRefreshPass(t, database, projects)
-	t.Logf("one whole pass, the released full rebuild, %d projects: %v", len(projects), before)
-
-	settling, settlingNote := refreshTimingPass(t, database, projects)
-	t.Logf("the settling pass after the released rebuild, untimed by the protocol: %v (%s)", settling, settlingNote)
-
-	noChange, noChangeNote := refreshTimingPass(t, database, projects)
-	t.Logf("one whole pass, this build with no change: %v (%s)", noChange, noChangeNote)
-
-	rounds := make([]time.Duration, 0, relatedTermsRefreshRounds)
-	for round := range relatedTermsRefreshRounds {
-		writeRefreshTimingRound(t, database, project, round)
-		took, note := refreshTimingPass(t, database, projects)
-		t.Logf("round %d, after %d writes to %s: %v (%s)",
-			round+1, 5*relatedTermsRefreshWrites, project, took, note)
-		rounds = append(rounds, took)
-	}
-	sorted := slices.Clone(rounds)
-	slices.Sort(sorted)
-	median := sorted[len(sorted)/2]
-	t.Logf("the median of %d rounds of a hundred writes: %v; every round: %v",
-		len(rounds), median, rounds)
-
-	if noChange >= before {
-		t.Errorf("a pass with no change took %v, not below the released whole pass at %v", noChange, before)
-	}
-	for round, took := range rounds {
-		if took >= before {
-			t.Errorf("round %d took %v, not below the released whole pass at %v", round+1, took, before)
-		}
-	}
-}
-
-// refreshTimingProjects is every project a whole pass refreshes, in the order
-// RefreshEverySearchTermStats takes them.
-func refreshTimingProjects(t *testing.T, database *store.Store) []string {
-	t.Helper()
-	projects, err := SearchTermStatsProjects(context.Background(), database.Pool)
-	if err != nil {
-		t.Fatalf("read the projects: %v", err)
-	}
-	if len(projects) == 0 {
-		t.Fatal("the database holds no project, so a refresh pass has nothing to count")
-	}
-	return projects
-}
-
-// refreshTimingPass is one whole pass of this build: its refresh of every project, timed
-// together, with how many items it applied and how many projects it had to count in full. The
-// note is what says a pass measured the drain and not a rebuild.
-func refreshTimingPass(t *testing.T, database *store.Store, projects []string) (time.Duration, string) {
-	t.Helper()
-	ctx := context.Background()
-	started := time.Now()
-	changes, full := 0, 0
-	for _, project := range projects {
-		refreshed, err := refreshSearchTermStats(ctx, database.Pool, project)
-		if err != nil {
-			t.Fatalf("refresh %s's term statistics: %v", project, err)
-		}
-		changes += refreshed.Changes
-		if refreshed.Mode == searchTermModeFull {
-			full++
-		}
-	}
-	took := time.Since(started)
-	return took, fmt.Sprintf("%d items applied, %d of %d projects counted in full", changes, full, len(projects))
-}
-
-// mainRefreshPass is one whole pass as the release before this one runs it: its four-statement
-// rebuild of every project (runMainSearchTermStatsRebuild, the oracle this package already
-// holds), timed together.
-func mainRefreshPass(t *testing.T, database *store.Store, projects []string) time.Duration {
-	t.Helper()
-	started := time.Now()
-	for _, project := range projects {
-		runMainSearchTermStatsRebuild(t, database, project)
-	}
-	return time.Since(started)
-}
-
-// writeRefreshTimingRound writes one round's hundred items: twenty title edits, twenty document
-// versions, twenty comments, twenty asks and twenty messages, each row written as SQL so that
-// the queue triggers fire and nothing else of a route's work is on the clock. Each round takes
-// the next twenty issues and documents of the project, so no row is rewritten and every round
-// queues the same number of items.
-//
-// A write that touched fewer rows than it asked for would make a round's queue shorter than the
-// protocol's hundred, so each statement is held to its row count.
-func writeRefreshTimingRound(t *testing.T, database *store.Store, project string, round int) {
-	t.Helper()
-	ctx := context.Background()
-	offset := round * relatedTermsRefreshWrites
-	for _, write := range []struct{ what, statement string }{
-		{"the title edits", `
-			update issues set title = title || ' ' || $4::text
-			 where key in (select i.key from issues i where i.project_key = $1
-			                order by i.key limit $3 offset $2)`},
-		{"the document versions", `
-			insert into artifact_versions (artifact_id, number, markdown, authors)
-			select v.artifact_id, max(v.number) + 1,
-			       '# Bench round ' || $4::text || chr(10) || chr(10) ||
-			       'The plateau ranges north and the rete needs cleaning.' || chr(10), '[]'
-			  from artifact_versions v
-			 where v.artifact_id in (select a.id from artifacts a
-			                          where a.project_key = $1 and a.kind = 'doc'
-			                          order by a.id limit $3 offset $2)
-			 group by v.artifact_id`},
-		{"the comments", `
-			insert into comments (issue_key, author, body)
-			select i.key, '{"kind":"user","id":"bench"}'::jsonb,
-			       'Bench round ' || $4::text || ': the rete needs cleaning.'
-			  from (select key from issues where project_key = $1 order by key limit $3 offset $2) i`},
-		{"the asks", `
-			insert into asks (issue_key, author, question)
-			select i.key, '{"kind":"user","id":"bench"}'::jsonb,
-			       'Bench round ' || $4::text || ': which quadrant do we keep?'
-			  from (select key from issues where project_key = $1 order by key limit $3 offset $2) i`},
-		{"the messages", `
-			insert into messages (issue_key, author, body)
-			select i.key, '{"kind":"user","id":"bench"}'::jsonb,
-			       'Bench round ' || $4::text || ': the survey is booked.'
-			  from (select key from issues where project_key = $1 order by key limit $3 offset $2) i`},
-	} {
-		// The round number is bound as text: every statement writes it into a body, so `$4::text`
-		// fixes its type as text and pgx encodes nothing else into that.
-		tag, err := database.Pool.Exec(ctx, write.statement,
-			project, offset, relatedTermsRefreshWrites, strconv.Itoa(round+1))
-		if err != nil {
-			t.Fatalf("round %d, write %s: %v", round+1, write.what, err)
-		}
-		if tag.RowsAffected() != relatedTermsRefreshWrites {
-			t.Fatalf("round %d, %s wrote %d rows, want %d: %s has too few issues or documents for %d rounds",
-				round+1, write.what, tag.RowsAffected(), relatedTermsRefreshWrites, project, relatedTermsRefreshRounds)
-		}
-	}
+	return present, nil
 }

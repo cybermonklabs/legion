@@ -116,7 +116,7 @@ func TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds(t *testing.T) {
 		postgres string
 	}{
 		{
-			name:     "extension files missing",
+			name: "extension files missing",
 			database: func(t *testing.T) string {
 				path := extensionsWithoutTextsearch(t, postgres)
 				return testdb.DatabaseOn(t, serverURL, "template0", "dispatch_no_textsearch",
@@ -126,7 +126,7 @@ func TestABootOnAServerThatCannotLoadPgTextsearchSaysWhatItNeeds(t *testing.T) {
 			postgres: "is not available",
 		},
 		{
-			name:     "library not preloaded",
+			name: "library not preloaded",
 			database: func(t *testing.T) string {
 				return testdb.DatabaseOn(t, postgresWithoutPreload(t, postgres), "template0", "dispatch_no_preload")
 			},

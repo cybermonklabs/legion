@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copies one project's pairs of issues closed one into the other, and every other issue they
-# compete with, from a Dispatch server into a JSONL file, for TestRelatedRecallOnDuplicates
-# (internal/dispatch/api) to score the related-item check on. A pair is a done issue
+# compete with, from a Dispatch server into a JSONL file for the corpus-measure commands
+# related-recall and related-check-latency. A pair is a done issue
 # whose close reason names one other issue that covers it: "Duplicate of", "Duplicate:", "Folded
 # into", "Covered by" or "Superseded by", in any case, followed by a Dispatch issue reference
 # (a Dispatch link to KEY, a bare KEY-123 of one of the server's projects, or an /issues/KEY link). The
