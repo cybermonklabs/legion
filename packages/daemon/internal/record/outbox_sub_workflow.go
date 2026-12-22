@@ -15,6 +15,8 @@ type SubWorkflowBindRequest struct {
 	Generation uint64 `json:"generation"`
 	Task       string `json:"task"`
 	BlockID    string `json:"block_id"`
+	ArtifactID string `json:"artifact_id,omitempty"`
+	Version    int    `json:"version,omitempty"`
 }
 
 func (SubWorkflowBindRequest) OutboxKind() OutboxKind { return OutboxKindSubWorkflowBind }
