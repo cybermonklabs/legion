@@ -188,7 +188,7 @@ func (m *Machine) act(ctx context.Context, a afterRecord) {
 // Any other is best effort: the runtime is asked for it now, and a stop the runtime refuses leaves
 // the record standing, since the decision is made — it is logged at Error (stopRefusedLine) and
 // recorded as a process the runtime may have left running (stopUnconfirmed), and the claim moves
-// all the same, as a failure, an exit and a suspension over a process found gone always moved it.
+// all the same, as a failure, an exit and an end over a process found gone always moved it.
 func (m *Machine) stopRecorded(ctx context.Context, s processStop) {
 	if s.made {
 		m.sessionGoneOf(ctx, s.session, s.sessionFile)
@@ -205,7 +205,7 @@ func (m *Machine) stopRecorded(ctx context.Context, s processStop) {
 }
 
 // makeStop asks the runtime for the stop s, while View says the process is being stopped
-// (ClaimView.Stopping), and sends the clean stop of the process's Envoy session once a suspension's
+// (ClaimView.Stopping), and sends the clean stop of the process's Envoy session once an end's
 // stop has returned (sessionGone): both runtimes answer only when the process has ended. A stop the
 // runtime refused sends nothing, since the process may still run.
 func (m *Machine) makeStop(ctx context.Context, s processStop) error {

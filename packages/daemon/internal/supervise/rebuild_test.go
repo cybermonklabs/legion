@@ -365,6 +365,7 @@ var rebuildFields = map[string]string{
 	"podLoad":               "kept: where the row records its process, since a load has a bound once started",
 	"askDelivered":          "kept: a publish of an update round's ask that happened and whose mark the store refused (D9)",
 	"bootRelaunchOwed":      "kept: whether the boot's relaunch of a launch it released is still to be decided, which the row does not hold; that relaunch's decision clears it",
+	"bootRelaunching":       "kept: whether the decision in flight is one of the boot's relaunch, set and cleared by that decision's handle (endBootRelaunch)",
 	"bootReleaseRefused":    "kept: whether the boot's release of the claim's unfinished launch met a refused write, so the boot, not the rebuild, launches the claim; the release that stands clears it",
 	"refusal":               "set by the rebuild: the state of the rule itself, cleared as the rebuild begins",
 	"rereadOwed":            "set by the rebuild: the state of the rule itself, the refused store call while no read of the row has landed (D5)",

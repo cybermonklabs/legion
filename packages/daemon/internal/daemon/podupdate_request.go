@@ -249,7 +249,7 @@ func (s *supervision) decideRequestedPodUpdate(ctx context.Context, issue string
 	}
 	if pod == "" {
 		return refusePodUpdate(api.PodUpdateNoPod,
-			"no claim of %s records a process in a pod: each one is between launches or runs in no pod at all. Nothing was opened; ask again once a claim of the issue runs in its pod", issue)
+			"no claim of %s records a process in a pod. Nothing was opened; ask again once a claim of the issue runs in its pod", issue)
 	}
 	told := s.noticeGroup(group)
 	round := supervise.PodRound(pod)

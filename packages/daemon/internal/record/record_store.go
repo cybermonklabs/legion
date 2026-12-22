@@ -1160,7 +1160,7 @@ type Store interface {
 	PendingLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error)
 	// DropLateCount drops the late count kept under the record id.
 	DropLateCount(ctx context.Context, tx pgx.Tx, id string) error
-	// StepAgentClaims is each claim not retired whose agent a fact of issue can start or end a
+	// StepAgentClaims is each claim not over whose agent a fact of issue can start or end a
 	// step of: the issue's own claims and the architect of its tree.
 	StepAgentClaims(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error)
 	// PutPlan stores version v of the plan of v's issue at v's generation, with the tasks it

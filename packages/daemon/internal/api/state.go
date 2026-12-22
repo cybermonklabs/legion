@@ -2576,11 +2576,11 @@ type PendingStatusWrite struct {
 
 // HeldOutboxRow is a due lifecycle effect its issue's lifecycle lane cannot run yet, because
 // another lifecycle row of the issue is running: the lane runs an issue's lifecycle rows one at a
-// time, in the order they were queued, so a start, a suspend or a workspace removal waits while an
-// earlier one of its issue is under a live lease. WaitedSeconds counts from the moment the row
-// became due (its next_at), so a retried row's earlier backoffs are not counted as waiting on its
-// sibling; WaitsOn is the id of the running row — or, for a role's start fenced behind its issue's
-// branch row, that branch row while it runs.
+// time, in the order they were queued, so a start, an end_session or a workspace removal waits
+// while an earlier one of its issue is under a live lease. WaitedSeconds counts from the moment the
+// row became due (its next_at), so a retried row's earlier backoffs are not counted as waiting on
+// its sibling; WaitsOn is the id of the running row — or, for a role's start fenced behind its
+// issue's branch row, that branch row while it runs.
 type HeldOutboxRow struct {
 	ID            int64  `json:"id"`
 	Kind          string `json:"kind"`
@@ -2788,7 +2788,7 @@ func observedOf(state State) ObservedState {
 // state's own `wakesWaiting` row (WakeWaiting) and reports the same wake. For a launch held out of
 // the pacing for the claim's failed launches, kind `launch-held`, it is the moment the hold ends,
 // and no row of `wakesWaiting` names it (PacedWakes). A claim view that carries this and whose
-// state is `queued` or `suspended` is a process the daemon has still to start, which is the
+// state is `queued` is a process the daemon has still to start, which is the
 // reading a reader of `updateState` alone cannot reach.
 type WakeView struct {
 	Kind  supervise.WakeKind `json:"kind"`

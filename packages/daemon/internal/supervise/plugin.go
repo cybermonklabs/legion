@@ -66,7 +66,7 @@ const PodUpdateContract = 46
 // A claim whose process holds no capability is decided nothing (HoldsCapability): a failed, a
 // launching or a queued claim has no process to replace, and the one its next launch
 // starts speaks this daemon's contract by itself, so a relaunch raised here would start a
-// process nobody asked for — an operator's suspension ended by a lane that only meant to change
+// process nobody asked for — an operator's stop undone by a lane that only meant to change
 // a plugin. The controller's claim is no exception: what it is spared is the wait for its turn,
 // not the need for a process to replace. This is the one state guard this function has, and it
 // is new with the deletion of the round: the branch that opened one tested HoldsCapability
@@ -83,9 +83,8 @@ const PodUpdateContract = 46
 // comes back ahead of the wave it is reading.
 //
 // What it does once it decides the claim is still stale is exactly repoint: the turn in flight is
-// interrupted and its task kept waiting for the relaunch to send again, a held suspension ends in a
-// suspension rather than a relaunch (endHeld), and otherwise the recorded session is resumed on a
-// new process (launch). Nothing here is charged — the process did nothing wrong; it simply
+// interrupted and its task kept waiting for the relaunch to send again, and the recorded session
+// is resumed on a new process (launch). Nothing here is charged — the process did nothing wrong; it simply
 // predates this daemon's plugin — and the loop this could otherwise become is closed by the budget
 // ready alone resets: a claim whose new process never reaches ready at the generation this starts
 // keeps whatever LaunchFailures a true launch failure already charged it, and a registration that
@@ -93,13 +92,10 @@ const PodUpdateContract = 46
 // it is staleRegistration's, which charges it.
 //
 // relaunchStale can refuse the relaunch it starts — a tree lifecycle cleanup already reserved, a
-// moved epoch, a transient store error — so when no suspension is already held (m.held nil, the
-// case replaceProcess would launch rather than end in a suspension) that same check runs there
-// first, before the Warn or interrupted's turn recovery: a refused attempt returns having
-// changed nothing, exactly as stale as it found it, and the orphan sweep's re-post of
-// StalePlugin for it (refreshStalePlugins in internal/daemon) is a true no-op until the
-// refusal clears. A held suspension is checked nothing there, since replaceProcess ends it in a
-// suspension (endHeld) rather than a launch, and endHeld makes no launch-path call to refuse.
+// moved epoch, a transient store error — so that same check runs there first, before the Warn or
+// interrupted's turn recovery: a refused attempt returns having changed nothing, exactly as stale
+// as it found it, and the orphan sweep's re-post of StalePlugin for it (refreshStalePlugins in
+// internal/daemon) is a true no-op until the refusal clears.
 // launch rechecks the same thing inside replaceProcess's own call — that second check is the price
 // of keeping launch whole, the same price relaunchAfterFailure already pays (budgets.go).
 // Interrupting an already-interrupted turn (interrupted) is itself a no-op, the pending delivery
@@ -192,8 +188,8 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string, credit *Ref
 // holdStaleRelaunch leaves the relaunch waiting for the agent's turn to end (turnEnded), which
 // re-decides it through refreshPlugin as it stands then: by that point the claim is idle, so the
 // relaunch runs, and a registration that recorded this daemon's contract meanwhile leaves it
-// alone — as does a suspension held for that same turn, which the turn's end runs first and which
-// ends the process this relaunch was for. trigger is the pass that found the claim, carried so
+// alone — as does an end of the claim's session meanwhile, which leaves no process to replace
+// (HoldsCapability). trigger is the pass that found the claim, carried so
 // the line the relaunch logs names the pass that asked for it. A sweep finds the same claim every
 // tick while its turn runs, so only the first of them logs; the rest replace the trigger and say
 // nothing.
@@ -336,7 +332,7 @@ func (i *pluginIntent) waitsUnder() WakeKind {
 // PluginRelaunchFor is written where that launch starts the process the stale one is replaced
 // with (launchNow, commitPluginRelaunch), so the mark names a relaunch that has run rather than
 // one that was decided. That is what leaves nothing to put back when a relaunch is abandoned —
-// by a refusal at its turn, by a take-back the store refused, by a suspension that ended it, or
+// by a refusal at its turn, by a take-back the store refused, by a session's end that ended it, or
 // by a second relaunch raised over the wake it parked.
 func (m *Machine) markPluginRelaunch(kind WakeKind) {
 	m.pluginRelaunch = &pluginIntent{contract: m.deps.PluginContract, kind: kind}
@@ -448,9 +444,10 @@ func (m *Machine) refreshOverturned() bool {
 // unreachable by an install as one below it, and the next bump would walk exactly that claim to
 // failed — so the rule is the install alone.
 //
-// What replaces such a claim's plugin is a new image, which the pod its issue gets after its idle
-// release carries: a pod on an older image opens no update round and keeps working, so the claim is
-// served on the contract it speaks until then (internal/daemon's refreshStalePlugins, which posts
+// What replaces such a claim's plugin is a new image. A pod on an older image keeps working until
+// its quiet replacement or another event makes the issue's next pod, such as a backlog and todo,
+// a pod loss, or a breaking-drift update round. The claim is served on the contract it speaks
+// until then (internal/daemon's refreshStalePlugins, which posts
 // no relaunch for it either, and api's staleClaim).
 //
 // A read of whether the claim's launch installs a plugin that fails decides nothing here: the

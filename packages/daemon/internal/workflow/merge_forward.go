@@ -518,7 +518,7 @@ func askAgain(ctx context.Context, store record.Store, log *slog.Logger, tx pgx.
 // queueAsk queues a row of asked, the record's ask of pr's head, to its asked role
 // (mergeForwardMessageOf), unless a row of that ask is still queued for that role and head
 // (record.Store.QueuedMergeForwardAsk), which reaches the role by its own delivery, or issue's tree
-// lingers (record.TreeLingers), where every role is suspended. It answers whether it queued one.
+// lingers (record.TreeLingers), where ordinary merge-forward work is not sent. It answers whether it queued one.
 // The row names the asked role and stored claim, whichever role's launch brought the send.
 func queueAsk(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScope, pr record.PullRequest, asked record.MergeForward, token claim.Token,
 	launch uint64, now time.Time) (bool, error) {
@@ -986,7 +986,7 @@ func (e *Engine) dropMergeForward(ctx context.Context, tx pgx.Tx, pr *record.Pul
 // The architect and the role asked are told nothing more: the architect's checks-red notice
 // already said the merge was asked for, and the role asked pushed it; in merging that role is the
 // merger, which the landed reaches as the worker of merging. A tree that lingers
-// (record.TreeLingers, where every role is suspended) records and tells nothing.
+// (record.TreeLingers) records and tells nothing for this merge-forward landing.
 func (e *Engine) mergeForwardLanded(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 	issue := s.issue
 	asked := pr.MergeForward
@@ -1263,8 +1263,9 @@ func logTaskLeftPlan(ctx context.Context, log *slog.Logger, issue record.Issue, 
 // nil for none) is open; then a withdrawal is judged by its own rules (withdrawalLeft, which reads
 // withdrawn, where the task of pr stands), and every other step goes while pr holds a merge forward
 // of head (record.PullRequest.MergeForward) that, for an ask or a hold, has not landed. In each
-// other state the message would tell its role of work nobody wants any more. The roles of a tree
-// that lingers are suspended. A role the deployment no longer defines is one a restart dropped
+// other state the message would tell its role of work nobody wants any more. A lingering tree
+// receives no merge-forward message, even while a check or retro is spared. A role the deployment
+// no longer defines is one a restart dropped
 // after the row was queued: mergeForwardWorker writes no row to it, the boot stopped its task
 // (stopLostRoles), and a delivery would wake its stopped claim, whose launch then fails for want
 // of the role. The workflow drops the ask on a move into the task's implementation step or

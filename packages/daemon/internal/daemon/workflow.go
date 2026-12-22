@@ -682,7 +682,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		return written, err
 	}, time.Second)
 	engineCfg := engineConfig(cfg, reviewAppLogin, hookPrompts)
-	// The engine reads and writes the pod tables of the idle release through the store's own
+	// The engine reads and writes the pod tables of the pod rules through the store's own
 	// view of this project (store.Store.PodRecordsOf), which derives the claim token's spelling
 	// of the project the tables are keyed by.
 	if engineCfg.Pods, err = st.PodRecordsOf(cfg.Project); err != nil {

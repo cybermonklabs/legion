@@ -193,8 +193,8 @@ type Store interface {
 	// (guardSessionVolumeReap).
 	IssueClaims(ctx context.Context, project, issue string) ([]supervise.Claim, error)
 	// IssuesClaims is every stored claim of the named issues in project, in any state: the slot
-	// holders of the issue pods a GitHub credential refresh reads (slotHolders), whose retired
-	// holder's stored role and generation still decide its slot's credential.
+	// holders of the issue pods a GitHub credential refresh reads (slotHolders), where the stored
+	// role and generation of a holder whose claim is over still decide its slot's credential.
 	IssuesClaims(ctx context.Context, project string, issues []string) ([]supervise.Claim, error)
 	// ReadClaim is the stored claim of token in any state, and false where no claim holds it: the
 	// claim whose process a workspace read asks (runningClaimConn) and the controller's claim, whose

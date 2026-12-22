@@ -81,7 +81,7 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 //
 // A kept role message, a row the daemon publishes with keep and no source session, whose claim
 // the issue does not have, or whose claim is queued (its session ended or its launch not begun),
-// failed or was retired (heldMessageForNoClaimThisPodAnswers, which says which claim each such row
+// failed or is over (heldMessageForNoClaimThisPodAnswers, which says which claim each such row
 // is for). Such a claim comes back only by a start, an operator's task, a retry, or a fresh session,
 // each bringing a pod of its own, so a release under the row loses it nothing: the row waits on and
 // ends undelivered once its hour has passed, as its executor ends it (the daemon's
@@ -519,7 +519,7 @@ func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, d
 		turned = &newest
 	}
 	// The kind is the rule that decided this release, the release of a pod no claim owns, which
-	// suspends no role and so leaves the role column empty. The mark starts with no teardown noted
+	// ends no role's session and so leaves the role column empty. The mark starts with no teardown noted
 	// (TeardownNotReached), written here because the column's default is TeardownReached.
 	if _, err := tx.Exec(ctx, `insert into issue_releases
 			(project, issue, generation, first_row, boundary_row, last_row, started_row, role, kind, marked_at, turn_start, teardown)
@@ -688,8 +688,8 @@ func (s *Store) PodKeepOf(ctx context.Context, project, issue string) (pods.Step
 	return keep, nil
 }
 
-// IdleDeclineOf is the decline of issue's pod the store holds (idle_release_declines): the idle
-// release's own, or an update round's keep of the pod (DeclinePodReplacement), which is the same
+// IdleDeclineOf is the decline of issue's pod the store holds (idle_release_declines): a
+// release's or close's own, or an update round's keep of the pod (DeclinePodReplacement), which is the same
 // row, and the zero pods.IdleDecline where none stands. It is the read of an update round that
 // only a start waiting on the pod would open, which a decline that stands by the idle rule
 // (pods.IdleDecline.Stands) and was checked since the wait began (pods.IdleDecline.CheckedSince)
@@ -1006,7 +1006,7 @@ func declinedWorkTx(ctx context.Context, tx pgx.Tx, project, issue, pod string) 
 }
 
 // ForgetIdleDecline deletes the decline of issue's release, if one stands: the issue is done or
-// its tree is closing, so no idle release of its pod is coming, or a workspace check has just read
+// its tree is closing, so no release of its pod is coming, or a workspace check has just read
 // the workspace and found nothing that origin does not hold, so the work the decline named is gone
 // and no rule may keep the pod for it. A decline the table does not hold is success, so a retried
 // delete finishes.

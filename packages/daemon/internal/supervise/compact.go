@@ -386,7 +386,7 @@ func compactStart(m *Machine, ctx context.Context, _ Event) error {
 	}
 	// Nothing is asked of a session the claim does not hold (holdRecorded, plan E's t-e-54): a
 	// compaction runs Oh My Pi's summarizer over the session and can start a turn, which would put
-	// a process the boot could not suspend to work under another claim's session, or one no claim
+	// a process the boot could not stop to work under another claim's session, or one no claim
 	// holds, as a task would (sendPending; review round 13 of #4220). No refusal of the claim's
 	// state either: the state takes a compaction, and what stops it is the session, so
 	// Machine.Compact answers it as a take that did not happen, carrying the hold's own refusal,

@@ -1531,7 +1531,7 @@ func KeepsSlot(issue Issue) bool {
 // the issue's tree root; live is whether the tree is live (LiveRoots). The design gate is read
 // by no part of this: a gate open or closed changes neither whether the tree runs nor whether
 // the issue keeps a row (KeepsSlot). The slot is accounting only: taking one away
-// suspends no claim, moves no phase and writes no Dispatch status.
+// ends no claim's session, moves no phase and writes no Dispatch status.
 //
 // It is the daemon's own rule's statement (MainRule.NeedsSlot), kept under this name for the
 // reason KeepsSlot is (20261111214351_issue_released_for_wait's header names it).
@@ -2072,7 +2072,7 @@ func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) b
 // ends any), whatever its lifecycle says. That change keeps the gate the generation before it
 // opened, so the gate says nothing of the change's own generation. A request inside the linger,
 // or after its expiry and before a tree_close row reserved the cleanup, finds the lifecycle open
-// and the root's architect suspended by the linger. Read as running, the tree would start the
+// and the root's architect's session ended by the linger. Read as running, the tree would start the
 // root's first phase and never that architect: only the promotion starts it
 // (workflow's StartPromotedArchitect). A re-admission inside the linger finds the lifecycle open,
 // and the opening of the gate it cleared is its new generation's own, so that opening makes the

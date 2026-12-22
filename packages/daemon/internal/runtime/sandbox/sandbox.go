@@ -1288,7 +1288,7 @@ func (r *Runtime) sendSuspended(ctx context.Context, s *sandbox) (*sandbox, erro
 // Release is a claim-scoped operation: it ends at most the recorded role process and forgets the
 // claim from this runtime. It never suspends or deletes an issue Sandbox, even when this runtime
 // sees no sibling role: the issue's Sandbox, Secrets, pod and that pod's disk go by the tree cleanup
-// (CleanupTree, once every claim of the tree retired), the issue's close and release (SuspendIssue;
+// (CleanupTree, once every claim of the tree runs nothing), the issue's close and release (SuspendIssue;
 // ReleaseIssue keeps a Sandbox owning a kept volume) and the orphan sweep. An update round's
 // replacement (ReplacePod, ReplaceIssuePod) takes the pod, and with it the disk the pod owns, and
 // keeps the Sandbox, Suspended, with its Secrets and a kept volume (replaceRoundPod). A launch that
@@ -1317,7 +1317,7 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 // controller pod (podKindOf), which only the controller's claim names; its Secrets and volume go
 // with it through their owner references. Any other Sandbox, an issue's above all, is left as it
 // is, and the decision costs no API read and takes no turn. One the store does not hold is the
-// orphan sweep's once the claim has retired. The delete runs under the pod's launch turn and is
+// orphan sweep's once the claim is over. The delete runs under the pod's launch turn and is
 // fenced to the Sandbox the store showed (deleteFenced): a relaunch of the controller that holds the
 // turn meanwhile writes the Sandbox (recordAddresses), so the delete conflicts and leaves the
 // Sandbox to the orphan sweep, which judges it again on the claims known then, and a relaunch that
@@ -1341,7 +1341,7 @@ func (r *Runtime) releaseControllerSandbox(ctx context.Context, token claim.Toke
 	return nil
 }
 
-// guardControllerVolumeReap runs before Release suspends the controller, so a
+// guardControllerVolumeReap runs before Release stops the controller's process, so a
 // file-backed session refusal leaves its process and claim unchanged.
 func (r *Runtime) guardControllerVolumeReap(ctx context.Context, token claim.Token) error {
 	s, err := r.controllerSandbox(ctx, token)

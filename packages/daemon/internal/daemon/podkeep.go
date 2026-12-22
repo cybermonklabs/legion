@@ -88,7 +88,7 @@ func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, re
 
 // podKeepStands is whether the issue's decline row still holds pod at now against a wait that
 // began at since, and that row: the record of an earlier round's keep of it (recordPodKept), of
-// the idle release's own decline of it, or of the close of a left pod, which all write the one row
+// the unowned-pod release's decline of it, or of a left pod's close, which all write the one row
 // of the issue. It reads the row (store.Store.IdleDeclineOf) by the one rule that ends a decline
 // (pods.IdleDecline.Stands): a start of a claim of the issue after the last read, a turn that a
 // live claim of it started after that read, another pod than the one read, or, for a read that
@@ -482,7 +482,7 @@ func roundPodWaiters(group []supervise.Claim, round string) []supervise.Claim {
 // keptMoment is the moment a round's keep records (recordPodKept): the read's own, readAt, or,
 // where a claim of the issue was in a turn at the read, a microsecond before the start of the
 // earliest such turn. A turn that runs past the bound runs on in the kept pod and can change the
-// workspace after the read, so it is a turn after the record, and the idle release's read that may
+// workspace after the read, so it is a turn after the record, and the release's read that may
 // end the record is made once it has ended (pods.IdleDecline.TurnedSince).
 func keptMoment(readAt time.Time, group []supervise.Claim) time.Time {
 	at := readAt

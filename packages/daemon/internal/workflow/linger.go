@@ -27,14 +27,14 @@ import (
 // human's move; the architect above it is told, and decides what the rest of its tree does, as the
 // shipped daemon routes a child's close to the architect. A later todo re-enters the child. What
 // becomes of the child's claims is the status's: a child parked in backlog, icebox or triage has
-// every claim suspended with its session, for a later todo to resume; a child closed as done with
+// every claim's session ended, the session kept for a later todo to resume; a child closed as done with
 // no merge of its set in hand (close_root, a human's done) is finished, so each of its claims is
 // closed (issue_close: queued, its session kept for a later todo). Its pod goes either way, and
 // the disk it ran on with it, so its Sandbox is deleted either way (record.IssueSuspend), while
 // its parent keeps running in a pod of its own. The one exception is a merged child parked while
 // its check runs, in verifying or at done: it keeps its checking role and its pod, so the look
-// finishes there and the check's close then retires that claim and frees the pod, and every other
-// claim is suspended. A merged child closes on its checks once its production check closed in
+// finishes there and the check's close then stops that claim and frees the pod, and every other
+// claim's session is ended. A merged child closes on its checks once its production check closed in
 // verifying; a person's done after a merge of its set can close it with that check still to open
 // or open, which the close spares the checking role for (podFree, below). A project whose
 // `production_check` is off checks nothing in production, so its merged child close is like any
@@ -88,7 +88,7 @@ import (
 // function — a status moving to backlog, icebox, triage or done (dispatchIssue), a phase reaching
 // done (transition), the architect's close_root, and LeaveUnslotted — and the controller's tick is
 // the backstop. The child's check opens after that close, so its start row follows the linger's
-// suspends and resumes the checking role as a root's own check does, rather than being stopped by
+// end_session rows and resumes the checking role as a root's own check does, rather than being stopped by
 // them.
 //
 // Whatever the departure, the held start goes with the phase it was held in: an issue that leaves
@@ -622,7 +622,7 @@ func leftNotice(child record.Issue, status string, names []string, members []rec
 // leaveUnderOperator takes a waiting root out of the workflow while the operator runs a tree under
 // its key: its record's phase is done, so todo with the label re-admits it as a closed root's does,
 // and its task, where it has one, ends as a leave's does. Its claims, its pod and its tree's
-// cleanup are the operator's, which share the root's tokens and names, so no suspend,
+// cleanup are the operator's, which share the root's tokens and names, so no end_session,
 // IssueSuspend, linger close or disarm is queued for the workflow's record, and the workflow never
 // ran a phase of it to check in production. The one row it queues is the move's Dispatch claim
 // release (releaseParkedClaim), as every move short of a close does: it releases nothing while the
@@ -1113,10 +1113,11 @@ func InWorkflow(issue record.Issue) bool {
 	return issue.Standing().InWorkflow(record.OutOfWorkflow)
 }
 
-// beginLinger suspends the root's whole tree and arms its linger deadline, ending the root's hold
-// if it has one, as a child's leave does, and its task with the state its leave at status gives it
+// beginLinger queues the end of each unspared session in the root's tree and arms its linger
+// deadline, ending the root's hold if it has one, as a child's leave does, and its task with the
+// state its leave at status gives it
 // (leaveState). Its one caller (leave) calls it once per close: a root that already lingers leaves
-// no second time. The suspension spares the agent of every retro of no phase open in the tree: a
+// no second time. The end spares the agent of every retro of no phase open in the tree: a
 // retro after a close, or a retro beside the merge of a member in merging. It spares too the agent
 // of the retro the root's own close starts or keeps (plan.agent, where plan is of a retro), and the
 // worker of each open production check of a member whose work does not run again. Each keeps its
@@ -1151,8 +1152,8 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		return err
 	}
 	for _, member := range members {
-		// A check that already outlives this close keeps its worker reachable too. Its idle
-		// release frees the otherwise-unused pod.
+		// A check that already outlives this close keeps its worker reachable too. The release of
+		// a pod no claim owns frees the pod once nothing uses it.
 		if !record.RunsAgain(member) {
 			checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, member.Key)
 			if err != nil {
@@ -1335,8 +1336,8 @@ func (e *Engine) handOver(ctx context.Context, tx pgx.Tx, root, child record.Iss
 // the tree_close rows and the workspace removal of each member whose retro after its close is open:
 // that retro keeps its agent and its pod. Nor is the tree's cleanup reserved while it is open
 // (store's ReserveWorkflowTreeCleanup), so the tree's lifecycle stays open for the retro's agent,
-// which an idle release takes and a message to its role topic wakes, and for the root architect a
-// finding of it wakes (retroWake), whose session the close ended. The end of the tree's last open retro
+// and for the root architect a finding of it wakes (retroWake), whose session the close ended. The
+// end of the tree's last open retro
 // writes the close of what is left once the hour Envoy keeps a finding's message has passed
 // (closeTreeAfterRetros): a fact naming RetrosEnded is that close coming due (closeAfterRetros). A
 // fact naming RetrosEnded while the linger still runs is the stop of the root architect that the

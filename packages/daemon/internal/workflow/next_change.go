@@ -80,7 +80,7 @@ func ChangeInPlace(issue record.Issue) ChangePlace {
 // ended before the start.
 //
 // It raises the issue's own generation and never its tree's, so a root's next change keeps each
-// member's queued idle release, its suspension and its design-news credits, and leaves the tree's
+// member's queued pod release, its suspension and its design-news credits, and leaves the tree's
 // architect's run standing. It touches no other issue's record, phase row, pull request, gate or
 // claim.
 //

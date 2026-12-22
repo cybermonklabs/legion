@@ -87,8 +87,8 @@ type Runtime interface {
 	// when ctx ends.
 	Observe(ctx context.Context) (<-chan Observation, error)
 	// ReconcileOrphans ends what this runtime owns that belongs to no known claim — what a crash
-	// between spawning a process and persisting its locator leaves behind. known is every claim the
-	// daemon has not retired; the located ones also join the watch. The daemon reads known before
+	// between spawning a process and persisting its locator leaves behind. known is every claim
+	// that is not over; the located ones also join the watch. The daemon reads known before
 	// it calls this, while claims may launch, so what the runtime itself launched and has not
 	// released is never an orphan, known or not. What an earlier sweep adopted protects nothing: a
 	// process no sweep's known set names any more is the orphan sweep's. An entry that fails
@@ -136,8 +136,8 @@ type Runtime interface {
 	// answer (api's claims/ready-for-update), and replaces the
 	// place (ReplacePod) once every asked role has answered, no turn runs and no claim's activity
 	// report holds it (internal/daemon's roundEnd.holding), or at the round's bound
-	// (pod_update_grace_minutes) whatever the roles answered and whatever runs, a holding
-	// suspension excepted. A place whose drift is only of kinds that drain, and that no start waits
+	// (pod_update_grace_minutes) whatever the roles answered and whatever runs, a project's
+	// pause excepted. A place whose drift is only of kinds that drain, and that no start waits
 	// on, keeps working as it is until it is next made; one on an older image the daemon replaces
 	// at a quiet moment (internal/daemon's replaceQuietPod).
 	//
@@ -182,7 +182,7 @@ type Runtime interface {
 	// leaving the question to a nil.
 	ReplacePod(ctx context.Context, k Known, due func(context.Context) error) error
 	// CleanupTree deletes what the runtime holds for tree beyond its claims' processes, once every
-	// claim of the tree has retired and the tree's cleanup is reserved (store.CleanupReservedTree);
+	// claim of the tree runs nothing and the tree's cleanup is reserved (store.CleanupReservedTree);
 	// nil once nothing of it remains. A runtime that holds nothing per tree returns nil at once.
 	CleanupTree(ctx context.Context, tree string) error
 }
@@ -235,8 +235,8 @@ var ErrAwaitingPodRound = errors.New("the launch waits for its pod's update roun
 //
 // The claim records no process while it waits, so the pod is what the daemon's update round has
 // of it: the claim's machine keeps Pod (supervise's Claim.AwaitsPod) until a later try is
-// not refused for want of the round, or the claim's process is let go (supervise's letGo: a
-// suspension, a retirement or a failure of the claim), and the round opens over that pod and
+// not refused for want of the round, or the claim's process is let go (supervise's letGo: an end
+// of the claim's session or a failure of the claim), and the round opens over that pod and
 // replaces it through this locator where no claim records a process in it (internal/daemon's
 // groupPod, podProcess). Without it, a pod whose only claim is the one refused would never have a
 // round, and the claim would be refused at every try.
@@ -466,8 +466,8 @@ var ErrPodGone = errors.New("the pod the locator records is not there")
 // IssuePodReader reads which pod an issue's Sandbox holds now, asked by the issue alone: the uid
 // of that pod, "" where the runtime holds no Sandbox of the issue or the Sandbox holds no pod, and
 // read false where the runtime cannot say at all. It exists beside PodDrift because it needs no
-// locator: an update round whose claims record no pod — every claim suspended, since a suspension
-// lets the process go and its locator with it (supervise's letGo) — has no claim left to ask
+// locator: an update round whose claims record no pod — every claim's session ended, since an end
+// of a session lets the process go and its locator with it (supervise's letGo) — has no claim left to ask
 // PodDrift through, and only the issue to ask by (internal/daemon's podlessRound). A pod other
 // than the round's own, or none, is that round's pod gone, and the round ends. The round's own pod
 // is replaced by the issue where nothing holds it (IssuePodReplacer), and otherwise, or with no
@@ -663,8 +663,8 @@ type IssuePodDriftReader interface {
 
 // IssuePodReplacer ends the pod of an update round that has no role process in it, asked by the
 // issue alone, and returns when the runtime no longer has that pod. It is ReplacePod for a round
-// with no claim left to name the pod through: every role of the pod is suspended or between
-// launches, so no claim records a locator in it, and ReplacePod has no process to act through
+// with no claim left to name the pod through: every role of the pod has had its session ended or
+// is between launches, so no claim records a locator in it, and ReplacePod has no process to act through
 // (internal/daemon's podlessRound and roundWithNoProcessInItsPod, dispatch://INFRA-4109 R7).
 // Without it such a round holds the pod, and the issue's next launch goes into a pod that the
 // round is about to replace.
@@ -765,7 +765,7 @@ type IssueSuspender interface {
 }
 
 // IssueReleaser stops an issue's pod for a release, which leaves the issue in the workflow: the
-// idle release, and the release of a pod no claim of the issue can use. It is named apart from
+// release of a pod no claim of the issue can use. It is named apart from
 // Runtime.Release, which ends one claim's process. It stops the pod once authorize, called under
 // the runtime's issue launch lock, says the release still stands (false finishes the release
 // without acting). Then it keeps what the issue's next pod can use: a Sandbox that owns the
@@ -933,9 +933,8 @@ func WorkspaceReadBudget(ctx context.Context, defaultBudget time.Duration) time.
 // issue shares holds work that no branch or tag on origin holds. A pod update round makes it before
 // each replacement it makes through a claim, and replaces the pod only over a read that found
 // nothing, unless the round is over a drift that breaks the pod (R7 of #5285; a kept volume is no
-// exception). The idle release and
-// the close of a left pod with a live claim make it before they take the pod, and take it only
-// when the read finds no work. The caller names the live claim by its token, not its role:
+// exception). The close of a left pod with a live claim makes it before it takes the pod, and
+// takes it only when the read finds no work. The caller names the live claim by its token, not its role:
 // multiple claims of one role can run in the same issue pod.
 // Its shim reads the workspace with the jj it already works with. This includes a current reviewer,
 // whose local edits must be counted before the pod is taken; for a legacy or unrecorded-contract
@@ -1216,7 +1215,7 @@ func RegistrationDeadline(boot time.Duration, intervals int, grace time.Duration
 // the claim Release ends: the claim, and its process when one runs.
 type Known struct {
 	Claim claim.Token
-	// Locator is the claim's process; nil when none runs — suspended, failed, or never launched.
+	// Locator is the claim's process; nil when none runs — its session ended, failed, or never launched.
 	Locator *Locator
 }
 
@@ -1633,11 +1632,11 @@ const (
 	// runtime observes, the project controller's included: the reading is of the cause of the end,
 	// not of the kind of pod.
 	PodEndNotOurs PodEndReading = "pod_end_not_ours"
-	// PodEndOurs: an act of the daemon's own ended the pod — an issue's close or an idle release's
+	// PodEndOurs: an act of the daemon's own ended the pod — an issue's close or a release's
 	// teardown, a tree's cleanup or the orphan sweep, an update round's replacement or a
 	// relaunch's. Such an end is charged exactly as it is without the reading: the daemon's own
 	// replacements already answer for themselves (Displaced), and a close or a cleanup has
-	// suspended or released the claim before its pod goes.
+	// ended the claim's session or released the claim before its pod goes.
 	PodEndOurs PodEndReading = "pod_end_ours"
 )
 

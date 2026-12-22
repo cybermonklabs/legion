@@ -30,15 +30,15 @@ func ReadPhaseCompletion(ctx context.Context, pool *Pool, token claim.Token) (su
 }
 
 // upsertClaimAndWork writes ordinary claim fields, then the explicit work operations carried by
-// this decision, under the same row lock and in the same transaction, and answers the over mark
-// the claim write left (upsertClaim): the work operations move neither the state nor the issue it
-// is computed from.
-func upsertClaimAndWork(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error) {
-	over, err := upsertClaim(ctx, tx, c)
+// this decision, under the same row lock and in the same transaction, and answers what the claim
+// write left (upsertClaim): the work operations move neither the state nor the issue the over
+// mark is computed from, and leave the message mark as it is.
+func upsertClaimAndWork(ctx context.Context, tx pgx.Tx, c supervise.Claim) (rowWritten, error) {
+	written, err := upsertClaim(ctx, tx, c)
 	if err != nil {
-		return false, err
+		return rowWritten{}, err
 	}
-	return over, advancePhaseWork(ctx, tx, c)
+	return written, advancePhaseWork(ctx, tx, c)
 }
 
 func advancePhaseWork(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {

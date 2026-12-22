@@ -386,9 +386,9 @@ func (s *server) postClaimEvent(w http.ResponseWriter, r *http.Request, m *super
 // asked nothing of the machine.
 //
 // The decision runs on a context of its own (decision), so the route's answer does not cancel it:
-// it outlives the caller's connection, it ends at the daemon's drain, and a suspension cancels the
-// start it runs, as it cancels every start (supervise's stopStart). It takes a store mark of its
-// own (pg.Worker), because it runs on a goroutine beside the request. The claim
+// it outlives the caller's connection, it ends at the daemon's drain, and an end of the claim's
+// session cancels the start it runs, as it cancels every start (supervise's stopStart). It takes a
+// store mark of its own (pg.Worker), because it runs on a goroutine beside the request. The claim
 // stays recorded as a route's decision (RouteDecisions) until that decision ends, as it stayed
 // while the route waited for it, so the daemon's stop treats the claim as it did before. Where
 // the route answered before the end, the end is logged (logStartEnded), and the claim's state —

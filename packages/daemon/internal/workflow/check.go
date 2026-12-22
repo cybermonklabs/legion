@@ -32,7 +32,7 @@ const CheckLookBound = 2 * time.Hour
 
 // CheckWakeFloor is the soonest a look may follow the report that named it: a wake named less
 // than this far ahead is moved out to it (clampWake). A look costs an agent turn, and a pod launch
-// where the idle release has taken the checker's pod since the report; a checker still live
+// where the checker's pod has gone since the report; a checker still live
 // between looks takes the look in its running session. So a report naming its own moment would
 // spend them faster than a look takes to start.
 const CheckWakeFloor = time.Minute
@@ -61,7 +61,7 @@ func (e *Engine) checkRole() claim.Role { return e.cfg.ProductionCheckRole }
 // then the look (startLook). A project whose `production_check` is off has no role to work a check
 // (checkRole), and opens nothing at all: no record, no bound row and no look, only the line saying
 // it had nothing to check.
-// wake is only how the open is logged: a lingering tree's member has its claims suspended,
+// wake is only how the open is logged: a lingering tree's member has its claims' sessions ended,
 // so the look's start row is a wake of the checking role's claim, where a running tree's is a task
 // handed to that role's live session; the rows are the same, since the start resumes either.
 // merge is the merge of one pull request of the issue's set whose check this is: the snapshot the
@@ -1000,8 +1000,8 @@ func (e *Engine) closeCheck(ctx context.Context, tx pgx.Tx, check *record.Produc
 // checkClosed ends the checking role's work after the check has closed. Its close (issue_close)
 // reaches the claim the looks ran on, the one that worked the checking role's step at the check's
 // generation (lookStart, checkWorkerNamed). The role stays live if it serves a retro or another
-// open check, including between looks. Ordinary idle release frees its unused pod. A new run keeps
-// its claims and pod. A verifying issue asks for a new read, and its close owes the
+// open check, including between looks. The release of a pod no claim owns frees its unused pod.
+// A new run keeps its claims and pod. A verifying issue asks for a new read, and its close owes the
 // close-wait-no-result judgement to the first usable read made after the close
 // (closeNoResultAtRead): the newest stored read can be older than a pass recorded just before the
 // close. The close keeps what that judgement reads (record.OwedClose) on the check's list of the
@@ -1095,7 +1095,7 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 // task of that look (retireLook, unreported: a report's own end, when a report closed it, is
 // checkReported's), and logs the close with the issue and the merge commit, and with replacedBy,
 // the merge commit of the later merge whose check replaces it (openCheck, closeEarlierCheck),
-// where one does: "" for every other close. It closes no claim and suspends nothing, which is what
+// where one does: "" for every other close. It closes no claim and ends no session, which is what
 // a replacement or a run's leave without a replacement check needs (openCheck, closeEarlierCheck,
 // leave). Every other close adds the end of the checking role's part in the check (checkClosed),
 // through closeCheck or, for a report, checkReported itself.

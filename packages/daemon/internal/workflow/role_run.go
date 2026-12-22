@@ -11,13 +11,13 @@ import (
 
 // StopActs is whether a queued stop, row id, still acts on its claim when the outbox runs it, with
 // lastStart the newest start the outbox ran against the claim (its last_start_row), and root the
-// issue's tree root as recorded, read only for a tree close. The outbox asks it of every suspend
+// issue's tree root as recorded, read only for a tree close. The outbox asks it of every end_session
 // and issue close of the issue's own tree, of every step stop, and of a tree close whose tree holds
 // no cleanup reservation. StartFor asks it of every queued stop, so all read one rule. The other
 // executor fences are listed on record.SuperviseRequest.Generation. A reserved cleanup close still
 // ends its claim's session and drives the cleanup however stale its generation (reservedTreeClose). A tree
 // close acts while its tree lingers at the root generation it names (record.Issue.LingersAt): never
-// once re-admission has moved the root on. A suspend — an issue's close, a child's leave, or a
+// once re-admission has moved the root on. An end_session — an issue's close, a child's leave, or a
 // re-entered child's interrupted run — a step stop — the process of the step a stopped task ran
 // (stopTask) — and an issue close — a child's leave as done — act unless a newer start has already
 // run: that start replaced the run the stop was written for, so acting would stop the run it began
@@ -75,7 +75,7 @@ func lastStartRow(run record.RoleRun) int64 {
 // still act is a start. A stop that still acts (actingStop) undoes any older start, which may run
 // first, so past one only a newer queued start for current counts. With none, a queued start for
 // current counts, and so does a claim of root's tree that may have a process: a live one. No start
-// acts while the tree lingers, and the tree's close queues a suspend of every claim, so such a
+// acts while the tree lingers, and the tree's close queues an end_session of every claim, so such a
 // claim was started since the tree ran again. A claim still in another tree was not: a carried
 // child's role whose turn in its old tree has not ended is live there, and promotion starts it, a
 // start that waits until the claim has stopped in that tree (the outbox's stopElsewhere) and then

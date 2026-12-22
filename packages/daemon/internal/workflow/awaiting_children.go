@@ -128,9 +128,6 @@ type childrenHold struct {
 //     at. The wait holds the start of its owner alone, so the return sends that one start
 //     (ReturnFromChildren);
 //   - marks the issue moved, since this is a phase write (the rule in dispatchIssue);
-//   - where the issue then stands in awaiting_children, cancels every open backstop of the
-//     parent's pod, since no role of it has a phase for one to wake it into (R11), where the engine
-//     holds the pod tables (Config.Pods); another task's work that runs keeps its backstops;
 //   - drops the merge forward the record holds on the pull request of each task of the issue where
 //     it then stands in awaiting_children, and on the owner's alone where another task runs
 //     (clearMergeForward, clearMergeForwardWhere), as a move into implementing drops its task's, so

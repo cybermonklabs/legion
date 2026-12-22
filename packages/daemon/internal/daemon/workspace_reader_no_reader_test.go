@@ -331,6 +331,25 @@ func TestNoReaderNoticeWaitsForItsRecipient(t *testing.T) {
 	wantToldOnceEach(t, delivered, rig.issue.Tree, rig.issue.Key, readerPod, store.PodReleaseIdleRelease, records.Observations)
 }
 
+// Both recipients are told that the unreadable pod was being released because no claim owns it.
+func TestNoReaderNoticeNamesTheUnownedPodRelease(t *testing.T) {
+	t.Parallel()
+	rig, _ := noRoleRig(t, false)
+	publisher := noticeRecipients(t, rig)
+	rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
+	rig.rt.FailWorkspaceWork(rig.issue.Key, launcherNoReaderRead(rig.issue.Key, readerPod))
+
+	rig.w.releaseUnownedPods(context.Background())
+	rig.drain(t)
+
+	want := fmt.Sprintf("The daemon did not delete pod %s of %s. The workspace check for the release of a pod no claim owns found no reader.", readerPod, rig.issue.Key)
+	for _, notice := range noReaderNoticesTold(t, rig, publisher) {
+		if !strings.Contains(notice.Reason, want) {
+			t.Errorf("the notice reads %q, want it to say %q", notice.Reason, want)
+		}
+	}
+}
+
 // The evidence of a read that found no reader carries a shim's words from the pod, and the record
 // of that read (store.WorkspaceNoReader) keeps each line as the store keeps a far side's text
 // (storetext.FarSideErrorEnds), the bound under which the notices quote it (quotedEvidence): a

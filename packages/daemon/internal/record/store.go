@@ -1286,7 +1286,7 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 // admission cap counts the issues the daemon has started, and this row is the delivery that puts one to work, so
 // it is where the cap is applied (startWaitsForSlot). The store repeats this last rule (its
 // slotWaitingStart, which TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot holds to this
-// one), so the idle release keeps no pod for such a start. A start carrying work also waits behind
+// one), so no release keeps a pod for such a start. A start carrying work also waits behind
 // an earlier first-message start of that claim and generation (SuperviseRequest.FirstMessage)
 // while that row stands: the outbox finishes it once that message starts a turn, or once the
 // message's keep has ended and no turn can start from it. Supervise
@@ -1328,7 +1328,7 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 //
 // None of these rules holds back a row other than the ones it names. A row that is merely unclaimable
 // takes no lease, and the lane rule (outboxLaneFree) blocks only on a live lease, so an issue whose
-// worker start waits for a slot still runs its close's suspend, its Dispatch status writes and its
+// worker start waits for a slot still runs its close's end_session, its Dispatch status writes and its
 // notices as they come due. That is what lets a transition apply at once and hold only the start.
 // The publish kind is written in as an SQL literal, as the pause rule's kinds are
 // (pauseFreeClause), so no statement's parameters move.
@@ -1389,8 +1389,8 @@ func supervisedClaimSQL(alias string) string {
 
 // outboxLaneFree is the rule that a lifecycle row ($5 is the lifecycle lane's kinds) runs only while
 // no other lifecycle row of its issue is under a live lease. Each lifecycle row reads the issue and
-// its claims and then acts on what it read — a start launches the role of the issue's phase, or of its running step at step, a
-// suspend stops the roles a start launched, a workspace removal takes the workspace they used — and
+// its claims and then acts on what it read — a start launches the role of the issue's phase, or of its running step at step, an
+// end_session stops the roles a start launched, a workspace removal takes the workspace they used — and
 // they were written to run one after another, each in the state its predecessor leaves (OutboxLane).
 // A lifecycle lane runs its rows that way on its own, but a lane is one daemon's: with the rule in
 // SQL, no daemon runs one of an issue's lifecycle rows beside another's lease of one — a daemon of

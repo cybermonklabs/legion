@@ -527,7 +527,7 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 // notice drops). The first is its own sign-off, whose only recipient would be the architect that
 // just acted. The second is the merge that closes the issue, whose close tells the architect above
 // a child child-closed itself (leave) and closes the child's own architect with its other claims,
-// and suspends a root's architect with the rest of its tree. The third is a child's gate opening,
+// and ends the session of a root's architect with the rest of its tree. The third is a child's gate opening,
 // the move out of admitted that starts the child's first phase (StartFirstPhase). That start tells
 // the architect above the child with a child-status (ChildStartedNotice), and the child's own
 // architect, which the move starts (gateOpened), learns of the child from its catch-up.

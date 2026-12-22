@@ -97,7 +97,7 @@ func (e *NotPausedError) Error() string {
 
 // PauseRow is one outbox row a pause or a resume queues, encoded by its caller
 // (record.NewOutboxRow). The store does not import record, whose own tests import the store, so
-// the payload is the caller's to build, as every row of an idle release is (IdleReleaseRow).
+// the payload is the caller's to build, as every row of a pod's release or close is (IdleReleaseRow).
 // Issue is the row's key (record.OutboxRow.Issue), which its builder decides: a stop's row is
 // keyed by its claim's issue or, for a claim of another project's issue, by the project
 // (pause.StopKey in internal/pause), and a controller's notice by the project.
@@ -127,7 +127,7 @@ type PauseRequest struct {
 	At time.Time
 	// StopRow builds the `pause_stop` row of one claim the pause asks to stop: a `supervise` row
 	// keyed by the claim's issue or by the project (PauseRow.Issue), which runs in that key's
-	// lifecycle lane as a `suspend` row does.
+	// lifecycle lane as an `end_session` row does.
 	StopRow func(pause Pause, stop PauseStopClaim) (PauseRow, error)
 	// Notice builds the controller's notice of the pause, queued under the project's key, or is
 	// nil to queue none: the operator's pause tells the controller, and the controller's own pause

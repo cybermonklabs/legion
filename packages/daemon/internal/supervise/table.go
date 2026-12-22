@@ -703,13 +703,12 @@ type ResumePause struct {
 // the listener's report of a message for the claim's role or session, or a start row whose wake
 // carried one (dispatch://INFRA-5682 R1). At is the mark the daemon's write answered, which need
 // not stand. The claim takes the mark the store holds when the event reaches it, and At where that
-// read fails (Claim.MessageMarkAt, markMessage), since a write since, such as the claim's
-// retirement, may have ended At; and a wake of the claim waiting in the pacing's second queue
+// read fails (Claim.MessageMarkAt, markMessage), since a write since, such as the one at the
+// end of its session, may have ended At; and a wake of the claim waiting in the pacing's second queue
 // moves to the first, so a role whose message Envoy keeps an hour is not woken behind a restart's
 // backlog. It writes nothing to the store: the daemon persists the mark before it posts this, and
 // posts it before the start it belongs to, so the launch that start raises joins the first queue.
-// Every state takes it and none moves, since the mark decides nothing else; a retired claim takes
-// no mark from it, as the store's mark takes none.
+// Every state takes it and none moves, since the mark decides nothing else.
 type MessageMarked struct {
 	Claim claim.Token
 	At    time.Time
@@ -1499,8 +1498,9 @@ func fillTable(t *builder) {
 	t.ignore(onProbeTimer, noProcess, processless...)
 
 	// A request's revive the window after a refused claim write held back is made over the claim as
-	// the request found it (reviveAfterWindow), so an admission the tree lifecycle refuses leaves it
-	// queued or failed, as it was.
+	// the request found it (reviveAfterWindow), and the boot's relaunch a store that did not answer
+	// left unmade over the claim as the boot released it (relaunchUnfinishedAtProbe), so an admission
+	// the tree lifecycle refuses leaves it queued or failed, as it was.
 	t.row(onRelaunchTimer, "the waiting relaunch is tried again", relaunchAgain,
 		[]ClaimState{StateFailed, StateQueued}, StateLaunching)
 	t.ignore(onRelaunchTimer, "no relaunch is waiting", StateQueued, StateShimConnected, StateRegistered,
@@ -1747,8 +1747,7 @@ func fillTable(t *builder) {
 	// A wake for a waiting Envoy message reaching the claim (MessageMarked). The mark decides nothing
 	// but the queue a paced wake of the claim waits in (WakeQueue), so every state takes the event and
 	// none moves: a wake that waits in the pacing's second queue moves to the first, and nothing else
-	// changes. The claim takes the mark the store holds, and a retired claim takes none
-	// (markMessage).
+	// changes. The claim takes the mark the store holds (markMessage).
 	t.row(onMessageMarked, "a wake for a waiting message marks the claim: its paced wake goes to the message queue", messageMarked,
 		nil, slices.Concat(live, processless)...)
 
@@ -2948,8 +2947,8 @@ func (m *Machine) busyTurnBegun(delivery string) {
 // process the relaunch starts rather than to the one it replaces. The settlement runs first, so
 // the turn's own finished task retires before the relaunch rather than being taken back and sent
 // again to a worker that already did it. refreshPlugin is what decides it, not relaunchStale: by
-// now a registration may have recorded this daemon's contract, and the claim's state and held
-// suspension are what they are at this moment, not what they were when the sweep found it.
+// now a registration may have recorded this daemon's contract, and the claim's state is what it
+// is at this moment, not what it was when the sweep found it.
 //
 // That re-decision can come to nothing at all — the registration above is exactly the case
 // (holdStaleRelaunch) — so the send runs after it rather than in its place: a task left unsent
@@ -3155,7 +3154,7 @@ func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
 // the work. The task goes back UNREAD — a prompt answered that way was never read, which is this
 // site's to say and not the policy's — for that turn's end to send again. Charged, this was the
 // third path's own loop: a relaunch resumes the session, the resume starts a turn, the task that
-// follows meets it, three such answers retire the claim, and the retirement launches again, at a
+// follows meets it, three such answers retire the claim's process, and the retirement launches again, at a
 // full session resume a cycle (dispatch://INFRA-3103). A ready or idle claim is recorded working
 // for that turn (recordBusyTurn), so the task waits for its end — its agent_end, or the sweep's
 // answer that the agent is in no prompt (askTurnOver) — rather than going into it again at the
@@ -3701,7 +3700,10 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 // that launched before) recording a session it does not hold is refused the spawn that would resume
 // it (resumeRefusal), before anything of the claim changes. A claim never launched is not asked:
 // its launch runs into the hold's refusal at start, which charges the launch to its budget and
-// names the refusal as its start failure (acceptance of #4220).
+// names the refusal as its start failure (acceptance of #4220). The boot's relaunch that a store
+// which did not answer left unmade answers the store's failure, and the machine makes it again at
+// the probe interval as the decision ends (handle, endBootRelaunch): no outbox row retries it, as
+// one retries a workflow start's spawn.
 func spawn(m *Machine, ctx context.Context, ev Event) error {
 	spawn, start := ev.(RequestSpawn), m.claim.Start
 	if !spawn.Unfinished {
@@ -4242,9 +4244,9 @@ func exit(m *Machine, ctx context.Context, ev Event) error {
 // The machine asks the role nothing. The sweep enqueues the round's ask to the role's own Envoy
 // topic once the claim records the round (internal/daemon's openPodUpdate, record.UpdateAsk), and
 // the outbox marks the claim asked once that publish reached a session (Machine.PublishUpdateAsk):
-// an ask that reached none marks nothing, so a later sweep asks again. A suspended claim is not
-// revived for the ask, and its machine records the round all the same. A suspension
-// (Claim.PassedOverByRound) takes the claim out of the round's ask and out of its wait: the
+// an ask that reached none marks nothing, so a later sweep asks again. A claim whose session
+// ended is not revived for the ask, and its machine records the round all the same. An end of
+// its session (Claim.PassedOverByRound) takes the claim out of the round's ask and out of its wait: the
 // sweep asks it nothing and the round does not wait for its answer (internal/daemon's roundAsks).
 //
 // A round replaces another the moment the daemon opens it, whatever the claim's worker is doing.
@@ -4410,7 +4412,7 @@ func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 // (endPodUpdate), and a plugin round, which no daemon on this release opens and
 // which ends wherever an earlier daemon's is found — at a registration that speaks this daemon's
 // contract (endCurrentPluginRound), or at the end the sweep posts. They differ only in what they
-// log. sendPending hands nothing to a claim that is not ready or idle, so a failed or suspended
+// log. sendPending hands nothing to a claim that is not ready or idle, so a failed or queued
 // claim is sent nothing by it.
 func (m *Machine) leaveRound(ctx context.Context) error {
 	if err := m.dropUpdateTask(ctx); err != nil {
@@ -4485,7 +4487,7 @@ func (m *Machine) clearUpdate() {
 // in another pod answers for work the dead pod's disk held and that process never saw
 // (Claim.LeftPodRound), so that answer is refused too, under a refusal of its own. What the
 // claim has left is the round's own record rather than where its process is now, so a claim
-// suspended since — its locator gone with its process (letGo) — refuses the late answer the
+// whose session ended since — its locator gone with its process (letGo) — refuses the late answer the
 // same way.
 //
 // The line it logs is the one durable record of the head: the claim's UpdateHead goes with the

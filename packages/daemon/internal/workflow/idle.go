@@ -186,17 +186,17 @@ func (h IdleHold) String() string {
 
 // IdleDecision is what one of the pod rules, UnownedPodRelease or LeftPodClose, decided about one
 // pod: whether it is released, whether it is closed, the hold that kept it when it is neither, and
-// the live claims a close suspends, in the order the view read them. An unowned pod has no live
-// claim to suspend, so UnownedPodRelease names none.
+// the live claims whose sessions a close ends, in the order the view read them. An unowned pod has
+// no live claim, so UnownedPodRelease names none.
 type IdleDecision struct {
 	Release bool
 	// Close is LeftPodClose's decision to finish the close of an issue the workflow has taken
-	// out: each live claim of its pod, named in Claims, is suspended for the daemon, as the
-	// issue's departure suspended it, and the issue's Sandbox goes with its pod and its disk
+	// out: each live claim of its pod, named in Claims, has its session ended for the daemon, as
+	// the issue's departure ended it, and the issue's Sandbox goes with its pod and its disk
 	// (record.IssueSuspend). It is never set with Release.
 	Close bool
 	Hold  IdleHold
-	// Claims lists every live claim the close suspends, including keyed agents.
+	// Claims lists every live claim whose session the close ends, including keyed agents.
 	Claims []store.ReleasedClaim
 	// Read is a release by UnownedPodRelease, or a close by LeftPodClose, of a pod in which no role
 	// process runs, whose disk the release or the close deletes and no read has shown clean: the
@@ -212,7 +212,7 @@ type IdleDecision struct {
 	HoldKinds []string
 }
 
-// Roles is the role each of the decision's suspended claims holds (Claims), in the view's order,
+// Roles is the role each claim whose session the decision ends holds (Claims), in the view's order,
 // which the workspace check reads to find the claim it tells (checkOf) and the close
 // records as its CloseRoles.
 func (d IdleDecision) Roles() []claim.Role {
@@ -249,18 +249,18 @@ func (d IdleDecision) TurnsOnKeptVolume() bool {
 //
 // The one shape no close reaches again is a child that left the workflow while its tree runs on
 // (leftUnderRunningTree): parked in backlog, icebox or triage, or closed as done, under a root
-// still in the workflow. Its departure was its one close (leave): it suspended or closed each of
+// still in the workflow. Its departure was its one close (leave): it ended or closed each of
 // its claims and deleted its Sandbox with the pod and the disk (record.IssueSuspend), and nothing
 // of its running tree closes it again. A claim that runs there after that close runs in a pod
-// built again for it, because an operator's task to a suspended claim, an operator's retry and the
+// built again for it, because an operator's task to a queued claim, an operator's retry and the
 // controller's fresh session each start a claim without reading its issue's standing (the api's
 // deliverEvent, machineRetry and freshSession). Once its
 // turns end nothing stops it. Held as IdleHoldTreeNotLive, that pod stood for as long as its
 // issue did, and every pass recorded a close that was not coming.
 //
 // So that pod is decided by what still works in it, and where nothing does the
-// rule finishes the close the departure made (IdleDecision.Close): each live claim is suspended
-// for the daemon with its session kept, as the departure suspended it, and the issue's Sandbox
+// rule finishes the close the departure made (IdleDecision.Close): each live claim's session is
+// ended for the daemon and the claim queued, as the departure did, and the issue's Sandbox
 // goes with its pod and its disk. The pod is kept, and the first of these that holds is the hold
 // reported, while:
 //
@@ -465,10 +465,9 @@ func leftUnderRunningTree(view pods.IdleView) bool {
 }
 
 // UnownedPodRelease decides whether an issue's pod may be released because no claim of the issue
-// can use it. It exists because an issue every claim of which has failed, had its session ended or been
-// suspended still holds
-// its Kubernetes pod and the pod's reservation (2 CPU and 8 GiB at the defaults), with nobody in
-// it: a claim in any of those three states runs no process (pods.IdleClaim.Live), so no role is
+// can use it. It exists because an issue every claim of which has failed or had its session ended
+// still holds its Kubernetes pod and the pod's reservation (2 CPU and 8 GiB at the defaults), with
+// nobody in it: a claim in either of those states runs no process (pods.IdleClaim.Live), so no role is
 // in that pod and none is coming back to it on its own. Nothing else takes such a pod back, and
 // it stands for as long as the record holds the issue.
 //
@@ -540,7 +539,7 @@ func leftUnderRunningTree(view pods.IdleView) bool {
 // every other hold names something true of a pod that has stood past it. The pause's comes last,
 // since a pause keeps only a pod this rule would release.
 //
-// The decision names no roles. There is no live claim to suspend, so the release this answers
+// The decision names no roles. No claim is live, so the release this answers
 // changes no claim at all: it takes the Sandbox, the pod and the disk, and every path that starts
 // a claim of the issue again builds all three afresh. It deletes that disk only after a read shows
 // it clean (R6 of #5285): the release is Read, and its first row has the pod's
@@ -585,7 +584,7 @@ func UnownedPodRelease(view pods.IdleView, now time.Time, idle time.Duration, sa
 	return IdleDecision{Release: true, Read: !view.KeptVolume}
 }
 
-// idleStateReleasable is whether a live claim's state is one a close may suspend: an agent that
+// idleStateReleasable is whether a live claim's state is one whose session a close may end: an agent that
 // finished booting and is waiting for work (ready), or one that finished a turn (idle). Every
 // other live state is a process in a turn, one starting, or one whose launch is not yet known.
 func idleStateReleasable(c pods.IdleClaim) bool {

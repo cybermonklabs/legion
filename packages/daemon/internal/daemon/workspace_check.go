@@ -264,8 +264,8 @@ func (r *outbox) holdsPod(issue, pod string) bool {
 
 // checkLeftPodWorkspace is the first act of the close of a pod whose issue left the workflow while
 // its tree runs on (workflow.LeftPodClose): the close deletes the pod's disk, so the disk is read
-// first, as the idle release reads it, through a live role where one runs in the pod, and through
-// the pod's launcher where none does (payload.Launcher, R6 of #5285). A read that
+// first, through a live role where one runs in the pod, and through the pod's launcher where none
+// does (payload.Launcher, R6 of #5285). A read that
 // finds work that origin does not hold, or that fails, declines the close (declineFor,
 // store.DeclineLeftPodClose): the pod stays with its roles as they are, the role read through, or
 // for a launcher's read the issue's architect, is told once, and the rule holds the pod while the
@@ -463,7 +463,7 @@ func declineOf(role claim.Role, pod string, readAt time.Time, work runtime.Works
 // declineHold is the hold a declined check keeps its pod under, and the sentence the hold record
 // and the log line carry: what the read found (declineReason), that it found no path of the pod
 // that can read the workspace (noReaderReason), or that it failed and why. A pod a live role runs
-// in is held under the idle release's names, whose spelling is the decline's reason (workflow's
+// in is held under the plain hold names, whose spelling is the decline's reason (workflow's
 // idleHoldNames), and a pod no role runs in, whose launcher read it (unowned, keptDecline), under
 // the unowned_ names, so a reader of the records can tell the two apart.
 func declineHold(unowned bool, work runtime.WorkspaceWork, failed error) (workflow.IdleHold, string) {
@@ -792,7 +792,7 @@ func podReleaseActWords(act store.PodReleaseAct) string {
 	case store.PodReleaseUpdateRound:
 		return "an update round that replaces the pod"
 	}
-	return "the idle release of the pod"
+	return "the release of a pod no claim owns"
 }
 
 // unreadReason is what the hold record and the log line say of a read that failed (readError).
@@ -897,7 +897,7 @@ func keptNoticeDecline(issue, pod string, readAt time.Time, work runtime.Workspa
 // A read that found no path of the pod that can read the workspace (noReaderOf) is decided in that
 // transaction first, under the lifecycle serializer: where a person's confirmation of that pod
 // holds (releaseConfirmationNow), the release goes on as after a clean read, the decline on record
-// is forgotten and the confirmation records that it let the idle release through
+// is forgotten and the confirmation records that it let the release through
 // (useReleaseConfirmation), whatever the teardown then takes, and the line says the release goes
 // on by that confirmation. Otherwise the decline is recorded
 // with the read's record and its two notices (noReaderDecline), and the role is told nothing.

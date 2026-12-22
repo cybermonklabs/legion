@@ -267,7 +267,7 @@ type Claim struct {
 	//     parked launch (runDroppedLaunchForRetry). A claim that records its process carries none
 	//     (NormalizeClaim), so no launch of the claim after that process, a relaunch after its death
 	//     among them, is judged by that start's work.
-	//   - A launch that ends any other way — failed, or suspended by anything but startLeft, a
+	//   - A launch that ends any other way — failed, or ended by anything but startLeft, a
 	//     refusal of the tree's lifecycle among them — keeps it until the next revive overwrites it.
 	Start StartWork
 	// DeliveredRows is every outbox start row whose task this claim queued (RequestDeliver.Row),
@@ -421,7 +421,7 @@ type Claim struct {
 	// each, except the end of a turn that ran under a compaction: that is written with the
 	// compaction's end (compactEnded), or with the death's own write where the process was lost
 	// under the compaction and no compaction end runs (compactionLostProcess). Every other path
-	// that ends a turn — a suspension that stops a process mid-turn, a displacement, a stale
+	// that ends a turn — an end of the session that stops a process mid-turn, a displacement, a stale
 	// address, the stale-plugin relaunch, the stall backstop, a death charged nothing — dates no
 	// end, and leaves the times showing the turn open until a compaction or the next turn moves
 	// them. They are persisted, so a restart keeps what was written: they are what a reader has to
@@ -685,7 +685,7 @@ type Claim struct {
 	// registration records the daemon's own contract, so a registration that still differs while
 	// it equals the daemon's contract is the one that is charged rather than relaunched again
 	// uncharged. A relaunch that was decided but never launched — refused, abandoned at its turn,
-	// or ended in a suspension — writes nothing here, so the mark always names a relaunch whose
+	// or cut off by a session's end — writes nothing here, so the mark always names a relaunch whose
 	// launch was recorded (relaunchMarked, staleRegistration); that write comes before the runtime
 	// starts the process (commitPluginRelaunch).
 	PluginRelaunchFor int
@@ -733,8 +733,8 @@ type Claim struct {
 	// round ends when the process it waits for is replaced. The daemon asks each role of the
 	// round and replaces the pod once every asked role has answered, no turn runs and no claim's
 	// activity report holds it (internal/daemon's roundEnd.holding), or at the round's bound
-	// (pod_update_grace_minutes) whatever the roles answered and whatever runs, a holding
-	// suspension excepted. Work that a role did not push goes with the disk the replacement
+	// (pod_update_grace_minutes) whatever the roles answered and whatever runs, a project's
+	// pause excepted. Work that a role did not push goes with the disk the replacement
 	// deletes.
 	UpdateRound string
 	// UpdateReasons is what the round was opened for, as the daemon found the drift: the task's
@@ -772,8 +772,8 @@ type Claim struct {
 	// (launchAfter).
 	//
 	// It is the round's own record of the claim's part in it, and every reader of that part
-	// reads it rather than the locator: the locator moves under a relaunch and goes with a
-	// suspension (letGo), so a part derived from it thaws the moment a claim is suspended, and a
+	// reads it rather than the locator: the locator moves under a relaunch and goes with an end of
+	// the claim's session (letGo), so a part derived from it thaws the moment a claim's session ends, and a
 	// late answer from the process in the new pod counts for a round it took no part in.
 	// UpdateRound is left as it was when a claim leaves, so the claim is still a member of the
 	// round it left and the report of what that round's pod took with it still weighs the claim.
@@ -1001,7 +1001,7 @@ func IsPluginRound(round string) bool { return strings.HasPrefix(round, PluginRo
 // It is read from the round's own record and from nothing else (UpdateLeftRound, written by
 // leftPodRoundAt where the launch records the pod its process came up in). Derived from the
 // locator, it would be a fact about where the claim's process is now rather than about the
-// round: a suspension clears the locator (letGo), the claim would read as one that had never
+// round: a session's end clears the locator (letGo), the claim would read as one that had never
 // left, and the answer its new pod's process gives late would be taken for the round.
 //
 // It is exported because internal/daemon's sweep asks the same question of the same record when
@@ -1186,8 +1186,9 @@ type Event interface{ isEvent() }
 // claim's row and its mark as they are, and answers its error alone.
 type Store interface {
 	// AdmitClaim binds a claim to an open lifecycle and writes it in the same transaction.
-	// It returns the bound tree and epoch, which a retry may have changed, and the over mark the
-	// write left. A cleanup reservation refuses before runnable work exists.
+	// It returns the bound tree and epoch, which a retry may have changed, the over mark the write
+	// left, and the message mark the row holds after the write, which the write never sets from the
+	// claim it is sent (store.PutClaim). A cleanup reservation refuses before runnable work exists.
 	AdmitClaim(ctx context.Context, c Claim) (Claim, error)
 	// CheckLaunch rechecks the bound lifecycle before a claim persists StateLaunching or calls the
 	// runtime; it returns the named cleanup wait without charging a launch failure.
@@ -1395,7 +1396,7 @@ type Deps struct {
 	Registrar Registrar
 	// Registered is told of every registration the claim persisted, a first one (register) and the
 	// recorded session registering again (reregister), with the claim as written: the daemon's record
-	// of the conversations its agents have had (agent_conversations), which no close, suspension or
+	// of the conversations its agents have had (agent_conversations), which no close, end of a session or
 	// retirement takes back. It is called while the machine decides, so its context ends at the
 	// claim-write bound (Machine.bounded), as every store write of a decision does: it is called once.
 	// nil tells no one.
@@ -1505,6 +1506,15 @@ type Deps struct {
 	// asked only about a root architect's task of a run — never a phase worker's, never a task of
 	// no run such as an operator's or a production check's. nil sends every delivery.
 	RootHears func(ctx context.Context, c Claim, d Delivery) (bool, error)
+	// RootRun is the run the root's architect of c's tree runs on, the tree's run
+	// (record.Issue.ArchitectGeneration), which a root architect's task is stamped with and a
+	// root's next change leaves; 0 where the daemon records no issue for the tree
+	// (internal/daemon's workflowRuntime.rootRun). It is asked only about a root architect's task
+	// of a run held by a launch that waited across its tree's close and reopen (openRunTask): such a
+	// task is of the run that reopened only where its generation is this one, and a task of an
+	// earlier run is held for the root's next start, which may supersede it (supersedes). nil
+	// answers no run, so no such task launches the claim.
+	RootRun func(ctx context.Context, c Claim) (uint64, error)
 	// RootTask is what a root architect's held task of a run says now: its text, what it names of
 	// the decisions a person made while nobody in the root's tree could hear them (Delivery.Kept),
 	// and what it carries of news of the approved design (Delivery.News), re-read from the record at
@@ -1661,7 +1671,7 @@ type Deps struct {
 	// once per process end (sessionGone says where and when, and why then). It is the daemon's
 	// clean stop of that session's registration, which makes the listener read it `gone` at once
 	// rather than at the end of its live window (dispatch://INFRA-392), so a message to a role
-	// released or suspended raises its wake rather than being stored for a session nothing reads.
+	// released or whose session ended raises its wake rather than being stored for a session nothing reads.
 	// The claim's own session id is what it carries, read before any path that clears it
 	// (forgetStored). Nil tells no one — a daemon with no Envoy listener — and a claim that
 	// recorded no session tells nothing. It is called inside the machine's decision, so it returns
@@ -2395,16 +2405,16 @@ type Machine struct {
 	// outOfMemoryTask), and the end records the dead process's end as the death it is
 	// under that observation's account (recordEnd, endDied) once the dead turn's task is taken
 	// back, unless a death died judged already recorded it, so the task is sent again saying why
-	// its process died rather than that a suspension ended it: the sentence in front of it reads
+	// its process died rather than that an end of its session ended it: the sentence in front of it reads
 	// that record, its own while the record is untold (relaunchSentence) and the record's cause
-	// once it is told (interruptedTask, EndedWork.Cause). Before the take-back the suspension also
+	// once it is told (interruptedTask, EndedWork.Cause). Before the take-back the end also
 	// puts the death's cause on the claim as died would have (deathCause, Claim.LastDeathCause),
 	// which the operator's listing and a failed claim's notices read, and it puts back the cause
 	// the claim held when the take-back's write fails. It is memory only, as processGone is, and
 	// for the same reason.
 	goneDeath runtime.Observation
 	// previous is the incarnation the claim last ran and no longer records — stopped by a
-	// suspension, by the end of its session, failed on, or found dead — which every launch of the
+	// stop, by the end of its session, failed on, or found dead — which every launch of the
 	// same session hands the runtime to wait out until one starts. letGo is the one way a process
 	// gets here. It is
 	// memory only: after a restart the boot orphan sweep has reaped every process no claim records.
@@ -2427,19 +2437,27 @@ type Machine struct {
 	// with the kind of the launch it retries, and nil for none (waitingRelaunch). It lives as long
 	// as that timer: relaunchAgain takes it as the timer fires, and letGo disarms the timer and
 	// clears it. A retry of a launch of the stale-plugin lane holds that launch's refresh credit
-	// while it waits (laneLaunchOwed). It is memory only, as the timer is: a restart launches that
-	// claim again as an unfinished launch.
+	// while it waits (laneLaunchOwed). It is memory only, as the timer is: a restart reads the
+	// claim's last stored state.
 	relaunch *waitingRelaunch
 	// bootRelaunchOwed is whether the boot released this claim's unfinished launch
 	// (ReleaseUnfinishedLaunch) and its relaunch of that launch (RequestSpawn.Unfinished) is still
-	// to be decided. The decision of that relaunch clears it, whatever it makes of it. A relaunch
-	// decided with the claim left queued (an admission the store failed without refusing it, or a
-	// refusal of the tree's lifecycle) leaves nothing to launch the claim but the desired state's
-	// next start: the supervisor drops a failed decision's event (internal/daemon's
-	// decisionFailed). It is published with the claim (publishedView), and SignOffLaunchOwed,
-	// BootRelaunchOwed and startLeftWhileParked read it. It is memory only: a restart restores the
-	// claim launching with no process.
+	// to be decided. The decision of that relaunch clears it, whatever it makes of it. A relaunch a
+	// store that did not answer left unmade leaves the claim launching with no process, and is made
+	// again at the probe interval over the claim as the boot released it, this mark set again for
+	// that decision (relaunchUnfinishedAtProbe). A relaunch decided with the claim left queued (a
+	// refusal of the tree's lifecycle, of the store or of the machine, or a start whose work its
+	// issue left) leaves nothing to launch the claim but the desired state's next start: the
+	// supervisor drops a failed decision's event (internal/daemon's decisionFailed). It is published
+	// with the claim (publishedView), and SignOffLaunchOwed, BootRelaunchOwed and
+	// startLeftWhileParked read it. It is memory only: a restart reads the claim's last stored
+	// state, which may be queued or an unfinished launch.
 	bootRelaunchOwed bool
+	// bootRelaunching is whether the decision in flight is one of the boot's relaunch of a launch
+	// it released: the relaunch itself (RequestSpawn.Unfinished), or a retry the machine armed for
+	// it (waitingRelaunch.boot, relaunchAgain). It is set as that decision starts and cleared as it
+	// ends (endBootRelaunch).
+	bootRelaunching bool
 	// bootReleaseRefused is whether the boot's release of this claim's unfinished launch
 	// (ReleaseUnfinishedLaunch) met a claim write the store refused, so the boot holds the claim
 	// with the place it took for it in the pacing and tries the release again at each orphan
@@ -2462,7 +2480,7 @@ type Machine struct {
 	// podRoundWaiting is whether the retry relaunchLater has armed is one of a start the runtime
 	// refused for want of its pod's update round (startWaitsForPodRound): the wait is logged once,
 	// at the refusal that begins it, and not at each minute's retry of it. letGo clears it, so
-	// every other way out of that wait — a start that succeeds or fails otherwise, a suspension, a
+	// every other way out of that wait — a start that succeeds or fails otherwise, an end of the session, a
 	// retirement — makes the next such refusal a new wait that logs again. Memory only, as
 	// relaunch is: a restarted daemon's first refusal logs.
 	podRoundWaiting bool
@@ -2922,7 +2940,7 @@ func (m *Machine) HandleTurnOutcome(ctx context.Context, r RequestTurnOutcome) (
 }
 
 // HandleStart is Handle on a goroutine of its own for a request that starts the claim — a resume,
-// an operator's retry, an operator's task that revives a suspended claim — so its caller can
+// an operator's retry, an operator's task that revives a queued claim — so its caller can
 // answer once the start is under way rather than when it ends: a start under Kubernetes waits
 // minutes on a pod, and a caller that waited all of it timed out (dispatch://INFRA-5649 R4).
 // launched is closed once this decision writes the claim launching and the store has taken that
@@ -2934,8 +2952,8 @@ func (m *Machine) HandleTurnOutcome(ctx context.Context, r RequestTurnOutcome) (
 //
 // The decision runs on ctx, the caller's: a context that outlives the caller's request, ends at
 // the daemon's drain and carries a store mark of its own, since the goroutine runs beside the
-// caller (api's startUnderWay). A suspension cancels the start the decision runs, as it cancels
-// every start (stopStart).
+// caller (api's startUnderWay). An end of the claim's session cancels the start the decision runs,
+// as it cancels every start (stopStart).
 func (m *Machine) HandleStart(ctx context.Context, ev Event) (launched <-chan struct{}, done <-chan error) {
 	written, answer := make(chan struct{}), make(chan error, 1)
 	go func() { answer <- m.handle(ctx, ev, nil, written, nil) }()
@@ -3106,15 +3124,23 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	// to be decided past it (bootRelaunchOwed): the claim's state then says whether its launch is
 	// still owed (SignOffLaunchOwed).
 	if request, ok := ev.(RequestSpawn); ok && request.Unfinished {
+		m.bootRelaunching = true
 		defer func() { m.bootRelaunchOwed = false }()
 	}
-	// Registered after every other defer of the decision, so it runs first of them.
+	// Registered after every other defer of the decision but the boot relaunch's below, so it runs
+	// after that one alone.
 	defer func() {
 		if m.refusal != nil && !errors.Is(err, m.refusal.err) {
 			err = errors.Join(err, m.refusal.err)
 		}
 		m.settleRefusal(ctx)
 	}()
+	// A decision of the boot's relaunch, the relaunch itself or a retry armed for it
+	// (bootRelaunching), ends at endBootRelaunch whichever step returns first, so a relaunch the
+	// store left unmade at the head of the decision is made again as one it left unmade in the row
+	// is. Registered last, so it runs first of every defer, and reads a refusal before the
+	// refusal's rebuild replaces what the decision left.
+	defer func() { m.endBootRelaunch(ctx, err) }()
 	m.decide(ev)
 	if token := claimOf(ev); token != m.claim.Token {
 		return fmt.Errorf("supervise: %T for claim %s reached the machine of %s", ev, token, m.claim.Token)
@@ -3917,12 +3943,13 @@ func (m *Machine) SignOffLaunchOwed() bool {
 // boot's release of that launch commits (ReleaseUnfinishedLaunch publishes at its unlock, after the
 // store has taken the claim queued), and once the release is published, while the boot's relaunch
 // of it is still to be decided (bootRelaunchOwed). Any other claim that stands launching with no
-// process has a launch in flight, so a launch is owed to it too. The workflow's start of the queued
-// owners at the boot reads it (internal/daemon's bootRelaunches, workflow.Config.BootRelaunches)
-// and writes no start row for such a claim: a start row run beside the relaunch would be a second
-// start of the one launch, which waits on that launch's decision under the claim's lock (StartedBy)
-// while holding its lane of the outbox, and which, until it runs, keeps the claim's ready from
-// giving the worker its phase's task.
+// process has a launch in flight, so a launch is owed to it too, and a relaunch of the boot's that
+// a store did not answer waits so for its retry (relaunchUnfinishedAtProbe). The workflow's start
+// of the queued owners at the boot reads it (internal/daemon's bootRelaunches,
+// workflow.Config.BootRelaunches) and writes no start row for such a claim: a start row run beside
+// the relaunch would be a second start of the one launch, which waits on that launch's decision
+// under the claim's lock (StartedBy) while holding its lane of the outbox, and which, until it
+// runs, keeps the claim's ready from giving the worker its phase's task.
 func (m *Machine) BootRelaunchOwed() bool {
 	p := m.view.Load()
 	return p.bootRelaunchOwed || p.Claim.UnfinishedLaunch()
@@ -4831,8 +4858,8 @@ func (m *Machine) launch(ctx context.Context, cause string) error {
 // the refresh credit that launch was admitted on, which the machine kept through the retry's
 // wait, and asks the refresh gate for no second one (relaunchLater, laneLaunchOwed).
 //
-// Every try runs on a context of the machine's own (startable), which a suspension cancels: a
-// start under Kubernetes waits minutes on a pod, and a suspension of the claim meanwhile waited
+// Every try runs on a context of the machine's own (startable), which a session's end cancels: a
+// start under Kubernetes waits minutes on a pod, and an end of the claim's session meanwhile waited
 // all of that before it was even looked at. A cancelled start is charged nothing,
 // as a start the daemon's stop cut short is, and the cause of every start that did fail is kept on
 // the claim (Claim.LastStartFailure) for whoever asks why it is not running.
@@ -5007,7 +5034,7 @@ func (m *Machine) startLeft(ctx context.Context, err error) error {
 // PluginRelaunchFor names a relaunch whose launch was recorded and reaches the store with the
 // write that records it, before the runtime starts the process. A relaunch abandoned anywhere
 // before this line — refused by the lifecycle recheck, cut off by a take-back the store refused,
-// ended in a suspension, or dropped with the wake a second launch replaced — never reaches it
+// cut off by a session's end, or dropped with the wake a second launch replaced — never reaches it
 // and marks nothing (relaunchMarked, runWake). A try whose own write fails keeps the mark it
 // has already written in memory, which the retry's write then stores (relaunchLater), and the
 // intent that mark came from goes back on the machine where that retry runs, so the relaunch it
@@ -5184,12 +5211,10 @@ type podGrant struct {
 // whose holds stop the process themselves (stopLetGo). A stop the runtime refuses is logged at
 // Warn and the start goes on, waiting the process out as a start of any other launch does.
 //
-// Every try runs on a context of the machine's own (startable), which a suspension cancels; the
-// decision a grant starts makes its own, so a suspension cuts short the start a grant began as it
-// cuts short any other. A stop's cancel cuts it short too, with the cause ErrStartStopped, which
-// the launch's error then carries wherever the cut lands: in a try's start, in the backoff between
-// tries, or in a write on that context. So the caller that asked for this start does not ask for it
-// again over the claim the stop retires.
+// Every try runs on the machine's own context (startable), including one begun by a pod grant.
+// Ending the claim's session can cancel it. An explicit stop supplies ErrStartStopped, which
+// the launch's error carries whether the stop cuts short the start, its backoff or a write.
+// The caller that asked for this start therefore does not retry it after the stop.
 func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGrant) (err error) {
 	starting, started := m.startable(ctx)
 	defer started()
@@ -5583,10 +5608,10 @@ func (m *Machine) failLaunch(ctx context.Context, err error, detail string) erro
 	return errors.Join(err, m.fail(ctx, cause, detail))
 }
 
-// startable is the context the tries of one launch run on: the caller's, which a suspension or a
-// stop can cancel through the machine (stopStart). The returned function clears it and cancels what
-// it left, so nothing outlives the launch; a new launch also forgets that an older one was stopped,
-// which only the suspension that stopped it reads (startStopped).
+// startable is the context the tries of one launch run on: the caller's, which an end of the
+// claim's session can cancel through the machine (stopStart). The returned function clears it and
+// cancels what it left, so nothing outlives the launch. A new launch also forgets that an older
+// one was stopped; only the end that stopped it reads that mark (startStopped).
 func (m *Machine) startable(ctx context.Context) (context.Context, func()) {
 	starting, cancel := context.WithCancelCause(ctx)
 	m.startMu.Lock()
@@ -5600,18 +5625,14 @@ func (m *Machine) startable(ctx context.Context) (context.Context, func()) {
 	}
 }
 
-// ErrStartStopped is the cause of a start a stop of its claim cut short (stopStart): the launch's
-// error wraps it, so the caller that asked for the start reads it as one that ends with no launch
-// owed, the claim the stop retired staying retired — the outbox's start row finishes rather than
-// retrying (internal/daemon's outbox).
+// ErrStartStopped is the cause of a start that an explicit stop cut short. The launch wraps it,
+// so the outbox finishes the start row instead of retrying it.
 var ErrStartStopped = errors.New("a stop of the claim cut its start short")
 
-// stopStart ends the start in flight, if one is running, with cause (nil for a suspension's,
-// ErrStartStopped for a stop's), and reports whether it cancelled one. It takes startMu alone,
-// never mu, because the decision that is launching holds mu throughout: that is the whole point —
-// a request that waited for mu would wait out the very launch it is cancelling (Handle). That it
-// stopped one is remembered for a suspension's own row, which runs once the cancelled launch has
-// let the lock go (stoppedAStart).
+// stopStart cancels the start in flight, if any, and reports whether it did so. It takes startMu
+// alone: the launch holds mu throughout, and an end that waited for mu could not cut it short.
+// It records that it stopped the start for the end's own decision (stoppedAStart), which runs
+// after the launch releases mu.
 func (m *Machine) stopStart(why string, cause error) bool {
 	m.startMu.Lock()
 	defer m.startMu.Unlock()
@@ -5833,7 +5854,7 @@ func (m *Machine) launchWaits() bool {
 // It is written once. A claim is asked nothing of a round it has left (internal/daemon's
 // openPodUpdate publishes no ask to it), so it can answer nothing between one launch and the
 // next, and the first launch out of the round's own pod is the one that says what was lost. Only
-// the round's end clears it (clearUpdate), so a later relaunch, a suspension and a restart each
+// the round's end clears it (clearUpdate), so a later relaunch, an end of the session and a restart each
 // leave it exactly as it is.
 //
 // A process in no pod leaves no pod round: a tmux pane runs outside one, and a claim in a plugin
@@ -6808,8 +6829,8 @@ func (m *Machine) sessionGoneOf(ctx context.Context, session, file string) {
 // the session it drops as abandoned and applies the forget to the machine's memory and the claim's
 // stored fields (forget).
 //
-// It runs after the old process's record is written, and on a claim that runs nothing — queued,
-// suspended or failed — whose process was already let go, or that never had one, so no
+// It runs after the old process's record is written, and on a claim that runs nothing — queued
+// or failed — whose process was already let go, or that never had one, so no
 // let-go writes a record of that process later. A let-go records nothing for a claim that records
 // no process (recordEnd), so the next record written is of the fresh session's own process.
 //
@@ -6909,7 +6930,7 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 // fail puts the claim where nothing relaunches it: its timers stop, its locator goes, and the
 // pending delivery stays for whoever decides what happens next — the round it is in stays too,
 // so an ask the worker never read is still the round's to end. A process the claim still
-// records — found dead, or never stopped — is suspended, so nothing of it keeps holding what it
+// records — found dead, or never stopped — is stopped, so nothing of it keeps holding what it
 // ran on until the tree closes.
 //
 // The failure is written first, and the process is stopped, its capability revoked and its
@@ -7071,8 +7092,8 @@ func (m *Machine) stopProcess(ctx context.Context, cause string) error {
 // (turnAnswers, settle): the turn may have been an Envoy notice's before the send wrote its
 // prompt, or while Oh My Pi still held the prompt. Once the send is forgotten its outcome
 // is fenced out (fenceOutcome), so a
-// confirmation left standing would be retired as served by the settle after the let-go, and a
-// suspension that keeps the task — an operator's, a release's — would resume with nothing to send.
+// confirmation left standing would be retired as served by the settle after the let-go, and an
+// end of the session that keeps the task — a worker's stop, a close — would resume with nothing to send.
 // So is a confirmation in doubt that a build from the store, a restart's question or an unanswered
 // prompt's turn left (Machine.restoredDoubt) with no acknowledged prompt of the task outstanding:
 // only the task's own
@@ -7741,7 +7762,7 @@ func (m *Machine) fire(ev Timer) {
 
 // StartLeftAlone says whether err says only that a start was of work its issue has left
 // (ErrStartLeft): it is that error, or every error it joins is. An error that joins another fault
-// to it — a write that failed beside a suspension, a row that moved the claim outside its end
+// to it — a write that failed beside an end of the session, a row that moved the claim outside its end
 // states — says more, and is read as that fault.
 func StartLeftAlone(err error) bool {
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
@@ -7879,9 +7900,9 @@ func boundClaimWrite(ctx context.Context, deps *Deps) (context.Context, context.
 // puts nothing to the rule: its caller does, since what an owed failure leaves is the caller's
 // own — persist owes the write, and the repair keeps the mark it makes the write for (repairWrite).
 // Every write first normalizes state that is valid only while the claim records a running
-// process: a capability belongs to a registered agent, a suspension source belongs to a
-// suspended claim, and an enrollment belongs to the process it names. A confirmation and a retire
-// write the claim together with the delivery they change, each in one transaction.
+// process: a capability belongs to a registered agent, and an enrollment belongs to the process it
+// names. A confirmation and a retire write the claim together with the delivery they change, each
+// in one transaction.
 //
 // A write that lands settles a write the machine owed (settleOwedWrite): it wrote the claim as
 // the machine holds it, which is exactly what the repair would have written, so this write is
@@ -7943,13 +7964,13 @@ func (m *Machine) wroteCarried() {
 // otherwise. The store calls that write the claim row by themselves — an admission (revive), a
 // release of session names — call it first, so no such write lands the claim beside a delivery
 // the store still holds confirmed. putClaim carries the delivery itself. Its failure is put to the
-// rule (writeFailed), and an owed one keeps the obligation, so the next claim write carries the
+// rule (writeUnanswered), and an owed one keeps the obligation, so the next claim write carries the
 // delivery still.
 func (m *Machine) writeCarried(ctx context.Context) error {
 	if !m.carriesPending() {
 		return nil
 	}
-	return m.writeFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx))
+	return m.writeUnanswered(m.pendingWriteMethod(), m.putClaimAndPending(ctx))
 }
 
 // putDelivery writes one delivery of this claim under the claim-write deadline, as putClaim
@@ -8181,7 +8202,7 @@ func (m *Machine) takeOpenCall(callID string) (openCall, bool) {
 // The record of a process's end is of the process the claim records (Claim.ProcessEnded), so a
 // claim that records none, or records a launch of another generation than the record's, carries
 // none: a write that moved the generation or the locator by any road leaves no end of an earlier
-// process to read the next one by. A stopped claim — suspended, failed or queued — is owed no
+// process to read the next one by. A stopped claim — failed or queued — is owed no
 // start (Claim.StartOwedSince): what stopped it ended whatever launch it was owed, and a start
 // that brings it back is raised afresh.
 func NormalizeClaim(c *Claim) (enrollment *Enrollment, changed bool) {
@@ -8251,6 +8272,9 @@ func ClearEnrollment(c *Claim) *Enrollment {
 }
 
 // stored normalizes the machine's live claim, then returns the form a claim write hands the store.
+// While a deferred admission waits, its launching state is only an in-memory wait. Writes made
+// before that admission preserve the state the request found, so a restart cannot mistake the
+// previous agent's session for an unfinished launch of the new agent (waitingRelaunch).
 // A pending delivery has a table of its own. An enrollment the normalizing detached is revoked by
 // the write's answer rather than here: it joins the acts that wait for the claim's record
 // (awaitRecord), so the write that records the claim without it revokes it once it has landed or
@@ -8263,6 +8287,10 @@ func (m *Machine) stored() Claim {
 	}
 	m.claim.AnsweredModel = m.endedAnswer()
 	c := StoredClaim(m.claim)
+	if r := m.relaunch; r != nil && m.claim.State == StateLaunching && m.claim.Locator == nil &&
+		(r.beforeAdmission == StateQueued || r.beforeAdmission == StateFailed) {
+		c.State = r.beforeAdmission
+	}
 	c.WorkAdvance = m.workAdvance
 	if m.deps.WakePace.Pacer != nil {
 		c.WakePlace = m.keptPlace.Save()

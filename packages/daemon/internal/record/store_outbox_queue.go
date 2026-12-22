@@ -187,9 +187,8 @@ func supersedeTaskBranchHeads(ctx context.Context, tx pgx.Tx, row OutboxRow) err
 // The issue's other supervise starts name no phase or carry no task — a root's architect's
 // (admit's promotion), a child's own architect's plain start (workflow's gateOpened and
 // reviveArchitect), the roles brought back beside a member's phase worker (admit's
-// startMidPhaseMembers), a production check's look, a pod wake and the resume of a cancelled idle
-// release — and each of them is a start of its own that must still run. None of them is ever
-// taken out here.
+// startMidPhaseMembers), a production check's look and a pod wake — and each of them is a start
+// of its own that must still run. None of them is ever taken out here.
 const pendingPhaseStart = `issue = $1 and ` + phaseStartRow
 
 // phaseStartRow recognises a phase worker's queued start without selecting its issue.
@@ -241,8 +240,8 @@ const phaseStartRow = `kind = 'supervise'
 // from the moment a row it never waited on was queued, ahead of issues that came to wait before
 // it. The other way round, a start that waits for nothing is claimable at once, so taking out a
 // row that is waiting would move the start ahead of anything its lane has still to run behind
-// that row, a close's suspend among them (admit's promotion of a re-admitted tree queues its own
-// start behind that suspend, so the worker comes back after the stop rather than before it).
+// that row, a close's end_session among them (admit's promotion of a re-admitted tree queues its own
+// start behind that end_session, so the worker comes back after the stop rather than before it).
 // If a binding ends without a move, ClearSlotBinding removes the mark from the queued start.
 // The outbox's phase, generation and entry fences end stale starts, as admission's repair
 // does where a row waits in the line.

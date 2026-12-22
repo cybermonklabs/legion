@@ -382,12 +382,11 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 // it moves none. It always answers a map, empty where nothing is at work, so its caller can tell
 // a set it built from one it has not.
 //
-// The rule is R6 (dispatch://INFRA-2560): "A tree is never reported as stalled while any claim
-// of it is at work. A claim is at work in every state but idle, suspended, failed and retired,
-// with one exception: a phase worker the daemon itself names silent - up between turns in
-// ready, holding no task, its last step older than worker_silence_minutes
-// (workflow.SilentPhaseWorker) - is no work under way." Such a worker is not a process on its
-// way up but one stopped between turns, and it is the worker cybermonklabs/legion#3829 sends its
+// The rule is R6 (dispatch://INFRA-2560): a tree is not reported as stalled while any claim is
+// at work, except a phase worker the daemon names silent — up between turns in ready, holding no
+// task, with its last step older than worker_silence_minutes (workflow.SilentPhaseWorker). Such a
+// worker is not a process on its way up but one stopped between turns, and it is the worker
+// cybermonklabs/legion#3829 sends its
 // phase's task again. Counted as work, a tree whose resend never brought its worker back would
 // read as working for good and no controller would ever hear of it.
 //
@@ -406,8 +405,8 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 // Every other state keeps its reading (record's restingStates). A claim in ready the rule does
 // not name — one that stepped inside the bound, holds a task, has a start on its way, whose own
 // session's report explains its quiet, or that is not the worker of its issue's phase, such as
-// an architect — is work under way, and so is every claim in queued,
-// launching, shim_connected, registered or working. A bound of zero or less is the setting off,
+// an architect — is work under way, and so is every claim in launching, shim_connected,
+// registered or working. A bound of zero or less is the setting off,
 // the admission nobody registered a bound with: then no claim is judged, nothing is read, and
 // the set is every tree with a claim at work by its state (record.TreeQuiet.AtWork), which is
 // what both readers read before R6.

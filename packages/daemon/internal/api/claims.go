@@ -37,7 +37,7 @@ type Supervisor interface {
 	MachineOf(ctx context.Context, token claim.Token) (*supervise.Machine, func(), bool, error)
 	// Create pins an existing claim or admits a new one. The caller releases the pin.
 	Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, func(), bool, error)
-	// ShownClaims is the live claims and retired claims of open or lingering trees.
+	// ShownClaims is the live claims and over claims of open or lingering trees.
 	ShownClaims(ctx context.Context) ([]supervise.Claim, error)
 	// ShownClaimsPage is a keyset page of the same claims.
 	ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error)
@@ -48,7 +48,7 @@ type Supervisor interface {
 	// the placement of a caller by its pod's issue.
 	IssueClaims(ctx context.Context, issue string) ([]supervise.Claim, error)
 	// TreeLiveClaims is the claims of tree the store reads through its claims_live index, which
-	// leaves none out now that no claim is retired: what an operator's close of the tree reads, of
+	// leaves out every over claim (claims.over): what an operator's close of the tree reads, of
 	// which it stops each whose session has not ended (treeOthers).
 	TreeLiveClaims(ctx context.Context, tree string) ([]supervise.Claim, error)
 	// GrantClaim is the first claim, in token order, of issue that stands in tree and holds
@@ -850,10 +850,11 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
 // of those claims for its contract: the stale-plugin lane posts them nothing and their stale
 // registrations are accepted and charged nothing (internal/daemon's refreshStalePlugins,
 // supervise's staleRegistration), so this refusal's own sentence would be false of them and no
-// sweep would ever make it true. Only a new image moves such a worker's plugin, and the pod the
-// issue gets after its idle release is what brings one: a pod on an older image opens no update
-// round and keeps working (dispatch://INFRA-4754), so a refusal here would hold the worker's
-// grants, its handoff_complete and its ready for as long as its pod runs. The round term is
+// sweep would ever make it true. Only a new image moves such a worker's plugin. A pod on an older
+// image keeps working until it is replaced at a quiet moment, or until another event makes the
+// issue's next pod, such as a backlog and todo, a pod loss, or a breaking-drift update round.
+// Refusing the claim here would hold its grants, handoff_complete and ready for as long as its
+// pod keeps running. The round term is
 // there for the same reason read the other way: the round's whole point is that the worker
 // pushes its work before its process is replaced, and it cannot push without the daemon it
 // already speaks to, so while the round is open the daemon serves the claim on its previous

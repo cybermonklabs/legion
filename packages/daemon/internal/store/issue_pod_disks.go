@@ -15,7 +15,7 @@ import (
 // update round (issue_pod_disks), in a transaction of its own.
 //
 // A kept volume outlives its pod: an eviction, a launch's replacement, an update round's
-// replacement and an idle release keep it for the issue's next pod, until a reset mark or a change
+// replacement and a release keep it for the issue's next pod, until a reset mark or a change
 // of the disk's shape replaces the Sandbox with its volume. So a pod that mounts a kept volume an
 // earlier pod of the issue mounted holds what the roles of that earlier pod left unpushed, and the
 // record marks the pod as holding work from before it (holds_earlier_work) where another pod of

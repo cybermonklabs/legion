@@ -202,8 +202,8 @@ type outbox struct {
 	// podEnded is what the end of an issue's pod runs, for the issues whose pod ended: the drop of
 	// a repository kept for each (workflowRuntime.dropLaunchedRepository) and this release's
 	// one-time rename pass over them (workflowRuntime.podEndsOn, renamePass). It runs at three
-	// places only, each once the runtime's own call has answered that the pod is gone: an idle
-	// release's teardown, after ReleaseIssue returns and before the release's mark is cleared
+	// places only, each once the runtime's own call has answered that the pod is gone: the
+	// teardown of a release, after ReleaseIssue returns and before the release's mark is cleared
 	// (releaseIssue); an issue close, after SuspendIssue returns nil on a close the store did not
 	// refuse (suspendIssue, the record.IssueSuspend case of execute); and a workflow tree close,
 	// after the tree's cleanup, for each issue of the tree (endTreePods). Never after a pod
@@ -405,9 +405,9 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 // publish is every executor's publish to Envoy (r.notices), and publishKept its publish with keep,
 // both held to the claims this daemon supervises (heldBack). A publish to the role topic of a
 // claim the daemon supervises (heldTopic) is made only while that claim holds the session it
-// records (supervise.Machine.HoldsItsSession, plan E's t-e-54): a claim the boot could not suspend
-// keeps its process, and that process keeps the Envoy role its session claimed, so a notice, a
-// role message, a kept role message, an update ask, a merge-queue removal, a merge forward's
+// records (supervise.Machine.HoldsItsSession, plan E's t-e-54): a claim whose session the boot
+// could not end keeps its process, and that process keeps the Envoy role its session claimed, so a
+// notice, a role message, a kept role message, an update ask, a merge-queue removal, a merge forward's
 // message or a controller notice would reach a process working under another claim's session, or
 // one no claim holds (review rounds 13 to 16 of #4220). Such a publish is not made and answers
 // notify.ErrNoHolder, which every executor already answers its own way: a notice is held for its
@@ -500,7 +500,7 @@ func (r *outbox) holdsTopicSession(ctx context.Context, token claim.Token) (bool
 // heldTopic is the claim whose session a publish to topic is held to (publish): the claim a role
 // topic names, but for the controller's role topic under `controller: operator`. There the role is
 // the operator's own controller's, so no claim the daemon launched holds it back, a launched
-// controller an earlier boot retired included (stopLaunchedController); under `controller: daemon`
+// controller an earlier boot stopped included (stopLaunchedController); under `controller: daemon`
 // the launched controller claim is the deployment's controller, since one runs per project.
 func (r *outbox) heldTopic(topic string) (claim.Token, bool) {
 	role, isRole := strings.CutPrefix(topic, notify.RoleTopicPrefix)
@@ -3643,7 +3643,7 @@ func (r *outbox) retireStoppedTask(ctx context.Context, row record.OutboxRow, pa
 // a close of the check, a re-entry or a re-admission of its issue (workflow's retireLook) — and the
 // task of that look goes from the claim the row names, else from the check role's own token
 // (record.SuperviseRequest.ClaimOf, supervise.Machine.RetireLookTask), in whatever state that
-// claim stands, suspended and failed included. It stops nothing and starts nothing. The
+// claim stands, queued and failed included. It stops nothing and starts nothing. The
 // machine's look fence alone decides:
 // the claim's pending task goes only when it is that look's and its look no longer holds
 // (record.LookHolds), a task a turn has taken is left to that turn's end, and every other task
@@ -4530,7 +4530,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if err := r.waitForMarkedMergerStart(ctx, row, issue, payload, token); err != nil {
 		return err
 	}
-	// A close row of the issue's own tree runs through that tree's cleanup reservation. A suspend
+	// A close row of the issue's own tree runs through that tree's cleanup reservation. An end_session
 	// or tree close of a tree the issue has since left runs through stopInLeftTree; the checks below
 	// decide every other row.
 	if payload.Op == "tree_close" && payload.Tree == issue.Tree {
@@ -4755,7 +4755,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			// A tree that lingers has left the workflow, and linger holds each member where it
 			// stood: a start that reaches its claim after the close (queued before it and backing
-			// off) finishes without acting and records no start, so the close's suspend still
+			// off) finishes without acting and records no start, so the close's end_session still
 			// applies. Re-admission starts the member again (admit's startMidPhaseMembers). A
 			// check start is one start a lingering tree runs: a look of a closed issue's
 			// production check, on the role that check records (record.ProductionCheck.Role),
@@ -4817,7 +4817,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		// A child carried into a tree of its own — a finished root's hand-over, or a person's label
 		// on a child its tree left mid-run — may still run a role of its old tree: one in a turn when
-		// the old tree's close held its suspension, which that close's row, and the stop the move
+		// the old tree's close waited to end its session, which that close's row, and the stop the move
 		// queued, still stop when they run (stopInLeftTree), and this start can come first. No role of
 		// the new tree starts while one runs.
 		if err := r.stopElsewhere(ctx, issue); err != nil {
@@ -4891,7 +4891,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		// The claim is readied for the start before anything brings it back (prepareClaimForStep):
 		// its process stops where its session is another agent's, so the steps of one key, one
-		// claim, can follow one another across agents. The start then waits for that suspension to
+		// claim, can follow one another across agents. The start then waits for that stop to
 		// land before it brings the claim back for its own agent.
 		if found {
 			if err := r.prepareClaimForStep(ctx, machine, issue, payload, work); err != nil {
@@ -5291,11 +5291,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// lived on: a tree's re-admission for a root's architect; for a child's own, the tree's
 		// re-admission while the child stands past admitted (admit's startMidPhaseMembers) or the
 		// child's next first phase start (a rerun, or a person's move back to todo). The linger
-		// suspends every claim of the tree, and a child's leave suspends or closes the child's
-		// architect. After either, this happens only when the claim was mid-launch when the
-		// suspend ran (the machine ignores a suspend while launching), or the start ran before
-		// it. A running child that a person sets back to todo goes through no leave, so its
-		// start finds the architect running unless something else stopped it. No ready follows,
+		// ends the session of every claim of the tree, and a child's leave ends the session of the
+		// child's architect or closes it. After either, this happens only when the start ran before
+		// the end took effect. A running child that a person sets back to todo goes through no leave,
+		// so its start finds the architect running unless something else stopped it. No ready follows,
 		// and a ready is what tells the architect the issues it owns (workflow's claimReady),
 		// so the start applies that fact itself, for the running launch, once per start row,
 		// on the start's own issue: the architect is told its issues at their new generation, a
@@ -5383,12 +5382,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		return nil
 	case "issue_close":
-		// A child's close as done: the claim is closed as a tree close closes it, retired with its
-		// session kept, since the issue is finished and its next run, should a person set it todo
-		// again, resumes that session on a pod and a disk of its own (a new one once supervise's
-		// Machine.forgetSession has dropped it). It is fenced as a suspend is, not as a tree
-		// close: no linger is involved, and a newer start means a person set the child todo again,
-		// whose run the close must not end.
+		// An issue close ends the claim's session as a tree close does, keeping the session and
+		// leaving the claim queued. The store derives whether it is over (claims.over) from its
+		// issue's current status: done, triage or icebox. A production check can close while its issue verifies.
+		// A later start resumes the kept session on a pod and disk of its own, unless the session
+		// was forgotten (supervise.Machine.forgetSession). The close is fenced as an end_session,
+		// not as a tree close: no linger is involved, and a newer start must not be ended.
 		if !found {
 			return r.stopWithoutMachine(ctx, row, token)
 		}
@@ -5408,8 +5407,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		// The close belongs to the linger it expired, the root generation it names
 		// (workflow.StopActs). Once re-admission ends that linger, a close still backing off (a
-		// release the runtime refused) would retire the claim the tree's new run relaunched, and the
-		// task it holds with it, even in a later linger of the tree; it finishes without acting.
+		// release the runtime refused) would end the session of the claim the tree's new run
+		// relaunched, even in a later linger of the tree; it finishes without acting.
 		root, err := r.root(ctx, issue)
 		if err != nil {
 			return err
@@ -5598,8 +5597,8 @@ func childArchitectFirstStart(issue record.Issue, payload record.SuperviseReques
 	return payload.Task == "" || record.OnNextChange(issue) && strings.Contains(payload.Task, workflow.RequestInstructionLabel)
 }
 
-// stopElsewhere suspends, as the daemon and keeping its session, every claim of issue that still
-// runs a process in a tree other than the issue's, and is a wait (wait.ErrWaiting) until none
+// stopElsewhere ends, as the daemon and keeping the session, the session of every claim of issue
+// that still runs a process in a tree other than the issue's, and is a wait (wait.ErrWaiting) until none
 // does. A claim already in the issue's tree is skipped on its view, which only Retree changes, so
 // a start waits on no decision a sibling claim has in flight. Once this call has stopped a claim,
 // it makes close rows of that claim's former tree due now: its cleanup may have been waiting on
@@ -5659,7 +5658,7 @@ func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, is
 	return "", true, nil
 }
 
-// stopInLeftTree handles a suspend or tree close that names a tree its issue has left. It stops a
+// stopInLeftTree handles an end_session or tree close that names a tree its issue has left. It stops a
 // machine only while the claim still stands in payload.Tree, waits for a stored claim in that tree
 // until its machine is available, and otherwise finishes without acting. The claim is the one the
 // row names, else its role's own token (record.SuperviseRequest.ClaimOf), which supervise reads
@@ -5667,7 +5666,7 @@ func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, is
 // `<role>-<n>`, on its own claim beside the role's own claim) — and a row of the old tree's close
 // names each claim that is not its role's own (workflow's claimTargets).
 // This row and a new-tree start run on the issue's lifecycle lane, so the claim cannot be
-// re-pointed between this check and the suspension. A stop this call completes wakes the old
+// re-pointed between this check and the end. A stop this call completes wakes the old
 // tree's close rows; this row releases no tree resources itself.
 func (r *outbox) stopInLeftTree(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, token claim.Token) error {
 	machine, found := r.supervisor.Machine(token)
@@ -5861,7 +5860,7 @@ func (r *outbox) startRoot(ctx context.Context, issue record.Issue, first bool) 
 	return root, waitsFor, nil
 }
 
-// stopWithoutMachine is a stop row — a suspend or an issue close — that finds no machine for its
+// stopWithoutMachine is a stop row — an end_session or an issue close — that finds no machine for its
 // claim. Creation persists a claim before publishing its machine in memory, and the stop must not
 // be consumed in that interval: while the stored claim may still hold a process, the row waits for
 // the machine the later publish brings; a claim that runs nothing, or none at all, leaves it
@@ -6106,7 +6105,7 @@ func (r *outbox) issueSandboxName(issue string) string {
 }
 
 // cancelRelease ends a release that did not finish, with the release's mark deleted
-// (store.CancelIssueRelease): the release suspended no role, so the pod stands with every claim of
+// (store.CancelIssueRelease): the release ended no role's session, so the pod stands with every claim of
 // it as it was.
 //
 // The hold the cancel records (store.RecordPodHoldTx) commits in the cancel's own transaction,
@@ -7215,10 +7214,10 @@ func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim
 }
 
 // podlessDeclineHold is the hold that declined, the decline on record of issue's pod, puts on pod
-// against the idle release of a pod no claim holds, decided by that release's own rule
+// against the release of a pod no claim holds, decided by that release's own rule
 // (workflow.NoRoleDiskHold) over the facts that release reads: the pod; every claim of the issue in
-// claims, the retired among them, as the release's view holds them (store's readIdleView), where
-// podUpdateGroups leaves the retired out; and, only where the hold turns on it
+// claims, the over claims among them, as the release's view holds them (store's readIdleView), where
+// podUpdateGroups leaves the over claims out; and, only where the hold turns on it
 // (workflow.IdleDecision.TurnsOnKeptVolume), whether the issue's Sandbox keeps a volume the
 // issue's next pod mounts (runtime.IssueVolumeReader), which the release keeps, so a read that
 // failed holds nothing there. So the fence names a hold only where the release holds the pod: a read
@@ -7257,9 +7256,9 @@ const startWaitToldPrefix = pods.StartWaitsForPodPrefix + "the controller is tol
 // facts and points to the steps that the controller's copy of the notice of that pod gives
 // (record.WorkspaceNoReaderNotice, noReaderControllerSteps) and to the full rules
 // (noReaderRules). The words are for a wait of an issue whose claims record no process in the pod
-// and none waits on it, so no update round opens, and the idle release, which reads the same
-// decline by the same rule, holds the pod. The controller agent reads it in its session and people
-// read it in its history, so it follows ASD-STE100.
+// and none waits on it, so no update round opens, and the release of a pod no claim owns, which
+// reads the same decline by the same rule, holds the pod. The controller agent reads it in its
+// session and people read it in its history, so it follows ASD-STE100.
 func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold workflow.IdleHold) string {
 	if hold == workflow.IdleHoldUnownedWorkspaceNoReader {
 		return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s. "+
@@ -7402,7 +7401,7 @@ func (r *outbox) retroWakeHolds(ctx context.Context, row record.OutboxRow, paylo
 
 // reopenTreeForRetro reopens the lifecycle of issue's tree for a start of a retro after a close
 // that a fence let through (retroHolds, retroWakeHolds), where the tree is past its linger and its
-// cleanup confirmed: that linger's end retired every claim of the tree, so no claim launches there
+// cleanup confirmed: that linger's end ended each claim's session, so no claim launches there
 // until a lifecycle is open again (store.Store.ReopenTreeForRetro). A tree still open changes
 // nothing — one whose linger has not ended, and one whose linger ended while a retro after a close
 // of it was open, which reserves no cleanup — and a cleanup reserved and not yet confirmed is a
@@ -8063,7 +8062,7 @@ func branchRefusedNotice(refusal record.BranchRefusal) record.Notice {
 }
 
 // removeWorkspace removes each task's working copy (workspace.TaskCopies), whichever generation
-// made it, then the issue's own and any legacy review clone, after the close has retired every
+// made it, then the issue's own and any legacy review clone, after the close has ended the session of every
 // claim. The removal belongs to the tree whose linger queued it and to that linger's root
 // generation: adoption or re-admission since leaves the workspaces alone. An older row naming no
 // tree is fenced by its linger alone against the issue's current tree.

@@ -181,7 +181,7 @@ func (LingerClose) OutboxKind() OutboxKind { return OutboxKindLingerClose }
 // issue fresh on a Sandbox its next launch makes.
 //
 // TurnStart, on the suspension of a left pod's close that stops a role, is the turn start its
-// workspace check read, as each of that close's `suspend` rows carries it
+// workspace check read, as each of that close's `end_session` rows carries it
 // (SuperviseRequest.TurnStart): the suspension finishes without acting where a claim of the issue
 // started a turn after it (store.IssueSuspension), as the stop of that claim's role did, so
 // nothing of the close outlives a stop its fence held and the next idle pass decides the close
@@ -228,7 +228,7 @@ func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 // TurnStart, on a close's row, is the newest turn start of the issue's claims in the view the pass
 // queued the close from (pods.IdleView.NewestTurnStart), zero where none had had a turn: the close
 // stops no role after a turn that started since. The check holds the close on a turn before its
-// decision (workflow.LeftPodCloseAfterCheck), and each `suspend` it queues carries the moment on
+// decision (workflow.LeftPodCloseAfterCheck), and each `end_session` it queues carries the moment on
 // (SuperviseRequest.TurnStart), so a turn between the decision and the stop holds that stop.
 //
 // Launcher makes the pod's launcher read the workspace rather than Role's shim (R6 of

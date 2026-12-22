@@ -372,7 +372,7 @@ func (e endReading) detail() string {
 // meanToEndPod records, before an act of the daemon's own that will end the pod uid, that the
 // daemon means to end it: the end is then read as the daemon's own (runtime.PodEndOurs), rather
 // than as something outside the pod ending it. Every such act writes the pod's Sandbox rather than
-// the pod — the idle release's teardown and an issue's close, a tree's cleanup and the orphan
+// the pod — a release's teardown and an issue's close, a tree's cleanup and the orphan
 // sweep, an update round's replacement and a relaunch's — so every one of the daemon's own ends
 // reaches the pod as a deletion timestamp the daemon did not write, and this record is the whole
 // of what tells those ends from an eviction's.

@@ -508,7 +508,7 @@ func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 // machine handled, or the release of an uncertain launch), as failed says: at Error, unless the
 // daemon's stop ended it, which is no fault, since the next boot takes the claim up, or unless it
 // answers only that the launch it ran was of a start whose work its issue left
-// (supervise.StartLeftAlone), which suspended the claim with no process started and is no fault
+// (supervise.StartLeftAlone), which left the claim queued with no process started and is no fault
 // either: the machine wrote its own line (the boot's relaunch of a launch the previous daemon left,
 // a project's resume letting out a launch its pause held), or unless an operator's or the
 // controller's stop cut its launch short (supervise.ErrStartStopped), a request a person made. It

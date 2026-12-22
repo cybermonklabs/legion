@@ -130,8 +130,8 @@ func closeStore(st *store.Store, log *slog.Logger) {
 //     those of the claims an API route is deciding (stream.Listener.Narrow), so every other shim
 //     keeps what its agent says in its backlog for the next daemon rather than hand it to one that
 //     no longer acts on it. A kept connection carries its process's shutdown frame; what else it
-//     carries until the drain ends (endDrain) is not acted on, since its claim is being suspended
-//     or stopped, or is registering an agent the next boot re-adopts.
+//     carries until the drain ends (endDrain) is not acted on, since its claim's session is being
+//     ended, or its claim is registering an agent the next boot re-adopts.
 //  3. The machines' context is cancelled. Every decision the daemon makes itself runs on it — the
 //     machines' own events, the controller keeper, the boot's relaunches — or on serve's context,
 //     which ends at the same moment (the workflow's outbox), so it ends now rather than when its

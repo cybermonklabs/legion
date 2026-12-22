@@ -26,7 +26,7 @@ import (
 // (record.ProductionCheck.Role) runs each look of the check — and a task written for the first is
 // not the work of the third; two tasks of one plan stand at two phases at once, each of its own
 // run. The run is compared too, against the issue's, because a re-admission can restart the
-// issue in the phase it stood in: a suspension that keeps a claim's queued task (supervise's
+// issue in the phase it stood in: an end of a claim's session that keeps its queued task (supervise's
 // settle) would, without it, send the run that is over's task into the new run at the claim's next
 // start, ahead of the new run's own. A task of no run (generation 0) is read at the issue's run.
 // A task that carries a phase entry (Delivery.Entry) is held to it as well: one of an entry below
@@ -46,8 +46,8 @@ import (
 // by hand through the API is not dropped for the step its issue stands at: the operator asked for
 // it, was answered 200, and dropping it would make the work silently not happen. An architect's
 // task belongs to no phase and names none for the same reason. This predicate is not the only
-// way a delivery ends: a suspension retires an unconfirmed one that names a phase, the phase it
-// is ending (supervise's settle).
+// way a delivery ends: an end of the claim's session retires an unconfirmed one that names a
+// phase, the phase it is ending (supervise's settle).
 //
 // Nothing else on the delivery would answer this: the id names the task entry and nothing of the
 // step, and the task text is the workflow's prose. The phase is typed data, persisted with the
@@ -338,6 +338,23 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 		return false, fmt.Errorf("read whether the root of %s has an architect to hear its task: %w", c.Tree, err)
 	}
 	return hears, nil
+}
+
+// rootRun answers supervise's Deps.RootRun from the issue record: the run the root's architect of
+// c's tree runs on, the tree's run (record.Issue.ArchitectGeneration), which is the run a root
+// architect's task is stamped with (the workflow's start of it, record.Issue.GenerationOf), and
+// which such a task held by a launch that waited across the tree's close and reopen must be of to
+// launch the claim. A root's next change raises the root's own generation and leaves this run. A
+// tree no issue backs stands in no run, and answers 0.
+func (w *workflowRuntime) rootRun(ctx context.Context, c supervise.Claim) (uint64, error) {
+	root, err := w.recordedIssue(ctx, c.Tree)
+	if err != nil {
+		return 0, fmt.Errorf("read the run the root of %s stands in: %w", c.Tree, err)
+	}
+	if root == nil {
+		return 0, nil
+	}
+	return root.ArchitectGeneration(), nil
 }
 
 // treeClosable answers supervise's Deps.TreeClosable: a tree a workflow issue backs closes when
