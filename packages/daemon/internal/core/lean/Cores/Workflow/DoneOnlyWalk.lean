@@ -65,8 +65,9 @@ theorem merges_of_stepAt {t : Task} {p : Int64} (h : (stepAt t p).1.phase = Merg
   exact List.getElem_mem hi
 
 theorem merge_phase_of_take {step : LineStep} {allowed : Bool}
-    (h : (step.phase == Merging && allowed) = true) : step.phase = Merging :=
-  beq_iff_eq.mp (Bool.and_eq_true.mp h).1
+    (h : (step.phase == Merging && allowed) = true) : step.phase = Merging := by
+  simp only [Bool.and_eq_true, beq_iff_eq] at h
+  exact h.1
 
 /-- Clearing a held start's wait and checking its holds keep the line and place used to read its step. -/
 theorem stepAt_released {l : List Task} {i : Nat} {x : Stepping} {mb : Bool} {c : Handoff}

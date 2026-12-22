@@ -623,7 +623,8 @@ theorem await_agent_again_takes_at_episode0 (s : State) (e : Event) (he : e.kind
       unfold Owing stillOwesStart
       rw [held_owed]
       intro hany
-      obtain ⟨o, ho, hp⟩ := List.any_eq_true.1 (Bool.and_eq_true.1 hany).2
+      simp only [Bool.and_eq_true] at hany
+      obtain ⟨o, ho, hp⟩ := List.any_eq_true.1 hany.2
       rw [List.mem_filter] at ho
       obtain ⟨-, hkeep⟩ := ho
       simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hp hkeep

@@ -58,8 +58,9 @@ theorem attestedInputs_grow {a b : State} {x y : Task} (p : Int64)
           !(taskOf b.tasks id).1.endedUnmerged) = true
         have hp' : (id != y.id && y.needs.contains id && (taskOf a.tasks id).2 &&
             !(taskOf a.tasks id).1.endedUnmerged) = true := hp
-        rw [← hf, hup]
-        exact Bool.and_eq_true.mpr ⟨(Bool.and_eq_true.mp hp').1, rfl⟩⟩
+        simp only [← hf, hup, Bool.not_false, Bool.and_true]
+        simp only [Bool.and_eq_true] at hp' ⊢
+        exact hp'.1⟩
 
 /-- Exact resolved inputs when every lookup keeps both its found bit and carried mark. -/
 theorem attestedInputs_read_eq {a b : State} {x y : Task} (p : Int64)

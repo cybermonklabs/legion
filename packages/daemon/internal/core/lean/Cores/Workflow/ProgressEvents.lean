@@ -326,7 +326,8 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
       split
       · -- the agent is free and an owe of the start stands: it carries the task
         rename_i _ hany
-        have hlive := Bool.and_eq_true.1 (show stillOwesStart s (s.tasks.getD ti default) step start.claim = true from hany)
+        have hlive : stillOwesStart s (s.tasks.getD ti default) step start.claim = true := hany
+        simp only [stillOwesStart, Bool.and_eq_true] at hlive
         obtain ⟨o, ho, hm⟩ := List.any_eq_true.mp hlive.2
         simp only [Bool.and_eq_true, beq_iff_eq] at hm
         have hnotExempt : phaseAt (s.tasks.getD ti default) = Merging →

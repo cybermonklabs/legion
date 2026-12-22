@@ -1,4 +1,4 @@
-import Cores.Workflow.GateRules
+import Cores.Workflow.Step
 
 /-!
 # The engine's review handler, as a write the runner applies (INFRA-6532)
@@ -733,8 +733,6 @@ def reviewFact (s : State) («at» : Core.Time) (v : ReviewFact) : State :=
   (step (reviewHandler s «at» v).1 (NewSettle «at»)).1
 
 namespace ReviewHandler
-
-open SettleAttest
 
 /-! ## The route: the reviewer's own request for changes before it completes -/
 

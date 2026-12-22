@@ -1734,7 +1734,7 @@ MODULES = {
         "Cores.Workflow.Held",
     ],
     "Cores.Workflow.ReviewHandler": [
-        "Cores.Workflow.GateRules",
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.RevokeRules": [
         "Cores.Workflow.Rows.Inputs",
