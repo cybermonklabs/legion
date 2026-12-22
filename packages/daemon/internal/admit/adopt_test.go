@@ -385,8 +385,6 @@ func TestAHeldQueuedRootIsAdoptedOnlyOnceTheHoldReleases(t *testing.T) {
 	assertJoinedAndPlanning(t, pool, child, tree, 2)
 }
 
-// A root already queued before its ancestor was recorded still waits while the ancestor's tree
-// is live and its immediate parent is unrecorded.
 func TestAQueuedRootUnderAnUnrecordedChildOfALiveTreeTakesNoSlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -400,7 +398,7 @@ func TestAQueuedRootUnderAnUnrecordedChildOfALiveTreeTakesNoSlot(t *testing.T) {
 	if got := issue(t, pool, child); got.Tree != child || got.Status != "todo" || got.Parent == nil || *got.Parent != parent {
 		t.Fatalf("%s = %#v, want it recorded todo as a root of its own under %s", child, got, parent)
 	}
-	assertWaiting(t, pool, nil)
+	assertWaiting(t, pool, []string{tree})
 	applyFact(t, pool, admission, "tick", intake.ControllerTick{})
 	assertWaiting(t, pool, nil)
 	assertSlots(t, pool, []record.Slot{{Issue: tree, Index: 0, AdmittedAt: fixedNow}})

@@ -267,6 +267,12 @@ func TestAReadmissionClearsTheHeldStart(t *testing.T) {
 	spWaiting(t, pool, spParent, phase.Testing, "Continue LEGION-300. Issue: LEGION-300. Phase: testing.", acHeldReason, func(issue *record.Issue) {
 		issue.Status, issue.LastDispatchSeq = "backlog", 1
 	})
+	if _, err := pool.Exec(t.Context(), `update issues set phase = 'done', issue_state = 'done' where key = $1`, spParent); err != nil {
+		t.Fatalf("seed the old parked root without clearing its held start: %v", err)
+	}
+	if parked := issue(t, pool, spParent); parked.Phase != phase.Done || parked.ChildrenWait == nil {
+		t.Fatalf("the old parked root = %s with held start %+v, want done with the old start intact", parked.Phase, parked.ChildrenWait)
+	}
 
 	apply(t, pool, admission, "readmitted", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 		Status: "todo", Title: spParent, Rank: spParent, HandedOver: true}, engineStub{})

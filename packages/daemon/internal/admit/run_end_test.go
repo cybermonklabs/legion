@@ -156,7 +156,7 @@ func standsAt(issue record.Issue) (record.StepPlace, bool) {
 
 // Read the issue and its root rather than the workflow's runOver predicate so the oracle can catch
 // errors in the production check for whether a run is still open.
-func assertNoRunOpenWhereItsIssueNoLongerStands(t *testing.T, pool *pgxpool.Pool, what string) {
+func assertNoRunOpenWhereItsIssueNoLongerStands(t *testing.T, pool *pgxpool.Pool, what, keeps string) {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select issue, task, kind, place, coalesce(record->>'generation', '') from step_starts where run = 'open' order by issue, kind, place`)
 	if err != nil {
@@ -197,7 +197,9 @@ func assertNoRunOpenWhereItsIssueNoLongerStands(t *testing.T, pool *pgxpool.Pool
 					t.Fatalf("read %s's tree root: %v", run.issue, err)
 				}
 			}
-			if root == nil || !record.InWorkflow(*root) {
+			// Keep the run for a late report of a merge GitHub already made.
+			keptMerge := run.issue == keeps && run.place.Kind == record.PlaceMerge
+			if root == nil || !record.InWorkflow(*root) && !keptMerge {
 				t.Errorf("%s: the run of %s at %+v is open after its root %s left the workflow", what, run.issue, run.place, stands.Tree)
 			}
 			at := record.StandsAt(*stands)
@@ -342,7 +344,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 	moves := map[string][]row{
 		"DispatchIssue": {
 			{name: "a person parks a child", arrange: none, fact: issueFact(planning, "backlog"), leaves: planning},
-			{name: "a person parks the root, and its tree closes", arrange: none, fact: issueFact(finishedRoot, "backlog"), leaves: finishedRoot},
+			{name: "a person parks the root, and its tree closes", arrange: none, fact: issueFact(finishedRoot, "backlog"), leaves: finishedRoot, keeps: awaiting},
 			{name: "a person sets a running child back to todo", arrange: none, fact: issueFact(planning, "todo"), leaves: planning},
 			{name: "a person reopens the closed root, and the tree is promoted again", arrange: neverMerged, fact: issueFact(finishedRoot, "todo"), rises: finishedRoot},
 		},
@@ -368,9 +370,8 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 			seedAwaitingPullRequest(t, pool)
 			parked(t, pool, admission, engine)
 		}, source: "github", fact: intake.PullRequestMerged{Repo: "acme/widgets", Number: 5, MergeSHA: "merge-5", HeadSHA: "head-5"}, leaves: awaiting}},
-		// The root's leave already ended the step runs; a delayed cleanup moves no member.
 		"TreeCloseDue": {{name: "cleanup of a parked tree does not move its members", arrange: parked, source: "timer",
-			fact: intake.TreeCloseDue{Issue: finishedRoot, Generation: 1}}},
+			fact: intake.TreeCloseDue{Issue: finishedRoot, Generation: 1}, keeps: awaiting}},
 		// A head that conflicts with its base moves no issue (dispatch://INFRA-4374): the second
 		// read that confirms the conflict asks the merger to merge the base forward in merging's
 		// step (workflow's mergeForward, which writes no transition), and the one that answers no
@@ -476,7 +477,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 						})
 					}
 				}
-				assertNoRunOpenWhereItsIssueNoLongerStands(t, pool, kind+"/"+tc.name)
+				assertNoRunOpenWhereItsIssueNoLongerStands(t, pool, kind+"/"+tc.name, tc.keeps)
 			})
 		}
 	}
@@ -488,7 +489,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		if got := issue(t, pool, planning); got.Phase != phase.Done {
 			t.Fatalf("the unknown way out left %s in %s, want it done", planning, got.Phase)
 		}
-		assertNoRunOpenWhereItsIssueNoLongerStands(t, pool, "the unknown way out")
+		assertNoRunOpenWhereItsIssueNoLongerStands(t, pool, "the unknown way out", "")
 	})
 }
 

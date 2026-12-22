@@ -3,6 +3,7 @@ package admit
 import "testing"
 
 func TestPersonCanMoveChildUnderParkedAncestor(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := cfTree(t, pool, 3)
 	seedMirrorChild(t, pool, cfFirst, "backlog", cfRoot)

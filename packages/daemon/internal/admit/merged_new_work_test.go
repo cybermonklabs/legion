@@ -502,6 +502,18 @@ func mnwLifecycle(t *testing.T, pool *pgxpool.Pool) treelifecycle.Lifecycle {
 	return lifecycle
 }
 
+func mnwConfirmCleanup(t *testing.T, pool *pgxpool.Pool, admission *Admission, epoch uint64) {
+	t.Helper()
+	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelifecycle.ConfirmCleanup(ctx, tx, "legion", mnwRoot, epoch); err != nil {
+			return err
+		}
+		return intake.ResumeAfterCleanup(ctx, tx, mnwRoot, admission.engine)
+	}); err != nil {
+		t.Fatalf("confirm the tree cleanup and resume its requests: %v", err)
+	}
+}
+
 func mnwPlacements() []mnwPlacement {
 	return []mnwPlacement{
 		{
@@ -1672,14 +1684,8 @@ func TestStrandedMergedChildrenUseTheContinuation(t *testing.T) {
 	})
 }
 
-// A stranded child's change carries the request its door took, with who asked: the controller's
-// todo without the label on a merged child at done of a tree that is not live is kept as the
-// controller's request, whether the record knew the merge at the todo or the merge read found it
-// after. The root's promotion starts the child's change in place carrying that request, and the
-// owner's withdrawal of it is taken: a request of the controller is no person's. The controller's
-// todo without the label on a child in verifying of a closed tree is kept the same way and
-// starts nothing, and once the tree runs again the judge's read starts the change in place
-// carrying it.
+// A request kept while the tree is closed must retain the controller as its asker. Otherwise
+// the owner cannot withdraw it when the next change carries it.
 func TestAStrandedChildsChangeCarriesTheRequestItsDoorTook(t *testing.T) {
 	t.Parallel()
 	// kept fails the test unless key holds one request, the controller's, that no change carries,
@@ -1760,7 +1766,9 @@ func TestAStrandedChildsChangeCarriesTheRequestItsDoorTook(t *testing.T) {
 
 		mnwMoves(t, pool, admission, rootTodo)
 		tick(t, pool, admission, "mnw-verifying-request-pass")
-		rcRead(t, pool, admission, mnwChild, 1, time.Second, rcCheck(mnwChild, mnwMerged.Number, ""))
+		check := rcCheck(mnwChild, mnwMerged.Number, "")
+		check.ComparedWith = []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: mnwMerged.Base, MergeCommit: mnwMerged.SHA}}
+		rcRead(t, pool, admission, mnwChild, 1, time.Second, check)
 
 		mnwStarted(t, pool, mnwChild, 2, mnwRoot, new(mnwRoot), claim.RoleController)
 	})

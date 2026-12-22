@@ -300,11 +300,19 @@ func (e *Engine) ResumeRequestsAfterCleanup(ctx context.Context, tx pgx.Tx, tree
 	}
 	opened := false
 	for _, child := range members {
-		if child.Key == tree || child.Status != "todo" {
+		if child.Key == tree {
 			continue
 		}
 		switch child.Phase {
-		case phase.Admitted, phase.Done, phase.Verifying:
+		case phase.Admitted, phase.Done:
+			if child.Status != "todo" {
+				continue
+			}
+		case phase.Verifying:
+			// The check judge can publish testing while a request waits for cleanup.
+			if !record.InWorkflow(child) {
+				continue
+			}
 		default:
 			continue
 		}

@@ -5025,13 +5025,8 @@ func (a *operation) convergeEntries(ctx context.Context, tx pgx.Tx) error {
 // record reads the same task/run fence where a waiting start silences a backstop
 // (record.Store.WaitsForItsSlot), since a row this repair will finish brings no worker back.
 //
-// A closed tree is read by the absence of its root: a root that left the workflow is in phase
-// done at a status that is not todo, which is exactly what the project's live read leaves out
-// (record.Store.LiveIssues), so a row whose tree's root is not in that read is finished. That is
-// the case this repair exists for: the members of a parked tree keep their phase and their
-// generation, so the row passes every other fence, and at the tree's re-admission its issue
-// would stand in the line's first part with the old row's place and take a slot ahead of its own
-// root.
+// A member keeps its phase and generation when its tree stops, so neither of those fences can
+// discard the old start. A reopened tree may run new starts for its members, but not for its root.
 //
 // A row the fences keep is weighed once more, against the actual claim its payload starts
 // (record.OwedStart.Claim): a stop that outlived the row's own start ends the row too, since its
@@ -5057,8 +5052,8 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 	for _, owed := range facts.OwedRows {
 		issue, recorded := byKey[owed.Issue]
 		root, rooted := byKey[issue.Tree]
-		if recorded && rooted && !record.OutOfWorkflow(issue.Status) && record.InWorkflow(root) &&
-			owed.Generation == issue.Generation && owed.Stands {
+		if recorded && rooted && !record.OutOfWorkflow(issue.Status) && owed.Generation == issue.Generation && owed.Stands &&
+			(record.InWorkflow(root) || issue.Key != root.Key && record.TreeRuns(root, facts.Lifecycles[root.Key], facts.Gates[root.Key])) {
 			kept = append(kept, owed)
 			tokens = append(tokens, owed.Claim)
 			continue

@@ -218,14 +218,7 @@ func checkFirstChildAfterItsTreesCleanup(t *testing.T, parent string, file func(
 		t.Fatalf("filed child = %+v, want admitted todo in %s under %s before cleanup confirms", got, mnwRoot, parent)
 	}
 	assertSlots(t, pool, nil)
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := treelifecycle.ConfirmCleanup(t.Context(), tx, "legion", mnwRoot, before.Epoch); err != nil {
-			t.Fatal(err)
-		}
-		if err := intake.ResumeAfterCleanup(t.Context(), tx, mnwRoot, admission.engine); err != nil {
-			t.Fatal(err)
-		}
-	})
+	mnwConfirmCleanup(t, pool, admission, before.Epoch)
 
 	tick(t, pool, admission, "child-tree-cleanup-confirmed")
 

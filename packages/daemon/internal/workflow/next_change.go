@@ -756,17 +756,8 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 // them. No task holds the change: a task that waits on its inputs, or on a declared wait, has no
 // open run. The fact's settle asks this function again when it ends a run of the issue
 // (changeAfterRunEnds), so in verifying the change starts at the end of the last open run with no
-// other event. An issue that does not stand in verifying starts no change: no change is due before
-// the merge of the reviewed work (changeDue, D7), and in a plan of several tasks a task whose step
-// waits for the join of its needs has no open run, so a change started outside verifying would
-// replace the plan in force in the middle of its work (the start in any phase served only the
-// core's record_defect, which is gone). An issue out of the
-// workflow starts no change either (InWorkflow: a status a person or the controller parks or
-// closes with, or the phase done), even while it still stands in verifying. The guard is the
-// engine's alone: the workflow core holds no rule of it.
-//
-// Starting a change here need not wait for its tree to run. Admission still gates its phase
-// workers on a live tree and a slot. StartNextChange alone guards against a second open change.
+// other event. A task waiting on inputs can have no open run while its plan still has work
+// to do, so the change starts only at verification.
 func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil || issue.Phase != phase.Verifying || !InWorkflow(*issue) {
@@ -805,8 +796,30 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 			"generation", issue.Generation, "runs", len(open))
 		return false, nil
 	}
+	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
+		canStart, err := e.canPlaceChildChange(ctx, tx, *issue, slices.ContainsFunc(reasons, keptRequest))
+		if err != nil || !canStart {
+			return false, err
+		}
+	}
 	started, err := e.StartNextChange(ctx, tx, *issue, reasons, ChangeInPlace(*issue))
 	return started != nil, err
+}
+
+func (e *Engine) canPlaceChildChange(ctx context.Context, tx pgx.Tx, issue record.Issue, requested bool) (bool, error) {
+	if requested {
+		// Cleanup must still be able to find the uncarried request.
+		return e.RequestInPlace(ctx, tx, issue)
+	}
+	root, err := e.store.Issue(ctx, tx, issue.Tree)
+	if err != nil {
+		return false, err
+	}
+	if root == nil || !record.Stopped(*root) {
+		return true, nil
+	}
+	// Starting a generation before reopening would make the final check keep the old pod.
+	return record.TreeRunning(ctx, e.store, tx, *root, e.cfg.Steps)
 }
 
 // judgeOpenChange is the judge of an issue whose next change is open (Issue.NextChange), which
