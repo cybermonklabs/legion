@@ -40,11 +40,19 @@ stands there while Lingers, unless that step is the task's merge and MergeCannot
 def LeftItsStep (s : State) (r : OpenRun) : Prop :=
   match taskWithId s r.task with
   | none => True
-  | some t => ¬ StandsAt t r.place ∨
-      s.lingers = true ∧ ¬ ((stepAt t r.place).1.phase = Merging ∧ s.mergeCannotLand = false)
+  | some t =>
+    if r.auxiliary then
+      s.lingers = true ∨ s.outOfWorkflow = true ∨ (stepAt t r.place).2 = false ∨
+        (stepAt t r.place).1.attests = false ∨ (stepAt t r.place).1.role ≠ r.role
+    else
+      ¬ StandsAt t r.place ∨
+        s.lingers = true ∧ ¬ ((stepAt t r.place).1.phase = Merging ∧ s.mergeCannotLand = false)
 
 instance (s : State) (r : OpenRun) : Decidable (LeftItsStep s r) := by
-  unfold LeftItsStep; split <;> infer_instance
+  unfold LeftItsStep
+  split
+  · infer_instance
+  · split <;> infer_instance
 
 /-- doc.go: the open run `r` is over, `starting` the place a `SettleStart` names, `none` for a `Settle`. -/
 def RunOver (s : State) (starting : Option StartPlace) (r : OpenRun) : Prop :=
@@ -57,7 +65,8 @@ instance (s : State) (starting : Option StartPlace) (r : OpenRun) : Decidable (R
 `before` the run end. A move ends only a run of the issue's Generation. -/
 def MoveEnded (s : State) (before : List Effect) (r : OpenRun) : Prop :=
   r.generation = s.generation ∧
-    ∃ e ∈ before, e.kind = EffectEndStep ∧ e.step.task = r.task ∧ e.step.place = r.place
+    ∃ e ∈ before, e.kind = EffectEndStep ∧ e.step.task = r.task ∧ e.step.place = r.place ∧
+      e.step.auxiliary = r.auxiliary ∧ (r.auxiliary = false ∨ e.step.entry = r.entry)
 
 instance (s : State) (before : List Effect) (r : OpenRun) : Decidable (MoveEnded s before r) := by
   unfold MoveEnded; infer_instance
@@ -73,7 +82,7 @@ def endOf (r : OpenRun) : Effect :=
     kind := EffectEndStep
     step := { (default : StepRecord) with
       task := r.task, place := r.place, role := r.role, claim := r.claim, entry := r.entry, result := ResultStopped,
-      generation := r.generation } }
+      generation := r.generation, auxiliary := r.auxiliary } }
 
 /-- The end of the run `r` after what the pass wrote (its effects, what `Owed` still holds, the last effect id): each
 task still owed for `r` mooted as run end, then `r`'s `end_step`. -/
@@ -173,6 +182,9 @@ theorem runOver_true_iff (s : State) (r : OpenRun) (starting : Option StartPlace
         · simp
         · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
           generalize s.tasks.getD (taskIndex s.tasks r.task).1 default = T
+          by_cases haux : r.auxiliary = true
+          · simp [haux, Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, or_assoc]
+          simp only [haux, ↓reduceIte]
           rw [← stepStanding_iff]
           rcases hst : stepStanding T with ⟨place, stands⟩
           simp only
@@ -208,6 +220,15 @@ theorem runOver_iff (s : State) (r : OpenRun) (starting : Option StartPlace) :
   · rw [decide_eq_true h]; exact (runOver_true_iff s r starting).mpr h
   · rw [decide_eq_false h]; exact Bool.eq_false_iff.mpr fun h' => h ((runOver_true_iff s r starting).mp h')
 
+/-- A completed attester can still have an open auxiliary run at its planned role. -/
+example :
+    let t := { (default : Task) with id := "attester", state := TaskDone,
+      line := [{ (default : LineStep) with role := Tester, phase := Testing, attests := true }] }
+    let s := { (default : State) with tasks := [t] }
+    let r := { (default : OpenRun) with task := t.id, role := Tester, place := 1, auxiliary := true }
+    runOver s r none = false ∧ runOver s { r with auxiliary := false } none = true := by
+  decide +kernel
+
 theorem forIn_yield_mem {α β : Type} (l : List α) (init : β) (f : α → β → Id (ForInStep β))
     (P : List α → β → Prop) (h0 : P [] init)
     (hs : ∀ done a b, a ∈ l → P done b → ∃ b', f a b = ForInStep.yield b' ∧ P (done ++ [a]) b') :
@@ -228,22 +249,15 @@ theorem forIn_yield_mem {α β : Type} (l : List α) (init : β) (f : α → β 
 theorem endedInStep_eq {A x : Stepping} {E : List Effect} (hx : x.s.generation = A.s.generation)
     (he : x.effects = A.effects ++ E) (r : OpenRun) :
     endedInStep x r A.effects.length = decide (MoveEnded A.s A.effects r) := by
-  unfold endedInStep MoveEnded
-  rw [he, hx, List.take_left' rfl]
-  by_cases h : r.generation = A.s.generation ∧
-      ∃ e ∈ A.effects, e.kind = EffectEndStep ∧ e.step.task = r.task ∧ e.step.place = r.place
+  have fact : endedInStep x r A.effects.length = true ↔ MoveEnded A.s A.effects r := by
+    unfold endedInStep MoveEnded
+    rw [he, hx, List.take_left' rfl]
+    simp only [List.any_eq_true, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq, and_assoc]
+  by_cases h : MoveEnded A.s A.effects r
   · rw [decide_eq_true h]
-    obtain ⟨hg, e, hm, h1, h3, h4⟩ := h
-    simp only [hg, beq_self_eq_true, Bool.true_and, List.any_eq_true, Bool.and_eq_true, beq_iff_eq]
-    exact ⟨e, hm, ⟨h1, h3⟩, h4⟩
+    exact fact.mpr h
   · rw [decide_eq_false h]
-    simp only [Bool.and_eq_false_iff, beq_eq_false_iff_ne, ne_eq, List.any_eq_false, Bool.and_eq_true,
-      beq_iff_eq, not_and]
-    by_cases hg : r.generation = A.s.generation
-    · right
-      intro e hm h1 h2
-      exact h ⟨hg, e, hm, h1.1, h1.2, h2⟩
-    · exact Or.inl hg
+    exact Bool.eq_false_iff.mpr fun h' => h (fact.mp h')
 
 theorem owedFor_pos {r : OpenRun} (h : r.entry > 0) :
     OwedFor r = fun o => o.task == r.task && o.role == r.role && o.entry == r.entry := by
