@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"maps"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -12,12 +13,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
@@ -25,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -82,6 +86,7 @@ var checkKinds = map[string]checkClass{
 	"ask_rewrites.ask_rewrites_state_check":                        words("model.RewriteStates", goWords(&model.RewriteStates), false),
 	"asks.asks_state_check":                                        words("asks.States", goWords(&asks.States), false),
 	"check_states.check_states_state_check":                        words("model.PassStandsYes, PassStandsNo and PassStandsUnknown, the answers passStandsOf gives and the check states settler stores (upsertCheckState)", func() []string { return []string{model.PassStandsYes, model.PassStandsNo, model.PassStandsUnknown} }, false),
+	"ci_event_parked.ci_event_parked_reason_check":                 words("cievents.ParkedReasons, the reasons the CI-lane intake parks a message for", goWords(&cievents.ParkedReasons), false),
 	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":        words("cireconcile.PassOutcomes", goWords(&cireconcile.PassOutcomes), true),
 	"comment_deliveries.comment_deliveries_state_check":            words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
 	"delivery_changes.delivery_changes_kind_check":                 changeWords("delivery.ChangeKinds", &delivery.ChangeKinds),
@@ -96,6 +101,11 @@ var checkKinds = map[string]checkClass{
 	"github_repository_visibility.github_repository_visibility_visibility_check": words(
 		"githubauthority.Visibilities, the set ParseVisibility reads, and \"\" for an answer that named no visibility, a decision githubauthority.Judge denies until its minute passes",
 		visibilityWords, false),
+	"going_runs.going_runs_kind_check":                                         words("agentwire.RunKinds", goWords(&agentwire.RunKinds), true),
+	"going_runs.going_runs_level_check":                                        words("goingrun.Run.Level's enum", enumWords[goingrun.Run]("Level"), true),
+	"going_runs.going_runs_line_check":                                         words("agentwire.Lines", goWords(&agentwire.Lines), true),
+	"going_runs.going_runs_mode_check":                                         words("goingrun.Run.Mode's enum", enumWords[goingrun.Run]("Mode"), true),
+	"going_runs.going_runs_state_check":                                        words("goingrun.Run.State's enum", enumWords[goingrun.Run]("State"), true),
 	"issue_filings.issue_filings_class_check":                                  words("metrics.FilingClasses", metrics.FilingClasses, false),
 	"kept_delivery_expiries.kept_delivery_expiries_post_kind_check":            words("bus.ValidDispatchPost's kinds, listenerwire.DispatchPostComment and DispatchPostMessage", func() []string { return []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} }, false),
 	"legion_reads.legion_reads_kind_check":                                     words("legion.ReadKinds", goWords(&legion.ReadKinds), false),
@@ -184,9 +194,9 @@ var checkKinds = map[string]checkClass{
 	"spec_check_results.spec_check_results_verdict_check":      testedIn("api.validSpecCheckResultInput", "api.TestTheCheckRowsAgreeWithValidSpecCheckResultInput"),
 	"access_groups.access_groups_name_check":                   testedBy("access.ValidGroupName", groupNameRows),
 	"check_results.check_results_role_check": {
-		kind: predicate, reason: "resultRoleOf reads the holder's role, which legionclaim.IsRole decides",
+		kind: predicate, reason: "readIssueActorRole reads the holder's role, which legionclaim.IsRole decides",
 		rows: resultRoleRows, unmirroredClause: "role = ''",
-		clauseReason: "resultRoleOf produces an empty role inline when it cannot take a session's held role",
+		clauseReason: "readIssueActorRole produces an empty role when it cannot take a session's held role",
 	},
 	"issue_role_holders.issue_role_holders_role_check":                 testedBy("legionclaim.IsRole", issueRoleRows),
 	"issue_role_session_holders.issue_role_session_holders_role_check": testedBy("legionclaim.IsRole", issueRoleRows),
@@ -280,6 +290,8 @@ var checkKinds = map[string]checkClass{
 	"github_snippet_files.github_snippet_files_charge_check":                          onlySQL("GitHubSnippets.Publish charges each kept file the lengths of its repository, commit, path and content plus GitHubSnippetEntryBytes, positive by construction; no Go predicate rechecks the stored charge"),
 	"going_events.going_events_sequence_check":                                        numericInvariant,
 	"going_request_posts.going_request_posts_one_post":                                rowInvariant,
+	"going_run_events.going_run_events_sequence_check":                                numericInvariant,
+	"going_run_grants.going_run_grants_kind_check":                                    onlySQL("the server selects a private grant kind for each supported identity; the storage package has no separate Go set"),
 	"handoffs.handoffs_check_states_serial_check":                                     numericInvariant,
 	"handoffs.handoffs_step_session_check":                                            canonicalText,
 	"handoffs.handoffs_version_check":                                                 numericInvariant,
@@ -504,6 +516,16 @@ func testedIn(goCode, test string) checkClass {
 
 func words(goCode string, values func() []string, allowsNull bool) checkClass {
 	return checkClass{kind: enumeration, reason: goCode, values: values, allowsNull: allowsNull}
+}
+
+func enumWords[T any](name string) func() []string {
+	return func() []string {
+		field, ok := reflect.TypeFor[T]().FieldByName(name)
+		if !ok || field.Tag.Get("enum") == "" {
+			return nil
+		}
+		return strings.Split(field.Tag.Get("enum"), ",")
+	}
 }
 
 func issueRoleRows() []storetest.CheckRow {

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -707,8 +708,8 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // commentPageQuery is the one statement of a page of a /api/v2 comment list: $1 of the comments
-// ids lists, from $2, each row commentColumns with the count of every comment ids lists in one
-// last column. ids is a select of the list's comment ids, oldest first and then by id, as /api/v1
+// ids lists, from $2, each row inboxsql.CommentColumns with the count of every comment ids lists
+// in one last column. ids is a select of the list's comment ids, oldest first and then by id, as /api/v1
 // lists them whole (readOwnerComments), naming the owner from $3. An empty page answers one row,
 // whose comment columns are null, with the count. One statement reads the page and its total in
 // one snapshot.
@@ -723,11 +724,11 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 // total read index entries and no comment's row, however deep the offset.
 func commentPageQuery(ids string) string {
 	return `
-	select ` + commentColumns + `,
+	select ` + inboxsql.CommentColumns + `,
 	       (select count(*) from (` + ids + `) counted)
 	from (values (true)) as one (present)
 	left join lateral (
-		select ` + commentThreadColumns + `
+		select ` + inboxsql.CommentThreadColumns + `
 		from comments c
 		where c.id = any(array(` + ids + ` limit $1 offset $2))
 	) listed on true
