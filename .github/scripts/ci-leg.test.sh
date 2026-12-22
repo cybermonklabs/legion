@@ -2764,8 +2764,9 @@ printf '%s\n' '{"Files":[".github/workflows/ci.yaml"],"Data":[],"Tools":[]}' > "
 leg failed-targets test-arm64 3
 check "exits 0" "$(is "$status" 0)"
 check "says why" "$(contains "$err" "no change base (CI_COMPARISON_KIND=none), so it is built from the checkout")"
-check "runs merge-bot-check in the checkout, under the frozen rc" \
-  "$(is "$(has "$calls" "run //packages/envoy/cmd/merge-bot-check in $root")$([[ $calls == *"--bazelrc=$temp/runtime.bazelrc run --config=ci //packages/envoy/cmd/merge-bot-check -- failed-targets"* ]] && echo yes)" trueyes)"
+check "runs merge-bot-check in the checkout" "$(has "$calls" "run //packages/envoy/cmd/merge-bot-check in $root")"
+check "  under the frozen rc" \
+  "$(is "$([[ $calls == *"--bazelrc=$temp/runtime.bazelrc run --config=ci //packages/envoy/cmd/merge-bot-check -- failed-targets"* ]] && echo yes)" yes)"
 check "makes no worktree" "$(is "$(count "$git_calls" "worktree")" 0)"
 
 new_case "base-tool.sh with neither a change base nor the no-base fact fails by name, and builds nothing"

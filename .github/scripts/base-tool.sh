@@ -21,12 +21,16 @@
 # and remote cache. The frozen rc's lines are all test:ci, so they reach no `run`. The worktree has
 # an output base of its own, under the same output root. At exit, pass or fail, the script expunges
 # that output base and removes the worktree. The tool's working directory is not the checkout's, so
-# a caller passes it absolute paths only.
+# a caller passes it absolute paths only. Under that `bazel run`, BUILD_WORKSPACE_DIRECTORY names the
+# base worktree, not the checkout: merge-bot-check's --workspace default (failed_targets.go) and its
+# checkoutDir() (main_history.go) would read the base. So a caller names the checkout itself, as
+# leg-failed-targets.sh does with --workspace.
 #
 # A run outside GitHub Actions with no change base (CI_COMPARISON_KIND=none, the fact ci-leg.sh
 # exports in place of LEGION_BASE_SHA) has nothing else to build the tool from, so it builds it from
-# the checkout, under the frozen rc, as the leg's own Bazel server. Neither a base nor that fact
-# fails the script.
+# the checkout, under the frozen rc, as the leg's own Bazel server. Any other LEGION_BASE_SHA that is
+# not one 40-hex commit id, an unset one included, fails the script by name before it runs Bazel or
+# git.
 set -euo pipefail
 shopt -s inherit_errexit
 

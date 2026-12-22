@@ -5,10 +5,12 @@
 # does not compile. The queries run under the frozen rc so they reuse the ordinary run's Bazel
 # server. A failed query fails the script, so ci-ok reads the leg as unexplained.
 #
-# merge-bot-check, which writes the file, is built from the change base, never from the tree under
+# merge-bot-check, which writes the file, is built from the change base, not from the tree under
 # test, through base-tool.sh beside this file (it says why), and reads the checkout's files
-# (--workspace). A group whose change breaks the build of a package merge-bot-check depends on still
-# gets its file. An argument this script adds works only once main's merge-bot-check takes it.
+# (--workspace). The one exception is a run outside GitHub Actions with no change base
+# (CI_COMPARISON_KIND=none), which builds it from the checkout. A group whose change breaks the build
+# of a package merge-bot-check depends on still gets its file. An argument this script adds works
+# only once main's merge-bot-check takes it.
 set -euo pipefail
 shopt -s inherit_errexit
 

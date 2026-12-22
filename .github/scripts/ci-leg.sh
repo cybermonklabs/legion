@@ -234,8 +234,9 @@
 #             base-tool.sh beside this file and judges with it, so the leg still has a verdict.
 #   failed-targets
 #             After a failed verdict: leg-failed-targets.sh beside this file. Its queries run under
-#             the frozen rc; merge-bot-check failed-targets is always built from the change base
-#             (base-tool.sh).
+#             the frozen rc; merge-bot-check failed-targets is built from the change base
+#             (base-tool.sh), except in a run outside GitHub Actions with no change base
+#             (CI_COMPARISON_KIND=none), which builds it from the checkout.
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
 # entry, and none acts on a manifest validate refused; on a validated empty part, prepare,
