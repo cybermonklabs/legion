@@ -14,7 +14,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "Read the caller's run. A missing run and another person's run both return 404.",
 		Handler:     s.getGoingRun, Resource: "going-runs", Kind: kindItem, Key: "{id}",
 		Read: readNoHistory, Shape: routeShape{Status: http.StatusOK, Response: goingrun.Run{}},
-		IDs:      &idRoute{Reason: "the handler reads the exact UUID for the run's owner only"},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, goingRunMissingRefusal},
+		OAuthScopes: v2PersonScope,
+		IDs:         &idRoute{Reason: "the handler reads the exact UUID for the run's owner only"},
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, goingRunMissingRefusal},
 	}
 })
