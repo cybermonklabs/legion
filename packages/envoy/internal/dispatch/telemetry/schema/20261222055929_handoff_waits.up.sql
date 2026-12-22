@@ -63,15 +63,16 @@ ALTER TABLE events.issue_timeline_rows
 -- the text of every expression it reads, through every level, and a lambda by the columns it
 -- captures, so a large array that one expression reads in several places, or that a lambda
 -- captures beside the arrays it maps, multiplies the name of everything above it, and each output
--- column repeats the name of the visits. So each large array is read once where it can be: a
--- lambda maps an array and derives its parts in its body (record_rows' enders, loose_rows' first
--- hand-off, ender, launch, record and prompt, each launch's ends), a fold reads the launches and
--- the step runs as one array and keeps the launches in its accumulator rather than capturing
--- them, the chains come from one arraySplit, the visit numbers from arrayEnumerateUniq, the next
--- stage from a shifted array, each return mark from one indexOf, and the claim states' minutes
--- from claimed, read once by the select above it. Its name for one issue's stage column is about
--- 1.5 MB, against 3.4 MB for 20261222030000_issue_timeline's view and 187 MB for this one before
--- (EXPLAIN actions = 1 of one column).
+-- column repeats the name of the visits. So each large array is read once where it can be: one
+-- lambda over the record visits and the hand-offs makes every visit, binding each part once
+-- (arrayMap(v -> ..., [part])[1]) and deriving each visit's enders, first hand-off, launch, record
+-- and prompt in its body; a fold reads the launches and the step runs as one array and keeps the
+-- launches in its accumulator rather than capturing them; each launch's ends come from one lambda;
+-- the chains come from one arraySplit, the visit numbers from arrayEnumerateUniq, the next stage
+-- from a shifted array, each return mark from one indexOf, and the claim states' minutes from
+-- claimed, read once by the select above it. Its name for one issue's stage column is about
+-- 0.18 MB, against 3.4 MB for 20261222030000_issue_timeline's view and 187 MB for this one at its
+-- first form (EXPLAIN actions = 1 of one column).
 CREATE OR REPLACE VIEW events.stage_visits
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
@@ -145,54 +146,68 @@ FROM (
         SELECT project, issue_key, issue_type, issue_done, claims, comment_list,
             -- A visit with no start takes its place at its end, else at its first wait.
             arraySort(x -> (coalesce(x.started_at, x.ended_at, if(empty(x.wait_at), NULL, toNullable(x.wait_at[1]))), x.vid),
-                arrayConcat(record_rows, loose_rows)) AS visits
+                unsorted_visits) AS visits
         FROM (
-            SELECT project, issue_key, issue_type, issue_done, claims, comment_list, record_list, handoffs, matches, launches, prompts, records,
-                arrayMap(k -> arrayFilter((h, m) -> m = k, handoffs, matches), arrayEnumerate(record_list)) AS joined,
-                -- A visit ends at the last of its own end and the hand-offs that joined it naming no wait
-                -- (e, the last of them at je); a hand-off that names a wait is a wait inside it.
-                arrayMap((x, j) -> arrayMap(e -> arrayMap(je -> CAST((x.vid, x.stage, x.start_record, x.started_at,
-                        if(je = no_time OR (x.own_end IS NOT NULL AND x.own_end >= je), x.own_end, toNullable(je)),
-                        if(je = no_time OR (x.own_end IS NOT NULL AND x.own_end >= je), x.own_end_record, 'handoff'),
-                        x.session, arrayDistinct(arrayFilter(s -> s != '', arrayConcat([x.session], arrayMap(h -> h.session, j)))),
-                        x.model, x.attempt, x.slug, x.exit_code, x.comment_ids, x.step_id, x.result, x.returned_to,
-                        if(empty(e), '', e[-1].id), if(empty(e), '', e[-1].phase), if(empty(e), NULL, toNullable(e[-1].at)), arrayMap(h -> h.id, j),
-                        arrayMap(h -> h.at, arrayFilter(h -> notEmpty(h.waits), j)), arrayMap(h -> h.waits, arrayFilter(h -> notEmpty(h.waits), j))),
-                    visit_row), [arrayMax(arrayConcat([no_time], arrayMap(h -> h.at, e)))])[1], [arrayFilter(h -> empty(h.waits), j)])[1],
-                    record_list, joined) AS record_rows,
-                arrayFilter((h, m) -> m = 0, handoffs, matches) AS loose,
-                -- The hand-offs that joined no visit, by session and stage and then in time order, cut
-                -- into chains: a chain starts at its session's and stage's first such hand-off, or at
-                -- the one after a hand-off of theirs that named no wait, which ended the chain before.
-                -- A chain's first hand-off makes the visit, and the one that names no wait, its last,
-                -- ends it.
-                arraySplit((x, p, n) -> n = 1 OR x.session != p.session OR x.stage != p.stage OR empty(p.waits),
-                    arraySort(x -> (x.session, x.stage, x.at, x.id), loose),
-                    arrayPopBack(arrayPushFront(arraySort(x -> (x.session, x.stage, x.at, x.id), loose), arraySort(x -> (x.session, x.stage, x.at, x.id), loose)[1])),
-                    arrayEnumerate(loose)) AS chains,
-                arrayConcat(
-                    arrayMap(x -> CAST((x.session, assumeNotNull(x.ended_at)), session_at_row), arrayFilter(x -> x.session != '' AND x.ended_at IS NOT NULL, record_rows)),
-                    arrayMap(x -> CAST((x.session, x.at), session_at_row), arrayFilter(x -> x.session != '' AND empty(x.waits), loose))) AS session_ends,
-                -- The end of each chain's session's visit before the chain's first hand-off, no_time for none.
-                arrayMap(c -> arrayMax(arrayConcat([no_time], arrayMap(e -> e.at, arrayFilter(e -> e.session = c[1].session AND e.at < c[1].at, session_ends)))),
-                    chains) AS previous_ends,
-                -- The hand-offs that joined no visit make a visit of each chain (h its first hand-off, e
-                -- the one that names no wait), which e ends; it stays open while there is none. Its
-                -- start is the session's launch (l), first record (r) or prompt (p), as pe says.
-                arrayMap((c, pe) -> arrayMap((h, e) -> arrayMap((l, r, p) -> CAST((concat('handoff/', h.id), h.stage,
-                        multiIf(h.session = '', 'missing', pe = no_time AND l.session != '', 'launch', pe = no_time AND r.session != '', 'first_record',
-                            pe != no_time AND p.session != '', 'prompt', 'missing'),
-                        multiIf(h.session = '', NULL, pe = no_time AND l.session != '', toNullable(l.at), pe = no_time AND r.session != '', toNullable(r.at),
-                            pe != no_time AND p.session != '', toNullable(p.at), NULL),
-                        if(empty(e), NULL, toNullable(e[1].at)), if(empty(e), '', 'handoff'), h.session, arrayFilter(s -> s != '', [h.session]),
-                        arrayFirst(x -> x.session = h.session, launches).model, NULL, '', NULL, [], '', '', NULL,
-                        if(empty(e), '', e[1].id), if(empty(e), '', e[1].phase), if(empty(e), NULL, toNullable(e[1].at)), arrayMap(g -> g.id, c),
-                        arrayMap(g -> g.at, arrayFilter(g -> notEmpty(g.waits), c)), arrayMap(g -> g.waits, arrayFilter(g -> notEmpty(g.waits), c))),
-                    visit_row),
-                        [arrayFirst(l -> l.session = h.session AND l.at <= h.at, launches)], [arrayFirst(r -> r.session = h.session AND r.at < h.at, records)],
-                        [arrayFirst(p -> p.session = h.session AND p.at > pe AND p.at <= h.at, prompts)])[1],
-                    [c[1]], [arrayFilter(g -> empty(g.waits), c)])[1],
-                    chains, previous_ends) AS loose_rows
+            -- An issue's visits, before their order, in one lambda over its record visits (record_list)
+            -- and its hand-offs (handoffs), whose body binds each part once (arrayMap(v -> ..., [part])[1]):
+            -- matches, the visit each hand-off joins; joined, each record visit's hand-offs; loose, the
+            -- hand-offs that joined none; record_rows; chains; session_ends; and each chain's visit.
+            -- ClickHouse names the result by the text of each array the lambda reads, once.
+            SELECT project, issue_key, issue_type, issue_done, claims, comment_list,
+                arrayMap((record_list, handoffs) -> arrayMap(matches ->
+                    arrayMap((joined, loose) -> arrayMap(record_rows -> arrayMap(chains -> arrayMap(session_ends ->
+                        arrayConcat(record_rows,
+                            -- The hand-offs that joined no visit make a visit of each chain (h its first hand-off,
+                            -- e the one that names no wait), which e ends; it stays open while there is none. Its
+                            -- start is the session's launch (l), first record (r) or prompt (p), as pe, the end of
+                            -- the session's visit before the chain's first hand-off (no_time for none), says.
+                            arrayMap((c, pe) -> arrayMap((h, e) -> arrayMap((l, r, p) -> CAST((concat('handoff/', h.id), h.stage,
+                                    multiIf(h.session = '', 'missing', pe = no_time AND l.session != '', 'launch', pe = no_time AND r.session != '', 'first_record',
+                                        pe != no_time AND p.session != '', 'prompt', 'missing'),
+                                    multiIf(h.session = '', NULL, pe = no_time AND l.session != '', toNullable(l.at), pe = no_time AND r.session != '', toNullable(r.at),
+                                        pe != no_time AND p.session != '', toNullable(p.at), NULL),
+                                    if(empty(e), NULL, toNullable(e[1].at)), if(empty(e), '', 'handoff'), h.session, arrayFilter(s -> s != '', [h.session]),
+                                    arrayFirst(x -> x.session = h.session, launches).model, NULL, '', NULL, [], '', '', NULL,
+                                    if(empty(e), '', e[1].id), if(empty(e), '', e[1].phase), if(empty(e), NULL, toNullable(e[1].at)), arrayMap(g -> g.id, c),
+                                    arrayMap(g -> g.at, arrayFilter(g -> notEmpty(g.waits), c)), arrayMap(g -> g.waits, arrayFilter(g -> notEmpty(g.waits), c))),
+                                visit_row),
+                                    [arrayFirst(l -> l.session = h.session AND l.at <= h.at, launches)], [arrayFirst(r -> r.session = h.session AND r.at < h.at, records)],
+                                    [arrayFirst(p -> p.session = h.session AND p.at > pe AND p.at <= h.at, prompts)])[1],
+                                [c[1]], [arrayFilter(g -> empty(g.waits), c)])[1],
+                                chains,
+                                arrayMap(c -> arrayMax(arrayConcat([no_time], arrayMap(e -> e.at, arrayFilter(e -> e.session = c[1].session AND e.at < c[1].at, session_ends)))),
+                                    chains))),
+                        -- Each session's ends: its record visits' and its loose hand-offs' that name no wait.
+                        [arrayConcat(
+                            arrayMap(x -> CAST((x.session, assumeNotNull(x.ended_at)), session_at_row), arrayFilter(x -> x.session != '' AND x.ended_at IS NOT NULL, record_rows)),
+                            arrayMap(x -> CAST((x.session, x.at), session_at_row), arrayFilter(x -> x.session != '' AND empty(x.waits), loose)))])[1],
+                        -- The hand-offs that joined no visit, by session and stage and then in time order, cut
+                        -- into chains: a chain starts at its session's and stage's first such hand-off, or at
+                        -- the one after a hand-off of theirs that named no wait, which ended the chain before.
+                        -- A chain's first hand-off makes the visit, and the one that names no wait, its last,
+                        -- ends it.
+                        [arraySplit((x, p, n) -> n = 1 OR x.session != p.session OR x.stage != p.stage OR empty(p.waits),
+                            arraySort(x -> (x.session, x.stage, x.at, x.id), loose),
+                            arrayPopBack(arrayPushFront(arraySort(x -> (x.session, x.stage, x.at, x.id), loose), arraySort(x -> (x.session, x.stage, x.at, x.id), loose)[1])),
+                            arrayEnumerate(loose))])[1],
+                        -- A visit ends at the last of its own end and the hand-offs that joined it naming no wait
+                        -- (e, the last of them at je); a hand-off that names a wait is a wait inside it.
+                        [arrayMap((x, j) -> arrayMap(e -> arrayMap(je -> CAST((x.vid, x.stage, x.start_record, x.started_at,
+                                if(je = no_time OR (x.own_end IS NOT NULL AND x.own_end >= je), x.own_end, toNullable(je)),
+                                if(je = no_time OR (x.own_end IS NOT NULL AND x.own_end >= je), x.own_end_record, 'handoff'),
+                                x.session, arrayDistinct(arrayFilter(s -> s != '', arrayConcat([x.session], arrayMap(h -> h.session, j)))),
+                                x.model, x.attempt, x.slug, x.exit_code, x.comment_ids, x.step_id, x.result, x.returned_to,
+                                if(empty(e), '', e[-1].id), if(empty(e), '', e[-1].phase), if(empty(e), NULL, toNullable(e[-1].at)), arrayMap(h -> h.id, j),
+                                arrayMap(h -> h.at, arrayFilter(h -> notEmpty(h.waits), j)), arrayMap(h -> h.waits, arrayFilter(h -> notEmpty(h.waits), j))),
+                            visit_row), [arrayMax(arrayConcat([no_time], arrayMap(h -> h.at, e)))])[1], [arrayFilter(h -> empty(h.waits), j)])[1],
+                            record_list, joined)])[1],
+                    [arrayMap(k -> arrayFilter((h, m) -> m = k, handoffs, matches), arrayEnumerate(record_list))],
+                    [arrayFilter((h, m) -> m = 0, handoffs, matches)])[1],
+                    -- The visit each hand-off joins: the newest of its stage that has started and no record of
+                    -- its own has ended, of its session where both name one; 0 for none.
+                    [arrayMap(h -> arrayLastIndex(x -> x.stage = h.stage AND x.started_at <= h.at AND (x.own_end IS NULL OR h.at <= x.own_end)
+                        AND (x.session = '' OR h.session = '' OR x.session = h.session), record_list), handoffs)])[1],
+                    [record_list], [handoffs])[1] AS unsorted_visits
             FROM (
                 SELECT project, issue_key, issue_type, issue_done, claims, comment_list, handoffs, launches, prompts, records,
                     arraySort(x -> (x.started_at, x.vid), arrayConcat(
@@ -228,11 +243,7 @@ FROM (
                             start_row),
                             arrayFilter(p -> p.role != '' AND p.phase != 'retro' AND (p.phase = 'admitted' OR empty(steps))
                                 AND (empty(slots) OR arrayExists(s -> s.started_at < ifNull(p.ended_at, as_of) AND ifNull(s.ended_at, as_of) > p.started_at, slots)),
-                                phases)))) AS record_list,
-                    -- The visit each hand-off joins: the newest of its stage that has started and no record of
-                    -- its own has ended, of its session where both name one; 0 for none.
-                    arrayMap(h -> arrayLastIndex(x -> x.stage = h.stage AND x.started_at <= h.at AND (x.own_end IS NULL OR h.at <= x.own_end)
-                        AND (x.session = '' OR h.session = '' OR x.session = h.session), record_list), handoffs) AS matches
+                                phases)))) AS record_list
                 FROM (
                 -- Each launch and step run of the issue, a level below the visits.
                 SELECT project, issue_key, issue_type, issue_done, claims, comment_list, handoffs, launches, prompts, records, steps, phases, slots,
