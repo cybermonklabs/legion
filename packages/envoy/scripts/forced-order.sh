@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server <version>] [-drop <point>]... [-timeout <duration>] [-compile <dir>] <package>...
+# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server <version>] [-drop <point>]... -prepare <dir>
 #
 # Runs the forced-order tests of each package on the hooked nats-server: every test named
 # TestForcedOrder…, built with -tags odatrace and -race, against a nats-server whose own code
@@ -39,6 +40,12 @@
 #   -timeout <d>     go test's -timeout, in place of its 10 minutes (go's duration syntax: 25m).
 #                    An empty value is refused, so a step written `-timeout "$T"` with T unset does
 #                    not take the default.
+#   -prepare <dir>   runs no test and takes no package: builds the hooked copy and the copied
+#                    workspace file in <dir>, an existing directory, as before a test run, and
+#                    prints `GOWORK=<that file>`, so another command (the sleep check, //.github/scripts:check_test_sleeps)
+#                    can load the odatrace files against the hooked nats-server. A missing <dir>
+#                    is refused, and so is a module with no workspace, which no workspace file
+#                    builds.
 #
 #   -compile <dir>  build the test binaries into this directory and run none. Bazel uses this
 #                    mode in a build action, then runs the binaries without the Go compiler.
@@ -50,7 +57,8 @@
 # Without the flag, GO_TEST_TIMEOUT sets the timeout, defaulting to 10m if unset or empty.
 # The CI jobs count that timeout in their time budgets. The copies of go.mod and go.sum, or of
 # go.work and go.work.sum, may gain the checksums the build needs; the repository's own files are
-# never written. scripts/forced-order.test.sh holds it to these refusals.
+# never written. scripts/forced-order.test.sh holds it to the refusal of a package whose tests all
+# skipped, and -prepare to its refusal of a missing directory and to the workspace file it prints.
 # The log shows Go's verbose output. The script keeps stdout from go test -json in
 # $RUNNER_TEMP/go-test-events/forced-order-*.jsonl where RUNNER_TEMP is set, or in its temporary
 # directory, removed on exit.
@@ -68,6 +76,7 @@ die() {
 
 usage() {
   echo "usage: forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... [-timeout <duration>] [-compile <dir>] <package>..." >&2
+  echo "       forced-order.sh [-C <module dir>] [-server 2.15.4|2.10.29] [-drop <hold point>]... -prepare <dir>" >&2
   exit 2
 }
 
@@ -75,6 +84,8 @@ module="$envoy"
 server=""
 output=""
 drops=()
+preparing=""
+prepare=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -C)
@@ -100,6 +111,12 @@ while [ $# -gt 0 ]; do
       GO_TEST_TIMEOUT="$2"
       shift 2
       ;;
+    -prepare)
+      [ $# -ge 2 ] || usage
+      preparing=1
+      prepare="$2"
+      shift 2
+      ;;
     -compile)
       [ $# -ge 2 ] || usage
       [ -n "$2" ] || die "-compile names no output directory"
@@ -114,12 +131,25 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
-[ $# -ge 1 ] || usage
+if [ -n "$preparing" ]; then
+  [ $# -eq 0 ] || usage
+  [ -z "$output" ] || usage
+  [ -d "$prepare" ] || die "-prepare '$prepare' names no directory"
+  prepare="$(cd "$prepare" && pwd)"
+else
+  [ $# -ge 1 ] || usage
+fi
 
 cd "$module"
-work="$(mktemp -d)"
-trap 'if [ -n "${workfile:-}" ]; then rm -f -- "$workfile" "$workfile.sum"; fi; rm -rf -- "$work"' EXIT
+if [ -n "$preparing" ]; then
+  work="$prepare"
+else
+  work="$(mktemp -d)"
+  trap 'if [ -n "${workfile:-}" ]; then rm -f -- "$workfile" "$workfile.sum"; fi; rm -rf -- "$work"' EXIT
+fi
 prepare_resolve "$work"
+[ -z "$preparing" ] || [ -n "$in_workspace" ] ||
+  die "-prepare prints a workspace file, and $module builds with no workspace"
 
 # The points this version's hooks report: the "<area>.<event>" string each hook call passes, in
 # the lines the patch adds and in the version's own state writer. -drop takes these names alone,
@@ -157,6 +187,10 @@ for point in ${drops[@]+"${drops[@]}"}; do
 done
 
 echo "forced-order.sh: nats-server v$server, hooked by $patch_dir, in $module, built in $build" >&2
+if [ -n "$preparing" ]; then
+  echo "GOWORK=$workfile"
+  exit 0
+fi
 go_cmd=(env "${go_env[@]}" go)
 flags=(${go_flags[@]+"${go_flags[@]}"} -tags odatrace -race)
 
