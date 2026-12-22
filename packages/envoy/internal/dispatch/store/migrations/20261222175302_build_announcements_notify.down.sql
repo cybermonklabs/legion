@@ -12,5 +12,5 @@ begin;
 set local lock_timeout = '2s';
 drop trigger if exists server_build_announcements_notify on server_build_announcements;
 drop function if exists server_build_announcements_notify();
-delete from schema_migrations where version = 20261222114402;
+delete from schema_migrations where version = 20261222175302;
 commit;

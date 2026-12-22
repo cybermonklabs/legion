@@ -11,5 +11,5 @@ begin;
 set local lock_timeout = '2s';
 drop trigger if exists search_items_queue_notify on search_items_queue;
 drop function if exists search_items_queue_notify();
-delete from schema_migrations where version = 20261222114401;
+delete from schema_migrations where version = 20261222175301;
 commit;
