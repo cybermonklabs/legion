@@ -142,6 +142,7 @@ func TestTheRouterMailboxChainSurvivesTakeoverAndInPlaceRestore(t *testing.T) {
 	testwait.Until(t, "B's storage connection to drop", func() (bool, bool) { return b.conn.IsConnected(), !b.conn.IsConnected() })
 	const identity = "mailbox-predecessor-restored"
 	fanouttest.RestoreMailbox(t, w.ops, snapshot, identity)
+	fanouttest.RequireRenewal(t, w.ops, 1, "replica-b", term)
 	b.proxy.Restore()
 	testwait.Until(t, "B's storage connection to reconnect", func() (uint64, bool) {
 		return b.conn.Stats().Reconnects, b.conn.IsConnected() && b.conn.Stats().Reconnects > oldReconnects

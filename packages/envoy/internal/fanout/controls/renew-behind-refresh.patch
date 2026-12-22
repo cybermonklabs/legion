@@ -7,7 +7,7 @@ renews its liveness while the refresh waits:
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -1207,6 +1207,10 @@ func (o *Owner) renew(ctx context.Context) error {
+@@ -1251,6 +1251,10 @@ func (o *Owner) renew(ctx context.Context) error {
  			return ctx.Err()
  		case <-ticks.C():
  			ticks.Took()
@@ -16,5 +16,5 @@ renews its liveness while the refresh waits:
 +			o.cleanupMu.Lock()
 +			o.cleanupMu.Unlock()
  			renewed, err := o.renewLiveness(ctx, revision)
- 			if stop := o.Err(); stop != nil {
- 				return stop
+ 			if errors.Is(err, bus.ErrReconnecting) && o.Err() == nil {
+ 				o.log.Warn("the owner's liveness renewal was refused while its connection reconnects; it renews again once the connection is back",

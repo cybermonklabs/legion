@@ -369,11 +369,11 @@ func (r *Rig) ConnectFanout(t testing.TB, member int, opts ...natsgo.Option) (*n
 }
 
 // DialStorage is fan-out's storage connection to member as a deployment dials it
-// (store.DialStorage), as fan-out's storage user, through a proxy of its own, once it has
-// connected. Both end with the test.
+// (store.DialStorage), as fan-out's storage user, through a proxy of its own started with
+// testnats.ProxyRecordSubjects, once it has connected. Both end with the test.
 func (r *Rig) DialStorage(t testing.TB, member int) (*natsgo.Conn, *testnats.Proxy) {
 	t.Helper()
-	proxy := testnats.StartProxy(t, r.Servers[member].URL())
+	proxy := testnats.StartProxy(t, r.Servers[member].URL(), testnats.ProxyRecordSubjects())
 	conn, err := store.DialStorage(t.Name(), []string{proxy.URL()}, r.Fanout.Seed, slog.Default())
 	if err != nil {
 		t.Fatalf("dial fan-out's storage connection to member %s: %v", r.Name(member), err)

@@ -107,6 +107,7 @@ func TestTheContainmentCutsMovesAreNoRestore(t *testing.T) {
 	testwait.Until(t, "the owner's connection to drop", func() (bool, bool) { return conn.IsConnected(), !conn.IsConnected() })
 	w.ops = w.rig.Move(t, w.ops, nil, 1, fanouttest.CutMoves...)
 	reconnects := conn.Stats().Reconnects
+	fanouttest.RequireRenewal(t, w.ops, 0, "replica-a", p.Term())
 	proxy.Restore()
 	testwait.Until(t, "the owner's connection to come back", func() (uint64, bool) {
 		return conn.Stats().Reconnects, conn.IsConnected() && conn.Stats().Reconnects > reconnects

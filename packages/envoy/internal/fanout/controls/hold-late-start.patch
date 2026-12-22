@@ -1,0 +1,32 @@
+Control hold-late-start of fanout-v-engine, row R11: a replica whose owner stopped after a writer
+hold contends for its partition again only two liveness ages later, so after a hold longer than the
+liveness bucket's age, at whose release each owner stops at its first renewal, a partition stays
+unowned past fanouttest.ReplicaLossBound and the source stored for it after the release is not
+copied within the bound.
+It must fail TestAWriterHoldLongerThanTheLivenessAgeEndsWithEveryPartitionOwnedAndEachSourceCopiedOnce:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestAWriterHoldLongerThanTheLivenessAgeEndsWithEveryPartitionOwnedAndEachSourceCopiedOnce$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/scan/scan.go
++++ b/packages/envoy/internal/fanout/scan/scan.go
+@@ -530,6 +530,9 @@
+ 				"partition", partition, "holder", a.cfg.Holder, "error", err)
+ 		}
+ 		p.Close()
++		// Control hold-late-start: a replica whose owner stopped contends for its partition again
++		// only two liveness ages later.
++		_ = a.cfg.clock().Sleep(ctx, 2*topology.FanoutLivenessFixedSettings().Bucket.TTL)
+ 		a.mu.Lock()
+ 		delete(a.owned, partition)
+ 		a.ended.add(p.Counts())
+--- a/packages/envoy/internal/fanout/router/arm.go
++++ b/packages/envoy/internal/fanout/router/arm.go
+@@ -260,6 +260,9 @@
+ 		}
+ 		a.log.Warn("a partition's owner stopped; the replica contends for the partition again", "partition", partition, "holder", a.cfg.Holder, "error", err)
+ 		o.Close()
++		// Control hold-late-start: a replica whose owner stopped contends for its partition again
++		// only two liveness ages later.
++		_ = a.cfg.clock().Sleep(ctx, 2*topology.FanoutLivenessFixedSettings().Bucket.TTL)
+ 		a.mu.Lock()
+ 		delete(a.owned, partition)
+ 		a.ended.addOwner(o.Counts())

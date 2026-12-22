@@ -535,12 +535,29 @@ func reconnecting() []natsgo.Option {
 // returns once conn, a connection that reconnects (acquireReconnecting), has reconnected.
 func holdWriter(t *testing.T, conn *natsgo.Conn, proxy *testnats.Proxy) {
 	t.Helper()
+	holdWriterThen(t, conn, proxy, func() {})
+}
+
+// holdRenewedWriter is holdWriter for an owner whose liveness renewals run (store.Owner.Run, which
+// a scan arm owner's activation starts): just before the release it requires slot's liveness key to
+// hold holder's renewal at term (fanouttest.RequireRenewal), so the release comes within the
+// liveness bucket's age of the owner's last renewal, within which the owner keeps its slot in place.
+func (w *world) holdRenewedWriter(t *testing.T, conn *natsgo.Conn, proxy *testnats.Proxy, slot uint32, holder string, term uint64) {
+	t.Helper()
+	holdWriterThen(t, conn, proxy, func() { fanouttest.RequireRenewal(t, w.ops, slot, holder, term) })
+}
+
+// holdWriterThen is holdWriter with beforeRelease run once conn has dropped, just before the
+// release.
+func holdWriterThen(t *testing.T, conn *natsgo.Conn, proxy *testnats.Proxy, beforeRelease func()) {
+	t.Helper()
 	before := conn.Stats().Reconnects
 	proxy.Cut()
 	testwait.Until(t, "the storage connection to drop", func() (natsgo.Status, bool) {
 		status := conn.Status()
 		return status, status != natsgo.CONNECTED
 	})
+	beforeRelease()
 	proxy.Restore()
 	testwait.Until(t, "the storage connection to reconnect", func() (uint64, bool) {
 		reconnects := conn.Stats().Reconnects

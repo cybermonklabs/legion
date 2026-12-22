@@ -30,7 +30,7 @@ registration, TestTheScanArmAgreesWithTheDeliveryPromiseModel and TestTheRouterA
  			mapped, _ := chain.Map(r.identity, seq)
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -482,9 +482,7 @@
+@@ -533,9 +533,7 @@
  	if err != nil || !restored {
  		return false, err
  	}
@@ -38,6 +38,6 @@ registration, TestTheScanArmAgreesWithTheDeliveryPromiseModel and TestTheRouterA
 -		return false, err
 -	}
 +	// Control owner-keeps-configured-epoch: the owner keeps the epoch it read at its activation.
- 	reached := p.settled
- 	switch {
- 	case p.held != nil:
+ 	return true, nil
+ }
+ 

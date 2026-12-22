@@ -861,7 +861,7 @@ func (o *Owner) renewLiveness(ctx context.Context, revision uint64) (uint64, err
 	case err == nil:
 		return stored, nil
 	case !errors.Is(err, jetstream.ErrKeyRevisionMismatch) && !timedOut(err):
-		return revision, fmt.Errorf("store: renew %s's liveness at revision %d: %w", slotName(o.cfg.Partition), revision, err)
+		return revision, fmt.Errorf("store: renew %s's liveness at revision %d: %w", slotName(o.cfg.Partition), revision, bus.Reconnecting(err))
 	}
 	msg, found, readErr := readLast(ctx, o.h, o.log, livenessStream, livenessSubject(key), key)
 	switch {
@@ -1233,8 +1233,11 @@ func (o *Owner) Run(ctx context.Context) error {
 // on its clock, until ctx ends or the owner stops, and answers why: the owner's stop, or ctx's
 // error. Its caller runs it beside the owner's writes: it reads the owner's stop without the owner's
 // lock, so no write that waits for its answer holds a renewal back. Each next tick is armed once the
-// renewal before it is done (clock.Ticker). A renewal that fails and stops nothing is reported and
-// made again at the next tick.
+// renewal before it is done (clock.Ticker). A renewal the storage connection refused while nats.go
+// reconnects it is made again as soon as the connection is back (AwaitReconnection), not at the
+// next tick: after a writer hold released within the liveness bucket's age of the last renewal, the
+// next renewal then lands before the key ages out, where one a tick later could come after. Any
+// other renewal that fails and stops nothing is reported and made again at the next tick.
 func (o *Owner) renew(ctx context.Context) error {
 	ticks := clock.NewTicker(o.clock, cmp.Or(o.cfg.LivenessEvery, LivenessEvery), true)
 	defer ticks.Stop()
@@ -1249,6 +1252,13 @@ func (o *Owner) renew(ctx context.Context) error {
 		case <-ticks.C():
 			ticks.Took()
 			renewed, err := o.renewLiveness(ctx, revision)
+			if errors.Is(err, bus.ErrReconnecting) && o.Err() == nil {
+				o.log.Warn("the owner's liveness renewal was refused while its connection reconnects; it renews again once the connection is back",
+					"partition", o.cfg.Partition, "term", o.term, "error", err)
+				for errors.Is(err, bus.ErrReconnecting) && o.Err() == nil && AwaitReconnection(ctx, o.h.client.Conn) {
+					renewed, err = o.renewLiveness(ctx, renewed)
+				}
+			}
 			if stop := o.Err(); stop != nil {
 				return stop
 			}
@@ -1259,5 +1269,26 @@ func (o *Owner) renew(ctx context.Context) error {
 			revision = renewed
 			ticks.Next()
 		}
+	}
+}
+
+// AwaitReconnection waits while nats.go connects or reconnects conn, a replica's storage
+// connection, and reports whether conn is connected: false where it closed, or where ctx ended
+// first. Its reads of conn's status and its listener's registration wait for nats.go's connection
+// lock, which nats.go holds through each connect's handshake.
+func AwaitReconnection(ctx context.Context, conn *nats.Conn) bool {
+	changed := conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
+	defer conn.RemoveStatusListener(changed)
+	switch conn.Status() {
+	case nats.CONNECTED:
+		return true
+	case nats.CLOSED:
+		return false
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case status := <-changed:
+		return status == nats.CONNECTED
 	}
 }

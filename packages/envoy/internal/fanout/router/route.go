@@ -390,17 +390,33 @@ func (r *Router) restoreView(ctx context.Context, states map[string][]byte) erro
 }
 
 // undecided answers err, the error of what, unless it is a read that decides nothing
-// (store.ErrUndecided): then it reports it and waits a retry interval, for the caller to read
-// again, and answers nil, or the slot owner's stop, or ctx's error once ctx ends.
+// (store.ErrUndecided), or one the storage connection refused while nats.go reconnects it
+// (bus.ErrReconnecting), and answers the slot owner's stop where the owner has stopped. A read that
+// decides nothing it reports and waits a retry interval for, and one refused while the connection
+// reconnects it reports and waits for the connection to be back (store.AwaitReconnection), for the
+// caller to read again: after a reconnect the router's next read after a writer hold
+// (readAfterHold) reads everything a hold may have changed again. It answers nil then, ctx's error
+// once ctx ends, and err where the connection closed, since nothing reconnects it.
 func (r *Router) undecided(ctx context.Context, what string, err error) error {
-	if !errors.Is(err, store.ErrUndecided) {
+	reconnecting := errors.Is(err, bus.ErrReconnecting)
+	if !reconnecting && !errors.Is(err, store.ErrUndecided) {
 		return err
 	}
 	if stop := r.owner.Err(); stop != nil {
 		return stop
 	}
-	r.log.Warn("a read decides nothing yet; the router reads again", "what", what, "error", err)
-	return r.clock.Sleep(ctx, r.cfg.retryEvery())
+	if !reconnecting {
+		r.log.Warn("a read decides nothing yet; the router reads again", "what", what, "error", err)
+		return r.clock.Sleep(ctx, r.cfg.retryEvery())
+	}
+	r.log.Warn("a read was refused while the storage connection reconnects; the router writes nothing and reads again once the connection is back", "what", what, "error", err)
+	if store.AwaitReconnection(ctx, r.conn) {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 // Term is the router's term.

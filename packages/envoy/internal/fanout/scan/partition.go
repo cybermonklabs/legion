@@ -509,6 +509,23 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 	if p.rebuild != nil {
 		return false, nil
 	}
+	restored, err := p.readAfterHold(ctx)
+	if err != nil || !restored {
+		return false, err
+	}
+	if err := p.recoverInPlace(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// readAfterHold is RecoverAfterHold's reads before it takes anything: ENVOY_CONTROL's identity
+// (readControl), the copy writer's chains of recovery records with ENVOY_MAILBOXES' identity, where
+// a writer hold may have come since it last read them (store.CopyWriter.Restored), and, where they
+// hold a restore since, the epoch of the bucket's source (readHeads). It reports whether they hold
+// such a restore. Each read keeps its answer alone, and only once it has one, so after a read that
+// fails the next call makes them all again from the first.
+func (p *Partition) readAfterHold(ctx context.Context) (bool, error) {
 	if err := p.readControl(ctx); err != nil {
 		return false, err
 	}
@@ -519,6 +536,12 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 	if err := p.readHeads(ctx); err != nil {
 		return false, err
 	}
+	return true, nil
+}
+
+// recoverInPlace is RecoverAfterHold's recovery in place from the restore its reads found
+// (readAfterHold), from the copy writer's RecoverInPlace to the rebuild's start.
+func (p *Partition) recoverInPlace(ctx context.Context) error {
 	reached := p.settled
 	switch {
 	case p.held != nil:
@@ -528,7 +551,7 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 	}
 	rec, err := p.cw.RecoverInPlace(ctx, protocol.Position{StreamID: p.identity, Seq: reached})
 	if err != nil {
-		return false, err
+		return err
 	}
 	state := snapshot{state: p.core.State(), presence: p.presenceAt}
 	if p.held != nil && p.held.before != nil {
@@ -549,7 +572,7 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 		Recovery: rec.Chain, ScopePermits: p.cfg.ScopePermits, Visibility: p.cfg.Visibility,
 		FreshnessWindow: p.cfg.FreshnessWindow,
 	}, next); err != nil {
-		return false, err
+		return err
 	}
 	if p.identity != rec.Chain.Identity {
 		// The deliveries since the last CommitStep are the replaced stream's, which the owner
@@ -562,10 +585,8 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 	p.identity = rec.Chain.Identity
 	p.seen, p.settled = rec.After.Seq, rec.After.Seq
 	p.rec, p.rebuilding, p.kept = rec, true, kept
-	if p.rebuild, err = p.cw.StartRebuild(ctx, rec, p); err != nil {
-		return false, err
-	}
-	return true, nil
+	p.rebuild, err = p.cw.StartRebuild(ctx, rec, p)
+	return err
 }
 
 // readHeads makes the owner's head-record adapter of the epoch of the bucket's source now
@@ -606,10 +627,31 @@ func survivors(rec *store.Recovery, sources []protocol.Source) []protocol.Source
 }
 
 // recoverAfterHold is RecoverAfterHold with every step of the rebuild it begins, each step whose
-// read decides nothing again (undecided).
+// read decides nothing again (undecided). A read before the recovery in place (readAfterHold) that
+// the storage connection refused while nats.go reconnects it, or that failed while it reconnected,
+// refuses nothing and stops nothing: the owner writes nothing until the connection is back
+// (awaitReconnection), and then makes those reads again from the first. A writer hold may have come
+// and gone while the connection reconnected, so the owner reads ENVOY_CONTROL's identity, the
+// chains of recovery records and ENVOY_MAILBOXES' identity again before its next write.
 func (p *Partition) recoverAfterHold(ctx context.Context) error {
-	if _, err := p.RecoverAfterHold(ctx); err != nil {
-		return err
+	for p.rebuild == nil {
+		reconnects := p.client.Conn.Stats().Reconnects
+		restored, err := p.readAfterHold(ctx)
+		if err != nil && (errors.Is(err, bus.ErrReconnecting) || p.client.Conn.Stats().Reconnects != reconnects) {
+			if err := p.awaitReconnection(ctx, err); err != nil {
+				return err
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !restored {
+			return nil
+		}
+		if err := p.recoverInPlace(ctx); err != nil {
+			return err
+		}
 	}
 	for p.rebuild != nil {
 		if _, err := p.RebuildStep(ctx); err != nil {
@@ -619,6 +661,24 @@ func (p *Partition) recoverAfterHold(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// awaitReconnection waits, after err, a read the storage connection refused or lost while nats.go
+// reconnects it, until the connection is back (store.AwaitReconnection), and answers nil then. It
+// answers the owner's stop where the owner has stopped, ctx's error once ctx ends, and err where the
+// connection closed, since nothing reconnects a closed connection.
+func (p *Partition) awaitReconnection(ctx context.Context, err error) error {
+	if stop := p.stopped(ctx); stop != nil {
+		return stop
+	}
+	p.log.Warn("a read after a possible writer hold failed while the storage connection reconnects; the owner writes nothing and reads again once the connection is back", "error", err)
+	if store.AwaitReconnection(ctx, p.client.Conn) {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 // Start ends the owner's activation once its rebuild has ended: it opens the partition's durable,

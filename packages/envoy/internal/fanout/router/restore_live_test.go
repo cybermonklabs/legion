@@ -25,11 +25,16 @@ func reconnecting() []natsgo.Option {
 	return []natsgo.Option{func(o *natsgo.Options) error { o.AllowReconnect = true; return nil }, natsgo.MaxReconnects(-1), natsgo.ReconnectWait(10 * time.Millisecond)}
 }
 
-func reconnect(t *testing.T, conn *natsgo.Conn, proxy *testnats.Proxy) {
+// reconnect cuts conn's connection through proxy and lets it back, as a writer hold does, and
+// returns once conn has reconnected. Just before the release it requires slot's liveness key to
+// hold the renewal of holder at term (fanouttest.RequireRenewal), so the release comes within the
+// liveness bucket's age of the last renewal of that slot's owner, which runs on conn.
+func reconnect(t *testing.T, ops fanouttest.Operators, conn *natsgo.Conn, proxy *testnats.Proxy, slot uint32, holder string, term uint64) {
 	t.Helper()
 	before := conn.Stats().Reconnects
 	proxy.Cut()
 	testwait.Until(t, "the storage connection to drop", func() (bool, bool) { return conn.IsConnected(), !conn.IsConnected() })
+	fanouttest.RequireRenewal(t, ops, slot, holder, term)
 	proxy.Restore()
 	testwait.Until(t, "the storage connection to reconnect", func() (uint64, bool) {
 		return conn.Stats().Reconnects, conn.IsConnected() && conn.Stats().Reconnects > before
@@ -120,8 +125,8 @@ func TestALiveRouterRoutesUnderTheRestoredNotificationsIdentity(t *testing.T) {
 	if _, err := w.ops.JetStream(config.Name).UpdateStream(ctx, config); err != nil {
 		t.Fatal(err)
 	}
-	reconnect(t, routerConn, routerProxy)
-	reconnect(t, ownerConn, ownerProxy)
+	reconnect(t, w.ops, routerConn, routerProxy, store.RouterSlot, "replica-a", r.Term())
+	reconnect(t, w.ops, ownerConn, ownerProxy, 1, "replica-a", o.Term())
 	n1 := w.topic(t, alpha)
 	n2 := w.topic(t, alpha)
 	if n1 != s2 || n2 != s3 {
@@ -213,11 +218,76 @@ func TestARouterStopsAtARestoreThatTakesItsOwnerKeyBack(t *testing.T) {
 	testnats.AwaitStreamCopies(t, js, state, 3)
 	s2 := w.topic(t, alpha)
 	routes := r.Counts().Routes
-	reconnect(t, routerConn, routerProxy)
+	reconnect(t, w.ops, routerConn, routerProxy, store.RouterSlot, "replica-a", r.Term())
 	if err := r.CopyStep(ctx); !errors.Is(err, store.ErrRestored) {
 		t.Fatalf("the router's step after a restore took its owner key back: %v, want its stop for the restore", err)
 	}
 	if got := r.Counts().Routes; got != routes {
 		t.Fatalf("the router sent %d more routes after a restore took its owner key back, want none: %d is not routed", got-routes, s2)
+	}
+}
+
+// routerHoldFor is how long the router's in-place row holds its storage connection: long enough
+// for several turns of the router's run, each of which reads what a writer hold may have changed,
+// and short enough that, begun at a renewal of the router's liveness, it ends before the router's
+// next renewal is due (store.LivenessEvery) and so well within the liveness bucket's age.
+const routerHoldFor = 3 * time.Second
+
+// A writer hold released within the liveness bucket's age of the router's last renewal leaves the
+// router running at its term. The router runs on a storage connection that buffers nothing while it
+// reconnects, as a deployment's does, so each read its run makes under the hold is refused at once.
+// The hold starts at a renewal of the router's liveness read at its stream's leader and lasts
+// routerHoldFor, through which the router's run does not return; just before the release the
+// router's liveness key still holds its renewal. After the release the router's liveness key holds
+// a renewal at its term stored within store.LivenessEvery of the release, its owner key still holds
+// that term, so no contender took the slot, and its run has not returned.
+func TestARouterKeepsItsTermThroughAWriterHoldReleasedWithinTheLivenessAge(t *testing.T) {
+	w := startWorld(t, 1, fanouttest.Options{})
+	conn, proxy := w.rig.ConnectFanout(t, 0, append(reconnecting(), natsgo.ReconnectBufSize(-1))...)
+	r, err := router.ActivateRouter(testnats.Context(t), conn, w.config("replica-a"))
+	if err != nil {
+		t.Fatalf("acquire the router: %v", err)
+	}
+	t.Cleanup(r.Close)
+	ctx, cancel := context.WithCancel(context.Background())
+	// ended closes once the router's run returns, with ran holding what it returned.
+	var ran error
+	ended := make(chan struct{})
+	go func() {
+		ran = r.Run(ctx)
+		close(ended)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "the router's run to end", ended)
+	})
+	term := r.Term()
+	leader, subject := w.ops.Leader(fanouttest.LivenessStream), fanouttest.LivenessSubject(store.LivenessKey(store.RouterSlot))
+	before := fanouttest.LastOn(t, leader, fanouttest.LivenessStream, subject).Sequence
+	testwait.Until(t, "a renewal of the router's liveness", func() (uint64, bool) {
+		seq := fanouttest.LastOn(t, leader, fanouttest.LivenessStream, subject).Sequence
+		return seq, seq > before
+	})
+
+	proxy.Cut()
+	testwait.Quiet(t, "the router's run to return within the hold", ended, routerHoldFor, "the hold lasts as long as the test holds it, and nothing the router does under it but its run's return says that it stopped")
+	fanouttest.RequireRenewal(t, w.ops, store.RouterSlot, "replica-a", term)
+	proxy.Restore()
+	released := time.Now()
+	renewal := testwait.Until(t, "a renewal of the router's liveness since the release", func() (time.Time, bool) {
+		stored := fanouttest.LastOn(t, leader, fanouttest.LivenessStream, subject).Time
+		return stored, !stored.Before(released)
+	})
+	if late := renewal.Sub(released); late > store.LivenessEvery {
+		t.Fatalf("the router's first renewal after the release was stored %v after it, past %v", late, store.LivenessEvery)
+	}
+	fanouttest.RequireRenewal(t, w.ops, store.RouterSlot, "replica-a", term)
+	if got := fanouttest.OwnerTerm(t, w.ops, store.RouterSlot); got != term {
+		t.Fatalf("the router's owner key holds term %d after the hold, want %d: a contender took the slot", got, term)
+	}
+	select {
+	case <-ended:
+		t.Fatalf("the router's run returned %v", ran)
+	default:
 	}
 }
