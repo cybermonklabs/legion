@@ -658,8 +658,9 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 		if added := gateSeeds(t, st) - seeds; added != rows || reset.Seeds != rows {
 			t.Fatalf("the reset queued %d gate seeds and answered %d, want one for each of the %d rows of LEGION, ACME's none", added, reset.Seeds, rows)
 		}
-		if want := (record.GateReset{EarlierBoot: earlier, Rows: 5, Seeds: rows}); reset != want {
-			t.Fatalf("the reset answered %+v, want %+v: the five rows in hash mode or with a root version put in version mode", reset, want)
+		if reset.EarlierBoot != earlier || reset.Rows != 5 || reset.Seeds != rows {
+			t.Fatalf("the reset answered %+v, want the earlier boot %d, 5 rows and %d seeds: the five rows in hash mode or with a root version put in version mode",
+				reset, earlier, rows)
 		}
 		assertToldNothing(t, st, outbox, "the boot's reset")
 	})
@@ -671,11 +672,11 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 		issue(t, "LEGION-707", 1)
 		putGate(t, st, hashOpen("LEGION-707"))
 		seeds, outbox := gateSeeds(t, st), outboxKinds(t, st)
-		if _, reset := bootAt(t, st, "LEGION", at.Add(3*time.Hour)); reset != (record.GateReset{}) {
+		if _, reset := bootAt(t, st, "LEGION", at.Add(3*time.Hour)); !reflect.DeepEqual(reset, record.GateReset{}) {
 			t.Fatalf("the boot after a boot that failed after its record reset %+v, want nothing done", reset)
 		}
 		earlierReleaseBoot(t, st, "ACME", at.Add(4*time.Hour))
-		if _, reset := bootAt(t, st, "LEGION", at.Add(5*time.Hour)); reset != (record.GateReset{}) {
+		if _, reset := bootAt(t, st, "LEGION", at.Add(5*time.Hour)); !reflect.DeepEqual(reset, record.GateReset{}) {
 			t.Fatalf("the boot of LEGION after ACME's earlier release's boot reset %+v, want nothing done", reset)
 		}
 		for _, key := range []string{"LEGION-707", "ACME-801"} {
