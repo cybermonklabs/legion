@@ -16,9 +16,8 @@ import (
 // A running task that a later version gives a new need waits for that need at its next step: of
 // a (`implementer:a tester:at`) and b (`implementer:b tester:bt`), both running, and z needing them,
 // version 2 makes a need b. a's implementation passes, and a's tester does not start while b runs,
-// though a stands at its tester's step, and an end of a join that was never queued changes nothing
-// (taskMoves ends each join a step waits for); once b is done, the join of a's needs is queued, and
-// a's tester starts once that join ends (joinEnds).
+// though a stands at its tester's step, and no join of a's needs is queued; once b is done, that
+// join is queued, and a's tester starts once it ends (joinEnds).
 //
 // The fault it catches is a new need that holds back no later work of a running task (its control:
 // the version taken with no mark of the need, under which a's tester starts while b runs).
@@ -37,13 +36,16 @@ func TestANewNeedOfARunningTaskHoldsItsNextStepUntilTheNeedIsDone(t *testing.T) 
 		keyed(t, "b", "", []string{"implementer:b", "tester:bt"}),
 		keyed(t, "z", "", []string{"tester:z"}, "a"))))
 
-	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+	// The moves end no join (taskMovesRaw): a's join is queued only once b is done, and it ends below.
+	taskMovesRaw(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(2))
 	if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "a"); len(starts) != 0 {
 		t.Fatalf("a's tester started while its new need b runs: %+v", starts)
 	}
+	if joins := joinRowsOf(t, pool, root.Key); len(joins) != 0 {
+		t.Fatalf("the joins queued while a's new need b runs = %v, want none", joins)
+	}
 
-	// b's moves end no join (taskMovesRaw), so a's join, queued once b is done, ends below.
 	taskMovesRaw(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
 	taskMovesRaw(t, pool, engine, root.Key, "b", TriggerTesterPassed, "")
 	assertTask(t, tasksOf(t, pool, engine, root.Key), "b", record.TaskDone, stepPlace(2))
