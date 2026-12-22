@@ -5,24 +5,18 @@ package api
 import (
 	"go/ast"
 	"go/types"
-	"strings"
 	"testing"
 )
 
 // TestNoServerCodeTakesAStoreTransactionsConnection refuses each use of a transaction's Conn or
-// LargeObjects, and of its rows' Conn, in the non-test code of Dispatch's packages outside the
-// store. The store's transaction and rows refuse each of them with a panic at run time, so a use
-// that no test drives would first surface in production.
+// LargeObjects, and of its rows' Conn, in the non-test code of Dispatch's packages, the store's
+// subpackages among them, outside the store itself, which holds the transaction type. The store's
+// transaction and rows refuse each of them with a panic at run time, so a use that no test drives
+// would first surface in production.
 func TestNoServerCodeTakesAStoreTransactionsConnection(t *testing.T) {
 	t.Parallel()
 	s := newWriteGuardGraph(t)
-	var checked []*lockFunction
-	for _, fn := range s.functions {
-		if fn.path != guardFixtures && !s.testPackages[fn.path] && fn.path != guardStore && !strings.HasPrefix(fn.path, guardStore+"/") &&
-			(strings.HasPrefix(fn.path, guardDispatch) || fn.path == guardModule+"cmd/dispatch") {
-			checked = append(checked, fn)
-		}
-	}
+	checked := s.serverFunctions(t, func(fn *lockFunction) bool { return !s.testPackages[fn.path] && fn.path != guardStore })
 	s.report(t, s.transactionConns(checked))
 }
 

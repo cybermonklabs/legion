@@ -41,12 +41,7 @@ func TestEveryWriteTransactionComesFromTheType(t *testing.T) {
 	t.Parallel()
 	s := newWriteGuardGraph(t)
 	reached := s.writeRouteReach(writeRouteRoots(t, s))
-	var checked []*lockFunction
-	for _, fn := range s.functions {
-		if fn.path != guardFixtures && (strings.HasPrefix(fn.path, guardDispatch) || fn.path == guardModule+"cmd/dispatch") {
-			checked = append(checked, fn)
-		}
-	}
+	checked := s.serverFunctions(t, func(*lockFunction) bool { return true })
 	s.report(t, s.oneWayIn(checked, reached, rawWriteExceptions))
 }
 

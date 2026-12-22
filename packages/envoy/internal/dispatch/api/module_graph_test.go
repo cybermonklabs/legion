@@ -231,11 +231,13 @@ func newLockGraph(root string, modules *moduleImporter, constants map[string]str
 		stored:          map[*types.Var][]*lockFunction{},
 		implementations: map[interfaceDispatch][]*lockFunction{},
 	}
-	serverDeps := modules.listed[guardModule+"cmd/dispatch"].Deps
+	serverDeps := modules.listed[guardServer].Deps
 	for _, pkg := range modules.checked {
 		// A test support package is a source root too, but its doubles cannot implement an
-		// interface in the running server. Keep its files and omit it from dispatch targets.
-		if slices.Contains(modules.listed[pkg.Path()].Deps, "testing") &&
+		// interface in the running server. Keep its files and omit it from dispatch targets. The
+		// server's own package imports testing too (through net/http/httptest) and is in no list of
+		// its own dependencies, so it is named here as server code.
+		if pkg.Path() != guardServer && slices.Contains(modules.listed[pkg.Path()].Deps, "testing") &&
 			!slices.Contains(serverDeps, pkg.Path()) {
 			graph.testPackages[pkg.Path()] = true
 			continue

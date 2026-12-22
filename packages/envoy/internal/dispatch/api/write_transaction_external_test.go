@@ -18,12 +18,7 @@ var transactionExternalExceptions = map[guardSite]string{}
 func TestNoCallLeavesPostgresInsideAWriteTransaction(t *testing.T) {
 	t.Parallel()
 	s := newWriteGuardGraph(t)
-	var checked []*lockFunction
-	for _, fn := range s.functions {
-		if fn.path != guardFixtures && !s.testPackages[fn.path] && (strings.HasPrefix(fn.path, guardDispatch) || fn.path == guardModule+"cmd/dispatch") {
-			checked = append(checked, fn)
-		}
-	}
+	checked := s.serverFunctions(t, func(fn *lockFunction) bool { return !s.testPackages[fn.path] })
 	s.report(t, s.externalInTransaction(checked, transactionExternalExceptions))
 }
 

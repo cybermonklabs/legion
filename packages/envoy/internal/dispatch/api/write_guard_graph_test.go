@@ -20,6 +20,7 @@ import (
 const (
 	guardModule   = "github.com/sjawhar/envoy/"
 	guardDispatch = guardModule + "internal/dispatch/"
+	guardServer   = guardModule + "cmd/dispatch"
 	guardFixtures = guardDispatch + "api/testdata/writeguards"
 	guardStore    = guardDispatch + "store"
 	guardPGX      = "github.com/jackc/pgx/v5"
@@ -60,6 +61,24 @@ func assertGuardFinds(t *testing.T, diagnostics []guardDiagnostic, want ...strin
 			t.Errorf("missed %q in %q", needle, found)
 		}
 	}
+}
+
+// serverFunctions is the code a guard reads: each function of Dispatch's packages and of the server
+// package (guardServer), outside the guard fixtures, that keep accepts. It fails t where that holds
+// no function of the server package as server code: none of them is kept, or the graph counts the
+// package as test support, which each guard skips.
+func (s *writeGuardGraph) serverFunctions(t *testing.T, keep func(*lockFunction) bool) []*lockFunction {
+	t.Helper()
+	var checked []*lockFunction
+	for _, fn := range s.functions {
+		if fn.path != guardFixtures && (strings.HasPrefix(fn.path, guardDispatch) || fn.path == guardServer) && keep(fn) {
+			checked = append(checked, fn)
+		}
+	}
+	if s.testPackages[guardServer] || !slices.ContainsFunc(checked, func(fn *lockFunction) bool { return fn.path == guardServer }) {
+		t.Fatalf("the check reads no function of %s as server code", guardServer)
+	}
+	return checked
 }
 
 type guardCall struct {
