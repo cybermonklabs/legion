@@ -68,11 +68,13 @@ type ArchitectStart struct {
 	// names that phase's worker.
 	PhaseFinished bool
 	// StackedMerge is the pull request whose merge finished a carried root's phase (PhaseFinished)
-	// where that merge went into another issue's branch (record.PullRequest.MergedIntoIssueBase),
-	// nil for every other root. Such a merge is no merge of the root: it closes nothing and moves no
-	// phase (merged, transition), so the root stays in merging until a person closes it, and its
-	// task says so in the words the merge's notice uses (otherIssueBaseReason). The reader reads it
-	// with PhaseFinished, from the one row that answers both (phaseFinishedBy).
+	// where that merge went into another issue's branch or a join branch
+	// (record.PullRequest.MergedIntoIssueBase), nil for every other root. Such a merge is no merge
+	// of the root: it closes nothing and moves no phase (merged, transition), so the root stays in
+	// merging until a person closes it, or, after a merge into a join branch, whose change is on no
+	// base, until a later merge of the task's branch, and its task says so in the words the merge's
+	// notice uses (otherIssueBaseReason). The reader reads it with PhaseFinished, from the one row
+	// that answers both (phaseFinishedBy).
 	StackedMerge *record.PullRequest
 	// Runs is the root's open runs (record.Store.OpenRuns), which say the role that works the phase
 	// a carried root stands in (record.Issue.RunWorkerAt), whose start its task names. The reader
@@ -394,11 +396,13 @@ func writeFreshTree(task *strings.Builder, start ArchitectStart) {
 // has already ended (PhaseFinished: merging, its pull request merged) starts no worker: the
 // promotion that opens the root's tree passes it over (admit's startMidPhaseMembers) and the merge
 // ended the work, and the root moves into verifying, where it waits for its checks and the rest of
-// its tree (closeMerged, judgeClose). A merge into another issue's branch (StackedMerge) ended the
-// merger's work as well, but it moves nothing: it is no merge of the root, which stays in merging
-// (merged, transition), so the sentence says what the merge's notice says of a root
-// (otherIssueBaseReason), that the merge into that base closes nothing and moves no phase and that
-// a person closes the root. Otherwise it turns on the role that works the root at that phase
+// its tree (closeMerged, judgeClose). A merge into another issue's branch or a join branch
+// (StackedMerge) ended the merger's work as well, but it moves nothing: it is no merge of the root,
+// which stays in merging (merged, transition), so the sentence says what the merge's notice says
+// of a root (otherIssueBaseReason), that the merge into that base closes nothing and moves no phase
+// and that a person closes the root, or, for a join branch, that its change is on no base and the
+// root is not to be closed for it (joinMergeWords). Otherwise it turns on the role that works the
+// root at that phase
 // (record.Issue.RunWorkerAt over its open runs: the role of today's step at that phase, and at
 // step the role of the open run of the root's step there, else of the step its plan names there):
 // the worker of a step a worker works is started by the daemon — by that promotion where the
@@ -417,7 +421,7 @@ func writeCarriedPhase(task *strings.Builder, start ArchitectStart) {
 	switch {
 	case start.StackedMerge != nil:
 		fmt.Fprintf(task, " Pull request #%d merged into `%s`, so the daemon starts no worker for that phase. "+
-			"This merge closes nothing and moves no phase, so the root stays in merging. "+endRootWords,
+			"This merge closes nothing and moves no phase, so the root stays in merging. "+mergeEndingOf(start.StackedMerge.Base, true).words(),
 			start.StackedMerge.Number, start.StackedMerge.Base)
 		return
 	case start.PhaseFinished:

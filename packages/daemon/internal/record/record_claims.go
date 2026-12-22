@@ -78,6 +78,15 @@ type SessionClaim struct {
 	Session string
 }
 
+// SuspendedClaim is one suspended claim as Store.SuspendedClaims names it: its token, the issue
+// it is on and its role. The reader asks the rest of the claim of the role's run
+// (Store.RoleRuns), as its issue's record stands (RunKey).
+type SuspendedClaim struct {
+	Token claim.Token
+	Issue string
+	Role  claim.Role
+}
+
 // WaitingStart is a start row that waits because its issue's pod was built without the slot its
 // claim runs in or the role of its step, and when that wait began: the oldest awaits_pod_since of
 // the rows that wait with that role and claim (Store.StartsWaitingForPodSince). Role is the role
@@ -311,6 +320,13 @@ type RoleClaim struct {
 // the other role's entry.
 func (c RoleClaim) GivenEntryOf(role claim.Role) int64 {
 	return supervise.GivenEntryOf(c.Role, c.GivenEntry, c.RoleEntries, role)
+}
+
+// ProjectReleased is whether the project release stopped the claim and the claim waits for the
+// daemon's next boot to start it: the same rule as supervise.Claim.ProjectReleased, for the
+// store's read of a role's claim. A nil claim, a role that holds none, is not one.
+func (c *RoleClaim) ProjectReleased() bool {
+	return c != nil && c.State == supervise.StateSuspended && c.SuspendedBy == supervise.SuspendedByProjectRelease
 }
 
 // TreeLingers says whether tree lingers after its close: its root is recorded with a linger

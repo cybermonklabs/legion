@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -60,7 +61,7 @@ func newObservedRig(t *testing.T) *observedRig {
 		t.Fatalf("load legion.yaml: %v", err)
 	}
 	r := &observedRig{stateRig: newStateRig(t)}
-	if r.claims, err = store.Open(context.Background(), r.pool.Config().ConnString()); err != nil {
+	if r.claims, err = testpg.OpenStore(context.Background(), r.pool.Config().ConnString()); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(r.claims.Close)
@@ -266,6 +267,9 @@ func (r *observedRig) seedObserved(t *testing.T) {
 			}
 		}
 		for _, tree := range []string{"LEGION-150", "LEGION-160", "LEGION-170", "LEGION-180", "LEGION-185", "LEGION-190", "LEGION-197", "LEGION-300"} {
+			if err := testpg.TakeExclusive(ctx, tx); err != nil {
+				return err
+			}
 			if _, err := records.OpenTreeLifecycle(ctx, tx, "legion", tree, treelifecycle.AuthorityWorkflow); err != nil {
 				return err
 			}

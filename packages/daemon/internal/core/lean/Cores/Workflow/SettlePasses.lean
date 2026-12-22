@@ -38,15 +38,15 @@ def HeldAtRetro (t : Task) : Prop := (stepAt t t.«at»).2 = true ∧ t.state = 
 instance (t : Task) : Decidable (HeldAtRetro t) := by unfold HeldAtRetro; infer_instance
 
 /-- doc.go: the report of `t`'s last step, at the place that counts its steps (steps stand first on a line): that
-step's row's Version, Role, Session, Commit as Head, Verdict, Summary and Report as Body, under its phase's handoff
-word where the step's role writes that record; none where that place is no place of its line. -/
+step's row's Version, Role, Session, Commit as Head, Verdict, Summary, Report as Body and Record, under its phase's
+handoff word where the step's role writes that record; none where that place is no place of its line. -/
 def lastStepReport (s : State) (t : Task) : Handoff :=
   if (stepAt t (stepCount t)).2 = true then
     let step := (stepAt t (stepCount t)).1
     let row := rowAt s.rows t.id (stepCount t) step.role
     { word := if (handoffOf step.phase).2 = step.role then (handoffOf step.phase).1 else "",
       version := row.version, role := row.role, session := row.session, head := row.commit, verdict := row.verdict,
-      summary := row.summary, body := row.report }
+      summary := row.summary, body := row.report, record := row.record }
   else default
 
 /-- doc.go:697-699, a hold on the acceptance that still holds the task at index `k` of `X`, told as a move tells it,
@@ -754,8 +754,11 @@ theorem containsAttestationHeads_of_noInputs {s : State} {t : Task} (h : impleme
     induction l with
     | nil => rfl
     | cons _ _ ih => simpa using ih
+  have hh : heldAttestationHeads s t = true := by
+    unfold heldAttestationHeads
+    simp [h, hfold]
   unfold containsAttestationHeads
-  simp [h, hfold]
+  rw [hh, Bool.or_true]
 
 /-- A task that reads no implementation input needs no attestation head. -/
 theorem neededAttestationHeads_of_noInputs {s : State} {t : Task} (h : implementationInputs s.tasks t = []) :

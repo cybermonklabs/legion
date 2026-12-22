@@ -65,7 +65,7 @@ func standsOn(gate record.DesignGate, basis record.GateBasis) bool {
 // (BASIS_ACCEPTED, R1's first condition), and answers that refusal, or a result that refuses
 // nothing. register_gate read the ancestor outside any transaction, and an ancestor's sign-off,
 // or its close_root, can commit between that read and this one. Each applies as a fact, under the
-// one lock every fact takes (intake.SerializeFacts). A sign-off or close that commits first is
+// project barrier every fact holds exclusive (treelock). A sign-off or close that commits first is
 // read here, including the close status written before Dispatch's event comes back, and the
 // registration is refused. The refusal is unspent: a move out of retro can clear its cause.
 // A step the deployment does not gate takes no basis, and neither does a root out of the workflow.

@@ -137,6 +137,8 @@ import Cores.Workflow.Faults.RoundStuckOpened
 import Cores.Workflow.Witnesses.DraftLinked
 import Cores.Workflow.Faults.DraftJudged
 import Cores.Workflow.Faults.AttestNamesOnly
+import Cores.Workflow.Faults.StaleReadOtherStep
+import Cores.Workflow.Faults.StaleReadRunZero
 import Cores.Workflow.CaseRules
 import Cores.Workflow.PullRequestRules
 import Cores.Workflow.Faults.PullRequestIgnored
@@ -232,6 +234,9 @@ import Cores.Workflow.Faults.AttestationReleasable
 import Cores.Workflow.LackingOnce
 import Cores.Workflow.Faults.SignOffStaleVisit
 import Cores.Workflow.Faults.AcceptanceReport
+import Cores.Workflow.Witnesses.SiblingTesters
+import Cores.Workflow.AttestHeadScope
+import Cores.Workflow.Faults.SiblingHeadsWait
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // heldWork is one issue a path that resumes work is read against: a task its owner stopped, held
@@ -76,7 +77,7 @@ func TestAStoppedTaskGetsNoWork(t *testing.T) {
 				seedSlot(t, pool, record.Slot{Issue: key, Index: 0})
 				seedPhaseWorker(t, pool, key, h.role(), "")
 
-				if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:ready", intake.ClaimReady{Issue: key, Role: h.role(), Launch: 2},
+				if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:ready", intake.ClaimReady{Issue: key, Role: h.role(), Launch: 2},
 					testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 					t.Fatalf("apply the ready: %v", err)
 				}
@@ -106,7 +107,7 @@ func TestAStoppedTaskGetsNoWork(t *testing.T) {
 				seedRuleSuspendedOwner(t, pool, project, key, h.role())
 				engine := testEngine(config.DesignGateRootIssues, nil)
 
-				if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+				if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 					t.Fatalf("apply the boot: %v", err)
 				}
 				rows := oneStartRowsOf(t, pool, key, engine.now())
