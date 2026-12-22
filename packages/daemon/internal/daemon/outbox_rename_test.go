@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"slices"
@@ -178,10 +177,9 @@ func (t identityTokens) Token(ctx context.Context, role appauth.AppRole, owner s
 // installation that holds the repository now: the record keeps sjawhar/legion, and under the
 // configured pair with cybermonklabs served the lease is cybermonklabs', which is the half the
 // old owner cannot supply — the installation covering a transferred repository is the new
-// owner's, so without this a launch and a working-copy adoption of such a tree both fail. Both
-// of identity's callers, a launch's spec (specs.SpawnSpec) and a working copy's adoption
-// (adoptIdentity), hand it the recorded repository and leave the owner to it. With no pair
-// configured the same record is minted for sjawhar, as it always was.
+// owner's, so without this every launch of such a tree fails. A launch's spec (specs.SpawnSpec)
+// hands identityAs the recorded repository and leaves the owner to it. With no pair configured the
+// same record is minted for sjawhar, as it always was.
 func TestTheGitIdentityOfATreeRecordedBeforeAConfiguredRenameIsMintedForTheOwnerGitHubServes(t *testing.T) {
 	t.Parallel()
 	recorded := ghrepo.MustParse("sjawhar/legion")
@@ -191,46 +189,11 @@ func TestTheGitIdentityOfATreeRecordedBeforeAConfiguredRenameIsMintedForTheOwner
 			w := &workflowRuntime{tokens: identityTokens{}, repositories: renamedRepositories(tc.served, tc.renames)}
 			want := runtime.GitIdentity{Name: "legion-implement[bot] of " + owner, Email: owner + "@users.noreply.github.com"}
 
-			launch, err := w.identity(context.Background(), "LEGION-208", claim.RoleImplementer, recorded)
+			launch, err := w.identityAs(context.Background(), appauth.Implement, claim.RoleImplementer, recorded)
 			if err != nil || launch != want {
 				t.Fatalf("the identity of a launch on %s = %+v, %v; want %+v", recorded, launch, err, want)
 			}
-			adopt := adoptIdentity(w.identity, func(context.Context, string) (ghrepo.Repository, string, error) {
-				return recorded, "main", nil
-			})
-			adopted, err := adopt(context.Background(), claim.RoleImplementer, "LEGION-208")
-			if err != nil || adopted != want {
-				t.Fatalf("the identity of an adoption of %s = %+v, %v; want %+v", recorded, adopted, err, want)
-			}
 		})
-	}
-}
-
-// A role an issue's plan defines commits as the bot of the App of its type: coder, of the type
-// implementation, as the implement App's, and prober, of the type testing, as the review App's.
-// The plan is the issue's own, so the same role on an issue whose plan does not define it gets
-// no identity, which would otherwise stop its launch at the git identity (specs.SpawnSpec).
-func TestTheGitIdentityOfARoleOfAPlanIsTheBotOfItsType(t *testing.T) {
-	t.Parallel()
-	recorded := ghrepo.MustParse("sjawhar/legion")
-	tc := transferStates[0]
-	owner := ghrepo.MustParse(tc.want).Owner()
-	planned := map[claim.Role]appauth.Planned{"coder": {Defines: true, Type: "implementation"}, "prober": {Defines: true, Type: "testing"}}
-	fake := func(_ context.Context, issue string, role claim.Role) (appauth.Planned, error) {
-		if issue != "LEGION-43" {
-			return appauth.Planned{}, nil
-		}
-		return planned[role], nil
-	}
-	w := &workflowRuntime{tokens: identityTokens{}, repositories: renamedRepositories(tc.served, tc.renames), roleApps: appauth.RoleApps{Plan: fake}}
-	for role, app := range map[claim.Role]string{"coder": "implement", "prober": "review"} {
-		want := runtime.GitIdentity{Name: "legion-" + app + "[bot] of " + owner, Email: owner + "@users.noreply.github.com"}
-		if got, err := w.identity(context.Background(), "LEGION-43", role, recorded); err != nil || got != want {
-			t.Errorf("the identity of %s on LEGION-43 = %+v, %v; want %+v", role, got, err, want)
-		}
-	}
-	if got, err := w.identity(context.Background(), "LEGION-44", "coder", recorded); !errors.Is(err, appauth.ErrRoleNotDefined) {
-		t.Errorf("the identity of coder on LEGION-44 = %+v, %v; want an error that is appauth.ErrRoleNotDefined", got, err)
 	}
 }
 
