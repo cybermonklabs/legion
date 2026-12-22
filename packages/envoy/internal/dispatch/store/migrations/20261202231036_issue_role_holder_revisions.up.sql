@@ -4,26 +4,31 @@
 -- The read and the PUT of an issue's role-holder set answer the set's revision, and a PUT may name
 -- expected_revision, the revision of the set it replaces: a stored set at another revision answers
 -- 409 ROLE_HOLDERS_CHANGED and changes nothing (api/issue_role_holders.go). The revision is 0 for a
--- set that no write changed, and it rises by one with each transaction that inserts, deletes or
--- changes a pair of the set, from any build, and with no other write: a write that deletes and
--- inserts every pair of the set it publishes, as the release before this one's /api/v1 route does,
--- raises it also where the pairs end as they were.
+-- set that no write changed. It rises by one with each role-holder write of this build that changes
+-- a pair of the set it answers, and with each other transaction that inserts, deletes or changes a
+-- pair of issue_role_holders, from any build: a write that deletes and inserts every pair of the
+-- set it publishes, as the release before this one's /api/v1 route does, raises it also where the
+-- pairs end as they were.
 --
 -- issue_role_holder_revisions is one row for each issue whose set a transaction changed since this
 -- migration: the revision, and xid, the transaction that last raised it. No row is revision 0, so
 -- there is no backfill: a set stored before the migration reads 0 until a write changes it. A
 -- cleared set keeps its row, and the row goes with its issue (on delete cascade).
 --
--- The triggers keep the table for every write of issue_role_holders, so a write of the build
--- before this one, which knows no revision, raises it too while both builds serve; a role-holder
--- write of this build also raises it, by the same rule, where it changes the by-session set's fold
--- and issue_role_holders does not move (api/issue_role_holders.go). issue_role_holders_revise
--- runs after each row that a statement inserts or deletes, and after each update whose old and new
--- pair differ in role or session: Postgres fires an `update of role, session` trigger for
--- `set session = session` too, so the when clause is what keeps an update that leaves each pair as
--- it was from raising it. An update of daemon_proven alone names neither column and fires nothing.
--- A row-level trigger fires for each row a statement changed and for no row an
--- `insert ... on conflict do nothing` skipped.
+-- The triggers keep the table for every write of issue_role_holders but this build's role-holder
+-- write, so a write of a build before this one, which knows no revision, raises it while both
+-- builds serve. This build's write sets legion.role_holder_revision for its transaction (set
+-- local), which no earlier build sets: issue_role_holders_revise reads it first and then raises
+-- nothing, and the write raises the revision itself, once, where the fold it answers changes a pair
+-- (api/issue_role_holders.go). So its repair of a copy in issue_role_holders that a roll left
+-- behind the by-session set (migration 20261203183106_issue_role_holders_by_session) leaves the
+-- revision. The setting is not legion.role_holders_by_session, which the builds since that
+-- migration set too. issue_role_holders_revise runs after each row that a statement inserts or
+-- deletes, and after each update whose old and new pair differ in role or session: Postgres fires
+-- an `update of role, session` trigger for `set session = session` too, so the when clause is what
+-- keeps an update that leaves each pair as it was from raising it. An update of daemon_proven
+-- alone names neither column and fires nothing. A row-level trigger fires for each row a
+-- statement changed and for no row an `insert ... on conflict do nothing` skipped.
 --
 -- One transaction raises the revision once, however many rows and statements it changes: the
 -- function writes revision + 1 only where the row's xid is not the current transaction's
@@ -59,6 +64,9 @@ create function public.issue_role_holders_revise() returns trigger language plpg
 declare
   changed_issue text;
 begin
+  if pg_catalog.current_setting('legion.role_holder_revision', true) = 'on' then
+    return null;
+  end if;
   if tg_op = 'DELETE' then
     changed_issue := old.issue_key;
   else

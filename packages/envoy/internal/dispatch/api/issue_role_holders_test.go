@@ -1074,17 +1074,20 @@ func inRoleOrder(holders []issueRoleHolder) []issueRoleHolder {
 }
 
 // TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet: the read and the PUT of an issue's
-// role-holder set answer the set's revision, at /api/v1 and at /api/v2, and the revision follows
-// every change of the set's pairs and nothing else (issue_role_holder_revisions, which the
-// triggers on issue_role_holders keep). A set that no write changed reads 0, a set stored before
-// the migration among them. Each transaction that inserts or deletes a pair, or changes a pair's
-// role or session, raises it by one, an update in place, which no build writes, included. Each
-// /api/v1 publication of the release before this one, which knows no revision, deletes and inserts
-// the whole set, so it raises the revision by one, also with the stored pairs, and the read
-// answers the pairs it stored. A republication of the stored pairs by this release, a change of
+// role-holder set answer the set's revision, at /api/v1 and at /api/v2 (issue_role_holder_revisions).
+// This release's write raises it by one where it changes a pair of the fold it answers, and
+// nothing else; the triggers on issue_role_holders raise it by one for every other transaction
+// that changes a pair of that table. A set that no write changed reads 0, a set stored before the
+// migration among them. Each transaction that inserts or deletes a pair, or changes a pair's role
+// or session, raises it by one, an update in place, which no build writes, included. Each /api/v1
+// publication of the release before this one, which knows no revision, deletes and inserts the
+// whole set, so it raises the revision by one, also with the stored pairs, and the read answers
+// the pairs it stored. A republication of the stored pairs by this release, a change of
 // daemon_proven and an update that writes each pair as it was leave it. A write that changes the
 // answered fold where issue_role_holders does not move, as after a roll left a session in the
-// by-session set alone, raises it by one too. A cleared set keeps its
+// by-session set alone, raises it by one too; a write of this release that repairs a copy left
+// behind and keeps the answered fold leaves it, where the statement that left the copy behind,
+// which changed a pair of issue_role_holders, raised it by one. A cleared set keeps its
 // row, and an issue's delete takes the row with it and fails nothing. A PUT that names
 // expected_revision stores only at the stored revision: at another it answers 409
 // ROLE_HOLDERS_CHANGED and stores nothing, also with the stored pairs, and of two PUTs at once that
@@ -1282,6 +1285,31 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 				}
 				requireRefused(t, put(t, shared, issue, first, revision), http.StatusConflict, "ROLE_HOLDERS_CHANGED")
 				requireRevision(t, issue, revision+1, "the refused PUT at the drifted fold's revision")
+			})
+
+			t.Run("an unmarked write of the stored copy raises it by one, and a repair of that copy that keeps the answered fold leaves it", func(t *testing.T) {
+				// A statement that sets no legion.role_holder_revision is counted by the triggers: here
+				// one deletes the copy's tester alone, with legion.role_holders_by_session on, so the
+				// mirror leaves the by-session set and the answered fold as they were. This build's
+				// PUT of that fold repairs the copy and changes no pair of the fold, so it raises
+				// nothing; its next PUT, which changes a pair, raises it once.
+				issue := rig.issue(t, nil, "", "")
+				revision := stores(t, shared, issue, first)
+				execInOneTransaction(t, rig.database, issue,
+					`select pg_catalog.set_config('legion.role_holders_by_session', 'on', true), $1::text`,
+					`delete from issue_role_holders where issue_key = $1 and role = 'tester'`)
+				requireRevision(t, issue, revision+1, "the unmarked delete of the copy's tester")
+				if _, pairs := read(t, issue); !slices.Equal(pairs, inRoleOrder(first)) {
+					t.Fatalf("the answered fold after the copy's drift reads %v, want %v", pairs, first)
+				}
+				if repaired := stores(t, shared, issue, first, revision+1); repaired != revision+1 {
+					t.Errorf("the PUT of the answered fold over the drifted copy answered revision %d, want %d", repaired, revision+1)
+				}
+				requireStoredRoleHolders(t, readStoredRoleHolders(t, rig.database, issue), first)
+				requireRevision(t, issue, revision+1, "the repair of the copy")
+				if next := stores(t, shared, issue, second, revision+1); next != revision+2 {
+					t.Errorf("the PUT that changes a pair after the repair answered revision %d, want %d", next, revision+2)
+				}
 			})
 
 			t.Run("a set stored before the migration reads 0", func(t *testing.T) {

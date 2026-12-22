@@ -67,21 +67,20 @@ import (
 // time (packages/daemon's internal/daemon/outbox_lanes.go, the lanes' comment).
 //
 // The fold has a revision (issueRoleHolders.Revision), which the /api/v1 and role-holder-set routes
-// answer and which the triggers on issue_role_holders raise by one for each transaction that
-// changes a pair of the fold, the writes of the build before this one included (migration
-// 20261202231036_issue_role_holder_revisions); that build's /api/v1 route deletes and inserts every
-// pair at each publication, so its publication of the stored pairs raises it too. A write of this
-// build that changes the fold where issue_role_holders does not move, as after a roll left that
-// copy behind the by-session set, raises it itself, once (putIssueRoleHoldersFrom). A write of those
-// two routes may name expected_revision, the revision of the fold it replaces: a stored fold at
-// another revision answers 409 ROLE_HOLDERS_CHANGED and changes nothing (putIssueRoleHoldersFrom).
-// So a writer that reads the set, decides, and writes loses no change of the fold made between its
-// read and its write. A by-session write that keeps every pair of the fold (such as a change of a
-// claim alone) leaves the revision, so a later write of those two routes that names it replaces
-// that write's set with no refusal. While issue_role_holders has drifted from the by-session fold
-// during a roll (migration 20261203183106_issue_role_holders_by_session), such a write stores the
-// fold again and raises the revision, so that later write is refused (409 ROLE_HOLDERS_CHANGED).
-// The daemon names none.
+// answer. A role-holder write of this build raises it by one, itself, where the fold it answers
+// changes a pair (putIssueRoleHoldersFrom). The triggers on issue_role_holders raise it by one for
+// each other transaction that changes a pair of that table, the writes of the builds before this
+// one included (migration 20261202231036_issue_role_holder_revisions); the /api/v1 route of the
+// build before this one deletes and inserts every pair at each publication, so its publication of
+// the stored pairs raises it too. A write of those two routes may name expected_revision, the
+// revision of the fold it replaces: a stored fold at another revision answers 409
+// ROLE_HOLDERS_CHANGED and changes nothing (putIssueRoleHoldersFrom). So a writer that reads the
+// set, decides, and writes loses no change of the fold that a write of this build made between its
+// read and its write. A write of this build that keeps every pair of the fold (such as a change of
+// a claim alone, or a repair of the copy in issue_role_holders that a roll left behind the
+// by-session set, migration 20261203183106_issue_role_holders_by_session) leaves the revision, so a
+// later write of those two routes that names it replaces that write's set with no refusal. The
+// daemon names none.
 //
 // Each write that changes the fold appends one issue event, issue.role_holders_changed
 // (issueRoleHoldersChange), in the transaction that stores the set: the fold before the write and
@@ -138,11 +137,12 @@ type issueRoleHolderRecord struct {
 // session per role, Legion's six in the order of legionclaim.Roles, the order of the default steps,
 // then every other role by name, including deployment and issue-plan roles. No holder answers [].
 // Revision is the fold's revision (issue_role_holder_revisions, migration
-// 20261202231036_issue_role_holder_revisions, whose triggers on issue_role_holders keep it, beside
-// putIssueRoleHoldersFrom where the fold changes and that copy does not): 0 for
-// a fold that no transaction changed since that migration, and one more for each transaction that
-// changed its pairs since, from any build. The release before this one's /api/v1 route deletes and
-// inserts the whole set at each publication, so its publication of the stored pairs raises it too.
+// 20261202231036_issue_role_holder_revisions): 0 for a fold that no transaction changed since that
+// migration, one more for each write of this build that changed a pair of the fold it answers
+// (putIssueRoleHoldersFrom), and one more for each other transaction that changed a pair of
+// issue_role_holders, whose triggers count it. The release before this one's /api/v1 route deletes
+// and inserts the whole set at each publication, so its publication of the stored pairs raises it
+// too.
 type issueRoleHolders struct {
 	Issue    string                  `json:"issue"`
 	Holders  []issueRoleHolderRecord `json:"holders"`
@@ -577,16 +577,16 @@ func foldRoleHolders(records []issueRoleHolderSetRecord) []issueRoleHolderRecord
 // owner lock it reads the issue, the by-session set it replaces and the clock, then computes
 // in Go the set to store and the fold issue_role_holders keeps (roleHoldersToStore). It then clears
 // the by-session table and each pair of the fold the new fold does not hold in one statement,
-// inserts the new set and upserts its fold in one statement, and appends the
-// issue.role_holders_changed event where the fold changed. The fold's write leaves each pair it
-// keeps in its row, so the revision triggers on issue_role_holders (migration 20261202231036)
-// raise the revision only where a pair of the fold changed; where the answered fold changed and
-// that copy did not, the write raises it itself. It sets legion.role_holders_by_session
-// for its transaction (set local), which the mirror trigger of migration
-// 20261203183106_issue_role_holders_by_session reads on each row of its own write of
-// issue_role_holders and then mirrors nothing, since the write has written the set to
-// issue_role_session_holders itself; a build before the by-session set writes issue_role_holders
-// alone, with no setting, so the trigger keeps the new table in step for it.
+// inserts the new set and upserts its fold in one statement, and, where the answered fold changed
+// a pair, raises the revision once and appends the issue.role_holders_changed event. It sets two
+// settings for its transaction (set local). The mirror trigger of migration
+// 20261203183106_issue_role_holders_by_session reads legion.role_holders_by_session on each row of
+// its own write of issue_role_holders and then mirrors nothing, since the write has written the set
+// to issue_role_session_holders itself; a build before the by-session set writes issue_role_holders
+// alone, with no setting, so the trigger keeps the new table in step for it. The revision triggers
+// of migration 20261202231036 read legion.role_holder_revision, which no earlier build sets, and
+// then raise nothing, so a write that only repairs the copy in issue_role_holders leaves the
+// revision, and the write of an earlier build still raises it.
 //
 // The body is checked whole before the transaction opens: each role is a role of an issue
 // (legionclaim.IsRole: Legion's six, deployment roles and issue-plan roles); where the shape folds
@@ -606,9 +606,8 @@ func foldRoleHolders(records []issueRoleHolderSetRecord) []issueRoleHolderRecord
 // refused (a first write that keeps the pairs leaves the revision, and the second is stored), where
 // a write that names no revision stores the set of the one that finishes last. The
 // answer's revision is the one the write leaves: one more than the revision it read where its
-// fold's pairs differ from the stored copy of the fold it replaces (issue_role_holders,
-// readLegacyRoleHolders), since the triggers raise it then, or differ from the fold it read and not
-// from that copy, since the write raises it then; else the revision it read.
+// fold's pairs differ from the fold it read, since the write raises it then, else the revision it
+// read.
 //
 // When checkUnchanged is set (the /api/v2 routes), roleHolderSetUnchanged is asked of the stored set
 // once the body has passed every check. A matching by-session set whose publisher proof and
@@ -731,11 +730,16 @@ func putIssueRoleHoldersFrom[A any](
 		return
 	}
 	defer tx.Rollback(r.Context())
-	// Mark this transaction as a write of this release, so the migration's mirror trigger over
-	// issue_role_holders, which fires on each row, mirrors nothing of the fold this write stores
-	// there. set local is scoped to the transaction and takes no transaction id, so it is outside
-	// the xid window the first write below opens.
-	if _, err := tx.Exec(r.Context(), `set local legion.role_holders_by_session = 'on'`); err != nil {
+	// Mark this transaction as a write of this release for two triggers over issue_role_holders,
+	// each of which fires on each row: the mirror trigger of migration 20261203183106
+	// (legion.role_holders_by_session) mirrors nothing of the fold this write stores there, and the
+	// revision triggers of migration 20261202231036 (legion.role_holder_revision) raise nothing,
+	// since this write raises the revision itself below. The builds since the by-session set set the
+	// first setting as well; only this build and later ones set the second, so the triggers still
+	// count a write of an earlier build. set_config with is_local true is set local: scoped to the
+	// transaction, and taking no transaction id, so it is outside the xid window the first write
+	// below opens.
+	if _, err := tx.Exec(r.Context(), `select pg_catalog.set_config('legion.role_holders_by_session', 'on', true), pg_catalog.set_config('legion.role_holder_revision', 'on', true)`); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -772,11 +776,6 @@ func putIssueRoleHoldersFrom[A any](
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	copied, err := readLegacyRoleHolders(r.Context(), tx, issue)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	if expectedRevision != nil && *expectedRevision != revision {
 		writeError(w, r, apicode.RoleHoldersChanged, fmt.Sprintf(
 			"the role holders of %s are at revision %d, not at expected_revision %d, and nothing was stored. Read the set again, and send the set that replaces it with the revision that read answers.",
@@ -794,10 +793,9 @@ func putIssueRoleHoldersFrom[A any](
 
 	// The writes, the whole of the xid window. Clear the by-session set and each pair of the fold the
 	// new fold does not hold in one statement: the delete of issue_role_holders is the main
-	// statement, the delete of the by-session set its data-modifying CTE. A pair the new fold keeps
-	// stays in its row, so the revision triggers on issue_role_holders see no change of it. The
-	// mirror trigger the delete of issue_role_holders fires skips, since the transaction set the
-	// marker.
+	// statement, the delete of the by-session set its data-modifying CTE. The mirror trigger and the
+	// revision triggers the delete of issue_role_holders fires skip, since the transaction set their
+	// markers.
 	if _, err := tx.Exec(r.Context(), `
 		with cleared_sessions as (
 			delete from issue_role_session_holders where issue_key = $1
@@ -812,9 +810,8 @@ func putIssueRoleHoldersFrom[A any](
 	// Insert the new by-session set and upsert its fold in one statement, when the body names a
 	// holder: the by-session insert is a data-modifying CTE, the fold's upsert the main statement.
 	// A pair the fold keeps conflicts on (issue_key, role) with its own row, whose session is the
-	// same, and takes the new recorded_at alone, which the revision triggers do
-	// not count. The unnest reads each table's columns in any order, so the sorted records carry to
-	// it.
+	// same, and takes the new recorded_at alone. The unnest reads each table's columns in any order,
+	// so the sorted records carry to it.
 	if len(entries) > 0 {
 		sessRoles := make([]string, len(storedSession))
 		sessSessions := make([]string, len(storedSession))
@@ -842,16 +839,10 @@ func putIssueRoleHoldersFrom[A any](
 		}
 	}
 	var changed []model.Event
-	foldChanged := !sameRoleHolders(previous, storedV1)
-	switch {
-	case !sameRoleHolders(copied, storedV1):
-		// The write changed a pair of the stored copy of the fold, so the triggers raised its
-		// revision once.
-		revision++
-	case foldChanged:
-		// The answered fold changed where its copy did not: a roll left a session in the
-		// by-session set with no row in the copy (TestRoleHolderV2ChecksRepairADriftedFold), so no
-		// trigger fired. The write raises the revision once in this transaction, as a trigger would.
+	// A write that only repairs the copy in issue_role_holders that a roll left behind the
+	// by-session set (TestRoleHolderV2ChecksRepairADriftedFold) changes no pair of the answered fold,
+	// so it neither raises the revision nor appends the event.
+	if !sameRoleHolders(previous, storedV1) {
 		if _, err := tx.Exec(r.Context(), `
 			insert into issue_role_holder_revisions as r (issue_key, revision, xid)
 			values ($1, 1, pg_current_xact_id())
@@ -862,8 +853,6 @@ func putIssueRoleHoldersFrom[A any](
 			return
 		}
 		revision++
-	}
-	if foldChanged {
 		event, err := s.appendEvent(r.Context(), tx, issueOwner(issue).event("issue.role_holders_changed", writer.actor,
 			issueRoleHoldersChange{Key: issue, Holders: storedV1, PreviousHolders: previous}))
 		if err != nil {
