@@ -44,6 +44,7 @@ import {
   acceptUserTurn,
   actOnAttempt,
   confirmWrite,
+  frameOwnsHandoff,
   type HandledSendWords,
   isOwnMovedReply,
   isUserTurnCandidate,
@@ -810,6 +811,18 @@ export interface CommandRefusalReply {
   readonly command_outcome: "refused"
 }
 
+/** Who asks a Stop's withdrawal of an attempt beside this session's own record
+ *  (`UserTurnRouter.canWithdraw`), with the one fact only that asker holds:
+ *  - `restored`: the Stop's finish, for a reservation of this session that no frame the Stop
+ *    captured names. `movedReply`: the attempt's frame's closed relay posted the moved Send's
+ *    reply (`ChannelDeliveryPath`), which says the Send can reach the agent if this session
+ *    resumes.
+ *  - `host`: the Stop's finish, for an attempt whose row the host itself removed untaken (the
+ *    mod's note), where the record of that withdrawal did not save. */
+export type WithdrawalAsk =
+  | { readonly restored: { readonly movedReply: boolean } }
+  | { readonly host: true }
+
 export interface UserTurnRouter {
   recover(): Promise<void>
   /** The host's reply to every `/` Send it never runs (Codex's), or undefined for a host that
@@ -821,8 +834,12 @@ export interface UserTurnRouter {
    *  shows the host may have its Send. A Send handed to the host, by this process or an earlier
    *  one, never is, nor, beside a bridge that takes receipts, is a reservation whose line the
    *  bridge may still hold: only the host's own answer that it removed it untaken withdraws it.
-   *  The caller holds its owner. */
-  canWithdraw(key: string): boolean
+   *  `asked` adds what its asker holds (`WithdrawalAsk`): a restored reservation is withdrawn
+   *  only where no withdrawal stands already, no frame owns its handoff and no moved Send's reply
+   *  is its outcome; and the Stop names an attempt the host removed, whose withdrawal did not
+   *  save, only where its write is recorded or Dispatch holds its outcome. A host whose Sends
+   *  never reach the channel's Stop reads no `asked`. The caller holds its owner. */
+  canWithdraw(key: string, asked?: WithdrawalAsk): boolean
   /** Records, before a Stop that named nothing of them answers, that it covered each handed Send
    *  whose host may still hold it (`UserTurnState.stopCovered`), so no frame hands one over after
    *  it: one this process's write still holds is covered until that write ends, and any other is
@@ -3513,13 +3530,36 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     state.withdrawal(key) === undefined &&
     !holdsAttempt(key)
 
-  /** Whether a Stop may withdraw the attempt `key` names by this session's own record: beside a
-   *  Legion bridge that takes receipts, by the facts beside its receipt (`canWithdrawByReceipts`);
-   *  elsewhere by its record's decision (`decide`, `stopMayWithdraw`). The host's own answer that
-   *  it removed a Send untaken, the bridge's withdrawn lines and the mod's withdrawn rows,
-   *  withdraws a Send apart from this (`finish`). */
-  const canWithdraw = (key: string): boolean =>
-    receiptBridge ? canWithdrawByReceipts(state, key) : decisionOf(state, key).canWithdraw
+  /** Whether a Stop may withdraw the attempt `key` names by this session's own record
+   *  (`UserTurnRouter.canWithdraw`): beside a Legion bridge that takes receipts, by the facts
+   *  beside its receipt (`canWithdrawByReceipts`); elsewhere by its record's decision (`decide`,
+   *  `stopMayWithdraw`). The host's own answer that it removed a Send untaken, the bridge's
+   *  withdrawn lines and the mod's withdrawn rows, withdraws a Send apart from this (`finish`).
+   *  Asked for a restored reservation, it also leaves alone one whose withdrawal stands already,
+   *  and one a frame accepted after the Stop's snapshot still owns the handoff of
+   *  (`frameOwnsHandoff`): that frame settles the attempt itself, its relay may close and post
+   *  the moved Send's reply, which says the Send can reach the agent, and a withdrawal recorded
+   *  now would then show it Not run. One whose frame's closed relay posted that reply already
+   *  (`movedReply`) is never withdrawn so, whatever frames of other attempts came since: that
+   *  reply is its outcome. Asked for an attempt the host removed whose withdrawal did not save,
+   *  it answers whether the Stop names it all the same: only where its write is recorded or
+   *  Dispatch holds its outcome, since no frame of it writes the Send again then (`settleSaved`,
+   *  `receiptConfirmed`). */
+  const canWithdraw = (key: string, asked?: WithdrawalAsk): boolean => {
+    if (asked !== undefined && "host" in asked) {
+      return state.nativeWritten(key) || state.receiptConfirmed(key)
+    }
+    const byRecord = receiptBridge
+      ? canWithdrawByReceipts(state, key)
+      : decisionOf(state, key).canWithdraw
+    if (asked === undefined) return byRecord
+    return (
+      byRecord &&
+      state.withdrawal(key) === undefined &&
+      !frameOwnsHandoff(key) &&
+      !asked.restored.movedReply
+    )
+  }
 
   /** Covers the handed Sends a Stop named nothing of (`UserTurnRouter.coverHanded`): in a session
    *  that keeps records, each record still handed that a frame would hand over again, or that this
@@ -4279,13 +4319,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       if (receiptBridge) return withdrawalCandidateByReceipts(rendered)
       if (!isUserTurnCandidate(rendered)) return undefined
       const { delivery } = rendered
-      const { canWithdraw, frame } = decisionOf(
-        state,
-        handledAttemptKey(delivery.id, delivery.attempt),
-      )
+      const key = handledAttemptKey(delivery.id, delivery.attempt)
+      const { frame } = decisionOf(state, key)
       // A command's attempt is a candidate only once its frame starts it (`prepare`), and a
       // card's frame that comes back never is.
-      return canWithdraw && frame !== "command" && frame !== "card" ? delivery : undefined
+      return frame !== "command" && frame !== "card" && canWithdraw(key) ? delivery : undefined
     },
     lateWatched(messageId) {
       return [...lateWrites.values()]

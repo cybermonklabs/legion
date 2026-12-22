@@ -2094,24 +2094,20 @@ export function createChannelDelivery(input: {
             if (stopped !== undefined && routing !== undefined) {
               const { state } = routing
               for (const { key, id, attempt } of restored) {
-                // A frame accepted here after the snapshot that still owns the attempt's handoff
-                // (`frameOwnsHandoff`) settles the attempt itself: its relay may close and post
-                // the moved Send's reply, which says the Send can reach the agent, and a
-                // withdrawal recorded now would then show it Not run. This holds only while no
-                // answer to the Stop names the attempt's message: where the bridge's answer, or
-                // the mod's, names it, the scan of those answers below withdraws the attempt,
-                // whose line may be the one withdrawn, and the frame reads that withdrawal before
-                // any handoff. An attempt whose moved Send's reply its frame's closed relay posted
-                // already (`movedReplies`) is never withdrawn here, whatever frames of other
-                // attempts came since: that reply is its outcome.
+                // The router leaves alone a restored reservation whose withdrawal stands, one a
+                // frame accepted after the snapshot still owns the handoff of, and one whose
+                // moved Send's reply its frame's closed relay posted (`canWithdraw`, asked for a
+                // restored reservation). A frame's claim holds only while no answer to the Stop
+                // names the attempt's message: where the bridge's answer, or the mod's, names it,
+                // the scan of those answers below withdraws the attempt, whose line may be the one
+                // withdrawn, and the frame reads that withdrawal before any handoff.
                 // An action that holds the attempt's owner with no such claim, a recovery pass's
                 // step among them, does not keep the Stop away: the record only adds the
                 // withdrawal, which that action reads.
                 if (
-                  !routing.router.canWithdraw(key) ||
-                  state.withdrawal(key) !== undefined ||
-                  frameOwnsHandoff(key) ||
-                  movedReplies.has(key)
+                  !routing.router.canWithdraw(key, {
+                    restored: { movedReply: movedReplies.has(key) },
+                  })
                 ) {
                   continue
                 }
@@ -2135,10 +2131,10 @@ export function createChannelDelivery(input: {
             // write path reads (`UserTurnState.withdrawal`), and the mod writes one Envoy event
             // once, so a frame of the attempt under another event id would write the Send again.
             // The answer names it once that record is on disk, or, where it could not be written,
-            // where the attempt's write is recorded or confirmed: no frame of it writes the Send
-            // again then (`settleSaved`, `receiptConfirmed`). One the answer leaves out is
-            // answered with the Stop's error reply (`settleHostWithdrawal`). A row no one attempt
-            // accounts for keeps Dispatch's newest-attempt rule, and is named as given.
+            // where the router says no frame of it writes the Send again (`canWithdraw`, asked for
+            // a row the host removed). One the answer leaves out is answered with the Stop's error
+            // reply (`settleHostWithdrawal`). A row no one attempt accounts for keeps Dispatch's
+            // newest-attempt rule, and is named as given.
             for (const withdrawal of stopped === undefined ? [] : named) {
               const { id, attempt } = withdrawal
               if (attempt === undefined) {
@@ -2146,18 +2142,16 @@ export function createChannelDelivery(input: {
                 continue
               }
               const key = handledAttemptKey(id, attempt)
-              const state = routing?.state
               fromHost.push({
                 record:
-                  state === undefined
+                  routing === undefined
                     ? { id, attempt, onDisk: Promise.resolve(false), settle: () => false }
                     : {
                         id,
                         attempt,
-                        onDisk: recordStopWithdrawal(state, key, id),
-                        namesUnrecorded: () =>
-                          state.nativeWritten(key) || state.receiptConfirmed(key),
-                        settle: settleHostWithdrawal(state, id, attempt, stoppedSession),
+                        onDisk: recordStopWithdrawal(routing.state, key, id),
+                        namesUnrecorded: () => routing.router.canWithdraw(key, { host: true }),
+                        settle: settleHostWithdrawal(routing.state, id, attempt, stoppedSession),
                       },
               })
             }
