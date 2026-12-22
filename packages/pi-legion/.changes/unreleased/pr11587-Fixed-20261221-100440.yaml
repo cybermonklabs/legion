@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+    The handoff tool's recovery command selects the task's branch at origin, not a tag of the same name,
+    and refuses an origin branch in conflict, with more than one tip, instead of merging its tips.
+time: 2026-12-21T10:04:40Z
+custom:
+    Issue: pr11587

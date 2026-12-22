@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -100,6 +101,122 @@ func TestACompletedRequestIsNotMarkedAborted(t *testing.T) {
 		ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 	if got := line(t, logged); strings.Contains(got, "aborted") {
 		t.Fatalf("access-log line %q is marked aborted", got)
+	}
+}
+
+func TestRequestStartEvidenceAcrossCutoff(t *testing.T) {
+	logged := &lockedBuffer{}
+	logger := slog.New(slog.NewTextHandler(logged, nil))
+	clk := clocktest.New(time.Unix(0, 0))
+	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	handler := HandlerOn("/probe", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/crossing" {
+			close(entered)
+			<-release
+		}
+		clk.Advance(37*time.Millisecond + 900*time.Microsecond)
+		w.WriteHeader(http.StatusNoContent)
+	}), clk, logger)
+	handler = RecordRequestStart(handler)
+
+	opened := time.Now()
+	go func() {
+		defer close(done)
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/crossing", nil))
+	}()
+	<-entered
+	// The text logger's completion time has millisecond precision. Release the request
+	// one tick past the cutoff so the actual logged completion is unambiguously after it.
+	cutoff := time.Now().Truncate(time.Millisecond).Add(time.Millisecond)
+	timer := time.NewTimer(time.Until(cutoff.Add(time.Millisecond)))
+	<-timer.C
+	close(release)
+	<-done
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/after", nil))
+	finished := time.Now()
+
+	lines := accesslogtest.Lines(logged.String())
+	if len(lines) != 2 {
+		t.Fatalf("want two completed requests, got %d:\n%s", len(lines), logged.String())
+	}
+	field := func(logLine, key string) string {
+		for attr := range strings.FieldsSeq(logLine) {
+			if value, ok := strings.CutPrefix(attr, key+"="); ok {
+				return value
+			}
+		}
+		return ""
+	}
+	timestamp := func(logLine, key string) time.Time {
+		value := field(logLine, key)
+		stamp, err := time.Parse(time.RFC3339Nano, value)
+		if err != nil {
+			t.Errorf("%s: invalid %s timestamp %q: %v", field(logLine, "path"), key, value, err)
+		}
+		return stamp
+	}
+	t.Logf("window=[%s, %s)\n%s", opened.UTC().Format(time.RFC3339Nano), cutoff.UTC().Format(time.RFC3339Nano), logged.String())
+	for i, path := range []string{"/crossing", "/after"} {
+		logLine := lines[i]
+		if got := field(logLine, "path"); got != path {
+			t.Fatalf("request %d: got path %q, want %q", i, got, path)
+		}
+		if got := field(logLine, "elapsed_ms"); got != "37" {
+			t.Errorf("%s: elapsed_ms = %q, want 37 from the injected clock", path, got)
+		}
+		if completion := timestamp(logLine, "time"); !completion.After(cutoff) {
+			t.Errorf("%s: completion-only probe must put the request after the cutoff, got %s", path, completion)
+		}
+	}
+	for i, path := range []string{"/crossing", "/after"} {
+		start := timestamp(lines[i], "request_started_at")
+		if start.IsZero() {
+			continue
+		}
+		inWindow := !start.Before(opened) && start.Before(cutoff)
+		if start.Before(opened) || start.After(finished) || inWindow != (i == 0) {
+			t.Errorf("%s: request start %s gives in-window=%t, want %t within the real clock bounds", path, start, inWindow, i == 0)
+		}
+	}
+}
+
+func TestRequestStartEvidenceRequiresTestHooks(t *testing.T) {
+	for _, path := range []struct {
+		name   string
+		route  string
+		status int
+		serve  http.Handler
+	}{
+		{"normal", "/probe", 204, HandlerFunc("/probe", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		})},
+		{"refused", RefusedRoute, 400, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			Refused(w, r, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusBadRequest)
+			})
+		})},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			for _, gate := range []struct {
+				name    string
+				enabled bool
+			}{{"on", true}, {"off", false}} {
+				t.Run(gate.name, func(t *testing.T) {
+					logged := capture(t)
+					handler := path.serve
+					if gate.enabled {
+						handler = RecordRequestStart(handler)
+					}
+					handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/probe", nil))
+					got := line(t, logged)
+					carries(t, got, " route="+path.route+" ", fmt.Sprintf(" status=%d ", path.status))
+					t.Log(got)
+					if hasStart := strings.Contains(got, " request_started_at="); hasStart != gate.enabled {
+						t.Errorf("request_started_at present = %t, want %t", hasStart, gate.enabled)
+					}
+				})
+			}
+		})
 	}
 }
 
@@ -646,6 +763,7 @@ func TestBrowserTimingIDJoinsOnlyEligiblePersonRequests(t *testing.T) {
 		replayed, want            bool
 	}{
 		{"read", http.MethodGet, read, KindUser, []string{"1"}, http.StatusOK, false, true},
+		{"comment thread read", http.MethodGet, "/api/v1/comments/{id}", KindUser, []string{"1"}, http.StatusOK, false, true},
 		{"not modified", http.MethodGet, read, KindUser, []string{"1"}, http.StatusNotModified, false, true},
 		{"write", http.MethodPost, write, KindUser, []string{"1"}, http.StatusCreated, false, true},
 		{"not modified without opt-in", http.MethodGet, read, KindUser, nil, http.StatusNotModified, false, false},

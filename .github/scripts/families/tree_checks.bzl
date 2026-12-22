@@ -478,13 +478,13 @@ def tree_checks_targets():
     )
 
     # Job test-arm64: "Check the whole tree with Biome", Biome over the whole tree with the Biome
-    # bun.lock pins, from the declared Bun install, which bun_checkout publishes into the checkout
-    # before the run. It stays in the checkout: Biome ignores the nested biome.json files of a tree
-    # under a directory named .cache, as a copy under Bazel's output base (~/.cache/bazel in CI) is,
-    # and then checks packages/claude-envoy and packages/test-fixtures with the root configuration.
+    # bun.lock pins, from the node_modules that the leg's bun install writes into the checkout. It
+    # stays in the checkout: Biome ignores the nested biome.json files of a tree under a directory
+    # named .cache, as a copy under Bazel's output base (~/.cache/bazel in CI) is, and then checks
+    # packages/claude-envoy and packages/test-fixtures with the root configuration.
     # resources:memory: its processes held 3,137 MB at once (run 50601219288's test-arm64 (4), its
     # leg's `ci-leg: machine` line at 08:30:06Z), with a tenth more (INFRA-6469).
-    tool_harness_test(
+    harness_test(
         name = "check_biome_tree",
         src = "check-biome-tree.sh",
         checkout = True,
@@ -493,7 +493,6 @@ def tree_checks_targets():
             "no-sandbox",
             "resources:memory:3500",
         ],
-        tools = ["bun_checkout"],
     )
 
     # Job test-arm64: "Check the TypeScript tests' sleep rule" (check-biome-sleeps.sh says how):
@@ -501,13 +500,11 @@ def tree_checks_targets():
     # configurations, then the Bun list's policy against the list at the change base,
     # LEGION_BASE_SHA, which with-legion-base.sh hands it as BIOME_SLEEP_BASE once it has checked
     # that the checkout holds the commit; git fetches the base's list as it reads it
-    # (requires-network). Biome and the policy run with the declared bun and the declared Bun
-    # install, which bun_checkout publishes into the checkout before the run. It stays in the
-    # checkout for check_biome_tree's reason above, and it writes a canary test file there for each
-    # configuration that runs the plugin, which it removes before it ends. cpu:4: its command spent
-    # 141 CPU-seconds over the 809 test files in scope, 40 s of a native arm64 Job of 4 CPUs, so it
-    # reserves a leg's four.
-    tool_harness_test(
+    # (requires-network). It stays in the checkout for check_biome_tree's reason above, and it
+    # writes a canary test file there for each configuration that runs the plugin, which it
+    # removes before it ends. cpu:4: its command spent 141 CPU-seconds over the 809 test files in
+    # scope, 40 s of a native arm64 Job of 4 CPUs, so it reserves a leg's four.
+    harness_test(
         name = "check_biome_sleeps",
         size = "medium",
         src = "with-legion-base.sh",
@@ -530,16 +527,12 @@ def tree_checks_targets():
             "no-sandbox",
             "requires-network",
         ],
-        tools = [
-            "bun",
-            "bun_checkout",
-        ],
     )
 
     # Job test-arm64: "Check each image stage copies every file its Bun builds read". It runs each
-    # Bun build an image stage runs, with the declared bun and the declared Bun install, which
-    # bun_checkout publishes into the checkout before the run, and reads every Dockerfile of the
-    # tree with workflow_paths.py, which imports the declared PyYAML.
+    # Bun build an image stage runs, with the bun on PATH and the node_modules that the leg's bun
+    # install writes into the checkout, and reads every Dockerfile of the tree with
+    # workflow_paths.py, which imports the declared PyYAML.
     tool_harness_test(
         name = "check_image_build_inputs",
         timeout = "long",
@@ -547,11 +540,7 @@ def tree_checks_targets():
         checkout = True,
         data = ["//:tree"],
         tags = ["no-sandbox"],
-        tools = [
-            "bun",
-            "bun_checkout",
-            "pyyaml",
-        ],
+        tools = ["pyyaml"],
     )
 
     # Job test-arm64: "Check bun.lock agrees with the workspace manifests" (check-bun-lock.sh says
@@ -620,6 +609,7 @@ def tree_checks_targets():
         ],
         parent_names = ["bin"],
         paths = [
+            ".github/scripts/ci-log-command",
             "docs/site/media/broker/agent/bashrc",
             "packages/envoy/scripts/airlock/credential-helper",
             "packages/envoy/scripts/scrub-github-fixture",
