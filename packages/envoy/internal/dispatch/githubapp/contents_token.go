@@ -1,7 +1,6 @@
 package githubapp
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -40,19 +39,6 @@ func (c *Client) RepositoryChecksToken(ctx context.Context, owner, repo string) 
 	return c.repositoryScopedToken(ctx, owner, repo, "checks", "write", func(int64) error { return ErrNoChecksWrite })
 }
 
-// ScopedMintError is a repository-scoped token mint that failed once GitHub had named the
-// installation covering the repository: InstallationID is that installation, and Err why the mint
-// failed, whose text the error keeps. A mint whose installation lookup fails answers that failure
-// alone, since no installation is known then.
-type ScopedMintError struct {
-	InstallationID int64
-	Err            error
-}
-
-func (e *ScopedMintError) Error() string { return e.Err.Error() }
-
-func (e *ScopedMintError) Unwrap() error { return e.Err }
-
 // RepositoryInstallation resolves the repository's installation without minting a token.
 // It shares the scoped token mint's installation cache.
 func (c *Client) RepositoryInstallation(ctx context.Context, owner, repo string) (int64, error) {
@@ -63,18 +49,13 @@ func (c *Client) RepositoryInstallation(ctx context.Context, owner, repo string)
 }
 
 // repositoryScopedToken mints a token restricted to owner/repo and permission at access, on the
-// installation that covers the repository. Each failure after that installation is known is a
-// *ScopedMintError naming it.
+// installation that covers the repository.
 func (c *Client) repositoryScopedToken(ctx context.Context, owner, repo, permission, access string, missingGrant func(int64) error) (string, time.Time, error) {
 	id, err := c.RepositoryInstallation(ctx, owner, repo)
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	token, expires, err := c.installationScopedToken(ctx, id, owner, repo, permission, access, missingGrant)
-	if err != nil {
-		return "", time.Time{}, &ScopedMintError{InstallationID: id, Err: err}
-	}
-	return token, expires, nil
+	return c.installationScopedToken(ctx, id, owner, repo, permission, access, missingGrant)
 }
 
 // installationScopedToken is repositoryScopedToken's mint on installation id.
@@ -96,11 +77,12 @@ func (c *Client) installationScopedToken(ctx context.Context, id int64, owner, r
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	body, status, header, err := c.Read(ctx, reader, RepoPath(owner, repo))
+	body, status, _, err := c.readREST(ctx, http.MethodGet, c.base+RepoPath(owner, repo), reader,
+		restOptions{scope: InstallationScope(id)})
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	if err := checkResponseAt(status, header, body, c.limitNow()); err != nil {
+	if err := checkStatus(status, body); err != nil {
 		return "", time.Time{}, fmt.Errorf("read repository for scoped mint: %w", err)
 	}
 	var intended scopedRepository
@@ -133,12 +115,9 @@ func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository strin
 		return scopedToken{}, err
 	}
 	target := c.base + "/app/installations/" + strconv.FormatInt(id, 10) + "/access_tokens"
-	body, status, header, err := c.request(ctx, c.appScope, http.MethodPost, target, "Bearer "+jwt, mediaTypeJSON, "", bytes.NewReader(encoded), responseLimit)
+	body, status, _, _, err := c.readRESTResponse(ctx, http.MethodPost, target, jwt, restOptions{scope: c.appScope}, encoded)
 	if err != nil {
 		return scopedToken{}, err
-	}
-	if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
-		return scopedToken{}, limited
 	}
 	if status != http.StatusCreated {
 		c.grants.forget(id)
@@ -184,7 +163,7 @@ func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository strin
 		c.mu.Unlock()
 	}
 	if repositories == nil {
-		// The repository check itself must count under the token's installation.
+		// Register the token before its first request so both counters attribute the request.
 		remember()
 		repositories, err = c.scopedTokenRepositories(ctx, id, answer.Token)
 		if err != nil {
@@ -206,12 +185,12 @@ func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository strin
 // answered no list, reads as its own (GET /installation/repositories, two rows at most), when
 // GitHub counts exactly one.
 func (c *Client) scopedTokenRepositories(ctx context.Context, id int64, token string) ([]scopedRepository, error) {
-	body, status, header, err := c.request(ctx, InstallationScope(id), http.MethodGet,
-		c.base+"/installation/repositories?per_page=2", "Bearer "+token, mediaTypeJSON, "", nil, responseLimit)
+	body, status, _, err := c.readREST(ctx, http.MethodGet,
+		c.base+"/installation/repositories?per_page=2", token, restOptions{scope: InstallationScope(id)})
 	if err != nil {
 		return nil, err
 	}
-	if err := checkResponseAt(status, header, body, c.limitNow()); err != nil {
+	if err := checkStatus(status, body); err != nil {
 		return nil, fmt.Errorf("read the scoped token's repositories: %w", err)
 	}
 	var visible struct {

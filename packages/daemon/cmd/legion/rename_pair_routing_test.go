@@ -27,10 +27,9 @@ func (bothOwnersInstalled) InstalledOwners(context.Context, appauth.AppRole) ([]
 	return []string{"cybermonklabs", "sjawhar"}, nil
 }
 
-// pairRoutedBundle writes the bundle appauth.GitHubCredential builds for an implementer whose
-// issue is recorded on sjawhar/legion, in a project that serves cybermonklabs/legion with the
-// pair sjawhar/legion -> cybermonklabs/legion configured and the App installed on both owners,
-// and answers its root.
+// pairRoutedBundle writes the implementer's bundle for an issue recorded on sjawhar/legion.
+// The project serves the moved cybermonklabs/legion and the App is installed on both owners.
+// The sjawhar installation's lease also covers its repositories outside the issue and project.
 func pairRoutedBundle(t *testing.T) string {
 	t.Helper()
 	pair := ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion"))
@@ -62,6 +61,7 @@ func TestThePairsRepositoryTakesTheDirectoryOfTheOwnerHoldingItAndItsSiblingsThe
 		{"the pair's from repository", "sjawhar", "legion", "cybermonklabs"},
 		{"the pair's to repository", "cybermonklabs", "legion", "cybermonklabs"},
 		{"a sibling of the from owner", "sjawhar", "ygo", "sjawhar"},
+		{"an unlisted sibling of the from owner", "sjawhar", "unmapped", "sjawhar"},
 		{"the from owner with no repository named", "sjawhar", "", "sjawhar"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -76,6 +76,7 @@ func TestThePairsRepositoryTakesTheDirectoryOfTheOwnerHoldingItAndItsSiblingsThe
 	for _, tc := range []struct{ path, token string }{
 		{"/sjawhar/legion.git", "ghs_implement_write_cybermonklabs"},
 		{"/sjawhar/ygo.git", "ghs_implement_write_sjawhar"},
+		{"/sjawhar/unmapped.git", "ghs_implement_write_sjawhar"},
 	} {
 		t.Run("git-credential "+tc.path, func(t *testing.T) {
 			t.Setenv("GH_CONFIG_DIR", ghconfig.Dir(root, "sjawhar"))
@@ -111,6 +112,7 @@ func TestAGhCommandRunsWithTheOneDirectoryEveryRepositoryItNamesRoutesTo(t *test
 		{argv: []string{"search", "issues", "--repo", "sjawhar/legion"}, dir: "cybermonklabs", owner: "sjawhar", repo: "legion"},
 		{argv: []string{"api", "repos/sjawhar/legion/pulls"}, dir: "cybermonklabs", owner: "sjawhar", repo: "legion"},
 		{argv: []string{"search", "issues", "--repo", "sjawhar/ygo"}, dir: "sjawhar", owner: "sjawhar", repo: "ygo"},
+		{argv: []string{"search", "issues", "--repo", "sjawhar/unmapped"}, dir: "sjawhar", owner: "sjawhar", repo: "unmapped"},
 		{argv: []string{"search", "issues", "--owner", "sjawhar"}, dir: "sjawhar", owner: "sjawhar"},
 		{argv: []string{"search", "issues", "--repo", "sjawhar/ygo", "--repo", "sjawhar/other"}, dir: "sjawhar", owner: "sjawhar"},
 		{argv: []string{"search", "issues", "--repo", "cybermonklabs/legion", "--repo", "sjawhar/legion"}, dir: "cybermonklabs"},

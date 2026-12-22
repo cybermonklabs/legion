@@ -8,15 +8,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// seedPlanOfTheReleaseBefore writes the plan of key at generation as the release before this one
-// wrote it, whose statements on plan_tasks name each column but parent_ref (its record's PutPlan):
+// seedPlanOfTheReleaseBefore writes the plan of key at generation as a release before this one
+// wrote it and as the upgrade leaves it, which drops the columns of its task tree (20261207052831)
+// and the round counts (20261217084908):
 // one version, given by source (an owner's version 1 of planArtifact by the architect of
 // LEGION-208, or the default version 0 with no document and no giver), and one task, waiting at
 // no act, with steps, each with the type of its role. The block of the task names its steps where
@@ -35,9 +35,9 @@ func seedPlanOfTheReleaseBefore(t *testing.T, pool *pgxpool.Pool, key string, ge
 			values ($1, $2, $3, $4, $5, $6, $7)`, key, int64(generation), version, source, artifact, givenBy, stepClock); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(t.Context(), `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, part_of, owner_role,
-			merges, steps_by_default, state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told)
-			values ($1, $2, $3, $4, $5, '{}', '', '', false, $6, 'waiting', '', '', 0, 0, 0, 0, '{}', 0)`,
+		if _, err := tx.Exec(t.Context(), `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs,
+			merges, steps_by_default, state, stopped_reason, running_kind, position, pass, backward_moves)
+			values ($1, $2, $3, $4, $5, '{}', false, $6, 'waiting', '', '', 0, 0, '{}')`,
 			key, int64(generation), task, version, text, stepsByDefault); err != nil {
 			return err
 		}
@@ -56,8 +56,9 @@ func seedPlanOfTheReleaseBefore(t *testing.T, pool *pgxpool.Pool, key string, ge
 	})
 }
 
-// A plan the release before this one stored has no parent_ref of its own, and each of its tasks
-// reads the empty parent, a block that names none. So it compares as its owner gave it.
+// A plan a release before this one stored has no document read of it here (no plan given through
+// this test's apply wrote it), so the plan in force reads as blocks that name no parent, part or
+// owner (heldAsRead, intake.PlanGiven.Held), and it compares as its owner gave it.
 //
 // Task a of an owner's plan runs at its first step: a version that changes only a's text is taken,
 // and a keeps its place and its counts. A version that gives a a parent is refused, naming a, as
@@ -79,8 +80,8 @@ func TestAPlanStoredByTheReleaseBeforeComparesAsItWasGiven(t *testing.T) {
 		seedPlanOfTheReleaseBefore(t, pool, key, gen, record.PlanSourceOwner, "a", "Build the widget.", false, steps)
 		move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		before := planStandingOf(t, pool, engine, key, gen)
-		if task := before.task(t); task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) || task.ParentRef != "" {
-			t.Fatalf("task a of the release before after its gate opened = %+v, want it running at step 1 with no parent", task)
+		if task := before.task(t); task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
+			t.Fatalf("task a of the release before after its gate opened = %+v, want it running at step 1", task)
 		}
 
 		retexted := givenTask(t, "Build the widget, and its manual.", "implementer", "tester", "reviewer")
@@ -105,8 +106,10 @@ func TestAPlanStoredByTheReleaseBeforeComparesAsItWasGiven(t *testing.T) {
 		apply := applyFacts(t, pool, engine)
 		root := stepRoot(t, pool, phase.Admitted)
 		key, gen := root.Key, root.Generation
+		// The release before's serial default steps, which this release also keeps by default.
+		// An already-stored join is independent of the current project's defaults.
 		seedPlanOfTheReleaseBefore(t, pool, key, gen, record.PlanSourceDefault, plan.DefaultTask, "The project's default steps.", true,
-			config.Project{}.RunsByDefault())
+			[]plan.Step{{Role: "planner"}, {Role: "implementer"}, {Role: "tester"}, {Role: "reviewer"}, {Role: "acceptance", Key: "owner"}})
 		move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		before := planStandingOf(t, pool, engine, key, gen)
 		if task := before.task(t); task.Task != plan.DefaultTask || task.State != record.TaskRunning || before.issue.Phase != phase.Planning {

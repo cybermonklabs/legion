@@ -26,9 +26,8 @@ func User(t testing.TB) (seed, public string) {
 	return string(raw), public
 }
 
-// seedVariable is the variable a NATS connect reads its nkey seed from, bus.NkeySeedEnvVar: this
-// package cannot import bus, whose own tests import it, and a test in package bus holds the two
-// names equal (TestTheTestsSeedLookupAnswersTheBusSeedVariable).
+// seedVariable is the variable a NATS connect reads its nkey seed from, bus.NkeySeedEnvVar, named
+// here by its value: this package cannot import bus, whose tests import it.
 const seedVariable = "NATS_NKEY_SEED"
 
 // SeedOnly is a connect's environment (bus.WithEnvironment, bus.Dial) that holds seed as the nkey

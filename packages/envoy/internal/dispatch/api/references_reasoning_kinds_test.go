@@ -38,6 +38,16 @@ func edgeEnds(edges []model.GraphEdge) []string {
 	return ends
 }
 
+// graphEdgesOf is the model edges of a graph read's edges (refs.Edges), the shape a references
+// answer decodes to, so one check reads both.
+func graphEdgesOf(edges []refs.Edge) []model.GraphEdge {
+	graph := make([]model.GraphEdge, len(edges))
+	for index, edge := range edges {
+		graph[index] = edge.GraphEdge
+	}
+	return graph
+}
+
 // requireNobodysAnswer fails unless hidden, the answer to a node the reader may not see, is
 // nobodys, the answer to an address of the same form nobody wrote, byte for byte once the id
 // nobody holds is read as the hidden node's: the same status, the same Content-Type and the same

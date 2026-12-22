@@ -244,9 +244,10 @@ for (const surface of ALL_SURFACES) {
 /** Closes a dialog the card's key opened, by Escape. The new issue page's thread record takes the
  *  first Escape from a text field itself, which takes the caret out of it (`ThreadRecord.tsx`):
  *  where `caretFirst`, the dialog stays open with the caret out of its field, and closes on the
- *  next Escape. The dialog takes the focus itself as it opens and hands it to its field a frame
- *  later (`useDialog`), so the first Escape waits for the field to hold it: one pressed before
- *  then finds no field in hand and closes the dialog. */
+ *  next Escape. A dialog gives the text field it names the focus in the commit that opens it, or
+ *  in its first frame where the field could not take it then (`useDialog`), and a first frame
+ *  drawn after the caret left the field does not put it back. So the first Escape waits for the
+ *  field to hold it: one pressed before then finds no field in hand and closes the dialog. */
 async function closeDialog(page: Page, dialog: Locator, caretFirst: boolean): Promise<void> {
   if (caretFirst) {
     await expect(dialog.getByRole("textbox")).toBeFocused();
@@ -449,6 +450,7 @@ const CARD_KEYS = [
   "Define selected words",
   "Show or hide the original wording",
   "Send the answer, or the question back",
+  "Close a definition",
 ];
 
 // SLOW(>=2s): a rewrite, so `w` acts, then the help and the command bar each opened once.
@@ -471,6 +473,9 @@ test("the shortcut help lists the card's keys under one heading, and the command
     for (const label of CARD_KEYS) {
       await expect(section.getByText(label, { exact: true }).first()).toBeVisible();
     }
+    await expect(section.locator("li", { hasText: "Close a definition" }).first()).toContainText(
+      "Esc"
+    );
     await page.keyboard.press("Escape");
     await expect(help).toHaveCount(0);
 

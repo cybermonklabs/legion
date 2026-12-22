@@ -1,0 +1,197 @@
+package store
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+)
+
+// backgroundSinceVersion is the migration that adds claims.activity_background_since.
+const backgroundSinceVersion = 20261220044941
+
+// A session reports at the end of every turn and on each change of what it reads, so the newest
+// report of a job that runs for hours is minutes old. The store keeps, beside the report, when the
+// stretch of reports that each said background work runs began (activity_background_since), and
+// every reader of the claim gets it: the claim read the sweep and a restored machine take
+// (claimSelect), the rules' role-claim read (record's readRoleClaims), and the launch's report
+// read (ClaimActivity). A report that says work runs keeps the start the
+// stored report carries; a report that says nothing runs clears it, and the next report of
+// running work starts a new stretch; a report older than the stored one is dropped, but one that
+// says nothing runs from inside the stored stretch ends it, the newer report's moment its new
+// start; and a launch clears it with the rest of the report, so the new process's first report of
+// running work starts its own stretch, even one dated before the dead process's.
+func TestAStretchOfRunningReportsKeepsTheMomentItBegan(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	c := tmuxClaim("legion-LEGION-213-implementer")
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	report := func(minute int, running bool) {
+		t.Helper()
+		activity := claim.SessionActivity{At: at(minute)}
+		if running {
+			activity.BackgroundWork = claim.BackgroundWork{Running: true, Kinds: []string{"async-job"}}
+		}
+		if known, err := st.PutClaimActivity(ctx, c.Token, c.Generation, activity); err != nil || !known {
+			t.Fatalf("PutClaimActivity at minute %d, running %t = %t, %v", minute, running, known, err)
+		}
+	}
+	// stretch holds every reader to one answer: whether background work runs and since when, the
+	// zero time for no stretch.
+	stretch := func(when string, background bool, since time.Time) {
+		t.Helper()
+		claims, err := everyStoredClaim(ctx, st)
+		if err != nil || len(claims) != 1 {
+			t.Fatalf("read the claims %s: %+v, %v", when, claims, err)
+		}
+		if got := claims[0]; got.ActivityBackground != background || !got.ActivityBackgroundSince.Equal(since) {
+			t.Errorf("the claim read %s says background %t since %s, want %t since %s",
+				when, got.ActivityBackground, got.ActivityBackgroundSince, background, since)
+		}
+		var held *record.RoleClaim
+		if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
+			claims, err := record.NewStore().RoleClaims(ctx, tx, []claim.Token{c.Token})
+			held = claims[c.Token]
+			return err
+		}); err != nil || held == nil {
+			t.Fatalf("read the role claim %s: %+v, %v", when, held, err)
+		}
+		if held.ActivityBackground != background || !held.ActivityBackgroundSince.Equal(since) {
+			t.Errorf("the role-claim read %s says background %t since %s, want %t since %s",
+				when, held.ActivityBackground, held.ActivityBackgroundSince, background, since)
+		}
+		got, reported, err := st.ClaimActivity(ctx, c.Token, c.Generation)
+		if err != nil {
+			t.Fatalf("ClaimActivity %s: %v", when, err)
+		}
+		if reported && (got.Background != background || !got.BackgroundSince.Equal(since)) {
+			t.Errorf("ClaimActivity %s says background %t since %s, want %t since %s",
+				when, got.Background, got.BackgroundSince, background, since)
+		}
+	}
+
+	report(10, true)
+	stretch("after the first report of running work", true, at(10))
+	report(20, true)
+	report(30, true)
+	stretch("after two more reports of the same work", true, at(10))
+	// Readings taken before the last one, which arrive last. One from before the stretch began
+	// says nothing runs, and one from inside it says work runs: both are dropped, and the stretch
+	// stands.
+	report(5, false)
+	report(25, true)
+	stretch("after stale reports from before the stretch and of running work", true, at(10))
+	// One from inside the stretch says nothing runs. It is dropped, but it ends the stretch it
+	// falls inside: the work the newest report names began after it, and the store holds no
+	// running report between the two but the newest, so the stretch starts there. The report
+	// itself stands as it was.
+	report(27, false)
+	stretch("after a stale report that nothing runs", true, at(30))
+	if gotAt, background, kinds, _ := storedActivity(t, st, c.Token); !gotAt.Equal(at(30)) || !background || kinds != "async-job" {
+		t.Fatalf("after the stale report the row reads %s, background %t, kinds %q; want the newest report, of async-job at %s, kept",
+			gotAt, background, kinds, at(30))
+	}
+	report(40, false)
+	stretch("after a report that nothing runs", false, time.Time{})
+	report(50, true)
+	stretch("after work began again", true, at(50))
+	// The same reading sent twice is written again and keeps its stretch.
+	report(50, true)
+	stretch("after the same report again", true, at(50))
+
+	c.Generation++
+	c.State = supervise.StateLaunching
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatalf("record the launch that replaced the process: %v", err)
+	}
+	stretch("after the launch that replaced the process", false, time.Time{})
+	report(45, true)
+	stretch("after the new process's first report of running work", true, at(45))
+}
+
+// The migration that adds activity_background_since gives each row whose stored report says work
+// runs that report's own moment, the earliest moment of its stretch the store still holds, and
+// leaves a row whose report says nothing runs, and one that has reported nothing, with none. Its
+// way back (migrations.WayBack), which an operator runs with every daemon of the database stopped
+// before the release before starts, goes up, back and up again over those rows: the schema, the
+// versions recorded, the triggers and every row stand after the way back as they stood before the
+// migration, and after the second application as after the first, the column filled again.
+//
+// The control is the way back without its drop of the column, which the comparison must report.
+func TestTheBackgroundSinceMigrationAndItsWayBack(t *testing.T) {
+	t.Parallel()
+	t.Run("up, back and up again", func(t *testing.T) {
+		t.Parallel()
+		st := emptyStore(t)
+		migrateThrough(t, st, backgroundSinceVersion-1)
+		running := at(30)
+		execAll(t, st, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+			launch_failures, prompt_failures, prompt_retires, uncertain_streak, activity_at, activity_background, activity_kinds)
+			values
+			('legion-legion-legion-209-implementer', 'legion', 'LEGION-209', 'LEGION-209', 'implementer', 1, '', '', 'idle',
+				0, 0, 0, 0, '`+running.Format(time.RFC3339Nano)+`', true, 'async-job'),
+			('legion-legion-legion-209-tester', 'legion', 'LEGION-209', 'LEGION-209', 'tester', 1, '', '', 'idle',
+				0, 0, 0, 0, '`+at(31).Format(time.RFC3339Nano)+`', false, ''),
+			('legion-legion-legion-209-reviewer', 'legion', 'LEGION-209', 'LEGION-209', 'reviewer', 1, '', '', 'idle',
+				0, 0, 0, 0, null, false, '')`)
+		block, err := migrations.WayBack(backgroundSinceVersion)
+		if err != nil {
+			t.Fatal(err)
+		}
+		backExtra, backMissing, againExtra, againMissing := roundTrip(t, st, backgroundSinceVersion, block)
+		if len(backExtra)+len(backMissing) != 0 {
+			t.Errorf("after the way back of %d the database holds %q it did not before, and lacks %q",
+				backgroundSinceVersion, backExtra, backMissing)
+		}
+		if len(againExtra)+len(againMissing) != 0 {
+			t.Errorf("after %d up again the database holds %q it did not after the first, and lacks %q",
+				backgroundSinceVersion, againExtra, againMissing)
+		}
+		rows, err := st.Pool().Query(t.Context(), `select role, activity_background_since from claims order by role`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		since := map[string]*time.Time{}
+		for rows.Next() {
+			var role string
+			var began *time.Time
+			if err := rows.Scan(&role, &began); err != nil {
+				t.Fatal(err)
+			}
+			since[role] = began
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if len(since) != 3 {
+			t.Fatalf("the claims after the round trip are %v, want the three seeded", since)
+		}
+		if got := since["implementer"]; got == nil || !got.Equal(running) {
+			t.Errorf("the implementer's stretch began at %v, want its running report's %s", got, running)
+		}
+		for _, role := range []string{"tester", "reviewer"} {
+			if got := since[role]; got != nil {
+				t.Errorf("the %s's stretch began at %s, want none: its report says nothing runs, or it has reported nothing", role, got)
+			}
+		}
+	})
+	t.Run("control: a way back that leaves the column standing", func(t *testing.T) {
+		t.Parallel()
+		extra, _ := brokenWayBack(t, backgroundSinceVersion, "the release that dates a stretch of background work",
+			"alter table claims drop column if exists activity_background_since;")
+		if !slices.ContainsFunc(extra, func(line string) bool { return strings.HasPrefix(line, "column claims.activity_background_since ") }) {
+			t.Fatalf("the broken way back left %q beside the database before it, want the activity_background_since column reported", extra)
+		}
+	})
+}

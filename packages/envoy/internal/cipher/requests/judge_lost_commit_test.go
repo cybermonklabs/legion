@@ -31,7 +31,7 @@ func TestAJudgesApprovalWhoseCommitAnswerWasLostLeavesOneRow(t *testing.T) {
 		m, enr, key := newJudgeFixture(t)
 		req := pendingJudgeable(t, m, enr, key, reason, 600, "DEEL_API_KEY")
 		m.testCommitCut = func() error { return lost }
-		_, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"})
+		_, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "approve"}, m.scopeForDecision(t.Context(), *req.RecordID))
 		m.testCommitCut = nil
 		if !errors.Is(err, lost) || !errors.Is(err, ErrCommitUncertain) {
 			t.Fatalf("ApplyJudgeDecision with its COMMIT's answer lost = %v; want ErrCommitUncertain wrapping the lost answer's error", err)

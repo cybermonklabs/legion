@@ -12,10 +12,10 @@ body: |-
   `testdata/approval-readers.json` is the approval reader inventory: every reader and writer of the
   three shapes, deployed or exported, with how it parses an added member and the tests that hold
   each one. `src/approval-readers.test.ts` checks it for completeness against the exported parsers
-  and the routes and wrappers of both OpenAPI documents and replays each contract parser over
-  captured answers, and the tests of each package whose trees the inventory's `deployed_sources`
-  lists, and of the daemon, fail on a file there that parses the shapes or decodes an approval and
-  that no entry names. In the envoy module, `TestEveryEnvoyReviewHolderIsInTheApprovalInventory`
+  and replays each contract parser over captured answers, and the tests of each package whose
+  trees the inventory's `deployed_sources` lists, and of the daemon, fail on a file there that
+  parses the shapes or decodes an approval and that no entry names. In the envoy module,
+  `TestEveryEnvoyReviewHolderIsInTheApprovalInventory`
   fails on a declaration that holds `model.ArtifactReview` (a variable, parameter or result whose
   type is the review or a pointer to it, or a type or literal written there that holds the review)
   and in which no entry's anchor text stands, `TestEveryEnvoyReviewSelectIsInTheApprovalInventory`

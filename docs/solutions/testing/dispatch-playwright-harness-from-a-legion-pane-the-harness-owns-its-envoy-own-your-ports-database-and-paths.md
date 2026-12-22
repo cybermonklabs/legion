@@ -41,7 +41,7 @@ this entry is the record as it was written.
 lane.** `DISPATCH_E2E_WORKERS` is how many Playwright workers a run has (unset or empty: one),
 and `e2e/run.ts` starts one lane per worker: a whole harness — server, the three fakes, the
 plain-HTTP proxy, a file-store bucket, ports the OS chose — and a Postgres of its own, because
-`e2e/seed.ts` empties its lane's database before every row. A worker finds its lane by
+`e2e/reset.ts` empties its lane's database before every row. A worker finds its lane by
 `TEST_PARALLEL_INDEX`, resolved with the ports in `e2e/harness-ports.ts`. The lane's Postgres
 comes from `DISPATCH_E2E_PG_IMAGE` (a `docker run` of the digest you name) or
 `DISPATCH_E2E_PG_BIN` (a directory holding `initdb` and `pg_ctl`, which is the path on a box
@@ -123,7 +123,7 @@ a harness failure. What can: the ports and the explicitly named database below.
 The server and listener defaults — Go server on `8777`, fake Envoy on
 `9021`, fake GitHub on `9022`, plain-HTTP proxy on `9023`, fake secrets broker on `9024` — are
 shared by every agent running the
-suite on the box. The database is deliberately not a default: `e2e/seed.ts` empties it
+suite on the box. The database is deliberately not a default: `e2e/reset.ts` empties it
 before every scenario, so each run of one lane must name its own isolated database, and a run of
 more than one lane names none, since each lane starts a Postgres of its own (the update above).
 
@@ -146,9 +146,9 @@ DEV_OIDC_ISSUER_PORT=94NN REAL_BROKER_PORT=95NN \
 ```
 
 `DATABASE_URL` is read by the server script, by `e2e/run-broker.sh` (whose real broker uses the
-database named beside it with `_broker` appended) and by `e2e/seed.ts`. The seven ports are resolved for
+database named beside it with `_broker` appended) and by `e2e/psql.ts`. The seven ports are resolved for
 the whole TypeScript suite by `e2e/harness-ports.ts`, the only TypeScript module that reads them
-from the environment; every other module, `e2e/seed.ts` included, reaches a harness server through
+from the environment; every other module, `e2e/reset.ts` included, reaches a harness server through
 it or through `e2e/api.ts`. So those variables move the whole harness together. Start nothing else:
 the container from `packages/envoy/scripts/dev-postgres.sh` and what the Playwright config starts
 are the harness.
@@ -183,9 +183,15 @@ this user even though another user's Chromium was present.
 
 ## Reading a local failure
 
-A local failure's trace is at `e2e/test-results/<scenario-dir>/trace.zip`; unzip it and read
-`test.trace`, `*-trace.network`, and the frames under `resources/` exactly as for a CI artifact
-(see
+A local failure's trace is at `e2e/test-results/<scenario-dir>/trace.zip`, beside its failure
+screenshot `test-failed-<n>.png`. The suite's trace holds no network log and no screencast
+frames (`snapshots: false` and `screenshots: false` in `e2e/playwright.config.ts`), so its
+`*-trace.network` is empty, and an empty one is no evidence that no request failed. For the HAR
+and the frames, rerun the scenario with the full trace that the paragraph of `trace` in
+`packages/dispatch/e2e/README.md` gives (`screenshots: true` and `snapshots: true` in the
+config's `trace`, then `--retries=0 --trace on`), and read `test.trace`, `*-trace.network`, and
+the frames under `resources/` exactly as for a CI artifact (see
 [`a-flake-spec-names-no-cause-before-the-retained-trace-is-read.md`](./a-flake-spec-names-no-cause-before-the-retained-trace-is-read.md)).
-Before reading the code under test, look for a 503 in the HAR and a red banner in the frames: on
-a pane, the harness is the first suspect.
+Before reading the code under test, look for a red banner in the failure screenshot, and then
+for a 503 in that full trace's HAR and a red banner in its frames: on a pane, the harness is the
+first suspect.

@@ -139,13 +139,13 @@ func listenerDurableRefusal(consumer string, config nats.ConsumerConfig) error {
 }
 
 // listenerDurable reads the machine's durable (durableInfo: the current of its record in the fresh
-// naming mode). It returns a nil info when there is none, listenerDurableRefusal's error when the
-// listener's policy cannot use the one there is, and the lookup's error when NATS cannot say: in
-// the fixed mode bus.ErrReconnecting while nats.go reconnects the connection, since the read goes
-// through the client's JetStream context, which waits for nothing and names that refusal itself
-// (bus.Client.JS).
-func listenerDurable(client *bus.Client, consumer string) (*nats.ConsumerInfo, error) {
-	info, err := durableInfo(context.Background(), client, consumer)
+// naming mode), within ctx. It returns a nil info when there is none, listenerDurableRefusal's
+// error when the listener's policy cannot use the one there is, and the lookup's error when NATS
+// cannot say: in the fixed mode bus.ErrReconnecting while nats.go reconnects the connection, since
+// the read goes through the client's JetStream context, which waits for nothing and names that
+// refusal itself (bus.Client.JS), and ctx's error once ctx has ended.
+func listenerDurable(ctx context.Context, client *bus.Client, consumer string) (*nats.ConsumerInfo, error) {
+	info, err := durableInfo(ctx, client, consumer)
 	if errors.Is(err, nats.ErrConsumerNotFound) {
 		return nil, nil
 	}
@@ -176,18 +176,25 @@ func listenerDurable(client *bus.Client, consumer string) (*nats.ConsumerInfo, e
 //
 // Its requests through the client's JetStream context wait for no connection, so one made while
 // nats.go reconnects fails at once as bus.ErrReconnecting (bus.Client.JS), and the bind or the
-// rebuild that called it tries again.
-func startListenerSubscription(client *bus.Client, consumer string, handler nats.MsgHandler) (*nats.Subscription, error) {
+// rebuild that called it tries again. ctx bounds the requests it makes itself, the durable's
+// check, create and correction, and once ctx has ended it starts no bind: a start's bind passes
+// the listener's stop, so a signal ends them rather than their own 10 s. The bind's own lookup of
+// the durable takes no context (nats.go v1.55.0 js.go, subscribe), which is why
+// startListenerSubscriptionWithin stops waiting for an attempt at the stop.
+func startListenerSubscription(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler) (*nats.Subscription, error) {
 	subjects := bus.StreamSubjects()
 	if client.ConsumerNames() == consumernames.ModeFresh {
-		physical, err := ensureFreshDurable(context.Background(), client, consumer, subjects)
+		physical, err := ensureFreshDurable(ctx, client, consumer, subjects)
 		if err != nil {
 			return nil, err
 		}
 		consumer = physical
-	} else if err := ensureFixedDurable(client, consumer, subjects); err != nil {
+	} else if err := ensureFixedDurable(ctx, client, consumer, subjects); err != nil {
 		return nil, err
 	} else if err := client.MarkerUnread(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	return client.Subscribe(
@@ -198,12 +205,32 @@ func startListenerSubscription(client *bus.Client, consumer string, handler nats
 	)
 }
 
+// startListenerSubscriptionWithin waits for the bind only while ctx is live. Its own requests
+// take ctx, but nats.go's lookup inside Subscribe does not. A bind still in flight when ctx ends
+// is left to the client's drain; the buffered result lets the attempt finish without a receiver.
+func startListenerSubscriptionWithin(ctx context.Context, client *bus.Client, consumer string, handler nats.MsgHandler) error {
+	attempt := make(chan error, 1)
+	go func() {
+		_, err := startListenerSubscription(ctx, client, consumer, handler)
+		attempt <- err
+	}()
+	var err error
+	select {
+	case err = <-attempt:
+	case <-ctx.Done():
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	return err
+}
+
 // ensureFixedDurable is startListenerSubscription's create in the fixed naming mode: the durable
-// named consumer, created or its policy corrected in place (correctListenerDurable). Each write
-// first asks the client's marker gate (bus.Client.MarkerUnread), so a shut gate creates and
-// corrects nothing.
-func ensureFixedDurable(client *bus.Client, consumer string, subjects []string) error {
-	info, err := listenerDurable(client, consumer)
+// named consumer, created or its policy corrected in place (correctListenerDurable), each request
+// within ctx. Each write first asks the client's marker gate (bus.Client.MarkerUnread), so a shut
+// gate creates and corrects nothing.
+func ensureFixedDurable(ctx context.Context, client *bus.Client, consumer string, subjects []string) error {
+	info, err := listenerDurable(ctx, client, consumer)
 	switch {
 	case err != nil:
 		return err
@@ -224,10 +251,10 @@ func ensureFixedDurable(client *bus.Client, consumer string, subjects []string) 
 		if err := client.MarkerUnread(); err != nil {
 			return err
 		}
-		_, err := client.JS().AddConsumer(bus.Stream, &config)
+		_, err := client.JS().AddConsumer(bus.Stream, &config, nats.Context(ctx))
 		return err
 	}
-	return correctListenerDurable(client, info, subjects)
+	return correctListenerDurable(ctx, client, info, subjects)
 }
 
 // listenerDurableConfig is the configuration the listener creates its durable named name with, in
@@ -245,11 +272,11 @@ func listenerDurableConfig(client *bus.Client, name string, subjects []string) n
 
 // correctListenerDurable brings the durable info describes to the canonical policy on subjects, in
 // place, in the fixed naming mode (the fresh mode writes its create's whole configuration instead,
-// ensureFreshDurable): a setting NATS cannot change in place is refused (listenerDurableRefusal),
-// and any other drift is updated once the client's marker gate admits it (a client with no gate
-// always does). Only a field the policy writes can differ: the copy shares every other one, the
-// server-set metadata included.
-func correctListenerDurable(client *bus.Client, info *nats.ConsumerInfo, subjects []string) error {
+// ensureFreshDurable), its update within ctx: a setting NATS cannot change in place is refused
+// (listenerDurableRefusal), and any other drift is updated once the client's marker gate admits it
+// (a client with no gate always does). Only a field the policy writes can differ: the copy shares
+// every other one, the server-set metadata included.
+func correctListenerDurable(ctx context.Context, client *bus.Client, info *nats.ConsumerInfo, subjects []string) error {
 	if err := listenerDurableRefusal(info.Name, info.Config); err != nil {
 		return err
 	}
@@ -261,7 +288,7 @@ func correctListenerDurable(client *bus.Client, info *nats.ConsumerInfo, subject
 	if err := client.MarkerUnread(); err != nil {
 		return err
 	}
-	_, err := client.JS().UpdateConsumer(bus.Stream, &corrected)
+	_, err := client.JS().UpdateConsumer(bus.Stream, &corrected, nats.Context(ctx))
 	return err
 }
 
@@ -303,13 +330,16 @@ type durableBind struct {
 // (errListenerDurableRefused, returned as is), the connection's grant refuses a request of the
 // bind (bus.ErrPublishDenied, returned as is: the grant refuses it again however often it is
 // sent, so waiting out deadline would only delay the start's end), deadline passes
-// (errListenerDurableBindExhausted, wrapping the last failure), or ctx ends (ctx.Err()). It logs
-// the first failure and then one every durableBindLogEvery, and the bind itself. A failure the
-// selection bucket's sentinel causes in the fresh mode (sentinelRefusal: absent, another family,
-// malformed) is logged once more each time its reason changes, naming the bucket, the key and
-// the reason, and its end once the sentinel stops refusing. Its retry waits, its deadline and its
-// record of how long it waited (durableBind.waited) run on clk: the real clock in main.go, and a
-// clocktest.Fake a test moves past each wait rather than waiting it out.
+// (errListenerDurableBindExhausted, wrapping the last failure), or ctx ends (ctx.Err()). ctx's end
+// ends it at once, an attempt under way included: the attempt's own requests take ctx, and the
+// bind's lookup of the durable, which takes no context (startListenerSubscription), is left to the
+// bus, whose drain takes a bind still in flight (bus.Client.Drain); an attempt ctx ended is not
+// logged as a failure. It logs the first failure and then one every durableBindLogEvery, and the
+// bind itself. A failure the selection bucket's sentinel causes in the fresh mode (sentinelRefusal:
+// absent, another family, malformed) is logged once more each time its reason changes, naming the
+// bucket, the key and the reason, and its end once the sentinel stops refusing. Its retry waits,
+// its deadline and its record of how long it waited (durableBind.waited) run on clk: the real clock
+// in main.go, and a clocktest.Fake a test moves past each wait rather than waiting it out.
 func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Client, consumer string, handler nats.MsgHandler, logger *logging.Logger, interval, deadline time.Duration) (durableBind, error) {
 	start := clk.Now()
 	var bind durableBind
@@ -345,8 +375,11 @@ func bindListenerDurable(ctx context.Context, clk clock.Clock, client *bus.Clien
 			return bind, err
 		}
 		bind.attempts++
-		_, err := startListenerSubscription(client, consumer, handler)
+		err := startListenerSubscriptionWithin(ctx, client, consumer, handler)
 		bind.waited = clk.Now().Sub(start)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return bind, ctxErr
+		}
 		if err == nil {
 			return bound(false)
 		}
@@ -490,16 +523,36 @@ func awaitDurableBound(ctx context.Context, clk clock.Clock, client *bus.Client,
 	}
 }
 
-// durableNeedsDelivery reports whether the stored message on subject, stored at stream sequence
-// storedSeq, may need this listener's delivery handler, read from the subject alone, and when it
-// does not, how many sessions of this machine take it another way. A role lane's subject always
-// needs it. A session's agent subject does unless the session has a record or is another
-// listener's (agentSubjectNeedsDelivery). Any other subject does when it matches a topic of an
+// durableVerdict is what the durable's handler does with a stored message before it decodes it
+// (durableNeedsDelivery).
+type durableVerdict uint8
+
+const (
+	// durableDeliver: the message goes to the delivery paths, which decide it by its envelope.
+	durableDeliver durableVerdict = iota
+	// durableAcknowledge: no session of this machine needs this listener's delivery, and the
+	// message is acknowledged unread, counting one skipped delivery for each session that takes
+	// it another way.
+	durableAcknowledge
+	// durableHoldForConsumer: the message is a copy on a session's agent subject that the
+	// session's own consumer holds, which this listener holds in the stream until that consumer
+	// takes it (consumer_hold.go, decideConsumerCopy). It is decoded, since the wake a copy the
+	// consumer did not take reports is keyed on the envelope, and decided before any delivery
+	// path sees it.
+	durableHoldForConsumer
+)
+
+// durableNeedsDelivery reports what the durable's handler does with the stored message on
+// subject, stored at stream sequence storedSeq and, where heldForConsumer, held by this listener for
+// a session's consumer, read from the subject alone, and how many sessions of this machine take an acknowledged
+// message another way. A role lane's subject is always delivered. A session's agent subject is
+// decided by agentSubjectNeedsDelivery: held for the session's consumer, acknowledged as another
+// listener's, or delivered. Any other subject is delivered when it matches a topic of an
 // interest of this machine (the registry's subject index) whose session's consumer does not hold
 // it (session.SessionEntry.ConsumerHoldsStored; a message stored below a consumer's start is in
 // no consumer, and fanoutDelivery in cmd/listener/delivery.go decides it); with none, the fan-out
 // would deliver it to nobody and report nothing. On a listener that is not an edge, a subject
-// also needs it when a stopped row (store.Registry.AnyStopped), or an interest of this machine
+// is also delivered when a stopped row (store.Registry.AnyStopped), or an interest of this machine
 // whose session is gone, follows it and is owed a wake (followedWakeOwed). The fan-out reports
 // that wake (reportFollowedWakes). A subject that reaches a private subject for that follower
 // or whose wake is already stored for the interval needs no decode for that wake. An
@@ -508,12 +561,19 @@ func awaitDurableBound(ctx context.Context, clk clock.Clock, client *bus.Client,
 // and is skipped with its WARN line (skipLeftOutInterest): were it read as a consumer that holds
 // the message, the message would be acknowledged here, before the fan-out could see it, with no
 // word.
-func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, storedSeq uint64) (needed bool, skipped int) {
+//
+// A followed topic whose every interested session's consumer holds it is acknowledged here, not
+// held: one such message is left to as many consumers as follow the topic, so the read that
+// decides a hold would be one consumer read per follower per message, where an agent subject's
+// is one. The wake such a message owes a session whose process ended is the followed-topic wake,
+// which the fan-out reports for a stopped or gone follower (reportFollowedWakes), and which this
+// release leaves as it was.
+func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, storedSeq uint64, heldForConsumer bool) (durableVerdict, int) {
 	if strings.HasPrefix(subject, contracts.RoleTopicPrefix) {
-		return true, 0
+		return durableDeliver, 0
 	}
 	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
-		return agentSubjectNeedsDelivery(cfg, agentSubjectSession(subject))
+		return agentSubjectNeedsDelivery(cfg, agentSubjectSession(subject), storedSeq, heldForConsumer)
 	}
 	var interval time.Time
 	var overlapsPrivate bool
@@ -526,12 +586,13 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 		return followedWakeOwed(cfg, interval, key, overlapsPrivate)
 	}
 	if cfg.edge == nil && cfg.registry.AnyStopped(subject, wakeOwed) {
-		return true, 0
+		return durableDeliver, 0
 	}
+	skipped := 0
 	for _, interest := range cfg.registry.Match(cfg.machineID, subject) {
 		if cfg.edge == nil {
 			if _, state := cfg.sessions.Lookup(interest.SessionID); state == session.Gone && wakeOwed(interest.SessionID) {
-				return true, 0
+				return durableDeliver, 0
 			}
 		}
 		if skipLeftOutInterest(cfg.logger, interest, subject) {
@@ -539,28 +600,60 @@ func durableNeedsDelivery(cfg listenerDeliveryHandlerConfig, subject string, sto
 		}
 		entry, err := cfg.sessions.Get(interest.SessionID)
 		if err != nil || !entry.ConsumerHoldsStored(storedSeq) {
-			return true, 0
+			return durableDeliver, 0
 		}
 		skipped++
 	}
-	return false, skipped
+	return durableAcknowledge, skipped
 }
 
-// agentSubjectNeedsDelivery is durableNeedsDelivery for sessionID's agent subject. The session's
-// own consumer delivers every message on it, so this listener has nothing to deliver. It
-// acknowledges the message, counting one skipped delivery, when its cached record of the session
-// reads live or unresponsive, whatever that consumer holds: the consumer delivers the message, or
-// the consumer that the session's next registration starts does. A record past the gone horizon
-// counts as none. It acknowledges the message with no count when its cached interest row names
-// another listener, which decides the message itself (session.AgentOwnedElsewhere). Every other
-// message goes to agentSubjectDelivery, which reads the session bucket itself, since this cache
-// trails it, and waits once before it reports a wake.
-func agentSubjectNeedsDelivery(cfg listenerDeliveryHandlerConfig, sessionID string) (needed bool, skipped int) {
-	if _, state := cfg.sessions.Lookup(sessionID); notGone(state) {
-		return false, 1
+// agentSubjectNeedsDelivery is durableNeedsDelivery for sessionID's agent subject. Every message
+// on it is the session's own consumer's to deliver, so this listener delivers none of them; what
+// it decides is whether that consumer took the copy.
+//
+// A copy whose session has a cached record that is not past the gone horizon, and whose consumer
+// that record says holds the copy (session.SessionEntry.ConsumerHoldsStored), is held for that
+// consumer (consumer_hold.go): before this release it was acknowledged here, counting one skipped
+// delivery, which lost the wake of a session whose process had ended while its record still stood.
+// The skip is counted when the hold's own decision acknowledges it. It is held only by the
+// listener the session's cached interest row names, or by each listener where the row names none
+// or none is cached, as agentSubjectDelivery decides a session with no record: every listener's
+// durable reads every copy, and one hold per copy is the owner's. A copy whose row names another
+// listener, and one whose record names no consumer delivery or a consumer that starts past it, is
+// acknowledged as before, counting that skip: the owner holds the first, and no consumer of this
+// session holds the second, which the consumer its next registration starts delivers. A listener
+// that may not read session consumers (readsSessionConsumers) holds nothing and acknowledges every
+// such copy here, as before: an edge listener, which may not report the wake a hold decides, and
+// the listener beside envoy-dispatch, whose user may not read the consumer a hold is decided on
+// (decideConsumerCopy). A shared listener whose cached row names the edge
+// holds none of that edge's sessions' copies either, as a session whose row the edge holds gets
+// no wake from any listener on the gone path (reportNoRecordWake).
+//
+// A copy this listener already held for the consumer is held again - that is, decoded and decided
+// on a read of the consumer (decideConsumerCopy) - whatever its record and its row say now: the
+// record may have gone during the hold, and a copy the consumer took before the session went owes
+// no wake. Neither the record nor the row is read first, so no delete that landed during the hold
+// can turn that decision into a silent acknowledgement.
+//
+// Every other copy is acknowledged with no count when the cached interest row names another
+// listener, which decides it itself (session.AgentOwnedElsewhere), and delivered otherwise, to
+// agentSubjectDelivery, which reads the session bucket itself, since this cache trails it.
+func agentSubjectNeedsDelivery(cfg listenerDeliveryHandlerConfig, sessionID string, storedSeq uint64, heldForConsumer bool) (durableVerdict, int) {
+	if heldForConsumer {
+		return durableHoldForConsumer, 0
 	}
 	interest, cached := cfg.registry.CachedInterest(sessionID)
-	return !cached || interest.MachineID == "" || interest.MachineID == cfg.machineID, 0
+	ours := !cached || interest.MachineID == "" || interest.MachineID == cfg.machineID
+	if entry, state := cfg.sessions.Lookup(sessionID); notGone(state) {
+		if ours && entry.ConsumerHoldsStored(storedSeq) && readsSessionConsumers(cfg) {
+			return durableHoldForConsumer, 0
+		}
+		return durableAcknowledge, 1
+	}
+	if ours {
+		return durableDeliver, 0
+	}
+	return durableAcknowledge, 0
 }
 
 // agentSubjectSession is the session an agent subject names, in either form: the session alone

@@ -173,8 +173,9 @@ A dirty unstamped build names no revision.
 | `unanswered` | Matching `attempt`, `outcome` of `timeout`, `canceled` or `transport`; `at` is when the client gave up; no amount or response-header time is invented |
 | `checkpoint`, `close` | `open` is the exact number of attempts not yet terminal; `at` is coverage time, and a `close` also covers a boundary (`min(end,left)`) up to one minute after it, as Independent membership says; no record may follow `close` |
 
-`credential` is `installation`, `app`, `unknown` or `none`.
-The counter registers App JWTs explicitly rather than guessing their type from a token's text.
+`credential` is `installation`, `app`, `user`, `unknown` or `none`.
+`user` is a linked person's user access token: its call spends that person's GitHub budget, no installation's, so it names no installation and is no installation's cost.
+The counter registers App JWTs and user access tokens explicitly rather than guessing their type from a token's text.
 An unregistered bearer remains `unknown`, with no installation silently assigned to it.
 A response body lost before pricing yields an unpriced or unfinished attempt, not zero.
 A received price is recorded before a cancellable pacing sleep and before an early error return.

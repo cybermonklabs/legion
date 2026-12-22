@@ -13,6 +13,7 @@ import "testing"
 // that named the task still waiting to be read would give a reader pairing the two an end for a
 // turn that never started, and a task read as run when it is not.
 func TestTheTurnLogEndLineNamesNoDeliveryForATurnThatIsNoTasks(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
@@ -49,6 +50,7 @@ func TestTheTurnLogEndLineNamesNoDeliveryForATurnThatIsNoTasks(t *testing.T) {
 // line names no delivery. An end line read from the claim would name the task that is waiting
 // for its result, and a reader pairing the two would read that task's turn as having run twice.
 func TestTheTurnLogEndLineNamesWhatItsOwnStartLineNamed(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})

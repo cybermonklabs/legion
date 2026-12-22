@@ -123,7 +123,6 @@ function FilterRow({ names }: { readonly names: readonly string[] }): ReactNode 
       trigger={{
         children: () => <p>The fields.</p>,
         count: on.length,
-        label: "Filter",
         onOpenChange: setFilterOpen,
         open: filterOpen,
         stacked: true,
@@ -967,9 +966,8 @@ async function duplicateEpicList(user: UserEvent): Promise<HTMLElement> {
     }),
     spyOn(api, "send").mockResolvedValue(savedIssue("CORE-1"))
   );
-  // On the backlog: main's parent-status rule (bcc5d7e66d) needs no epic in work for it, so the
-  // create is the action's first write, with no question before it.
-  drawList([issue("CORE-1", { status: "backlog" })]);
+  // New epic asks no question before its create, so the create is the action's first write.
+  drawList([issue("CORE-1")]);
   await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
   await user.click(screen.getByRole("button", { name: "New epic from these" }));
   const dialog = await screen.findByRole("dialog", { name: /epic/i });

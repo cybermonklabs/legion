@@ -84,34 +84,77 @@ test("a macOS session resolves under its configuration directory, inside the bou
   expect(path?.length).toBeLessThanOrEqual(MOD_SOCKET_PATH_MAX_BYTES)
 })
 
-// A Legion pane's `CLAUDE_CONFIG_DIR` is the claim's own directory under `/legion`
+// A Legion pod's `CLAUDE_CONFIG_DIR` is the agent's own directory under `/legion`
 // (`claudeConfigDir`, `<role state home>/claude`, in
-// `packages/daemon/internal/runtime/sandbox/manifest.go`): the longest base this plugin runs on.
-test("a Legion pane's configuration directory is inside the bound as well", () => {
+// `packages/daemon/internal/runtime/sandbox/manifest.go`), and the role grammar bounds an agent's
+// name at 32 bytes (`roleGrammar`, `packages/daemon/internal/claim/token.go`), so no pod's
+// configuration directory passes the bound.
+test("a Legion pod's configuration directory is inside the bound, whatever its agent's name", () => {
   const pane = "/legion/scratch/state/implementer/claude"
   expect(pane.length).toBe(40)
-  const path = modSocketPath(SESSION, { CLAUDE_CONFIG_DIR: pane, HOME: "/legion/scratch/home" })
-  expect(path).toBe(`${pane}${under(SESSION)}`)
-  expect(path?.length).toBe(78)
-  expect(path?.length).toBeLessThanOrEqual(MOD_SOCKET_PATH_MAX_BYTES)
+  const resolution = resolveModSocketPath(SESSION, {
+    CLAUDE_CONFIG_DIR: pane,
+    HOME: "/legion/scratch/home",
+  })
+  expect(resolution.path).toBe(`${pane}${under(SESSION)}`)
+  expect(resolution.passedOver).toEqual([])
+  expect(resolution.path?.length).toBe(78)
+  const longest = `/legion/scratch/state/${"a".repeat(32)}/claude`
+  expect(modSocketPath(SESSION, { CLAUDE_CONFIG_DIR: longest, HOME: "/home/legion" })).toBe(
+    `${longest}${under(SESSION)}`,
+  )
+  expect(`${longest}${under(SESSION)}`.length).toBe(99)
 })
 
-test("a base whose socket path would pass 100 bytes is passed over, and two such leave none", () => {
+// A Legion pane under tmux names `<state_dir>/claude/<claim token>` as its `CLAUDE_CONFIG_DIR`
+// (`ClaudeConfigDir`, `packages/daemon/internal/runtime/tmux/claude.go`), and a pane user's pane
+// carries no `XDG_RUNTIME_DIR`: under a 31-byte state directory, a 32-byte claim token makes a
+// socket path of 109 bytes there.
+test("a configuration directory too deep for the socket gives way to the home's .claude", () => {
+  const file = under(SESSION)
+  const config = `${baseOfLength(31)}/claude/legion-acme-acme-208-implementer`
+  expect(`${config}${file}`.length).toBe(109)
+  const home = "/home/legion-pane"
+  const resolution = resolveModSocketPath(SESSION, { CLAUDE_CONFIG_DIR: config, HOME: home })
+  expect(resolution.path).toBe(`${home}/.claude${file}`)
+  expect(resolution.passedOver).toEqual([`${config}${file}`])
+  // The run directory comes first where it fits, and the configuration directory next.
+  expect(
+    modSocketPath(SESSION, {
+      XDG_RUNTIME_DIR: "/run/user/1000",
+      CLAUDE_CONFIG_DIR: config,
+      HOME: home,
+    }),
+  ).toBe(`/run/user/1000${file}`)
+  // With no home there is no shorter base of the user's own, and the refusal names the way out.
+  const refused = resolveModSocketPath(SESSION, { CLAUDE_CONFIG_DIR: config })
+  expect(refused.path).toBeUndefined()
+  expect(refused.refusal).toContain(`${config}${file}`)
+  expect(refused.refusal).toContain("XDG_RUNTIME_DIR")
+})
+
+test("a base whose socket path would pass 100 bytes is passed over, and every such base leaves none", () => {
   const file = under(SESSION)
   expect(file.length).toBe(38)
   const fits = baseOfLength(MOD_SOCKET_PATH_MAX_BYTES - file.length)
   const tooDeep = `${fits}d`
   expect(modSocketPath(SESSION, { XDG_RUNTIME_DIR: fits })).toBe(`${fits}${file}`)
-  expect(modSocketPath(SESSION, { XDG_RUNTIME_DIR: tooDeep, CLAUDE_CONFIG_DIR: fits })).toBe(
-    `${fits}${file}`,
-  )
+  const passed = resolveModSocketPath(SESSION, {
+    XDG_RUNTIME_DIR: tooDeep,
+    CLAUDE_CONFIG_DIR: fits,
+  })
+  expect(passed.path).toBe(`${fits}${file}`)
+  expect(passed.passedOver).toEqual([`${tooDeep}${file}`])
+  const homeTooDeep = baseOfLength(MOD_SOCKET_PATH_MAX_BYTES - file.length - "/.claude".length + 1)
   const resolution = resolveModSocketPath(SESSION, {
     XDG_RUNTIME_DIR: tooDeep,
     CLAUDE_CONFIG_DIR: tooDeep,
+    HOME: homeTooDeep,
   })
   expect(resolution.path).toBeUndefined()
   expect(resolution.refusal).toContain("100 bytes")
-  expect(resolution.refusal).toContain(tooDeep)
+  expect(resolution.refusal).toContain(`${tooDeep}${file}`)
+  expect(resolution.refusal).toContain(`${homeTooDeep}/.claude${file}`)
 })
 
 test("the 100 bytes are bytes, not characters: a multi-byte base is measured as it is encoded", () => {

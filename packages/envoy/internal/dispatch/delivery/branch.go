@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -202,10 +203,15 @@ func (r RepositoryRead) String() string {
 // so a repository the App cannot see is not asked about on every read; a read that failed is
 // believed by the branch steps of a read while it is fresh, the read that met it among them, and
 // never by a later read of the repository (branchOf).
+//
+// It also keeps what the newest read that named the branch said of the repository, kept across
+// a read that could not name it as the name is (RepositoryFacts): whether it is a fork (fork) and
+// whether GitHub named it otherwise than the name read (renamed).
 type cachedBranch struct {
-	branch string
-	read   RepositoryRead
-	readAt time.Time
+	branch        string
+	read          RepositoryRead
+	readAt        time.Time
+	fork, renamed bool
 }
 
 // DefaultBranchOf is the default branch this process last resolved for repoFull, and what the
@@ -242,6 +248,24 @@ func (c *Branches) ReadDefaultBranchOf(
 	ctx context.Context, client *githubapp.Client, carry *BranchCarry, repoFull string, now time.Time,
 ) (string, RepositoryRead) {
 	return c.branchOf(ctx, client, carry, repoFull, now, true)
+}
+
+// RepositoryFacts is what the newest read of a repository that named its default branch found:
+// whether the repository is a fork, and whether GitHub named it otherwise than the name read,
+// compared without case (Renamed). A repository no read in this process named the branch of has
+// neither.
+type RepositoryFacts struct {
+	Fork, Renamed bool
+}
+
+// RepositoryFacts is what DefaultBranchOf or ReadDefaultBranchOf put for repoFull
+// (RepositoryFacts), read without asking GitHub: carry's entry where carry holds one, as branchOf
+// reads it, and else this process's. carry is a read-only read's, and nil for a writer's.
+func (c *Branches) RepositoryFacts(carry *BranchCarry, repoFull string) RepositoryFacts {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	held, _ := c.heldLocked(carry, repoFull)
+	return RepositoryFacts{Fork: held.fork, Renamed: held.renamed}
 }
 
 // ApplyCommitOnBranch answers what Dispatch can say about branch of repoFull carrying sha: one
@@ -329,7 +353,7 @@ func (c *Branches) ReadDefaultBranchOf(
 // It is readCommitOnBranch, which reads all of the above and writes no branch_commits row, then,
 // for a writer's read, the write of the answer a compare read earned to branch_commits; a rate
 // limit GitHub answers a compare read with is recorded for every caller
-// (githubapp.Client.request).
+// (githubapp.Client.recordRESTLimit).
 //
 // fetched is the compare read PrefetchDefaultBranchCommit made ahead of this read, nil for none.
 // It answers in place of the compare read only where this read reaches its GitHub step with its
@@ -536,18 +560,19 @@ func (c *Branches) branchOf(
 	if held, fresh := c.get(carry, repoFull, now); fresh && !(askFailed && held.read == RepositoryReadFailed) {
 		return held.branch, held.read
 	}
-	branch, read := "", RepositoryUnseen
+	var answer githubapp.RepositoryAnswer
+	read := RepositoryUnseen
 	if client != nil {
-		named, err := repositoryDefaultBranch(ctx, client, repoFull)
+		named, err := readRepository(ctx, client, repoFull)
 		switch {
 		case err == nil:
-			branch, read = named, RepositoryReadable
+			answer, read = named, RepositoryReadable
 		case !cannotSeeRepository(err):
 			slog.Warn("dispatch: read the default branch of a repository", "repo", repoFull, "error", err)
 			read = RepositoryReadFailed
 		}
 	}
-	return c.put(carry, repoFull, branch, read, now), read
+	return c.put(carry, repoFull, answer, read, now), read
 }
 
 // get is what this process holds about repo's default branch, exactly as put left it, and
@@ -562,18 +587,20 @@ func (c *Branches) get(carry *BranchCarry, repo string, now time.Time) (cachedBr
 	return held, true
 }
 
-// put records what GitHub said about repo's default branch at now, read, and answers the name
-// held afterwards. A read that could not name the branch leaves the name standing, for the reason
-// cachedBranch gives. A read-only read's answer is recorded in carry, on what heldLocked finds,
-// and this process's cache is left as it was.
-func (c *Branches) put(carry *BranchCarry, repo, branch string, read RepositoryRead, now time.Time) string {
+// put records what GitHub said about repo at now, answer and read, and answers the name held
+// afterwards. A read that could not name the branch leaves the name and the repository's facts
+// standing, for the reason cachedBranch gives. A read-only read's answer is recorded in carry, on
+// what heldLocked finds, and this process's cache is left as it was.
+func (c *Branches) put(carry *BranchCarry, repo string, answer githubapp.RepositoryAnswer, read RepositoryRead, now time.Time) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	held, _ := c.heldLocked(carry, repo)
 	held.readAt = now
 	held.read = read
-	if branch != "" {
-		held.branch = branch
+	if answer.DefaultBranch != "" {
+		held.branch = answer.DefaultBranch
+		held.fork = answer.Fork
+		held.renamed = answer.FullName == "" || !strings.EqualFold(answer.FullName, repo)
 	}
 	if carry != nil {
 		if carry.known == nil {
@@ -822,13 +849,14 @@ func repositoryRead(ctx context.Context, client *githubapp.Client, repoFull stri
 // around the mint's own error, so the read that failed is the mint and not the repository's.
 var ErrTokenMint = errors.New("mint installation token")
 
-// repositoryDefaultBranch is the name of repoFull's default branch, read through the App.
-func repositoryDefaultBranch(ctx context.Context, client *githubapp.Client, repoFull string) (string, error) {
+// readRepository is what GitHub answers of repoFull (githubapp.Client.Repository), read through
+// the App: its default branch, and its current name and fork flag beside it.
+func readRepository(ctx context.Context, client *githubapp.Client, repoFull string) (githubapp.RepositoryAnswer, error) {
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
 	if err != nil {
-		return "", err
+		return githubapp.RepositoryAnswer{}, err
 	}
-	return client.DefaultBranch(ctx, token, owner, repo)
+	return client.Repository(ctx, token, owner, repo)
 }
 
 // askGitHubCommitOnBranch asks the App whether sha is on branch of repoFull. It is the read

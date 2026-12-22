@@ -34,6 +34,17 @@ const baseObservationsStatement = `
 		order by observed_at, id
 	`
 
+// mainScopeObservationsStatement is metrics' readObservations statement at 70d2847f of
+// cybermonklabs/legion (legion/metrics/population.go), frozen verbatim: main's read of every
+// observation of every issue of a computation's scope, which main sends on every computation. It
+// is the control of a warm page's read of the observations, which reads the rows its inputs added.
+const mainScopeObservationsStatement = `
+		select issue_key, field, value::text, observed_at
+		from legion_observations
+		where project = $1 and issue_key = any($2)
+		order by issue_key, field, observed_at
+	`
+
 // baseIssuesPlansStatement is workflowstore.IssuesPlans' statement at fa1a7917 of
 // cybermonklabs/legion (workflowstore/read.go), as it was sent, with the constants and
 // PlanTuplesOf's term written in, frozen verbatim: the control of the plans read, which reads a
@@ -111,12 +122,25 @@ func (bound rowsBound) add(other rowsBound) {
 // tracedPage is one page of a pass the test traced: the statements its pass sent (timedTracer),
 // and the sessions the events of the page name, those of them whose title the page changed and
 // the titles its events carry, each read from the page's events and none where it holds none.
+//
+// A warm page is one its process ran after a page that read every issue of its scope, so the
+// process holds each issue's inputs (metrics.Kept): for it the test names the issues the page's
+// inputs named (named), which alone the reads by issue may ask for, the head of
+// legion_observations before the page's inputs were written (observedBefore), below which the
+// read of the new observations may read nothing, and the project and the scope a computation
+// that keeps nothing reads for the same keys (project, scope), which main's read of the
+// observations takes in the control.
 type tracedPage struct {
-	name       string
-	statements []timedStatement
-	sessions   []string
-	retitled   []string
-	titles     []string
+	name           string
+	statements     []timedStatement
+	sessions       []string
+	retitled       []string
+	titles         []string
+	warm           bool
+	named          []string
+	observedBefore int64
+	project        string
+	scope          []string
 }
 
 // namedIssues is the issues the page's titles name, each once: what a page's titles give the
@@ -161,6 +185,9 @@ type boundedRead struct {
 	cannotTell func(t *testing.T, plan json.RawMessage) string
 	// controlCannotTell names what the check cannot tell apart where a control passes it.
 	controlCannotTell string
+	// warmOnly is a read only a warm page sends: a cold page, whose process holds no input of its
+	// scope, sends none of it and is not held to it.
+	warmOnly bool
 }
 
 // compactSQL is statement in lower case with no whitespace at all, so a match of a table or a
@@ -214,18 +241,53 @@ func counted(t *testing.T, pool *store.Pool, what, statement string, args ...any
 }
 
 // The predicates the reads are found by, in a statement's compact text (compactSQL): a read keyed
-// by a list of issues, by a list of sessions' actor ids in events, and by a list of sessions in
-// issue_sessions.
+// by a list of issues, by a list of sessions' actor ids in events, by a list of sessions in
+// issue_sessions, and by the rows after an id.
 var (
-	keyedByIssue    = regexp.MustCompile(`issue_key=any\(`)
-	eventsBySession = regexp.MustCompile(`actor->>'id'\)?=any\(`)
-	pairsBySession  = regexp.MustCompile(`session_id=any\(`)
+	keyedByIssue      = regexp.MustCompile(`issue_key=any\(`)
+	eventsBySession   = regexp.MustCompile(`actor->>'id'\)?=any\(`)
+	pairsBySession    = regexp.MustCompile(`session_id=any\(`)
+	observationsAfter = regexp.MustCompile(`fromlegion_observationswhereid>\$1orderbyidlimit\$2`)
 )
 
 // boundedReads is the inventory of the reads of a pass whose rows read grow with a growing table:
-// the observations, plans and runs reads, sessionIssues and readFiledIssues, each with its bound.
+// the observations read of a warm page (observationsSince), the observations, plans and runs
+// reads, sessionIssues and readFiledIssues, each with its bound.
 func boundedReads(pool *store.Pool) []boundedRead {
 	return []boundedRead{{
+		name:     "observationsSince",
+		finds:    "a statement of legion_observations keyed by `id > $1`, the rows written since the process's last computation",
+		warmOnly: true,
+		sends: func(_ tracedPage, compact string, _ []any) bool {
+			return observationsAfter.MatchString(compact)
+		},
+		bound: func(t *testing.T, page tracedPage, sent []timedStatement) rowsBound {
+			bound := rowsBound{}
+			for _, statement := range sent {
+				bound64 := argumentsOf[int64](statement.Args)
+				if len(bound64) != 2 {
+					t.Fatalf("observationsSince sent %q with %v, and the test reads one id and one limit from it", statement.SQL, statement.Args)
+				}
+				after, limit := bound64[0], bound64[1]
+				if after < page.observedBefore {
+					t.Errorf("observationsSince, %s: reads the rows after id %d, below %d, the newest observation before the page's inputs were written",
+						page.name, after, page.observedBefore)
+				}
+				since := min(counted(t, pool, "the observations after the statement's id", `
+					select count(*) from legion_observations where id > $1`, after), float64(limit))
+				bound.add(rowsBound{"legion_observations": {since, fmt.Sprintf(
+					"the %.0f rows written after id %d, at most its limit of %d, each once", since, after, limit)}})
+			}
+			return bound
+		},
+		controls: func(t *testing.T, page tracedPage, _ []timedStatement) []baseRun {
+			if len(page.scope) == 0 {
+				t.Fatalf("%s names no scope for main's read of the observations to take", page.name)
+			}
+			return []baseRun{{statement: mainScopeObservationsStatement, args: []any{page.project, page.scope}}}
+		},
+		controlCannotTell: "a read of the rows the page's inputs added from main's read of every observation of every issue of the scope",
+	}, {
 		name:  "observations",
 		finds: "a statement of legion_observations keyed by `issue_key = any(...)`",
 		sends: func(_ tracedPage, compact string, _ []any) bool {
@@ -530,33 +592,46 @@ func (e *explainer) explain(mode planMode, db explaintest.Beginner, session expl
 }
 
 const (
-	narrowPage    = "the narrow page"
-	admissionPage = "the admission page"
+	narrowPage        = "the narrow page"
+	admissionPage     = "the admission page"
+	warmNarrowPage    = "the warm narrow page"
+	warmAdmissionPage = "the warm admission page"
 )
 
 // TestEachGrowingTableReadOfAPassStaysWithinItsBound (R1, and readFiledIssues under R3): the
 // inventory of the reads of a Legion facts pass that read a growing table (boundedReads: the
-// observations, plans and runs reads, sessionIssues and readFiledIssues). The facts rig
-// (legiontest.Seed) writes LEGION's two trees, its planned tree and its checked tree, with the
-// filings of each; the first tree's issues get plans of several versions and runs of their own,
-// and its root's architect and its open child's implementer write beside them on another project.
-// Beside that history stand LEGION's other issues, closed and in no tree with an open row, and
-// the project OTHER: their observations, plan nodes, runs, filings and session events outnumber
-// the admission page's ten to one, which the test checks once the scope is known. After a whole
-// read and `analyze`, the consumer runs two traced pages (timedTracer):
+// observations read of a warm page, the observations, plans and runs reads, sessionIssues and
+// readFiledIssues). The facts rig (legiontest.Seed) writes LEGION's two trees, its planned tree and
+// its checked tree, with the filings of each; the first tree's issues get plans of several
+// versions and runs of their own, and its root's architect and its open child's implementer write
+// beside them on another project. Beside that history stand LEGION's other issues, closed and in
+// no tree with an open row, and the project OTHER: their observations, plan nodes, runs, filings
+// and session events outnumber the admission page's ten to one, which the test checks once the
+// scope is known. After a whole read and `analyze`, the consumer runs four traced pages
+// (timedTracer):
 //
 //   - the narrow page, an event of the first tree's open child beside an event of its root's
-//     architect under a new title, so the worked arm of sessionIssues is sent;
+//     architect under a new title, so the worked arm of sessionIssues is sent; the whole read
+//     before it leaves the process holding no input of the project, so the page reads cold;
 //   - the admission page, a move of LEGION's admission block, which states every open row with
-//     its tree.
+//     its tree, in a process started again (restart), which holds no input, so it reads cold too;
+//   - the warm narrow page, the open child's implementer writing again and a claim of its
+//     implemented sibling moving, after the admission page read every issue of the tree;
+//   - the warm admission page, another move of the block, which names no issue.
 //
 // Each read is found among the statements a page sent by the tables it reads and a predicate only
 // it holds (boundedRead.sends), and the test fails naming each read a page did not send:
-// sessionIssues is the events page's read, so the admission page, which holds no event, sends
-// none. Each statement found is explained with the arguments it was sent with, under the plan for
-// its values and under the generic plan, both with sequential scans off, and held to no scan of a
-// growing table with no index condition and to its rows read per table within the read's row of
-// the bound, which is computed from the read's scope by the test's own counts.
+// sessionIssues is the events page's read, so a page that holds no event sends none, and a warm
+// page sends no read by issue of an issue its inputs did not name, so it may send none of those
+// either. Each statement found is explained with the arguments it was sent with, under the plan
+// for its values and under the generic plan, both with sequential scans off, and held to no scan
+// of a growing table with no index condition and to its rows read per table within the read's row
+// of the bound, which is computed from the read's scope by the test's own counts.
+//
+// A warm page is held to more (requireWarm): it sends the read of the observations written since
+// the process's last computation, which reads no row at or below the newest observation before
+// the page's inputs (observationsSince); it sends no read of a scope's whole observations; and
+// each read by issue it sends asks only for the issues its inputs named.
 //
 // Each read but runs has a control, its statement at fa1a7917 on the same data
 // (explaintest.RequireControlFails): it must fail the check for plans, sessionIssues and
@@ -564,7 +639,9 @@ const (
 // events_session_issue_created and issue_sessions_session dropped. The observations
 // control runs at the admission page alone, and only where the base's plan there takes
 // legion_observations_project_observed_at, the plan production takes for that page's values;
-// otherwise the test logs which plan the base took and why the control cannot tell.
+// otherwise the test logs which plan the base took and why the control cannot tell. The control of
+// a warm page's observations read is main's read of every observation of the scope a cold page of
+// the same keys reads (mainScopeObservationsStatement), which must fail the warm page's bound.
 func TestEachGrowingTableReadOfAPassStaysWithinItsBound(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -646,13 +723,31 @@ func TestEachGrowingTableReadOfAPassStaysWithinItsBound(t *testing.T) {
 			narrow.sessions, narrow.retitled, want, architectSession)
 	}
 
-	// The admission page: the block moves the open child to the waiting line.
+	// The admission page: the block moves the open child to the waiting line, in a process that
+	// started again and so holds no input of any issue.
 	run.at = run.at.Add(time.Minute)
+	run.restart()
 	run.observe(t, legion.AdmissionKey, legion.FieldAdmission, legion.Admission{Waiting: []string{open}}, run.at)
 	admission := tracePage(t, run, admissionPage)
 
 	reads := boundedReads(database.Pool)
 	requireTenToOne(t, database.Pool, fixture.Project, admission, readNamed(t, reads, "observations"))
+
+	// The warm narrow page: the admission page read every issue of the first tree, its open child
+	// among the open rows, so the process holds them all. The open child's implementer writes
+	// again under its own title, which names the open child alone, and the implemented sibling's
+	// claim moves, which names no read by issue at all.
+	warmNarrow := warmPage(t, run, warmNarrowPage, []string{open}, observedScope(t, narrow, reads), func() {
+		run.writeEvent(t, open, "implementer", "issue.updated", `{"status":"in_progress"}`, run.at.Add(-30*time.Second))
+		run.observe(t, implemented, legion.ClaimFieldPrefix+"implementer", "working", run.at.Add(-10*time.Second))
+	})
+	// The warm admission page: the block moves the open child back to waiting on its sibling, which
+	// states every open row with its tree again and names no issue.
+	warmAdmission := warmPage(t, run, warmAdmissionPage, nil, observedScope(t, admission, reads), func() {
+		run.observe(t, legion.AdmissionKey, legion.FieldAdmission, legion.Admission{
+			Blocked: []legion.BlockedIssue{{Issue: open, BlockedBy: []string{implemented}}},
+		}, run.at)
+	})
 
 	connection, err := database.Pool.Acquire(ctx)
 	if err != nil {
@@ -660,9 +755,94 @@ func TestEachGrowingTableReadOfAPassStaysWithinItsBound(t *testing.T) {
 	}
 	defer connection.Release()
 	explain := &explainer{t: t}
-	for _, page := range []tracedPage{narrow, admission} {
+	for _, page := range []tracedPage{narrow, admission, warmNarrow, warmAdmission} {
 		for _, read := range reads {
 			checkRead(t, explain, database.Pool, connection, page, read)
+		}
+		if page.warm {
+			requireWarm(t, page)
+		}
+	}
+}
+
+// warmPage moves the consumer's clock a minute on, runs write, which writes the page's inputs, and
+// traces the pass after it (tracePage), as a warm page whose inputs named the issues named and
+// whose keys a computation that keeps nothing reads as scope (tracedPage).
+func warmPage(t *testing.T, run *consumer, name string, named, scope []string, write func()) tracedPage {
+	t.Helper()
+	run.at = run.at.Add(time.Minute)
+	observedBefore := run.head(t, `select coalesce(max(id), 0) from legion_observations`)
+	before := run.head(t, `select coalesce(max(id), 0) from events`)
+	write()
+	page := tracePage(t, run, name)
+	page.sessions, page.retitled, page.titles = pageSessions(t, run.database.Pool, before)
+	page.warm, page.named, page.observedBefore, page.project, page.scope = true, named, observedBefore, run.fixture.Project, scope
+	return page
+}
+
+// observedScope is the keys of the read of a scope's whole observations page sent, which a cold
+// page sends once: the scope a computation that keeps nothing reads.
+func observedScope(t *testing.T, page tracedPage, reads []boundedRead) []string {
+	t.Helper()
+	sent := sentRead(page, readNamed(t, reads, "observations"))
+	if len(sent) != 1 {
+		t.Fatalf("%s sent %d reads of a scope's whole observations, and the test takes the scope from one", page.name, len(sent))
+	}
+	return scopeKeys(t, "observations", sent[0])
+}
+
+// keyedReads is each read of a computation that asks for issues by key (`issue_key = any(...)`, or
+// the issues of a workflow node), by the table it reads, in a statement's compact text: the reads
+// whose inputs a process keeps for each issue (metrics.Kept). readFiledIssues, the read of the
+// filed issues' `issue.created`, is no such read: the filings are computed from the events
+// themselves on every pass.
+var keyedReads = []struct {
+	name string
+	is   func(compact string) bool
+}{
+	{"a scope's whole observations", func(compact string) bool {
+		return strings.Contains(compact, "fromlegion_observations") && keyedByIssue.MatchString(compact)
+	}},
+	{"issue_sessions by issue (role events, phase work)", func(compact string) bool {
+		return strings.Contains(compact, "fromissue_sessions") && keyedByIssue.MatchString(compact)
+	}},
+	{"events by issue (status marks, ask turns)", func(compact string) bool {
+		return strings.Contains(compact, "fromevents") && keyedByIssue.MatchString(compact) && !strings.Contains(compact, "'issue.created'")
+	}},
+	{"handoffs by issue", func(compact string) bool {
+		return strings.Contains(compact, "fromhandoffs") && keyedByIssue.MatchString(compact)
+	}},
+	{"merge times by issue", func(compact string) bool {
+		return strings.Contains(compact, "fromdelivery_pull_requests") && keyedByIssue.MatchString(compact)
+	}},
+	{"plans and runs by issue", func(compact string) bool {
+		return strings.Contains(compact, "workflow_nodes") &&
+			(strings.Contains(compact, "from_kind='plan'") || strings.Contains(compact, "from_kind='step'"))
+	}},
+}
+
+// requireWarm holds a warm page to what a process that holds its issues' inputs reads: no read of
+// a scope's whole observations, since no input of a page takes an issue's observations away from
+// the process (the read of the rows written since carries them), and each other read by issue
+// (keyedReads) for the issues its inputs named alone.
+func requireWarm(t *testing.T, page tracedPage) {
+	t.Helper()
+	for _, statement := range page.statements {
+		compact := compactSQL(statement.SQL)
+		for at, read := range keyedReads {
+			if !read.is(compact) {
+				continue
+			}
+			keys := scopeKeys(t, read.name, statement)
+			if at == 0 {
+				t.Errorf("%s: sends a read of %s for %d issues (%v), and the process holds the observations of every issue of its scope: %s",
+					page.name, read.name, len(keys), keys, statement.SQL)
+				continue
+			}
+			if extra := slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return slices.Contains(page.named, key) }); len(extra) > 0 {
+				t.Errorf("%s: a read of %s asks for %d issues the page's inputs did not name (%v), where its inputs named %v: %s",
+					page.name, read.name, len(extra), extra, page.named, statement.SQL)
+			}
 		}
 	}
 }
@@ -709,14 +889,14 @@ func writeRuns(t *testing.T, pool *store.Pool, project string, planned []planned
 				Tasks: []workflowstore.PlanTask{{ID: "work", Steps: []string{"implementer", "reviewer", "acceptance:owner"}}},
 			}
 			at := one.at
-			if _, err := workflowstore.PutPlan(ctx, tx, write, daemon, at); err != nil {
+			if _, _, err := workflowstore.PutPlan(ctx, tx, write, daemon, at); err != nil {
 				return err
 			}
 			for version := 1; version <= one.versions; version++ {
 				at = one.at.Add(time.Duration(version) * time.Hour)
 				write.Source, write.Document = new(workflowstore.PlanSourceOwner), workflowstore.PlanDocument{ArtifactID: document, Version: version}
 				write.Tasks = []workflowstore.PlanTask{{ID: "work", Steps: versionSteps[(version-1)%len(versionSteps)]}}
-				if _, err := workflowstore.PutPlan(ctx, tx, write, daemon, at); err != nil {
+				if _, _, err := workflowstore.PutPlan(ctx, tx, write, daemon, at); err != nil {
 					return err
 				}
 			}
@@ -726,11 +906,11 @@ func writeRuns(t *testing.T, pool *store.Pool, project string, planned []planned
 					ID: uuid.NewString(), Issue: one.issue, Project: &project, Task: new("work"), Place: new(place),
 					Kind: new(workflowstore.StepKindStep), Role: new("implementer"), Generation: new(one.generation), StartedAt: &started,
 				}
-				if _, err := workflowstore.PutStep(ctx, tx, step, daemon, started); err != nil {
+				if _, _, err := workflowstore.PutStep(ctx, tx, step, daemon, started); err != nil {
 					return err
 				}
 				step.StartedAt, step.Result, step.EndedAt = nil, new(workflowstore.ResultPassed), &ended
-				if _, err := workflowstore.PutStep(ctx, tx, step, daemon, ended); err != nil {
+				if _, _, err := workflowstore.PutStep(ctx, tx, step, daemon, ended); err != nil {
 					return err
 				}
 			}
@@ -891,13 +1071,22 @@ func requireTenToOne(t *testing.T, pool *store.Pool, project string, admission t
 // checkRead finds read's statements among those page sent and holds each, under each plan, to the
 // read's bound; then runs its controls, the base's statements on the same data, and holds each to
 // failing the same check where it can tell. A page that sent none of a read it must send fails,
-// naming the read.
+// naming the read. A cold page is not held to a read only a warm page sends (warmOnly), and a warm
+// page may send none of the reads by issue (keyedReads), since it sends them only for the issues
+// its inputs named, which requireWarm holds it to.
 func checkRead(t *testing.T, explain *explainer, pool *store.Pool, connection explaintest.Session, page tracedPage, read boundedRead) {
 	t.Helper()
+	if read.warmOnly && !page.warm {
+		return
+	}
 	sent := sentRead(page, read)
 	if len(sent) == 0 {
 		if read.name == "sessionIssues" && len(page.sessions) == 0 && len(page.namedIssues()) == 0 {
 			t.Logf("%s holds no event, so it sends no %s, the events page's read", page.name, read.name)
+			return
+		}
+		if page.warm && slices.Contains([]string{"observations", "plans", "runs"}, read.name) {
+			t.Logf("%s sends no %s: its process holds those inputs of every issue its inputs did not name", page.name, read.name)
 			return
 		}
 		t.Errorf("%s: %s sent no statement of the read, which is %s", read.name, page.name, read.finds)

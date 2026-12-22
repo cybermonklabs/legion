@@ -144,7 +144,7 @@ func TestAStoppedRowLastsUntilTheSessionUnsubscribesDeregistersOrEnds(t *testing
 
 	remove := func(id string, topics ...string) {
 		t.Helper()
-		removed, err := reg.Remove(t.Context(), id, topics, RoleReleaseAuthority{})
+		removed, err := reg.Remove(t.Context(), id, topics, RoleReleaseAuthority{}, nil)
 		if err != nil || (len(topics) != 0 && !slices.Equal(removed, topics)) {
 			t.Fatalf("remove %v from %s = %v, %v", topics, id, removed, err)
 		}
@@ -279,7 +279,7 @@ func TestAStopKeepsARowWrittenAfterItsRead(t *testing.T) {
 // its previous layout left in the bucket.
 func TestAChunkedRowIsStoppedWholeAndLeavesNoChunkOfItsOldLayout(t *testing.T) {
 	t.Parallel()
-	conn := smallPayloadConn(t)
+	conn := kvchunktest.SmallPayloadNATS(t)
 	clock := &manualClock{at: registryClockStart}
 	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1), WithClock(clock.Now))
 	if err != nil {

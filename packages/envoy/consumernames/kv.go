@@ -37,16 +37,17 @@ func SessionBucketConfig(replicas int) jetstream.KeyValueConfig {
 
 // CreateSessionBucket creates SessionBucket at replicas copies (SessionBucketConfig) and writes
 // its sentinel state, as the operator's create-bucket does before the cutover, and answers a
-// KVStore of it on conn. The sentinel names SessionFamily (WriteSentinel): a state that names
-// another family is refused before the bucket is created, since this bucket is the session
-// family's alone. A bucket that exists already is refused, since no writer may adopt a bucket
-// another may own. The sentinel is written only once the new stream answers, within ctx's deadline,
-// else createBucketWait (createBucket).
-func CreateSessionBucket(ctx context.Context, conn *nats.Conn, replicas int, state StoreState) (*KVStore, error) {
+// KVStore of it that sends its requests through request. A connection no bus client owns sends
+// them through bus.ConnRequester, so each ends at the connection's loss. The sentinel names
+// SessionFamily (WriteSentinel): a state that names another family is refused before the bucket is
+// created, since this bucket is the session family's alone. A bucket that exists already is
+// refused, since no writer may adopt a bucket another may own. The sentinel is written only once
+// the new stream answers, within ctx's deadline, else createBucketWait (createBucket).
+func CreateSessionBucket(ctx context.Context, conn *nats.Conn, request Requester, replicas int, state StoreState) (*KVStore, error) {
 	if _, err := ownSentinel(state, SentinelKey, SessionFamily); err != nil {
 		return nil, fmt.Errorf("consumer names: %s: %w", SessionBucket, err)
 	}
-	return createBucket(ctx, conn, SessionBucketConfig(replicas), state)
+	return createBucket(ctx, conn, request, SessionBucketConfig(replicas), state)
 }
 
 // createBucketWait bounds a create's wait for its new stream to answer when ctx carries no
@@ -63,7 +64,7 @@ const createBucketWait = 30 * time.Second
 // written), and the sentinel's write until a responder takes it. Past the bound the create fails
 // naming the bucket; the bucket stays, with no sentinel, which every call refuses (ErrNoSentinel)
 // until a create-bucket run writes one.
-func createBucket(ctx context.Context, conn *nats.Conn, config jetstream.KeyValueConfig, state StoreState) (*KVStore, error) {
+func createBucket(ctx context.Context, conn *nats.Conn, request Requester, config jetstream.KeyValueConfig, state StoreState) (*KVStore, error) {
 	js, err := jetstream.New(conn)
 	if err != nil {
 		return nil, err
@@ -76,7 +77,7 @@ func createBucket(ctx context.Context, conn *nats.Conn, config jetstream.KeyValu
 		ctx, cancel = context.WithTimeout(ctx, createBucketWait)
 		defer cancel()
 	}
-	store := newKVStore(config.Bucket, ConnRequester{conn})
+	store := newKVStore(config.Bucket, request)
 	_, _, err = untilAnswered(ctx, config.Bucket, func() ([]byte, uint64, error) { return store.last(ctx, SentinelKey) })
 	if err != nil && !errors.Is(err, ErrNoRecord) && !errors.Is(err, ErrRecordDeleted) {
 		return nil, err
@@ -107,17 +108,12 @@ func untilAnswered(ctx context.Context, bucket string, attempt func() ([]byte, u
 
 // Requester sends one request and answers its one reply: a JetStream API request or a publish to
 // a stream that answers with its acknowledgement. A request the server refuses under the
-// connection's permissions is the requester's own error, which KVStore returns wrapped.
+// connection's permissions is the requester's own error, which KVStore returns wrapped. The bus
+// gives the two this package's callers use, both through its request helper, so a request whose
+// reply a drop of the connection lost ends at that drop: a client's (bus.Client.SelectionStore)
+// and one over a connection no client owns (bus.ConnRequester).
 type Requester interface {
 	Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error)
-}
-
-// ConnRequester is a Requester over a nats.go connection.
-type ConnRequester struct{ Conn *nats.Conn }
-
-// Request implements Requester.
-func (r ConnRequester) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
-	return r.Conn.RequestMsgWithContext(ctx, msg)
 }
 
 // KVStore is the session family's Store, over the selection bucket's stream, through raw requests:

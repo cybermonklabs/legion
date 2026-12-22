@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    Avoid an extra owed-work read when arming ordinary reminder timers.
+    Refresh saved waits at resume and after refused turns so an ended wait
+    cannot suppress future reminders.
+time: 2026-12-10T01:36:13Z
+custom:
+    Issue: pr6145

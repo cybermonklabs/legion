@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch logs body-mode graph excerpts that contain the task form's empty comment once per read, without changing their drawing or reading whole source texts.
+time: 2026-12-14T04:12:58Z
+custom:
+  Issue: pr8471

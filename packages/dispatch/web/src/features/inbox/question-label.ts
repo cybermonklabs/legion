@@ -1,7 +1,7 @@
 import { type ReactNode, useRef } from "react";
-
 import type { DisplayTree } from "../../api/types";
 import { usePlainHeadline } from "../refs/plain-text";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 
 /** An ask's question, with the reading Go made of it where the read carries one, the ask's id,
@@ -34,6 +34,7 @@ interface Question {
  */
 export function useQuestionLabel(ask: Question): { line: () => string; reads: ReactNode } {
   const { reads, text } = usePlainHeadline(ask.question_tree, ask.question, {
+    taskComments: WHOLE_TEXT,
     source: textSourceOf("ask", ask.id, ask.issue_key),
     surface: "write-label",
   });

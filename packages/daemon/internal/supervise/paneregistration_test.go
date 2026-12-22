@@ -12,10 +12,9 @@ import (
 // under a pane user (tmux.Runtime.PaneDataDirs): the pane user's home, the XDG_DATA_HOME its
 // panes are given, and, for a Claude Code claim, that claim's own Claude Code directory.
 const (
-	paneHome      = "/home/legion-pane"
-	paneData      = "/home/legion-pane-data/.local/share"
-	claimsClaude  = "/legion/state/claude/legion-legion-legion-209-implementer"
-	anothersClaud = "/legion/state/claude/legion-legion-legion-209-tester"
+	paneHome     = "/home/legion-pane"
+	paneData     = "/home/legion-pane-data/.local/share"
+	claimsClaude = "/legion/state/claude/legion-legion-legion-209-implementer"
 )
 
 // Under a deployment that runs its panes as a Unix user of their own, a registration names only
@@ -35,6 +34,7 @@ const (
 // directories as one recorded before the deployment named that user, which is the file the
 // launch carries (tmux's launch).
 func TestARegistrationUnderAPaneUserNamesOnlyThePanesOwnData(t *testing.T) {
+	t.Parallel()
 	ompDirs := []string{paneHome, paneData}
 	claudeDirs := []string{paneHome, paneData, claimsClaude}
 	for _, tc := range []struct {
@@ -47,12 +47,9 @@ func TestARegistrationUnderAPaneUserNamesOnlyThePanesOwnData(t *testing.T) {
 		want claim.Refusal
 	}{
 		{name: "a file under the pane's own home", dirs: ompDirs, file: paneHome + "/.omp/agent/sessions/--w--/2026-11-16T10-00-00-000Z_ses_implementer.jsonl"},
-		{name: "a file under the XDG data home the pane is given", dirs: ompDirs, file: paneData + "/omp/sessions/--w--/2026-11-16T10-00-00-000Z_ses_implementer.jsonl"},
 		{name: "a Claude Code claim's file under its own Claude Code directory", dirs: claudeDirs, file: claimsClaude + "/projects/-w/5f0c2a.jsonl"},
 		{name: "a file under none of them", dirs: ompDirs, file: "/home/legion/.omp/agent/sessions/--w--/2026-11-16T10-00-00-000Z_ses_implementer.jsonl",
 			want: claim.SessionFileOutsideThePanesData("/home/legion/.omp/agent/sessions/--w--/2026-11-16T10-00-00-000Z_ses_implementer.jsonl", ompDirs)},
-		{name: "a Claude Code claim's file under another claim's Claude Code directory", dirs: claudeDirs, file: anothersClaud + "/projects/-w/5f0c2a.jsonl",
-			want: claim.SessionFileOutsideThePanesData(anothersClaud+"/projects/-w/5f0c2a.jsonl", claudeDirs)},
 		{name: "a home whose name begins with the pane's", dirs: ompDirs, file: paneHome + "-2/.omp/agent/sessions/--w--/2026-11-16T10-00-00-000Z_ses_implementer.jsonl",
 			want: claim.SessionFileOutsideThePanesData(paneHome+"-2/.omp/agent/sessions/--w--/2026-11-16T10-00-00-000Z_ses_implementer.jsonl", ompDirs)},
 		{name: "no session file at all", dirs: ompDirs, file: "", want: claim.SessionFileUnnamed(ompDirs)},

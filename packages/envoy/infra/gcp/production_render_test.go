@@ -255,7 +255,7 @@ func prodRenderDispatch(shape string, inputs map[string]property.Value) prodRend
 
 // prodRenderDispatchInputs are every input production's gcp:Dispatch call sets: the tailnet front
 // door, Google sign-in, the in-cluster hub, the database and the pods' sizes, the secrets
-// broker's relay, the Azure embedder and answerer, and the GitHub App.
+// broker's relay, the Azure embedder, and the GitHub App.
 func prodRenderDispatchInputs() map[string]property.Value {
 	return map[string]property.Value{
 		"region":         prodRenderString("us-central1"),
@@ -304,11 +304,6 @@ func prodRenderDispatchInputs() map[string]property.Value {
 		"azureEmbedTokensPerMinute": prodRenderInt(500000),
 		"azureTenantId":             prodRenderString("00000000-0000-4000-8000-000000000001"),
 		"azureClientId":             prodRenderString("00000000-0000-4000-8000-000000000002"),
-		"azureChatEndpoint":         prodRenderString("https://example-models.services.ai.azure.com/models"),
-		"azureChatDeployment":       prodRenderString("example-chat"),
-		"azureChatApiVersion":       prodRenderString("2024-05-01-preview"),
-		"azureChatScope":            prodRenderString("https://cognitiveservices.azure.com/.default"),
-		"azureChatTokensPerMinute":  prodRenderInt(500000),
 		"appId":                     prodRenderString("123456"),
 		"appClientId":               prodRenderString("Iv23example0000000000"),
 		"appPrivateKeySecretName":   prodRenderString("example-dispatch-github-app-key"),
@@ -515,6 +510,8 @@ func prodRenderComputed(args pulumi.MockResourceArgs) (string, resource.Property
 		out["connectionName"] = resource.NewProperty("example-project:us-central1:example-dispatch")
 	case "random:index/randomPassword:RandomPassword":
 		out["result"] = resource.NewProperty(args.Name + "-result")
+	case dispatchVAPIDKeyType:
+		out["base64"] = resource.MakeSecret(resource.NewProperty(dispatchVAPIDFixtureBase64))
 	case "kubernetes:core/v1:Secret":
 		out["metadata"] = resource.NewProperty(registeredMetadataWith(args, "resourceVersion", args.Name+"-resource-version"))
 	case "kubernetes:core/v1:ServiceAccount":

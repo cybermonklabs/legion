@@ -41,7 +41,7 @@ func controllerLaunched(t *testing.T, rt *fake.Runtime, token claim.Token) runti
 // agent is answered with.
 func registeredLaunch(t *testing.T, d *daemon, record *built, launch runtime.SpawnSpec, session string) (*shim, api.ControllerRegisterResponse) {
 	t.Helper()
-	sh := dialShim(t, record.address, launch.BootToken)
+	sh := dialShimUntilAcked(t, record.address, launch.BootToken)
 	testwait.Eventually(t, "the hello to reach the controller's machine", func() bool {
 		return d.claim(launch.Claim).State == string(supervise.StateShimConnected)
 	})

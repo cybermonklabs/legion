@@ -1,0 +1,39 @@
+kind: Added
+body: |-
+  A listener behind a load balancer keeps its record of each caller. `ENVOY_TRUSTED_PROXY_RANGES`
+  lists the proxies whose `X-Forwarded-For` the listener trusts, such as an internal Application
+  Load Balancer's proxy-only subnet. It takes comma-separated CIDRs, each written as the network it
+  names, none `/0` and none an IPv4-mapped IPv6 prefix, and refuses the start on any other entry,
+  naming its position, as Dispatch refuses `DISPATCH_TRUSTED_PROXY_RANGES`. For a request from a
+  peer in a listed range, the caller is the second-to-last entry of the one `X-Forwarded-For` line,
+  which is the client that the proxy appended (an IPv6 client by its /64). Entries to the left of
+  it are the client's own text and choose nothing. That address keys the broker-token
+  introspection bucket, and it is the `peer` of the `listener send` and `listener publish`
+  records. A request from such a peer without that line gets `400`, logged as
+  `listener: request from a forwarding proxy without the address it forwards`. A request from such
+  a peer without a broker token that verifies (no credential, the `ENVOY_API_TOKEN` bearer, an
+  identity token, or a broker token the broker refuses) gets `401`, because every machine that
+  reaches the proxy reaches the listener through it. It is counted in
+  `envoy_listener_proxy_refusals_total` by route and logged as
+  `listener: request through a trusted proxy without a broker token` with its forwarded caller,
+  the class of what it presented and the reason. A body-less request from such a peer that a route
+  answers `503` gets its DPoP proof back, as on the edge, so the balancer's one retry of it is
+  served. A peer outside the ranges is served as before. An edge
+  listener trusts Google's front ends as before, and also the listed ranges. Its refusal and log
+  line are this same 400 and this same line, and its records now name the forwarded caller. With
+  the variable unset, a listener that is not an edge listener trusts no proxy, so every caller is
+  its connection's address, as before; an edge listener still trusts Google's front ends. The boot line
+  `listener API forwarding proxies:` names the ranges that the listener read. Every listener now
+  keeps an idle client connection open for 650 seconds, not 60. An internal Application Load
+  Balancer keeps an idle connection to a backend for 600 seconds, and a listener that closed first
+  could close a connection on which the balancer had just sent a request, which then failed with a
+  502.
+
+  `ENVOY_PROOF_ORIGINS` lists other origins at which the listener is reached, beside
+  `ENVOY_PUBLIC_URL`, for example a second name while its callers move to it. A broker token's
+  DPoP proof can name any of them in its `htu`. Each entry is an absolute http(s) URL with no
+  path, query, fragment or user. Any other entry refuses the start, naming its position. It is one
+  of the broker-token settings, so it refuses the start without `ENVOY_AGENT_SECRETS_URL`.
+time: 2026-12-16T16:21:58Z
+custom:
+  Issue: listener-trusted-proxies

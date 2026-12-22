@@ -79,6 +79,7 @@ import (
 // what the compiler resolved — which constant, which field, which function — rather than how a
 // line spells it.
 func TestOutcomeSourceHoldsThePolicyAtItsSites(t *testing.T) {
+	t.Parallel()
 	sources := checkOutcomeSources(t)
 	src, set := sources[supervisePath], sources[runtimePath]
 

@@ -212,9 +212,12 @@ echo "case: a build script that reports what it read"
 root=$(fixture reported)
 write_dockerfile "$root"
 cat > "$root/packages/app/build.ts" <<'TS'
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 export async function build(_outdir: string): Promise<string[]> {
-  return [join(import.meta.dir, "src/main.ts"), join(import.meta.dir, "../../data/pages.json")];
+  const schema = join(import.meta.dir, "../../data/pages.json");
+  JSON.parse(readFileSync(schema, "utf8"));
+  return [join(import.meta.dir, "src/main.ts"), schema];
 }
 TS
 cat > "$root/.github/scripts/image_build_entries.py" <<'PY'
@@ -226,6 +229,11 @@ PY
 run_check "$root"
 check "exits 0 while the stage copies both files" "$(is "$status" 0)"
 check "names the function" "$(contains "$out" 'build of packages/app/build.ts: 2 files read, 2 copied above the step')"
+printf 'data/pages.json\n' > "$root/.dockerignore"
+run_check "$root"
+check "exits 1 when a schema the build reads is excluded from the context" "$(is "$status" 1)"
+check "names the excluded schema" "$(contains "$out" 'which reads data/pages.json')"
+printf '' > "$root/.dockerignore"
 sed -i '/data\/pages.json/d' "$root/docker/app.Dockerfile"
 run_check "$root"
 check "exits 1 once the reported file is not copied" "$(is "$status" 1)"

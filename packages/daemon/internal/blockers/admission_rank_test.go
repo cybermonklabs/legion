@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestJudgeLineUsesOnlyACurrentRankDecision(t *testing.T) {
+func TestJudgeLineOrdersTheLineByTheLastRankDecision(t *testing.T) {
 	pool := migratedPool(t)
 	records := record.NewStore()
 	now := time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)
@@ -40,25 +40,43 @@ func TestJudgeLineUsesOnlyACurrentRankDecision(t *testing.T) {
 	extraHolder.Holders = []record.RankHolder{{Issue: "LEGION-3", BelowFirst: true}}
 	otherWaiting := decision
 	otherWaiting.Waiting = []string{first}
+	left := decision
+	left.Bands = []record.RankBand{{Band: "all", Starting: []string{second, first, "LEGION-3"}}}
+	unranked := decision
+	unranked.Bands = []record.RankBand{{Band: "all", Starting: []string{second}}}
 	// since is the start of the wait a judgement reports where no unread state is stored: taken
 	// from the stored decision (its deadline once expired, else its read), and zero with none.
 	for _, tc := range []struct {
-		name   string
-		state  record.RankState
-		reason string
-		since  time.Time
+		name    string
+		state   record.RankState
+		reason  string
+		since   time.Time
+		waiting []string
+		ranked  int
+		refresh bool
+		order   []string
 	}{
-		{name: "no decision", reason: "since the daemon started"},
-		{"current", record.RankState{Decision: &decision}, "", time.Time{}},
-		{"stored unread", record.RankState{Decision: &decision, Unread: &unread}, unread.Reason, time.Time{}},
-		{"changed part", record.RankState{Decision: &changed}, "line changed", changed.ReadAt},
-		{"different project", record.RankState{Decision: &foreign}, "line changed", foreign.ReadAt},
-		{"extra holder", record.RankState{Decision: &extraHolder}, record.RankReasonHoldersChanged, extraHolder.ReadAt},
-		{"other issues waiting for a slot", record.RankState{Decision: &otherWaiting}, record.RankReasonWaitingChanged, otherWaiting.ReadAt},
+		{name: "no decision", reason: "since the daemon started", waiting: []string{first, second}},
+		{name: "current", state: record.RankState{Decision: &decision}, waiting: []string{second, first}, ranked: 2},
+		{name: "stored unread", state: record.RankState{Decision: &decision, Unread: &unread}, reason: unread.Reason,
+			waiting: []string{second, first}, ranked: 2},
+		{name: "changed part", state: record.RankState{Decision: &changed}, reason: "line changed", since: changed.ReadAt,
+			waiting: []string{first, second}, ranked: 1},
+		{name: "different project", state: record.RankState{Decision: &foreign}, reason: "line changed", since: foreign.ReadAt,
+			waiting: []string{first, second}},
+		{name: "extra holder", state: record.RankState{Decision: &extraHolder}, waiting: []string{second, first}, ranked: 2, refresh: true},
+		{name: "other issues waiting for a slot", state: record.RankState{Decision: &otherWaiting}, waiting: []string{second, first},
+			ranked: 2, refresh: true},
+		{name: "a decision key that left the line", state: record.RankState{Decision: &left}, waiting: []string{second, first},
+			ranked: 2, order: []string{second, first, "LEGION-3"}},
+		{name: "a line key the decision does not rank", state: record.RankState{Decision: &unranked}, reason: "line changed",
+			since: unranked.ReadAt, waiting: []string{second, first}, ranked: 1, order: []string{second}},
 		// A decision is expired at its deadline, the judgement's own moment here.
-		{"at expiry", record.RankState{Decision: &atExpiry}, "hidden inputs", now},
-		{"past expiry", record.RankState{Decision: &expired}, "hidden inputs", now.Add(-time.Second)},
-		{"new decision clears unread", record.RankState{Decision: &decision}, "", time.Time{}},
+		{name: "at expiry", state: record.RankState{Decision: &atExpiry}, reason: "hidden inputs", since: now,
+			waiting: []string{second, first}, ranked: 2},
+		{name: "past expiry", state: record.RankState{Decision: &expired}, reason: "hidden inputs", since: now.Add(-time.Second),
+			waiting: []string{second, first}, ranked: 2},
+		{name: "new decision clears unread", state: record.RankState{Decision: &decision}, waiting: []string{second, first}, ranked: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.state.Decision != nil {
@@ -84,19 +102,22 @@ func TestJudgeLineUsesOnlyACurrentRankDecision(t *testing.T) {
 				if facts.RankCurrent != current || (current && facts.RankReason != "") || (!current && !strings.Contains(facts.RankReason, tc.reason)) {
 					t.Errorf("current = %t, reason = %q, want current %t, reason containing %q", facts.RankCurrent, facts.RankReason, current, tc.reason)
 				}
-				block := AdmissionOf(issues, nil, rows, facts, line, held, 1).Block
-				want := []string{first, second}
-				if current {
-					want = []string{second, first}
+				if facts.RankRanked != tc.ranked || facts.RankRefresh != tc.refresh {
+					t.Errorf("ranked = %d, refresh = %t, want %d ranked, refresh %t", facts.RankRanked, facts.RankRefresh, tc.ranked, tc.refresh)
 				}
-				if !slices.Equal(block.Waiting, want) {
-					t.Errorf("waiting = %v, want %v", block.Waiting, want)
+				block := AdmissionOf(issues, nil, rows, facts, line, held, 1).Block
+				if !slices.Equal(block.Waiting, tc.waiting) {
+					t.Errorf("waiting = %v, want %v", block.Waiting, tc.waiting)
+				}
+				order := tc.order
+				if order == nil {
+					order = []string{second, first}
 				}
 				if tc.state.Decision == nil {
 					if block.Rank.ReadAt != nil || block.Rank.Setting != "" || !reflect.DeepEqual(block.Rank.Order, []string{}) {
 						t.Errorf("rank = %+v before any decision, want no setting or time and an empty order", block.Rank)
 					}
-				} else if d := tc.state.Decision; block.Rank.Setting != d.Setting || block.Rank.ReadAt == nil || !block.Rank.ReadAt.Equal(d.ReadAt) || !slices.Equal(block.Rank.Order, []string{second, first}) {
+				} else if d := tc.state.Decision; block.Rank.Setting != d.Setting || block.Rank.ReadAt == nil || !block.Rank.ReadAt.Equal(d.ReadAt) || !slices.Equal(block.Rank.Order, order) {
 					t.Errorf("rank = %+v, want the stored decision, whether current or stale", block.Rank)
 				}
 				wantUnread := tc.state.Unread

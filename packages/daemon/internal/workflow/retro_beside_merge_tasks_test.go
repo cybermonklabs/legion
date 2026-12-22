@@ -38,7 +38,7 @@ func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 			return err
 		}
 		for _, task := range []string{"b", "a"} {
-			branch, err := st.AssignTaskBranch(t.Context(), tx, root.Key, root.Generation, task)
+			branch, err := st.AssignTaskBranch(t.Context(), tx, storedTaskID(t, tx, st, root.Key, root.Generation, task))
 			if err != nil {
 				return err
 			}
@@ -99,9 +99,9 @@ func laterTaskText(t *testing.T, pool *pgxpool.Pool, key string, generation uint
 // move into merging finds made (record.MergedInMerging, mergeClosesAtMove) is b's, which is open,
 // so the merger starts and nothing closes.
 //
-// The fault it catches is the release reading the issue's own pull request
-// (record.Store.PullRequestRow), which on a plan of several tasks is another task's (its control:
-// a's merged #42 starts no merger, and the release closes the issue on a's merge).
+// The fault it catches is the release reading the pull request on the issue's own branch, which on
+// a plan of several tasks is another task's (its control: a's merged #42 starts no merger, and the
+// release closes the issue on a's merge).
 func TestTheReleaseOfAHeldParentOfTwoTasksNamesTheMergingTasksPullRequest(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -126,9 +126,9 @@ func TestTheReleaseOfAHeldParentOfTwoTasksNamesTheMergingTasksPullRequest(t *tes
 // The retro beside the merge of a run whose plan holds two tasks (heldParentOfTwoTasks) is the
 // retro of the task that merges: its start names b's plan task and b's own branch
 // legion/LEGION-208.b, as the merger's start beside it does, and its text's working copy line
-// names b's working copy (rs.walk.Branch). The retro is a task of no phase, whose delivery adopts
-// no working copy, so the start's branch is the branch its delivery says it works on
-// (supervise.Delivery.BranchOf). A later version that gives b another text reaches the retro at
+// names b's working copy (rs.walk.Branch). The retro is a task of no phase, so the start's branch
+// is the branch its delivery says it works on (supervise.Delivery.BranchOf). A later version that
+// gives b another text reaches the retro at
 // its send: the send reads the plan of the retro's run and rewrites the retro's owner's part with
 // the text in force of the task its start names (the daemon's taskText and withTextInForce,
 // SentTask), and a's text stays out of it.

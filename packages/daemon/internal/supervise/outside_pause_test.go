@@ -21,6 +21,7 @@ import (
 // The negative control is WakeQueue reading Claim.DeathCharged in place of Claim.chargedDeath:
 // the relaunch of the end from outside the pod then joins the first queue.
 func TestAPausesReleaseJoinsAnOutsideEndsRelaunchToTheSecondQueueAndADeathsToTheFirst(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name    string
 		reading runtime.PodEndReading

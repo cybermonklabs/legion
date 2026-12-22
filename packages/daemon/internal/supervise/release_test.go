@@ -27,6 +27,7 @@ func (s cancelAtCheckLaunch) CheckLaunch(ctx context.Context, _ Claim) error {
 // claim stored queued at that generation with no process, which the daemon's next boot counts as a
 // launch to finish, never launching at a generation no process was started for (LEGION-650).
 func TestAStopBetweenAReleasedLaunchsAdmissionAndItsLaunchLeavesItQueuedAtItsGeneration(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		pending *Delivery
@@ -83,6 +84,7 @@ func TestAStopBetweenAReleasedLaunchsAdmissionAndItsLaunchLeavesItQueuedAtItsGen
 // launch_uncertain, which its readers take for a claim that may still have a process, after the
 // boot's reconciliation had shown it has none (LEGION-650).
 func TestARefusedRelaunchOfAReleasedLaunchLeavesTheStoreAndTheMachineAgreeing(t *testing.T) {
+	t.Parallel()
 	uncertain := queuedClaim()
 	uncertain.State, uncertain.Generation, uncertain.TreeEpoch = StateLaunchUncertain, 1, 1
 	store := &epochStore{epoch: 1, reserved: true}
@@ -112,6 +114,7 @@ func TestARefusedRelaunchOfAReleasedLaunchLeavesTheStoreAndTheMachineAgreeing(t 
 // refuses is undone: the claim stays launch_uncertain in memory as it is in the store, so nothing
 // launches on a release no restart would find.
 func TestAReleaseTheStoreDoesNotTakeIsUndone(t *testing.T) {
+	t.Parallel()
 	for _, tc := range claimWriteFailures() {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newBareHarness(t)
@@ -150,6 +153,7 @@ func TestAReleaseTheStoreDoesNotTakeIsUndone(t *testing.T) {
 }
 
 func TestForgetSessionDropsAReleasedUncertainLaunchBeforeItStartsAgain(t *testing.T) {
+	t.Parallel()
 	h := newBareHarness(t)
 	uncertain := queuedClaim()
 	uncertain.State, uncertain.Generation, uncertain.Session, uncertain.SessionFile = StateLaunchUncertain, 1, session, sessionFile

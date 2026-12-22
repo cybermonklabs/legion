@@ -59,9 +59,9 @@ export const BROKER_REQUEST_REASON_MAX = 400;
 
 export type DispatchTokenScope = (typeof DISPATCH_TOKEN_SCOPES)[number];
 
-/** The agent that made an act for the person it acts for: the session a broker-issued token
- *  proved, and the personal token presented, by id and name. It is absent wherever the person
- *  acted themselves, which is every act made at a browser.
+/** The session or personal token that acted: for a person, their agent's credential; for a
+ *  session, its own broker token or the daemon the broker proved acted for it. It is absent
+ *  when a person acted directly at a browser.
  *
  *  `scopes` is the set of `DISPATCH_SCOPES` that credential held at
  *  the act (a Legion daemon's `legion-status` and `read` are never recorded), recorded with it and
@@ -69,8 +69,8 @@ export type DispatchTokenScope = (typeof DISPATCH_TOKEN_SCOPES)[number];
  *  next, and does not undo what it did while it held `approve` or `p0`. `p0` lets a credential
  *  make work P0, as `DISPATCH_SCOPES` says, and no mint gives it by default.
  *
- *  `session_proven` is `true` only when the credential itself proved `session` (a broker-issued
- *  token's own session); a session a personal token's request named is recorded without it. */
+ *  `session_proven` is `true` only when the credential itself proved `session`, as its own
+ *  session or its delegated actor; a personal token's body-supplied session carries no mark. */
 export const ActorActSchema = z
   .strictObject({
     session: z.string().optional(),
@@ -100,6 +100,7 @@ export const ActorSchema = z.union([
     .strictObject({
       kind: z.literal("session"),
       id: z.string(),
+      act: ActorActSchema.optional(),
       origin: ActorOriginSchema.optional(),
       owner: z.string().optional(),
       /** The subject of the verified service token that authenticated the write
@@ -109,8 +110,8 @@ export const ActorSchema = z.union([
        *  access token the secrets broker issued for that project and never from a body, as it
        *  reads `service` from a service token; it is absent under every credential that names
        *  none, a browser cookie, a personal token and a broker token scoped to its person
-       *  included. A token that names a project also writes other projects' objects, as a
-       *  credential that names none does, except in a private project it does not name. */
+       *  included. Ordinary named tokens may also write other public projects; delegated tokens
+       *  write only their named project, except for an authorized projectless delivery reply. */
       project: z.string().optional(),
       proven: z.literal(true).optional(),
     })
@@ -132,23 +133,37 @@ export type WrittenActorAct = z.output<typeof ActorActSchema>;
 
 export type WrittenActor = z.output<typeof ActorSchema>;
 
+// The API's Actor/ActorAct shapes use booleans and open scope strings, and write-response readers
+// also use these inbound schemas. Retaining provenance must not reject an API-valid answer.
+const inboundActSchema = z.object({
+  session: z.string().optional(),
+  session_proven: z.boolean().optional(),
+  token_id: z.string().optional(),
+  token_name: z.string().optional(),
+  scopes: z.array(z.string()).optional(),
+});
+
 /**
  * An actor as a bus frame carries it, in the three readings the inbound parsers need.
  *
  * `kind` is an open string in each: JetStream retains a frame for 72 hours, so a reader may still
  * see an actor kind the server no longer writes, and a renderer that refuses the frame over it
- * drops an event it could have shown. `InboundActorSchema` is a comment's or a message's author,
- * whose extra fields no reader of these frames carries; `InboundWriterSchema` keeps the fields it
- * does not declare, as the payloads holding it do; `InboundBySchema` is the writer of a record
- * whose id a frame may omit.
+ * drops an event it could have shown. Each reading keeps the proven subject and acting session.
+ * `InboundActorSchema` strips other fields; `InboundWriterSchema` keeps fields it does not
+ * declare, as the payloads holding it do; `InboundBySchema` also permits an omitted id.
  */
-export const InboundActorSchema = z.object({ kind: z.string(), id: z.string() });
+export const InboundActorSchema = z.object({
+  kind: z.string(),
+  id: z.string(),
+  proven: z.boolean().optional(),
+  act: inboundActSchema.optional(),
+});
 
-export const InboundWriterSchema = InboundActorSchema.passthrough();
+export const InboundWriterSchema = InboundActorSchema.extend({
+  act: inboundActSchema.passthrough().optional(),
+}).passthrough();
 
-export const InboundBySchema = z
-  .object({ kind: z.string(), id: z.string().optional() })
-  .passthrough();
+export const InboundBySchema = InboundWriterSchema.extend({ id: z.string().optional() });
 
 /** What a credential request's kind is, as the secrets broker names it: a secret an agent asked
  *  its person for, or a machine login a launcher asked to enrol. */
@@ -246,7 +261,8 @@ export type ExternalLink = z.output<typeof ExternalLinkSchema>;
  *  writes it nowhere. */
 export type GatedStep = (typeof GATED_STEPS)[number];
 
-/** `project.created` and `project.updated` carry the project row itself. */
+/** The project row: what the project reads answer and `project.updated` carries.
+ *  `project.created` carries it with the project's visibility (ProjectCreatedEventPayloadSchema). */
 export const ProjectSchema = z
   .strictObject({
     key: z.string(),
@@ -267,11 +283,26 @@ export const ProjectSchema = z
      *  role-holder publication passes only on a credential that proves
      *  `legion-daemon:<project>`. Off by default. Dispatch always answers it. */
     proven_sessions: z.boolean(),
-    /** The project's delivery-rank setting. Older events and servers omit it. */
-    rank_order: z.enum(["priority_first", "board_rank_alone"]).optional(),
+    /** The project's delivery-rank revision, which a change of its visibility, or of the rank
+     *  setting the delivery-rank cutover stores, advances: 0 for a project whose setting and
+     *  visibility never changed. Older events and servers omit it. */
+    rank_revision: z.number().int().nonnegative().optional(),
     created_at: z.string(),
   })
   .readonly();
+
+/** `project.created`'s row: the project row, and the project's visibility after the create,
+ *  which Legion's event store reads to keep a private project's rows out of what every tailnet
+ *  member reads. `project.updated`'s row and the project reads carry no visibility, so the
+ *  project row's schema leaves it out. Older events omit it. */
+export const ProjectCreatedEventPayloadSchema = z
+  .strictObject({
+    ...ProjectSchema.unwrap().shape,
+    visibility: z.enum(["public", "private"]).optional(),
+  })
+  .readonly();
+
+export type ProjectCreatedEventPayload = z.output<typeof ProjectCreatedEventPayloadSchema>;
 
 /** The `mapping` of a stored `settings.repo_project.updated` event. No current build writes
  *  these events. Dispatch keeps events from earlier builds as history. */
@@ -413,9 +444,10 @@ export const PriorityUpdatedEventPayloadSchema = z
 export type PriorityUpdatedEventPayload = z.output<typeof PriorityUpdatedEventPayloadSchema>;
 
 /** `project.access_changed`: one write of a project's owner, visibility, access list or Slack
- *  channels committed. It names the project and which change it was, and nothing else: no email,
- *  group name or channel id, since every reader of the project's events reads it. It is owned by
- *  the project and wakes nobody. */
+ *  channels committed. It names the project, which change it was, the project's visibility after
+ *  the write and its delivery-rank revision, and nothing else: no email, group name or channel id,
+ *  since every reader of the project's events reads it. It is owned by the project and wakes
+ *  nobody. */
 export const ProjectAccessChangedEventPayloadSchema = z
   .strictObject({
     project: z.string(),
@@ -428,9 +460,25 @@ export const ProjectAccessChangedEventPayloadSchema = z
       "group_removed",
       "slack_channels",
     ]),
+    /** The project's visibility after the write; absent from an older Dispatch. */
+    visibility: z.enum(["public", "private"]).optional(),
+    /** The project's delivery-rank revision after the change; absent from an older Dispatch. */
+    rank_revision: z.number().int().nonnegative().optional(),
   })
   .readonly();
 
 export type ProjectAccessChangedEventPayload = z.output<
   typeof ProjectAccessChangedEventPayloadSchema
 >;
+
+/** `access_group.changed`: one access group was made, had its owner or members written, or was
+ *  deleted. It names the group and which of the three writes it was, and carries no owner and no
+ *  member: a reader that needs them reads the group. A group belongs to no project, so the event
+ *  names no owner (`issue_key` null, `project` empty), wakes nobody (`notify` false) and the
+ *  outbox publishes it on no subject. Strict: the Go writer (`AccessGroupEventPayload` in
+ *  `packages/envoy/internal/dispatch/model`) emits exactly these two fields. */
+export const AccessGroupChangedEventPayloadSchema = z
+  .strictObject({ name: z.string(), change: z.enum(["created", "updated", "deleted"]) })
+  .readonly();
+
+export type AccessGroupChangedEventPayload = z.output<typeof AccessGroupChangedEventPayloadSchema>;

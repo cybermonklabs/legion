@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -43,11 +44,11 @@ func PriorityDecision(ask intake.RankAsk, issue func(string) Issue) *record.Rank
 
 // Decision orders the exact request by the fixture's setting. It keeps the order of returns
 // within each band and sorts starts by board rank, then by key. First is the first of the ask's
-// waiting keys in that line, and the decision keeps the ask's waiting and returned keys as the
-// daemon stores them.
+// waiting keys in that line, and the decision keeps the ask's waiting keys as the daemon stores
+// them.
 func Decision(ask intake.RankAsk, setting record.RankSetting, readAt time.Time, issue func(string) Issue) *record.RankDecision {
 	d := &record.RankDecision{Project: ask.Project, Setting: setting, ReadAt: readAt,
-		Waiting: slices.Clone(ask.Waiting), Returned: slices.Clone(ask.Returned),
+		Waiting: slices.Clone(ask.Waiting),
 		ReadSet: record.RankReadSet{Issues: map[string]int64{}, Projects: map[string]int64{ask.Project: 1}}}
 	d.Holders = make([]record.RankHolder, 0, len(ask.Holding))
 	byKey := make(map[string]Issue, len(ask.Returned)+len(ask.Starting)+len(ask.Holding))
@@ -159,7 +160,7 @@ func Drain(t testing.TB, pool store.TxPool, handlers ...intake.Handler) {
 		if !ok {
 			continue
 		}
-		if err := DrainAdmission(store.ForConcurrentWorker(t.Context()), pool, a, handlers...); err != nil {
+		if err := DrainAdmission(pg.Worker(t.Context(), pg.ClassSupervise), pool, a, handlers...); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -45,8 +45,20 @@ func (liveTrees) IssuesClaims(context.Context, string, []string) ([]supervise.Cl
 func (liveTrees) ReadClaim(context.Context, claim.Token) (supervise.Claim, bool, error) {
 	return supervise.Claim{}, false, nil
 }
+func (liveTrees) LongClaimIssues(context.Context, string, string, time.Time, int) ([]string, error) {
+	return nil, nil
+}
 func (liveTrees) PlanAgents(context.Context, string, string) (map[claim.Agent]claim.Role, error) {
 	return nil, nil
+}
+func (liveTrees) GatewayClass(context.Context, string, string) (runtime.GatewayClass, error) {
+	return runtime.GatewayClass{}, nil
+}
+func (liveTrees) GatewayClasses(context.Context, string) (map[string]runtime.GatewayClass, error) {
+	return nil, nil
+}
+func (liveTrees) RaiseGatewayClass(context.Context, string, string, int64, bool) (runtime.GatewayClass, error) {
+	return runtime.GatewayClass{}, nil
 }
 
 // The orphan sweep is told what knownClaims makes of the daemon's claims, and the Sandbox runtime
@@ -87,7 +99,7 @@ func TestTheOrphanSweepKeepsASuspendedControllersSandboxAndDeletesARetiredOnes(t
 				trees.unretired = controller
 			}
 			rt, err := sandbox.New(ctx, sandboxRESTConfig(server.URL), sandbox.Options{
-				Namespace: "legion", Project: "legion", Store: trees, Image: "ghcr.io/example/worker@sha256:" + strings.Repeat("a", 64),
+				Namespace: "legion", Project: "legion", DispatchProject: "LEGION", Store: trees, Image: "ghcr.io/example/worker@sha256:" + strings.Repeat("a", 64),
 				StorageClass: "standard", IssueVolume: resource.MustParse("1Gi"), StreamURL: "tcp://127.0.0.1:13371", Resources: defaultReservations(t),
 				SessionStore: ompsessions.Store{Kind: ompsessions.StorePostgres, DSNSecret: "SESSION_DSN"}, Contracts: sandboxContracts(),
 				Tools:       sandbox.Tools{GH: "/usr/bin/gh", Git: "/usr/bin/git", JJ: "/usr/bin/jj", Legion: "/opt/legion/bin/legion", AgentSecrets: "/opt/legion/bin/agent-secrets"},

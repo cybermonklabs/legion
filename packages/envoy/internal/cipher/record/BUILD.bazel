@@ -33,6 +33,7 @@ go_test(
         "record_test.go",
         "stored_text_test.go",
     ],
+    check = "//packages/envoy/scripts:database_skips_check",
     embed = [":record"],
     deps = [
         "//packages/envoy/internal/cipher/groups/groupstest",

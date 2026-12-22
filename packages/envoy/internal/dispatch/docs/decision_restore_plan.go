@@ -62,7 +62,7 @@ func (r *issueRestore) planRestores(ctx context.Context, work []graphcensus.Rest
 			if *row.BlockArtifactID != r.spec.id {
 				continue
 			}
-			if r.askBlocks[r.spec.id][item.BlockID] {
+			if r.askBlocks[r.spec.id][item.BlockID] != "" {
 				r.service.log().Warn("dispatch: the decisions step leaves an ask whose block its spec holds again since it was read",
 					"issue", r.issue, "ask", item.Ask)
 				continue
@@ -94,7 +94,7 @@ func (r *issueRestore) planRestores(ctx context.Context, work []graphcensus.Rest
 				r.decline(declined)
 				continue
 			}
-			restore.from = item.Address
+			restore.from, restore.indexed = item.Address, r.askBlocks[r.decisions.id][item.BlockID]
 		}
 		if r.specBlocks[item.BlockID] || r.specRowHolds(item.BlockID, row.ID) {
 			id, err := r.freshBlockID(ctx)
@@ -143,7 +143,7 @@ func (r *issueRestore) planDocumentMoves(ctx context.Context) error {
 		if named && r.removed[row.ID] {
 			continue
 		}
-		restore := &restoredBlock{id: id, work: graphcensus.RestoreWork{
+		restore := &restoredBlock{id: id, indexed: r.askBlocks[r.decisions.id][id], work: graphcensus.RestoreWork{
 			Shape: graphcensus.RestoreMoves, Issue: r.issue, BlockID: id, Spec: r.spec.refKey,
 		}}
 		if named {
@@ -154,7 +154,7 @@ func (r *issueRestore) planDocumentMoves(ctx context.Context) error {
 			restore.rowless = true
 		}
 		switch {
-		case restore.rowless && r.askBlocks[r.spec.id][id]:
+		case restore.rowless && r.askBlocks[r.spec.id][id] != "":
 			restore.joins = true
 		case r.specBlocks[id] || r.specRowHolds(id, restore.row.ID):
 			fresh, err := r.freshBlockID(ctx)
@@ -476,7 +476,7 @@ func (r *issueRestore) askBlockOf(ask string) (issueDocument, string, bool) {
 	}
 	row, held := r.rows[ask]
 	if !held || row.State != asks.StateAnswered || row.BlockID == nil || row.BlockArtifactID == nil ||
-		r.decisions != nil && *row.BlockArtifactID == r.decisions.id || !r.askBlocks[*row.BlockArtifactID][*row.BlockID] {
+		r.decisions != nil && *row.BlockArtifactID == r.decisions.id || r.askBlocks[*row.BlockArtifactID][*row.BlockID] == "" {
 		return issueDocument{}, "", false
 	}
 	document, stands := r.documents[*row.BlockArtifactID]

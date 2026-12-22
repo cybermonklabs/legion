@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -222,8 +224,9 @@ func TestARebuildFromMarkdownHoldingABlockIDPastTheBoundIsWritten(t *testing.T) 
 // accepted as main's is: the document then holds the id, the block carrying it is no graph node
 // and the others are, and no write fails, with a 500 or on an index key past its limit
 // (SQLSTATE 54000).
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestASuggestionWritingABlockIDPastTheBoundIsAccepted(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	_, handler, database := browserDocumentService(t)
@@ -244,8 +247,10 @@ func TestASuggestionWritingABlockIDPastTheBoundIsAccepted(t *testing.T) {
 	}
 
 	requireStoredWithoutLongIDNode(t, handler, database, issue.PrimaryArtifactID, long, "A note.", "Other paragraph.")
-	if line := logs.Lines("SQLSTATE 54000"); line != "" {
-		t.Fatalf("a write failed on an index key past its limit: %.400s", line)
+	for line := range strings.Lines(logs.String()) {
+		if store.TextNamesSQLState(line, pgerrcode.ProgramLimitExceeded) {
+			t.Fatalf("a write failed on an index key past its limit: %.400s", line)
+		}
 	}
 }
 
@@ -449,8 +454,9 @@ func TestALongNamedDocumentIsReadByItsOwnReference(t *testing.T) {
 // which a browser's edit writes, and which no Postgres B-tree key holds - are written as any
 // anchor is, each anchored to that block, and the document's blocks count both against it. No
 // write fails on an index key past its limit (SQLSTATE 54000).
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnAnchorInsideABlockWhoseIDIsPastTheBoundIsWritten(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	documentService, handler, _ := browserDocumentService(t)
@@ -490,7 +496,9 @@ func TestAnAnchorInsideABlockWhoseIDIsPastTheBoundIsWritten(t *testing.T) {
 	if !counted {
 		t.Fatalf("blocks = %.400v, want the long-id callout counting one comment and one ask", blocks)
 	}
-	if line := logs.Lines("SQLSTATE 54000"); line != "" {
-		t.Fatalf("a write failed on an index key past its limit: %.400s", line)
+	for line := range strings.Lines(logs.String()) {
+		if store.TextNamesSQLState(line, pgerrcode.ProgramLimitExceeded) {
+			t.Fatalf("a write failed on an index key past its limit: %.400s", line)
+		}
 	}
 }

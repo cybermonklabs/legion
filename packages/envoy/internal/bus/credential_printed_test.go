@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
@@ -370,19 +369,20 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 			}
 			return false
 		}
+		// requireLogged waits for lines under the shared wait alone (testwait.Until): nats.go hands each
+		// callback to its async dispatcher, which a loaded machine delays with nothing wrong. Its
+		// failure prints the lines still missing and the log so far.
 		requireLogged := func(what string, lines ...[2]string) {
 			t.Helper()
-			missing := func() (absent [][2]string) {
+			testwait.Until(t, what+": its lines logged, so the check below sees them", func() (string, bool) {
+				var absent [][2]string
 				for _, line := range lines {
 					if !logged(line[0], line[1]) {
 						absent = append(absent, line)
 					}
 				}
-				return absent
-			}
-			if !testwait.Holds(30*time.Second, 100*time.Millisecond, func() bool { return len(missing()) == 0 }) {
-				t.Fatalf("%s: no %q line logged within 30s, so the check below sees nothing of it:\n%s", what, missing(), logs)
-			}
+				return fmt.Sprintf("%q not logged; the log so far:\n%s", absent, logs), len(absent) == 0
+			})
 		}
 		withUser := func(t *testing.T, raw, user string) string {
 			t.Helper()
@@ -423,7 +423,8 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 		// The token in the URL admitted: its connect, a slow consumer's asynchronous error with the
 		// subscription's subject, the disconnect while the server is stopped, and the reconnect once
 		// it starts again. testnats holds the stopped server's port and refuses each connection
-		// there after accepting it, which nats.go reports to no callback.
+		// there after accepting it, which nats.go since v1.56.0 reports to ReconnectErrCB as a
+		// failed reconnect attempt (doReconnect, nats-io/nats.go#2229).
 		admitting, admittingURL := testnats.StartConfig(t, fmt.Sprintf("authorization {\n  token: %q\n}\n", token), nil, false)
 		admittedInURL, err := Dial("printed-url-token-admitted", []string{withUser(t, admittingURL, token)}, lookupOf(nil), WithConnectInBackground(), WithLogger(logs.logger))
 		require.NoError(t, err)
@@ -435,7 +436,7 @@ func TestTheBusCredentialPrintsNoSeedOrToken(t *testing.T) {
 		for range 5 {
 			require.NoError(t, admittedInURL.Publish("printed.slow", []byte("{}")))
 		}
-		require.NoError(t, admittedInURL.Flush())
+		require.NoError(t, admittedInURL.FlushWithContext(testnats.Context(t)))
 		requireLogged("the slow consumer", [2]string{"printed-url-token-admitted", "envoy nats async error"})
 		admitting.Stop(t)
 		requireLogged("the stopped server's disconnect", [2]string{"printed-url-token-admitted", "envoy nats disconnected"})

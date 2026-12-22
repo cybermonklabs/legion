@@ -20,6 +20,11 @@ export const EMPTY_DRAFT_REFUSAL = "Write something first.";
 export function emptyDraftRefusal(text: string): string | null {
   return ownWords(text).trim() === "" ? EMPTY_DRAFT_REFUSAL : null;
 }
+
+/** A fact a host reads of a draft (`DraftStore.useSelected`): a value React compares by value, so
+ *  the host re-renders only when the fact changes. */
+type DraftFact = string | number | boolean | null | undefined;
+
 /** One keyed store of unsent drafts, and the ways its callers reach it. Its drafts are `D`: text
  *  (`createDraftStore`), or the records a store's own `DraftKind` keeps (the reply drafts',
  *  `reply-drafts.ts`). */
@@ -57,11 +62,20 @@ export interface DraftStore<D = string> {
    *  since what a field hands it meanwhile - the shell going, its fields with it - is theirs too.
    *  Another person's drafts, and what the tab keeps for them, stay. */
   signedOut(login: string): void;
+  /** Calls `listener` whenever the key's draft changes, until the function it answers is called:
+   *  what a host that reads the draft at its own times (`answer-drafts.ts`, `AnswerWords`)
+   *  subscribes with. */
+  subscribe(key: string, listener: () => void): () => void;
   /** The key's draft and its setter; the component re-renders whenever any field for that key
    *  changes it. An updater reads the draft as it is now, so a text added when an upload lands
    *  never overwrites what another upload or a keystroke put there since the render that
    *  started it. */
   useDraft(key: string): [D, Dispatch<SetStateAction<D>>];
+  /** What `select` reads of the key's draft; the component re-renders only when that value
+   *  changes, not at each keystroke a field writes. A host that draws a fact of a draft its own
+   *  child writes (whether one is kept, its words once no field shows them) reads it here, so a
+   *  keystroke in the box re-renders the box alone, not the thread around it. */
+  useSelected<T extends DraftFact>(key: string, select: (draft: D) => T): T;
 }
 
 /** What a store's drafts are, to the store: the draft it reads for a key it holds nothing under,
@@ -344,9 +358,13 @@ export function draftStore<D>(
     }
   };
 
-  function useDraft(key: string): [D, Dispatch<SetStateAction<D>>] {
+  function useSelected<T>(key: string, select: (draft: D) => T): T {
     const subscribeToKey = useCallback((listener: () => void) => subscribe(key, listener), [key]);
-    const draft = useSyncExternalStore(subscribeToKey, () => read(key));
+    return useSyncExternalStore(subscribeToKey, () => select(read(key)));
+  }
+
+  function useDraft(key: string): [D, Dispatch<SetStateAction<D>>] {
+    const draft = useSelected(key, (whole) => whole);
     const setDraft = useCallback((next: SetStateAction<D>) => set(key, next), [key]);
     return [draft, setDraft];
   }
@@ -429,7 +447,9 @@ export function draftStore<D>(
         }
       }
     },
+    subscribe,
     useDraft,
+    useSelected,
   };
 }
 

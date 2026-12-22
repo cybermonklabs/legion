@@ -1,3 +1,4 @@
+-- replaces: 20261130131125_pull_request_texts.up.sql sha256:6ba6cddaf101fe1b87797c9f4f33dac1979ce5689ec0c469df58f021bace615b
 -- 20261130131125_pull_request_texts.up.sql
 --
 -- The texts of a pull request as a read of GitHub answers them, and the stamps of a refused read
@@ -27,10 +28,8 @@
 -- attribution_database_refusal() answers the line that names the encoding or the collation of any
 -- other database, and null for this one; attribution_database_refuse() raises that line, so a
 -- refused database stores nothing of this migration, and it is dropped once it has run. It is a
--- function the migration selects and drops, not a DO block: a DO block takes the table-size
--- exemption and the bounded-write admission from every later migration pending in the same deploy
--- (pgmigrate's takesLaterExemptions). The census file beside this one holds the same test, so a
--- refused database stops the deploy before the serving release stops.
+-- function the migration selects and drops. A refused database fails this migration and the
+-- boot applying it; there is no separate pre-deploy refusal.
 --
 -- pull_request_heads_unread_write, as 20261130131124 left it, is replaced with the same body
 -- without issue_key and attribution_source in its two tuples: an update of the issue alone neither
@@ -58,7 +57,7 @@
 -- pull_request_heads and delivery_pull_requests are each held ACCESS EXCLUSIVE for the catalog
 -- write from their alter table to the commit, and each index on them reads the table once under
 -- that lock. The foreign key takes SHARE ROW EXCLUSIVE on pull_request_heads, which the migration
--- already holds. The census holds both tables to its 1 GiB limit (the census file says why).
+-- already holds.
 --
 -- The release before this migration names neither the table nor the new columns, and its writes
 -- of a head row run the narrowed trigger, so it serves beside this one unchanged. Rolling back

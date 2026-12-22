@@ -15,7 +15,7 @@ import (
 // then applies the fact on that context. pool is the pool the fact applies on. A read of the store
 // opens its own transaction there, and closes it before any wait.
 //
-// A fact applied inside a transaction already open on ctx (store.CommitScoped) is read by no
+// A fact applied inside a transaction already open on ctx (pg.CommitScoped) is read by no
 // Reader. A read there would run inside that transaction and its fact lock. Such a fact is applied
 // with nothing read first.
 type Reader interface {

@@ -10,6 +10,7 @@ import type {
 import type { BlockSchema } from "../../api/types";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { requestCodeHighlighting } from "../refs/code-highlighting";
+import { gitHubSnippetPreviews } from "../refs/github-snippets";
 import { requestMermaidDrawing } from "../refs/mermaid-diagrams";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import type { RequirementSlots } from "./ask-block";
@@ -33,7 +34,8 @@ export type EditorHandle = ProofEditorHandle;
 declare global {
   interface Window {
     /** A browser check sets this before the page loads to reach a loader the page offers no
-     *  control for. The page never sets it. */
+     *  control for, or to read a bound editor's whole model and selection (`e2e/editor.ts`,
+     *  `editorDocument`). The page never sets it. */
     __dispatchEditorHandles?: WeakMap<Element, EditorHandle>;
   }
 }
@@ -75,7 +77,9 @@ export type CreateEditor = (root: HTMLElement, options: EditorOptions) => Promis
 // The editor library sits behind `import()` so the issue route ships none of it until a
 // document mounts; `importWhenOnline` holds the retry policy for a chunk that fails offline.
 // Every editor's mermaid blocks (the live document, a read-only one, a past version) draw through
-// `requestMermaidDrawing`, in the Mermaid worker comments use, never on the page's thread.
+// `requestMermaidDrawing`, in the Mermaid worker comments use, never on the page's thread, and every
+// editor draws a GitHub line link alone in its paragraph with its lines under it
+// (`gitHubSnippetPreviews`), as a rendered body does.
 //
 // Dispatch's own node views travel with it (`ask-block.ts`): they are written against the
 // `DOMSerializer` and the views and plugins the editor's library exports, so a page that imported
@@ -108,6 +112,7 @@ export const createEditor: CreateEditor = async (root, options) => {
     },
     drawMermaid: requestMermaidDrawing,
     highlightCode: requestCodeHighlighting,
+    drawLinkPreview: gitHubSnippetPreviews,
   });
   // Binding shows the editor from its first batch, before the full build resolves.
   for (const [name, value] of Object.entries(editorAttributes)) {

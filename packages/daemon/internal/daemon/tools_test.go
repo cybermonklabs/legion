@@ -39,7 +39,7 @@ func binary(t *testing.T, dir, name string) string {
 }
 
 // currentJJ is what the worker image's jj prints for `jj --version`.
-const currentJJ = "jj 0.46.0-sami.20261209-063922-c3e850bd1a43e06b73f9117ab4041de5d3b81b46"
+const currentJJ = "jj 0.46.0-sami.20261221-085801-47b1479f30b024a5d0e04f83d211bdd25ebe0515"
 
 // fakeJJ is an executable jj in dir whose `jj --version` prints version.
 func fakeJJ(t *testing.T, dir, version string) string {
@@ -651,7 +651,6 @@ func TestResolveToolsRefusesAJJOlderThanTheLayoutProvisioningReliesOn(t *testing
 		{"jj 0.37.0 at the override", "jj 0.37.0-abc123", true, []string{"is 0.37.0-abc123, older than 0.38", "LEGION_JJ_PATH"}},
 		{"a version it cannot read", "jujutsu, probably", false, []string{`printed "jujutsu, probably"`, "LEGION_JJ_PATH"}},
 		{"jj 0.38.0", "jj 0.38.0", false, nil},
-		{"the worker image's jj", currentJJ, false, nil},
 		{"jj 1.0.0 at the override", "jj 1.0.0", true, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

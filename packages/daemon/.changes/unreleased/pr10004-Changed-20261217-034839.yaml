@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The daemon links nkeys v0.5.1, which nats-server 2.15.4 requires, and reads an nkey seed only in
+  its canonical spelling. The pane seed (`nats_nkey_seed_file`, or `NATS_NKEY_SEED_FILE` and
+  `NATS_NKEY_SEED`) and the daemon's own seed (`nats_daemon_nkey_seed_file`, or
+  `NATS_DAEMON_NKEY_SEED_FILE` and `NATS_DAEMON_NKEY_SEED`) are refused when the seed is broken
+  across lines inside it, or when its third or last letter is not the canonical one, which nkeys
+  v0.4 read as the same seed. Surrounding whitespace is still trimmed. Before upgrading, write each
+  seed on one line in its canonical spelling.
+time: 2026-12-17T03:48:39Z
+custom:
+  Issue: pr10004

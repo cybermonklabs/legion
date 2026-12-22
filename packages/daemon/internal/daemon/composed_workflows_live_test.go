@@ -32,10 +32,8 @@ import (
 // reader case; the driver records its hash apart from the production sources.
 const composedPreviousReaderOverlay = "packages/daemon/internal/dispatch/composed_previous_reader_test.go"
 
+//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it writes Dispatch's and the daemon's logs and its captures into the one directory LEGION_E2E_COMPOSED_EVIDENCE names, which a proof beside it would share.
 func TestComposedWorkflowsLive(t *testing.T) {
-	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it writes Dispatch's
-	// and the daemon's logs and its captures into the one directory LEGION_E2E_COMPOSED_EVIDENCE names,
-	// which a proof beside it would share.
 	if os.Getenv(liveNATSURLEnv) == "" {
 		t.Skip("scripts/e2e/composed-workflows.sh supplies the real services")
 	}
@@ -89,7 +87,6 @@ func composedReaders(t *testing.T) {
 	documentRef := dispatch.DocumentRef(parent.Key, false, "binding-md")
 	reference := "dispatch://" + child.Key
 	markdown := ":::plan_task{#child steps=\"implementer\" issue=\"" + reference + "\"}\nBuild the parser.\n:::\n"
-	artifacts := "/api/v1/issues/" + parent.Key + "/artifacts"
 	schemaBody := composedHTTP(t, r, "readers-schema.json", http.MethodGet, "/api/v1/schema/blocks", nil, http.StatusOK)
 	var schema struct {
 		Version int `json:"version"`
@@ -105,28 +102,20 @@ func composedReaders(t *testing.T) {
 	if err := json.Unmarshal(schemaBody, &schema); err != nil {
 		t.Fatal(err)
 	}
+	// The issue scalar is read from 17, and the build under test creates it, so that build writes
+	// the binding document itself, with no test hook.
 	found := false
+	issueCreatableSince := 0
 	for _, typ := range schema.Types {
 		if typ.Name == "plan_task" {
 			issue, ok := typ.Attributes["issue"]
-			found = ok && issue.Kind == "issue" && issue.Since == 17 && issue.CreatableSince == 18
+			issueCreatableSince = issue.CreatableSince
+			found = ok && issue.Kind == "issue" && issue.Since == 17 && schema.Version >= issue.Since && issueCreatableSince <= schema.Version
 		}
 	}
-	if schema.Version != 17 || !found {
-		t.Fatalf("installed reader schema lost the issue kind or staging: %s", schemaBody)
+	if !found {
+		t.Fatalf("installed reader schema lost the issue kind or its writer: want since 17 and creatable_since at most the served %d: %s", schema.Version, schemaBody)
 	}
-	refused := composedHTTP(t, r, "readers-first-write-refused.json", http.MethodPost, artifacts,
-		map[string]any{"name": "binding.md", "content": markdown}, http.StatusBadRequest)
-	if !strings.Contains(string(refused), "cannot write it yet") {
-		t.Fatalf("first introduction lost its creation refusal: %s", refused)
-	}
-
-	// The existing server test hook models the next writer. It is explicit in the provenance,
-	// changes no schema declaration, and is never enabled in a production process.
-	r.scratch.stop()
-	original := append([]string(nil), r.scratch.env...)
-	r.scratch.env = append(r.scratch.env, "DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1")
-	r.scratch.start()
 	token := r.mintPersonalToken("composed-reader", "person")
 	shell := cliShell{t: t, dir: t.TempDir(), session: "composed-reader", base: r.baseURL, token: token}
 	out, code := shell.bun(nil, dispatchCLI(root), "artifact", "--issue", parent.Key, "--name", "binding.md", "--content", markdown)
@@ -150,9 +139,6 @@ func composedReaders(t *testing.T) {
 	if artifact == "" {
 		t.Fatal("writer created no binding document")
 	}
-	r.scratch.stop()
-	r.scratch.env = original
-	r.scratch.start()
 
 	versionPath := "/api/v1/artifacts/" + artifact + "/versions/1?blocks=true"
 	body := composedHTTP(t, r, "readers-version-blocks.json", http.MethodGet, versionPath, nil, http.StatusOK)
@@ -311,8 +297,8 @@ func composedReaders(t *testing.T) {
 	}
 	composedCapture(t, "readers-previous-cli.json", map[string]any{"exit": code, "stdout": string(out.stdout), "stderr": string(out.stderr)})
 	composedCapture(t, "readers-complete.json", map[string]any{
-		"case": "readers", "complete": true, "reader_schema": 17, "creatable_since": 18,
-		"writer":            "same production binary with DISPATCH_TEST_HOOKS=1 and DISPATCH_TEST_CREATE_STAGED=1",
+		"case": "readers", "complete": true, "reader_schema": schema.Version, "creatable_since": issueCreatableSince,
+		"writer":            "the testhooks server binary, which creates the issue scalar without a test hook",
 		"previous_producer": composedPinnedWriter, "execution_writers": false,
 		"database_created_by":                composedPinnedWriter,
 		"previous_readers_on_current_server": []string{"dispatch doc-read", "dispatch doc-read --blocks", "daemon dispatch.PlanDocument"},

@@ -131,6 +131,16 @@ func (rig *wakeCopiesRig) publishToRole(t *testing.T, role string) (int, string)
 	return recorder.Code, recorder.Body.String()
 }
 
+// publishKeptToRole publishes a message from sender to role's topic through the rig's routes, which
+// keep it for the role's next holder while no session holds the role, and answers the status and
+// body.
+func (rig *wakeCopiesRig) publishKeptToRole(t *testing.T, role, sender string) (int, string) {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	rig.mux.ServeHTTP(recorder, postJSON("/v1/messages/publish", messageJSON(t, roleMessage(role, sender, "for the role's next holder"), nil)))
+	return recorder.Code, recorder.Body.String()
+}
+
 // store stores item on its own topic, as a publisher does, and answers its stream sequence.
 func (rig *wakeCopiesRig) store(t *testing.T, item contracts.Envelope) uint64 {
 	t.Helper()
@@ -215,7 +225,7 @@ func wakeProducers() []wakeProducer {
 			},
 		},
 		{
-			site: "send_role.go handOffOrKeepRoleSend: a marked send kept for the role's next holder",
+			site: "send_role.go keepRoleSend: a marked send kept for the role's next holder",
 			raise: func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised {
 				role := rig.role(project)
 				if status, body := rig.sendMarked(t, "ses_wake_row_kept_"+id.New(), role, "ses_wake_row_kept_sender"); status != http.StatusAccepted {
@@ -226,11 +236,22 @@ func wakeProducers() []wakeProducer {
 			},
 		},
 		{
-			site: "confirmed.go roleSend.noHolder: a role publish no live session holds",
+			site: "confirmed.go roleSend.noHolder: a role publish no live session holds, that keeps nothing",
 			raise: func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised {
 				role := rig.role(project)
 				if status, body := rig.publishToRole(t, role); status != http.StatusNotFound {
 					t.Fatalf("the publish to %s, which no session holds: status %d, body %s; want 404", role, status, body)
+				}
+				awaitNoWakeInFlight(t, rig.deps.wakes)
+				return wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.", keyPrefix: true}
+			},
+		},
+		{
+			site: "confirmed.go roleSend.noHolder: a role publish kept for the role's next holder",
+			raise: func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised {
+				role := rig.role(project)
+				if status, body := rig.publishKeptToRole(t, role, "ses_wake_row_publish_kept_sender"); status != http.StatusAccepted {
+					t.Fatalf("the publish from a sender to %s, which no session holds: status %d, body %s; want 202 kept", role, status, body)
 				}
 				awaitNoWakeInFlight(t, rig.deps.wakes)
 				return wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.", keyPrefix: true}

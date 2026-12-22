@@ -329,8 +329,9 @@ func neededID(word string) string {
 // step that names a role whose block next changes (sameRoles), each task held has and next does
 // not, and each task next adds. A change of the prose outside the task and role blocks changes no
 // task, and neither does a change of `serves`, which says what a task is for and nothing Legion
-// carries out, nor a change of a role block no step names, nor a change of an element, which is no
-// task (Places), nor a pin added to or taken from the same parent (sameParent). The answer is never nil.
+// carries out, nor of `size`, the task's authored estimate, which is document metadata and no task
+// data Legion runs, nor a change of a role block no step names, nor a change of an element, which
+// is no task (Places), nor a pin added to or taken from the same parent (sameParent). The answer is never nil.
 //
 // It compares the tasks as the blocks write them, so a held plan is read from the blocks of the
 // version that was given, not from the steps a task runs (a task with no steps runs the project's
@@ -431,8 +432,9 @@ func removedWithItsTask(partOf Giver, before, after map[string]Giver) bool {
 }
 
 // sameBlock says whether two tasks of one id say the same thing: their needs are compared as the
-// tasks they name. Neither side holds a word that names no task: the held plan is read from stored
-// rows, and a later version passed Validate, which refuses each such word.
+// tasks they name. Neither side holds a word that names no task: the held plan's needs are read
+// from stored rows, which hold task ids, and a later version passed Validate, which refuses each
+// such word.
 func sameBlock(a, b Task) bool {
 	return a.Text == b.Text && sameBesideText(a, b)
 }
@@ -443,9 +445,10 @@ func sameBlock(a, b Task) bool {
 // (RunningChange). Every `needs` word is compared, each where FromBlocks put it: a task it names
 // (Needs), an element it names (ElementNeeds), a reference into another issue (OutsideIssue), and
 // a word that names none of these (Unresolved). register_plan's Validate refuses a version that
-// holds a word of the last three before the workflow compares it, and a held plan, read from
-// stored rows, holds none, so in Legion the three compare empty with empty; a caller of
-// RunningChange on two versions FromBlocks read sees all four.
+// holds a word of the last three before the workflow compares it, and a held plan, whose needs are
+// read from stored rows and whose part, parent and owner alone from the blocks of its version
+// (the workflow's heldPlan), holds none, so in Legion the three compare empty with empty; a caller
+// of RunningChange on two versions FromBlocks read sees all four.
 func sameBesideText(a, b Task) bool {
 	return a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.IssueRef == b.IssueRef && a.Owner == b.Owner && a.Merges == b.Merges &&
 		slices.Equal(a.Needs, b.Needs) && slices.Equal(a.ElementNeeds, b.ElementNeeds) &&
@@ -471,10 +474,11 @@ func unpinned(reference string) string {
 // RunningChange is the refusal of next's change of task, a task of held that runs: nil where next
 // keeps the task's block but for its text (sameBesideText) and keeps each role a step of it names
 // (sameRoles), which a running task takes, and RunningTaskChanged where next removes it, changes
-// any other part of its block, or changes the type, the model or the prompt of a role its steps
-// name. A change of `serves` is no change of the task at all (ChangedTasks). The task's agent works
-// on the steps, and the text says what each step must do: a later text reaches the later starts of
-// the task, and leaves the work of the running step as it is.
+// any other part of its block that Legion carries out, or changes the type, the model or the prompt
+// of a role its steps name. A change of `serves`, or of `size`, the task's authored estimate and
+// document metadata rather than task data Legion runs, is no change of the task at all
+// (ChangedTasks). The task's agent works on the steps, and the text says what each step must do: a
+// later text reaches the later starts of the task, and leaves the work of the running step as it is.
 func RunningChange(held, next Plan, task string) *Refusal {
 	at := slices.IndexFunc(held.Tasks, func(t Task) bool { return t.ID == task })
 	to := slices.IndexFunc(next.Tasks, func(t Task) bool { return t.ID == task })
@@ -487,11 +491,10 @@ func RunningChange(held, next Plan, task string) *Refusal {
 }
 
 // RunningTaskChanged is the reason a later version of the plan is refused when it removes task,
-// which is running, or changes more of it than its text (RunningChange): it names the task, says
-// that it runs, and says that the owner stops it first.
+// which is running, or changes more of it than its text (RunningChange): it names the task and says
+// that it runs, so a later version can change only its text.
 func RunningTaskChanged(task string) Refusal {
-	return Refusal{Task: task, Reason: fmt.Sprintf("task %s is running, so a later version can change only its text. "+
-		"Stop it with stop_task before you change any other part of it or remove it.", task)}
+	return Refusal{Task: task, Reason: fmt.Sprintf("task %s is running, so a later version can change only its text.", task)}
 }
 
 // sameRoles says whether each role a step of t names is the same in both versions: defined by

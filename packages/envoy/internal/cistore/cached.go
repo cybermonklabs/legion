@@ -11,7 +11,7 @@ import (
 // cachedRecord is what the store's copy keeps of one record of the bucket (decodeRecord): the
 // head, the fields the summary loop schedules and claims the record by, and two facts it derives
 // from the record's check runs, suites and commit statuses -- its snapshot (State.Hash) and whether
-// it can settle (settlementReady) -- but never those runs, suites and statuses themselves.
+// it can settle (SettlementReady) -- but never those runs, suites and statuses themselves.
 //
 // Those are nearly all of a record's bytes. A row is the same couple of hundred bytes whatever its
 // record holds, so the copy grows with the number of heads, not with their size. The loop reads a
@@ -24,16 +24,19 @@ type cachedRecord struct {
 	// stored is when the bucket stored that record, in Unix milliseconds on the server's clock, and
 	// 0 where the entry named no time: the bucket's MaxAge expires the record from the bucket with
 	// no marker, and the copy drops the row for it (Store.expired).
-	stored         int64
-	Generation     uint64
-	LastEventAt    int64
-	SettledEmitted bool
-	Overflowed     bool
-	Schema         int
-	Claim          *SettlementClaim
-	VerifiedRev    uint64
-	VerifyRetryAt  int64
-	// ready is settlementReady of the record.
+	stored           int64
+	Generation       uint64
+	LastEventAt      int64
+	SettledEmitted   bool
+	Overflowed       bool
+	Schema           int
+	Claim            *SettlementClaim
+	VerifiedRev      uint64
+	VerifyRetryAt    int64
+	VerifyHeldRev    uint64
+	VerifyHeldStream int64
+	VerifyHeldAt     int64
+	// ready is SettlementReady of the record.
 	ready bool
 	// waiting is waitsOnAnEnd of a record a webhook wrote (State.Webhook): it holds a check run
 	// that has not finished or a suite that holds it, the holds a lost end webhook leaves and a
@@ -52,20 +55,23 @@ type cachedRecord struct {
 func cachedOf(st State, revision uint64) cachedRecord {
 	snapshot := st.snapshot()
 	return cachedRecord{
-		CIHead:         st.head(),
-		Revision:       revision,
-		Generation:     st.Generation,
-		LastEventAt:    st.LastEventAt,
-		SettledEmitted: st.SettledEmitted,
-		Overflowed:     st.Overflowed,
-		Schema:         st.Schema,
-		Claim:          st.Claim,
-		VerifiedRev:    st.VerifiedRev,
-		VerifyRetryAt:  st.VerifyRetryAt,
-		ready:          settlementReady(st),
-		waiting:        waitsOnAnEnd(st) && st.Webhook,
-		stopped:        st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
-		snapshot:       snapshot,
+		CIHead:           st.head(),
+		Revision:         revision,
+		Generation:       st.Generation,
+		LastEventAt:      st.LastEventAt,
+		SettledEmitted:   st.SettledEmitted,
+		Overflowed:       st.Overflowed,
+		Schema:           st.Schema,
+		Claim:            st.Claim,
+		VerifiedRev:      st.VerifiedRev,
+		VerifyRetryAt:    st.VerifyRetryAt,
+		VerifyHeldRev:    st.VerifyHeldRev,
+		VerifyHeldStream: st.VerifyHeldStream,
+		VerifyHeldAt:     st.VerifyHeldAt,
+		ready:            SettlementReady(st),
+		waiting:          waitsOnAnEnd(st) && st.Webhook,
+		stopped:          st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
+		snapshot:         snapshot,
 	}
 }
 
@@ -75,10 +81,10 @@ func (r cachedRecord) Hash() string {
 }
 
 // decodeRecord is the row a put record of the bucket leaves in the copy: the row of the state
-// decodeState keeps, and nothing for a record decodeState keeps nothing of. The decoded state is
+// DecodeState keeps, and nothing for a record DecodeState keeps nothing of. The decoded state is
 // garbage once its row is made, so the copy holds no record's runs, suites or statuses.
 func decodeRecord(entry kvwatch.Entry) (cachedRecord, bool, error) {
-	st, keep, err := decodeState(entry)
+	st, keep, err := DecodeState(entry)
 	if err != nil || !keep {
 		return cachedRecord{}, keep, err
 	}

@@ -2,7 +2,6 @@ import type { DispatchReadingSurface } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery } from "../../api/queries";
 import type { DisplayTree } from "../../api/types";
@@ -47,6 +46,7 @@ import {
 } from "./routes";
 import { referenceTargetKind } from "./target-id";
 import { targetTextIsWhole } from "./target-text-extent";
+import { EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 import { type TextSource, textSourceOf } from "./text-references";
 import { WorkspaceLink } from "./WorkspaceLink";
 
@@ -386,17 +386,20 @@ function Body({
   deleted = null,
   markdown,
   source,
+  taskComments,
   tree,
   wholeText = false,
 }: {
   deleted?: PostDeletion | null;
   markdown: string;
   source?: TextSource;
+  taskComments: TaskCommentScope;
   tree: DisplayTree | undefined;
   wholeText?: boolean;
 }): ReactNode {
   return (
     <PostPreview
+      taskComments={taskComments}
       className={`mt-1 ${textSecondaryOnSurface}`}
       deleted={deleted}
       lines={3}
@@ -471,6 +474,7 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
       </span>
       {specMarkdown === undefined || specMarkdown.trim() === "" ? null : (
         <Body
+          taskComments={WHOLE_TEXT}
           markdown={specMarkdown}
           source={textSourceOf("artifact", spec?.id, issue.key)}
           tree={specTree}
@@ -518,6 +522,7 @@ function DocumentPreview({ route }: { route: DispatchReferenceRoute }): ReactNod
       )}
       {markdown === undefined || markdown.trim() === "" ? null : (
         <Body
+          taskComments={WHOLE_TEXT}
           markdown={markdown}
           source={textSourceOf("artifact", artifact.id, "key" in route ? route.key : undefined)}
           tree={markdownTree}
@@ -569,7 +574,13 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
             </>
           )}
         </Heading>
-        <Body deleted={blockDeletion} markdown="" source={post} tree={undefined} />
+        <Body
+          deleted={blockDeletion}
+          markdown=""
+          source={post}
+          taskComments={EMPTY_CUT}
+          tree={undefined}
+        />
       </>
     );
   }
@@ -610,9 +621,17 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
         </span>
       )}
       {blockDeletion !== null ? (
-        <Body deleted={blockDeletion} markdown="" source={post} tree={undefined} />
+        <Body
+          deleted={blockDeletion}
+          markdown=""
+          source={post}
+          taskComments={EMPTY_CUT}
+          tree={undefined}
+        />
       ) : text === undefined || text.trim() === "" ? null : (
         <Body
+          // api/references.go blockReferenceNode reads the block's whole text, not its excerpt.
+          taskComments={WHOLE_TEXT}
           markdown={text}
           source={textSourceOf("artifact", artifact?.id, "key" in route ? route.key : undefined)}
           tree={textTree}
@@ -633,6 +652,7 @@ function AskPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
     <>
       <Heading>
         <MarkdownPreview
+          taskComments={WHOLE_TEXT}
           lines={2}
           markdown={ask.ask.question}
           source={textSourceOf("ask", ask.ask.id, ask.ask.issue_key)}
@@ -661,6 +681,7 @@ function CommentPreview({ route }: { route: DispatchReferenceRoute }): ReactNode
         <HeadingEdited at={comment.comment.edited_at} deleted={postDeletion(comment.comment)} />
       </Heading>
       <Body
+        taskComments={WHOLE_TEXT}
         deleted={postDeletion(comment.comment)}
         markdown={comment.comment.body}
         source={textSourceOf("comment", comment.comment.id, comment.comment.issue_key)}
@@ -683,6 +704,7 @@ function MessagePreview({ route }: { route: DispatchReferenceRoute }): ReactNode
         <HeadingEdited at={message.message.edited_at} deleted={postDeletion(message.message)} />
       </Heading>
       <Body
+        taskComments={WHOLE_TEXT}
         deleted={postDeletion(message.message)}
         markdown={message.message.body}
         source={textSourceOf("message", message.message.id, message.message.issue_key)}

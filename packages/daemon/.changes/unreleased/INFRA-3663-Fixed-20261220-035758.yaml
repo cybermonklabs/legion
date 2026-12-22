@@ -1,0 +1,26 @@
+kind: Fixed
+body: |-
+    A pull request that an issue left on another repository now takes its close and its merge.
+    When the record moves an issue to the repository Dispatch now resolves it to, the issue's open
+    pull requests in the repository it left stay in the record, as do those of a record that came to
+    carry another repository after they were written, and the daemon applied no GitHub event about
+    them. A close or a merge GitHub sent was dropped and the row stayed open, so each launch of the
+    issue kept telling its role that the pull request was open, and the daemon's start read it from
+    GitHub at every start and logged the same `recovered_by_boot_read` line each time. A close or a
+    merge of such a pull request is now written to its row alone, with no notice and no phase
+    change, and GitHub's reopen undoes such a close the same way. The start reads such a pull
+    request only while its issue is in the workflow, with one read per start for its close or merge
+    alone, and writes one line a start with the count of those it passes over; it reads no pull
+    request of a record that names no GitHub repository yet. When a correction brings the issue
+    back to a repository it worked on before, under either name of a configured rename, or the
+    issue links the pull request, each close or merge written to the row alone stands open again
+    and is read at once, so the end applies in full, and each that stayed open is read too; an end
+    applied in full before the issue moved is not applied again. A clear of the issue's generation
+    keeps a row whose end was written alone; after a later return its end is judged as any end
+    from an earlier run is, so an end GitHub made before the current run began records nothing. The
+    workflow engine's readings of a task's pull request, the workflow core, and the API's
+    completion, owed read and review do not count such a pull request as the issue's. This release
+    adds a migration: the column `pull_requests.ended_while_left`, default false.
+time: 2026-12-20T03:57:58Z
+custom:
+    Issue: INFRA-3663

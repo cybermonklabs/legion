@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // The WARN lines the singular routes log, one per call, so an operator can find the callers that
@@ -24,15 +23,15 @@ const (
 	singularSyncWarning = "dispatch: POST /api/v1/projects/{key}/architecture-source/sync called by a dispatch client older than this release; upgrade it, the route will be removed"
 )
 
-// captureSourceWarnings sends the default logger to a log until the test ends. The function it
-// answers takes the WARN records about an architecture-source route logged since its last call,
-// each as "<message> project=<project>", in order. The server's background goroutines (a
-// document settlement among them) write that log while the test reads it, so it is a locked log
-// read from an offset, never a buffer the test resets.
-func captureSourceWarnings(t *testing.T) func() []string {
+// captureSourceWarnings is a log of a server's lines and the logger that writes them, which the
+// test hands its server (newArchitectureSourceServerLoggingTo). The function it answers takes the
+// WARN records about an architecture-source route logged since its last call, each as "<message>
+// project=<project>", in order. The server's background goroutines (a document settlement among
+// them) write that log while the test reads it, so it is a locked log read from an offset, never a
+// buffer the test resets.
+func captureSourceWarnings(t *testing.T) (func() []string, *slog.Logger) {
 	t.Helper()
 	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewJSONHandler(logs, nil))
 	read := 0
 	return func() []string {
 		t.Helper()
@@ -55,7 +54,17 @@ func captureSourceWarnings(t *testing.T) func() []string {
 			}
 		}
 		return warnings
-	}
+	}, slog.New(slog.NewJSONHandler(logs, nil))
+}
+
+// newArchitectureSourceServerLoggingTo is newArchitectureSourceServer on a server that writes its
+// lines to logger (testServerOptions.logger).
+func newArchitectureSourceServerLoggingTo(t *testing.T, fake *fakeGitHubApp, logger *slog.Logger) http.Handler {
+	t.Helper()
+	options := architectureAppOptions(t, fake)
+	options.logger = logger
+	handler, _, _ := newTestServer(t, options)
+	return handler
 }
 
 // A dispatch client older than this release reads the singular route on every issue create and
@@ -63,9 +72,9 @@ func captureSourceWarnings(t *testing.T) func() []string {
 // so a client and server that ship separately do not turn every create into "Could not check".
 // Each call logs one WARN naming the route and the project.
 func TestArchitectureSourceSingularReadForOlderClients(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureSourceWarnings, logtest.SetDefault).
-	warnings := captureSourceWarnings(t)
-	handler, _ := newArchitectureSourceServer(t, twoSourceFake())
+	t.Parallel()
+	warnings, logger := captureSourceWarnings(t)
+	handler := newArchitectureSourceServerLoggingTo(t, twoSourceFake(), logger)
 	createTestProject(t, handler, "CORE")
 	read := func(project string) *httptest.ResponseRecorder {
 		return agentRequest(t, handler, http.MethodGet, "/api/v1/projects/"+project+"/architecture-source", nil, "agent-token")
@@ -102,14 +111,14 @@ func TestArchitectureSourceSingularReadForOlderClients(t *testing.T) {
 // client. An access failure is recorded on its row rather than refused with a 409. Each call logs
 // one WARN naming the route and the project.
 func TestArchitectureSourceSingularSyncForOlderClients(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureSourceWarnings, logtest.SetDefault).
+	t.Parallel()
 	sync := func(t *testing.T, handler http.Handler, project string) *httptest.ResponseRecorder {
 		t.Helper()
 		return agentRequest(t, handler, http.MethodPost, "/api/v1/projects/"+project+"/architecture-source/sync", nil, "agent-token")
 	}
-	warnings := captureSourceWarnings(t)
+	warnings, logger := captureSourceWarnings(t)
 
-	handler, _ := newArchitectureSourceServer(t, twoSourceFake())
+	handler := newArchitectureSourceServerLoggingTo(t, twoSourceFake(), logger)
 	createTestProject(t, handler, "CORE")
 	for _, project := range []string{"CORE", "NOPE"} {
 		if missing := sync(t, handler, project); missing.Code != http.StatusNotFound || decodeBody[map[string]string](t, missing)["code"] != "SOURCE_NOT_FOUND" {
@@ -134,9 +143,9 @@ func TestArchitectureSourceSingularSyncForOlderClients(t *testing.T) {
 			"CORE legion/arch@main enabled=true commit=" + shaArch + " error=the branch does not exist: main on legion/arch components=2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			warnings := captureSourceWarnings(t)
+			warnings, logger := captureSourceWarnings(t)
 			fake := twoSourceFake()
-			handler, _ := newArchitectureSourceServer(t, fake)
+			handler := newArchitectureSourceServerLoggingTo(t, fake, logger)
 			createTestProject(t, handler, "CORE")
 			putSource(t, handler, "CORE", "legion/arch", "main")
 			putSource(t, handler, "CORE", "acme/infra", "main")

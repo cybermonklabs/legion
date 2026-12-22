@@ -17,7 +17,6 @@ import { rm } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { formatOpenAsksSummary } from "@legion/envoy-client/dispatch-execute"
-import { AnswerCut, DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
 import { sessionConfigFile, sessionDispatchSettings } from "@legion/envoy-client/session-settings"
 import { z } from "zod"
@@ -42,11 +41,18 @@ import {
 } from "../src/codex/codex-session-record"
 import { codexStandbyLogFile, spawnCodexEnvoyStandby } from "../src/codex/codex-standby"
 import { processStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import {
+  leavesReadToReader,
+  openAsksFromReader,
+  readerEntryBeside,
+  readOpenAsks,
+} from "./detached-reader"
 
 /** How long the open-asks read may take before the summary says it is unavailable. */
 const OPEN_ASKS_TIMEOUT_MS = 3_000
 
-/** Limit gate acquisition so the hook can report failure before Codex's 20-second timeout. */
+/** Limit gate acquisition so the hook can report failure inside the timeout
+ *  `codex/hooks/hooks.json` gives it (tests/hooks-timeout.test.ts). */
 const SHARED_RECORD_TIMEOUT_MS = 3_000
 
 /** What every Dispatch request of this hook names it as: the program and the release of the
@@ -168,7 +174,7 @@ async function sessionStart(raw: unknown): Promise<void> {
               pid,
               started,
               codexStandbyLogFile(servers),
-              pluginData,
+              { kind: "hook", stateDirectory: pluginData },
             )
             child.once("error", (error) => {
               process.stderr.write(
@@ -201,21 +207,26 @@ async function sessionStart(raw: unknown): Promise<void> {
     return
   }
   process.stdout.write(`${CODEX_DISPATCH_NOTE}\n\n`)
-  try {
-    // Under a token that carries a cut, Dispatch answers at that cut: the summary names a person
-    // that the answer left out as left out at the cut, as `dispatch open-asks` does, not as
-    // `asked of nobody`, and prints no `Left out at <cut>:` line (session-hook.ts's `openAsks`).
-    const cut = new AnswerCut()
-    const snapshot = await new DispatchClient(dispatch.url, dispatch.credential, fetch, {
-      signal: AbortSignal.timeout(OPEN_ASKS_TIMEOUT_MS),
-      userAgent: CODEX_HOOKS_USER_AGENT,
-    }).openAsks(input.session_id, undefined, cut)
-    process.stdout.write(
-      `Dispatch authored-ask summary:\n${formatOpenAsksSummary(snapshot, dispatch.publicUrl ?? dispatch.url, { asOf: cut.cut })}\n`,
-    )
-  } catch (error) {
-    process.stdout.write(`Dispatch authored-ask summary unavailable: ${messageFor(error)}\n`)
-  }
+  // A read whose credential is a trade of this machine's device login is the session's detached
+  // reader's (`./detached-reader`), which this hook waits on within the same bound.
+  const read = leavesReadToReader(dispatch)
+    ? await openAsksFromReader({
+        entry: readerEntryBeside(import.meta.url),
+        session: input.session_id,
+        cwd: input.cwd,
+        host: "codex",
+        dispatchUrl: dispatch.url,
+        waitMs: OPEN_ASKS_TIMEOUT_MS,
+      })
+    : await readOpenAsks(dispatch, input.session_id, {
+        deadlineMs: OPEN_ASKS_TIMEOUT_MS,
+        userAgent: CODEX_HOOKS_USER_AGENT,
+      })
+  process.stdout.write(
+    "snapshot" in read
+      ? `Dispatch authored-ask summary:\n${formatOpenAsksSummary(read.snapshot, dispatch.publicUrl ?? dispatch.url, { asOf: read.asOf })}\n`
+      : `Dispatch authored-ask summary unavailable: ${read.reason}\n`,
+  )
 }
 
 if (import.meta.main) {

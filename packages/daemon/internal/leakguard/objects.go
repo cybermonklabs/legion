@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // tagRecords hands emit the records of the tag object sha names, where it names one, and of each
@@ -65,7 +67,7 @@ func (g *Guard) tagRecords(ctx context.Context, dir, sha string, read map[string
 				return "", "", err
 			}
 		}
-		if !isObjectID(sha) {
+		if !commitid.Valid(sha) {
 			return "", "", fmt.Errorf("%s names no object id as the object it is of", label)
 		}
 		if err := emit(Record{Label: label + " message", Text: message}); err != nil {

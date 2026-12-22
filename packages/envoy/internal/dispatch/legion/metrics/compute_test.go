@@ -252,7 +252,9 @@ func TestEachPhaseStartsAtItsRolesFirstEventAndEndsWhereTheNextStarts(t *testing
 
 // TestRetroIsOnTheImplementersBar: one bar per role, "implementer (implementing and retro, because
 // the daemon gives retro to the implementer: `RoleFor` in packages/daemon/internal/phase/phase.go)
-// ... and merger (merging and awaiting merge)" (the spec's metric 2). Before observations the
+// ... and merger (merging and awaiting merge)" (the spec's original metric 2).
+// The current daemon assigns retro through record.PlaceRole (packages/daemon/internal/record)
+// and stores that role on each run. Before observations the
 // `retro` status starts retro, and the merger's first event starts merging for this issue, which
 // is never sent back: after a send-back a role's first event starts no phase at all (the spec's
 // "No re-entry by a first event"). On the observed timeline the daemon names all three.
@@ -511,7 +513,8 @@ func TestTheNoRoleBarHoldsAParentsWaitOnItsChildren(t *testing.T) {
 
 // TestTheNoRoleBarHoldsAMergedIssuesWaitForItsChecks: `verifying`, the phase a merged issue waits
 // in while its close waits for the checks of its Verification document, is a phase no role works
-// (RoleFor in packages/daemon/internal/phase), as `awaiting_person`, `awaiting_children` and `held`
+// (the daemon's record.Issue.RunWorkerAt names none there, in packages/daemon/internal/record), as
+// `awaiting_person`, `awaiting_children` and `held`
 // are, so its hours are on the "no role" bar. Unlike `done`, it is inside the workflow and inside
 // the work time, so a phase left off every bar would leave the seven bars short of the work time
 // and metric 1's card and metric 2's would disagree about the same issue. The issue below

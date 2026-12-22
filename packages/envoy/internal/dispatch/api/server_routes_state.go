@@ -1,5 +1,7 @@
 package api
 
+import "net/http"
+
 // serverRouteState holds route declarations and the catalogs derived from them at registration.
 type serverRouteState struct {
 	// resultsRefusal and approveRefusal are the messages of every 403 RESULTS_ONLY_TOKEN and 403
@@ -18,4 +20,8 @@ type serverRouteState struct {
 	// own version of the table this server mounts (going_catalogue.go).
 	going   GoingCatalogue
 	goingV2 GoingCatalogue
+	// referenceReads holds the single reads GET /api/v2/reference-reads answers, each behind the
+	// layers of its own route (referenceReadsMux, reference_reads.go), built by register from the
+	// table it mounts; nil on a server a test builds without register.
+	referenceReads *http.ServeMux
 }

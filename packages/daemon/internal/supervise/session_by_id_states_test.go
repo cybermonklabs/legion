@@ -126,6 +126,7 @@ func (r *byIDRig) wantResumedThroughTheLauncher(from int) {
 // event" (dispatch://INFRA-4108), and asserts what the row's last column says. G is the generation
 // of the start by Oh My Pi's own lookup, and the mark is Claim.AgentResumeGeneration.
 func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *testing.T) {
+	t.Parallel()
 	// seeded is the launch failures a claim carries in the rows that charge nothing: one below
 	// the harness's limit of three, so a charge would fail the claim.
 	const seeded = 2
@@ -472,6 +473,7 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 // it (Charges): counted, two such ends in a row would replace a session that did nothing wrong.
 // The control: count the end at either site without asking the policy, and its row fails.
 func TestAnEndThePolicyChargesNothingIsNoEndOfTheControllersSession(t *testing.T) {
+	t.Parallel()
 	for _, end := range []struct {
 		name string
 		end  func(r *byIDRig)

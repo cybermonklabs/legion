@@ -1,13 +1,25 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"testing"
 	"unicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// issueLabels is the issue key's labels as stored.
+func issueLabels(t *testing.T, database *store.Store, key string) []string {
+	t.Helper()
+	var labels []string
+	if err := database.Pool.QueryRow(context.Background(), `select labels from issues where key = $1`, key).Scan(&labels); err != nil {
+		t.Fatalf("read the issue's labels: %v", err)
+	}
+	return labels
+}
 
 // TestLegionAndALookAlikeLabelAreTwoLabels: Dispatch keeps two labels as one only where
 // strings.EqualFold matches them (labelKey). The Legion daemon (CarriesLegionLabel) reads the

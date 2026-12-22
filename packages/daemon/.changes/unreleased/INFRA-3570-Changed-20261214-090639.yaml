@@ -1,0 +1,25 @@
+kind: Changed
+body: |-
+  One call finishes a step. `POST /legion/v1/handoff/complete` takes `report`, the step's handoff
+  report as one JSON object (at most 262,144 bytes), and the daemon writes the Dispatch handoff
+  record itself, under the session the claim registered and keyed by the completion, before it
+  applies the completion. A worker no longer runs `dispatch handoff-write` before it completes. A
+  completion sent again after a lost answer writes no second record; the same completion sent
+  again with another report is refused `HANDOFF_RETRY_CHANGED` (409). A record Dispatch did not
+  take is `DISPATCH_WRITE_FAILED` (502), and the same completion is sent again. A missing,
+  malformed or unexpected report is `HANDOFF_REPORT_REQUIRED`, `HANDOFF_REPORT_INVALID` or
+  `HANDOFF_REPORT_UNEXPECTED` (400).
+
+  `handoffId` and `handoffVersion` leave the request, and a body that names either is refused
+  `HANDOFF_RECORD_RETIRED`. The read-back of a named record goes with its refusals
+  (`HANDOFF_RECORD_REQUIRED`, `HANDOFF_RECORD_NOT_FOUND`, `HANDOFF_RECORD_MISMATCH`,
+  `HANDOFF_SESSION_MISMATCH`, this route's `DISPATCH_READ_FAILED`) and the workflow's
+  `HANDOFF_NOT_NEW`. A `HANDOFF_STALE_ENTRY` refusal also queues the task of the entry the phase is
+  on to the claim. The next step's task carries the report itself, with its phase word, version,
+  author and head. One migration adds `phases.handoff_report` and `phases.handoff_session` and drops
+  `phases.last_handoff`; its way back is in its header. Daemon API contract entry
+  one-call-completion, which raises the floor: a pod made by an older daemon runs a plugin that
+  names a record, so it is updated.
+time: 2026-12-14T09:06:39Z
+custom:
+    Issue: INFRA-3570

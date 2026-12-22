@@ -110,16 +110,20 @@ func TestEveryIssueAttributeReaderPreservesItsReference(t *testing.T) {
 	}
 }
 
-func TestTheTaskIssueIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
-	requireReadFromAndWrittenFrom(t, Element{Kind: AttributeElement, Block: "plan_task", Name: "issue"}, 17, 18,
+// plan_task's issue is read from version 17, N, and created from version 19, the version that
+// writes it. Builds of 17 and 18 read it and refuse to create it, and a build of 19 creates it
+// (TestThisBuildCreatesTheDecisionGroupAndTheFiveElementsOf19 holds this build to that).
+func TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
+	const creates = 19
+	requireReadFromAndWrittenFrom(t, Element{Kind: AttributeElement, Block: "plan_task", Name: "issue"}, 17, creates,
 		issueTask, strings.ReplaceAll(issueTask, "#child", "#another"))
-	restore, err := UseManifestForTest(manifestAsOf(t, 18))
+	restore, err := UseManifestForTest(manifestAsOf(t, creates))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(restore)
 	if _, err := ParseForWrite(issueTask, nil); err != nil {
-		t.Fatalf("version 18 creates issue: %v", err)
+		t.Fatalf("version %d creates issue: %v", creates, err)
 	}
 }
 

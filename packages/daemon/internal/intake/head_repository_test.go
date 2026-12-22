@@ -11,7 +11,7 @@ import (
 
 // headRepositoryActions are the pull-request actions on an issue's branch the decoder reads, and
 // edited, which it makes no fact of.
-var headRepositoryActions = []string{"opened", "reopened", "synchronize", "edited", "closed", "dequeued", "review_requested", "review_request_removed"}
+var headRepositoryActions = []string{"opened", "reopened", "synchronize", "edited", "closed", "dequeued", "review_requested", "review_request_removed", "converted_to_draft", "ready_for_review"}
 
 // headRepositoryPayload is a pull-request event of repo on LEGION-208's branch for action, whose
 // head_repo is head, or none when head is noHeadRepo.

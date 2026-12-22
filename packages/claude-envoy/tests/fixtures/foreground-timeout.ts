@@ -2,7 +2,18 @@ import { tmuxPaneInput } from "../../src/session-title"
 
 const input = tmuxPaneInput(
   { TMUX: "/unused,4242,0", TMUX_PANE: "%3" },
-  { ownPane: () => true, foreground: { platform: "darwin", parentPid: () => 900 } },
+  {
+    ownPane: () => true,
+    // Six seconds, so the leader rows' 3 s ids answer still leaves the leader ps about 3 s on a
+    // loaded runner, where Bun's spawn and read overhead alone has reached 700 ms; the default
+    // second left it about 250 ms less that. The abort rows take 20 s, far past their upper bound,
+    // so only the abort ends the call in time.
+    foreground: {
+      platform: "darwin",
+      parentPid: () => 900,
+      timeoutMs: process.argv[2] === "abort" ? 20_000 : 6_000,
+    },
+  },
 )
 if (input === undefined) throw new Error("expected a pane input")
 const abort = new AbortController()

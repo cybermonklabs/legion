@@ -104,7 +104,7 @@ func TestAConflictPutOffForRunningChecksIsAskedOnceTheyEnd(t *testing.T) {
 				if !reflect.DeepEqual(messages, []record.MergeForwardMessage{want}) {
 					t.Fatalf("the merge-forward messages are %+v, want the one ask %+v", messages, want)
 				}
-				if said := messages[0].Message("LEGION-208", pr); !strings.Contains(said, strconv.Quote("ci")) || strings.Contains(said, strconv.Quote("lint")) {
+				if said := messages[0].MessageOf("LEGION-208", pr, settling.cfg.Deployment.ReviewsRecordedHead(messages[0].Role, nil)); !strings.Contains(said, strconv.Quote("ci")) || strings.Contains(said, strconv.Quote("lint")) {
 					t.Fatalf("the ask reads %q, want it to name the required check ci, which failed, and not lint, which passed", said)
 				}
 				if asked := pr.MergeForward; asked == nil || asked.Head != conflictHead || asked.Asked() != claim.RoleImplementer || asked.Phase != place.at ||
@@ -162,7 +162,7 @@ func TestASettlementDuringTheConfirmingReadIsDecidedAgain(t *testing.T) {
 		handing := readsAfter(0)
 		handing.cfg.ReadMergeState = func(PullRequestKey) {}
 		applyRefusingNothing(t, pool, handing, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
-			Claim: "reviewer-claim", Summary: "technical review finished", Commit: conflictHead, HandoffRecord: "review-1", HandoffVersion: 1})
+			Claim: seededClaim(t, claim.RoleReviewer), Summary: "technical review finished", Commit: conflictHead, HandoffRecord: "review-1", HandoffVersion: 1})
 		return pool
 	}
 	failed := settledRunsAt(conflictHead, 1, []record.AttemptRun{{Name: "ci", ID: 1}}, "ci")

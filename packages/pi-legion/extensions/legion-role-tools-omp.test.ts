@@ -21,13 +21,13 @@ import { jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
 // operation-log rule refused — and every result reaches the model as a success, the last one
 // jj's own usage text. Only the real binary shows that its own tools (bash, write, read, the
 // hashline edit) run unrefused under the extension.
-// LEGION_TEST_OMP names the binary: the fork pin in the repository's .omp-pin, which CI's
-// pi-legion job installs (.github/actions/install-omp) before its `bun test` runs this file; on
-// the devbox, `mise where <pin>`/bin/omp. LEGION_TEST_NATS_URL names the NATS server each pane
-// runs against: a session's only inbound is the consumer the listener builds for it, relayed on
-// its own relay subject, so a pane with no NATS server registers nothing and claims nothing
-// (INFRA-771). A run without both skips, except on GitHub Actions, where a skip would hide the
-// only run of the check on the host that ships it (`ompNatsGuard`).
+// LEGION_TEST_OMP names the binary: the fork pin in the repository's .omp-pin, which ci.yaml's
+// test-x86_64 leg installs (.github/actions/install-omp) before //packages/pi-legion:bun_test runs
+// this file; on the devbox, `mise where <pin>`/bin/omp. LEGION_TEST_NATS_URL names the NATS server
+// each pane runs against: a session's only inbound is the consumer the listener builds for it,
+// relayed on its own relay subject, so a pane with no NATS server registers nothing and claims
+// nothing (INFRA-771). A run without both skips, except on GitHub Actions, where a skip would hide
+// the only run of the check on the host that ships it (`ompNatsGuard`).
 const { skip, setup } = ompNatsGuard();
 
 /** Every pane runs in this tree; a root architect's own issue is the tree. */
@@ -113,10 +113,10 @@ const SCRATCH_TURNS: readonly Reply[] = [
     return [call("edit", { input: `${header}\nPUT 1.=1:\n+edited line` })];
   },
   [call("bash", { command: "jj undo --help" })],
-  // The phase-stall follow-up (src/phase-stall.ts) sends a phase worker whose run settles
-  // without a handoff one more turn, unless its last reply starts WAITING: so the settling reply
-  // does, and the run ends on the scripted turns alone.
-  [{ type: "text", text: "WAITING: done." }],
+  // The settling reply. The pane's stand-in daemon serves no owed route (runLegionPane in
+  // pi-shared's test/omp-harness.ts), so the phase reminder (pi-shared's phase-reminder.ts) reads
+  // no answer and reminds no one: the run ends on the scripted turns alone.
+  [{ type: "text", text: "Done." }],
 ];
 
 /** The words any refusal carries. */

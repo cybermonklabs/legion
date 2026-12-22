@@ -192,8 +192,9 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		if err != nil {
 			t.Fatalf("read the tuples into alice's person node as %s: %v", who.name, err)
 		}
-		t.Logf("%s reads alice's person node: count %d, tuples %v", who.name, counts["alice"], edgeEnds(edges))
-		return counts["alice"], edgeEnds(edges)
+		ends := edgeEnds(graphEdgesOf(edges))
+		t.Logf("%s reads alice's person node: count %d, tuples %v", who.name, counts["alice"], ends)
+		return counts["alice"], ends
 	}
 	countBefore := map[string]int{}
 	for _, who := range []interactionCredential{alice, bob, cookie} {

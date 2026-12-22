@@ -59,7 +59,7 @@ func TestWorkingCopyNamesTheDirectoryOfItsName(t *testing.T) {
 		{"legion/LEGION-208.b", "LEGION-208.b", "Working copy: branch legion/LEGION-208.b, directory /workspaces/LEGION-208.b."},
 		{"legion/LEGION-208.b.2", "LEGION-208.b.2", "Working copy: branch legion/LEGION-208.b.2, directory /workspaces/LEGION-208.b.2."},
 	} {
-		got, err := taskWorkingCopy(reviewing, tc.branch, dir)
+		got, err := taskWorkingCopy(reviewing, phase.Reviewing, tc.branch, dir)
 		if err != nil {
 			t.Fatalf("taskWorkingCopy(%q): %v", tc.branch, err)
 		}

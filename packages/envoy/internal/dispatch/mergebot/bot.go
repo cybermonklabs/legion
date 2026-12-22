@@ -9,16 +9,14 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/githubrate"
-
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// GitHubReads is every read of GitHub the bot makes, and all it holds of GitHub: no method of it
-// writes, so the path that records, ModePrint's, cannot enter a pull request in the merge queue,
-// remove one or post a check run. mergebotgithub reads it through the
-// App.
+// GitHubReads is the bot's read-only GitHub surface. Print mode uses only this surface, so it
+// cannot enqueue or remove a pull request, push a staging ref or post a check run through it.
+// mergebotgithub reads it through the App.
 type GitHubReads interface {
 	// PullRequest is pull request number of repo as GitHub holds it now.
 	PullRequest(ctx context.Context, repo string, number int) (PullRequestState, error)
@@ -37,12 +35,16 @@ type GitHubReads interface {
 	Changes(ctx context.Context, repo string, number int, head string) (MemberChange, error)
 }
 
-// PullRequestState is a pull request as GitHub holds it now: its head, and whether it merged and
-// when (MergedAt, zero where it did not).
+// PullRequestState is a pull request as GitHub holds it now: its head and base branch, whether it
+// merged and when (MergedAt, zero where it did not), and the commit its merge made on the base
+// branch (MergeCommit, empty where it did not merge).
 type PullRequestState struct {
-	Head     string
-	Merged   bool
-	MergedAt time.Time
+	Head        string
+	Base        string
+	Merged      bool
+	Closed      bool
+	MergedAt    time.Time
+	MergeCommit string
 }
 
 // RemovalEvent is GitHub's authoritative queue-removal reason and time. Its
@@ -52,12 +54,19 @@ type RemovalEvent struct {
 	At     time.Time
 }
 
-// RunFailures is what a failed run's jobs say of its failure: Files, the failed-target file of
-// each failed job of the run, a nil entry for one its file does not explain (FindCause's
-// artifacts), and Cancelled, whether a job of the run was cancelled while another failed, which
-// forbids the group to land (Cause.Cancelled; the rule is beside FailedTargetsStep).
+// FailedJob keeps a job's evidence and classification together. A nil TargetsFile
+// is unexplained work; SetupOnly identifies a known setup step with no artifact.
+type FailedJob struct {
+	CheckRunID  int64
+	Name        string
+	TargetsFile []byte
+	SetupOnly   bool
+}
+
+// RunFailures retains one entry per failed job, including unexplained work.
+// Cancelled forbids landing when a sibling was cancelled (see FailedTargetsStep).
 type RunFailures struct {
-	Files     [][]byte
+	Jobs      []FailedJob
 	Cancelled bool
 }
 
@@ -92,9 +101,6 @@ const (
 	// keeps rechecking results and ended heads. OnPass refreshes it even when the
 	// window has no new judgement.
 	ActiveFor = time.Hour
-	// StepInterval is the bot's tick: a step between evaluations decides the ended heads whose
-	// merge-group runs had not completed at the last step.
-	StepInterval = time.Minute
 	// The print-only day is compared the next day and OutcomeReach is 24 hours,
 	// so minutes of latency change no outcome. Eight reads per seven-minute
 	// claim permit about 70 reads/hour/repository: above the measured six runs
@@ -119,21 +125,38 @@ const GitHubCaller = "merge_bot"
 // of each pull-request head that left the merge queue. A repository whose mode is ModeOff gets
 // nothing kept and nothing recorded.
 //
-// Results reads the issue's acceptance:owner steps and before_merge checks at head in repo
-// (api.GateReader.ResultsAt). base is the judged head of that pull request's own base branch,
-// from mergewindow.BaseHeads; acceptance at an earlier head needs a clean-base-merge-only proof.
-// A failed read is not ready. Now is the bot's time, time.Now when nil.
+// Results reads the issue's acceptance:owner steps and before_merge checks for pull request
+// number at head in repo (api.GateReader.ResultsAt). base is the judged head of that pull
+// request's own base branch, from mergewindow.BaseHeads; acceptance at an earlier head needs a
+// clean-base-merge-only proof. checks is that pull request's checks in the snapshot the bot judges
+// (SnapshotChecksOf), which the read answers each check CI proves from. A failed read is not
+// ready. Now is the bot's time, time.Now when nil.
 type Bot struct {
-	Modes      Modes
-	GroupSizes GroupSizes
-	Store      BotStore
-	GitHub     GitHubReads
-	Results    func(ctx context.Context, issueKey, head, repo, base string) (IssueResults, error)
-	Log        *slog.Logger
-	Now        func() time.Time
+	Modes         Modes
+	GroupSizes    GroupSizes
+	Stacks        Stacks
+	Store         BotStore
+	GitHub        GitHubReads
+	Stagings      StagingStore
+	StagingGitHub StagingReads
+	Results       func(ctx context.Context, issueKey, head, repo, base string, number int, checks SnapshotChecks) (IssueResults, error)
+	Log           *slog.Logger
+	Now           func() time.Time
+	Builder       StagingBuilder
+	Tokens        StagingTokens
+	Teller        Teller
+	Flaky         FlakyRecord
+	Writes        LandWrites
+	// WindowLease runs a landing step under the merge window's lease, so no window pass and no
+	// other process's step writes the repository's merges at the same time.
+	WindowLease func(context.Context, func(context.Context) error) (bool, error)
 	// TimeoutClock controls only GitHub read deadlines, not logical ages or
 	// polling. Nil uses the real clock and OutcomeReadTimeout.
 	TimeoutClock clock.Timeouts
+	// Intervals are the bot's pauses; zero ones take the deployment's (intervals.go).
+	Intervals Intervals
+
+	stagingLogs stagingLogState
 
 	once sync.Once
 	wake chan struct{}
@@ -149,6 +172,58 @@ type Bot struct {
 	lastSeen map[string]time.Time
 	latest   map[string]evaluated
 	outcomes map[string]*outcomeState
+	// resultsReads counts this step's issue-results reads, by repository, which the step logs
+	// when it ends; it is nil between steps.
+	resultsReads stepResultsReads
+	// swept holds each repository whose start sweep this process finished (sweepAtStart).
+	swept map[string]bool
+	// sweep holds, for each repository, what this process learned of the merge-bot check of the
+	// bot's App at each head its sweeps reached (sweepHeads), so a sweep that one step's lease
+	// cannot finish goes on at the next.
+	sweep map[string]map[string]headSweep
+}
+
+// StagingBuilder builds a staging chain and pushes or deletes its refs through the worker.
+type StagingBuilder interface {
+	Stage(ctx context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error)
+	DeleteStagingRefs(ctx context.Context, req conflicts.DeleteRefsRequest) error
+}
+
+// StagingTokens hands the bot the access each of its git writes reaches GitHub with: a staging
+// push, a ref delete, and the forward-merge fetch. workflows asks for the access that may also
+// write .github/workflows/, which GitHub requires of a push that creates or updates a ref whose
+// commits change a workflow file.
+type StagingTokens interface {
+	StagingAccess(ctx context.Context, repo string, workflows bool) (StagingAccess, error)
+}
+
+// StagingAccess is the token one git write carries and the proxy it goes through, nil for none.
+type StagingAccess struct {
+	Token string
+	Proxy *conflicts.Proxy
+}
+
+// Teller tells the issue why a member left a staging, once per staging and head.
+type Teller interface {
+	Tell(ctx context.Context, left StagingLeft) (told bool, err error)
+}
+
+// FailureContext is the staging's first red run, stored once and kept across retries.
+// StartedAt is GitHub's start of that attempt, or its created_at when no start is given.
+// merge_bot_stagings.first_failure stores it under these exact keys; a renamed field must keep them.
+type FailureContext struct {
+	Run       int64     `json:"Run"`
+	Attempt   int       `json:"Attempt"`
+	StartedAt time.Time `json:"StartedAt"`
+}
+
+// FlakyRecord reads confirmations of flaky targets at complete input keys.
+type FlakyRecord interface {
+	// Confirmed admits an exact target/key only when its record's confirmation is no later than
+	// failedAt and its excluded runs do not contain failureRun. These identify the original
+	// failed attempt and stay unchanged across staging retries. Missing, unreadable, incomplete
+	// or unsupported records answer false and an error.
+	Confirmed(ctx context.Context, repo, target, key string, failureRun int64, failedAt time.Time) (bool, error)
 }
 
 // evaluated is one evaluation the window handed the bot, at the moment it handed it.
@@ -182,9 +257,9 @@ func (b *Bot) log() *slog.Logger {
 	return b.Log
 }
 
-// WantsJudgement requests optional window metadata only for a print-mode repo.
+// WantsJudgement requests optional window metadata for every enabled bot repository.
 func (b *Bot) WantsJudgement(repo string) bool {
-	return b.Modes.Of(repo) == ModePrint
+	return b.Modes.Of(repo) != ModeOff
 }
 
 // OnEvaluation keeps the evaluation e of repo's snapshot s, which a pass of the window judged, for
@@ -230,10 +305,10 @@ func (b *Bot) OnPass(_ context.Context, repo string) {
 	b.mu.Unlock()
 }
 
-// Run runs a step at each wake OnEvaluation sends and at each StepInterval, until ctx ends.
+// Run runs a step at each wake OnEvaluation sends and at each Intervals.Step, until ctx ends.
 func (b *Bot) Run(ctx context.Context) {
 	b.init()
-	tick := time.NewTicker(StepInterval)
+	tick := time.NewTicker(b.intervals().Step)
 	defer tick.Stop()
 	for {
 		select {
@@ -249,10 +324,16 @@ func (b *Bot) Run(ctx context.Context) {
 // Step records pending judged passes in order, retaining a pass on any failed record.
 // It also rechecks the latest evaluation's issue results while this process is active,
 // because a retracted result need not trigger a new window judgement.
+// Stage and land also advance staging work; only land advances tested-tree checks.
 func (b *Bot) Step(ctx context.Context) {
 	b.init()
 	b.step.Lock()
 	defer b.step.Unlock()
+	b.resultsReads = stepResultsReads{}
+	defer func() {
+		b.resultsReads.log(b.log())
+		b.resultsReads = nil
+	}()
 	b.mu.Lock()
 	repos := slices.Sorted(maps.Keys(b.pending))
 	passes := b.passes
@@ -298,7 +379,8 @@ func (b *Bot) Step(ctx context.Context) {
 		}
 	}
 	for _, repo := range slices.Sorted(maps.Keys(b.lastSeen)) {
-		if b.Modes.Of(repo) == ModeOff || now.Sub(b.lastSeen[repo]) > ActiveFor {
+		mode := b.Modes.Of(repo)
+		if mode == ModeOff || now.Sub(b.lastSeen[repo]) > ActiveFor {
 			continue
 		}
 		if !processed[repo] && !blocked[repo] {
@@ -314,6 +396,16 @@ func (b *Bot) Step(ctx context.Context) {
 		if claimed {
 			b.recordOutcomes(ctx, repo, now)
 		}
+		// A stage, drain or land bot built without its staging store stays dormant, as stageStep
+		// does, rather than calling a method of a nil interface.
+		if (mode == ModeStage || finishesLanding(mode)) && b.Stagings != nil {
+			claimed, err := b.Stagings.ClaimStagingStep(ctx, repo, b.intervals().Staging)
+			if err != nil {
+				b.log().Warn("dispatch: merge bot: claim the staging step", "repo", repo, "error", err)
+			} else if claimed {
+				b.stageStep(ctx, repo)
+			}
+		}
 	}
 }
 
@@ -321,10 +413,11 @@ func (b *Bot) Step(ctx context.Context) {
 // RecordGroup repeats that check under its marker lock and owns deduplication,
 // so a newer unchanged evaluation still advances the accepted judgement.
 func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool {
-	// An allocation failure supersedes this process's previous snapshot but
-	// contributes no record of its own. Keeping it as latest prevents an old
-	// local judgement from being reused on the next recheck.
-	if seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() {
+	// Drain begins nothing, so it records no group for a later staging to start from. An
+	// allocation failure supersedes this process's previous snapshot but contributes no record of
+	// its own. Keeping it as latest prevents an old local judgement from being reused on the next
+	// recheck.
+	if b.Modes.Of(repo) == ModeDrain || seen.evaluation.Judgement <= 0 || seen.evaluation.PassAt.IsZero() {
 		return true
 	}
 	log := b.log().With("repo", repo)
@@ -336,13 +429,31 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 	if latest > seen.evaluation.Judgement {
 		return true
 	}
+	// The window judges every open pull request of a bot repository (spec R12); the group is
+	// built from the ones it judged before, so an unapproved pull request, which Ready refuses,
+	// adds no left-out entry to every group of the day (mergewindow.ApprovalSubject).
+	seen.evaluation.Admissions = approvalSubjects(seen.snapshot, seen.evaluation.Admissions)
 	id, err := uuid.NewV7()
 	if err != nil {
 		log.Error("dispatch: merge bot: make a group id", "error", err)
 		return false
 	}
-	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: b.Modes.Of(repo), Snapshot: seen.snapshot,
-		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen), Size: b.GroupSizes[repo]})
+	var excluded map[int][]string
+	mode := b.Modes.Of(repo)
+	if (mode == ModeStage || mode == ModeLand) && b.Stagings != nil {
+		candidates := make([]Member, len(seen.snapshot.PullRequests))
+		for i, pr := range seen.snapshot.PullRequests {
+			candidates[i] = Member{Number: pr.Number, Head: pr.Head}
+		}
+		excluded, err = b.Stagings.ExcludedHeads(ctx, repo, candidates)
+		if err != nil {
+			log.Error("dispatch: merge bot: read excluded heads", "error", err)
+			return false
+		}
+	}
+	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: mode, Snapshot: seen.snapshot,
+		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen), Size: b.GroupSizes[repo], Excluded: excluded,
+		StacksProven: b.Stacks[repo]})
 	inserted, err := b.Store.RecordGroup(ctx, group)
 	if err != nil {
 		log.Error("dispatch: merge bot: record the group", "group", group.ID, "error", err)
@@ -356,14 +467,33 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 		members[k] = m.Number
 	}
 	log.Info("dispatch: merge bot: recorded the group it would build", "group", group.ID, "mode", group.Mode, "base", group.BaseSHA,
-		"members", members, "size", group.Size, "left_out", len(group.LeftOut))
+		"members", members, "size", group.Size, "left_out", len(group.LeftOut), "waits", group.Waits)
 	return true
+}
+
+// approvalSubjects is each of admissions whose pull request is an approval subject of s
+// (mergewindow.ApprovalSubject), in their order; a new slice, so the evaluation the bot keeps is
+// unchanged.
+func approvalSubjects(s mergewindow.Snapshot, admissions []mergewindow.Admission) []mergewindow.Admission {
+	prs := make(map[int]mergewindow.PullRequest, len(s.PullRequests))
+	for _, p := range s.PullRequests {
+		prs[p.Number] = p
+	}
+	kept := make([]mergewindow.Admission, 0, len(admissions))
+	for _, a := range admissions {
+		if p, held := prs[a.Number]; !held || mergewindow.ApprovalSubject(s, p) {
+			kept = append(kept, a)
+		}
+	}
+	return kept
 }
 
 // issueResults is the issue results Build needs of seen's admission list: those of each pull
 // request that every other fact of Ready admits, since Ready asks the results last and no other
-// pull request's are read. A pull request with no Dispatch issue has nothing to fail. One whose
-// read fails is left out of the map, which Build reads as results not read, and logged.
+// pull request's are read. In stage and land mode, while the ruleset does not require Legion
+// verification, they hold the issue's design gate, so a held head stays out of the group rather
+// than ending each staging it enters not_ready (readIssue).
+// One whose read fails is left out of the map, which Build reads as results not read, and logged.
 func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, seen evaluated) map[int]IssueResults {
 	prs := make(map[int]mergewindow.PullRequest, len(seen.snapshot.PullRequests))
 	for _, p := range seen.snapshot.PullRequests {
@@ -373,14 +503,15 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 	bases := mergewindow.BaseHeads(seen.snapshot)
 	for _, admission := range seen.evaluation.Admissions {
 		pr, held := prs[admission.Number]
-		if !held || !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.ApprovalCheck).Ready {
+		if !held || !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.Rules.CheckApps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
 			continue
 		}
-		if !pr.Rank.HasIssue {
-			results[pr.Number] = IssueResults{Read: true}
-			continue
+		read, err := b.readIssue(ctx, repo, pr, pr.Head, bases[pr.BaseRef], seen.snapshot.RequiredChecks)
+		// readIssue reads nothing for a pull request with no issue, a design gate that is not open
+		// or a bot with no results reader, so the step counts none of those answers.
+		if pr.Rank.HasIssue && !read.DesignGateNotOpen && b.Results != nil {
+			b.resultsReads.add(repo, pr.Rank.IssueKey, read, err)
 		}
-		read, err := b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, pr.Head, repo, bases[pr.BaseRef])
 		if err != nil {
 			log.Warn("dispatch: merge bot: read the issue's results at the head", "number", pr.Number, "issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
 			continue
@@ -393,10 +524,11 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 // SameGroup compares group contents, not their record ids, judgement ids or
 // decision times. A rank does not matter beside the member's resulting place.
 func SameGroup(a, b Group) bool {
-	return a.Mode == b.Mode && a.BaseSHA == b.BaseSHA && a.Size == b.Size &&
-		slices.EqualFunc(a.Members, b.Members, func(x, y Member) bool { return x.Number == y.Number && x.Head == y.Head }) &&
+	return a.Mode == b.Mode && a.BaseSHA == b.BaseSHA && a.Size == b.Size && a.Waits == b.Waits &&
+		slices.EqualFunc(a.Members, b.Members, func(x, y Member) bool { return x.Number == y.Number && x.Head == y.Head && x.Lower == y.Lower }) &&
 		slices.EqualFunc(a.LeftOut, b.LeftOut, func(x, y LeftOut) bool {
-			return x.Number == y.Number && x.Reason == y.Reason && x.Check == y.Check && x.Behind == y.Behind && x.Fact == y.Fact
+			return x.Number == y.Number && x.Reason == y.Reason && x.Check == y.Check && x.Behind == y.Behind &&
+				x.Fact == y.Fact && x.OwnReadiness == y.OwnReadiness
 		})
 }
 

@@ -1,7 +1,5 @@
 package daemon
 
-//ci:reads packages/daemon/internal/runtime/tmux/testdata/launch_spec_names.txt TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry reads it as ../runtime/tmux/testdata/launch_spec_names.txt and holds it to the names the daemon's builders put in a launch spec
-
 import (
 	"context"
 	"maps"
@@ -9,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -42,8 +41,9 @@ const launchSpecNamesList = "../runtime/tmux/testdata/launch_spec_names.txt"
 // name a builder starts carrying fails here until the list has its line, and then the tmux
 // runtime's table test until the guide's table has its row; and a name no builder carries any more
 // fails here until its line is out, and then that test until its row is.
+//
+//nolint:paralleltest // it sets the stall limits in the whole process's environment (t.Setenv).
 func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T) {
-	// Not parallel: it sets the stall limits in the whole process's environment (t.Setenv).
 	for _, name := range stallLimitVariables {
 		t.Setenv(name, "1")
 	}
@@ -77,7 +77,7 @@ func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T
 		},
 		hostWorkspaces:  true,
 		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error { return nil },
-		reviewCommits: func(context.Context, string) (string, string, error) {
+		reviewCommits: func(context.Context, string, claim.Role, claim.Token, time.Time) (string, string, error) {
 			return strings.Repeat("a", 40), strings.Repeat("b", 40), nil
 		},
 		prepareReview: func(context.Context, string, ghrepo.Repository, string, string, string) error { return nil },

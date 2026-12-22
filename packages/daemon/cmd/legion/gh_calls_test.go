@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -415,6 +416,36 @@ func TestLegionGhCountsGhAPIVerboseAtTheRelay(t *testing.T) {
 	}
 }
 
+// Each `legion gh` of a pod is a process of its own, and they share the record of the finished
+// objects the pod read: the second read of one job's log counts on its route as repeated, and a
+// read of another job's log as first, with no repeated.
+func TestLegionGhCountsARepeatedLogReadAcrossThePodsCalls(t *testing.T) {
+	t.Parallel()
+	env, proxy := ghRelayRig(t)
+	redirect := ghRelayReply{Status: http.StatusFound, Headers: http.Header{"Location": {"https://results-receiver.actions.githubusercontent.com/fixture/log"}}}
+	read := func(job string) map[string]any {
+		t.Helper()
+		path := "/repos/acme/widgets/actions/jobs/" + job + "/logs"
+		proxy.relayReplies("api.github.com", "GET", path, redirect)
+		ghRelaySetRequests(t, env, ghRelayRequest{URI: path})
+		run := ghRelayRun(t, env, "api", strings.TrimPrefix(path, "/"))
+		if run.code != 0 {
+			t.Fatalf("legion gh api %s = exit %d, stderr %q", path, run.code, run.stderr)
+		}
+		return ghOneCallLine(t, run)
+	}
+	for _, step := range []struct {
+		job  string
+		want map[string]int
+	}{
+		{"7", map[string]int{"charged": 1, "first": 1}},
+		{"8", map[string]int{"charged": 1, "first": 1}},
+		{"7", map[string]int{"charged": 1, "repeated": 1}},
+	} {
+		wantRoute(t, read(step.job), "actions/jobs/*/logs", step.want)
+	}
+}
+
 // A call that runs a while writes its line while it runs, at most ghCallReportEvery apart (set short
 // here), each with the requests made since the line before: a line written while gh waits counts
 // the requests made before the wait, the lines after it count the one after it, whichever of them
@@ -810,6 +841,22 @@ func wantRouteCounts(t *testing.T, line map[string]any, want map[string]ghRouteC
 	}
 }
 
+// wantRoute compares every member of one route's object on the line with want; an empty want is a
+// line with no such route.
+func wantRoute(t *testing.T, line map[string]any, route string, want map[string]int) {
+	t.Helper()
+	got := map[string]int{}
+	paths, _ := line["rest_paths"].(map[string]any)
+	if counts, ok := paths[route].(map[string]any); ok {
+		for name := range counts {
+			got[name] = number(counts, name)
+		}
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("rest_paths[%q]=%v, want %v: %v", route, got, want, line["rest_paths"])
+	}
+}
+
 // A REST request is counted by its path after the repository, up to four segments, each segment
 // that holds a digit (an id, a number, a commit) written *, and a request outside a repository by
 // its first two segments after a slash.
@@ -843,10 +890,7 @@ func ghCountRequest(t *testing.T, method, host, path string) *http.Request {
 
 func ghCallForTest(t *testing.T, env map[string]string) *ghCallRecord {
 	t.Helper()
-	call, err := newGhCall(env, &testlog.Buffer{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	call := newGhCall(env, &testlog.Buffer{})
 	t.Cleanup(call.relays.close)
 	return call
 }
@@ -912,23 +956,21 @@ func TestGhObservationsSeparateUpstreamAttemptsFromLocalOutcomes(t *testing.T) {
 		}
 		record.observe(row.kind, ghCountRequest(t, row.method, row.host, row.path), response, err)
 	}
-	record.refuse(ghCountRequest(t, "GET", "api.github.com", "/repos/acme/widgets/issues/5"))
-	record.refuse(ghCountRequest(t, "GET", "api.github.com", "/repos/acme/widgets"))
 	record.cacheError()
 	record.cacheError()
 	line := ghReportLine(t, record, true)
 	for key, want := range map[string]int{
 		"rest": 6, "graphql": 1, "other_hosts": 1, "guard_rest": 2, "guard_graphql": 1,
-		"charged": 4, "revalidated": 2, "refused": 2, "cache_errors": 2,
+		"charged": 4, "revalidated": 2, "refused": 0, "cache_errors": 2,
 	} {
 		if got := number(line, key); got != want {
 			t.Errorf("%s=%d, want %d: %v", key, got, want, line)
 		}
 	}
 	wantRouteCounts(t, line, map[string]ghRouteCounts{
-		"issues/*":    {Charged: 2, Revalidated: 1, Refused: 1},
+		"issues/*":    {Charged: 2, Revalidated: 1},
 		"/rate_limit": {Charged: 1},
-		"repo":        {Charged: 1, Revalidated: 1, Refused: 1},
+		"repo":        {Charged: 1, Revalidated: 1},
 	})
 	for _, removed := range []string{"cached", "uncounted"} {
 		if _, ok := line[removed]; ok {
@@ -951,25 +993,23 @@ func TestGhPeriodicLinesCountGuardAndCallerOutcomesOnce(t *testing.T) {
 	record.observe(ghKindGuardRead, repo, &http.Response{StatusCode: 200}, nil)
 	record.observe(ghKindGuardRead, graph, &http.Response{StatusCode: 200}, nil)
 	record.observe(ghKindRun, issues, &http.Response{StatusCode: 304}, nil)
-	record.refuse(repo)
 	record.cacheError()
 	first := ghReportLine(t, record, false)
 	record.observe(ghKindGuardRead, repo, nil, errors.New("no answer"))
 	record.observe(ghKindRun, graph, &http.Response{StatusCode: 200}, nil)
-	record.refuse(issues)
 	record.cacheError()
 	last := ghReportLine(t, record, true)
 	for key, want := range map[string]int{
 		"rest": 1, "graphql": 1, "other_hosts": 0, "guard_rest": 2, "guard_graphql": 1,
-		"charged": 1, "revalidated": 1, "refused": 2, "cache_errors": 2,
+		"charged": 1, "revalidated": 1, "refused": 0, "cache_errors": 2,
 	} {
 		got := max(0, number(first, key)) + max(0, number(last, key))
 		if got != want {
 			t.Errorf("sum of %s=%d, want %d: %v, %v", key, got, want, first, last)
 		}
 	}
-	wantRouteCounts(t, first, map[string]ghRouteCounts{"repo": {Charged: 1, Refused: 1}, "issues/*": {Revalidated: 1}})
-	wantRouteCounts(t, last, map[string]ghRouteCounts{"issues/*": {Refused: 1}})
+	wantRouteCounts(t, first, map[string]ghRouteCounts{"repo": {Charged: 1}, "issues/*": {Revalidated: 1}})
+	wantRouteCounts(t, last, map[string]ghRouteCounts{})
 	if first["final"] != false || first["status"] != nil || last["final"] != true || number(last, "status") != 0 {
 		t.Errorf("periodic/final metadata is wrong: %v, %v", first, last)
 	}
@@ -1054,4 +1094,164 @@ func TestGhFailedLogWriteKeepsCountsForTheNextLine(t *testing.T) {
 		t.Errorf("failed write consumed counts: %v", line)
 	}
 	wantRouteCounts(t, line, map[string]ghRouteCounts{"repo": {Charged: 1}})
+}
+
+// ghFinishedRead is one GET of path, after /repos/acme/widgets/, through record, which status
+// answered, or none answered where status is 0.
+func ghFinishedRead(t *testing.T, record *ghCallRecord, path string, status int) {
+	t.Helper()
+	var response *http.Response
+	var err error
+	if status == 0 {
+		err = errors.New("no upstream answer")
+	} else {
+		response = &http.Response{StatusCode: status}
+	}
+	record.observe(ghKindRun, ghCountRequest(t, "GET", "api.github.com", "/repos/acme/widgets/"+path), response, err)
+}
+
+// ghCallInPod is a call whose record of the finished objects its pod read is under dir, the pod's
+// cache directory.
+func ghCallInPod(t *testing.T, dir string) *ghCallRecord {
+	t.Helper()
+	record := ghCallForTest(t, nil)
+	record.relays.cache.dir = dir
+	return record
+}
+
+// A read of a finished object, which GitHub never changes once it exists (a job's log, an
+// attempt's logs, an artifact's archive, a blob), counts on its route as first where no call of
+// the pod read that exact path before, and as repeated where one did, in the same call or an
+// earlier one. A read GitHub refused or never answered is no read, a read in another pod is no
+// repeat, and no other route counts either, a run's logs among them, which a re-run replaces.
+func TestGhLinesCountRepeatedReadsOfFinishedObjects(t *testing.T) {
+	t.Parallel()
+	pod := filepath.Join(t.TempDir(), "legion-gh")
+	earlier := ghCallInPod(t, pod)
+	ghFinishedRead(t, earlier, "actions/jobs/7/logs", http.StatusFound)
+	ghFinishedRead(t, earlier, "actions/jobs/7/logs", http.StatusFound)
+	ghFinishedRead(t, earlier, "actions/jobs/8/logs", http.StatusNotFound)
+	ghFinishedRead(t, earlier, "actions/jobs/7", http.StatusOK)
+	ghFinishedRead(t, earlier, "actions/runs/9/logs", http.StatusFound)
+	ghFinishedRead(t, earlier, "actions/runs/9/attempts/2/logs", http.StatusFound)
+	ghFinishedRead(t, earlier, "actions/artifacts/10/zip", http.StatusFound)
+	ghFinishedRead(t, earlier, "git/blobs/0f1e2d3c", http.StatusOK)
+	line := ghReportLine(t, earlier, true)
+	for route, want := range map[string]map[string]int{
+		"actions/jobs/*/logs":     {"charged": 3, "first": 1, "repeated": 1},
+		"actions/jobs/*":          {"charged": 1},
+		"actions/runs/*/logs":     {"charged": 1},
+		"actions/runs/*/attempts": {"charged": 1, "first": 1},
+		"actions/artifacts/*/zip": {"charged": 1, "first": 1},
+		"git/blobs/*":             {"charged": 1, "first": 1},
+	} {
+		wantRoute(t, line, route, want)
+	}
+	later := ghCallInPod(t, pod)
+	ghFinishedRead(t, later, "actions/jobs/8/logs", http.StatusFound)
+	ghFinishedRead(t, later, "actions/runs/9/attempts/2/logs", http.StatusFound)
+	ghFinishedRead(t, later, "actions/runs/9/attempts/3/logs", http.StatusFound)
+	ghFinishedRead(t, later, "git/blobs/0f1e2d3c", http.StatusNotModified)
+	ghFinishedRead(t, later, "actions/artifacts/10/zip", 0)
+	line = ghReportLine(t, later, true)
+	for route, want := range map[string]map[string]int{
+		"actions/jobs/*/logs":     {"charged": 1, "first": 1},
+		"actions/runs/*/attempts": {"charged": 2, "first": 1, "repeated": 1},
+		"git/blobs/*":             {"revalidated": 1, "repeated": 1},
+		"actions/artifacts/*/zip": {},
+	} {
+		wantRoute(t, line, route, want)
+	}
+	if number(line, "cache_errors") != 0 {
+		t.Errorf("cache_errors=%d, want 0: %v", number(line, "cache_errors"), line)
+	}
+	elsewhere := ghCallInPod(t, filepath.Join(t.TempDir(), "legion-gh"))
+	ghFinishedRead(t, elsewhere, "actions/jobs/7/logs", http.StatusFound)
+	wantRoute(t, ghReportLine(t, elsewhere, true), "actions/jobs/*/logs", map[string]int{"charged": 1, "first": 1})
+}
+
+// A read the pod's record cannot be checked against, where its directory or its file is not this
+// user's alone or is a link, counts as a cache error and as neither first nor repeated, so its
+// route shows a read that nobody can say was repeated; nothing outside the record is written.
+func TestGhLinesCountNoRepeatWhereThePodsRecordCannotBeRead(t *testing.T) {
+	t.Parallel()
+	for _, obstruction := range []string{"directory", "link", "non-private"} {
+		t.Run(obstruction, func(t *testing.T) {
+			t.Parallel()
+			dir := filepath.Join(t.TempDir(), "legion-gh")
+			outside := filepath.Join(t.TempDir(), "outside")
+			const untouched = "not a record of reads"
+			if err := os.WriteFile(outside, []byte(untouched), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if obstruction == "directory" {
+				if err := os.WriteFile(dir, []byte(untouched), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if !ghStateDir(dir, os.Getuid()) {
+					t.Fatal("cache directory")
+				}
+				record := filepath.Join(dir, ".reads")
+				if obstruction == "link" {
+					if err := os.Symlink(outside, record); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.WriteFile(record, nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			call := ghCallInPod(t, dir)
+			ghFinishedRead(t, call, "actions/jobs/7/logs", http.StatusFound)
+			ghFinishedRead(t, call, "actions/jobs/7/logs", http.StatusFound)
+			line := ghReportLine(t, call, true)
+			wantRoute(t, line, "actions/jobs/*/logs", map[string]int{"charged": 2})
+			if number(line, "cache_errors") != 2 {
+				t.Errorf("cache_errors=%d, want 2: %v", number(line, "cache_errors"), line)
+			}
+			if data, err := os.ReadFile(outside); err != nil || string(data) != untouched {
+				t.Errorf("the record wrote outside its directory: %q, %v", data, err)
+			}
+		})
+	}
+}
+
+// The pod's record keeps at most its bound of paths and drops the least recently read first, as
+// the cache drops its least recently used answers: a path read again stays, and a path every other
+// path was read after is read as first again.
+func TestThePodsRecordOfFinishedReadsDropsTheLeastRecentlyRead(t *testing.T) {
+	t.Parallel()
+	call := ghCallInPod(t, filepath.Join(t.TempDir(), "legion-gh"))
+	call.relays.cache.readsBound = 2
+	// 1 and 2 are first; 1 again is repeated and newest; 3 is first and drops 2; 1 again is
+	// repeated; 2 is first again.
+	for _, job := range []string{"1", "2", "1", "3", "1", "2"} {
+		ghFinishedRead(t, call, "actions/jobs/"+job+"/logs", http.StatusFound)
+	}
+	wantRoute(t, ghReportLine(t, call, true), "actions/jobs/*/logs", map[string]int{"charged": 6, "first": 4, "repeated": 2})
+	if info, err := os.Stat(filepath.Join(call.relays.cache.dir, ghCacheReadsFile)); err != nil || info.Size() != 2*sha256.Size {
+		t.Errorf("the record holds more than its bound of two paths: %v, %v", info, err)
+	}
+}
+
+// A record that is no whole list of digests, as no writer of it leaves one, says nothing of the
+// read that finds it, which counts as a cache error; the record is replaced, so the next read of
+// that path is repeated.
+func TestAMalformedRecordOfFinishedReadsIsReplaced(t *testing.T) {
+	t.Parallel()
+	dir := filepath.Join(t.TempDir(), "legion-gh")
+	if !ghStateDir(dir, os.Getuid()) {
+		t.Fatal("cache directory")
+	}
+	if err := os.WriteFile(filepath.Join(dir, ghCacheReadsFile), []byte("torn"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	call := ghCallInPod(t, dir)
+	ghFinishedRead(t, call, "actions/jobs/7/logs", http.StatusFound)
+	ghFinishedRead(t, call, "actions/jobs/7/logs", http.StatusFound)
+	line := ghReportLine(t, call, true)
+	wantRoute(t, line, "actions/jobs/*/logs", map[string]int{"charged": 2, "repeated": 1})
+	if number(line, "cache_errors") != 1 {
+		t.Errorf("cache_errors=%d, want 1: %v", number(line, "cache_errors"), line)
+	}
 }

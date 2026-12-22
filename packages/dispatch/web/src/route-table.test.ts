@@ -28,7 +28,7 @@ import {
 import { buildInboxPath } from "./features/inbox/inbox-route";
 import { ROUTES, type RouteEntry, type RouteId } from "./route-data";
 import { RouteRedirect } from "./route-redirect";
-import { ROUTE_COMPONENTS, ROUTE_LOADERS } from "./route-table";
+import { ROUTE_COMPONENTS, ROUTE_LOADERS, routeAt } from "./route-table";
 
 // The route table of the web app as data (route-data.ts) and the component the router draws for
 // each of its entries (route-table.tsx). A program that reads the routes imports ROUTES rather
@@ -217,14 +217,15 @@ const redirectFixture = [
     module: "route-redirect.tsx",
     component: "RouteRedirect",
     load: "eager",
-    redirectTo: buildInboxPath({ show: "dismissed" }),
+    redirectTo: buildInboxPath({ show: "done" }),
   },
 ] as const satisfies readonly RouteEntry[];
 
 const expectedRedirectTargets: Readonly<Partial<Record<string, string>>> = {
+  answers: buildInboxPath({ show: "done" }),
   replies: buildInboxPath({ filters: { type: ["comment", "message"] } }),
   "fixture-replies": buildInboxPath({ filters: { type: ["comment", "message"] } }),
-  "fixture-dismissed": buildInboxPath({ show: "dismissed" }),
+  "fixture-dismissed": buildInboxPath({ show: "done" }),
 };
 
 const redirectGroups = [
@@ -342,3 +343,30 @@ void ({
   component: "X",
   load: "lazy",
 } satisfies RouteEntry);
+
+// The shell starts the Markdown engine's load on these routes alone (`main.tsx` for the first
+// route, `app.tsx` after a move), whose first screen draws Markdown; every other route downloads
+// none of it.
+test("T14: the entries whose first screen draws Markdown are exactly the eight that say so", () => {
+  expect(entries.filter((entry) => entry.markdown === true).map((entry) => entry.id)).toEqual([
+    "inbox",
+    "broadcasts",
+    "broadcast",
+    "agent-live",
+    "issue",
+    "priorities",
+    "project-document",
+    "person",
+  ]);
+});
+
+// `main.tsx` starts the Markdown engine's load before the first render when the first route draws
+// Markdown, so the engine downloads beside the page's own chunk and before its reads (the stub row
+// of `e2e/shell-chunks.stub.e2e.ts` that orders the two); the shell's effect covers later moves.
+test("T15: routeAt answers the entry the router draws at a path, with its Markdown mark", () => {
+  expect(routeAt("/issues/CORE-1/spec")).toMatchObject({ id: "issue", markdown: true });
+  expect(routeAt(INBOX_PATH)?.markdown).toBe(true);
+  expect(routeAt("/settings")).toMatchObject({ id: "settings", markdown: false });
+  expect(routeAt("/priorities/zlib")?.markdown).toBe(false);
+  expect(routeAt("/no-such-page")?.markdown).not.toBe(true);
+});

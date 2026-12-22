@@ -210,9 +210,9 @@ func (r *handoffRow) awaitPrompts(what string, count int) []shimwire.Prompt {
 }
 
 // owesItsTaskOnTheLadder ends the first prompt's turn in a provider error, which keeps the task
-// on the claim under a new id and arms the ladder's first wait (supervise's providerErrored): the
-// claim is idle and owes its task, as a claim whose provider keeps refusing its session is when a
-// compaction is asked for.
+// on the claim under its id, unconfirmed, and arms the ladder's first wait (supervise's
+// providerErrored): the claim is idle and owes its task, as a claim whose provider keeps refusing
+// its session is when a compaction is asked for.
 func (r *handoffRow) owesItsTaskOnTheLadder() {
 	r.t.Helper()
 	r.peer.send(shimwire.AgentStart{})
@@ -225,7 +225,7 @@ func (r *handoffRow) owesItsTaskOnTheLadder() {
 	}})
 	testwait.Eventually(r.t, "the provider error to leave the claim idle owing its task", func() bool {
 		c := r.d.claim(r.token)
-		return c.State == string(supervise.StateIdle) && c.Pending != nil && c.Pending.ID != r.first.DeliveryID
+		return c.State == string(supervise.StateIdle) && c.Pending != nil && c.Pending.ID == r.first.DeliveryID && c.Pending.ConfirmedAt == nil
 	})
 }
 

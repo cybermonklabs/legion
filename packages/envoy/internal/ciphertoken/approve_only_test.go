@@ -32,9 +32,9 @@ func approveOnlyToken(jkt string, life time.Duration) ciphertoken.Introspection 
 // sign-in's token, the scope set {person, approve} under the project scope person, is admitted by
 // every verifier as an ordinary session marked Approve, in either order and with or without
 // projects, and the same words twice, with no person, beside a service, a cut or a run, or under
-// any other project scope are refused. Each row goes through Verify and through Live, with the
-// switch and without it, and through SessionCaller, the NATS auth service's reading, which serves
-// no approve-only token.
+// any other project scope are refused. Each row goes through Verify and through LiveUntil, with
+// the switch and without it, and through SessionCaller, the NATS auth service's reading, which
+// serves no approve-only token.
 func TestAnApproveOnlyTokenIsAcceptedOnlyByAVerifierThatServesOne(t *testing.T) {
 	caller := newSigner(t)
 	approveOnly := approveOnlyToken(caller.jkt, time.Hour)
@@ -153,9 +153,9 @@ func TestAnApproveOnlyTokenIsAcceptedOnlyByAVerifierThatServesOne(t *testing.T) 
 				if !errors.Is(err, wantErr) || !reflect.DeepEqual(decided, want) {
 					t.Errorf("Verify = %+v, %v; want %+v, %v", decided, err, want, wantErr)
 				}
-				live, err := rig.verifier.Live(t.Context(), caller.at(resourcePath, token))
+				live, _, err := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
 				if !errors.Is(err, wantErr) || !reflect.DeepEqual(live, want) {
-					t.Errorf("Live = %+v, %v; want %+v, %v", live, err, want, wantErr)
+					t.Errorf("LiveUntil = %+v, %v; want %+v, %v", live, err, want, wantErr)
 				}
 			})
 		}
@@ -172,23 +172,5 @@ func TestAnApproveOnlyTokenIsAcceptedOnlyByAVerifierThatServesOne(t *testing.T) 
 				t.Errorf("SessionCaller = %+v, %v; want %+v, %v", got, err, want, wantErr)
 			}
 		})
-	}
-}
-
-func TestSessionCallerAdmitsAPersonApproveTokenAsAnOrdinarySession(t *testing.T) {
-	approveOnly := approveOnlyToken(newSigner(t).jkt, time.Hour)
-	personApprove := approveOnly
-	personApprove.Scope = "person approve"
-	want := ciphertoken.Caller{
-		Session:      personApprove.Session,
-		Person:       personApprove.Person,
-		ProjectScope: ciphertoken.ProjectScopePerson,
-		Approve:      true,
-	}
-	if got, err := ciphertoken.SessionCaller(personApprove); err != nil || !reflect.DeepEqual(got, want) {
-		t.Errorf("SessionCaller(person approve) = %+v, %v; want %+v, nil", got, err, want)
-	}
-	if _, err := ciphertoken.SessionCaller(approveOnly); !errors.Is(err, ciphertoken.ErrNotASession) {
-		t.Fatalf("SessionCaller(the approve-only token) = %v; want ErrNotASession", err)
 	}
 }

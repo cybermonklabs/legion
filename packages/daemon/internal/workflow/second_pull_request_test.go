@@ -19,9 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The replay of INFRA-1276, in a neutral repository: LEGION-1276 is a root of acme/deploy with no
-// plan rows. GitHub held #3654 from legion/LEGION-1276 onto main, and then the draft #3955 from
-// the same branch onto a scratch base.
+// The replay of an incident, in a neutral repository: replayIssue is a root of acme/deploy on the
+// default plan, the plan of one task the step runs' upgrade gives a run with no plan rows (seedAt).
+// GitHub held acme/deploy#3654 from replayBranch onto main, then the draft acme/deploy#3955 from that
+// branch onto a scratch base.
 const (
 	replayIssue  = "LEGION-1276"
 	replayRepo   = "acme/deploy"
@@ -33,8 +34,8 @@ var replayAt = time.Date(2026, 11, 16, 21, 0, 0, 0, time.UTC)
 
 func replayRoot(t *testing.T, pool *pgxpool.Pool, at phase.Phase) {
 	t.Helper()
-	seedIssue(t, pool, record.Issue{Key: replayIssue, Repo: replayRepo, DefaultBranch: "main", GitHubRepo: replayRepo, Tree: replayIssue,
-		Project: "LEGION", Title: "root", Phase: at, Generation: 1, Status: PhaseStatus(at), Rank: "U", LastDispatchSeq: 1})
+	seedAt(t, pool, record.Issue{Key: replayIssue, Repo: replayRepo, DefaultBranch: "main", GitHubRepo: replayRepo, Tree: replayIssue,
+		Project: "LEGION", Title: "root", Phase: at, Generation: 1, Status: PhaseStatus(at), Rank: "U", LastDispatchSeq: 1}, at)
 	seedTreeLifecycle(t, pool, replayIssue)
 }
 
@@ -228,10 +229,11 @@ func TestTheImplementersCompletionReadsTheOpenPullRequestOfItsBranch(t *testing.
 	)
 	pool := migratedPool(t)
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	seedIssue(t, pool, record.Issue{Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: key,
-		Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
+	seedAt(t, pool, record.Issue{Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: key,
+		Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
 	seedTreeLifecycle(t, pool, key)
-	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: "implement-claim"})
+	implementer := wakeTokenOf(t, key, claim.RoleImplementer)
+	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: implementer})
 	apply := applyFacts(t, pool, engine)
 	at := time.Date(2026, 12, 3, 20, 0, 0, 0, time.UTC)
 
@@ -242,8 +244,8 @@ func TestTheImplementersCompletionReadsTheOpenPullRequestOfItsBranch(t *testing.
 	mustSpend(t, "close #4585 unmerged", apply("closed-4585", intake.PullRequestClosed{
 		Repo: repo, Number: 4585, HeadSHA: head, UpdatedAt: at.Add(2 * time.Minute)}))
 
-	mustSpend(t, "implementer completes implementing at head-4582", apply("implement-done", intake.HandoffComplete{
-		Generation: 1, Issue: key, Role: claim.RoleImplementer, Claim: "implement-claim",
+	mustSpend(t, "implementer completes implementing at head-4582", complete(t, pool, engine, "implement-done", intake.HandoffComplete{
+		Generation: 1, Issue: key, Role: claim.RoleImplementer, Claim: implementer,
 		Summary: "implemented", Commit: head, HandoffRecord: "implement-1", HandoffVersion: 1}))
 
 	if got := storedIssue(t, pool, key); got.Phase != phase.Testing {

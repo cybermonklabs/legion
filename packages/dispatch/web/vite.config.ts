@@ -242,13 +242,21 @@ export default defineConfig({
   define: {
     // Keep the entry chunk distinct across deployments, including no-source-change image rebuilds.
     // DISPATCH_BUILD, where a caller sets it, wins over GITHUB_SHA, which is the run's commit and
-    // not always the one built, and over the clock, which differs per build. Its one caller,
-    // packages/envoy/scripts/build-dispatch-build.sh, sets it to the commit it builds, so one
-    // commit builds the same bytes in every run. No script in packages/dispatch sets it: the
-    // two-process rows take a B of their own from a release's web dist, not from this commit.
+    // not always the one built, and over the clock, which differs per build. Its setters:
+    // packages/envoy/scripts/build-dispatch-build.sh sets the commit it builds, so one commit builds
+    // the same bytes in every run; //packages/dispatch:web_dist (packages/dispatch/BUILD.bazel), the
+    // dist the browser tests serve, sets the constant `bazel`, so one tree builds the same bytes
+    // under every commit; and scripts/e2e's live-stop and issue-create drivers set their own. The
+    // image build (packages/envoy/docker/Dockerfile) sets none, so its entry chunk takes the clock.
     __DISPATCH_BUILD__: JSON.stringify(
       process.env.DISPATCH_BUILD ?? process.env.GITHUB_SHA ?? Date.now().toString()
     ),
+    // The test build's switch (`web/src/api/query-activity.ts#TEST_HOOKS`): `true` only where
+    // DISPATCH_TEST_HOOKS=1, which package.json's `build:web:test` sets; its note there says which
+    // builds serve the browser suite and how each sets it. Every other build, each production
+    // image's among them, writes `false` and drops the hooks keyed on it, which
+    // `scripts/build-checks.sh` holds.
+    __DISPATCH_TEST_HOOKS__: JSON.stringify(process.env.DISPATCH_TEST_HOOKS === "1"),
   },
   resolve: {
     // The source-only editor and Dispatch both reach this constructor. Historical-version

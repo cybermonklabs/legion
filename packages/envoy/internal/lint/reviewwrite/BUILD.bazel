@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "reviewwrite",
+    srcs = ["reviewwrite.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/reviewwrite",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/report",
+        "//packages/envoy/internal/lint/internal/sqltext",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "reviewwrite_test",
+    srcs = ["reviewwrite_test.go"],
+    # The census test, which stats each file or package directory of the module the analyzer's
+    # data names: it runs on this test's binary with the module's paths alone (go_analysis_test).
+    census = ["TestEveryEntryNamesAFileOfTheModule"],  # keep
+    data = glob(["testdata/**"]),
+    deps = [
+        ":reviewwrite",
+        "//packages/envoy/internal/lint/internal/linttest",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

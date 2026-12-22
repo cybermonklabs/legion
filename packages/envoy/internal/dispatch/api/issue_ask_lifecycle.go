@@ -21,16 +21,13 @@ import (
 // (model.AskResolutionWithdrawn).
 const withdrawnAsk = `a.state = 'resolved' and a.resolution->>'kind' = '` + model.AskResolutionWithdrawn + `'`
 
-// documentDeletedAsk is the SQL predicate, on asks a, that holds for an ask the delete of its
-// document withdrew (model.AskResolutionDocumentDeleted), which the document's restore opens.
-const documentDeletedAsk = `a.state = 'resolved' and a.resolution->>'kind' = '` + model.AskResolutionDocumentDeleted + `'`
-
 // askOfLiveDocument is the SQL predicate, on asks a, that holds for an ask whose document is not
 // deleted: the document of a block ask is the one holding its block (block_artifact_id), and that
 // of an approval request the one it asks approval of (approval->>'artifact_id'), the two kinds of
-// ask the delete of a document withdraws (withdrawDocumentAsks); every other ask holds it, an ask
-// on a passage of a deleted document among them. The mark is the document's row of
-// artifact_deletions, read alone: the row stands only beside the document's own.
+// ask the marked delete of an earlier build withdrew; every other ask holds it, an ask on a passage
+// of a deleted document among them. The mark is the document's row of artifact_deletions, read
+// alone: the row stands only beside the document's own. No route of this build marks a document,
+// but a database a build of the marked delete served can hold marked ones.
 const askOfLiveDocument = `not exists (
 		select from artifact_deletions d
 		where d.deleted_at is not null and d.artifact_id = coalesce(a.block_artifact_id,
@@ -38,10 +35,8 @@ const askOfLiveDocument = `not exists (
 
 // restorableAsk is the SQL predicate, on asks a, that holds for an ask a close withdrew whose
 // document is not deleted: the asks the reopen restores (prepareRestoration) and the ask repair's
-// restore finds (issueAskRepairCandidates, repairIssueAsksOf). An ask of a deleted document reads
-// withdrawn only where a close by a release before this one left it so, since this build's delete
-// writes document_deleted over a withdrawn ask (withdrawDocumentAsks): it stays closed, and the
-// document's restore opens what its delete withdrew.
+// restore finds (issueAskRepairCandidates, repairIssueAsksOf). An ask of a document an earlier
+// build marked deleted stays closed.
 const restorableAsk = withdrawnAsk + ` and ` + askOfLiveDocument
 
 // WithdrawnReason is the reason recorded on an ask the close of issueKey withdrew
@@ -49,12 +44,6 @@ const restorableAsk = withdrawnAsk + ` and ` + askOfLiveDocument
 // issue it writes closed, so a seeded withdrawal reads as a close's.
 func WithdrawnReason(issueKey string) string {
 	return fmt.Sprintf("Withdrawn by the close of %s.", issueKey)
-}
-
-// deleteWithdrawnReason is the reason recorded on an ask the delete of the document named name
-// withdrew (model.AskResolutionDocumentDeleted).
-func deleteWithdrawnReason(name string) string {
-	return fmt.Sprintf("Withdrawn by the delete of %s.", name)
 }
 
 // settleIssueBeforeClose runs, before a close of issueKey opens its transaction, the settlement
@@ -218,15 +207,14 @@ func (s *server) recordWithdrawnAsksTx(ledger *docs.Ledger, issueKey string, pla
 	return withdrawn, appended, nil
 }
 
-// restoration is what a restore of withdrawn asks leaves for its events: the reopen's first half
-// for its second (prepareRestoration, recordRestoredAsksTx), and a document's restore for its own
-// (restoreDocumentAsks, queueRestoredAskEvents). It holds the asks it wrote back open and the
-// approval requests it left resolved, each oldest id first and each beside its scope, which its
-// event names (readIssueAsksWithScope); what each restore states on its ask's node, held for that
-// ask's ask.opened, and what each resolution states on its request's node, held for that request's
-// ask.resolved, each by the index of its ask among them; the versions the reopen follows
-// (docs.Service.ClosedIssueVersions; none for a document's restore); and the time it restored the
-// asks at, which the parts' index is written at too.
+// restoration is what the reopen's restore of withdrawn asks leaves for its events: its first half
+// for its second (prepareRestoration, recordRestoredAsksTx). It holds the asks it wrote back open
+// and the approval requests it left resolved, each oldest id first and each beside its scope,
+// which its event names (readIssueAsksWithScope); what each restore states on its ask's node, held
+// for that ask's ask.opened, and what each resolution states on its request's node, held for that
+// request's ask.resolved, each by the index of its ask among them; the versions the reopen follows
+// (docs.Service.ClosedIssueVersions); and the time it restored the asks at, which the parts' index
+// is written at too.
 type restoration struct {
 	restored         []askWithScope
 	restoredHeld     []graphstore.Uncaused
@@ -237,15 +225,15 @@ type restoration struct {
 }
 
 // prepareRestoration is the reopen's first half: it reads every ask of issueKey a close withdrew
-// whose document is not deleted (restorableAsk), so an ask of a deleted document stays closed
-// for its document's restore, and writes each back open, with no answer and no resolution,
-// keeping everything else (an approval request its id, approval and hand-back, so its turn is the
-// one it had), through the one writer of an ask's answer state, which takes the answer and the
-// resolution off the ask's node and its row (docs.WriteRestoredAsks); then it writes the blocks
-// showing them and their copies open, reading the rows as those writes leave them. It answers the
-// restored asks, the approval requests it left resolved, what each restore and each resolution
-// states on its ask's node, the versions it read and the time of its restore, for
-// recordRestoredAsksTx.
+// whose document is not marked deleted (restorableAsk), so an ask of a document an earlier build
+// marked deleted stays closed, as no route of this build restores that document, and writes each
+// back open, with no answer and no resolution, keeping everything else (an approval request its
+// id, approval and hand-back, so its turn is the one it had), through the one writer of an ask's
+// answer state, which takes the answer and the resolution off the ask's node and its row
+// (docs.WriteRestoredAsks); then it writes the blocks showing them and their copies open, reading
+// the rows as those writes leave them. It answers the restored asks, the approval requests it left
+// resolved, what each restore and each resolution states on its ask's node, the versions it read
+// and the time of its restore, for recordRestoredAsksTx.
 //
 // It also marks owing a settlement each document of the issue whose ask blocks a settlement after
 // the reopen has to reconcile (docs.MarkReopenOwedAskDocuments), reading the rows as the restore
@@ -329,15 +317,14 @@ func splitRestoredAsks(closed []askWithScope) (requests []askWithScope, others [
 
 // openRestoredRequests judges each of requests, the approval requests among closed that a restore
 // opens again, by the form of The Spec at the versions it names once restore.versions are followed
-// (docs.FollowedDocuments; none for a document's restore, which follows no version), and writes
-// back open each that passes, in actor's name at restore.at (docs.WriteRestoredAsks). One whose
-// covered document's text breaks the form is left resolved, with the findings as its reason
-// (specform.ActRestore), naming actor. others are the rest of closed, which the restore wrote back
-// open before it, and othersHeld what each of their restores states on its ask's node. It answers
-// restore with closed as the restore leaves it, for the restore's events (queueRestoredAskEvents):
-// the asks written back open, oldest id first, each beside its scope and what its restore states
-// on its node, and the requests left resolved, each beside its scope and what its resolution
-// states on its node.
+// (docs.FollowedDocuments), and writes back open each that passes, in actor's name at restore.at
+// (docs.WriteRestoredAsks). One whose covered document's text breaks the form is left resolved,
+// with the findings as its reason (specform.ActRestore), naming actor. others are the rest of
+// closed, which the restore wrote back open before it, and othersHeld what each of their restores
+// states on its ask's node. It answers restore with closed as the restore leaves it, for the
+// restore's events (queueRestoredAskEvents): the asks written back open, oldest id first, each
+// beside its scope and what its restore states on its node, and the requests left resolved, each
+// beside its scope and what its resolution states on its node.
 func (s *server) openRestoredRequests(ctx context.Context, tx pgx.Tx, restore restoration, closed, requests []askWithScope, others []model.Ask, othersHeld []graphstore.Uncaused, actor model.Actor) (restoration, error) {
 	left := map[string]bool{}
 	opening := make([]model.Ask, 0, len(requests))
@@ -432,9 +419,8 @@ func (s *server) recordRestoredAsksTx(ctx context.Context, ledger *docs.Ledger, 
 // right after it the append of what that ask's restore stated on its node, under that event. It
 // then queues one ask.resolved event in actor's name for each of restore.leftResolved, the
 // approval requests it left resolved, and right after it the append of what that request's
-// resolution stated on its node, under that event. The issue's reopen (recordRestoredAsksTx) and
-// a document's restore (restoreDocumentAsks) queue them alike. It answers the events, filled in
-// once Commit has run the write phase.
+// resolution stated on its node, under that event. The issue's reopen queues them
+// (recordRestoredAsksTx). It answers the events, filled in once Commit has run the write phase.
 func (s *server) queueRestoredAskEvents(ctx context.Context, ledger *docs.Ledger, eventOwner owner, restore restoration, actor model.Actor) ([]*model.Event, error) {
 	appended := make([]*model.Event, 0, len(restore.restored)+len(restore.leftResolved))
 	for index, restored := range restore.restored {
@@ -489,190 +475,6 @@ func (s *server) queueRestoredAskEvents(ctx context.Context, ledger *docs.Ledger
 	return appended, nil
 }
 
-// documentAsksOf is the where clause, over askRowFrom, of the asks of the document $1 that its
-// delete withdraws and its restore opens: its block asks (block_artifact_id) and its approval
-// requests (approval->>'artifact_id'). The caller appends the state it reads and the order.
-var documentAsksOf = `
-		where (a.block_artifact_id = $1::uuid or (a.kind = 'approval' and a.approval->>'artifact_id' = $1::text))
-			and `
-
-// withdrawDocumentAsks is the delete's withdrawal of the asks of artifact, a document of an issue
-// or of a project, by actor (deleteArtifactAs). It runs in the delete's read phase, in tx, which
-// ctx is joined to and ledger is the ledger of, under the document owner's lock and its room's,
-// before the delete writes its mark, so no ask transition's refusal of a deleted document's ask
-// (transitionAskTx) meets it.
-//
-// Each open block ask of the document and each open approval request of it is resolved with the
-// kind document_deleted (model.AskResolutionDocumentDeleted) and the reason deleteWithdrawnReason
-// gives, naming actor, through the one writer of an ask's answer state (docs.WriteAskResolution),
-// with one ask.resolved event each, to the document's owner (ownerForArtifact), the delete's own
-// artifact.removed's, and right after it the append of what that resolution stated on the ask's
-// node, under that event. An answered or resolved ask stays as it is, and so does an ask on a
-// passage of the document, as a comment does. An ask the close of the document's issue withdrew
-// becomes document_deleted with an ask.resolved event of its own, marked quiet
-// (model.AskEventPayload.Quiet) and with thread_logins [] (the ask stayed closed, so it moves no
-// Inbox row and nobody is told again that it closed: it wakes no route, claimant or author,
-// reaches no follower, and the Legion daemon reads no close from it; the event keeps the ask
-// shadow at every cut equal to the live read), so the issue's reopen leaves it closed
-// (restorableAsk) and the document's restore opens it. The delete writes nothing into the
-// document: its blocks keep showing each ask as it stood, for the restore.
-//
-// Another document of the owner that shows a copy of an open block ask withdrawn here owes its
-// settlement, which the delete marks and arms once it commits (docs.SettleCopiesOfWithdrawn). That
-// settlement finds the withdrawn ask no source (readCopiedAskSources), so the copy opens an ask
-// of its own, which it keeps after the restore. Every ask's copies are marked in one call, before
-// every resolution and every event, so every copy lock comes before the first pending row, and a
-// project's copy lock comes after the room's lock the delete holds, the order a settlement takes
-// them in. A copy the document holds of another
-// document's ask is that document's, and nothing here touches it. It answers the events, filled in
-// once Commit has run the write phase.
-func (s *server) withdrawDocumentAsks(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, artifact model.Artifact, actor model.Actor) ([]*model.Event, error) {
-	closing, err := s.readIssueAsksWithScope(ctx, tx, documentAsksOf+`(a.state = 'open' or `+withdrawnAsk+`)
-		order by a.id
-	`, artifact.ID)
-	if err != nil {
-		return nil, err
-	}
-	var copied []model.Ask
-	for _, read := range closing {
-		if read.ask.State == "open" && read.ask.BlockID != nil {
-			copied = append(copied, read.ask)
-		}
-	}
-	if err := s.deps.Docs.SettleCopiesOfWithdrawn(ctx, copied...); err != nil {
-		return nil, err
-	}
-	reason := deleteWithdrawnReason(artifact.Name)
-	appended := make([]*model.Event, 0, len(closing))
-	for _, read := range closing {
-		ask := read.ask
-		// What the resolution states on the ask's node waits for its ask.resolved, queued below.
-		var held graphstore.Uncaused
-		withdrawn, err := docs.WriteAskResolution(ctx, tx, ask, model.AskResolutionDocumentDeleted, reason, actor, &held)
-		if err != nil {
-			return nil, err
-		}
-		payload := model.NewAskEventPayload(withdrawn, model.ReferenceChanges{}, read.scope)
-		var logins *events.Logins
-		if ask.State == "open" {
-			logins = events.ThreadLoginsOf(withdrawn.ID)
-		} else {
-			// The ask stayed closed, so this rewrite tells nobody anything: it is quiet, so it wakes
-			// nobody and reaches no follower (events.Quiet, the outbox's follower routes), and it
-			// moves no Inbox row, so it names [] rather than leaving thread_logins absent (which the
-			// web treats as an older server and refreshes every viewer's Replies for).
-			payload.Quiet = true
-			payload.ThreadLogins = []string{}
-		}
-		event, err := s.queueLoggedEvent(ledger, ownerForArtifact(artifact).event(
-			"ask.resolved", actor, payload,
-		), logins, "", "")
-		if err != nil {
-			return nil, err
-		}
-		// What the resolution stated on the ask's node learns the event the step before appended.
-		if err := ledger.Queue(func(b *store.WriteBatch) error {
-			graphstore.QueueCaused(b, held, graphstore.LatestEvent)
-			return nil
-		}); err != nil {
-			return nil, err
-		}
-		appended = append(appended, event)
-	}
-	return appended, nil
-}
-
-// restoreDocumentAsks is the restore's half of the asks of artifact, the deleted document it
-// restores, by actor (restoreArtifact): the asks its delete withdrew (document_deleted), read in
-// tx, which ctx is joined to and ledger is the ledger of, under the document owner's lock and
-// before the restore takes the room's lock, in the restore's read phase. Writing the document's
-// blocks here (docs.Service.WriteDocumentAskStates) therefore joins the document's live write and
-// flushes other processes' rooms before taking the writer slot and the document's advisory lock.
-// No other ask changes.
-//
-// On an open issue, and for a project document, each opens as the issue's reopen opens an ask its
-// close withdrew (prepareRestoration's statements): written back open with no answer and no
-// resolution (docs.WriteRestoredAsks), its block written open in this document alone
-// (docs.Service.WriteDocumentAskStates), an approval request judged by the form of The Spec first
-// and left resolved where its text breaks it (openRestoredRequests), and one ask.opened each, or
-// ask.resolved for a request left resolved, to the document's owner (queueRestoredAskEvents),
-// each followed by what it stated on the ask's node, under that event. A version this opening
-// leaves carries an approval as the reopen's does: where its only change from the approved text is
-// in the asks' server-owned attributes (docs.attributeRemovalCase). On a closed issue
-// each becomes withdrawn, as the close leaves an ask, with the close's reason, through the one
-// writer of an ask's answer state (docs.WriteAskResolution), its block written resolved as the
-// close's sweep writes it, and one ask.resolved event each, marked quiet and carrying
-// thread_logins [] (it notifies no one and moves no Inbox row, as the delete's rewrite of a
-// closed ask does, while keeping the ask shadow at every cut equal to the live read), and right
-// after it the append of what that withdrawal stated on the ask's node, under that event, so the
-// issue's reopen opens it (restorableAsk). It answers the events, filled in once Commit has run
-// the write phase.
-func (s *server) restoreDocumentAsks(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, artifact model.Artifact, open bool, actor model.Actor) ([]*model.Event, error) {
-	withdrawn, err := s.readIssueAsksWithScope(ctx, tx, documentAsksOf+documentDeletedAsk+`
-		order by a.id
-	`, artifact.ID)
-	if err != nil || len(withdrawn) == 0 {
-		return nil, err
-	}
-	if !open {
-		reason := WithdrawnReason(*artifact.IssueKey)
-		closed := make([]model.Ask, 0, len(withdrawn))
-		// What each withdrawal states on its ask's node waits for that ask's ask.resolved, queued
-		// below.
-		closedHeld := make([]graphstore.Uncaused, len(withdrawn))
-		for index, read := range withdrawn {
-			ask, err := docs.WriteAskResolution(ctx, tx, read.ask, model.AskResolutionWithdrawn, reason, actor, &closedHeld[index])
-			if err != nil {
-				return nil, err
-			}
-			closed = append(closed, ask)
-		}
-		if err := s.deps.Docs.WriteDocumentAskStates(ctx, artifact.ID, closed, actor); err != nil {
-			return nil, err
-		}
-		eventOwner := ownerForArtifact(artifact)
-		appended := make([]*model.Event, 0, len(closed))
-		for index, ask := range closed {
-			payload := model.NewAskEventPayload(ask, model.ReferenceChanges{}, withdrawn[index].scope)
-			// The ask stayed closed, so this rewrite tells nobody anything and moves no Inbox row,
-			// as the delete's does (withdrawDocumentAsks).
-			payload.Quiet = true
-			payload.ThreadLogins = []string{}
-			event, err := s.queueEvent(ledger, eventOwner.event("ask.resolved", actor, payload))
-			if err != nil {
-				return nil, err
-			}
-			// What the withdrawal stated on the ask's node learns the event the step before
-			// appended.
-			held := closedHeld[index]
-			if err := ledger.Queue(func(b *store.WriteBatch) error {
-				graphstore.QueueCaused(b, held, graphstore.LatestEvent)
-				return nil
-			}); err != nil {
-				return nil, err
-			}
-			appended = append(appended, event)
-		}
-		return appended, nil
-	}
-	restore := restoration{at: time.Now().UTC()}
-	requests, others := splitRestoredAsks(withdrawn)
-	// What each restore states on its ask's node waits for that ask's ask.opened, which
-	// queueRestoredAskEvents queues.
-	othersHeld := make([]graphstore.Uncaused, len(others))
-	if err := docs.WriteRestoredAsks(ctx, tx, others, actor, restore.at, othersHeld); err != nil {
-		return nil, err
-	}
-	if err := s.deps.Docs.WriteDocumentAskStates(ctx, artifact.ID, others, actor); err != nil {
-		return nil, err
-	}
-	restore, err = s.openRestoredRequests(ctx, tx, restore, withdrawn, requests, others, othersHeld, actor)
-	if err != nil {
-		return nil, err
-	}
-	return s.queueRestoredAskEvents(ctx, ledger, ownerForArtifact(artifact), restore, actor)
-}
-
 // sweepClosedIssueAsks is the close's last pass over its issue's documents, run once the close
 // has committed. The commit's notification (migration 20261101181500's trigger) closes the issue's
 // rooms on every process, so a room stops taking a browser's ask block within moments of it; the
@@ -692,7 +494,7 @@ func (s *server) restoreDocumentAsks(ctx context.Context, tx pgx.Tx, ledger *doc
 // ctx must not end when the client goes away (outlivingTheClient), and no transaction is open.
 func (s *server) sweepClosedIssueAsks(ctx context.Context, issueKey string, withdrawn []model.Ask, actor model.Actor) {
 	if err := s.sweepClosedIssueAsksTx(ctx, issueKey, withdrawn, actor); err != nil {
-		slog.Error("dispatch: sweep the ask blocks of a closed issue", "issue", issueKey, "error", docs.LoggedError(err))
+		s.log().Error("dispatch: sweep the ask blocks of a closed issue", "issue", issueKey, "error", docs.LoggedError(err))
 	}
 }
 

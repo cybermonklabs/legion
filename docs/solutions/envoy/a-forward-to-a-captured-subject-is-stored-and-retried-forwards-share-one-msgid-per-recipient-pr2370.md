@@ -32,10 +32,11 @@ stream captures that subject:
 - Adding a header to a core request changes its replies: the server hands them back with a header
   block that is present and empty. A receipt test written as `Header == nil` then stops matching.
   Test `len(Data) == 0 && len(Header) == 0` in the same change that adds the header.
-- Every listener's durable reads the stored copy later. Make it acknowledge a copy whose envelope
-  `topic` is not its subject without delivering it, and make every receiver that derives routing,
-  rendering or receipts from the frame read the envelope's `topic`, not the subject. The
-  topic/subject mismatch is the one in-band mark of a forward.
+- Every listener's durable reads the stored copy later. Make it decide a copy whose envelope
+  `topic` is not its subject by the session its subject names, never by its topic, and deliver it
+  to nobody; and make every receiver that derives routing, rendering or receipts from the frame
+  read the envelope's `topic`, not the subject. The topic/subject mismatch is the one in-band mark
+  of a forward.
 
 ## Evidence
 
@@ -47,7 +48,10 @@ stream captures that subject:
   `TestRequestCoreToStoresOneCopyPerMessageAndRecipientAcrossAttempts`: two forwards to one
   recipient leave one stored message, and the same envelope to a second recipient keeps its own.
   With the header line removed it fails with "the stream holds 2 copies … want 1".
-- `packages/envoy/cmd/listener/delivery.go`, `listenerDeliveryHandler`: the durable acknowledges an
-  envelope on an agent subject whose topic differs (`listener acknowledged a stored forward copy`).
+- `packages/envoy/cmd/listener/delivery.go`, `listenerDeliveryHandler`: the durable decides an
+  envelope on an agent subject whose topic differs as a message on that subject
+  (`storedForwardDelivery`): the holder's consumer delivers it, and the listener holds it until that
+  consumer takes it or reports the holder's wake. It acknowledged such a copy unread, with a DEBUG
+  line, until a holder whose process had ended was found never woken for it.
 - `packages/claude-envoy/src/envoy-channel-server.ts`: the channel meta's `topic` is
   `envelope?.topic || subject`; before, a forward showed under the session's own agent subject.

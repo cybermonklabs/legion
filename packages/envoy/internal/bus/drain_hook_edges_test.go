@@ -229,6 +229,16 @@ func TestASlowDeliveryLeavesTheDrainHooksTheirShare(t *testing.T) {
 // 3 s once it has (bus's drainHookReserve). The drain's deadline and the timers that end its shares
 // run on the client's clock (WithClock): the row holds the delivery in its handler, moves the clock
 // to 9.5 s into the drain, the deliveries' share still pending, and then lets the delivery finish.
+// The row's reads of the client's clock assume the deliveries' share is the one timer due at its
+// end: it waits for a timer armed at that instant (AwaitArmedAt) and reads one there
+// (RequireArmed). The client also arms the check of its connection's status on that clock, 10 s
+// (lifeCheckEvery) after the moment its watch starts, which is the install's own fake instant once
+// the watch has run; a drain that started at that instant would have its share end at the same
+// one. So the row waits for the check's timer, armed at the install's instant, and starts the
+// drain a millisecond later. The two timers are independent in the bus: the check reads the
+// connection's state and its reconnect count (connLife.check) and touches no state of the drain's,
+// and the drain waits on its own timers alone (Client.Drain, drainDeliveries), so firing together
+// changes nothing the drain does.
 func TestADeliveryKeepsTenSecondsOfTheListenersDrain(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
@@ -256,7 +266,10 @@ func TestADeliveryKeepsTenSecondsOfTheListenersDrain(t *testing.T) {
 	}
 	testwait.Receive(t, "the delivery to reach its handler", started)
 	const timeout, delivery = 13 * time.Second, 9500 * time.Millisecond
-	deadline := start.Add(timeout)
+	clock.AwaitArmedAt(t, "the check of the client's connection status, 10 s after its install", start.Add(10*time.Second))
+	drainStart := start.Add(time.Millisecond)
+	clock.Set(drainStart)
+	deadline := drainStart.Add(timeout)
 	type observed struct {
 		delivered bool
 		// bounded is whether a timer due at the drain's deadline, the hooks' context's, was
@@ -271,7 +284,7 @@ func TestADeliveryKeepsTenSecondsOfTheListenersDrain(t *testing.T) {
 	go func() { drained <- client.Drain(timeout) }()
 	shareEnd := deadline.Add(-3 * time.Second)
 	clock.AwaitArmedAt(t, "the end of the deliveries' share of the drain", shareEnd)
-	clock.Set(start.Add(delivery))
+	clock.Set(drainStart.Add(delivery))
 	bus.RequireArmed(t, clock, shareEnd, "the deliveries' share, 9.5 s into the drain")
 	bus.RequireNothingYet(t, ran, "the drain hooks")
 	finishDelivery()

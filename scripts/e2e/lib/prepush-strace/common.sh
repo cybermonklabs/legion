@@ -152,8 +152,8 @@ ps_install() {
 }
 
 # ps_rebuild builds the corrected recipe again into another directory and holds it to the first
-# build's SHA-256. The binary's hash is in every daemon-go-legs test's cache key
-# (LEGION_RUNNER_TOOLS), so a build that depends on its directory would give each leg that builds
+# build's SHA-256. The binary's hash is in the cache key of every test of ci.yaml's test-x86_64
+# legs (LEGION_RUNNER_TOOLS), so a build that depends on its directory would give each leg that builds
 # it keys no other run shares.
 ps_rebuild() {
   local dest=$ps_work/rebuild/prepush-strace hash

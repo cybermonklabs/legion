@@ -15,7 +15,6 @@ import {
 } from "@legion/contracts";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import type { BunFile } from "bun";
-import { uploadIsDocument } from "../askgate-marker";
 import { fileTextBytes, unstorableBytes } from "../dispatch-file-text";
 import {
   DispatchAnswerMissingError,
@@ -27,6 +26,7 @@ import { messageFor } from "../errors";
 import { ToolInputError } from "../tool-input-errors";
 import { dispatchAnswered } from "./failures";
 import { storedUpload } from "./stored-spelling";
+import { uploadIsDocument } from "./upload-checks";
 
 /** The two round trips the stored-text check asks, as a refusal or a warning names them: inline
  *  text's and a `--path` file's. Each writes nothing. */
@@ -166,9 +166,9 @@ export function documentFieldRefusal(field: string, text: string): Error | undef
  * which Dispatch stores it by: an upload whose file part is declared `text/markdown`, its
  * parameters and its case aside, is a document, and any other is a picture or a file
  * (`artifactKind`, packages/envoy/internal/dispatch/api/artifacts.go). The type is
- * `text/markdown` exactly when AskGate's predicate holds the upload as a document
- * (uploadIsDocument, ../askgate-marker.ts), from its name and the path, and never otherwise, so
- * Dispatch stores as a document every upload AskGate holds as one and no other (INFRA-4071 R15):
+ * `text/markdown` exactly when uploadIsDocument (upload-checks.ts) holds the upload as a document,
+ * from its name and the path, and never otherwise, so Dispatch stores as a document every upload
+ * that predicate holds as one and no other:
  * a plan written to plan.txt and sent as plan.md is a document, as the plan the issue reads must
  * be, and so is a Markdown file sent under a title (`Design notes`, `Plan v1.2`, `notes.md/`) or
  * from `notes.md/`, which the path resolves to notes.md. Every other upload declares the type Bun
@@ -191,8 +191,6 @@ export function uploadedFile(cwd: string, path: string, name: string | undefined
   });
 }
 
-/** `type`, or `application/octet-stream` for `text/markdown`, which only an upload AskGate holds
- *  as a document declares (uploadedFile). */
 function notMarkdown(type: string): string {
   return type.split(";", 1)[0]?.trim().toLowerCase() === "text/markdown"
     ? "application/octet-stream"
@@ -229,10 +227,8 @@ export type DocumentFileRead =
  * document holds (`documentTooLarge`) is refused before it is read, and the bytes in hand by
  * `documentBytesRefusal`, which refuses bytes past that size, from a file whose size could not be
  * read or that grew since, and then the first U+0000 or byte that is not UTF-8 in them.
- * `runDispatchCli` checks the file with this once the flags are read, and the dry run's step
- * (`documentFileBytes`) checks the bytes it read. The call checks those bytes too, save where
- * AskGate, which reviews the call, read the file a second time for its digest: the call then
- * checks and sends the bytes that read took in their place.
+ * `runDispatchCli` checks the file with this once the flags are read, and the dry run's step and
+ * the call (`documentFileBytes`) check the bytes it read.
  */
 export async function documentFileRead(
   file: BunFile,

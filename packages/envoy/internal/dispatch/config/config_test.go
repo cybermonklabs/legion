@@ -53,7 +53,8 @@ func TestLoadMergesUserAndCheckout(t *testing.T) {
 	}
 }
 
-// The server ignores the session's askgate section: it is the plugin's switch alone.
+// An envoy.json may still hold an askgate section, which no reader of the file has: the server
+// ignores it, as it does every section it does not read.
 func TestLoadIgnoresTheAskgateSection(t *testing.T) {
 	load := func(body string) string {
 		home := t.TempDir()
@@ -68,7 +69,7 @@ func TestLoadIgnoresTheAskgateSection(t *testing.T) {
 		return cfg.Dispatch.ServerURL
 	}
 	dispatch := `"dispatch": {"enabled": true, "serverUrl": "https://user.dispatch.example"}`
-	with := load(`{` + dispatch + `, "askgate": {"enabled": false}}`)
+	with := load(`{` + dispatch + `, "askgate": {"enabled": true}}`)
 	without := load(`{` + dispatch + `}`)
 	if with != without || with != "https://user.dispatch.example" {
 		t.Errorf("serverUrl with askgate %q, without %q", with, without)

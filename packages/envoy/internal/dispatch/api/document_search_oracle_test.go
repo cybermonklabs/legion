@@ -640,7 +640,7 @@ func (f meaningDocumentDateFixture) statements(t *testing.T) []meaningDocumentAr
 					name += ", updated since"
 				}
 				parameters := searchParameters{text: word, project: project, limit: searchDefaultLimit, since: since, viewer: everyProjectViewer}
-				arguments := searchMeaningQueryArguments(parameters, queryVector(), f.embedder.Identity())
+				arguments := searchMeaningQueryArguments(t.Context(), parameters, queryVector(), f.embedder.Identity())
 				statements = append(statements, meaningDocumentArmStatement{
 					name: name, live: fullMeaningArmStatement(search.scope, 0), main: search.main, mainArm: search.mainArm, project: project, since: since,
 					arguments:     arguments,
@@ -663,7 +663,7 @@ func (f meaningDocumentDateFixture) statements(t *testing.T) []meaningDocumentAr
 		{name: "relatedMeaningJoinedExcludingQuery", live: fullRelatedMeaningArmStatement(meaningOneProjectJoined, true),
 			main: mainAt4975RelatedMeaningJoinedExcludingQuery, project: f.project, arguments: related(f.project, true)},
 	} {
-		check.mainArguments = withoutViewer(check.arguments)
+		check.mainArguments = withoutViewer(searchArgumentsWithoutOrigins(check.arguments))
 		statements = append(statements, check)
 	}
 	return statements

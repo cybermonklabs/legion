@@ -1864,6 +1864,9 @@ const step = (parts: Partial<StepRecord> = {}): StepRecord => ({
   end_commit: null,
   fix_check: null,
   start_commit: null,
+  repo: null,
+  pull_request: null,
+  plan_document: null,
   ...parts,
 });
 
@@ -1878,6 +1881,203 @@ describe("collect and resolve with local readers", () => {
     report: "handoff-1",
   });
 
+  test("v-forward-count: task returns, mixed causes, last pass and unread project", async () => {
+    const variant = [
+      "suppress-task",
+      "drop-required-check",
+      "empty-unread-project",
+      "baseline",
+    ] as const;
+    const when = ["2026-11-20T10:10:00Z", "2026-11-20T11:10:00Z", "2026-11-20T12:10:00Z"] as const;
+    const retro = step({
+      ...merge,
+      task: "retro",
+      kind: "retro",
+      role: "implementer",
+      type: "retro",
+      session: "ses-retro",
+      ended_at: when[0],
+    });
+    const own = step({ ...merge, task: "own", session: "ses-own", ended_at: when[1] });
+    const mixed = step({ ...merge, task: "mixed", session: "ses-mixed", ended_at: when[2] });
+    const accepted = step({
+      ...merge,
+      task: "finished",
+      kind: "step",
+      type: "acceptance",
+      role: "architect",
+      result: "passed",
+      ended_at: "2026-11-20T13:10:00Z",
+    });
+    const finished = step({
+      ...merge,
+      task: "finished",
+      session: "ses-finished",
+      result: "passed",
+      ended_at: "2026-11-20T14:10:00Z",
+    });
+    const id = "ACME-9";
+    const defect = "health.sh prints warming";
+    const returns = [
+      { record: retro, reason: `retro defect: ${defect}` },
+      { record: own, reason: defect },
+      { record: mixed, reason: `${defect}; the CI job required-health failed` },
+    ];
+    const readings: Reading[] = [
+      ...plantReadings("1"),
+      ...plantReadings("resolver"),
+      {
+        return: `${id}/retro/retro/1`,
+        reader: "1",
+        model: "made/reader",
+        own: true,
+        confirmed: {},
+      },
+      { return: `${id}/own/merge/1`, reader: "1", model: "made/reader", own: true, confirmed: {} },
+      {
+        return: `${id}/mixed/merge/1`,
+        reader: "resolver",
+        model: "made/reader",
+        own: true,
+        confirmed: { ci: true },
+      },
+    ];
+    for (const control of variant) {
+      const out = scratch();
+      const transcripts = path.join(out, "transcripts");
+      mkdirSync(transcripts);
+      for (const record of [retro, own, mixed]) {
+        writeRows(path.join(transcripts, `${record.session}.jsonl`), [
+          { type: "session", id: record.session },
+        ]);
+      }
+      const unexpected: string[] = [];
+      const server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(request) {
+          const url = new URL(request.url);
+          switch (url.pathname) {
+            case "/api/v1/issues":
+              if (url.searchParams.get("project") === "BLIND") {
+                return control === "empty-unread-project"
+                  ? Response.json([])
+                  : Response.json(
+                      { code: "FORBIDDEN", error: "record source refused the read" },
+                      { status: 403 }
+                    );
+              }
+              return Response.json([{ key: id }]);
+            case `/api/v1/issues/${id}/steps`:
+              return Response.json({
+                issue: id,
+                tasks: [
+                  { task: retro.task, steps: [retro] },
+                  ...(control === "suppress-task" ? [] : [{ task: own.task, steps: [own] }]),
+                  { task: mixed.task, steps: [mixed] },
+                  { task: finished.task, steps: [accepted, finished] },
+                ],
+              });
+            case `/api/v1/issues/${id}/events`:
+              return Response.json([]);
+            case `/api/v1/issues/${id}/messages`:
+              return Response.json(
+                returns.map(({ record, reason }) => ({
+                  message: {
+                    created_at: record.ended_at,
+                    body: `Legion moved this issue from ${record.kind === "retro" ? "retro" : "merging"} back to implementing at the ${record.role}'s request: ${control === "drop-required-check" && record.task === mixed.task ? defect : reason}`,
+                  },
+                }))
+              );
+            case `/api/v1/issues/${id}/coverage`:
+              return Response.json({ requirements: [] });
+            case `/api/v1/issues/${id}/results`:
+              return Response.json({
+                checks: [
+                  { block_id: "manual-proof", pass_stands: { answer: "yes" } },
+                  {
+                    block_id: "required-health",
+                    ci_check: "required-health",
+                    pass_stands: { answer: "no", reason: "fail" },
+                  },
+                ],
+              });
+            case "/api/v1/handoffs/handoff-1":
+              return Response.json({ body: JSON.stringify({ head: HEAD }) });
+          }
+          unexpected.push(url.pathname);
+          return new Response("unexpected route", { status: 404 });
+        },
+      });
+      try {
+        await collect({
+          dispatchUrl: server.url.origin,
+          token: fixtureSecret("dispatch"),
+          githubApiUrl: server.url.origin,
+          githubToken: fixtureSecret("github"),
+          projects: ["ACME", "BLIND"],
+          from: "2026-11-20",
+          to: "2026-11-20",
+          now: new Date("2026-11-21T00:00:00Z"),
+          transcripts: { kind: "dir", path: transcripts },
+          reasons: "all",
+          out,
+        });
+        expect(unexpected).toEqual([]);
+        const [code, , error] = await runResolve(out, readings);
+        expect(code, error).toBe(0);
+        const resolved = readFileSync(path.join(out, "resolved.jsonl"), "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        expect(resolved.map((row) => row.task).sort(), control).toEqual(
+          control === "suppress-task" ? ["mixed", "retro"] : ["mixed", "own", "retro"]
+        );
+        const byTask = new Map(resolved.map((row) => [row.task, row]));
+        const mixedRow = byTask.get("mixed");
+        const summary = readFileSync(path.join(out, "summary.txt"), "utf8");
+        expect(summary.split("\n")).toContain("pending: 0");
+        expect(summary.split("\n")).toContain("unexplained: 0");
+        const failed: string[] = [];
+        if (
+          byTask.get("retro")?.class !== "against-R23" ||
+          byTask.get("own")?.class !== "against-R23"
+        ) {
+          failed.push("named task return not counted");
+        }
+        if (
+          mixedRow?.class !== "mixed" ||
+          !mixedRow.final?.own ||
+          !mixedRow.causes.some(
+            (cause: { cause: string; state: string }) =>
+              cause.cause === "ci" && cause.state === "established"
+          )
+        ) {
+          failed.push("mixed cause not established and excluded");
+        }
+        const expectedCount = {
+          "suppress-task": 1,
+          "drop-required-check": 3,
+          "empty-unread-project": 2,
+          baseline: 2,
+        }[control];
+        expect(summary.split("\n"), control).toContain(`against R23: ${expectedCount}`);
+        if (!summary.includes("last steps passed: 1\n")) failed.push("last pass missing");
+        if (!summary.includes("unknown: BLIND")) failed.push("unread project reported as empty");
+        expect(failed, control).toEqual(
+          {
+            "suppress-task": ["named task return not counted"],
+            "drop-required-check": ["mixed cause not established and excluded"],
+            "empty-unread-project": ["unread project reported as empty"],
+            baseline: [],
+          }[control]
+        );
+        console.log(`${control}: ${failed.join("; ") || "all assertions passed"}`);
+      } finally {
+        server.stop(true);
+      }
+    }
+  });
   async function collectFromStandIns(
     out: string,
     options: {
@@ -1899,8 +2099,9 @@ describe("collect and resolve with local readers", () => {
     const cursors: (string | undefined)[] = [];
     const unexpected: string[] = [];
     const stalled = new Set<string>();
+    // A stalled route answers only once the run is over, so only a reader with a deadline gets
+    // past it.
     const release = Promise.withResolvers<void>();
-    let stallGuard: NodeJS.Timeout | undefined;
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -1908,9 +2109,6 @@ describe("collect and resolve with local readers", () => {
         const { pathname } = new URL(request.url);
         if (options.stall?.includes(pathname)) {
           stalled.add(pathname);
-          // Give a reader without a deadline a late answer so the test fails on the record
-          // it wrote, rather than hanging until Bun kills the test.
-          stallGuard ??= setTimeout(release.resolve, 750);
           await release.promise;
         }
         switch (pathname) {
@@ -1919,7 +2117,7 @@ describe("collect and resolve with local readers", () => {
           case `/api/v1/issues/${record.issue}/steps`:
             return Response.json({
               issue: record.issue,
-              tasks: [{ task: record.task, steps: [record] }],
+              tasks: [{ task: record.task, document: null, steps: [record] }],
             });
           case `/api/v1/issues/${record.issue}/events`:
             return Response.json([
@@ -1977,7 +2175,9 @@ describe("collect and resolve with local readers", () => {
       }
       async function run(runAt: string) {
         setSystemTime(new Date(runAt));
-        await collect({
+        // A reader without a deadline holds the run at a stalled route: the wait ends at the row's
+        // deadline and fails naming that read, rather than when Bun kills the test.
+        const running = collect({
           dispatchUrl: server.url.origin,
           token: fixtureSecret("dispatch"),
           githubApiUrl: server.url.origin,
@@ -1992,6 +2192,7 @@ describe("collect and resolve with local readers", () => {
           reasons: "all",
           out,
         });
+        await settled("collect, whose reads of stalled routes end at its own deadline", running);
       }
       await run(options.runAt ?? "2026-11-24T00:00:00Z");
       if (options.nextRun !== undefined) {
@@ -2001,7 +2202,6 @@ describe("collect and resolve with local readers", () => {
         await run(next.runAt);
       }
     } finally {
-      clearTimeout(stallGuard);
       release.resolve();
       setSystemTime();
       restore();

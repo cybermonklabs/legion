@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  The merge window reads pull requests' changed files after every repository's read of a pass, with
+  time of their own past the pass's deadline (until the later of that deadline and 45 seconds after
+  they begin), and gives each pull request's file read at most 40 seconds. A pull request whose own
+  read fails goes behind those whose read never failed at their head (migration `20261220122548`),
+  the other pull requests' files are read, and a backlog of large file lists, such as those of pull
+  requests that carry a merge group's change, no longer leaves a repository's read incomplete or
+  another repository unstarted. The pass's log line counts the repositories read completely and the
+  lists read whole, recorded unread, failed and not read (`complete`, `files_read`, `files_capped`,
+  `files_failed`, `files_left`).
+time: 2026-12-20T11:55:29Z
+custom:
+  Issue: INFRA-7964

@@ -24,7 +24,7 @@
 #   its settings name, which the stand-in answers as any other.
 # - LEGION_E2E_REPOSITORY (default octocat/Hello-World) is the issues' repository, whose default
 #   branch and head `git ls-remote` reads.
-# - LEGION_E2E_NATS_BIN names a nats-server; with none, lib/live-daemon-proof.sh installs the
+# - LEGION_E2E_NATS_BIN names a nats-server; with none, lib/live-daemon-proof.sh builds the
 #   pinned one.
 # - ROLE_PROFILE_TMUX_EVIDENCE_DIR (default a fresh directory under TMPDIR, kept and printed) keeps
 #   transcripts, build logs, captured requests, each leg's daemon log, scratch repository copies
@@ -81,9 +81,11 @@ esac
 . "$root/scripts/e2e/lib/repository-head.sh"
 # lib/role-profile-controls.sh holds the change of each control whose driver is built from a
 # scratch copy of the checkout (control_mutation) and that driver's build (build_control_driver),
-# which scripts/e2e/README.md's bundle recipe runs too.
+# which scripts/e2e/docs/role-profile-tmux.md's bundle recipe runs too.
 # shellcheck source-path=SCRIPTDIR source=lib/role-profile-controls.sh
 . "$root/scripts/e2e/lib/role-profile-controls.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/host-tools.sh
+. "$root/scripts/e2e/lib/host-tools.sh"
 
 evidence=${ROLE_PROFILE_TMUX_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-role-profile-tmux-evidence.XXXXXXXX")}
 mkdir -p "$evidence/logs"
@@ -137,6 +139,12 @@ fi
 for tool in awk bun git go jq npm python3 tar tmux; do
   command -v "$tool" >/dev/null || fail "$tool is required and is not on PATH"
 done
+# The driver's daemons and their panes run under a HOME of the driver's own, and each daemon runs
+# the first tmux on the PATH it inherits from here, as a Claude Code pane's hooks run bun; so the
+# real tmux and bun go first on that PATH, each by its own path (lib/host-tools.sh).
+host_bin=$(host_tools "$prep/host-bin" tmux bun) || fail "tmux or bun has no path of its own; host_tool said why above"
+PATH=$host_bin:$PATH
+export PATH
 check_jj
 require_test_pg_dsn
 LEGION_OMP_PATH=${LEGION_OMP_PATH:-/opt/omp/bin/omp}
@@ -205,7 +213,7 @@ claude_bin=$prep/claude-code/node_modules/@anthropic-ai/claude-code-linux-x64/cl
 installed=$("$claude_bin" --version) || fail "the installed Claude Code does not run"
 [ "${installed%% *}" = "$claude_version" ] || fail "the installed Claude Code prints --version '$installed'; $claude_pin pins $claude_version"
 export LEGION_E2E_CLAUDE_PATH=$claude_bin
-export LEGION_E2E_BUN_PATH=${LEGION_E2E_BUN_PATH:-$(command -v bun)}
+export LEGION_E2E_BUN_PATH=${LEGION_E2E_BUN_PATH:-$host_bin/bun}
 export LEGION_E2E_CLAUDE_MODEL=${LEGION_E2E_CLAUDE_MODEL:-claude-sonnet-4-5}
 note "this checkout's listener and claude-envoy; Claude Code $installed, model $LEGION_E2E_CLAUDE_MODEL; bun $LEGION_E2E_BUN_PATH"
 pass

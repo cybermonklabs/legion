@@ -392,14 +392,21 @@ func (r *Rooms) Subscribe(pattern string, bound RoomQueueBound, handler func(Roo
 // To probe an owner, use a kind that only the owner subscribes to, by its exact
 // name. An empty sealed reply is still a reply.
 //
-// A reconnect in place resends the reply subscription (nats.go v1.55.0,
-// nats.go:3599-3604). A replacement does not: the request ends at its deadline,
-// not with ErrNoResponders. An outage before the send returns ErrReconnecting.
-// A query that the responder's channel drops also goes unanswered; treat that
-// deadline as a refusal. If the receive channel or handler queue dropped replies,
-// the context error also wraps ErrRepliesDropped.
-// Close ends an in-flight request with ErrRoomsClosed and refuses new requests
-// with the same error.
+// The message goes out through the client's confirmed publish (publishConfirmed), and an oversized
+// message is still ErrTooLarge. A publish the server refuses under the connection's grant still
+// ends at the request's deadline, as it always has. An outage before the send returns
+// ErrReconnecting. A reconnect in place resends the reply subscription (nats.go v1.55.0,
+// nats.go:3599-3604), so a drop the connection reconnects from in place keeps the wait, and so
+// does a drop that failed the flush of the confirmed publish: a reply sent once the connection is
+// back is taken. A replacement does not resend it, so the request ends with
+// ErrRequestLostWithConnection when the client replaces its connection, and when the connection
+// is closed while the client runs, which comes before the replacement, not with ErrNoResponders
+// and not at its deadline; that error does not match nats.ErrConnectionClosed. A client stopped
+// apart from its Rooms is no such close: a request it cut off waits for its context. A query
+// that the responder's channel drops also goes unanswered; treat that deadline as a refusal. If
+// the receive channel or handler queue dropped replies, the context error also wraps
+// ErrRepliesDropped; the drops end no wait. Close ends an in-flight request with ErrRoomsClosed
+// and refuses new requests with the same error.
 func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound RoomQueueBound, each func(RoomMessage) (done bool)) (replies RoomReplies, err error) {
 	if r.closed.Load() {
 		return replies, ErrRoomsClosed
@@ -423,6 +430,9 @@ func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound 
 	if err := ctx.Err(); err != nil {
 		return replies, err
 	}
+	// The connection events are taken before the connection is read, so a replacement between the
+	// two closes the channel the wait reads.
+	changed := r.client.ConnectionChanged()
 	conn := r.client.Connection()
 	reply := subject + "." + nuid.Next()
 	wire, err := r.prepareSend(conn, subject, reply, data)
@@ -450,9 +460,14 @@ func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound 
 	if err := ctx.Err(); err != nil {
 		return replies, err
 	}
-	if err := roomSendError(conn, conn.PublishRequest(subject, reply, wire), len(data)); err != nil {
+	// The connection's close ends the wait: nats.go reports it to the connection's life (lifeOf)
+	// from inside its status change, before any callback of it runs, and the life's quit closes
+	// then.
+	closed := lifeOf(conn).quit
+	if err := r.sendRequest(ctx, conn, &nats.Msg{Subject: subject, Reply: reply, Data: wire}, len(data)); err != nil {
 		return replies, err
 	}
+	lost := false
 	for {
 		if err := ctx.Err(); err != nil {
 			return replies, err
@@ -467,13 +482,55 @@ func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound 
 			}
 			continue
 		}
+		// A reply queued before the loss was seen is the responder's answer, and is handed out
+		// first.
+		if lost {
+			return replies, fmt.Errorf("bus: room request to %q: %w", subject, r.client.lostOrClosed(nil, false))
+		}
 		select {
 		case <-sub.ready:
 		case <-sub.stop:
 			return replies, ErrRoomsClosed
 		case <-ctx.Done():
 			return replies, ctx.Err()
+		case <-closed:
+			// The client's own stop closes the connection too, and leaves the wait to ctx.
+			closed, lost = nil, !r.client.stopped()
+		case <-changed:
+			// The next channel is taken before the connection is read again, as above. A
+			// reconnect in place leaves the client's connection the same one.
+			changed = r.client.ConnectionChanged()
+			if r.client.stopped() {
+				changed = nil
+			} else {
+				lost = r.client.Connection() != conn
+			}
 		}
+	}
+}
+
+// sendRequest publishes msg, a room request's sealed message, on conn through the client's
+// confirmed publish, size being its body's length. It answers what the request cannot wait past:
+// a send refused before anything went out, as roomSendError names it (ErrTooLarge,
+// ErrReconnecting), and a window ctx ended before the publish (ErrWindowEndedBeforePublish, with
+// ctx's error or ErrReconnecting). Every other answer is nil, and the request's wait decides it: a
+// reply, the connection's replacement or close, or ctx's end. That is a publish that went out: one
+// the flush could not confirm, one whose flush a drop or a close failed, which nats.go fails at the
+// drop before it reconnects the connection in place, and one the server denied, which ends at the
+// deadline as a refused room request always has (Rooms.Request).
+func (r *Rooms) sendRequest(ctx context.Context, conn *nats.Conn, msg *nats.Msg, size int) error {
+	var refused error
+	err := r.client.publishConfirmed(ctx, conn, msg, func(sealed *nats.Msg) error {
+		refused = roomSendError(conn, conn.PublishMsg(sealed), size)
+		return refused
+	})
+	switch {
+	case refused != nil:
+		return refused
+	case errors.Is(err, ErrWindowEndedBeforePublish):
+		return err
+	default:
+		return nil
 	}
 }
 

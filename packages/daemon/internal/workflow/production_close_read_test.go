@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // The tests of the close-wait-no-result notice of a production check's close: it is judged from
@@ -263,7 +264,7 @@ func (r *waitRig) enteredAgain(key string) {
 	if err := putStoredWait(&issue, stored); err != nil {
 		r.t.Fatal(err)
 	}
-	seedRecord(r.t, r.pool, func(tx pgx.Tx) error { return record.NewStore().PutIssue(r.t.Context(), tx, issue) })
+	seedRecord(r.t, r.pool, func(tx pgx.Tx) error { return recordtest.WriteIssue(r.t.Context(), tx, record.NewStore(), issue) })
 }
 
 // A production check's close owes its close-wait-no-result judgement only within the entry into

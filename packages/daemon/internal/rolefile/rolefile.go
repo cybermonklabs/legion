@@ -535,6 +535,22 @@ func ModeAt(dirfd int, name string) (fs.FileMode, error) {
 	return fs.ModeIrregular, nil
 }
 
+// RenameUnlessThere renames from to to, both under the directory dirfd (unix.AT_FDCWD for paths),
+// where nothing stands at to, and answers EEXIST where something does, as RENAME_NOREPLACE answers
+// it: RenameNoReplace where the kernel or the file system has no such flag. The stat follows no
+// link. Something made at to between the stat and the rename is replaced; the caller takes that
+// window.
+func RenameUnlessThere(dirfd int, from, to string) error {
+	var stat unix.Stat_t
+	switch err := unix.Fstatat(dirfd, to, &stat, unix.AT_SYMLINK_NOFOLLOW); {
+	case err == nil:
+		return unix.EEXIST
+	case !errors.Is(err, unix.ENOENT):
+		return err
+	}
+	return unix.Renameat(dirfd, from, dirfd, to)
+}
+
 // isDirectoryAt is whether name under the directory dirfd is a directory, read without following
 // a link at name. A name it cannot read is taken as no directory. removeAt asks it only once
 // openDirectory failed, to tell a directory it may not open from a file it may not read.

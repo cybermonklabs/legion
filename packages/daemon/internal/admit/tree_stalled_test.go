@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // minimalDeployment is the smallest legion.yaml that loads, under this package's own project
@@ -1215,6 +1216,11 @@ func TestAWaitByDesignIsNeverToldAsAStall(t *testing.T) {
 		freePool, freeAdmission := deadlockedProject(t, supervise.StateIdle, true)
 		freeSettled := settleMovements(t, freePool, deadAwaiting, deadParent, deadChild)
 		freeAdmission.now = func() time.Time { return freeSettled.Add(7 * time.Hour) }
+		// The engine reads the admission's clock, as in the daemon: the start the pass gives the
+		// child is then a movement at the measure's own moment, and the pass of the fresh read
+		// that follows the grant measures a tree that moved just now.
+		freeAdmission.engine = workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
+			Steps: config.DesignGate("").Steps(), Clock: freeAdmission.now}, nil, workflowtest.Core)
 
 		seedFixtureRank(t, freePool, freeAdmission)
 		tick(t, freePool, freeAdmission, "released-slot-moves-the-line")

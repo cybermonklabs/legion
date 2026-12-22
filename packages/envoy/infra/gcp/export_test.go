@@ -1,6 +1,10 @@
 package gcp
 
-import corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
+import (
+	"testing"
+
+	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
+)
 
 // CloudConfig is the hub VM's cloud-config document, for the tests outside the package.
 type CloudConfig = cloudConfig
@@ -15,6 +19,23 @@ var (
 	ScriptContext                    = scriptContext
 	UntilTheTestDeadline             = untilTheTestDeadline
 )
+
+// ScriptTests are the tests inside the package whose stand-ins and scripts take a path under the
+// test's own directory as shell text, the tailnet service's (tailnet_service_test.go), each by its
+// name, for the test outside the package that runs them again under GOTMPDIRs and TMPDIRs whose
+// names a script reads (quoted_paths_test.go).
+var ScriptTests = map[string]func(*testing.T){
+	"TestTailnetServiceAdvertiserExitsOnSIGTERM":                        TestTailnetServiceAdvertiserExitsOnSIGTERM,
+	"TestTailnetServiceIsReadyOnlyOnceApproved":                         TestTailnetServiceIsReadyOnlyOnceApproved,
+	"TestTailnetServiceRecoversAStuckAdvertisement":                     TestTailnetServiceRecoversAStuckAdvertisement,
+	"TestTailnetServiceStaysQuietWhileDraining":                         TestTailnetServiceStaysQuietWhileDraining,
+	"TestTailnetServiceFollowsANewNode":                                 TestTailnetServiceFollowsANewNode,
+	"TestTailnetServiceWithACertificateAdvertisesOnlyTheFlaggedNode":    TestTailnetServiceWithACertificateAdvertisesOnlyTheFlaggedNode,
+	"TestTailnetServiceWithACertificateIsReadyOnlyApprovedAndHoldingIt": TestTailnetServiceWithACertificateIsReadyOnlyApprovedAndHoldingIt,
+	"TestTailnetServiceWithACertificateBoundsItsOrders":                 TestTailnetServiceWithACertificateBoundsItsOrders,
+	"TestTailnetServicePreStopDrainsThenLogsOut":                        TestTailnetServicePreStopDrainsThenLogsOut,
+	"TestTailnetServiceProbes":                                          TestTailnetServiceProbes,
+}
 
 // ResolveNatsHub is newSettings' refusal, for gcp_test's refusal table, which needs no engine.
 func ResolveNatsHub(args *NatsHubArgs) error {
@@ -161,33 +182,25 @@ const (
 	ClusteredHubListenerGraceSeconds    = clusteredHubListenerGraceSeconds
 )
 
-// DispatchRollingUpdate is the resolved rolling update's bounds, for the tests outside the package.
-type DispatchRollingUpdate struct {
-	MaxUnavailable int
-	MaxSurge       int
-}
-
 // DispatchSettings is the resolved Dispatch configuration the external tests assert without
-// exporting the component's internal representation. RollingUpdate is nil unless StrategyType is
-// RollingUpdate.
+// exporting the component's internal representation.
 type DispatchSettings struct {
-	DatabaseVersion    string
-	DatabaseTier       string
-	DeletionProtection bool
-	Namespace          string
-	Replicas           int
-	StrategyType       string
-	RollingUpdate      *DispatchRollingUpdate
-	AgentSecretsURL    string
-	AppClientID        string
-	AppID              string
-	AppKeySecretName   string
-	AppKeySecretKey    string
-	AppCPU             string
-	AppMemory          string
-	AppEphemeral       string
-	ProxyEphemeral     string
-	PprofPort          int
+	DatabaseVersion string
+	// DatabaseName and DatabaseUser are the database and the login DATABASE_URL names, and
+	// ExistingNetwork the network as the lookup compares it, "" when its input is unset.
+	DatabaseName     string
+	DatabaseUser     string
+	ExistingNetwork  string
+	AgentSecretsURL  string
+	AppClientID      string
+	AppID            string
+	AppKeySecretName string
+	AppKeySecretKey  string
+	AppCPU           string
+	AppMemory        string
+	AppEphemeral     string
+	ProxyEphemeral   string
+	PprofPort        int
 	// ServerURL is DISPATCH_SERVER_URL and the url output (serverURL), and OutsideOrigin the
 	// second origin as rendered, "" when unset. SignInDomain and SignInWorkspaceDomains are
 	// DISPATCH_SIGNIN_DOMAIN and DISPATCH_SIGNIN_WORKSPACE_DOMAINS' entries as rendered.
@@ -195,6 +208,9 @@ type DispatchSettings struct {
 	OutsideOrigin          string
 	SignInDomain           string
 	SignInWorkspaceDomains []string
+
+	GitHubLinkClientSecretName string
+	GitHubLinkClientSecretKey  string
 }
 
 // ResolveDispatch resolves Dispatch's plain inputs for the external refusal and default tests.
@@ -203,14 +219,11 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 	if err != nil {
 		return DispatchSettings{}, err
 	}
-	strategy := dispatchStrategyFor(s.replicas)
 	settings := DispatchSettings{
 		DatabaseVersion:        s.databaseVersion,
-		DatabaseTier:           s.databaseTier,
-		DeletionProtection:     s.deletionProtection,
-		Namespace:              s.namespace,
-		Replicas:               s.replicas,
-		StrategyType:           strategy.strategyType,
+		DatabaseName:           s.databaseName,
+		DatabaseUser:           s.databaseUser,
+		ExistingNetwork:        s.existingNetwork,
 		AgentSecretsURL:        s.agentSecretsURL,
 		AppClientID:            s.appClientID,
 		AppID:                  s.appID,
@@ -225,9 +238,9 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 		OutsideOrigin:          s.outsideOrigin,
 		SignInDomain:           s.signIn.domain,
 		SignInWorkspaceDomains: s.signInWorkspaceDomains,
-	}
-	if rolling := strategy.rollingUpdate; rolling != nil {
-		settings.RollingUpdate = &DispatchRollingUpdate{MaxUnavailable: rolling.maxUnavailable, MaxSurge: rolling.maxSurge}
+
+		GitHubLinkClientSecretName: s.githubLinkClientSecretName,
+		GitHubLinkClientSecretKey:  s.githubLinkClientSecretKey,
 	}
 	return settings, nil
 }

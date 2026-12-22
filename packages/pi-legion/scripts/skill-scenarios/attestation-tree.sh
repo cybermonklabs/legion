@@ -7,8 +7,8 @@
 # the owner's, whose parts are owner-cases.ts parts, and, where the record says the label launches a
 # sub-owner (subOwners.launch), each sub-owner's, whose parts are go/sub-owner.md and the shared
 # parts of its role, so then the parts are every prompt part the label's composer embeds (each
-# markdown file under packages/daemon/internal/prompts/roles and prompts/go). scored-job.sh's
-# owner_cases_tree runs it for ctl-a.
+# markdown file under packages/daemon/internal/prompts/roles and prompts/go). `rig.sh profile ctl-a
+# <tree>` then packs the tree it makes.
 #
 # CHECKOUT is a checkout of COMMIT, the head's label tree, and FEATURES the record of COMMIT. It
 # refuses arm a by name where FEATURES is the record of another commit, lists no sentence, lists a
@@ -21,11 +21,11 @@
 # hold them and no other file, and each of those parts in the tree is COMMIT's with its sentences
 # taken out and nothing else. Last, it prints each sentence it took out, with its file.
 #
-# SKILL_SCENARIOS_WORK, required, is the rig's work directory (rig.sh's header), which scored-job.sh
-# sets: no default of this script's own stands in for rig.sh's, and it refuses by name, writing
-# nothing, where the variable is unset. SKILL_SCENARIOS_RIG, when set, is the rig.sh it runs in
-# place of this directory's: a test's, whose label tree is made of another repository. Exit 0 with
-# the tree made, 1 with the reason, 3 for a COMMIT the checkout lacks (rig.sh label-tree's UNKNOWN).
+# SKILL_SCENARIOS_WORK, required, is the rig's work directory (rig.sh's header): no default of this
+# script's own stands in for rig.sh's, and it refuses by name, writing nothing, where the variable
+# is unset. SKILL_SCENARIOS_RIG, when set, is the rig.sh it runs in place of this directory's: a
+# test's, whose label tree is made of another repository. Exit 0 with the tree made, 1 with the
+# reason, 3 for a COMMIT the checkout lacks (rig.sh label-tree's UNKNOWN).
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 rig=${SKILL_SCENARIOS_RIG:-$here/rig.sh}
@@ -36,7 +36,7 @@ fail() {
 }
 
 [ -n "${SKILL_SCENARIOS_WORK:-}" ] ||
-  fail "SKILL_SCENARIOS_WORK is unset: name the rig's work directory, as scored-job.sh does, for the label tree of arm a"
+  fail "SKILL_SCENARIOS_WORK is unset: name the rig's work directory for the label tree of arm a"
 work=$(realpath -m -- "$SKILL_SCENARIOS_WORK")
 [ $# = 4 ] || fail "usage: attestation-tree.sh <name> <commit> <checkout> <source features>"
 name=$1 features=$4

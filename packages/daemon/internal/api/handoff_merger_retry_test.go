@@ -112,6 +112,61 @@ func mergerHoldingItsUnreadMergeTask(t *testing.T) (*harness, []intake.Handler, 
 	return h, handlers, unreadMergeTaskHeld(t, h, handlers, 1)
 }
 
+// mergerRetryState is what a retry of the merger's completion must leave as it found it: the
+// issue's record, the merger's phases row, the issue's outbox rows by kind, the merger's processed
+// API completions and its receipt's generation.
+type mergerRetryState struct {
+	issue       record.Issue
+	row         record.PhaseRow
+	outbox      map[string]int
+	completions []string
+	receipt     uint64
+}
+
+func mergerRetryStateOf(t *testing.T, h *harness, merger liveClaim) mergerRetryState {
+	t.Helper()
+	issue, row := readIssue(t, h, statusRoot), phaseRowOf(t, h, statusRoot, claim.RoleMerger)
+	if issue == nil || row == nil {
+		t.Fatalf("the record of %s = %+v and its merger's row = %+v, want both recorded", statusRoot, issue, row)
+	}
+	return mergerRetryState{issue: *issue, row: *row, outbox: outboxRows(t, h, statusRoot),
+		completions: apiMergerCompletions(t, h), receipt: mergerReceipt(t, h, merger)}
+}
+
+// apiMergerCompletions is each merger's completion of statusRoot the route's fact intake marked
+// processed under source api.
+func apiMergerCompletions(t *testing.T, h *harness) []string {
+	t.Helper()
+	var keys []string
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, "select event_id from processed_events where source = 'api' and event_id like $1 order by event_id",
+			"handoff:"+statusRoot+":%:"+string(claim.RoleMerger)+":%")
+		if err != nil {
+			return err
+		}
+		keys, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	}); err != nil {
+		t.Fatalf("read the merger's processed API completions: %v", err)
+	}
+	return keys
+}
+
+// mergerReceipt is the generation of the receipt of the merger's completion at defectHead
+// (record.ReadMergerCompletion), 0 for none.
+func mergerReceipt(t *testing.T, h *harness, merger liveClaim) uint64 {
+	t.Helper()
+	var generation uint64
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		generation, _, err = record.ReadMergerCompletion(ctx, tx, statusRoot, merger.token, defectHead)
+		return err
+	}); err != nil {
+		t.Fatalf("read the merger's completion receipt: %v", err)
+	}
+	return generation
+}
+
 // unreadMergeTaskHeld stands statusRoot at its merge with the merger's claim holding its merging
 // task unread (unreadMergeTaskHeldAtTheMerge), then in verifying through that merge
 // (mergeThePullRequest), on the status harness h and its handlers, and returns the merger's claim.
@@ -124,13 +179,13 @@ func unreadMergeTaskHeld(t *testing.T, h *harness, handlers []intake.Handler, ge
 
 // unreadMergeTaskHeldAtTheMerge stands statusRoot at its merge (standAtTheMerge) on the status
 // harness h, and returns the merger's claim, which has served no run and holds the merging task of
-// generation and of entry 1, the entry the merger's row stands on, undelivered and unconfirmed
-// (holdingTask). The supervisor drops a task of a phase the issue has left, as the daemon wires it
-// (holdPhases), from before the claim is made, so the claim's machine carries that rule. The claim
+// generation and of entry 1, the entry the merger's run stands on, undelivered and unconfirmed
+// (holdingTask). The supervisor drops a task whose step no longer stands, as the daemon wires it
+// (wireStepStands), from before the claim is made, so the claim's machine carries that rule. The claim
 // has no connection yet, so the task waits unsent and is not put to the rule.
 func unreadMergeTaskHeldAtTheMerge(t *testing.T, h *harness, generation uint64) liveClaim {
 	t.Helper()
-	holdPhases(h)
+	wireStepStands(h)
 	merger := untaskedClaim(t, h, statusRoot, claim.RoleMerger)
 	standAtTheMerge(t, h, merger.token)
 	holdingTask(t, h, merger, supervise.RequestDeliver{
@@ -162,7 +217,7 @@ func dropTheMergeTaskAtTheNextSend(t *testing.T, h *harness, merger liveClaim) {
 	if run := held.ServingRun(); run != 0 {
 		t.Fatalf("the merger's claim serves run %d after the drop, want none: no turn confirmed a task of it", run)
 	}
-	if run, entry := held.ServingAt(1, phase.Merging); run != 0 || entry != 0 {
+	if run, entry := held.ServingAt(1, phase.Merging, claim.RoleMerger); run != 0 || entry != 0 {
 		t.Fatalf("the merger's claim serves run %d and entry %d of generation 1's merging after the drop, want none: it holds no task to back them", run, entry)
 	}
 	if prompts := conn.Prompts(); len(prompts) != 0 {
@@ -193,7 +248,8 @@ func startTheNextChange(t *testing.T, h *harness, handlers []intake.Handler) {
 		if issue == nil {
 			return fmt.Errorf("%s is not recorded", statusRoot)
 		}
-		return engine.StartNextChange(ctx, tx, *issue, nil, workflow.ChangeInPlace(*issue))
+		_, err = engine.StartNextChange(ctx, tx, *issue, nil, workflow.ChangeInPlace(*issue))
+		return err
 	}); err != nil {
 		t.Fatalf("start the next change of %s: %v", statusRoot, err)
 	}

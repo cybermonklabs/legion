@@ -31,7 +31,7 @@ func mergerCompletionEvent(generation uint64, entry int64) string {
 }
 
 // MarkMergerCompletion keeps the receipt of the merger's completion of issue that the workflow
-// takes in verifying while the record owes it (workflow's mergerCompleted): the completion claim
+// takes in verifying while the record owes it (the workflow core's mergerCompleted): the completion claim
 // token sent at commit, of generation, recorded on the merger's row at entry. It is marked through
 // records (Store.MarkProcessed) in the completion's own transaction, as the workflow's other marks
 // of its own are, so it commits with the completion and rolls back with it. Nothing else writes

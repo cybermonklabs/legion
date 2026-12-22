@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `dispatch issues` with no `--project` lists every project's issues in the one board order
+  across projects, a page at a time with `--limit` and `--offset`, each line naming its project.
+  `dispatch issue-update --after` and `--before` take an issue of any project the agent may see.
+time: 2026-12-17T14:10:29Z
+custom:
+    Issue: INFRA-8196

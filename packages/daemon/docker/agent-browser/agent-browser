@@ -8,7 +8,7 @@
 # compound-engineering's ce-dogfood driver, reads the pinned release's guide and downloads nothing.
 #
 # Defaults live here rather than in image ENV: Oh My Pi's Python tool starts with an allowlisted
-# environment that drops these names (the az wrapper and docs/kubernetes.md explain the pattern).
+# environment that drops these names (the az wrapper and docs/kubernetes/per-deployment-toolchains-layer-on-top.md explain the pattern).
 # AGENT_BROWSER_USE_SYSTEM_CA defaults to 1 when unset or empty.
 # The wrapper sets no browser executable. agent-browser finds Chrome itself (find_chrome,
 # cli/src/native/cdp/chrome.rs): first a browser that `agent-browser install` downloaded into

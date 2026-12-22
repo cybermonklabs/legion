@@ -1,4 +1,4 @@
--- 20261203085337_phase_step_key.up.sql — the phases row of a step (record's store.go and
+-- 20261203085337_phase_step_key.up.sql — the phases row of a step (record's store_phases.go and
 -- phase_rows.go).
 --
 -- The key of phases is the issue, the role and the step the row runs (step_task, step_place),

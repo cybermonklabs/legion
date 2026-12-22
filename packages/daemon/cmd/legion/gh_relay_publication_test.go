@@ -46,8 +46,6 @@ func TestTheRelayWaitsForSameKeyPublicationWithoutBlockingOtherRequests(t *testi
 		}
 	})
 	relays, config := ghRelayPeer(t, roots)
-	budget, _, stderr := ghBudgetRig(t, 20)
-	relays.call.budget = budget
 	child := relays.children[0]
 	ghRelayRedirectUpstream(child, upstream)
 	waits := map[string]chan struct{}{
@@ -117,9 +115,6 @@ func TestTheRelayWaitsForSameKeyPublicationWithoutBlockingOtherRequests(t *testi
 		}
 		held.requireHeld(t)
 	}
-	if count := ghBudgetStored(t, budget).Count; count != 1 {
-		t.Errorf("ended waiters retained budget reservations: count=%d, want 1", count)
-	}
 	_, repeat := ghRelayStartRequest(t, config, request("repeat", uri))
 	testwait.Receive(t, "the repeat lookup to wait before sending upstream", waits["repeat"])
 	for _, row := range []struct {
@@ -155,9 +150,11 @@ func TestTheRelayWaitsForSameKeyPublicationWithoutBlockingOtherRequests(t *testi
 		t.Errorf("made %d same-key upstream requests, want one cold read and one revalidation", count)
 	}
 	line := ghReportLine(t, relays.call, true)
-	ghRelayWantTotals(t, []map[string]any{line}, 5, 1, 0)
-	if line["cache_errors"] != float64(0) || stderr.Len() != 0 {
-		t.Errorf("publication waits produced an error or refusal: counts=%v, stderr=%q", line, stderr.String())
+	ghRelayWantTotals(t, []map[string]any{line}, 5, 1)
+	// Seven REST requests reached the relay's upstream: the ended waiters are neither sent nor
+	// counted.
+	if number(line, "rest") != 7 || line["cache_errors"] != float64(0) {
+		t.Errorf("publication waits counted an ended waiter or a cache error: %v", line)
 	}
 }
 

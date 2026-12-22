@@ -278,7 +278,6 @@ type rigGitHubPull struct {
 	mergedAt           time.Time
 	before             string
 	conflicting        bool
-	rigReview          *githubReview
 }
 
 func (p rigGitHubPull) url() string {
@@ -307,7 +306,7 @@ func (p rigGitHubPull) answer(title string, labels []any) map[string]any {
 }
 
 // synchronizeRigPull updates the pull and the refs before publishing the webhook.
-func (g *doneByChecksGitHub) synchronizeRigPull(number int, push rigDaemonPush, mergeable bool, reviewer string, reviewID int64) {
+func (g *doneByChecksGitHub) synchronizeRigPull(number int, push rigDaemonPush, mergeable bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	pull := g.pulls[number]
@@ -319,21 +318,25 @@ func (g *doneByChecksGitHub) synchronizeRigPull(number int, push rigDaemonPush, 
 		g.refs[pull.base] = push.Main
 	}
 	g.parents[push.Head] = push.Parents
-	pull.rigReview = nil
-	if mergeable && reviewer != "" {
-		review := &githubReview{ID: reviewID, State: "APPROVED", CommitID: push.Head,
-			SubmittedAt: pull.updatedAt, Body: "Approved the merge forward." + legionFooter(reviewer, push.Head)}
-		review.User.Login = reviewAppLogin
-		pull.rigReview = review
-	}
 }
 
-// publishRigPull publishes the stand-in's pull request observation under envelope ID event.
-func publishRigPull(p *liveProof, pull rigGitHubPull, title, action, event string) string {
+// publishRigPull publishes the stand-in's pull request observation, with title and body as its
+// prose, under envelope ID event.
+func publishRigPull(p *liveProof, pull rigGitHubPull, title, body, action, event string) string {
 	p.t.Helper()
+	subject, payload := rigPullEvent(p.t, pull, title, body, action)
+	return p.publish(subject, "github", event, payload)
+}
+
+// rigPullEvent is GitHub's pull_request event of action on pull as Envoy's listener relays it
+// (contracts.githubPayload), with title and body as its prose: the subject Dispatch's intake reads
+// it on and its payload, which holds the head repository Dispatch holds the attribution to, and a
+// merge's commit, time and author.
+func rigPullEvent(t testing.TB, pull rigGitHubPull, title, body, action string) (string, string) {
+	t.Helper()
 	fields := map[string]string{
 		"action": action, "kind": "pr", "repo": pull.repository, "number": strconv.Itoa(pull.number), "title": title,
-		"url": pull.url(), "body": "", "author": stepRecordsPerson, "head_ref": pull.branch, "head_sha": pull.head,
+		"url": pull.url(), "body": body, "author": stepRecordsPerson, "head_ref": pull.branch, "head_sha": pull.head,
 		"head_repo": pull.repository, "base_ref": pull.base, "merged": strconv.FormatBool(pull.merged),
 		"updated_at": pull.updatedAt.UTC().Format(time.RFC3339),
 	}
@@ -346,8 +349,7 @@ func publishRigPull(p *liveProof, pull rigGitHubPull, title, action, event strin
 	}
 	payload, err := json.Marshal(fields)
 	if err != nil {
-		p.t.Fatal(err)
+		t.Fatal(err)
 	}
-	subject := fmt.Sprintf("%s.pr.%d", intake.GitHubRepositoryPrefix(ghrepo.MustParse(pull.repository)), pull.number)
-	return p.publish(subject, "github", event, string(payload))
+	return fmt.Sprintf("%s.pr.%d", intake.GitHubRepositoryPrefix(ghrepo.MustParse(pull.repository)), pull.number), string(payload)
 }

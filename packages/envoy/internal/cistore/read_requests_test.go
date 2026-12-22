@@ -282,7 +282,7 @@ func TestASuiteWaitingForApprovalIsWrittenInAFormTheListenerOfTheReleaseBeforeHo
 	if _, err := s.watcher.KV().WatchHandle().Put(testnats.Context(t), h.key(), []byte(raw)); err != nil {
 		t.Fatalf("store the record a writer of the release before left: %v", err)
 	}
-	if st := getState(t, s, h.owner, h.repo, h.number, h.sha); !settlementReady(st) {
+	if st := getState(t, s, h.owner, h.repo, h.number, h.sha); !SettlementReady(st) {
 		t.Fatalf("the record a writer of the release before left is not ready, want it ready as the older rule reads it: %+v", st)
 	}
 
@@ -297,7 +297,7 @@ func TestASuiteWaitingForApprovalIsWrittenInAFormTheListenerOfTheReleaseBeforeHo
 	if st.LastEventAt == lastEventAt {
 		t.Fatalf("the write of the suite waiting for approval left the record's last event at %d, want it moved", lastEventAt)
 	}
-	if older := asTheOlderListenerReads(t, s, h); settlementReady(older) {
+	if older := asTheOlderListenerReads(t, s, h); SettlementReady(older) {
 		t.Fatalf("the record as the listener of the release before reads it is ready, want it held: %+v", older.Suites)
 	}
 
@@ -345,7 +345,7 @@ func TestAnActionRequiredSuiteThatListsItsPullRequestOrIsAnotherAppsHoldsNothing
 	own := head{"example-org", "example-repo", "4209", "7f035bfa41000000000000000000000000000000"}
 	r.record(own.check("lint", 9581, "completed", "success", "2026-11-30T05:32:00Z"))
 	r.record(suiteObservation(own, "125398687400", fixtureActionsAppID, "completed", "action_required", "2026-11-30T05:32:05Z"))
-	if st := cachedAsStored(t, r.store, own); !settlementReady(st) {
+	if st := cachedAsStored(t, r.store, own); !SettlementReady(st) {
 		t.Fatal("GitHub Actions' action_required suite that lists its pull request held the head: a bot's review wait nobody approves would hold it for good")
 	}
 
@@ -354,7 +354,7 @@ func TestAnActionRequiredSuiteThatListsItsPullRequestOrIsAnotherAppsHoldsNothing
 	theirs := suiteObservation(other, "125398687300", "777", "completed", "action_required", "2026-11-30T05:32:05Z")
 	theirs.SuiteListsNoPullRequest = true
 	r.record(theirs)
-	if st := cachedAsStored(t, r.store, other); !settlementReady(st) {
+	if st := cachedAsStored(t, r.store, other); !SettlementReady(st) {
 		t.Fatal("another App's action_required suite held its head: its run concluding so already counts as failing")
 	}
 }
@@ -444,7 +444,7 @@ func TestAHeldHeadThatWaitsOnNoEndAsksNoRead(t *testing.T) {
 // DoneReading deletes it at, and a delete at another revision leaves it. A Dispatch of the release
 // before read requests lists the verify requests alone (VerifyRequests) and so never sees it, and a
 // listener of that release decodes it as a record stored under another key than its own and keeps
-// none of it (decodeState); this listener's copy keeps no entry of it either (isRequestKey).
+// none of it (DecodeState); this listener's copy keeps no entry of it either (isRequestKey).
 func TestAReadRequestIsListedByDispatchAloneAndIsNoRecord(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -474,7 +474,7 @@ func TestAReadRequestIsListedByDispatchAloneAndIsNoRecord(t *testing.T) {
 	if !held || entry.Revision() != reads[0].Revision {
 		t.Fatalf("the listing names revision %d, the bucket holds %v", reads[0].Revision, entry)
 	}
-	if _, keep, err := decodeState(kvwatch.Entry{Key: entry.Key(), Value: entry.Value(), Revision: entry.Revision()}); keep || err != nil {
+	if _, keep, err := DecodeState(kvwatch.Entry{Key: entry.Key(), Value: entry.Value(), Revision: entry.Revision()}); keep || err != nil {
 		t.Fatalf("an earlier listener's decode keeps the read request (%t, %v), want nothing kept", keep, err)
 	}
 	// The watcher delivers the bucket in order, so once the copy holds a record written after the

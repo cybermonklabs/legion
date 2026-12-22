@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // --- edits -----------------------------------------------------------------------------------------
@@ -32,7 +34,7 @@ import (
 // So every op planned here replaces a plain run of one line, a run Dispatch renders exactly as the
 // markdown writes it, outside every inline mark and inside one textblock (plainBytes), by plain
 // text that is never empty: Dispatch then holds the client's text with the find replaced, byte for
-// byte (replay_edit_bundle_test.go checks it over a bundle).
+// byte.
 
 // replayEditOp is one op of POST /api/v1/artifacts/{id}/edits: a replace of find by with, or an
 // insert of markdown after the top-level block holding the quote after.
@@ -371,7 +373,7 @@ func substituteEdit(text string, delta int, rngSeed uint64, docID, itemID string
 // --- the markdown as Dispatch's find reads it -----------------------------------------------------
 
 // mdLine is one line of a document: its offset in the text, the line, and whether it can hold a
-// plain run at all: no line in a code fence, front matter or a directive block, nor a directive
+// plain run at all: no line in a code block, front matter or a directive block, nor a directive
 // line, can.
 type mdLine struct {
 	start    int
@@ -393,7 +395,8 @@ type mdDoc struct {
 func scanMarkdown(text string) *mdDoc {
 	d := &mdDoc{text: text, masks: map[int][]bool{}}
 	var rendered strings.Builder
-	inFence, inFront := false, false
+	code := dispatchtext.CodeBlockLines(text)
+	inFront := false
 	directive, start := 0, 0
 	for i, line := range strings.Split(text, "\n") {
 		l := mdLine{start: start, text: line}
@@ -404,9 +407,7 @@ func scanMarkdown(text string) *mdDoc {
 			inFront = true
 		case inFront:
 			inFront = trimmed != "---"
-		case strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~"):
-			inFence = !inFence
-		case inFence:
+		case code[i]:
 			rendered.WriteString(line + " ")
 		case strings.HasPrefix(trimmed, ":::"):
 			if trimmed == ":::" {

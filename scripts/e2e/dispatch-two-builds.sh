@@ -15,8 +15,10 @@
 # base build is built from, which is the merge base with the default branch for a change under
 # review; its tree is taken with `git archive` into the run's own work directory, so the checkout
 # is never touched.
-# The ports are TWO_BUILDS_BASE_PORT (19071), TWO_BUILDS_HEAD_PORT (19072) and
-# TWO_BUILDS_ENVOY_PORT (19073), each refused when something already answers on it. The work
+# The ports are held for the run: each build serves on a socket a lib/held-port.py keeper opened on
+# a port the kernel chose, and the fake Envoy binds port 0 and reports its own. TWO_BUILDS_BASE_PORT,
+# TWO_BUILDS_HEAD_PORT and TWO_BUILDS_ENVOY_PORT, when set, give a port to use as given instead, which
+# must be free and lie below the machine's ephemeral port range (lib/port-range.sh). The work
 # directory, under TMPDIR, holds the base tree, both binaries and every process's log: removed
 # when the run passes, kept and printed when it fails.
 # The harness this proof and dispatch-search-two-builds.sh run on — the argument, the
@@ -61,9 +63,9 @@ timeout_hook=''
 # This proof's own ports. two_builds_setup reads this script's --base-commit and DATABASE_URL
 # before it drops every DISPATCH_*, ENVOY_*, NATS_*, PGHOSTADDR, PGSERVICE and PGSERVICEFILE the
 # shell inherited, and arms the teardown, whose last line carries the label given here.
-base_port=${TWO_BUILDS_BASE_PORT:-19071}
-head_port=${TWO_BUILDS_HEAD_PORT:-19072}
-envoy_port=${TWO_BUILDS_ENVOY_PORT:-19073}
+base_port=${TWO_BUILDS_BASE_PORT:-}
+head_port=${TWO_BUILDS_HEAD_PORT:-}
+envoy_port=${TWO_BUILDS_ENVOY_PORT:-}
 two_builds_setup 'dispatch two builds e2e' "$@"
 
 # references_hold TARGET SOURCE... reads the target's "Referenced by" (GET
@@ -122,7 +124,9 @@ begin fake-envoy
 two_builds_fake_envoy
 pass
 
+begin identity
 two_builds_identity
+pass
 
 begin base-build
 start_server base "$work/bin/dispatch-base" "$base_port"

@@ -110,9 +110,6 @@ func reportIn(t *testing.T, repo string, f reportFlags, getenv func(string) stri
 	if f.deadline == 0 {
 		f.deadline = time.Minute
 	}
-	if f.busyLimit == 0 {
-		f.busyLimit = 5 * time.Minute
-	}
 	var stdout bytes.Buffer
 	failedRow, err := runReport(context.Background(), f, &stdout, getenv, client)
 	var r report.Report
@@ -183,6 +180,66 @@ func TestReportRefusesAHeadWithOneParentWithoutBase(t *testing.T) {
 		if err != nil || string(got) != placeholder {
 			t.Fatalf("after the early failure, %s held %q (%v), want %q", name, got, err, placeholder)
 		}
+	}
+}
+
+// TestReportRefusesABaseTheCloneLacksAndFetchesNothing holds the report to the history its clone
+// holds. The pr-title job's history step leaves the base in its checkout, and a fetch by the
+// report would make a developer's whole clone shallow (with a depth) or hide a job whose history
+// step did not run (without one). The origin holds every commit each case names: a one-commit
+// clone of the merge lacks its first parent, the default base; a whole clone of main lacks a
+// commit of another branch named with --base; and a partial clone of main without file contents,
+// as the history step leaves a CI checkout, lacks that commit too, where git would fetch it from
+// origin the moment a read names it. Each is refused, naming the base, and leaves its clone
+// without that commit and as shallow or whole as it was.
+func TestReportRefusesABaseTheCloneLacksAndFetchesNothing(t *testing.T) {
+	useTools(t, &fakeTool{name: census.ShellCheck})
+	origin, mainTip := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
+	testgit.Git(t, origin, "checkout", "-q", "-b", "side", mainTip)
+	side := testgit.Commit(t, origin, map[string]string{"b.sh": "echo\n"}, nil, "side")
+	testgit.Git(t, origin, "checkout", "-q", "main")
+	// The origin serves any commit reachable from a ref by its sha, and a filtered fetch, as
+	// GitHub does, so a fetch by the report would bring the base rather than fail.
+	testgit.Git(t, origin, "config", "uploadpack.allowReachableSHA1InWant", "true")
+	testgit.Git(t, origin, "config", "uploadpack.allowFilter", "true")
+	// stored is true when the clone's own object store holds the object; it reads no remote.
+	stored := func(clone, object string) bool {
+		all := testgit.Git(t, clone, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)")
+		return slices.Contains(strings.Split(all, "\n"), object)
+	}
+	for _, c := range []struct {
+		name, filter, depth, base, missing, shallow string
+	}{
+		{name: "a one-commit clone, the merge's first parent", depth: "--depth=1", missing: mainTip, shallow: "true"},
+		{name: "a whole clone, a commit of another branch", base: side, missing: side, shallow: "false"},
+		{name: "a partial clone, a commit of another branch", filter: "--filter=blob:none", base: side, missing: side, shallow: "false"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			clone := t.TempDir()
+			args := []string{"clone", "-q", "--no-tags", "--single-branch", "--branch", "main"}
+			for _, arg := range []string{c.depth, c.filter} {
+				if arg != "" {
+					args = append(args, arg)
+				}
+			}
+			testgit.Git(t, clone, append(args, "file://"+origin, ".")...)
+			if stored(clone, c.missing) {
+				t.Fatalf("the fixture: the clone holds %s already, so no case could refuse it", c.missing)
+			}
+			if c.filter != "" && testgit.Git(t, clone, "config", "remote.origin.promisor") != "true" {
+				t.Fatalf("the fixture: the clone is not a partial clone of origin, so no lazy fetch could reach the base")
+			}
+			_, _, _, err := reportIn(t, clone, reportFlags{base: c.base}, noEnv, nil)
+			if err == nil || !strings.Contains(err.Error(), "the base "+c.missing+" is not in this clone, and the report fetches nothing") {
+				t.Fatalf("err = %v, want a refusal that names the base %s", err, c.missing)
+			}
+			if stored(clone, c.missing) {
+				t.Fatalf("the clone holds %s after the report: it fetched the base", c.missing)
+			}
+			if got := testgit.Git(t, clone, "rev-parse", "--is-shallow-repository"); got != c.shallow {
+				t.Fatalf("the clone's shallow state is %s after the report, want %s", got, c.shallow)
+			}
+		})
 	}
 }
 
@@ -270,7 +327,6 @@ func TestReportWritesJSONAndSummary(t *testing.T) {
 // TestReportWritesBoundedCheckSummaryAndFullStepSummary: summary.md, the job summary, keeps every
 // finding, and check-summary.md, the check run's, fits GitHub's limit: the same text for a report
 // that fits it, and for one that does not the findings that fit and how many it left out.
-// TestSummaryTruncatesAtTheLimitAndSaysHowMany holds the whole lines and the closed <details>.
 func TestReportWritesBoundedCheckSummaryAndFullStepSummary(t *testing.T) {
 	// GitHub refuses a check run's summary longer than this many characters; a summary of no more
 	// bytes is within it.
@@ -710,11 +766,14 @@ func TestReportCleanupsSkipRunnerRemovals(t *testing.T) {
 	cleanup.run(context.Background())
 }
 
-// TestReportDeadlineCoversTheQueueRead: the deadline starts when the report does, so a queue read
-// that never answers ends at it, with the wait named unknown and the selected tool FAILED.
-func TestReportDeadlineCoversTheQueueRead(t *testing.T) {
+// TestReportDeadlineCoversTheRecordRead: the deadline starts when the report does, so a read of the
+// job's record that never answers ends at it, with the record named unknown and the selected tool
+// FAILED.
+func TestReportDeadlineCoversTheRecordRead(t *testing.T) {
 	useTools(t, &fakeTool{name: census.ShellCheck})
 	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
+	stubWorker(t, jobStarted, nil)
+	atJobMinute(t, 0)
 	done := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
@@ -736,7 +795,7 @@ func TestReportDeadlineCoversTheQueueRead(t *testing.T) {
 	}
 	got := make(chan answer, 1)
 	go func() {
-		failedRow, out, r, err := reportIn(t, repo, reportFlags{deadline: 5 * time.Second}, func(k string) string { return env[k] }, srv.Client())
+		failedRow, out, r, err := reportIn(t, repo, reportFlags{deadline: 5 * time.Second, jobTimeout: 30 * time.Minute}, func(k string) string { return env[k] }, srv.Client())
 		got <- answer{failedRow, out, r, err}
 	}()
 	select {
@@ -744,55 +803,70 @@ func TestReportDeadlineCoversTheQueueRead(t *testing.T) {
 		if a.err != nil {
 			t.Fatal(a.err)
 		}
-		if !strings.Contains(a.out, "queue wait unknown") {
-			t.Errorf("summary %q does not say the queue wait is unknown", a.out)
+		if !strings.Contains(a.out, "job record unknown") {
+			t.Errorf("summary %q does not say the job's record is unknown", a.out)
 		}
 		if row := rowOf(t, a.r, census.ShellCheck); row.Status != run.StatusFailed || !strings.HasSuffix(row.Reason, "the report's 5s deadline passed") {
 			t.Errorf("row %+v, want FAILED: the report's 5s deadline passed", row)
 		}
 	case <-time.After(30 * time.Second):
-		t.Fatal("the report did not end within 30s of its 5s deadline: the queue read is outside the deadline")
+		t.Fatal("the report did not end within 30s of its 5s deadline: the record read is outside the deadline")
 	}
 }
 
-// jobStarted is when the jobs of waitAPI and stubWorker started: created 10:00, a 1m wait.
-var jobStarted = time.Date(2026, 11, 29, 10, 1, 0, 0, time.UTC)
+// jobCreated is when waitAPI's job was queued; jobStarted is when the jobs of waitAPI and stubWorker
+// started after the usual 1m wait.
+var (
+	jobCreated = time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	jobStarted = jobCreated.Add(time.Minute)
+)
 
 // atJobMinute sets the report's clock to minutes after jobStarted.
-func atJobMinute(t *testing.T, minutes int) {
+func atJobMinute(t *testing.T, minutes int) { atMinuteAfter(t, jobStarted, minutes) }
+
+// atMinuteAfter sets the report's clock to minutes after start.
+func atMinuteAfter(t *testing.T, start time.Time, minutes int) {
 	t.Helper()
 	saved := nowFunc
 	t.Cleanup(func() { nowFunc = saved })
-	nowFunc = func() time.Time { return jobStarted.Add(time.Duration(minutes) * time.Minute) }
+	nowFunc = func() time.Time { return start.Add(time.Duration(minutes) * time.Minute) }
 }
 
 // TestReportDeadlineIsTheJobsTimeLeft: with --job-timeout, the report ends where the job's limit
-// leaves the steps after it their margin, and names that deadline.
+// leaves the steps after it their margin, and names that deadline. The limit counts from when a
+// runner took the job, however long the job waited for one, and a whole-tree tool runs either way:
+// that wait says how full the shared pool was, not anything about the change.
 func TestReportDeadlineIsTheJobsTimeLeft(t *testing.T) {
-	useTools(t, &fakeTool{name: census.ShellCheck})
-	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n"})
+	useTools(t, &fakeTool{name: census.ShellCheck}, &fakeTool{name: census.Golangci, units: []string{"."}})
+	repo, _ := mergeRepo(t, map[string]string{"a.sh": "echo\n", "a.go": "package a\n"})
+	for _, wait := range []time.Duration{time.Minute, 7*time.Minute + 12*time.Second} {
+		t.Run(fmt.Sprintf("waited %s", wait), func(t *testing.T) {
+			started := jobCreated.Add(wait)
+			atMinuteAfter(t, started, 20)
+			getenv, client := waitAPI(t, wait, http.StatusOK)
+			failedRow, out, r, err := reportIn(t, repo, reportFlags{deadline: 14 * time.Minute, jobTimeout: 30 * time.Minute}, getenv, client)
+			if err != nil || failedRow {
+				t.Fatalf("failed %v, err %v: a job with 7m left fails nothing", failedRow, err)
+			}
+			for _, tool := range []string{census.ShellCheck, census.Golangci} {
+				if row := rowOf(t, r, tool); row.Status != run.StatusRan {
+					t.Fatalf("%s row %+v, want ran with 7m left", tool, row)
+				}
+			}
+			if !strings.Contains(out, "the report's deadline is 7m, what the job's 30m limit leaves less 3m") {
+				t.Errorf("summary %q does not name the deadline the job's limit sets", out)
+			}
 
-	atJobMinute(t, 20)
-	getenv, client := waitAPI(t, time.Minute, http.StatusOK)
-	_, out, r, err := reportIn(t, repo, reportFlags{deadline: 14 * time.Minute, jobTimeout: 30 * time.Minute}, getenv, client)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if row := rowOf(t, r, census.ShellCheck); row.Status != run.StatusRan {
-		t.Fatalf("row %+v, want ran with 7m left", row)
-	}
-	if !strings.Contains(out, "the report's deadline is 7m, what the job's 30m limit leaves less 3m") {
-		t.Errorf("summary %q does not name the deadline the job's limit sets", out)
-	}
-
-	atJobMinute(t, 28)
-	getenv, client = waitAPI(t, time.Minute, http.StatusOK)
-	_, _, r, err = reportIn(t, repo, reportFlags{deadline: 14 * time.Minute, jobTimeout: 30 * time.Minute}, getenv, client)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if row := rowOf(t, r, census.ShellCheck); row.Status != run.StatusFailed || !strings.Contains(row.Reason, "the job's 30m limit") {
-		t.Fatalf("row %+v, want FAILED naming the job's 30m limit", row)
+			atMinuteAfter(t, started, 28)
+			getenv, client = waitAPI(t, wait, http.StatusOK)
+			_, _, r, err = reportIn(t, repo, reportFlags{deadline: 14 * time.Minute, jobTimeout: 30 * time.Minute}, getenv, client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row := rowOf(t, r, census.ShellCheck); row.Status != run.StatusFailed || !strings.Contains(row.Reason, "the job's 30m limit") {
+				t.Fatalf("row %+v, want FAILED naming the job's 30m limit", row)
+			}
+		})
 	}
 }
 
@@ -816,8 +890,8 @@ func TestReportDeadlineFallsBackToTheWorkersStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "queue wait unknown") {
-		t.Errorf("summary %q does not say the queue wait is unknown", out)
+	if !strings.Contains(out, "job record unknown") {
+		t.Errorf("summary %q does not say the job's record is unknown", out)
 	}
 	if row := rowOf(t, r, census.ShellCheck); row.Status != run.StatusFailed || !strings.Contains(row.Reason, "the job's 30m limit") {
 		t.Fatalf("row %+v, want FAILED naming the job's 30m limit: the Runner.Worker started 28m ago", row)
@@ -881,29 +955,29 @@ func TestReportJobDeadlineCancelsMemoizedGitReads(t *testing.T) {
 	}
 }
 
-// TestReportWithNoJobStartSkipsTheWholeTreeTools: with neither the job's record nor its
-// Runner.Worker to read, nothing keeps a late job inside its limit, so the busy shed's tools are
-// skipped and the others run.
-func TestReportWithNoJobStartSkipsTheWholeTreeTools(t *testing.T) {
+// TestReportWithNoJobStartFailsTheWholeTreeTools: with neither the job's record nor its
+// Runner.Worker to read, nothing keeps a late job inside its limit, so the whole-tree tools do not
+// run, their rows are FAILED and fail the report, and the others run.
+func TestReportWithNoJobStartFailsTheWholeTreeTools(t *testing.T) {
 	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}}, &fakeTool{name: census.Ryl})
 	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n", "b.yaml": "a: 1\n"})
 	stubWorker(t, time.Time{}, errors.New("no Runner.Worker process is among this process's parents"))
 	getenv, client := waitAPI(t, 0, http.StatusInternalServerError)
 	failedRow, _, r, err := reportIn(t, repo, reportFlags{jobTimeout: 30 * time.Minute}, getenv, client)
-	if err != nil || failedRow {
-		t.Fatalf("failed %v, err %v: a skipped row fails nothing", failedRow, err)
+	if err != nil || !failedRow || report.Conclusion(r) != report.ConclusionFailure {
+		t.Fatalf("failed %v, conclusion %q, err %v: a tool that could not run fails the report", failedRow, report.Conclusion(r), err)
 	}
-	if row := rowOf(t, r, census.Golangci); row.Status != run.StatusSkipped || !strings.Contains(row.Reason, "start is unknown") {
-		t.Fatalf("golangci-lint row %+v, want skipped naming the unknown start", row)
+	if row := rowOf(t, r, census.Golangci); row.Status != run.StatusFailed || row.Reason != "could not run: the job's start is unknown, so the time its limit leaves is too" {
+		t.Fatalf("golangci-lint row %+v, want FAILED: could not run, naming the unknown start", row)
 	}
 	if row := rowOf(t, r, census.Ryl); row.Status != run.StatusRan {
 		t.Fatalf("ryl row %+v, want ran", row)
 	}
 }
 
-// TestReportStartsNoProcessWithTheToken: the queue read alone needs GH_TOKEN, so the report takes
-// it out of its environment before it starts a tool, git or docker, and still reads the queue
-// with it.
+// TestReportStartsNoProcessWithTheToken: the read of the job's record alone needs GH_TOKEN, so the
+// report takes it out of its environment before it starts a tool, git or docker, and still reads
+// the record with it.
 func TestReportStartsNoProcessWithTheToken(t *testing.T) {
 	seen := "unread"
 	look := func(_ context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
@@ -927,7 +1001,8 @@ func TestReportStartsNoProcessWithTheToken(t *testing.T) {
 	} {
 		t.Setenv(k, v)
 	}
-	code, stdout, stderr := runQuality(t, "report", "--repo", repo, "--out", t.TempDir())
+	atJobMinute(t, 0)
+	code, stdout, stderr := runQuality(t, "report", "--repo", repo, "--out", t.TempDir(), "--job-timeout", "30m")
 	if code != 0 {
 		t.Fatalf("exit %d, want 0; stdout %q stderr %q", code, stdout, stderr)
 	}
@@ -935,7 +1010,7 @@ func TestReportStartsNoProcessWithTheToken(t *testing.T) {
 		t.Fatalf("a tool ran with GH_TOKEN=%q in its environment, want none", seen)
 	}
 	if auth != "Bearer secret" {
-		t.Fatalf("the queue read sent Authorization %q, want the token", auth)
+		t.Fatalf("the record read sent Authorization %q, want the token", auth)
 	}
 }
 
@@ -955,7 +1030,7 @@ func TestReportMarksACensusEdit(t *testing.T) {
 }
 
 // waitAPI answers the jobs route with one job on runner "runner-9" that was created at 10:00 and
-// waited wait.
+// that a runner took after wait.
 func waitAPI(t *testing.T, wait time.Duration, status int) (func(string) string, *http.Client) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -963,9 +1038,8 @@ func waitAPI(t *testing.T, wait time.Duration, status int) (func(string) string,
 			http.Error(w, "refused", status)
 			return
 		}
-		created := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
 		if _, err := fmt.Fprintf(w, `{"jobs":[{"runner_name":"runner-9","created_at":%q,"started_at":%q}]}`,
-			created.Format(time.RFC3339), created.Add(wait).Format(time.RFC3339)); err != nil {
+			jobCreated.Format(time.RFC3339), jobCreated.Add(wait).Format(time.RFC3339)); err != nil {
 			t.Errorf("write jobs response: %v", err)
 		}
 	}))
@@ -975,41 +1049,6 @@ func waitAPI(t *testing.T, wait time.Duration, status int) (func(string) string,
 		"GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "RUNNER_NAME": "runner-9",
 	}
 	return func(k string) string { return env[k] }, srv.Client()
-}
-
-func TestBusyLimitSkipsTheWholeTreeToolsOnly(t *testing.T) {
-	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}}, &fakeTool{name: census.Ryl})
-	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n", "b.yaml": "a: 1\n"})
-	getenv, client := waitAPI(t, 7*time.Minute+12*time.Second, http.StatusOK)
-	failedRow, _, r, err := reportIn(t, repo, reportFlags{}, getenv, client)
-	if err != nil || failedRow {
-		t.Fatalf("failed %v, err %v: a skipped row fails nothing", failedRow, err)
-	}
-	if row := rowOf(t, r, census.Golangci); row.Status != run.StatusSkipped || row.Reason != "lint waited 7m12s for a runner, above the 5m limit" {
-		t.Fatalf("golangci-lint row %+v, want skipped naming the wait", row)
-	}
-	if row := rowOf(t, r, census.Ryl); row.Status != run.StatusRan {
-		t.Fatalf("ryl row %+v, want ran: the busy limit sheds only the whole-tree tools", row)
-	}
-	if list := testgit.Git(t, repo, "worktree", "list", "--porcelain"); strings.Count(list, "worktree ") != 1 {
-		t.Fatalf("worktree list %q: no base worktree is made when every whole-tree tool is skipped", list)
-	}
-}
-
-func TestBusyReadFailureSkipsNothing(t *testing.T) {
-	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}})
-	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n"})
-	getenv, client := waitAPI(t, 0, http.StatusInternalServerError)
-	_, stdout, r, err := reportIn(t, repo, reportFlags{}, getenv, client)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if row := rowOf(t, r, census.Golangci); row.Status != run.StatusRan {
-		t.Fatalf("row %+v, want ran", row)
-	}
-	if !strings.Contains(stdout, "queue wait unknown") {
-		t.Fatalf("summary %q does not say the queue wait is unknown", stdout)
-	}
 }
 
 // TestReportReadsARelativeRepoAsItsAbsolutePath: a tool reads each side's tree from its root, and

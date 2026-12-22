@@ -9,8 +9,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // Repositories is what the daemon holds in memory of the repositories of its project, which the
@@ -212,7 +212,10 @@ func (e *Engine) RefuseRecording(ctx context.Context, tx pgx.Tx, key, resolved s
 // repository has GitHub intake hear it and the runtime keep a repository cache of it from the
 // correction's commit (Config.HearRepository), as a record that first names it at its recording
 // does: without it the issue's own GitHub events on the repository it works now would reach no
-// one until the next read of the records.
+// one until the next read of the records. A record a correction brings back to a repository it
+// worked on before sets open again, and reads, each of its pull requests there whose close or
+// merge was written on the row alone while it worked elsewhere (reopenEndsWhileLeft), so the end
+// applies in full.
 //
 // The record follows Dispatch as far as Legion can take it. A repository Legion cannot work is
 // not written onto the record: the record keeps the repository it has, the issue is told once
@@ -235,7 +238,7 @@ func (e *Engine) RefuseRecording(ctx context.Context, tx pgx.Tx, key, resolved s
 // since a preparation against such a record stamps it empty (PreparedAgainst). The preparations
 // read GitHub for no such record (the daemon's correctionMoves). A change this leaves unwritten
 // is not lost: an event applied to such a record cannot commit, since the observation it writes
-// refuses a record with no repository (record.Store.PutIssue), and it is prepared again; and a
+// refuses a record with no repository (record.Store.PutStanding), and it is prepared again; and a
 // fact prepared against such a record and applied once the backfill has filled it is a fact no
 // preparation stamped, which this follows as the paragraph on such facts says (the daemon's
 // backfillLater).
@@ -305,6 +308,37 @@ func (e *Engine) ApplyRepositoryChange(ctx context.Context, tx pgx.Tx, issue rec
 	e.HearRepository(ctx, resolution.GitHubRepo)
 	e.logOnCommit(ctx, "workflow: an issue's repository follows the one Dispatch resolves it to", "issue", issue.Key,
 		"from", issue.Repo, "to", resolution.Repo, "at", at)
+	return e.reopenEndsWhileLeft(ctx, tx, issue.Key, resolution.GitHubRepo)
+}
+
+// reopenEndsWhileLeft is the return of issue to repo, a repository it worked on before, under
+// either name of its rename pair: each of its pull requests there that ended while the issue worked
+// elsewhere, whose end the workflow wrote on the row alone (writeLeftRow, which marks it), stands
+// open again (record.Store.ReopenPullRequestsEndedWhileLeft), and each of its open pull requests
+// there that it does not link - those and the ones that stayed open, whose pushes no fact applied
+// while they were left - is read once the transaction commits (ReadMergeStateOnCommit): each pull
+// request is the issue's own again, and the read finds its end, applying it in full and telling the
+// issue's roles what the end tells, or its head. It reads nothing, and writes nothing, for a
+// repository where the issue holds no such pull request.
+func (e *Engine) reopenEndsWhileLeft(ctx context.Context, tx pgx.Tx, issue, repo string) error {
+	names := []string{repo}
+	if partner, ok := e.cfg.RepositoryRenames.Partner(repo); ok {
+		names = append(names, partner.String())
+	}
+	for _, name := range names {
+		reopened, open, err := e.store.ReopenPullRequestsEndedWhileLeft(ctx, tx, issue, name)
+		if err != nil {
+			return err
+		}
+		if len(open) == 0 {
+			continue
+		}
+		for _, number := range open {
+			e.ReadMergeStateOnCommit(ctx, name, number)
+		}
+		e.logOnCommit(ctx, "workflow: an issue came back to a repository it worked on before; each pull request there whose end was written alone stands open again, and each open one is read",
+			"issue", issue, "repo", name, "reopened", reopened, "read", open)
+	}
 	return nil
 }
 
@@ -313,7 +347,7 @@ func (e *Engine) ApplyRepositoryChange(ctx context.Context, tx pgx.Tx, issue rec
 // one rolled back asks nothing.
 func (e *Engine) followOnCommit(ctx context.Context, key string) {
 	if follow := e.cfg.FollowIssue; follow != nil {
-		store.OnCommit(ctx, func() { follow(key) })
+		pg.OnCommit(ctx, func() { follow(key) })
 	}
 }
 

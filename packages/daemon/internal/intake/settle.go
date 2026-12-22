@@ -38,3 +38,24 @@ func OpenSettlers(ctx context.Context, handlers ...Handler) (context.Context, fu
 		return nil
 	}
 }
+
+// CleanupWaiter is a handler something waits in for a tree's cleanup to confirm: admission
+// (admit.Admission), which passes a root over while its tree's cleanup is reserved
+// (record.PassedTreeCleanup) or while the operator holds a tree it opened under the root's key
+// (record.PassedOperatorTree). A cleanup confirms outside any fact, at a workflow tree's close row
+// or an operator's close, so no fact's pass rule hears of it; TreeCleanupConfirmed is how the
+// waiter hears, and admission owes the pass that admits the root.
+type CleanupWaiter interface {
+	TreeCleanupConfirmed()
+}
+
+// TellCleanupConfirmed tells each of handlers that is a CleanupWaiter that a tree's cleanup has
+// confirmed, as OpenSettlers opens each settler among them. Each place a cleanup confirms calls it
+// with the handlers it applies facts with: the outbox's tree close and the operator's.
+func TellCleanupConfirmed(handlers ...Handler) {
+	for _, handler := range handlers {
+		if waiter, ok := handler.(CleanupWaiter); ok {
+			waiter.TreeCleanupConfirmed()
+		}
+	}
+}

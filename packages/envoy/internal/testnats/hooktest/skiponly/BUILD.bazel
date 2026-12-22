@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_test")
 
+# gazelle:build_tags odatrace
+
 go_test(
     name = "skiponly_test",
     srcs = ["skiponly_test.go"],

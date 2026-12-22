@@ -47,9 +47,11 @@ const WORKFLOW_REF = "[A-Za-z0-9_./@-]{1,400}";
  *  the policy joins them, with ", ". */
 const REF_PATTERN = "refs/[A-Za-z0-9_./*?\\[\\]-]{1,200}";
 const REF_PATTERN_LIST = `${REF_PATTERN}(?:, ${REF_PATTERN}){0,31}`;
-/** The forms a CI run's claims must have (Go's `ciRunClaims`, each claim's `form`). */
+/** The forms a CI run's claims must have (Go's `ciRunClaims`, each claim's `form`): a released
+ * broker's 40-digit commit, today's commit of either length (envoy's commitid.Words), and a
+ * number. */
 const CLAIM_FORM =
-  "(?:40 lowercase hex digits|a positive decimal number a signed 64-bit integer holds)";
+  "(?:40 lowercase hex digits|40 lowercase hex characters, or 64 for a SHA-256 repository|a positive decimal number a signed 64-bit integer holds)";
 const IDENTITY = `(?:${K8S_ACCOUNT}|${REPOSITORY}/${WORKFLOW_PATH}|${EMAIL})`;
 const FIXED_SESSION = "[A-Za-z0-9._:@/+-]{1,200}";
 const PROJECT_LIST = `${PROJECT_SLOT}(?: ${PROJECT_SLOT}){0,31}`;
@@ -292,6 +294,11 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     "%s is listed with no session of its own, so the request names one",
     IDENTITY
   ),
+  policy(
+    "sessionRequired",
+    "%s is the account of a person's pod, whose token writes under the session its trade names, and this trade names none",
+    IDENTITY
+  ),
   policy("sessionInvalid", "%s named a session of %d bytes; %s", IDENTITY, NUMBER, SESSION_RULE),
   policy("sessionInvalid", "%s named a session %s", IDENTITY, DAEMON_SESSION_RULE),
   policy("claimMissing", "the subject token carries no %s claim", CLAIM),
@@ -370,6 +377,24 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   // (`oauth/exchange.go`, `issuerNotTakenRefusal`).
   "Claim 'iss' from token names no issuer this broker's exchange takes\\.",
   "Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again\\.",
+  `The subject token was refused: the pod acts for ${PERSON_SLOT}, a restricted member, and a person's pod's token acts as its person, which a restricted member's token never does; run the restricted member's agents on their own machine login, held to one project\\.`,
+  "The person pods' cluster could not be asked whom this pod acts for; try again\\.",
+  "The pod's roster is unavailable; try again\\.",
+  "Dispatch could not be asked what kind of member the person this pod acts for is, so this broker cannot tell whether a token acting as them may be minted; try again\\.",
+  // A person's trade through a machine that holds the session name, whose own authorization the
+  // broker could not decide (`oauth/exchange.go`, `machineUndecided`).
+  "Whether the machine this sign-in acts through may write under the session name could not be decided; try again\\.",
+  // A session name another identity holds (`heldNameHint`): the configuration's entry; the
+  // trading person's own other identity, naming that person; and another person, a machine, a
+  // pod's account or a workflow, by kind alone.
+  `The session name '${SESSION_SLOT}' belongs to another identity: the one the broker's configuration fixes it for\\. Ask under a name of your own\\.`,
+  `The session name '${SESSION_SLOT}' belongs to another identity of ${PERSON_SLOT}: (?:one of their Dispatch sign-ins, which holds it until [0-9]{1,4} days after the last token minted under it expires\\. Trade under it with that sign-in|their sign-in on a machine or their machine login, which holds it until [0-9]{1,4} days after the last token minted under it expires\\. Trade under it as that identity), or ask under a name of your own\\.`,
+  `The session name '${SESSION_SLOT}' belongs to another identity: another person, who holds it until [0-9]{1,4} days after the last token minted under it expires\\. Ask under a name of your own\\.`,
+  `The session name '${SESSION_SLOT}' belongs to another identity: a machine's own Google identity, which holds it until [0-9]{1,4} days after the last token minted under it expires\\. Trade under it as that machine, or as a person signed in on that machine with \`agent-secrets login\`, or ask under a name of your own\\.`,
+  `The session name '${SESSION_SLOT}' belongs to another identity: a machine's own Google identity, which holds it until [0-9]{1,4} days after the last token minted under it expires and may not trade under it now\\. Ask under a name of your own\\.`,
+  `The session name '${SESSION_SLOT}' belongs to another identity(?:: a Kubernetes service account's pods, which hold|: a GitHub Actions workflow, which holds|, which holds) it until [0-9]{1,4} days after the last token minted under it expires\\. Ask under a name of your own\\.`,
+  // The one held-name sentence of a broker from before `heldNameHint`, which names no holder, kept
+  // so a client prints it whole while brokers of both releases answer.
   `The session name '${SESSION_SLOT}' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last [0-9]{1,4} days\\. Ask under a name of your own\\.`,
   `No registration says this pod may write under the session name '${SESSION_SLOT}'\\. A pod writes under a session name its deployment registered for it\\.`,
   `Refused: this pod's registration for session '${SESSION_SLOT}' is bound to another key; a role trades only for its own session\\.`,

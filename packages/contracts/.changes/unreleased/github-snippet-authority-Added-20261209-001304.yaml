@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Both GitHub snippet API versions declare X-Dispatch-Snippet-Repository-ID and
+  X-Dispatch-Snippet-Validity-Ms on responses that contain lines. The first header gives the numeric
+  GitHub repository id. The second gives remaining authority in whole milliseconds, rounded down,
+  measured from request start. Both versions send Cache-Control: private, no-store and retain the
+  existing snippet JSON shape. The constants and their Go generator share the header names.
+  The OpenAPI source declares the headers beside the response schema and removes conditional
+  snippet reuse. Test-only GitHub authority routes declare durable timestamp aging and reads.
+time: 2026-12-09T00:13:04Z
+custom:
+    Issue: github-snippet-authority

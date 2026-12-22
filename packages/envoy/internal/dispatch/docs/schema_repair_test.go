@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 
@@ -380,7 +381,7 @@ func TestARefusalOfAnAskOrACheckIsLoggedByItsClassWithoutItsText(t *testing.T) {
 	}{
 		{"an ask block breaking its content rule", &ErrInvalidAskBlock{Reason: reason}, "the write would leave an ask block unreadable"},
 		{"an ask block carrying the question otherwise", compareAskBlockText(askBlock{question: question}, AskBlockText{Question: "Should we review it?"}), "the ask block cannot carry the text unchanged"},
-		{"a check block whose ci_check breaks a rule", refuseCICheckText(introducedCIChecks(check, nil)), "the write leaves a check block whose ci_check breaks a rule"},
+		{"a check block whose ci_check breaks a rule", refuseCICheckText(introducedCIChecks(checkBlockNodes(check), nil)), "the write leaves a check block whose ci_check breaks a rule"},
 	}
 	logs := &logtest.Recorder{}
 	logger := slog.New(logs)
@@ -446,10 +447,10 @@ func TestLoggedFaultKeepsOnlyFixedClassesAndDatabaseMetadata(t *testing.T) {
 		{
 			name: "database fields without row detail",
 			err: fmt.Errorf("store %s: %w", address, &pgconn.PgError{
-				Code: "23505", ConstraintName: "document_versions_pkey",
+				Code: pgerrcode.UniqueViolation, ConstraintName: "document_versions_pkey",
 				Message: "cannot store " + address, Detail: "the row holds " + address,
 			}),
-			fields: map[string]string{"sqlstate": "23505", "constraint": "document_versions_pkey"},
+			fields: map[string]string{"sqlstate": pgerrcode.UniqueViolation, "constraint": "document_versions_pkey"},
 			types:  []string{"*fmt.wrapError", "*pgconn.PgError"},
 		},
 		{

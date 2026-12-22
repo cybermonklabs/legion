@@ -96,14 +96,16 @@ func canonicalizeUUIDPath(r *http.Request, name string) {
 // A value that is one is looked for among the items of its kind, within the owner the route
 // names — the issue of /issues/{key}/messages/{id}, the document of
 // /artifacts/{id}/blocks/{block_id} — and otherwise among every item of the kind, the same set
-// a whole id is looked for in; the route then applies its own rule to the item resolved, the
-// direct-message guard and the project check included. One match rewrites the value
-// (SetPathValue). A prefix two items or more carry is 409 ID_AMBIGUOUS. One nothing carries is
-// the 404 that route answers for a whole id of its kind that names no item (idRoute.NotFound),
-// so a short id fails where a whole one fails; the one route that answers no 404 for an id it
-// does not hold keeps that answer (idRoute.NoNotFound). Either way the handler never runs, which is
-// where this differs from a whole id on a request that is malformed besides: the whole id would
-// reach the handler and be refused for that other reason first, and the prefix is refused here.
+// a whole id is looked for in, less every item the caller's projects leave out before the
+// matches are counted (refs.Viewer.Projects); the route then
+// applies its own rule to the item resolved, the direct-message guard and the project check
+// included. One match rewrites the value (SetPathValue). A prefix two items or more carry is 409
+// ID_AMBIGUOUS. One nothing carries is the 404 that route answers for a whole id of its kind that
+// names no item (idRoute.NotFound), so a short id fails where a whole one fails; the one route
+// that answers no 404 for an id it does not hold keeps that answer (idRoute.NoNotFound). Either
+// way the handler never runs, which is where this differs from a whole id on a request that is
+// malformed besides: the whole id would reach the handler and be refused for that other reason
+// first, and the prefix is refused here.
 //
 // Nothing is read for a caller that did not authenticate: every route with an id in its path is
 // an authenticated one, and its refusal is written further in, by the keyed layer for a keyed
@@ -138,17 +140,25 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			handler(w, r)
 			return
 		}
-		// The caller is resolved once a request: every layer below and the handler read this.
-		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
+		// The caller is resolved once a request, and so are the projects its credential reads
+		// (withRequestViewer): every layer below and the handler read both.
+		r = r.WithContext(withRequestViewer(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}), actor))
 		// Who asks: the acting person decides which items a prefix may name at all, since an
-		// item reserved for another author is no candidate (refs.ResolvePrefix), and whether
-		// a direct message's first line is listed among the candidates: a person reads any,
-		// and a bearer the conversations the session it names in ?session= is in, the claim
-		// the message routes already read. A route the decoder reads names the session it
-		// decoded (requestSession, R4); every other route reads it off the raw query, as it
-		// always did.
+		// item reserved for another author is no candidate (refs.ResolvePrefix), and so do the
+		// projects the request's credential reads (refs.Viewer.Projects), read here once for the
+		// request through requestViewer, which answers every later read of them on the request
+		// from this one; and whether a direct message's first line is listed among the
+		// candidates: a person reads any, and a bearer the conversations the session it names in
+		// ?session= is in, the claim the message routes already read. A route the decoder reads
+		// names the session it decoded (requestSession, R4); every other route reads it off the
+		// raw query, as it always did.
 		who := actor.Recorded()
-		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins}
+		projects, err := s.requestViewer(r.Context())
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: projects}
 		if id != "" {
 			scope := refs.Scope{}
 			if entry.WithinIssue {
@@ -162,13 +172,25 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			// A block id is unique within its document alone, so it is matched among the
 			// blocks of the document the {id} names, read under the id the step above left
 			// there. An {id} that is no document's names no blocks to match among, and the
-			// route answers for that {id} rather than for its block.
+			// route answers for that {id} rather than for its block; so does the {id} of a
+			// document of a project the caller does not read (hiddenFromCaller), so that the
+			// lookup tells such a caller nothing of the document's blocks.
 			document, err := s.documentRefKey(r.Context(), r.PathValue("id"))
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			if document != "" {
+			var hidden map[string]bool
+			// The hidden set is read and keyed by the document's canonical id, whichever spelling
+			// the path wrote it in (postgresUUID).
+			canonical, spelled := postgresUUID(r.PathValue("id"))
+			if document != "" && spelled {
+				if hidden, err = s.hiddenFromCaller(r.Context(), documentProjectsByID, []string{canonical}); err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+			}
+			if document != "" && spelled && !hidden[canonical] {
 				scope := refs.Scope{Document: document}
 				if !s.resolvePathValue(w, r, "block_id", "block", scope, blockID, who, viewer, prefixNotFound{code: entry.BlockNotFound}) {
 					return
@@ -179,11 +201,14 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 	}
 }
 
-// prefixNotFound is what a route answers a prefix nothing carries: the 404 of code, or none at all
-// where none is set, the value then left as written for the handler to answer for.
+// prefixNotFound is what a route answers a prefix nothing carries: the 404 of code, in message
+// where the route declares words of its own (idRoute.NotFoundMessage) and else in the words that
+// name the prefix, or none at all where none is set, the value then left as written for the
+// handler to answer for.
 type prefixNotFound struct {
-	code apicode.Code
-	none bool
+	code    apicode.Code
+	message string
+	none    bool
 }
 
 // resolvePathValue rewrites the path value `name`, written as the prefix of an id of kind, to
@@ -212,7 +237,11 @@ func (s *server) resolvePathValue(
 		if notFound.none {
 			return true
 		}
-		writeError(w, r, notFound.code, fmt.Sprintf("no %s whose id starts with %q", kind, prefix))
+		message := notFound.message
+		if message == "" {
+			message = fmt.Sprintf("no %s whose id starts with %q", kind, prefix)
+		}
+		writeError(w, r, notFound.code, message)
 		return false
 	}
 	r.SetPathValue(name, whole)
@@ -278,7 +307,7 @@ func itemNotFound(entry idRoute, prefix string) prefixNotFound {
 	if entry.NoNotFound || !refs.CanStartUUID(prefix) {
 		return prefixNotFound{none: true}
 	}
-	return prefixNotFound{code: entry.NotFound}
+	return prefixNotFound{code: entry.NotFound, message: entry.NotFoundMessage}
 }
 
 // documentRefKey is the ref_key of the document id names, the address refs.Scope holds a

@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -103,12 +104,19 @@ func TestWriteDirChangesAllOrNone(t *testing.T) {
 			refused + syscall.EXDEV.Error() + ". The file system refuses so to move a directory that comes from the layers of a container image (overlayfs): put a copy of the directory in its place in the container (cp -a <dir> <dir>.copy && rm -rf <dir> && mv <dir>.copy <dir>), or mount the checkout into the container, then run print again"},
 		{"the exchange of a directory that is a mount point", failing(callFault{"exchange", "/spec", syscall.EBUSY}),
 			refused + syscall.EBUSY.Error() + ". The system refuses so to move a directory that is a mount point: mount a directory above it instead, such as the checkout (docker run -v <checkout>:/work, not -v <checkout>/.dispatch/spec:/work/spec), then run print again"},
-		// A file system that does not exchange two directories answers EINVAL (Linux) or ENOTSUP
-		// (macOS), and the way out is a checkout on a local file system.
+		// A file system that does not exchange two directories answers EINVAL (Linux), or ENOTSUP or
+		// EOPNOTSUPP (macOS, numbers of its own, which Go reads as errors.ErrUnsupported; the last row
+		// stands for them on any system), and the way out is a checkout on a local file system.
 		{"the exchange on a file system that does not exchange two directories, on Linux", failing(callFault{"exchange", "/spec", syscall.EINVAL}),
 			refused + syscall.EINVAL.Error() + ". This file system does not exchange two directories, as some network and FUSE file systems do not: run print on a checkout on a local file system of Linux or macOS"},
 		{"the exchange on a file system that does not exchange two directories, on macOS", failing(callFault{"exchange", "/spec", syscall.ENOTSUP}),
 			refused + syscall.ENOTSUP.Error() + ". This file system does not exchange two directories, as some network and FUSE file systems do not: run print on a checkout on a local file system of Linux or macOS"},
+		{"the exchange on a file system that answers it as unsupported", failing(callFault{"exchange", "/spec", fmt.Errorf("the exchange: %w", errors.ErrUnsupported)}),
+			refused + "the exchange: unsupported operation. This file system does not exchange two directories, as some network and FUSE file systems do not: run print on a checkout on a local file system of Linux or macOS"},
+		// A system that gives no call that exchanges two directories answers ENOSYS, which Go reads as
+		// errors.ErrUnsupported too, and a checkout on another file system would not help there.
+		{"the exchange on a system that gives no such call", failing(callFault{"exchange", "/spec", syscall.ENOSYS}),
+			refused + syscall.ENOSYS.Error() + ". This system gives no call that exchanges two directories, as an old kernel or a sandbox that blocks the call does not: run print where renameat2 (Linux) or renamex_np (macOS) runs"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

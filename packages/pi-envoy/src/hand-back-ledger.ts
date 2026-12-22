@@ -1,5 +1,7 @@
+import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
 import { messageFor } from "@legion/envoy-client/errors";
 import { type EnvoyClient, isBusUnanswered, stopHandBack } from "@legion/envoy-client/transport";
+import { listenerRoleKey } from "./listener-role-name";
 
 /**
  * The ledger of the role holds this process gave up: what it still owes the listener, and what
@@ -162,11 +164,14 @@ export function createHandBackLedger(deps: HandBackLedgerDeps): HandBackLedger {
     },
 
     forgetHoldsOf: (topic) => {
+      const role = listenerRoleKey(topic.slice(ROLE_TOPIC_PREFIX.length));
       for (const [key, hold] of abandoned) {
-        if (hold.topic === topic) abandoned.delete(key);
+        if (listenerRoleKey(hold.topic.slice(ROLE_TOPIC_PREFIX.length)) === role)
+          abandoned.delete(key);
       }
       for (const [key, hold] of pending) {
-        if (hold.topic === topic) pending.delete(key);
+        if (listenerRoleKey(hold.topic.slice(ROLE_TOPIC_PREFIX.length)) === role)
+          pending.delete(key);
       }
     },
 

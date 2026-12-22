@@ -2460,7 +2460,10 @@ async function deliveryRow(number: number): Promise<Json> {
   return JSON.parse(raw) as Json;
 }
 
-/** These SQL-only owners are intentionally not attribution-event writers.
+/** These SQL-only owners append no attribution event in this setup: the head row already credits
+ *  the wanted owner, so the completion and the walk of the stored rows only copy its issue to the
+ *  delivery row. The walk does append an event, and moves the head row too, where the stored
+ *  inputs credit another issue than the head row.
  *  Each path is observed independently; an incorrect owner does not hide the next path. */
 async function deliveryProof(
   number: number,

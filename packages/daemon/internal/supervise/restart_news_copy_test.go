@@ -16,6 +16,7 @@ import (
 // send it again into the turn of the prompt the agent is already running, and that turn's
 // confirmation would raise nothing of the news the agent read.
 func TestARestartTakesTheTurnOfAnAcknowledgedNewsPromptForItsTask(t *testing.T) {
+	t.Parallel()
 	answer := &designNewsAnswer{task: queuedTask, news: []byte(queuedNews)}
 	h := newsHarness(t, answer)
 	h.reach(StateReady)

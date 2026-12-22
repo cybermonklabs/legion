@@ -503,7 +503,7 @@ func (m *moModel) applyBatch(s moState, p int, events []*batchEvent, chains []*c
 		if !be.due {
 			o = outcome{id: be.event.ID, state: owedAgain, owed: owedKeys(be, nil, nil)}
 		} else {
-			be.outcome = settleEvent(be, false)
+			be.outcome = Deps{}.settleEvent(be, false)
 			be.outcome.owed = owedKeys(be, be.outcome.reached, be.outcome.refused)
 			o = be.outcome
 		}

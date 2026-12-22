@@ -19,7 +19,7 @@ import (
 func TestTheLiveReadGoesThroughClaimsLiveRightAfterTheMigration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	dsn, st := beforeClaimsReads(t)
+	dsn, st := beforeClaimsReadIndexes(t)
 	if _, err := st.pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
 		select format('legion-legion-legion-%s-implementer', n), 'legion', 'LEGION-' || ((n - 1) / 100 * 100 + 1), 'LEGION-' || n,
@@ -31,7 +31,7 @@ func TestTheLiveReadGoesThroughClaimsLiveRightAfterTheMigration(t *testing.T) {
 	if _, err := st.pool.Exec(ctx, "analyze claims"); err != nil {
 		t.Fatal(err)
 	}
-	migrateThrough(t, st, claimsReadsVersion)
+	migrateClaimsAtHead(t, st)
 
 	meter := pgplan.New(t, "claims")
 	read := meteredStore(t, dsn, meter)

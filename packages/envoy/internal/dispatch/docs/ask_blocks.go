@@ -726,10 +726,10 @@ func closeWithdrawn(ask model.Ask) bool {
 	return ask.State == "resolved" && ask.Resolution != nil && ask.Resolution.Kind == model.AskResolutionWithdrawn
 }
 
-// deleteWithdrawn reports whether ask is resolved as the delete of its document withdrew it
-// (model.AskResolutionDocumentDeleted). That resolution is no decision on the ask's question
-// either: the document's restore opens the ask again (api.restoreDocumentAsks), so the ask is no
-// source of a copy (readCopiedAskSources).
+// deleteWithdrawn reports whether ask is resolved as an earlier build's delete of its document
+// withdrew it (model.AskResolutionDocumentDeleted), a resolution no route of this build writes.
+// That resolution is no decision on the ask's question either, so the ask is no source of a copy
+// (readCopiedAskSources).
 func deleteWithdrawn(ask model.Ask) bool {
 	return ask.State == "resolved" && ask.Resolution != nil && ask.Resolution.Kind == model.AskResolutionDocumentDeleted
 }

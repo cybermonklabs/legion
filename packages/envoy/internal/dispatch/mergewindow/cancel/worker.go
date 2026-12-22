@@ -16,17 +16,21 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The worker's bounds. Every wait is a due time a pass persists (Wait),
 // measured from the event's receipt or from the start of the read before it, never a tick.
 const (
-	// askingEvery is how long after the start of a read that did not list the asking run the next
-	// read is due, and askingBound how long after the receipt the last read may start: reads at 0,
-	// 15, 30 s and on, at most 13 through the three minutes, then a hand-off to CI's own act.
-	askingEvery = 15 * time.Second
-	askingBound = 3 * time.Minute
+	// askingEvery is how long after the start of a look that did not find the asking run the next
+	// look is due, askingListAfter how long after the receipt the first look that also lists the
+	// asking run from GitHub starts at the earliest, and askingBound how long after the receipt the
+	// last look may be due, its pass starting up to passGap later: looks at 0, 15, 30 s and on, at
+	// most 13 through the three minutes, the first at or after 30 s and the last of them listing
+	// GitHub too, then a hand-off to CI's own act.
+	askingEvery     = 15 * time.Second
+	askingListAfter = 30 * time.Second
+	askingBound     = 3 * time.Minute
 	// refEvery is how long after the start of a read that found the removed branch still at the
 	// destroyed head the next read is due, and refBound how long after the receipt the branch may
 	// keep naming that head before the runs are kept: GitHub sends destroyed before it deletes the
@@ -90,7 +94,7 @@ var errShutdown = errors.New("the process is stopping")
 // The durable claim is the one exclusion between processes: the loop takes no lease. Every claim,
 // renewal and record is one statement on DB, and no transaction or connection is held across a
 // GitHub request or a wait. While a pass works an event, a renewal beside it extends the claim on
-// a hold mark of its own (store.ForConcurrentRead). Each request ends by the earlier of the
+// a hold mark of its own (poolguard.ForConcurrentRead). Each request ends by the earlier of the
 // claim's request deadline, as last confirmed, and the event's deadline, and the client's own
 // request timeout bounds it too; a pass whose claim has expired or been taken starts no further
 // request, so a renewal that comes late ends in a hand-over once the old claim and its request
@@ -104,12 +108,16 @@ var errShutdown = errors.New("the process is stopping")
 // worker releases every event it left waiting (Run); a worker that stops with no release leaves
 // each to another worker once its claim and request deadline have passed.
 //
-// A checks_requested event finds its own merge_group run by its branch and head, lists the
-// unfinished merge-group runs and the unfinished replacement dispatches on queue branches, and
-// hands them to mergegroupcancel.DecideStarted; a destroyed event reads the removed branch and its
-// base twice, ten seconds apart, once the branch no longer names the destroyed head, lists the
-// runs of that head, compares each unfinished head with the base, and hands them to
-// mergegroupcancel.DecideRemoval. The decision is the shared one, never a rule of the worker's
+// A checks_requested event finds its own merge_group run by its branch and head, and hands it,
+// the unfinished merge-group runs and the unfinished replacement dispatches on queue branches to
+// mergegroupcancel.DecideStarted; a destroyed event reads the removed branch and its base twice,
+// ten seconds apart, once the branch no longer names the destroyed head, finds the runs of that
+// head, compares each unfinished head with the base, and hands them to
+// mergegroupcancel.DecideRemoval. Each finds its runs among those the intake recorded from their
+// workflow_run deliveries (RecordRun), reading each by its ID, so the decision judges each as
+// GitHub answers it, and lists them from GitHub only where no delivery was recorded: at the
+// asking run's first look 30 s or more after the receipt and at its last look, and for a
+// destroyed head of no recorded run. The decision is the shared one, never a rule of the worker's
 // own. Each force-cancel the decision gives is recorded attempting before its POST, a
 // compare-and-set on the run's row as the pass read it (RecordAttempt), and its answer after it
 // (RecordAnswer): a 202 or a 409 is never asked again.
@@ -151,7 +159,7 @@ type Worker struct {
 // (ReleaseWaiting), past the end of ctx and bounded by recordTimeout, so a worker of another
 // process takes each at its due time.
 func (w *Worker) Run(ctx context.Context) {
-	tracked := store.WithTransactionTracking(ctx)
+	tracked := poolguard.WithTransactionTracking(ctx)
 	duty.RunWoken(tracked, duty.WokenLoop{
 		Wake: w.Wake, MinGap: passGap, Clock: w.Clock, Pass: w.Pass,
 	})
@@ -257,8 +265,6 @@ func (w *Worker) listed(e Event) bool {
 	return slices.Contains(w.Entries, Entry{Repo: e.Repo, Workflow: e.Workflow})
 }
 
-// purgeRetained deletes the events and calls past Retention (Purge), at most once per purgeEvery
-// in this process.
 func (w *Worker) purgeRetained(ctx context.Context, now time.Time) {
 	w.mu.Lock()
 	due := !now.Before(w.purgeAt)
@@ -269,12 +275,13 @@ func (w *Worker) purgeRetained(ctx context.Context, now time.Time) {
 	if !due {
 		return
 	}
-	events, calls, err := Purge(ctx, w.DB, now)
+	events, calls, runs, err := Purge(ctx, w.DB, now)
 	switch {
 	case err != nil && ctx.Err() == nil:
 		w.log().Error("dispatch: merge group cancel: purge the events and calls past their retention", "retention", Retention, "error", err)
-	case events > 0 || calls > 0:
-		w.log().Info("dispatch: merge group cancel: purged the events and calls past their retention", "retention", Retention, "events", events, "calls", calls)
+	case events > 0 || calls > 0 || runs > 0:
+		w.log().Info("dispatch: merge group cancel: purged the events and calls past their retention", "retention", Retention,
+			"events", events, "calls", calls, "runs", runs)
 	}
 }
 
@@ -356,6 +363,7 @@ type result struct {
 	first, second, last *RefSnapshot
 	asking              *runSeen
 	answers             []string
+	runsFrom            string
 }
 
 // runSeen is the asking run as the outcome line names it.
@@ -502,6 +510,9 @@ func (p *pass) outcomeLine(r result, outcome, why string) {
 	if r.asking != nil {
 		attrs = append(attrs, "asking_run_id", r.asking.ID, "asking_run_created_at", r.asking.CreatedAt)
 	}
+	if r.runsFrom != "" {
+		attrs = append(attrs, "runs_read_from", r.runsFrom)
+	}
 	p.log.Info("dispatch: merge group cancel outcome", attrs...)
 }
 
@@ -538,12 +549,12 @@ type hold struct {
 }
 
 // startHold holds the pass's claim and starts its renewal, every renewal interval, each one
-// statement on a hold mark of its own (store.ForConcurrentRead), taken here while the pass holds
+// statement on a hold mark of its own (poolguard.ForConcurrentRead), taken here while the pass holds
 // no connection, so a renewal and a statement of the pass never share a mark.
 func (p *pass) startHold(ctx context.Context) *hold {
 	h := &hold{until: p.ev.ClaimExpiresAt, ends: p.ev.RequestDeadline, quit: make(chan struct{})}
 	h.ctx, h.cancel = context.WithCancel(ctx)
-	renewing, err := store.ForConcurrentRead(ctx)
+	renewing, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
 		p.log.Error("dispatch: merge group cancel: the claim cannot be renewed beside the pass; it lasts its span", "claim_expires_at", h.until, "error", err)
 		return h

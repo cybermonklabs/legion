@@ -96,9 +96,16 @@ func TestTheProductionPlanInventoryBuildsAndDriftsTheOtherRoleOfASharedKey(t *te
 			if token, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey(owner)]); err != nil || token != "ghs_"+string(appauth.Review)+"_"+strings.ToLower(owner)+"_write" {
 				t.Fatalf("the prober's credential = %q, %v, want the review App's write lease on %s", token, err, owner)
 			}
-			prober, err := record.PlaceClaim(testProject, testTree, "prober", steps[1], true)
-			if err != nil || prober != "legion-legion-legion-208-prober" {
-				t.Fatalf("PlaceClaim = %s, %v, want the prober's own claim", prober, err)
+			var prober claim.Token
+			if err := store.Transact(g.ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				stored, err := records.Plan(ctx, tx, testTree, 1)
+				if err != nil {
+					return err
+				}
+				prober, err = record.StepRunClaim(testProject, testTree, "prober", stored.Steps["a"][1], true)
+				return err
+			}); err != nil || prober != "legion-legion-legion-208-prober" {
+				t.Fatalf("StepRunClaim = %s, %v, want the prober's own claim", prober, err)
 			}
 			if _, lack := g.r.PodLacks(testTree, "prober", "prober"); lack.Any() {
 				t.Fatalf("the actual prober start would wait for its slot: %+v", lack)

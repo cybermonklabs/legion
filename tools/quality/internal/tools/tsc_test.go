@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
@@ -261,8 +263,194 @@ func TestNpmTypeScriptIsTheRootLockfiles(t *testing.T) {
 	}
 }
 
+// Recording at the process boundary catches duplicate queries without replacing adapter logic.
+// Solution-only stand-ins keep discovery isolation tests independent of a TypeScript install.
+func tscRecordConfigQueries(t *testing.T, execute string) string {
+	t.Helper()
+	bin := t.TempDir()
+	log := filepath.Join(t.TempDir(), "configs")
+	if err := os.WriteFile(log, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+if [ "$2" = --showConfig ]; then
+  printf '%s\t%s\t%s\n' "$PWD" "$1" "$4" >> "$QUALITY_TSC_CONFIG_QUERIES"
+fi
+` + execute
+	if err := testexec.WriteFile(filepath.Join(bin, "bun"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("QUALITY_TSC_CONFIG_QUERIES", log)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return log
+}
+
+func tscRequireConfigQueries(t *testing.T, log, root, compiler, program string, want int) {
+	t.Helper()
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := root + "\t" + compiler + "\t" + program + "\n"
+	if got := strings.Count(string(data), record); got != want {
+		t.Fatalf("--showConfig for %s in %s with %s ran %d times, want %d\n%s", program, root, compiler, got, want, data)
+	}
+}
+
+func tscDiscoveryStandin(t *testing.T) string {
+	t.Helper()
+	return tscRecordConfigQueries(t, `case "$1" in install) exit 0;; esac
+case "$2" in
+  --version) printf 'Version 5.9.3\n';;
+  --showConfig)
+    if [ -f .quality-config-fail ]; then
+      printf 'configuration unreadable\n' >&2
+      exit 1
+    fi
+    cat -- "$4";;
+  *) printf 'unexpected Bun arguments: %s\n' "$*" >&2; exit 64;;
+esac
+`)
+}
+
+func tscDiscoveryRoot(t *testing.T) string {
+	t.Helper()
+	return testgit.Init(t, map[string]string{
+		"bun.lock":      prepareJSLock,
+		"tsconfig.json": "{\"compilerOptions\": {}, \"files\": []}\n",
+		"value.ts":      "export const value = 1;\n",
+	})
+}
+
+func TestTscRunReusesPlanConfigDiscovery(t *testing.T) {
+	log := tscDiscoveryStandin(t)
+	env := run.Env{BaseRoot: tscDiscoveryRoot(t), HeadRoot: tscDiscoveryRoot(t)}
+	tool := NewTsc()
+	files := []string{"value.ts"}
+	plan, err := tool.Plan(context.Background(), env, files, files, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, side := range []run.Side{{Name: "base", Root: env.BaseRoot}, {Name: "head", Root: env.HeadRoot}} {
+		result, err := tool.Run(context.Background(), env, side, plan)
+		if err != nil || result.Version != "5.9.3" || result.Inputs != 0 {
+			t.Fatalf("%s solution result %+v, err %v", side.Name, result, err)
+		}
+		tscRequireConfigQueries(t, log, side.Root, tscCompiler(env), "tsconfig.json", 1)
+	}
+}
+
+func TestTscRunDiscoversConfigsOutsideItsPlanDiscovery(t *testing.T) {
+	for _, change := range []string{"unplanned side", "different root", "different compiler", "new tool", "new plan"} {
+		t.Run(change, func(t *testing.T) {
+			log := tscDiscoveryStandin(t)
+			env := run.Env{BaseRoot: tscDiscoveryRoot(t), HeadRoot: tscDiscoveryRoot(t)}
+			tool := NewTsc()
+			files := []string{"value.ts"}
+			baseFiles := files
+			if change == "unplanned side" {
+				baseFiles = nil
+			}
+			plan, err := tool.Plan(context.Background(), env, baseFiles, files, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			side := run.Side{Name: "base", Root: env.BaseRoot}
+			want := 1
+			switch change {
+			case "different root":
+				side.Root = tscDiscoveryRoot(t)
+			case "different compiler":
+				env.HeadRoot = tscDiscoveryRoot(t)
+			case "new tool":
+				tool = NewTsc()
+				want = 2
+			case "new plan":
+				plan, err = tool.Plan(context.Background(), env, nil, nil, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want = 2
+			}
+			result, err := tool.Run(context.Background(), env, side, plan)
+			if err != nil || result.Version != "5.9.3" || result.Inputs != 0 {
+				t.Fatalf("solution result %+v, err %v", result, err)
+			}
+			tscRequireConfigQueries(t, log, side.Root, tscCompiler(env), "tsconfig.json", want)
+		})
+	}
+}
+
+func TestTscRunDiscoversOnlyProgramsMissingFromThatSidesPlanDiscovery(t *testing.T) {
+	log := tscDiscoveryStandin(t)
+	env := run.Env{BaseRoot: tscDiscoveryRoot(t), HeadRoot: tscDiscoveryRoot(t)}
+	const extra = "tsconfig.extra.json"
+	const solution = "{\"compilerOptions\": {}, \"files\": []}\n"
+	testgit.Write(t, env.BaseRoot, map[string]string{extra: solution})
+	testgit.Commit(t, env.HeadRoot, map[string]string{extra: solution}, nil, "add a program")
+	tool := NewTsc()
+	files := []string{"value.ts"}
+	plan, err := tool.Plan(context.Background(), env, files, files, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{extra, "tsconfig.json"}; !reflect.DeepEqual(plan.Units, want) {
+		t.Fatalf("plan units %v, want %v", plan.Units, want)
+	}
+	tscRequireConfigQueries(t, log, env.BaseRoot, tscCompiler(env), extra, 0)
+	for _, side := range []run.Side{{Name: "base", Root: env.BaseRoot}, {Name: "head", Root: env.HeadRoot}} {
+		if _, err := tool.Run(context.Background(), env, side, plan); err != nil {
+			t.Fatal(err)
+		}
+		tscRequireConfigQueries(t, log, side.Root, tscCompiler(env), "tsconfig.json", 1)
+		tscRequireConfigQueries(t, log, side.Root, tscCompiler(env), extra, 1)
+	}
+}
+
+func TestTscFailedOrCanceledPlanRetainsNoConfigDiscovery(t *testing.T) {
+	for _, failure := range []string{"unreadable config", "canceled context"} {
+		t.Run(failure, func(t *testing.T) {
+			log := tscDiscoveryStandin(t)
+			env := run.Env{BaseRoot: tscDiscoveryRoot(t), HeadRoot: tscDiscoveryRoot(t)}
+			tool := NewTsc()
+			files := []string{"value.ts"}
+			plan, err := tool.Plan(context.Background(), env, files, files, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			want := 2
+			if failure == "canceled context" {
+				cancel()
+			} else {
+				testgit.Write(t, env.HeadRoot, map[string]string{".quality-config-fail": ""})
+				want = 3
+			}
+			if _, err := tool.Plan(ctx, env, files, files, true); err == nil {
+				t.Fatal("Plan accepted an unreadable or canceled discovery")
+			}
+			if failure == "unreadable config" {
+				if err := os.Remove(filepath.Join(env.HeadRoot, ".quality-config-fail")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := tool.Run(context.Background(), env, run.Side{Name: "base", Root: env.BaseRoot}, plan); err != nil {
+				t.Fatal(err)
+			}
+			tscRequireConfigQueries(t, log, env.BaseRoot, tscCompiler(env), "tsconfig.json", want)
+		})
+	}
+}
+
 func TestIntegrationTsc(t *testing.T) {
 	requireTools(t, "bun", "git")
+	bun, err := exec.LookPath("bun")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("QUALITY_TSC_REAL_BUN", bun)
+	log := tscRecordConfigQueries(t, "exec \"$QUALITY_TSC_REAL_BUN\" \"$@\"\n")
 	program := `{
   "compilerOptions": { "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler", "noEmit": true, "types": [] },
   "include": ["src"]
@@ -299,6 +487,9 @@ func TestIntegrationTsc(t *testing.T) {
 		if r.Version != plan.Pin || r.Version != "5.9.3" || r.Inputs != 1 {
 			t.Fatalf("result version %q (pin %q), inputs %d; want 5.9.3 and 1 program", r.Version, plan.Pin, r.Inputs)
 		}
+	}
+	for _, root := range []string{env.BaseRoot, env.HeadRoot} {
+		tscRequireConfigQueries(t, log, root, tscCompiler(env), "packages/app/tsconfig.json", 1)
 	}
 	added := prepareJSNew(before.Findings, after.Findings)
 	if len(added) != 1 || added[0].Rule != "TS2322" || added[0].Path != "packages/app/src/a.ts" || added[0].Line != 2 {

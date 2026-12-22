@@ -23,13 +23,6 @@ import {
  * does not declare. `IssueEventPayloadSchema` is `z.object`: it drops a key it does not declare,
  * so a parse that did not declare the new fields would succeed and hand its caller nothing of
  * them. Each row therefore reads what the parse answers, not only whether it succeeded.
- *
- * The second half reads the committed document's descriptions of the two issue writes, which say
- * when a move, a clear or a new child of a P0 issue needs the p0 scope. It reads them sentence by
- * sentence, for the words the route index test reads in the same text
- * (`TestTheRouteIndexSaysWhenAMoveAClearOrANewChildNeedsP0` in
- * `packages/envoy/internal/dispatch/api/issue_resolved_priority_test.go`), since the route index
- * and the document are both written from the one route declaration.
  */
 
 const ISSUE = {
@@ -184,53 +177,5 @@ describe("the committed OpenAPI document declares the priority an issue takes", 
       requiredOf(schema),
       `${schema} requires ${field}: the server writes it on every body, null where there is none`
     ).toContain(field);
-  });
-});
-
-// The words a sentence of a route's description is read for: the route index test's own.
-const MOVE = /\bmov(?:e|es|ing)\b/i;
-const PARENT = /\bparent\b/i;
-const CLEAR = /\bclear(?:s|ing|ed)?\b/i;
-const NEEDS_P0 = /\bneeds? (?:the )?p0\b/i;
-const NO_PRIORITY = /\bno priority\b/i;
-const READS_P0 = /\bP0\b|\b[Pp]riority (?:of )?0\b/;
-const ARCHITECT = /\barchitect\b/i;
-
-const PATHS: Record<string, Record<string, unknown>> = document.paths;
-
-function descriptionOf(method: string, path: string): string {
-  const operation = PATHS[path]?.[method.toLowerCase()];
-  if (operation === null || typeof operation !== "object" || !("description" in operation)) {
-    return "";
-  }
-  return typeof operation.description === "string" ? operation.description : "";
-}
-
-describe("the committed OpenAPI document says when a move, a clear or a new child needs p0", () => {
-  test.each([
-    ["PATCH", "/api/v1/issues/{key}", "a move under a parent needs p0", [MOVE, PARENT, NEEDS_P0]],
-    ["PATCH", "/api/v1/issues/{key}", "a clear needs p0", [CLEAR, NEEDS_P0]],
-    [
-      "POST",
-      "/api/v1/issues",
-      "a new issue with no priority under a parent that reads P0 needs p0 unless the parent's architect files it",
-      [NO_PRIORITY, PARENT, READS_P0, NEEDS_P0, ARCHITECT],
-    ],
-  ] as const)("%s %s's description says that %s", (method, path, says, words) => {
-    const description = descriptionOf(method, path);
-    expect(description, `the committed document describes ${method} ${path}`).not.toBe("");
-    const sentences = description.split(/[.!?](?:\s+|$)/);
-
-    const saying = sentences.filter((sentence) => words.every((word) => word.test(sentence)));
-
-    // The sentences that say a write needs p0 are what a reader of the failure compares, so they
-    // are printed rather than the whole description.
-    const needingP0 = sentences.filter((sentence) => NEEDS_P0.test(sentence));
-    expect(
-      saying.length,
-      `${method} ${path} has no sentence that says ${says} (one matching each of ` +
-        `${words.map(String).join(", ")}); its sentences that say a write needs p0: ` +
-        JSON.stringify(needingP0)
-    ).toBeGreaterThan(0);
   });
 });

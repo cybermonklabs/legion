@@ -39,7 +39,7 @@ func TestAReadmittedRootWithAHandBackNeitherWaitsOnAPersonNorLeavesTheWorkflow(t
 
 	// The re-admitted root: a new generation at admitted, todo, with no slot row, no tree
 	// lifecycle and no gate, and a hand-back its old architect declared. The hand-back is
-	// written through record.Store.Declare, which owns declared_seq and declared_at: PutIssue
+	// written through record.Store.Declare, which owns declared_seq and declared_at: PutStanding
 	// writes neither, so a root seeded with them alone carries no hand-back at all and
 	// ReconcileAwaiting never reads it.
 	putIssue(t, pool, record.Issue{Key: root, Tree: root, Repo: "acme/widgets", DefaultBranch: "main",

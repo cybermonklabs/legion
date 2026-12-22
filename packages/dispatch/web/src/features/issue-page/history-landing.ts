@@ -243,10 +243,12 @@ export function useHistoryLanding({
   open,
   readsOnForThread,
 }: {
+  /** `IssueHistory` gates this scroll with the landing's `mayFocus` grant. */
   readonly bringIntoBox: (element: HTMLElement) => void;
   readonly days: readonly HistoryDay[];
   /** Ends the writer's landing (`OutlineWriter.landed`); undefined where no writer is drawn. */
   readonly endLanding: (() => void) | undefined;
+  /** `IssueHistory` gates this focus with the same `mayFocus` grant as `bringIntoBox`. */
   readonly handTo: (element: HTMLElement) => void;
   /** The writer's landing where it is the history's (`HeldLanding.in`). */
   readonly landing: HeldLanding | undefined;

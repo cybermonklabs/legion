@@ -170,8 +170,8 @@ type DeliveryView struct {
 	// routes, so no field of the view serves the id either.
 	Task string `json:"task"`
 	// Phase is the issue phase the task was queued for, and empty for a task of no phase — an
-	// operator's own, an architect's. With the issue's generation, and at step the running step's
-	// role (record.Issue.StepIsOf), it is what says whether a pending task is still the work to
+	// operator's own, an architect's. With the issue's generation, and at step the role of the
+	// task's current place, it is what says whether a pending task is still the work to
 	// do, so an operator reading a claim can see it rather than infer it from the task's prose.
 	Phase       phase.Phase `json:"phase,omitempty"`
 	QueuedAt    time.Time   `json:"queuedAt"`
@@ -329,7 +329,7 @@ const lookIDWithheld = "<look id withheld>"
 // id its delivery holds (supervise.Delivery.LookID) replaced by lookIDWithheld, and the id that
 // each look-id line of the text gives too (withheldLookIDLines). The second covers a look's task
 // whose delivery holds no look id, or another look's, while its text gives the look's id: a
-// delivery the release before wrote after a rollback (docs/kubernetes.md, "Rolling back the
+// delivery the release before wrote after a rollback (docs/rollbacks/20261127171352_production_check_look_id.md, "Rolling back the
 // release whose look report gives its look id"). A task that names no look has no such line and
 // stays as it is. The rest of the text stays, so an operator still reads which check, which look
 // and which wake the task is of.

@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -459,33 +457,20 @@ func TestFileUploadNamingABlocksBaseIsRefused(t *testing.T) {
 	}
 }
 
-// unguardedFileReplacementSample is the sample line of the file counter in a /metrics body, ""
-// when the body holds none, as unguardedReplacementSample reads the documents'.
-func unguardedFileReplacementSample(t *testing.T, registry *metrics.Registry) string {
-	t.Helper()
-	for line := range strings.Lines(scrape(t, registry)) {
-		if strings.HasPrefix(line, unguardedFileReplacementsMetric+" ") {
-			return strings.TrimSpace(line)
-		}
-	}
-	return ""
-}
-
 // A file replaced naming no token is taken unchecked, as a document replaced naming none is, and
 // counted on its own counter and logged with the file it replaced, so the refusal that comes back
 // for documents can cover files once every client sends a token. A replacement naming the
 // standing token is checked and not counted, a first upload replaces nothing and is not counted,
-// and a document's counter counts none of it. Serial: it sets the default logger.
+// and a document's counter counts none of it. It reads its own server's lines.
 func TestFileReplacementWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
-	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+	t.Parallel()
+	logs, logger := serverLog()
 	registry := metrics.New()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry})
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry, logger: logger})
 	issue := createArtifactIssue(t, handler)
 	c := fileUpload{handler: handler, database: database, file: uploadedFiles[0], owner: uploadOwners[0], issue: issue}
 	artifactID, token := c.create(t)
-	if sample := unguardedFileReplacementSample(t, registry); sample != "" {
+	if sample := counterSampleLine(t, registry, unguardedFileReplacementsMetric); sample != "" {
 		t.Fatalf("after a first upload the counter reads %q, want no replacement counted", sample)
 	}
 	if guarded := c.upload(t, c.file.second, token); guarded.Code != http.StatusCreated {
@@ -494,11 +479,11 @@ func TestFileReplacementWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
 	if unguarded := c.upload(t, c.file.third, ""); unguarded.Code != http.StatusCreated {
 		t.Fatalf("the replacement naming no token = %d (want 201), body=%s", unguarded.Code, unguarded.Body.String())
 	}
-	if sample, want := unguardedFileReplacementSample(t, registry), unguardedFileReplacementsMetric+" 1"; sample != want {
+	if sample, want := counterSampleLine(t, registry, unguardedFileReplacementsMetric), unguardedFileReplacementsMetric+" 1"; sample != want {
 		t.Fatalf("the file counter reads %q, want %q: the one replacement naming no token", sample, want)
 	}
-	if sample := unguardedReplacementSample(t, registry); sample != "" {
-		t.Fatalf("the documents' counter reads %q, want no document replacement counted", sample)
+	if sample, want := counterSampleLine(t, registry, unguardedReplacementsMetric), unguardedReplacementsMetric+" 0"; sample != want {
+		t.Fatalf("the documents' counter reads %q, want %q: no document replacement counted", sample, want)
 	}
 	var lines []string
 	for line := range strings.Lines(logs.String()) {

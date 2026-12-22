@@ -37,7 +37,7 @@ func TestTheWorkflowConnectsAsTheNatsSeedTheDaemonResolved(t *testing.T) {
 	t.Parallel()
 	calls := quickAppMints()
 	seed, public := testnkeys.User(t)
-	url := testnats.StartNkeyAuthorized(t, public)
+	url := testnats.StartNkeyAuthorizedInProcess(t, public)
 	user, err := nkeys.FromSeed([]byte(seed))
 	if err != nil {
 		t.Fatal(err)
@@ -82,7 +82,7 @@ func TestTheWorkflowConnectsAsTheDaemonSeedOverThePaneSeed(t *testing.T) {
 	calls := quickAppMints()
 	daemonSeed, daemonUser := testnkeys.User(t)
 	paneSeed, paneUser := testnkeys.User(t)
-	url := testnats.StartNkeyAuthorized(t, daemonUser)
+	url := testnats.StartNkeyAuthorizedInProcess(t, daemonUser)
 	user, err := nkeys.FromSeed([]byte(daemonSeed))
 	if err != nil {
 		t.Fatal(err)

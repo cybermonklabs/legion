@@ -57,6 +57,15 @@ type settingsResponse struct {
 	// file, as for a broker with no profiles file or no policy. Always written: a broker from
 	// before this field writes none.
 	Kinds []settingsKind `json:"kinds"`
+	// PersonDomain is BROKER_PERSON_DOMAIN, the domain whose people store their own containers
+	// through PUT /v1/operator/containers/{name}: what `agent-secrets container set` reads to name
+	// the container a person stores in. It is absent on a broker that writes no container.
+	PersonDomain string `json:"person_domain,omitempty"`
+	// PersonContainers are the kinds of container BROKER_PERSON_CONTAINERS declares, each with its
+	// type, tiers, scopes and github_owners: what `agent-secrets container set` reads to refuse an
+	// undeclared kind or tier and to check a value's type before it sends it. It is absent on a
+	// broker that writes no container.
+	PersonContainers []policy.ContainerKind `json:"person_containers,omitempty"`
 	// Fields are the contributors' own fields (Deps.SettingsFields), written after the ones above
 	// by MarshalJSON: the store's and the identity providers', each documented in its own
 	// SettingsFields struct.
@@ -121,6 +130,9 @@ type settingsKind struct {
 func (s *server) readSettings(w http.ResponseWriter, r *http.Request) {
 	resp := settingsResponse{Store: s.deps.SecretsStore, SecretsPrefix: s.deps.SecretsPrefix,
 		SecretTypeTag: true, ApproverFields: true, Kinds: []settingsKind{}, Fields: s.deps.SettingsFields}
+	if s.deps.PersonContainers.Writer != nil {
+		resp.PersonDomain, resp.PersonContainers = s.deps.PersonContainers.Domain, s.deps.PersonContainers.Kinds
+	}
 	if m := s.deps.Machine; m != nil && m.Policy != nil {
 		set := m.Policy.Get()
 		for _, kind := range set.Kinds() {
@@ -214,7 +226,11 @@ const RereadAcceptedReason = "the reread was taken; this broker says what it ser
 // end a request, and the "broker: reread secret failed" line must report only the broker's own
 // failures to whoever reads its ERROR lines. A reread that passed the request bound
 // (context.DeadlineExceeded) waited on a store too slow to answer, which is such a failure: 500
-// INTERNAL and that line. The peers are told on the 200, and after a reread whose request ended
+// INTERNAL and that line. A reread that cannot use the committed policy head, after the one
+// catch-up load it may run (policy.ErrPolicyStale: the head moved again under that load, or this
+// process's profile generation, file or configuration cannot reach it), is 503 POLICY_STALE, and
+// one run after a 202 logs it at WARN as a deferred reread, never as "broker: reread secret
+// failed". The peers are told on the 200, and after a reread whose request ended
 // during its value read alone (policy.ErrValueUnchecked), which has already put the tags it read
 // in force here, whichever way its request ended, and after a reread of a word's name whose own
 // read failed once the reread of the word's App had merged (policy.ErrWordNameUnread), whose 500
@@ -251,6 +267,8 @@ func (s *server) rereadSecret(w http.ResponseWriter, r *http.Request) {
 	case err != nil && errors.Is(r.Context().Err(), context.Canceled):
 		recorder.NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the reread finished; send it again")
+		return
+	case writePolicyStale(w, "reread secret", err):
 		return
 	case err != nil:
 		writeInternal(w, "reread secret", err)
@@ -324,7 +342,11 @@ func (s *server) rereadAfterAnswer(ctx context.Context, name string) {
 			slog.Error("broker: reread panicked", "name", name, "error", err, "stack", stack)
 		}()
 		if _, err := s.refreshAndTell(ctx, name, func() { notifying = true }); err != nil {
-			slog.Error("broker: reread secret failed", "name", name, "error", err)
+			if errors.Is(err, policy.ErrPolicyStale) {
+				slog.Warn("broker: reread secret deferred until the policy catches up", "name", name, "error", err)
+			} else {
+				slog.Error("broker: reread secret failed", "name", name, "error", err)
+			}
 		}
 	}()
 }
