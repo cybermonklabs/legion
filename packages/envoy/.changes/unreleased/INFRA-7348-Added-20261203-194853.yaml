@@ -25,7 +25,8 @@ body: |-
   deregistration that states an older epoch than the claim's, writing nothing for that role; a
   request that states none gets the checks it got before, an entry of 0 or null states none, and at
   an edge listener an entry for a role of no project of the token is dropped, and an entry over a
-  claim whose holder the edge hides from the caller is weighed as no entry. A grant whose wait for
+  claim whose holder the edge hides from the caller is weighed as no entry; on any other listener a
+  broker token's entries are held the same way to the private projects it names. A grant whose wait for
   the clock outlasts its budget is answered 503 with `Retry-After: 1`, and the listener logs it at
   WARN. The role read's 200 and lapsed-holder 404 also carry the claim's `claimed_at`, the moment in
   milliseconds of the grant that wrote it, which no renewal changes, and leave it out for an

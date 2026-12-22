@@ -31,8 +31,9 @@ hooked="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/internal/testnats/testd
 nats_server='github.com/nats-io/nats-server/v2'
 
 # prepare_resolve <out>: run in module's directory, with server the version asked for, or empty for
-# the one the build links. Copies the workspace file, or go.mod and go.sum, into <out>, and sets
-# server, patch_dir, build, in_workspace, go_env and go_flags. None of its refusals needs
+# the one the build links. Copies the workspace file, or go.mod and go.sum, into <out> (a
+# workspace file beside the workspace when forced-order.sh's output is set), and sets server,
+# patch_dir, build, in_workspace, workfile, go_env and go_flags. None of its refusals needs
 # nats-server's source, so a caller can refuse its own arguments after it, before prepare_tree
 # fetches anything.
 prepare_resolve() {
@@ -66,16 +67,27 @@ prepare_resolve() {
   fi
 
   # The copy every go command of the build reads and may write in place of the repository's own
-  # files: a copy of the workspace file with absolute use paths, or of the module's go.mod and
-  # go.sum. Even reading the linked version can record checksums (a go.mod moved to a version whose
-  # checksums go.work.sum lacks), so that read goes to the copy too.
+  # files: a copy of the workspace file, or of the module's go.mod and go.sum. Even reading the
+  # linked version can record checksums (a go.mod moved to a version whose checksums go.work.sum
+  # lacks), so that read goes to the copy too.
+  workfile=""
   if [ -n "$in_workspace" ]; then
-    cp "$workspace" "$out/go.work"
-    [ ! -f "$workspace.sum" ] || cp "$workspace.sum" "$out/go.work.sum"
-    for use in "${uses[@]}"; do
-      go work edit -dropuse="$use" -use="$(cd "$workspace_dir" && cd "$use" && pwd)" "$out/go.work"
-    done
-    go_env=("GOWORK=$out/go.work")
+    if [ -n "${output:-}" ]; then
+      # A build action (forced-order.sh -compile) owns this source tree. The copy stays beside the
+      # workspace, with its use paths as written, so Go does not rebase them through the build
+      # sandbox's temporary directories; forced-order.sh removes it when it exits.
+      workfile="$(mktemp "$workspace_dir/.forced-order.XXXXXX.work")"
+      cp "$workspace" "$workfile"
+      [ ! -f "$workspace.sum" ] || cp "$workspace.sum" "$workfile.sum"
+    else
+      workfile="$out/go.work"
+      cp "$workspace" "$workfile"
+      [ ! -f "$workspace.sum" ] || cp "$workspace.sum" "$workfile.sum"
+      for use in "${uses[@]}"; do
+        go work edit -dropuse="$use" -use="$(cd "$workspace_dir" && cd "$use" && pwd)" "$workfile"
+      done
+    fi
+    go_env=("GOWORK=$workfile")
     go_flags=()
     build="a copy of $workspace"
   else
@@ -135,7 +147,7 @@ prepare_tree() {
   cp "$patch_dir/zz_measure_write.go" "$copy/server/zz_measure_write.go"
 
   if [ -n "$in_workspace" ]; then
-    go work edit -replace="$nats_server=$copy" "$out/go.work"
+    go work edit -replace="$nats_server=$copy" "$workfile"
   else
     go mod edit -replace="$nats_server=$copy" "$out/go.mod"
   fi

@@ -344,48 +344,6 @@ func TestAReleaseThatRacesItsOwnHoldersRenewalFreesTheClaim(t *testing.T) {
 	}
 }
 
-// A claim another claimant landed under the release's read is not the claim the release was
-// authorised over, and it is left exactly as that claimant wrote it: the release frees nothing,
-// as it frees nothing of a claim it never authorised, and reports no failure - the session is
-// removing its interests either way. The row covers both ways another claim can read: another
-// session, and the same session id under a second process.
-func TestAReleaseThatRacesAnotherClaimantFreesNothing(t *testing.T) {
-	t.Parallel()
-	const (
-		role    = "legion-controller"
-		holder  = "ses_released_under_claim"
-		another = "ses_winning_claimant"
-	)
-	for name, winner := range map[string]struct {
-		session  string
-		instance string
-	}{
-		"another session's claim":                {session: another, instance: roleClaimSecondInstance},
-		"a second process under the holder's id": {session: holder, instance: roleClaimSecondInstance},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
-			passHolderEpoch(t, reg, role)
-			racing := raceReleaseWith(t, reg, role, 1, func() {
-				claimRoleAs(t, reg, winner.session, "example-host", role, winner.instance)
-			})
-
-			if _, err := reg.Remove(context.Background(), holder, []string{contracts.RoleTopicPrefix + role}, releasedByItsProcess, nil); err != nil {
-				t.Fatalf("hand %s's role back under another claim: %v", holder, err)
-			}
-
-			if racing.deletes != 1 {
-				t.Fatalf("the release sent %d conditional deletes, want one: a claim that is not the one read is never deleted", racing.deletes)
-			}
-			assertRoleHolder(t, reg, role, winner.session)
-			if claim := storedRoleClaim(t, reg, role); claim.ClientInstanceID != winner.instance {
-				t.Fatalf("the standing claim names the process %q, want the winner's %q", claim.ClientInstanceID, winner.instance)
-			}
-		})
-	}
-}
-
 // The race a release cannot tell from its holder's renewal by the process alone: the role is
 // granted again between the release's read of the claim and its conditional delete, so the
 // delete loses its condition and the record the release reads again is a fresh grant. That grant

@@ -955,7 +955,8 @@ func (r *Registry) roleViewEpoch() uint64 {
 type HolderEpochs map[string]uint64
 
 // HolderShown reports whether the request that states holder epochs may learn of the claim
-// holderSessionID holds: an edge listener shows a request only the holders its scope shows. A
+// holderSessionID holds: an edge listener shows a request only the holders its scope shows, and
+// any other listener shows a broker token only the holders its private rule does not hide. A
 // stated epoch is weighed only against a claim whose holder it shows, since a refusal as
 // superseded, or none, tells the request whether that claim's epoch is later than the one it
 // stated. A holder it cannot tell it may show, a read that did not answer among them, is one it
