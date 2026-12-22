@@ -17,7 +17,8 @@ import (
 
 // OtherPlanPullRequestHolder returns the first proposed task whose pull request is already named
 // by another issue of the daemon's project. Historical generations and tasks that left the
-// workflow do not hold it. A plan waiting at generation zero holds it until the issue takes a plan.
+// workflow do not hold it. A plan at generation zero can wait while an earlier owner's plan
+// stands. Once its version has been carried to a run, only the current run can hold its binding.
 // The caller holds the fact lock through this read and the plan write.
 func OtherPlanPullRequestHolder(ctx context.Context, tx pgx.Tx, project, issue string, tasks []plan.Task, renames ghrepo.Renames) (int, string, error) {
 	var positions []int32
@@ -46,13 +47,19 @@ func OtherPlanPullRequestHolder(ctx context.Context, tx pgx.Tx, project, issue s
 		from unnest($3::int[], $4::bigint[], $5::text[], $6::text[]) wanted(position, number, repo, alias)
 		join plan_tasks t on t.work_number = wanted.number and lower(t.work_repo) in (wanted.repo, wanted.alias)
 		left join issues i on i.key = t.issue
-		where t.issue <> $2 and t.state <> 'left' and (
-			(i.project = $1 and i.phase <> 'done' and (
-				t.generation = i.generation or (t.generation = 0 and not exists (
-					select 1 from issue_plans p where p.issue = i.key and p.generation = i.generation
+		where t.issue <> $2 and t.state <> 'left'
+			and (i.project = $1 or (i.key is null and starts_with(t.issue, $1 || '-')))
+			and (
+				(t.generation = i.generation and i.phase <> 'done')
+				or (t.generation = 0 and not exists (
+					select 1
+					from issue_plans waiting
+					join issue_plans carried on carried.issue = waiting.issue
+						and carried.version = waiting.version and carried.artifact_id = waiting.artifact_id
+						and carried.generation > 0
+					where waiting.issue = t.issue and waiting.generation = 0 and waiting.version = t.plan_version
 				))
-			)) or (i.key is null and t.generation = 0 and starts_with(t.issue, $1 || '-'))
-		)
+			)
 		order by wanted.position, t.issue, t.task
 		limit 1`, project, issue, positions, numbers, repos, aliases).Scan(&position, &holderIssue, &holderTask)
 	if errors.Is(err, pgx.ErrNoRows) {

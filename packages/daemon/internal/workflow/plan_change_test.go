@@ -181,6 +181,77 @@ func TestPlanGivenRefusesPullRequestBoundToAnotherIssue(t *testing.T) {
 	}
 }
 
+func TestPlanGivenChecksThePullRequestOfAWaitingPlanEvenWithAnEarlierPlan(t *testing.T) {
+	t.Parallel()
+	const root, earlier, holder, incoming = "LEGION-208", "LEGION-209", "LEGION-210", "LEGION-211"
+	const pull = "sjawhar/legion#84"
+	for _, tc := range []struct {
+		name    string
+		settled bool
+	}{
+		{name: "waiting"},
+		{name: "carried_and_finished", settled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := returnEngine()
+			recordedAt(t, pool, root, root)
+			parent := root
+			seedAt(t, pool, record.Issue{Key: earlier, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+				Tree: root, Parent: &parent, Project: "OTHER", Title: earlier, Phase: phase.Implementing, Generation: 1,
+				Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
+			recordedAt(t, pool, holder, root)
+			second := stepRootOf(t, pool, incoming, phase.Admitted)
+			apply := applyFactsRaw(t, pool, engine)
+
+			old := ownersPlan(t, holder, 1, 1, givenTask(t, "Earlier proposed work.", "implementer", "reviewer"))
+			old.GivenBy = claim.Token(treeRoleToken(t, earlier, claim.RoleArchitect))
+			mustTake(t, "earlier owner's plan", apply(planID(holder, 1, 1), old))
+			engine.store = projectScope{Store: engine.store, project: "LEGION"}
+
+			task := givenTask(t, "Review the existing pull request.", "reviewer")
+			task.ID = "holder"
+			var err error
+			if task.PullRequest, err = plan.ParsePullRequest(pull); err != nil {
+				t.Fatal(err)
+			}
+			waiting := ownersPlan(t, holder, 0, 1, task)
+			waiting.Plan.ArtifactID = "29507f73-eda9-4a00-b220-39e0e0a2f803"
+			mustTake(t, "root's waiting plan", apply(planID(holder, 0, 1), waiting))
+			if got := planStandingOf(t, pool, engine, holder, 0).task(t); got.PullRequest.String() != pull {
+				t.Fatalf("waiting plan binds %s, want %s", got.PullRequest.String(), pull)
+			}
+			if tc.settled {
+				firstStep(t, pool, engine, holder)
+				if got := planStandingOf(t, pool, engine, holder, 1).task(t); got.PullRequest.String() != pull {
+					t.Fatalf("carried plan binds %s, want %s", got.PullRequest.String(), pull)
+				}
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					_, err := tx.Exec(t.Context(), "update issues set phase = 'done' where key = $1", holder)
+					return err
+				})
+			}
+
+			task.ID = "incoming"
+			next := ownersPlan(t, incoming, second.Generation, 1, task)
+			next.GivenBy = claim.Token(treeRoleToken(t, incoming, claim.RoleArchitect))
+			next.Plan.ArtifactID = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d83"
+			result := apply(planID(incoming, second.Generation, 1), next)
+			got := planStandingOf(t, pool, engine, incoming, second.Generation).plan
+			if tc.settled {
+				mustTake(t, "plan after the holder finished", result)
+				if got == nil || got.Tasks[0].PullRequest.String() != pull {
+					t.Fatalf("the plan after the holder finished = %+v, want a binding to %s", got, pull)
+				}
+			} else if result.Refusal == nil || !result.Unspent || !slices.ContainsFunc(result.Refusal.Reasons, func(reason plan.Refusal) bool {
+				return reason.Task == "incoming" && strings.Contains(reason.Reason, pull) && strings.Contains(reason.Reason, holder+"/holder")
+			}) || got != nil {
+				t.Fatalf("a competing plan = %+v, stored=%v; want refusal naming %s/holder and no plan", result, got != nil, holder)
+			}
+		})
+	}
+}
+
 func TestPlanGivenTakesPullRequestWithoutAnotherLiveHolder(t *testing.T) {
 	t.Parallel()
 	const pull = "sjawhar/legion#85"
