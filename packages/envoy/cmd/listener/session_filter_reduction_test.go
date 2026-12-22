@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/store"
 )
 
 // A session's consumer filter reaches no other session's private subjects even after the server's
@@ -39,6 +40,38 @@ import (
 // wildcard the merged subject contains, which fed no merge, stays.
 func TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut(t *testing.T) {
 	t.Parallel()
+	t.Run("task subagent subscription uses only the parent's exact physical filter", func(t *testing.T) {
+		const (
+			parent = "ses_v"
+			agent  = "notifications.agent."
+			alias  = "subagent~c2VzX3Y~child"
+			legacy = agent + alias
+		)
+		bad := []string{
+			agent + "subagent~c2VzX3c~child",
+			agent + "PRIV.subagent~c2VzX3c~child",
+			agent + "*." + alias,
+			agent + "PRIV.subagent~c2VzX3Y~*",
+			legacy + ".lookalike",
+			agent + "subagent~c2VzX3Y=~child",
+		}
+		for _, spelling := range []string{legacy, agent + "PRIV." + alias} {
+			requested := append(slices.Clone(bad), spelling)
+			row := store.MergedTopics(parent, nil, nil, requested)
+			if !slices.Equal(row, []string{spelling}) {
+				t.Errorf("planned interests = %v, want only %q", row, spelling)
+			}
+			for _, topics := range [][]string{row, requested} {
+				got := bus.SessionConsumerFilters(sessionConsumerFilter(parent, topics))
+				want := []string{agent + parent, agent + "*." + parent, legacy}
+				slices.Sort(got)
+				slices.Sort(want)
+				if !slices.Equal(got, want) {
+					t.Errorf("durable filters from %v = %v, want %v", topics, got, want)
+				}
+			}
+		}
+	})
 	const (
 		session = "ses_reduction"
 		// The chain: chainA and chainB merge into the GitHub exception lanes, which reach no

@@ -591,8 +591,11 @@ func (argv *ghArgv) readOther(args []string) {
 // The zero GhSent has named nothing, which is the parse of a call that sends nothing beside its
 // argv.
 type GhSent struct {
-	// Files are the files named, each once, in the order they were named.
+	// API is the routed request for checks that need gh's parsed options, not a text scan of argv.
+	API   *GhAPIRequest
 	Files []GhFile
+	// AttachedText holds title and body values that the argv scan sees only with their flag prefix.
+	AttachedText []string
 	// stdinUse is the use the call makes of standard input: the first use named, and
 	// StdinUnknown where none is or where a second that differs from it is (UsesStdin).
 	stdinUse StdinUse
@@ -605,6 +608,40 @@ type GhSent struct {
 	// so it names none.
 	stdinFields []string
 }
+
+// GhAPIRequest holds a routed `gh api` request's endpoint and data options.
+type GhAPIRequest struct {
+	Endpoint    string
+	Input       string
+	Method      string
+	Content     GhAPIContent
+	RawFields   []string
+	TypedFields []string
+}
+
+// GhAPIContent identifies which guarded REST request may contain base64 file data.
+type GhAPIContent string
+
+const (
+	GhAPIContents GhAPIContent = "contents"
+	GhAPIBlob     GhAPIContent = "blob"
+)
+
+// gh applies raw fields before typed fields, independent of their order in argv.
+func (api *GhAPIRequest) fields(yield func(string, bool) bool) {
+	for _, field := range api.RawFields {
+		if !yield(field, false) {
+			return
+		}
+	}
+	for _, field := range api.TypedFields {
+		if !yield(field, true) {
+			return
+		}
+	}
+}
+
+func (api *GhAPIRequest) fieldCount() int { return len(api.RawFields) + len(api.TypedFields) }
 
 // Names reads path, the value of option where it names a file gh sends (field, the name of the
 // field the file's text is the value of, "" for any other option): standard input, used as use

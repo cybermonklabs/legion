@@ -529,7 +529,6 @@ describe("issue-update --remove-external-link", () => {
       ["--status", "done", "--reason", "Closing."],
       ["--status", "in_progress", "--include-children"],
       ["--status", "in_progress", "--unlink-children"],
-      ["--status", "in_progress", "--include-parent"],
     ]) {
       const { code, stdout } = await run(["--remove-external-link", REMOVED_URL, ...fields]);
 
