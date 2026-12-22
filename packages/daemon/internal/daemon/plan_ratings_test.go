@@ -84,6 +84,10 @@ func TestTheTwoReadsKeepTheRatedAndUnratedRetrosOfTwoMerges(t *testing.T) {
 		}
 		implementer, step := take(phase.Implementing)
 		r.implement(implementer, step)
+		number := r.openPullOf(step.branch)
+		if number == 0 {
+			t.Fatalf("task %s opened no pull request on %s", task, step.branch)
+		}
 		tester, _ := take(phase.Testing)
 		req := testCompletion(r.lasts[task])
 		req.Report = r.report(tester.session, "test")
@@ -124,7 +128,9 @@ func TestTheTwoReadsKeepTheRatedAndUnratedRetrosOfTwoMerges(t *testing.T) {
 		agent.endTurn()
 
 		merger, step := take(phase.Merging)
-		number := r.mergeTaskPull(step)
+		if merged := r.mergeTaskPull(step); merged != number {
+			t.Fatalf("task %s merged pull request %d, want %d, which its implementer opened", task, merged, number)
+		}
 		merger.endTurn()
 		want[task] = twoMergeRecordWant{pull: number, rating: retroRating, steps: withOwners(t, []stepWant{
 			{kind: "step", step: 1, attempt: 1, role: "implementer", typ: "implementation", result: "passed"},
