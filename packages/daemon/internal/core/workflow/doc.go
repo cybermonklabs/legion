@@ -235,7 +235,8 @@
 //
 // # Events
 //
-//   - SignOff (NewSignOff): the owner's sign-off of SignOffTask, "" where the call names none.
+//   - SignOff (NewSignOff): the owner's sign-off of SignOffTask, "" where the call names none,
+//     at SignOffCommit, the commit the architect read.
 //   - Report (NewReport): one completion call. Key, the report's key (intake idempotency); Claim and
 //     Role of the caller; Task, the task the route named; Generation, the issue's run the route read,
 //     and Serving, the run the claim serves; Entry, the entry the claim serves (0 none); Commit,
@@ -776,8 +777,9 @@
 // for attestation at a step whose work stands moves on, carrying its row's report, at reviewing
 // only on an approval of its pull request's head, and on a person's approval only where the row
 // holds a report (a Commit or a Record), unless its work is on main: the wait of a task whose work
-// is on main is not held for its review; a move out of the owner's acceptance, a sign-off, tells
-// no phase-finished notice. The whole of this, from the first made done, is one pass. The
+// is on main is not held for its review. A move out of the owner's acceptance carries the
+// preceding step's report instead and tells no phase-finished notice. The whole of this, from
+// the first made done, is one pass. The
 // attestations settle in rounds: each round is the owner's sign-off pass (each task signed off at
 // its owner's acceptance moves on, as A Settle below states), then that pass, and the rounds repeat
 // until a round emits no effect, makes no task done and sets no task waiting for a verifying, at
@@ -887,12 +889,14 @@
 // task no task of the state is, and a named task that stands elsewhere are refused
 // TASK_NOT_AT_PHASE; with no task named, none at the acceptance is refused
 // SIGNOFF_OUTSIDE_ACCEPTING, naming where the issue stands, and two or more there TASK_REQUIRED,
-// naming them. Then the first of the three holds on the acceptance, in their order, refuses it with
-// its code, naming what holds it and, on its line, the start a held acceptance goes back to. A
-// refusal emits one refuse, 409, and changes nothing but LastEffect. Otherwise the task's acceptance
-// row completes at t, keeping a completion it holds, and the attestation settle
-// runs on that state, each of its rounds beginning with the Settle's sign-off pass, so the sign-off
-// and the Settle move a task by one rule, an acceptance that is the task's first step included.
+// naming them. A task still waiting for its join is refused SIGNOFF_JOIN_WAITING. Then the first
+// hold on the acceptance refuses it with its code, naming what holds it and, on its line, the
+// start a held acceptance goes back to. Finally, SIGNOFF_HEAD_MISMATCH refuses the sign-off if
+// SignOffCommit differs from the head being passed or no such head exists. A refusal emits one
+// refuse, 409, and changes nothing but LastEffect. Otherwise the task's acceptance row records t
+// and SignOffCommit on its first completion. The attestation settle runs on that state, each round
+// beginning with the Settle's sign-off pass, so the sign-off and the Settle move a task by one
+// rule, an acceptance that is the task's first step included.
 //
 // A task stands done when passed or done, verifying, held when held for any cause,
 // awaiting_children, else at the phase of its place (admitted at none), and an admitted task in
