@@ -29,6 +29,7 @@ import { EnvoyApiError, isBusUnanswered } from "./transport";
  *   what it receives in each case. The accepted registration after it is told as the GitHub
  *   topics followed again, and not as a session that receives again: the edge acknowledged each
  *   GitHub message it withheld without delivering it, so such a message may be missing.
+ * - `deferred`: the listener put off registration without changing the current consumer.
  * - `refused`: the listener refused the registration by any other reason `ErrorWireSchema.reason`
  *   lists (`transport.ts`), or the registration failed. The listener gave the session no consumer,
  *   which is the only path an Envoy message reaches it by, so it receives nothing until a
@@ -42,7 +43,7 @@ import { EnvoyApiError, isBusUnanswered } from "./transport";
  * `refused` or `no_relay`. An outage is told once, and a later failure is told once more only
  * where it lets less reach the session than the told one.
  */
-export type InboundOutageKind = "unrecorded" | "github_withheld" | "refused" | "no_relay";
+export type InboundOutageKind = "unrecorded" | "github_withheld" | "deferred" | "refused" | "no_relay";
 
 /**
  * One failure an outage report told a session of (`inboundUnavailable`): its kind, and `why`, the
@@ -64,8 +65,17 @@ const REPOSITORIES_UNKNOWN = "repositories_unknown";
 /** The kind of a registration the listener refused or that failed (`InboundOutageKind`). */
 function refusalKind(error: unknown): InboundOutageKind {
   if (isBusUnanswered(error)) return "unrecorded";
-  if (error instanceof EnvoyApiError && error.reason === REPOSITORIES_UNKNOWN) {
-    return "github_withheld";
+  if (error instanceof EnvoyApiError) {
+    if (
+      (error.details.status === 429 && error.reason === "agent_token_rate_limited") ||
+      (error.details.status === 503 &&
+        (error.reason === "agent_tokens_at_bound" ||
+          error.reason === "first_registration_in_flight" ||
+          error.code === "agent_token_unanswered"))
+    ) {
+      return "deferred";
+    }
+    if (error.reason === REPOSITORIES_UNKNOWN) return "github_withheld";
   }
   return "refused";
 }
@@ -73,6 +83,7 @@ function refusalKind(error: unknown): InboundOutageKind {
 /** How much each kind of outage keeps from the session (`InboundOutageKind`): more at 2 than 0. */
 const OUTAGE_DEPTH: Record<InboundOutageKind, number> = {
   unrecorded: 0,
+  deferred: 1,
   github_withheld: 1,
   refused: 2,
   no_relay: 2,
@@ -100,6 +111,11 @@ const UNAVAILABLE_NOTICES: Record<
     detail:
       "The listener could not read the repositories of this session's projects. So it follows none of this session's GitHub topics now, and it withholds their messages. It refused this registration. If the listener already held a registration of this session, it kept that registration and the session's consumer, so the session receives the messages of every other topic the listener follows for it; a topic the session began to follow after its last accepted registration is followed only once a registration is accepted. If the listener held no registration of this session, the session receives nothing until a registration is accepted. The session registers again at every heartbeat.",
   },
+  deferred: {
+    notice: "Envoy registration deferred",
+    detail:
+      "The listener deferred this registration. A consumer the session already has keeps delivering messages for its last accepted registration. The session registers again at every heartbeat.",
+  },
   refused: NO_CONSUMER_NOTICE,
   no_relay: NO_CONSUMER_NOTICE,
 };
@@ -125,6 +141,10 @@ const RESTORED_NOTICES: Record<
     notice: "Envoy GitHub topics followed again",
     detail:
       "The listener accepted a registration of this session, so it follows this session's GitHub topics again, and their messages reach the session again. A GitHub message the listener withheld meanwhile may be missing.",
+  },
+  deferred: {
+    notice: "Envoy registration accepted",
+    detail: "The listener accepted a registration after deferring an earlier one.",
   },
   refused: RECEIVES_AGAIN_NOTICE,
   no_relay: RECEIVES_AGAIN_NOTICE,
@@ -276,7 +296,10 @@ export function inboundUnavailable(
   const say = (kind: InboundOutageKind, error: unknown) => {
     if (stopping()) return;
     if (told !== undefined && OUTAGE_DEPTH[kind] <= OUTAGE_DEPTH[told.kind]) return;
-    told = { kind, why: messageFor(error) };
+    const wait =
+      kind === "deferred" && error instanceof EnvoyApiError ? error.retryAfterSeconds : undefined;
+    const why = messageFor(error);
+    told = { kind, why: wait === undefined ? why : `${why} (the listener names a wait of ${wait} s)` };
     tell(told);
   };
   return {

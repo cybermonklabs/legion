@@ -1,5 +1,4 @@
 // Drive account-wide and fixed-repository profiles through the broker and agent-secrets binaries.
-// Dispatch's project-access and project-repositories routes have separate stand-ins.
 package main
 
 import (
@@ -24,8 +23,8 @@ import (
 )
 
 // A session naming PRIV can mint an account-wide role token for acme/other, which PRIV does not
-// name, and can mint the whole installation even when the repositories route is down. A fixed
-// profile still refuses acme/other and releases acme/widgets.
+// name, or mint for the whole installation without a target. A fixed profile still refuses
+// acme/other and releases acme/widgets.
 func TestTheBrokerBinaryMintsAccountWideAndFixedProfiles(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
@@ -35,15 +34,10 @@ func TestTheBrokerBinaryMintsAccountWideAndFixedProfiles(t *testing.T) {
 	access := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 		privateProject: {Visibility: "private", Owner: privateOwner},
 	}, map[string]string{privateOwner: projectaccess.MemberFull})
-	repositories := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
-		privateProject: {Visibility: "private", Owner: privateOwner, Resolved: []string{"acme/gadgets", "acme/widgets"}},
-	}, nil)
 	dir := t.TempDir()
-	accessToken, repositoriesToken := filepath.Join(dir, "access-token"), filepath.Join(dir, "repositories-token")
-	for path, body := range map[string]string{accessToken: access.Token + "\n", repositoriesToken: repositories.Token + "\n"} {
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	accessToken := filepath.Join(dir, "access-token")
+	if err := os.WriteFile(accessToken, []byte(access.Token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 
 	github, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
@@ -89,8 +83,6 @@ func TestTheBrokerBinaryMintsAccountWideAndFixedProfiles(t *testing.T) {
 		"BROKER_API_ACCOUNTS=" + dispatchCaller + "=" + apiAccount,
 		"BROKER_PROJECT_ACCESS_URL=" + access.URL,
 		"BROKER_PROJECT_ACCESS_TOKEN_FILE=" + accessToken,
-		"BROKER_PROJECT_REPOSITORIES_URL=" + repositories.URL,
-		"BROKER_PROJECT_REPOSITORIES_TOKEN_FILE=" + repositoriesToken,
 	}})
 	base := "http://" + broker.Addr
 	requireHealthy(t, broker.Addr)
@@ -126,10 +118,9 @@ func TestTheBrokerBinaryMintsAccountWideAndFixedProfiles(t *testing.T) {
 		t.Fatalf("GitHub token requests = %+v; want one for other with permissions %v", bodies, wantPermissions)
 	}
 
-	repositories.SetProjectsDown(true)
 	code, stdout, stderr = named.run(t, cli, base, "GITHUB_TASK", "--", "sh", "-c", `printf %s "$GITHUB_TASK"`)
 	if code != 0 || !strings.Contains(stdout, `"installations"`) {
-		t.Fatalf("agent-secrets GITHUB_TASK with no target while the repositories route is down exited %d with %q, want 0 and the installations document\nstderr: %s", code, stdout, stderr)
+		t.Fatalf("agent-secrets GITHUB_TASK with no target exited %d with %q, want 0 and the installations document\nstderr: %s", code, stdout, stderr)
 	}
 	if bodies := tokenBodies(); len(bodies) != 2 || bodies[1].Repositories != nil || !maps.Equal(bodies[1].Permissions, wantPermissions) {
 		t.Fatalf("GitHub token requests = %+v; want the second to cover the whole installation with permissions %v", bodies, wantPermissions)
@@ -148,8 +139,5 @@ func TestTheBrokerBinaryMintsAccountWideAndFixedProfiles(t *testing.T) {
 	}
 	if bodies := tokenBodies(); len(bodies) != 3 || !slices.Equal(bodies[2].Repositories, []string{"widgets"}) || !maps.Equal(bodies[2].Permissions, wantPermissions) {
 		t.Fatalf("GitHub token requests = %+v; want the third for widgets with permissions %v", bodies, wantPermissions)
-	}
-	if calls := repositories.ProjectCalls(); calls != 0 {
-		t.Fatalf("the repositories Dispatch was called %d times; want no profile requests", calls)
 	}
 }

@@ -231,8 +231,6 @@ func loadConfig(getenv func(string) string, bindings func() (ServiceBindings, er
 // start is refused where the broker's settings name one. It answers nil where that setting is set.
 func (c Config) Serves(use identity.Use, site identity.Site) error {
 	switch {
-	case use == identity.UseAPI && c.Audience == "" && site.Edge:
-		return fmt.Errorf("%s entry %q names a Google service account as an edge listener, which needs BROKER_GOOGLE_OIDC_AUDIENCE, the audience its Google identity token must carry", site.Setting, site.Entry)
 	case use == identity.UseAPI && c.Audience == "":
 		return fmt.Errorf("%s names a Google service account, which needs BROKER_GOOGLE_OIDC_AUDIENCE, the audience its caller's Google identity token must carry", site.Setting)
 	case use == identity.UseNATS && c.NATSAudience == "":

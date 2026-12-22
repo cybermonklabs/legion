@@ -356,7 +356,7 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 				// writeLegionAgentError gives it.
 				var shown bool
 				var confErr error
-				if agent, shown, confErr = edgeScopeOf(r, nil).showsAgentConfirmed(ctx, d.sessions, agent); confErr != nil {
+				if agent, shown, confErr = edgeScopeOf(r).showsAgentConfirmed(ctx, d.sessions, agent); confErr != nil {
 					err = confErr
 				} else if !shown {
 					err = legionagents.ErrNotFound
@@ -435,7 +435,7 @@ func legionAgentRoleHandler(d *listenerDeps) http.HandlerFunc {
 			writeLegionAgentError(w, err)
 			return
 		}
-		scope := edgeScopeOf(r, nil)
+		scope := edgeScopeOf(r)
 		agents, err = scope.agentsConfirmed(ctx, d.sessions, agents)
 		if err != nil {
 			writeLegionAgentError(w, err)
@@ -486,7 +486,7 @@ func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFu
 				writeLegionAgentError(w, err)
 				return
 			}
-			agents, err = edgeScopeOf(r, nil).agentsConfirmed(ctx, d.sessions, agents)
+			agents, err = edgeScopeOf(r).agentsConfirmed(ctx, d.sessions, agents)
 			if err != nil {
 				writeLegionAgentError(w, err)
 				return

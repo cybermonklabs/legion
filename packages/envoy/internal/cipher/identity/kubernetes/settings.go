@@ -269,8 +269,6 @@ func (c Config) audienceClash() error {
 // the setting that use needs is set.
 func (c Config) Serves(use identity.Use, site identity.Site) error {
 	switch {
-	case use == identity.UseAPI && len(c.Issuers) == 0 && site.Edge:
-		return fmt.Errorf("%s entry %q names a Kubernetes service account as an edge listener, which needs BROKER_K8S_OIDC_ISSUER and BROKER_K8S_OIDC_AUDIENCE, whose tokens it presents", site.Setting, site.Entry)
 	case use == identity.UseAPI && len(c.Issuers) == 0:
 		return fmt.Errorf("%s names a Kubernetes service account, which needs BROKER_K8S_OIDC_ISSUER and BROKER_K8S_OIDC_AUDIENCE, whose tokens its callers present", site.Setting)
 	case use == identity.UseNATS && c.NATSAudience == "":

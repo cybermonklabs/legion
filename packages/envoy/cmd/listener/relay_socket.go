@@ -77,8 +77,9 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -213,15 +214,11 @@ func relaySocketCheckInterval() time.Duration {
 // sockets' own, so a socket's slow consumer, which nats.go records as its connection's last error,
 // never reaches the listener's main connection, whose publishes read that error.
 type relaySockets struct {
-	client  *bus.Client
-	brokers *brokerTokens
-	logger  *logging.Logger
-	// repositories is the edge listener's repository reader (edge_repositories.go), which the
-	// GitHub frames a socket forwards are held to (relaySocket.forward); main sets it where it
-	// sets the relay's, one reader for the whole listener, and it is nil until then and on every
-	// other listener.
-	repositories *edgeRepositories
-	upgrader     websocket.Upgrader
+	client    *bus.Client
+	tokens    *agenttoken.Admission
+	sessions  *session.SessionRegistry
+	logger    *logging.Logger
+	upgrader  websocket.Upgrader
 	// relaySocketCheckEvery is how often an open socket pings its client and asks the broker
 	// about its token: relaySocketCheckDefault, which only a test lowers.
 	relaySocketCheckEvery time.Duration
@@ -256,13 +253,12 @@ type relaySockets struct {
 	stopped bool
 }
 
-// newRelaySockets serves relay sockets on client's connection, admitting the callers brokers
-// admits and asking it about each one again while it is open.
-func newRelaySockets(client *bus.Client, brokers *brokerTokens, logger *logging.Logger) *relaySockets {
+func newRelaySockets(client *bus.Client, tokens *agenttoken.Admission, sessions *session.SessionRegistry, logger *logging.Logger) *relaySockets {
 	return &relaySockets{
-		client:  client,
-		brokers: brokers,
-		logger:  logger,
+		client:   client,
+		tokens:   tokens,
+		sessions: sessions,
+		logger:   logger,
 		upgrader: websocket.Upgrader{
 			Subprotocols:     []string{relaySubprotocol},
 			HandshakeTimeout: relaySocketWriteWait,
@@ -317,39 +313,32 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "the session is not one NATS subject token: it holds a '.', '*', '>', whitespace or a control character")
 		return
 	}
-	caller, ok := brokerCaller(r)
+	caller, ok := agentCallerOf(r)
 	if !ok {
-		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+		refuseEdge(http.StatusUnauthorized, "agent_token_required", "this listener requires a Dispatch personal agent token").write(w)
 		return
 	}
-	if refusal := sessionNotBound(r, s.logger, session); refusal != "" {
-		writeJSONError(w, http.StatusForbidden, refusal)
+	if err := s.checkBinding(r.Context(), session, caller, false); err != nil {
+		writeSocketBindingError(w, err)
 		return
 	}
 	if !slices.Contains(websocket.Subprotocols(r), relaySubprotocol) {
 		writeJSONError(w, http.StatusBadRequest, "the relay socket speaks the subprotocol "+relaySubprotocol)
 		return
 	}
-	// The answer apiAuth's verify just read is the one this reads, from the verifier's cache: the
-	// instant the token stops being live, which tells its expiry from a revoke once it is over.
-	_, expires, err := s.brokers.verifier.Load().LiveUntil(r.Context(), r)
-	if err != nil {
-		refuseBrokerToken(w, s.logger, r, s.brokers, err)
-		return
-	}
+	raw, _ := strings.CutPrefix(r.Header.Get("Authorization"), bearerPrefix)
 	socket := &relaySocket{
-		sockets:      s,
-		session:      session,
-		admitted:     caller,
-		expires:      expires,
-		check:        r.Clone(context.Background()),
-		repositories: s.repositories,
-		subs:         map[int64]*nats.Subscription{},
-		replies:      map[string]time.Time{},
-		done:         make(chan struct{}),
-		pumped:       make(chan struct{}),
-		wake:         make(chan struct{}, 1),
+		sockets:  s,
+		session:  session,
+		admitted: caller,
+		raw:      raw,
+		subs:     map[int64]*nats.Subscription{},
+		replies:  map[string]time.Time{},
+		done:     make(chan struct{}),
+		pumped:   make(chan struct{}),
+		wake:     make(chan struct{}, 1),
 	}
+	socket.validUntil.Store(agenttoken.AnswerEnds(caller.AskedAt).UnixMilli())
 	if status, refusal := s.admit(socket); status != 0 {
 		writeJSONError(w, status, refusal)
 		return
@@ -416,21 +405,10 @@ type relaySocket struct {
 	sockets *relaySockets
 	conn    *websocket.Conn
 	session string
-	// admitted is the caller the upgrade was admitted as, which every later answer is compared
-	// with.
-	admitted ciphertoken.Caller
-	// caller is the admitted caller's count on the replica, set by admit: its sockets and the
-	// bytes they hold.
-	caller *relayCaller
-	// expires is when the upgrade's answer said the token stops being live, zero when it named no
-	// expiry.
-	expires time.Time
-	// check is a detached copy of the upgrade's request, which every later ask of the broker
-	// presents: its token, and no proof checked again, since that proof is spent.
-	check *http.Request
-	// repositories is the listener's repository reader, which the socket's GitHub frames are held
-	// to (edgeFrameVerdict), and whose withheld counter counts each frame it withholds.
-	repositories *edgeRepositories
+	admitted   agenttoken.Caller
+	caller     *relayCaller
+	raw        string
+	validUntil atomic.Int64
 
 	// writeMu orders the data frames written to the client, which gorilla/websocket takes from
 	// one writer at a time: the reader's err frames and the pump's msg frames. ended is
@@ -594,8 +572,12 @@ func (socket *relaySocket) subscribe(frame relayClientFrame) {
 		return
 	}
 	sid := *frame.SID
-	subject := bus.DeliverSubject(socket.session)
-	if frame.Subject != subject {
+	if frame.Subject != bus.DeliverSubject(socket.session) {
+		socket.refuse(frame.SID, relayErrSubjectNotGranted)
+		return
+	}
+	subject, err := bus.EdgeDeliverSubject(socket.admitted.TokenID, socket.session)
+	if err != nil {
 		socket.refuse(frame.SID, relayErrSubjectNotGranted)
 		return
 	}
@@ -707,11 +689,11 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 		socket.stray(msg)
 		return
 	}
-	// Whoever published it, a frame reaches the client only for a project of the token the
-	// socket was opened with, which edgeFrameVerdict holds to the broker's live answer.
+	if !socket.liveAnswer() {
+		return
+	}
 	subject := msg.Header.Get(relayHeaderSubject)
-	verdict := edgeFrameVerdict(socket.repositories, socket.session, socket.admitted.Projects, subject, msg.Data)
-	socket.endUnknownNaks(verdict)
+	verdict := edgeFrameVerdict(socket.session, socket.admitted.Projects, subject, msg.Data)
 	if verdict.action != framePass {
 		socket.withhold(msg, subject, verdict)
 		return
@@ -730,41 +712,11 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 // only when it starts a run of them (unknownNaks): the relay delivers it again at each nak, 1 s
 // rising to 30 s apart, for as long as this replica has no fresh answer.
 func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frameVerdict) {
-	answer := relayReplyDone
-	switch {
-	case verdict.action == frameAnswerUnknown, msg.Header.Get(relayHeaderGap) == "true":
-		answer = relayReplyNak
-	default:
-		if socket.repositories != nil {
-			socket.repositories.withheld.Inc([2]string{"reason", verdict.reason})
-		}
-	}
-	switch {
-	case verdict.action != frameAnswerUnknown:
-		socket.sockets.logger.Info("listener: the relay socket withheld a frame from its session",
-			slog.String("session_id", socket.session), slog.String("subject", subject), slog.String("reason", verdict.reason), slog.String("answer", answer))
-	case socket.unknownNaks.Add(1) == 1:
-		socket.sockets.logger.Info("listener: the relay socket withheld a frame from its session for want of a fresh repository answer; it answers each such frame nak, unlogged, until a fresh answer decides a GitHub frame of its session, which is logged",
-			slog.String("session_id", socket.session), slog.String("subject", subject), slog.String("reason", verdict.reason), slog.String("answer", answer))
-	}
-	// The sockets' connection keeps no reconnect buffer (bus.Connect), so nats.go refuses this
-	// publish at once while it reconnects; the line names the reconnect (bus.Reconnecting).
-	if err := socket.sockets.client.Connection().Publish(msg.Reply, []byte(answer)); err != nil {
+	socket.sockets.logger.Info("listener: the relay socket withheld a frame from its session",
+		slog.String("session_id", socket.session), slog.String("subject", subject), slog.String("reason", verdict.reason))
+	if err := socket.sockets.client.Connection().Publish(msg.Reply, []byte(relayReplyDone)); err != nil {
 		socket.sockets.logger.Warn("listener: the relay socket could not answer a frame it withheld; the relay sends it again",
 			slog.String("session_id", socket.session), slog.String("error", bus.Reconnecting(err).Error()))
-	}
-}
-
-// endUnknownNaks ends the socket's run of frames answered nak for want of a fresh repository answer
-// (unknownNaks) once a fresh answer decides a GitHub frame of its session (frameVerdict.answered),
-// and logs the end with the count of naks it answered.
-func (socket *relaySocket) endUnknownNaks(verdict frameVerdict) {
-	if !verdict.answered {
-		return
-	}
-	if naked := socket.unknownNaks.Swap(0); naked > 0 {
-		socket.sockets.logger.Info("listener: the relay socket decides its session's GitHub frames by a fresh repository answer again",
-			slog.String("session_id", socket.session), slog.Int64("given_back", naked))
 	}
 }
 
@@ -957,26 +909,24 @@ func (socket *relaySocket) end(code int, reason string) {
 func (socket *relaySocket) watch() {
 	ticker := time.NewTicker(socket.sockets.relaySocketCheckEvery)
 	defer ticker.Stop()
-	// A token closes at its expiry, not at the next tick after it, so its client trades for a
-	// fresh one at once.
-	var expiry <-chan time.Time
-	if !socket.expires.IsZero() {
-		timer := time.NewTimer(socket.expires.Sub(socket.sockets.now()))
-		defer timer.Stop()
-		expiry = timer.C
-	}
+	expiry := time.NewTimer(time.Until(time.UnixMilli(socket.validUntil.Load())))
+	defer expiry.Stop()
 	for {
 		select {
 		case <-socket.done:
 			return
 		case <-ticker.C:
-		case <-expiry:
-			expiry = nil
+		case <-expiry.C:
+			if !socket.liveAnswer() {
+				socket.end(websocket.CloseTryAgainLater, "agent_token_unanswered")
+				return
+			}
 		}
 		if code, reason := socket.verdict(); code != 0 {
 			socket.end(code, reason)
 			return
 		}
+		expiry.Reset(time.Until(time.UnixMilli(socket.validUntil.Load())))
 		if !socket.subscribed() {
 			socket.end(websocket.CloseTryAgainLater, relaySocketReasonNATSUnavailable)
 			return
@@ -1014,76 +964,60 @@ func (socket *relaySocket) subscribed() bool {
 	return true
 }
 
-// verdict asks the broker about the socket's token again, the answer it gave reused for at most
-// ciphertoken.AffirmativeCacheTTL and no proof checked a second time, and answers the close code
-// and reason the socket ends with, 0 while it stays open:
-//
-//   - the token's expiry has passed: 4401, on which the client trades for a fresh token and
-//     opens again at once. That is so whether the broker no longer holds it live or still
-//     answers it live with an exp that has passed: the broker writes exp as the whole second at
-//     or before the true expiry, and holds the token live until that true expiry, up to a second
-//     later, which the expiry's timer (watch) would otherwise miss until the next tick;
-//   - the broker answers the token's person held (ciphertoken.Caller.Held): 4403 membership_held,
-//     the class apiAuth refuses such a token's upgrade 401 MEMBERSHIP_HELD under
-//     (refuseHeldBrokerToken), so a socket closes at its next check after the broker answers the
-//     hold (Dispatch's own socket reads no hold yet: its heartbeat asks only whether the token is
-//     live, callerStillResolves);
-//   - the broker answers the person not held only until a deadline that has passed
-//     (ciphertoken.Verifier.Lapsed): 1013 deadline_passed, the class apiAuth answers such a
-//     token's upgrade 503 under (refuseLapsedBrokerToken), so the client comes back rather than
-//     discards a token that works again once the broker answers a later deadline;
-//   - the broker no longer holds it live before its expiry (a revoke, a login ended early), or
-//     holds it as something no session's token is: 4403;
-//   - the answer names another caller than the one the socket was admitted as (its session, its
-//     person or service, its project scope and its projects): 4403. The admitted caller passed the
-//     edge's admission (EdgeAdmits) in apiAuth, which reads no field but these, so an answer equal
-//     to it passes that admission too, and one that also passes the two checks above passes every
-//     check apiAuth makes of the broker's answer;
-//   - the broker could not be asked: 1013, and every upgrade meanwhile is refused 503 by apiAuth.
+func (socket *relaySocket) liveAnswer() bool {
+	return socket.sockets.now().UnixMilli() < socket.validUntil.Load()
+}
+
 func (socket *relaySocket) verdict() (int, string) {
 	ctx, cancel := context.WithTimeout(context.Background(), relaySocketCheckWait)
 	defer cancel()
-	verifier := socket.sockets.brokers.verifier.Load()
-	caller, until, err := verifier.LiveUntil(ctx, socket.check)
-	var why string
+	caller, err := socket.sockets.tokens.Admit(ctx, socket.raw)
+	var unavailable *agenttoken.UnavailableError
 	switch {
-	case err == nil:
-		if !until.IsZero() && !socket.sockets.now().Before(until) {
-			return relaySocketCloseExpired, relaySocketReasonExpired
-		}
-		switch {
-		case caller.Held:
-			socket.sockets.logger.Warn("listener: the broker answers the relay socket's person held; it is closed",
-				slog.String("session_id", socket.session), slog.String("reason", relaySocketReasonMembershipHeld))
-			return relaySocketCloseRefused, relaySocketReasonMembershipHeld
-		case verifier.Lapsed(caller):
-			socket.sockets.logger.Warn("listener: whether the relay socket's person may still act could not be read; it is closed",
-				slog.String("session_id", socket.session), slog.String("reason", relaySocketReasonDeadlinePassed))
-			return websocket.CloseTryAgainLater, relaySocketReasonDeadlinePassed
-		case sameRelayCaller(caller, socket.admitted):
+	case errors.As(err, &unavailable):
+		if socket.liveAnswer() {
 			return 0, ""
 		}
-		why = "the broker's answer names another caller than the socket was opened as"
-	case errors.Is(err, ciphertoken.ErrNotActive):
-		if !socket.expires.IsZero() && !socket.sockets.now().Before(socket.expires) {
-			return relaySocketCloseExpired, relaySocketReasonExpired
-		}
-		why = err.Error()
-	case errors.Is(err, ciphertoken.ErrNotASession), errors.Is(err, ciphertoken.ErrKeyMismatch):
-		why = err.Error()
-	default:
-		socket.sockets.logger.Warn("listener: the relay socket could not ask the broker about its token; it is closed",
-			slog.String("session_id", socket.session), slog.String("reason", brokerTokenReason(err)))
-		return websocket.CloseTryAgainLater, relaySocketReasonBrokerUnavailable
+		return websocket.CloseTryAgainLater, "agent_token_unanswered"
+	case err != nil, caller.TokenID != socket.admitted.TokenID, caller.Owner != socket.admitted.Owner:
+		return relaySocketCloseRefused, relaySocketReasonRefused
 	}
-	socket.sockets.logger.Warn("listener: the relay socket's token no longer admits it; it is closed",
-		slog.String("session_id", socket.session), slog.String("why", why))
-	return relaySocketCloseRefused, relaySocketReasonRefused
+	if err := socket.sockets.checkBinding(ctx, socket.session, caller, true); err != nil {
+		if errors.Is(err, session.ErrEdgeNotBound) {
+			return relaySocketCloseRefused, relaySocketReasonRefused
+		}
+		if socket.liveAnswer() {
+			return 0, ""
+		}
+		return websocket.CloseTryAgainLater, "agent_token_unanswered"
+	}
+	if !slices.Equal(caller.Projects, socket.admitted.Projects) {
+		return relaySocketCloseRefused, relaySocketReasonRefused
+	}
+	socket.validUntil.Store(agenttoken.AnswerEnds(caller.AskedAt).UnixMilli())
+	return 0, ""
 }
 
-// sameRelayCaller reports whether a later answer names the caller the socket was admitted as.
-func sameRelayCaller(answer, admitted ciphertoken.Caller) bool {
-	return answer.Session == admitted.Session && answer.Person == admitted.Person && answer.Service == admitted.Service &&
-		answer.ProjectScope == admitted.ProjectScope && answer.ReadOnly == admitted.ReadOnly &&
-		slices.Equal(answer.Projects, admitted.Projects)
+func (s *relaySockets) checkBinding(ctx context.Context, id string, caller agenttoken.Caller, refresh bool) error {
+	entry, found, err := s.sessions.StoredByWriter(ctx, id)
+	if err != nil || !found {
+		// A client opens its socket before its first registration. A missing binding has
+		// no frames on its token-specific subject.
+		return err
+	}
+	if !entry.BoundTo(caller.TokenID) {
+		return session.ErrEdgeNotBound
+	}
+	if refresh {
+		return s.sessions.RecheckEdgeWithin(ctx, id, edgeBindingOf(caller), caller.Projects)
+	}
+	return nil
+}
+
+func writeSocketBindingError(w http.ResponseWriter, err error) {
+	if errors.Is(err, session.ErrEdgeNotBound) {
+		refuseEdge(http.StatusForbidden, edgeSessionNotBoundReason, "this session belongs to another credential").write(w)
+		return
+	}
+	writeStoreError(context.Background(), w, err, http.StatusServiceUnavailable)
 }

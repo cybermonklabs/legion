@@ -30,7 +30,7 @@ import (
 func TestOnlyTheWebhookListenersAndDispatchsUsersPublishOnTheCILaneAndAHostSubscribesToNoneOfIt(t *testing.T) {
 	t.Parallel()
 	subject := contracts.GithubCISubject("acme", "widgets", contracts.GithubWorkflowJob)
-	edge, err := natsgrant.Edge("edge-a", []string{"PRIV"})
+	edge, err := natsgrant.Edge("edge-a")
 	if err != nil {
 		t.Fatal(err)
 	}

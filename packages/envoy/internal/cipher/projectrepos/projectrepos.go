@@ -1,21 +1,6 @@
-// Package projectrepos is the broker's read of Dispatch's answer to "which repositories does a
-// project own" (GET /api/v2/access/projects/{key}/repositories, which Dispatch serves at /api/v2
-// alone), which the broker relays to an edge listener (GET /v1/project-repositories,
-// internal/cipher/api) and holds each request and release of a GitHub profile in the project form
-// to (internal/cipher/requests). Its answer is the repositories the project's issues resolve to
-// and those of their pull requests.
-//
-// Nothing here is kept: every read asks Dispatch, so an answer is never older than the call that
-// relays it, and anything but a whole answer about the project asked is an error, never a list, a
-// shorter one or an empty one. What an error means is the caller's: the route answers 503.
-//
-// It reads through the read internal/cipher/projectaccess uses too (internal/cipher/dispatchread),
-// at a base URL and with a token of its own (BROKER_PROJECT_REPOSITORIES_URL,
-// BROKER_PROJECT_REPOSITORIES_TOKEN_FILE), since Dispatch admits this route to the broker's own
-// machine identity alone. It is a package of its own rather than a method of that client so that
-// the list it reads reaches no reader of the membership answer. That answer still carries a list
-// of its own (projectaccess.Answer's Repositories), which is to be removed; until then this
-// package keeps the edge listener's list out of it.
+// Package projectrepos reads the repositories a project's issues and pull requests resolve to
+// from Dispatch's GET /api/v2/access/projects/{key}/repositories route. It requires a whole
+// answer about the requested project and does not cache the result.
 package projectrepos
 
 import (
@@ -48,25 +33,20 @@ const (
 	pathSuffix = "/repositories"
 )
 
-// program is the name every read gives in its User-Agent, before the broker's build
-// (Client.Commit).
+// program is the name every read gives in its User-Agent before Client.Commit.
 const program = "envoy-broker-project-repositories"
 
-// Client reads Dispatch's route at one base URL, presenting the broker's own account token.
+// Client reads Dispatch's route at one base URL, presenting the caller's account token.
 type Client struct {
-	// Commit is the commit the broker was built from (cmd/cipherd's buildRelease), which every
-	// read names in its User-Agent, `envoy-broker-project-repositories/<commit>`
-	// (dispatchread.Reader.Get), so Dispatch's access log tells this route's reads from other
-	// callers'; empty names `(devel)`, a build that holds none. It is set before the first read and
-	// never after.
+	// Commit identifies the caller's build in the User-Agent; an empty value names (devel).
+	// Set it before the first read.
 	Commit string
 
 	read dispatchread.Reader
 }
 
-// New is a client of Dispatch at baseURL (BROKER_PROJECT_REPOSITORIES_URL), presenting account
-// (BROKER_PROJECT_REPOSITORIES_TOKEN_FILE's reader) on every call. A nil httpClient is
-// http.DefaultClient; each call is bounded by Timeout on the real clock whatever the client.
+// New reads Dispatch at baseURL, presenting account on each call. A nil httpClient uses
+// http.DefaultClient. Each call is bounded by Timeout.
 func New(baseURL string, account ciphertoken.Account, httpClient *http.Client) *Client {
 	return NewOn(nil, baseURL, account, httpClient)
 }

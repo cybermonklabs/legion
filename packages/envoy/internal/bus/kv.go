@@ -1475,6 +1475,37 @@ func (kv KeyValue) UpdateWithin(ctx context.Context, key string, value []byte, l
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(legacyAnswer(err))))
 }
 
+// UpdateWithMsgID stores the operation id with the conditional write so a caller can
+// distinguish its own write from another writer's after a lost acknowledgement.
+func (kv KeyValue) UpdateWithMsgID(ctx context.Context, key string, value []byte, last uint64, msgID string) (uint64, error) {
+	if err := kv.write(key); err != nil {
+		return 0, err
+	}
+	if msgID == "" {
+		return 0, fmt.Errorf("%w: KV update requires a message id", ErrRefused)
+	}
+	if override, ok := kv.legacy.(interface {
+		UpdateWithMsgID(string, []byte, uint64, string) (uint64, error)
+	}); ok {
+		return watchedOn(ctx, kv.owner, kv.Conn(), func() (uint64, error) { return override.UpdateWithMsgID(key, value, last, msgID) })
+	}
+	bucket := kv.Bucket()
+	subject := "$KV." + bucket + "." + key
+	msg := &nats.Msg{Subject: subject, Data: value}
+	revision, err := writtenWithin(kv, ctx, kv.keySubjects(key), func(sends context.Context) (uint64, error) {
+		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) {
+			ack, err := kv.streams.PublishMsg(sends, msg,
+				jetstream.WithMsgID(msgID), jetstream.WithExpectStream("KV_"+bucket),
+				jetstream.WithExpectLastSequencePerSubject(last))
+			if err != nil {
+				return 0, err
+			}
+			return ack.Sequence, nil
+		})
+	})
+	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(legacyAnswer(err))))
+}
+
 // PutWithin is Put under ctx, made through the bucket's jetstream handle as GetWithin is Get's: a
 // write of value under key whatever the key holds, held to the write bound, and a value the bus
 // refuses for its size named ErrTooLarge (tooLarge). A put no stream took is sent again within

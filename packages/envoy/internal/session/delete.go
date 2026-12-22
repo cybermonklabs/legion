@@ -88,6 +88,7 @@ const (
 	// heartbeat. The entry stayed, and whose registration it holds now is exactly what this
 	// call did not learn.
 	EntryKeptAfterLostRace
+	EntryKeptNotBound
 )
 
 // String names the outcome, for the log line or test failure that reports one.
@@ -101,6 +102,8 @@ func (o DeleteOutcome) String() string {
 		return "kept for a later registration"
 	case EntryKeptAfterLostRace:
 		return "kept after a lost compare-and-swap"
+	case EntryKeptNotBound:
+		return "kept for another credential"
 	default:
 		return "unanswered"
 	}
@@ -124,11 +127,14 @@ type DeleteConditions struct {
 	// the relaunch of that claim writes under the same session id, which is newer than the
 	// stop, stays. Zero or negative compares no moment.
 	NotRegisteredAfter int64
+	EdgeToken string
 }
 
 // keeps is the outcome that keeps stored, or EntryDeleted for an entry every condition admits.
 func (c DeleteConditions) keeps(stored SessionEntry) DeleteOutcome {
 	switch {
+	case c.EdgeToken != "" && !stored.BoundTo(c.EdgeToken):
+		return EntryKeptNotBound
 	case !InstanceMatches(stored.ClientInstanceID, c.ClientInstanceID):
 		return EntryKeptForAnotherInstance
 	case c.NotRegisteredAfter > 0 && stored.UpdatedAt > c.NotRegisteredAfter:
@@ -180,7 +186,7 @@ func (r *SessionRegistry) DeleteIf(ctx context.Context, sessionID string, condit
 	defer r.endOwnDelete(sessionID)
 	// fromLeader is whether the next read is the leader's alone; lost is whether a fenced delete
 	// has lost its compare-and-swap already.
-	fromLeader, lost := false, false
+	fromLeader, lost := conditions.EdgeToken != "", false
 	for {
 		entry, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return r.readForStop(ctx, kv, sessionID, fromLeader) })
 		if !answered {

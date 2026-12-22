@@ -515,15 +515,16 @@ Its driver and candidate checkouts are pinned separately.
 
 ## The listener's relay socket
 
-A session whose settings say `ENVOY_INBOUND=listener` takes its inbound messages through the
-listener's relay socket rather than NATS, so an agent on a machine outside the deployment's network
-reaches Envoy over HTTPS alone. `connectListenerRelay(options, signal)`
-(`@legion/envoy-client/listener-relay`) opens it and answers a `ListenerRelay` once the first socket
-is open: a connection of the shape a session plugin holds over NATS (`InboundConnection`:
-`subscribe`, `publish`, `flush`, `isClosed`, `drain`, `close`, `status` and `closed`), so the
-plugin's consumer delivery runs on either. Each open is `GET <listener>/v1/sessions/<session>/relay`,
-a WebSocket of subprotocol `envoy-relay.v1`, with a fresh proof of the session's broker token
-(`Authorization: DPoP`, `DPoP`, `htm` GET, `htu` the socket's https URL). With the setting, a NATS
+Use `ENVOY_INBOUND=listener` or `"inbound": "listener"` to receive Envoy messages through the
+edge relay instead of NATS. Set `ENVOY_URL` or `envoy.url` to the edge address. Set
+`ENVOY_TOKEN_FILE`, `ENVOY_TOKEN`, or `envoy.token` to a Dispatch personal agent token authorized
+for the session's projects. The client presents this token as `Authorization: Bearer <token>` for
+Envoy HTTP requests and for `GET <listener>/v1/sessions/<session>/relay`. It does not trade at the
+broker or attach a proof of possession. Dispatch uses its own credential settings.
+
+`connectListenerRelay(options, signal)` (`@legion/envoy-client/listener-relay`) opens a WebSocket
+with subprotocol `envoy-relay.v1`. It returns an `InboundConnection` for the session's consumer.
+With the setting, a NATS
 server named or not, a listener at a plain http address of another machine turns Envoy off as a
 whole, its tools included, since the token would cross the network unencrypted (a conflict with a
 NATS server is named first); this machine's own
@@ -542,19 +543,16 @@ The listener reads a socket's frames one at a time and answers no `sub` it grant
 a WebSocket ping and resolves at its pong, after every `sub` before it is held; a flush whose
 socket closes or is replaced first rejects. The socket carries
 neither the connection probe nor the agent stream, so a host opens no live view over it, and the
-start notice says so. The listener closes an open socket by why: 4401 (the token lapsed) and 1012
-(it is stopping) open again at once however often they come, the first with a fresh trade; 4403
-(the token was revoked or no longer names what the socket was opened with) after 1 s doubling to a
-minute, with a fresh trade; 1013 (the broker or NATS cannot be asked) after 5 s doubling to a
-minute; 1001 and 1006 at once, then after 1 s doubling while they repeat; any other close, 1008
-included, after 1 s doubling (`relayReopenDelay`). An upgrade the listener refuses names its status
-in Bun's `error` event: 401 and 403 wait as 4403 does and trade a fresh token, 503 after a 1013
-goes on with the 1013's waits, and any other status, an upgrade not answered within 20 s, a
-listener that cannot be reached and a failed trade are tried again after 1 s doubling to a minute.
-Each cause doubles its own waits, and a socket open a minute starts them all afresh. Every other
-open presents the token in hand, with a fresh proof. A trade that failed is told to the session
-once per outage (`inboundUnavailable`), and so is a refusal of the session's own relay subject,
-at once: the host's hold of a registration that found no relay subject is for an open still
+start notice says so. An edge socket closes with 4403 if Dispatch no longer accepts its token, with
+1013 if Dispatch or NATS cannot answer, or with 1012 if the listener stops. The client reconnects
+with the same bearer: after 1 s doubling to a minute for 4403, after 5 s doubling to a minute
+for 1013, and at once for 1012. For 1001 or 1006 it retries immediately on the first close and
+then after 1 s doubling. Other close codes, including 1008, wait 1 s doubling.
+A failed upgrade names its status in Bun's `error` event. A 401 or 403 waits as 4403 does. A 503
+after a 1013 goes on with the 1013's
+waits. Any other failed upgrade is tried again after 1 s doubling to a minute. Each cause doubles
+its own waits, and a socket open a minute starts them all afresh. A refusal of the session's own
+relay subject is reported at once. The host only waits on a relay that is
 being tried. The socket never ends an outage: the report is the
 host's, shared with its registrations, so only a registration the listener accepted ends it, and
 one follows every open. A repeated
@@ -738,27 +736,21 @@ has nothing to retry either way.
 give no consumer is refused by name, and its reason is on `EnvoyApiError`, under the one canonical
 list of them (`ErrorWireSchema.reason` in `src/transport.ts`). The same list holds
 `sender_rate_limited`, the reason of the 429 a send or a publish gets when its agent session has
-sent faster than the listener lets one session send: the message was not stored. A listener in
-edge mode refuses a whole registration that names a topic of no project of the session's token,
-403 `topic_not_in_project` or `repository_not_in_project`, naming each refused topic as the
-registration carried it (`EnvoyApiError.refused`): `registerWithRelay`
+sent faster than the listener lets one session send: the message was not stored. The edge refuses
+a registration that names a topic outside the token's projects (`topic_not_in_project`) or a
+GitHub topic (`github_not_served`). The 403 names each topic it refused (`EnvoyApiError.refused`):
+`registerWithRelay`
 (`@legion/envoy-client/relay-registration`) has the host drop exactly those and tell the session
 which, once, with the reason (`drop`, worded by `refusedTopicsNoticeText`), logs one line naming
 them, and registers the rest at once, whichever path registered. The resend names only the topics
 the session still follows (`followed` is read again before it), so one unsubscribed while the
 registration waited is not put back, and the relay forgets only the refused topics
 (`ConsumerDelivery.unfollow`), so one another registration added meanwhile stays followed. Once the
-host's `stopping` answers true, a project refusal drops nothing, tells nothing and sends nothing
-again, and a registration not yet sent is not sent. Its 503 `repositories_unknown` and 403
-`token_not_admitted` drop nothing. The 503 `repositories_unknown` says that the edge could not
-read the repositories of the session's projects: it withholds the messages of the session's
-GitHub topics. Where the edge already held the session's registration, it keeps that registration
-and the session's consumer, so the session's other messages still reach it; where it held none,
-it creates none, and the session receives nothing until a registration is accepted. The client
-cannot tell which. So `inboundUnavailable` sorts it once into the kind `github_withheld`
-(`InboundOutageKind`) and hands the host that kind beside the message (`InboundOutage`), and
-`inboundUnavailableNoticeText` words it as "Envoy GitHub topics withheld", which says both cases,
-not as a session that receives nothing. Each host looks up the words of its own lines by the kind.
+host starts stopping, a refused registration drops no topics and sends no registration again.
+
+A deferred registration changes nothing. A consumer that already exists keeps delivering for the
+last accepted registration. The client reports the delay when the listener includes `Retry-After`
+and tries the registration again at the next heartbeat.
 
 ## envoy.json
 
@@ -932,16 +924,11 @@ listener's relay socket (below); or `{ off }`, `off` saying why: `Envoy has no N
 (envoy.natsUrls, ENVOY_NATS_URL)` when nothing names one, a credential's refusal (below), or
 `this session opens no NATS connection` for a caller that opens none (`{ nats: false }`: the
 `dispatch` command, `claude-envoy`'s `envoy-send`, pi-legion's extension). `ENVOY_INBOUND`, else
-`envoy.inbound`, chooses between the first two: `nats`, or nothing set, is NATS, resolved as
-before; `listener` is the relay socket at `<ENVOY_URL>/v1/sessions/<session>/relay`, presenting the
-session's broker credential (`relayCredential`, `brokerCredential`), which is the only credential
-the socket admits. `listener` is refused, turning off inbound messages alone, beside a NATS server
-(`ENVOY_INBOUND is listener, and ENVOY_NATS_URL names NATS servers: set one of the two`, or the
-file's `envoy.natsUrls`), with a bearer for the listener, on a machine with no broker route, and for a
-caller that names no session (`noSessionNamed`); a listener at a plain http address of another
-machine turns Envoy off as a whole (`localhost`, 127.0.0.0/8 and `::1` may stay plain http); any
-other value is refused as `ENVOY_INBOUND
-is neither nats nor listener`, never echoing it. The NATS credential is resolved only when there
+`envoy.inbound`, chooses between the first two. `nats` or unset leaves NATS behavior unchanged.
+`listener` selects the edge relay and requires an explicit Envoy address and personal Dispatch
+agent token. An off-machine address requires HTTPS. A named NATS server or a missing session name
+turns off inbound messages alone. An invalid setting value is not printed. The NATS credential is
+resolved only when there
 are NATS servers to use it on, so a caller that opens no NATS connection resolves none.
 A seed is the credential wherever one is set. Otherwise
 `NATS_AUTH`, else `envoy.natsAuth`, names it: `broker` is the session's broker token, and `none`, or

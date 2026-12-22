@@ -15578,10 +15578,7 @@ describe("envoy OMP extension", () => {
     expect(registrations.at(-1)).toContain(topic);
   });
 
-  // An edge listener refuses a whole registration that names a topic of no project of the
-  // session's token, naming each refused topic. The session drops exactly those, says which in
-  // the tool's answer, and its next heartbeat registers the rest rather than being refused again.
-  test("a topic the edge refuses for the session's projects is dropped, named, and never registered again", async () => {
+  test("a GitHub topic the edge refuses is named as unsupported and never registered again", async () => {
     const refusedRoot = "notifications.github.acme.priv";
     const registrations: string[][] = [];
     globalThis.fetch = standInFetch(async (input, init) => {
@@ -15591,7 +15588,12 @@ describe("envoy OMP extension", () => {
         const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
         registrations.push(topics);
         const refused = topics.filter((topic) => topic.startsWith(refusedRoot));
-        if (refused.length > 0) return Response.json(projectRefusal(refused), { status: 403 });
+        if (refused.length > 0) {
+          return Response.json(
+            { error: "the edge serves no GitHub topics", reason: "github_not_served", refused },
+            { status: 403 }
+          );
+        }
       }
       return responseWithRegistration(input, init, {});
     });
@@ -15618,7 +15620,7 @@ describe("envoy OMP extension", () => {
       refused: [refusedRoot, `${refusedRoot}.>`],
     });
     expect(subscribed.content[0]?.text).toContain(
-      `Refused by the listener for this session's projects: ${refusedRoot}, ${refusedRoot}.>`
+      `Refused by the listener because it serves no GitHub topic to this session: ${refusedRoot}, ${refusedRoot}.>`
     );
     expect(await followedTopics(fixture.tools, context)).not.toContain(`${refusedRoot}.>`);
     const refusedAt = registrations.findIndex((topics) =>

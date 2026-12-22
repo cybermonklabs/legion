@@ -206,11 +206,6 @@ type sessionDelivery struct {
 	// refresh. A sessionDelivery with consumers has one (startSessionRelays sets it before /v1 opens,
 	// and main's start ends when that relay cannot start), so a registration answered consumer is relayed.
 	relay sessionRelay
-	// admissions is, on an edge listener, the projects of the token each session's latest
-	// registration or role claim here was admitted on (subscribeHandler and the claim's admitHeld,
-	// api.go), which the relay holds the session's frames to (edge_frames.go). Every other listener
-	// records none.
-	admissions edgeAdmissions
 	// marks is the last mark taken (mark).
 	marks atomic.Uint64
 	// now is the clock of the no-grant backoff; time.Now unless a test sets it.
@@ -352,38 +347,6 @@ type sessionDelivery struct {
 	kept      map[string]keptCreate
 }
 
-// admitHeld records the projects of r's broker token as sessionID's latest admission at the edge
-// (edgeAdmissions.admit), so its relay holds its frames to those projects and relays nothing to a
-// session it admitted none of. It does nothing for a request no edge listener admitted
-// (heldProjects), which every listener but an edge one is, nor for a nil delivery (a listener built
-// without one). A registration and a role-claim refresh each record the admission of their own
-// token so the relay they start here has it before the session's next registration.
-func (d *sessionDelivery) admitHeld(r *http.Request, sessionID string) {
-	if d == nil {
-		return
-	}
-	if projects, held := heldProjects(r); held {
-		d.admissions.admit(sessionID, projects)
-	}
-}
-
-// resumeHeld, at the edge, resumes sessionID's relay as a registration does, with a mark of its own
-// (mark): a resume starts this replica's relay run for the session if it had ended for want of an
-// admission, which the entry's change (a relayCheck) does not, and ends a pause on a frame sent
-// before the claim. It is for the claim refresh that just recorded the session's
-// admission (admitHeld). It does nothing for a request no edge listener admitted (heldProjects),
-// which every listener but an edge one is: on a hub a run ends for want of a consumer or a grant
-// (restartFailed), which a claim cannot cure, and a session the claim moves here has no run, which
-// apply starts on the entry's change (run == nil). It does nothing for a nil delivery or one with
-// no relay either.
-func (d *sessionDelivery) resumeHeld(r *http.Request, sessionID string) {
-	if d == nil || d.relay == nil {
-		return
-	}
-	if _, held := heldProjects(r); held {
-		d.relay.registered(sessionID, false, d.mark())
-	}
-}
 
 // connectSessionDelivery opens the session-consumer connection (bus.ConnectSessionConsumers) on
 // urls, with inactiveThreshold the threshold every consumer created on it carries: it is given

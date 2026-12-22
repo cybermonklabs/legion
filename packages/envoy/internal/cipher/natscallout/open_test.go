@@ -87,7 +87,7 @@ func TestAGrantWithAnEmptyDirectionIsRefused(t *testing.T) {
 	t.Run("every grant natsgrant builds closes both directions", func(t *testing.T) {
 		session, err := natsgrant.Session("ses_a")
 		require.NoError(t, err)
-		edge, err := natsgrant.Edge("edge-a", []string{"PRIV"})
+		edge, err := natsgrant.Edge("edge-a")
 		require.NoError(t, err)
 		for name, grant := range map[string]natsgrant.Permissions{
 			"Session": session, "Daemon": natsgrant.Daemon(), "Measure": natsgrant.Measure(), "JSRead": natsgrant.JSRead(), "StepDown": natsgrant.StepDown(),

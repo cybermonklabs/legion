@@ -53,7 +53,7 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 		agent    = "notifications.agent.ses_X"
 	)
 	edge := func(machineID string) natsgrant.Permissions {
-		grant, err := natsgrant.Edge(machineID, []string{"PRIV"})
+		grant, err := natsgrant.Edge(machineID)
 		require.NoError(t, err)
 		return grant
 	}
@@ -124,7 +124,7 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	ci := []string{"notifications.ci.>"}
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
-		edge, err := natsgrant.Edge(id, []string{"PRIV"})
+		edge, err := natsgrant.Edge(id)
 		require.NoError(t, err)
 		for name, row := range map[string]struct {
 			grant           natsgrant.Permissions

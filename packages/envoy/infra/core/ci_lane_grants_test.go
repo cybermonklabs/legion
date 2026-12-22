@@ -29,7 +29,7 @@ import (
 func TestOnlyDispatchAndTheWebhookListenerHostPublishOnTheCILane(t *testing.T) {
 	t.Parallel()
 	subject := contracts.GithubCISubject("acme", "widgets", contracts.GithubWorkflowJob)
-	edge, err := core.EdgePermissions("example-edge", []string{"PRIV"})
+	edge, err := core.EdgePermissions("example-edge")
 	require.NoError(t, err)
 	type user struct {
 		name         string

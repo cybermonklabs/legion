@@ -121,6 +121,8 @@ type meV2 struct {
 	Session *string `json:"session"`
 	Service *string `json:"service"`
 	Project *string `json:"project"`
+	TokenID  *string   `json:"token_id,omitempty" description:"ID of the personal agent token, not the bearer."`
+	Projects *[]string `json:"projects,omitempty" description:"Projects the personal agent token lists and its person can currently see. An empty list names none."`
 	// ProjectScope is a broker-issued token's project scope as the broker answered it, read as its
 	// base word (model.Credential.ProjectScope), as GET /api/v1/whoami answers it; null for every
 	// other credential, a person at a browser included.
@@ -156,6 +158,7 @@ func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 		me.Kind, me.Person, me.Project, me.Service = "user", new(actor.ID), nil, nil
 	case actor.Owner != nil:
 		me.Person = new(model.CanonicalLogin(*actor.Owner))
+		me.TokenID, me.Projects = personalTokenIdentity(actor, viewer, resolved)
 	}
 	if !human && actor.Kind == "session" && actor.ID != "" {
 		me.Session = new(actor.ID)

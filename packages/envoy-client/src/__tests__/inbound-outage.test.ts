@@ -15,6 +15,39 @@ import { AGENT, SESSION } from "./consumer-session";
 
 // The outage report a registration tells (`inboundUnavailable`), through `registerWithRelay`.
 describe("one registration", () => {
+  test.each([
+    [429, { reason: "agent_token_rate_limited" }],
+    [503, { reason: "agent_tokens_at_bound" }],
+    [503, { reason: "first_registration_in_flight" }],
+    [503, { code: "agent_token_unanswered" }],
+  ] as const)("registration deferral %i %j preserves current delivery", (status, refusal) => {
+    const told: InboundOutage[] = [];
+    const restored: InboundOutage[] = [];
+    const outage = inboundUnavailable((event) => told.push(event), {
+      restored: (event) => restored.push(event),
+    });
+    const answer = (status: number) =>
+      new EnvoyApiError(
+        {
+          method: "POST",
+          url: "http://listener/v1/interests/subscribe",
+          status,
+          responseBody: JSON.stringify({ error: "registration delayed", ...refusal }),
+          retryAfter: "7",
+        }
+      );
+    outage.accepted();
+    outage.refused(answer(status));
+    outage.refused(answer(status));
+    expect(told.map((event) => event.kind)).toEqual(["deferred"]);
+    expect(told[0]?.why).toContain("7 s");
+    outage.accepted();
+    expect(restored).toEqual(told);
+
+    outage.refused(answer(status === 503 ? 429 : 503));
+    expect(told.map((event) => event.kind)).toEqual(["deferred", "refused"]);
+  });
+
   const TEAM = "notifications.team.deploys";
 
   /** A relay that takes what a registration stamps on it. */

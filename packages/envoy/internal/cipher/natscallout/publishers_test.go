@@ -134,9 +134,7 @@ func declaredValues[T ~string](t *testing.T, conversion string) []T {
 // kind, and each grant of the operator's hold phases.
 func admittedServiceGrants(kind config.NATSServiceKind, phases []natsgrant.OperatorPhase) []natsgrant.Permissions {
 	entry := config.NATSService{Kind: kind, MachineID: "example-machine", AllProjects: true}
-	if kind == config.NATSEdgeListener {
-		entry.AllProjects, entry.Projects = false, []string{"PRIV"}
-	} else if kind == config.NATSProofFrontier {
+	if kind == config.NATSProofFrontier {
 		entry.MachineID, entry.AllProjects, entry.Projects = "", false, []string{"EXAMPLE"}
 	}
 	var admitted []natsgrant.Permissions

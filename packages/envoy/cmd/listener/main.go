@@ -21,6 +21,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/census"
@@ -135,10 +136,6 @@ type listenerDeps struct {
 	// relaySockets is an edge listener's relay sockets (relay_socket.go), nil on every other
 	// listener, which answers the socket's path 404 (relaySocketRoute).
 	relaySockets *relaySockets
-	// repositories is the edge listener's reader of the repositories its projects' issues
-	// resolve to (the broker's GET /v1/project-repositories, edge_repositories.go), nil on every
-	// listener but an edge one.
-	repositories *edgeRepositories
 	// registrationBudget is the budget of POST /v1/interests/subscribe (subscribeHandler): its
 	// store work and every consumer call it makes, the repair after its entry included, timed from
 	// the request's arrival. Zero uses the listener's route budget (sendRequestBudget in production).
@@ -1512,10 +1509,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	// An edge listener admits a broker token alone, so it refuses to start beside any other
-	// credential, beside Dispatch's principal, beside webhooks, and without the broker-token
-	// settings (validateEdgeMode), before any of them is read below.
-	if err := validateEdgeMode(cfg.EdgeProjects, os.Environ()); err != nil {
+	if err := validateEdgeMode(cfg.EdgeDispatchURL, os.Environ()); err != nil {
 		log.Fatal(err)
 	}
 	logger := logging.New(cfg.MachineID, logging.WithInstance(instance))
@@ -1591,13 +1585,17 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	var edgeTokens *agenttoken.Admission
+	if cfg.EdgeDispatchURL != "" {
+		edgeTokens = agenttoken.New(agenttoken.Options{DispatchURL: cfg.EdgeDispatchURL})
+	}
 	apiAuthConfig := listenerAPIAuth{
 		token:          apiToken,
 		verifier:       apiVerifier,
 		accounts:       oidcAccounts,
 		google:         googleCallers,
 		brokers:        brokerTokenAuth,
-		edgeProjects:   cfg.EdgeProjects,
+		edgeTokens:     edgeTokens,
 		trustedProxies: trustedProxies,
 		allowedHosts:   cfg.AllowedHosts,
 		logger:         logger,
@@ -1668,14 +1666,14 @@ func main() {
 	}
 	absence := census.New(met, logger.Slog(), censusConfig, absenceCensusTestOptions()...)
 	logger.Info("listener absence census", slog.Bool("enabled", censusConfig.Enabled), slog.Any("machines", censusConfig.Machines))
-	// An edge listener (ENVOY_EDGE_PROJECTS) holds itself to its own NATS grant from its first
+	// An edge listener holds itself to its own NATS grant from its first
 	// connection on (edgeGrant): every connection names its inboxes under its machine's prefix, the
 	// main client reads the stream and owns none, no role lane opens, no wake report is published,
 	// and its delivery handlers keep no role message and publish no exception on a lane the grant
 	// leaves out. Every other listener has none (edge nil).
 	var edge *edgeGrant
-	if len(cfg.EdgeProjects) > 0 {
-		grant, err := newEdgeGrant(cfg.MachineID, cfg.EdgeProjects, met)
+	if edgeTokens != nil {
+		grant, err := newEdgeGrant(cfg.MachineID, met)
 		if err != nil {
 			logger.Error("edge listener grant refused", slog.String("error", err.Error()))
 			os.Exit(1)
@@ -2380,24 +2378,7 @@ func main() {
 			client.Conn.Close()
 			os.Exit(1)
 		}
-		sockets = newRelaySockets(socketsClient, brokerTokenAuth, logger)
-	}
-	// An edge listener reads the repositories its projects' issues resolve to from the broker's
-	// GET /v1/project-repositories, with its own broker account, and its relay holds every GitHub
-	// frame to them. It is set before the relay relays anything, which only the durable binding
-	// below starts.
-	var repositories *edgeRepositories
-	if len(cfg.EdgeProjects) > 0 {
-		repositories = newEdgeRepositories(brokerConfig.BrokerURL, brokerConfig.account(), cfg.EdgeProjects, newEdgeWithheldCounter(met), logger)
-		relays.repositories = repositories
-		sockets.repositories = repositories
-		// The first read of every project's answer is made before /v1 serves, so a relay socket
-		// this replica opens judges a GitHub frame by a fresh answer from its first frame, rather
-		// than waiting for the refresh loop, which starts only after the durable binding. A read
-		// that fails keeps no answer, each read is bounded (edgeRepositoryReadTimeout), and a
-		// socket answers a GitHub frame it cannot judge nak (relaySocket.withhold), so the relay
-		// sends it again.
-		repositories.refresh(context.Background())
+		sockets = newRelaySockets(socketsClient, edgeTokens, sessions, logger)
 	}
 	// The parts a shutdown ends, gathered once: every end of a start that serves /v1 passes them
 	// to shutdownListener.
@@ -2447,7 +2428,6 @@ func main() {
 		senderLimit:         senderMessageLimit,
 		dispatchPrincipal:   dispatchPrincipal,
 		relaySockets:        sockets,
-		repositories:        repositories,
 		repositoryWarnings:  &repositoryWarningCache{},
 		// A test build's registration budget (storeRequestWait); 0 in every deployed build, which
 		// keeps the route budget.
@@ -2582,19 +2562,6 @@ func main() {
 	kvLoopsDone = append(kvLoopsDone, startKeptRoleSweep(kvLoopsCtx, deliveryConfig, roleWakeInterval,
 		sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval)))
 
-	// Phase 6b0: An edge listener reads its projects' repositories again every
-	// edgeRepositoryRefresh and removes the interests of a repository that left them
-	// (runEdgeRepositories). It lists the interest bucket, so it stops with the reapers.
-	if repositories != nil {
-		edgeDone := make(chan struct{})
-		go func() {
-			defer close(edgeDone)
-			ticker := time.NewTicker(edgeRepositoryRefresh)
-			defer ticker.Stop()
-			runEdgeRepositories(kvLoopsCtx, ready, cfg.MachineID, ticker.C)
-		}()
-		kvLoopsDone = append(kvLoopsDone, edgeDone)
-	}
 
 	// Phase 6b0a: Free the slot every session consumer whose session ended without deregistering
 	// holds. The deregistration route deletes the consumer of a registration it removed, and the

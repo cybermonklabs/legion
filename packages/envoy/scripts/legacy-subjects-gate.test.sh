@@ -550,7 +550,7 @@ hub_configmap "$base" "${clean_users[@]}"
 # measurement job's, an edge listener's, the operator's and the hold probe's, which a hub behind
 # its callout admits, and a status settled on its spec, every replica of this generation and
 # available, none terminating.
-jq -n --arg services "listener/host-a/*=system:serviceaccount:envoy:host-a dispatch/example-dispatch/*=system:serviceaccount:dispatch:dispatch daemon/-/-=system:serviceaccount:legion:daemon measure/-/*=google:measure@example-project.iam.gserviceaccount.com edge-listener/edge-a/PRIV=system:serviceaccount:edge:edge-a operator/-/*=system:serviceaccount:envoy-operator:envoy-operator probe/-/*=system:serviceaccount:envoy-operator:envoy-hold-probe" \
+jq -n --arg services "listener/host-a/*=system:serviceaccount:envoy:host-a dispatch/example-dispatch/*=system:serviceaccount:dispatch:dispatch daemon/-/-=system:serviceaccount:legion:daemon measure/-/*=google:measure@example-project.iam.gserviceaccount.com edge-listener/edge-a=system:serviceaccount:edge:edge-a operator/-/*=system:serviceaccount:envoy-operator:envoy-operator probe/-/*=system:serviceaccount:envoy-operator:envoy-hold-probe" \
   '{metadata: {name: "envoy-broker", generation: 7}, spec: {replicas: 2, template: {spec: {containers: [{name: "envoy-broker",
     env: [{name: "BROKER_NATS_URLS", value: "nats://envoy-nats.envoy.svc.cluster.local:4222"}, {name: "BROKER_NATS_SERVICES", value: $services}]}]}}},
     status: {observedGeneration: 7, replicas: 2, updatedReplicas: 2, readyReplicas: 2, availableReplicas: 2, terminatingReplicas: 0}}' >"$base/broker.json"
@@ -2119,9 +2119,8 @@ done
 
 # Behind an auth callout, each entry of the auth service whose kind's grant publishes a notification
 # subject (lib/legacy-subjects-gate-callout-publishers.json) is a publisher too, by the name the
-# service gives its user: the edge listener's among them, since natsgrant.Edge publishes its
-# projects' agent and role subjects. The edge listener's entry is mapped to envoy-cluster, the
-# stack the deployment names the edge listener's replicas under (the scripts README, (a3)).
+# service gives its user. The edge listener's entry is mapped to envoy-cluster, the stack that
+# runs its replicas.
 new_case "(a3) behind an auth callout, the auth service's dispatch, edge listener and listener entries are publishers, and its daemon's, measurement job's, operator's and hold probe's are not"
 hub_configmap "$FAKE" --callout "${clean_users[@]}"
 facts+=(--publisher listener/host-a=envoy-cluster --publisher dispatch/example-dispatch=dispatch-server --publisher edge-listener/edge-a=envoy-cluster)
@@ -2155,6 +2154,17 @@ got=$(jq -nc -L "$here/lib" --arg s "listener/host-a/*=system:serviceaccount:env
   'include "legacy-subjects-gate-publishers"; $s | nats_services')
 [ "$got" = '{"entries":[{"kind":"listener","identity":"listener/host-a"},{"kind":"daemon","identity":"daemon/system:serviceaccount:legion:daemon"}]}' ] ||
   fail "nats_services read the entries as $got"
+done_case
+
+new_case "(a3) only an edge-listener entry omits its scope"
+edge_entry="edge-listener/edge-a=system:serviceaccount:edge:edge-a=cluster-a"
+got=$(jq -nc -L "$here/lib" --arg s "$edge_entry" 'include "legacy-subjects-gate-publishers"; $s | nats_services')
+[ "$got" = '{"entries":[{"kind":"edge-listener","identity":"edge-listener/edge-a"}]}' ] ||
+  fail "nats_services read the scope-free edge listener as $got"
+for entry in "edge-listener/edge-a/PRIV=system:serviceaccount:edge:edge-a" "listener/host-a=system:serviceaccount:envoy:host-a"; do
+  got=$(jq -nc -L "$here/lib" --arg s "$entry" 'include "legacy-subjects-gate-publishers"; $s | nats_services | .error.entry')
+  [ "$got" = "\"$entry\"" ] || fail "nats_services did not refuse $entry: $got"
+done
 done_case
 
 # A Google account's entry writes its account google:<address>, and config.NATSService Name of one

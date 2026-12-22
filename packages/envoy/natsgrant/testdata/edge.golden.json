@@ -1,14 +1,14 @@
 {
   "machine_id": "m",
-  "projects": ["PRIV"],
   "publish": [
     "notifications.agent.>",
-    "notifications.role.PRIV.>",
+    "notifications.role.*.>",
     "notifications.envoy.deliver.*",
+    "notifications.envoy.deliver.*.*",
     "notifications.envoy.relayreply.>",
     "notifications.envoy.resume.>",
     "notifications.envoy.exceptions.notifications.agent.>",
-    "notifications.envoy.exceptions.notifications.role.PRIV.>",
+    "notifications.envoy.exceptions.notifications.role.*.>",
     "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
     "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
     "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-m",
@@ -79,7 +79,7 @@
   ],
   "subscribe": [
     "_INBOX_envoy_edge_m.>",
-    "notifications.envoy.deliver.*",
+    "notifications.envoy.deliver.*.*",
     "notifications.envoy.relayreply.m.>"
   ],
   "publish_deny": ["notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"]

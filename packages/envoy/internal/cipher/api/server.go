@@ -201,17 +201,6 @@ type Deps struct {
 	// DatabasePing is the Postgres ping GET /healthz answers from; nil means Enroll.Store.Pool.Ping.
 	// RegisterEdge sets the edge's to a one-second cache over it (cachedPing).
 	DatabasePing func(context.Context) error
-	// EdgeListeners is each edge listener's entry of BROKER_NATS_SERVICES
-	// (config.NATSCallout.EdgeListeners): GET /v1/project-repositories answers the account an entry
-	// names, presenting its own identity token as a listed caller does, about the projects that
-	// entry lists and no others, and refuses every other account. cmd/cipherd reads them whether or
-	// not it runs the NATS auth service. Nil lists none, where that route answers no caller.
-	EdgeListeners []EdgeListener
-	// ProjectRepositories reads Dispatch's answer for GET /v1/project-repositories, fresh on
-	// every call (projectrepos.Client, at BROKER_PROJECT_REPOSITORIES_URL with the token of
-	// BROKER_PROJECT_REPOSITORIES_TOKEN_FILE). Nil is a broker that reads no project's
-	// repositories, where that route answers every listed edge listener 503 REPOSITORIES_UNKNOWN.
-	ProjectRepositories ProjectRepositoriesReader
 	// AppOperations makes the GitHub App operations POST /v1/github/app-operations asks for, each
 	// as the App BROKER_GITHUB_APP_OPERATIONS binds its caller to (appops.Executor). Nil binds no
 	// caller, so that route refuses every operation 503 APP_OPERATIONS_UNBOUND.
@@ -289,9 +278,6 @@ type server struct {
 	// /healthz writes none: at the edge, whose DatabasePing is a cachedPing, so a caller on the
 	// internet writes no line of its own (RegisterEdge sets the two together).
 	pingLogsItself bool
-	// repositoryCalls counts each edge listener's calls of GET /v1/project-repositories still
-	// waiting on Dispatch, at most maxRepositoryCallsInFlight each.
-	repositoryCalls *callsInFlight
 	// ownOnlyLogged lets MachineLoginsOwnOnlyMessage be written once per person per
 	// ownOnlyLogEvery (machineLoginsOwnOnly).
 	ownOnlyLogged *ratelimit.Keyed
@@ -356,7 +342,6 @@ func Register(mux *http.ServeMux, deps Deps) {
 		holdFloors:      newRecordFloors(),
 		holdRowFloor:    deps.NATSHold.RowFloor,
 		address:         address,
-		repositoryCalls: newCallsInFlight(maxRepositoryCallsInFlight),
 		ownOnlyLogged:   ratelimit.NewKeyed(ratelimit.Limit{Every: ownOnlyLogEvery, Burst: 1}),
 		clock:           deps.timers(),
 	}
@@ -433,17 +418,12 @@ const (
 // never mistaken for a bad credential; and an identity token whose check reached no verdict,
 // because its issuer's discovery document or key set could not be read, is no bad credential
 // either: 503 ISSUER_UNAVAILABLE with Retry-After (refuseIssuerUnavailable), issuer_unavailable on
-// the NATS writer hold's routes. A route a ServiceAccount token authenticates — one a
-// listed caller's token does (accountAuth), one a service's own login token does (serviceAuth)
-// and one an edge listener's token does (edgeListenerAuth) — first spends its source address's
-// bucket (DefaultAccountLimit), a refusal being 429 RATE_LIMITED with Retry-After, so a flood of
-// forged tokens past that bucket costs no verification and no fetch of the issuer's keys; a
-// listed caller must then hold the power its row declares, a service's token must name an
-// account BROKER_SERVICE_LOGINS lists and BROKER_POD_OPERATORS does not map (serviceCaller), and
-// an edge listener's must name an account an edge-listener entry of BROKER_NATS_SERVICES names
-// (edgeListenerCaller). The NATS writer hold's routes (operatorAuth) spend that bucket before the
-// operator's token is verified, for the same reason, and the approval page's routes spend it
-// too: see the authSignIn case.
+// the NATS writer hold's routes. Routes using a listed caller's token (accountAuth) or a
+// service's login token (serviceAuth) first spend a source address's bucket. A flood of forged
+// tokens past that bucket is refused with 429 RATE_LIMITED before any token verification or key
+// fetch. A listed caller must hold the route's power. A service's token must name a
+// BROKER_SERVICE_LOGINS account that BROKER_POD_OPERATORS does not map. The NATS writer hold's
+// routes and the approval page also spend that bucket.
 // A session route and a launcher route ask the hold gate after authenticate, as their own step in
 // handle (routeHandler.hold).
 func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiRoute) (caller, bool) {
@@ -479,11 +459,6 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 			return caller{}, false
 		}
 		return s.operatorCaller(w, r)
-	case authEdgeListener:
-		if s.refuseAccountAddress(w, r) {
-			return caller{}, false
-		}
-		return s.edgeListenerCaller(w, r)
 	case authSignIn:
 		// The page's routes and the sign-in's spend the bucket the account class spends, so no
 		// caller drives them unmetered either. GET /approve/{record} with no session does one
@@ -532,8 +507,6 @@ func (c caller) answerCaller(route routeHandler) (class, id string) {
 		return answer.CallerService, serviceIdentity(c.service)
 	case authOperator:
 		return answer.CallerService, "operator@" + c.operator
-	case authEdgeListener:
-		return answer.CallerEdgeListener, c.edge.Account.Address
 	case authSignIn:
 		if c.signIn.Login == "" {
 			return answer.CallerUnauthenticated, ""
@@ -719,32 +692,6 @@ func (s *server) accountCaller(w http.ResponseWriter, r *http.Request) (caller, 
 	return caller{account: listed, proved: verified.Account}, true
 }
 
-// edgeListenerCaller authenticates an edge listener's own identity token for authenticate, the
-// credential edgeListenerAuth's routes take, and answers the edge-listener entry of
-// BROKER_NATS_SERVICES that names its account (Deps.EdgeListeners). The token is the one a listed
-// caller presents, verified the same way (identityAccount), and its entry is held to the issuers
-// it names as a BROKER_API_ACCOUNTS entry is (issuerNamed); a sound one naming an account no
-// edge-listener entry names, or one whose entry does not name the issuer that signed it, is 403
-// NOT_AN_EDGE_LISTENER, whatever else lists that account: the Envoy listener's entry of kind
-// listener, or its BROKER_API_ACCOUNTS name, makes it no edge listener.
-func (s *server) edgeListenerCaller(w http.ResponseWriter, r *http.Request) (caller, bool) {
-	verified, ok := s.identityAccount(w, r)
-	if !ok {
-		return caller{}, false
-	}
-	for _, edge := range s.deps.EdgeListeners {
-		if edge.Account != verified.Account {
-			continue
-		}
-		if !issuerNamed(w, verified, edge.Issuers, "NOT_AN_EDGE_LISTENER", "edge-listener entry of BROKER_NATS_SERVICES") {
-			return caller{}, false
-		}
-		return caller{edge: edge}, true
-	}
-	writeError(w, http.StatusForbidden, "NOT_AN_EDGE_LISTENER", "this account is named by no edge-listener entry of BROKER_NATS_SERVICES")
-	return caller{}, false
-}
-
 // issuerNamed reports whether the entry that lists verified's account, whose issuer names are
 // issuers, takes verified's token (oidc.NamesIssuer), or writes the refusal: code, the 403 of an
 // account that entry's list does not name, its sentence naming entry. The same account name in
@@ -805,7 +752,7 @@ func identityKeysContext(ctx context.Context) (context.Context, context.CancelFu
 
 // identityAccount verifies r's bearer, a caller's own identity token, and answers the caller it
 // names, its account with its kind and the name of the issuer that signed it, or writes the
-// refusal: the one verification accountCaller and edgeListenerCaller share. Each verifier answers
+// refusal for accountCaller. Each verifier answers
 // oidc.ErrIssuer, reading no key, for a token of an issuer it does not take, so a Google token
 // reaches the Google verifier whatever the Kubernetes issuers' reads answer.
 //

@@ -74,7 +74,7 @@ func sessionSuccessorsHandler(d *listenerDeps) http.HandlerFunc {
 			writeBusUnavailable(w, fmt.Errorf("read the sessions that replaced session %s: %w", sessionID, err))
 			return
 		}
-		shown, err := shownSuccessors(ctx, edgeScopeOf(r, nil), d.sessions, successors)
+		shown, err := shownSuccessors(ctx, edgeScopeOf(r), d.sessions, successors)
 		if err != nil {
 			writeBusUnavailable(w, err)
 			return

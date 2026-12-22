@@ -166,7 +166,7 @@ func TestNoUserButAStreamsOwnerCanRepublishOntoTheCILane(t *testing.T) {
 	}
 	hub := startProbeHub(t, map[string]natsgrant.Permissions{
 		"host":          natsgrant.Host("box-c"),
-		"edge listener": edge(t, "edge-a", "PRIV"),
+		"edge listener": edge(t, "edge-a"),
 		"daemon":        natsgrant.Daemon(),
 		"jsread":        natsgrant.JSRead(),
 		"listener":      natsgrant.Listener("box-a"),
@@ -480,7 +480,7 @@ func TestEveryMessageAUserStoresOnTheCILaneIsRefusedByTheReadersRuleOrRepeatsAKe
 		"host":             natsgrant.Host("box-c"),
 		"dispatch":         natsgrant.Dispatch("example-dispatch"),
 		"webhook listener": natsgrant.WebhookListener("hook-a"),
-		"edge":             edge(t, "edge-a", "PRIV"),
+		"edge":             edge(t, "edge-a"),
 		"daemon":           natsgrant.Daemon(),
 		"clickhouse":       natsgrant.ClickHouse(),
 		"listener":         natsgrant.Listener("hub-a"),

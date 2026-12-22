@@ -57,8 +57,8 @@ func WebhookListenerHostPermissions(machineID string) Permissions {
 // EdgePermissions is the grant of an edge listener's own NATS user (natsgrant.Edge), or its refusal.
 // Like every set built on the listener grant, it denies Dispatch's lane, GitHub's lane and the CI
 // lane.
-func EdgePermissions(machineID string, projects []string) (Permissions, error) {
-	grant, err := natsgrant.Edge(machineID, projects)
+func EdgePermissions(machineID string) (Permissions, error) {
+	grant, err := natsgrant.Edge(machineID)
 	if err != nil {
 		return Permissions{}, err
 	}

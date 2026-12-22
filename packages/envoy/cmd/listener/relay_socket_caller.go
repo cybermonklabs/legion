@@ -9,7 +9,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/agenttoken"
 )
 
 // relayCaller is one caller's sockets on the replica: how many are open, under relaySockets.mu,
@@ -21,13 +21,8 @@ type relayCaller struct {
 	buffered atomic.Int64
 }
 
-// relayCallerKey is the caller a socket's sockets and bytes are counted against: its person, or
-// the service its token names when it names no person (a Caller names one of the two).
-func relayCallerKey(caller ciphertoken.Caller) string {
-	if caller.Person != "" {
-		return "person " + caller.Person
-	}
-	return "service " + caller.Service
+func relayCallerKey(caller agenttoken.Caller) string {
+	return caller.Owner
 }
 
 // admit records socket as open, counted against its session and its caller, or answers the status

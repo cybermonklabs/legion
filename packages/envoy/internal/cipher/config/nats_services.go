@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -29,14 +28,12 @@ type NATSServiceKind string
 // unacknowledged messages (natsgrant.ConsumerAge), an edge listener, the deployment's one operator
 // identity (natsgrant.Operator, of the writer hold's phase) and the writer hold's probe
 // (natsgrant.HoldProbe) are services the NATS auth service admits by their platform identity, each
-// answered with its kind's grant of natsgrant, an edge listener's built for the projects its entry
-// lists (natsgrant.Edge). The webhook listener is the listener that receives GitHub's webhook (its
-// ENVOY_WEBHOOKS names github): its grant is a listener's with GitHub's lane off its publish deny
+// answered with its kind's grant of natsgrant. The webhook listener is the listener that receives
+// GitHub's webhook (its ENVOY_WEBHOOKS names github): its grant is a listener's with GitHub's lane
 // (natsgrant.WebhookListener), so it publishes every GitHub event, which a listener's grant
 // refuses. An edge listener's grant keeps a listener's deny of Dispatch's lane and GitHub's lane.
-// An edge listener's entry is also read for its projects (NATSCallout.EdgeListeners), whether or
-// not the broker runs the auth service. The JetStream reader reads every stream's and consumer's
-// names and infos and no message; a deployment lists one jsread entry for each account its Legion
+// The JetStream reader reads every stream's and consumer's names and infos and no message; a
+// deployment lists one jsread entry for each account its Legion
 // pods run under. The leader step-down service asks the leader of the notification stream, or of
 // one of its consumers, to step down, and reads nothing; a deployment lists one stepdown entry for
 // each account its step-down command runs under. The OSS Verify find-index runner reads the info
@@ -86,8 +83,7 @@ func onlyOne(kind NATSServiceKind) bool {
 }
 
 // NATSService is one BROKER_NATS_SERVICES entry, as ParseNATSServices reads it at load. It is the
-// one reading of an entry: the NATS auth service admits services by it, the broker's API reads the
-// edge listeners from it, and every check of Load that asks an entry's kind or account asks it.
+// one reading of an entry for the NATS auth service and every check of Load that uses it.
 type NATSService struct {
 	Kind NATSServiceKind
 	// MachineID is the machine id the grant is built for, which Dispatch's, a listener's and the
@@ -103,11 +99,11 @@ type NATSService struct {
 	// Kubernetes account, those the entry names, or the first issuer of BROKER_K8S_OIDC_ISSUER
 	// alone where it names none; for a Google account, none.
 	Issuers []string
-	// AllProjects takes the kind's whole grant. When false, the grant uses Projects for
-	// edge-listener and proof-frontier, or the account's exchange projects for other kinds.
+	// AllProjects takes the kind's whole grant. The project-free edge-listener form always does.
+	// Otherwise, the grant uses Projects for proof-frontier or the account's exchange projects
+	// for other kinds.
 	AllProjects bool
-	// Projects lists the project keys in an edge-listener or proof-frontier entry, sorted and
-	// unique. It is nil when the entry lists no keys.
+	// Projects lists the project keys in a proof-frontier entry, sorted and unique.
 	Projects []string
 	// Text is the entry as the setting gives it, which every refusal naming the entry quotes.
 	Text string
@@ -145,10 +141,9 @@ const (
 // - means "the projects this account's exchange entry lists", and the account is written as
 // BROKER_API_ACCOUNTS writes one (ParseAccount), and so are the names of the issuers its token is
 // taken from, which the identity provider of the account's kind, of identities, reads
-// (boot.Settings.EntryIssuers). An edge listener's entry writes, in place of * or -, the projects it
-// serves, and names its issuers as every other entry does:
-// edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>[=<issuer name>[,<issuer name>…]]. A
-// proof-frontier entry also requires project keys in place of * or -:
+// (boot.Settings.EntryIssuers). An edge listener takes no scope:
+// edge-listener/<machine id>=<account>[=<issuer name>[,<issuer name>…]].
+// A proof-frontier entry requires project keys in place of * or -:
 // proof-frontier/-/<KEY>[,<KEY>…]=<account>[=<issuer name>[,<issuer name>…]]. It refuses, naming
 // the entry: an entry of none of these forms or of an unknown kind, one ending in "=" with no
 // issuer name after it among them; a dispatch, listener, webhook-listener or edge-listener entry
@@ -171,8 +166,8 @@ const (
 // command reach no project's messages and no project scope can hold a stream create; a
 // proof-frontier entry with *, -, an empty scope, or a non-Kubernetes account; a second operator,
 // probe or proof-frontier entry, since a deployment has one identity of each; an edge listener's
-// entry with * or -; an edge-listener or proof-frontier entry whose projects are no list of at
-// most oauthwire.MaxProjects project keys named once each; an account ParseAccount refuses (a
+// entry with any scope; a proof-frontier entry whose projects are no list of at most
+// oauthwire.MaxProjects project keys named once each; an account ParseAccount refuses (a
 // namespace's default account, a Google default or service-agent account); the issuer names the
 // account's provider refuses (one BROKER_K8S_OIDC_ISSUER does not hold, one named twice, one on a
 // google: entry, and any while that list is one bare URL or unset); and an account given twice for
@@ -206,19 +201,29 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 
 func parseNATSService(text string, identities boot.Settings) (NATSService, error) {
 	form := func() error {
-		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
+		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, or edge-listener/<machine id>=<account>; scope is * or - where allowed, or <KEY>[,<KEY>…] for proof-frontier, and accounts are system:serviceaccount:<namespace>:<name> or google:<service account email>; got %q", NATSServicesVariable, text)
 	}
 	withAccount, names, named := cutIssuerNames(text)
 	head, account, ok := strings.Cut(withAccount, "=")
 	if !ok || !named {
 		return NATSService{}, form()
 	}
-	parts := strings.Split(head, "/")
-	if len(parts) != 3 {
+	kind, rest, ok := strings.Cut(head, "/")
+	if !ok {
 		return NATSService{}, form()
 	}
-	entry := NATSService{Kind: NATSServiceKind(parts[0]), Text: text}
-	machineID, scope := parts[1], parts[2]
+	entry := NATSService{Kind: NATSServiceKind(kind), Text: text}
+	machineID, scope, scoped := strings.Cut(rest, "/")
+	if entry.Kind == NATSEdgeListener {
+		if scoped {
+			if strings.Contains(scope, "/") {
+				return NATSService{}, form()
+			}
+			return NATSService{}, fmt.Errorf("%s entry %q gives an edge listener a scope; write %q instead", NATSServicesVariable, text, "edge-listener/"+machineID+"="+strings.TrimPrefix(text, head+"="))
+		}
+	} else if !scoped || strings.Contains(scope, "/") {
+		return NATSService{}, form()
+	}
 	switch entry.Kind {
 	case NATSDispatch, NATSListener, NATSWebhookListener, NATSEdgeListener:
 		if machineID == noMachineID {
@@ -239,9 +244,9 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 		return NATSService{}, form()
 	}
 	switch {
-	case entry.Kind == NATSEdgeListener && (scope == allProjectsScope || scope == exchangeScope):
-		return NATSService{}, fmt.Errorf("%s entry %q gives an edge listener %s, and an edge listener serves only the projects its entry names: write them as <KEY>[,<KEY>…]", NATSServicesVariable, text, scope)
-	case entry.Kind == NATSEdgeListener || entry.Kind == NATSProofFrontier:
+	case entry.Kind == NATSEdgeListener:
+		entry.AllProjects = true
+	case entry.Kind == NATSProofFrontier:
 		projects, err := serviceProjects(text, scope)
 		if err != nil {
 			return NATSService{}, err
@@ -290,8 +295,8 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 	return entry, nil
 }
 
-// serviceProjects reads the explicit scope of an edge-listener or proof-frontier entry:
-// comma-separated project keys, sorted and unique, with the same bound as exchange project lists.
+// serviceProjects reads the explicit scope of a proof-frontier entry: comma-separated project
+// keys, sorted and unique, with the same bound as exchange project lists.
 func serviceProjects(text, scope string) ([]string, error) {
 	projects := strings.Split(scope, ",")
 	if len(projects) <= oauthwire.MaxProjects {
@@ -301,20 +306,4 @@ func serviceProjects(text, scope string) ([]string, error) {
 		return nil, fmt.Errorf("%s entry %q lists projects that are no list of project keys: %w", NATSServicesVariable, text, err)
 	}
 	return projects, nil
-}
-
-// EdgeListeners is each edge listener's entry of Services as the broker's API reads it
-// (api.Deps.EdgeListeners): the account its platform token names, the issuers that token is taken
-// from, and the projects the entry lists, the projects GET /v1/project-repositories answers it
-// about. An entry of any other kind is none, whatever projects its own grant reaches.
-func (n NATSCallout) EdgeListeners() []api.EdgeListener {
-	var edges []api.EdgeListener
-	for _, entry := range n.Services {
-		if entry.Kind == NATSEdgeListener {
-			edges = append(edges, api.EdgeListener{
-				Account: entry.Account, Issuers: slices.Clone(entry.Issuers), Projects: slices.Clone(entry.Projects),
-			})
-		}
-	}
-	return edges
 }

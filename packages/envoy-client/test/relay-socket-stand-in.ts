@@ -4,11 +4,9 @@
 // secrets broker's token exchange on the same origin, so a test's session trades for its token
 // and opens its socket at one address: `AGENT_SECRETS_URL` and `ENVOY_URL` both name `url`.
 //
-// It serves the wire as a listener in edge mode does. The upgrade takes `Authorization: DPoP
-// <token>` and a proof of the token's key whose `htm` is GET, whose `htu` is the socket's own
-// http(s) URL and whose `ath` names the token (401 otherwise); the token must be one this broker
-// minted, live and not revoked, and must name the session the path names (403 otherwise); it asks
-// for the subprotocol `envoy-relay.v1` (400 otherwise); and a fifth socket of one session is 429.
+// With an agent token configured, it admits that bearer and rejects any proof header.
+// Without one, it checks a broker token and its proof for the existing refresh tests. Every
+// upgrade needs the subprotocol `envoy-relay.v1`, and a fifth socket of one session is refused.
 // It reads a socket's frames one at a time and handles each in full before the next, a ping
 // included, whose pong Bun sends as it reads it: so a `sub` is held, and every frame before a ping
 // handled, by the time that ping's pong goes out, and a successful `sub` has no answer of its own.
@@ -220,6 +218,8 @@ export interface RelaySocketStandInOptions {
     request: Request,
     standIn: RelaySocketStandIn
   ) => Response | undefined | Promise<Response | undefined>;
+  /** When set, upgrades admit this exact bearer and no proof of possession. */
+  readonly agentToken?: string;
 }
 
 /** Starts the stand-in on a port the kernel picks. */
@@ -375,27 +375,39 @@ export function startRelaySocketStandIn(
       }
       const session = decodeURIComponent(matched[1] ?? "");
       const authorization = request.headers.get("Authorization") ?? "";
-      const token = authorization.startsWith("DPoP ") ? authorization.slice("DPoP ".length) : "";
+      const token = authorization.startsWith("DPoP ")
+        ? authorization.slice("DPoP ".length)
+        : authorization.startsWith("Bearer ")
+          ? authorization.slice("Bearer ".length)
+          : "";
       if (standIn.refuseUpgrades !== undefined) {
         return refuse(session, token, standIn.refuseUpgrades, "refused while the test says so");
       }
-      const proof = verifiedProof(request.headers.get("DPoP") ?? "");
-      const held = live(token);
-      if (held === undefined) return refuse(session, token, 401, "the token is not live");
-      if (proof === undefined) return refuse(session, token, 401, "the proof does not verify");
-      const jkt = await thumbprintOf(proof.jwk as Parameters<typeof thumbprintOf>[0]);
-      const ath = createHash("sha256").update(token).digest("base64url");
-      const htu = `${standIn.url}/v1/sessions/${matched[1]}/relay`;
-      if (
-        jkt !== held.jkt ||
-        proof.claims.htm !== "GET" ||
-        proof.claims.htu !== htu ||
-        proof.claims.ath !== ath
-      ) {
-        return refuse(session, token, 401, "the proof does not name this request and token");
-      }
-      if (held.session !== session) {
-        return refuse(session, token, 403, `the token names ${held.session}, not ${session}`);
+      if (options.agentToken !== undefined) {
+        if (authorization !== `Bearer ${options.agentToken}` || request.headers.has("DPoP")) {
+          return refuse(session, token, 401, "agent_token_required");
+        }
+      } else {
+        const proof = verifiedProof(request.headers.get("DPoP") ?? "");
+        const held = live(token);
+        if (held === undefined) return refuse(session, token, 401, "the token is not live");
+        if (proof === undefined || !authorization.startsWith("DPoP ")) {
+          return refuse(session, token, 401, "the proof does not verify");
+        }
+        const jkt = await thumbprintOf(proof.jwk as Parameters<typeof thumbprintOf>[0]);
+        const ath = createHash("sha256").update(token).digest("base64url");
+        const htu = `${standIn.url}/v1/sessions/${matched[1]}/relay`;
+        if (
+          jkt !== held.jkt ||
+          proof.claims.htm !== "GET" ||
+          proof.claims.htu !== htu ||
+          proof.claims.ath !== ath
+        ) {
+          return refuse(session, token, 401, "the proof does not name this request and token");
+        }
+        if (held.session !== session) {
+          return refuse(session, token, 403, `the token names ${held.session}, not ${session}`);
+        }
       }
       const asked = (request.headers.get("Sec-WebSocket-Protocol") ?? "")
         .split(",")

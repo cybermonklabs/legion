@@ -51,14 +51,9 @@ func entryTexts(services []NATSService) string {
 	return strings.Join(texts, " ")
 }
 
-// The NATS auth service's settings: none set is no service, and neither is BROKER_NATS_SERVICES
-// alone holding only edge listeners' entries; any other set needs the hub's URLs and the three
-// seed files, each holding a seed of its own kind; an audience for a kind of platform token needs
-// that kind's issuer, and an edge listener's account the issuer its identity token comes from; the
-// hub account is $G unset, and refused naming its setting and never its value unless it is $G or
-// one subject token of at most 64 characters that holds no nkey seed in any spelling, nor JETSTREAM;
-// and the shared Envoy bearer is gone, its variables refused naming the account token file that
-// replaces it.
+// The NATS auth service needs the hub's URLs and three seed files. A provider's audience needs
+// its issuer. The hub account is $G when unset; the broker refuses JETSTREAM, any account that
+// is not a subject token of at most 64 characters, and any account holding a key seed.
 func TestNATSCalloutSettings(t *testing.T) {
 	user, account, curve, seeds := natsSeeds(t)
 	full := func() map[string]string {
@@ -107,6 +102,31 @@ func TestNATSCalloutSettings(t *testing.T) {
 			t.Fatalf("read %+v, want %+v with the services %s", cfg.NATS, want, e["BROKER_NATS_SERVICES"])
 		}
 	})
+	t.Run("edge listener service takes no project scope", func(t *testing.T) {
+		e := full()
+		e["BROKER_K8S_OIDC_ISSUER"] = "https://issuer.example"
+		e["BROKER_NATS_K8S_AUDIENCE"] = "envoy-nats"
+		const account = "system:serviceaccount:example-ns:example-edge-listener"
+		const replacement = "edge-listener/edge-a=" + account
+		const old = "edge-listener/edge-a/PRIV,OTHER=" + account
+		e[NATSServicesVariable] = old
+		_, err := Load(env(e))
+		if err == nil || !strings.Contains(err.Error(), NATSServicesVariable) || !strings.Contains(err.Error(), old) || !strings.Contains(err.Error(), replacement) {
+			t.Fatalf("old edge entry: want a refusal naming the entry and its replacement, got %v", err)
+		}
+		e[NATSServicesVariable] = replacement
+		cfg, err := Load(env(e))
+		if err != nil {
+			t.Fatalf("load project-free edge entry: %v", err)
+		}
+		if !cfg.NATS.Enabled() || len(cfg.NATS.Services) != 1 {
+			t.Fatalf("want the NATS auth service with one entry, got %+v", cfg.NATS)
+		}
+		entry := cfg.NATS.Services[0]
+		if entry.Kind != NATSEdgeListener || entry.MachineID != "edge-a" || entry.Account.Address != account || len(entry.Projects) != 0 {
+			t.Fatalf("want machine edge-a and its account with no project keys, got %+v", entry)
+		}
+	})
 	// BROKER_NATS_ACCOUNT is the account every client the service admits is placed in: $G unset,
 	// and as given when it is $G or one subject token of at most 64 characters, its surrounding
 	// space trimmed as every other setting's is.
@@ -124,74 +144,29 @@ func TestNATSCalloutSettings(t *testing.T) {
 			}
 		})
 	}
-	// BROKER_NATS_SERVICES alone runs no auth service, and is read for the edge listeners its
-	// entries name (GET /v1/project-repositories): with every entry an edge-listener one, it loads
-	// as it was given and the service stays off.
-	t.Run("only edge-listener services is no service", func(t *testing.T) {
+	t.Run("an edge entry needs a hub", func(t *testing.T) {
 		e := validEnv()
-		e["BROKER_K8S_OIDC_ISSUER"], e["BROKER_K8S_OIDC_AUDIENCE"] = "https://issuer.example", "broker"
-		e["BROKER_NATS_SERVICES"] = "edge-listener/edge-a/PRIV=system:serviceaccount:example-ns:example-edge-listener"
-		cfg, err := Load(env(e))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if cfg.NATS.Enabled() || entryTexts(cfg.NATS.Services) != e["BROKER_NATS_SERVICES"] || len(cfg.NATS.URLs) != 0 || cfg.NATS.SeedFile != "" {
-			t.Fatalf("an environment naming only edge-listener services configured %+v, want them read and no service", cfg.NATS)
+		e[NATSServicesVariable] = "edge-listener/edge-a=system:serviceaccount:example-ns:example-edge-listener"
+		_, err := Load(env(e))
+		if err == nil || !strings.Contains(err.Error(), "BROKER_NATS_URLS") {
+			t.Fatalf("an edge entry without a hub: want a refusal naming BROKER_NATS_URLS, got %v", err)
 		}
 	})
-	// The cluster issuer a Kubernetes edge listener needs is BROKER_K8S_OIDC_ISSUER in either form:
-	// named entries do as well as one URL, and the edge listener's entry names its own among them,
-	// which the broker's API reads it with.
 	t.Run("a Kubernetes edge listener beside named cluster issuers", func(t *testing.T) {
-		e := namedIssuersEnv()
-		e["BROKER_NATS_SERVICES"] = "edge-listener/edge-a/PRIV=system:serviceaccount:example-ns:example-edge-listener=" + secondIssuer.Name
+		e := full()
+		for key, value := range namedIssuersEnv() {
+			e[key] = value
+		}
+		e[NATSServicesVariable] = "edge-listener/edge-a=system:serviceaccount:example-ns:example-edge-listener=" + secondIssuer.Name
+		e["BROKER_NATS_K8S_AUDIENCE"] = "envoy-nats"
 		cfg, err := Load(env(e))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if edges := cfg.NATS.EdgeListeners(); len(edges) != 1 || !slices.Equal(edges[0].Issuers, []string{secondIssuer.Name}) {
-			t.Fatalf("an edge listener naming the issuer %s read as %+v, want that issuer alone", secondIssuer.Name, edges)
+		if services := cfg.NATS.Services; len(services) != 1 || !slices.Equal(services[0].Issuers, []string{secondIssuer.Name}) {
+			t.Fatalf("an edge listener naming the issuer %s read as %+v, want that issuer alone", secondIssuer.Name, services)
 		}
 	})
-	// An edge listener is a caller of the broker's API, so its entry needs the issuer whose
-	// identity token its account presents, as a BROKER_API_ACCOUNTS entry of the same kind does.
-	// A Google entry is a Google caller: it alone lets BROKER_GOOGLE_OIDC_AUDIENCE be set, and it
-	// is refused without that audience. A Kubernetes entry is refused without the cluster issuer.
-	t.Run("a Google edge listener is the audience's Google caller", func(t *testing.T) {
-		e := validEnv()
-		e["BROKER_GOOGLE_OIDC_AUDIENCE"] = "https://broker.example/machines"
-		e["BROKER_NATS_SERVICES"] = "edge-listener/edge-g/PRIV=google:example-edge@example-project.iam.gserviceaccount.com"
-		cfg, err := Load(env(e))
-		if err != nil {
-			t.Fatal(err)
-		}
-		machines, _ := boot.ConfigOf[google.Config](cfg.Identity, google.Kind)
-		if machines.Audience != e["BROKER_GOOGLE_OIDC_AUDIENCE"] || entryTexts(cfg.NATS.Services) != e["BROKER_NATS_SERVICES"] || cfg.NATS.Enabled() {
-			t.Fatalf("a Google edge listener with its audience configured audience %q and %+v", machines.Audience, cfg.NATS)
-		}
-	})
-	for name, row := range map[string]struct {
-		edit  map[string]string
-		names string
-	}{
-		"a Google edge listener with no Google audience": {map[string]string{
-			"BROKER_NATS_SERVICES": "edge-listener/edge-g/PRIV=google:example-edge@example-project.iam.gserviceaccount.com",
-		}, "BROKER_GOOGLE_OIDC_AUDIENCE"},
-		"a Kubernetes edge listener with no cluster issuer": {map[string]string{
-			"BROKER_NATS_SERVICES": "edge-listener/edge-a/PRIV=system:serviceaccount:example-ns:example-edge-listener",
-		}, "BROKER_K8S_OIDC_ISSUER"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			e := validEnv()
-			for key, value := range row.edit {
-				e[key] = value
-			}
-			_, err := Load(env(e))
-			if err == nil || !strings.Contains(err.Error(), row.names) || !strings.Contains(err.Error(), "edge-listener") {
-				t.Fatalf("want a refusal naming %s and the edge-listener entry, got %v", row.names, err)
-			}
-		})
-	}
 	// An entry is parsed once, at load, and every rule that reads an entry's kind or account reads
 	// that parse, so a malformed entry is refused for its form before any of them. An edge
 	// listener's entry with no account, with no cluster issuer set, is refused as no entry, never
@@ -201,7 +176,7 @@ func TestNATSCalloutSettings(t *testing.T) {
 		env   func() map[string]string
 		entry string
 	}{
-		"an edge listener's entry with no account, and no cluster issuer": {validEnv, "edge-listener/edge-a/PRIV"},
+		"an edge listener's entry with no account, and no cluster issuer": {validEnv, "edge-listener/edge-a"},
 		"a listener's entry with no account, beside the auth service":     {full, "listener/dev-stack/*"},
 		"an edge listener's entry with two machine ids":                   {validEnv, "edge-listener/edge-a/edge-b/PRIV=system:serviceaccount:example-ns:example-edge-listener"},
 	} {
@@ -236,13 +211,13 @@ func TestNATSCalloutSettings(t *testing.T) {
 			for _, name := range []string{"BROKER_NATS_URLS", "BROKER_NATS_SEED_FILE", "BROKER_NATS_ISSUER_SEED_FILE", "BROKER_NATS_XKEY_SEED_FILE"} {
 				delete(e, name)
 			}
-			e["BROKER_NATS_SERVICES"] = "edge-listener/edge-a/PRIV=system:serviceaccount:example-ns:example-edge-listener " + e["BROKER_NATS_SERVICES"]
+			e["BROKER_NATS_SERVICES"] = "edge-listener/edge-a=system:serviceaccount:example-ns:example-edge-listener " + e["BROKER_NATS_SERVICES"]
 		}, "BROKER_NATS_URLS"},
 		{"edge-listener services and a seed file", func(e map[string]string) {
 			for _, name := range []string{"BROKER_NATS_URLS", "BROKER_NATS_ISSUER_SEED_FILE", "BROKER_NATS_XKEY_SEED_FILE"} {
 				delete(e, name)
 			}
-			e["BROKER_NATS_SERVICES"] = "edge-listener/edge-a/PRIV=system:serviceaccount:example-ns:example-edge-listener"
+			e["BROKER_NATS_SERVICES"] = "edge-listener/edge-a=system:serviceaccount:example-ns:example-edge-listener"
 		}, "BROKER_NATS_URLS"},
 		{"a user seed in the issuer file", func(e map[string]string) { e["BROKER_NATS_ISSUER_SEED_FILE"] = user }, "BROKER_NATS_ISSUER_SEED_FILE"},
 		{"a user seed in the xkey file", func(e map[string]string) { e["BROKER_NATS_XKEY_SEED_FILE"] = user }, "BROKER_NATS_XKEY_SEED_FILE"},

@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Edge listener grants use the machine ID alone. The listener authorizes role requests by the Dispatch agent token's projects. Static edge users must take the grant in `natsgrant/testdata/edge.golden.json` before starting the listener.
+
+  Edge relay frames travel on `notifications.envoy.deliver.<token id>.<session id>`, outside the notification stream. Ordinary session subscriptions do not change. Enable the edge on the clustered hub's NATS 2.15.4 only in an account where no session credential grants a broader subscription, such as `notifications.>`.
+
+  Broker authentication takes `edge-listener/<machine id>=<account>[=<issuers>]`. A scoped entry refuses startup and names its replacement. Remove the broker's `BROKER_PROJECT_REPOSITORIES_URL` and `BROKER_PROJECT_REPOSITORIES_TOKEN_FILE`; the broker no longer serves `GET /v1/project-repositories`.
+time: 2026-12-21T09:14:46Z
+custom:
+  Issue: INFRA-7414

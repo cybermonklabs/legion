@@ -194,9 +194,9 @@ const ErrorWireSchema = z.object({
   // server creates no more), 413 `too_large` (the consumer's filter makes a request past the
   // server's max payload, refused at every retry), 409 `not_requested` (the registration asked
   // for no consumer) and 409 `invalid_session_id` (the id names no consumer). A registration an
-  // edge listener holds to the projects of the session's token: 403 `topic_not_in_project` (a
-  // topic of no project of the token's) and 403 `repository_not_in_project` (a GitHub topic of no
-  // repository of those projects), each naming the topics it refused in `refused`
+  // edge listener holds to the projects of the session's token: 403 `topic_not_in_project` or
+  // `github_not_served`, each naming the topics it refused in `refused`. Older listeners may
+  // answer `repository_not_in_project` for a GitHub topic outside the permitted repositories.
   // (`registerWithRelay` drops exactly those and registers the rest); 503 `repositories_unknown`
   // (it could not read which repositories those projects hold, so every topic is kept and the
   // heartbeat asks again) and 403 `token_not_admitted` (the token itself is not one the edge
@@ -970,10 +970,7 @@ export class EnvoyApiError extends Error {
    *  whatever its state. */
   readonly claimReleased: boolean | undefined;
   /**
-   * The whole seconds until the sender may send again, when the body names them: a
-   * `sender_rate_limited` refusal's `retry_after_seconds`. The client never sends a refused
-   * message again by itself (`request` sends no 429 again), so a caller that wants the message
-   * sent waits this long and sends it again.
+   * The delay in whole seconds named by `retry_after_seconds` or `Retry-After`.
    */
   readonly retryAfterSeconds: number | undefined;
   /** The topics a registration's project refusal names (`topic_not_in_project`,
@@ -1004,6 +1001,7 @@ export class EnvoyApiError extends Error {
       readonly url: string;
       readonly status: number;
       readonly responseBody: string;
+      readonly retryAfter?: string | undefined;
     },
     shown: {
       readonly tokens?: Tokens;
@@ -1047,7 +1045,11 @@ export class EnvoyApiError extends Error {
     this.sessionState = parsed?.holder_state ?? parsed?.state;
     this.lastSeen = parsed?.last_seen;
     this.claimReleased = parsed?.claim_released;
-    this.retryAfterSeconds = parsed?.retry_after_seconds;
+    const header = details.retryAfter?.trim();
+    const seconds = header !== undefined && /^\d+$/.test(header) ? Number(header) : 0;
+    this.retryAfterSeconds =
+      parsed?.retry_after_seconds ??
+      (Number.isSafeInteger(seconds) && seconds > 0 ? seconds : undefined);
     this.refused = parsed?.refused;
     this.notSent = notSentAnswer && shown.afterUnanswered !== true;
   }
@@ -1538,6 +1540,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
             url: shown(url),
             status: response.status,
             responseBody: body,
+            retryAfter: response.headers.get("Retry-After") ?? undefined,
           },
           {
             tokens: redacted,
@@ -1561,8 +1564,12 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           sent = true;
         }
         if (options.busUnansweredStands === true && isBusUnanswered(error)) busUnanswered = error;
-        // A 5xx that names a reason is the listener's refusal of the call, which stands.
-        end = () => (error.reason === undefined ? (busUnanswered ?? error) : error);
+        // An explicit refusal of this attempt stands rather than the earlier bus error.
+        end = () =>
+          error.reason === undefined &&
+          !(response.status === 503 && error.code === "agent_token_unanswered")
+            ? (busUnanswered ?? error)
+            : error;
       }
       lastEnd = end;
       if (!lastAttempt) {

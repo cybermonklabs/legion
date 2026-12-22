@@ -68,7 +68,7 @@ func startExpiryGrantHub(t *testing.T) expiryGrantHub {
 	listenerHost, host := natsgrant.ListenerHost("m"), natsgrant.Host("m")
 	own, err := natsgrant.Session("ses_expiry_grant")
 	require.NoError(t, err)
-	edge := edge(t, "m", "PRIV")
+	edge := edge(t, "m")
 	_, hub.uri = testnats.StartImageConfig(t, testnats.HubImage, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: listenerKey, Publish: listener.Publish, Subscribe: listener.Subscribe},
 		testnats.StaticUser{NKey: dispatchKey, Publish: dispatch.Publish, Subscribe: dispatch.Subscribe},

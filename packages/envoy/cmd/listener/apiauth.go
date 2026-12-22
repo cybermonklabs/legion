@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -46,6 +47,7 @@ const (
 	credentialOIDC            = "oidc"
 	credentialGoogle          = "google"
 	credentialBroker          = "broker"
+	credentialAgentToken       = "agent_token"
 )
 
 // The warnings an admission on one of the credentials the shared token's removal waits on logs,
@@ -82,10 +84,7 @@ type listenerAPIAuth struct {
 	google *googleIdentities
 	// brokers takes access tokens the secrets broker issued; nil on a listener that takes none.
 	brokers *brokerTokens
-	// edgeProjects is ENVOY_EDGE_PROJECTS (config.Service.EdgeProjects): the projects an edge
-	// listener serves, empty on every other listener. Non-empty, /v1 admits a broker token alone,
-	// and only one EdgeAdmits admits (project_scope.go).
-	edgeProjects []string
+	edgeTokens *agenttoken.Admission
 	// trustedProxies is ENVOY_TRUSTED_PROXY_RANGES (parseTrustedProxyRanges): the proxies, beside
 	// Google's front ends at the edge, whose X-Forwarded-For /v1 reads its caller from
 	// (forwardingProxies); empty on a listener reached directly. A request from one of them is
@@ -125,7 +124,7 @@ func (a listenerAPIAuth) clk() clock.Clock {
 // requiresBearer reports whether /v1 takes a bearer, which is what closes it to a caller that
 // presents none. An edge listener always does: it admits a broker token alone.
 func (a listenerAPIAuth) requiresBearer() bool {
-	return a.token != "" || a.verifier != nil || a.google != nil || len(a.edgeProjects) > 0
+	return a.token != "" || a.verifier != nil || a.google != nil || a.edgeTokens != nil
 }
 
 // googleIdentities admits a caller by its own Google identity token, the credential of a caller
@@ -429,7 +428,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 		panic("listener API auth built with Google identities but no verifier for them")
 	}
 	open := !auth.requiresBearer()
-	proxies := forwardingProxies(len(auth.edgeProjects) > 0, auth.trustedProxies)
+	proxies := forwardingProxies(auth.edgeTokens != nil, auth.trustedProxies)
 	warnings := newAdmissionWarnings(auth.clk().Now)
 	routeOf := func(r *http.Request) string {
 		if auth.route != nil {
@@ -446,6 +445,8 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			case credentialBroker:
 				caller, _ := brokerCaller(r)
 				record.principal = caller.Session
+			case credentialAgentToken:
+				record.principal = requestPrincipal(r)
 			case credentialOIDC, credentialGoogle:
 				record.principal = verifiedPrincipal(r)
 			}
@@ -469,7 +470,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 		}
 		_, presented := ciphertoken.Presented(r)
 		viaTrustedProxy := fromForwardingProxy(r.RemoteAddr, auth.trustedProxies)
-		if !(auth.brokers != nil && presented) && viaTrustedProxy {
+		if auth.edgeTokens == nil && !(auth.brokers != nil && presented) && viaTrustedProxy {
 			auth.refuseProxiedWithoutBrokerToken(w, r, routeOf(r))
 			return
 		}
@@ -488,13 +489,20 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				return
 			}
 		}
+		if auth.edgeTokens != nil {
+			caller, ok := auth.admitEdge(w, r)
+			if ok {
+				admit(w, r.WithContext(withEdgeHold(r.Context(), caller, auth.logger)), credentialAgentToken)
+			}
+			return
+		}
 		if auth.brokers != nil && presented {
 			// An edge listener, and a listener reached through a trusted proxy, gives a body-less
 			// request its proof back on a 503 (proofReleasingWriter), so the one retry the load
 			// balancer in front of it sends of that request, with the same proof, is not refused as
 			// a replay. A peer reached directly sends no such retry.
 			var spend *proofSpend
-			if r.ContentLength == 0 && (len(auth.edgeProjects) > 0 || viaTrustedProxy) {
+			if r.ContentLength == 0 && viaTrustedProxy {
 				spend = &proofSpend{}
 				r = r.WithContext(withProofSpend(r.Context(), spend))
 			}
@@ -523,18 +531,6 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				return
 			}
 			ctx := withBrokerCaller(r.Context(), caller)
-			if len(auth.edgeProjects) > 0 {
-				if err := EdgeAdmits(auth.edgeProjects, caller); err != nil {
-					auth.logger.Warn("listener: edge listener refused a broker token",
-						slog.String("session", caller.Session),
-						slog.String("reason", err.Error()),
-						slog.Any("served", auth.edgeProjects),
-						slog.String("path", r.URL.Path))
-					writeJSON(w, http.StatusForbidden, listenerwire.EdgeRefusal{Reason: edgeTokenNotAdmitted, Error: err.Error()})
-					return
-				}
-				ctx = withEdgeHold(ctx, auth.logger)
-			}
 			if spend != nil {
 				w = &proofReleasingWriter{ResponseWriter: w, r: r, spend: spend, logger: auth.logger}
 			}
@@ -547,12 +543,6 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				return
 			}
 			admit(w, r, credentialNone)
-			return
-		}
-		// An edge listener admits a broker token alone (EdgeAdmits): whatever else a request
-		// presents, it is refused here as an unknown credential is, before any bearer is compared.
-		if len(auth.edgeProjects) > 0 {
-			writeJSONError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
 
@@ -1024,6 +1014,9 @@ func splitAccountList(setting, value string) ([]string, error) {
 // credential says who is calling rather than whether they may.
 func describeListenerAPIAuth(auth listenerAPIAuth, issuer string) string {
 	named := make([]string, 0, 4)
+	if auth.edgeTokens != nil {
+		return "Dispatch personal agent tokens only"
+	}
 	if auth.token != "" {
 		named = append(named, "shared token")
 	}
@@ -1038,9 +1031,6 @@ func describeListenerAPIAuth(auth listenerAPIAuth, issuer string) string {
 		named = append(named, "google "+auth.google.audience+" for "+strings.Join(auth.google.accounts, ", "))
 	}
 	if described := auth.brokers.describe(); described != "" {
-		if len(auth.edgeProjects) > 0 {
-			described += " alone, as the edge listener of " + strings.Join(auth.edgeProjects, ", ")
-		}
 		named = append(named, described)
 	}
 	if len(named) == 0 {

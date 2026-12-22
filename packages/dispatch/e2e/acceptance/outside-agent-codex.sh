@@ -32,6 +32,7 @@
 # Every process it starts runs with `env -i`, the device login's HOME and these settings alone,
 # the outside person's (section (c) of the public leg):
 #   ENVOY_URL=<OUTSIDE_LISTENER_URL> ENVOY_INBOUND=listener DISPATCH_URL=<OUTSIDE_DISPATCH_URL>
+#   ENVOY_TOKEN_FILE=<OUTSIDE_AGENT_TOKEN_FILE>
 #   DISPATCH_TOKEN_BROKER=1 AGENT_SECRETS_URL=<OUTSIDE_BROKER_URL>
 #   AGENT_SECRETS_MACHINE_IDENTITY=device-login AGENT_SECRETS_PROJECTS=<OUTSIDE_PROJECT>
 # beside PATH, HOME, TERM, TMPDIR and CODEX_HOME. No model credential reaches any of them. Calls
@@ -40,6 +41,7 @@
 # Inputs:
 #   OUTSIDE_DISPATCH_URL, OUTSIDE_BROKER_URL, OUTSIDE_LISTENER_URL
 #                             the three edge origins, as the public leg takes them.
+#   OUTSIDE_AGENT_TOKEN_FILE  file holding the Dispatch personal agent token for the Envoy edge.
 #   OUTSIDE_INSIDE_DISPATCH_URL
 #                             Dispatch's private origin, which C2's control points DISPATCH_URL at:
 #                             the tool must not answer there as at the edge. No default; without it
@@ -157,6 +159,8 @@ emit "row${tab}want${tab}got${tab}verdict"
 dispatch=${OUTSIDE_DISPATCH_URL:-}
 broker=${OUTSIDE_BROKER_URL:-}
 listener=${OUTSIDE_LISTENER_URL:-}
+agent_token_file=${OUTSIDE_AGENT_TOKEN_FILE:-}
+case $agent_token_file in '' | /*) ;; *) agent_token_file="$PWD/$agent_token_file" ;; esac
 inside=${OUTSIDE_INSIDE_DISPATCH_URL:-}
 project=${OUTSIDE_PROJECT:-}
 person=${OUTSIDE_PERSON:-}
@@ -239,7 +243,14 @@ finish() {
   exit 0
 }
 
-problem=$(lacking OUTSIDE_DISPATCH_URL OUTSIDE_BROKER_URL OUTSIDE_LISTENER_URL OUTSIDE_PROJECT OUTSIDE_PERSON OUTSIDE_PEER_SESSION OUTSIDE_DEVICE_LOGIN_HOME)
+problem=$(lacking OUTSIDE_DISPATCH_URL OUTSIDE_BROKER_URL OUTSIDE_LISTENER_URL OUTSIDE_AGENT_TOKEN_FILE OUTSIDE_PROJECT OUTSIDE_PERSON OUTSIDE_PEER_SESSION OUTSIDE_DEVICE_LOGIN_HOME)
+if [ -z "$problem" ]; then
+  if [ ! -f "$agent_token_file" ] || [ ! -r "$agent_token_file" ]; then
+    problem="OUTSIDE_AGENT_TOKEN_FILE does not name a readable file"
+  elif [[ ! $(<"$agent_token_file") =~ ^[[:space:]]*dsp_[A-Za-z0-9_-]{43}[[:space:]]*$ ]]; then
+    problem="OUTSIDE_AGENT_TOKEN_FILE does not hold a Dispatch personal agent token"
+  fi
+fi
 [ -n "$problem" ] || [ -n "$work" ] || problem="mktemp -d made no scratch directory"
 if [ -z "$problem" ] && [ ! -f "$login_home/.config/legion/device-login.json" ]; then
   problem="no device login at $login_home/.config/legion/device-login.json"
@@ -356,6 +367,7 @@ codex_env=(
   "CODEX_HOME=$codex_home"
   "ENVOY_URL=$listener"
   "ENVOY_INBOUND=listener"
+  "ENVOY_TOKEN_FILE=$agent_token_file"
   "DISPATCH_URL=$dispatch"
   "DISPATCH_TOKEN_BROKER=1"
   "AGENT_SECRETS_URL=$broker"
@@ -372,6 +384,7 @@ probe_env=(
   "TMPDIR=${TMPDIR:-/tmp}"
   "ENVOY_URL=$listener"
   "ENVOY_INBOUND=listener"
+  "OUTSIDE_AGENT_TOKEN_FILE=$agent_token_file"
   "DISPATCH_URL=$dispatch"
   "DISPATCH_TOKEN_BROKER=1"
   "AGENT_SECRETS_URL=$broker"

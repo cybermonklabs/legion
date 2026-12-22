@@ -175,16 +175,15 @@ func requireRefusal(t *testing.T, who string, got readerRefusal, want readerWant
 // pod (M1) by a launcher logged in with it, the renewal of that pod (M2), the token login of
 // BROKER_SERVICE_LOGINS (M3), the registrar's own token at the registration route and its release
 // (M4), the pod token a registration carries (M5), which also takes the registration audience,
-// Dispatch's call as a caller of BROKER_API_ACCOUNTS (M6) and the edge listener's GET
-// /v1/project-repositories (M7). Each refuses an expired token of the second listed audience as
-// expired, and a token of an audience nobody lists, sound or expired, and one of the exchange,
+// and Dispatch's call as a caller of BROKER_API_ACCOUNTS (M6). Each refuses an expired token of
+// the second listed audience as expired, and a token of an audience nobody lists, sound or
+// expired, and one of the exchange,
 // registration or NATS audience, as invalid, each with the codes it answers one audience today; the
 // token login's refusal names both listed audiences. The renewal refuses another pod's token of the
 // second listed audience, and the enrolment one bound to no pod. The token exchange (X1) refuses a
 // pod's token of each listed audience as minted for another audience and mints for the pod's token
 // of its own. A broker with neither BROKER_K8S_OIDC_ISSUER nor BROKER_K8S_OIDC_AUDIENCE has no
-// token login and no account tokens. The test fails for a member with no row. M1 to M7 and X1 are
-// the plan's names for the readers (dispatch://INFRA-5514/artifact/plan-md).
+// token login and no account tokens. The test fails if a member has no row.
 //
 // The token login spends its source address's bucket (a burst of 10) before it verifies the
 // token, and its account's (a burst of 5) once the token verifies, and each broker process holds
@@ -195,9 +194,9 @@ func requireRefusal(t *testing.T, who string, got readerRefusal, want readerWant
 func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
-	nats := natsCalloutEnv(t, "edge-listener/edge-a/PRIV="+edgeListenerAccount)
+	nats := natsCalloutEnv(t, "edge-listener/edge-a="+edgeListenerAccount)
 	natsAudience := envSetting(t, nats, "BROKER_NATS_K8S_AUDIENCE")
-	settings := rig.env(rig.access, rig.repositories, nats, []string{
+	settings := rig.env(rig.access, nats, []string{
 		// After the rig's own, one audience: os/exec keeps the last copy of a variable.
 		"BROKER_K8S_OIDC_AUDIENCE=" + podAudienceList,
 		"BROKER_SERVICE_LOGINS=" + registrarService + "=" + registrarAccount,
@@ -264,9 +263,7 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 	}
 	const releasePath = "/v1/oauth/exchange/pod-sessions/release"
 	pendingPath := "/v1/pending?approver=" + url.QueryEscape(person)
-	const repositoriesPath = "/v1/project-repositories?project=PRIV"
-	// The refusals of the routes that authenticate a caller's own token (serviceAuth,
-	// accountAuth and edgeListenerAuth).
+	// Refusals of the routes that authenticate a caller's own token (serviceAuth and accountAuth).
 	accountExpired := readerWant{status: http.StatusUnauthorized, code: "ACCOUNT_TOKEN_EXPIRED"}
 	accountInvalid := readerWant{status: http.StatusUnauthorized, code: "ACCOUNT_TOKEN_INVALID"}
 	podExpired := readerWant{status: http.StatusForbidden, code: "POD_TOKEN_EXPIRED"}
@@ -360,17 +357,6 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 		},
 		wants: listedAudienceReader(accountExpired, accountInvalid, ""),
 	}
-	m7 := podTokenReader{
-		name: "M7 an edge listener",
-		take: func(t *testing.T, kind podTokenKind) {
-			status, answer := live.callAs(t, http.MethodGet, repositoriesPath, tokenOf(t, edgeListenerAccount, kind, ""), "", "")
-			requirePRIVsRepositories(t, "the edge listener of PRIV with its token of "+kind.audience, status, answer)
-		},
-		refuse: func(t *testing.T, kind podTokenKind) readerRefusal {
-			return refusalFromJSON(live.callAs(t, http.MethodGet, repositoriesPath, tokenOf(t, edgeListenerAccount, kind, ""), "", ""))
-		},
-		wants: listedAudienceReader(accountExpired, accountInvalid, ""),
-	}
 	exchangeOf := func(t *testing.T, kind podTokenKind) (int, map[string]any) {
 		t.Helper()
 		return live.exchange(t, exchangeForm(tokenOf(t, readerAccount, kind, readerPodUID), ""))
@@ -403,8 +389,8 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 			return readerWant{}, false
 		},
 	}
-	// The readers of BROKER_K8S_OIDC_AUDIENCE, M1 to M7 and X1, in one list.
-	members := []podTokenReader{m1, m2, m3, m4, m5, m6, m7, x1}
+	// The readers of BROKER_K8S_OIDC_AUDIENCE, M1 to M6 and X1, in one list.
+	members := []podTokenReader{m1, m2, m3, m4, m5, m6, x1}
 
 	rows := map[string]int{}
 	row := func(member podTokenReader, name string, check func(t *testing.T)) {
@@ -484,7 +470,7 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 func TestTheBrokerBinaryRefusesAPodAudienceListAtStart(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)
-	nats := natsCalloutEnv(t, "edge-listener/edge-a/PRIV="+edgeListenerAccount)
+	nats := natsCalloutEnv(t, "edge-listener/edge-a="+edgeListenerAccount)
 	natsAudience := envSetting(t, nats, "BROKER_NATS_K8S_AUDIENCE")
 	for _, row := range []struct {
 		name, audiences string
@@ -539,7 +525,7 @@ func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *
 	const operatorAccount = "system:serviceaccount:envoy-operator:envoy-operator"
 	cluster := oidctest.New(t)
 	key := cluster.PublishKey(t, "signing-key")
-	nats := natsCalloutEnv(t, "edge-listener/edge-a/PRIV="+edgeListenerAccount+" operator/-/*="+operatorAccount)
+	nats := natsCalloutEnv(t, "edge-listener/edge-a="+edgeListenerAccount+" operator/-/*="+operatorAccount)
 	natsAudience := envSetting(t, nats, "BROKER_NATS_K8S_AUDIENCE")
 	// load is config.Load of a whole configuration: productionEnv's, a database and an address
 	// nothing reaches, and each of settings.

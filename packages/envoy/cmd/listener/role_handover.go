@@ -111,6 +111,9 @@ func publishHandover(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 // registration route records it as the session's principal (session.KnownSession.Principal), and
 // the claim route holds a handover to it (handoverRefusal).
 func requestPrincipal(r *http.Request) string {
+	if caller, ok := agentCallerOf(r); ok {
+		return edgeTokenPrincipalPrefix + caller.TokenID
+	}
 	if caller, ok := brokerCaller(r); ok {
 		return caller.Principal()
 	}

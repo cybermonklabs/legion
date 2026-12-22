@@ -6,12 +6,11 @@ import (
 )
 
 // scopeGrant keeps a grant whole if the entry asks for it whole or serviceGrant already built
-// it for the entry's projects. An edge listener's projects name its role subjects and their
-// exception lanes, but its read reaches the whole bus. A proof-frontier grant reaches only the
-// Dispatch consumers for its entry's projects. Any other scoped entry would use the account's
-// exchange projects, which this service does not read, so it refuses that connection.
+// it for the entry's projects (proof-frontier). The edge entry always takes the machine's whole
+// grant; the listener, not the broker entry, authorizes each agent token's projects. An entry
+// scoped to exchange projects is refused because the auth service does not read those projects.
 func scopeGrant(entry config.NATSService, grant natsgrant.Permissions) (natsgrant.Permissions, error) {
-	if entry.AllProjects || entry.Kind == config.NATSEdgeListener || entry.Kind == config.NATSProofFrontier {
+	if entry.AllProjects || entry.Kind == config.NATSProofFrontier {
 		return grant, nil
 	}
 	return natsgrant.Permissions{}, refuse(labelHeldToProjects, "held to exchange projects, which this broker cannot read: service "+entry.Name())

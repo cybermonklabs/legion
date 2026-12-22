@@ -584,44 +584,27 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 	}
 }
 
-// An edge listener's entry, read as BROKER_NATS_SERVICES writes it, is answered with the edge's
-// grant for its machine id and the projects the entry lists (natsgrant.Edge), named for its
-// machine id and expiring with its token, and that grant passes the guard every answer passes. The
-// grant publishes the role subjects of those projects and no other project's: an entry of two
-// projects publishes both, an entry of one the one. It is not the listener's grant, which
-// publishes every notification topic. It denies Dispatch's lane, GitHub's lane and the CI lane,
-// as the listener's grant does.
+// An edge connection receives the machine's grant, with a token-bound relay subscription and
+// the same publish denies as a shared listener. The agent token's projects are not broker settings.
 func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
 	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
 		"edge-token": {account: edgeAccount, issued: now, expiry: now.Add(time.Hour)},
 	})}
-	for _, test := range []struct {
-		entry    string
-		projects []string
-	}{
-		{entry: "edge-listener/edge-a/PRIV=" + edgeAccount, projects: []string{"PRIV"}},
-		{entry: "edge-listener/edge-a/PRIV,OTHER=" + edgeAccount, projects: []string{"OTHER", "PRIV"}},
-	} {
-		t.Run(test.entry, func(t *testing.T) {
-			services, err := config.ParseNATSServices(test.entry, boot.Settings{})
-			require.NoError(t, err)
-			decision, err := Decide(t.Context(), deps, services, serviceRequest("edge-token"))
-			require.NoError(t, err)
-			want, err := natsgrant.Edge("edge-a", test.projects)
-			require.NoError(t, err)
-			require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: want, Expires: now.Add(time.Hour)}, decision)
-			for _, project := range test.projects {
-				require.Contains(t, decision.Grant.Publish, "notifications.role."+project+".>")
-				require.Contains(t, decision.Grant.Publish, "notifications.envoy.exceptions.notifications.role."+project+".>")
-			}
-			require.NotContains(t, decision.Grant.Publish, "notifications.role.INFRA.>")
-			require.NotEqual(t, natsgrant.Listener("edge-a"), decision.Grant)
-			require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}, decision.Grant.PublishDeny)
-			require.Nil(t, guard(decision.Grant))
-		})
-	}
+	services, err := config.ParseNATSServices("edge-listener/edge-a="+edgeAccount, boot.Settings{})
+	require.NoError(t, err)
+	decision, err := Decide(t.Context(), deps, services, serviceRequest("edge-token"))
+	require.NoError(t, err)
+	want, err := natsgrant.Edge("edge-a")
+	require.NoError(t, err)
+	require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: want, Expires: now.Add(time.Hour)}, decision)
+	require.Contains(t, decision.Grant.Publish, "notifications.role.*.>")
+	require.Contains(t, decision.Grant.Publish, "notifications.envoy.exceptions.notifications.role.*.>")
+	require.Contains(t, decision.Grant.Subscribe, "notifications.envoy.deliver.*.*")
+	require.NotEqual(t, natsgrant.Listener("edge-a"), decision.Grant)
+	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}, decision.Grant.PublishDeny)
+	require.Nil(t, guard(decision.Grant))
 }
 
 // At the auth service, for an edge listener: an edge
@@ -634,15 +617,15 @@ func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	t.Parallel()
 	const machineID = "host.example.internal"
-	text := "edge-listener/" + machineID + "/PRIV=" + edgeAccount
+	text := "edge-listener/" + machineID + "=" + edgeAccount
 	services, err := config.ParseNATSServices(text, boot.Settings{})
 	require.NoError(t, err)
-	require.Equal(t, []config.NATSService{{Kind: config.NATSEdgeListener, MachineID: machineID, Account: inCluster(edgeAccount), Projects: []string{"PRIV"}, Text: text}}, services)
+	require.Equal(t, []config.NATSService{{Kind: config.NATSEdgeListener, MachineID: machineID, Account: inCluster(edgeAccount), AllProjects: true, Text: text}}, services)
 	require.Equal(t, "edge-listener/"+machineID, services[0].Name())
 	grant := serviceGrant(services[0])
 	require.Equal(t, []string{
 		"_INBOX_envoy_edge_host%2Eexample%2Einternal.>",
-		"notifications.envoy.deliver.*",
+		"notifications.envoy.deliver.*.*",
 		"notifications.envoy.relayreply.host%2Eexample%2Einternal.>",
 	}, grant.Subscribe)
 	durable := bus.ListenerDurable(machineID)
@@ -653,12 +636,10 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	require.Nil(t, guard(grant))
 }
 
-// An edge listener's entry whose projects natsgrant.Edge refuses - one config.ParseNATSServices would not
-// have read, a wildcard among them - is answered with no grant, which the guard refuses as an open
-// direction, and never with a grant built of that list.
-func TestAnEdgeEntryWhoseProjectsEdgeRefusesGetsNoGrant(t *testing.T) {
+// A machine ID the parser would refuse must not turn into an open grant.
+func TestAnEdgeEntryWithAnInvalidMachineGetsNoGrant(t *testing.T) {
 	t.Parallel()
-	grant := serviceGrant(config.NATSService{Kind: config.NATSEdgeListener, MachineID: "edge-a", Account: inCluster(edgeAccount), Projects: []string{"*"}})
+	grant := serviceGrant(config.NATSService{Kind: config.NATSEdgeListener, MachineID: "*", Account: inCluster(edgeAccount), AllProjects: true})
 	require.Equal(t, natsgrant.Permissions{}, grant)
 	refused := guard(grant)
 	require.NotNil(t, refused)

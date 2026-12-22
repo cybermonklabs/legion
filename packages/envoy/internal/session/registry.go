@@ -142,6 +142,7 @@ type SessionEntry struct {
 	// hold a send and a read to the target's projects (cmd/listener's project_scope.go). It is
 	// the registry's own record: no answer of the listener's API carries it.
 	Projects []string `json:"projects"`
+	Edge *EdgeBinding `json:"-"`
 	// RepositoryGap is the gap mark the session is owed, "" for none: an edge listener withheld a
 	// GitHub event of the session while no fresh repository answer stood, and no frame carrying
 	// the mark has been sent since (cmd/listener's sessionRelays). It lives on the entry so the
@@ -162,14 +163,19 @@ type SessionEntry struct {
 
 // sessionEntryKeys are SessionEntry's JSON keys; any other key of a stored registration is kept in
 // SessionEntry.unknown.
-var sessionEntryKeys = store.JSONKeys(reflect.TypeFor[SessionEntry]())
+var sessionEntryKeys = append(store.JSONKeys(reflect.TypeFor[SessionEntry]()), store.JSONKeys(reflect.TypeFor[edgeKeys]())...)
+
+type wireSessionEntry struct {
+	SessionEntry
+	edgeKeys
+}
 
 // storedEntry is a session record as DecodeEntry reads it: the entry, with the key it names and
 // its projects kept raw, so a record naming the empty key or null is told apart from one naming no
 // key at all, and one naming null projects from one naming none. The outer fields are the
 // shallower of the two tagged session_id and projects, so they are the ones decoded.
 type storedEntry struct {
-	SessionEntry
+	wireSessionEntry
 	SessionID json.RawMessage `json:"session_id"`
 	Projects  json.RawMessage `json:"projects"`
 }
@@ -195,6 +201,10 @@ func DecodeEntry(key string, value []byte) (SessionEntry, error) {
 	}
 	entry := stored.SessionEntry
 	entry.unknown = unknown
+	entry.Edge, err = stored.edgeKeys.binding(key)
+	if err != nil {
+		return SessionEntry{}, err
+	}
 	if stored.Projects != nil {
 		if err := json.Unmarshal(stored.Projects, &entry.Projects); err != nil {
 			return SessionEntry{}, err
@@ -219,7 +229,7 @@ func DecodeEntry(key string, value []byte) (SessionEntry, error) {
 // encodeSessionEntry writes entry for the bucket: its known fields, and the unknown keys it was
 // decoded with.
 func encodeSessionEntry(entry SessionEntry) ([]byte, error) {
-	return store.EncodeKeeping(entry, entry.unknown)
+	return store.EncodeKeeping(wireSessionEntry{SessionEntry: entry, edgeKeys: edgeKeysOf(entry.Edge)}, entry.unknown)
 }
 
 // TmuxPlace is a session's pane and the window and tmux session holding it, as the listener's
@@ -1045,7 +1055,7 @@ func (r *SessionRegistry) LiveCount() int {
 	defer r.mu.RUnlock()
 	live := 0
 	for _, cs := range r.cache.All() {
-		if r.stateOf(cs.entry, now) == Live {
+		if !cs.entry.EdgePlaceholder() && r.stateOf(cs.entry, now) == Live {
 			live++
 		}
 	}
@@ -1095,7 +1105,11 @@ func (r *SessionRegistry) Put(sessionID string, entry SessionEntry) error {
 // its holder's registration by.
 func (r *SessionRegistry) PutWithin(ctx context.Context, sessionID string, entry SessionEntry) (updatedAt int64, err error) {
 	return r.write(ctx, sessionID, func(cur SessionEntry, found bool, now int64) SessionEntry {
-		return stampClaim(sessionID, cur, found, entry, now)
+		entry := stampClaim(sessionID, cur, found, entry, now)
+		if cur.BoundTo(entry.Edge.Token()) && cur.Edge.CheckedAt() > entry.Edge.CheckedAt() {
+			entry.Edge, entry.Projects = cur.Edge, cur.Projects
+		}
+		return entry
 	})
 }
 
@@ -1155,6 +1169,9 @@ func (r *SessionRegistry) write(ctx context.Context, sessionID string, merge fun
 			}
 		}
 		entry := merge(cur, found, r.now().UnixMilli())
+		if entry.Edge != nil && (!found || !cur.BoundTo(entry.Edge.Token())) {
+			return 0, ErrEdgeNotBound
+		}
 		entry.SessionID = sessionID
 		if entry.MachineID == "" {
 			return 0, fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
@@ -1399,7 +1416,7 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 // every write was lost, the one the record the last read found already carrying the change
 // carries; and 0 with an error. cmd/listener's roleSetHandler stamps the claim it writes next at
 // that time (store.RoleClaimRequest.RegisteredAt says why).
-func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machineID string, selfSubscribed bool, projects []string) (prior SessionEntry, own bool, updatedAt int64, err error) {
+func (r *SessionRegistry) PutClaimRefresh(ctx context.Context, sessionID, machineID string, selfSubscribed bool, projects []string, edge *EdgeBinding) (prior SessionEntry, own bool, updatedAt int64, err error) {
 	if machineID == "" {
 		return SessionEntry{}, false, 0, fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
 	}
@@ -1429,6 +1446,16 @@ func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machine
 			entry = stored
 			entry.MachineID, entry.SelfSubscribed, entry.Projects, entry.Port, entry.unknown = machineID, selfSubscribed, projects, 0, nil
 		}
+		if edge != nil {
+			if !own || !stored.BoundTo(edge.Token()) || stored.EdgePlaceholder() {
+				return SessionEntry{}, false, 0, ErrEdgeNotBound
+			}
+			if edge.CheckedAt() > stored.Edge.CheckedAt() {
+				entry.Edge, entry.Projects = edge, projects
+			}
+		} else {
+			entry.Edge = nil
+		}
 		entry.SessionID = sessionID
 		entry.UpdatedAt = r.now().UnixMilli()
 		_, lost, err := r.writeEntryAt(ctx, kv, epoch, sessionID, entry, stored.UpdatedAt, stored.WrittenAt, revision)
@@ -1443,6 +1470,7 @@ func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machine
 		}
 	}
 	if stored, _, found, err := r.readForClear(ctx, kv, sessionID); err == nil && found && stored.SessionID == sessionID &&
+		(edge == nil && stored.Edge == nil || stored.BoundTo(edge.Token())) &&
 		stored.MachineID == machineID && stored.SelfSubscribed == selfSubscribed && stored.Port == 0 && stored.UpdatedAt >= started {
 		return stored, true, stored.UpdatedAt, nil
 	}
@@ -1558,7 +1586,7 @@ func (r *SessionRegistry) Get(sessionID string) (SessionEntry, error) {
 	r.mu.RLock()
 	cs, ok := r.cache.Get(sessionID)
 	r.mu.RUnlock()
-	if !ok || cs.expired(now) {
+	if !ok || cs.expired(now) || cs.entry.EdgePlaceholder() {
 		return SessionEntry{}, nats.ErrKeyNotFound
 	}
 	return cs.entry, nil
@@ -1583,7 +1611,7 @@ func (r *SessionRegistry) Lookup(sessionID string) (SessionEntry, State) {
 	r.mu.RLock()
 	cs, ok := r.cache.Get(sessionID)
 	r.mu.RUnlock()
-	if !ok {
+	if !ok || cs.entry.EdgePlaceholder() {
 		return SessionEntry{}, Gone
 	}
 	return cs.entry, r.stateOf(cs.entry, now)
@@ -1807,6 +1835,9 @@ func (r *SessionRegistry) List(include ...ListOption) ([]ListEntry, error) {
 	r.mu.RLock()
 	entries := make([]ListEntry, 0, r.cache.Len())
 	for key, cs := range r.cache.All() {
+		if cs.entry.EdgePlaceholder() {
+			continue
+		}
 		state := r.stateOf(cs.entry, now)
 		if !opts.includes(state) {
 			continue
@@ -1828,7 +1859,7 @@ func (r *SessionRegistry) ListByIDs(ids []string, include ...ListOption) ([]List
 	r.mu.RLock()
 	for _, id := range ids {
 		cs, ok := r.cache.Get(id)
-		if !ok {
+		if !ok || cs.entry.EdgePlaceholder() {
 			continue
 		}
 		state := r.stateOf(cs.entry, now)

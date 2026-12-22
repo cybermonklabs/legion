@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // queuedFrame is one frame a socket holds for its client: the subscription's sid, the message, and
@@ -98,6 +99,10 @@ func (socket *relaySocket) pump() {
 			socket.queue[0] = queuedFrame{}
 			socket.queue = socket.queue[1:]
 			socket.queueMu.Unlock()
+			if !socket.liveAnswer() {
+				socket.settle(1, next.bytes)
+				continue
+			}
 
 			socket.remember(next.msg.Reply)
 			headers := next.msg.Header
@@ -105,7 +110,7 @@ func (socket *relaySocket) pump() {
 				headers = nats.Header{}
 			}
 			err := socket.write(relayMsgFrame{
-				Op: "msg", SID: next.sid, Subject: next.msg.Subject, Reply: next.msg.Reply, Headers: headers,
+				Op: "msg", SID: next.sid, Subject: bus.DeliverSubject(socket.session), Reply: next.msg.Reply, Headers: headers,
 				Data: base64.StdEncoding.EncodeToString(next.msg.Data),
 			})
 			socket.settle(1, next.bytes)

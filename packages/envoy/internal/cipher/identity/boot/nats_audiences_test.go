@@ -39,8 +39,8 @@ func TestEveryListedNATSServiceNeedsItsKindsAudience(t *testing.T) {
 	}
 	daemon := identity.NATSService{Kind: kubernetes.Kind, Name: "daemon/" + natsDaemonAccount}
 	measure := identity.NATSService{Kind: google.Kind, Name: "measure/" + natsMeasureAccount}
-	edgeK8s := identity.NATSService{Kind: kubernetes.Kind, Name: "edge-listener/edge-a/PRIV=" + natsDaemonAccount}
-	edgeGoogle := identity.NATSService{Kind: google.Kind, Name: "edge-listener/edge-g/OTHER=google:" + natsMeasureAccount}
+	edgeK8s := identity.NATSService{Kind: kubernetes.Kind, Name: "edge-listener/edge-a"}
+	edgeGoogle := identity.NATSService{Kind: google.Kind, Name: "edge-listener/edge-g"}
 
 	for _, c := range []struct {
 		name     string

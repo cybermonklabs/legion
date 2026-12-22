@@ -1,8 +1,7 @@
-/** `bun outside-agent-probe.ts <command> [arguments]`: the calls of the outside agent's acceptance
- *  that need a broker credential, which a shell cannot make: every call carries a DPoP proof that
- *  only the holder of the token's key can sign. `outside-agent-public.sh` runs it for rows P3 and
- *  P5-P8, `outside-agent-codex.sh` for rows C1 and C3-C5, and `outside-agent-tailnet.sh` runs its
- *  `peer` command for the peer session of row P4.
+/** `bun outside-agent-probe.ts <command> [arguments]`: the outside agent's acceptance calls.
+ *  Listener calls use the personal Dispatch agent token in OUTSIDE_AGENT_TOKEN_FILE.
+ *  Dispatch, the private listener, and the relay's wrong-credential control use a broker
+ *  token and its proof. The public and Codex drivers use this probe for HTTP and relay checks.
  *
  *  It trades the machine's identity for a broker token as every session of the machine does
  *  (`brokerTokenFor`, `@legion/envoy-client/broker-credential`), from the broker settings of its
@@ -28,17 +27,8 @@
  *    relay-sub <subject>     opens the session's relay socket and asks it for <subject>:
  *                            {granted: true} or {granted: false, code}; {status} when the
  *                            listener serves no socket there.
- *    github-event <topic> <seconds>
- *                            follows <topic> and waits on the relay socket for one of its events,
- *                            with `event`, its subject, or null after <seconds>, and `sockets`,
- *                            how many it opened: when the edge closes one (at its token's
- *                            expiry), it trades a fresh token and opens another.
- *    expiry <grace> <longest>
- *                            trades a token, opens a relay socket with it and waits for the
- *                            listener to close it: {traded_at, expires_at, closed_at, code} in
- *                            Unix ms; code null when it was still open <grace> seconds after the
- *                            token's expiry, or when the token lasts past <longest> seconds, which
- *                            it reports without waiting.
+ *    relay-broker-control    GET the same relay route with a valid broker credential. The public
+ *                            driver expects 401 agent_token_required.
  *    send <session> <text>   POST /v1/messages/send to <session>.
  *    agent-token             POST /api/v1/me/agent-tokens; a token it was given is revoked again
  *                            at once, and its plaintext is never printed.
@@ -46,7 +36,7 @@
  *    trade                   one fresh trade: {traded: true, expires_at}, or {traded: false,
  *                            status, detail} when the broker refused it (row T5).
  *    hold <seconds>          opens the session's relay socket and prints {opened_at}, then
- *                            {closed_at, code} when it closes, or code null after <seconds>.
+ *                            {opened_at, closed_at, code} when it closes or as the wait ends.
  *    peer                    a scripted peer of row P4, for a local stack with no model: registers
  *                            the session, opens its relay socket and answers each message from
  *                            then on, until it is stopped. To `outside-e2e ping <nonce> at <ms>`
@@ -75,6 +65,7 @@
  *                            the time it read it in Unix ms, or {read: null} (row C5).
  */
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { type Envelope, EnvelopeSchema } from "@legion/contracts";
 import { brokerTokenFor, type TradedToken } from "@legion/envoy-client/broker-credential";
 
@@ -94,9 +85,6 @@ const deliverPrefix = "notifications.envoy.deliver.";
 const neverCarried = "agentstream.outside-e2e.frames";
 /** How long one HTTP call or one socket's open may take before it reads as no answer. */
 const callMs = 15_000;
-/** The most sockets `github-event` opens in one wait: one per token of at most 300 s over 15
- *  minutes is four, so thirty is a socket that keeps closing, which reads as no answer. */
-const maxSockets = 30;
 /** The largest request body the scripted model reads; a larger one is answered 413 unread. */
 const modelBodyLimit = 4 * 2 ** 20;
 
@@ -115,9 +103,9 @@ const session = (): string => required("OUTSIDE_PROBE_SESSION");
 
 let held: TradedToken | undefined;
 
-/** The session's token, traded once per process unless `fresh`. */
-async function token(fresh = false): Promise<TradedToken> {
-  if (held !== undefined && !fresh && held.token.expiresAt.getTime() - Date.now() > 10_000) {
+/** Reuses the broker token until it is too close to expiry for the next call. */
+async function token(): Promise<TradedToken> {
+  if (held !== undefined && held.token.expiresAt.getTime() - Date.now() > 10_000) {
     return held;
   }
   try {
@@ -142,26 +130,36 @@ async function headersFor(
   };
 }
 
+async function edgeHeaders(): Promise<Record<string, string>> {
+  const file = required("OUTSIDE_AGENT_TOKEN_FILE");
+  const bearer = await readFile(file, "utf8").catch(() => "");
+  const token = bearer.trim();
+  if (!/^dsp_[A-Za-z0-9_-]{43}$/.test(token)) {
+    throw new Unreadable("OUTSIDE_AGENT_TOKEN_FILE does not hold a Dispatch personal agent token");
+  }
+  return { Authorization: `Bearer ${token}` };
+}
+
 interface Answer {
   readonly status: number;
   readonly body: unknown;
 }
 
-/** One call with the session's credential, or `traded`'s: its status and its body, as JSON where
- *  it is JSON. */
+/** Calls the edge with its bearer, or a non-edge endpoint with explicitly supplied headers. */
 async function call(
   method: string,
   url: string,
   body?: unknown,
-  traded?: TradedToken
+  authorization?: Record<string, string>
 ): Promise<Answer> {
-  const headers = await headersFor(method, url, traded);
+  const headers = authorization ?? (await edgeHeaders());
   let response: Response;
   try {
     response = await fetch(url, {
       method,
       headers: body === undefined ? headers : { ...headers, "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
+      redirect: "error",
       signal: AbortSignal.timeout(callMs),
     });
   } catch (error) {
@@ -177,6 +175,15 @@ async function call(
     // A body that is not JSON is reported as its text.
   }
   return { status: response.status, body: parsed };
+}
+
+async function brokerCall(
+  method: string,
+  url: string,
+  body?: unknown,
+  traded?: TradedToken
+): Promise<Answer> {
+  return call(method, url, body, await headersFor(method, url, traded));
 }
 
 /** An answer as the leg reads it: its status, the refusal's code where the body names one, and
@@ -259,10 +266,12 @@ interface Relay {
 
 /** Opens the session's relay socket, after a plain GET that reads the status a listener with no
  *  socket answers (404) where an upgrade would say nothing. */
-async function openRelay(traded?: TradedToken): Promise<Relay | { readonly status: number }> {
+async function openRelay(): Promise<Relay | { readonly status: number }> {
   const url = listener(`/v1/sessions/${encodeURIComponent(session())}/relay`);
+  const headers = await edgeHeaders();
   const plain = await fetch(url, {
-    headers: await headersFor("GET", url, traded),
+    headers,
+    redirect: "error",
     signal: AbortSignal.timeout(callMs),
   }).catch((error: unknown) => {
     throw new Unreadable(
@@ -273,7 +282,7 @@ async function openRelay(traded?: TradedToken): Promise<Relay | { readonly statu
   // listener serves no socket to this caller, which the row reads.
   if (plain.status !== 400 && plain.status !== 426) return { status: plain.status };
   const socket = new BunWebSocket(url.replace(/^http/, "ws"), {
-    headers: await headersFor("GET", url, traded),
+    headers,
     protocols: relaySubprotocol,
   });
   const queue: RelayFrame[] = [];
@@ -391,9 +400,9 @@ function print(value: unknown): void {
  *  a person's token with them), the edge's among them, and the edge would rightly list it; and a
  *  machine trading for itself names the projects its entry decides, whatever it asks. It prints,
  *  once, whether that listener took the registration and lists the session, which is what makes
- *  P6's absence mean something, and, with OUTSIDE_FOREIGN_EDGE_URL set, whether that edge admits
- *  the session's token (`edge_admits`: false for a 403 token_not_admitted, true for a 2xx, null for
- *  any other answer): an edge that admits it holds the session in its project. */
+ *  P6's absence mean something. With OUTSIDE_FOREIGN_EDGE_URL set, the probe sends that same
+ *  broker credential to the edge as a wrong-credential control. It expects 401 agent_token_required.
+ */
 async function foreignSession(): Promise<void> {
   const listenerUrl = (env.OUTSIDE_FOREIGN_LISTENER_URL ?? "").trim().replace(/\/+$/, "");
   if (listenerUrl === "") return;
@@ -407,7 +416,7 @@ async function foreignSession(): Promise<void> {
   const trade = brokerTokenFor({ ...env, AGENT_SECRETS_PROJECTS: project }, foreign);
   const signed = async (method: string, url: string, body?: unknown): Promise<Answer> => {
     const traded = await trade(AbortSignal.timeout(callMs));
-    return call(method, url, body, traded);
+    return brokerCall(method, url, body, traded);
   };
   const register = (): Promise<Answer> =>
     signed("POST", `${listenerUrl}/v1/interests/subscribe`, {
@@ -444,7 +453,7 @@ async function foreignSession(): Promise<void> {
   const edgeAdmits =
     atEdge === undefined
       ? undefined
-      : atEdge.status === 403 && atEdge.code === "token_not_admitted"
+      : atEdge.status === 401 && atEdge.code === "agent_token_required"
         ? false
         : atEdge.status >= 200 && atEdge.status < 300
           ? true
@@ -611,7 +620,7 @@ async function main(): Promise<void> {
   const [command, ...args] = Bun.argv.slice(2);
   switch (command) {
     case "whoami": {
-      const answer = await call("GET", dispatch("/api/v1/whoami"));
+      const answer = await brokerCall("GET", dispatch("/api/v1/whoami"));
       const read = (name: string): unknown =>
         typeof answer.body === "object" && answer.body !== null
           ? Reflect.get(answer.body, name)
@@ -679,7 +688,11 @@ async function main(): Promise<void> {
     case "relay-sub": {
       const subject = args[0] ?? "";
       if (subject === "") throw new Unreadable("relay-sub needs a subject");
-      await subscribe([]);
+      const registered = await subscribe([]);
+      if (registered.status >= 300) {
+        print(flat(registered));
+        return;
+      }
       const relay = await openRelay();
       if (!("socket" in relay)) {
         print(relay);
@@ -689,95 +702,9 @@ async function main(): Promise<void> {
       relay.socket.close(1000, "the probe is done");
       return;
     }
-    case "github-event": {
-      const [topic = "", seconds = ""] = args;
-      const waitMs = Number(seconds) * 1000;
-      if (topic === "" || !(waitMs > 0))
-        throw new Unreadable("github-event needs a topic and seconds");
-      const followed = await subscribe([topic]);
-      if (followed.status >= 300) {
-        print({ ...flat(followed), event: null, sockets: 0 });
-        return;
-      }
-      const prefix = topic.replace(/\.>$/, ".");
-      const until = Date.now() + waitMs;
-      // One socket rides one token, which lasts at most 300 s, and the edge closes it at the
-      // token's expiry; so whenever a socket closes before the wait ends, the probe trades a fresh
-      // token, registers again and opens another, as a session's client does. The session's
-      // consumer hands the next socket what the last one held unacknowledged.
-      let sockets = 0;
-      while (Date.now() < until) {
-        if (sockets > 0) {
-          if (sockets >= maxSockets) {
-            throw new Unreadable(`the relay socket closed ${sockets} times before the wait ended`);
-          }
-          await Bun.sleep(1000);
-          await token(true);
-          const again = await subscribe([topic]);
-          if (again.status >= 300) {
-            print({ ...flat(again), event: null, sockets });
-            return;
-          }
-        }
-        const relay = await openRelay();
-        if (!("socket" in relay))
-          throw new Unreadable(`the listener serves no relay socket (${relay.status})`);
-        sockets += 1;
-        const own = await ask(relay, `${deliverPrefix}${session()}`);
-        if (!own.granted)
-          throw new Unreadable(`the relay socket refused the session's own subject (${own.code})`);
-        // nextFrame waits until the wait's end unless the socket closes first.
-        for (;;) {
-          const frame = await nextFrame(relay, Math.max(0, until - Date.now()));
-          if (frame === undefined) break;
-          if (frame.op !== "msg") continue;
-          receipt(relay, frame);
-          const subject = envelopeOf(frame)?.topic ?? frame.subject ?? "";
-          if (subject.startsWith(prefix)) {
-            print({ ...flat(followed), event: subject, sockets });
-            relay.socket.close(1000, "the probe is done");
-            return;
-          }
-        }
-        relay.socket.close(1000, "the probe is done");
-      }
-      print({ ...flat(followed), event: null, sockets });
-      return;
-    }
-    case "expiry": {
-      const graceMs = Number(args[0] ?? "") * 1000;
-      const longestMs = Number(args[1] ?? "") * 1000;
-      if (!(graceMs > 0) || !(longestMs > 0)) {
-        throw new Unreadable(
-          "expiry needs the seconds to wait past the token's expiry and the longest a token may last"
-        );
-      }
-      const tradedAt = Date.now();
-      const traded = await token(true);
-      const expiresAt = traded.token.expiresAt.getTime();
-      // A token that lasts past the longest it may is the answer already; nothing is waited for.
-      if (expiresAt - tradedAt > longestMs + 1000) {
-        print({ traded_at: tradedAt, expires_at: expiresAt, closed_at: null, code: null });
-        return;
-      }
-      await subscribe([]);
-      const relay = await openRelay(traded);
-      if (!("socket" in relay))
-        throw new Unreadable(`the listener serves no relay socket (${relay.status})`);
-      const timer = Promise.withResolvers<undefined>();
-      const handle = setTimeout(
-        () => timer.resolve(undefined),
-        Math.max(0, expiresAt + graceMs - Date.now())
-      );
-      const closed = await Promise.race([relay.closed, timer.promise]);
-      clearTimeout(handle);
-      print({
-        traded_at: tradedAt,
-        expires_at: expiresAt,
-        closed_at: closed?.at ?? null,
-        code: closed?.code ?? null,
-      });
-      relay.socket.close(1000, "the probe is done");
+    case "relay-broker-control": {
+      const url = listener(`/v1/sessions/${encodeURIComponent(session())}/relay`);
+      print(flat(await brokerCall("GET", url)));
       return;
     }
     case "send": {
@@ -788,7 +715,7 @@ async function main(): Promise<void> {
       return;
     }
     case "agent-token": {
-      const answer = await call("POST", dispatch("/api/v1/me/agent-tokens"), {
+      const answer = await brokerCall("POST", dispatch("/api/v1/me/agent-tokens"), {
         name: `outside-e2e-probe-${randomUUID().slice(0, 8)}`,
       });
       const made: unknown = answer.body;
@@ -797,7 +724,7 @@ async function main(): Promise<void> {
       if (answer.status < 300) {
         // A token the agent should never have been given is ended at once, and never printed.
         if (typeof id === "string") {
-          await call("DELETE", dispatch(`/api/v1/me/agent-tokens/${encodeURIComponent(id)}`)).catch(
+          await brokerCall("DELETE", dispatch(`/api/v1/me/agent-tokens/${encodeURIComponent(id)}`)).catch(
             () => undefined
           );
         }
@@ -831,17 +758,23 @@ async function main(): Promise<void> {
       // when <seconds> have passed with it open (code null).
       const holdMs = Number(args[0] ?? "") * 1000;
       if (!(holdMs > 0)) throw new Unreadable("hold needs the seconds to hold the socket");
-      await subscribe([]);
+      const registered = await subscribe([]);
+      if (registered.status >= 300) {
+        throw new Unreadable(`the socket session's registration answered ${registered.status}`);
+      }
       const relay = await openRelay();
       if (!("socket" in relay)) {
         throw new Unreadable(`the listener serves no relay socket (${relay.status})`);
       }
-      print({ opened_at: Date.now() });
+      const openedAt = Date.now();
+      print({ opened_at: openedAt });
+      const heartbeat = setInterval(() => void subscribe([]).catch(() => {}), 30_000);
       const timer = Promise.withResolvers<undefined>();
       const handle = setTimeout(() => timer.resolve(undefined), holdMs);
       const closed = await Promise.race([relay.closed, timer.promise]);
       clearTimeout(handle);
-      print({ closed_at: closed?.at ?? null, code: closed?.code ?? null });
+      clearInterval(heartbeat);
+      print({ opened_at: openedAt, closed_at: closed?.at ?? null, code: closed?.code ?? null });
       relay.socket.close(1000, "the probe is done");
       return;
     }
@@ -849,7 +782,7 @@ async function main(): Promise<void> {
       print(
         flat(
           // A record id is a lowercase hex sha256; this one names no record.
-          await call("POST", dispatch(`/api/v1/credential-requests/${"0".repeat(64)}/approve`), {
+          await brokerCall("POST", dispatch(`/api/v1/credential-requests/${"0".repeat(64)}/approve`), {
             code: "ABCD-EFGH",
           })
         )
@@ -878,7 +811,7 @@ async function main(): Promise<void> {
       const title = words.join(" ");
       if (project === "" || title === "") throw new Unreadable("issue needs a project and a title");
       const query = new URLSearchParams({ project, limit: "250", offset: "0" });
-      const answer = await call("GET", dispatch(`/api/v1/issues?${query}`));
+      const answer = await brokerCall("GET", dispatch(`/api/v1/issues?${query}`));
       const issues: unknown =
         typeof answer.body === "object" && answer.body !== null
           ? Reflect.get(answer.body, "issues")
@@ -897,7 +830,7 @@ async function main(): Promise<void> {
       const wanted = words.join(" ");
       if (issue === "" || wanted === "")
         throw new Unreadable("comment-find needs an issue and a text");
-      const answer = await call(
+      const answer = await brokerCall(
         "GET",
         dispatch(`/api/v1/issues/${encodeURIComponent(issue)}/comments`)
       );

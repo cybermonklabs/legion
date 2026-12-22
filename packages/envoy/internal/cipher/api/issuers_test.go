@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -18,13 +17,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
-	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -33,9 +29,8 @@ import (
 // withNamedIssuers names the test server's issuers as BROKER_K8S_OIDC_ISSUER's
 // first=<URL>,second=<URL> does: first is the server's own issuer, which mints every token the
 // server's helpers mint, and second is the given one. The kubernetes provider reads both itself,
-// as a broker does, and builds the server's pod, registration and caller verifiers over them. The
-// service logins', the listed callers' and the edge listeners' entries each name the issuers
-// names holds.
+// as a broker does, and builds the server's pod, registration and caller verifiers over them.
+// Service logins and listed callers each take the named issuers.
 func withNamedIssuers(t *testing.T, second *oidctest.Issuer, names []string) func(*api.Deps) {
 	return func(d *api.Deps) {
 		t.Helper()
@@ -55,32 +50,7 @@ func withNamedIssuers(t *testing.T, second *oidctest.Issuer, names []string) fun
 			caller.Issuers = names
 			d.APIAccounts[account] = caller
 		}
-		for i := range d.EdgeListeners {
-			d.EdgeListeners[i].Issuers = names
-		}
 	}
-}
-
-// namedEdgeListeners is the edge listeners of services, a BROKER_NATS_SERVICES value whose entries
-// may name issuers, read as the broker's start reads them beside a BROKER_K8S_OIDC_ISSUER of
-// issuers.
-func namedEdgeListeners(t *testing.T, services string, issuers []oidc.NamedIssuer) []api.EdgeListener {
-	t.Helper()
-	var named []string
-	for _, issuer := range issuers {
-		named = append(named, issuer.Name+"="+issuer.URL)
-	}
-	settings, err := boot.Load(func(name string) string {
-		return map[string]string{"BROKER_K8S_OIDC_ISSUER": strings.Join(named, ","), "BROKER_K8S_OIDC_AUDIENCE": podAudience}[name]
-	})
-	if err != nil {
-		t.Fatalf("boot.Load: %v", err)
-	}
-	parsed, err := config.ParseNATSServices(services, settings)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return config.NATSCallout{Services: parsed}.EdgeListeners()
 }
 
 // issuedToken is issuerToken at the broker's own pod audience.
@@ -98,10 +68,8 @@ func (ts *testServer) pendingAs(t *testing.T, bearer string) (int, []byte) {
 // TestATokenOfAnIssuerTheBrokerCannotReadIsAnswered503OnEveryRoute: while the broker cannot read
 // the second issuer — its discovery document, or its key set — a token of that issuer is answered
 // 503 ISSUER_UNAVAILABLE with Retry-After at enrollment, renewal, the token login, the pod-session
-// registration's body token, a route of the listed caller, the service route, whose caller
-// presents its own login token, and the edge listener's GET /v1/project-repositories. Every entry
-// names both issuers, so nothing but the read can refuse it, and the first issuer's tokens are
-// served throughout.
+// registration's body token and the routes of listed callers and services. Every entry names
+// both issuers, so nothing but the read can refuse it, and the first issuer's tokens are served.
 func TestATokenOfAnIssuerTheBrokerCannotReadIsAnswered503OnEveryRoute(t *testing.T) {
 	t.Parallel()
 	both := []string{"first", "second"}
@@ -117,7 +85,6 @@ func TestATokenOfAnIssuerTheBrokerCannotReadIsAnswered503OnEveryRoute(t *testing
 			secondKey := second.PublishKey(t, "second-key")
 			fault.apply(second)
 			ts := newTestServerWith(t, func(d *api.Deps) {
-				d.EdgeListeners = []api.EdgeListener{{Account: inCluster(edgeAccount), Projects: []string{"PRIV"}}}
 				withNamedIssuers(t, second, both)(d)
 			})
 			credentialID, launcherKey := ts.mintServiceLauncherCredential(t)
@@ -154,9 +121,6 @@ func TestATokenOfAnIssuerTheBrokerCannotReadIsAnswered503OnEveryRoute(t *testing
 				}},
 				{"service route", func() answered {
 					return ts.registrationCall(t, issuedToken(t, second, secondKey, daemonAccount, ""), ts.rolesPodToken(t, uuid.NewString()))
-				}},
-				{"edge listener's route", func() answered {
-					return bearerCall(t, ts.URL, http.MethodGet, repositoriesPath+"?project=PRIV", issuedToken(t, second, secondKey, edgeAccount, ""))
 				}},
 			} {
 				t.Run(route.name, func(t *testing.T) {
@@ -343,8 +307,8 @@ func (r *holdRig) withNamedIssuers(t *testing.T, second *oidctest.Issuer, operat
 // TestAGoogleTokenReachesGoogleWhileAKubernetesIssuerIsUnread: on a broker whose Kubernetes
 // issuers are first and second, second's discovery document failing so that a token of it is
 // answered 503, a Google identity token reaches Google's verifier and is taken by a listed Google
-// caller (accountCaller), by a Google edge listener (edgeListenerCaller) and by the NATS auth
-// service (natscallout.PlatformTokens), and no Kubernetes issuer is read for it: the Kubernetes
+// caller (accountCaller) and by the NATS auth service (natscallout.PlatformTokens), and no
+// Kubernetes issuer is read for it: the Kubernetes
 // verifier answers a token of an issuer it does not name oidc.ErrIssuer, reading nothing.
 func TestAGoogleTokenReachesGoogleWhileAKubernetesIssuerIsUnread(t *testing.T) {
 	t.Parallel()
@@ -357,13 +321,10 @@ func TestAGoogleTokenReachesGoogleWhileAKubernetesIssuerIsUnread(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dispatch := repositoriesDispatch(t)
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		withNamedIssuers(t, second, []string{"first", "second"})(d)
 		d.APIAccounts[ofGoogle(listenerGoogleAccount)] = ciphertest.Caller(t, "listener")
 		d.Callers = append(d.Callers, googleCaller(t, google.URL(), googleKeys, machineAudience))
-		d.EdgeListeners = edgeListeners(t, "edge-listener/edge-g/PRIV=google:"+edgeGoogleAccount)
-		d.ProjectRepositories = projectrepos.New(dispatch.URL, dispatch.Account, nil)
 	})
 	answeredIssuerUnavailable(t, "the listed caller's token of the unread Kubernetes issuer",
 		introspectCall(t, ts.URL, issuedToken(t, second, secondKey, dispatchAccount, "")))
@@ -373,13 +334,6 @@ func TestAGoogleTokenReachesGoogleWhileAKubernetesIssuerIsUnread(t *testing.T) {
 		if got := introspectCall(t, ts.URL, googleIdentityToken(t, google, googleKey, listenerGoogleAccount)); got.status != http.StatusOK {
 			t.Fatalf("introspection with the listed Google caller's token = %d %s, want 200", got.status, got.body)
 		}
-	})
-	t.Run("edgeListenerCaller", func(t *testing.T) {
-		status, body, err := askRepositories(ts.URL, googleIdentityToken(t, google, googleKey, edgeGoogleAccount), "PRIV")
-		if err != nil {
-			t.Fatal(err)
-		}
-		requireRepositories(t, status, body, "PRIV", []string{"acme/pub", "acme/two"})
 	})
 	t.Run("the NATS auth service", func(t *testing.T) {
 		const natsGoogleAudience = "envoy-nats-google"

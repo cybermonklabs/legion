@@ -40,7 +40,7 @@ func TestListenerGrantsHoldNoTaskBucketSubjects(t *testing.T) {
 		"Dispatch":            natsgrant.Dispatch(id),
 		"SessionPattern":      natsgrant.SessionPattern(),
 		"Session":             session,
-		"Edge":                edge(t, id, "OTHER", "PRIV"),
+		"Edge":                edge(t, id),
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, entry := range slices.Concat(grant.Publish, grant.Subscribe, grant.PublishDeny, grant.SubscribeDeny) {

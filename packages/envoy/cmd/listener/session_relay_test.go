@@ -261,9 +261,14 @@ func startSessionStandIn(t *testing.T, url, sessionID string, answer func(relaye
 // a proxy it can cut, or one a server whose users are granted authenticates.
 func startSessionStandInOn(t *testing.T, conn *natsgo.Conn, sessionID string, answer func(relayedFrame) []string) *sessionStandIn {
 	t.Helper()
+	return startSessionStandInSubject(t, conn, sessionID, bus.DeliverSubject(sessionID), answer)
+}
+
+func startSessionStandInSubject(t *testing.T, conn *natsgo.Conn, sessionID, subject string, answer func(relayedFrame) []string) *sessionStandIn {
+	t.Helper()
 	standIn := &sessionStandIn{t: t, conn: conn, flushes: testnats.Context(t), frames: make(chan relayedFrame, 256)}
 	t.Cleanup(standIn.close)
-	if _, err := standIn.conn.Subscribe(bus.DeliverSubject(sessionID), func(msg *natsgo.Msg) {
+	if _, err := standIn.conn.Subscribe(subject, func(msg *natsgo.Msg) {
 		if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
 			standIn.probeReply.Store(&msg.Reply)
 			standIn.probed.Add(1)

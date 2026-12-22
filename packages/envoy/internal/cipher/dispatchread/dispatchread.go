@@ -1,13 +1,7 @@
-// Package dispatchread is the broker's one GET of a Dispatch access route, the read both of the
-// broker's clients of Dispatch make: internal/cipher/projectaccess (whether a person may see a
-// project, and their member kind, at BROKER_PROJECT_ACCESS_URL) and internal/cipher/projectrepos
-// (the repositories a project's issues resolve to, at BROKER_PROJECT_REPOSITORIES_URL). It holds
-// what the two must not do two ways: the read of the broker's own account token (each setting's
-// token file), the bound on one
-// call, the headers (the User-Agent naming which client asks among them), the bounded read of the
-// body, which failures are that token's and not Dispatch's (ErrBrokerRefused), and which are
-// Dispatch giving no answer at all (ErrNoAnswer). It decodes no answer: each client reads its own
-// route's body, so no field of one answer reaches a reader of the other.
+// Package dispatchread sends GET requests to Dispatch's access routes. It reads the caller's
+// account token, bounds the call and response body, and distinguishes credential refusals
+// (ErrBrokerRefused) from an unavailable answer (ErrNoAnswer). Each client decodes its own route's
+// response.
 package dispatchread
 
 import (
@@ -59,11 +53,9 @@ type Reader struct {
 	limit   int
 }
 
-// New is a reader of the Dispatch at baseURL (BROKER_PROJECT_ACCESS_URL or
-// BROKER_PROJECT_REPOSITORIES_URL) for the client program names, presenting account (that setting's
-// token file's reader) on every call. A nil
-// httpClient is http.DefaultClient. Each call, the dial and the body's read included, is bounded by
-// timeout on the real clock whatever the client, and a body longer than limit bytes is an error.
+// New reads Dispatch at baseURL for program, presenting account on each call. A nil httpClient
+// uses http.DefaultClient. The timeout bounds both the dial and the body read; a body longer
+// than limit bytes is an error.
 func New(program, baseURL string, account ciphertoken.Account, httpClient *http.Client, timeout time.Duration, limit int) Reader {
 	return NewOn(nil, program, baseURL, account, httpClient, timeout, limit)
 }

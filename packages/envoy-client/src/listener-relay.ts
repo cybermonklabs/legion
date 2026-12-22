@@ -5,10 +5,9 @@
 // listener over HTTPS alone (`ENVOY_INBOUND=listener`, `envoySettings`).
 //
 // The wire. `GET <listener>/v1/sessions/<session>/relay` upgrades to a WebSocket of subprotocol
-// `envoy-relay.v1`, presenting `Authorization: DPoP <token>` and a proof of the token's key whose
-// `htm` is GET and whose `htu` is that URL in its http(s) form; the token is the session's own
-// broker token, and a token naming another session is refused before the upgrade. Every frame is
-// a text frame of JSON, and the listener reads a socket's frames one at a time, handling each in
+// `envoy-relay.v1`. Edge settings supply the Dispatch personal agent token as
+// `Authorization: Bearer <token>`, with no DPoP proof or broker trade. Every frame is a JSON text
+// frame, and the listener reads a socket's frames one at a time, handling each in
 // full before the next. The client sends `{"op":"sub","sid":<int>,"subject":<s>}`, which the
 // listener grants only for the session's own relay subject (`deliverSubject`) and otherwise answers
 // `{"op":"err","sid":<int>,"code":"subject_not_granted"}`, and grants one subscription a socket,
@@ -29,26 +28,12 @@
 // each name as NATS carries it, case kept, to the list of its values in order (Go's `nats.Header`
 // as JSON, `{}` for none), and pings every 20 s.
 //
-// The listener checks the token again every 20 s and closes an open socket by why it stopped:
-// 4401 the token lapsed, 4403 it was revoked, no longer names what the socket was opened with or
-// names a person Dispatch holds, 1013 the broker or NATS cannot be asked or whether the token's
-// person may still act cannot be read, 1012 the listener is stopping. The client opens again,
-// taking every live subscription again on the new socket (`relayReopenDelay`): at once after 4401
-// and 1012, however often they come; after 1 s doubling to a minute after 4403; after 5 s doubling
-// to a minute after 1013; at once after a proxy's 1001 or a socket that ended with no close frame
-// (1006), then after 1 s doubling to a minute while they repeat; and after 1 s doubling to a
-// minute after any other close, 1008 `bad_frame` included. An upgrade the listener refuses names
-// its HTTP status in Bun's `error` event (`Expected 101 status code: <n>`): one refused 401 or 403
-// waits as after 4403, one refused 503 after a 1013 goes on with the 1013's waits, and one refused
-// any other status, an upgrade not answered within 20 s, a listener that cannot be reached and a
-// failed trade are tried again after 1 s doubling to a minute. Each cause doubles its own waits
-// (`relayRun`), and a socket that stayed open a minute starts every one afresh. Only 4401, 4403
-// and an upgrade refused 401 or 403 make the next open trade for a fresh token, since only there
-// was the token the cause; every open presents its token with a fresh proof. A trade that failed is
-// told to the session once per outage (`InboundUnavailable`), and so is a refusal of the session's
-// own relay subject, at once: it is the listener's answer, not an open still being tried, so the
-// host's hold of a registration that found no relay subject must not keep it back. The socket
-// never ends an outage: the report is the host's, shared with its registrations, and one flag
+// The edge checks the bearer again while the socket is open. It closes 4403 when Dispatch no
+// longer admits the token, 1013 when Dispatch or NATS cannot answer, and 1012 when stopping.
+// The client reopens with the configured bearer and renews its subscriptions. `relayReopenDelay`
+// handles the explicit socket close and HTTP upgrade codes. A refusal of the session's own relay
+// subject is reported immediately, so a host does not treat it as a socket still trying to open.
+// An open socket never ends an outage: the report is the host's, shared with its registrations, and one flag
 // cannot say which of them told it, so only a registration the listener accepted ends it. Each
 // open is followed by one, the start's or the one a `reconnect` (`status`) sets off.
 //
@@ -351,9 +336,7 @@ export interface ListenerRelayOptions {
   /** The session the socket is for, read at every open: a host that moves to another session
    *  opens its socket under the new one (`ListenerRelay.follow`). */
   readonly session: BrokerSessionName;
-  /** The session's broker credential (`brokerCredential`), which each upgrade presents with a
-   *  fresh proof, and whose token is dropped (`stale`) where it was the cause of a close or a
-   *  refused upgrade, so the next open trades. */
+  /** The credential to present on every upgrade. Edge settings supply a Dispatch agent bearer. */
   readonly credential: RequestCredential;
   /** Told a failed trade, and a refusal of the session's own relay subject, once per outage: the
    *  host's own report (`inboundUnavailable`), which its registrations share and whose accepted

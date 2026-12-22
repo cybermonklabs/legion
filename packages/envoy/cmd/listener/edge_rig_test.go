@@ -1,12 +1,8 @@
 package main
 
-// edge_rig_test.go is the edge listener's test rig: the listener as an edge deployment runs it on
-// a real bus, with a stand-in for the broker's repository answer, and the helpers the edge rows
-// share (edge_mode_test.go, edge_roles_test.go, edge_repositories_test.go,
-// edge_repository_outage_test.go).
-
 import (
-	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,13 +11,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/agenttoken"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -30,170 +24,36 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// edgeTestProjects is the projects the rows' edge listener serves: PRIV, unless the test's own
-// environment sets ENVOY_EDGE_PROJECTS, read then as the listener reads it. Set empty, it is the
-// edge-off control, the verification check's control run of every edge row: a listener that
-// serves no project is in no edge mode. A set value that names no project, such as a lone comma,
-// is refused, as the listener's start refuses it (internal/config's parseEdgeProjects), so it is
-// never taken for the control.
 func edgeTestProjects(t *testing.T) []string {
 	t.Helper()
-	raw, set := os.LookupEnv("ENVOY_EDGE_PROJECTS")
-	if !set {
-		return []string{"PRIV"}
+	if os.Getenv("LEGION_E6A_CONTROL_NO_EDGE") == "1" {
+		return nil
 	}
-	projects, err := oauthwire.ParseProjects(strings.ReplaceAll(raw, ",", " "))
-	if err != nil {
-		t.Fatalf("ENVOY_EDGE_PROJECTS=%q: %v", raw, err)
-	}
-	if raw != "" && len(projects) == 0 {
-		t.Fatalf("ENVOY_EDGE_PROJECTS=%q names no project, and the listener refuses to start on it; set it empty for the edge-off control", raw)
-	}
-	t.Logf("ENVOY_EDGE_PROJECTS=%q: the listener serves %v (edge mode %t)", raw, projects, len(projects) > 0)
-	return projects
+	return []string{"PRIV"}
 }
 
-// The repository answer every GitHub row starts from, as the broker's route relays Dispatch's:
-// PRIV-1 names acme/pub, PRIV-3 names none and is a child of PRIV-2, which names acme/two, so
-// PRIV's issues resolve to acme/pub and acme/two; INFRA-1 names acme/priv, which is INFRA's and
-// no repository of PRIV's. Which issue resolves where is Dispatch's one rule; the stand-in
-// answers its result.
-func edgeRepositoryFixture() map[string][]string {
-	return map[string][]string{"PRIV": {"acme/pub", "acme/two"}, "INFRA": {"acme/priv"}}
+type edgeTokenAnswer struct {
+	Kind     string   `json:"kind"`
+	Owner    string   `json:"owner"`
+	TokenID  string   `json:"token_id"`
+	Projects []string `json:"projects"`
 }
 
-// edgeAccountToken is the stand-in broker account the rig's repository reader asks with.
-const edgeAccountToken = "listener-account-token"
-
-// repositoryStandIn is the broker's GET /v1/project-repositories as the edge listener reads it:
-// the answer of each project it serves, 403 PROJECT_NOT_LISTED for any other, and the status the
-// test sets, or the broker's own answer it replays, in place of every answer while it sets one.
-type repositoryStandIn struct {
-	server  *httptest.Server
-	serves  []string
-	mu      sync.Mutex
-	answers map[string][]string
-	status  int
-	outage  *unreadablekeysettest.Answer
-	calls   atomic.Int64
-	bearers []string
-}
-
-func newRepositoryStandIn(t *testing.T, serves []string, answers map[string][]string) *repositoryStandIn {
-	t.Helper()
-	stand := &repositoryStandIn{serves: serves, answers: answers}
-	stand.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != edgeRepositoriesPath {
-			http.NotFound(w, r)
-			return
-		}
-		stand.calls.Add(1)
-		stand.mu.Lock()
-		stand.bearers = append(stand.bearers, r.Header.Get("Authorization"))
-		status, outage, answers := stand.status, stand.outage, stand.answers
-		stand.mu.Unlock()
-		project := r.URL.Query().Get("project")
-		if outage != nil {
-			outage.Write(w)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case status != 0:
-			w.WriteHeader(status)
-			_, _ = fmt.Fprintf(w, `{"code":"REPOSITORIES_UNKNOWN","error":"the stand-in answers %d"}`, status)
-		case !slices.Contains(stand.serves, project):
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`{"code":"PROJECT_NOT_LISTED","error":"the caller's edge-listener entry does not list this project"}`))
-		default:
-			repositories := answers[project]
-			if repositories == nil {
-				repositories = []string{}
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"project": project, "repositories": repositories})
-		}
-	}))
-	t.Cleanup(stand.server.Close)
-	return stand
-}
-
-// answer makes project's answer repositories from the next call on.
-func (s *repositoryStandIn) answer(project string, repositories ...string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	answers := make(map[string][]string, len(s.answers))
-	for key, value := range s.answers {
-		answers[key] = value
-	}
-	answers[project] = repositories
-	s.answers = answers
-}
-
-// failWith makes every later call answer status, 0 for the answers again.
-func (s *repositoryStandIn) failWith(status int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.status = status
-}
-
-// replay makes every later call answer outage as the broker wrote it, nil for the answers again:
-// the broker's own answer through a key set it could not read (unreadablekeysettest), with the
-// Retry-After the row sets on its copy.
-func (s *repositoryStandIn) replay(outage *unreadablekeysettest.Answer) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.outage = outage
-}
-
-// keySetOutage is the broker's own answer to a call whose token it could not check because the
-// key set of the token's issuer could not be read, as a JSON route answers it
-// (unreadablekeysettest, json_route), asking for retryAfter, "" for no wait.
-func keySetOutage(t *testing.T, retryAfter string) *unreadablekeysettest.Answer {
-	t.Helper()
-	outage := unreadablekeysettest.Read(t).JSONRoute.Asking(retryAfter)
-	return &outage
-}
-
-func (s *repositoryStandIn) lastBearer() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.bearers) == 0 {
-		return ""
-	}
-	return s.bearers[len(s.bearers)-1]
-}
-
-// edgeClock is the clock the rows' repository reader dates its answers by: the real one, moved
-// on by what a row adds, so a row ages an answer past its life without waiting it out.
-type edgeClock struct{ ahead atomic.Int64 }
-
-func (c *edgeClock) now() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) }
-
-func (c *edgeClock) advance(d time.Duration) { c.ahead.Add(int64(d)) }
-
-// edgeRig is a listener's /v1 as an edge deployment runs it, every piece real but the broker: the
-// routes and session relays over the in-process server (relayRig), the broker-token credential
-// behind apiAuth with this listener's edge projects, the edge's grant on the delivery config the
-// routes and the relays read (edgeGrant, as main sets it on every edge listener), the broker's
-// introspection stub, and the stand-in of its repository route, read through the listener's own
-// reader. Its refresh loop runs on ticks the row sends (tick), so a row orders a refresh against
-// its own publishes.
 type edgeRig struct {
 	*relayRig
-	projects     []string
-	handler      http.Handler
-	broker       *ciphertokentest.StubBroker
-	caller       *ciphertokentest.Caller
-	repositories *repositoryStandIn
-	reader       *edgeRepositories
-	clock        *edgeClock
-	met          *metrics.Registry
-	agents       *legionagents.Store
-	ticks        chan time.Time
+	projects []string
+	handler  http.Handler
+	broker   *ciphertokentest.StubBroker
+	caller   *ciphertokentest.Caller
+	tokens   map[string]string
+	answers  map[string]edgeTokenAnswer
+	lock     sync.Mutex
+	admit    *agenttoken.Admission
+	agents   *legionagents.Store
 }
 
 func newEdgeRig(t *testing.T) *edgeRig {
@@ -220,70 +80,68 @@ func newEdgeRigServingWith(t *testing.T, projects []string, options []bus.Connec
 	// wires and records each confirmation, so the rows that publish to a held role need both.
 	withPublishRoute(t, rig.deps)
 	met := metrics.New()
-	stand := newRepositoryStandIn(t, []string{"PRIV"}, edgeRepositoryFixture())
-	clock := &edgeClock{}
 	logger := rig.harness.config.logger
-	reader := newEdgeRepositories(stand.server.URL, listenerBrokerAccount(edgeAccountToken), projects, newEdgeWithheldCounter(met), logger)
-	reader.now = clock.now
 	agents, err := legionagents.Open(t.Context(), rig.harness.client.Conn, legionagents.WithReplicas(1), legionagents.WithReadWait(untilGiveUp(t)), legionagents.WithOpenWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
 	rig.deps.legionAgents = newLegionAgentRegistry(agents)
-	edge := &edgeRig{relayRig: rig, projects: projects, met: met, repositories: stand, reader: reader, clock: clock,
-		agents: agents, ticks: make(chan time.Time)}
+	edge := &edgeRig{relayRig: rig, projects: projects, agents: agents,
+		tokens: make(map[string]string), answers: make(map[string]edgeTokenAnswer)}
 	if len(projects) > 0 {
 		// Every edge listener runs with its grant (main.go): it keeps no role message for a next
 		// holder, so a publish to a role no session holds is the 404, and its relays take over no
 		// frame (takeOverFrame). The rig's role lane, rig.harness.config, stays the shared
 		// listener's, which is where the role lane runs.
-		grant, err := newEdgeGrant("test-machine", projects, met)
+		grant, err := newEdgeGrant("test-machine", met)
 		if err != nil {
 			t.Fatalf("the edge's grant for %v: %v", projects, err)
 		}
 		rig.deps.delivery.edge = grant
 		rig.relays.cfg.edge = grant
-		rig.deps.repositories = reader
-		rig.relays.repositories = reader
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			runEdgeRepositories(ctx, rig.deps, "test-machine", edge.ticks)
-		}()
-		t.Cleanup(func() {
-			cancel()
-			<-done
-		})
+		dispatch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet || r.URL.Path != "/api/v1/whoami" {
+				http.NotFound(w, r)
+				return
+			}
+			raw, _ := strings.CutPrefix(r.Header.Get("Authorization"), bearerPrefix)
+			edge.lock.Lock()
+			answer, ok := edge.answers[raw]
+			edge.lock.Unlock()
+			if !ok {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(answer)
+		}))
+		t.Cleanup(dispatch.Close)
+		edge.admit = agenttoken.New(agenttoken.Options{DispatchURL: dispatch.URL, HTTPClient: dispatch.Client()})
 	}
 	rig.relays.setOwned(true)
 	edge.broker = ciphertokentest.NewStubBroker(t)
 	edge.caller = ciphertokentest.NewCaller(t)
-	edge.handler = apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, edge.broker), edgeProjects: projects, logger: logger}, rig.mux)
+	edge.handler = apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, edge.broker), edgeTokens: edge.admit, logger: logger}, rig.mux)
 	return edge
 }
 
 // edgeOn reports whether the rig's listener is in edge mode: false under the control.
 func (r *edgeRig) edgeOn() bool { return len(r.projects) > 0 }
 
-// tick runs one pass of the listener's repository refresh and waits for it to finish.
-func (r *edgeRig) tick(t *testing.T) {
-	t.Helper()
-	if !r.edgeOn() {
-		return
-	}
-	before := r.reader.passes.Load()
-	select {
-	case r.ticks <- time.Now():
-	case <-time.After(listenerWaitBound(t)):
-		t.Fatal("the repository refresh loop took no tick in time")
-	}
-	testwait.Eventually(t, "the repository refresh pass to finish", func() bool { return r.reader.passes.Load() > before })
-}
 
 // personToken is a token the broker answers as session's, acting for a person, of project scope
 // person and listing projects: the token an agent's own trade makes.
 func (r *edgeRig) personToken(session string, projects ...string) string {
+	if r.edgeOn() {
+		r.lock.Lock()
+		defer r.lock.Unlock()
+		raw, ok := r.tokens[session]
+		if !ok {
+			raw = testAgentToken()
+			r.tokens[session] = raw
+		}
+		r.answers[raw] = edgeTokenAnswer{Kind: "agent", Owner: "outside@example.com", TokenID: "token-" + session, Projects: append([]string{}, projects...)}
+		return raw
+	}
 	token := "access-token-of-" + session
 	answer := sessionAnswer(session, "outside@example.com", r.caller.JKT())
 	answer.Projects = slices.Sorted(slices.Values(projects))
@@ -293,6 +151,9 @@ func (r *edgeRig) personToken(session string, projects ...string) string {
 
 // namedToken is a named project's token for session: an operator's entry's, its one project.
 func (r *edgeRig) namedToken(session, project string) string {
+	if r.edgeOn() {
+		return r.personToken(session, project)
+	}
 	token := "named-token-of-" + session
 	answer := sessionAnswer(session, "outside@example.com", r.caller.JKT())
 	answer.ProjectScope = ciphertoken.ProjectScopeNamed
@@ -305,8 +166,44 @@ func (r *edgeRig) namedToken(session, project string) string {
 func (r *edgeRig) call(t *testing.T, method, token, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	recorder := httptest.NewRecorder()
-	r.handler.ServeHTTP(recorder, brokerTokenRequest(t, r.caller, method, path, token, body))
+	r.handler.ServeHTTP(recorder, r.request(t, method, token, path, body))
 	return recorder
+}
+
+func (r *edgeRig) request(t *testing.T, method, token, path, body string) *http.Request {
+	t.Helper()
+	if !r.edgeOn() {
+		return brokerTokenRequest(t, r.caller, method, path, token, body)
+	}
+	return edgeAgentRequest(method, token, path, body)
+}
+
+func edgeAgentRequest(method, token, path, body string) *http.Request {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.Host = "127.0.0.1:9020"
+	r.Header.Set("Authorization", bearerPrefix+token)
+	if body != "" {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	return r
+}
+
+func testAgentToken() string {
+	var data [32]byte
+	rand.Read(data[:])
+	return "dsp_"+base64.RawURLEncoding.EncodeToString(data[:])
+}
+
+func (r *edgeRig) standIn(t *testing.T, sessionID string) *sessionStandIn {
+	t.Helper()
+	if !r.edgeOn() {
+		return startSessionStandIn(t, r.url, sessionID, answerDone)
+	}
+	subject, err := bus.EdgeDeliverSubject("token-"+sessionID, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return startSessionStandInSubject(t, testnats.Connect(t, r.url), sessionID, subject, answerDone)
 }
 
 // subscribe registers session under token for consumer delivery, following topics.
@@ -356,14 +253,6 @@ func (r *edgeRig) storeGithubEvent(t *testing.T, repository, kind string) contra
 	return item
 }
 
-// withheld is envoy_edge_github_withheld_total{reason=...} as the listener's /metrics renders it,
-// -1 for no series.
-func (r *edgeRig) withheld(t *testing.T, reason string) int64 {
-	t.Helper()
-	recorder := httptest.NewRecorder()
-	r.met.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	return counterValue(t, recorder.Body.String(), `envoy_edge_github_withheld_total{reason="`+reason+`"}`)
-}
 
 // edgeAnswer is what a row reads of an edge refusal (listenerwire.EdgeRefusal).
 type edgeAnswer struct {
@@ -499,9 +388,9 @@ func storedEdgeSessionRecord(t *testing.T, rig *edgeRig, sessionID string) (sess
 	if err != nil {
 		t.Fatalf("read %s's session entry: %v", sessionID, err)
 	}
-	var entry session.SessionEntry
-	if err := json.Unmarshal(stored.Value(), &entry); err != nil {
-		t.Fatalf("decode %s's session entry %s: %v", sessionID, stored.Value(), err)
+	entry, err := session.DecodeEntry(sessionID, stored.Value())
+	if err != nil {
+		t.Fatalf("decode %s's session entry: %v", sessionID, err)
 	}
 	return entry, stored.Revision()
 }

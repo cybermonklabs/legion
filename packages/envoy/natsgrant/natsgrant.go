@@ -255,42 +255,26 @@ func EdgeRelayReplyPrefix(machineID string) string {
 	return bus.RelayReplyPrefix + bus.ListenerSpelling(machineID)
 }
 
-// Edge is the grant of an edge listener's own NATS user as machine machineID, serving projects:
-// the listener that serves an outside person's sessions, which no session and no other listener
-// shares. It is Listener's set with these changes and no other. machineID must be an id
-// MachineIDToken and bus.CheckListenerMachineID take, as a BROKER_NATS_SERVICES entry's machine id
-// is read: a dotted id among them, which the grant's names spell as one token
-// (bus.ListenerSpelling). projects must be a non-empty list oauthwire.ValidProjects takes, as
-// ENVOY_EDGE_PROJECTS and an edge-listener entry of BROKER_NATS_SERVICES are read: project keys,
-// sorted, each once. Anything else is refused naming why before any subject is built. A key that
-// is no one subject token would widen the subjects it names to other projects'. A machine id
-// holding '%' could spell another machine's inbox prefix or receipt family (a%2Eb spells as a.b
-// does), and so could a space, which the spelling writes as a hyphen, although a shared listener's
-// ENVOY_MACHINE_ID may hold one. A wildcard or a control character is refused as a
-// BROKER_NATS_SERVICES entry refuses it. An empty list would render a grant of the whole consumer
-// and key-value reach serving no project.
+// Edge is the grant of an edge listener's own NATS user as machine machineID. The listener
+// authorizes projects per Dispatch agent token; the machine's grant holds no project list.
+// The machine ID must pass MachineIDToken and bus.CheckListenerMachineID. Its spelling keeps
+// dotted machine IDs in a single subject token without colliding with another machine.
 //
 // Publish, in place of every notification topic, this list and no other notification topic:
 //   - the agent subjects (contracts.AgentTopicPrefix): a send;
-//   - the role subjects of each project, in the form that names the project
-//     (contracts.RoleTopicPrefix + project): a role message;
-//   - the relay subjects (bus.DeliverSubjectPrefix): a frame to a session whose consumer it holds;
+//   - project-qualified role subjects, with the project authorized by the listener;
+//   - one-token relay subjects for shared-session delivery and probes, and two-token relay
+//     subjects for sessions bound to a Dispatch agent token;
 //   - every edge machine's relay receipts (bus.RelayReplyPrefix), which the listener serving a
 //     session's relay socket publishes a frame's receipt on, on the family of the machine that
 //     holds the session's consumer (EdgeRelayReplyPrefix): cmd/listener's relay socket
 //     (relay_socket.go) publishes the receipt its client sends there;
 //   - the resume lane (bus.SessionResumeSubjectPrefix): where a deleted session consumer stopped;
-//   - the exception lanes (bus.ExceptionTopicPrefix) of the agent subjects and of each project's
-//     role subjects. At this head only a role subject's exception goes there: a failed delivery's
-//     report, or an unheld role's refusal. No listener publishes an exception for an agent
-//     subject (cmd/listener's isControlTopic covers the role subjects alone).
+//   - the exception lanes of agent subjects and of project-qualified role subjects.
 //
-// So a direct publish of the edge's reaches no Dispatch, GitHub, Slack, team or Legion event, no
-// other project's role lane and no role lane in the form that names no project, nothing on the
-// kept role lane (bus.KeptTopicPrefix, its copies and drain cursors, which only a listener that
-// takes the role lane writes), no exception of any other topic and no reply to another client's
-// request. A message on a role lane of its own project that names a role of another project is
-// the shared listeners' role lane to refuse. It holds no create or update of the stream or of any
+// A direct publish cannot reach Dispatch, GitHub, Slack, team or Legion events, projectless
+// roles, the kept role lane or drain cursors, another topic's exceptions, or another client's
+// reply inbox. The grant holds no create or update of the stream or of any
 // bucket's stream, no direct get of any bucket, and none of the calls of the listener state bucket
 // (ListenerState) or of the last-seen bucket (LastSeen), which Listener holds and which include
 // those buckets' stream create, update and direct gets, so it cannot change any stream's
@@ -347,21 +331,14 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // webhook listener's take a lane off. Its publish list names none of them, so the deny refuses
 // nothing that list admits today. It keeps each lane refused if the list grows.
 //
-// Subscribe: its own machine's inbox prefix (EdgeInboxPrefix) in place of every reply inbox, so
-// the server delivers it no other client's replies; every session's relay subject
-// (bus.DeliverSubject), which the listener serving a session's relay socket subscribes for that
-// session; and its own machine's relay receipts (EdgeRelayReplyPrefix), which its session relay
-// names its frames' receipts under (cmd/listener's startSessionRelays), so a receipt a relay socket
-// publishes for a frame reaches the machine that relayed it, whichever replica serves the socket.
-// Neither is a reply inbox, which no session's grant reaches at the edge: an edge session answers
-// its frames over its relay socket. It subscribes no role lane, so it
-// takes no share of any project's role messages: a shared listener resolves a role's holder and
-// forwards the message to the holder's agent subject, which the holder's session consumer
-// delivers. Its lists name no agent stream subject. nats-server 2.15.4 refuses it a subscription
-// to notifications.envoy.deliver.> under the allow entry notifications.envoy.deliver.*: it checks
-// a subscription against the allow list as a filter (client.go:3474-3480, Sublist.MatchFilter at
-// sublist.go:565-596), and that entry covers a filter of one token past the prefix, not ">"
-// (TestTheEdgeGrantsConsumerCallsReachPastItsPublishList).
+// Subscribe: the machine's own inboxes and relay receipts, and the two-token relay subjects
+// (bus.EdgeDeliverSubject). No role lane is subscribed: a shared listener resolves the role's
+// holder and forwards the message to its agent subject. No ordinary session grant includes the
+// two-token relay subjects; do not deploy this grant where session credentials allow a broader
+// subscription that would deliver them, such as Host's notifications.>.
+// The clustered hub's NATS server refuses a subscription to notifications.envoy.deliver.>
+// when a grant allows only a fixed number of tokens after the prefix.
+// TestTheEdgeRelayDoesNotReachSessionSubscribers checks that boundary on the hub's image.
 //
 // What the lists do not hold back. TestTheEdgeGrantsConsumerCallsReachPastItsPublishList,
 // TestAnEdgePushConsumerDeliveringOnItsAccountsJetStreamAPI,
@@ -416,18 +393,12 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //     bucket writes (edgeSelectionWrites) write every session's selection record, which names the
 //     consumer a session's messages come from in the fresh naming mode: no reach past the consumer
 //     calls above, which already create, update and delete any session's consumer.
-func Edge(machineID string, projects []string) (Permissions, error) {
+func Edge(machineID string) (Permissions, error) {
 	if !MachineIDToken(machineID) {
 		return Permissions{}, fmt.Errorf("natsgrant: the edge's machine id %q is empty or holds a wildcard, a space or a control character", machineID)
 	}
 	if err := bus.CheckListenerMachineID(machineID); err != nil {
 		return Permissions{}, fmt.Errorf("natsgrant: the edge's machine id %q %w", machineID, err)
-	}
-	if len(projects) == 0 {
-		return Permissions{}, errors.New("natsgrant: the edge serves no project")
-	}
-	if err := oauthwire.ValidProjects(projects); err != nil {
-		return Permissions{}, fmt.Errorf("natsgrant: the edge's projects %q are no list of project keys: %w", projects, err)
 	}
 	removed := []string{bus.NotificationTopicPrefix + ">"}
 	for _, bucket := range bus.ListenerBuckets() {
@@ -436,18 +407,15 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	removed = append(removed, ListenerState(machineID)...)
 	removed = append(removed, LastSeen()...)
 	removed = append(removed, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
-	publish := []string{contracts.AgentTopicPrefix + ">"}
-	for _, project := range projects {
-		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
-	}
-	publish = append(publish,
-		bus.DeliverSubjectPrefix+"*",
-		bus.RelayReplyPrefix+">",
-		bus.SessionResumeSubjectPrefix+">",
-		bus.ExceptionTopicPrefix+contracts.AgentTopicPrefix+">",
-	)
-	for _, project := range projects {
-		publish = append(publish, bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+project+".>")
+	publish := []string{
+		contracts.AgentTopicPrefix + ">",
+		contracts.RoleTopicPrefix + "*.>",
+		bus.DeliverSubjectPrefix + "*",
+		bus.DeliverSubjectPrefix + "*.*",
+		bus.RelayReplyPrefix + ">",
+		bus.SessionResumeSubjectPrefix + ">",
+		bus.ExceptionTopicPrefix + contracts.AgentTopicPrefix + ">",
+		bus.ExceptionTopicPrefix + contracts.RoleTopicPrefix + "*.>",
 	}
 	listener := Listener(machineID)
 	for _, entry := range listener.Publish {
@@ -461,7 +429,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	}
 	return Permissions{
 		Publish:     publish,
-		Subscribe:   []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*", EdgeRelayReplyPrefix(machineID) + ".>"},
+		Subscribe:   []string{EdgeInboxPrefix(machineID) + ".>", bus.DeliverSubjectPrefix + "*.*", EdgeRelayReplyPrefix(machineID) + ".>"},
 		PublishDeny: listener.PublishDeny,
 	}, nil
 }
@@ -785,12 +753,7 @@ func Session(sessionID string) (Permissions, error) {
 // SessionToken reports whether id is one NATS subject token that names nothing but itself:
 // non-empty, and holding no '.', '*', '>', whitespace or control character.
 func SessionToken(id string) bool {
-	if id == "" {
-		return false
-	}
-	return !strings.ContainsFunc(id, func(r rune) bool {
-		return r == '.' || r == '*' || r == '>' || unicode.IsSpace(r) || unicode.IsControl(r)
-	})
+	return bus.SubjectToken(id)
 }
 
 // MachineIDToken is SessionToken's rule with the dot allowed: whether id can name the machine a

@@ -240,6 +240,38 @@ func TestARelayReceiptIsNotStored(t *testing.T) {
 	}
 }
 
+func TestEdgeDeliveryUsesTwoTokensOutsideTheStream(t *testing.T) {
+	t.Parallel()
+	subject, err := EdgeDeliverSubject("token-a", "ses_a")
+	if err != nil || subject != "notifications.envoy.deliver.token-a.ses_a" {
+		t.Fatalf("edge delivery subject = %q, %v", subject, err)
+	}
+	agent := "notifications.agent.ses_a"
+	if !StreamCaptures(agent) {
+		t.Fatalf("the stream does not capture the control subject %s", agent)
+	}
+	if StreamCaptures(subject) {
+		t.Fatalf("the stream captures %s", subject)
+	}
+}
+
+func TestEdgeDeliveryRefusesInvalidSubjectTokens(t *testing.T) {
+	t.Parallel()
+	for _, invalid := range []string{"", "a.b", "a*b", "a>b", "a b", "a\tb", "a\u00a0b", "a\x00b"} {
+		for _, row := range []struct {
+			token, session, label string
+		}{
+			{invalid, "ses_a", "token id"},
+			{"token-a", invalid, "session id"},
+		} {
+			subject, err := EdgeDeliverSubject(row.token, row.session)
+			if subject != "" || err == nil || !strings.Contains(err.Error(), row.label) {
+				t.Errorf("EdgeDeliverSubject(%q, %q) = %q, %v; want no subject and an invalid %s error", row.token, row.session, subject, err, row.label)
+			}
+		}
+	}
+}
+
 // sessionConsumersOnStream connects a client that owns the stream, on a JetStream account of the
 // test's own, and SessionConsumers beside it. Both are built through answered, so their JetStream
 // requests wait to the test's give-up and not the bus's ten seconds.

@@ -86,7 +86,7 @@ func TestAServiceTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 func TestAnEdgeListenersTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
-	services, err := config.ParseNATSServices("edge-listener/edge-a/PRIV="+edgeAccount+"=first", namedIssuers(t))
+	services, err := config.ParseNATSServices("edge-listener/edge-a="+edgeAccount+"=first", namedIssuers(t))
 	require.NoError(t, err)
 	tokens := map[string]platformToken{
 		"edge-of-first":  {account: edgeAccount, issuer: "first", issued: now, expiry: now.Add(time.Hour)},
@@ -95,7 +95,7 @@ func TestAnEdgeListenersTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 	deps := Deps{ServiceToken: serviceTokens(tokens)}
 	decision, err := Decide(t.Context(), deps, services, serviceRequest("edge-of-first"))
 	require.NoError(t, err)
-	want, err := natsgrant.Edge("edge-a", []string{"PRIV"})
+	want, err := natsgrant.Edge("edge-a")
 	require.NoError(t, err)
 	require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: want, Expires: now.Add(time.Hour)}, decision)
 	_, err = Decide(t.Context(), deps, services, serviceRequest("edge-of-second"))

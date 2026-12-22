@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
 )
 
 // The three words the send route's state gives for a session; GET
@@ -70,11 +71,15 @@ const connectionProbeTimeout = 1 * time.Second
 // A fake's context reports its parent's deadline and none of its own, and RequestCore bounds a
 // ctx that reports none by a wait of its own on the wall clock (storedMessageWait), which this
 // probe reads as connected too; such a test gives ctx a parent that reports a deadline.
-func probeSessionConnection(ctx context.Context, c clock.Clock, client *bus.Client, sessionID string, logger *logging.Logger) bool {
+func probeSessionConnection(ctx context.Context, c clock.Clock, client *bus.Client, sessionID string, binding *session.EdgeBinding, logger *logging.Logger) bool {
 	probeCtx, cancel := c.WithTimeout(ctx, sendRequestBound(connectionProbeTimeout))
 	defer cancel()
 	reply := bus.SessionReplySubject(client.Connection().NewInbox(), sessionID)
-	_, err := client.RequestCore(probeCtx, bus.DeliverSubject(sessionID), reply, nats.Header{bus.ConnectionProbeHeader: []string{"1"}})
+	subject, err := deliverySubjectOf(sessionID, binding)
+	if err != nil {
+		return false
+	}
+	_, err = client.RequestCore(probeCtx, subject, reply, nats.Header{bus.ConnectionProbeHeader: []string{"1"}})
 	switch {
 	case err == nil, errors.Is(err, context.DeadlineExceeded):
 		return true

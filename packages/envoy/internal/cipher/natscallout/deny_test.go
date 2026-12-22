@@ -3,6 +3,7 @@
 package natscallout
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -36,18 +37,19 @@ func TestADenyEntryDoesNotCloseAnEmptyAllowList(t *testing.T) {
 	require.Empty(t, response.Jwt)
 }
 
-// A grant's deny entries reach the user the service admits, and the server applies them: a
-// connection allowed every notification topic but denied Dispatch's lane is refused a publish there
-// in nats-server's own words, and still publishes elsewhere. The control is the same grant without
-// the deny, whose publish on Dispatch's lane is served, so the refusal is the deny's.
+// The edge deny list must survive encoding and take precedence over an allow rule. Both test
+// grants allow all notifications to isolate the deny list: the control removes only that list.
 func TestADenyEntryIsEncodedAndEnforced(t *testing.T) {
 	t.Parallel()
+	edge, err := natsgrant.Edge("edge-a")
+	require.NoError(t, err)
+	blocked := []string{"notifications.dispatch.x", "notifications.github.x", "notifications.ci.x"}
 	for _, row := range []struct {
 		name   string
 		deny   []string
 		denied bool
 	}{
-		{"denied Dispatch's lane", []string{"notifications.dispatch.>"}, true},
+		{"the edge deny list", edge.PublishDeny, true},
 		{"control: the same grant with no deny", nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -69,15 +71,13 @@ func TestADenyEntryIsEncodedAndEnforced(t *testing.T) {
 			errs := make(chan error, 16)
 			nc, err := connectSession(t, url, a, errs)
 			require.NoError(t, err)
-			require.NoError(t, nc.Publish("notifications.dispatch.x", []byte("dispatch")))
+			for _, subject := range blocked {
+				require.NoError(t, nc.Publish(subject, []byte(subject)))
+			}
 			require.NoError(t, nc.Publish("notifications.other.x", []byte("other")))
 			require.NoError(t, nc.Flush())
 
-			// other is the allowed publish, sent after the one on Dispatch's lane, which the first
-			// row's grant denies, on the same connection. The server delivers one connection's
-			// messages to one subscriber in the order it read them, so anything it delivered of
-			// the publish on Dispatch's lane arrives before other, and the reads up to other
-			// hold it.
+			// The allowed marker arrives after any of this connection's accepted publishes.
 			ctx := testwait.Context(t)
 			var got []string
 			for len(got) == 0 || got[len(got)-1] != "other" {
@@ -87,11 +87,13 @@ func TestADenyEntryIsEncodedAndEnforced(t *testing.T) {
 			}
 			if row.denied {
 				require.Equal(t, []string{"other"}, got, "the denied publish reached the subscriber")
-				err := testwait.Receive(t, "the server's permissions violation for the denied publish", errs)
-				require.Contains(t, err.Error(), `Permissions Violation for Publish to "notifications.dispatch.x"`)
+				for _, subject := range blocked {
+					err := testwait.Receive(t, "the server's permissions violation for "+subject, errs)
+					require.Contains(t, err.Error(), `Permissions Violation for Publish to "`+subject+`"`)
+				}
 				return
 			}
-			require.ElementsMatch(t, []string{"dispatch", "other"}, got, "the control's publishes did not both arrive")
+			require.Equal(t, append(slices.Clone(blocked), "other"), got, "the grant without denies did not deliver every publish")
 		})
 	}
 }

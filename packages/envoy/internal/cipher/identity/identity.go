@@ -266,11 +266,9 @@ const (
 
 // Site is where the broker's settings met an account a provider must serve: the setting that names
 // it, the entry's text where the provider's sentence quotes one ("" for a setting whose refusal
-// names no entry), and whether that entry is an edge listener's, which the API serves whether or
-// not the NATS auth service runs.
+// names no entry).
 type Site struct {
 	Setting, Entry string
-	Edge           bool
 }
 
 // Mention is one place a provider's own settings name an account or a service: the variable and

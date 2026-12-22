@@ -21,6 +21,10 @@ test("each kind of outage is logged and noted in the pane in exactly its own wor
       log: "envoy: the listener follows none of this session's GitHub topics now; the session's other messages still reach it if the listener already held its registration, and none reach it until a registration is accepted if it held none: WHY",
       pane: "envoy: GitHub messages are withheld (WHY); other messages still arrive if the listener already held this session's registration, and none arrive until a registration is accepted if it held none; registering again every heartbeat",
     },
+    deferred: {
+      log: "envoy: the listener deferred this session's registration: WHY",
+      pane: "envoy: registration deferred (WHY); registering again every heartbeat",
+    },
     refused: {
       log: "envoy: this session receives nothing: WHY",
       pane: "envoy: inbound messages are unavailable (WHY); registering again every heartbeat",
@@ -41,6 +45,10 @@ test("the end of each kind of outage is logged and noted in the pane in exactly 
     github_withheld: {
       log: "envoy: the listener follows this session's GitHub topics again: a registration was accepted",
       pane: "envoy: the listener follows this session's GitHub topics again",
+    },
+    deferred: {
+      log: "envoy: the listener accepted a registration after deferring one",
+      pane: "envoy: registration accepted",
     },
     refused: {
       log: "envoy: this session receives again: a registration was accepted",

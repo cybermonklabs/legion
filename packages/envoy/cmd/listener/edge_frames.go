@@ -1,19 +1,7 @@
 package main
 
-// edge_frames.go is the edge listener's rule for every frame it hands an outside session: the
-// relay's, before it publishes a frame on the session's relay subject (sessionRelays.edgeWithholds),
-// and the relay socket's, before it writes one to the client (relaySocket.forward). A frame passes
-// only when it is of a project the session's token lists, when it is the session's own message, or
-// when it is a GitHub event that the repository rule passes (edgeRepositories.relayVerdict).
-//
-// The projects are a token's own, and never a stored record's: the socket holds the token it was
-// opened with, which it asks the broker about again and closes on when the answer names other
-// projects (relaySocket.admitted, relaySocket.verdict), and the relay holds the token this replica
-// admitted the session's registration on, in memory (edgeAdmissions). So nothing the bus stores -
-// a session's entry, an interest row, a role claim, the filter of the session's consumer - can
-// put another project's frame in front of the session. Every frame the rule drops is acknowledged
-// undelivered and counted under its verdict's reason (frameVerdict.reason); frameAction names the
-// other ways it withholds one.
+// The session's stored binding chooses its relay subject. The socket independently
+// holds each frame to Dispatch's answer for the agent token that opened it.
 
 import (
 	"bytes"
@@ -21,8 +9,6 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"sync"
-	"time"
 	"unicode"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -80,30 +66,16 @@ const (
 	// frameHold withholds the frame unacknowledged, for the consumer to deliver again
 	// (withheldNotAdmitted); the relay alone reaches it, and it is never counted.
 	frameHold
-	// frameAnswerUnknown withholds a GitHub frame for want of a fresh repository answer: the relay
-	// marks the session's gap and acknowledges it, the socket answers it nak, and it is sent again.
-	frameAnswerUnknown
 )
 
-// frameVerdict is the edge's decision on one frame: its action, the metric label (reason) a
-// counted drop or a withhold logs under, and whether a fresh repository answer made it (answered):
-// a GitHub event relayed because a fresh answer names its repository, or dropped because every
-// answer of the session's projects is fresh and none names it (relayVerdict). Only such a verdict
-// ends a run of GitHub frames given back for want of an answer (sessionRelays.endGiveBacks,
-// relaySocket.endUnknownNaks); a drop of an event that names no repository, or of an envelope that
-// is no GitHub event, says nothing of the answer.
 type frameVerdict struct {
-	action   frameAction
-	reason   string
-	answered bool
+	action frameAction
+	reason string
 }
 
 func framePasses() frameVerdict             { return frameVerdict{action: framePass} }
 func frameDrops(reason string) frameVerdict { return frameVerdict{action: frameDrop, reason: reason} }
 func frameHolds() frameVerdict              { return frameVerdict{action: frameHold, reason: withheldNotAdmitted} }
-func frameAnswerUnknownVerdict() frameVerdict {
-	return frameVerdict{action: frameAnswerUnknown, reason: withheldAnswerUnknown}
-}
 
 // edgeFrameVerdict is whether the edge withholds from sessionID, whose token lists projects, a
 // frame of the message stored on subject with data, and why. Every field of data it judges by is
@@ -118,8 +90,7 @@ func frameAnswerUnknownVerdict() frameVerdict {
 // conversation on its own agent subject (dispatchDirectMessage); one the edge cannot place in a
 // project is withheld under dispatch_project_unread.
 //
-//   - a GitHub event is the repository rule's (relayVerdict), with no reader withheld
-//     answer_unknown, and one whose envelope names a topic that is no GitHub event's is withheld;
+//   - a GitHub event is never relayed at the edge;
 //   - a message on an agent subject passes only on the session's own (ownFrameAgentSubject): a
 //     role message - a role-lane forward or a role-marked send, told by the read the session
 //     relay tells one by (readRoleFrame) - is judged by the project its role's claim works for
@@ -140,7 +111,7 @@ func frameAnswerUnknownVerdict() frameVerdict {
 //     relay header names and the envelope it carries are both what a publisher on the relay
 //     subject writes, so a frame whose envelope names another project's event under a header of
 //     the token's project is withheld.
-func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects []string, subject string, data []byte) frameVerdict {
+func edgeFrameVerdict(sessionID string, projects []string, subject string, data []byte) frameVerdict {
 	topic, named, err := exactFrameTopic(data)
 	if err != nil {
 		return frameKeyWithheld(err)
@@ -155,14 +126,8 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 	if verdict, withheld := dispatchFrameWithheld(data, sessionID, projects, subject); withheld {
 		return verdict
 	}
-	if strings.HasPrefix(subject, contracts.GithubTopicPrefix) {
-		if named && !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
-			return frameDrops(withheldProjectNotHeld)
-		}
-		if repositories == nil {
-			return frameAnswerUnknownVerdict()
-		}
-		return repositories.relayVerdict(projects, subject, data)
+	if strings.HasPrefix(subject, contracts.GithubTopicPrefix) || strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
+		return frameDrops(edgeGitHubNotServed)
 	}
 	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
 		if !ownFrameAgentSubject(sessionID, projects, subject) {
@@ -605,64 +570,3 @@ func ownFrameAgentSubject(sessionID string, projects []string, subject string) b
 	return ownAgentSubject(sessionID, projects, subject) && subject != contracts.AgentTopicPrefix+"*."+sessionID
 }
 
-// edgeAdmissions is the projects of the token each session's latest registration or role claim on
-// this replica was admitted on (subscribeHandler, and the claim's admitHeld in api.go), the list
-// the relay holds that session's frames to (sessionRelays.edgeWithholds). It is memory only and is
-// never read back from a record: a session this replica admitted no registration or role claim of
-// since it started has none here, and the relay holds its messages in its consumer until it
-// registers or claims a role through this replica (sessionRelays.relayNATS),
-// which the plugin does at every heartbeat. An entry is forgotten once its session's record has
-// left the session cache (prune): the map holds the sessions whose records the bucket holds and
-// those admitted within the last edgeAdmissionGrace, each one session id and its token's list, at
-// most oauthwire.MaxProjects keys.
-type edgeAdmissions struct {
-	mu       sync.Mutex
-	admitted map[string]edgeAdmission
-}
-
-// edgeAdmission is the list of the token one session's latest registration on this replica was
-// admitted on, and when this replica admitted it.
-type edgeAdmission struct {
-	projects []string
-	at       time.Time
-}
-
-// edgeAdmissionGrace is how long an admission is kept whatever the session cache holds
-// (edgeAdmissions.prune). A registration admits its session before it writes the session's entry
-// (subscribeHandler), within sendRequestBudget, and the entry reaches the cache by the watch after
-// that write; an admission younger than this may be one whose entry is still on its way, and is
-// kept.
-const edgeAdmissionGrace = relayPruneInterval
-
-// admit records projects as the list of the token sessionID's registration was admitted on.
-func (a *edgeAdmissions) admit(sessionID string, projects []string) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.admitted == nil {
-		a.admitted = map[string]edgeAdmission{}
-	}
-	a.admitted[sessionID] = edgeAdmission{projects: slices.Clone(projects), at: time.Now()}
-}
-
-// of is the list sessionID's latest admitted registration's token carried, and whether this
-// replica admitted one.
-func (a *edgeAdmissions) of(sessionID string) ([]string, bool) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	admission, admitted := a.admitted[sessionID]
-	return admission.projects, admitted
-}
-
-// prune forgets each admission made before cutoff whose session gone reports has no record, so a
-// replica keeps no list for a session that deregistered or lapsed. gone runs under a.mu, so it may
-// not reach the admissions; the session cache's Get does not. A session that registers here again
-// is admitted again.
-func (a *edgeAdmissions) prune(cutoff time.Time, gone func(sessionID string) bool) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for sessionID, admission := range a.admitted {
-		if admission.at.Before(cutoff) && gone(sessionID) {
-			delete(a.admitted, sessionID)
-		}
-	}
-}

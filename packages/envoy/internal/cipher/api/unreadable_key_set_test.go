@@ -61,7 +61,7 @@ func TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503(t *testing.T) {
 
 	routes := api.KeySetRoutes()
 	if len(routes) == 0 {
-		t.Fatal("api.KeySetRoutes names no route: routes() has no row of accountAuth, introspectorAuth, serviceAuth, edgeListenerAuth or operatorAuth")
+		t.Fatal("api.KeySetRoutes names no route: routes() has no row of accountAuth, introspectorAuth, serviceAuth or operatorAuth")
 	}
 	for _, route := range routes {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
@@ -88,7 +88,7 @@ func TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503(t *testing.T) {
 						bearerCall(t, refusedHold.url, route.Method, path, refusedHold.issuer.Mint(t, forger, claims)),
 						http.StatusForbidden, "not_operator")
 				})
-			case api.KeySetAccount, api.KeySetService, api.KeySetEdgeListener:
+			case api.KeySetAccount, api.KeySetService:
 				// A service's route takes a token of an account BROKER_SERVICE_LOGINS lists; every
 				// other class reaches its own list only once the token has verified.
 				account := dispatchAccount
@@ -133,7 +133,7 @@ func TestABoundedRouteAnswersAnUnreadableKeySet503BeforeItsBound(t *testing.T) {
 		}
 	}
 	if len(bounded) == 0 {
-		t.Fatal("api.KeySetRoutes names no route with a bound: routes() has no bounded row of accountAuth, introspectorAuth, serviceAuth, edgeListenerAuth or operatorAuth")
+		t.Fatal("api.KeySetRoutes names no route with a bound: routes() has no bounded row of accountAuth, introspectorAuth, serviceAuth or operatorAuth")
 	}
 	for _, route := range bounded {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
@@ -143,7 +143,7 @@ func TestABoundedRouteAnswersAnUnreadableKeySet503BeforeItsBound(t *testing.T) {
 			// other class reaches its own list only once the token has verified.
 			account := dispatchAccount
 			switch route.Class {
-			case api.KeySetAccount, api.KeySetEdgeListener:
+			case api.KeySetAccount:
 			case api.KeySetService:
 				account = daemonAccount
 			default:
@@ -437,8 +437,7 @@ func TestTheRetryAfterOfAnUnreadableKeySetIsItsFailureSpacingRoundedUp(t *testin
 
 // TestAGoogleAccountTokenThroughAnUnreadableKeySetIsAnswered503: identityAccount's Google path, a
 // caller presenting a machine's Google identity token, on POST /v1/oauth/introspect, where
-// BROKER_API_ACCOUNTS lists the account (newGoogleCallerServer), and on GET
-// /v1/project-repositories, where an edge-listener entry names it (googleEdgeServerOf).
+// BROKER_API_ACCOUNTS lists the account (newGoogleCallerServer).
 // "unreadable": the Google issuer's key set fails before the first check, and the route answers
 // 503 ISSUER_UNAVAILABLE with Retry-After 5. "refused": the token is signed by a key the issuer
 // never published while the set reads, and the route refuses it 401 ACCOUNT_TOKEN_INVALID, as
@@ -456,26 +455,6 @@ func TestAGoogleAccountTokenThroughAnUnreadableKeySetIsAnswered503(t *testing.T)
 			g := newGoogleCallerServer(t)
 			answeredRefusal(t, "introspection with the listed Google caller's token signed by a key the issuer never published",
 				introspectCall(t, g.URL, googleIdentityToken(t, g.issuer, neverPublished(t), listenerGoogleAccount)),
-				http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID")
-		})
-	})
-	t.Run("GET "+repositoriesPath, func(t *testing.T) {
-		const services = "edge-listener/edge-g/PRIV=google:" + edgeGoogleAccount
-		path := repositoriesPath + "?project=PRIV"
-		t.Run("unreadable", func(t *testing.T) {
-			google := oidctest.New(t)
-			key := google.PublishKey(t, "google-key")
-			ts, _ := googleEdgeServerOf(t, google, services)
-			google.FailKeys(http.StatusServiceUnavailable)
-			answeredIssuerUnavailable(t, "the Google edge listener's repositories",
-				bearerCall(t, ts.URL, http.MethodGet, path, googleIdentityToken(t, google, key, edgeGoogleAccount)))
-		})
-		t.Run("refused", func(t *testing.T) {
-			google := oidctest.New(t)
-			google.PublishKey(t, "google-key")
-			ts, _ := googleEdgeServerOf(t, google, services)
-			answeredRefusal(t, "the Google edge listener's repositories with its token signed by a key the issuer never published",
-				bearerCall(t, ts.URL, http.MethodGet, path, googleIdentityToken(t, google, neverPublished(t), edgeGoogleAccount)),
 				http.StatusUnauthorized, "ACCOUNT_TOKEN_INVALID")
 		})
 	})

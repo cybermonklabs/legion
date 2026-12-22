@@ -202,6 +202,38 @@ func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progre
 	}
 }
 
+// WaitApplied waits for a known revision to reach the current copy without a new stream read.
+func (w *Watcher) WaitApplied(ctx context.Context, revision uint64) error {
+	w.mu.Lock()
+	epoch := w.epoch
+	for {
+		switch {
+		case w.err != nil:
+			err := w.err
+			w.mu.Unlock()
+			return err
+		case w.stopped || w.epoch != epoch:
+			w.mu.Unlock()
+			return fmt.Errorf("%s watcher stopped or changed its bucket while waiting for revision %d", w.name, revision)
+		case w.following && w.applied >= revision:
+			w.mu.Unlock()
+			return nil
+		}
+		if w.appliedChanged == nil {
+			w.appliedChanged = make(chan struct{})
+		}
+		applied, complete := w.appliedChanged, w.completeChanged
+		w.mu.Unlock()
+		select {
+		case <-applied:
+		case <-complete:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		w.mu.Lock()
+	}
+}
+
 // wakeApplied wakes every WaitCaughtUp waiter, under mu. appliedChanged is created only when a
 // waiter blocks, so steady-state Apply calls allocate nothing.
 func (w *Watcher) wakeApplied() {

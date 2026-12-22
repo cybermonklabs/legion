@@ -113,10 +113,9 @@ def auth_conf:
       {error: {why: "two of its users share a name:", names: (.users | group_by(.name) | map(select(length > 1) | .[0].name))}}
     else {users: .users, callout: .callout} end;
 
-# nats_services reads BROKER_NATS_SERVICES as the broker's config.ParseNATSServices does, for the
-# part fact (a3) needs: whitespace-separated <kind>/<machine id or ->/<scope>=<account>[=<issuer
-# name>[,<issuer name>…]] entries, each issuer name as BROKER_K8S_OIDC_ISSUER names one (lowercase
-# letters, digits and hyphens, at most 64), each entry answered with its kind and the name the auth
+# nats_services reads the broker's service entries. Only edge-listener omits the scope segment:
+# edge-listener/<machine id>=<account>[=<issuer name>[,<issuer name>…]]. Each entry is answered
+# with its kind and the name the auth
 # service's answer gives its user, <kind>/<machine id>, or <kind>/<account> for an entry of no
 # machine id, the account without its issuer names and without the google: tag a Google account
 # is written with, as config.NATSService Name gives it: its account is the Address ParseAccount
@@ -124,8 +123,8 @@ def auth_conf:
 # its kind could be a publisher's.
 def nats_services:
   [splits("\\s+") | select(length > 0)] as $entries
-  | "^(?<kind>[a-z][a-z-]*)/(?<machine>[^/=\\s]+)/(?<scope>[^/=\\s]+)=(?<account>[^=\\s]+)(?:=[a-z0-9-]{1,64}(?:,[a-z0-9-]{1,64})*)?$" as $form
-  | ([$entries[] | select(test($form) | not)] | first) as $bad
+  | "^(?<kind>[a-z][a-z-]*)/(?<machine>[^/=\\s]+)(?:/(?<scope>[^/=\\s]+))?=(?<account>[^=\\s]+)(?:=[a-z0-9-]{1,64}(?:,[a-z0-9-]{1,64})*)?$" as $form
+  | ([$entries[] | select(if test($form) then capture($form) | ((.kind == "edge-listener") != (.scope == null)) else true end)] | first) as $bad
   | if $bad != null then {error: {entry: $bad}}
     else {entries: [$entries[] | capture($form) | {kind, identity: "\(.kind)/\(if .machine == "-" then (.account | ltrimstr("google:")) else .machine end)"}]} end;
 

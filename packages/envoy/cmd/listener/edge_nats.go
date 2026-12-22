@@ -138,21 +138,16 @@ func (r streamReader) present(client *bus.Client, c clock.Timeouts, timeout time
 type edgeGrant struct {
 	// inboxPrefix is natsgrant.EdgeInboxPrefix(machine id).
 	inboxPrefix string
-	// publish is natsgrant.Edge(machine id, ENVOY_EDGE_PROJECTS).Publish.
+	// publish is natsgrant.Edge(machine id).Publish.
 	publish []string
 	// withheld is envoy_edge_exceptions_withheld_total{topic_prefix, reason}.
 	withheld *metrics.Counter
 }
 
-// newEdgeGrant is the grant of the edge listener of machineID serving projects, counting what it
-// withholds on met. It refuses what natsgrant.Edge refuses: a machine id holding a space, a
-// wildcard, a control character or '%', and a project list config.Load would not have read. It
-// takes a dotted machine id, such as a fully qualified host name: its inbox prefix spells the id as
-// its durable does (natsgrant.EdgeInboxPrefix, bus.ListenerSpelling), so the prefix is one token.
-func newEdgeGrant(machineID string, projects []string, met *metrics.Registry) (*edgeGrant, error) {
-	grant, err := natsgrant.Edge(machineID, projects)
+func newEdgeGrant(machineID string, met *metrics.Registry) (*edgeGrant, error) {
+	grant, err := natsgrant.Edge(machineID)
 	if err != nil {
-		return nil, fmt.Errorf("edge mode: the edge listener's grant for ENVOY_MACHINE_ID %q and ENVOY_EDGE_PROJECTS %q: %w", machineID, strings.Join(projects, ","), err)
+		return nil, fmt.Errorf("edge mode: the edge listener's grant for ENVOY_MACHINE_ID %q: %w", machineID, err)
 	}
 	return &edgeGrant{
 		inboxPrefix: natsgrant.EdgeInboxPrefix(machineID),

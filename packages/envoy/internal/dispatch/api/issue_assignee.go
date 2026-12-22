@@ -215,6 +215,8 @@ type whoamiAgent struct {
 	Scopes  []string `json:"scopes"`
 	Service *string  `json:"service"`
 	Session *string  `json:"session"`
+	TokenID  *string   `json:"token_id,omitempty" description:"ID of the personal agent token, not the bearer."`
+	Projects *[]string `json:"projects,omitempty" description:"Projects the personal agent token lists and its person can currently see. An empty list names none."`
 	// MemberKind is the member kind of the person the credential acts for (memberKindOf), left out
 	// for a credential that acts for none.
 	MemberKind *string `json:"member_kind,omitempty" enum:"full,restricted" description:"The member kind of the person the credential acts for: full sees every public project and the private projects whose lists name them, restricted only the projects whose lists name them. Absent for a credential that acts for no person, and from a Dispatch older than the field."`
@@ -302,6 +304,7 @@ func (s *server) whoami(w http.ResponseWriter, r *http.Request) {
 	if credential := actor.Credential; credential != nil && !credential.Cut.IsZero() {
 		cut = new(cutText(credential.Cut))
 	}
+	tokenID, projects := personalTokenIdentity(actor, viewer, resolved)
 	_, signInRequired := s.signInRequired(r)
 	WriteJSON(w, http.StatusOK, whoamiAgent{
 		Cut:            cut,
@@ -311,11 +314,32 @@ func (s *server) whoami(w http.ResponseWriter, r *http.Request) {
 		Scopes:         scopes,
 		Service:        actor.Service,
 		Session:        session,
+		TokenID:        tokenID,
+		Projects:       projects,
 		MemberKind:     memberKind,
 		ProjectScope:   projectScope,
 		SignInRequired: signInRequired,
 		Origins:        origins,
 	})
+}
+
+func personalTokenIdentity(actor model.Actor, viewer model.Viewer, resolved bool) (*string, *[]string) {
+	credential := actor.Credential
+	if actor.Owner == nil || credential == nil || credential.TokenID == "" || credential.Session != "" {
+		return nil, nil
+	}
+	if !resolved {
+		return new(credential.TokenID), nil
+	}
+	// A Dispatch viewer may also see public projects not on the token's list. An edge session
+	// must not take those projects as scope granted to this token.
+	projects := make([]string, 0, min(len(credential.Projects), len(viewer.Sees)))
+	for _, project := range credential.Projects {
+		if _, seen := slices.BinarySearch(viewer.Sees, project); seen {
+			projects = append(projects, project)
+		}
+	}
+	return new(credential.TokenID), &projects
 }
 
 // whoamiScopes is the scopes a credential holds as whoami answers them: an empty array for a

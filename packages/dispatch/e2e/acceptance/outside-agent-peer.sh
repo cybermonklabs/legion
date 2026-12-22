@@ -12,10 +12,8 @@
 #   peer_tmux      the tmux socket the Oh My Pi peer runs under.
 #   foreign_problem, foreign_in_project   see foreign_start.
 #
-# The Oh My Pi peer's input is Envoy cards from any session the edge admits into the project, so
-# it runs with nothing of this box but its model and its broker identity: `env -i`, a HOME of its
-# own that holds only the model's configuration and credential (peer_home_make), no OUTSIDE_*
-# variable, and no built-in tool (`--no-tools`), so sending Envoy messages is all it can do.
+# The peer uses its own personal agent token file at the edge. The Oh My Pi peer runs with an
+# isolated HOME for its model settings, no OUTSIDE_* variables, and no built-in tools.
 
 # The peer's instructions. It stamps nothing: the public leg times a card from its envelope's
 # `at`, which the peer's Envoy client sets as it sends, and this leg times what the peer is shown
@@ -30,7 +28,19 @@ peer_setup() {
   : >"$peer_seen"
   peer_tmux="$work/peer-tmux.sock"
   peer_sessions="$work/peer-sessions"
-  peer_problem=$(lacking OUTSIDE_LISTENER_URL)
+  peer_problem=$(lacking OUTSIDE_LISTENER_URL OUTSIDE_PEER_AGENT_TOKEN_FILE)
+  peer_token_file=${OUTSIDE_PEER_AGENT_TOKEN_FILE:-}
+  case $peer_token_file in '' | /*) ;; *) peer_token_file="$PWD/$peer_token_file" ;; esac
+  if [ -z "$peer_problem" ]; then
+    if [ ! -f "$peer_token_file" ] || [ ! -r "$peer_token_file" ]; then
+      peer_problem="OUTSIDE_PEER_AGENT_TOKEN_FILE does not name a readable file"
+    elif [[ ! $(<"$peer_token_file") =~ ^[[:space:]]*(dsp_[A-Za-z0-9_-]{43})[[:space:]]*$ ]]; then
+      peer_problem="OUTSIDE_PEER_AGENT_TOKEN_FILE does not hold a Dispatch personal agent token"
+    elif [ -n "${OUTSIDE_AGENT_TOKEN_FILE:-}" ] && [ -r "$OUTSIDE_AGENT_TOKEN_FILE" ] &&
+      [[ $(<"$OUTSIDE_AGENT_TOKEN_FILE") =~ ^[[:space:]]*${BASH_REMATCH[1]}[[:space:]]*$ ]]; then
+      peer_problem="the peer and the outside agent must use different Dispatch agent tokens"
+    fi
+  fi
   [ -n "$peer_problem" ] || peer_problem=$(tool_problem bun)
   case $peer_kind in
     omp)
@@ -100,6 +110,7 @@ peer_env_make() {
     "OMP_SKIP_SETUP=1"
     "ENVOY_URL=${OUTSIDE_LISTENER_URL:-}"
     "ENVOY_INBOUND=listener"
+    "ENVOY_TOKEN_FILE=$peer_token_file"
     "AGENT_SECRETS_SIGNIN_DIR=${AGENT_SECRETS_SIGNIN_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-secrets/signins}"
     "AGENT_SECRETS_PROJECTS=$project"
   )
@@ -112,6 +123,7 @@ peer_env_make() {
 $(compgen -e)
 EOF
   for name in ${OUTSIDE_PEER_ENV:-}; do
+    case $name in ENVOY_URL | ENVOY_INBOUND | ENVOY_CONFIG_FILE | ENVOY_TOKEN | ENVOY_TOKEN_FILE) continue ;; esac
     [ -z "${!name:-}" ] || peer_vars+=("$name=${!name}")
   done
 }
@@ -180,6 +192,7 @@ peer_start() {
     for _ in 1 2 3 4 5 6 7 8 9 10; do
       [ -n "$ready" ] || break
       peer=$(json_field at_dir "$(env -i "${probe_env[@]}" AGENT_SECRETS_PROJECTS="$project" \
+        OUTSIDE_AGENT_TOKEN_FILE="$peer_token_file" \
         OUTSIDE_PROBE_SESSION="outside-e2e-peer-finder-$nonce" OUTSIDE_LISTENER_URL="$OUTSIDE_LISTENER_URL" \
         OUTSIDE_DISPATCH_URL="http://127.0.0.1:1" bun "$here/outside-agent-probe.ts" sessions "$peer_dir" \
         2>>"$work/probe.log" </dev/null)")
@@ -199,6 +212,7 @@ peer_start() {
   else
     say "starting the scripted peer $peer at $OUTSIDE_LISTENER_URL"
     env -i "${probe_env[@]}" AGENT_SECRETS_PROJECTS="$project" OUTSIDE_PROBE_SESSION="$peer" \
+      OUTSIDE_AGENT_TOKEN_FILE="$peer_token_file" \
       OUTSIDE_LISTENER_URL="$OUTSIDE_LISTENER_URL" OUTSIDE_DISPATCH_URL="http://127.0.0.1:1" \
       bun "$here/outside-agent-probe.ts" peer >"$work/peer.log" 2>&1 </dev/null &
     background="$background $!"

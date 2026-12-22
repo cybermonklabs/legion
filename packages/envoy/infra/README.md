@@ -6703,9 +6703,9 @@ The auth service answers such a listener, listed as a `webhook-listener` entry o
 kind has every GitHub event it publishes refused, its webhook deliveries, its CI settlements and
 its CI-lane publishes alike.
 
-`EdgePermissions(machineID, projects)` is the grant of an edge listener's own NATS user: the
-listener that serves the sessions of an outside person's projects (`ENVOY_EDGE_PROJECTS`), which no
-session and no other listener shares. It is `ListenerPermissions(machineID)` with these changes and
+`EdgePermissions(machineID)` is the grant of an edge listener's own NATS user. The listener
+authorizes projects per Dispatch agent token. No agent session shares this user. The grant is
+`ListenerPermissions(machineID)` with these changes and
 no other, its publish deny included: it denies Dispatch's lane, GitHub's lane and the CI lane, as
 every set built on the listener grant does, since an edge listener publishes none of them. Its
 publish list names none of them, so the deny refuses nothing that list admits today; it keeps each
@@ -6714,24 +6714,20 @@ It holds none of the subjects of the listener state bucket `envoy_listener` or o
 bucket `envoy_last_seen`, which `ListenerPermissions` holds, and not the merge-state bucket's
 purge, since an edge listener mounts no GitHub webhook route and so retires no merge-state record.
 It refuses a machine id that holds a wildcard, white space, a control character or
-`%`, and a project list that is empty or not project keys, sorted, each once. It takes a dotted
-machine id, such as a fully qualified host name, as a listener's durable does: its inbox prefix and
-its relay receipts spell the id as the durable spells it, each dot as `%2E`, so each is one subject
+`%`. Dotted machine IDs are allowed; the inbox prefix and relay receipt family use the same
+spelling as the durable, with each dot written as `%2E`, so each is one subject
 token. An id with none of the characters that spelling escapes (a dot, `/` or `\` among those it
 takes) keeps its prefix byte for byte. In place of `notifications.>` it publishes this list and
-no other notification topic: `notifications.agent.>` (a send); `notifications.role.<KEY>.>` for
-each project (a role message in the form that names the project); `notifications.envoy.deliver.*`
-(a relay frame); `notifications.envoy.relayreply.>` (every edge machine's relay receipts, since the
+no other notification topic: `notifications.agent.>`; `notifications.role.*.>` for project-qualified
+role messages; `notifications.envoy.deliver.*` for shared-session delivery and probes;
+`notifications.envoy.deliver.*.*` for token-bound edge delivery; `notifications.envoy.relayreply.>`
+(every edge machine's relay receipts, since the
 listener serving a session's relay socket answers on the family of the machine holding the
 session's consumer); `notifications.envoy.resume.>` (where a deleted session consumer stopped); and
 `notifications.envoy.exceptions.notifications.agent.>` and
-`notifications.envoy.exceptions.notifications.role.<KEY>.>` for each project (a failed delivery's
-report, and an unheld role's refusal). So a direct publish of the edge's reaches no Dispatch,
-GitHub, Slack, team or Legion event, no other project's role lane and no role lane in the form
-that names no project, nothing on the kept role lane `notifications.envoy.kept.>` and no other
-exception lane. A message on a role lane of its own project that names a role of another project
-is the shared listeners' role lane to refuse, which it does with the edge mode of #4810
-(`roleLaneProjectError`). It holds no `$JS.API.STREAM.CREATE` or `UPDATE` of
+`notifications.envoy.exceptions.notifications.role.*.>` for the corresponding failures. The grant
+does not publish Dispatch, GitHub, Slack, team or Legion events, projectless role subjects, kept
+messages or other exception lanes. It holds no `$JS.API.STREAM.CREATE` or `UPDATE` of
 `ENVOY_NOTIFICATIONS` or of any bucket's stream (`KV_<bucket>`), and no `$JS.API.DIRECT.GET` of any
 bucket, so it can change no stream's subjects, limits or republish:
 
@@ -6764,30 +6760,22 @@ than `ENVOY_NATS_REPLICAS`. The Legion agent bucket's open logs one ERROR and is
 background, and so is the known-session bucket's, which raises no bucket it finds with fewer
 copies. Every listener on this build that is not an edge listener creates the DPoP-proof bucket
 `envoy_dpop_proofs` at its start, whether or not it takes broker tokens, so a full listener on
-this build starts before an edge listener does. It subscribes its own machine's inbox prefix
-`_INBOX_envoy_edge_<machine id>.>` in place of `_INBOX.>`, so one edge machine is delivered no
-other machine's replies, every session's relay subject `notifications.envoy.deliver.*`, its own
-machine's relay receipts `notifications.envoy.relayreply.<machine id>.>`, the machine id in both
-spelled as its durable spells it, so no edge machine
-subscribes another machine's receipts, and no stream it reads captures them, and no role lane: every
-connection of an edge listener names its inboxes under that prefix, and a shared listener forwards
-a role message held at the edge to the holder's agent subject. Its lists name no `agentstream.`
-subject.
+this build starts before an edge listener does. The edge subscribes to its machine's inboxes
+(`_INBOX_envoy_edge_<machine id>.>`), the token-bound relay subjects
+(`notifications.envoy.deliver.*.*`), and its machine's relay receipts
+(`notifications.envoy.relayreply.<machine id>.>`). It subscribes to no role lane: a shared
+listener forwards a role message held at the edge to the holder's agent subject. The grant has
+no `agentstream.` subjects.
 
 The relay receipts, and the subscription to the relay subjects, are the relay socket's
 (`cmd/listener/relay_socket.go`): the replica serving a session's socket subscribes the session's
 relay subject and publishes each receipt the client sends on the receipt subject of the machine
-that relayed the frame, under which that machine's session relay names it. Since every edge machine
-publishes every machine's receipts and subscribes every session's relay subject, which carries
-each frame's receipt subject, one edge machine can forge a receipt for another machine's frame. It
-is not the only user that can: every grant built on the listener grant (`Listener`,
-`ListenerHost`, `Dispatch` and `Host`) publishes all of `notifications.>`, the receipt family
-included, and `ListenerHost` and `Host` also subscribe `notifications.>`, so they read each frame's
-receipt subject as it is relayed and can answer it too. A forged `done` acknowledges a frame its
-session then never receives. For an edge machine and a `ListenerHost` user that adds nothing past
-the reach below, since each can already update or delete any session consumer; a `Host` user holds
-no session-consumer call, so for it the receipt is reach it would not have otherwise, which a deny
-of `notifications.envoy.relayreply.>` on every grant but the edge's would take away.
+that relayed the frame, under which that machine's session relay names it. Edge listeners and
+listener-only users with `notifications.>` subscriptions can read token-bound relay frames. Do
+not run the edge in an account where a session credential subscribes to a broader filter that
+matches these subjects. In particular, `HostPermissions` allows `notifications.>`; this is not
+the ordinary `SessionPermissions` grant. Use the clustered hub's NATS 2.15.4, which refuses a
+`deliver.>` subscription under the ordinary session's `deliver.*` grant.
 
 An edge listener holds itself to that list. It keeps no role message for a role's next holder and
 hands no kept lane over, so a publish to a role no session holds is answered 404 with its refusal's
@@ -6838,11 +6826,9 @@ What the lists do not hold back:
   status messages that carry no stored subject, to its deliver subject while a client subscribes
   it, so one aimed at a stream delete would be a request of the account's. No Envoy client
   subscribes a `$JS.API.` subject, and the edge's own grant subscribes none.
-- nats-server 2.15.4 refuses a subscription to `notifications.envoy.deliver.>` under the allow
-  entry `notifications.envoy.deliver.*`: it checks a subscription against the allow list as a
-  filter, and that entry covers one token past the prefix, not `>`.
-- Today's agent, relay and resume subjects name no project, so an edge listener can publish on
-  any session's.
+- Agent and resume subjects name no project, and the edge grant can publish on any session's.
+  Token-bound relay subjects name a token ID and a session ID; the broker grant does not check the
+  binding between them.
 - Its key-value calls write every record of the eight listener buckets: interests, roles,
   sessions, known sessions, Legion agents, CI state, merge state and DPoP proofs. They include a
   consumer on each bucket's stream, which does not carry the notification subjects, so such a
@@ -6864,23 +6850,19 @@ What the lists do not hold back:
 
 Its read is the whole bus until subjects and keys name their project, and its writes through the
 consumer calls are as wide until something other than the edge creates its consumers. The auth
-service answers an `edge-listener` entry of `BROKER_NATS_SERVICES` with the same set for the
-projects the entry lists, and the deployment repository's hub user for an edge listener copies it
-entry for entry from `packages/envoy/natsgrant/testdata/edge.golden.json`, rendered for machine `m`
-and project `PRIV`.
+service answers an `edge-listener/<machine id>=<account>` entry of `BROKER_NATS_SERVICES` with
+the same set. A hub rendering a static edge user applies the grant in
+`packages/envoy/natsgrant/testdata/edge.golden.json`, with the machine-specific names rendered
+for that user's machine instead of the fixture's `m`.
 
 Under the `natslive` tag, against the clustered hub's image (`testnats.HubImage`, nats-server
-2.15.4), `natsgrant/natsgrant_live_test.go` publishes on each subject of the list and on the kept
-lane, another project's role, a role that names no project, the Legion wake topic, a Slack topic
-and a GitHub exception lane, and the server refuses exactly the second group.
-`TestAnEdgeMachineAnswersAnotherMachinesFrameAndReadsOnlyItsOwnReceipts` there has one edge
-machine answer another machine's frame on that machine's receipt subject, and be refused a
-subscription to that machine's receipts. `TestTheEdgeGrantsConsumerCallsReachPastItsPublishList`
-pins the notification stream's consumer reach above: a push consumer of the edge's delivers on
-another project's role subject, a consumer of the edge's reads another project's stored Dispatch
-event, a deliver subject the stream carries is refused as a cycle, the edge updates and deletes
-another listener's durable, and a subscription under `deliver.>` is refused while one to a single
-session's relay subject is admitted.
+2.15.4), `TestTheEdgeRelayDoesNotReachSessionSubscribers` sends a one-token frame to shared and
+per-session grants, verifies both are refused the wider, two-token and exact edge subscriptions,
+and sends a two-token frame that the edge subscriber receives. The publish tests also check
+role and exception subjects for multiple project keys, refusals for projectless roles and
+unrelated lanes, and receipts across edge machines. `TestTheEdgeGrantsConsumerCallsReachPastItsPublishList`
+checks the notification stream's consumer reach, including a push consumer on a projectless role
+subject that the edge cannot publish to directly.
 
 `natsgrant/natsgrant_jsapi_live_test.go` holds five rows that aim a server's own answer at the
 JetStream API, each run on the clustered hub's nats-server 2.15.4 (`testnats.HubImage`).

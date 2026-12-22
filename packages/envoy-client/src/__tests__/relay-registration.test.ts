@@ -8,6 +8,8 @@
 // dropped while a kept one goes on being delivered.
 
 import { describe, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import * as path from "node:path";
 import {
   frame,
   opens,
@@ -17,13 +19,15 @@ import {
 } from "../../test/relay-socket-fixtures";
 import { startRelaySocketStandIn } from "../../test/relay-socket-stand-in";
 import { consumerDelivery, projectRefusal } from "../../test/subscribe-answer";
-import { brokerCredential } from "../broker-credential";
 import { createConsumerDelivery } from "../consumer-delivery";
+import { readEnvoyConfig } from "../envoy-config";
+import { envoySettings } from "../envoy-settings";
 import {
   type InboundUnavailable,
   inboundRestoredNoticeText,
   inboundUnavailable,
 } from "../inbound-outage";
+import { connectListenerRelay } from "../listener-relay";
 import {
   NoRelaySubjectError,
   type RegisteringRelay,
@@ -32,7 +36,8 @@ import {
 } from "../relay-registration";
 import { createEnvoyClient, EnvoyApiError, expandSubscriptionTopics } from "../transport";
 
-const { started, standIn, podEnvironment, opened } = relaySocketFixtures("relay-registration");
+const { started, standIn, podEnvironment, opened, tempDir } =
+  relaySocketFixtures("relay-registration");
 
 const encoder = new TextEncoder();
 
@@ -657,17 +662,31 @@ describe("a relay socket", () => {
     await restoredOnlyOnceAccepted(outage, told);
   });
 
-  test("a topic the edge refuses for the session's projects is dropped, and the rest go on being delivered", async () => {
-    // An edge listener refuses a registration naming a topic of no project of the token's
-    // (`repository_not_in_project`, `topic_not_in_project`) and names each refused topic as the
-    // registration carried it. The session drops exactly those, says so once, and registers the
-    // rest at once and at every heartbeat after; a frame on a topic it kept still reaches it.
+  test("the edge accepts only the Dispatch bearer and keeps delivery through a deferral", async () => {
+    const agentToken = `dsp_${"a".repeat(43)}`;
     const kept = "notifications.dispatch.issue.PRIV-1.>";
     const refusedRoot = "notifications.github.acme.priv";
     const registered: (readonly string[])[] = [];
+    let deferred = false;
     const server = startRelaySocketStandIn({
+      agentToken,
       routes: async (request) => {
         if (new URL(request.url).pathname !== "/v1/interests/subscribe") return undefined;
+        if (
+          request.headers.get("Authorization") !== `Bearer ${agentToken}` ||
+          request.headers.has("DPoP")
+        ) {
+          return Response.json(
+            { error: "wrong credential", code: "agent_token_required" },
+            { status: 401 }
+          );
+        }
+        if (deferred) {
+          return Response.json(
+            { error: "registration delayed", reason: "agent_token_rate_limited" },
+            { status: 429, headers: { "Retry-After": "7" } }
+          );
+        }
         const body = (await request.json()) as {
           readonly session_id: string;
           readonly dir: string;
@@ -676,7 +695,10 @@ describe("a relay socket", () => {
         registered.push(body.topics);
         const refused = body.topics.filter((topic) => topic.startsWith(refusedRoot));
         if (refused.length > 0) {
-          return Response.json(projectRefusal(refused), { status: 403 });
+          return Response.json(
+            { error: "no GitHub topics", reason: "github_not_served", refused },
+            { status: 403 }
+          );
         }
         return Response.json({
           session_id: body.session_id,
@@ -688,7 +710,42 @@ describe("a relay socket", () => {
       },
     });
     started.push(() => server.stop());
-    const relay = await opened(server, "ses_a");
+    const rejected = await fetch(`${server.url}/v1/sessions/ses_a/relay`, {
+      headers: { Authorization: `Bearer dsp_${"b".repeat(43)}` },
+    });
+    expect(rejected.status).toBe(401);
+    expect(await rejected.text()).toBe("agent_token_required");
+    const cwd = tempDir();
+    const tokenFile = path.join(cwd, "edge-token");
+    writeFileSync(tokenFile, `${agentToken}\n`, { mode: 0o600 });
+    const env = {
+      ...podEnvironment(server),
+      ENVOY_INBOUND: "listener",
+      ENVOY_TOKEN_FILE: tokenFile,
+    };
+    const settings = await envoySettings(
+      env,
+      await readEnvoyConfig(path.join(cwd, "envoy.json"), env, { cwd }),
+      { session: "ses_a" }
+    );
+    if (!settings.enabled || !("relaySetting" in settings.inbound)) {
+      throw new Error("the edge settings did not open a relay");
+    }
+    const told: string[] = [];
+    const outage = inboundUnavailable(({ kind, why }) => told.push(`${kind}: ${why}`), {
+      restored: () => told.push("restored"),
+    });
+    const relay = await connectListenerRelay(
+      {
+        url: settings.url,
+        session: "ses_a",
+        credential: settings.inbound.relayCredential,
+        outage,
+        log: () => undefined,
+      },
+      AbortSignal.timeout(5_000)
+    );
+    started.push(() => relay.close());
     const handed: string[] = [];
     const delivery = createConsumerDelivery({
       sessionID: "ses_a",
@@ -712,14 +769,10 @@ describe("a relay socket", () => {
     const client = createEnvoyClient({
       baseUrl: server.url,
       fetch,
-      credential: brokerCredential(podEnvironment(server), "ses_a"),
+      credential: settings.credential,
     });
     const followed = new Set(expandSubscriptionTopics([kept, `${refusedRoot}.>`]));
     const logs: string[] = [];
-    const told: string[] = [];
-    const outage = inboundUnavailable(({ why }) => told.push(why), {
-      restored: () => told.push("restored"),
-    });
     const heartbeat = () =>
       registerWithRelay({
         relay: delivery,
@@ -768,9 +821,17 @@ describe("a relay socket", () => {
     ]);
     expect([...followed]).toEqual(keptTopics);
     expect(logs).toEqual([
-      `the listener refused ${expandSubscriptionTopics([`${refusedRoot}.>`]).join(", ")} for this session's projects (repository_not_in_project); the session no longer follows them and registers the rest`,
+      `the listener refused ${expandSubscriptionTopics([`${refusedRoot}.>`]).join(", ")} because it serves no GitHub topic to this session (github_not_served); the session no longer follows them and registers the rest`,
     ]);
     expect(told).toEqual([]);
+    expect(server.tradesAsked).toBe(0);
+    expect(opens(server).map(({ token, proof }) => [token, proof])).toEqual([[agentToken, ""]]);
+
+    deferred = true;
+    await expect(heartbeat()).rejects.toMatchObject({ reason: "agent_token_rate_limited" });
+    expect(told).toEqual([
+      "deferred: registration delayed (reason: agent_token_rate_limited) (the listener names a wait of 7 s)",
+    ]);
 
     // A frame on the topic the session kept still reaches it, through its own consumer.
     const reply = server.deliver(
@@ -785,5 +846,8 @@ describe("a relay socket", () => {
         `the frame on the kept topic was never answered done; the host was handed ${JSON.stringify(handed)}`
     );
     expect(handed).toEqual(["notifications.dispatch.issue.PRIV-1.comment"]);
+    deferred = false;
+    await heartbeat();
+    expect(told.at(-1)).toBe("restored");
   });
 });

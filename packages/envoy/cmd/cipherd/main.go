@@ -5,10 +5,8 @@
 // https://cybermonklabs.github.io/legion/broker/reference/api/. The broker opens no Dispatch ask
 // and issues nothing in Dispatch: Dispatch's server lists pending requests and links each to the
 // broker's page, and relays a machine login's decision with its typed code. The broker reads
-// Dispatch in three places, each with its own projected ServiceAccount token: its model judge,
-// whether an issue is open (BROKER_JUDGE_DISPATCH_URL); its project access, whether a person may
-// see the projects a token names (BROKER_PROJECT_ACCESS_URL); and which repositories a project's
-// issues resolve to, which it relays to an edge listener (BROKER_PROJECT_REPOSITORIES_URL).
+// Dispatch's issues for its model judge (BROKER_JUDGE_DISPATCH_URL) and checks project access
+// (BROKER_PROJECT_ACCESS_URL), using a projected ServiceAccount token for each.
 package main
 
 import (
@@ -64,7 +62,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
-	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/proxy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -90,8 +87,8 @@ import (
 var buildCommit string
 
 // buildRelease is the build the broker's Dispatch reads name themselves by (judge.Dispatch,
-// projectaccess.Client's and projectrepos.Client's Commit): the stamped buildCommit, else the
-// vcs.revision Go records in a build from a checkout (scripts/dev-broker.sh builds with no
+// projectaccess.Client's Commit): the stamped buildCommit, else the vcs.revision Go records in
+// a build from a checkout (scripts/dev-broker.sh builds with no
 // -ldflags), else empty, which a reader names `(devel)`. The Envoy image is released as a
 // build of one commit, and its version is decided after the image is built, so the commit is the
 // release the broker can name.
@@ -418,22 +415,14 @@ func main() {
 	// two settings to both or neither, and BROKER_PROJECT_ACCESS_URL, which builds it, is what turns
 	// on the configuration's project check (policy.Configuration.ProjectChecks), so the loader serves
 	// a tagged secret, and each profile of one, only on a broker that holds this client. Each call
-	// names the broker's build in its User-Agent (buildRelease). The reader of which repositories a
-	// project's issues resolve to is built from BROKER_PROJECT_REPOSITORIES_URL and its token file
-	// alone (projectRepositoriesClient), since Dispatch admits that route to the broker's own machine
-	// identity alone: GET /v1/project-repositories relays its answer to an edge listener; a broker
-	// with none answers that route 503 REPOSITORIES_UNKNOWN. projectAccess is projectClient, for the hold
-	// gate below, which reads its person answers (hold.Config.Access) from the cache the token
+	// names the broker's build in its User-Agent (buildRelease). The hold gate reads its person
+	// answers (hold.Config.Access) from the cache the token
 	// exchange fills. The client keeps each person answer it fetches in one write: its member kind
 	// in person_member_kind, so that while Dispatch cannot be asked a person last answered a full
 	// member is served as one and everyone else is refused 503 MEMBER_KIND_UNCHECKABLE, as before,
 	// and its hold in person_standing, which the hold gate answers from; and it keeps each project
 	// answer in project_standing for the request machine's person rule (projectaccess.Client.Keep).
 	projectClient := projectAccessClient(cfg.ProjectAccessURL, cfg.ProjectAccessTokenFile, cfg.ProjectAccessTestFailureTTL)
-	var projectRepositories api.ProjectRepositoriesReader
-	if client := projectRepositoriesClient(cfg.ProjectRepositoriesURL, cfg.ProjectRepositoriesTokenFile); client != nil {
-		projectRepositories = client
-	}
 	var projectAccess projectaccess.Access
 	if projectClient != nil {
 		projectClient.Keep(st, slog.Default(), registry)
@@ -469,9 +458,6 @@ func main() {
 	// records no issuer before anything reads one (recordFirstIssuer).
 	fatal(recordFirstIssuer(ctx, st, identities.Issuers))
 	pod := identities.Pods
-	// config.Load parsed BROKER_NATS_SERVICES (cfg.NATS.Services); a broker that runs no NATS auth
-	// service still answers its edge listeners' entries at GET /v1/project-repositories.
-	edgeListeners := cfg.NATS.EdgeListeners()
 
 	// This process's own sender id, minted once at boot. Postgres delivers a notification to every
 	// session listening on the channel, this pod's own included, so without an id stamped on what
@@ -801,7 +787,6 @@ func main() {
 	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached,
 		APIAccounts: cfg.APIAccounts, Callers: identities.Registry.Callers(identity.UseAPI),
 		PodRegistrars: cfg.PodRegistrars, PodRegistrationTokens: identities.PodRegistration,
-		EdgeListeners: edgeListeners, ProjectRepositories: projectRepositories,
 		AppOperations: newAppOperations(serving, cfg, current, secretStore, newGitHubApp(cfg, retry, kms), slog.Default()),
 		Enroll:        enr, Machine: reqMachine, MachineLogin: mach,
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
@@ -975,13 +960,12 @@ func main() {
 	}()
 	// The NATS auth service starts once the broker serves, so a connection it admits can trade
 	// and introspect against a broker that answers; it answers in the replicas' queue group until
-	// the drain begins. BROKER_NATS_SERVICES alone starts none (config.Load), and the record says
-	// which, with the edge listeners GET /v1/project-repositories answers either way, and the hub
-	// account it places each client in (BROKER_NATS_ACCOUNT). It reads a session's token back as
+	// the drain begins. It places each client in the hub account BROKER_NATS_ACCOUNT names and
+	// reads a session's token back as
 	// the reader nats (natsIntrospect), so a token BROKER_EXCHANGE_INTROSPECTORS binds is admitted
 	// at the hub only when its entry names nats.
 	if cfg.NATS.Enabled() {
-		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account,
+		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "account", cfg.NATS.Account,
 			"clickhouse", cfg.NATS.ClickHouseIssuer != "")
 		deps := natscallout.Deps{
 			Introspect: natsIntrospect(provider), ServiceToken: natsTokens.Verify,
@@ -1010,8 +994,7 @@ func main() {
 			}
 		}()
 	} else {
-		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),
-			"detail", "BROKER_NATS_URLS is unset, so the broker answers no hub; GET /v1/project-repositories reads the edge-listener entries of BROKER_NATS_SERVICES")
+		slog.Info("NATS auth service", "state", "off", "detail", "BROKER_NATS_URLS is unset, so the broker answers no hub")
 	}
 
 	<-ctx.Done()
@@ -1818,21 +1801,6 @@ func projectAccessClient(baseURL, tokenFile string, failureTTL time.Duration) *p
 	access.Commit = buildRelease()
 	access.FailureTTL = failureTTL
 	return access
-}
-
-// projectRepositoriesClient is the broker's reader of which repositories a project's issues
-// resolve to, of the Dispatch at baseURL (BROKER_PROJECT_REPOSITORIES_URL), presenting the broker's
-// own projected ServiceAccount token at tokenFile (BROKER_PROJECT_REPOSITORIES_TOKEN_FILE), read at
-// call time, and naming the broker's build in its User-Agent (buildRelease). It is nil when baseURL
-// is empty; main puts it in an interface field only where it is not nil, since a nil
-// *projectrepos.Client in an interface is a non-nil reader.
-func projectRepositoriesClient(baseURL, tokenFile string) *projectrepos.Client {
-	if baseURL == "" {
-		return nil
-	}
-	client := projectrepos.New(baseURL, ciphertoken.NewAccountToken("BROKER_PROJECT_REPOSITORIES_TOKEN_FILE", tokenFile), nil)
-	client.Commit = buildRelease()
-	return client
 }
 
 // The broker's group reader answers every question a decision site asks of group members.

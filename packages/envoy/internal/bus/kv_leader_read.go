@@ -225,6 +225,7 @@ type LeaderEntry struct {
 	Kind     LeaderKind
 	Revision uint64
 	Value    []byte
+	MsgID    string
 }
 
 // WrittenByServer reports whether the leader's newest message for the key is a put the server wrote
@@ -249,7 +250,11 @@ func (kv KeyValue) ReadFromLeader(ctx context.Context, key string) (LeaderEntry,
 	case isServerWritten(newest):
 		return LeaderEntry{Kind: LeaderServerWritten, Revision: newest.Revision()}, nil
 	default:
-		return LeaderEntry{Kind: LeaderPut, Revision: newest.Revision(), Value: newest.Value()}, nil
+		entry := LeaderEntry{Kind: LeaderPut, Revision: newest.Revision(), Value: newest.Value()}
+		if message, ok := newest.(leaderEntry); ok {
+			entry.MsgID = message.header.Get(nats.MsgIdHdr)
+		}
+		return entry, nil
 	}
 }
 

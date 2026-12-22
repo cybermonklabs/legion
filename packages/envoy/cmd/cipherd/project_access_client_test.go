@@ -290,43 +290,6 @@ func TestTheBrokerAsksProjectAccessOnTheClientThatKeepsItsConnections(t *testing
 	}
 }
 
-// TestTheRepositoriesReaderIsBuiltFromItsOwnSettings: main's reader of a project's repositories is
-// the one projectRepositoriesClient builds from BROKER_PROJECT_REPOSITORIES_URL and its token file
-// alone: none with no URL, and with one a reader that asks that Dispatch, presenting the bearer
-// the file holds, for the list the project's issues resolve to. A file holding another bearer is
-// refused by the stand-in, and the reader answers an error and no list; a file it cannot read is an
-// error naming BROKER_PROJECT_REPOSITORIES_TOKEN_FILE, and not the project access setting.
-func TestTheRepositoriesReaderIsBuiltFromItsOwnSettings(t *testing.T) {
-	t.Parallel()
-	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
-		"PRIV": {Visibility: "private", Resolved: []string{"acme/gadgets", "acme/widgets"}},
-	}, nil)
-	dir := t.TempDir()
-	tokenFile, wrongFile := filepath.Join(dir, "token"), filepath.Join(dir, "wrong-token")
-	for path, body := range map[string]string{tokenFile: dispatch.Token + "\n", wrongFile: "another-account-token\n"} {
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-			t.Fatalf("write %s: %v", path, err)
-		}
-	}
-	if reader := projectRepositoriesClient("", tokenFile); reader != nil {
-		t.Fatalf("projectRepositoriesClient with no URL = %v; want nil", reader)
-	}
-	reader := projectRepositoriesClient(dispatch.URL, tokenFile)
-	if reader == nil {
-		t.Fatalf("projectRepositoriesClient(%s) = nil; want a reader", dispatch.URL)
-	}
-	if repositories, err := reader.Repositories(t.Context(), "PRIV"); err != nil || strings.Join(repositories, " ") != "acme/gadgets acme/widgets" {
-		t.Fatalf("the reader's answer about PRIV = %v, %v; want acme/gadgets and acme/widgets", repositories, err)
-	}
-	if repositories, err := projectRepositoriesClient(dispatch.URL, wrongFile).Repositories(t.Context(), "PRIV"); err == nil || repositories != nil {
-		t.Fatalf("a reader presenting another bearer answered %v, %v; want an error and no list", repositories, err)
-	}
-	_, err := projectRepositoriesClient(dispatch.URL, filepath.Join(dir, "no-such-token")).Repositories(t.Context(), "PRIV")
-	if err == nil || !strings.Contains(err.Error(), "BROKER_PROJECT_REPOSITORIES_TOKEN_FILE") || strings.Contains(err.Error(), "BROKER_PROJECT_ACCESS_TOKEN_FILE") {
-		t.Fatalf("a reader of a token file it cannot read answered %v; want an error naming BROKER_PROJECT_REPOSITORIES_TOKEN_FILE and not BROKER_PROJECT_ACCESS_TOKEN_FILE", err)
-	}
-}
-
 // TestEndUnrecordedSignInsFollowsProjectAccess holds the production choice that a trade ends a
 // pre-0047 sign-in only where the broker can ask Dispatch. The setting's project-access client is
 // nil without BROKER_PROJECT_ACCESS_URL and non-nil with it; dropping either half of that choice

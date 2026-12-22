@@ -88,10 +88,9 @@ func ParseNATSClickHouseIssuer(raw string) (string, error) {
 // parsed first (ParseNATSServices, each entry's issuer names read by the identity provider of its
 // account's kind, of identities), so an entry of no form is refused for its form before any rule
 // here reads its kind or its account, and BROKER_NATS_ACCOUNT next (ParseNATSAccount). None set is
-// no service; BROKER_NATS_SERVICES alone is no service either, when every entry of it is an edge
-// listener's, which the broker reads for GET /v1/project-repositories whether or not it answers a
-// hub; any other set needs BROKER_NATS_URLS and the three seed files, each holding a seed of its
-// own kind. Each kind of audience a service's token needs is its own identity provider's variable
+// no service; any setting or service entry needs BROKER_NATS_URLS and the three seed files, each
+// holding a seed of its own kind. Each kind of audience a service's token needs is its own
+// identity provider's variable
 // (BROKER_NATS_K8S_AUDIENCE, BROKER_NATS_GOOGLE_AUDIENCE), read by that provider
 // (boot.Settings.NATSAudience) and checked against the listed entries where Load reads them
 // (boot.Settings.Serves). A hub URL carrying user info, an "@" after its host, a query or a
@@ -130,17 +129,9 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 		}
 		settings.URLs = append(settings.URLs, entry)
 	}
-	if settings.URLs == nil && settings.SeedFile == "" && settings.IssuerSeedFile == "" && settings.XKeySeedFile == "" &&
+	if len(services) == 0 && settings.URLs == nil && settings.SeedFile == "" && settings.IssuerSeedFile == "" &&
 		!identities.NATSAudience() && rawAccount == "" && clickHouseIssuer == "" {
-		// No service: only edge listeners' entries are read without one. Any other entry is
-		// the auth service's alone, which this broker would not run, so it is refused rather than
-		// silently admitting nothing.
-		for _, entry := range services {
-			if entry.Kind != NATSEdgeListener {
-				return NATSCallout{}, fmt.Errorf("BROKER_NATS_SERVICES entry %q is no %s entry, and only the NATS auth service reads one, which needs BROKER_NATS_URLS and the three seed files", entry.Text, NATSEdgeListener)
-			}
-		}
-		return NATSCallout{Services: services}, nil
+		return NATSCallout{}, nil
 	}
 	if settings.URLs == nil {
 		return NATSCallout{}, errors.New("a BROKER_NATS_* setting is set, and BROKER_NATS_URLS is not: the NATS auth service needs the hub it answers")
@@ -183,18 +174,6 @@ func loadNATSHold(getenv func(string) string, settings *NATSCallout) error {
 	}
 	settings.HoldSigningKeys = keys
 	return nil
-}
-
-// edgeEntries is every edge-listener entry of Services, in the order the setting listed them:
-// the callers of the broker's API whose identity tokens need their own provider's audience.
-func (n NATSCallout) edgeEntries() []NATSService {
-	var edges []NATSService
-	for _, entry := range n.Services {
-		if entry.Kind == NATSEdgeListener {
-			edges = append(edges, entry)
-		}
-	}
-	return edges
 }
 
 // hubURLRefusal is why entry, one of BROKER_NATS_URLS, cannot name the hub, or "" when it can. The

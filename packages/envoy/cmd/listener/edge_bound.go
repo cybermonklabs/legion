@@ -1,0 +1,191 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/agenttoken"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+const (
+	edgeTokenPrincipalPrefix = "edge-token:"
+	edgeSessionNotBoundReason = "session_not_bound"
+)
+
+func (a listenerAPIAuth) admitEdge(w http.ResponseWriter, r *http.Request) (agenttoken.Caller, bool) {
+	raw, bearer := strings.CutPrefix(r.Header.Get("Authorization"), bearerPrefix)
+	if !bearer {
+		raw = ""
+	}
+	caller, err := a.edgeTokens.Admit(r.Context(), raw)
+	if err == nil {
+		err = EdgeAdmits(caller)
+	}
+	if err == nil {
+		return caller, true
+	}
+	var unavailable *agenttoken.UnavailableError
+	switch {
+	case errors.As(err, &unavailable):
+		wait := max(unavailable.RetryAfter, time.Second)
+		w.Header().Set("Retry-After", strconv.Itoa(ratelimit.RetryAfterSeconds(wait)))
+		writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{
+			Code: "agent_token_unanswered", Error: "Dispatch could not check the agent token; try again shortly",
+		})
+	case errors.Is(err, agenttoken.ErrNotAgentToken):
+		refuseEdge(http.StatusUnauthorized, "agent_token_required", "this listener requires a Dispatch personal agent token").write(w)
+	default:
+		refuseEdge(http.StatusForbidden, "agent_token_refused", "Dispatch did not admit this token for any project").write(w)
+	}
+	return agenttoken.Caller{}, false
+}
+
+func agentCallerOf(r *http.Request) (agenttoken.Caller, bool) {
+	hold, ok := r.Context().Value(edgeHoldKey{}).(edgeHold)
+	if !ok || hold.token.TokenID == "" {
+		return agenttoken.Caller{}, false
+	}
+	return hold.token, true
+}
+
+func edgeBindingOf(c agenttoken.Caller) *session.EdgeBinding {
+	return session.NewEdgeBinding(c.TokenID, c.Owner, c.AskedAt.UnixMilli())
+}
+
+func requestEdgeBinding(r *http.Request) *session.EdgeBinding {
+	caller, _ := agentCallerOf(r)
+	return edgeBindingOf(caller)
+}
+
+func deliverySubjectOf(sessionID string, binding *session.EdgeBinding) (string, error) {
+	if binding == nil {
+		return bus.DeliverSubject(sessionID), nil
+	}
+	return bus.EdgeDeliverSubject(binding.Token(), sessionID)
+}
+
+func reconfirmEdgeBinding(ctx context.Context, sessions *session.SessionRegistry, id string, caller agenttoken.Caller) error {
+	if !bus.SubjectToken(id) {
+		return session.ErrEdgeNotBound
+	}
+	entry, found, err := sessions.StoredByWriter(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !found || !entry.BoundTo(caller.TokenID) {
+		return session.ErrEdgeNotBound
+	}
+	return nil
+}
+
+func edgeSessionNotBound(ctx context.Context, sessions *session.SessionRegistry, id string, r *http.Request) *edgeRefusal {
+	caller, ok := agentCallerOf(r)
+	if !ok {
+		return nil
+	}
+	if err := reconfirmEdgeBinding(ctx, sessions, id, caller); err != nil {
+		if errors.Is(err, session.ErrEdgeNotBound) {
+			return refuseEdge(http.StatusForbidden, edgeSessionNotBoundReason, "register this session with this agent token before acting for it", "session_id")
+		}
+		refusal := refuseEdge(http.StatusServiceUnavailable, "session_binding_unanswered", "the listener could not check this session's agent token binding")
+		refusal.retryAfter = 1
+		return refusal
+	}
+	return nil
+}
+
+func requestChangeCheck(r *http.Request, sessions *session.SessionRegistry, id string) store.WriteCheck {
+	caller, ok := agentCallerOf(r)
+	if !ok {
+		return nil
+	}
+	return func(ctx context.Context) error { return reconfirmEdgeBinding(ctx, sessions, id, caller) }
+}
+
+func (d *listenerDeps) bindEdgeRegistration(ctx context.Context, r *http.Request, id, machine string) (uint64, *edgeRefusal, error) {
+	caller, ok := agentCallerOf(r)
+	if !ok {
+		return 0, nil, nil
+	}
+	if !bus.SubjectToken(id) {
+		return 0, refuseEdge(http.StatusBadRequest, edgeSessionNotBoundReason, "session_id must be one subject token", "session_id"), nil
+	}
+	entry := session.SessionEntry{MachineID: machine, Projects: caller.Projects, Edge: edgeBindingOf(caller)}
+	stored, created, err := d.sessions.BindEdgeWithin(ctx, id, entry, func() error {
+		principal, state, err := recordedPrincipal(ctx, d.clk(), d.known, id)
+		if err != nil {
+			return err
+		}
+		if state == principalRecorded && principal != edgeTokenPrincipalPrefix+caller.TokenID {
+			return session.ErrEdgeNotBound
+		}
+		return nil
+	})
+	if errors.Is(err, session.ErrEdgeNotBound) || (err == nil && !stored.BoundTo(caller.TokenID)) {
+		return 0, refuseEdge(http.StatusForbidden, edgeSessionNotBoundReason, "this session belongs to a different credential", "session_id"), nil
+	}
+	if err != nil {
+		return 0, nil, err
+	}
+	if created == 0 && stored.EdgePlaceholder() {
+		refusal := refuseEdge(http.StatusServiceUnavailable, "first_registration_in_flight", "this session's first registration has not finished")
+		refusal.retryAfter = 1
+		return 0, refusal, nil
+	}
+	if created != 0 {
+		countCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, 2*time.Second)
+		defer cancel()
+		ahead, err := d.sessions.EdgeSessionsAheadOf(countCtx, caller.Owner, id, created)
+		if err != nil {
+			return created, nil, err
+		}
+		if ahead >= relaySocketMaxPerCaller {
+			refusal := refuseEdge(http.StatusTooManyRequests, "edge_sessions_at_bound", fmt.Sprintf("an agent token's person may hold at most %d live edge sessions", relaySocketMaxPerCaller))
+			refusal.retryAfter = 60
+			return created, refusal, nil
+		}
+	}
+	return created, nil, nil
+}
+
+func (d *listenerDeps) releaseEdgeBinding(ctx context.Context, id string, revision uint64) {
+	if revision == 0 {
+		return
+	}
+	release, cancel := clock.WithShownTimeout(d.clk(), context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	_ = d.sessions.ReleaseEdgeBinding(release, id, revision)
+}
+
+func edgeCheckHandler(d *listenerDeps) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, ok := agentCallerOf(r)
+		if !ok {
+			writeJSONError(w, http.StatusNotFound, "not found")
+			return
+		}
+		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), 2*time.Second)
+		defer cancel()
+		id := r.PathValue("session")
+		if refusal := edgeSessionNotBound(ctx, d.sessions, id, r); refusal != nil {
+			refusal.write(w)
+			return
+		}
+		if err := d.sessions.RecheckEdgeWithin(ctx, id, edgeBindingOf(caller), caller.Projects); err != nil {
+			writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}

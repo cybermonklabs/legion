@@ -149,6 +149,30 @@ func TestEdgeAdmitsOnlyTokensOfItsProjects(t *testing.T) {
 	}
 }
 
+func TestEdgeModeRefusesABrokerToken(t *testing.T) {
+	t.Parallel()
+	broker := ciphertokentest.NewStubBroker(t)
+	caller := ciphertokentest.NewCaller(t)
+	const token = "broker-edge-control"
+	broker.Says(token, sessionAnswer("ses_broker_at_edge", "outside@example.com", caller.JKT()))
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	auth := listenerAPIAuth{
+		brokers:      listenerBrokerTokens(t, broker),
+		edgeProjects: []string{"PRIV"},
+		logger:       logging.NewWithWriter("test-machine", io.Discard),
+	}
+	call := func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		apiAuth(auth, next).ServeHTTP(w, brokerTokenRequest(t, caller, http.MethodGet, "/v1/sessions", token, ""))
+		return w
+	}
+	requireEdgeRefusal(t, call(), http.StatusUnauthorized, "agent_token_required", "broker token at the edge")
+	auth.edgeProjects = nil
+	requireStatus(t, call(), http.StatusNoContent, "the same broker token at a shared listener")
+}
+
 // requireNoServedProjectNamed fails the test when text, an admission refusal's, names a project
 // of served that listed, the refused token's own projects, does not hold: the edge tells a token
 // it refuses nothing of the projects it serves.

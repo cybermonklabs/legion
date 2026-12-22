@@ -187,10 +187,9 @@ const NO_NATS_CONNECTION = "this session opens no NATS connection";
 /** How a session takes inbound messages: over `natsUrls` (never empty) with `natsCredential`, the
  * nkey user a seed names, the session's broker token, or none for a server that asks for no
  * credential; through the listener's relay socket (`relaySetting`, the setting that chose it:
- * `ENVOY_INBOUND`, or `envoy.inbound in <file>`), presenting `relayCredential`, the session's
- * broker credential, the only one the socket admits (`src/listener-relay.ts`); or not at all,
- * `off` saying why, and `noSessionNamed` set where the reason is a broker token for a process that
- * names no session (`NoSessionNamedError`).
+ * `ENVOY_INBOUND`, or `envoy.inbound in <file>`), presenting the edge's configured Dispatch
+ * agent bearer; or not at all, `off` saying why, and `noSessionNamed` set where a connection
+ * needs a session and the process names none.
  * `natsServersSetting` names the setting the servers came from (`ENVOY_NATS_URL`, or
  * `envoy.natsUrls in <file>`), which a log names them by (`natsServersForLog`), never by their
  * text. */
@@ -363,30 +362,14 @@ function natsConflictText(source: string, natsSetting: string): string {
   return `${source} is listener, and ${natsSetting} names NATS servers: set one of the two`;
 }
 
-/**
- * The relay socket's inbound, which `source` chose (`ENVOY_INBOUND`, or `envoy.inbound in
- * <file>`), or why it is off. Refused beside a NATS server named for the session (`natsSetting`,
- * the setting that named it), naming both rather than one of the two silently winning; for a
- * listener credential that is not the session's broker token, which is the only one the socket
- * admits; for a caller that names no session, whose token would be the machine's or the
- * signed-in person's, not the session the socket is for. A listener at a plain http address of
- * another machine is refused before this, for Envoy as a whole (`plainHttpOffMachine`).
- */
+/** The edge relay cannot share an inbound configuration with NATS and needs a session name. */
 function listenerInbound(
   source: string,
   natsSetting: string | undefined,
-  credential: RequestCredential | { readonly noBrokerRoute: string },
+  credential: RequestCredential,
   session: BrokerSessionName | undefined
 ): EnvoyInbound {
   if (natsSetting !== undefined) return { off: natsConflictText(source, natsSetting) };
-  if ("noBrokerRoute" in credential) {
-    return { off: `${source} is listener, but ${credential.noBrokerRoute}` };
-  }
-  if (credential.scheme !== "DPoP") {
-    return {
-      off: `${source} is listener, but the listener's credential is a bearer (ENVOY_TOKEN, ENVOY_TOKEN_FILE or envoy.token), and the relay socket admits only the session's broker token`,
-    };
-  }
   if (session === undefined) {
     return {
       off: `${source} is listener, but this process names no session for its relay socket's token`,
@@ -443,8 +426,9 @@ function plainHttpOffMachine(url: string): string | undefined {
  * `envoy-send`, pi-legion's `legion.ts` extension) takes no inbound messages and resolves no NATS
  * credential, so a seed it would never send can neither run a command nor turn it off.
  *
- * `ENVOY_INBOUND` (or the file's `inbound`) `listener` takes inbound messages through the
- * listener's relay socket (`listenerInbound`). With it, a listener at a plain http address of
+ * `ENVOY_INBOUND` (or the file's `inbound`) `listener` selects the edge relay. Its listener
+ * requests require a configured Dispatch personal agent token and never trade at the broker.
+ * With it, a listener at a plain http address of
  * another machine turns Envoy off as a whole, for every caller and before any credential
  * resolves, a NATS server named or not; with one named, the error names that conflict first.
  * This machine's own listener may be plain http, and a session not set to `listener` keeps a
@@ -467,6 +451,19 @@ export async function envoySettings(
     return offWithNotice(`${config.path} sets envoy.enabled to false: Envoy is off`);
   }
   const namedUrl = nonEmpty(env.ENVOY_URL);
+  // How the session takes inbound messages: `ENVOY_INBOUND`, else the file's `envoy.inbound`, an
+  // empty variable counting as unset. Unset, and `nats`, are NATS, resolved as they always were.
+  const namedInbound = nonEmpty(env.ENVOY_INBOUND);
+  const choice =
+    namedInbound !== undefined
+      ? { value: namedInbound, source: ENVOY_INBOUND_VAR }
+      : section.inbound === undefined
+        ? undefined
+        : { value: section.inbound, source: `envoy.inbound in ${config.path}` };
+  const edge = choice?.value === "listener";
+  if (edge && namedUrl === undefined && section.url === undefined) {
+    return offWithError(`${choice.source} requires an edge URL in ENVOY_URL or envoy.url`);
+  }
   const namedNatsUrls = (env.ENVOY_NATS_URL ?? "")
     .split(",")
     .map((url) => url.trim())
@@ -489,15 +486,6 @@ export async function envoySettings(
   }
   const listener = section.url ?? DEFAULT_ENVOY_URL;
   const url = namedUrl ?? listener;
-  // How the session takes inbound messages: `ENVOY_INBOUND`, else the file's `envoy.inbound`, an
-  // empty variable counting as unset. Unset, and `nats`, are NATS, resolved as they always were.
-  const namedInbound = nonEmpty(env.ENVOY_INBOUND);
-  const choice =
-    namedInbound !== undefined
-      ? { value: namedInbound, source: ENVOY_INBOUND_VAR }
-      : section.inbound === undefined
-        ? undefined
-        : { value: section.inbound, source: `envoy.inbound in ${config.path}` };
   // The setting that names NATS servers for the session: what a `listener` choice beside it
   // conflicts with (`listenerInbound`), and where a NATS session's servers come from.
   const natsSetting =
@@ -517,7 +505,7 @@ export async function envoySettings(
   // gave a pod `listener` by mistake drops it. A session not set to `listener` keeps a plain http
   // listener: a pod reaches its listener so inside its cluster's network, with a token each
   // request binds to a fresh proof.
-  if (choice?.value === "listener") {
+  if (edge) {
     const host = plainHttpOffMachine(url);
     if (host !== undefined) {
       const plainHttp = `the listener's address is plain http to ${host}, which is not this machine, so the session's token would cross the network unencrypted; use an https address`;
@@ -543,6 +531,11 @@ export async function envoySettings(
             checkout: false,
           }
     );
+    if (edge && source.kind === "none") {
+      return offWithError(
+        `${choice.source} requires a Dispatch agent token in ENVOY_TOKEN_FILE, ENVOY_TOKEN or envoy.token`
+      );
+    }
     if (source.kind === "none") {
       // No bearer: this machine's identity, or a person's sign-in on it, traded at the broker, is
       // what the listener checks at the broker's introspection route. A listener that asks for no
@@ -552,9 +545,12 @@ export async function envoySettings(
       credential = route.traded ? brokerCredential(env, options.session) : undefined;
       if (!route.traded) noBrokerRoute = route.gap;
     } else {
-      credential = bearerCredential(
-        source.kind === "variable" ? source.token : await fileBearer(source, url, "ENVOY", env)
-      );
+      const token =
+        source.kind === "variable" ? source.token : await fileBearer(source, url, "ENVOY", env);
+      if (edge && !/^dsp_[A-Za-z0-9_-]{43}$/.test(token)) {
+        return offWithError(`${choice.source} requires a Dispatch agent token, not another bearer`);
+      }
+      credential = bearerCredential(token);
     }
   } catch (error) {
     return offWithError(messageFor(error));
@@ -565,13 +561,8 @@ export async function envoySettings(
   else if (choice !== undefined && choice.value !== "nats" && choice.value !== "listener") {
     // Never echoed: a credential pasted into the wrong setting would be.
     inbound = { off: `${choice.source} is neither nats nor listener` };
-  } else if (choice?.value === "listener") {
-    inbound = listenerInbound(
-      choice.source,
-      natsSetting,
-      credential ?? { noBrokerRoute },
-      options.session
-    );
+  } else if (edge && credential !== undefined) {
+    inbound = listenerInbound(choice.source, natsSetting, credential, options.session);
   } else if (natsSetting === undefined) inbound = { off: NO_NATS_SERVER };
   else {
     try {
