@@ -352,6 +352,8 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/projects/{key}/artifacts", class: returnsVersionText | parsesStoredVersion, handler: "(*server).listProjectArtifactsV2"},
 	{route: "GET /api/v2/projects/{key}/asks/waiting-count", class: noVersion, handler: "(*server).getProjectAsksWaitingCount"},
 	{route: "GET /api/v2/projects/{key}/controller", class: noVersion, handler: "(*server).getProjectController"},
+	// Reads projects, project_access, access_group_members and people (projectExclusionRosterSQL).
+	{route: "GET /api/v2/projects/{key}/exclusion-roster", class: noVersion, handler: "(*server).getProjectExclusionRoster"},
 	// Shares readIssueListing, but Read.AsOf is asOfNoHistory (v2AsOf), so tasksAtTheCut is unreachable.
 	{route: "GET /api/v2/projects/{key}/issues", class: noVersion, handler: "(*server).listProjectIssuesV2"},
 	{route: "GET /api/v2/projects/{key}/legion/board", class: noVersion, handler: "(*server).getLegionBoard"},
@@ -383,6 +385,8 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/source-maps/{file}", class: noVersion, handler: "(*server).getSourceMap"},
 	{route: "GET /api/v2/users", class: noVersion, handler: "(*server).listUsersV2"},
 	{route: "GET /api/v2/words", class: noVersion, handler: "(*server).getReaderWords"},
+	// Reads workflow_tuples, workflow_nodes and issues (workflowChangesStatement).
+	{route: "GET /api/v2/workflow-changes", class: noVersion, handler: "(*server).getWorkflowChanges"},
 }
 
 // handlerFuncName returns the package-local Go function name for handler (e.g. "(*server).getArtifact").
