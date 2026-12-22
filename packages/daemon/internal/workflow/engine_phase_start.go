@@ -250,13 +250,15 @@ func (e *Engine) movedNews(ctx context.Context, tx pgx.Tx, issue record.Issue, n
 // selection; a take it makes is carried before this answer (Engine.TakeMerge), with the whole merge
 // step and the retro beside it (recordHandedEntry), and the move starts nothing more. Where the core
 // takes nothing (a hold of the issue's close keeps the issue-final take) the move starts its merger
-// as any move into merging does. The cause spends no key (Core.Spent), so a later entry on the same
-// pull request is decided again.
+// as any move into merging does. A core that holds the issue for its plan's unrecorded needs takes
+// nothing either, as it answers every other merge cause (pastTheSinksHold), and the move starts its
+// merger, whose start that hold defers (giveStarts). The cause spends no key (Core.Spent), so a
+// later entry on the same pull request is decided again.
 func (e *Engine) handMergeEntry(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) (bool, error) {
 	key := fmt.Sprintf("merge_entry:%s:%d:%s:%s#%d", s.issue.Key, s.issue.Generation, s.walk.Task, pr.Repo, pr.Number)
 	decided, err := e.coreEvents.Merge(context.WithValue(ctx, handedEntryKey{}, handedEntry{issue: s.issue.Key, task: s.walk.Task}), tx,
 		s.issue.Key, key, s.taskID.String(), pr, coreworkflow.CauseMergeEntry, e.now())
-	if err != nil {
+	if err = pastTheSinksHold(err); err != nil {
 		return false, err
 	}
 	return decided.Taken, nil

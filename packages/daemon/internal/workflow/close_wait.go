@@ -2072,10 +2072,12 @@ func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key strin
 
 // stoppedMergeVerifies stands issue, a child held with its task stopped whose current generation's
 // work merged (closesByChecks), in verifying at that merge, on its owning architect's done. The
-// merge is the merged pull request of the task of its plan that merges, the one that task's run
-// names (record.Store.MergeRunPullRequestRow), as the boot's sweep reads it (sweepMerged), and
-// takeMerge's explicit take makes the move with that task's walk set at its line's merge, wherever
-// its stop left it, through the writer of the issue-final take (takeCarried). So the task is done
+// done names no task, so the merge is the merged pull request of the issue's one task that merges,
+// the one that task's run names (record.Store.MergeRunPullRequestRow with no task, which reads none
+// where several tasks of the plan merge, so such a child stays held), as the boot's sweep reads it
+// (sweepMerged), and takeMerge's explicit take makes the move with that task's walk set at its
+// line's merge, wherever its stop left it, through the writer of the issue-final take (takeCarried),
+// and keeps the mark of the merge that task took (record.TakenMergeSource). So the task is done
 // at its merge, and the child waits in verifying with its stored wait written and a read of its
 // checks queued, as after a merge in merging, a lingering tree's member included, and the judge
 // (judgeClose) closes it there at once only where its close waits for nothing. Every other task of

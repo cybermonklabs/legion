@@ -1676,9 +1676,9 @@ func (e *Engine) takeCarried(ctx context.Context, tx pgx.Tx, s TaskScope, pr, ap
 }
 
 // tookAsChosen fails the take of s's task's merge pr where the record its writer wrote disagrees
-// with the core's: the task still stands at its merge, or the issue stands in verifying where the
-// take was not its last, or out of verifying where it was. It answers the issue as the record holds
-// it.
+// with the core's: the task still stands at its merge, the issue stands in verifying or done where
+// the take was not its last (a take before the last never ends the issue), or out of verifying
+// where it was. It answers the issue as the record holds it.
 func (e *Engine) tookAsChosen(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, final bool) (record.Issue, error) {
 	moved, err := e.scopeAgain(ctx, tx, s)
 	if err != nil {
@@ -1694,6 +1694,9 @@ func (e *Engine) tookAsChosen(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 			prName(pr.Repo, pr.Number), s.walk.Task, s.issue.Key, moved.issue.Phase)
 	case !final && verifying:
 		return record.Issue{}, fmt.Errorf("take the merge of %s for task %s of %s, before its last: the engine's move stood the issue in verifying",
+			prName(pr.Repo, pr.Number), s.walk.Task, s.issue.Key)
+	case !final && moved.issue.Phase == phase.Done:
+		return record.Issue{}, fmt.Errorf("take the merge of %s for task %s of %s, before its last: the engine's move ended the issue",
 			prName(pr.Repo, pr.Number), s.walk.Task, s.issue.Key)
 	}
 	return moved.issue, nil
@@ -1768,7 +1771,10 @@ func (e *Engine) takeLingering(ctx context.Context, tx pgx.Tx, s TaskScope, pr *
 // stood stopped at its merge (stoppedMergeVerifies), which is no automatic take and no core's: it
 // still reads the holds of its set and the wait for this process's boot itself, and where neither
 // holds, writes the issue's last take (takeCarried): its caller has read every other task of the
-// plan done.
+// plan done. It keeps, as every take of the workflow core does (workflowcore's keepTakenMerge), the
+// mark of the merge s's task took on the issue's generation (record.TakenMergeSource,
+// takenMergeKey), in the same transaction, so the core reads that task's work as on main
+// (Task.TakenMerge).
 func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) ([]heldLink, error) {
 	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, s.issue.Key)
 	if err != nil {
@@ -1783,7 +1789,18 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 	if err != nil || waits {
 		return nil, err
 	}
+	if _, err := e.store.MarkProcessed(ctx, tx, record.TakenMergeSource, takenMergeKey(s.issue, s.walk.Task, pr)); err != nil {
+		return nil, err
+	}
 	return nil, e.takeCarried(ctx, tx, s, pr, nil, true)
+}
+
+// takenMergeKey is the mark of the merge pr that task took on issue's generation under
+// record.TakenMergeSource, <issue>:<generation>:<task>:<repository>#<number>: the key
+// workflowcore's takenMergeKey writes and its takenMerges reads, which that package keeps beside
+// its own reader, so this one copies its form.
+func takenMergeKey(issue record.Issue, task string, pr *record.PullRequest) string {
+	return fmt.Sprintf("%s:%d:%s:%s#%d", issue.Key, issue.Generation, task, pr.Repo, pr.Number)
 }
 
 // closed records the pull request closed unmerged, which a re-admitted generation drops, and tells
