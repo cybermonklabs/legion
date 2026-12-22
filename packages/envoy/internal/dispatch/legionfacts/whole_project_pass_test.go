@@ -75,10 +75,11 @@ func TestAProjectWhoseIssuesCarryNoWorkIsComputedWholeOnceAndNotAgain(t *testing
 		t.Errorf("the second pass computed %s whole again, marking it as of %s, and it had been computed whole at %s",
 			quiet, again[quiet], at)
 	}
-	projects, _, err := legionProjects(t.Context(), run.database.Pool, process{build: run.deps.Build, started: run.sched.started}, run.at, time.Time{}, false)
+	judged, err := legionProjects(t.Context(), run.database.Pool, process{build: run.deps.Build, started: run.sched.started}, run.at, time.Time{}, false)
 	if err != nil {
 		t.Fatalf("read the projects Legion works: %v", err)
 	}
+	projects := judged.projects
 	if standing, known := projects[quiet]; !known || standing.whole {
 		t.Errorf("%s stands as a whole read after two passes (known %t, whole %t)", quiet, known, standing.whole)
 	}

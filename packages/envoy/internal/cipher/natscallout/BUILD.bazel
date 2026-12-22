@@ -68,6 +68,7 @@ go_test(
         "callout_test.go",
         "clickhouse_test.go",
         "close_report_test.go",
+        "consumer_drill_test.go",
         "deadline_test.go",
         "decide_test.go",
         "deny_test.go",

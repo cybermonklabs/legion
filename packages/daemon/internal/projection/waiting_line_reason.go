@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // waitingForRank is the reason for a member of a line that no decision ranks any of: admission
@@ -185,6 +186,31 @@ const waitsItsTurn = " The promotion passes over it while that wait lasts, and a
 // lasts, and its return is within its admitted run, so it takes its row back whatever the cap
 // (admit's capHold). It opens on a space for the reason holdsItsSlot does.
 const takesItsRowBack = " The promotion passes over it while that wait lasts, and when the wait ends it takes its row back whether or not one is free."
+
+// operatorHoldsItsTree is the last clause of a root waiting in the line for its tree to be opened
+// (record.LineQueuedRoot) whose tree the operator holds: an operator spawn opened that tree under
+// the root's key and its cleanup has not confirmed (record.OperatorHoldsTree's rule,
+// treelifecycle.Lifecycle.HeldByOperator, over the lifecycle the pass read). The promotion cannot
+// open a workflow tree under that lifetime: admission records record.PassedOperatorTree while no
+// close has reserved its cleanup (treelifecycle.ErrAuthorityHeld), and record.PassedTreeCleanup
+// once the operator's close has (treelifecycle.ErrCleanupReserved), and the clause stands in both,
+// since the confirmation of that close is what ends either. So the root's next move is the
+// operator's close of that tree, and no slot that frees moves it before then. It is added to
+// whichever sentence the member reads (operatorHeldReason), and opens on a space for the reason
+// holdsItsSlot does.
+const operatorHoldsItsTree = " The operator holds its tree: an operator spawn opened that tree under this root's key and its cleanup has not confirmed, so the promotion passes over it until the operator's close of that tree confirms its cleanup."
+
+// operatorHeldReason is reason, the sentence the member of the line entry stands for reads, with
+// operatorHoldsItsTree after it where entry is a root waiting for its tree to be opened and
+// lifecycles, the pass's tree lifecycles by root key (record.LineFacts.Lifecycles), say the
+// operator holds that tree. A sentence that renders nothing stays empty, as the member is then
+// served no reason at all (waitingLineReason).
+func operatorHeldReason(reason string, entry record.LineEntry, lifecycles map[string]treelifecycle.Lifecycle) string {
+	if reason == "" || entry.Kind != record.LineQueuedRoot || !lifecycles[entry.Issue.Tree].HeldByOperator() {
+		return reason
+	}
+	return reason + operatorHoldsItsTree
+}
 
 // englishOrdinal is n as a person writes a place: 1st, 2nd, 3rd and `th` for the rest, with 11,
 // 12 and 13 taking `th` whatever their last digit says — so 11th, 12th and 13th, and 21st, 22nd,
