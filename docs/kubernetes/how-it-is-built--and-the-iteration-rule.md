@@ -17,16 +17,15 @@ It runs in two ways:
 Builds of one commit share one concurrency group, and no run cancels a build that has started.
 The [worker image's build group](../../.github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled) keeps pending builds of one commit separate from the production release queue.
 `ci.yaml` does not call this workflow.
-CI builds the image as the test target `//packages/daemon:worker_image`, which builds the run's commit with `docker buildx build` for linux/amd64, probes it in the Dockerfile's last step, and pushes and attests nothing (`.github/ci-notes/ci-job-worker-image.md`, "Where CI builds the worker image").
-The target is tagged `merge-group-placement`, so no pull request run builds the image.
-It is also tagged `requires-network` (and `no-sandbox`), which makes it `external`: Bazel never serves its result from the cache, so a `test-x86_64` leg builds the image in every merge group, train and daily run, and on a dispatch of `main` or of `test-x86_64`, whatever the change.
+CI builds the image as the test target `//packages/daemon:worker_image`, which builds the run's commit with `docker buildx build` for linux/amd64, probes it in the Dockerfile's next-to-last `RUN` step (the last one scans the image for browser payloads), and pushes and attests nothing (`.github/ci-notes/ci-job-worker-image.md`, "Where CI builds the worker image").
+The target is tagged `requires-network` (and `no-sandbox`), which makes it `external`: a pull request's run of `ci.yaml` leaves it out, so no pull request run builds the image, and Bazel never serves its result from the cache, so a `test-x86_64` leg builds the image in every merge group, train and daily run, and on a dispatch of `main` or of `test-x86_64`, whatever the change.
 The files the image builds from are every context source `worker.Dockerfile` copies:
 the root manifest, lockfile, patches and each root workspace's `package.json` (the frozen install);
 the packages it copies whole — the Dockerfile (`packages/daemon/docker/**`), the two plugins and what they bundle (`packages/pi-envoy/**`, `packages/pi-legion/**`, `packages/pi-shared/**`, `packages/envoy-client/**`, `packages/contracts/**`), the skills (`skills/**`) and the prepack that stages them (`scripts/pi-plugin-prepack.sh`);
 the OMP pin (`.omp-pin`); the Go module the image compiles `legion` from (`packages/daemon/**`, but for its `_test.go` files and every `testdata` directory, which the `.dockerignore` drops) and its build inputs;
 the context's `.dockerignore`; and the workflows (`worker-image.yaml`, and `release.yaml`, which calls it on a release).
 What a pod executes is part of the image's behaviour
-— the command a Sandbox pod runs, the launch probes `legion probe-image` runs in the image's final step and in the Go daemon's probe Sandbox, and every package they import
+— the command a Sandbox pod runs, the launch probes `legion probe-image` runs in the image build and in the Go daemon's probe Sandbox, and every package they import
 — so a change to any of it builds the image in its merge group, and a change that breaks the image fails that merge group rather than merging and publishing nothing.
 The Go build inputs are `go.work`, `go.work.sum`, and `packages/envoy` (copied whole for the `agent-secrets` binary the image also builds), plus `tools/go.mod`, `tools/go.sum`, `tools/moves/cmd` and `tools/moves/internal` for `legion-carry`.
 The context and the image target's data leave out tools' `_test.go` files, every `testdata` directory, and the test-only packages `tools/moves/internal/testrepo` and `tools/moves/internal/splittest`.
@@ -58,7 +57,7 @@ pin a deployment only to a digest a run on `main` built.
 A second dispatch at the same head keeps the tagged image and attests nothing, even when its only attestation names a branch.
 Pulling and running the published image locally is fine.
 Read a failed build's log before you run it again.
-A dispatched or `release.yaml` build that failed for a cause outside the change, such as a lost runner (`docs/testing.md`, "A CI job that failed with no log at all") or a download that still failed after its retries, is re-run once with `gh run rerun <run-id> --failed`;
+A dispatched or `release.yaml` build that failed for a cause outside the change, such as a lost runner (`docs/testing/a-ci-job-that-failed-with-no-log-at-all.md`, "A CI job that failed with no log at all") or a download that still failed after its retries, is re-run once with `gh run rerun <run-id> --failed`;
 a failure the change caused needs a fix and a new build.
 A merge group's failed build may be re-run on the same commit the same way, GitHub's standard retry, while the queue still holds the group; a group the queue let go gets no verdict, and the queue tests the change again in a new group, which builds the image again.
 In a `release.yaml` run, `--failed` keeps the build jobs' recorded outputs, and a failed `publish` reruns whole, each step safe to repeat:

@@ -11,12 +11,46 @@
 #   B. a CI run whose head's tree equals this commit's tree concluded success and has a
 #      passing ci-ok (or ci-ok (dispatch)) check run in its own check suite: a merge-bot
 #      staging push (automation/merge-bot/**), a train dispatch (force-march/**) or a
-#      bypass dispatch on main tested a tree this commit names.
+#      bypass dispatch on main tested a tree this commit names. A dispatch counts only on
+#      main or on a branch under force-march/, each compared exactly, and only when the
+#      inputs its event-fields artifact holds name no job and no two-builds-previous; a
+#      dispatch whose inputs cannot be read does not count. Under force-march/ it counts only
+#      when ci-route.sh routes it as the train for the account that started each attempt.
+#
+# Why rule B reads a dispatch's inputs: no field of the run that the runs API serves records its
+# route, and a dispatch that names a job or two-builds-previous tests one class of tests or the
+# release comparison alone. A passing ci-ok does not show that it named neither: ci-route.sh
+# reads the actor of the attempt that runs targets, ci-ok's `if:` the actor of the attempt that
+# runs ci-ok, and a re-run of some jobs runs ci-ok again without targets. A train actor's dispatch
+# of force-march/x that names a job is refused; another actor's re-run of it takes the named route
+# and skips ci-ok; the train actor's re-run of the named job then runs ci-ok over the named route's
+# jobs, and it passes. The inputs are the same in every attempt. ci.yaml's targets job keeps them
+# in the run's event-fields artifact for 90 days, written after its route step and its history
+# fetch passed, so a run refused there has none; main-bypass-check.sh's rule B reads them there
+# too.
+#
+# Why it reads the account of every attempt under force-march/: there each test job's `if:` and
+# ci-ok's read the account that started their attempt, and ci-ok-judge.sh passes a skipped test
+# job. A train account's attempt 1 fails a test-arm64 leg; another account's re-run of the failed
+# jobs skips test-arm64 and ci-ok; the train account's re-run of one test-x86_64 leg runs ci-ok
+# again, which passes over the skipped test-arm64. When ci-route.sh routes the dispatch, with both
+# inputs empty, as the train for every attempt's account (actions/runs/<id>/attempts/<n>), each
+# test job's `if:` holds in every attempt wherever targets passed, and ci-ok fails a failed
+# targets, so a passing ci-ok judged every test job of the train. An attempt whose account cannot
+# be read counts the run out. A dispatch of main is not read so: there no job's `if:` reads the
+# account, and main-bypass-check.yaml dispatches main as github-actions[bot], which is no train
+# account. The branch is compared exactly, as ci-route.sh compares it: ci.yaml's conditions
+# ignore case and read a train actor's dispatch of Force-March/x as the train too.
+#
+# A bypass push to main has no passing run of its tree yet, so it releases nothing. The bypass
+# check (main-bypass-check.yaml) dispatches ci.yaml on main's tip; once that run passes,
+# `gh workflow run release.yaml --ref main` releases it. A dispatch of release.yaml on an
+# untested tree fails. The next merge-bot group's last commit carries the bypass commit's changes
+# and releases them too.
 #
 # The ci-ok name follows ci.yaml's: plain "ci-ok" for merge-group events, push events (the
-# merge bot's staging) and main dispatches; "ci-ok (dispatch)" only for off-main
-# workflow_dispatch (trains on force-march/**). The script reads each matched run's ci-ok
-# from its own check suite.
+# merge bot's staging) and main dispatches; "ci-ok (dispatch)" for the train's dispatches.
+# The script reads each matched run's ci-ok from its own check suite.
 #
 # Inputs (env):
 #   COMMIT_SHA              optional: check CI evidence for a specific commit (test harness).
@@ -27,7 +61,8 @@
 #
 # Output: tested=true or tested=false, and release_sha only for a tested receiving source
 # that the fetched main history contains.
-# Exit 0 on a decision; non-zero only on a bad input or a failed read.
+# Exit 0 on a decision; non-zero only on a bad input, a failed fetch of main or a failed read
+# of runs or check runs.
 #
 # Its tests are in release-tree-check.test.sh, which sets RELEASE_TREE_CHECK_GH to a stub.
 # With no explicit commit, run from a trusted repository checkout whose origin is GitHub:
@@ -79,6 +114,8 @@ echo "tree of $COMMIT_SHA is $COMMIT_TREE" >&2
 # SHA, and its recent staging and dispatch runs to the tested tree.
 since=$(date -u -d '3 days ago' +%F)
 tested=false
+fields_dir=$(mktemp -d)
+trap 'rm -rf "$fields_dir"' EXIT
 for event in merge_group push workflow_dispatch; do
   if [[ "$event" == merge_group ]]; then
     query="head_sha=$COMMIT_SHA"
@@ -90,18 +127,66 @@ for event in merge_group push workflow_dispatch; do
   listed=$(_gh api --paginate \
     "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?event=$event&status=success&$query&per_page=100" \
     --jq ".workflow_runs[] | select(.event == \"$event\" and .conclusion == \"success\" and $match) |
-      {id, headBranch: .head_branch, headSha: .head_sha, checkSuiteId: .check_suite_id}")
+      {id, headBranch: .head_branch, headSha: .head_sha, checkSuiteId: .check_suite_id,
+       runAttempt: .run_attempt}")
   listed=$(jq -c . <<<"$listed")
   while IFS= read -r run; do
     [ -n "$run" ] || continue
+    id=$(jq -r .id <<<"$run")
     head=$(jq -r .headSha <<<"$run")
     suite=$(jq -r .checkSuiteId <<<"$run")
     branch=$(jq -r .headBranch <<<"$run")
     [[ "$suite" =~ ^[1-9][0-9]*$ ]] || continue
-    if [[ "$event" == workflow_dispatch && "$branch" != main ]]; then
+    if [[ "$event" != workflow_dispatch || "$branch" == main ]]; then
+      ci_ok_name="ci-ok"
+    elif [[ $branch == force-march/* ]]; then
       ci_ok_name="ci-ok (dispatch)"
     else
-      ci_ok_name="ci-ok"
+      echo "run $id, a dispatch of $branch, is on neither main nor a branch under force-march/: not counted" >&2
+      continue
+    fi
+    if [[ "$event" == workflow_dispatch ]]; then
+      inputs=''
+      if _gh run download "$id" --repo "$GITHUB_REPOSITORY" -n event-fields -D "$fields_dir/$id" </dev/null >/dev/null; then
+        inputs=$(jq -c '.inputs | objects' "$fields_dir/$id/event-fields.json" 2>/dev/null) || inputs=''
+      fi
+      why=$(jq -r 'if . == null then "has no dispatch inputs to read from an event-fields artifact"
+        elif (.job // "") != "" then "was dispatched with job \(.job), which runs one job alone"
+        elif (.["two-builds-previous"] // "") != "" then
+          "was dispatched with two-builds-previous \(.["two-builds-previous"]), which runs the release comparison alone"
+        else empty end' <<<"${inputs:-null}")
+      if [ -n "$why" ]; then
+        echo "run $id on $branch $why: not counted" >&2
+        continue
+      fi
+    fi
+    if [[ "$event" == workflow_dispatch && "$branch" != main ]]; then
+      why=''
+      attempts=$(jq -r '.runAttempt // ""' <<<"$run")
+      if [[ $attempts =~ ^[1-9][0-9]*$ ]]; then
+        for ((n = 1; n <= attempts; n++)); do
+          account=$(_gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/attempts/$n" \
+            --jq '.triggering_actor.login // ""') || account=''
+          if [ -z "$account" ]; then
+            why="has attempt $n, whose account could not be read"
+            break
+          fi
+          # ci-route.sh's refusal is an ::error:: line, which would annotate this job: drop it.
+          route=$(GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF="refs/heads/$branch" \
+            GITHUB_TRIGGERING_ACTOR="$account" CI_JOB='' TWO_BUILDS_PREVIOUS='' \
+            "$script_dir/ci-route.sh" 2>/dev/null) || route=''
+          if [ "$route" != group ]; then
+            why="has attempt $n, started by $account, for whom ci-route.sh does not route it as the train"
+            break
+          fi
+        done
+      else
+        why="has no attempt count to read"
+      fi
+      if [ -n "$why" ]; then
+        echo "run $id on $branch $why: not counted" >&2
+        continue
+      fi
     fi
     ci_ok=$(_gh api --paginate \
       "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?check_name=${ci_ok_name// /%20}&filter=all&per_page=100" \
