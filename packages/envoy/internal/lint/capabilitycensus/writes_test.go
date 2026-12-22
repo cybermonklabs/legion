@@ -1,6 +1,10 @@
 package capabilitycensus
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"maps"
 	"os"
 	"path/filepath"
@@ -261,7 +265,9 @@ const (
 // reports. A function named with its constant first argument passes only with that argument, and
 // a call named in one function passes there alone, a function literal of its body included. A
 // method of an interface of another module passes as the operand's own interface names it (a
-// hash.Hash's Write, which io.Writer declares), and not as the declaring interface alone.
+// hash.Hash's Write, which io.Writer declares), and not as the declaring interface alone. A call
+// of pgx passes as pgxReads names it, by its exact name, so a method of a type it names other
+// methods of still reports.
 func TestACallOutsideTheModulePassesOnlyAsTheTableNamesIt(t *testing.T) {
 	t.Parallel()
 	table := Census{
@@ -288,6 +294,10 @@ func TestACallOutsideTheModulePassesOnlyAsTheTableNamesIt(t *testing.T) {
 		{"the function literal #1 in api.judge", outsideCall{path: "os", recv: "File", name: "Write", pointer: true}, true},
 		{"api.judge", outsideCall{path: "io", recv: "Writer", name: "Write", iface: true, within: "hash.Hash"}, false},
 		{"api.judge", outsideCall{path: "io", recv: "Writer", name: "Write", iface: true}, true},
+		{"api.judge", outsideCall{path: pgxModule + "/pgconn", recv: "CommandTag", name: "RowsAffected"}, false},
+		{"api.judge", outsideCall{path: pgxModule + "/pgconn", recv: "CommandTag", name: "Hijack"}, true},
+		{"api.judge", outsideCall{path: pgxModule, recv: "BatchResults", name: "QueryRow", iface: true}, false},
+		{"api.judge", outsideCall{path: pgxModule, recv: "BatchResults", name: "Hijack", iface: true}, true},
 	} {
 		// The walk holds no program, so no method a passed call runs is left to enter.
 		w := &writesWalk{table: table, ran: map[string]bool{}}
@@ -301,16 +311,25 @@ func TestACallOutsideTheModulePassesOnlyAsTheTableNamesIt(t *testing.T) {
 	}
 }
 
-// Each third-party entry of the census table was read against the version of its module that
-// go.mod requires, or replaces it with, so a bump is read again before the entry passes; and each
-// result-only entry names the standard library.
+// Each third-party entry of the census table, and each call of pgx pgxReads and methodsRun name,
+// was read against the version of its module that go.mod requires, or replaces it with, so a bump
+// is read again before the entry passes; and each result-only entry names the standard library.
 func TestEachThirdPartyReadIsOfTheVersionGoModRequires(t *testing.T) {
 	t.Parallel()
 	gomod, err := os.ReadFile(linttest.FromTest("go.mod"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, fault := range thirdPartyFaults(Stops.ThirdParty, string(gomod)) {
+	for _, fault := range thirdPartyFaults("Census.ThirdParty", Stops.ThirdParty, string(gomod)) {
+		t.Error(fault)
+	}
+	pgx := map[string]ThirdPartyRead{}
+	for _, name := range append(slices.Clone(pgxReads), slices.Collect(maps.Keys(methodsRun))...) {
+		if !standardLibrary(name) {
+			pgx[name] = ThirdPartyRead{Module: pgxModule, Version: pgxVersion}
+		}
+	}
+	for _, fault := range thirdPartyFaults("pgxReads", pgx, string(gomod)) {
 		t.Error(fault)
 	}
 	for _, name := range slices.Sorted(maps.Keys(Stops.ResultOnly)) {
@@ -319,30 +338,101 @@ func TestEachThirdPartyReadIsOfTheVersionGoModRequires(t *testing.T) {
 		}
 	}
 	bumped := map[string]ThirdPartyRead{"github.com/google/uuid.Parse": {Module: uuidModule, Version: "v0.0.1", Reason: "a test entry"}}
-	if faults := thirdPartyFaults(bumped, string(gomod)); len(faults) != 1 || !strings.Contains(faults[0], "github.com/google/uuid.Parse") {
+	if faults := thirdPartyFaults("Census.ThirdParty", bumped, string(gomod)); len(faults) != 1 || !strings.Contains(faults[0], "github.com/google/uuid.Parse") {
 		t.Errorf("an entry read against another version than go.mod's gives %q, want one fault naming it", faults)
 	}
 }
 
-// thirdPartyFaults is the fault of each entry of reads whose module go.mod, gomod, requires at
-// another version than the entry was read against, or does not require, or whose name is no
-// function of its module.
-func thirdPartyFaults(reads map[string]ThirdPartyRead, gomod string) []string {
+// thirdPartyFaults is the fault of each entry of reads, of the table table, whose module go.mod,
+// gomod, requires at another version than the entry was read against, or does not require, or
+// whose name is no function of its module.
+func thirdPartyFaults(table string, reads map[string]ThirdPartyRead, gomod string) []string {
 	versions := goModVersions(gomod)
 	var faults []string
 	for _, name := range slices.Sorted(maps.Keys(reads)) {
 		read := reads[name]
 		switch version, required := versions[read.Module]; {
 		case !strings.HasPrefix(name, read.Module+"/") && !strings.HasPrefix(name, read.Module+"."):
-			faults = append(faults, "Census.ThirdParty names "+name+" for module "+read.Module+", which does not hold it")
+			faults = append(faults, table+" names "+name+" for module "+read.Module+", which does not hold it")
 		case !required:
-			faults = append(faults, "Census.ThirdParty names "+name+" of "+read.Module+", which go.mod does not require")
+			faults = append(faults, table+" names "+name+" of "+read.Module+", which go.mod does not require")
 		case version != read.Version:
-			faults = append(faults, "Census.ThirdParty names "+name+" as read against "+read.Module+" "+read.Version+", and go.mod takes "+version+
+			faults = append(faults, table+" names "+name+" as read against "+read.Module+" "+read.Version+", and go.mod takes "+version+
 				": read it again against that version and set the entry's version")
 		}
 	}
 	return faults
+}
+
+// A method a call runs through an interface resolves to it where the pass loads the interface's
+// package (resolveRuns): a named interface that holds the method, or an interface of the method
+// alone with the signature of the type's method it stands for. One whose loaded package declares
+// no such interface, or one without that method, is a fault, which the walk of the capability
+// route's writes reports; one whose package the pass does not load resolves to none, so the walk
+// runs it by its name.
+func TestAMethodACallRunsResolvesToItsInterfaceOrIsAFault(t *testing.T) {
+	t.Parallel()
+	const source = `package stdio
+
+type Reader interface{ Read(p []byte) (int, error) }
+
+type Controller struct{}
+
+func (*Controller) Flush() error { return nil }
+`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "stdio.go", source, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := (&types.Config{}).Check("example.com/stdio", fset, []*ast.File{file}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup := func(path string) *types.Package {
+		if path == pkg.Path() {
+			return pkg
+		}
+		return nil
+	}
+	read := through(pkg.Path(), "Reader", "Read")[0]
+	flushError := alone(pkg.Path(), "Controller", "Flush", "FlushError")
+	unloaded := through("example.com/absent", "Reader", "Read")[0]
+	stale := []runMethod{through(pkg.Path(), "Raeder", "Read")[0], through(pkg.Path(), "Reader", "ReadAt")[0], through(pkg.Path(), "Controller", "Flush")[0]}
+	resolved, faults := resolveRuns(lookup, append([]runMethod{read, flushError, unloaded}, stale...))
+	if got := resolved[read]; got != pkg.Scope().Lookup("Reader").Type() {
+		t.Errorf("Read through stdio.Reader resolves to %v, want stdio.Reader", got)
+	}
+	if got := resolved[flushError]; got == nil || !types.Identical(methodSignature(t, got, "FlushError"), methodSignature(t, pkg.Scope().Lookup("Controller").Type(), "Flush")) {
+		t.Errorf("FlushError through Controller.Flush resolves to %v, want an interface of FlushError with Flush's signature", got)
+	}
+	if resolved[unloaded] != nil {
+		t.Errorf("a method of a package the pass does not load resolves to %v, want none", resolved[unloaded])
+	}
+	if len(faults) != len(stale) {
+		t.Fatalf("the methods of interfaces their package does not declare give %d faults (%q), want %d", len(faults), faults, len(stale))
+	}
+	for _, method := range stale {
+		if resolved[method] != nil || !slices.ContainsFunc(faults, func(fault string) bool {
+			return strings.Contains(fault, method.name+" through "+method.in.String()+",")
+		}) {
+			t.Errorf("%s through %s resolves to %v with faults %q, want none and a fault naming it", method.name, method.in, resolved[method], faults)
+		}
+	}
+}
+
+// methodSignature is the signature of t's method name, failing the test where it holds none.
+func methodSignature(t *testing.T, of types.Type, name string) *types.Signature {
+	t.Helper()
+	object, _, _ := types.LookupFieldOrMethod(types.NewPointer(of), true, nil, name)
+	if object == nil {
+		object, _, _ = types.LookupFieldOrMethod(of, true, nil, name)
+	}
+	fn, ok := object.(*types.Func)
+	if !ok {
+		t.Fatalf("%s holds no method %s", of, name)
+	}
+	return fn.Signature()
 }
 
 // goModVersions is the version go.mod takes of each module it requires: its replacement's where a

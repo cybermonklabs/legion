@@ -213,7 +213,8 @@ func isStringType(t types.Type) bool {
 	return ok && basic.Info()&types.IsString != 0
 }
 
-// syntaxStatement reads x, a statement an api function n sends, at key.
+// syntaxStatement reads x, a statement an api function n sends, at key, and enters what pgx runs
+// there (runStatement): on its arguments where it hands any past its SQL, or copies rows.
 func (w *writesWalk) syntaxStatement(n *node, x *ast.CallExpr, fn *types.Func, kind statementKind, sql int, key SiteKey) {
 	statement := writeStatement{fn: n, at: place{at: x.Pos()}, key: key, kind: kind, recv: onOther, sql: -1}
 	if selector, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok && fn.Signature().Recv() != nil {
@@ -232,11 +233,14 @@ func (w *writesWalk) syntaxStatement(n *node, x *ast.CallExpr, fn *types.Func, k
 		statement.text, statement.known, statement.texts = text.text, text.known, text.texts
 	}
 	w.statements = append(w.statements, statement)
+	w.runStatement(n, statement.at, kind == copies || sql >= 0 && len(x.Args) > sql+1)
 }
 
 // readSummary reads a function of another package from its summary: each call it keeps, each
-// statement it sends, each call outside the module it runs (program.Function.Outside), each
-// graphstore writer it calls, and each literal its body holds.
+// statement it sends, entering what pgx runs there (runStatement), on arguments wherever it sends
+// SQL or copies rows, since a summary keeps no count of a statement's arguments, each call outside
+// the module it runs (program.Function.Outside), each graphstore writer it calls, and each literal
+// its body holds.
 func (w *writesWalk) readSummary(n *node) {
 	fn := n.fn
 	type held struct {
@@ -249,6 +253,7 @@ func (w *writesWalk) readSummary(n *node) {
 	add := func(at program.Pos, method string, statement writeStatement) {
 		statementAt[at] = true
 		statements = append(statements, held{at: at, method: method, write: statement})
+		w.runStatement(n, statement.at, statement.kind == sendsSQL || statement.kind == copies)
 	}
 	for _, pool := range fn.Function.Pools {
 		if !slices.Contains(program.DatabaseReceivers, pool.Receiver) || !report.InModule(pool.Receiver[:strings.LastIndex(pool.Receiver, ".")]) {
@@ -480,13 +485,14 @@ func (o outsideCall) keys() []string {
 }
 
 // outside judges a call outside the module, at where in n, run through via where a function of the
-// module the program does not keep runs it: a read of pgx's that pgxReads names passes, a route
+// module the program does not keep runs it: a read of pgx's that pgxReads names by its exact name
+// passes, the walk then entering each method of the module the read runs (runMethods), a route
 // reads its request and writes its answer, and any other passes only where Census.ResultOnly
 // names it, a call of the standard library alone, by itself or in the function that makes it
 // ("<function> <call>"), a function literal's call counting as its declaring function's, the walk
-// then entering each method of the module the call runs (runMethods), Census.ThirdParty names it
-// by its exact name, the walk then entering each implementation of the module its entry follows,
-// or Census.OutboundReads does.
+// then entering each method of the module the call runs, Census.ThirdParty names it by its exact
+// name, the walk then entering each implementation of the module its entry follows, or
+// Census.OutboundReads does.
 func (w *writesWalk) outside(n *node, where place, call outsideCall, via string) {
 	scope := n.function()
 	if via != "" {
@@ -498,7 +504,8 @@ func (w *writesWalk) outside(n *node, where place, call outsideCall, via string)
 		return plain || scoped
 	}
 	switch {
-	case strings.HasPrefix(call.path, pgxModule) && slices.ContainsFunc(call.keys(), func(key string) bool { return slices.Contains(pgxReads, key) }):
+	case strings.HasPrefix(call.path, pgxModule) && slices.Contains(pgxReads, call.String()):
+		w.runMethods(n, where, call)
 		return
 	case call.path == "net/http" && slices.Contains(answerTypes, call.recv):
 		return
@@ -538,7 +545,7 @@ func (w *writesWalk) outside(n *node, where place, call outsideCall, via string)
 	if via != "" {
 		through = " through " + via
 	}
-	if w.pinsCalls {
+	if w.mode == valueWalk {
 		w.items[n.name+" calls "+call.String()+through]++
 		return
 	}
@@ -566,41 +573,69 @@ func (w *writesWalk) enterDeclared(n *node, where place, fn *types.Func) {
 }
 
 // runMethods enters, at the first call the walk passes of each key of call that methodsRun names,
-// each method of the program's non-test code that methodsRun names for the key, declared or
-// reached through an embedded type: the call runs those methods of the values it is handed, which
-// the census cannot tell, so the walk enters every one, a method runInterfaces names as
-// runTypedMethods does, and none Census.ValueMethods names. A method no summary keeps is judged by
-// what its package's summary lists it as running (unkeptCalls). Beneath an entry of
-// Census.ValueMethods (pinsCalls) the walk enters none, and makes an item of the call: the walk of
-// the capability route enters them where a call of its own runs them, and the item shows a call
-// beneath the entry that runs others.
+// the methods methodsRun names for the key (runList).
 func (w *writesWalk) runMethods(n *node, where place, call outsideCall) {
 	for _, key := range call.keys() {
-		names := methodsRun[key]
-		if len(names) == 0 || w.ran[key] {
-			continue
-		}
-		w.ran[key] = true
-		if w.pinsCalls {
-			w.items[n.name+" runs the methods "+key+" runs"]++
-			continue
-		}
-		w.runNamed(n, where, names)
+		w.runList(n, where, key, methodsRun[key])
 	}
 }
 
-// runNamed enters, at a call of n's at where, each method of the program's non-test code of a name
-// of names (runMethods).
-func (w *writesWalk) runNamed(n *node, where place, names []string) {
+// statementKey and argumentsKey key what pgx runs at a statement (statementRuns) and on the
+// arguments a statement hands it (argumentRuns) among the walk's ran keys, and name each in a
+// Census.ValueMethods entry's items ("<function> runs the methods <key> runs").
+const (
+	statementKey = "a pgx statement"
+	argumentsKey = "the encoding of a pgx statement's arguments"
+)
+
+// runStatement enters, at the first statement the walk meets, the tracer methods pgx runs at every
+// statement (statementRuns), and at the first that hands it arguments, which arguments marks,
+// what pgx runs on them as it encodes them (argumentRuns), each as runList does.
+func (w *writesWalk) runStatement(n *node, where place, arguments bool) {
+	w.runList(n, where, statementKey, statementRuns)
+	if arguments {
+		w.runList(n, where, argumentsKey, argumentRuns)
+	}
+}
+
+// runList enters, at a call of n's at where, the first for key, each method of the program's
+// non-test code that methods names, declared or reached through an embedded type: the call runs
+// those methods of the values it is handed, which the census cannot tell, so the walk enters every
+// one, one through an interface as runTypedMethods does, and none Census.ValueMethods names. A
+// method no summary keeps is judged by what its package's summary lists it as running
+// (unkeptCalls). Beneath an entry of Census.ValueMethods (valueWalk) the walk enters none, and
+// makes an item of the call: the walk of the capability route enters them where a call of its own
+// runs them, and the item shows a call beneath the entry that runs others.
+func (w *writesWalk) runList(n *node, where place, key string, methods []runMethod) {
+	if len(methods) == 0 || w.ran[key] {
+		return
+	}
+	w.ran[key] = true
+	if w.mode == valueWalk {
+		w.items[n.name+" runs the methods "+key+" runs"]++
+		return
+	}
+	w.runNamed(n, where, methods)
+}
+
+// runNamed enters, at a call of n's at where, each method of the program's non-test code that
+// methods names (runList): by its name alone where the walk holds no interface for it
+// (resolveRuns), by its name and the interface's signature where the call tests a value it is
+// handed as any against the interface (runMethod.asserted), and through the gate otherwise.
+func (w *writesWalk) runNamed(n *node, where place, methods []runMethod) {
 	site := writeSite{caller: n, at: where, passed: true, byValue: true}
 	for _, each := range w.c.all {
-		if name := w.methodName(each); name != "" && runInterfaces[name] == "" && slices.Contains(names, name) {
+		name := w.methodName(each)
+		if name != "" && slices.ContainsFunc(methods, func(method runMethod) bool {
+			iface := w.through[method]
+			return method.name == name && (iface == nil || method.asserted && w.signed(each, iface, name))
+		}) {
 			w.edge(each, site)
 		}
 	}
-	for _, name := range names {
-		if spec := runInterfaces[name]; spec != "" {
-			w.runTypedMethods(site, spec, name)
+	for _, method := range methods {
+		if iface := w.through[method]; iface != nil && !method.asserted {
+			w.runTypedMethods(site, iface, method.name)
 		}
 	}
 	for _, pkg := range w.c.prog.Packages {
@@ -608,11 +643,13 @@ func (w *writesWalk) runNamed(n *node, where place, names []string) {
 			continue
 		}
 		for _, fn := range pkg.Unkept {
-			recv, method, isMethod := strings.Cut(fn.Name, ".")
-			if !isMethod || !slices.Contains(names, method) || runInterfaces[method] != "" && !w.typedSigned(pkg.Path, recv, runInterfaces[method], method) {
-				continue
+			recv, name, isMethod := strings.Cut(fn.Name, ".")
+			if isMethod && slices.ContainsFunc(methods, func(method runMethod) bool {
+				iface := w.through[method]
+				return method.name == name && (iface == nil || w.typedSigned(pkg.Path, recv, iface, name))
+			}) {
+				w.unkeptCalls(n, where, program.Ref{Path: pkg.Path, Name: fn.Name}, pkg.Name+"."+fn.Name)
 			}
-			w.unkeptCalls(n, where, program.Ref{Path: pkg.Path, Name: fn.Name}, pkg.Name+"."+fn.Name)
 		}
 	}
 }
@@ -630,15 +667,11 @@ func (w *writesWalk) methodName(n *node) string {
 }
 
 // runTypedMethods enters, at site, the method name of each type of the program's non-test code
-// that implements spec's interface (runInterfaces), as a call of the interface's method resolves
-// it (program.Program.TypeImplementers), once the gate admits a type whose method it is: a value
+// that implements iface, as a call of the interface's method resolves it
+// (program.Program.TypeImplementers), once the gate admits a type whose method it is: a value
 // reaches such an interface only by a conversion, as the walk reads a call of the interface's
 // method.
-func (w *writesWalk) runTypedMethods(site writeSite, spec, name string) {
-	iface := w.runInterface(spec, name)
-	if iface == nil {
-		return
-	}
+func (w *writesWalk) runTypedMethods(site writeSite, iface types.Type, name string) {
 	implementers := w.c.prog.TypeImplementers(iface, name)
 	for _, fn := range slices.SortedFunc(maps.Keys(implementers), func(x, y *program.Func) int { return strings.Compare(x.Name, y.Name) }) {
 		callee := w.c.nodes[fn]
@@ -654,42 +687,107 @@ func (w *writesWalk) runTypedMethods(site writeSite, spec, name string) {
 	}
 }
 
-// runInterface is the interface spec names (runInterfaces) for its method name, as the pass's
-// packages hold the types it is made of: each package whose calls run such a method names them in
-// its own API, so the pass imports them where such a call is made; nil where they hold none.
-func (w *writesWalk) runInterface(spec, name string) types.Type {
-	slash := strings.LastIndex(spec, "/") + 1
-	last, rest, _ := strings.Cut(spec[slash:], ".")
-	pkg := w.c.typesPackage(spec[:slash] + last)
-	if pkg == nil {
-		return nil
+// runLists is each list of methods a call or a statement runs: methodsRun's, statementRuns and
+// argumentRuns.
+func runLists() [][]runMethod {
+	return append(slices.Collect(maps.Values(methodsRun)), statementRuns, argumentRuns)
+}
+
+// resolveRuns is the interface of each method of runLists that names one, as the pass's packages
+// hold the types it is made of (runInterface), and the fault of each whose package they hold
+// without such an interface: a misspelt or a stale entry would run its method on no value, so it
+// reports, as a stale entry of the census table does. A package of an interface is one the
+// package whose calls run the method names in its own API, so the pass loads it wherever such a
+// call is made; one it does not load the walk cannot type, so it runs that method by its name.
+func (c *checker) resolveRuns() (map[runMethod]types.Type, []finding) {
+	through, faults := resolveRuns(c.typesPackage, runLists()...)
+	var findings []finding
+	for _, fault := range faults {
+		findings = append(findings, finding{check: checkWrites, subject: "methodsRun", message: fault})
 	}
-	typeName, method, single := strings.Cut(rest, ".")
-	declared, ok := pkg.Scope().Lookup(typeName).(*types.TypeName)
+	return through, findings
+}
+
+// resolveRuns is the interface of each method of lists that names one (runInterface), its package
+// read by lookup, which answers nil for one the pass does not load, and the fault of each whose
+// package lookup answers without such an interface, sorted.
+func resolveRuns(lookup func(path string) *types.Package, lists ...[]runMethod) (map[runMethod]types.Type, []string) {
+	through := map[runMethod]types.Type{}
+	packages := map[string]*types.Package{}
+	var faults []string
+	for _, list := range lists {
+		for _, method := range list {
+			if _, done := through[method]; done || method.in == (runSpec{}) {
+				continue
+			}
+			pkg, read := packages[method.in.path]
+			if !read {
+				pkg = lookup(method.in.path)
+				packages[method.in.path] = pkg
+			}
+			if pkg == nil {
+				through[method] = nil
+				continue
+			}
+			through[method] = runInterface(pkg, method)
+			if through[method] == nil {
+				faults = append(faults, "it runs "+method.name+" through "+method.in.String()+", which package "+pkg.Path()+" declares no interface of: "+
+					"point the entry at the interface, or the method standing for one, that the call tests its values against")
+			}
+		}
+	}
+	slices.Sort(faults)
+	return through, slices.Compact(faults)
+}
+
+// runInterface is the interface method runs through, as pkg, its runSpec's package, declares it: a
+// named interface that holds method's name, or an interface of method's name alone with the
+// signature of the runSpec's method of its type; nil where pkg declares neither.
+func runInterface(pkg *types.Package, method runMethod) types.Type {
+	declared, ok := pkg.Scope().Lookup(method.in.typ).(*types.TypeName)
 	if !ok {
 		return nil
 	}
-	if !single {
+	if method.in.method == "" {
+		if !types.IsInterface(declared.Type()) {
+			return nil
+		}
+		if held, _, _ := types.LookupFieldOrMethod(declared.Type(), false, pkg, method.name); held == nil {
+			return nil
+		}
 		return declared.Type()
 	}
-	object, _, _ := types.LookupFieldOrMethod(types.NewPointer(declared.Type()), true, pkg, method)
+	object, _, _ := types.LookupFieldOrMethod(types.NewPointer(declared.Type()), true, pkg, method.in.method)
 	fn, ok := object.(*types.Func)
 	if !ok {
 		return nil
 	}
 	sig := fn.Signature()
-	alone := types.NewFunc(token.NoPos, nil, name, types.NewSignatureType(nil, nil, nil, sig.Params(), sig.Results(), sig.Variadic()))
+	alone := types.NewFunc(token.NoPos, nil, method.name, types.NewSignatureType(nil, nil, nil, sig.Params(), sig.Results(), sig.Variadic()))
 	return types.NewInterfaceType([]*types.Func{alone}, nil).Complete()
 }
 
 // typedSigned reports whether the method name of the module's type recv of package path, one no
-// summary keeps, has the signature of the method of spec's interface (runInterfaces), or the
-// pass's packages hold no such type or interface, whose signature the census cannot tell then.
-func (w *writesWalk) typedSigned(path, recv, spec, name string) bool {
-	iface, object := w.runInterface(spec, name), w.declaredMethod(path, recv, name)
-	if iface == nil || object == nil {
-		return true
+// summary keeps, has the signature of iface's method of that name, or the pass's packages hold no
+// such type, whose signature the census cannot tell then.
+func (w *writesWalk) typedSigned(path, recv string, iface types.Type, name string) bool {
+	object := w.declaredMethod(path, recv, name)
+	return object == nil || ifaceSigned(object, iface, name)
+}
+
+// signed reports whether n, a declared method of the program's non-test code named name, has the
+// signature of iface's method of that name, or the census cannot tell its signature
+// (typedSigned).
+func (w *writesWalk) signed(n *node, iface types.Type, name string) bool {
+	if n.api {
+		return ifaceSigned(n.object, iface, name)
 	}
+	return w.typedSigned(n.fn.Package.Path, n.fn.Function.Receiver, iface, name)
+}
+
+// ifaceSigned reports whether object has the signature of iface's method name, or iface holds no
+// such method.
+func ifaceSigned(object *types.Func, iface types.Type, name string) bool {
 	want, _, _ := types.LookupFieldOrMethod(iface, false, nil, name)
 	method, ok := want.(*types.Func)
 	return !ok || types.Identical(object.Signature(), method.Signature())

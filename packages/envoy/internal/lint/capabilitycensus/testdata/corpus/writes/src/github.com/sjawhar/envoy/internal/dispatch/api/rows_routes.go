@@ -158,14 +158,7 @@ func (s *server) judgeSteps(ctx context.Context, q queryer, step ruleStep) (*rul
 	if err := lockStepSession(ctx, q, step.key); err != nil {
 		return nil, err
 	}
-	if err := s.encodeStepStamp(step); err != nil {
-		return nil, err
-	}
-	_ = s.labelStep(step)
 	_ = s.stepIsGone(step)
-	if err := s.noteStepJudged(step); err != nil {
-		return nil, err
-	}
 	if err := s.echoStep(step); err != nil {
 		return nil, err
 	}
@@ -173,6 +166,16 @@ func (s *server) judgeSteps(ctx context.Context, q queryer, step ruleStep) (*rul
 		return nil, err
 	}
 	s.logStepJudged(step)
+	if err := readStepCursor(ctx, q, step); err != nil {
+		return nil, err
+	}
+	if err := readStepByKeyValue(ctx, q, step); err != nil {
+		return nil, err
+	}
+	if err := readStepPayload(ctx, q, step); err != nil {
+		return nil, err
+	}
+	cancelStepContext(ctx, step)
 	_ = s.hookStep()
 	return nil, nil
 }

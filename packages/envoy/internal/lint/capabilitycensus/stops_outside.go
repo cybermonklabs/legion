@@ -49,18 +49,18 @@ var resultOnly = map[string]string{
 	"time.Duration":                    "its value methods compute their result from the duration",
 	"context.Background":               "it answers the empty context",
 	"context.TODO":                     "it answers the empty context",
-	"context.WithValue":                "it derives a new context from the one it is given and writes nothing",
-	"context.WithCancel":               "it derives a new context from the one it is given and writes nothing",
-	"context.WithCancelCause":          "it derives a new context from the one it is given and writes nothing",
-	"context.WithoutCancel":            "it derives a new context from the one it is given and writes nothing",
-	"context.WithTimeout":              "it derives a new context from the one it is given and writes nothing",
-	"context.WithDeadline":             "it derives a new context from the one it is given and writes nothing",
-	"context.WithTimeoutCause":         "it derives a new context from the one it is given and writes nothing",
-	"context.WithDeadlineCause":        "it derives a new context from the one it is given and writes nothing",
-	"context.Cause":                    "it answers the cause of the context's end",
+	"context.WithValue":                contextDerivedReason,
+	"context.WithCancel":               contextDerivedReason,
+	"context.WithCancelCause":          contextDerivedReason,
+	"context.WithoutCancel":            contextDerivedReason,
+	"context.WithTimeout":              contextDerivedReason,
+	"context.WithDeadline":             contextDerivedReason,
+	"context.WithTimeoutCause":         contextDerivedReason,
+	"context.WithDeadlineCause":        contextDerivedReason,
+	"context.Cause":                    "it answers the cause of the context's end, which it reads through the context's Value and Err, which the walk enters (methodsRun)",
 	"context.Context":                  "its methods answer the context's deadline, end, error and values",
-	"context.CancelFunc":               "it ends the context it was made with, which only the work under that context reads",
-	"context.CancelCauseFunc":          "it ends the context it was made with, which only the work under that context reads",
+	"context.CancelFunc":               contextCancelReason,
+	"context.CancelCauseFunc":          contextCancelReason,
 	"bytes":                            "its functions compute their result from their arguments, and a Buffer's and a Reader's methods change only the value the caller holds",
 	"unicode":                          "its functions compute their result from their arguments",
 	"unicode/utf8":                     "its functions compute their result from their arguments",
@@ -165,12 +165,13 @@ var resultOnly = map[string]string{
 	"math/bits.OnesCount64":             "it counts its argument's set bits",
 	"net/http.ParseTime":                "it parses an HTTP date",
 	"time.Until":                        "it answers the time from the process's clock to its argument",
-	"io.LimitReader":                    "it wraps a reader, reading nothing until its result is read",
-	"io.TeeReader":                      "it wraps a reader and the writer it copies into, reading nothing until its result is read",
-	"io.ReadAll":                        "it reads the reader it is handed to its end into its result",
-	"os.Getenv":                         "it reads the process's environment",
-	"os.ReadFile":                       "it reads a file",
-	"runtime.GOMAXPROCS(0)":             "with 0 it reads the process's thread limit and sets nothing",
+	"io.LimitReader":                    "it wraps a reader, reading nothing until its result is read, which runs the reader's Read, which the walk enters (methodsRun)",
+	"io.TeeReader": "it wraps a reader and the writer it copies into, reading nothing until its result is read, which runs the reader's Read and " +
+		"the writer's Write, which the walk enters (methodsRun)",
+	"io.ReadAll":            "it reads the reader it is handed to its end into its result",
+	"os.Getenv":             "it reads the process's environment",
+	"os.ReadFile":           "it reads a file",
+	"runtime.GOMAXPROCS(0)": "with 0 it reads the process's thread limit and sets nothing",
 	"context.AfterFunc": "an in-process registration: it runs the function it is handed, which the walk follows, once its context ends, " +
 		"and holds no state outside the process",
 	"api.parentStatusConflict.Error fmt.Fprintf": "it formats into the strings.Builder the method builds its words in (parent_status_rule.go)",
@@ -235,6 +236,15 @@ const syncLockReason = "an in-process lock, no state outside the process"
 // inProcessReason is why the walk passes the in-process state of packages sync, sync/atomic and
 // time.
 const inProcessReason = "in-process state, no state outside the process"
+
+// contextDerivedReason and contextCancelReason are why the walk passes a function of context that
+// derives a context, and a call of the cancel function one answers.
+const (
+	contextDerivedReason = "it derives a new context from the one it is given and writes nothing; the new context runs the given one's Deadline, " +
+		"Done, Err and Value, which the walk enters (methodsRun)"
+	contextCancelReason = "it ends the context it was made with, which only the work under that context reads, reading the context that one was " +
+		"derived from through its Done and Value, which the walk enters (methodsRun)"
+)
 
 // reflectReason is why the walk passes a method or function of package reflect it names: each calls
 // no function of its value, so Value.Call, Value.CallSlice and every route to a Method value stay
@@ -304,6 +314,21 @@ var thirdParty = withThirdPartyLists(map[string]ThirdPartyRead{
 		Reason: "an in-process deduplication of calls: it runs the function it is handed, which the walk follows, and holds no state outside the process"},
 	"golang.org/x/sync/singleflight.Group.DoChan": {Module: syncModule, Version: syncVersion,
 		Reason: "an in-process deduplication of calls: it runs the function it is handed, which the walk follows, and holds no state outside the process"},
+	// What the pool's tracer reads of a connection pgx hands it, and its close of one
+	// (store.argumentReleaser, large_arguments.go), which the walk enters at each statement.
+	pgxModule + ".Conn.PgConn":   {Module: pgxModule, Version: pgxVersion, Reason: "it answers the low-level connection the connection holds (conn.go)"},
+	pgxModule + ".Conn.IsClosed": {Module: pgxModule, Version: pgxVersion, Reason: "it reads whether the connection is closed (conn.go)"},
+	pgxModule + "/pgconn.PgConn.IsBusy": {Module: pgxModule, Version: pgxVersion,
+		Reason: "it reads whether the connection is sending a statement or reading its result (pgconn.go)"},
+	pgxModule + "/pgconn.PgConn.TxStatus": {Module: pgxModule, Version: pgxVersion,
+		Reason: "it reads the transaction status the server last reported on the connection (pgconn.go)"},
+	pgxModule + "/pgconn.PgConn.CustomData": {Module: pgxModule, Version: pgxVersion,
+		Reason: "it answers the map the connection keeps in the process's memory for its user's own data (pgconn.go), which only store's " +
+			"argumentReleaser reads and writes, to mark a connection a statement handed large arguments"},
+	pgxModule + ".Conn.Close": {Module: pgxModule, Version: pgxVersion,
+		Reason: "store.argumentReleaser.TraceRelease closes the connection the pool's release hands it where its overwrite of a large " +
+			"statement's kept arguments failed; pgxpool destroys a closed connection rather than keep it (pgxpool/conn.go), so the close ends " +
+			"one connection of the pool and changes no row"},
 })
 
 // The modules ThirdParty's entries name, at the versions go.mod requires.

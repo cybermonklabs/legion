@@ -145,7 +145,7 @@ func (w *writesWalk) judgeStatement(statement writeStatement, at reading) {
 		}
 		return
 	case copies:
-		if w.drops {
+		if w.mode != routeWalk {
 			w.items[at.fn.name+" writes copy"]++
 			return
 		}
@@ -161,7 +161,7 @@ func (w *writesWalk) judgeStatement(statement writeStatement, at reading) {
 		for _, text := range at.texts {
 			w.judgeText(statement, at, uncommented(text))
 		}
-	case w.drops:
+	case w.mode != routeWalk:
 		w.items[at.fn.name+" writes unread"]++
 	default:
 		w.unread(statement, at)
@@ -170,7 +170,7 @@ func (w *writesWalk) judgeStatement(statement writeStatement, at reading) {
 
 // judgeText judges text, one SQL a reading of statement sends.
 func (w *writesWalk) judgeText(statement writeStatement, at reading, text string) {
-	if w.drops {
+	if w.mode != routeWalk {
 		switch {
 		case !keyedwrite.Writes(text):
 		case runtimeTable(at.fn, text):
@@ -432,7 +432,7 @@ func (w *writesWalk) builder(statement writeStatement, functions []string) built
 // entry's, which the walk from the handler reaches and no judge's does, and what it writes is the
 // entry's table and columns, or nothing for an entry of no table.
 func (w *writesWalk) admits(statement writeStatement, at reading, table string, columns []string) bool {
-	if w.drops {
+	if w.mode != routeWalk {
 		return false
 	}
 	for index, entry := range w.table.Resolution {

@@ -45,8 +45,9 @@ import (
 // a read pgxReads names, a call outside the module that neither computes only its result
 // (Census.ResultOnly) nor is an outbound read (Census.OutboundReads), and a call of a method or a
 // func value of a field of package api's Deps that Census.Calls does not name. A call of the
-// standard library that Census.ResultOnly passes runs the methods methodsRun names of the values
-// it is handed, so the walk enters each method of the program of those names (runMethods). It
+// standard library that Census.ResultOnly passes, and a read of pgx's, runs the methods methodsRun
+// names of the values it is handed, and pgx runs at a statement those statementRuns and
+// argumentRuns name, so the walk enters each method of the program of those names (runList). It
 // reads a call through a func value, of a parameter among them, and a call of a
 // method of an interface of the module as the census's walks read it (run.shapeOf,
 // walk.paramCallees, reader.unlisted): a call that reading cannot follow reports on this walk
@@ -81,6 +82,10 @@ const (
 	docsPath       = report.ModulePath + "/internal/dispatch/docs"
 	graphstorePath = report.ModulePath + "/internal/dispatch/graphstore"
 	pgxModule      = "github.com/jackc/pgx/v5"
+	pgtypePath     = pgxModule + "/pgtype"
+	// pgxVersion is the version of pgx go.mod requires, which pgxReads and the entries of pgx in
+	// methodsRun, scanRuns, statementRuns and argumentRuns were read against.
+	pgxVersion = "v5.13.0"
 	// cutEnd ends the read-only transaction the pool opens under a cut, which Census.AtCut may
 	// name only while no cut reaches the capability route's context (asOfReadFault), and
 	// asOfAnswers the kind of a row's Read that asOfGate runs at a cut.
@@ -120,18 +125,20 @@ var transactionMethods = map[string]statementKind{"Begin": begins, "BeginCurrent
 // their methods change nothing another request reads.
 var answerTypes = []string{"Request", "ResponseWriter", "Header"}
 
-// pgxReads are the calls of pgx, beside its statements, that the walk passes, each named as
-// Census.ResultOnly names a call (outsideCall.keys): each reads what a statement answered, an
-// error or a command tag a statement answered, or computes only its result. Any other call of pgx
-// can send what no statement method shows or change the session, such as a connection's
-// ExecParams, Prepare or LargeObjects, or a pool's Reset, so it reports.
+// pgxReads are the calls of pgx, beside its statements, that the walk passes, each by its exact
+// name, as Census.ThirdParty names a function or a method, never a package or a type, and read
+// against pgxVersion: each reads what a statement answered, an error or a command tag a statement
+// answered, or computes only its result, running on the values it is handed only what methodsRun
+// names for it. Any other call of pgx can send what no statement method shows or change the
+// session, such as a connection's ExecParams, Prepare or LargeObjects, or a pool's Reset, so it
+// reports.
 var pgxReads = []string{
 	pgxModule + ".Rows.Next", pgxModule + ".Rows.Scan", pgxModule + ".Rows.Values", pgxModule + ".Rows.RawValues", pgxModule + ".Rows.Err",
 	pgxModule + ".Rows.Close", pgxModule + ".Rows.CommandTag", pgxModule + ".Rows.FieldDescriptions",
 	pgxModule + ".Row.Scan",
 	pgxModule + ".CollectableRow.Scan", pgxModule + ".CollectableRow.Values", pgxModule + ".CollectableRow.RawValues",
 	pgxModule + ".CollectableRow.FieldDescriptions",
-	pgxModule + ".BatchResults",
+	pgxModule + ".BatchResults.Exec", pgxModule + ".BatchResults.Query", pgxModule + ".BatchResults.QueryRow", pgxModule + ".BatchResults.Close",
 	// A queued query's Exec, Query and QueryRow register the function that reads its result, and a
 	// batch's Len counts what it queued.
 	pgxModule + ".QueuedQuery.Exec", pgxModule + ".QueuedQuery.Query", pgxModule + ".QueuedQuery.QueryRow", pgxModule + ".Batch.Len",
@@ -139,123 +146,258 @@ var pgxReads = []string{
 	pgxModule + ".RowTo", pgxModule + ".RowToAddrOf", pgxModule + ".RowToMap", pgxModule + ".RowToStructByName", pgxModule + ".RowToStructByNameLax",
 	pgxModule + ".RowToStructByPos", pgxModule + ".RowToAddrOfStructByName", pgxModule + ".RowToAddrOfStructByNameLax", pgxModule + ".RowToAddrOfStructByPos",
 	pgxModule + ".Identifier.Sanitize",
-	pgxModule + "/pgconn.CommandTag",
+	pgxModule + "/pgconn.CommandTag.RowsAffected", pgxModule + "/pgconn.CommandTag.String", pgxModule + "/pgconn.CommandTag.Insert",
+	pgxModule + "/pgconn.CommandTag.Update", pgxModule + "/pgconn.CommandTag.Delete", pgxModule + "/pgconn.CommandTag.Select",
 	pgxModule + "/pgconn.PgError.Error", pgxModule + "/pgconn.PgError.SQLState", pgxModule + "/pgconn.SafeToRetry", pgxModule + "/pgconn.Timeout",
 }
 
-// methodsRun are the methods of the values it is handed that a call of the standard library runs,
-// by the call as Census.ResultOnly names one (outsideCall.keys): a package, a function, a method,
-// or an interface whose methods a value of a standard-library type runs on the values it wraps.
-// json's encoding and decoding runs a value's own encoding methods at any depth of it, errors'
-// Is and As run the Is, As and Unwrap of each error of a chain, fmt's formatting runs a value's
-// Error, String, Format and GoString, slog's logger runs its handler's Enabled, Handle, WithAttrs
-// and WithGroup and its handlers resolve a LogValue and format as fmt and json do, writing what
-// they format, and sort's Sort runs Len, Less and Swap. A call that reads or writes through an io
-// interface runs a reader's Read, ReadByte or ReadRune, or a writer's Write, WriteString,
-// ReadFrom or WriteTo, of the value it is handed or wraps; no call the census passes closes or
-// seeks one. net/http's ResponseController runs a response writer's Unwrap and the method it
-// stands for (FlushError or Flush for its Flush). An HMAC runs the Write, Sum, Reset, Size and
-// BlockSize of the hash the constructor hmac.New is handed makes, a function the walk follows as
-// any handed one, so a call of a hash.Hash, which may be an HMAC, runs them too.
-var methodsRun = map[string][]string{
+// methodsRun are the methods of the values it is handed that a call outside the module the walk
+// passes runs, by the call as Census.ResultOnly names one (outsideCall.keys): a package, a
+// function, a method, or an interface whose methods a value of another package's type runs on the
+// values it wraps. json's encoding and decoding runs a value's own encoding methods at any depth of
+// it, errors' Is and As run the Is, As and Unwrap of each error of a chain, fmt's formatting runs a
+// value's Error, String, Format and GoString, slog's logger runs its handler's Enabled, Handle,
+// WithAttrs and WithGroup and its handlers resolve a LogValue and format as fmt and json do,
+// writing what they format, and sort's Sort runs Len, Less and Swap. A call that reads or writes
+// through an io interface runs a reader's Read, ReadByte or ReadRune, or a writer's Write,
+// WriteString, ReadFrom or WriteTo, of the value it is handed or wraps; no call the census passes
+// closes or seeks one. A constructor that keeps a value runs that value's methods where what it
+// answers is used: io.TeeReader's reader runs the reader's Read and the writer's Write, and
+// io.LimitReader's the reader's Read; a function of context handed a context, and the cancel
+// function it answers, run that context's Deadline, Done, Err and Value, then or through the
+// context it derives. net/http's ResponseController runs a response writer's Unwrap and
+// the method it stands for (FlushError or Flush for its Flush). An HMAC runs the Write, Sum,
+// Reset, Size and BlockSize of the hash the constructor hmac.New is handed makes, a function the
+// walk follows as any handed one, so a call of a hash.Hash, which may be an HMAC, runs them too.
+// pgx's reads, read against pgxVersion, run on a row's destinations what its scan runs
+// (scanRuns), and pgconn's SafeToRetry and Timeout match the error they are handed with errors.As,
+// SafeToRetry then running the match's SafeToRetry; pgx runs at a statement what statementRuns
+// and argumentRuns name (runStatement).
+var methodsRun = map[string][]runMethod{
 	"encoding/json":    jsonMethods,
 	"encoding/json/v2": jsonMethods,
-	"errors":           {"Is", "As", "Unwrap"},
-	"fmt":              {"Error", "String", "Format", "GoString"},
-	"log/slog":         {"LogValue", "Error", "String", "Format", "GoString", "MarshalJSON", "MarshalText", "Write", "Enabled", "Handle", "WithAttrs", "WithGroup"},
+	"errors":           errorsMethods,
+	"fmt":              named("Error", "String", "Format", "GoString"),
+	"log/slog":         slices.Concat(named("LogValue", "Error", "String", "Format", "GoString", "MarshalJSON", "MarshalText"), ioWrite, slogHandler),
 	"sort.Sort":        sortMethods,
 	"sort.Stable":      sortMethods,
 	"sort.IsSorted":    sortMethods,
 	"crypto/hmac.New":  hashMethods,
 	"hash.Hash":        hashMethods,
 
-	"bytes.Buffer.ReadFrom":                     {"Read"},
-	"bytes.Buffer.WriteTo":                      {"Write"},
-	"bytes.Reader.WriteTo":                      {"Write"},
-	"strings.Reader.WriteTo":                    {"Write", "WriteString"},
-	"strings.Replacer.WriteString":              {"Write", "WriteString"},
-	"compress/gzip.Writer.Write":                {"Write"},
-	"compress/gzip.Writer.Flush":                {"Write"},
-	"compress/gzip.Writer.Close":                {"Write"},
-	"encoding/binary.Read":                      {"Read"},
-	"encoding/binary.Write":                     {"Write"},
-	"encoding/binary.ReadUvarint":               {"ReadByte"},
-	"encoding/binary.ReadVarint":                {"ReadByte"},
-	"encoding/json.Encoder.Encode":              {"Write"},
-	"encoding/json.Decoder.Decode":              {"Read"},
-	"encoding/json.Decoder.Token":               {"Read"},
-	"encoding/json.Decoder.More":                {"Read"},
-	"encoding/json/v2.MarshalWrite":             {"Write"},
-	"encoding/json/v2.MarshalEncode":            {"Write"},
-	"encoding/json/v2.UnmarshalRead":            {"Read"},
-	"encoding/json/v2.UnmarshalDecode":          {"Read"},
-	"encoding/json/jsontext.Encoder.WriteToken": {"Write"},
-	"encoding/json/jsontext.Encoder.WriteValue": {"Write"},
-	"encoding/json/jsontext.Decoder.ReadToken":  {"Read"},
-	"encoding/json/jsontext.Decoder.ReadValue":  {"Read"},
-	"encoding/json/jsontext.Decoder.PeekKind":   {"Read"},
-	"encoding/json/jsontext.Decoder.SkipValue":  {"Read"},
-	"fmt.Fprint":                                {"Write"},
-	"fmt.Fprintf":                               {"Write"},
-	"fmt.Fprintln":                              {"Write"},
-	"io.ReadAll":                                {"Read"},
-	"io.ReadFull":                               {"Read"},
-	"io.ReadAtLeast":                            {"Read"},
-	"io.Copy":                                   {"Read", "Write", "ReadFrom", "WriteTo"},
-	"io.CopyBuffer":                             {"Read", "Write", "ReadFrom", "WriteTo"},
-	"io.CopyN":                                  {"Read", "Write", "ReadFrom"},
-	"io.Reader":                                 {"Read"},
-	"io.Writer":                                 {"Write"},
-	"mime.WordDecoder.Decode":                   {"Read"},
-	"mime.WordDecoder.DecodeHeader":             {"Read"},
-	"regexp.MatchReader":                        {"ReadRune"},
-	"regexp.Regexp.MatchReader":                 {"ReadRune"},
-	"regexp.Regexp.FindReaderIndex":             {"ReadRune"},
-	"regexp.Regexp.FindReaderSubmatchIndex":     {"ReadRune"},
+	"context.WithValue":         contextMethods,
+	"context.WithCancel":        contextMethods,
+	"context.WithCancelCause":   contextMethods,
+	"context.WithoutCancel":     contextMethods,
+	"context.WithTimeout":       contextMethods,
+	"context.WithDeadline":      contextMethods,
+	"context.WithTimeoutCause":  contextMethods,
+	"context.WithDeadlineCause": contextMethods,
+	"context.Cause":             contextMethods,
+	"context.AfterFunc":         contextMethods,
+	"context.CancelFunc":        contextMethods,
+	"context.CancelCauseFunc":   contextMethods,
 
-	"net/http.ResponseController.SetReadDeadline":  {"Unwrap", "SetReadDeadline"},
-	"net/http.ResponseController.SetWriteDeadline": {"Unwrap", "SetWriteDeadline"},
-	"net/http.ResponseController.Flush":            {"Unwrap", "FlushError", "Flush"},
-	"net/http.ResponseController.Hijack":           {"Unwrap", "Hijack"},
-	"net/http.ResponseController.EnableFullDuplex": {"Unwrap", "EnableFullDuplex"},
+	"bytes.Buffer.ReadFrom":                     ioRead,
+	"bytes.Buffer.WriteTo":                      ioWrite,
+	"bytes.Reader.WriteTo":                      ioWrite,
+	"strings.Reader.WriteTo":                    slices.Concat(ioWrite, ioWriteString),
+	"strings.Replacer.WriteString":              slices.Concat(ioWrite, ioWriteString),
+	"compress/gzip.Writer.Write":                ioWrite,
+	"compress/gzip.Writer.Flush":                ioWrite,
+	"compress/gzip.Writer.Close":                ioWrite,
+	"encoding/binary.Read":                      ioRead,
+	"encoding/binary.Write":                     ioWrite,
+	"encoding/binary.ReadUvarint":               ioReadByte,
+	"encoding/binary.ReadVarint":                ioReadByte,
+	"encoding/json.Encoder.Encode":              ioWrite,
+	"encoding/json.Decoder.Decode":              ioRead,
+	"encoding/json.Decoder.Token":               ioRead,
+	"encoding/json.Decoder.More":                ioRead,
+	"encoding/json/v2.MarshalWrite":             ioWrite,
+	"encoding/json/v2.MarshalEncode":            ioWrite,
+	"encoding/json/v2.UnmarshalRead":            ioRead,
+	"encoding/json/v2.UnmarshalDecode":          ioRead,
+	"encoding/json/jsontext.Encoder.WriteToken": ioWrite,
+	"encoding/json/jsontext.Encoder.WriteValue": ioWrite,
+	"encoding/json/jsontext.Decoder.ReadToken":  ioRead,
+	"encoding/json/jsontext.Decoder.ReadValue":  ioRead,
+	"encoding/json/jsontext.Decoder.PeekKind":   ioRead,
+	"encoding/json/jsontext.Decoder.SkipValue":  ioRead,
+	"fmt.Fprint":                                ioWrite,
+	"fmt.Fprintf":                               ioWrite,
+	"fmt.Fprintln":                              ioWrite,
+	"io.ReadAll":                                ioRead,
+	"io.ReadFull":                               ioRead,
+	"io.ReadAtLeast":                            ioRead,
+	"io.Copy":                                   slices.Concat(ioRead, ioWrite, ioReadFrom, ioWriteTo),
+	"io.CopyBuffer":                             slices.Concat(ioRead, ioWrite, ioReadFrom, ioWriteTo),
+	"io.CopyN":                                  slices.Concat(ioRead, ioWrite, ioReadFrom),
+	"io.Reader":                                 ioRead,
+	"io.Writer":                                 ioWrite,
+	"io.TeeReader":                              slices.Concat(ioRead, ioWrite),
+	"io.LimitReader":                            ioRead,
+	"mime.WordDecoder.Decode":                   ioRead,
+	"mime.WordDecoder.DecodeHeader":             ioRead,
+	"regexp.MatchReader":                        ioReadRune,
+	"regexp.Regexp.MatchReader":                 ioReadRune,
+	"regexp.Regexp.FindReaderIndex":             ioReadRune,
+	"regexp.Regexp.FindReaderSubmatchIndex":     ioReadRune,
+
+	"net/http.ResponseController.SetReadDeadline":  {{name: "Unwrap"}, alone("net/http", "ResponseController", "SetReadDeadline", "SetReadDeadline")},
+	"net/http.ResponseController.SetWriteDeadline": {{name: "Unwrap"}, alone("net/http", "ResponseController", "SetWriteDeadline", "SetWriteDeadline")},
+	"net/http.ResponseController.Flush": slices.Concat(named("Unwrap"), []runMethod{alone("net/http", "ResponseController", "Flush", "FlushError")},
+		through("net/http", "Flusher", "Flush")),
+	"net/http.ResponseController.Hijack":           slices.Concat(named("Unwrap"), through("net/http", "Hijacker", "Hijack")),
+	"net/http.ResponseController.EnableFullDuplex": {{name: "Unwrap"}, alone("net/http", "ResponseController", "EnableFullDuplex", "EnableFullDuplex")},
+
+	pgxModule + ".Rows.Scan":                  scanRuns,
+	pgxModule + ".Row.Scan":                   scanRuns,
+	pgxModule + ".CollectableRow.Scan":        scanRuns,
+	pgxModule + ".ForEachRow":                 scanRuns,
+	pgxModule + ".RowTo":                      scanRuns,
+	pgxModule + ".RowToAddrOf":                scanRuns,
+	pgxModule + ".RowToStructByName":          scanRuns,
+	pgxModule + ".RowToStructByNameLax":       scanRuns,
+	pgxModule + ".RowToStructByPos":           scanRuns,
+	pgxModule + ".RowToAddrOfStructByName":    scanRuns,
+	pgxModule + ".RowToAddrOfStructByNameLax": scanRuns,
+	pgxModule + ".RowToAddrOfStructByPos":     scanRuns,
+	pgxModule + "/pgconn.SafeToRetry":         slices.Concat(errorsMethods, named("SafeToRetry")),
+	pgxModule + "/pgconn.Timeout":             errorsMethods,
 }
 
+// scanRuns are what pgx runs on the destinations of a row's scan (pgtype.Map.PlanScan): a lone
+// destination's ScanRow, which scans the whole row (pgx.RowScanner), a sql.Scanner's Scan,
+// pgtype's scanner and setter interfaces' methods, and the JSON and XML codecs' json.Unmarshal and
+// xml.Unmarshal, which run a value's own decoding methods at any depth of it.
+// statementRuns are the methods of the pool's tracer, which pgx and pgxpool run at each statement
+// and at each acquire and release of a connection, by their names: the program's start sets the
+// tracer on the pool's configuration, which the walk does not run. argumentRuns are what pgx runs
+// on a statement's arguments as it encodes them (pgtype.Map.PlanEncode): a first argument's
+// RewriteQuery (pgx.QueryRewriter), a driver.Valuer's Value, pgtype's valuer and getter
+// interfaces' methods, a fmt.Stringer's String, and the JSON and XML codecs' json.Marshal and
+// xml.Marshal, which run a value's own encoding methods at any depth of it.
 var (
-	jsonMethods = []string{"MarshalJSON", "MarshalJSONTo", "MarshalText", "AppendText", "UnmarshalJSON", "UnmarshalJSONFrom", "UnmarshalText"}
-	hashMethods = []string{"Write", "Sum", "Reset", "Size", "BlockSize"}
-	sortMethods = []string{"Len", "Less", "Swap"}
+	scanRuns = slices.Concat(named("ScanRow"), asserted("database/sql", "Scanner", "Scan"), pgtypeScanners,
+		named("UnmarshalJSON", "UnmarshalJSONFrom", "UnmarshalText", "UnmarshalXML", "UnmarshalXMLAttr"))
+	statementRuns = named("TraceQueryStart", "TraceQueryEnd", "TraceBatchStart", "TraceBatchQuery", "TraceBatchEnd", "TraceCopyFromStart",
+		"TraceCopyFromEnd", "TracePrepareStart", "TracePrepareEnd", "TraceConnectStart", "TraceConnectEnd", "TraceAcquireStart", "TraceAcquireEnd",
+		"TraceRelease")
+	argumentRuns = slices.Concat(named("RewriteQuery"), asserted("database/sql/driver", "Valuer", "Value"), pgtypeValuers, named("String"),
+		named("MarshalJSON", "MarshalJSONTo", "MarshalText", "AppendText", "MarshalXML", "MarshalXMLAttr"))
 )
 
-// runInterfaces are the interfaces of the standard library through which a call of methodsRun
-// runs a module method, by the method's name: a named interface ("io.Writer"), or, where the
-// package tests the value against an interface it does not export, a method whose signature that
-// interface's one shares ("net/http.ResponseController.SetReadDeadline"), as an interface of that
-// method alone. A call runs such a method only on a value of a type that implements the interface,
-// which some function converted to an interface, so the walk enters it as it follows a call of the
-// interface's method (runTypedMethods); one of another signature, such as refs.ItemRepair's Write
-// of a transaction, is none of these. A name methodsRun gives and this does not runs by its name.
-var runInterfaces = map[string]string{
-	"Read":             "io.Reader",
-	"Write":            "io.Writer",
-	"WriteString":      "io.StringWriter",
-	"ReadFrom":         "io.ReaderFrom",
-	"WriteTo":          "io.WriterTo",
-	"ReadByte":         "io.ByteReader",
-	"ReadRune":         "io.RuneReader",
-	"Sum":              "hash.Hash",
-	"Reset":            "hash.Hash",
-	"Size":             "hash.Hash",
-	"BlockSize":        "hash.Hash",
-	"Flush":            "net/http.Flusher",
-	"Hijack":           "net/http.Hijacker",
-	"FlushError":       "net/http.ResponseController.Flush",
-	"SetReadDeadline":  "net/http.ResponseController.SetReadDeadline",
-	"SetWriteDeadline": "net/http.ResponseController.SetWriteDeadline",
-	"EnableFullDuplex": "net/http.ResponseController.EnableFullDuplex",
-	"Enabled":          "log/slog.Handler",
-	"Handle":           "log/slog.Handler",
-	"WithAttrs":        "log/slog.Handler",
-	"WithGroup":        "log/slog.Handler",
+// pgtypeScanners and pgtypeValuers are pgtype's interfaces whose methods its codecs run on a scan's
+// destination and on a statement's argument.
+var (
+	pgtypeScanners = slices.Concat(
+		asserted(pgtypePath, "BitsScanner", "ScanBits"), asserted(pgtypePath, "BoolScanner", "ScanBool"), asserted(pgtypePath, "BoxScanner", "ScanBox"),
+		asserted(pgtypePath, "BytesScanner", "ScanBytes"), asserted(pgtypePath, "CircleScanner", "ScanCircle"), asserted(pgtypePath, "DateScanner", "ScanDate"),
+		asserted(pgtypePath, "Float64Scanner", "ScanFloat64"), asserted(pgtypePath, "HstoreScanner", "ScanHstore"),
+		asserted(pgtypePath, "NetipPrefixScanner", "ScanNetipPrefix"), asserted(pgtypePath, "Int64Scanner", "ScanInt64"),
+		asserted(pgtypePath, "IntervalScanner", "ScanInterval"), asserted(pgtypePath, "LineScanner", "ScanLine"), asserted(pgtypePath, "LsegScanner", "ScanLseg"),
+		asserted(pgtypePath, "NumericScanner", "ScanNumeric"), asserted(pgtypePath, "PathScanner", "ScanPath"), asserted(pgtypePath, "PointScanner", "ScanPoint"),
+		asserted(pgtypePath, "PolygonScanner", "ScanPolygon"), asserted(pgtypePath, "TIDScanner", "ScanTID"),
+		asserted(pgtypePath, "TSVectorScanner", "ScanTSVector"), asserted(pgtypePath, "TextScanner", "ScanText"), asserted(pgtypePath, "TimeScanner", "ScanTime"),
+		asserted(pgtypePath, "TimestampScanner", "ScanTimestamp"), asserted(pgtypePath, "TimestamptzScanner", "ScanTimestamptz"),
+		asserted(pgtypePath, "UUIDScanner", "ScanUUID"), asserted(pgtypePath, "Uint32Scanner", "ScanUint32"), asserted(pgtypePath, "Uint64Scanner", "ScanUint64"),
+		asserted(pgtypePath, "ArraySetter", "SetDimensions", "ScanIndex", "ScanIndexType"), asserted(pgtypePath, "CompositeIndexScanner", "ScanNull", "ScanIndex"),
+		asserted(pgtypePath, "MultirangeSetter", "ScanNull", "SetLen", "ScanIndex", "ScanIndexType"),
+		asserted(pgtypePath, "RangeScanner", "ScanNull", "ScanBounds", "SetBoundTypes"),
+	)
+	pgtypeValuers = slices.Concat(
+		asserted(pgtypePath, "BitsValuer", "BitsValue"), asserted(pgtypePath, "BoolValuer", "BoolValue"), asserted(pgtypePath, "BoxValuer", "BoxValue"),
+		asserted(pgtypePath, "BytesValuer", "BytesValue"), asserted(pgtypePath, "CircleValuer", "CircleValue"), asserted(pgtypePath, "DateValuer", "DateValue"),
+		asserted(pgtypePath, "Float64Valuer", "Float64Value"), asserted(pgtypePath, "HstoreValuer", "HstoreValue"),
+		asserted(pgtypePath, "NetipPrefixValuer", "NetipPrefixValue"), asserted(pgtypePath, "Int64Valuer", "Int64Value"),
+		asserted(pgtypePath, "IntervalValuer", "IntervalValue"), asserted(pgtypePath, "LineValuer", "LineValue"), asserted(pgtypePath, "LsegValuer", "LsegValue"),
+		asserted(pgtypePath, "NumericValuer", "NumericValue"), asserted(pgtypePath, "PathValuer", "PathValue"), asserted(pgtypePath, "PointValuer", "PointValue"),
+		asserted(pgtypePath, "PolygonValuer", "PolygonValue"), asserted(pgtypePath, "TIDValuer", "TIDValue"),
+		asserted(pgtypePath, "TSVectorValuer", "TSVectorValue"), asserted(pgtypePath, "TextValuer", "TextValue"), asserted(pgtypePath, "TimeValuer", "TimeValue"),
+		asserted(pgtypePath, "TimestampValuer", "TimestampValue"), asserted(pgtypePath, "TimestamptzValuer", "TimestamptzValue"),
+		asserted(pgtypePath, "UUIDValuer", "UUIDValue"), asserted(pgtypePath, "Uint32Valuer", "Uint32Value"), asserted(pgtypePath, "Uint64Valuer", "Uint64Value"),
+		asserted(pgtypePath, "ArrayGetter", "Dimensions", "Index", "IndexType"), asserted(pgtypePath, "CompositeIndexGetter", "IsNull", "Index"),
+		asserted(pgtypePath, "MultirangeGetter", "IsNull", "Len", "Index", "IndexType"), asserted(pgtypePath, "RangeValuer", "IsNull", "BoundTypes", "Bounds"),
+	)
+)
+
+var (
+	jsonMethods    = named("MarshalJSON", "MarshalJSONTo", "MarshalText", "AppendText", "UnmarshalJSON", "UnmarshalJSONFrom", "UnmarshalText")
+	errorsMethods  = named("Is", "As", "Unwrap")
+	hashMethods    = slices.Concat(ioWrite, through("hash", "Hash", "Sum", "Reset", "Size", "BlockSize"))
+	sortMethods    = named("Len", "Less", "Swap")
+	contextMethods = through("context", "Context", "Deadline", "Done", "Err", "Value")
+	slogHandler    = through("log/slog", "Handler", "Enabled", "Handle", "WithAttrs", "WithGroup")
+	ioRead         = through("io", "Reader", "Read")
+	ioWrite        = through("io", "Writer", "Write")
+	ioWriteString  = through("io", "StringWriter", "WriteString")
+	ioReadFrom     = through("io", "ReaderFrom", "ReadFrom")
+	ioWriteTo      = through("io", "WriterTo", "WriteTo")
+	ioReadByte     = through("io", "ByteReader", "ReadByte")
+	ioReadRune     = through("io", "RuneReader", "ReadRune")
+)
+
+// runMethod is a method a call of methodsRun runs on the values it is handed: by its name alone,
+// on a value of any type, or, where in names an interface, only on a value of a type that
+// implements it, which some function converted to an interface, so the walk enters it as it
+// follows a call of the interface's method (runTypedMethods); one of another signature, such as
+// refs.ItemRepair's Write of a transaction, is none of these. asserted marks one the call runs on
+// a value it is handed as any, which it tests against in, as pgx tests a destination against
+// sql.Scanner: a conversion to any shows no type to the gate, so the walk enters each method of
+// that name whose signature is in's, converted or not (signed).
+type runMethod struct {
+	name     string
+	in       runSpec
+	asserted bool
+}
+
+// runSpec is an interface through which a call runs a method: one its package declares (path,
+// typ), or, where the package tests the value against an interface it does not export, the method
+// of its type typ whose signature that interface's one shares (method), as an interface of that
+// method alone. The zero runSpec names none.
+type runSpec struct{ path, typ, method string }
+
+func (spec runSpec) String() string {
+	name := spec.path + "." + spec.typ
+	if spec.method != "" {
+		name += "." + spec.method
+	}
+	return name
+}
+
+// named is each of names, run by its name alone.
+func named(names ...string) []runMethod {
+	methods := make([]runMethod, 0, len(names))
+	for _, name := range names {
+		methods = append(methods, runMethod{name: name})
+	}
+	return methods
+}
+
+// through is each of names, run through the interface typ of package path.
+func through(path, typ string, names ...string) []runMethod {
+	methods := make([]runMethod, 0, len(names))
+	for _, name := range names {
+		methods = append(methods, runMethod{name: name, in: runSpec{path: path, typ: typ}})
+	}
+	return methods
+}
+
+// alone is name, run through the interface of the one method of package path's type typ whose
+// signature it shares.
+func alone(path, typ, method, name string) runMethod {
+	return runMethod{name: name, in: runSpec{path: path, typ: typ, method: method}}
+}
+
+// asserted is each of names, run on a value handed as any that implements the interface typ of
+// package path.
+func asserted(path, typ string, names ...string) []runMethod {
+	methods := through(path, typ, names...)
+	for index := range methods {
+		methods[index].asserted = true
+	}
+	return methods
 }
 
 // statementKind is what a statement does. A batch's send (sendsBatch) is judged by the statements
@@ -361,12 +503,28 @@ type rowRead struct {
 	entered map[*node]bool
 }
 
-// writesWalk is one walk of the reader: the capability route's, or the one beneath a Drops stop
-// (drops), which holds no route transaction and makes items rather than findings.
+// walkMode is which of the reader's three walks a writesWalk is.
+type walkMode int
+
+const (
+	// routeWalk is the capability route's walk, which reports what it finds.
+	routeWalk walkMode = iota
+	// dropsWalk is the walk beneath a Drops stop (dropWrites), which holds no route transaction
+	// and makes an item of each write and each statement whose SQL it cannot read, in place of a
+	// finding.
+	dropsWalk
+	// valueWalk is the walk beneath an entry of Census.ValueMethods (valueWrites): a dropsWalk
+	// that also makes an item of each call outside the module it does not pass, of each call that
+	// runs the methods of a value it is handed (runList) and of each call of an entry, and enters
+	// none of those methods.
+	valueWalk
+)
+
+// writesWalk is one walk of the reader, of the three its mode names.
 type writesWalk struct {
 	c     *checker
 	table Census
-	drops bool
+	mode  walkMode
 	sql   *sqltext.Result
 	// tx is the variable the handler's read-only BeginTx answers, and begin that call.
 	tx    *types.Var
@@ -406,26 +564,30 @@ type writesWalk struct {
 	// through a parameter of such a function the walk met.
 	reach *walk
 	uses  map[*node][]writeUse
-	// ran is each package of methodsRun whose methods the walk entered (runMethods), and scanned
-	// what Postgres's scanner reads of each text the walk judged (readSQL).
-	ran     map[string]bool
-	scanned map[string]sqlRead
+	// ran is each key of methodsRun, and each of statementKey and argumentsKey, whose methods the
+	// walk entered (runList); through the interface of each runMethod of a runSpec the walk
+	// resolved as it started (resolveRuns), and runFaults the fault of each it could not; and
+	// scanned what Postgres's scanner reads of each text the walk judged (readSQL).
+	ran       map[string]bool
+	through   map[runMethod]types.Type
+	runFaults []finding
+	scanned   map[string]sqlRead
 	// valueMet is each entry of Census.ValueMethods the walk reached through a value, which it
-	// passes there; pinsCalls marks the walk beneath such an entry (valueWrites), which makes an
-	// item of each call outside the module it does not pass.
-	valueMet  map[string]bool
-	pinsCalls bool
+	// passes there.
+	valueMet map[string]bool
 }
 
-// writes is each finding of the walk of the capability route's writes, and of the entries of
-// Census.Resolution, Census.Calls and Census.DocsReads it no longer meets. A program with no
-// capability route holds nothing to walk.
+// writes is each finding of the walk of the capability route's writes, of the entries of
+// Census.Resolution, Census.Calls and Census.DocsReads it no longer meets, and of each method of
+// methodsRun, statementRuns and argumentRuns whose interface does not resolve (resolveRuns). A
+// program with no capability route holds nothing to walk.
 func (c *checker) writes(r *run, table Census, judges map[string]judge) []finding {
 	handler, findings := c.capabilityHandler()
 	if handler == nil {
 		return findings
 	}
-	w := c.newWritesWalk(r, table, false)
+	w := c.newWritesWalk(r, table, routeWalk)
+	findings = append(findings, w.runFaults...)
 	layerTypes, faults := c.checkLayerTypes(table.CheckLayers, r)
 	maps.Copy(w.gate.converted, layerTypes)
 	findings = append(findings, faults...)
@@ -495,7 +657,7 @@ func (c *checker) writes(r *run, table Census, judges map[string]judge) []findin
 // stop's route, whose calls into nodes are what their parameters are read at (walk.cameFrom); nil
 // for a walk stop.
 func (c *checker) dropWrites(r *run, nodes []*node, route *walk) map[string]int {
-	w := c.newWritesWalk(r, Census{}, true)
+	w := c.newWritesWalk(r, Census{}, dropsWalk)
 	w.reach.cameFrom(route, nodes)
 	for _, n := range nodes {
 		w.visit(n)
@@ -510,8 +672,7 @@ func (c *checker) dropWrites(r *run, nodes []*node, route *walk) map[string]int 
 // Drops stop (dropWrites), and each call outside the module the walk does not pass,
 // "<function> calls <call>".
 func (c *checker) valueWrites(r *run, table Census, nodes []*node) map[string]int {
-	w := c.newWritesWalk(r, table, true)
-	w.pinsCalls = true
+	w := c.newWritesWalk(r, table, valueWalk)
 	for _, n := range nodes {
 		w.visit(n)
 	}
@@ -547,22 +708,24 @@ func (r *run) valueHoldings(table Census, pinned, held holdings) []finding {
 	return faults
 }
 
-// newWritesWalk is a walk of the writes of the capability route, or beneath a Drops stop (drops),
-// under run r. Beneath a Drops stop, of a route any row of routeLayerTable may wrap, what the
-// walk of routeLayers converts is admitted from the start; the capability route's own rows are
-// Census.CheckLayers (checkLayerTypes).
-func (c *checker) newWritesWalk(r *run, table Census, drops bool) *writesWalk {
+// newWritesWalk is a walk of the writes under run r, of mode, which resolves as it starts the
+// interface of each method of methodsRun, statementRuns and argumentRuns (resolveRuns). Beneath a
+// Drops stop or an entry of Census.ValueMethods, of a route any row of routeLayerTable may wrap,
+// what the walk of routeLayers converts is admitted from the start; the capability route's own
+// rows are Census.CheckLayers (checkLayerTypes).
+func (c *checker) newWritesWalk(r *run, table Census, mode walkMode) *writesWalk {
 	w := &writesWalk{
-		c: c, table: table, drops: drops, sql: c.pass.ResultOf[sqltext.Analyzer].(*sqltext.Result),
+		c: c, table: table, mode: mode, sql: c.pass.ResultOf[sqltext.Analyzer].(*sqltext.Result),
 		reached: map[*node]bool{}, judged: map[*node]bool{}, sites: map[*node][]writeSite{},
 		items: map[string]int{}, resolved: map[int]bool{}, called: map[SiteKey]bool{}, builtMet: map[SiteKey]bool{},
 		gate: newTypeGate[heldCall](r), reach: r.walkFrom(""), uses: map[*node][]writeUse{}, ran: map[string]bool{}, scanned: map[string]sqlRead{},
 		valueMet: map[string]bool{},
 	}
-	if drops && r.layers != nil {
+	w.through, w.runFaults = c.resolveRuns()
+	if mode != routeWalk && r.layers != nil {
 		maps.Copy(w.gate.converted, r.layers.converted)
 	}
-	if !drops {
+	if mode == routeWalk {
 		w.judgeType = c.apiType(judgeFuncType)
 		w.readType = c.apiType(bodyReadType)
 	}

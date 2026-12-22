@@ -47,14 +47,14 @@ func (w *writesWalk) release(held heldCall) {
 // or Census.AtCut names, which the walk passes, one Census.ResolutionCalls names, which it passes
 // only on the walk from the handler, however the call reaches it, and a method Census.ValueMethods
 // names, which it passes where it reaches it through a value (writeSite.byValue), and beneath
-// another entry (pinsCalls) wherever it is called, with an item of the call, since the entry's own
+// another entry (valueWalk) wherever it is called, with an item of the call, since the entry's own
 // pins hold what lies beneath it.
 func (w *writesWalk) edge(callee *node, site writeSite) {
 	if callee == nil {
 		return
 	}
-	if _, entry := w.table.ValueMethods[callee.name]; entry && (site.byValue || w.pinsCalls) {
-		if w.pinsCalls {
+	if _, entry := w.table.ValueMethods[callee.name]; entry && (site.byValue || w.mode == valueWalk) {
+		if w.mode == valueWalk {
 			w.items[site.caller.name+" runs "+callee.name]++
 		} else {
 			w.valueMet[callee.name] = true
@@ -102,9 +102,10 @@ func (w *writesWalk) arrive(callee *node, site writeSite) {
 	}
 }
 
-// report is a finding of the walk at where in n, or, for the walk beneath a Drops stop, nothing.
+// report is a finding of the walk at where in n, or, for the walk beneath a Drops stop or an entry
+// of Census.ValueMethods, nothing.
 func (w *writesWalk) report(n *node, where place, message string) {
-	if w.drops {
+	if w.mode != routeWalk {
 		return
 	}
 	w.findings = append(w.findings, finding{at: where.at, site: where.site, check: checkWrites, subject: n.function(), message: message})
@@ -191,7 +192,7 @@ func (w *writesWalk) readCall(n *node, x *ast.CallExpr, site *program.CallSite, 
 			}
 		}
 	}
-	if field, form, ok := w.depsCall(x); ok && !w.drops {
+	if field, form, ok := w.depsCall(x); ok && w.mode == routeWalk {
 		forms["deps "+form]++
 		w.depsRule(n, x, field, SiteKey{Function: n.name, Form: form, Ordinal: forms["deps "+form]})
 		return

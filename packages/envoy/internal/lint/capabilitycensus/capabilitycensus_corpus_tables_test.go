@@ -117,15 +117,29 @@ var (
 		reason: "a read of a row the request names that no row holds, which the judge reads as the target"}
 )
 
-// writesResultOnly is the writes tree's standard-library list: frameResultOnly, a judge's
-// fmt.Fprintf into the writer it makes, and slog, whose Write and handler methods the walk enters
-// all the same.
-var writesResultOnly = func() map[string]string {
-	held := maps.Clone(frameResultOnly)
-	held["api.server.noteStepJudged fmt.Fprintf"] = "it formats into the note log the function makes"
-	held["log/slog"] = "a log line, which the logger hands its handler"
-	return held
-}()
+// writesResultOnly is the writes tree's standard-library list: frameResultOnly, and slog, whose
+// Write and handler methods the walk enters all the same. writesFormatResultOnly is the
+// writesformat tree's: frameResultOnly and a judge's fmt.Fprintf into the writer it makes; and
+// writesTeeResultOnly the writestee tree's: frameResultOnly, and io's read to the end of a reader
+// and its reader that copies into a writer.
+var (
+	writesResultOnly = func() map[string]string {
+		held := maps.Clone(frameResultOnly)
+		held["log/slog"] = "a log line, which the logger hands its handler"
+		return held
+	}()
+	writesFormatResultOnly = func() map[string]string {
+		held := maps.Clone(frameResultOnly)
+		held["api.server.noteStepJudged fmt.Fprintf"] = "it formats into the note log the function makes"
+		return held
+	}()
+	writesTeeResultOnly = func() map[string]string {
+		held := maps.Clone(frameResultOnly)
+		held["io.ReadAll"] = "it reads the reader it is handed to its end into its result"
+		held["io.TeeReader"] = "it wraps a reader and the writer it copies into, reading nothing until its result is read"
+		return held
+	}()
+)
 
 // corpusKind is a walk or route stop's kind: Drops, whose claim is that a refusal beneath it never
 // reaches the answer, or Holds, whose pinned refusals no step's inputs can make refuse.
@@ -349,6 +363,18 @@ var corpusTables = map[string]corpusTable{
 			{site: corpusSite{"api.server.touchAgentToken", "Exec", 1}, table: "agent_tokens", columns: []string{"last_used_at"}},
 			{site: corpusSite{"api.server.spendProof", "Exec", 1}, table: "dpop_proofs", columns: []string{"expires_at", "htu", "jti"}},
 		},
+	},
+	"writesformat": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      writesFormatResultOnly,
+		mappings:        []corpusMapping{frameNoRows},
+	},
+	"writestee": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      writesTeeResultOnly,
+		mappings:        []corpusMapping{frameNoRows},
 	},
 	"unread": {
 		statusAnswerers: frameStatusAnswerers,

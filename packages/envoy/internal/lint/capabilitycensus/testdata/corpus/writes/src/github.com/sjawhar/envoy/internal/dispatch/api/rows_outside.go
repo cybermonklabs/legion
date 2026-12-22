@@ -2,9 +2,7 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -133,41 +131,6 @@ func (s *server) putStepFile(ctx context.Context, step ruleStep) error {
 	return serverDeps.Files.Put(ctx, step.key, "text/plain", []byte(step.key))
 }
 
-// stepStamp is a step's audit stamp, which json.Marshal encodes through its MarshalJSON.
-type stepStamp struct{ key string }
-
-// A write on the pool in the MarshalJSON of a module type that a judge's json.Marshal runs.
-// corpus: writes/json-marshal-module-writer
-func (stamp stepStamp) MarshalJSON() ([]byte, error) {
-	if _, err := sharedPool.Exec(context.Background(), `insert into step_stamps (key) values ($1)`, stamp.key); err != nil {
-		return nil, err
-	}
-	return json.Marshal(stamp.key)
-}
-
-// encodeStepStamp hands json.Marshal a stepStamp, whose MarshalJSON json runs.
-// corpus+: writes/json-marshal-module-writer
-func (s *server) encodeStepStamp(step ruleStep) error {
-	_, err := json.Marshal(stepStamp{key: step.key})
-	return err
-}
-
-// stepLabel is a step's label, which fmt formats through its String.
-type stepLabel struct{ key string }
-
-// A write on the pool in the String of a module type that a judge's fmt.Sprint runs.
-// corpus: writes/fmt-sprint-module-writer
-func (label stepLabel) String() string {
-	_, _ = sharedPool.Exec(context.Background(), `insert into step_labels (key) values ($1)`, label.key)
-	return label.key
-}
-
-// labelStep hands fmt.Sprint a stepLabel, whose String fmt runs.
-// corpus+: writes/fmt-sprint-module-writer
-func (s *server) labelStep(step ruleStep) string {
-	return fmt.Sprint(stepLabel{key: step.key})
-}
-
 // errStepMissing is the error a step's read answers where no step is held.
 var errStepMissing = errors.New("step missing")
 
@@ -187,25 +150,6 @@ func (gone stepGone) Is(target error) bool {
 // corpus+: writes/errors-is-module-writer
 func (s *server) stepIsGone(step ruleStep) bool {
 	return errors.Is(stepGone{key: step.key}, errStepMissing)
-}
-
-// stepNotes is a step's note log, which fmt.Fprintf writes through its Write.
-type stepNotes struct{ key string }
-
-// A write on the pool in the Write of a module writer that a judge's fmt.Fprintf runs.
-// corpus: writes/fprintf-module-writer
-func (notes *stepNotes) Write(note []byte) (int, error) {
-	if _, err := sharedPool.Exec(context.Background(), `insert into step_notes (key, note) values ($1, $2)`, notes.key, string(note)); err != nil {
-		return 0, err
-	}
-	return len(note), nil
-}
-
-// noteStepJudged hands fmt.Fprintf a stepNotes, whose Write fmt runs.
-// corpus+: writes/fprintf-module-writer
-func (s *server) noteStepJudged(step ruleStep) error {
-	_, err := fmt.Fprintf(&stepNotes{key: step.key}, "step %s judged", step.key)
-	return err
 }
 
 // stepRepair repairs a step's row.
