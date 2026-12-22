@@ -1094,6 +1094,10 @@
       "needs": "a git checkout of the pushed head commit that holds the recovery commit or can fetch it from origin, a caller-supplied signed recovery or rehearsal container image pinned by digest (--recovery-image) with its expected commit (--recovery-commit), its signature and provenance record (--image-evidence), the record that selected it with its startup expectation (--selection-record) and, for an index, the signed index bytes (--index-manifest), a Kubernetes cluster and MultiKueue manager kubeconfig authorized to create and delete Jobs in the target build namespace, Cloud Storage write access for --out, and kubectl, jq, python3, gcloud and git on PATH"
     },
     {
+      "script": "dispatch-identifier-refusals-merge-bot-runtime.sh",
+      "needs": "the head H checked out with the script in its own scripts/e2e, a second checkout of the main control commit B that H incorporates (--base-commit and --base-root: a CI checkout is shallow and holds no second commit), go, bun with network access for its own `bun install --frozen-lockfile`, git and sha256sum, and a PostgreSQL 18 server with pgvector, btree_gin and preloaded pg_textsearch whose login creates databases (DISPATCH_TEST_DATABASE_URL), in a build Job and never in an issue pod, since it builds B's server and two test binaries and starts a Dispatch server and the merge-window worker for each runtime case (scripts/e2e/docs/dispatch-identifier-refusals-merge-bot-runtime.md)"
+    },
+    {
       "script": "hnsw-freeze-scenarios.sh",
       "needs": "a builds Job with go, git, tar, jq, python3 and libpq, disk-backed TMPDIR and PostgreSQL storage, and DATABASE_URL naming a loopback PostgreSQL 18 with pgvector and preloaded pg_textsearch (pg_textsearch.compress_segments=off for pg_textsearch 1.5.1). Its login must create databases and any required extensions not inherited from the template, and run CHECKPOINT. Supply the recorded full 40-hex main --base-commit and an empty absolute --output directory. Use the scratch-server freeze settings and connection capacity in scripts/e2e/docs/hnsw-freeze-scenarios.md; never run it in an issue pod or on a GitHub-hosted runner"
     },
