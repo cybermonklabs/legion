@@ -2628,8 +2628,10 @@ type Ask struct {
 	// event payloads.
 	WaitingOnPerson string `json:"waiting_on_person,omitempty"`
 	// Rewrite is the ask's rewrite where one runs, was written or failed (TextRewrite). Set on
-	// ask reads only (api.loadAskReadDetails, api.loadAskEditsAndRewrite), never on the ask.* event
-	// payloads.
+	// ask reads only (api.loadAskReadDetails, api.loadAskEditsAndRewrite), never on the Ask an
+	// ask.* event payload embeds: ask.rewriting and ask.rewrite_failed carry the rewrite as
+	// AskRewriteEventPayload.Rewrite, and a rewrite's ask.edited carries a record of another shape
+	// under the key `rewrite` (AskEditEventPayload.Rewrite).
 	Rewrite *TextRewrite `json:"rewrite,omitempty"`
 }
 
@@ -3004,7 +3006,8 @@ type AskEditEventPayload struct {
 	// Rewrite is set on the ask.edited of a rewrite: whose rewrite it
 	// is, who asked for it and why, and whether it read the asking session's answer. Previous
 	// holds the original wording. Its actor and EditedBy are Dispatch itself.
-	// The key `rewrite` shadows the read-only Ask.Rewrite, which no payload carries.
+	// The key `rewrite` shadows Ask.Rewrite, which only a read sets; ask.rewriting and
+	// ask.rewrite_failed carry that shape (AskRewriteEventPayload).
 	Rewrite *AskRewriteEdit `json:"rewrite,omitempty"`
 	// ScopeArtifactID is the ask's scope at the write, as AskEventPayload.ScopeArtifactID.
 	ScopeArtifactID string `json:"scope_artifact_id,omitempty"`
@@ -3047,8 +3050,9 @@ var RewriteStates = []string{RewriteRewriting, RewriteRewritten, RewriteFailed}
 // RewriteFailed), whose rewrite it is (By: RewriteByPerson), when it started, was written or
 // failed, the wording before it (Original, in the kind's fields), and why a failed one failed. A
 // rewritten ask's comes from its ask.edited, and a run that goes on or failed from its
-// ask_rewrites row. Set on reads only, never on an event payload; absent where no rewrite touched
-// the text.
+// ask_rewrites row; a read carries none where no rewrite touched the text. ask.rewriting and
+// ask.rewrite_failed carry a run's as it then stands (AskRewriteEventPayload), and a rewrite's
+// ask.edited carries an AskRewriteEdit instead.
 type TextRewrite struct {
 	State    string      `json:"state"`
 	By       string      `json:"by"`

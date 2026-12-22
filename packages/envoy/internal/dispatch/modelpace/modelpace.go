@@ -13,9 +13,9 @@
 // embed.RateLimitedEmbedder's quota does, and is charged with a call's estimated tokens before
 // the call is made (Charge).
 //
-// A call's charge holds its whole reply bound, since the reply's length is not known until the
-// reply ends; the provider itself counts only the tokens a call used. So once a call ends, its
-// caller settles the charge to the tokens the provider reported the call used
+// A call's charge holds the whole reply bound its caller reserves, since the reply's length is
+// not known until the reply ends; the provider itself counts only the tokens a call used. So once
+// a call ends, its caller settles the charge to the tokens the provider reported the call used
 // (Reservation.Settle): the unused rest goes back to the limiters at once, and the calls waiting on
 // them go as soon as it serves them, rather than when the limiters refill.
 //
@@ -48,11 +48,11 @@ var ErrPastDeadline = fmt.Errorf("modelpace: the quota cannot pace this call ins
 const CharsPerToken = 4
 
 // Charge is what a call is charged before it is made: its prompt's estimated tokens, promptRunes
-// characters at CharsPerToken, and replyBound, the most tokens its reply may hold, whole, since
+// characters at CharsPerToken, and replyBound, the reply bound its caller reserves, whole, since
 // the reply's length is not known before it comes. Every caller reserves its calls so
-// (Caller.Reserve), the answerer (package going) with a reply bound of 0, since its request names
-// none, and the boot (cmd/dispatch) refuses with it a quota that no call of a model group, or of
-// the answerer, could fit.
+// (Caller.Reserve). The answerer (package going) reserves a reply bound of 0, though its request
+// bounds each reply, so a call of its is charged its request alone. The boot (cmd/dispatch)
+// refuses with Charge a quota that no call of a model group, or of the answerer, could fit.
 func Charge(promptRunes, replyBound int) int {
 	return promptRunes/CharsPerToken + replyBound
 }

@@ -552,9 +552,10 @@ func recordWindowReview(ctx context.Context, pool *store.Pool, e windowEnvelope)
 // head that names a run of check's name also asks for one direct read of the pull request
 // (askWindowApprovalCheckRead), which wakes a refresh (WindowReconcile.Refresh), so a run of the
 // check counts at that refresh rather than at the next complete pass: the listener's CI record
-// keys runs by name and names no App, so only GitHub's check run says whose run it is
-// (windowApprovalCheckOf). The ask runs in the observation's transaction, after its checks row is
-// written (recordWindowObservation), so its notifications go with the observation's commit.
+// keys runs by name and names a run's App only where the observation carried one
+// (cistore.CheckRunRef.AppID), so this reads no App from it and GitHub's check run says whose run
+// it is (windowApprovalCheckOf). The ask runs in the observation's transaction, after its checks
+// row is written (recordWindowObservation), so its notifications go with the observation's commit.
 func recordWindowChecks(ctx context.Context, pool *store.Pool, e windowEnvelope, check mergewindow.ApprovalCheck) (bool, error) {
 	number, err := e.number()
 	if err != nil {
@@ -920,15 +921,17 @@ func windowApprovalCheck(p WindowPullRequest, check mergewindow.ApprovalCheck) (
 // still holds it running. A settlement asks no read of a changed conclusion of run once the read
 // holds run completed, nor of any run id asked for before (askWindowApprovalCheckRead), so the
 // next pass that reads the repository whole reads it. The listener's CI record keys runs by name
-// and names no App, so a run of that name by another App is unanswered too until one read answers
-// its id: that read returns the trusted App's newest run alone, and raises the ids answered past
-// the other App's (WindowReconcile.writePull). The record also keeps only the newest run id of each
-// name, so where another App's run of the name is newer than run, the checks name run no longer: no
-// settlement asks a read of a later change of run, so the window takes the stored read until a read
-// of the pull request reads run from GitHub, at the latest the next pass that reads the repository
-// whole, which reaches readRetained. A complete pass starts every WindowReconcileInterval (5
-// minutes) and takes at most windowPassMost, its repository reads, the choosing of its file reads
-// and their least time, and a pass that a rate limit, its deadline or a failed read stops does not
+// and names a run's App only where the observation carried one (cistore.CheckRunRef.AppID), so
+// this reads no App from it, and a run of that name by another App is unanswered too until one
+// read answers its id: that read returns the trusted App's newest run alone, and raises the ids
+// answered past the other App's (WindowReconcile.writePull). The record also keeps only the
+// newest run id of each name, so where another App's run of the name is newer than run, the
+// checks name run no longer: no settlement asks a read of a later change of run, so the window
+// takes the stored read until a read of the pull request reads run from GitHub, at the latest the
+// next pass that reads the repository whole, which reaches readRetained. A complete pass starts
+// every WindowReconcileInterval (5 minutes) and takes at most windowPassMost, its repository
+// reads, the choosing of its file reads and their least time, and a pass that a rate limit, its
+// deadline or a failed read stops does not
 // read the repository whole. Where no pass reads it whole,
 // the window gives way mergewindow.GitHubReadBound (15 minutes) after the last complete read began,
 // and then holds no head (mergewindow.BuildSnapshot).

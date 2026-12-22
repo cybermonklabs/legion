@@ -1441,9 +1441,10 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 // record) name a run of the approval check's name that the window's last read of the
 // check at that head does not hold, or holds with another conclusion than the checks give it; each
 // whose approval check is unread (mergewindow.UnreadApprovalCheck); and each whose last read found
-// a run at another head than the head row's, or of another name. The CI record keys runs by name
-// and names no App, so GitHub's answer decides (windowApprovalCheckOf). The loader takes each of
-// these as unread until a read answers it (windowApprovalCheck), but for a run an earlier read
+// a run at another head than the head row's, or of another name. The CI record keys runs by name,
+// and names a run's App only where the observation carried one (cistore.Check.AppID), so this
+// reads no App from it and GitHub's answer decides (windowApprovalCheckOf). The loader takes each
+// of these as unread until a read answers it (windowApprovalCheck), but for a run an earlier read
 // answered, as one read answers a run of that name by another App: this reads such a run again at
 // each pass while the checks name it, since no read holds it. In review mode, or with no approval
 // check, it reads nothing more.

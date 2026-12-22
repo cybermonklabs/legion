@@ -1,8 +1,9 @@
-// Package workflowstore is the one place in the tree that writes `workflow_nodes` and
-// `workflow_tuples`: the record of each run of each step of an issue's workflow, and the plan each
-// run of the issue ran from. A run is one node of kind KindStep and a plan one node of kind
-// KindPlan, each part of its issue by one `part_of` relation; each of its fields is an attribute,
-// stated by one value tuple and held on the node row, which is the projection of its tuples
+// Package workflowstore is the Dispatch server's one writer of `workflow_nodes` and
+// `workflow_tuples`: the record of each run of each step of an issue's workflow, the plan each
+// run of the issue ran from, and each attestation of a task's work. A run is one node of kind
+// KindStep and a plan one node of kind KindPlan, each part of its issue by one `part_of`
+// relation; each of its fields is an attribute, stated by one value tuple and held on the node
+// row, which is the projection of its tuples
 // (store/migrations/20261116235202_workflow_nodes.up.sql). Nothing here updates a tuple and
 // nothing deletes one.
 //

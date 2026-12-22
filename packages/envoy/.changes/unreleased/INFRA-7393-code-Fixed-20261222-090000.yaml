@@ -8,7 +8,10 @@ body: |-
   hook's variables cannot point any of them at another repository, and the guard exits 2 when Git
   cannot give the list. The merge-bot journal route describes each `refused_kind` from
   `mergebot.Refusals`, the one table of refusal kinds and their meanings. A gitfs read that cannot
-  name the empty tree names the directory and commit it read.
+  name the empty tree names the directory and commit it read. The related-item routes' descriptions
+  say that a check of a project with no term statistics yet starts the refresh that writes them,
+  and `DISPATCH_TEST_MODEL_URL`'s says that a test model's calls carry the placeholder credential
+  `stand-in`.
 time: 2026-12-22T09:00:00Z
 custom:
     Issue: INFRA-7393
