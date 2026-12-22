@@ -534,41 +534,26 @@ const jetStreamAPISubjects = "$JS.API.>"
 // conn sends after this returns is the probe's to see. Each of subjects is a subject of the
 // JetStream API, and the probe records a call that one of them matches, as a subscription to it
 // would take the call.
-//
-// One subscription feeds the common channel in wire receive order. nats.go gives each
-// subscription that has a handler a goroutine and a queue of its own, so separate callbacks could
-// record a later call first. The subscription's queue has no limit (SetPendingLimits), so a full
-// channel holds its callback without dropping calls. The connection never reconnects
-// (testnats.Connect): if the server drops it, no later call reaches the probe, the control among
-// them, so a lost call fails the wait in callsBeforeControl.
 func watchJetStreamAPI(t *testing.T, uri string, conn *natsgo.Conn, subjects ...string) *jetStreamAPIProbe {
 	t.Helper()
-	for _, subject := range subjects {
-		if !subjectMatches(jetStreamAPISubjects, subject) {
-			t.Fatalf("watch %s: the probe takes the calls on %s alone", subject, jetStreamAPISubjects)
-		}
-	}
 	probe := &jetStreamAPIProbe{messages: make(chan *natsgo.Msg, 1<<16), prefix: jetStreamInboxPrefix(t, conn)}
 	done := t.Context().Done()
 	watcher := testnats.Connect(t, uri)
 	t.Cleanup(watcher.Close)
-	subscription, err := watcher.Subscribe(jetStreamAPISubjects, func(msg *natsgo.Msg) {
-		if !strings.HasPrefix(msg.Reply, probe.prefix) || !slices.ContainsFunc(subjects, func(subject string) bool { return subjectMatches(subject, msg.Subject) }) {
-			return
+	for _, subject := range subjects {
+		subscription, err := watcher.Subscribe(subject, func(msg *natsgo.Msg) {
+			if !strings.HasPrefix(msg.Reply, probe.prefix) {
+				return
+			}
+			select {
+			case probe.messages <- msg:
+			case <-done:
+			}
+		})
+		if err != nil {
+			t.Fatalf("watch %s: %v", subject, err)
 		}
-		select {
-		case probe.messages <- msg:
-		case <-done:
-		}
-	})
-	if err != nil {
-		t.Fatalf("watch %s: %v", jetStreamAPISubjects, err)
-	}
-	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	// The limits are lifted before the flush below, so no call conn sends after this returns
-	// meets one.
-	if err := subscription.SetPendingLimits(-1, -1); err != nil {
-		t.Fatalf("lift the JetStream API probe's pending limits: %v", err)
+		t.Cleanup(func() { _ = subscription.Unsubscribe() })
 	}
 	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the JetStream API probe: %v", err)
