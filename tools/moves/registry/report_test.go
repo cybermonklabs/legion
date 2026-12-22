@@ -388,3 +388,26 @@ func TestRegistryMovesWithNoBase(t *testing.T) {
 		}
 	}
 }
+
+func TestDeclaredRegistryRequiresABaseOrAnExplicitNoBase(t *testing.T) {
+	for _, tc := range []struct {
+		state, contents, result, reason string
+	}{
+		{"none", `{"state": "none"}`, "SKIP", "this run has no base"},
+		{"unset", `{"state": "unset"}`, "FAIL", "Bazel registry test requires LEGION_BASE_SHA"},
+		{"unreadable", "", "FAIL", "comparison.json:"},
+	} {
+		t.Run(tc.state, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.contents != "" {
+				if err := os.WriteFile(filepath.Join(dir, "comparison.json"), []byte(tc.contents), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out, err := childTest(t, "^TestRegistryMoves$", "TEST_SRCDIR="+dir, "LEGION_REGISTRY_COMPARISON=comparison.json")
+			if (err != nil) != (tc.result == "FAIL") || !strings.Contains(out, "--- "+tc.result+": TestRegistryMoves ") || !strings.Contains(out, tc.reason) {
+				t.Fatalf("declared comparison %s = %v, want %s naming %q:\n%s", tc.state, err, tc.result, tc.reason, out)
+			}
+		})
+	}
+}
