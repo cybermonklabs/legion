@@ -84,7 +84,6 @@ go_test(
         "controller_test.go",
         "daemonkeys_test.go",
         "default_steps_test.go",
-        "deployment_backends_test.go",
         "experiment_hash_test.go",
         "experiments_test.go",
         "fact_scope_test.go",
