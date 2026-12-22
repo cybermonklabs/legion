@@ -128,7 +128,7 @@ const (
 // order.
 var Refusals = []struct{ Kind, Meaning string }{
 	{RefusedByGitHub, "GitHub refused the bot's merge call"},
-	{RefusedStackMergeFailed, "GitHub failed the merge of the unit's stack"},
+	{RefusedStackMergeFailed, ""},
 	{RefusedMergedOutside, "every layer merged, but not as the bot's merge lands it, so the merge is none of the bot's"},
 }
 
