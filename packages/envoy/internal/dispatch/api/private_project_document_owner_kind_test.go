@@ -135,11 +135,20 @@ func (rig *privateDocumentRig) awaitHandbookAskOpened(t *testing.T, place docume
 // (projectOfIssue, projectOfProject), which lets it through, and <key>/<slug> is the ref_key of the
 // other owner's document. The project's owner gets the same. The test fails where a route of the
 // table is not among the routes it walks.
-var otherKindAnswers = map[string]string{}
-
-// AddOtherKindAnswers adds entries to otherKindAnswers, each from the module file of its route (addToMap).
-func AddOtherKindAnswers(entries map[string]string) struct{} {
-	return addToMap("otherKindAnswers", otherKindAnswers, entries, servedAsKeyed)
+var otherKindAnswers = map[string]string{
+	"GET /api/v1/issues/{key}/artifacts/{slug}":                     "200 with the project document's row, versions and approval",
+	"GET /api/v1/issues/{key}/artifacts/{slug}/blocks":              "200 with the project document's blocks",
+	"GET /api/v1/issues/{key}/artifacts/{slug}/text":                "200 with the project document's markdown and asks",
+	"GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}":   "200 with that version of the project document",
+	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":              "200, the edit stored as the project document's next version",
+	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":           "201, a named version of the project document",
+	"GET /api/v1/projects/{key}/artifacts/{slug}":                   "200 with the issue's spec's row, versions and approval",
+	"GET /api/v1/projects/{key}/artifacts/{slug}/blocks":            "200 with the spec's blocks",
+	"GET /api/v1/projects/{key}/artifacts/{slug}/summary":           "200 with the spec's id, project, slug, name, kind and latest version",
+	"GET /api/v1/projects/{key}/artifacts/{slug}/text":              "200 with the spec's markdown",
+	"GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}": "200 with that version of the spec",
+	"POST /api/v1/projects/{key}/artifacts/{slug}/edits":            "200, the edit stored as the spec's next version",
+	"POST /api/v1/projects/{key}/artifacts/{slug}/versions":         "201, a named version of the spec",
 }
 
 // notesSlug is the slug of the private issue's notes.md, a document of the issue that is not its

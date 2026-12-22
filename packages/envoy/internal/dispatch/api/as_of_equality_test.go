@@ -509,11 +509,62 @@ func asOfSearchReads(path string) func(w *asOfWorld) []asOfRead {
 }
 
 // asOfEqualityRows is one row per route of kind answers, each with the request's path and query.
-var asOfEqualityRows = []asOfRow{}
-
-// AddAsOfEqualityRows adds entries to asOfEqualityRows, each from the module file of its route (addToSlice).
-func AddAsOfEqualityRows(entries []asOfRow) struct{} {
-	return addToSlice("asOfEqualityRows", &asOfEqualityRows, entries, func(row asOfRow) string { return row.route }, servedAsKeyed)
+var asOfEqualityRows = []asOfRow{
+	{route: "GET /api/v1/issues/{key}", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/issues/" + w.parent })},
+	{route: "GET /api/v1/issues", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/issues?project=" + asOfProject })},
+	{route: "GET /api/v1/issues/resolve", reads: asOfOne(func(*asOfWorld) string {
+		return "/api/v1/issues/resolve?" + url.Values{"ref": {asOfExternalRef}}.Encode()
+	})},
+	{route: "GET /api/v1/issues/{key}/events", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/issues/" + w.parent + "/events" })},
+	{route: "GET /api/v1/artifacts/{id}/events", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/artifacts/" + w.handbook + "/events" })},
+	{route: "GET /api/v1/events/log", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/events/log?after=0" })},
+	{route: "GET /api/v1/issues/{key}/comments", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/issues/" + w.parent + "/comments" })},
+	{route: "GET /api/v1/artifacts/{id}/comments", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/artifacts/" + w.handbook + "/comments" })},
+	{route: "GET /api/v1/comments/{id}", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/comments/" + w.threadRoot })},
+	{route: "GET /api/v1/issues/{key}/messages", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/issues/" + w.parent + "/messages" })},
+	{route: "GET /api/v1/comments/{id}/history", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/comments/" + w.threadRoot + "/history" })},
+	{route: "GET /api/v1/messages/{id}/history", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/messages/" + w.editedMessage + "/history" })},
+	{route: "GET /api/v1/issues/{key}/messages/{id}", reads: asOfOne(func(w *asOfWorld) string {
+		return "/api/v1/issues/" + w.parent + "/messages/" + w.editedMessage
+	})},
+	{route: "GET /api/v1/messages/{id}", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/messages/" + w.delivered })},
+	{route: "GET /api/v1/issues/{key}/asks", reads: asOfOne(func(w *asOfWorld) string {
+		return "/api/v1/issues/" + w.parent + "/asks?state=all&thread=1"
+	})},
+	{route: "GET /api/v1/artifacts/{id}/asks", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/artifacts/" + w.handbook + "/asks?state=all" })},
+	{route: "GET /api/v1/asks/{id}", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/asks/" + w.approval })},
+	{route: "GET /api/v1/issues/{key}/artifacts", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/issues/" + w.parent + "/artifacts" })},
+	{route: "GET /api/v1/issues/{key}/artifacts/{slug}", reads: asOfOne(func(w *asOfWorld) string {
+		return "/api/v1/issues/" + w.parent + "/artifacts/" + w.notesSlug
+	})},
+	{route: "GET /api/v1/projects/{key}/artifacts", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/projects/" + asOfProject + "/artifacts" })},
+	{route: "GET /api/v1/projects/{key}/artifacts/{slug}", reads: asOfOne(func(w *asOfWorld) string {
+		return "/api/v1/projects/" + asOfProject + "/artifacts/" + w.handbookSlug
+	})},
+	{route: "GET /api/v1/agents/{session_id}/artifacts/{slug}", reads: asOfOne(func(w *asOfWorld) string {
+		return "/api/v1/agents/" + asOfAgentSession + "/artifacts/" + w.uploadSlug
+	})},
+	{route: "GET /api/v1/artifacts/{id}", reads: func(w *asOfWorld) []asOfRead {
+		return []asOfRead{{target: "/api/v1/artifacts/" + w.notes}, {target: "/api/v1/artifacts/" + w.removed, removed: true}}
+	}},
+	{route: "GET /api/v1/artifacts/{id}/text", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/artifacts/" + w.spec + "/text?blocks=true" })},
+	{route: "GET /api/v1/artifacts/{id}/versions/{number}", reads: func(w *asOfWorld) []asOfRead {
+		return []asOfRead{{target: "/api/v1/artifacts/" + w.notes + "/versions/2"}, {target: "/api/v1/artifacts/" + w.notes + "/versions/3", missing: true}}
+	}},
+	{route: "GET /api/v1/issues/{key}/artifacts/{slug}/blocks", reads: asOfOne(func(w *asOfWorld) string {
+		return "/api/v1/issues/" + w.parent + "/artifacts/" + w.notesSlug + "/blocks"
+	})},
+	{route: "GET /api/v1/projects/{key}/artifacts/{slug}/blocks", reads: asOfOne(func(w *asOfWorld) string {
+		return "/api/v1/projects/" + asOfProject + "/artifacts/" + w.handbookSlug + "/blocks"
+	})},
+	{route: "GET /api/v1/issues/{key}/results", reads: asOfOne(func(w *asOfWorld) string { return "/api/v1/issues/" + w.parent + "/results" })},
+	{route: "GET /api/v1/search", reads: asOfSearchReads("/api/v1/search")},
+	{route: "GET /api/v1/search/results", reads: asOfSearchReads("/api/v1/search/results")},
+	{route: "GET /api/v1/agents/{session_id}/answers", reads: asOfOne(func(w *asOfWorld) string {
+		return "/api/v1/agents/" + asOfListenerSession + "/answers?" + url.Values{"since": {w.since}}.Encode()
+	}), window: answersCursorWindow},
+	{route: "GET /api/v1/asks/open", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/asks/open?project=" + asOfProject }), window: openAsksWindow},
+	{route: "GET /api/v1/inbox", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/inbox?assignee=me" })},
 }
 
 // asOfReader is one credential the rows are read with: what a failure calls it, the token the

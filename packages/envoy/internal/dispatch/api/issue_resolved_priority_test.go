@@ -1248,21 +1248,72 @@ func TestTheRouteIndexSaysWhenAMoveAClearOrANewChildNeedsP0(t *testing.T) {
 // by the operation, as "METHOD path", that each one sends under the shared token on a fresh seed.
 // Each operation of a committed OpenAPI document whose request body takes a priority or a parent
 // has its requests here, or its reason in resolvedP0Filters.
-var resolvedP0Requests = map[string]func(t *testing.T, rig *legionStatusRig){}
-
-// AddResolvedP0Requests adds entries to resolvedP0Requests, each from the module file of its route (addToMap).
-func AddResolvedP0Requests(entries map[string]func(t *testing.T, rig *legionStatusRig)) struct{} {
-	return addToMap("resolvedP0Requests", resolvedP0Requests, entries, servedAsKeyed)
+var resolvedP0Requests = map[string]func(t *testing.T, rig *legionStatusRig){
+	"POST /api/v1/issues": func(t *testing.T, rig *legionStatusRig) {
+		t.Helper()
+		seed := rig.freshSeed(t)
+		title, response := rig.fileChild(t, rig.credential(t, legionSharedToken).send, brokerTestProject, seed.a, holdsNoRole, nil)
+		requireP0Refusal(t, response)
+		requireNoIssueTitled(t, rig.brokerTokenRig, title)
+	},
+	"PATCH /api/v1/issues/{key}": func(t *testing.T, rig *legionStatusRig) {
+		t.Helper()
+		shared := rig.credential(t, legionSharedToken)
+		t.Run("a move of an issue with no priority under A", func(t *testing.T) {
+			seed := rig.freshSeed(t)
+			y, yc := rig.inheritingPair(t, seed, "Y", "")
+			before := rig.readResolvedStates(t, y, yc)
+			requireP0Refusal(t, shared.send(t, http.MethodPatch, "/api/v1/issues/"+y, map[string]any{"parent": seed.a}))
+			rig.requireResolvedStatesKept(t, seed.issueNames, before)
+		})
+		t.Run("a clear of M2's own priority", func(t *testing.T) {
+			seed := rig.freshSeed(t)
+			before := rig.readResolvedStates(t, seed.m2, seed.m2c)
+			requireP0Refusal(t, shared.send(t, http.MethodPatch, "/api/v1/issues/"+seed.m2, map[string]any{"priority": nil}))
+			rig.requireResolvedStatesKept(t, seed.issueNames, before)
+		})
+	},
+	// The /api/v2 issue writes run the /api/v1 routes' work (createIssueFrom, writeIssue), so
+	// the same rows reach them, under the same token, at their /api/v2 paths.
+	"POST /api/v2/issues": func(t *testing.T, rig *legionStatusRig) {
+		t.Helper()
+		seed := rig.freshSeed(t)
+		title := rig.title()
+		response := rig.credential(t, legionSharedToken).send(t, http.MethodPost, "/api/v2/issues", map[string]any{
+			"project": brokerTestProject, "title": title, "parent": seed.a, "force": true,
+			"actor": map[string]any{"kind": "session", "id": holdsNoRole},
+		})
+		requireP0Refusal(t, response)
+		requireNoIssueTitled(t, rig.brokerTokenRig, title)
+	},
+	"PATCH /api/v2/issues/{key}": func(t *testing.T, rig *legionStatusRig) {
+		t.Helper()
+		shared := rig.credential(t, legionSharedToken)
+		t.Run("a move of an issue with no priority under A", func(t *testing.T) {
+			seed := rig.freshSeed(t)
+			y, yc := rig.inheritingPair(t, seed, "Y", "")
+			before := rig.readResolvedStates(t, y, yc)
+			requireP0Refusal(t, shared.send(t, http.MethodPatch, "/api/v2/issues/"+y, map[string]any{"parent": seed.a}))
+			rig.requireResolvedStatesKept(t, seed.issueNames, before)
+		})
+		t.Run("a clear of M2's own priority", func(t *testing.T) {
+			seed := rig.freshSeed(t)
+			before := rig.readResolvedStates(t, seed.m2, seed.m2c)
+			requireP0Refusal(t, shared.send(t, http.MethodPatch, "/api/v2/issues/"+seed.m2, map[string]any{"priority": nil}))
+			rig.requireResolvedStatesKept(t, seed.issueNames, before)
+		})
+	},
 }
 
 // resolvedP0Filters are the operations whose request body takes a priority or a parent that is no
 // issue's, each with its reason. The list is closed: an operation found outside it and outside
 // resolvedP0Requests fails TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows by name.
-var resolvedP0Filters = map[string]string{}
-
-// AddResolvedP0Filters adds entries to resolvedP0Filters, each from the module file of its route (addToMap).
-func AddResolvedP0Filters(entries map[string]string) struct{} {
-	return addToMap("resolvedP0Filters", resolvedP0Filters, entries, servedAsKeyed)
+var resolvedP0Filters = map[string]string{
+	"POST /api/v1/me/inbox/dismiss":         "its priority is a filter of the Inbox rows the dismissal reaches, and it takes no parent",
+	"POST /api/v1/me/inbox/dismiss-by-type": "its priority is a filter of the Inbox rows the dismissal by type reaches, and it takes no parent",
+	"POST /api/v1/me/inbox/read":            "its priority is a filter of the Inbox rows the mark-all reaches, and it takes no parent",
+	"POST /api/v1/me/inbox/read-by-type":    "its priority is a filter of the Inbox rows the mark-all by type reaches, and it takes no parent",
+	"PATCH /api/v2/me/marks":                "its priority is a filter of the Inbox threads its mark-all, dismissal or restore reaches, and it takes no parent",
 }
 
 // TestEveryOperationThatTakesAPriorityOrAParentRunsTheP0Rows is the inventory of J2's last clause

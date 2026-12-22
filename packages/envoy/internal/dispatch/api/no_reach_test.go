@@ -694,11 +694,63 @@ func threeBadRequests(t *testing.T, table []apiRoute) {
 // with what it would need, of each version. Their traversal probe still runs, and still has to
 // answer as the plain read answers - or, on a route the /api/v2 decoder reads, the refusal of an
 // undeclared key - but reads nothing.
-var routesNoSeedAnswers = map[string]string{}
+var routesNoSeedAnswers = map[string]string{
+	"GET /api/v1/github/app-installation/{owner}/{repo}":                 "a GitHub App private key",
+	"GET /api/v1/delivery/timeline":                                      "delivery settings",
+	"GET /api/v1/delivery/measures":                                      "delivery settings",
+	"GET /api/v1/delivery/pipeline":                                      "delivery settings",
+	"GET /api/v1/delivery/runs/{id}":                                     "a delivery run",
+	"GET /api/v1/issues/{key}/subscribers":                               "an Envoy listener (ENVOY_URL)",
+	"GET /api/v1/artifacts/{id}/subscribers":                             "an Envoy listener (ENVOY_URL)",
+	"GET /api/v1/agents":                                                 "an Envoy listener (ENVOY_URL)",
+	"GET /api/v1/agents/states":                                          "an Envoy listener (ENVOY_URL)",
+	"GET /api/v1/issues/{key}/handoffs/{phase}/latest":                   "a handoff",
+	"GET /api/v1/handoffs/{id}":                                          "a handoff",
+	"GET /api/v1/going/requests/{id}/stream":                             "a going request's answer run",
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}":                   "a session's own document",
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}/versions/{number}": "a session's own document",
+	"GET /api/v1/agents/{session_id}/stream/history":                     "a live session that answers its cursor through the agent stream relay (NATS)",
+	"GET /api/v1/broadcasts/{id}":                                        "a broadcast",
+	"GET /api/v1/credential-grants":                                      "the agent-secrets broker",
+	"GET /api/v1/machine-logins":                                         "the agent-secrets broker",
+	"GET /api/v1/signins":                                                "the agent-secrets broker",
+	"GET /api/v1/projects/{key}/results":                                 "a stored result of a spec check, which a CI run's results token or Dispatch's read of a CI-results run writes, and the commit it is read by (?commit=)",
+	"GET /api/v1/merge-window/repos/{owner}/{name}/tail":                 "a repository the merge window serves (DISPATCH_MERGE_WINDOW_REPOS)",
+	"GET /api/v1/covered-repositories":                                   "a verified service-account token, or the broker token of an account entry that names no person and no project, which the probe's person is not",
 
-// AddRoutesNoSeedAnswers adds entries to routesNoSeedAnswers, each from the module file of its route (addToMap).
-func AddRoutesNoSeedAnswers(entries map[string]string) struct{} {
-	return addToMap("routesNoSeedAnswers", routesNoSeedAnswers, entries, servedAsKeyed)
+	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "a GitHub App private key",
+	"GET /api/v2/delivery/timeline":                            "delivery settings",
+	"GET /api/v2/delivery/measures":                            "delivery settings",
+	"GET /api/v2/delivery/pipeline":                            "delivery settings",
+	"GET /api/v2/deploy-runs/{id}":                             "a run of the deploy repository",
+	"GET /api/v2/issues/{key}/subscribers":                     "an Envoy listener (ENVOY_URL)",
+	"GET /api/v2/artifacts/{id}/subscribers":                   "an Envoy listener (ENVOY_URL)",
+	"GET /api/v2/agents":                                       "an Envoy listener (ENVOY_URL)",
+	"GET /api/v2/agents/states":                                "an Envoy listener (ENVOY_URL)",
+	"GET /api/v2/agents/{session_id}/stream/history":           "a live session that answers its cursor through the agent stream relay (NATS)",
+	"GET /api/v2/handoffs/{id}":                                "a handoff",
+	"GET /api/v2/going-requests/{id}/stream":                   "a going request's answer run",
+	"GET /api/v2/broadcasts/{id}":                              "a broadcast",
+	"GET /api/v2/credential-grants":                            "the agent-secrets broker",
+	"GET /api/v2/merge-bot/groups":                             "the required repo/day query, which routeProbeQueries omits, so this probe never reaches the recorded-group read",
+	"GET /api/v2/merge-bot/shadow":                             "the required repo/day query, which routeProbeQueries omits, so this probe never reaches the records or GitHub reads",
+	"GET /api/v2/credential-requests":                          "the agent-secrets broker",
+	"GET /api/v2/machine-logins":                               "the agent-secrets broker",
+	"GET /api/v2/me/signins":                                   "the agent-secrets broker",
+	"GET /api/v2/artifacts/{id}/changes":                       "two stored versions of one document",
+	"GET /api/v2/covered-repositories":                         "a verified service-account token, or the broker token of an account entry that names no person and no project, which the probe's person is not",
+	"GET /api/v2/projects/{key}/exclusion-roster":              "a configured read-only broker service, which the probe's person is not",
+
+	// Served at both versions by one row each.
+	"GET /api/v1/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
+	"GET /api/v2/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
+
+	// Served at both versions by one row; every caller of the probe is a header identity.
+	"GET /api/v1/me/github-account": "a verified browser principal, which a header identity never names",
+	"GET /api/v2/me/github-account": "a verified browser principal, which a header identity never names",
+
+	// Served at /api/v2 alone; it answers a listed reader's service-account token alone.
+	"GET /api/v2/access/projects/{key}/repositories": "a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names, which the probe's person is not",
 }
 
 // routeProbeQueries are the queries the reads of each version that require one are sent, each
@@ -806,11 +858,10 @@ func routeProbeQueries(owned crossProject) map[string]string {
 // object, whose shape is its keys (answerShape), which a row added beneath it leaves as they were:
 // search, the replies, the answers, a person's nodes, the related checks. The /api/v2 reads of
 // the event log need no bound: the decoder refuses their walked read before it reads a row.
-var growingReads = map[string]func(answered []byte) (string, bool){}
-
-// AddGrowingReads adds entries to growingReads, each from the module file of its route (addToMap).
-func AddGrowingReads(entries map[string]func(answered []byte) (string, bool)) struct{} {
-	return addToMap("growingReads", growingReads, entries, servedAsKeyed)
+var growingReads = map[string]func(answered []byte) (string, bool){
+	"GET /api/v1/events/log":            eventLogBound,
+	"GET /api/v1/issues/{key}/events":   eventFeedBound,
+	"GET /api/v1/artifacts/{id}/events": eventFeedBound,
 }
 
 // eventFeedBound holds a read of one issue's or one project document's events to the events

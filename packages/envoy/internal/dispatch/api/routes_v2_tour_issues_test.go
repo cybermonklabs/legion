@@ -11,10 +11,294 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+func init() { addTourSteps("issues", issuesTourSteps) }
+
+// issuesTourSteps are the route tour's steps of the issue routes: each
+// route, the list with its cross-project filters and its route_status cut, the read with
+// include= and with the Legion state a daemon recorded, the patch of the design gates alone, and
+// the checks read with the commit at= names.
+func issuesTourSteps() []tourStep {
+	alice := tourPerson("alice")
+	issueMissing := []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}}
+	onIssue := func(query url.Values, body func(*testing.T, *routeTour, tourIssue) any) func(*testing.T, *routeTour) tourRequest {
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			issue := tour.issue(t)
+			request := tourRequest{Path: map[string]string{"key": issue.Key}, Query: query, As: alice}
+			if body != nil {
+				request.Body = body(t, tour, issue)
+			}
+			return request
+		}
+	}
+	withChecks := func(query url.Values) func(*testing.T, *routeTour) tourRequest {
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			issue := tour.issue(t)
+			tour.result(t, issue)
+			return tourRequest{Path: map[string]string{"key": issue.Key}, Query: query, As: alice}
+		}
+	}
+	// recordsResult is the request of the result record and its dry run: k1 passing at the head
+	// commit, on an issue whose Verification document holds tourChecks.
+	recordsResult := func(t *testing.T, tour *routeTour) tourRequest {
+		issue := tour.issue(t)
+		tour.issueDocument(t, issue.Key, "verification.md", tourChecks)
+		return tourRequest{Path: map[string]string{"key": issue.Key}, Body: resultBody("k1", "pass", headCommit, nil), As: alice}
+	}
+	return []tourStep{
+		{
+			Method: http.MethodGet, Pattern: "/issues", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Query: url.Values{"project": {tour.projectOf(t, tour.issue(t))}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues", Name: "across projects, every filter", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Query: url.Values{
+					"project": {tour.projectOf(t, tour.issue(t)), tour.project(t)}, "status": {"backlog", "doing"},
+					"label": {"tour"}, "priority": {"1", "none"}, "advances": {"none"}, "open": {"true"}, "moved": {"true"},
+					"updated_from": {"2026-01-01T00:00:00Z"}, "updated_to": {"2099-01-01T00:00:00Z"},
+					"closed_from": {"2026-01-01T00:00:00Z"}, "closed_to": {"2099-01-01T00:00:00Z"},
+					"limit": {"10"}, "offset": {"0"},
+				}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues", Name: "the caller's pins", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{Query: url.Values{"pinned": {"true"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues", Name: "by an issue reference", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Query: url.Values{"ref": {tour.issue(t).Key}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues", Name: "cut after the route_status filter", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{Query: url.Values{"route_status": {"unknown"}, "limit": {"5"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/issues", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Body: map[string]any{"project": tour.project(t), "title": "An issue the tour creates"}, As: alice}
+			},
+		},
+		{
+			// An import of a reference that already has its issue answers that issue, 200, with the
+			// advice and suggestions a create writes (issue_create.go, the existing-issue arm).
+			Method: http.MethodPost, Pattern: "/issues", Name: "an import of a reference already imported", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project, repo := tour.repository(t)
+				body := map[string]any{"project": project, "external": repo + "#7", "title": "An issue the tour imports"}
+				imported := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", body, "alice")
+				if imported.Code != http.StatusCreated {
+					t.Fatalf("import %s#7: %d %s", repo, imported.Code, imported.Body.String())
+				}
+				// The import's spec owes a settlement that writes after the import answers, as
+				// tour.issue's does: one that lands between the two fingerprints of unknown-keys
+				// would read as the refused request's.
+				awaitSettled(t, tour.database, decodeBody[tourIssue](t, imported).Document)
+				return tourRequest{Body: body, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/issues", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Path: map[string]string{"key": tour.projectOf(t, tour.issue(t))}, As: alice}
+			},
+			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}", Status: http.StatusOK,
+			Setup: onIssue(nil, nil), Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/map", Status: http.StatusOK,
+			Setup: onIssue(nil, nil), Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}", Name: "its own row alone, with exclude=artifacts", Status: http.StatusOK,
+			Setup: onIssue(url.Values{"exclude": {"artifacts"}}, nil), Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}", Name: "with every include", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.ask(t, issue)
+				return tourRequest{
+					Path:  map[string]string{"key": issue.Key},
+					Query: url.Values{"include": {"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion"}}, As: alice,
+				}
+			},
+			Missing: issueMissing,
+		},
+		{
+			// The legion member of an issue whose project names a daemon that recorded it: a state
+			// and a read, where every include's step answers its project's configured false body.
+			Method: http.MethodGet, Pattern: "/issues/{key}", Name: "with the Legion state its daemon recorded", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.legionState(t, issue)
+				return tourRequest{Path: map[string]string{"key": issue.Key}, Query: url.Values{"include": {"legion"}}, As: alice}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/issues/{key}", Status: http.StatusOK,
+			Setup: onIssue(nil, func(*testing.T, *routeTour, tourIssue) any {
+				return map[string]any{"title": "The tour renamed this issue", "labels_add": []string{"tour"}}
+			}),
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/issues/{key}", Name: "its design gates alone", Status: http.StatusOK,
+			Setup: onIssue(nil, func(_ *testing.T, _ *routeTour, issue tourIssue) any {
+				return map[string]any{"design_gates": []map[string]string{{"step": "spec", "artifact_id": issue.Document}}}
+			}),
+			Missing: issueMissing,
+		},
+		{
+			// The answer to a write of needs_add carries needs_change beside the issue.
+			Method: http.MethodPatch, Pattern: "/issues/{key}", Name: "a blocked-by link added", Status: http.StatusOK,
+			Setup: onIssue(nil, func(t *testing.T, tour *routeTour, _ tourIssue) any {
+				return map[string]any{"needs_add": []string{tour.issue(t).Key}}
+			}),
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/issues/{key}", Name: "move open descendants", Status: http.StatusOK,
+			Setup: onIssue(nil, func(t *testing.T, tour *routeTour, issue tourIssue) any {
+				tourStatusChild(t, tour, issue)
+				return map[string]any{"status": "in_progress", "include_children": true}
+			}),
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodPatch, Pattern: "/issues/{key}", Name: "preview open descendant moves", Status: http.StatusOK,
+			Setup: onIssue(nil, func(t *testing.T, tour *routeTour, issue tourIssue) any {
+				tourStatusChild(t, tour, issue)
+				return map[string]any{"status": "in_progress", "include_children": true, "dry_run": true}
+			}),
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/issues/{key}/claim", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.claim(t, issue)
+				return tourRequest{Path: map[string]string{"key": issue.Key}, As: alice}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/issues/{key}/claim", Status: http.StatusOK,
+			Setup:   onIssue(nil, func(*testing.T, *routeTour, tourIssue) any { return map[string]any{} }),
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/collaborators", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.comment(t, issue)
+				return tourRequest{Path: map[string]string{"key": issue.Key}, As: alice}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/coverage", Status: http.StatusOK,
+			Setup: onIssue(nil, nil), Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/decisions", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.decision(t, issue)
+				return tourRequest{Path: map[string]string{"key": issue.Key}, As: alice}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/decisions", Name: "with the spec's open questions", Status: http.StatusOK,
+			Setup: onIssue(url.Values{"include": {"open_questions"}}, nil), Missing: issueMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/issues/{key}/decisions/{block_id}/state", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				block, sum := tour.decision(t, issue)
+				return tourRequest{
+					Path: map[string]string{"key": issue.Key, "block_id": block},
+					Body: map[string]any{"state": "kept", "text_sha256": sum}, As: alice,
+				}
+			},
+			Missing: append([]tourMissing{{Param: "block_id", Value: "b-nope-404", Code: apicode.BlockNotFound}}, issueMissing...),
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/references", Status: http.StatusOK,
+			// The issue cites a project document, so the contract is held on a member's row.
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue, project := tour.issue(t), tour.project(t)
+				cited := createProjectDocument(t, tour.handler, project, "Tour cited notes.md", "# Cited\n\nWhat the issue cites.\n")
+				createReferenceAPIComment(t, tour.handler, issue.Key, "dispatch://"+project+"/artifact/"+cited.Slug)
+				return tourRequest{Path: map[string]string{"key": issue.Key}, As: alice}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/checks", Status: http.StatusOK,
+			Setup: withChecks(nil), Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/checks", Name: "compared with the commit at names", Status: http.StatusOK,
+			Setup: withChecks(url.Values{"at": {headCommit}}), Missing: issueMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/issues/{key}/results", Status: http.StatusCreated,
+			Setup: recordsResult, Missing: issueMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/issues/{key}/results/dry-run", Status: http.StatusOK,
+			Setup: recordsResult, Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/subscribers", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.subscribeToIssue(t, issue.Key)
+				return tourRequest{Path: map[string]string{"key": issue.Key}, As: alice}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/issues/{key}/subscribers/{session_id}", Status: http.StatusNoContent,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				return tourRequest{Path: map[string]string{"key": issue.Key, "session_id": tour.subscribeToIssue(t, issue.Key)}, As: alice}
+			},
+			Missing: issueMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/results/{id}/state", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"id": tour.result(t, tour.issue(t))},
+					Body: map[string]any{"state": "retracted", "reason": "The tour ran it at the wrong commit."}, As: alice,
+				}
+			},
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.ResultNotFound}},
+		},
+	}
+}
 
 // tourChecks is the Verification document the tour records results against: one check, whose
 // words hold a link.

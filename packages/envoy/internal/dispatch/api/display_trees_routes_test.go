@@ -557,11 +557,79 @@ var relatedAsked = map[string]any{
 
 // storedTextReads is the target of each read this test sends that the read drive does not drive,
 // and of each read whose drive answers no stored text.
-var storedTextReads = map[string]storedTextRead{}
-
-// AddStoredTextReads adds entries to storedTextReads, each from the module file of its route (addToMap).
-func AddStoredTextReads(entries map[string]storedTextRead) struct{} {
-	return addToMap("storedTextReads", storedTextReads, entries, servedAsKeyed)
+var storedTextReads = map[string]storedTextRead{
+	relatedRead: {
+		target: "/api/v1/projects/$project/related",
+		body:   relatedAsked,
+		why:    "a read served over POST, which the read drive's registry of GET rows does not hold",
+	},
+	relatedSearchesRead: {
+		target: "/api/v2/projects/$project/related-searches",
+		body:   relatedAsked,
+		why:    "a read served over POST, which the read drive's registry of GET rows does not hold",
+	},
+	// The drive asks the related check of a project holding no work, which answers no item; this
+	// walk asks it of the project the seed writes, so the check has items to offer.
+	"GET /api/v1/projects/{key}/related": {
+		target: "/api/v1/projects/$project/related?title=The+ledger+and+the+rows+of+its+page" +
+			"&text=Which+ledger+posts+each+row%2C+and+which+ledger+does+the+page+draw+its+rows+from%3F",
+		why: "the drive reads the related check of a project with no work at all, which offers no item",
+	},
+	// A read of one post answers the block its post replies to, and the drive names a thread's
+	// root, which replies to none; the reply beside it is the post that names a block. The two
+	// reads of a message by its id alone are not here: each answers the thread's root whatever
+	// message its path names (readableThreadAs), so no target of them answers a reply.
+	"GET /api/v1/comments/{id}": {also: []string{"/api/v1/comments/$blockReply", "/api/v1/comments/$pieceReply"},
+		why: "the drive names a thread root, which answers no reply_block"},
+	"GET /api/v2/comments/{id}": {also: []string{
+		"/api/v2/comments/$blockReply?include=blocks", "/api/v2/comments/$footerComment?include=blocks",
+		"/api/v2/comments/$pieceComment?include=blocks", "/api/v2/comments/$pieceReply",
+	}, why: "the drive names a thread root, which answers no reply_block, and a comment that carries no footer"},
+	"GET /api/v1/issues/{key}/messages/{id}": {also: []string{"/api/v1/issues/$issue/messages/$blockReplyMessage"},
+		why: "the drive names a thread root, which answers no reply_block"},
+	// The blocks and the kept bodies of the comment whose body ends with an agent's footer
+	// (agentFooter), which a body draws as nothing and a document keeps: the drive names a
+	// comment holding none, whose every block and kept body reads the same in either mode. The
+	// blocks of the comment whose second block starts with a U+FEFF, too, which a piece reads as
+	// text (pieceFields).
+	"GET /api/v1/comments/{id}/blocks": {also: []string{"/api/v1/comments/$footerComment/blocks", "/api/v1/comments/$pieceComment/blocks"},
+		why: "the drive names a comment whose body holds no HTML and no U+FEFF, which reads alike in both modes and as a whole text or a piece"},
+	"GET /api/v1/comments/{id}/history": {also: []string{"/api/v1/comments/$footerComment/history"},
+		why: "the drive names a corrected comment whose kept body holds no HTML, which reads alike in both modes"},
+	"GET /api/v2/comments/{id}/corrections": {also: []string{"/api/v2/comments/$footerComment/corrections"},
+		why: "the drive names a corrected comment whose kept body holds no HTML, which reads alike in both modes"},
+	// An ask is answered or resolved and never both, so the read of one ask reads each.
+	"GET /api/v1/asks/{id}": {also: []string{"/api/v1/asks/$resolvedAsk"}, why: "the drive names an answered ask, which carries no resolution"},
+	"GET /api/v2/asks/{id}": {also: []string{"/api/v2/asks/$resolvedAsk?include=thread"}, why: "the drive names an answered ask, which carries no resolution"},
+	// The backlinks of the spec, which carry an excerpt of the item citing it: the drive reads
+	// the other direction, the items the document cites, whose rows carry none.
+	"GET /api/v2/artifacts/{id}/references": {also: []string{"/api/v2/artifacts/$spec/references"},
+		why: "the drive reads direction=out, whose rows are cited items and carry no excerpt"},
+	// A listing of one priority's issues, advances=<id> with no other filter, is answered by a
+	// statement and a read of its own (readPriorityPage) once priority_members is filled, which
+	// newStoredTextWorld's fills are, and the drive reads the listing of a project. The v1 target
+	// names the priority alone: read as it asks, it is the listing of that priority's issues, and
+	// its limit variant (shapeVariants) is the page. GET /api/v2/issues answers a page whatever its
+	// query, so its one target is that priority's page of 50.
+	"GET /api/v1/issues": {also: []string{"/api/v1/issues?advances=$priority"},
+		why: "the drive reads the listing of a project, and a listing of one priority's issues is answered by a read of its own"},
+	"GET /api/v2/issues": {also: []string{"/api/v2/issues?advances=$priority&limit=50"},
+		why: "the drive reads the listing of a project, and a page of one priority's issues is answered by a read of its own"},
+	// The lenses the seed writes stand on the spec, and the drive reads the lenses on the issue,
+	// which holds none. The read answers a lens whole only where on names the lens itself, so
+	// each of the two is read too: the trade-off with its finding and the pre-mortem with its risk.
+	"GET /api/v1/lenses": {also: []string{"/api/v1/lenses?on=$specRef", "/api/v1/lenses?on=$lensRef", "/api/v1/lenses?on=$premortemRef"},
+		why: "the drive reads the lenses on the issue, and the seed's stand on the spec"},
+	// The v2 read answers what the v1 read answers, and its chain=<lens address> reads the whole
+	// chain the trade-off stands in.
+	"GET /api/v2/lenses": {also: []string{"/api/v2/lenses?on=$specRef", "/api/v2/lenses?on=$lensRef", "/api/v2/lenses?on=$premortemRef", "/api/v2/lenses?chain=$lensRef"},
+		why: "the drive reads the lenses on the issue, and the seed's stand on the spec"},
+	// A reference target's name carries a tree only where it names a node of the node-model kinds
+	// (nameTreeKinds), and the drive names an issue and a document.
+	"GET /api/v1/reference-targets": {also: []string{"/api/v1/reference-targets?ref=$lensRef&ref=$riskRef&ref=$constraintRef"},
+		why: "the drive names an issue and a document, whose names carry no tree"},
+	"GET /api/v2/reference-targets": {also: []string{"/api/v2/reference-targets?ref=$lensRef&ref=$riskRef&ref=$constraintRef"},
+		why: "the drive names an issue and a document, whose names carry no tree"},
 }
 
 // routeNamed is the route of the table that name spells ("<METHOD> <pattern>", as this file keys
@@ -602,11 +670,8 @@ var variantKeys = []string{"include", "order", "thread", "blocks"}
 // answer rather than the rows the answer holds. `limit` is such a key on GET /api/v1/issues
 // alone, where it asks for the page wrapper (displaymodel.IssueSummaryPage) in place of the bare list,
 // and it narrows or pages the rows of every other route, which send it in no variant.
-var shapeVariants = map[string][]readVariant{}
-
-// AddShapeVariants adds entries to shapeVariants, each from the module file of its route (addToMap).
-func AddShapeVariants(entries map[string][]readVariant) struct{} {
-	return addToMap("shapeVariants", shapeVariants, entries, servedAsKeyed)
+var shapeVariants = map[string][]readVariant{
+	"GET /api/v1/issues": {{name: "limit=50", query: "limit=50"}},
 }
 
 // readVariant is one reading of a route: the query it adds to the route's target, and its name.
@@ -935,11 +1000,116 @@ const (
 // route can fill it from none, and it exempts those paths from that rule alone: wherever such a
 // path does hold a text, the tree beside it is held to the same rule as every other, and a path
 // held here that an answer does fill fails, so a read that starts filling one is met at once.
-var noTextAtPath = map[string]map[string]string{}
-
-// AddNoTextAtPath adds entries to noTextAtPath, each from the module file of its route (addToMap).
-func AddNoTextAtPath(entries map[string]map[string]string) struct{} {
-	return addToMap("noTextAtPath", noTextAtPath, entries, servedAsKeyed)
+var noTextAtPath = map[string]map[string]string{
+	"GET /api/v1/agents/{session_id}/artifacts":        {"[].approval.reason": noDocumentInAConversation},
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}": {"approval.reason": noDocumentInAConversation},
+	"GET /api/v2/agents/{session_id}/artifacts": {
+		"items.[].approval.reason":  noDocumentInAConversation,
+		"items.[].markdown":         noDocumentInAConversation,
+		"items.[].asks.[].answer":   noDocumentInAConversation,
+		"items.[].asks.[].selected": noDocumentInAConversation,
+	},
+	"GET /api/v1/agents/{session_id}/answers": {
+		"changed.[].ask.question": noAfterInTheWalk,
+		"changed.[].selected":     noAfterInTheWalk,
+		"changed.[].text":         noAfterInTheWalk,
+	},
+	"GET /api/v1/agents/{session_id}/messages": {"[].message.reply_block.text": noBlockAboveARoot},
+	"GET /api/v2/agents/{session_id}/messages": {"items.[].reply_block.text": noBlockAboveARoot},
+	"GET /api/v1/issues/{key}/messages": {
+		"[].message.reply_block.text":         noBlockAboveARoot,
+		"threads.[].message.reply_block.text": noBlockAboveARoot,
+	},
+	"GET /api/v2/issues/{key}/messages": {"items.[].reply_block.text": noBlockAboveARoot},
+	"GET /api/v1/messages/{id}":         {"message.reply_block.text": noBlockAboveAThreadRead},
+	"GET /api/v2/messages/{id}":         {"reply_block.text": noBlockAboveAThreadRead},
+	"GET /api/v1/issues/{key}/comments": {"threads.[].comment.reply_block.text": noBlockAboveARoot},
+	"GET /api/v1/broadcasts/{id}":       {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
+	"GET /api/v2/broadcasts/{id}":       {"recipients.[].message.reply_block.text": noBlockAboveABroadcastCopy},
+	"GET /api/v1/inbox": {
+		"[].answer.selected":            noAnswerOnAnOpenAsk,
+		"[].answer.text":                noAnswerOnAnOpenAsk,
+		"[].resolution.reason":          noAnswerOnAnOpenAsk,
+		"[].thread.answers.[].selected": noAnswerOnAnOpenAsk,
+		"[].thread.answers.[].text":     noAnswerOnAnOpenAsk,
+	},
+	"GET /api/v2/asks": {
+		"items.[].answer.selected":            noAnswerOnAnOpenAsk,
+		"items.[].answer.text":                noAnswerOnAnOpenAsk,
+		"items.[].resolution.reason":          noAnswerOnAnOpenAsk,
+		"items.[].thread.answers.[].selected": noAnswerOnAnOpenAsk,
+		"items.[].thread.answers.[].text":     noAnswerOnAnOpenAsk,
+	},
+	"GET /api/v1/issues/{key}": {
+		"open_asks.[].answer.selected":   noAnswerOnAnOpenAsk,
+		"open_asks.[].answer.text":       noAnswerOnAnOpenAsk,
+		"open_asks.[].resolution.reason": noAnswerOnAnOpenAsk,
+	},
+	"GET /api/v2/issues/{key}": {
+		"open_asks.[].answer.selected":                                 noAnswerOnAnOpenAsk,
+		"open_asks.[].answer.text":                                     noAnswerOnAnOpenAsk,
+		"open_asks.[].resolution.reason":                               noAnswerOnAnOpenAsk,
+		"open_asks.[].thread.answers.[].selected":                      noThreadOnTheseAsks,
+		"open_asks.[].thread.answers.[].text":                          noThreadOnTheseAsks,
+		"open_asks.[].thread.edits.[].previous.options.[].description": noThreadOnTheseAsks,
+		"open_asks.[].thread.edits.[].previous.options.[].label":       noThreadOnTheseAsks,
+		"open_asks.[].thread.edits.[].previous.question":               noThreadOnTheseAsks,
+		"open_asks.[].thread.replies.[].body":                          noThreadOnTheseAsks,
+		"open_asks.[].thread.replies.[].reply_block.text":              noThreadOnTheseAsks,
+		"artifacts.[].markdown":                                        noTextOnTheIssuesDocuments,
+		"artifacts.[].asks.[].answer":                                  noTextOnTheIssuesDocuments,
+		"artifacts.[].asks.[].selected":                                noTextOnTheIssuesDocuments,
+	},
+	"GET /api/v1/issues/{key}/decisions": {
+		"open_questions.[].answer.selected":                                 noAnswerOnAnOpenAsk,
+		"open_questions.[].answer.text":                                     noAnswerOnAnOpenAsk,
+		"open_questions.[].resolution.reason":                               noAnswerOnAnOpenAsk,
+		"open_questions.[].rewrite.original.body":                           noRewriteOnTheseAsks,
+		"open_questions.[].rewrite.original.options.[].description":         noRewriteOnTheseAsks,
+		"open_questions.[].rewrite.original.options.[].label":               noRewriteOnTheseAsks,
+		"open_questions.[].thread.answers.[].selected":                      noThreadOnTheseAsks,
+		"open_questions.[].thread.answers.[].text":                          noThreadOnTheseAsks,
+		"open_questions.[].thread.edits.[].previous.options.[].description": noThreadOnTheseAsks,
+		"open_questions.[].thread.edits.[].previous.options.[].label":       noThreadOnTheseAsks,
+		"open_questions.[].thread.edits.[].previous.question":               noThreadOnTheseAsks,
+		"open_questions.[].thread.replies.[].body":                          noThreadOnTheseAsks,
+		"open_questions.[].thread.replies.[].reply_block.text":              noThreadOnTheseAsks,
+	},
+	"GET /api/v2/issues/{key}/decisions": {
+		"open_questions.[].answer.selected":                                 noAnswerOnAnOpenAsk,
+		"open_questions.[].answer.text":                                     noAnswerOnAnOpenAsk,
+		"open_questions.[].resolution.reason":                               noAnswerOnAnOpenAsk,
+		"open_questions.[].thread.answers.[].selected":                      noThreadOnTheseAsks,
+		"open_questions.[].thread.answers.[].text":                          noThreadOnTheseAsks,
+		"open_questions.[].thread.edits.[].previous.options.[].description": noThreadOnTheseAsks,
+		"open_questions.[].thread.edits.[].previous.options.[].label":       noThreadOnTheseAsks,
+		"open_questions.[].thread.edits.[].previous.question":               noThreadOnTheseAsks,
+		"open_questions.[].thread.replies.[].body":                          noThreadOnTheseAsks,
+		"open_questions.[].thread.replies.[].reply_block.text":              noThreadOnTheseAsks,
+	},
+	"GET /api/v1/issues/{key}/references": {"members.[].artifact.approval.reason": noTextOnACitedDocument},
+	"GET /api/v2/issues/{key}/references": {
+		"items.[].artifact.approval.reason":  noTextOnACitedDocument,
+		"items.[].artifact.markdown":         noTextOnACitedDocument,
+		"items.[].artifact.asks.[].answer":   noTextOnACitedDocument,
+		"items.[].artifact.asks.[].selected": noTextOnACitedDocument,
+	},
+	"GET /api/v1/artifacts/{id}/references": {"outgoing.[].artifact.approval.reason": noTextOnACitedDocument},
+	"GET /api/v2/artifacts/{id}/references": {
+		"items.[].artifact.approval.reason":  noTextOnACitedDocument,
+		"items.[].artifact.markdown":         noTextOnACitedDocument,
+		"items.[].artifact.asks.[].answer":   noTextOnACitedDocument,
+		"items.[].artifact.asks.[].selected": noTextOnACitedDocument,
+	},
+	"GET /api/v1/projects/{key}/related": {
+		"other_projects.[].snippet": noSnippetAcrossProjects,
+	},
+	relatedRead: {
+		"other_projects.[].snippet": noSnippetAcrossProjects,
+	},
+	relatedSearchesRead: {
+		"other_projects.[].snippet": noSnippetAcrossProjects,
+	},
 }
 
 // snippetFields are the two registry fields whose tree is the snippet's own reading rather than

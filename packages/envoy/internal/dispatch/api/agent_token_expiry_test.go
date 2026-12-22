@@ -43,19 +43,17 @@ type expiryAnswer struct {
 	holds    []string
 }
 
-// agentTokenCall calls one route whose answer holds model.AgentToken, at pattern, and answers what
-// each call got.
-type agentTokenCall func(t *testing.T, handler http.Handler, pattern string) []expiryAnswer
-
 // agentTokenCalls is how TestEveryAgentTokenAnswerCarriesItsExpiry calls each route whose answer
 // holds model.AgentToken (routesAnsweringAgentTokens), by "<method> <pattern>" as the table mounts
 // it: the lists, the mints and the scope patches. A route that comes to answer one fails the test
-// until its module file adds a call here.
-var agentTokenCalls = map[string]agentTokenCall{}
-
-// AddAgentTokenCalls adds entries to agentTokenCalls, each from the module file of its route (addToMap).
-func AddAgentTokenCalls(entries map[string]agentTokenCall) struct{} {
-	return addToMap("agentTokenCalls", agentTokenCalls, entries, servedAsKeyed)
+// until it has a call here.
+var agentTokenCalls = map[string]func(t *testing.T, handler http.Handler, pattern string) []expiryAnswer{
+	"GET /api/v1/me/agent-tokens":        listBothTokens,
+	"GET /api/v2/me/agent-tokens":        listBothTokens,
+	"POST /api/v1/me/agent-tokens":       mintBothTokens,
+	"POST /api/v2/me/agent-tokens":       mintBothTokens,
+	"PATCH /api/v1/me/agent-tokens/{id}": patchTheWritingToken,
+	"PATCH /api/v2/me/agent-tokens/{id}": patchTheWritingToken,
 }
 
 // TestEveryAgentTokenAnswerCarriesItsExpiry checks that every answer holding a personal token

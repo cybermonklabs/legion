@@ -33,14 +33,157 @@ import (
 // own report of an opened hit, and their rows say why.
 // TestTheMutatingRoutesNoToolSpecNames holds the list to the table, so a write added later is
 // named here or in goingToolRoutes and never silently missing.
-var goingMutatingRoutesWithNoTool = []string{}
-
-// AddGoingMutatingRoutesWithNoTool adds entries to goingMutatingRoutesWithNoTool, each from the module file of its route (addToSlice), and keeps the
-// list sorted.
-func AddGoingMutatingRoutesWithNoTool(entries []string) struct{} {
-	added := addToSlice("goingMutatingRoutesWithNoTool", &goingMutatingRoutesWithNoTool, entries, keyedAsItself, servedAsKeyed)
-	slices.Sort(goingMutatingRoutesWithNoTool)
-	return added
+var goingMutatingRoutesWithNoTool = []string{
+	"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}",
+	"DELETE /api/v1/delivery/session-groups/{id}",
+	"DELETE /api/v1/issues/{key}/subscribers/{session_id}",
+	"DELETE /api/v1/me/agent-tokens/{id}",
+	"DELETE /api/v1/me/asks/{id}/snooze",
+	// Settings' Disconnect GitHub, which ends the signed-in person's own GitHub account link and
+	// revokes the access token it holds. goingToolRoutes gives it no row on purpose: only that
+	// person ends their own link, and the loop that proposes operations on Dispatch's graph must
+	// never propose that. Keep it here; never give it a row.
+	"DELETE /api/v1/me/github-account",
+	"DELETE /api/v1/priorities/{id}",
+	// The architecture sources setting's two writes, which dispatch_architecture_source performs.
+	// goingToolRoutes gives neither a row on purpose: each names which repositories' architecture
+	// model a project holds, and the loop that proposes operations on Dispatch's graph must never
+	// propose that. Keep both here; never give either a row.
+	"DELETE /api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
+	"DELETE /api/v1/projects/{key}/legion/daemon",
+	// The proven-sessions setting's two routes, which dispatch_project_update performs.
+	// goingToolRoutes gives neither a row on purpose: each turns a check of a project on or off,
+	// and the loop that proposes operations on Dispatch's graph must never propose that. Keep
+	// both here; never give either a row.
+	"DELETE /api/v1/projects/{key}/proven-sessions",
+	// The spec sources setting's two writes, which dispatch_spec_source performs. goingToolRoutes
+	// gives neither a row on purpose: each names which repositories' approved spec a project
+	// holds, and the loop that proposes operations on Dispatch's graph must never propose that.
+	// Keep both here; never give either a row.
+	"DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}",
+	// dispatch_artifact_rename's rename. goingToolRoutes gives it no row on purpose, for the reason
+	// goingToolsLeftOut gives. Keep it here; never give it a row.
+	"PATCH /api/v1/artifacts/{id}",
+	"PATCH /api/v1/delivery/session-groups/{id}",
+	"PATCH /api/v1/me/agent-tokens/{id}",
+	"PATCH /api/v1/priorities/{id}",
+	// The stop belongs to the live view, not the command bar's graph operations.
+	"POST /api/v1/agents/{session_id}/interrupts",
+	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep",
+	"POST /api/v1/artifacts/{id}/rebuild",
+	// The two review routes: this one, the document header's, and the one dispatch_review
+	// performs (below). goingToolRoutes gives neither a row on purpose: a review records an
+	// approval or a changes request in a person's name, and the loop that proposes operations on
+	// Dispatch's graph must never propose one. Keep both here; never give either a row.
+	"POST /api/v1/artifacts/{id}/reviews",
+	"POST /api/v1/artifacts/{id}/versions",
+	// dispatch_review's review, kept here for the reason the document header's above is.
+	"POST /api/v1/artifacts/{id}/versions/{number}/reviews",
+	// dispatch_answer's answer, kept here for the reason the reviews above are: an answer records
+	// a person's answer in their name, and an approval request's answer is a review of its
+	// document. goingToolRoutes gives it no row on purpose; never give it one.
+	"POST /api/v1/asks/{id}/answer",
+	"POST /api/v1/asks/{id}/decline",
+	"POST /api/v1/asks/{id}/rewrites",
+	"POST /api/v1/broadcasts",
+	// dispatch_accept_suggestion's accept, kept here for the reason the rename above is.
+	"POST /api/v1/comments/{id}/accept",
+	"POST /api/v1/comments/{id}/deliveries",
+	// dispatch_reject_suggestion's reject, kept here for the reason the rename above is.
+	"POST /api/v1/comments/{id}/reject",
+	// dispatch_reopen_comment's reopen, kept here for the reason the rename above is.
+	"POST /api/v1/comments/{id}/reopen",
+	"POST /api/v1/comments/{id}/reply",
+	"POST /api/v1/credential-grants/{id}/revoke",
+	"POST /api/v1/credential-requests/machine-lookup",
+	"POST /api/v1/credential-requests/{id}/approve",
+	"POST /api/v1/credential-requests/{id}/deny",
+	"POST /api/v1/credential-requests/{id}/dismiss",
+	"POST /api/v1/definitions",
+	// A read sent as a POST: it answers the delivery rank of issues of several projects and
+	// writes nothing, so no tool of the catalogue performs it.
+	"POST /api/v1/delivery-rank",
+	"POST /api/v1/delivery/session-groups",
+	"POST /api/v1/going/requests",
+	// The pre-mortem conversion dispatch_premortem_convert performs: it retires a document once,
+	// turning it into a lens and its risks (spec requirement r-premortem-nodes), so the
+	// loop that proposes operations on the graph must never propose it, and goingToolRoutes gives
+	// it no row for that reason, as it gives dispatch_review's routes none. Keep it here; never
+	// give it a row.
+	"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
+	"POST /api/v1/issues/{key}/artifacts/{slug}/versions",
+	// The settle dispatch_settle performs: a settle written by a person's credential records that
+	// the person settled a proposal, which is the person's own call
+	// (spec requirement r-proposed), so goingToolRoutes gives it no row for the reason
+	// it gives the review routes none. Keep it here; never give it a row.
+	"POST /api/v1/issues/{key}/nodes/{id}/settle",
+	// The write of a node's state dispatch_state performs: it moves a node out of settled, undoing
+	// a settle, and into gone, which is final, and a person's credential passes the settle's caller
+	// rule for both (spec requirement r-proposed), so goingToolRoutes gives it no row for
+	// the reason it gives the settle none. Keep it here; never give it a row.
+	"POST /api/v1/issues/{key}/nodes/{id}/state",
+	// A result's dry run, which writes nothing: dispatch_result's record row is the write.
+	"POST /api/v1/issues/{key}/results/dry-run",
+	// The Legion daemon's marked status write: a status write its consumer tells by the UUID the
+	// write stores on its event, which no agent's command makes.
+	"POST /api/v1/issues/{key}/status-writes",
+	"POST /api/v1/machine-logins/{id}/revoke",
+	"POST /api/v1/markdown/file-round-trip",
+	"POST /api/v1/markdown/round-trip",
+	"POST /api/v1/me/agent-tokens",
+	"POST /api/v1/me/inbox/dismiss",
+	"POST /api/v1/me/inbox/dismiss-by-type",
+	"POST /api/v1/me/inbox/read",
+	"POST /api/v1/me/inbox/read-by-type",
+	"POST /api/v1/messages/{id}/deliveries",
+	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept",
+	"POST /api/v1/priorities",
+	"POST /api/v1/projects/{key}/architecture-source/sync",
+	"POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
+	"POST /api/v1/projects/{key}/artifacts/{slug}/versions",
+	// A read sent as a POST: the daemon asks it for its waiting line's order, and it writes
+	// nothing, so no tool of the catalogue performs it.
+	"POST /api/v1/projects/{key}/delivery-rank",
+	"POST /api/v1/projects/{key}/related",
+	// Only a CI job's results token writes this row, and the going loop acts as an agent session,
+	// so no tool of the catalogue performs it.
+	"POST /api/v1/projects/{key}/results",
+	// The command bar's own report of a hit a person opened from a search's answer: no agent tool
+	// opens a hit, so no tool of the catalogue performs it.
+	"POST /api/v1/search-records/{id}/opened-hits",
+	"POST /api/v1/signins/{id}/revoke",
+	// A person's agree mark, kept here for the reason the answer above is: a mark is the person's
+	// own word that an answer given for them was right, which no proposed operation may give.
+	"PUT /api/v1/asks/{id}/agreement",
+	"PUT /api/v1/asks/{id}/asked-of",
+	// The Legion daemon's attestation record, which its session alone writes, as it alone writes the
+	// step records below: no agent's command makes it.
+	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
+	"PUT /api/v1/issues/{key}/design-gates",
+	"PUT /api/v1/issues/{key}/plans/{id}",
+	"PUT /api/v1/issues/{key}/role-holders",
+	"PUT /api/v1/issues/{key}/steps/{id}",
+	"PUT /api/v1/issues/{key}/steps/{id}/commit-set",
+	"PUT /api/v1/issues/{key}/steps/{id}/experiment",
+	"PUT /api/v1/issues/{key}/steps/{id}/rating",
+	"PUT /api/v1/me/agents/{session_id}/state",
+	"PUT /api/v1/me/asks/{id}/snooze",
+	"PUT /api/v1/me/documents/{id}/read",
+	"PUT /api/v1/me/issues/{key}/state",
+	"PUT /api/v1/me/threads/{id}/read",
+	// The architecture sources setting's other write, kept here for the reason its DELETE above is.
+	"PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
+	// Publishing requires the project's proven daemon. The bar must not propose a clear either.
+	"PUT /api/v1/projects/{key}/controller",
+	"PUT /api/v1/projects/{key}/default-assignee",
+	"PUT /api/v1/projects/{key}/default-repository",
+	"PUT /api/v1/projects/{key}/gated-steps",
+	"PUT /api/v1/projects/{key}/legion/daemon",
+	// The proven-sessions setting's other route, kept here for the reason its DELETE above is.
+	"PUT /api/v1/projects/{key}/proven-sessions",
+	// The spec sources setting's other write, kept here for the reason its DELETE above is.
+	"PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}",
+	"PUT /api/v1/settings/delivery",
 }
 
 // withThrowawayToolRoutes gives one tool a set of rows for the length of a test, so a build is

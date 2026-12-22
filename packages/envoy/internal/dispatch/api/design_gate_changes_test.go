@@ -14,6 +14,10 @@ import (
 )
 
 func init() {
+	readRowDrives["GET /api/v2/design-gate-changes"] = rowDrive{
+		target:    "/api/v2/design-gate-changes?day=" + sightDesignGateDay,
+		statement: statementOf(`\bfrom\s+design_gate_changes\s+c\b`),
+	}
 	sightWalkSeeds = append(sightWalkSeeds, seedHiddenDesignGateChange)
 }
 

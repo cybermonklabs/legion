@@ -58,14 +58,14 @@ func TestAV1ReadAnswersAsItDidBefore(t *testing.T) {
 // v1TaggedReads are the /api/v1 GET mounts the conditional-read layer serves, sorted. A route
 // whose /api/v1 mount comes to be a conditional read joins this list with one entry, and
 // TestTheV1ConditionalReadsAnswerAnETagAndA304 reads it in a row of its own.
-var v1TaggedReads = []string{}
-
-// AddV1TaggedReads adds entries to v1TaggedReads, each from the module file of its route (addToSlice), and keeps the
-// list sorted.
-func AddV1TaggedReads(entries []string) struct{} {
-	added := addToSlice("v1TaggedReads", &v1TaggedReads, entries, keyedAsItself, servedAsKeyed)
-	slices.Sort(v1TaggedReads)
-	return added
+var v1TaggedReads = []string{
+	"GET /api/v1/agents",
+	"GET /api/v1/agents/states",
+	"GET /api/v1/credential-requests",
+	"GET /api/v1/inbox",
+	"GET /api/v1/me/asks/by-session",
+	"GET /api/v1/me/asks/waiting-count",
+	"GET /api/v1/projects/{key}/asks/waiting-count",
 }
 
 // theTagLayerServesTheseV1Reads is TestTheTagLayerServesTheseV1Reads's walk of table, the composed

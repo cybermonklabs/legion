@@ -3,10 +3,30 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func init() { addTourSteps("index", indexTourSteps) }
+
+// indexTourSteps are the route tour's steps of the route index, GET /api/v2: read whole, as a
+// request naming no limit reads it, and a page of it.
+func indexTourSteps() []tourStep {
+	return []tourStep{
+		{
+			Method: http.MethodGet, Pattern: "", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{} },
+		},
+		{
+			Method: http.MethodGet, Pattern: "", Name: "a page of it", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{Query: url.Values{"limit": {"2"}, "offset": {"1"}}}
+			},
+		},
+	}
+}
 
 // GET /api/v2 answers every route on one page where the request names no limit, limit the whole
 // list, and the page a request names - the same routes, in the same order - where it names a limit

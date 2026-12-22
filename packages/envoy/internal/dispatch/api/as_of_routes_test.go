@@ -28,11 +28,40 @@ import (
 // thePlansAnswersRows is every row of kind asOfAnswers, written out from the plan's table
 // "Routes and their kinds" (INFRA-4620) and not read from the routes' declarations, so a row that
 // joins the kind or leaves it is a decision made here on purpose.
-var thePlansAnswersRows = []string{}
-
-// AddThePlansAnswersRows adds entries to thePlansAnswersRows, each from the module file of its route (addToSlice).
-func AddThePlansAnswersRows(entries []string) struct{} {
-	return addToSlice("thePlansAnswersRows", &thePlansAnswersRows, entries, keyedAsItself, servedAsKeyed)
+var thePlansAnswersRows = []string{
+	"GET /api/v1/issues/{key}",
+	"GET /api/v1/issues",
+	"GET /api/v1/issues/resolve",
+	"GET /api/v1/issues/{key}/events",
+	"GET /api/v1/artifacts/{id}/events",
+	"GET /api/v1/events/log",
+	"GET /api/v1/issues/{key}/comments",
+	"GET /api/v1/artifacts/{id}/comments",
+	"GET /api/v1/comments/{id}",
+	"GET /api/v1/issues/{key}/messages",
+	"GET /api/v1/comments/{id}/history",
+	"GET /api/v1/messages/{id}/history",
+	"GET /api/v1/issues/{key}/messages/{id}",
+	"GET /api/v1/messages/{id}",
+	"GET /api/v1/issues/{key}/asks",
+	"GET /api/v1/artifacts/{id}/asks",
+	"GET /api/v1/asks/{id}",
+	"GET /api/v1/issues/{key}/artifacts",
+	"GET /api/v1/issues/{key}/artifacts/{slug}",
+	"GET /api/v1/projects/{key}/artifacts",
+	"GET /api/v1/projects/{key}/artifacts/{slug}",
+	"GET /api/v1/agents/{session_id}/artifacts/{slug}",
+	"GET /api/v1/artifacts/{id}",
+	"GET /api/v1/artifacts/{id}/text",
+	"GET /api/v1/artifacts/{id}/versions/{number}",
+	"GET /api/v1/issues/{key}/artifacts/{slug}/blocks",
+	"GET /api/v1/projects/{key}/artifacts/{slug}/blocks",
+	"GET /api/v1/issues/{key}/results",
+	"GET /api/v1/search",
+	"GET /api/v1/search/results",
+	"GET /api/v1/agents/{session_id}/answers",
+	"GET /api/v1/asks/open",
+	"GET /api/v1/inbox",
 }
 
 // asOfKindName is kind as a failure names it.

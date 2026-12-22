@@ -6,10 +6,10 @@ package api
 // (newRouteTour), and subtests that send every step again in the ways R1, R4, R6, R7 and R8 say
 // every route answers alike.
 //
-// Each module adds the steps of its routes in its own module file, module_<module>_test.go, as
-// groups:
+// Each group of routes registers its steps in a file of its own, routes_v2_tour_<group>_test.go,
+// with an init function:
 //
-//	var _ = AddTourSteps("asks", asksTourSteps)
+//	func init() { addTourSteps("asks", asksTourSteps) }
 //
 //	func asksTourSteps() []tourStep {
 //		return []tourStep{{
@@ -22,8 +22,8 @@ package api
 //		}}
 //	}
 //
-// so a route adds its steps in its module's file and edits no shared literal. The tour fails while
-// a mounted route has no step (every-route-has-a-step).
+// so a group adds a file and edits no shared literal. The tour fails while a mounted route has no
+// step (every-route-has-a-step).
 
 import (
 	"bytes"
@@ -137,21 +137,16 @@ func tourPerson(login string) tourCaller { return tourCaller{Login: login} }
 // tourBearer is a bearer token.
 func tourBearer(token string) tourCaller { return tourCaller{Token: token} }
 
-// tourGroups are the tour's steps by group, each group's added by its module's file (AddTourSteps).
+// tourGroups are the tour's steps by group, each group's added by its own file (addTourSteps).
 var tourGroups = map[string]func() []tourStep{}
 
-// AddTourSteps adds a group's steps to the tour, recording the route of each step and the file that
-// adds them. A group added twice is a mistake in the files that name it, and panics naming it.
-func AddTourSteps(group string, steps func() []tourStep) struct{} {
-	file := callerFile(2)
+// addTourSteps adds a group's steps to the tour. A group added twice is a mistake in the files
+// that name it, and panics naming it.
+func addTourSteps(group string, steps func() []tourStep) {
 	if _, added := tourGroups[group]; added {
 		panic("the route tour's group " + group + " is added twice")
 	}
 	tourGroups[group] = steps
-	for _, step := range steps() {
-		addedEntries = append(addedEntries, addedEntry{list: "tourGroups", entry: step.name(), file: file, routes: []string{step.route()}})
-	}
-	return struct{}{}
 }
 
 // route is the "<method> <pattern>" of the /api/v2 route the step calls.
@@ -227,7 +222,7 @@ func v2RouteTour(t *testing.T, table []apiRoute) {
 		}
 		if len(missing) > 0 {
 			t.Errorf("%d of the %d /api/v2 routes have no step of the route tour:\n\t%s\n"+
-				"Add each its step in its module's file, module_<module>_test.go (AddTourSteps).",
+				"Add each its step in its group's routes_v2_tour_<group>_test.go (addTourSteps).",
 				len(missing), len(routes), strings.Join(missing, "\n\t"))
 		}
 	})

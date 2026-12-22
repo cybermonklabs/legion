@@ -51,9 +51,8 @@
 // # Routes and route files
 //
 // A route is one operation file in its module's operation package and one binding in its
-// module's handler package. Its policy comes from the operation or the module's defaults, and its
-// entries go in the module's own test files. A route still in this package keeps its route file
-// here until its module moves.
+// module's handler package. Its policy comes from the operation or the module's defaults. A route
+// still in this package keeps its route file here until its module moves.
 //
 // Such a route file is route_<path>+<method>.go, one per declaration, named by the rule that the
 // code-rule analyzer routefiles holds. A v1 route uses declareRoute and sets

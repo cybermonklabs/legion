@@ -40,11 +40,13 @@ var routeCacheControls = map[string]string{
 // reads its validator from a metadata row, from its own answer, or, for a comment's body, from the
 // revision and a SHA-256 of its whole answer, and sets it (answerNotModified), and the layer passes
 // that tag through rather than hashing the body, so it is the same tag for each content coding.
-var routesWithTheirOwnValidator = map[string]bool{}
-
-// AddRoutesWithTheirOwnValidator adds entries to routesWithTheirOwnValidator, each from the module file of its route (addToMap).
-func AddRoutesWithTheirOwnValidator(entries map[string]bool) struct{} {
-	return addToMap("routesWithTheirOwnValidator", routesWithTheirOwnValidator, entries, servedAsKeyed)
+var routesWithTheirOwnValidator = map[string]bool{
+	"GET /api/v2/artifacts/{id}/comments": true,
+	"GET /api/v2/comments/{id}/body":      true,
+	"GET /api/v2/issues/{key}/comments":   true,
+	"GET /api/v2/issues/{key}/events":     true,
+	"GET /api/v2/issues/{key}/references": true,
+	"GET /api/v2/reference-targets":       true,
 }
 
 // conditionalRead sends one GET of the route under test, under gzip where gzip is true and with no

@@ -10,43 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// dueDateChecks is how TestEveryRouteAnsweringAnIssueCarriesItsDueDate reads each route whose
-// answer holds an issue, by "<method> <pattern>": each check sends its route for the issue the test
-// holds and finds its due date in the answer. The checks run in the order they are added, which
-// within a module file puts each claim before its release.
-var dueDateChecks []dueDateCheck
-
-// dueDateCheck is one route's check: its route, and how it reads the issue.
-type dueDateCheck struct {
-	name string
-	run  func(t *testing.T, issue dueDateIssue)
-}
-
-// dueDateIssue is the issue the checks read and what they read it with: the server holding it, its
-// database, its key, the due date it holds, a cut taken while it held it, and the finders of its row
-// in a listing and in a page of one.
-type dueDateIssue struct {
-	handler   http.Handler
-	database  *store.Store
-	key       string
-	want      *string
-	cut       asof.Cut
-	findRow   func(t *testing.T, rows []map[string]json.RawMessage, context string) map[string]json.RawMessage
-	checkPage func(t *testing.T, resp *httptest.ResponseRecorder, itemsField, context string)
-}
-
-// AddDueDateChecks adds checks to dueDateChecks, each from the module file of its route
-// (addToSlice).
-func AddDueDateChecks(entries []dueDateCheck) struct{} {
-	return addToSlice("dueDateChecks", &dueDateChecks, entries, func(check dueDateCheck) string { return check.name }, servedAsKeyed)
-}
 
 // dueDateField reads the JSON `due_date` member from a raw JSON object, distinguishing absence,
 // JSON null, and a string value.
@@ -422,8 +392,221 @@ func everyRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T, routes []apiRoute
 		assertDueDateMember(t, findRow(t, rows, context), want, context)
 	}
 
-	issue := dueDateIssue{handler: handler, database: database, key: key, want: want, cut: cut, findRow: findRow, checkPage: checkPage}
-	checks := dueDateChecks
+	// Deterministic run order: claims before releases.
+	checks := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{
+			name: "GET /api/v1/issues",
+			run: func(t *testing.T) {
+				// unpaged
+				unpaged := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=ACME", nil, "alice")
+				if unpaged.Code != http.StatusOK {
+					t.Fatalf("unpaged: status=%d body=%s", unpaged.Code, unpaged.Body.String())
+				}
+				assertDueDateMember(t, findRow(t, decodeBody[[]map[string]json.RawMessage](t, unpaged), "v1 unpaged"), want, "GET /api/v1/issues unpaged")
+
+				// paged
+				checkPage(t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=ACME&limit=10&offset=0", nil, "alice"), "issues", "GET /api/v1/issues paged")
+
+				// pinned
+				pinned := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=ACME&pinned=true", nil, "alice")
+				if pinned.Code != http.StatusOK {
+					t.Fatalf("pinned: status=%d body=%s", pinned.Code, pinned.Body.String())
+				}
+				assertDueDateMember(t, findRow(t, decodeBody[[]map[string]json.RawMessage](t, pinned), "v1 pinned"), want, "GET /api/v1/issues pinned")
+
+				// pinned paged
+				checkPage(t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=ACME&pinned=true&limit=10&offset=0", nil, "alice"), "issues", "GET /api/v1/issues pinned paged")
+
+				// at a past time (as_of)
+				atCut := dispatchRequest(t, handler, http.MethodGet, withAsOf(t, "/api/v1/issues?project=ACME", cut), nil, "alice")
+				if atCut.Code != http.StatusOK {
+					t.Fatalf("as_of: status=%d body=%s", atCut.Code, atCut.Body.String())
+				}
+				assertDueDateMember(t, findRow(t, decodeBody[[]map[string]json.RawMessage](t, atCut), "v1 as_of"), want, "GET /api/v1/issues as_of")
+			},
+		},
+		{
+			name: "GET /api/v1/issues/{key}",
+			run: func(t *testing.T) {
+				resp := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
+				if resp.Code != http.StatusOK {
+					t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+				}
+				assertDueDateMember(t, decodeBody[map[string]json.RawMessage](t, resp), want, "GET /api/v1/issues/{key}")
+			},
+		},
+		{
+			name: "POST /api/v1/issues",
+			run: func(t *testing.T) {
+				resp := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+					"project": "ACME", "title": "Created v1", "due_date": day, "force": true,
+				}, "alice")
+				if resp.Code != http.StatusCreated {
+					t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+				}
+				assertDueDateMember(t, decodeBody[map[string]json.RawMessage](t, resp), want, "POST /api/v1/issues")
+			},
+		},
+		{
+			name: "PATCH /api/v1/issues/{key}",
+			run: func(t *testing.T) {
+				resp := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{
+					"title": "Patched v1",
+				}, "alice")
+				if resp.Code != http.StatusOK {
+					t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+				}
+				assertDueDateMember(t, decodeBody[map[string]json.RawMessage](t, resp), want, "PATCH /api/v1/issues/{key}")
+			},
+		},
+		{
+			name: "POST /api/v1/issues/{key}/claim",
+			run: func(t *testing.T) {
+				resp := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{}, "alice")
+				if resp.Code != http.StatusOK {
+					t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+				}
+				assertDueDateMember(t, decodeBody[map[string]json.RawMessage](t, resp), want, "POST /api/v1/issues/{key}/claim")
+			},
+		},
+		{
+			name: "DELETE /api/v1/issues/{key}/claim",
+			run: func(t *testing.T) {
+				resp := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/claim", nil, "alice")
+				if resp.Code != http.StatusOK {
+					t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+				}
+				assertDueDateMember(t, decodeBody[map[string]json.RawMessage](t, resp), want, "DELETE /api/v1/issues/{key}/claim")
+			},
+		},
+		{
+			name: "POST /api/v1/issues/{key}/status-change",
+			run: func(t *testing.T) {
+				resp := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/status-change", map[string]any{
+					"status": "todo",
+				}, "alice")
+				if resp.Code != http.StatusOK {
+					t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+				}
+				envelope := decodeBody[map[string]json.RawMessage](t, resp)
+				var topIssue map[string]json.RawMessage
+				if err := json.Unmarshal(envelope["issue"], &topIssue); err != nil {
+					t.Fatalf("decode issue: %v", err)
+				}
+				assertDueDateMember(t, topIssue, want, "POST /api/v1/issues/{key}/status-change issue")
+				var changed []map[string]json.RawMessage
+				if err := json.Unmarshal(envelope["changed"], &changed); err != nil {
+					t.Fatalf("decode changed: %v", err)
+				}
+				if len(changed) == 0 {
+					t.Fatalf("status-change returned empty changed")
+				}
+				var stepIssue map[string]json.RawMessage
+				if err := json.Unmarshal(changed[0]["issue"], &stepIssue); err != nil {
+					t.Fatalf("decode changed[0].issue: %v", err)
+				}
+				assertDueDateMember(t, stepIssue, want, "POST /api/v1/issues/{key}/status-change changed[0].issue")
+			},
+		},
+		{
+			name: "GET /api/v2/issues",
+			run: func(t *testing.T) {
+				checkPage(t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?project=ACME", nil, "alice"), "items", "GET /api/v2/issues")
+			},
+		},
+		{
+			name: "GET /api/v2/projects/{key}/issues",
+			run: func(t *testing.T) {
+				checkPage(t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/ACME/issues", nil, "alice"), "items", "GET /api/v2/projects/{key}/issues")
+			},
+		},
+		{
+			name: "GET /api/v2/issues/{key}",
+			run: func(t *testing.T) {
+				resp := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key, nil, "alice")
+				if resp.Code != http.StatusOK {
+					t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+				}
+				assertDueDateMember(t, decodeBody[map[string]json.RawMessage](t, resp), want, "GET /api/v2/issues/{key}")
+			},
+		},
+		{
+			name: "POST /api/v2/issues",
+			run: func(t *testing.T) {
+				resp := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{
+					"project": "ACME", "title": "Created v2", "due_date": day, "force": true,
+				}, "alice")
+				if resp.Code != http.StatusCreated {
+					t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+				}
+				assertDueDateMember(t, decodeBody[map[string]json.RawMessage](t, resp), want, "POST /api/v2/issues")
+			},
+		},
+		{
+			name: "PATCH /api/v2/issues/{key}",
+			run: func(t *testing.T) {
+				resp := dispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{
+					"title": "Patched v2",
+				}, "alice")
+				if resp.Code != http.StatusOK {
+					t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+				}
+				assertDueDateMember(t, decodeBody[map[string]json.RawMessage](t, resp), want, "PATCH /api/v2/issues/{key}")
+			},
+		},
+		// The marked status write at /api/v1 moves the issue back to backlog and the one at /api/v2
+		// moves it to todo again, so the claims after them find the issue as the status change left
+		// it.
+		{
+			name: "POST /api/v1/issues/{key}/status-writes",
+			run: func(t *testing.T) {
+				resp := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/status-writes", map[string]any{
+					"status": "backlog", "expected_sequence": readMarkedIssueState(t, database, key).lastSeq,
+					"write_id": uuid.NewString(),
+				}, "alice")
+				if resp.Code != http.StatusOK {
+					t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+				}
+				assertDueDateMember(t, decodeBody[map[string]json.RawMessage](t, resp), want, "POST /api/v1/issues/{key}/status-writes")
+			},
+		},
+		{
+			name: "POST /api/v2/issues/{key}/status-writes",
+			run: func(t *testing.T) {
+				resp := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+key+"/status-writes", map[string]any{
+					"status": "todo", "expected_sequence": readMarkedIssueState(t, database, key).lastSeq,
+					"write_id": uuid.NewString(),
+				}, "alice")
+				if resp.Code != http.StatusOK {
+					t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+				}
+				assertDueDateMember(t, decodeBody[map[string]json.RawMessage](t, resp), want, "POST /api/v2/issues/{key}/status-writes")
+			},
+		},
+		{
+			name: "PUT /api/v2/issues/{key}/claim",
+			run: func(t *testing.T) {
+				resp := dispatchRequest(t, handler, http.MethodPut, "/api/v2/issues/"+key+"/claim", map[string]any{}, "alice")
+				if resp.Code != http.StatusOK {
+					t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+				}
+				assertDueDateMember(t, decodeBody[map[string]json.RawMessage](t, resp), want, "PUT /api/v2/issues/{key}/claim")
+			},
+		},
+		{
+			name: "DELETE /api/v2/issues/{key}/claim",
+			run: func(t *testing.T) {
+				resp := dispatchRequest(t, handler, http.MethodDelete, "/api/v2/issues/"+key+"/claim", nil, "alice")
+				if resp.Code != http.StatusOK {
+					t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
+				}
+				assertDueDateMember(t, decodeBody[map[string]json.RawMessage](t, resp), want, "DELETE /api/v2/issues/{key}/claim")
+			},
+		},
+	}
 
 	covered := make(map[string]bool, len(checks))
 	for _, check := range checks {
@@ -447,7 +630,7 @@ func everyRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T, routes []apiRoute
 	}
 
 	for _, check := range checks {
-		t.Run(check.name, func(t *testing.T) { check.run(t, issue) })
+		t.Run(check.name, check.run)
 	}
 }
 

@@ -11,7 +11,86 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
+
+func init() { addTourSteps("logs", logsTourSteps) }
+
+// logsTourSteps are the route tour's steps of the logs, the threads' steps holding
+// the corrections logs': each read whole and each read from a position, but a document's log
+// (/artifacts/{id}/events), which the tour reads from a position alone.
+func logsTourSteps() []tourStep {
+	alice := tourPerson("alice")
+	issueEvents := func(query url.Values) func(*testing.T, *routeTour) tourRequest {
+		return func(t *testing.T, tour *routeTour) tourRequest {
+			return tourRequest{Path: map[string]string{"key": tour.issue(t).Key}, Query: query, As: alice}
+		}
+	}
+	return []tourStep{
+		{
+			Method: http.MethodGet, Pattern: "/events", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{As: alice} },
+		},
+		{
+			Method: http.MethodGet, Pattern: "/events", Name: "a page above an id, newest first", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{Query: url.Values{"after": {"0"}, "sort": {"-id"}, "limit": {"5"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/events", Status: http.StatusOK,
+			Setup:   issueEvents(nil),
+			Missing: []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/events", Name: "the newest page below a seq", Status: http.StatusOK,
+			Setup:   issueEvents(url.Values{"before": {"1000"}, "limit": {"2"}, "offset": {"1"}}),
+			Missing: []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/events/pages", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				first, second := tour.issueOfEvents(t, 7), tour.issueOfEvents(t, 11)
+				return tourRequest{Query: url.Values{
+					"issue": {first, "MISSING-404", second}, "issue_before": {first + ":5"}, "events_limit": {"2"},
+				}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/artifacts/{id}/events", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Path: map[string]string{"id": tour.document(t)}, Query: url.Values{"after": {"0"}}, As: alice}
+			},
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.ArtifactNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/references", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Query: url.Values{"to": {"dispatch://" + tour.issue(t).Key}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/references", Name: "the mentions above a source_seq", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Query: url.Values{"to": {"dispatch://" + tour.issue(t).Key}, "after": {"0"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/me/threads", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{Query: url.Values{"kind": {"reply,agent"}, "state": {"inbox"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/me/threads", Name: "the dismissed threads below a position", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				before := time.Now().UTC().Format(time.RFC3339Nano) + "," + uuid.NewString()
+				return tourRequest{Query: url.Values{"state": {"dismissed"}, "before": {before}}, As: alice}
+			},
+		},
+	}
+}
 
 // document makes a project document in a project of its own, answering its id once the document
 // owes no settlement: the settlement writes after the create answers, and a step's write that

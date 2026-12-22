@@ -104,9 +104,6 @@ func everyV2CreateStoresItsNode(t *testing.T, routes []apiRoute) {
 type v2CreateCall struct {
 	postCall
 	id func(everyKindFixture) string
-	// from is the /api/v1 row of postCalls whose request the call sends, where it sends one; the
-	// init below gives it that row's postCall.
-	from string
 	// daemon sends the request as the proven Legion daemon of the fixture's project
 	// (storeWriterRig.asProjectDaemon), the one caller the outage route takes
 	// (callerIsProjectDaemon), rather than as alice.
@@ -153,26 +150,59 @@ func (r *storeWriterRig) asProjectDaemon(t *testing.T, method, path, project str
 // do (everyKindFixture.path). It also holds each /api/v2 POST row that answers for no /api/v1 row
 // postCalls calls and can create no row of a project-owned kind, called as noObject is, each with
 // its reason, and each create that /api/v2 alone serves, with the request that makes its objects.
-var v2CreateCalls = map[string]v2CreateCall{}
-
-// AddV2CreateCalls adds entries to v2CreateCalls, each from the module file of its route (addToMap).
-func AddV2CreateCalls(entries map[string]v2CreateCall) struct{} {
-	return addToMap("v2CreateCalls", v2CreateCalls, entries, servedAsKeyed)
-}
-
-// The module files add their calls as the package's variables initialize, and an init function
-// runs after every one of them, so each call finds the postCalls row it sends whatever file adds
-// that row.
-func init() {
-	for route, call := range v2CreateCalls {
-		if call.from == "" {
-			continue
-		}
-		sent, held := postCalls[call.from]
-		if !held {
-			panic(route + " sends the call of " + call.from + ", which no module file adds to postCalls")
-		}
-		call.postCall = sent
-		v2CreateCalls[route] = call
-	}
+var v2CreateCalls = map[string]v2CreateCall{
+	"POST /api/v2/issues":                           {postCall: postCalls["POST /api/v1/issues"]},
+	"POST /api/v2/issues/{key}/artifacts":           {postCall: postCalls["POST /api/v1/issues/{key}/artifacts"]},
+	"POST /api/v2/projects/{key}/artifacts":         {postCall: postCalls["POST /api/v1/projects/{key}/artifacts"]},
+	"POST /api/v2/issues/{key}/asks":                {postCall: postCalls["POST /api/v1/issues/{key}/asks"]},
+	"POST /api/v2/artifacts/{id}/asks":              {postCall: postCalls["POST /api/v1/artifacts/{id}/asks"]},
+	"POST /api/v2/issues/{key}/comments":            {postCall: postCalls["POST /api/v1/issues/{key}/comments"]},
+	"PATCH /api/v2/issues/{key}":                    {postCall: postCalls["POST /api/v1/issues/{key}/status-change"]},
+	"POST /api/v2/artifacts/{id}/comments":          {postCall: postCalls["POST /api/v1/artifacts/{id}/comments"]},
+	"POST /api/v2/issues/{key}/messages":            {postCall: postCalls["POST /api/v1/issues/{key}/messages"]},
+	"POST /api/v2/agents/{session_id}/messages":     {postCall: postCalls["POST /api/v1/agents/{session_id}/messages"]},
+	"POST /api/v2/broadcasts":                       {postCall: postCalls["POST /api/v1/broadcasts"]},
+	"POST /api/v2/comments/{id}/replies":            {postCall: postCalls["POST /api/v1/comments/{id}/reply"]},
+	"POST /api/v2/messages/{id}/replies":            {postCall: postCalls["POST /api/v1/messages/{id}/reply"]},
+	"POST /api/v2/artifacts/{id}/approval-requests": {postCall: postCalls["POST /api/v1/artifacts/{id}/approval-requests"]},
+	"POST /api/v2/agents/{session_id}/artifacts":    {postCall: postCalls["POST /api/v1/agents/{session_id}/artifacts"]},
+	"POST /api/v2/artifacts/{id}/edits":             {postCall: postCalls["POST /api/v1/artifacts/{id}/edits"]},
+	"POST /api/v2/artifacts/{id}/versions":          {postCall: postCalls["POST /api/v1/artifacts/{id}/versions"]},
+	"POST /api/v2/artifacts/{id}/rebuilds": {
+		postCall: postCalls["POST /api/v1/artifacts/{id}/rebuild"],
+		id:       func(f everyKindFixture) string { return f.unloadable },
+	},
+	"PUT /api/v2/comments/{id}/state": {
+		postCall: postCall{succeeds: true, askBlock: acceptedAskBlock, body: map[string]any{"state": "accepted"}},
+		id:       func(f everyKindFixture) string { return f.suggestion },
+	},
+	// A restore is one routeRow served at both versions with no /api/v1 routeDecl in postCalls; this
+	// Dispatch refuses every restore 409 RESTORE_NOT_AVAILABLE and writes nothing, creating no row of
+	// a project-owned kind, so it gets the empty body as postCalls' non-creating writes do.
+	"POST /api/v2/artifacts/{id}/restores": {postCall: noObject},
+	// Stop can mark existing delivery attempts, but does not create a project-owned object.
+	"POST /api/v2/agents/{session_id}/interrupts": {postCall: noObject},
+	// An opened hit is a row of search_opened_hits under a search's record, no node of the graph
+	// and no row of a project-owned kind. One row serves both versions (declareRow), so neither
+	// path is a route postCalls holds, and no /api/v1 row there answers for it: it is called with
+	// the empty body, as every row that can create no such row is (noObject).
+	"POST /api/v2/search-records/{id}/opened-hits": {postCall: noObject},
+	// A marked status write writes the status of the issue its path names, as the PATCH's status
+	// write does: it appends that issue's events, and a close or a reopen changes the state of the
+	// issue's own asks. It makes no issue, document, ask, message or comment, and so no row of a
+	// project-owned kind. One row serves both versions (declareRow), so neither path is a route
+	// postCalls holds, and no /api/v1 row there answers for it: it is called with the empty body,
+	// as every row that can create no such row is (noObject).
+	"POST /api/v2/issues/{key}/status-writes": {postCall: noObject},
+	// The outage route opens the project's one outage issue, with its spec, and records the
+	// obligation as a comment on it. Only /api/v2 serves it (declareRow, onlyV2), and only the
+	// project's own proven daemon may call it, so a join is sent as the daemon of the fixture's
+	// project, held to a 2xx, and the issue, its spec and the comment are held to their nodes.
+	"POST /api/v2/projects/{key}/legion-outages": {
+		postCall: postCall{succeeds: true, body: map[string]any{
+			"action": "join", "item": 1, "effect": 1, "kind": "step",
+			"subject": "LOCK-1/a/1/tester/1", "episode": 1, "last_error": "launch refused",
+		}},
+		daemon: true,
+	},
 }

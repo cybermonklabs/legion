@@ -16,6 +16,10 @@ import (
 )
 
 func init() {
+	readRowDrives["GET /api/v2/workflow-changes"] = rowDrive{
+		target:    "/api/v2/workflow-changes?day=2026-12-07",
+		statement: statementOf(`\bfrom\s+workflow_tuples\b`),
+	}
 	sightWalkSeeds = append(sightWalkSeeds, seedHiddenWorkflowChange)
 }
 

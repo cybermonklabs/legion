@@ -142,11 +142,16 @@ func defaultRefusals(module string, defaults Policy) []string {
 	return refused
 }
 
-// policy is the Policy the row states.
+// policy is the Policy the row states, with the object its pattern names where the row names none
+// (projectPathOf), as mountRow mounts it.
 func (row routeRow) policy() Policy {
+	projectOf := row.ProjectOf
+	if projectOf == projectPathNone {
+		projectOf = projectPathOf(row.Pattern)
+	}
 	return Policy{
 		Auth: row.Auth, Sight: row.Sight, OAuthScopes: row.OAuthScopes, Authorities: row.Authorities, Read: row.Read,
-		Scope: row.Scope, ProjectOf: row.ProjectOf, SessionPath: row.SessionPath,
+		Scope: row.Scope, ProjectOf: projectOf, SessionPath: row.SessionPath,
 		DocumentOwner: row.DocumentOwner, IDs: row.IDs, CallerIntrospection: row.CallerIntrospection,
 		CreatesCredential: row.CreatesCredential, CreatesCredentialStates: row.CreatesCredentialStates,
 		VariesOnAsks: row.VariesOnAsks, BodyLimit: row.BodyLimit, NoRequestKey: row.NoRequestKey,

@@ -42,7 +42,7 @@ The three share one module, which pins their dependency versions, and one image;
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
 - A route is one operation file in its module's operation package and one binding in its module's handler package.
-  Its policy comes from the operation or the module's defaults, and its entries go in the module's own test files.
+  Its policy comes from the operation or the module's defaults.
   A route still in package `api` keeps its route file there until its module moves; there a new route is a `/api/v2` row file, and only a test hook is a new `/api/v1` file.
 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.

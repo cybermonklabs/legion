@@ -311,22 +311,41 @@ func heldMarkers(markers []string, call sightCall, body string) []string {
 // project private, needs a release holding slice 11 and so this list empty. The walk fails on a
 // leak the list does not name, and on a listed field it no longer sees leak, so the list only
 // shrinks.
-var sightKnownLeaks = map[string][]string{}
-
-// AddSightKnownLeaks adds entries to sightKnownLeaks, each from the module file of its route (addToMap).
-func AddSightKnownLeaks(entries map[string][]string) struct{} {
-	return addToMap("sightKnownLeaks", sightKnownLeaks, entries, servedAsKeyed)
+var sightKnownLeaks = map[string][]string{
+	"GET /api/v1/issues/{key}":          {"blocked_by[]", "children[].key", "children[].title", "needs[]"},
+	"GET /api/v1/issues/{key}/events":   {"[].payload.blocked_by[]", "[].payload.needs[]", "[].payload.references_changed[].id"},
+	"GET /api/v1/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
+	"GET /api/v2/issues/{key}":          {"blocked_by[]", "needs[]"},
+	"GET /api/v2/issues/{key}/events":   {"items[].payload.blocked_by[]", "items[].payload.needs[]", "items[].payload.references_changed[].id"},
+	"GET /api/v2/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
+	"GET /api/v2/projects/{key}/issues": {"items[].blocked_by[]", "items[].needs[]"},
 }
 
 // sightBlindExempt names each read row the walk does not hold to reading HIDDEN for its control
 // viewer, with the reason: rows refused to a restricted member that read no project's row at all,
 // so no project's row, HIDDEN's or another's, can be in their answer, a row no person may read,
 // and a row whose required query the walk cannot fill, held to its caller by a test of its own.
-var sightBlindExempt = map[string]string{}
-
-// AddSightBlindExempt adds entries to sightBlindExempt, each from the module file of its route (addToMap).
-func AddSightBlindExempt(entries map[string]string) struct{} {
-	return addToMap("sightBlindExempt", sightBlindExempt, entries, servedAsKeyed)
+var sightBlindExempt = map[string]string{
+	"GET /api/v1/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
+	"GET /api/v2/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
+	"GET /api/v1/github/app-installation/{owner}/{repo}":       "the GitHub App's installation on a repository, no project's row",
+	"GET /api/v2/repositories/{owner}/{repo}/app-installation": "the GitHub App's installation on a repository, no project's row",
+	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":    "a repository's forward-merge state, read from GitHub, no project's row",
+	"GET /api/v2/merge-bot/groups":                             "the merge bot's queue of pull requests, no project's row",
+	"GET /api/v2/merge-bot/shadow":                             "the merge bot's shadow queue of pull requests, no project's row",
+	"GET /api/v2/merge-bot/staging":                            "the merge bot's stagings of pull requests, no project's row",
+	"GET /api/v2/merge-bot/journal":                            "the merge bot's journal of the units it landed, no project's row",
+	"GET /api/v2/merge-bot/tree-checks":                        "the merge bot's tested-tree checks of pull requests, no project's row",
+	"GET /api/v2/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
+		"403 SERVICE_CALLER_REQUIRED before anything is read",
+	"GET /api/v1/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
+		"403 SERVICE_CALLER_REQUIRED before anything is read",
+	"GET /api/v2/access/projects/{key}/repositories": "a listed reader's alone: every person, the control viewer among them, is refused " +
+		"403 PROJECT_REPOSITORY_READER_REQUIRED before anything is read",
+	"GET /api/v2/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
+		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
+	"GET /api/v1/ci-verification": "the walk's query values fail its required issue, owner, repo, number and sha with 400 before " +
+		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
 }
 
 // sightSnapshotResolves names each read row whose handler resolves what its caller sees a second
@@ -334,11 +353,12 @@ func AddSightBlindExempt(entries map[string]string) struct{} {
 // its rows to are that snapshot's, so no row written after a grant ended is read by it. The walk
 // holds such a row to two resolves at most, the gate's and the snapshot's, and fails on a listed
 // row it no longer sees resolve twice, so the list only shrinks.
-var sightSnapshotResolves = map[string]string{}
-
-// AddSightSnapshotResolves adds entries to sightSnapshotResolves, each from the module file of its route (addToMap).
-func AddSightSnapshotResolves(entries map[string]string) struct{} {
-	return addToMap("sightSnapshotResolves", sightSnapshotResolves, entries, servedAsKeyed)
+var sightSnapshotResolves = map[string]string{
+	"GET /api/v1/agents/{session_id}/messages": "agentConversations reads the conversations and the grants in one snapshot (TestAgentReadsKeepTheVisibilitySnapshot)",
+	"GET /api/v2/agents/{session_id}/messages": "agentConversations reads the conversations and the grants in one snapshot (TestAgentReadsKeepTheVisibilitySnapshot)",
+	"GET /api/v1/me/replies":                   "readMyReplies reads the page, its total and the grants both use in one snapshot",
+	"GET /api/v2/me/threads":                   "readMyReplies reads the page, its total and the grants both use in one snapshot",
+	"GET /api/v2/asks":                         "listAsksV2 reads the asks and the grants it holds them to in one snapshot",
 }
 
 // seedEmptyProject builds EMPTY, a public project with one issue and one project document, their

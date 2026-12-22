@@ -598,14 +598,15 @@ func (r *router) now() time.Time {
 // since no package below app imports app, or api.Register in a test of routes' own.
 type APIMount func(api.RouteMux, context.Context, api.Deps) api.Background
 
-// New returns an http.Handler that serves all dispatch routes, the API's mounted by mount, and the
-// API server's background work (api.Background): its Wait returns once every keyed write's handler
-// and every delivery a request left running past its answer has settled, and the delivery hub,
-// every live socket and their subscriptions, and the event stream relay have ended after the
-// process lifetime is cancelled. ArmExit sets the deadline for agent-stream subscription joins and
-// queued-message publishes before draining HTTP. ResumeDeliveries is the delivery sweep's pass the
-// maintenance loop runs (api.RunMaintenanceSweep). The caller's address is resolved outside
-// everything else (resolveClientAddress), so no check reads a request before it.
+// New returns an http.Handler that serves all dispatch routes, and the API server's background
+// work (api.Background): its Wait returns once every keyed write's handler and every delivery a
+// request left running past its answer has settled, and the delivery hub, every live socket and
+// their subscriptions, and the event stream relay have ended after the process lifetime is
+// cancelled. ArmExit sets the deadline for agent-stream subscription joins and queued-message
+// publishes before draining HTTP. ResumeDeliveries is the delivery sweep's pass
+// the maintenance loop runs (api.RunMaintenanceSweep). The caller's address is resolved outside
+// everything else (resolveClientAddress), so no check reads a request before it. The API's routes
+// are the ones mount mounts (APIMount).
 func New(ctx *AppContext, mount APIMount) (http.Handler, api.Background) {
 	mux := http.NewServeMux()
 	r, background := mountOn(ctx, mux, mount)
