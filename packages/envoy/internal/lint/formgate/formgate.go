@@ -69,6 +69,8 @@ var AskOpeningWriterCensus = map[string]string{
 	// measure.
 	"asksStatement":       "internal/dispatch/store/storetest/listseed/listseed.go",
 	"threadAsksStatement": "internal/dispatch/store/storetest/listseed/listseed.go",
+	// Loads historical asks into owners inserted in the same offline transaction.
+	"writeEvalAsks": "going/eval/write.go",
 }
 
 // AskOpeningChangeCensus is every function that builds a change of an ask's answer state that can
