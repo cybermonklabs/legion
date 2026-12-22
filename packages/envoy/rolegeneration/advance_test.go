@@ -216,17 +216,25 @@ func TestAdvanceClearsFromAndStamp(t *testing.T) {
 	}
 }
 
-// An update whose copy another writer replaced before it landed is refused (412), and the advance
-// reads again and raises the other writer's generation.
-func TestAStaleUpdateMakesAdvanceReadAgain(t *testing.T) {
-	t.Parallel()
+// rigWithCompetingAdvance is a rig holding {4, A} whose first upload finds {5, recoveryID} landed
+// just before it, as another advance's write would; it also answers {4, A}'s object generation.
+func rigWithCompetingAdvance(t *testing.T, recoveryID string) (rig, int64) {
+	t.Helper()
 	r := newRig(t)
 	first := r.put(t, moving(4, "A"))
-	conflict := encode(t, moving(5, "X"))
+	conflict := encode(t, moving(5, recoveryID))
 	var once sync.Once
 	r.server.BeforeUpload(func(bucket, name string) {
 		once.Do(func() { r.server.Put(bucket, name, conflict) })
 	})
+	return r, first
+}
+
+// An update whose copy another writer replaced before it landed is refused (412), and the advance
+// reads again and raises the other writer's generation.
+func TestAStaleUpdateMakesAdvanceReadAgain(t *testing.T) {
+	t.Parallel()
+	r, first := rigWithCompetingAdvance(t, "X")
 
 	if got, err := r.object.Advance(t.Context(), "B"); err != nil || got != 6 {
 		t.Fatalf("Advance(B) on {4, A}, with {5, X} landing before its update = %d, %v; want 6", got, err)
@@ -256,13 +264,7 @@ func TestAStaleUpdateMakesAdvanceReadAgain(t *testing.T) {
 // advances with one id make one step.
 func TestAnAdvanceWhoseIDLandedFirstMakesNoSecondStep(t *testing.T) {
 	t.Parallel()
-	r := newRig(t)
-	first := r.put(t, moving(4, "A"))
-	landed := encode(t, moving(5, "B"))
-	var once sync.Once
-	r.server.BeforeUpload(func(bucket, name string) {
-		once.Do(func() { r.server.Put(bucket, name, landed) })
-	})
+	r, first := rigWithCompetingAdvance(t, "B")
 
 	if got, err := r.object.Advance(t.Context(), "B"); err != nil || got != 5 {
 		t.Fatalf("Advance(B) on {4, A}, with {5, B} landing before its update = %d, %v; want 5", got, err)
@@ -275,7 +277,7 @@ func TestAnAdvanceWhoseIDLandedFirstMakesNoSecondStep(t *testing.T) {
 	if lines := r.requestsSince(0); !slices.Equal(lines, want) {
 		t.Fatalf("Advance(B) made %v, want %v", lines, want)
 	}
-	if raw, _ := r.stored(t); !bytes.Equal(raw, landed) {
-		t.Fatalf("the object holds %s, want the other advance's %s", raw, landed)
+	if raw, _ := r.stored(t); !bytes.Equal(raw, encode(t, moving(5, "B"))) {
+		t.Fatalf("the object holds %s, want the other advance's {5, B, moving, null, null}", raw)
 	}
 }
