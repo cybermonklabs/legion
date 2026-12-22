@@ -67,7 +67,7 @@ trap 'rm -rf "$work"' EXIT
 b_bin=$work/b-envoy-dispatch
 test_bin=$work/dispatch.test
 compare_bin=$work/dispatch-e2e.test
-(cd "$b_root/packages/envoy" && go build -buildvcs=false -ldflags "-X main.buildCommit=$b_commit" -o "$b_bin" ./cmd/dispatch) || {
+(cd "$b_root/packages/envoy" && go build -buildvcs=false -tags testhooks -ldflags "-X main.buildCommit=$b_commit" -o "$b_bin" ./cmd/dispatch) || {
   echo B_BUILD_FAILED
   exit 3
 }
