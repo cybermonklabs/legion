@@ -250,7 +250,7 @@ var progressModProgressCloseCx = leanlink.NewTheorems("../../lean", "Cores.Workf
 	"Workflow.Progress.Close.Cx.closeCx_static",
 	"Workflow.Progress.Close.Cx.cx_mergeAtClosedPull",
 	"Workflow.Progress.Close.Cx.factKeepsProgress_false",
-	"Workflow.Progress.Close.Cx.pullMoved_answer_refused",
+	"Workflow.Progress.Close.Cx.pullMoved_answer_taken",
 	"Workflow.Progress.Close.Cx.cx_finishedAttesterOnMain",
 	"Workflow.Progress.Close.Cx.cx_ownAttestationStale",
 	"Workflow.Progress.Close.Cx.gate_cycle",
@@ -275,8 +275,8 @@ func TestLean_Progress_Close_Cx_factKeepsProgress_false(t *testing.T) {
 	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.factKeepsProgress_false")
 }
 
-func TestLean_Progress_Close_Cx_pullMoved_answer_refused(t *testing.T) {
-	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.pullMoved_answer_refused")
+func TestLean_Progress_Close_Cx_pullMoved_answer_taken(t *testing.T) {
+	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.pullMoved_answer_taken")
 }
 
 func TestLean_Progress_Close_Cx_cx_finishedAttesterOnMain(t *testing.T) {
