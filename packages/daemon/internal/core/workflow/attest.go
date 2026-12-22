@@ -880,21 +880,28 @@ func Merges(t Task) bool {
 // other inputs can keep those inputs returnable, but cannot enlarge this merge's gate.
 func (st *stepping) mergeAttested(ti int) bool {
 	st.finishAttested()
-	t := st.s.Tasks[ti]
-	if !gateInputsReady(st.s.Tasks, t) {
-		return false
+	ready, read := MergeGateJudgement(st.s, st.s.Tasks[ti].ID)
+	if read {
+		st.queueAttestationRead(st.s, st.s.Tasks[ti])
 	}
-	if !onMain(t) {
-		st.queueAttestationRead(st.s, t)
+	return ready
+}
+
+// MergeGateJudgement answers the same gate from a core settle and from a step transition.
+// A read can start before all transitive prerequisites finish if the direct inputs are ready.
+func MergeGateJudgement(s State, task string) (ready, read bool) {
+	t, ok := taskOf(s.Tasks, task)
+	if !ok || !Merges(t) {
+		return false, false
 	}
-	if auxiliaryPending(st.s, t.ID, 0) {
-		return false
+	inputsReady := gateInputsReady(s.Tasks, t)
+	merged := onMain(t)
+	read = !merged && !readStands(s, t) && (inputsReady || inputsDone(s.Tasks, t))
+	if !inputsReady || auxiliaryPending(s, t.ID, 0) {
+		return false, read
 	}
-	if onMain(t) {
-		return true
-	}
-	return passedHeadCurrent(st.s, t) && joinedCurrent(st.s.Tasks, t) &&
-		gateAttestationsCovered(st.s, t) && containsAttestationHeads(st.s, t)
+	return merged || passedHeadCurrent(s, t) && joinedCurrent(s.Tasks, t) &&
+		gateAttestationsCovered(s, t) && containsAttestationHeads(s, t), read
 }
 
 // A non-merging input can keep its ordinary passed state because of an attester of a co-read
