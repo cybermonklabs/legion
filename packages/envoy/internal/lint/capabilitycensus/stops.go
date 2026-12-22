@@ -512,8 +512,6 @@ var depsFields = map[string]string{
 		"constant token, an Entra token source's Token (embed.NewEntraTokenSource) or a literal that reads the anthropic group's key file; " +
 		"agentloop reads it for each HTTP attempt (modelTransport.readToken, transport.go) and fails that attempt on its error, so it refuses " +
 		"nothing of a write the capability check judges",
-	"api.Deps.LiveSocketAge": "main leaves it nil (cmd/dispatch), so a socket draws its age from randomLiveSocketAge; only tests set a " +
-		"fixed age; it answers a duration and no error, and refuses nothing",
 	"api.Deps.ResolveWriteDestinations": "main wires outbox.SelectWriteDestinations (cmd/dispatch/startup_application.go), one read of " +
 		"destinations that publishes nothing; writeRecipients sets answer.Known = false on its error and refuses nothing (write_recipients.go)",
 	"ciphertoken.Options.Address": "main sets it to auth.ForwardedAddress (cmd/dispatch/startup_auth.go, brokerTokenVerifier), which reads " +
@@ -530,7 +528,6 @@ var depsFields = map[string]string{
 // (Dial).
 var mainHashes = map[string]string{
 	"agentloop.Endpoint.Token":          "44f52ba613be4d5a",
-	"api.Deps.LiveSocketAge":            "",
 	"api.Deps.ResolveWriteDestinations": "5173760a577642be",
 	"ciphertoken.Options.Address":       "eecc7d8556da72d2",
 	"outbox.Deps.Listen":                "e9ff925d5168a2d0",
@@ -878,7 +875,7 @@ const parentStatusRuleRead = "ParentStatusRule is a struct of package api whose 
 // depsCalls are the calls of a Deps field the walk of the capability route's writes passes, each
 // a read or followed into the implementations main wires in (Census.Calls).
 var depsCalls = map[SiteKey]Call{
-	{Function: "api.server.optionalActor", Form: "Login", Ordinal: 1}: {
+	{Function: "api.server.signInLogin", Form: "Login", Ordinal: 1}: {
 		Followed: []string{"identity.CookieIdentity.Login", "identity.HeaderIdentity.Login", "identity.IAPIdentity.Login", "identity.NoBrowserIdentity.Login"},
 		Reason: "main wires the identity requestIdentityFor builds (cmd/dispatch/signin.go), one of identity's CookieIdentity, HeaderIdentity, " +
 			"IAPIdentity and NoBrowserIdentity, each a value whose Login the walk judges",
@@ -1017,8 +1014,8 @@ var afterUploadText = append([]string{"docs.Ledger.CommitReading", "graphstore.Q
 var callbacks = map[string]Callback{
 	"github.com/reearth/ygo/provider/websocket.Server.Apply": {Arg: 2, Param: 1,
 		Runs: []string{
-			"the function literal at internal/dispatch/docs/websocket.go:941 in docs.Service.onLoadDocument",
-			"the function literal at internal/dispatch/docs/websocket.go:984 in docs.Service.onLoadDocument",
+			"the function literal at internal/dispatch/docs/websocket.go:945 in docs.Service.onLoadDocument",
+			"the function literal at internal/dispatch/docs/websocket.go:988 in docs.Service.onLoadDocument",
 			"docs.servicePersistenceAdapter.StoreUpdateStored", "docs.servicePersistenceAdapter.StoreUpdateContext",
 			"docs.servicePersistenceAdapter.StoreUpdate",
 		},

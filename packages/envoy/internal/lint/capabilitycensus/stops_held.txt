@@ -2273,6 +2273,7 @@ walk api.server.optionalActor	api.server.optionalActor 401 UNAUTHORIZED	2
 walk api.server.optionalActor	api.server.personalTokenActor 401 TOKEN_REVOKED	1
 walk api.server.optionalActor	api.server.serviceTokenActor 401 OIDC_TOKEN_INVALID	1
 walk api.server.optionalActor	api.server.serviceTokenActor 401 UNAUTHORIZED	1
+walk api.server.optionalActor	caller a function literal in api.server.decideDocumentSocketCaller	1
 walk api.server.optionalActor	caller a function literal in api.server.decideServiceToken	1
 walk api.server.optionalActor	caller a function literal in api.server.gateRouteScopes	1
 walk api.server.optionalActor	caller a function literal in api.server.gateV2Authorities	1
@@ -2375,6 +2376,7 @@ walk api.server.optionalActor	identity.Membership.refresh 401 NO_IDENTITY	2
 walk api.server.optionalActor	identity.Membership.refresh a code it cannot read	2
 walk api.server.optionalActor	identity.NoBrowserIdentity.Login 401 NO_IDENTITY	1
 walk api.server.optionalActor	identity.NoBrowserIdentity.Login a code it cannot read	1
+walk api.server.optionalActor	peoplestore.PgPeopleStore.Membership 404 NOT_FOUND	1
 walk api.server.queueIssueComment	a function literal in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
 walk api.server.queueIssueComment	api.blockBoundError 400 CAP_EXCEEDED	1
 walk api.server.queueIssueComment	api.blockBoundError 400 DECISION_BLOCK_IN_BODY	1
@@ -2405,6 +2407,7 @@ walk api.server.readThroughPullRequests	delivery.rekeyAndDropHead writes check_s
 walk api.server.readThroughPullRequests	delivery.rekeyAndDropHead writes pull_request_heads	1
 walk api.server.readThroughPullRequests	delivery.upsertHeadRow writes pull_request_heads	1
 walk api.server.readThroughPullRequests	delivery.upsertPullRequestHeadInTx writes delivery_pull_requests	1
+walk api.server.readThroughPullRequests	delivery.upsertPullRequestHeadInTx writes merge_bot_pull_request_claims	1
 walk api.server.readThroughPullRequests	delivery.upsertPullRequestHeadInTx writes pull_request_heads	1
 walk api.server.readThroughPullRequests	delivery.upsertPullRequestHeadInTx writes pull_request_link_reads	1
 walk api.server.readThroughPullRequests	delivery.writeBranchCommit writes branch_commits	1
