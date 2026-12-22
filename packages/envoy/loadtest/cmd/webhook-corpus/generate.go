@@ -19,7 +19,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/verify"
+	"github.com/sjawhar/envoy/webhooksig"
 )
 
 const (
@@ -561,14 +561,14 @@ func (w *corpusWriter) delivery(n int, p *payload, body []byte, large *largeBody
 			"X-GitHub-Hook-ID":                       hookID,
 			"X-GitHub-Hook-Installation-Target-ID":   hookTargetID,
 			"X-GitHub-Hook-Installation-Target-Type": hookTargetType,
-			"X-Hub-Signature-256":                    verify.GithubSignature(testSecret, body),
+			"X-Hub-Signature-256":                    webhooksig.GithubSignature(testSecret, body),
 		}
 	case "slack":
 		ts := strconv.FormatInt(slackTimeBase+int64(n), 10)
 		headers = map[string]string{
 			"Content-Type":              "application/json",
 			"X-Slack-Request-Timestamp": ts,
-			"X-Slack-Signature":         verify.SlackSignature(testSecret, ts, body),
+			"X-Slack-Signature":         webhooksig.SlackSignature(testSecret, ts, body),
 		}
 	}
 	line := deliveryLine{
