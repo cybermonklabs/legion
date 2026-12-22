@@ -596,14 +596,14 @@ func wtobAfterWhere(c *identifierWToBCase, table, column string, value any) ([]m
 
 // wtobUnknownAudienceRoute reports whether B's handler marks the case's fresh write's audience
 // unknown (partialWriteRecipients), at either version's path: an agent interrupt the session
-// answered (api/agent_interrupts.go:157-160 at B); an ask rewrite that started its run
+// answered (api/agent_interrupts.go:158-161 at B); an ask rewrite that started its run
 // (wtobRewriteStarted); or a new deploy, which B answers 201 (recordDeploy,
-// api/results_deploys.go:131-136,193-199), since a build named again records nothing. The
+// api/results_deploys.go:132-137,194-200), since a build named again records nothing. The
 // interrupt and rewrite rows are mounted at /api/v1 too (mountRow, api/routes_versions.go:679-695).
 // The v2 deploy row is served at /api/v2 alone, and POST /api/v1/deploys is a declaration of its
-// own (api/route_api_v1_deploys+post.go:10-12) whose createDeploy calls the same recordDeploy
-// (api/results_deploys.go:92-111). A Define that sends a side question marks its audience unknown
-// too (api/definitions.go:326-331), but the positive value contract gives that answer no value, so
+// own (api/route_api_v1_deploys+post.go:11-13) whose createDeploy calls the same recordDeploy
+// (api/results_deploys.go:93-112). A Define that sends a side question marks its audience unknown
+// too (api/definitions.go:347-352), but the positive value contract gives that answer no value, so
 // it stays outside.
 func wtobUnknownAudienceRoute(c *identifierWToBCase) bool {
 	switch {
@@ -620,7 +620,7 @@ func wtobUnknownAudienceRoute(c *identifierWToBCase) bool {
 var wtobRewriteRoutes = []string{"/api/v1/asks/{id}/rewrites", "/api/v2/asks/{id}/rewrites"}
 
 // wtobRewriteStarted reports whether B's answer to an ask rewrite says the request started its run
-// (api/ask_rewrite.go:197-205 at B). A rewrite the ask's running run answers (:184-186) leaves its
+// (api/ask_rewrite.go:216-224 at B). A rewrite the ask's running run answers (:203-205) leaves its
 // audience known, and the positive value contract gives that answer no value, so it is a gap.
 func wtobRewriteStarted(c *identifierWToBCase) bool {
 	answer, _ := wtobObject(c.B.Body)
@@ -732,8 +732,8 @@ var wtobRoleRetryAnswers = []string{"aged_retry", "rnk_bare_retry", "rnk_pref_re
 
 // wtobAttemptedRole is the attempted-role pattern, which only the answers wtobRoleRetryAnswers
 // names carry; every other role item is outside the contract. B builds a message's item from its
-// delivery row (messages m join message_deliveries d, api/write_recipients.go:367-405 at B): the
-// role from the attempt's role: target and the item's session from the attempt (:393-396), item_id
+// delivery row (messages m join message_deliveries d, api/write_recipients.go:365-403 at B): the
+// role from the attempt's role: target and the item's session from the attempt (:391-394), item_id
 // the message, which is the one the Retry's path names, and kept exactly when the attempt is
 // queued. The recorded shape is one failed aside attempt 1 held by the role's session, beside the
 // Retry's one event.
@@ -967,7 +967,7 @@ func wtobInterestReads(entry, source string, d *identifierRequestEffectDelta, su
 }
 
 // wtobWriteReads adds the take-out of the interests reads B makes for the events its write
-// appended: one per owner topic subject of each (api/write_recipients.go:269-278), owed once by
+// appended: one per owner topic subject of each (api/write_recipients.go:267-276), owed once by
 // each answer whose effects the answer's window holds (identifierWToBRequest.WindowAnswers), since
 // every write that shares a flight reads the subjects of the events it names. A request the case
 // sends inside the answer's window (identifierWToBFixture.Nested) reads the subjects of its own
@@ -1000,7 +1000,7 @@ func wtobWriteReads(entry string, c *identifierWToBCase, want expectedWriteRecip
 // wtobWindowReads adds the take-out of the interests reads B makes in an R4 window answer, which
 // records a window's effects and no answer of its own (r4ObserveWindow): one per owner topic
 // subject of each event the window appended, as each write in the window reads them for its events
-// (api/write_recipients.go:269-278).
+// (api/write_recipients.go:267-276).
 func wtobWindowReads(c *identifierWToBCase, out *identifierWToBRules) error {
 	d := c.B.RequestEffects
 	if !identifierRequestEffectsObserved(d) {
@@ -1406,7 +1406,7 @@ func wtobWB4dAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	rule := wtobPlainBareRule("WB-4d", noContent)
 	if c.Preference {
 		// B finds no private recipients header on W's row, so deliverWriteAnswer fills in the empty
-		// unknown audience (api/write_recipients.go:477-479).
+		// unknown audience (api/write_recipients.go:475-477).
 		rule = wtobEnvelopeRule("WB-4d", noContent, wtobUnknownAudience())
 	}
 	rule.HeaderChecks["Idempotency-Replayed"] = wtobHeader("WB-4d", "Idempotency-Replayed", wtobReplayedLine, wtobReplayedLine)
@@ -2265,13 +2265,13 @@ func wtobDecodedSuggestion(stored any) (any, error) {
 }
 
 // wtobAcceptLost checks that the rows give B's lost on an accept, comment (acceptedComment,
-// api/comment_actions.go:840-846), the value false. B reads it from Ledger.LostOps
-// (docs/ledger.go:1719), which recordPublishedLoss sets after the publish
+// api/comment_actions.go:838-844), the value false. B reads it from Ledger.LostOps
+// (docs/ledger.go:1636), which recordPublishedLoss sets after the publish
 // (docs/stored_head.go:144-169): an empty verdict without a read where the write inserted no
 // text, otherwise a walk of the Yjs document at its stored head for the runs the write's own
 // client inserted, which no row holds. So the rows give false where the suggestion replaces with
 // nothing, or where the version the accept named (artifact_versions.accepted_from,
-// api/comment_actions.go:784-797) is the document's newest; a later version is an error, and a
+// api/comment_actions.go:782-795) is the document's newest; a later version is an error, and a
 // true or a null (no verdict) from B fails.
 func wtobAcceptLost(c *identifierWToBCase, comment map[string]any) error {
 	suggestion, _ := comment["suggestion"].(map[string]any)
@@ -2354,7 +2354,7 @@ func wtobDocumentApproval(c *identifierWToBCase, id string, latest int64) (map[s
 
 // wtobExpectedArtifact is B's object of artifact id as B's after snapshot holds it, without
 // write_recipients: model.Artifact, or on /api/v2 artifactV2, which carries the newest version's
-// facts and the count in place of the versions (api/v2_documents.go:214-298). List v2 permits only
+// facts and the count in place of the versions (api/v2_documents.go:211-290). List v2 permits only
 // live, non-primary, unowned docs with no role, so another document is a gap (errWtobGap).
 func wtobExpectedArtifact(c *identifierWToBCase, id string, v2 bool) (map[string]any, error) {
 	row, err := wtobAfterRow(c, "artifacts", "id", id)

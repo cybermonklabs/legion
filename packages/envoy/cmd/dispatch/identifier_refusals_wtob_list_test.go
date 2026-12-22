@@ -661,7 +661,7 @@ func identifierWToBApplyR4(cfg *r4ComparisonConfig, rules identifierWToBObservat
 }
 
 // identifierKeyedAnswerKept is B's limit on a keyed answer it keeps (keyedAnswerKept,
-// api/request_keys.go:139 at B); an answer past it is delivered early, a cell the list leaves
+// api/request_keys.go:140 at B); an answer past it is delivered early, a cell the list leaves
 // unexercised.
 const identifierKeyedAnswerKept = 1 << 20
 
@@ -837,7 +837,7 @@ func identifierWToBBodyActorID(body []byte) string {
 }
 
 // identifierWToBActingSession is the session B acts as for request (bearerSessionActor,
-// api/subscribers.go:442-446 at B): the session a broker-issued token proved, else the session the
+// api/subscribers.go:411-415 at B): the session a broker-issued token proved, else the session the
 // body's actor names, trimmed; "" where neither names one. An agent token proves no session of
 // its own to B, whatever session the harness minted it for.
 func identifierWToBActingSession(request identifierWToBRequest) string {

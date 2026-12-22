@@ -1100,8 +1100,8 @@ func (a *actorRowAnswerTee) RoundTrip(r *http.Request) (*http.Response, error) {
 // arm, so B's later native listener refusal is the failure control: H's field-refusal and no-effect
 // assertions run against B, and each boundary the section names must fail there on its own. The
 // guard-removal mutant this family kills is H without the actor.id lone-CR refusal in
-// bearerSessionActor's unbound branch (server.go:2088, where main only warns), which subscriptionRemover
-// reaches through sessionOrPersonActor (subscribers.go:413, ask_followers.go:180): its fresh H case
+// bearerSessionActor's unbound branch (server.go:2106, where main only warns), which subscriptionRemover
+// reaches through sessionOrPersonActor (subscribers.go:414, ask_followers.go:180): its fresh H case
 // then reads the listener and answers 404.
 
 const (
@@ -1136,7 +1136,7 @@ var actorOwnSessRoutes = []actorOwnSessRoute{
 // actorOwnSessCreds are the two non-browser bearers that prove no session and reach B's own-session
 // arm when the raw body and path sessions match: the shared agent token holds no person scope, the
 // personal token holds it, and on B neither takes the person fallback because the own-session case
-// is answered first (subscribers.go:394).
+// is answered first (subscribers.go:415 at B).
 var actorOwnSessCreds = []struct {
 	name string
 	cred identifierCredentialKind
@@ -1543,8 +1543,8 @@ func actorOwnSessCheckOK(checks []actorOwnSessCheck, name string) bool {
 // row; its record carries the source bound that actorOwnSessCachedBound and actorOwnSessPendingBound
 // state, and a state the run does
 // produce contradicts that bound and fails. Only the v1 issue route is driven: all four routes read
-// the session's interest through the same call (unsubscribeSession, subscribers.go:620), so one
-// listener's answer bounds them all.
+// the session's interest through the same call (unsubscribeSession, subscribers.go:621 at B, :607
+// at H), so one listener's answer bounds them all.
 func actorOwnSessStateProvenance(t *testing.T, h *identifierRefusalsHarness, entry identifierInventoryEntry, stack *identifierRoleStack, form string) {
 	t.Helper()
 	seq := h.caseCounter.Add(1)

@@ -31,7 +31,7 @@ import (
 // failed/unpinned against B kept-pin, and, on the v1 message reply, the definition writer. Each
 // branch is seeded through real API and listener admission, never SQL owners. The guard-removal
 // mutant this family kills is H without the actor.id lone-CR refusal in bearerSessionActor's
-// unbound branch (where main only warns, server.go:2066 at B and H): every branch's fresh H case
+// unbound branch (where main only warns, server.go:2106 at B and H): every branch's fresh H case
 // on the same reply path then answers 403 REPLY_FORBIDDEN and stores a key instead of 400 ACTOR_KIND.
 
 const (
