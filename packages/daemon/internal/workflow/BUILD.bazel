@@ -308,6 +308,7 @@ go_test(
         "join_wait_held_approval_test.go",
         "join_wait_move_glue_test.go",
         "join_wait_move_test.go",
+        "joined_head_signoff_test.go",
         "kept_approval_cleared_test.go",
         "kept_prompt_rows_test.go",
         "late_pull_request_test.go",
@@ -362,6 +363,7 @@ go_test(
         "merge_forward_task_rows_test.go",
         "merge_forward_task_step_test.go",
         "merge_gate_empty_head_test.go",
+        "merge_gate_merges_of_main_test.go",
         "merge_of_the_run_test.go",
         "merge_pull_request_test.go",
         "merge_snapshot_test.go",
@@ -391,7 +393,6 @@ go_test(
         "next_change_withdrawn_test.go",
         "next_change_write_test.go",
         "no_count_gates_test.go",
-        "notice_writers_doc_test.go",
         "nul_test.go",
         "open_change_todo_test.go",
         "owe_leaves_place_test.go",
@@ -509,6 +510,8 @@ go_test(
         "several_pull_requests_test.go",
         "sign_off_start_test.go",
         "sign_off_tasks_test.go",
+        "signoff_implements_nothing_test.go",
+        "signoff_join_wait_test.go",
         "silence_entry_test.go",
         "silence_test.go",
         "silent_phase_worker_test.go",
@@ -587,7 +590,6 @@ go_test(
         "view_task_test.go",
         "volume_test.go",
         "waiting_attester_on_main_test.go",
-        "waiting_line_band_test.go",
         "wake_backstop_test.go",
         "wake_integration_task_test.go",
         "wake_release_teardown_test.go",
@@ -612,15 +614,7 @@ go_test(
     check = ":held_merge_close_check",  # keep
     data = [
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
-        "//packages/daemon/cmd/legion:main.go",  # keep
-        "//packages/daemon/internal/admit:admit.go",  # keep
-        "//packages/daemon/internal/admit:awaiting_person_test.go",  # keep
-        "//packages/daemon/internal/admit:hold_test.go",  # keep
-        "//packages/daemon/internal/api:state.go",  # keep
-        "//packages/daemon/internal/daemon:awaiting_catchup.go",  # keep
         "//packages/daemon/internal/intake:all_files",  # keep
-        "//packages/daemon/internal/phase:phase.go",  # keep
-        "//packages/daemon/internal/record:all_files",  # keep
     ],
     deadline = 900,  # keep
     embed = [":workflow"],
@@ -688,7 +682,6 @@ go_test(
         "//packages/daemon/internal/wait",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/lockwaittest",
-        "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

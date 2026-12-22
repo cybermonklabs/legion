@@ -57,7 +57,7 @@ import {
 } from "./issue-page-k";
 import { withIssuePage } from "./issue-page-option";
 import { expect, test } from "./test";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectNothingLater, watchLoad } from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -1404,7 +1404,7 @@ test("a late Plan chart address after a reader act and a live focus loss keeps f
         await route.continue();
       }
     );
-    const traffic = watchApiRequests(page);
+    const traffic = await watchLoad(page);
     await gotoIssue(page, `${presetPath(issue.key, "plan")}#b-t2`);
     await expect.poll(() => held).toBeGreaterThan(0);
     await expect(planBody(page)).toBeVisible();
@@ -1416,8 +1416,7 @@ test("a late Plan chart address after a reader act and a live focus loss keeps f
     const offsets = await scrollOffsets(page);
     const before = await offsets();
     blocks.resolve();
-    await expect(row).toHaveCount(1);
-    await expectLoadSettled(traffic);
+    await expectNothingLater(page, traffic, () => expect(row).toHaveCount(1));
     await expectStillOnBody(page, offsets, before, "the addressed task's chart row was drawn");
   } finally {
     await reader.close();
