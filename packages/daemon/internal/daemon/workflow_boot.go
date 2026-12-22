@@ -10,10 +10,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -21,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -31,33 +34,44 @@ import (
 // since this release's last boot with it, and the reset puts the design gates of the project's
 // issues in version mode, ending no basis and telling nothing, and queues the gate seed of each
 // registered step of each tree in the workflow, whose verdict then tells each change from the
-// standing version mode reads. openWorkflow runs it before the boot's first write of a record and
-// before any fact: the repository backfill, the publications and seeds queued after it, the open
-// of the uncounted runs, the reconcile, the catch-up and the consumers all come after it, and so
-// do the daemon's port, its supervision and the image probe. The boot and the reset commit
-// together, so a boot that fails after this leaves its marked row, which it stamps as it returns
-// (stampRecordedBoot), and the next boot resets nothing over rows this release wrote since; and
-// run takes over the id written here (takeBoot) rather than recording a second row. A boot that
-// cannot write it fails, as the publications after it do. From here the engine holds every merge
-// in merging, every close of an issue in verifying and the opening of its production checks until
-// this boot's fact is applied (workflow.Engine.AwaitBoot), since that fact is applied beside the
-// consumers and every fact of the boot comes after this.
-func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store) error {
+// standing version mode reads. The same transaction queues the boot event of run, with settings
+// and the schema version the store records now that this boot's migrations ran, and after it the
+// designGate changes of the steps the reset moved (queueStateBoot), so each move commits with the
+// row it moved. openWorkflow runs it before the boot's first write of a record and before any
+// fact: the repository backfill, the publications and seeds queued after it, the open of the
+// uncounted runs, the reconcile, the catch-up and the consumers all come after it, and so do the
+// daemon's port, its supervision and the image probe. The boot and the reset commit together, so a
+// boot that fails after this leaves its marked row, which it stamps as it returns
+// (stampRecordedBoot), and its boot event, and the next boot resets nothing over rows this release
+// wrote since; and run takes over the id written here (takeBoot) rather than recording a second
+// row. A boot that cannot write it fails, as the publications after it do. From here the engine
+// holds every merge in merging, every close of an issue in verifying and the opening of its
+// production checks until this boot's fact is applied (workflow.Engine.AwaitBoot), since that fact
+// is applied beside the consumers and every fact of the boot comes after this.
+func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store, run string, settings api.Settings) error {
 	var reset record.GateReset
+	var schemaVersion int64
 	startedAt := time.Now().UTC()
 	id, err := st.RecordWorkflowBoot(ctx, w.dispatchProject, startedAt, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		reset, err = record.ResetGatesAfterEarlierRelease(ctx, tx, w.records, w.dispatchProject, w.gatedSteps, startedAt)
-		return err
+		if reset, err = record.ResetGatesAfterEarlierRelease(ctx, tx, w.records, w.dispatchProject, w.gatedSteps, startedAt); err != nil {
+			return err
+		}
+		version, err := st.SchemaVersionTx(ctx, tx)
+		if err != nil {
+			return fmt.Errorf("read the schema version of the boot event: %w", err)
+		}
+		schemaVersion = int64(version)
+		return w.queueStateBoot(ctx, tx, run, settings, schemaVersion, reset.Moved)
 	})
 	if err != nil {
 		return err
 	}
-	w.bootRecord, w.bootStore = id, st
+	w.bootRecord, w.bootStore, w.bootSchemaVersion = id, st, schemaVersion
 	w.engine.AwaitBoot(w.bootFact(id))
 	if reset.EarlierBoot != 0 {
 		w.log.Info("legion workflow boot found that an earlier release, or this release without the workflow, booted since this release's last boot with it, and put the project's design gates in version mode",
-			"earlierBoot", reset.EarlierBoot, "boot", id, "rowsReset", reset.Rows, "gateSeeds", reset.Seeds)
+			"earlierBoot", reset.EarlierBoot, "boot", id, "rowsReset", reset.Rows, "gateSeeds", reset.Seeds, "issuesWithMovedAnswers", len(reset.Moved))
 	}
 	return nil
 }
@@ -353,24 +367,37 @@ func (w *workflowRuntime) owedTaskDelivered(ctx context.Context, issue string, i
 // second run of the row, after a lease that lapsed mid-apply, answers as a repeat. A point whose
 // obligation has ended applies nothing, and its row finishes; a point the runner's time has not
 // reached is an error, and its row runs again on the outbox's backoff.
+//
+// A point of an issue the core holds and steps no event of (corerun.ErrPointHeld: an issue held for
+// its plan's unrecorded needs, record.HoldPlanSinks) is a wait, not a failure: the point
+// applies once the hold ends, and nothing of the daemon repairs it before then, so the row waits on
+// its backoff and the outbox logs it as a wait rather than ERROR on every attempt (wait.ErrWaiting,
+// the outbox's settle).
 func (w *workflowRuntime) deliverCorePoint(ctx context.Context, issue string, p record.CorePoint) error {
 	point, err := workflowcore.PointOf(issue, p)
 	if err != nil {
 		return err
 	}
-	_, err = w.runner.DeliverPoint(ctx, point)
+	if _, err = w.runner.DeliverPoint(ctx, point); errors.Is(err, corerun.ErrPointHeld) {
+		return fmt.Errorf("%w: %w", wait.ErrWaiting, err)
+	}
 	return err
 }
 
 // workflowCore is the workflow core as the daemon runs it over engine, which workflow.New builds it
 // with (workflow.CoreDoor): the adapter over the runtime's records and engine's writes, the core's
-// runner over the runtime's pool on the daemon's clock, the engine's (w.runner, which the outbox's
-// doors and the boot apply through too), and the engine's door to that runner. The runtime's
-// records are the store openWorkflow gives the engine (composeWorkflow), so the store New passes
-// is not read again.
+// runner over the runtime's pool on the daemon's clock, the engine's, under the runtime's limits
+// (coreLimits, the default ones where it holds none) (w.runner, which the outbox's doors and the
+// boot apply through too), and the engine's door to that runner. The runtime's records are the
+// store openWorkflow gives the engine (composeWorkflow), so the store New passes is not read
+// again.
 func (w *workflowRuntime) workflowCore(_ record.Store, engine *workflow.Engine) workflow.CoreEvents {
 	adapter := workflowcore.New(w.records, engine)
-	w.runner = workflowcore.Runner(w.pool, adapter).WithClock(engine)
+	limits := w.coreLimits
+	if limits == (coredaemon.Limits{}) {
+		limits = coredaemon.DefaultLimits()
+	}
+	w.runner = workflowcore.RunnerUnder(w.pool, adapter, limits).WithClock(engine)
 	return workflowcore.NewEvents(w.runner, adapter)
 }
 
@@ -422,10 +449,13 @@ func (w *workflowRuntime) repairCutoverMergers(ctx context.Context) error {
 // transaction of its own under the lock every fact applies under. run runs it before the listing's
 // reconcile, the boot's first admission pass, and before any fact, so each fact's settle ends such
 // a run as an open run, and a fact its agent's request applies waits for that agent's stream
-// first. It queues nothing, and a boot that runs again opens nothing; it logs how many runs it
-// opened when it opened any, once its transaction has committed. It logs too, at every boot and
-// zero included, how many issues stand on a sign-off the backfill could not prove
-// (record.Store.UnprovedSignOffs); the start each owes is named when it is written with no mark.
+// first. A boot that runs again opens nothing; it logs how many runs it opened when it opened any,
+// once its transaction has committed. It logs too, at every boot and zero included, how many
+// issues stand on a sign-off the backfill could not prove (record.Store.UnprovedSignOffs); the
+// start each owes is named when it is written with no mark. In the same transaction it queues the
+// write onto Dispatch of each attestation of an open run that no queued row writes
+// (record.Store.QueueOpenAttestations), so an attestation an earlier release wrote reaches
+// Dispatch without its step running again, and logs how many when it queued any.
 func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
@@ -443,6 +473,13 @@ func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
 			return err
 		}
 		pg.OnCommit(ctx, func() { w.log.Info(unprovedSignOffsLine, "count", unproved) })
+		queued, err := w.records.QueueOpenAttestations(ctx, tx, w.dispatchProject)
+		if err != nil {
+			return err
+		}
+		if queued != 0 {
+			pg.OnCommit(ctx, func() { w.log.Info("queued the attestations of open runs onto Dispatch", "count", queued) })
+		}
 		return nil
 	}); err != nil {
 		return fmt.Errorf("open the runs of %s no start of this release counted: %w", w.dispatchProject, err)

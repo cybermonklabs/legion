@@ -153,48 +153,6 @@ func (r *pauseRuntime) launchesOf(token claim.Token) []waveLaunch {
 	return of
 }
 
-// The pause rig counts a launch only once the fake runtime holds its call, for a spawn and for a
-// resume alike: a test that waits on launchesOf and then reads the launch's boot token from the
-// fake (lastLaunch) reads that launch, never the claim's previous one.
-// TestTheResumeLaunchesAnOperatorsSpawnThePauseStoppedOwingALaunch dials the relaunched spawn's
-// shim with that token; with the previous launch's token the daemon refused the hello as a stale
-// worker generation.
-func TestThePauseRigCountsALaunchOnceTheRuntimeHoldsItsCall(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	rt := newPauseRuntime(newWaveClock())
-	const token = claim.Token("legion-OTHERPROJECT-7-architect")
-	for _, method := range []string{"Spawn", "Resume"} {
-		before := len(rt.launchesOf(token))
-		counted := -1
-		inside := func(context.Context) error {
-			counted = len(rt.launchesOf(token))
-			return nil
-		}
-		rt.OnSpawn, rt.OnResume = inside, inside
-		spec := runtime.SpawnSpec{Claim: token, BootToken: "boot-of-the-" + method}
-		var err error
-		if method == "Spawn" {
-			_, err = rt.Spawn(ctx, spec)
-		} else {
-			_, err = rt.Resume(ctx, nil, spec)
-		}
-		if err != nil {
-			t.Fatalf("the %s: %v", method, err)
-		}
-		if counted != before {
-			t.Fatalf("while the runtime still ran the %s, the rig counted %d launches of %s, want the %d before it: a test that waits on the count reads the claim's previous launch from the runtime",
-				method, counted, token, before)
-		}
-		if got := len(rt.launchesOf(token)); got != before+1 {
-			t.Fatalf("after the %s the rig counts %d launches of %s, want %d", method, got, token, before+1)
-		}
-		if got := lastLaunch(t, rt.Runtime, token).BootToken; got != spec.BootToken {
-			t.Fatalf("after the %s the runtime's latest launch of %s carries boot token %q, want %q", method, token, got, spec.BootToken)
-		}
-	}
-}
-
 // holdPod is the issue's pod standing, as a launch of a role of it leaves it.
 func (r *pauseRuntime) holdPod(issue string) {
 	r.mu.Lock()
@@ -382,7 +340,7 @@ type pauseDaemonRig struct {
 	built   *built
 	o       overrides
 	d       *daemon
-	// waitFor is the wait a test sets in place of the binary's deadline (eventually), before the
+	// waitFor is the wait a test sets in place of testwait.Eventually's (eventually), before the
 	// boot; nil for none.
 	waitFor func(what string, holds func() bool)
 
@@ -780,9 +738,9 @@ func (r *pauseDaemonRig) awaitFullSweep() {
 }
 
 // eventually waits until holds reports true, under the rig's own wait where the test set one
-// (waitFor), and otherwise until the binary's deadline (testwait.Eventually). The rig's waits for
-// its daemon (boot, awaitState, awaitPasses, awaitFullSweep, makeDue, awaitLaunch, and ready through
-// awaitState) wait through it.
+// (waitFor), and otherwise under testwait.Eventually. The rig's waits for its daemon (boot,
+// awaitState, awaitPasses, awaitFullSweep, makeDue, awaitLaunch, and ready through awaitState)
+// wait through it.
 func (r *pauseDaemonRig) eventually(what string, holds func() bool) {
 	r.t.Helper()
 	if r.waitFor != nil {

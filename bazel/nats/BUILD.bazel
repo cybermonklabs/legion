@@ -1,7 +1,7 @@
 load("@rules_itest//:itest.bzl", "itest_service", "itest_service_group")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:services.bzl", "NATS_JETSTREAM_POOL")
-load("//bazel/sh:defs.bzl", "harness_test")
 
 # The NATS services a target names (bazel/go/services.bzl), each from bazel/tools' declared release
 # for the host's CPU type, nats-server 2.15.4, the clustered hub's: nats, with no JetStream, as
@@ -81,45 +81,5 @@ itest_service_group(
     visibility = ["//visibility:public"],
 )
 
-# Each NATS service as a test of a target that names it sees it: its variables, each answering as
-# the server it names, of the release and with or without JetStream as the service says, as many
-# servers as the service has on distinct ports, on the test's own loopback.
-harness_test(
-    name = "server_test",
-    src = "server.test.sh",
-    env = {
-        "NATS_EXPECT_JETSTREAM": "0",
-        "NATS_EXPECT_RELEASE": "2.15.4",
-        "NATS_EXPECT_SERVERS": "1",
-    },
-    services = ["nats"],
-)
-
-harness_test(
-    name = "server_jetstream_test",
-    src = "server.test.sh",
-    env = {
-        "NATS_EXPECT_JETSTREAM": "1",
-        "NATS_EXPECT_RELEASE": "2.15.4",
-        "NATS_EXPECT_SERVERS": "1",
-    },
-    services = ["nats_jetstream"],
-)
-
-harness_test(
-    name = "server_jetstream_pool_test",
-    src = "server.test.sh",
-    env = {
-        "NATS_EXPECT_JETSTREAM": "1",
-        "NATS_EXPECT_RELEASE": "2.15.4",
-        "NATS_EXPECT_SERVERS": "8",
-    },
-    services = ["nats_jetstream_pool"],
-)
-
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

@@ -1,0 +1,12 @@
+package unqualifiedcolumn
+
+import "context"
+
+// editNoticeVersionMarkdown reads a version's text by the column's bare name.
+func editNoticeVersionMarkdown(ctx context.Context, q querier, artifactID string, number int) (string, error) {
+	var markdown string
+	err := q.QueryRow(ctx, `
+		select coalesce(markdown, '') from artifact_versions where artifact_id = $1 and number = $2
+	`, artifactID, number).Scan(&markdown)
+	return markdown, err
+}

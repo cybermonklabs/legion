@@ -26,12 +26,18 @@ const (
 // trajectory-s-legion-implementer[bot].
 var stagingBot = runActor{Login: "legion-implementer[bot]", ID: 343353655}
 
-func checkRunActor(out *result, run int64, field string, actor *runActor) {
-	if actor == nil || actor.Login == "" || actor.ID <= 0 {
-		out.unread("run %d %s is missing or unreadable", run, field)
-	} else if *actor != stagingBot {
-		out.fail("run %d %s is %s (%d), not %s (%d)", run, field, actor.Login, actor.ID, stagingBot.Login, stagingBot.ID)
+// checkBotActor holds actor, which subject names, to App 5341240's bot user, and reports whether
+// it is that user.
+func checkBotActor(out *result, subject string, actor *runActor) bool {
+	switch {
+	case actor == nil || actor.Login == "" || actor.ID <= 0:
+		out.unread("%s is missing or unreadable", subject)
+	case *actor != stagingBot:
+		out.fail("%s is %s (%d), not %s (%d)", subject, actor.Login, actor.ID, stagingBot.Login, stagingBot.ID)
+	default:
+		return true
 	}
+	return false
 }
 
 const cacheArtifact = "bazel-bep-"
@@ -128,8 +134,8 @@ func checkStaging(r *stagingRecord, o options) result {
 	if r.Run.Path != stagingWorkflow {
 		out.fail("run %d is of workflow %q, not %s", r.Run.ID, r.Run.Path, stagingWorkflow)
 	}
-	checkRunActor(&out, r.Run.ID, "actor", r.Run.Actor)
-	checkRunActor(&out, r.Run.ID, "triggering_actor", r.Run.TriggeringActor)
+	checkBotActor(&out, fmt.Sprintf("run %d actor", r.Run.ID), r.Run.Actor)
+	checkBotActor(&out, fmt.Sprintf("run %d triggering_actor", r.Run.ID), r.Run.TriggeringActor)
 	if !stagingRef.MatchString(r.Run.HeadBranch) {
 		out.fail("head_branch %q is not a two-level staging ref", r.Run.HeadBranch)
 	}

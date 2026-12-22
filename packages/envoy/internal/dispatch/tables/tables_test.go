@@ -1,6 +1,7 @@
 package tables
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -76,4 +77,52 @@ func TestTheMostSpecificClaimWins(t *testing.T) {
 	})
 
 	claimRulesOfTheOrder(t)
+}
+
+func TestEachLintMarkerHoldsItsPattern(t *testing.T) {
+	for pattern, marker := range map[string]string{
+		"./cmd/dispatch/...":                        "cmd--dispatch",
+		"./cmd/dispatch-grant/...":                  "cmd--dispatch-grant",
+		"./internal/dispatch/store/peoplestore/...": "internal--dispatch--store--peoplestore",
+	} {
+		if got, err := LintMarker(pattern); err != nil || got != marker {
+			t.Errorf("LintMarker(%q) = %q, %v, want %q", pattern, got, err, marker)
+		}
+	}
+	for _, pattern := range []string{"./...", "./cmd/dispatch", "cmd/dispatch/...", ""} {
+		if got, err := LintMarker(pattern); err == nil {
+			t.Errorf("LintMarker(%q) = %q, want an error: it is not of the form ./<directory>/...", pattern, got)
+		}
+	}
+
+	dir := PackageDir + "/" + LintPackagesDir
+	marker := func(pattern string) *fstest.MapFile { return &fstest.MapFile{Data: []byte(pattern + "\n")} }
+	t.Run("the patterns that the markers hold, sorted by pattern", func(t *testing.T) {
+		// A marker's name sorts before the names that extend it, and its pattern after them, since
+		// - sorts before /; a misnamed marker still gives the pattern it holds.
+		got, err := ReadLintPackages(fstest.MapFS{
+			dir + "/cmd--dispatch":       marker("./cmd/dispatch/..."),
+			dir + "/cmd--dispatch-grant": marker("./cmd/dispatch-grant/..."),
+			dir + "/aa-misnamed":         marker("./going/..."),
+		})
+		if want := []string{"./cmd/dispatch-grant/...", "./cmd/dispatch/...", "./going/..."}; err != nil || !slices.Equal(got, want) {
+			t.Errorf("ReadLintPackages = %v, %v, want %v", got, err, want)
+		}
+	})
+	t.Run("an absent directory", func(t *testing.T) {
+		if got, err := ReadLintPackages(fstest.MapFS{}); err != nil || len(got) > 0 {
+			t.Errorf("ReadLintPackages = %v, %v, want no pattern and no error", got, err)
+		}
+	})
+	for name, repo := range map[string]fstest.MapFS{
+		"a marker with two patterns": {dir + "/going": {Data: []byte("./going/...\n./steprecord/...\n")}},
+		"an empty marker":            {dir + "/going": {}},
+		"a directory of markers":     {dir + "/going/steprecord": marker("./steprecord/...")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got, err := ReadLintPackages(repo); err == nil || !strings.Contains(err.Error(), dir+"/going") {
+				t.Errorf("ReadLintPackages = %v, %v, want an error that names %s/going", got, err, dir)
+			}
+		})
+	}
 }

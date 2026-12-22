@@ -174,7 +174,10 @@ describe("the standby a shared app server's owner or hook starts", () => {
     const { bundle, out, log } = fakeBundle("from-hook")
     process.env["CODEX_ENVOY_TEST_UNRELATED"] = "kept out"
     try {
-      const child = spawnCodexEnvoyStandby(bundle, 4242, "start-time", log, "/state/of/plugin")
+      const child = spawnCodexEnvoyStandby(bundle, 4242, "start-time", log, {
+        kind: "hook",
+        stateDirectory: "/state/of/plugin",
+      })
       const seen = await started(child, out)
       expect(seen.argv).toEqual(["--codex-standby", "4242", "start-time", "--from-hook"])
       expect(seen.cwd).toBe(join(root, "from-hook"))
@@ -780,8 +783,12 @@ describe("a shared owner's standby startup failures", () => {
     })
     const snapshot = async (count: number) => {
       while (snapshots.length < count) {
-        if (owner.exitCode !== null)
-          throw new Error(`the owner exited ${owner.exitCode}; stderr: ${stderr}`)
+        // An owner a signal stopped has no exit code, and the poll its exit resolved would turn
+        // this loop into one that never yields to a timer, so the row's guard could not end it.
+        if (owner.exitCode !== null || owner.signalCode !== null)
+          throw new Error(
+            `the owner exited ${owner.exitCode ?? owner.signalCode}; stderr: ${stderr}`,
+          )
         await polled.promise
       }
       const seen = snapshots[count - 1]

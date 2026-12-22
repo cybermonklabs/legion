@@ -15,7 +15,7 @@ import (
 // parent while it waits.
 // The rig's implementer and architect are both released, as the idle rule leaves a waiting
 // parent's quiet pod, so the settlement that wakes a released implementer at work
-// (TestACISettlementWakesTheReleasedPhaseWorker) is the control: here it wakes nobody, queues no
+// (TestASecondSettlementBeforeTheWokenRoleIsBackIsToldToIt) is the control: here it wakes nobody, queues no
 // start, records no resume, and the settlement's own role messages (tellChecks) go to nobody.
 func TestASettlementOnAWaitingParentWakesNoRoleAndTellsNone(t *testing.T) {
 	t.Parallel()

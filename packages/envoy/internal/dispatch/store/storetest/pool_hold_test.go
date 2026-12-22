@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -108,7 +109,7 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool(t *testing
 	names := make([]string, slots)
 	dropped := false
 	for i := range names {
-		names[i] = randomName(t, "dispatch_test_")
+		names[i] = randomName(t, testDatabasePrefix)
 		if _, err := shared.admin.Exec(ctx, "create database "+names[i]+" strategy file_copy"); err != nil {
 			t.Fatalf("create a database to drop: %v", err)
 		}
@@ -332,3 +333,6 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeldC
 		}
 	}
 }
+
+// adminWait reads how long a failed wait of adminExec's waited, and its bound.
+var adminWait = regexp.MustCompile(`wait for an admin connection \(waited (\S+) of a (\S+) bound\): `)

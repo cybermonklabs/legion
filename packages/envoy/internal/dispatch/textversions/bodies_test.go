@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -600,7 +601,7 @@ func decideBoundTo1Byte(t *testing.T, database *store.Store, logs *logtest.Buffe
 	t.Helper()
 	tx, _ := textversionstest.BeginTransaction(t, database)
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	_, decidedEvents, err := decideVersions(t.Context(), tx, slog.New(slog.NewJSONHandler(logs, nil)), &currentRules, batch, 1)
+	_, decidedEvents, err := decideVersions(t.Context(), tx, slog.New(slog.NewJSONHandler(logs, nil)), &currentRules, versionReadsOf(versions.HeadForm), batch, 1)
 	return decidedEvents, err
 }
 
@@ -832,7 +833,7 @@ func readBatch(t *testing.T, database *store.Store, after, through int64) []even
 	ctx := t.Context()
 	tx, _ := textversionstest.BeginTransaction(t, database)
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	read, _, err := newFiller(database.Pool, nil, clock.Real(), 0).readEvents(ctx, tx, after, through)
+	read, _, err := newFiller(database.Pool, nil, clock.Real(), 0, versions.HeadForm).readEvents(ctx, tx, after, through)
 	if err != nil {
 		t.Fatalf("read the events after event %d: %v", after, err)
 	}
@@ -849,11 +850,11 @@ func decideAndWrite(t *testing.T, database *store.Store, logs *logtest.Buffer, b
 	ctx := t.Context()
 	var got decided
 	textversionstest.Commit(t, database, func(tx pgx.Tx) {
-		decidedVersions, _, err := decideVersions(ctx, tx, slog.New(slog.NewJSONHandler(logs, nil)), &currentRules, batch, batchBytes)
+		decidedVersions, _, err := decideVersions(ctx, tx, slog.New(slog.NewJSONHandler(logs, nil)), &currentRules, versionReadsOf(versions.HeadForm), batch, batchBytes)
 		if err != nil {
 			t.Fatalf("decide the versions: %v", err)
 		}
-		if err := insertVersions(ctx, tx, decidedVersions.Versions, false); err != nil {
+		if err := insertVersions(ctx, tx, versionReadsOf(versions.HeadForm), decidedVersions.Versions, false); err != nil {
 			t.Fatalf("write the versions: %v", err)
 		}
 		got = decidedVersions

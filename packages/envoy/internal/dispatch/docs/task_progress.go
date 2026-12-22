@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -339,14 +340,15 @@ type taskProgressIssue struct {
 }
 
 // taskProgressSnapshot reads at most $2 drifted issues after the key $1, in key order, each with
-// the latest version of its primary document and the markdown of its newest version that holds
-// markdown, or the empty text. The drift predicate filters the issues before the select list is
-// read, so an issue whose count is current costs the predicate's index reads and no markdown.
-const taskProgressSnapshot = `
+// the latest version of its primary document and the text of its newest version that holds
+// document text (versions.IsDocument, versions.TextOf), or the empty text. The drift predicate
+// filters the issues before the select list is read, so an issue whose count is current costs the
+// predicate's index reads and no text.
+var taskProgressSnapshot = `
 	select i.key, ` + latestPrimaryVersion + `,
 	       coalesce((
-	         select v.markdown from artifacts a join artifact_versions v on v.artifact_id = a.id
-	         where a.issue_key = i.key and a.is_primary and v.markdown is not null
+	         select ` + versions.TextOf("v") + ` from artifacts a join artifact_versions v on v.artifact_id = a.id
+	         where a.issue_key = i.key and a.is_primary and ` + versions.IsDocument("v") + `
 	         order by v.number desc limit 1
 	       ), '')
 	from issues i
@@ -422,13 +424,11 @@ const taskProgressRemaining = `select exists(select 1 from issues i where ` + Ta
 
 // publishTaskProgress is a batch's publish, in a transaction of its own: it tries the owner lock of
 // each counted issue without waiting (store.TryLockOwners, the advisory form of `for no key update
-// skip locked`, which beside an earlier build in the fleet tries the owners' rows that way too), so
-// an issue another writer holds is left drift for the next pass; then writes the counts and stamps
-// of the issues it took in one statement (taskProgressPublish), which leaves out an issue whose
-// version moved, or whose count another writer recorded, after the snapshot; then reads whether
-// drift remains anywhere (taskProgressRemaining); and commits. After its begin it runs those four
-// statements, and one more where TryLockOwners takes owner rows beside an earlier build. It
-// answers the keys it wrote.
+// skip locked`), so an issue another writer holds is left drift for the next pass; then writes the
+// counts and stamps of the issues it took in one statement (taskProgressPublish), which leaves out
+// an issue whose version moved, or whose count another writer recorded, after the snapshot; then
+// reads whether drift remains anywhere (taskProgressRemaining); and commits. After its begin it
+// runs those four statements. It answers the keys it wrote.
 func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgressIssue) (written []string, remaining bool, err error) {
 	err = s.runTaskProgressTransaction(ctx, "publish", len(counted), func(ctx context.Context, tx pgx.Tx) error {
 		owners := make([]store.Owner, len(counted))

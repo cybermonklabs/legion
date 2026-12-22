@@ -148,6 +148,105 @@ func TestWorkerAcceptsManagedUserRepository(t *testing.T) {
 	}
 }
 
+// The worker answers the questions of a repository whose objects GitHub names in SHA-256, whose
+// commits are 64 hex digits, as it answers a SHA-1 repository's: its clone takes the origin's
+// format, a conflicting head is a conflict and a clean one is clean. That holds also on a fresh
+// worker whose first request about the repository names no commit, as the merge bot's delete of
+// its staging refs does: the clone that delete makes is replaced once a request names commits of
+// the other format.
+func TestWorkerAnswersARepositoryOfEitherObjectFormat(t *testing.T) {
+	t.Parallel()
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			o := mergewindowtest.NewOriginFormat(t, format)
+			for _, deleteFirst := range []bool{false, true} {
+				server := httptest.NewServer(conflicts.NewHandler(t.TempDir(), o.URL(), 1))
+				client := conflicts.NewClient(server.URL, server.Client())
+				if deleteFirst {
+					if err := client.DeleteStagingRefs(t.Context(), conflicts.DeleteRefsRequest{
+						Repo: "o/r", Refs: []string{"automation/merge-bot/0192f3b4-5c6d-7e8f-9a0b-1c2d3e4f5a6b/1"}}); err != nil {
+						server.Close()
+						t.Fatalf("the staging-ref delete that comes first: %v", err)
+					}
+				}
+				r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{
+					{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}, {Head: o.SHA("m_new"), Protected: o.SHA("p11")}}})
+				server.Close()
+				if err != nil {
+					t.Fatalf("delete first %v: %v", deleteFirst, err)
+				}
+				if len(r.Answers) != 2 || r.Answers[0].Verdict != "conflict" || r.Answers[1].Verdict != "clean" {
+					t.Fatalf("delete first %v: answers %+v, want a conflict and a clean head", deleteFirst, r.Answers)
+				}
+			}
+		})
+	}
+}
+
+// A request whose commits are all 40 digits about a SHA-256 repository, which the worker's API
+// takes from its caller, fails, and leaves the clone as it is: only an empty clone, which a
+// request that named no commit made, is replaced for the other format. Replacing a filled one would
+// drop every commit and kept result it holds, so each such request would wipe the repository's
+// work. The next question about commits the clone holds makes no repository.
+func TestAFilledCloneIsNotReplacedForCommitsOfTheOtherFormat(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOriginFormat(t, "sha256")
+	h := conflicts.NewHandler(t.TempDir(), o.URL(), 1)
+	server := httptest.NewServer(h)
+	defer server.Close()
+	client := conflicts.NewClient(server.URL, server.Client())
+	r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{
+		{Head: o.SHA("m_conflict"), Protected: o.SHA("p11")}}})
+	if err != nil || len(r.Answers) != 1 || r.Answers[0].Verdict != "conflict" {
+		t.Fatalf("the first question: %+v, %v; want a conflict", r, err)
+	}
+	before, _ := conflicts.Stats(h, "o/r")
+	sha1 := func(digit string) string { return strings.Repeat(digit, 40) }
+	r, err = client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: sha1("a"), Questions: []conflicts.Question{
+		{Head: sha1("b"), Protected: sha1("c")}}})
+	if err != nil || len(r.Answers) != 1 || r.Answers[0].Verdict != "error" {
+		t.Fatalf("the 40-digit question: %+v, %v; want an error answer", r, err)
+	}
+	r, err = client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{
+		{Head: o.SHA("m_new"), Protected: o.SHA("p11")}}})
+	if err != nil || len(r.Answers) != 1 || r.Answers[0].Verdict != "clean" {
+		t.Fatalf("the question after it: %+v, %v; want a clean head", r, err)
+	}
+	after, _ := conflicts.Stats(h, "o/r")
+	if after.Git["init"].Calls != before.Git["init"].Calls {
+		t.Errorf("git init ran %d times after the first question, want 0: the clone was replaced", after.Git["init"].Calls-before.Git["init"].Calls)
+	}
+}
+
+// A worker that restarts over the clones of the one before it, as a container restarted in its pod
+// does on the pod's volume, reads a kept clone's object format off the clone: it keeps a SHA-256
+// repository's filled clone and makes its comparison repositories in SHA-256, so it answers that
+// repository's questions with no new clone.
+func TestARestartedWorkerReadsItsKeptCloneFormat(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOriginFormat(t, "sha256")
+	gitDir := t.TempDir()
+	ask := func(head string, verdict conflicts.Verdict) conflicts.RepositoryStats {
+		h := conflicts.NewHandler(gitDir, o.URL(), 1)
+		server := httptest.NewServer(h)
+		defer server.Close()
+		client := conflicts.NewClient(server.URL, server.Client())
+		r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: o.SHA("main"), Questions: []conflicts.Question{
+			{Head: o.SHA(head), Protected: o.SHA("p11")}}})
+		if err != nil || len(r.Answers) != 1 || r.Answers[0].Verdict != verdict {
+			t.Fatalf("%s: %+v, %v; want %s", head, r, err, verdict)
+		}
+		stats, _ := conflicts.Stats(h, "o/r")
+		return stats
+	}
+	ask("m_conflict", "conflict")
+	restarted := ask("m_new", "clean")
+	if calls := restarted.Git["init"].Calls; calls != 1 {
+		t.Errorf("the restarted worker ran git init %d times, want 1 (its one comparison repository)", calls)
+	}
+}
+
 func TestWorkerCachesImmutableAnswersAndKeepsQuestionOrder(t *testing.T) {
 	t.Parallel()
 	o := mergewindowtest.NewOrigin(t)
@@ -202,7 +301,7 @@ func TestWorkerCachesImmutableAnswersAndKeepsQuestionOrder(t *testing.T) {
 // moves those loose objects aside too, still answers every question from the packs the passes
 // kept.
 //
-// Not parallel: it sets the package variable maintainEvery (conflicts.SetMaintainEvery).
+//nolint:paralleltest // it sets the package variable maintainEvery (conflicts.SetMaintainEvery).
 func TestWorkerMaintenanceKeepsWhatItFetched(t *testing.T) {
 	o := mergewindowtest.NewOrigin(t)
 	gitDir := t.TempDir()
@@ -925,7 +1024,7 @@ const deadlineAhead = time.Minute
 // the stopped re-merge keeps no verdict: the next request for that pair re-merges it again and gets
 // its answer.
 //
-// Not parallel: it sets the package variable remergePause (conflicts.PauseRemerge).
+//nolint:paralleltest // it sets the package variable remergePause (conflicts.PauseRemerge).
 func TestADeadlineAnswersARemergeStillRunningWithAnError(t *testing.T) {
 	// The test logs where its time goes, the shared fixture's span and the rest's: the worker's own
 	// log lines mark no end of the fixture, and go test -json gives a parallel test other tests' lines.
@@ -1057,8 +1156,7 @@ func TestADeadlineAnswersAPairBehindTheFetchLock(t *testing.T) {
 // holds it, and the stopped re-merge keeps no verdict: once the stub is let go, the next request
 // for the pair runs git merge-tree again and gets its answer.
 //
-// Not parallel: it sets the package variable gitWaitDelay, and it bounds on the wall clock the span
-// from the move to git merge-tree's return, against that wait.
+//nolint:paralleltest // it sets the package variable gitWaitDelay, and it bounds on the wall clock the span from the move to git merge-tree's return, against that wait.
 func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 	start := time.Now()
 	// os/exec's wait for the output runs on the wall clock, so the test shortens the worker's 10 s.
@@ -1187,7 +1285,7 @@ func TestAGitWhoseChildHoldsItsOutputReturnsWithinItsWaitDelay(t *testing.T) {
 // the worker has only after the hold, beside the others', each the answer a worker with nothing
 // held gives.
 //
-// Not parallel: it sets the package variable remergePause (conflicts.PauseRemerge).
+//nolint:paralleltest // it sets the package variable remergePause (conflicts.PauseRemerge).
 func TestAForwardMergeRequestWithNoDeadlineWaitsForEveryPair(t *testing.T) {
 	o := mergewindowtest.NewOrigin(t)
 	base := o.SHA("main")
@@ -1290,7 +1388,7 @@ func TestAnAnswerPutOnceThePairWorkEndedCountsAsNone(t *testing.T) {
 // refs of the two commits fetched last, whatever their commit dates say: a commit dated 2099 and
 // fetched first loses its ref.
 //
-// Not parallel: it sets the package variables maintainEvery and keepFetchedRefs.
+//nolint:paralleltest // it sets the package variables maintainEvery and keepFetchedRefs.
 func TestMaintenanceKeepsTheRefsOfTheLatestFetches(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1)
 	conflicts.SetKeepFetchedRefs(t, 2)
@@ -1339,7 +1437,7 @@ func TestMaintenanceKeepsTheRefsOfTheLatestFetches(t *testing.T) {
 // gives. Once the pass ends, Stats lists it, counting the stop in the time it ran and not in the
 // time it held the questions off.
 //
-// Not parallel: it sets the package variable maintainEvery and the repack pause.
+//nolint:paralleltest // it sets the package variable maintainEvery and the repack pause.
 func TestAPassInItsRepackHoldsNoQuestionOff(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1<<62)
 	o := mergewindowtest.NewOrigin(t)
@@ -1427,7 +1525,7 @@ func TestAPassInItsRepackHoldsNoQuestionOff(t *testing.T) {
 // the handler does not hold and fewer than one unit. Placed one unit ahead, it makes the next
 // request start exactly one pass, which Stats lists once it ends.
 //
-// Not parallel: it sets the package variable maintainEvery.
+//nolint:paralleltest // it sets the package variable maintainEvery.
 func TestMaintainAfterPlacesOnePass(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1<<62)
 	o := mergewindowtest.NewOrigin(t)
@@ -1509,7 +1607,7 @@ func TestMaintainAfterPlacesOnePass(t *testing.T) {
 // "unable to create temporary file: No such file or directory". A forward-merge answer on p14
 // before the pass fetches a second small pack, so the pass has packs to roll up.
 //
-// Not parallel: it sets the package variables maintainEvery and repackPause.
+//nolint:paralleltest // it sets the package variables maintainEvery and repackPause.
 func TestMaintenanceRepackKeepsEmptyObjectDirsWhileComparisonsRun(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1<<62)
 	o := mergewindowtest.NewOrigin(t)
@@ -1609,7 +1707,7 @@ func TestMaintenanceRepackKeepsEmptyObjectDirsWhileComparisonsRun(t *testing.T) 
 // every question from the maintained clone alone (origin moved away), whose first request moves
 // the loose objects aside, identically to NewUnchangedHandler.
 //
-// Not parallel: it sets the package variables maintainEvery and repackPause.
+//nolint:paralleltest // it sets the package variables maintainEvery and repackPause.
 func TestMaintenanceReplacesOldPacksAndKeepsConcurrentFetchPacks(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1<<62)
 	o := mergewindowtest.NewOrigin(t)

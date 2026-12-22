@@ -23,6 +23,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -338,7 +339,7 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 func calledMains(run FetchedRun) (commit, why string) {
 	var named []string
 	for _, called := range run.ReferencedWorkflows {
-		if callsCIResults(called.Path, run.Repository) && called.Ref == ciResultsRef && isCommit(called.SHA) {
+		if callsCIResults(called.Path, run.Repository) && called.Ref == ciResultsRef && commitid.Valid(called.SHA) {
 			return called.SHA, ""
 		}
 		named = append(named, fmt.Sprintf("%q at the ref %q and the commit %q",
@@ -365,11 +366,6 @@ func callsCIResults(path, repository string) bool {
 // callerShape's shape with no with: mapping.
 func mainsCall(repository string) string {
 	return repository + "/" + contracts.CIResultsPath + "@" + ciResultsBranch
-}
-
-// isCommit reports whether text is a commit as GitHub names one: 40 lowercase hex digits.
-func isCommit(text string) bool {
-	return len(text) == 40 && strings.Trim(text, "0123456789abcdef") == ""
 }
 
 // readCaller reads CIResultsPushPath at run's commit with the App, as specresults reads a workflow
