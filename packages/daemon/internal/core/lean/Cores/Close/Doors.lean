@@ -44,6 +44,62 @@ inductive Writer where
   | controller
   deriving DecidableEq, Repr
 
+/-- A Dispatch move as delivered live or found in the event log during recovery. Logins
+are canonical, and `personCredential` is Dispatch's server-written person stamp. -/
+structure StatusEvent where
+  actor : Writer
+  login : String
+  personCredential : Bool
+  status : String
+  deriving DecidableEq, Repr
+
+/-- The close wait published to Dispatch, including the initiator if their own pull request
+has not opened. `none` at the call site means there is no published wait. -/
+inductive CloseWait where
+  | unnamed
+  | named (initiator : String)
+  deriving DecidableEq, Repr
+
+/-- Inputs of the pre-pull-request arm of Go's `CloseWaits`. `initiator` is the login on
+the open carried person request that started this change, not a login on an older request. -/
+structure PrePullRequestWait where
+  onNextChange : Bool
+  inWorkflow : Bool
+  phase : String
+  hasOwnPullRequest : Bool
+  carriesPersonRequest : Bool
+  initiator : Option String
+
+def PrePullRequestWait.published (w : PrePullRequestWait) : Option CloseWait :=
+  if w.onNextChange && w.inWorkflow && w.phase != "held" && w.phase != "verifying" &&
+      !w.hasOwnPullRequest && w.carriesPersonRequest then
+    some (w.initiator.elim .unnamed .named)
+  else none
+
+def CloseWait.permits (w : CloseWait) (login : String) : Bool :=
+  match w with
+  | .unnamed => true
+  | .named initiator => initiator == login
+
+/-- The scope check and the daemon and repair exemptions have already run. Dispatch
+uses the credential, not the recorded actor kind, to refuse a status change to done. -/
+def refusesWaitingDone (event : StatusEvent) (wait : Option CloseWait) : Bool :=
+  event.status == "done" && wait.any (fun w => !(event.personCredential && w.permits event.login))
+
+/-- The person identity used by the daemon's workflow, for the same event on either intake path. -/
+def StatusEvent.person (event : StatusEvent) (wait : CloseWait) : Option String :=
+  if event.login != "" && (event.actor == .person ||
+      (event.personCredential && event.status == "done" && wait != .unnamed)) then
+    some event.login
+  else none
+
+def StatusEvent.closingPerson (event : StatusEvent) (wait : CloseWait) : Bool :=
+  (event.person wait).any fun login => event.status != "done" || wait.permits login
+
+def StatusEvent.writer (event : StatusEvent) (wait : CloseWait) : Writer :=
+  if (event.person wait).isSome then .person
+  else if event.actor == .person then .outsideSession else event.actor
+
 /-- The standing and merge facts read by `putScopeAt` after a task's move. -/
 structure TaskCompletion where
   wouldStandDone : Bool
@@ -57,6 +113,8 @@ structure TaskCompletion where
 inductive Door where
   /-- A status `status` written in Dispatch by `writer`. -/
   | status (writer : Writer) (status : String)
+  /-- An arriving or recovered Dispatch event for an issue whose close waits. -/
+  | statusEvent (event : StatusEvent) (wait : CloseWait)
   /-- The merge of the issue's pull request, in a tree that lingers or not. -/
   | merge (lingers : Bool)
   /-- The close's judge (`judgeClose`), which every event that changes an input of the wait calls. -/
@@ -106,13 +164,17 @@ inductive DoneBy where
 def outOfWorkflow (status : String) : Bool :=
   status == "done" || status == "backlog" || status == "icebox" || status == "triage"
 
+private def decideStatus (writer : Writer) (s : String) (personMayClose : Bool) : Action :=
+  if outOfWorkflow s then
+    if personMayClose then .personsClose
+    else if writer == .controller && (s == "backlog" || s == "icebox") then .parkWait
+    else .setBackAndJudge
+  else if writer == .person && s == "todo" then .request else .setBack
+
 /-- The engine's decision of each door. -/
 def decide : Door → Action
-  | .status .person s => if outOfWorkflow s then .personsClose else if s == "todo" then .request else .setBack
-  | .status .controller s =>
-    if s == "backlog" || s == "icebox" then .parkWait
-    else if outOfWorkflow s then .setBackAndJudge else .setBack
-  | .status _ s => if outOfWorkflow s then .setBackAndJudge else .setBack
+  | .status writer s => decideStatus writer s (writer == .person)
+  | .statusEvent event wait => decideStatus (event.writer wait) event.status (event.closingPerson wait)
   | .merge _ => .enterVerifying
   | .judge => .judgeClose
   | .resumeParked => .resumeWait
@@ -289,7 +351,10 @@ def waitAfter : Action → WaitState → WaitState
 theorem controller_park_keeps_wait (w : WaitRecord) (s : String)
     (h : (s == "backlog" || s == "icebox") = true) :
     waitAfter (decide (.status .controller s)) (.active w) = .parked w := by
-  simp [decide, waitAfter, h]
+  have hs : outOfWorkflow s = true := by
+    simp only [Bool.or_eq_true] at h
+    rcases h with hs | hs <;> simp [outOfWorkflow, hs]
+  simp [decide, decideStatus, waitAfter, h, hs]
 
 theorem controller_resume_keeps_wait (w : WaitRecord) (h : w.place = .verifying) :
     waitAfter (decide .resumeParked) (.parked w) = .active w := by
@@ -303,18 +368,39 @@ theorem controller_resume_restarts_change (w : WaitRecord) (h : w.place = .nextC
 theorem controller_done_goes_to_judge :
     decide (.status .controller "done") = .setBackAndJudge := rfl
 
+/-- A status door permitted to end the wait as a person's act. A raw event must carry
+an accepted person identity, and a named wait restricts only done. -/
+@[simp] def Door.authorizedPersonClose : Door → Bool
+  | .status writer _ => writer == .person
+  | .statusEvent event wait => event.closingPerson wait
+  | _ => false
+
+private theorem decideStatus_sound (writer : Writer) (s : String) (person : Bool)
+    (f : Rules.Facts) (by_ : DoneBy) (h : writesDone (decideStatus writer s person) f = some by_) :
+    (by_ = .closeOnChecks ∧ (Rules.closeWaitOf f).done = true) ∨
+      (by_ = .personsClose ∧ person = true) := by
+  unfold decideStatus at h
+  split at h
+  · split at h
+    · simp_all [writesDone]
+    · split at h
+      · simp [writesDone] at h
+      · simp only [writesDone] at h
+        split at h <;> simp_all
+  · split at h <;> simp [writesDone] at h
+
 /-- The statement of a decision: a door writes done for a merged issue only as the close on its
 checks of a done wait, or as a person's close. -/
 def DoorsSound (decide : Door → Action) : Prop :=
   ∀ d f by_, writesDone (decide d) f = some by_ →
-    (by_ = .closeOnChecks ∧ (Rules.closeWaitOf f).done = true) ∨ (by_ = .personsClose ∧ ∃ s, d = .status .person s)
+    (by_ = .closeOnChecks ∧ (Rules.closeWaitOf f).done = true) ∨
+      (by_ = .personsClose ∧ d.authorizedPersonClose = true)
 
 theorem doors_sound : DoorsSound decide := by
   intro d f by_ h
   cases d with
-  | status w s =>
-    cases w <;> simp only [decide] at h <;> split at h <;> (try split at h) <;>
-      simp_all [writesDone] <;> (split at h <;> simp_all)
+  | status w s => exact decideStatus_sound _ _ _ _ _ h
+  | statusEvent event wait => exact decideStatus_sound _ _ _ _ _ h
   | merge l => simp [decide, writesDone] at h
   | judge =>
     simp only [decide, writesDone] at h
@@ -326,10 +412,70 @@ theorem doors_sound : DoorsSound decide := by
 
 /-- A done written by any door but a person's close means guarantee 7b's `DoneMeans`. -/
 theorem doors_done_means (d : Door) (f : Rules.Facts) (by_ : DoneBy) (h : writesDone (decide d) f = some by_) :
-    Rules.DoneMeans f ∨ ∃ s, d = .status .person s := by
+    Rules.DoneMeans f ∨ d.authorizedPersonClose = true := by
   rcases doors_sound d f by_ h with ⟨-, hdone⟩ | ⟨-, hperson⟩
   · exact Or.inl (Rules.ruled_sound f hdone)
   · exact Or.inr hperson
+
+namespace Cases
+
+private def bearerDone : StatusEvent := ⟨.outsideSession, "requester", true, "done"⟩
+
+private def unready : Rules.Facts :=
+  ⟨"o/r", ⟨1, "h1", "m1", "main", "o/r", Time.zero⟩, [], [], Time.zero, 0, [], [], [], none, 1,
+    [], false, [], false, 0, "", [], []⟩
+
+/-- The same recorded session and login can make a person move only with the credential
+stamp. Live and recovered status events use this same door. -/
+theorem stamp_changes_status_writer :
+    writesDone (decide (.statusEvent bearerDone .unnamed)) unready = some .personsClose ∧
+    writesDone (decide (.statusEvent { bearerDone with personCredential := false } .unnamed))
+      unready = none := by
+  decide
+
+/-- A named wait refuses someone else's done at Dispatch; an early event that reached the
+daemon instead is set back. The initiating person's done goes through both doors. -/
+theorem named_done_needs_initiator :
+    let wait := CloseWait.named "requester"
+    let other := { bearerDone with login := "other-person" }
+    refusesWaitingDone bearerDone (some wait) = false ∧
+      writesDone (decide (.statusEvent bearerDone wait)) unready = some .personsClose ∧
+      refusesWaitingDone other (some wait) = true ∧
+      decide (.statusEvent other wait) = .setBackAndJudge ∧
+      writesDone (decide (.statusEvent other wait)) unready = none := by
+  decide
+
+private def runningRequest : PrePullRequestWait := ⟨true, true, "running", false, true, some "requester"⟩
+
+/-- An older carried request can hold the wait without owning the right to close. -/
+theorem unnamed_done_allows_any_person :
+    let other := { bearerDone with login := "other-person" }
+    (PrePullRequestWait.published { runningRequest with initiator := none }) = some .unnamed ∧
+      refusesWaitingDone other (some .unnamed) = false ∧
+      writesDone (decide (.statusEvent other .unnamed)) unready = some .personsClose := by
+  decide
+
+/-- Named authorization is for done only; a stamped todo is a person's request, and a
+person's backlog move still takes the person door. -/
+theorem named_wait_does_not_restrict_other_statuses :
+    let wait := CloseWait.named "requester"
+    let todo := { bearerDone with login := "other-person", status := "todo" }
+    let backlog := { todo with status := "backlog" }
+    refusesWaitingDone todo (some wait) = false ∧
+      decide (.statusEvent todo wait) = .request ∧
+      decide (.statusEvent backlog wait) = .personsClose := by
+  decide
+
+/-- Held changes keep the pre-pull-request wait. After a pull request opens, this arm
+no longer publishes a name; the pull request has its own wait arm. -/
+theorem held_change_keeps_request_wait :
+    runningRequest.published = some (.named "requester") ∧
+    (PrePullRequestWait.published { runningRequest with phase := "held" }) =
+      some (.named "requester") ∧
+    (PrePullRequestWait.published { runningRequest with hasOwnPullRequest := true }) = none := by
+  decide
+
+end Cases
 
 /-- info: 'Close.Doors.doors_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms doors_sound

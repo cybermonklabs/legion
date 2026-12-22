@@ -74,6 +74,31 @@
       "test": "TestLean_doors_done_means"
     },
     {
+      "name": "Close.Doors.Cases.stamp_changes_status_writer",
+      "module": "Cores.Close.Doors",
+      "test": "TestLean_stamp_changes_status_writer"
+    },
+    {
+      "name": "Close.Doors.Cases.named_done_needs_initiator",
+      "module": "Cores.Close.Doors",
+      "test": "TestLean_named_done_needs_initiator"
+    },
+    {
+      "name": "Close.Doors.Cases.unnamed_done_allows_any_person",
+      "module": "Cores.Close.Doors",
+      "test": "TestLean_unnamed_done_allows_any_person"
+    },
+    {
+      "name": "Close.Doors.Cases.named_wait_does_not_restrict_other_statuses",
+      "module": "Cores.Close.Doors",
+      "test": "TestLean_named_wait_does_not_restrict_other_statuses"
+    },
+    {
+      "name": "Close.Doors.Cases.held_change_keeps_request_wait",
+      "module": "Cores.Close.Doors",
+      "test": "TestLean_held_change_keeps_request_wait"
+    },
+    {
       "name": "Close.Rules.ruled_sound",
       "module": "Cores.Close.RulesGuarantee",
       "test": "TestLean_ruled_sound"
