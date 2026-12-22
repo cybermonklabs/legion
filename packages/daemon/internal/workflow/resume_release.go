@@ -272,12 +272,15 @@ func LeftToTaskRestart(ctx context.Context, records record.Store, tx pgx.Tx, iss
 // startStoppedLook gives the production check's role the release stopped mid-look the open
 // look's start again, with the look's id, unless a start of that look that holds is already queued
 // for the claim (run, the claim's own rows, startReleaseStopped): one the outbox's fence lets run
-// (record.LookHolds), such as the boot's new task of a look RepairOpenChecks gave an id. A queued
-// start of the look that gives no look id or another one finishes at that fence unrun, so it
-// starts nothing and does not count.
+// (record.LookHolds), such as the boot's new task of a look RepairOpenChecks gave an id. An
+// unreadable row of the claim also holds the start back. A readable start with the wrong look
+// ID finishes at the fence without starting anything and does not count.
 func (e *Engine) startStoppedLook(ctx context.Context, tx pgx.Tx, project string, stopped releaseStopped, run record.RoleRun) error {
 	issue, check := stopped.issue, *stopped.out.Look
 	for _, queued := range run.Queued {
+		if queued.Unreadable != nil {
+			return nil
+		}
 		look := supervise.CheckLook{Look: queued.Request.CheckLook, OpenedAt: queued.Request.CheckOpenedAt}
 		if queued.Request.Op == "start" && record.LookHolds(&issue, &check, look, queued.Request.LookID) {
 			return nil
@@ -299,13 +302,12 @@ func (e *Engine) startStoppedLook(ctx context.Context, tx pgx.Tx, project string
 
 // startStoppedRetro gives the agent of the open retro after the issue's close, which the project
 // release stopped, that retro's start again, unless a start of that retro is already queued for
-// the claim (run, the claim's own rows, startReleaseStopped): the start openRetroAfterClose writes,
-// naming the retro's run and no phase, with no task, since the claim kept the retro's task, and
-// the ruleResume mark.
+// the claim, or it has a queued row this build cannot read. The new start names the retro's run
+// with no phase or task, since the claim kept the retro's task, and carries the ruleResume mark.
 func (e *Engine) startStoppedRetro(ctx context.Context, tx pgx.Tx, project string, stopped releaseStopped, run record.RoleRun) error {
 	issue, role, retro := stopped.issue, stopped.held.Role, stopped.out.RetroRun
 	for _, queued := range run.Queued {
-		if queued.Request.Op == "start" && queued.Request.RetroRun == retro {
+		if queued.Unreadable != nil || queued.Request.Op == "start" && queued.Request.RetroRun == retro {
 			return nil
 		}
 	}
@@ -342,15 +344,17 @@ func (e *Engine) startStoppedRetroWake(ctx context.Context, tx pgx.Tx, stopped r
 	return nil
 }
 
-// ofClaim is run with only the queued rows that stand for token's claim
-// (record.SuperviseRequest.ClaimOf), the rows the outbox acts on that claim with. RoleRuns gives a
-// keyed agent's run every queued row of its role that names no claim, and such a row stands for
-// the role's own token, so a start of that token would otherwise cover the keyed agent. A row
-// whose named claim ClaimOf refuses, one of another project, stands for no claim of this daemon's
-// and is left out: the outbox refuses it when it runs it.
+// ofClaim keeps rows that stand for token's claim. RoleRuns already attributes unreadable
+// rows by their stored identity before decoding; those rows have no Request to check.
+// For readable rows, ClaimOf verifies the named claim belongs to this daemon, and resolves
+// an unnamed request to the role's own claim, which must not cover a keyed agent.
 func ofClaim(run record.RoleRun, project, issue string, token claim.Token) record.RoleRun {
 	queued := make([]record.QueuedSupervise, 0, len(run.Queued))
 	for _, q := range run.Queued {
+		if q.Unreadable != nil {
+			queued = append(queued, q)
+			continue
+		}
 		if of, err := q.Request.ClaimOf(project, issue); err == nil && of == token {
 			queued = append(queued, q)
 		}
