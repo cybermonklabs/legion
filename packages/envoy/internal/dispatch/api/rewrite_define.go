@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/sjawhar/envoy/agentloop"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -58,14 +59,23 @@ func (s *server) sideQuestionSession(ctx context.Context, writer string) bool {
 }
 
 // modelAidRecord is the run record (modelrun.Record) of the run run of aid, naming the build this
-// process serves and the tokens its model calls used; the caller sets its outcome and its times.
+// process serves and the tokens its model calls used, summed (withUsage); the caller sets its
+// outcome and its times.
 func (s *server) modelAidRecord(aid, run string, calls []reviewer.Call) modelrun.Record {
-	record := modelrun.Record{Aid: aid, Run: run, Build: s.deps.BuildCommit}
+	var used agentloop.Usage
 	for _, call := range calls {
-		record.InputTokens += call.Usage.Input
-		record.OutputTokens += call.Usage.Output
-		record.CacheWriteTokens += call.Usage.CacheWrite
-		record.CacheReadTokens += call.Usage.CacheRead
+		used = agentloop.SumUsage(used, call.Usage)
+	}
+	return withUsage(modelrun.Record{Aid: aid, Run: run, Build: s.deps.BuildCommit}, used)
+}
+
+// withUsage is record with the token counts of used, what a run's model calls used summed
+// (agentloop.SumUsage): the thinking tokens only where a call's provider reported them.
+func withUsage(record modelrun.Record, used agentloop.Usage) modelrun.Record {
+	record.InputTokens, record.OutputTokens = used.Input, used.Output
+	record.CacheWriteTokens, record.CacheReadTokens = used.CacheWrite, used.CacheRead
+	if used.ReasoningReported {
+		record.ThinkingTokens = &used.Reasoning
 	}
 	return record
 }

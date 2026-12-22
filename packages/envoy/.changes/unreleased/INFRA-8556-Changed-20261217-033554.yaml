@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  A search of the present embeds its query while it makes its BM25 read, rather than before it, so
+  the embedder's time and the read's overlap instead of adding: on production's searches of
+  2026-12-17 that takes the embedding (0.38 s at the median, 0.84 s at the 90th percentile) off
+  every meaning search that reads longer than it embeds, and off the time a search holds a meaning
+  slot. A search whose embedding fails answers by keywords from the read it already made, marked
+  embedder_unavailable as before. Its record lists the embedding where it began and a new
+  embed_wait step, the time it waited for the embedding after its read and its capped count, and
+  less_embed_us is total_us less that wait.
+time: 2026-12-17T03:35:54Z
+custom:
+  Issue: INFRA-8556

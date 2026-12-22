@@ -23,13 +23,13 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"sync"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/testcontainers/testcontainers-go"
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
 	"github.com/testcontainers/testcontainers-go/wait"
 
+	"github.com/sjawhar/envoy/internal/containerhelper/containerlog"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testnats/cmd/natsimage/helper"
 )
@@ -78,7 +78,7 @@ func startRelease(ctx context.Context, args helper.StartArgs, log *os.File) (hel
 			config.NanoCPUs = 1_000_000_000
 			config.Memory = 512 << 20
 		}),
-		testcontainers.WithLogConsumers(&logFile{file: log}),
+		testcontainers.WithLogConsumers(containerlog.To(log)),
 		// The line nats-server logs once its client and monitoring listeners are up, in v2.10 and
 		// v2.15 alike; the module's own wait is for the client port alone.
 		testcontainers.WithWaitStrategy(wait.ForLog("Server is ready")),
@@ -99,16 +99,4 @@ func startRelease(ctx context.Context, args helper.StartArgs, log *os.File) (hel
 		return helper.StartReply{}, nil, errors.Join(fmt.Errorf("start nats-server %s (%s): %w", args.Release, image, err), testcontainers.TerminateContainer(ctr))
 	}
 	return reply, func() error { return testcontainers.TerminateContainer(ctr) }, nil
-}
-
-// logFile writes each line the server logs to its file as it comes.
-type logFile struct {
-	mu   sync.Mutex
-	file *os.File
-}
-
-func (l *logFile) Accept(entry testcontainers.Log) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	_, _ = l.file.Write(entry.Content)
 }

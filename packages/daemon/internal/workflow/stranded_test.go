@@ -283,14 +283,16 @@ func TestStrandedReadsEachTasksStepsAgent(t *testing.T) {
 
 // seedTwoImplementerTasks seeds on root a plan of two running tasks, each at a step of the
 // implementer's role: a, `implementer:impl-a tester`, at its step 1, and b,
-// `tester implementer:impl-b`, at its step 2. It seeds an open run of each of those steps, under
-// implA and implB, whose entries name the tasks entryA and entryB, b's started a minute after a's,
-// and answers the two runs, a's first.
+// `tester implementer:impl-b`, at its step 2, beside z, needing both and never started, the plan's
+// one task that no task needs, as intake requires (record.HoldPlanSinks). It seeds an open run of
+// each of those steps, under implA and implB, whose entries name the tasks entryA and entryB, b's
+// started a minute after a's, and answers the two runs, a's first.
 func seedTwoImplementerTasks(t *testing.T, pool *pgxpool.Pool, root record.Issue, implA, implB claim.Token, entryA, entryB string) []record.Run {
 	t.Helper()
 	seedKeyed(t, pool, root.Key, root.Generation,
 		keyedTask{id: "a", steps: []string{"implementer:impl-a", "tester"}, state: record.TaskRunning, place: stepPlace(1)},
-		keyedTask{id: "b", steps: []string{"tester", "implementer:impl-b"}, state: record.TaskRunning, place: stepPlace(2)})
+		keyedTask{id: "b", steps: []string{"tester", "implementer:impl-b"}, state: record.TaskRunning, place: stepPlace(2)},
+		keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	return []record.Run{
 		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
 			implA, record.RunEntry{Entry: 1, Task: entryA}, stepClock, true),
@@ -496,10 +498,11 @@ func TestStrandedLeavesOutTheWorkersTheRuleResumes(t *testing.T) {
 	unknownWorker := by(strandedClaim(t, "LEGION-3", "LEGION-3", claim.RoleReviewer, supervise.StateSuspended), supervise.SuspendedByUnknown)
 	exitWorker := by(strandedClaim(t, "LEGION-4", "LEGION-4", claim.RoleMerger, supervise.StateSuspended), supervise.SuspendedByExit)
 	daemonArchitect := by(strandedClaim(t, "LEGION-1", "LEGION-1", claim.RoleArchitect, supervise.StateSuspended), supervise.SuspendedByDaemon)
+	exitArchitect := by(strandedClaim(t, "LEGION-2", "LEGION-2", claim.RoleArchitect, supervise.StateSuspended), supervise.SuspendedByExit)
 	unknownStarted := by(strandedClaim(t, "LEGION-5", "LEGION-5", claim.RoleTester, supervise.StateSuspended), supervise.SuspendedByUnknown)
 	releasedThenRetired := by(strandedClaim(t, "LEGION-6", "LEGION-6", claim.RoleTester, supervise.StateRetired), supervise.SuspendedByReleased)
 	daemonRetired := by(strandedClaim(t, "LEGION-7", "LEGION-7", claim.RoleMerger, supervise.StateRetired), supervise.SuspendedByDaemon)
-	claims := []supervise.Claim{daemonWorker, operatorWorker, unknownWorker, exitWorker, daemonArchitect, unknownStarted,
+	claims := []supervise.Claim{daemonWorker, operatorWorker, unknownWorker, exitWorker, daemonArchitect, exitArchitect, unknownStarted,
 		releasedThenRetired, daemonRetired}
 	stored := map[claim.Token]supervise.Claim{}
 	for _, c := range claims {
@@ -515,7 +518,7 @@ func TestStrandedLeavesOutTheWorkersTheRuleResumes(t *testing.T) {
 		t.Fatalf("Stranded: %v", err)
 	}
 
-	want := []supervise.Claim{daemonArchitect, operatorWorker, unknownWorker, releasedThenRetired, daemonRetired}
+	want := []supervise.Claim{daemonArchitect, exitArchitect, operatorWorker, unknownWorker, releasedThenRetired, daemonRetired}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("stranded = %v, want %v", names(got), names(want))
 	}

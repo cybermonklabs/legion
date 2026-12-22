@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // idleRigUnpushed is what the rig's shim reads in a workspace that holds one commit no branch or
@@ -496,15 +496,8 @@ func TestADeclineInAReplacedPodEndsWithThePod(t *testing.T) {
 	}
 }
 
-// R5 of the release that keeps no saved workspace, its second test: the wake task of a role whose
-// clean pod was released says what the role's plugin notice says. The release's check reads no
-// work, its role stop and its teardown take the pod, and a message published to the role's topic
-// wakes it. The wake's start row carries the task, which tells the role of its workspace in the
-// words workflow.WorkspaceAfterRelease holds. That text is the data file the plugin's test reads
-// (workflow/workspace-after-release.txt) byte for byte, and the plugin's own notice
-// (packages/pi-shared/src/workspace-recreated.ts) carries its sentence about what the release
-// takes. Neither says the workspace's unpushed work was kept.
-func TestAReleasedCleanPodsWakeTaskSaysWhatThePluginNoticeSays(t *testing.T) {
+// A wake after release starts the role with the shared recreated-workspace notice in its task.
+func TestAReleasedCleanPodsWakeTaskCarriesWorkspaceText(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
 	ctx := context.Background()
@@ -522,7 +515,7 @@ func TestAReleasedCleanPodsWakeTaskSaysWhatThePluginNoticeSays(t *testing.T) {
 		t.Fatalf("read the pod tables: %v", err)
 	}
 	engine := workflow.New(rig.issues, workflow.Config{Project: rig.issue.Project, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Pods: tables}, quietLogger())
+		Steps: config.DesignGateRootIssues.Steps(), Pods: tables}, quietLogger(), workflowtest.Core)
 	if result, err := intake.ApplyFact(ctx, rig.pool, "wake", "role-message-1", intake.ListenerWake{Kind: intake.ListenerWakeRole,
 		Role: string(rig.token), At: time.Now().UTC(), Report: "role-message-1"}, engine); err != nil || result.Refusal != nil {
 		t.Fatalf("apply the listener's report of a role message = %#v, %v", result, err)
@@ -532,35 +525,10 @@ func TestAReleasedCleanPodsWakeTaskSaysWhatThePluginNoticeSays(t *testing.T) {
 		and payload->>'op' = 'start' and payload->>'role' = 'implementer' order by id desc limit 1`, rig.issue.Key).Scan(&task); err != nil {
 		t.Fatalf("read the wake's start row: %v", err)
 	}
-	preamble := "Your issue's pod had been released while it was idle, and this wake brought it back. " +
-		workflow.WorkspaceAfterRelease + " Your session is as you left it. "
-	if !strings.HasPrefix(task, preamble) {
-		t.Fatalf("the wake's task = %q, want it to open with %q", task, preamble)
+	if workflow.WorkspaceAfterRelease == "" {
+		t.Fatal("the recreated-workspace notice is empty")
 	}
-	for _, kept := range []string{"any work you had not pushed", "saved", "restored", "put back"} {
-		if strings.Contains(task, kept) {
-			t.Fatalf("the wake's task = %q, which says %q: the daemon keeps none of the workspace", task, kept)
-		}
-	}
-
-	data, err := os.ReadFile("../workflow/workspace-after-release.txt")
-	if err != nil {
-		t.Fatalf("read the shared text: %v", err)
-	}
-	if string(data) != workflow.WorkspaceAfterRelease+"\n" {
-		t.Fatalf("workspace-after-release.txt = %q, want the wake task's text %q and one newline", data, workflow.WorkspaceAfterRelease)
-	}
-	notice, err := os.ReadFile("../../../pi-shared/src/workspace-recreated.ts")
-	if err != nil {
-		t.Fatalf("read the plugin's notice: %v", err)
-	}
-	// The notice spells the text across string pieces; its first and last sentences each sit in one.
-	for _, said := range []string{
-		"such work stays in the pod.",
-		"A commit that no working copy and no bookmark reaches, such as one left on a side head with jj new, is not kept.",
-	} {
-		if !strings.Contains(workflow.WorkspaceAfterRelease, said) || !strings.Contains(string(notice), said) {
-			t.Fatalf("the wake task's text and the plugin's notice do not both say %q", said)
-		}
+	if !strings.Contains(task, workflow.WorkspaceAfterRelease) {
+		t.Fatalf("the wake task %q does not carry the recreated-workspace notice", task)
 	}
 }

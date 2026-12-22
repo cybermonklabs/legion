@@ -1,29 +1,24 @@
+-- replaces: 20261203165024_question_revisions_graph_nodes_triggers.up.sql sha256:bcbedd45f17be4edb275448d91b217ade340aaa08ff557dfe4397eb6ab10e889
+-- replaces: 20261203165024_question_revisions_graph_nodes_triggers.up.sql sha256:ceafd920c251a29189db2adf5c99dc1f90be26f948bd86184d82c2fe5acd6621
 -- 20261203165024_question_revisions_graph_nodes_triggers.up.sql — the question map's three
 -- revision triggers on `graph_nodes`, which run graph_nodes_question_revisions() (20261203165018)
 -- and move the keys of the thing an artifact, ask, comment or message node stands for, where a
 -- write changes what a reader may see of it.
 --
--- The three are on the pre-deploy census's reviewed list (pgmigrate reviewedTriggers), and the
--- store's TestTheReviewedTriggersAreTheOnesTheStoreHolds holds their definitions and the functions
--- they run to that review.
+-- Shared revision rules, split rationale and supported schema histories:
+-- 20261203165018_question_map_revisions.up.sql.
 --
--- Each of the nine tables whose writes move the question map's revisions has its triggers in a
--- migration of its own, 20261203165019 to 20261203165027 in the alphabetical order of the tables,
--- so no migration transaction holds one of those tables' locks while it waits for another's: the
--- release before writes graph_nodes before comments and document_blocks, and artifact_versions and
--- graph_nodes in both orders, so one transaction that held one table's SHARE ROW EXCLUSIVE while it
--- waited for another's could close a cycle with such a writer (20261203165018's header gives the
--- whole reason).
---
--- Locks and pre-deploy census: every statement here is a `set` or a `create or replace trigger`,
--- so the pre-deploy census exempts this migration from `pgmigrate.CensusTableLimit`
--- (catalog-only: no row of any existing table is read or rewritten). `create or replace trigger`
+-- Locks: every statement is a `set` or `create or replace trigger`; no existing row is read or
+-- rewritten. `create or replace trigger`
 -- takes SHARE ROW EXCLUSIVE on `graph_nodes` alone (waits for writers only, never for readers),
 -- under a 500ms `lock_timeout`. While its lock request waits for a writer already in flight, every
 -- later writer of `graph_nodes` queues behind it. The bound keeps that queue to half a second, and
 -- the runner then applies the migration again. A database that ran e46dcf5c's text of
 -- 20261203165018 already holds these triggers, and `create or replace trigger` replaces each with
 -- the same definition, so it boots.
+--
+-- It refuses and rewrites no stored row.
+
 set local lock_timeout = '500ms';
 
 create or replace trigger graph_nodes_question_revisions_inserted after insert on graph_nodes

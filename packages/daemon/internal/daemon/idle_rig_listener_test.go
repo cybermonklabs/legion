@@ -127,7 +127,8 @@ func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.Fi
 	}()
 	// Every request the rig makes of the listener carries replyContext's context and no timeout of
 	// the rig's own, so a listener a loaded machine answers late is answered, and a poll that asks
-	// the listener as it gives up, 30 s before the test binary's deadline, still has its answer.
+	// the listener as it gives up, no later than 30 s before the test binary's deadline, still has
+	// its answer.
 	replies, cancelReplies := replyContext(t)
 	t.Cleanup(cancelReplies)
 	l := &idleRigListener{t: t, url: "http://127.0.0.1:" + fmt.Sprint(port), ctx: replies, socket: socket, logs: logs, cmd: cmd, port: port}
@@ -225,13 +226,30 @@ func idleRigProcessState(pid int) string {
 // 202 kept or 404, and either answer says what the listener found of the role's holder.
 func (l *idleRigListener) publish(body map[string]any) (int, string) {
 	l.t.Helper()
-	return l.call("/v1/messages/publish", body)
+	return l.stored("/v1/messages/publish", body)
 }
 
 // send sends one message to a session's agent subject, as a sender's envoy_send does.
 func (l *idleRigListener) send(body map[string]any) (int, string) {
 	l.t.Helper()
-	return l.call("/v1/messages/send", body)
+	return l.stored("/v1/messages/send", body)
+}
+
+// stored makes a send or publish of the listener, and makes it again under the same body while
+// the listener answers 503 maybe_stored, until the end of testwait.Remaining: the stream did not
+// acknowledge the publish in time, so it may hold the message. The daemon sends such a message
+// again too (its publisher reads that answer as one to retry, notify.HTTPPublisher), and the stream
+// drops the repeat of a copy it stored as a duplicate of its idempotency key. Every other answer is
+// the caller's to read, and so is a maybe_stored one still standing at that end.
+func (l *idleRigListener) stored(path string, body map[string]any) (int, string) {
+	l.t.Helper()
+	var status int
+	var answer string
+	testwait.Holds(testwait.Remaining(l.t), testwait.Poll, func() bool {
+		status, answer = l.call(path, body)
+		return status != http.StatusServiceUnavailable || !strings.Contains(answer, `"code":"maybe_stored"`)
+	})
+	return status, answer
 }
 
 // freeClaims removes a session's interest record and frees every role claim the session holds,

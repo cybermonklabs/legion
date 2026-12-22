@@ -2,23 +2,16 @@ package delivery
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -110,11 +103,10 @@ func rowLockedByAnother(t *testing.T, ctx context.Context, pool *store.Pool, que
 	}
 	defer func() { _ = probe.Rollback(context.Background()) }()
 	_, err = probe.Exec(ctx, query+` for no key update nowait`, args...)
-	var pgErr *pgconn.PgError
 	switch {
 	case err == nil:
 		return false
-	case errors.As(err, &pgErr) && pgErr.Code == "55P03":
+	case store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable):
 		return true
 	default:
 		t.Fatalf("probe the row's lock: %v", err)
@@ -125,10 +117,9 @@ func rowLockedByAnother(t *testing.T, ctx context.Context, pool *store.Pool, que
 // requireNotDeadlocked fails the test where err is not nil, saying where it is Postgres's deadlock.
 func requireNotDeadlocked(t *testing.T, what string, err error) {
 	t.Helper()
-	var pgErr *pgconn.PgError
 	switch {
-	case errors.As(err, &pgErr) && pgErr.Code == "40P01":
-		t.Errorf("%s deadlocked (SQLSTATE 40P01): %v", what, err)
+	case store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected):
+		t.Errorf("%s deadlocked (SQLSTATE %s): %v", what, pgerrcode.DeadlockDetected, err)
 	case err != nil:
 		t.Errorf("%s: %v", what, err)
 	}
@@ -928,26 +919,14 @@ func TestAFactsAndAFilingsWriteTakeNoChangeLogLock(t *testing.T) {
 	}
 }
 
-// deliverySource parses the production files in this package so inventory tests see new files too.
-func deliverySource(t *testing.T) map[string]*ast.File {
-	t.Helper()
-	paths, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	fset := token.NewFileSet()
-	sources := map[string]*ast.File{}
-	for _, path := range paths {
-		if strings.HasSuffix(path, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(fset, path, nil, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sources[path] = file
-	}
-	return sources
+// changeKinds is every kind of change the package declares (changes.go), each named by its
+// constant: the kinds the check constraint of delivery_changes must admit beside the reserved
+// ones, which TestEveryChangeKindIsAdmittedByTheChangeLog holds it to. The code-rule analyzer
+// changekinds (internal/lint/changekinds) holds the list to the package's ChangeKind constants in
+// every vet run.
+var changeKinds = []string{
+	ChangeKindPullRequest, ChangeKindRun, ChangeKindRunJob, ChangeKindSessionGroup, ChangeKindSettings,
+	ChangeKindIssueFacts, ChangeKindIssueFilings,
 }
 
 func TestEveryChangeKindIsAdmittedByTheChangeLog(t *testing.T) {
@@ -955,38 +934,8 @@ func TestEveryChangeKindIsAdmittedByTheChangeLog(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	// No writer in this slice records these reserved kinds.
 	reserved := []string{"eval_readings", "eval_versions", "eval_days"}
-	all, pending := slices.Clone(reserved), slices.Clone(reserved)
-	for _, file := range deliverySource(t) {
-		for _, decl := range file.Decls {
-			decl, ok := decl.(*ast.GenDecl)
-			if !ok || decl.Tok != token.CONST {
-				continue
-			}
-			for _, spec := range decl.Specs {
-				spec := spec.(*ast.ValueSpec)
-				for i, name := range spec.Names {
-					if !strings.HasPrefix(name.Name, "ChangeKind") {
-						continue
-					}
-					if i >= len(spec.Values) {
-						t.Fatalf("%s must declare its value", name)
-					}
-					literal, ok := spec.Values[i].(*ast.BasicLit)
-					if !ok || literal.Kind != token.STRING {
-						t.Fatalf("%s must declare a string literal", name)
-					}
-					kind, err := strconv.Unquote(literal.Value)
-					if err != nil {
-						t.Fatal(err)
-					}
-					all = append(all, kind)
-					if name.Name == "ChangeKindIssueFacts" || name.Name == "ChangeKindIssueFilings" {
-						pending = append(pending, kind)
-					}
-				}
-			}
-		}
-	}
+	all := append(slices.Clone(reserved), changeKinds...)
+	pending := append(slices.Clone(reserved), ChangeKindIssueFacts, ChangeKindIssueFilings)
 	literal := regexp.MustCompile(`'([^']+)'`)
 	for _, tc := range []struct {
 		table string
@@ -1010,6 +959,18 @@ func TestEveryChangeKindIsAdmittedByTheChangeLog(t *testing.T) {
 			t.Errorf("%s admits %v; want %v", tc.table, got, tc.want)
 		}
 	}
+}
+
+// changeLockGoTakers is each function of the package's non-test files that takes the change log's
+// lock, written "<file>:<function> -> <name>" for the name its body takes it through
+// (queueLockChanges or lockChangesStatement), with the test that drives the lock it takes. The
+// code-rule analyzer changelocktakers (internal/lint/changelocktakers) holds the list to the
+// package's source in every vet run, as TestEveryTakerOfTheChangeLogLockIsListed holds its list
+// of the SQL functions and triggers that take the lock to the database.
+var changeLockGoTakers = map[string]string{
+	"changes.go:queueLockChanges -> lockChangesStatement": "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
+	"groups.go:writeSessionGroup -> queueLockChanges":     "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
+	"groups.go:DeleteSessionGroup -> queueLockChanges":    "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
 }
 
 func TestEveryTakerOfTheChangeLogLockIsListed(t *testing.T) {
@@ -1036,9 +997,6 @@ func TestEveryTakerOfTheChangeLogLockIsListed(t *testing.T) {
 		"trigger delivery_settings.delivery_settings_changed":                           direct,
 		"trigger delivery_session_groups.delivery_session_groups_changed":               groups,
 		"trigger delivery_session_group_members.delivery_session_group_members_changed": groups,
-		"Go changes.go:queueLockChanges -> lockChangesStatement":                        groups,
-		"Go groups.go:writeSessionGroup -> queueLockChanges":                            groups,
-		"Go groups.go:DeleteSessionGroup -> queueLockChanges":                           groups,
 	}
 	seen := map[string]bool{}
 	check := func(taker string) {
@@ -1075,21 +1033,6 @@ func TestEveryTakerOfTheChangeLogLockIsListed(t *testing.T) {
 	}
 	for _, taker := range takers {
 		check(taker)
-	}
-	for path, file := range deliverySource(t) {
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
-			}
-			ast.Inspect(fn.Body, func(node ast.Node) bool {
-				id, ok := node.(*ast.Ident)
-				if ok && (id.Name == "queueLockChanges" || id.Name == "lockChangesStatement") {
-					check(fmt.Sprintf("Go %s:%s -> %s", path, fn.Name.Name, id.Name))
-				}
-				return true
-			})
-		}
 	}
 	for taker, test := range remaining {
 		t.Errorf("listed change log lock taker not found: %s (%s)", taker, test)
