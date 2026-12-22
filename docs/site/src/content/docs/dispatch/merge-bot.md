@@ -120,8 +120,10 @@ head-check list and requires strict success, so neutral and skipped runs do not 
 print modes leave the window's policy unchanged. Both exclude the window's check, by either name,
 `merge-window` or `Legion merge order`, and the bot's `merge-bot` check. For each required check,
 every App named by the rules (`integration_id` in `/rules/branches/{branch}`) must report a passing
-run. A same-name commit status or a run from any other App does not count. When no rule pins a
-check to an App, every producer of its name must succeed, including a commit status.
+run. A same-name commit status or a run from any other App does not count. The CI record and the
+window keep the newest run of each name per App, so a newer run from another App cannot hide it.
+When no rule pins the check, every producer must succeed: the newest run from each App and each
+commit status.
 
 The window's approval rule, which the bot shares, holds the pull_request rules of main's ruleset:
 no writer's request for changes standing, as many standing approvals as
