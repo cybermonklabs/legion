@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -139,15 +140,15 @@ func TestTheGateKeepsUnreadOpenPartsInBranchPlacement(t *testing.T) {
 			r.pass(t, "p1", ciEachHeadH3)
 			merged := time.Now()
 			r.head(t, 72, partBranch, ciEachHeadH3, &merged)
-			r.pass(t, "w1", newHeadCommit)
-			if results, ready := r.readinessAt(t, newHeadCommit, 71); ready.Ready || !slices.Contains(results.Failing, "w1") {
-				t.Fatalf("the read part must keep w1 out: results=%+v readiness=%+v", results, ready)
+			r.pass(t, "p1", headCommit)
+			if results, ready := r.readinessAt(t, headCommit, 70); !ready.Ready || len(results.Failing) != 0 {
+				t.Fatalf("the read part must be placed on p1's branch: results=%+v readiness=%+v", results, ready)
 			}
 			if _, err := r.served.deps.Store.Pool.Exec(t.Context(), tc.sql); err != nil {
 				t.Fatal(err)
 			}
-			if results, ready := r.readinessAt(t, newHeadCommit, 71); ready.Ready || !slices.Contains(results.Failing, "w1") {
-				t.Fatalf("the unread part must keep w1 out: results=%+v readiness=%+v", results, ready)
+			if results, ready := r.readinessAt(t, headCommit, 70); !ready.Ready || len(results.Failing) != 0 {
+				t.Fatalf("the unread part must stay placed on p1's branch: results=%+v readiness=%+v", results, ready)
 			}
 		})
 	}
@@ -156,8 +157,8 @@ func TestTheGateKeepsUnreadOpenPartsInBranchPlacement(t *testing.T) {
 // TestTheGateKeepsAPartWhoseEarlierClaimNamedTheIssue holds a part in branch placement while its
 // explicit claim is unread, even where the broader attribution names another issue: #70's body
 // claimed the rig's issue at its last read, the broader attribution names OTHER, and an update
-// since leaves the claim unread. The whole issue's w1 stays out at #71 until a read of #70 finds
-// a claim of another issue.
+// since leaves the claim unread. #70 stays the issue's pull request on p1's branch, where the gate
+// places p1, until a read of #70 finds a claim of another issue; then the issue holds no head of it.
 func TestTheGateKeepsAPartWhoseEarlierClaimNamedTheIssue(t *testing.T) {
 	t.Parallel()
 	const partBranch, wholeBranch = "legion/GATE-1-p1", "legion/GATE-1"
@@ -179,29 +180,31 @@ func TestTheGateKeepsAPartWhoseEarlierClaimNamedTheIssue(t *testing.T) {
 	r.pass(t, "p1", ciEachHeadH3)
 	merged := time.Now()
 	r.head(t, 72, partBranch, ciEachHeadH3, &merged)
-	r.pass(t, "w1", newHeadCommit)
-	if results, ready := r.readinessAt(t, newHeadCommit, 71); ready.Ready || !slices.Contains(results.Failing, "w1") {
-		t.Fatalf("the part whose current claim names the issue must keep w1 out: results=%+v readiness=%+v", results, ready)
+	r.pass(t, "p1", headCommit)
+	if results, ready := r.readinessAt(t, headCommit, 70); !ready.Ready || len(results.Failing) != 0 {
+		t.Fatalf("the part whose current claim names the issue must be placed on p1's branch: results=%+v readiness=%+v", results, ready)
 	}
 	if _, err := pool.Exec(ctx, `update pull_request_heads set event_at = clock_timestamp() where repo = $1 and number = 70`, r.repo); err != nil {
 		t.Fatal(err)
 	}
-	if results, ready := r.readinessAt(t, newHeadCommit, 71); ready.Ready || !slices.Contains(results.Failing, "w1") {
-		t.Fatalf("the part whose earlier claim named the issue must keep w1 out while its claim is unread: results=%+v readiness=%+v", results, ready)
+	if results, ready := r.readinessAt(t, headCommit, 70); !ready.Ready || len(results.Failing) != 0 {
+		t.Fatalf("the part whose earlier claim named the issue must stay placed while its claim is unread: results=%+v readiness=%+v", results, ready)
 	}
 	pulls.set(70, "feat: change the widget", partBranch, headCommit, r.repo, "Make the part.\n\nDispatch: "+other.Key, time.Now().Add(time.Hour))
 	r.readClaim(t, 70)
-	if results, ready := r.readinessAt(t, newHeadCommit, 71); !ready.Ready || len(results.Failing) != 0 {
-		t.Fatalf("a read of #70 that claims another issue must let w1 stand: results=%+v readiness=%+v", results, ready)
+	if _, err := r.gate.ResultsAt(ctx, r.issue, headCommit, r.repo, r.base, 70, r.evidence); err == nil || !strings.Contains(err.Error(), "acme/widgets#70") {
+		t.Fatalf("after a read of #70 that claims another issue the gate answers error %v; want one naming acme/widgets#70, which the issue no longer holds", err)
 	}
 }
 
-// TestTheGateKeepsAPartItsReadLearns holds the gate to the open pull requests its own read learns
-// from GitHub. #70, the issue's part on p1's branch, merged, so w1 stands at #71. A pass of p1 is
-// then recorded at a commit no pull request carries yet, and GitHub then names #73 for it: open on
-// p1's branch, titled after the issue, its claim never read. The gate's read at #71's head takes
-// the issue's claimed heads before its ordinary read learns #73, and #73 must keep w1 out at #71.
-func TestTheGateKeepsAPartItsReadLearns(t *testing.T) {
+// TestTheGateTakesAPartTheResultsReadLearns holds the gate to the open pull requests a results
+// read learns from GitHub, while the gate's own read asks GitHub nothing. #70, the issue's part on
+// p1's branch, merged, so w1 stands at #71. A pass of p1 is then recorded at a commit no pull
+// request carries yet, and GitHub then names #73 for it: open on p1's branch, titled after the
+// issue, its claim never read. The gate's read at #71's head stores nothing, and w1 still stands
+// there. Once the results read learns #73 for the issue, the gate at #73's head takes it, its claim
+// unread, and places p1 there.
+func TestTheGateTakesAPartTheResultsReadLearns(t *testing.T) {
 	t.Parallel()
 	const partBranch, wholeBranch = "legion/GATE-1-p1", "legion/GATE-1"
 	const learned = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
@@ -223,12 +226,18 @@ func TestTheGateKeepsAPartItsReadLearns(t *testing.T) {
 	}
 	pulls.set(73, r.issue+": the second part", partBranch, learned, r.repo, "", time.Now())
 	pulls.carry(learned, 73)
-	results, ready := r.readinessAt(t, newHeadCommit, 71)
-	if issue := gateHeadIssue(t, r, 73); issue != r.issue {
-		t.Fatalf("the gate's read stored #73 for %q, want it learned for %s", issue, r.issue)
+	if results, ready := r.readinessAt(t, newHeadCommit, 71); !ready.Ready || len(results.Failing) != 0 {
+		t.Fatalf("a part on p1's branch must leave w1 standing at #71: results=%+v readiness=%+v", results, ready)
 	}
-	if ready.Ready || !slices.Contains(results.Failing, "w1") {
-		t.Fatalf("the open part the gate's read learned must keep w1 out: results=%+v readiness=%+v", results, ready)
+	if issue := gateHeadIssue(t, r, 73); issue != "" {
+		t.Fatalf("the gate's read stored #73 for %q; the gate asks GitHub nothing", issue)
+	}
+	readResults(t, r.handler, r.issue)
+	if issue := gateHeadIssue(t, r, 73); issue != r.issue {
+		t.Fatalf("the results read stored #73 for %q, want it learned for %s", issue, r.issue)
+	}
+	if results, ready := r.readinessAt(t, learned, 73); !ready.Ready || len(results.Failing) != 0 {
+		t.Fatalf("the gate must take the learned part, its claim unread, and place p1 there: results=%+v readiness=%+v", results, ready)
 	}
 }
 
@@ -247,10 +256,10 @@ func gateHeadIssue(t *testing.T, r gateRig, number int) string {
 
 // TestTheGateKeepsAForkOffTheTargetsBranches holds a fork's pull request off the branches of the
 // repository it targets. #70's body claims the rig's issue from a branch named as the issue's part
-// branch p1. From a branch of acme/widgets, it is a part and keeps the whole issue's w1 out at #71.
-// From a fork, linked or not, its branch is not acme/widgets' branch, so w1 stands at #71; an
-// unlinked fork is not a pull request of #71's checks at all, even with its claim unread. The
-// fork's own gate still takes its claim: w1 passing at the fork's head lets it in.
+// branch p1. From a branch of acme/widgets, it is on p1's branch, so its own gate requires p1. From
+// a fork, linked or not, its branch is not acme/widgets' branch, so its own gate takes its claim
+// and requires w1: w1 passing at the fork's head lets it in. w1 stands at #71 in every case, and an
+// unlinked fork is not a pull request of #71's checks at all, even with its claim unread.
 func TestTheGateKeepsAForkOffTheTargetsBranches(t *testing.T) {
 	t.Parallel()
 	const partBranch, wholeBranch = "legion/GATE-1-p1", "legion/GATE-1"
@@ -282,14 +291,18 @@ func TestTheGateKeepsAForkOffTheTargetsBranches(t *testing.T) {
 			merged := time.Now()
 			r.head(t, 72, partBranch, ciEachHeadH3, &merged)
 			r.pass(t, "w1", newHeadCommit)
-			if results, ready := r.readinessAt(t, newHeadCommit, 71); ready.Ready == tc.branch || slices.Contains(results.Failing, "w1") != tc.branch {
-				t.Fatalf("#71 with #70 from %s: results=%+v readiness=%+v; want w1 out only for a branch of the repository", tc.headRepo, results, ready)
-			}
-			if tc.branch {
-				return
+			if results, ready := r.readinessAt(t, newHeadCommit, 71); !ready.Ready || len(results.Failing) != 0 {
+				t.Fatalf("#71 with #70 from %s: results=%+v readiness=%+v; want w1 standing at #71", tc.headRepo, results, ready)
 			}
 			r.pass(t, "w1", headCommit)
-			if results, own := r.readinessAt(t, headCommit, 70); !own.Ready || len(results.Failing) != 0 {
+			results, own := r.readinessAt(t, headCommit, 70)
+			if tc.branch {
+				if own.Ready || !slices.Equal(results.Failing, []string{"p1"}) {
+					t.Fatalf("#70 from a branch of the repository: results=%+v readiness=%+v; want p1 required on its branch, with no pass at its head", results, own)
+				}
+				return
+			}
+			if !own.Ready || len(results.Failing) != 0 {
 				t.Fatalf("the fork's own gate did not take its claim: results=%+v readiness=%+v", results, own)
 			}
 			if tc.linked {

@@ -66,6 +66,10 @@ const statesMergedHeadGroup = "merged-head-ci"
 // statesMergedHeadRows is the rows of the group, in the order a run makes them.
 var statesMergedHeadRows = []string{"merge-keeps", "redelivery", "unmerged-close", "rerun-after-merge", "rerun-as-github-sends", "unheld-commit", "restart", "record-expired"}
 
+func init() {
+	registerStatesCase(statesCase{Name: statesMergedHeadGroup, Order: 30, Repo: liveRepo, Run: (*statesProof).mergedHeadCI})
+}
+
 // statesLintJob is the second CI job of merge-keeps, recorded under the second spelling.
 const statesLintJob = "acme-lint"
 
@@ -191,7 +195,7 @@ func (r *statesProof) mergeKeeps(m *mergedHeadRun) {
 	r.note("read back: the listener settled #%d while it is open; ci_merged_head_runs holds no row at H", pull.number)
 
 	m.merged = pull
-	m.merged.updatedAt, m.merged.closed, m.merged.merged, m.merged.mergedAt = time.Now(), true, true, time.Now()
+	m.merged.updatedAt, m.merged.state, m.merged.merged, m.merged.mergedAt, m.merged.mergeCommit = time.Now(), "closed", true, time.Now(), headCommit(head, "merge")
 	r.github.pull(m.merged)
 	m.mergeDelivery = "merged-head-" + randomSuffix(r.t)
 	merging := time.Now()
@@ -259,7 +263,7 @@ func (r *statesProof) unmergedClose(m *mergedHeadRun) {
 	r.awaitRecord(pull.number, head, "record-held", func(runs map[string]recordRun, _ []string) bool { return len(runs) == 1 })
 	r.awaitSettlement(pull.number, from, "open-settled")
 	closed := pull
-	closed.updatedAt, closed.closed = time.Now(), true
+	closed.updatedAt, closed.state = time.Now(), "closed"
 	r.github.pull(closed)
 	delivery := "merged-head-" + randomSuffix(r.t)
 	r.listener.postAs("pull_request", delivery, pullRequestHook("closed", closed, ""))
