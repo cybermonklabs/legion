@@ -2406,7 +2406,10 @@ func TestTheLiveCostLimitPrecedesMoreWork(t *testing.T) {
 				}
 			}
 		}
-		if len(cancels) != 0 && checkpoint != 0 && checkpoint < cancels[0] {
+		if checkpoint == 0 {
+			t.Fatalf("no soft checkpoint answered the compact_requested; log %v", kinds(r.events(sid)))
+		}
+		if len(cancels) != 0 && checkpoint < cancels[0] {
 			t.Errorf("the soft checkpoint at seq %d committed before cancel_applied at seq %d", checkpoint, cancels[0])
 		}
 		if b := decode[event.TurnEnded](t, end); b.Code != event.CodeCostLimit || len(cancels) != 1 {
