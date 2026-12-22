@@ -2589,13 +2589,16 @@ type CaseCell = (
 ) => string;
 
 type CellScenario = {
-  [S in ScoredScenario]: (typeof SCORED)[S]["cell"] extends null ? never : S;
+  [S in ScoredScenario]: S extends "role-replay" ? never : (typeof SCORED)[S]["cell"] extends null ? never : S;
 }[ScoredScenario];
 function hasCell(scenario: ScoredScenario): scenario is CellScenario {
-  return SCORED[scenario].cell !== null;
+  return scenario !== "role-replay" && SCORED[scenario].cell !== null;
 }
 function cellScenario(value: string): CellScenario {
   const scenario = scoredScenario(value);
+  if (scenario === "role-replay") {
+    throw new Error("role-replay is judged separately: use role-replay.ts report <work> <group>");
+  }
   if (!hasCell(scenario))
     throw new Error(`${scenario}'s cells are decided by score.ts forward-cell`);
   return scenario;

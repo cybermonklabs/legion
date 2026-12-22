@@ -8,6 +8,7 @@ export {
   FORWARD_WORLDS,
   isBatchScenario,
   RUN_CASES,
+  ROLE_REPLAY_ARMS,
   type RunFields,
   runFields,
 } from "./run-fields";

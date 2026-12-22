@@ -89,9 +89,6 @@ export const ARMS: Record<OwnerCasesArm, OwnerCasesArmTexts> = {
 const OWNER_PROMPT_PARTS = [
   "packages/daemon/internal/prompts/roles/architect.md",
   "packages/daemon/internal/prompts/roles/architect-root.md",
-  "packages/daemon/internal/prompts/go/architect.md",
-  "packages/daemon/internal/prompts/go/architect-root.md",
-  "packages/daemon/internal/prompts/go/architect-common.md",
 ] as const;
 export const OWNER_TEXTS = [...OWNER_PROMPT_PARTS, "skills/legion-architect"] as const;
 

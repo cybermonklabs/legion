@@ -728,6 +728,8 @@ timeout_hook=
 . "$root/packages/envoy/scripts/lib/nats-host.sh"
 # shellcheck source=packages/pi-legion/scripts/skill-scenarios/owner-cases.sh disable=SC1091 # followed under shellcheck -x
 . "$here/owner-cases.sh"
+# shellcheck source=packages/pi-legion/scripts/skill-scenarios/role-replay.sh disable=SC1091
+. "$here/role-replay.sh"
 
 bun_bin=$(pinned_bun "every command of the rig runs on the bun first on PATH") || exit 1
 
@@ -1973,7 +1975,7 @@ services_down() {
   # and docker_call then refuses each call as a poll's: the removal below is no poll.
   rig_docker_registration_file='' rig_docker_poll_id='' rig_docker_poll_result_file='' rig_docker_registration_error_fd=''
   stop_tree "${listener_pid:-}" || status=$?
-  if [ -n "$batch_containers" ]; then
+  if [ -n "$batch_containers" ] && { [ "${batch_scenario:-}" != role-replay ] || [ -z "${SKILL_SCENARIOS_NATS_URL:-}" ]; }; then
     services_docker rm -fv "$tag-nats" "$tag-pg" >/dev/null || {
       docker_status=$?
       echo "skill-scenarios: docker did not confirm that $tag-nats and $tag-pg are gone, so they may be left: docker rm -fv $tag-nats $tag-pg" >&2
@@ -4454,12 +4456,19 @@ cmd_batch_scored() {
   [[ ${SKILL_SCENARIOS_LAUNCHES-1} =~ ^[1-9][0-9]{0,8}$ ]] ||
     fail "SKILL_SCENARIOS_LAUNCHES '${SKILL_SCENARIOS_LAUNCHES}' is not a whole number from 1 to 999999999"
   if [ -n "${SKILL_SCENARIOS_SMOKE:-}" ]; then
-    [ "$SKILL_SCENARIOS_SMOKE" = 1 ] &&
-      { [ "$scenario" = forward-only ] || [ "$scenario" = forward-owner ]; } &&
-      [ "$count" = 1 ] && [ -n "${SKILL_SCENARIOS_CASES:-}" ] &&
-      [ "${SKILL_SCENARIOS_CASE_FAMILY:-}" = claude ] &&
-      [ "${SKILL_SCENARIOS_MODEL:-}" = standin ] && [ -z "${SKILL_SCENARIOS_PATH_CHECK:-}" ] ||
-      fail "smoke requires one held case, the plain stand-in and one claude slot of a forward scenario"
+    if [ "$scenario" = role-replay ]; then
+      [ "$SKILL_SCENARIOS_SMOKE" = 1 ] && [ "$count" = 1 ] &&
+        [[ ${SKILL_SCENARIOS_ROLE_REPLAY_CASE:-} =~ ^[ACIMPTVX][0-9]{2}$ ]] &&
+        [ "${SKILL_SCENARIOS_MODEL:-}" = standin ] && [ -z "${SKILL_SCENARIOS_PATH_CHECK:-}" ] ||
+        fail "role-replay smoke requires one named case, count 1 and the plain stand-in"
+    else
+      [ "$SKILL_SCENARIOS_SMOKE" = 1 ] &&
+        { [ "$scenario" = forward-only ] || [ "$scenario" = forward-owner ]; } &&
+        [ "$count" = 1 ] && [ -n "${SKILL_SCENARIOS_CASES:-}" ] &&
+        [ "${SKILL_SCENARIOS_CASE_FAMILY:-}" = claude ] &&
+        [ "${SKILL_SCENARIOS_MODEL:-}" = standin ] && [ -z "${SKILL_SCENARIOS_PATH_CHECK:-}" ] ||
+        fail "smoke requires one held case, the plain stand-in and one claude slot of a forward scenario"
+    fi
   fi
   [[ ${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS-0} =~ ^(0|[1-9][0-9]{0,8})$ ]] ||
     fail "SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS '${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS}' is not a whole number from 0 to 999999999"
@@ -4471,6 +4480,10 @@ cmd_batch_scored() {
   fi
   case=$("$case_reader") || exit 1
   shift 2
+  if [ "$scenario" = role-replay ]; then
+    batch_role_replay "$count" "$case" "$@"
+    return
+  fi
   for label in "$@"; do
     load_label "$label"
     require_label_texts "$co" "$label"
@@ -4550,6 +4563,10 @@ cmd_evidence() {
 
 cmd_score() {
   local scenario=${1:-} dir scored names=() scenarios=() case_var case_reader run_command cell_command quota arms gateway_429 label_features
+  if [ "$scenario" = role-replay ]; then
+    bun "$here/role-replay.ts" report "$work" "${SKILL_SCENARIOS_ROLE_REPLAY_GROUP:?set a replay group}"
+    return
+  fi
   if [ -n "$scenario" ] && is_scored_scenario "$scenario"; then
     scenarios=("$scenario")
   else
@@ -4559,6 +4576,7 @@ cmd_score() {
     mapfile -t scenarios <<<"$scored"
   fi
   for scored in "${scenarios[@]}"; do
+    [ "$scored" != role-replay ] || continue
     names=()
     for dir in "$maps/runs/$scored"-*/; do
       [ -d "$dir" ] || continue
@@ -4619,6 +4637,12 @@ cmd_run() {
     if is_scored_scenario "$scenario"; then
       scored_scenario "$scenario"
       run_case=$("$case_reader") || exit 1
+      if [ "$scenario" = role-replay ]; then
+        [[ $run_case != *$'\n'* ]] || fail "run role-replay needs one case, not a group"
+        local arm
+        arm=$(role_replay_arm "$label") || exit 1
+        run_case=$run_case-$arm
+      fi
     fi
     ;;
   esac
@@ -4629,7 +4653,9 @@ cmd_run() {
     rm -f -- "$maps/runs/$name"
   fi
   R=$(map_run "$name")
-  [ "${SKILL_SCENARIOS_SMOKE:-}" != 1 ] || : >"$R/smoke-mode"
+  if [ "${SKILL_SCENARIOS_SMOKE:-}" = 1 ] && [ "$scenario" != role-replay ]; then
+    : >"$R/smoke-mode"
+  fi
   evidence=$(run_logs_dir "$R")
   on_exit stop_run
   mkdir -p "$R/bin" "$R/sessions" "$R/cwd" "$evidence/logs" "$maps/built-from"
