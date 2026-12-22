@@ -38,6 +38,7 @@ go_test(
         "delegation_test.go",
         "exchange_test.go",
         "export_test.go",
+        "pod_child_session_test.go",
         "pod_session_test.go",
         "refresh_sweep_test.go",
         "result_grants_test.go",
