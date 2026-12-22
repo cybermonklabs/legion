@@ -206,10 +206,9 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", deployMerged))
 		mustSpend(t, "the merge of #42", apply("merged-42", ownMergedFact()))
 		stillOpen(t, pool, root.Key, phase.Verifying, "the merge of #42")
-		if told := noticesOf(t, pool, root.Key, "close-waits"); !slices.ContainsFunc(told, func(n record.Notice) bool {
-			return strings.Contains(n.Reason, "beneath it:\n- "+child.Key)
-		}) {
-			t.Fatalf("after the merge of #42 the close-waits notices are %+v, want one that says the close waits for %s", told, child.Key)
+		wait, err := storedWaitOf(storedIssue(t, pool, root.Key))
+		if err != nil || !slices.ContainsFunc(wait.Beneath, func(held record.WaitIssue) bool { return held.Key == child.Key }) {
+			t.Fatalf("after the merge of #42 the stored wait is %+v, %v; want it to hold on %s", wait, err, child.Key)
 		}
 		mustSpend(t, child.Key+" leaves", apply("child-done", intake.DispatchIssue{Key: child.Key, Parent: root.Key, ResolvedRepo: "sjawhar/legion",
 			Seq: 2, Type: "issue.closed", Status: "done", Title: child.Title, Rank: "V"}))
@@ -489,4 +488,69 @@ func TestAPullRequestACorrectionLeftIsInNoViewAndHoldsNoClose(t *testing.T) {
 
 	mustSpend(t, "the merge of #42", applyFacts(t, pool, noCheckEngine())("merged-42", ownMergedFact()))
 	closedDone(t, pool, root.Key, "the merge of #42, with "+left+" still open")
+}
+
+func TestEnteringMergingTakesAnAlreadyRecordedLinkedMergeWithoutAnOwnPullRequest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		withOwn bool
+	}{
+		{name: "no own pull request"},
+		{name: "own pull request still open", withOwn: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const task = "review"
+			pool := migratedPool(t)
+			root := stepRoot(t, pool, phase.Retro)
+			seedTasks(t, pool, root.Key, root.Generation, planTask{id: task, steps: []string{"reviewer"},
+				agents: []claim.Agent{"reviewer"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceRetro}})
+			seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: "artifact-208", LatestVersion: 4, ApprovedVersion: new(4)})
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				ctx, records := t.Context(), record.NewStore()
+				id := storedTaskID(t, tx, records, root.Key, root.Generation, task)
+				if _, err := records.AssignTaskBranch(ctx, tx, id); err != nil {
+					return err
+				}
+				if !tc.withOwn {
+					return records.DeletePullRequest(ctx, tx, root.Repo, 42)
+				}
+				return nil
+			})
+			engine := noCheckEngine()
+			apply := applyFacts(t, pool, engine)
+			linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
+			mustSpend(t, "the linked merge in retro", apply("linked-merge", deployMerged))
+			stillOpen(t, pool, root.Key, phase.Retro, "the linked merge")
+			if pr := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); pr == nil || pr.State != record.PullRequestMerged {
+				t.Fatalf("after delivery, linked pull request = %+v, want a recorded merge", pr)
+			}
+
+			onTask(t, pool, engine, root.Key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+				pr, err := engine.scopePullRequestRow(ctx, tx, s)
+				if err != nil {
+					return err
+				}
+				if (pr != nil) != tc.withOwn {
+					t.Fatalf("retro scope's own pull request = %+v, want present: %t", pr, tc.withOwn)
+				}
+				return engine.transition(ctx, tx, s, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{}, pr, "")
+			})
+
+			if tc.withOwn {
+				stillOpen(t, pool, root.Key, phase.Merging, "entering merging with an open own pull request")
+				return
+			}
+			closedDone(t, pool, root.Key, "entering merging after the linked merge")
+			if got := storedIssue(t, pool, root.Key).Merge; got.Number != deployLink.Number || got.Repo != deployLink.Repo {
+				t.Fatalf("merge snapshot = %+v, want %s", got, linkedPR)
+			}
+			for _, start := range superviseRowsOf(t, pool, root.Key, "start") {
+				if start.Role == claim.RoleMerger {
+					t.Fatalf("the move started a merger after %s had already merged: %+v", linkedPR, start)
+				}
+			}
+		})
+	}
 }

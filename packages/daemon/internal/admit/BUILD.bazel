@@ -23,6 +23,7 @@ go_library(
         "admit.go",
         "adopt.go",
         "architect_stall.go",
+        "controller_merge_watch.go",
         "handlers.go",
         "judgement.go",
         "merged_new_work.go",
@@ -88,6 +89,7 @@ go_test(
         "closed_tree_member_test.go",
         "committed_lines_test.go",
         "conflict_keeps_phase_test.go",
+        "controller_merge_watch_test.go",
         "controller_wake_test.go",
         "converge_entry_test.go",
         "cyber_policy_hold_test.go",
@@ -174,6 +176,7 @@ go_test(
         "readmit_task_pull_requests_test.go",
         "readmitted_member_open_child_test.go",
         "readmitted_members_test.go",
+        "release_stopped_start_test.go",
         "repairs_of_a_step_test.go",
         "repository_test.go",
         "resting_roots_test.go",
@@ -258,6 +261,7 @@ go_test(
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/dispatch/dispatchtest",
+        "//packages/daemon/internal/experiment",
         "//packages/daemon/internal/ghbranch",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/intake",
@@ -287,6 +291,7 @@ go_test(
         "//packages/daemon/internal/workflow/workflowtest",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
     ],
@@ -341,9 +346,11 @@ go_srcs(
     deps = ["//packages/daemon/internal/record"],
 )
 
-# The workflow close census reads this source file as data.
+# Files the tests of other packages read, each named in the data of that test.
 # keep
 exports_files(
     ["admit.go"],
-    visibility = ["//packages/daemon/internal/workflow:__pkg__"],
+    visibility = [
+        "//packages/daemon/internal/workflow:__pkg__",
+    ],
 )

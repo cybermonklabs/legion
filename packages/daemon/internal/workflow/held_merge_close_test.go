@@ -171,6 +171,8 @@ func setBack(rig *waitRig, told string) record.Notice {
 // after naming the done: the done of a writer that is not the child's owning architect.
 const heldDoneSetBack = " Its pull request merged, but it stays held with its task stopped. Only the done of the architect that owns it stands it in verifying, where its checks close it, or a person closes it."
 
+// The owning architect's done on a held child whose work merged enters verifying and queues a
+// read, with one testing reassertion over the done and one set-back notice on the writer's issue.
 func TestAnArchitectsDoneStandsAHeldMergedChildInVerifying(t *testing.T) {
 	t.Parallel()
 	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)

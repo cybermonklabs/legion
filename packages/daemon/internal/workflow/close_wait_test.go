@@ -295,6 +295,8 @@ func (r *waitRig) enteredVerifying(issue string, number int, merge, head string)
 	r.entryStands(issue, number, merge, head, "retro")
 }
 
+// entryStands checks the merge snapshot, stored wait, publication and first read while
+// verifying keeps the expected status without a done write or an entry notice.
 func (r *waitRig) entryStands(issue string, number int, merge, head, shown string) {
 	r.t.Helper()
 	r.stands(issue, phase.Verifying, shown)
@@ -316,8 +318,8 @@ func (r *waitRig) entryStands(issue string, number int, merge, head, shown strin
 			r.t.Fatalf("%s's %s rows = %d, want %d", issue, kind, got, want)
 		}
 	}
-	if got := noticesOfKind(r.t, r.pool, issue, "close-waits"); len(got) != 1 {
-		r.t.Fatalf("%s's close-waits notices = %+v, want one", issue, got)
+	if got := noticesOfKind(r.t, r.pool, issue, "close-waits"); len(got) != 0 {
+		r.t.Fatalf("%s's close-waits notices = %+v, want none on entry", issue, got)
 	}
 }
 
@@ -331,6 +333,8 @@ func recordMergeOf(issue record.Issue) recordMerge {
 	return recordMerge{issue.Merge.Number, issue.Merge.Head, issue.Merge.SHA, issue.Merge.Base, issue.Merge.Repo}
 }
 
+// A merge enters verifying without writing done. The counted read can put the issue in testing,
+// but a check with no result still holds the close.
 func TestAMergeInMergingDoesNotCloseWhileACheckHasNoPass(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -490,8 +494,8 @@ func TestAWithdrawalMadeBeforeAMergeIsSaidInTheVersionAfterIt(t *testing.T) {
 }
 
 // A merge in merging with an issue beneath it in the workflow enters verifying: the issue beneath
-// is a term of what the close waits for (F01), named in the stored wait and in the close-waits
-// notice. The child's leave judges the root again, and the read it queues closes it.
+// is a term of what the close waits for. The child's leave judges the root again, and the read it
+// queues closes it.
 func TestAMergeWithAnIssueBeneathWaitsInVerifying(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -501,9 +505,6 @@ func TestAMergeWithAnIssueBeneathWaitsInVerifying(t *testing.T) {
 	rig.enteredVerifying(waitRoot, waitRootNumber, waitRootMerge, headOne)
 	if stored := rig.stored(waitRoot); len(stored.Beneath) != 1 || stored.Beneath[0].Key != waitChild || stored.Beneath[0].Status != "in_progress" {
 		t.Fatalf("the stored wait's issues beneath = %+v, want %s in progress", stored.Beneath, waitChild)
-	}
-	if got := noticesOfKind(t, rig.pool, waitRoot, "close-waits"); !strings.Contains(got[0].Reason, waitChild) {
-		t.Fatalf("the close-waits notice = %q, want it to name %s", got[0].Reason, waitChild)
 	}
 	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "in_progress"}}, passing("c-after", waitRootMerge)))
 	rig.stands(waitRoot, phase.Verifying, "retro")

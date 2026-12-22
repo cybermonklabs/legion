@@ -299,7 +299,7 @@ func treeStatusChange(event doneByChecksEvent) string {
 
 func parentStatusWrites(r *doneByChecksRig, key string, after int64) []intake.DispatchIssue {
 	r.t.Helper()
-	client := dispatch.New(r.dispatch.base, dispatch.BearerTransport(r.dispatch.token, nil))
+	client := dispatch.New(r.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.dispatch.token, nil))
 	facts := issueFactsOf(loggedEventsAfter(r.t, client, key, after))
 	return slices.DeleteFunc(facts, func(fact intake.DispatchIssue) bool {
 		return !fact.DaemonActor || !fact.StatusChanged

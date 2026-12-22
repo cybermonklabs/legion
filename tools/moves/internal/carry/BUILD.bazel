@@ -26,7 +26,6 @@ go_test(
         "carry_test.go",
         "fixture_test.go",
         "goextract_test.go",
-        "hook_test.go",
         "refuse_test.go",
         "scoped_symbols_test.go",
         "settle_test.go",
@@ -38,7 +37,6 @@ go_test(
     # (testrepo.LegionCarry).
     data = ["//tools/moves/cmd/legion-carry"],  # keep
     deadline = 900,  # keep
-    embed = [":carry"],
     env = {"LEGION_CARRY_BINARY": "$(rlocationpath //tools/moves/cmd/legion-carry)"},  # keep
     # Its goextract tests run the host go in temporary modules (go build and go vet of each tree
     # the carry writes, and go list -export of the standard library), which write the build cache
@@ -50,6 +48,7 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
+        ":carry",
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",
         "//tools/moves/internal/refuse",

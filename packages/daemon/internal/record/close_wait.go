@@ -290,7 +290,7 @@ type MergeAncestry struct {
 // CheckApproval is the Verification document's newest approval as the close read takes it: the
 // version a person approved, 0 for none, and the blocks of that version (Approved) and of the
 // document's latest version (Current), each as Dispatch reads it from that version's own text
-// (dispatch.HTTPClient.PlanDocument). The close compares their check blocks alone. Where Version
+// (dispatch.HTTPClient.VersionBlocks). The close compares their check blocks alone. Where Version
 // is 0 no approved set exists to weaken, and Approved is empty.
 type CheckApproval struct {
 	Version  int                      `json:"version"`
@@ -465,7 +465,7 @@ func unlistedChecks(answer CheckReadAnswer) []string {
 //   - no for the reason no_result is no result yet.
 //   - unknown for a reason of a live check's deploy (program_not_named, no_deploy,
 //     deploy_not_merged or no_result_from_deploy) is no result yet from the live system. The
-//     daily notice names the reason.
+//     reason stays in the issue's stored wait and close-wait.md.
 //   - Every other answer is unknown: a pass and a fail at one commit (unknown, pass_and_fail),
 //     which the owner is told of at once; a result Dispatch could not place or a read it could not
 //     make (unknown, not_placed or read_failed), read again on the backoff; and an answer with no
