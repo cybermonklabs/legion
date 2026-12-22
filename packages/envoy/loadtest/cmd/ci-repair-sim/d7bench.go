@@ -21,6 +21,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 )
 
 // d7Candidate is the bounded-marks candidate's schema: the marks, their triggers, the per-head
@@ -56,6 +58,13 @@ type d7Config struct {
 	Prefix       int           `json:"busy_head_prefix_marks"`
 	Writers      int           `json:"writers"`
 	Batch        int           `json:"statements_per_transaction"`
+	Mode         string        `json:"mode"`
+	GitHubAddr   string        `json:"github_addr,omitempty"`
+	ReadyFile    string        `json:"-"`
+	DPre         time.Duration `json:"dispatch_1x"`
+	DSurge       time.Duration `json:"dispatch_10x"`
+	DTail        time.Duration `json:"dispatch_tail"`
+	PlantEvery   time.Duration `json:"plant_every"`
 }
 
 type d7Plant struct {
@@ -185,6 +194,13 @@ func d7benchCmd(ctx context.Context, args []string) error {
 	fs.IntVar(&c.Prefix, "prefix", 500000, "marks of the busy head queued before the quiet debt")
 	fs.IntVar(&c.Writers, "writers", 4, "writer connections")
 	fs.IntVar(&c.Batch, "batch", 100, "statements a writer transaction")
+	fs.StringVar(&c.Mode, "mode", "bench", "bench: the benchmark's own passes; dispatch: real Dispatch's passes against a recording GitHub")
+	fs.StringVar(&c.GitHubAddr, "github-addr", "127.0.0.1:19041", "dispatch mode: the recording GitHub's address")
+	fs.StringVar(&c.ReadyFile, "ready-file", "", "dispatch mode: real Dispatch has restarted once this file exists")
+	fs.DurationVar(&c.DPre, "dispatch-pre", 10*time.Minute, "dispatch mode: 1x")
+	fs.DurationVar(&c.DSurge, "dispatch-surge", 20*time.Minute, "dispatch mode: 10x")
+	fs.DurationVar(&c.DTail, "dispatch-tail", 7*time.Minute, "dispatch mode: after the writers stop, for the last pass")
+	fs.DurationVar(&c.PlantEvery, "plant-every", time.Minute, "dispatch mode: a fresh due need this often")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -208,6 +224,16 @@ func d7benchCmd(ctx context.Context, args []string) error {
 	}
 	defer pool.Close()
 	b := &d7Bench{c: c, pool: pool, r: &d7Report{Started: time.Now().UTC(), Config: c}}
+	if c.Mode == "dispatch" {
+		if c.ReadyFile == "" {
+			return errors.New("d7bench -mode dispatch needs -ready-file")
+		}
+		if err := b.loadQueries(); err != nil {
+			return err
+		}
+		rep := b.dispatchPhase(ctx)
+		return b.writeDispatchReport(rep)
+	}
 	err = b.run(ctx)
 	b.r.Ended = time.Now().UTC()
 	if err != nil {
@@ -236,6 +262,7 @@ type d7Bench struct {
 	lastMax   int64
 	lastAfter int64
 	injected  int64
+	reserve   []string // suites whose heads the writers keep off
 	watches   []*d7Watch
 }
 
@@ -292,15 +319,13 @@ func (b *d7Bench) loadQueries() error {
 		b.binds = max(b.binds, n)
 	}
 	b.r.DueBinds = b.binds
-	from := regexp.MustCompile(`from\s+ci_repair_needs\s+n\s+where\s+n\.gave_up_at\s+is\s+null\s+or\s+n\.gave_up_at\s*>\s*\$5`)
-	if len(from.FindAllStringIndex(due, -1)) != 1 {
-		return errors.New("the step's due query has no single `from ci_repair_needs n where n.gave_up_at is null or n.gave_up_at > $5`")
+	// The cache's due query is real Dispatch's own (cievents.CandidateQueries), so the benchmark's
+	// passes and Dispatch's read the cache with one query.
+	cacheDue, _, err := cievents.CandidateQueries()
+	if err != nil {
+		return fmt.Errorf("the candidate's due query: %w", err)
 	}
-	b.cacheDue = from.ReplaceAllLiteralString(due, `from ci_repair_head_needs n
-			where coalesce(n.gave_up_at, 'infinity'::timestamptz) > $5
-				and ci_repair_member(n.class, n.repo_lower, n.head_sha)
-				and (exists (select 1 from ci_repair_pass_heads p where p.repo = n.repo_lower and p.head_sha = n.head_sha)
-					or not exists (select 1 from ci_repair_dirty x where x.repo_lower = n.repo_lower and x.head_sha = n.head_sha))`)
+	b.cacheDue = cacheDue
 	src, err := os.ReadFile(b.c.ViewSource)
 	if err != nil {
 		return err
@@ -342,31 +367,44 @@ func (b *d7Bench) dueArgs(at time.Time) []any {
 	return args
 }
 
-// The plants. Each picks its own head: a completed GitHub Actions suite of the given attempt, the
-// only suite of its head, at an open pull request's head that is no former head (askable and
-// quiet), at a default-branch push head (quiet, not askable), or at a head no pull request names
-// (neither). The newest suites first, where the seed's open pull requests are; offsets keep the
-// heads apart, and the writers keep off every planted or reserved head.
+// The plants. Each picks its own head, the newest first: an open pull request's head that is no
+// former head (askable and quiet), a default-branch push head within 29 days (quiet, not askable),
+// or a workflow_dispatch head no pull request names (neither); then a completed GitHub Actions
+// suite of the given attempt at it. Offsets keep the heads apart; the writers take the oldest open
+// pull requests' heads and keep off every planted or reserved head.
 func d7Suite(attempt int, where string, offset int) string {
-	var member string
+	// pick is one completed GitHub Actions suite of the attempt at head h, the newest, with a
+	// workflow run: a seeded head holds many suites, and the plant takes one of them.
+	pick := fmt.Sprintf(`cross join lateral (select s.check_suite_id from ci_check_suites s
+			where lower(s.repo) = h.repo and s.head_sha = h.head_sha and not s.stub and s.status = 'completed'
+				and s.app_id = 15368 and s.completed_attempt = %d
+				and exists (select 1 from ci_workflow_runs w where w.check_suite_id = s.check_suite_id and not w.stub)
+			order by s.check_suite_id desc limit 1) s`, attempt)
+	notPR := `not exists (select 1 from pull_request_heads p where lower(p.repo) = h.repo and p.head_sha = h.head_sha)
+			and not exists (select 1 from pull_request_former_heads f where lower(f.repo) = h.repo and f.head_sha = h.head_sha)`
+	var heads string
 	switch where {
 	case "pr":
-		member = `exists (select 1 from pull_request_heads h where lower(h.repo) = lower(s.repo) and h.head_sha = s.head_sha and h.state = 'open')
-			and not exists (select 1 from pull_request_former_heads f where lower(f.repo) = lower(s.repo) and f.head_sha = s.head_sha)`
+		heads = `select lower(p.repo) as repo, p.head_sha, p.event_at as at from pull_request_heads p
+			where p.state = 'open'
+				and not exists (select 1 from pull_request_former_heads f where lower(f.repo) = lower(p.repo) and f.head_sha = p.head_sha)`
 	case "push":
-		member = `not exists (select 1 from pull_request_heads h where lower(h.repo) = lower(s.repo) and h.head_sha = s.head_sha)
-			and exists (select 1 from ci_workflow_runs w where w.check_suite_id = s.check_suite_id and w.event = 'push' and w.on_default_branch)`
+		heads = `select lower(w.repo) as repo, w.head_sha, max(w.first_stored_at) as at from ci_workflow_runs w
+			where w.on_default_branch and w.event = 'push' and not w.stub and w.first_stored_at > now() - interval '29 days'
+			group by 1, 2`
 	default:
-		member = `not exists (select 1 from pull_request_heads h where lower(h.repo) = lower(s.repo) and h.head_sha = s.head_sha)
-			and not exists (select 1 from pull_request_former_heads f where lower(f.repo) = lower(s.repo) and f.head_sha = s.head_sha)
-			and not exists (select 1 from ci_workflow_runs w where w.check_suite_id = s.check_suite_id and (w.event in ('push', 'merge_group')))`
+		heads = `select lower(w.repo) as repo, w.head_sha, max(w.first_stored_at) as at from ci_workflow_runs w
+			where w.event = 'workflow_dispatch' and not w.stub
+			group by 1, 2`
 	}
-	return fmt.Sprintf(`(select s.check_suite_id from ci_check_suites s
-		where not s.stub and s.status = 'completed' and s.app_id = 15368 and s.completed_attempt = %d
-			and %s
-			and exists (select 1 from ci_workflow_runs w where w.check_suite_id = s.check_suite_id and not w.stub)
-			and (select count(*) from ci_check_suites s2 where lower(s2.repo) = lower(s.repo) and s2.head_sha = s.head_sha) = 1
-		order by s.check_suite_id desc offset %d limit 1)`, attempt, member, offset)
+	filter := "true"
+	if where != "pr" {
+		filter = notPR
+	}
+	return fmt.Sprintf(`(select s.check_suite_id from (%s) h
+		%s
+		where %s
+		order by h.at desc, h.repo, h.head_sha offset %d limit 1)`, heads, pick, filter, offset)
 }
 
 func d7FirstRun(suite string) string {
@@ -460,6 +498,13 @@ func (b *d7Bench) install(ctx context.Context) error {
 		}
 		b.r.FillMarks = tag.RowsAffected()
 		b.r.FillMs = ms(time.Since(fill))
+		if _, err := tx.Exec(ctx, d7RefreshFunction(b.body)); err != nil {
+			return fmt.Errorf("the refresh function: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `create table ci_repair_bench_passes (started_at timestamptz not null, refreshed_at timestamptz not null,
+			due_at timestamptz not null, due integer not null, refresh text not null)`); err != nil {
+			return fmt.Errorf("the pass log: %w", err)
+		}
 		return nil
 	})
 	if err != nil {
@@ -495,38 +540,19 @@ func (b *d7Bench) pass(ctx context.Context, phase string) d7Pass {
 		p.Injected = b.injected
 		p.Stored = p.BacklogBefore - b.lastAfter - b.injected
 		b.injected = 0
-		if _, err := tx.Exec(ctx, `create temp table ci_repair_pass_ids on commit drop as
-			select id, repo_lower, head_sha from ci_repair_dirty order by id limit $1`, b.c.K); err != nil {
-			return err
+		// The pass's refresh is the function real Dispatch's candidate path calls.
+		var stats struct {
+			IDs, Heads, Rows    int64
+			RefreshMs, DeleteMs float64
 		}
-		if _, err := tx.Exec(ctx, `create temp table ci_repair_pass_heads on commit drop as
-			select distinct repo_lower as repo, head_sha from ci_repair_pass_ids`); err != nil {
-			return err
+		var raw []byte
+		if err := tx.QueryRow(ctx, `select ci_repair_refresh($1)`, b.c.K).Scan(&raw); err != nil {
+			return fmt.Errorf("refresh: %w", err)
 		}
-		if _, err := tx.Exec(ctx, `analyze ci_repair_pass_heads`); err != nil {
-			return err
+		if err := json.Unmarshal(raw, &stats); err != nil {
+			return fmt.Errorf("refresh stats %s: %w", raw, err)
 		}
-		if err := tx.QueryRow(ctx, `select (select count(*) from ci_repair_pass_ids), (select count(*) from ci_repair_pass_heads)`).Scan(&p.IDs, &p.Heads); err != nil {
-			return err
-		}
-		refresh := time.Now()
-		if _, err := tx.Exec(ctx, `delete from ci_repair_head_needs c using ci_repair_pass_heads p
-			where c.repo_lower = p.repo and c.head_sha = p.head_sha`); err != nil {
-			return fmt.Errorf("refresh delete: %w", err)
-		}
-		tag, err := tx.Exec(ctx, `insert into ci_repair_head_needs
-			select lower(v.repo), case when v.need = 10 then 3 when v.need = 9 then 2 else 1 end, v.*
-			from (`+b.body+`) v`)
-		if err != nil {
-			return fmt.Errorf("refresh insert: %w", err)
-		}
-		p.CacheRows = tag.RowsAffected()
-		p.RefreshMs = ms(time.Since(refresh))
-		del := time.Now()
-		if _, err := tx.Exec(ctx, `delete from ci_repair_dirty d using ci_repair_pass_ids p where d.id = p.id`); err != nil {
-			return err
-		}
-		p.DeleteMs = ms(time.Since(del))
+		p.IDs, p.Heads, p.CacheRows, p.RefreshMs, p.DeleteMs = stats.IDs, stats.Heads, stats.Rows, stats.RefreshMs, stats.DeleteMs
 		due := time.Now()
 		rows, err := tx.Query(ctx, b.cacheDue, b.dueArgs(time.Now().UTC())...)
 		if err != nil {
@@ -785,15 +811,17 @@ func (b *d7Bench) loadRows(ctx context.Context) error {
 	for _, p := range b.r.Planted {
 		planted[p.Head] = true
 	}
-	for _, suite := range []string{d7Suite(1, "pr", 20), d7Suite(1, "push", 1), d7Suite(1, "push", 2)} {
+	for _, suite := range append([]string{d7Suite(1, "pr", 20), d7Suite(1, "push", 1), d7Suite(1, "push", 2)}, b.reserve...) {
 		var repo, sha string
 		if err := b.pool.QueryRow(ctx, `select lower(repo), head_sha from ci_check_suites where check_suite_id = `+suite).Scan(&repo, &sha); err == nil {
 			planted[repo+"@"+sha] = true
 		}
 	}
-	rows, err := b.pool.Query(ctx, `select distinct on (lower(s.repo), s.head_sha) lower(s.repo), s.head_sha
-		from (select * from ci_check_suites s where not s.stub order by s.check_suite_id desc limit $1) s
-		where exists (select 1 from pull_request_heads h where lower(h.repo) = lower(s.repo) and h.head_sha = s.head_sha and h.state = 'open')`, b.c.ActiveHeads*4)
+	// The oldest open pull requests' heads that hold runs: the plants take the newest.
+	rows, err := b.pool.Query(ctx, `select lower(p.repo), p.head_sha from pull_request_heads p
+		where p.state = 'open'
+			and exists (select 1 from ci_check_runs r where lower(r.repo) = lower(p.repo) and r.head_sha = p.head_sha and not r.stub)
+		order by p.event_at, p.repo, p.number limit $1`, b.c.ActiveHeads*2)
 	if err != nil {
 		return err
 	}
@@ -1415,4 +1443,37 @@ func (b *d7Bench) verdicts() {
 	if len(r.Errors) > 0 {
 		b.verdict("bench errors", "UNKNOWN", "%d errors, first: %s", len(r.Errors), r.Errors[0])
 	}
+}
+
+// d7RefreshFunction is ci_repair_refresh(k): in the caller's transaction, the K oldest visible
+// marks (ci_repair_pass_ids), their heads (ci_repair_pass_heads, which the due query reads), each
+// head's cache rows replaced by body's rows, and exactly those marks deleted. It returns its counts
+// and times as JSON.
+func d7RefreshFunction(body string) string {
+	return `create function ci_repair_refresh(k integer) returns json language plpgsql as $d7f$
+declare
+    marks bigint;
+    heads bigint;
+    written bigint;
+    t0 timestamptz := clock_timestamp();
+    t1 timestamptz;
+begin
+    create temp table ci_repair_pass_ids on commit drop as
+        select id, repo_lower, head_sha from ci_repair_dirty order by id limit k;
+    create temp table ci_repair_pass_heads on commit drop as
+        select distinct repo_lower as repo, head_sha from ci_repair_pass_ids;
+    analyze ci_repair_pass_heads;
+    select count(*) into marks from ci_repair_pass_ids;
+    select count(*) into heads from ci_repair_pass_heads;
+    delete from ci_repair_head_needs c using ci_repair_pass_heads p where c.repo_lower = p.repo and c.head_sha = p.head_sha;
+    execute $d7b$insert into ci_repair_head_needs
+        select lower(v.repo), case when v.need = 10 then 3 when v.need = 9 then 2 else 1 end, v.*
+        from (` + body + `) v$d7b$;
+    get diagnostics written = row_count;
+    t1 := clock_timestamp();
+    delete from ci_repair_dirty d using ci_repair_pass_ids p where d.id = p.id;
+    return json_build_object('IDs', marks, 'Heads', heads, 'Rows', written,
+        'RefreshMs', extract(epoch from t1 - t0) * 1000, 'DeleteMs', extract(epoch from clock_timestamp() - t1) * 1000);
+end
+$d7f$`
 }

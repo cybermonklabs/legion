@@ -260,26 +260,30 @@ for _ in $(seq 1 120); do
 done
 [ "$ready" = 1 ] || unknown "the stand-in did not come up; see $OUT/sim.log"
 
-env -i PATH="$PATH" HOME="$DATA/home" XDG_CONFIG_HOME="$DATA/home/.config" XDG_CACHE_HOME="$DATA/home/.cache" \
-  XDG_DATA_HOME="$DATA/home/.local/share" TMPDIR="$DATA/tmp" DATABASE_URL="$DATABASE" DISPATCH_AGENT_TOKEN="$AGENT_KEY" \
-  DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT=19031 DISPATCH_SERVER_URL="$DISPATCH_URL" DISPATCH_WEB_DIST="$DATA/web" \
-  ENVOY_URL="$LISTENER_URL" ENVOY_TOKEN="$LISTENER_KEY" NATS_URLS="$NATS_URLS" \
-  DISPATCH_APP_CLIENT_ID=Iv1.ci-repair-sim DISPATCH_APP_ID=4242 DISPATCH_APP_SLUG=ci-repair-sim \
-  DISPATCH_APP_PEM_B64="$(base64 -w0 "$DATA/app.pem")" DISPATCH_GITHUB_API_BASE="http://$STANDIN_ADDR" \
-  "$DATA/bin/dispatch" >> "$OUT/dispatch.log" 2>&1 &
-DPID=$!
-PIDS+=("$DPID")
-ok=0
-for _ in $(seq 1 600); do
-  if curl -fsS --max-time 5 "$DISPATCH_URL/healthz" > /dev/null 2>&1 &&
-    nats consumer info ENVOY_NOTIFICATIONS dispatch-ci --json > "$OUT/dispatch-ci-start.json" 2> /dev/null; then
-    ok=1
-    break
-  fi
-  kill -0 "$DPID" 2> /dev/null || break
-  sleep 1
-done
-[ "$ok" = 1 ] || unknown "Dispatch did not answer /healthz and create dispatch-ci; see $OUT/dispatch.log"
+# start_dispatch starts Dispatch reading GitHub at $1 and waits for /healthz and dispatch-ci.
+start_dispatch() {
+  local ok=0
+  env -i PATH="$PATH" HOME="$DATA/home" XDG_CONFIG_HOME="$DATA/home/.config" XDG_CACHE_HOME="$DATA/home/.cache" \
+    XDG_DATA_HOME="$DATA/home/.local/share" TMPDIR="$DATA/tmp" DATABASE_URL="$DATABASE" DISPATCH_AGENT_TOKEN="$AGENT_KEY" \
+    DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT=19031 DISPATCH_SERVER_URL="$DISPATCH_URL" DISPATCH_WEB_DIST="$DATA/web" \
+    ENVOY_URL="$LISTENER_URL" ENVOY_TOKEN="$LISTENER_KEY" NATS_URLS="$NATS_URLS" \
+    DISPATCH_APP_CLIENT_ID=Iv1.ci-repair-sim DISPATCH_APP_ID=4242 DISPATCH_APP_SLUG=ci-repair-sim \
+    DISPATCH_APP_PEM_B64="$(base64 -w0 "$DATA/app.pem")" DISPATCH_GITHUB_API_BASE="$1" \
+    "$DATA/bin/dispatch" >> "$OUT/dispatch.log" 2>&1 &
+  DPID=$!
+  PIDS+=("$DPID")
+  for _ in $(seq 1 600); do
+    if curl -fsS --max-time 5 "$DISPATCH_URL/healthz" > /dev/null 2>&1 &&
+      nats consumer info ENVOY_NOTIFICATIONS dispatch-ci --json > "$OUT/dispatch-ci-start.json" 2> /dev/null; then
+      ok=1
+      break
+    fi
+    kill -0 "$DPID" 2> /dev/null || break
+    sleep 1
+  done
+  [ "$ok" = 1 ] || unknown "Dispatch did not answer /healthz and create dispatch-ci; see $OUT/dispatch.log"
+}
+start_dispatch "http://$STANDIN_ADDR"
 mark dispatch-ready
 
 # The CI lane's activation (INFRA-7179 spec v26): from now the listener copies every CI delivery
@@ -317,7 +321,31 @@ if [ "$EXPLAIN_ONLY" = 1 ]; then
     grep --line-buffered '^d7bench:' || :
   mark d7bench
   [ -s "$OUT/d7bench/d7bench.json" ] || unknown "d7bench wrote no report; see $OUT/d7bench.log"
-  VERDICTS=$(jq -r '[.verdicts[].verdict] | join(" ")' "$OUT/d7bench/d7bench.json")
+  # Phase B: real Dispatch, this checkout's build with the candidate path the benchmark installed,
+  # restarted against d7bench's recording GitHub, runs its own passes under 1x and 10x writes;
+  # d7bench times each pass's start (ci_repair_bench_passes) to its first GitHub send.
+  D7_GITHUB=127.0.0.1:19041
+  # shellcheck disable=SC2086 # D7_DISPATCH_FLAGS is a list of flags
+  "$DATA/bin/sim" d7bench -mode dispatch -database "$DATABASE" -out "$OUT/d7bench" \
+    -repair-source "$ENVOY/internal/dispatch/cievents/repair.go" \
+    -view-source "$ENVOY/internal/dispatch/store/migrations/20261220011500_ci_stub_rows.up.sql" \
+    -github-addr "$D7_GITHUB" -ready-file "$DATA/d7-dispatch-ready" ${D7_DISPATCH_FLAGS:-} > "$OUT/d7bench-dispatch.log" 2>&1 &
+  D7PID=$!
+  PIDS+=("$D7PID")
+  for _ in $(seq 1 120); do
+    curl -fsS --max-time 2 "http://$D7_GITHUB/rate_limit" > /dev/null 2>&1 && break
+    kill -0 "$D7PID" 2> /dev/null || unknown "d7bench's dispatch phase stopped before its GitHub came up; see $OUT/d7bench-dispatch.log"
+    sleep 1
+  done
+  start_dispatch "http://$D7_GITHUB"
+  date -u +%FT%T.%NZ > "$DATA/d7-dispatch-ready"
+  mark dispatch-restarted
+  (tail -n +1 -F "$OUT/d7bench-dispatch.log" 2> /dev/null | grep --line-buffered '^d7bench:') &
+  PIDS+=($!)
+  wait "$D7PID" || :
+  mark d7bench-dispatch
+  [ -s "$OUT/d7bench/d7bench-dispatch.json" ] || unknown "d7bench's dispatch phase wrote no report; see $OUT/d7bench-dispatch.log"
+  VERDICTS="$(jq -r '[.verdicts[].verdict] | join(" ")' "$OUT/d7bench/d7bench.json") $(jq -r '[.verdicts[].verdict] | join(" ")' "$OUT/d7bench/d7bench-dispatch.json")"
   echo "d7bench verdicts: $VERDICTS"
   case " $VERDICTS " in
     *" FAIL "*) failed "a d7bench verdict failed" ;;
