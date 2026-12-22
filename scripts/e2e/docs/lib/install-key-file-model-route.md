@@ -6,13 +6,16 @@ Mirrors the model-route pattern in [`deploy/kubernetes/operator-route/models-key
 an operator-supplied key, read fresh on every call, never minted and never written into the tree.
 
 ```sh
-scripts/e2e/lib/install-key-file-model-route.sh --profile <name> --home <dir> --dest <dir> --key-dir <dir> --key-file <file> [--base-url <url>]
+scripts/e2e/lib/install-key-file-model-route.sh --profile <name> --home <dir> --dest <dir> --key-dir <dir> --key-file <file> [--base-url <url>] [--model anthropic/<id>]
 # → <key-dir>/anthropic-key
 ```
 
 `--base-url` (default `https://api.anthropic.com`, so a caller that names none gets Anthropic's own endpoint) is the `anthropic` provider's `baseUrl`:
 an Anthropic-compatible model gateway (a LiteLLM proxy, say) whose gateway key `--key-file` holds, as [`claude-backend-tmux.sh`](../claude-backend-tmux.md#claude-backend-tmuxsh) passes `LEGION_E2E_MODEL_BASE_URL`.
 It must be an `http://` or `https://` URL of letters, digits and `:/._~-` alone, so no user or password, ending in neither a colon nor a slash, refused otherwise ([`lib/model-endpoint.sh`](./model-endpoint.md#libmodel-endpointsh)'s `model_base_url_refusal`).
+
+`--model` (default `anthropic/claude-opus-4-8`) is the one model every role of the profile runs, a model of the `anthropic` provider written `anthropic/<id>`, refused in any other shape, since that provider is the one the profile routes:
+the id must be one the endpoint serves, as [`multi-task-release.sh`](../multi-task-release.md#multi-task-releasesh) passes `LEGION_E2E_MODEL` for a gateway whose Claude ids are not Anthropic's.
 
 `--key-file` names a file holding the plaintext key that endpoint takes, alone (one line;
 a trailing newline is read past), refused unless it is a regular file only its owner can read (no group or other permission bit)
@@ -27,7 +30,7 @@ Unlike `hawk-token` there is nothing to mint and no login to lose to a relocked 
 every call is a plain, fast file read, `served` or `failed` (there is no `timeout` or `killed` here, since nothing is minted or waited on).
 It appends one tab-separated line per call to `<dest>/anthropic-key.calls`, and to the caller's `MODEL_GATEWAY_CALLS_FILE` when its environment names one, in exactly the record shape [`lib/model-gateway-unserved.sh`](./model-gateway-unserved.md#libmodel-gateway-unservedsh) reads
 — the installer's preflight (`--preflight`) is no agent's and is left out, the same rule `hawk-token`'s own key command follows.
-The profile's `agent/models.yml` points the `anthropic` provider at `--base-url` with `apiKey` and `X-Api-Key` both `!exec <key-dir>/anthropic-key`, and its `agent/config.yml` pins every model role to `anthropic/claude-opus-4-8` and disables every other provider a pane could reach without the key file, the same shape [`lib/install-model-gateway.sh`](./install-model-gateway.md#libinstall-model-gatewaysh) writes, `startup.setupWizard: false` included.
+The profile's `agent/models.yml` points the `anthropic` provider at `--base-url` with `apiKey` and `X-Api-Key` both `!exec <key-dir>/anthropic-key`, and its `agent/config.yml` pins every model role to `--model` and disables every other provider a pane could reach without the key file, the same shape [`lib/install-model-gateway.sh`](./install-model-gateway.md#libinstall-model-gatewaysh) writes, `startup.setupWizard: false` included.
 
 The script creates the profile's two directories, `<dest>` and `<key-dir>`, and removes neither;
 the caller does, with its work directory, `<key-dir>` unconditionally and `<dest>` only when it keeps no evidence.
