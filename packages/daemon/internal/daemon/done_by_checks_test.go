@@ -1096,7 +1096,12 @@ func testDispatchTakesOnlyTheInitiatingPersonsCloseAfterDaemonRestart(t *testing
 		t.Fatalf("initiator's close after restart = %d %s, want 200", status, response)
 	}
 	awaitParentBoardStatus(r, "done")
-	r.awaitIssue(key, "the initiator's close after restart", inPhase(phase.Done))
+	r.awaitIssue(key, "the initiator's close after restart", func(issue api.Issue) error {
+		if issue.Phase != phase.Done || issue.Status != record.DoneStatus {
+			return fmt.Errorf("the issue stands in %s with status %s, want done with status done", issue.Phase, issue.Status)
+		}
+		return nil
+	})
 	for login, want := range map[string]string{older: "", initiator: record.DefectClosedByPerson} {
 		var got string
 		if err := r.st.Pool().QueryRow(t.Context(), `select coalesce(withdraw_reason, '') from defects

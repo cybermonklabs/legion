@@ -225,9 +225,8 @@ func TestAPersonsBearerCanCloseAnIssueWaitingWithoutARequester(t *testing.T) {
 				t.Fatal(err)
 			}
 			rig.fact(fact)
-			if got := rig.issue(key); got.Phase != phase.Done || got.Status != "done" {
-				t.Fatalf("after the person's close the issue is %s with status %s, want done", got.Phase, got.Status)
-			}
+			// Admission records the board status; this rig runs the workflow alone.
+			endedByAnAct(t, rig, key)
 			if got := rig.reassertions(key, issue.Status); got != 0 {
 				t.Fatalf("the daemon queued %d set-backs of a person's close; want none", got)
 			}
