@@ -272,7 +272,7 @@ export interface AsyncJobDelivery {
  * Read out of Oh My Pi 18.16.0-sami.20261105-032528 (the fork's build of 2026-11-05), which builds
  * the extension context with `getContextUsage: () => this.#d()` over a session method answering
  * `{tokens: usedTokens, contextWindow, percent: usedTokens / contextWindow * 100}`. The pinned
- * build (18.18.6-sami.20261219-064046, `.omp-pin`) returns undefined before the runner binds
+ * build (18.18.6-sami.20261221-233719, `.omp-pin`) returns undefined before the runner binds
  * the host's context actions. After binding, `SessionStats.getContextUsage` returns
  * `contextWindow: 0` if there is no model or its window is not positive and finite.
  * `percent` is nullable because the older build's status-line startup wiring answered
@@ -304,6 +304,7 @@ export interface SessionSwitchEvent {
 
 export interface BeforeAgentStartEvent {
   readonly prompt: string;
+  readonly systemPrompt?: readonly string[];
 }
 
 export interface ExtensionMessage {
@@ -318,6 +319,7 @@ export interface ExtensionMessage {
 export interface BeforeAgentStartResult {
   readonly message?: ExtensionMessage;
   readonly systemPrompt?: readonly string[];
+  readonly replaceSystemPromptPrefix?: boolean;
 }
 
 export interface ToolCallEvent {
@@ -338,7 +340,7 @@ export interface ToolResultEvent {
 export interface AgentEndMessage {
   readonly role?: string;
   /** The provider and the model id of the request an assistant reply answers
-   * (`AssistantMessage.provider` and `.model`, `packages/ai/src/types.ts:1524-1525` at the pinned
+   * (`AssistantMessage.provider` and `.model`, `packages/ai/src/types.ts:1540-1541` at the pinned
    * tag): the route that produced the reply, whichever route the session serves on by the time an
    * `agent_end` handler reads it. */
   readonly provider?: string;
@@ -355,23 +357,23 @@ export interface AgentEndMessage {
     readonly explanation?: string | null;
   } | null;
   /** The error text of an `error` stop, which each provider writes its own way (`AssistantMessage`,
-   * `packages/ai/src/types.ts:1572-1578` at the pinned tag). `classifyProviderTurn`
+   * `packages/ai/src/types.ts:1588-1594` at the pinned tag). `classifyProviderTurn`
    * (`./provider-refusal`) reads it to tell a content filter from any other provider failure. */
   readonly errorMessage?: string;
   /** The HTTP status of the provider request an `error` stop failed on, where the provider gave
-   * one (`AssistantMessage.errorStatus`, `packages/ai/src/types.ts:1595-1596` of
-   * cybermonklabs/oh-my-pi at the pinned tag `v18.18.6-sami.20261219-064046`). The host copies it
+   * one (`AssistantMessage.errorStatus`, `packages/ai/src/types.ts:1611-1612` of
+   * cybermonklabs/oh-my-pi at the pinned tag `v18.18.6-sami.20261221-233719`). The host copies it
    * to `prompt_result.error.httpStatus` (`rpc-prompt-results.ts`'s `promptError` at that tag).
    * The outcome of a refused turn carries it if valid (`packages/pi-legion/src/turn-outcome.ts`). */
   readonly errorStatus?: number;
   /** The host's mark on the reply of a model call one of its model-call guards held: no request
    * went out, so no provider judged it (`AssistantMessage.heldByModelCallGuard`,
-   * `packages/ai/src/types.ts:1605-1613` at the pinned tag). `classifyProviderTurn`
+   * `packages/ai/src/types.ts:1621-1629` at the pinned tag). `classifyProviderTurn`
    * (`./provider-refusal`) reads such a reply as a provider error, whatever its `errorMessage`
    * says. */
   readonly heldByModelCallGuard?: true;
   /** When the host made the reply (`AssistantMessage.timestamp`, epoch ms,
-   * `packages/ai/src/types.ts:1633` at the pinned tag). With `provider` and `model` it names one
+   * `packages/ai/src/types.ts:1651` at the pinned tag). With `provider` and `model` it names one
    * reply, in the `assistant_message` event that finalizes it and in the run's `agent_end`. */
   readonly timestamp?: number;
 }
@@ -381,8 +383,8 @@ export interface AgentEndMessage {
  * included, before it reaches the agent's context, the transcript or `message_end`
  * (`AssistantMessageRewriteEvent`, `extensibility/extensions/types.ts:1339-1358` at the pinned
  * tag). The agent loop awaits every handler while the run that produced the reply still runs
- * (`packages/agent/src/agent-loop.ts:3406-3444`, `sdk.ts:5492-5506`,
- * `extensibility/extensions/runner.ts:2368-2409` at that tag), and a run keeps one route from its
+ * (`packages/agent/src/agent-loop.ts:3407-3445`, `sdk.ts:5512-5526`,
+ * `extensibility/extensions/runner.ts:2369-2410` at that tag), and a run keeps one route from its
  * start to its end (`agent-loop.ts:1697-1701`), so `ctx.models.current()` in such a handler is the
  * route that produced the reply. `message` is a copy; a handler may return replacement text, which
  * no handler of this package does.
@@ -500,7 +502,7 @@ export interface ToolCallEventResult {
  * (`src/stall-watchdog.ts`). The payload names the call and its tool, and carries the call's
  * arguments under `args`, where `tool_call` and `tool_result` carry them under `input`
  * (`extensibility/extensions/lifecycle-mirror.ts:154-162` of Oh My Pi at the pinned tag
- * `v18.18.6-sami.20261219-064046`). The host types them `unknown`. The watch reads a call's
+ * `v18.18.6-sami.20261221-233719`). The host types them `unknown`. The watch reads a call's
  * arguments from `tool_call` rather than from here, because that is the one event the host fires
  * before the call can run at all; a start whose `tool_call` it never saw opens the call from these.
  *

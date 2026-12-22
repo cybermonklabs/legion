@@ -816,7 +816,7 @@ func TestAProofDuringALoginPOSTReturnsWithinItsDeadline(t *testing.T) {
 		}
 	}
 	close(release)
-	if err := <-started; err != nil {
+	if err := testwait.Receive(t, "the client's Start to return", started); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1263,7 +1263,7 @@ func TestAPodEnrolmentWaitsOutA503sRetryAfter(t *testing.T) {
 				t.Fatalf("the %s sent %d requests before the wait had passed, want none", row.name, n-sent)
 			}
 			clock.Advance(wait)
-			got := <-answered
+			got := testwait.Receive(t, "the enrolment once the wait had passed", answered)
 			if got.err != nil || got.enrollment.ID != "enr-1" {
 				t.Fatalf("the %s once the wait had passed = %+v, %v; want enr-1", row.name, got.enrollment, got.err)
 			}

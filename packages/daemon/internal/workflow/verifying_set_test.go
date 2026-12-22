@@ -160,9 +160,8 @@ func TestAMergeOfTheSetInVerifyingIsTheMergeItsChecksRead(t *testing.T) {
 		t.Fatalf("after the merge of %s at 10:00 the merge snapshot of %s = %+v, want %s at merge-6990: GitHub made it after #42's", linkedPR, root.Key, got, linkedPR)
 	}
 	closedDone(t, pool, root.Key, "the merge of "+linkedPR)
-	if told := noticesOf(t, pool, root.Key, "close-waits"); len(told) != 2 ||
-		!strings.HasPrefix(told[1].Reason, "Pull request "+linkedPR+" of "+root.Key+" merged. "+root.Key+" now waits in verifying for the checks of its goal") {
-		t.Fatalf("after the merge of %s the close-waits notices of %s are %+v, want a second one that names the merge as %s", linkedPR, root.Key, told, linkedPR)
+	if told := noticesOf(t, pool, root.Key, "close-waits"); len(told) != 0 {
+		t.Fatalf("after the merge of %s the close-waits notices of %s are %+v, want none", linkedPR, root.Key, told)
 	}
 
 	mustSpend(t, "a read of the checks begun at #42's merge", apply("read-at-42", intake.CloseChecksRead{Issue: root.Key, Generation: root.Generation,
@@ -177,16 +176,9 @@ func TestAMergeOfTheSetInVerifyingIsTheMergeItsChecksRead(t *testing.T) {
 		record.Merge{Repo: "sjawhar/legion", Number: 42, SHA: "merge-42"}, record.Merge{Repo: deployLink.Repo, Number: deployLink.Number, SHA: "merge-6990"})
 }
 
-// The close-waits notice of an entry into verifying names, as owner/name#number, the merge whose
-// checks the close reads, the issue's merge snapshot (dispatch://INFRA-5910 D6), and, where another
-// pull request's merge made the move, names that one apart as the merge that made it. LEGION-208,
-// in merging, links acme/deploy#6990, whose read finds it merged at 10:00; its own #42 then merges,
-// with GitHub's merge time 09:00, and moves it into verifying at #6990's merge, made last.
-//
-// The fault it catches: a notice that names the merge as `#42` alone, the number of the merge that
-// made the move, under which the architect reads the wait as on the issue's own merge while its
-// checks are read at acme/deploy#6990's.
-func TestTheCloseWaitsNoticeNamesTheMergeItsChecksRead(t *testing.T) {
+// A linked pull request that merged later sets the basis of the close even when the older
+// task merge is what moved the issue into verifying.
+func TestTheCloseUsesTheNewestMergeWhenAnOlderMergeMovesItIntoVerifying(t *testing.T) {
 	t.Parallel()
 	nine := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
 	ten := nine.Add(time.Hour)
@@ -207,10 +199,8 @@ func TestTheCloseWaitsNoticeNamesTheMergeItsChecksRead(t *testing.T) {
 	if got := storedIssue(t, pool, root.Key).Merge; got.Repo != deployLink.Repo || got.Number != deployLink.Number {
 		t.Fatalf("premise: after the merge of #42 the merge snapshot of %s = %+v, want %s, made last", root.Key, got, linkedPR)
 	}
-	want := "Pull request sjawhar/legion#42 of " + root.Key + " merged. " + root.Key + " now waits in verifying for the checks of its goal at the merge of " +
-		linkedPR + ", the newest merge of its pull requests by GitHub's merge time, with the status testing."
-	if told := noticesOf(t, pool, root.Key, "close-waits"); len(told) != 1 || !strings.HasPrefix(told[0].Reason, want) {
-		t.Fatalf("the close-waits notices of %s are %+v, want one that opens %q", root.Key, told, want)
+	if told := noticesOf(t, pool, root.Key, "close-waits"); len(told) != 0 {
+		t.Fatalf("the close-waits notices of %s are %+v, want none", root.Key, told)
 	}
 }
 
