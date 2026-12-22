@@ -51,6 +51,10 @@ type createMessageInput struct {
 	// after its first delivery attempt, so no reader can find the message sent and that record
 	// missing: a Rewrite's run names its side question on its row this way (sendRewriteSideQuestion).
 	recordWith func(b *store.WriteBatch, messageID string)
+	// committed, where set, runs once the transaction that stores the message has committed, and
+	// before its first delivery attempt goes out; on no other path. A Rewrite's run takes its side
+	// question as stored then (sendRewriteSideQuestion), so the run does not wait out the send.
+	committed func()
 }
 
 // messageRead is one conversation as a route answers it: its root message and every message
@@ -700,6 +704,9 @@ func (s *server) createStoredMessage(
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return model.Message{}, nil, err
+	}
+	if input.committed != nil {
+		input.committed()
 	}
 	s.publish(ctx, event)
 	// Publishing stores the event's body tree. Store the full body only if the event cut it.

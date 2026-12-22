@@ -46,7 +46,7 @@ func NewRewriteDefine(cfg RewriteDefineConfig) *RewriteDefine {
 // sideQuestionSession answers whether writer, the session that asked a question, takes a side
 // question now: Envoy reads it live and its host advertises btw.
 func (s *server) sideQuestionSession(ctx context.Context, writer string) bool {
-	if writer == "" || s.deps.Envoy == nil {
+	if !s.sideQuestionReachable(writer) {
 		return false
 	}
 	// A session the listener holds no record of, or a listener that does not answer, takes no
@@ -56,6 +56,12 @@ func (s *server) sideQuestionSession(ctx context.Context, writer string) bool {
 		return false
 	}
 	return hasCapability(session.Capabilities, "btw")
+}
+
+// sideQuestionReachable is the part of sideQuestionSession known without a call: a session wrote
+// the text, and Dispatch has a listener to ask about it.
+func (s *server) sideQuestionReachable(writer string) bool {
+	return writer != "" && s.deps.Envoy != nil
 }
 
 // modelAidRecord is the run record (modelrun.Record) of the run run of aid, naming the build this
