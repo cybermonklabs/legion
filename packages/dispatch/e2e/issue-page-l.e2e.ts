@@ -1152,8 +1152,8 @@ test("the box at the foot is one line at rest, and says where a reply goes @phon
   test.setTimeout(120_000);
   await phase(browser, seedReplyNesting, async (page, seeded) => {
     // Every live process serves a build the page does not run, so each load shows the update
-    // banner, the float that the foot's page layer publishes for (`routeFloats` in
-    // `e2e/foot-floats.ts`).
+    // banner (`routeFloats` in `e2e/foot-floats.ts`). The banner's own `--foot-layer-inset` lets
+    // this test read how far the composer lifts it.
     await page.route("**/api/v1/dashboard/builds", (route) =>
       route.fulfill({
         json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },
@@ -2318,8 +2318,8 @@ test("today's docked composer lifts nothing at the foot of a short wide window",
   try {
     const page = await context.newPage();
     // Every live process serves a build the page does not run, so the load shows the update
-    // banner, the float that the foot's page layer publishes for (`routeFloats` in
-    // `e2e/foot-floats.ts`).
+    // banner (`routeFloats` in `e2e/foot-floats.ts`). Checking the banner's own `--foot-layer-inset`
+    // lets this test detect an inset even when there is no visible overlap.
     await page.route("**/api/v1/dashboard/builds", (route) =>
       route.fulfill({
         json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" },

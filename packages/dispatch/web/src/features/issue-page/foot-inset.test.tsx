@@ -49,8 +49,8 @@ function FootBox({
 }
 
 /** A float of the banner layer, fixed and with no floor, as the update banner is
- *  (`DeploymentResilience`). With no float the page layer publishes nothing, so each case shows
- *  this one and reads where the page layer puts it. */
+ *  (`DeploymentResilience`). Drawing the float lets the test read the hook's
+ *  `--foot-layer-inset` on the element it positions. */
 function Float(): ReactNode {
   const float = useRef<HTMLElement | null>(null);
   useFootInset(float, true, "banner");
@@ -79,7 +79,7 @@ const HELD: CSSProperties = { bottom: 0, position: "sticky", top: "auto" };
 // the outline scrolls under it. Standing at the screen's bottom edge it is an obstacle the floats
 // keep clear of, so the float rides 1rem above its top edge; a box's edge landing on a fraction
 // of a pixel moves that by as much. Once the page has moved it up from that edge with room under
-// it for the float, the float sits on its floor and the page layer publishes nothing.
+// it for the float, the float sits on its floor with no inline `--foot-layer-inset`.
 test("a box held at the screen's foot lifts the float above it, and one scrolled away with room under it lifts nothing", () => {
   const held = render(
     <>

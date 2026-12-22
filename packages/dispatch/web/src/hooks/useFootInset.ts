@@ -20,14 +20,19 @@ import { putTheBoxAt } from "../features/doc/readers-place";
  *
  * The elements of the layers above `page` are fixed floats. Each sits 1rem above its own
  * `--foot-layer-inset` and never lower than `--foot-floor`, which its classes set per breakpoint.
+ * With no floor set, the floor is 0.
  * The hook places a float from its inset, floor and height without measuring how high it stands.
  * Its left and right edges do not depend on the inset. A float with no box counts nothing.
  *
  * Each layer's floats take the lowest inset at which they all keep 1rem away from every page
- * element and every lower float (`publishFloats`). If none is free, they take the highest inset
- * that keeps them on screen, or 0. The inset is written on each float rather than on the document
- * so that a moving page obstacle does not invalidate the style of unrelated content.
- * No page element's band is capped: its box is already bounded by its own layout.
+ * element and every lower float (`publishFloats`): on its floor below the obstacles it clears,
+ * or 1rem above an obstacle. If no band is free, the hook uses the highest inset that keeps the
+ * floats on screen, or leaves the inset unset at 0. The hook writes it on each float so moving
+ * an obstacle does not invalidate the style of unrelated content.
+ * No page element's band is capped here. The live view's message box stops at 40dvh
+ * (`AgentThread`), the Agents section at 50vh (`BroadcastComposer`), and a composer fixed in
+ * its frame at the screen's height less 6rem (`FOOT_COMPOSER_FRAME_BOUND`). Those bounds leave
+ * room for the floats when the window is tall enough; the fallback only keeps them on screen.
  *
  * - `page`: the page's own foot controls. Each keeps its own place, and the page lays them out
  *   against each other.
@@ -1401,7 +1406,7 @@ function followFloats(placed: readonly PlacedFloat[], moved: boolean): void {
 /**
  * Places floats from the bottom up, treating their computed bands as obstacles for higher layers.
  * No page element reads the inset, so setting it moves only floats. End room in a scroller can
- * still move a page element it holds: that is why the scroller has a ceiling (`FOOT_LAYERS`).
+ * still move a non-fixed page element it holds: that is why the scroller has a ceiling (`FOOT_LAYERS`).
  */
 function publishFloats(): PlacedFloat[] {
   const gap = remPixels();
