@@ -614,7 +614,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	requireRecordedHead := false
 	if works {
 		var goesOn bool
-		if proof, goesOn = s.readAttestation(w, r, position, req.Commit, role); !goesOn {
+		if proof, goesOn = s.readAttestation(w, r, position, req, role); !goesOn {
 			return
 		}
 		// A successful GitHub read can race with a webhook. Check the recorded open
