@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// stoppedStartRowVersion is 20261222063252_claims_stopped_start_row.
-const stoppedStartRowVersion = 20261222063252
+// stoppedStartRowVersion is 20261222160528_claims_stopped_start_row.
+const stoppedStartRowVersion = 20261222160528
 
 // The upgrade adds the newest start an asked stop ended with every row the table holds reading
 // none (0), and a claim write records it and the read gives it back. The way back drops the column

@@ -1,6 +1,6 @@
 package api
 
-// 20261222063255 store-unavailable: a request that would start or restart a claim while the
+// 20261222160531 store-unavailable: a request that would start or restart a claim while the
 // claim's writes are held after a claim write the store refused (the window a refused write's read
 // opens, a probe interval long, supervise.WritesHeld) makes nothing and writes nothing, and is
 // answered `503 STORE_UNAVAILABLE` with a `Retry-After` of what is left of that window in whole
@@ -24,7 +24,7 @@ package api
 // reviewer not started again. No request or answer shape changes, and no value table widens:
 // `STORE_UNAVAILABLE` is an `api.Failure`, which no contract shapes, so the entry's fixture holds no
 // row.
-const storeUnavailableContract = 20261222063255
+const storeUnavailableContract = 20261222160531
 
 func init() {
 	registerEntry(contractEntry{id: storeUnavailableContract, slug: "store-unavailable"})

@@ -129,7 +129,7 @@ go_library(
         "contract_20261222043508_claim-registration-view.go",
         "contract_20261222043509_claim-suspension-removed.go",
         "contract_20261222043510_claim-words.go",
-        "contract_20261222063255_store-unavailable.go",
+        "contract_20261222160531_store-unavailable.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",

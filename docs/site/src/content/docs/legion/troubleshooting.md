@@ -1861,7 +1861,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   runs a workflow start's row again, and the boot's relaunch is tried again (the line above). If the
   answer keeps coming, look at the database, and at the refused writes the daemon logs (`supervise:
   a claim write the store refused`). A caller older than the daemon's store-unavailable contract
-  entry (20261222063255), such as an older plugin, gets `500` with no `Retry-After` for the same
+  entry (20261222160531), such as an older plugin, gets `500` with no `Retry-After` for the same
   wait: ask it again after `probe_interval_seconds`.
 - **`supervise: the read of the claim's row before its start failed; the try starts nothing; trying
   the launch again at the probe interval`** means the daemon's Postgres did not answer the read the
