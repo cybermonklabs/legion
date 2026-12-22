@@ -196,6 +196,6 @@ if (import.meta.main) {
       process.exit(1);
     }
     console.error(error.message);
-    process.exit(2);
+    process.exit(1);
   }
 }

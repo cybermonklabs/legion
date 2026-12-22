@@ -90,7 +90,9 @@ export async function listPullRequests(repo: string, sinceInstant: string): Prom
     ),
     listOnce(repo, ["--state", "open"], "are open", "too many for one list"),
   ]);
-  return unionByNumber(updated, open);
+  return updated.length || open.length
+    ? [...updated, ...open]
+    : [{ number: 0, headRefName: "" }];
 }
 
 export async function fetchPullRequest(repo: string, number: number): Promise<GraphPullRequest> {
