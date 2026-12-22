@@ -1025,7 +1025,7 @@ func TestTheLeaderRefreshAnswersAsRefreshDoes(t *testing.T) {
 	// the test's shared give-up: under -timeout 0 the test's context has no deadline, and a request of
 	// the client then ends at the bus's own 10 s, a leader read at its own 10 s, and a read of the
 	// handle at the registry's 10 s whatever the context.
-	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
+	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
 	agelessSessionBucket(t, client)
 	clock := &heldClock{now: time.Now()}
 	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute), WithSessionClock(clock.Now), requestWaitUntilGiveUp(t))
