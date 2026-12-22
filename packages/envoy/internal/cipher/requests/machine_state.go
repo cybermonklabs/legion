@@ -981,10 +981,17 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 //
 // An end takes the request's row lock after the advisory locks, which every Create takes in
 // sorted name order, and after the enrollment's lock for share. applyDecisionAttempt, which
-// decides such a request on the broker it was signed for, takes the enrollment's lock for share
-// and then the row's, Cancel the row's alone, and an enrollment's end (enroll's endEnrollment)
-// updates the enrollment before it ends the enrollment's pending requests, so none of them waits
-// on a lock Create holds while Create waits on the row, and none of them deadlocks with it. Two
+// decides such a request on the broker it was signed for, takes the advisory locks of the
+// request's names in the same sorted order, then the enrollment's lock for share and then the
+// row's; Cancel takes the row's alone, and an enrollment's end (enroll's endEnrollment) updates
+// the enrollment before it ends the enrollment's pending requests, so none of them waits on a lock
+// Create holds while Create waits on a lock it holds, and none of them deadlocks with it. The
+// policy head is the one lock the two take in other orders: Create takes it before the advisory
+// locks (beginFenced), and applyDecisionAttempt after them and the row's (fence). Both take it
+// FOR SHARE, which never waits on another share, so neither waits on the other there. A revision's
+// commit queued FOR UPDATE on the head between them makes neither wait either: Postgres grants FOR
+// SHARE on a row that holds only share locks without queuing behind that waiter. A fence that took
+// the head more strongly than FOR SHARE would make these two orders deadlock. Two
 // Creates of the enrollment for different names can both find one request that holds a name of
 // each; they end what they find in one order (pendingRequests), so the second waits on the
 // first's row and holds none the first waits on.
@@ -1013,7 +1020,10 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 //
 // A request the policy would send to a person that names a GitHub profile gets the check mint of
 // each such profile first (checkProfiles, profile_check.go), for the scope in effect, so a profile
-// the broker cannot mint costs nobody an approval.
+// the broker cannot mint costs nobody an approval. An ask that a pending request already holding
+// one of its names will join or refuse puts no new request to a person, so it skips the check;
+// where that request is gone by the time the ask holds its locks, the ask starts again with the
+// check (createDeciding).
 //
 // A request's target, the account or repositories of one account its signed locations narrow its
 // one GitHub profile to (record.AuthorizationDetail.Target), is refused when the profile cannot
@@ -1125,6 +1135,14 @@ func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sess
 // judge is refused before it is written. With replaces, the grant a successor request replaces
 // (CreateReplacing), it reads for its reuse as that method says.
 func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollmentID, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing, replaces string) (Request, error) {
+	return m.createDeciding(ctx, enr, enrollmentID, sessionID, obj, names, narrowing, replaces, false)
+}
+
+// createDeciding is createChecked's work. With checkAlways the profile check before a person is
+// asked (checkProfiles) runs whatever is pending; without it, that check makes no mint while a
+// pending request already holds one of the names, and createDeciding starts again with
+// checkAlways where that request turns out to be gone once it holds its locks.
+func (m *Machine) createDeciding(ctx context.Context, enr enrollmentRow, enrollmentID, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing, replaces string, checkAlways bool) (Request, error) {
 	// Whether the session's person is a restricted member, asked here, on no transaction and
 	// before a live grant is looked for, so every read below — the reuse's re-check, the judge's
 	// lifetime, the profile check before a person is asked and the transaction's own evaluation —
@@ -1232,15 +1250,28 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	// not its --ttl (cmd/cipher's grantedLifetime).
 	named := obj.LifetimeSeconds != nil
 	// The reuse of a live grant, then the transaction's locks, under the head the request captured
-	// its set from (lockForInsert). A successor request can find under those locks a grant it
-	// could reuse that its reuse did not read, one a successor request of the same grant wrote
-	// meanwhile; it then reads for its reuse again, with every check, outside the locks, which is
-	// at most maxReplaceReads reads in all. An ordinary request takes its locks on its first read.
+	// its set from (lockForInsert). A request can find under those locks a grant it could reuse
+	// that its reuse did not read: one the person approved meanwhile, as an identical request's
+	// approval can land while this one runs its GitHub check, or one a successor request of the
+	// same grant wrote. It then reads for its reuse again, with every check, outside the locks,
+	// which is at most maxReuseReads reads in all.
+	//
+	// blocked is whether the profile check found a pending request of this broker already holding
+	// one of the names, and so made no check (checkProfiles): the transaction will join the ask to
+	// that request or refuse it, and put no new request to a person. A request decided, cancelled
+	// or expired before the locks leaves the transaction nothing to join or refuse over; the ask
+	// then gives its locks back and starts again with the check (checkAlways), so no request
+	// reaches a person on a path the check would have taken that it skipped.
+	blocked := false
 	var tx *fencedTx
 	assignee := ""
 	for attempt := 1; tx == nil; attempt++ {
-		if attempt > maxReplaceReads {
-			return Request{}, fmt.Errorf("replace grant %s: a grant it could reuse appeared under its locks on each of %d reads", replaces, maxReplaceReads)
+		if attempt > maxReuseReads {
+			err := fmt.Errorf("a grant this request could reuse appeared under its locks on each of %d reads", maxReuseReads)
+			if replaces != "" {
+				err = fmt.Errorf("replace grant %s: %w", replaces, err)
+			}
+			return Request{}, err
 		}
 		existing, ok, read, err := m.reuseLiveGrant(ctx, enr, sorted, lifetime, named, set, target, facts, narrowing, replaces)
 		if err != nil {
@@ -1258,7 +1289,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 			// asked for. A request narrowed by a github_app field is never put to a person
 			// (below), so it needs none.
 			if narrowing == nil {
-				if err := m.checkProfiles(ctx, enr, names, set, facts, obj.Reason, target); err != nil {
+				if blocked, err = m.checkProfiles(ctx, enr, names, sorted, set, facts, obj.Reason, target, checkAlways); err != nil {
 					return Request{}, err
 				}
 			}
@@ -1325,6 +1356,15 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	kept, ended, err := m.endSignedForAnotherBroker(ctx, tx, enrollmentID, sorted)
 	if err != nil {
 		return Request{}, err
+	}
+	if blocked && e.state == "pending" && kept.ID == "" {
+		// The request this ask skipped its profile check for was decided, cancelled or expired
+		// before the ask took its locks, so the ask would now go to a person: it gives its locks
+		// back, ends nothing, and starts again with the check, which runs with no lock held.
+		if err := tx.Rollback(ctx); err != nil {
+			return Request{}, err
+		}
+		return m.createDeciding(ctx, enr, enrollmentID, sessionID, obj, names, narrowing, replaces, true)
 	}
 	if e.state == "pending" && kept.ID != "" {
 		joins := slices.Equal(kept.Names, sorted) && (sameLifetime(kept.Lifetime, lifetime) || (obj.LifetimeSeconds == nil && kept.Lifetime == nil))
@@ -3101,6 +3141,16 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		return Decision{}, false, err
 	}
 	defer tx.Rollback(ctx)
+	// The names' locks first, as Create takes them (lockPendingNames), before the enrollment's and
+	// the request's rows below, in Create's order and its sort. An approval that lands while an ask
+	// of the same enrollment for one of those names holds them waits for that ask to end; an ask
+	// that comes after the approval finds its grant under its own locks (lockedForInsert). So an
+	// identical ask in flight gets the grant this approval makes, and its person no second request
+	// for what they approved. The holder read before the transaction names the enrollment: a
+	// request moved since makes another attempt below, as ever.
+	if err := lockPendingNames(ctx, tx, pre.holder.ID, sortedCopy(pre.names)); err != nil {
+		return Decision{}, false, err
+	}
 	if !who.isJudge() {
 		if err := store.HoldBrowserSessionTx(ctx, tx, who.session, time.Now()); err != nil {
 			return Decision{}, false, err
