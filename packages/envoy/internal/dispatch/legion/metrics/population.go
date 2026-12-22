@@ -39,8 +39,8 @@ import (
 
 // askTurnEventTypes are the ask events a person's turn starts and ends with: the two that hand an
 // ask to a person and the two that take it back (api/events.go names the same family). Migration
-// 20261204124953's partial index events_issue_ask_turns names the same list in its predicate, held
-// equal by TestTheAskTurnIndexNamesTheTypesTheReadReads.
+// 20261204124953's partial index events_issue_ask_turns names the same list in its predicate, and
+// the read keeps to that index (TestEachFactsReadReadsItsTablesThroughAnIndex).
 var askTurnEventTypes = []string{"ask.opened", "ask.handed_back", "ask.answered", "ask.resolved"}
 
 // askTurnsStatement is readAskTurns' statement, with askTurnEventTypes written as SQL literals

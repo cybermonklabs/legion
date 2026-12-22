@@ -1076,9 +1076,9 @@ func TestAnUpdateOfAnEventRecomputesOnlyThePairsItNames(t *testing.T) {
 
 // deleteScenario seeds two projects and deletes events from the table's database in the three ways
 // the delete trigger must keep issue_sessions equal to events through: the oldest event of a pair of
-// several, an insert and a delete of one event in one transaction, and the statement of
-// evals/independent/read_test.go:18, which names no table but events and issues. It answers what
-// differs from main.
+// several, an insert and a delete of one event in one transaction, and a delete of a project's
+// events through issues (`delete from events e using issues i where ...`), which names no table but
+// events and issues. It answers what differs from main.
 func deleteScenario(t *testing.T, ctx context.Context, db *store.Store) findings {
 	t.Helper()
 	var found findings
@@ -1153,7 +1153,7 @@ func deleteScenario(t *testing.T, ctx context.Context, db *store.Store) findings
 		found.addf("insert then delete: issue_sessions differs from main's group by: %s", diff)
 	}
 
-	// evals/independent/read_test.go:18's own delete, which names no table but events and issues.
+	// A delete of a project's events through issues, which names no table but events and issues.
 	mustExec(t, ctx, db.Pool, "delete the events of project DELA", `delete from events e using issues i where e.issue_key = i.key and i.project_key = $1`, "DELA")
 	if n := pairsOf("DELA"); n != 0 {
 		found.addf("project delete: %d pairs of the deleted project remain, want 0", n)
@@ -1177,7 +1177,7 @@ func deleteScenario(t *testing.T, ctx context.Context, db *store.Store) findings
 // TestDeletingEventsKeepsIssueSessionsEqualToEvents (R2): a delete of events leaves issue_sessions
 // equal to main's group by over the events left, in three deletes: the oldest event of a pair of
 // several (the row's first_at moves to the second oldest), an INSERT then a DELETE in one
-// transaction (no row), and the delete of evals/independent/read_test.go:18, which does not name
+// transaction (no row), and a delete of a project's events through issues, which does not name
 // issue_sessions (no pair of the deleted project, the other project's unchanged). All four reads
 // answer main's rows after it.
 //
