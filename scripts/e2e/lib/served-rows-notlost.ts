@@ -4,6 +4,7 @@
 // incomplete, as the person sees it.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { ROW_SYNC_WAIT_MS } from "../../../packages/claude-envoy/src/claude-transcript";
 import { loadEarlier } from "./served-rows-answer";
 import { UNDECIDED_LINE } from "./served-rows-held";
 import {
@@ -556,24 +557,53 @@ export async function handoffMainDispatch(ctx: RowContext): Promise<void> {
     200
   ).catch(() => false);
   const heldReports = sends.flatMap((sent) => reportsOf(sent.id));
-  const requests = sends.map((sent) => ctx.provider.carrying(sent.token));
   const fallback = session.pluginLines(HANDOFF_FALLBACK);
+  /** Each Send's model requests and transcript rows as they stand now, kept in the facts. */
+  const runs = () => {
+    const requests = sends.map((sent) => ctx.provider.carrying(sent.token));
+    const rows = sends.map((sent) => session.userRows(sent.token).length);
+    ctx.facts.requests = requests.map((carrying) =>
+      carrying.map(({ seq, at, answeredAt }) => ({ seq, at, answeredAt }))
+    );
+    ctx.facts.rows = rows;
+    return { requests, rows };
+  };
   ctx.facts.sends = sends;
-  ctx.facts.requests = requests.map((carrying) =>
-    carrying.map(({ seq, at, answeredAt }) => ({ seq, at, answeredAt }))
-  );
-  ctx.facts.rows = sends.map((sent) => session.userRows(sent.token).length);
+  runs();
   ctx.facts.records = records;
   ctx.facts.heldReports = heldReports;
   ctx.facts.marks = session.lines(HANDOFF_MARK).map((mark) => mark.line);
   ctx.facts.fallback = fallback;
   ctx.facts.attempts = await Promise.all(sends.map((sent) => main.latest(sent.id)));
   check(answered, "each Send reaches Claude Code and is answered, none held", ctx.facts.requests);
+  // Claude Code can append a Send's row after the model request it makes for it, so each row is
+  // read for as long as the plugin's own sync of that row waits, and a second row or model request
+  // of a Send is watched for as long again before either is counted.
+  const once = "each Send reaches Claude Code once: one model request and one transcript row";
+  for (const [index, sent] of sends.entries())
+    await waitFor(
+      `Send ${index + 1}'s row in Claude Code's transcript (${sent.token})`,
+      () => session.userRows(sent.token).length,
+      ROW_SYNC_WAIT_MS,
+      100
+    ).catch((thrown: unknown) => {
+      const { rows } = runs();
+      throw new RowFailure(once, { requests: ctx.facts.requests, rows, wait: String(thrown) });
+    });
+  await waitFor(
+    "a second transcript row or model request of a Send",
+    () => {
+      const { requests, rows } = runs();
+      return requests.some((carrying) => carrying.length > 1) || rows.some((count) => count > 1);
+    },
+    ROW_SYNC_WAIT_MS,
+    200
+  ).catch(() => false);
+  const { requests, rows } = runs();
   check(
-    requests.every((carrying) => carrying.length === 1) &&
-      sends.every((sent) => session.userRows(sent.token).length === 1),
-    "each Send reaches Claude Code once: one model request and one transcript row",
-    { requests: ctx.facts.requests, rows: ctx.facts.rows }
+    requests.every((carrying) => carrying.length === 1) && rows.every((count) => count === 1),
+    once,
+    { requests: ctx.facts.requests, rows }
   );
   const order = requests.map((carrying) => carrying[0]?.seq ?? 0);
   check(
