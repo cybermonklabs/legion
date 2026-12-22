@@ -223,6 +223,7 @@ A failure report that names an earlier step of the same task with `return_to` us
 The change then runs the issue's steps after that step again, with testing before review in the default steps.
 
 If a pull request moves during acceptance and the merge waits for attestations, its architect can use `request_backward_move` to return the task to its earlier `testing` step.
+If more than one earlier step runs in the requested phase, set `return_to` to the number of the step you want.
 The tester reads the new head on the same branch and plan.
 The merge still needs evidence for that head.
 

@@ -7,6 +7,8 @@ body: |-
   ends with. The text also says that a retro's completion carries no verdict, whatever its role.
   Pass the acceptance step number as `place` to `sign_off` if a task has more than one
   acceptance. The daemon refuses requests for an acceptance the task has left.
+  When an earlier phase has more than one step, use `return_to` with
+  `request_backward_move` to select the step by number.
 time: 2026-12-21T13:20:28Z
 custom:
     Issue: INFRA-3570

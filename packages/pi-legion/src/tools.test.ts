@@ -738,6 +738,7 @@ test("sign_off, retry_or_escalate and request_backward_move send the task they n
       issue: "LEGION-208",
       to: "implementing",
       reason: "needs another pass",
+      return_to: 2,
       task: "b",
     })
   ).resolves.toMatchObject({ details: {} });
@@ -748,6 +749,7 @@ test("sign_off, retry_or_escalate and request_backward_move send the task they n
       to: "implementing",
       reason: "needs another pass",
       issue: "LEGION-208",
+      returnTo: 2,
       task: "b",
     },
   ]);
@@ -757,10 +759,15 @@ test("sign_off, retry_or_escalate and request_backward_move send the task they n
   expect(calls.at(-1)).toEqual(["signOff", { grantId: "grant-208", issue: "LEGION-208" }]);
   // The sign-off-place contract entry: the place of the acceptance signed off goes to the daemon as
   // given, so a sign-off of an earlier acceptance sent again is refused there.
-  await expect(run({ op: "sign_off", issue: "LEGION-208", task: "a", place: 4 })).resolves.toMatchObject({
+  await expect(
+    run({ op: "sign_off", issue: "LEGION-208", task: "a", place: 4 })
+  ).resolves.toMatchObject({
     details: {},
   });
-  expect(calls.at(-1)).toEqual(["signOff", { grantId: "grant-208", issue: "LEGION-208", task: "a", place: 4 }]);
+  expect(calls.at(-1)).toEqual([
+    "signOff",
+    { grantId: "grant-208", issue: "LEGION-208", task: "a", place: 4 },
+  ]);
 
   const before = calls.length;
   for (const [parameters, text] of [

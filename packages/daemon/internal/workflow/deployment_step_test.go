@@ -456,7 +456,7 @@ func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 	t.Parallel()
 	const refusal = "task a of LEGION-208 has more than one earlier step that runs as step; the two nearest are %s and %s, so a move back to " +
 		"step does not say which one the task returns to; this move changed nothing. A move back from accepting names the place with " +
-		"request_backward_move and returnTo, sent by %s."
+		"request_backward_move and return_to, sent by %s."
 	const noRow = "a backward move reaches an earlier step of the task, at an earlier phase or at step, and no backward row of held serves step; " +
 		"the architect's move of LEGION-208 changed nothing"
 	const reason = "the check missed a case"
@@ -589,7 +589,7 @@ func TestAMoveBackFromTheRetroOrTheMergeNamesItsStepWithReturnTo(t *testing.T) {
 	t.Parallel()
 	const refusal = "task a of LEGION-208 has more than one earlier step that runs as step; the two nearest are 2 (checker) and 3 (linter), " +
 		"so a move back to step does not say which one the task returns to; this move changed nothing. A move back from %s names the " +
-		"place with request_backward_move and returnTo, sent by the %s."
+		"place with request_backward_move and return_to, sent by the %s."
 	for _, tc := range []struct {
 		at    phase.Phase
 		place record.TaskPlace
@@ -1645,7 +1645,7 @@ func TestABackwardMoveOfOneTaskReadsTheRoleOfItsOwnStep(t *testing.T) {
 		{name: "the two-step refusal names b's role", at: phase.Step, a: aCritic, b: bAudit, by: "audit", to: phase.Step, place: stepPlace(4),
 			refused: "task b of LEGION-208 has more than one earlier step that runs as step; the two nearest are 2 (checker) and 3 (linter), " +
 				"so a move back to step does not say which one the task returns to; this move changed nothing. A move back from step names " +
-				"the place with request_backward_move and returnTo, sent by the audit."},
+				"the place with request_backward_move and return_to, sent by the audit."},
 		{name: "a's role does not move b", at: phase.Step, a: aCritic, b: bAudit, by: "critic", to: phase.Implementing, place: stepPlace(4),
 			refused: "a backward move is the role running the issue's phase: step of LEGION-208 is the audit's, so the critic's move to implementing changed nothing"},
 		{name: "b's checker moves b while a stands in implementing", at: phase.Implementing, a: aImplementing, b: bChecker, by: "checker",

@@ -69,10 +69,10 @@ func TestTheAcceptingAnswerReadsTheTasksStepsBeforeTheAcceptance(t *testing.T) {
 			want: []phase.Phase{}},
 		{name: "last of two acceptances", position: 5, steps: []string{"acceptance:owner", "implementer", "implementer", "tester", "acceptance:owner"},
 			want:       []phase.Phase{phase.Accepting, phase.Implementing, phase.Implementing, phase.Testing},
-			renderWant: []string{"implementing (`returnTo: 2`)", "implementing (`returnTo: 3`)"}},
+			renderWant: []string{"implementing (`return_to: 2`)", "implementing (`return_to: 3`)"}},
 		{name: "one acceptance after repeated implementing", position: 3, steps: []string{"implementer", "implementer", "acceptance:owner"},
 			want:       []phase.Phase{phase.Implementing, phase.Implementing},
-			renderWant: []string{"implementing (`returnTo: 1`)", "implementing (`returnTo: 2`)"}},
+			renderWant: []string{"implementing (`return_to: 1`)", "implementing (`return_to: 2`)"}},
 		{name: "a task with no acceptance", position: 2, steps: []string{"implementer", "reviewer"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

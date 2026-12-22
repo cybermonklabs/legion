@@ -350,7 +350,7 @@ func acceptingAnswer(subject string, back []phase.Phase) string {
 	for i, p := range back {
 		named[i] = string(p)
 		if count[p] > 1 {
-			named[i] = fmt.Sprintf("%s (`returnTo: %d`)", p, i+1)
+			named[i] = fmt.Sprintf("%s (`return_to: %d`)", p, i+1)
 		}
 	}
 	return fmt.Sprintf("sign %s off with `sign_off`, or call `request_backward_move` to move it back to %s", subject, listed(named, "or"))
