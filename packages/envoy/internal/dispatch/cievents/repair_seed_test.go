@@ -200,10 +200,9 @@ func (w *world) step() *RepairStep { return &RepairStep{Pool: w.pool, Waits: Def
 // "<kind> <id>[/<attempt>][ <name>] need <n>", in the pass's order.
 func (w *world) due(cutoff time.Time) []string {
 	w.t.Helper()
-	needs, err := w.step().dueNeeds(w.t.Context(), cutoff, cutoff)
-	if err != nil {
-		w.t.Fatalf("read the due needs: %v", err)
-	}
+	reference := frontierSQLDue(w.t, w.step(), cutoff, cutoff)
+	needs := frontierSQLProductDue(w.t, w, DefaultWaits, cutoff, cutoff)
+	frontierSQLCompare(w.t, "repair needs from frontier", reference, needs)
 	var reads []string
 	for _, n := range choose(needs) {
 		reads = append(reads, n.String())

@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -57,11 +56,9 @@ type Waits struct{ W, G, GJob time.Duration }
 // event; G and GJob, 2 minutes each, the floor below which a measured skew does not lower them.
 var DefaultWaits = Waits{W: 10 * time.Minute, G: 2 * time.Minute, GJob: 2 * time.Minute}
 
-// RepairStep is one pass of the CI repair (plan D7): it reads ci_repair_needs, keeps the needs due
-// by the intake's cutoff, reads each owed object from GitHub once, and publishes GitHub's answer on
-// the CI lane, where the intake applies it. It writes none of the record and keeps no store, queue
-// or timer of its own: the delivery reconcile's pass runs it (delivery.Reconcile.WithCIRepair). Its
-// one write is the check-state mark of a head a need gave up at (noteGaveUp).
+// RepairStep refreshes the indexed repair frontier, selects reasons due by the intake's cutoff,
+// and publishes GitHub's answers on the CI lane for intake to apply. It writes no CI facts.
+// The delivery reconcile runs the step; a need that gives up owes a check-state update.
 type RepairStep struct {
 	Pool      *store.Pool
 	Publisher *lanerepair.Publisher
@@ -146,52 +143,9 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	reads := githubreads.WithBudget(ctx, s.readsPerPass())
-	start := s.now()
-	if err := s.noteGaveUp(ctx, start); err != nil {
-		s.log().Error("dispatch ci repair: read the needs that gave up", "error", err)
+	if err := s.runFrontier(ctx, reads, time.Now().UTC(), s.now()); err != nil {
+		s.log().Error("dispatch ci repair: frontier pass failed", "error", err)
 	}
-	cutoff, ok, err := s.cutoff(ctx, start)
-	if err != nil {
-		s.log().Error("dispatch ci repair: read the intake's position; nothing is read this pass", "error", err)
-		return
-	}
-	if !ok {
-		s.log().Warn("dispatch ci repair: the intake is stuck or holds no position; nothing is read this pass")
-		return
-	}
-	due, err := s.dueNeeds(ctx, cutoff, start)
-	if err != nil {
-		s.log().Error("dispatch ci repair: read the needs", "error", err)
-		return
-	}
-	chosen := choose(due)
-	debts, through, err := s.expiredReceiptNeeds(ctx, cutoff, start)
-	if err != nil {
-		s.log().Error("dispatch ci repair: prove the receipt's copy left the stream", "error", err)
-	}
-	for object, debt := range debts {
-		if ctx.Err() != nil {
-			break
-		}
-		if err := s.readExpiredReceipt(reads, debt, through); err != nil {
-			s.log().Error("dispatch ci repair: expired copy remains unread", "kind", object.Kind,
-				"repo", object.Repo, "sha", debt.object.HeadSHA, "object_id", object.ID, "attempt", object.Attempt, "error", err)
-		}
-	}
-	spent, read := 0, 0
-	for _, n := range withinBudget(chosen, s.readsPerPass()-len(debts)) {
-		if ctx.Err() != nil {
-			break
-		}
-		if _, wasDue := debts[n.key()]; wasDue {
-			continue
-		}
-		spent += n.requests
-		read++
-		s.read(reads, n)
-	}
-	s.log().Info("dispatch ci repair: pass", "cutoff", cutoff, "due", len(chosen), "read", read, "requests", spent,
-		"left", len(chosen)-read)
 }
 
 // readsPerPass is the step's request budget for one pass.
@@ -202,35 +156,14 @@ func (s *RepairStep) readsPerPass() int {
 	return CIRepairReadsPerPass
 }
 
-// withinBudget is the first of chosen, in their order, whose requests sum to at most budget: one an
-// object, a listing's pages. The first that does not fit ends the pass's reads, so a later, smaller
-// read never goes before it.
-func withinBudget(chosen []owed, budget int) []owed {
-	spent := 0
-	for i, n := range chosen {
-		if spent+n.requests > budget {
-			return chosen[:i]
-		}
-		spent += n.requests
-	}
-	return chosen
-}
-
-// cutoff is the time due needs are compared with (plan D7): now where dispatch-ci holds no message
+// repairCutoff is the time due needs are compared with: now where dispatch-ci holds no message
 // it has not delivered and no fetched message is uncommitted; otherwise the least of the oldest
 // uncommitted message's publish time and the newest fetched one's, so no need is read while a
 // message that may answer it waits in the stream or in the intake. false: read nothing this pass,
 // as where the durable holds messages and the intake has committed nothing for stuckAfter.
-func (s *RepairStep) cutoff(ctx context.Context, now time.Time) (time.Time, bool, error) {
-	pending, exists, err := s.Publisher.Pending(ctx)
-	if err != nil {
-		return time.Time{}, false, err
-	}
-	if !exists {
-		return time.Time{}, false, nil
-	}
+func repairCutoff(ctx context.Context, q store.Queryer, now time.Time, pending uint64) (time.Time, bool, error) {
 	var lastCommit, oldestOpen, fetched *time.Time
-	if err := s.Pool.QueryRow(ctx, `select max(last_commit_at), min(oldest_open_published_at),
+	if err := q.QueryRow(ctx, `select max(last_commit_at), min(oldest_open_published_at),
 			max(fetched_published_at) filter (where worker = 0)
 		from ci_event_positions where durable = 'dispatch-ci'`).Scan(&lastCommit, &oldestOpen, &fetched); err != nil {
 		return time.Time{}, false, err
@@ -251,115 +184,6 @@ func (s *RepairStep) cutoff(ctx context.Context, now time.Time) (time.Time, bool
 		return time.Time{}, false, nil
 	}
 	return cutoff.UTC(), true, nil
-}
-
-// dueNeeds are the needs of ci_repair_needs due by cutoff and not given up by now, with their due
-// times (plan D7): a need never read after its origin is due at its origin plus G (GJob for need 6;
-// nothing for needs 4 and 5; G plus W for need 9); one read after its origin at its read time plus
-// the larger of W and the time from origin to that read, at most longestWait. Need 9 is due only at
-// a head with no delivery within W of the cutoff.
-func (s *RepairStep) dueNeeds(ctx context.Context, cutoff, now time.Time) ([]owed, error) {
-	rows, err := s.Pool.Query(ctx, `select kind, object_id, object_name, repo, head_sha, suite_id, attempt, need,
-			origin, due, never_read, can_hold, requests
-		from (
-			select n.*, (n.read_at is null or n.read_at < n.origin) as never_read,
-				case when n.read_at is null or n.read_at < n.origin then
-					n.origin + case n.need
-						when 4 then interval '0' when 5 then interval '0'
-						when 6 then $3::bigint * interval '1 microsecond'
-						when 9 then ($2::bigint + $1::bigint) * interval '1 microsecond'
-						else $2::bigint * interval '1 microsecond' end
-				else n.read_at + least(greatest($1::bigint * interval '1 microsecond', n.read_at - n.origin),
-					$6::bigint * interval '1 microsecond') end as due
-			from ci_repair_needs n
-			where n.gave_up_at is null or n.gave_up_at > $5
-		) d
-		where d.due <= $4
-			and (d.need <> 9 or d.head_last_delivery_at is null
-				or d.head_last_delivery_at + $1::bigint * interval '1 microsecond' <= $4)
-			and not exists (select 1 from ci_receipt_debts r
-				where r.repo = lower(d.repo) and r.head_sha = d.head_sha and r.kind = d.kind
-					and r.object_id = d.object_id and r.context = d.object_name and r.attempt = d.attempt
-					and d.origin <= r.received_at
-					and (r.claimed_through >= r.raw_seq or
-						r.received_at <= $7 and r.stream_epoch =
-							(select stream_epoch from ci_event_positions where durable = 'dispatch-ci' and worker = 0)
-						and exists (select 1 from ci_receipt_uncovered u where
-							(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid) =
-							(r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt, r.stream_epoch, r.delivery_guid))))
-		order by d.never_read desc, d.due, d.need`,
-		s.Waits.W.Microseconds(), s.Waits.G.Microseconds(), s.Waits.GJob.Microseconds(), cutoff, now,
-		longestWait.Microseconds(), cutoff.Add(-contracts.GitHubCICopyTTL))
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (owed, error) {
-		var n owed
-		var kind string
-		var attempt int32
-		var requests int32
-		err := row.Scan(&kind, &n.object.ID, &n.object.Name, &n.object.Repo, &n.object.HeadSHA, &n.suiteID, &attempt,
-			&n.need, &n.origin, &n.due, &n.neverRead, &n.canHold, &requests)
-		n.object.Kind, n.object.Attempt = kind, int(attempt)
-		n.requests = min(max(int(requests), 1), maxListingPages)
-		return n, err
-	})
-}
-
-// choose orders due (as dueNeeds orders it: never read first, then by due time) into the reads of
-// one pass: each object under its earliest due need, and at most one object of need 9 a head,
-// those that can hold the listener's settlement first, then those never read, then the earliest due.
-func choose(due []owed) []owed {
-	earliest := map[lanerepair.Object]owed{}
-	for _, n := range due {
-		if held, ok := earliest[n.key()]; !ok || n.due.Before(held.due) || n.due.Equal(held.due) && n.need < held.need {
-			earliest[n.key()] = n
-		}
-	}
-	quiet := map[string]owed{}
-	var chosen []owed
-	for _, n := range earliest {
-		if n.need != 9 {
-			chosen = append(chosen, n)
-			continue
-		}
-		head := strings.ToLower(n.object.Repo) + "@" + n.object.HeadSHA
-		if held, ok := quiet[head]; !ok || quietFirst(n, held) {
-			quiet[head] = n
-		}
-	}
-	for _, n := range quiet {
-		chosen = append(chosen, n)
-	}
-	slices.SortFunc(chosen, func(a, b owed) int {
-		switch {
-		case a.neverRead != b.neverRead:
-			if a.neverRead {
-				return -1
-			}
-			return 1
-		case !a.due.Equal(b.due):
-			return a.due.Compare(b.due)
-		case a.need != b.need:
-			return a.need - b.need
-		}
-		return strings.Compare(fmt.Sprint(a.key()), fmt.Sprint(b.key()))
-	})
-	return chosen
-}
-
-// quietFirst reports whether a comes before b for the one need-9 read of a head: an object that
-// can hold the listener's settlement first, then one never read, then the earliest due.
-func quietFirst(a, b owed) bool {
-	switch {
-	case a.canHold != b.canHold:
-		return a.canHold
-	case a.neverRead != b.neverRead:
-		return a.neverRead
-	case !a.due.Equal(b.due):
-		return a.due.Before(b.due)
-	}
-	return fmt.Sprint(a.key()) < fmt.Sprint(b.key())
 }
 
 // reasons are the repair message reasons of the needs that are not overdue reads.
@@ -510,15 +334,8 @@ type givenUp struct {
 // seen moves only when the query and every owe succeed: a failed pass leaves its give-ups new for
 // the next. The set is the process's own: another process that takes the reconcile lease, and a
 // restart, logs and owes the last 24 hours' give-ups again.
-func (s *RepairStep) noteGaveUp(ctx context.Context, now time.Time) error {
-	rows, err := s.Pool.Query(ctx, `select distinct on (n.kind, lower(n.repo), n.head_sha, n.object_id, n.object_name, n.attempt)
-			n.kind, n.repo, n.head_sha, n.object_id, n.object_name, n.attempt, n.need, n.origin, n.gave_up_at,
-			coalesce(n.read_at, n.gave_up_at), n.can_hold,
-			exists (select 1 from pull_request_heads h
-				where lower(h.repo) = lower(n.repo) and h.head_sha = n.head_sha and h.state = 'open')
-		from ci_repair_needs n
-		where n.gave_up_at <= $1
-		order by n.kind, lower(n.repo), n.head_sha, n.object_id, n.object_name, n.attempt, n.gave_up_at`, now)
+func (s *RepairStep) noteGaveUpFrom(ctx context.Context, now time.Time, query string) error {
+	rows, err := s.Pool.Query(ctx, query, now)
 	if err != nil {
 		return err
 	}

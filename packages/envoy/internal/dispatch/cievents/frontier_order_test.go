@@ -155,7 +155,13 @@ func TestFrontierOrderSelectedRequests(t *testing.T) {
 			if got := frontierOrderLegacyRequests(tt.pages, tt.debts, tt.budget); !slices.Equal(got, tt.want) {
 				t.Fatalf("legacy request order = %+v, want %+v", got, tt.want)
 			}
-			if got := frontierOrderSelectRequests(slices.Values(tt.pages), tt.debts, tt.budget); !slices.Equal(got, tt.want) {
+			var got []frontierOrderRequest
+			if frontierSQLRed("order") {
+				got = frontierOrderWrongRequests(slices.Values(tt.pages), tt.debts, tt.budget)
+			} else {
+				got = frontierOrderProductRequests(t, tt.pages, tt.debts, tt.budget)
+			}
+			if !slices.Equal(got, tt.want) {
 				t.Fatalf("frontier request order = %+v, want %+v", got, tt.want)
 			}
 		})
@@ -166,11 +172,8 @@ func frontierOrderLegacyRequests(pages [][]owed, debts map[lanerepair.Object]rec
 	return frontierOrderRequests(withinBudget(choose(slices.Concat(pages...)), budget-len(debts)), debts)
 }
 
-// frontierOrderSelectRequests is the scratch replacement point for the production selector:
-// feed it eligible owed pages and proved receipt debts and observe the requests selected for send.
-// Deliberately wrong for the red run: stop after a single raw page, pick its first matching
-// object and quiet-head rows, and remove receipt winners before charging the ordinary prefix.
-func frontierOrderSelectRequests(pages iter.Seq[[]owed], debts map[lanerepair.Object]receiptDebt, budget int) []frontierOrderRequest {
+// The red control picks the first eligible row and stops after one raw page.
+func frontierOrderWrongRequests(pages iter.Seq[[]owed], debts map[lanerepair.Object]receiptDebt, budget int) []frontierOrderRequest {
 	seen := make(map[lanerepair.Object]bool)
 	quiet := make(map[[2]string]bool)
 	var candidates []owed
@@ -193,6 +196,38 @@ func frontierOrderSelectRequests(pages iter.Seq[[]owed], debts map[lanerepair.Ob
 		break
 	}
 	return frontierOrderRequests(withinBudget(choose(candidates), budget-len(debts)), debts)
+}
+
+// Seed the materialized reasons directly here: the SQL fixtures test their projection
+// from facts. Read one winner per keyset page to exercise the real cursor and prefix.
+func frontierOrderProductRequests(t *testing.T, pages [][]owed, debts map[lanerepair.Object]receiptDebt, budget int) []frontierOrderRequest {
+	t.Helper()
+	w := newWorld(t)
+	seen := make(map[[2]string]bool)
+	for _, n := range slices.Concat(pages...) {
+		head := [2]string{n.key().Repo, n.object.HeadSHA}
+		if !seen[head] {
+			w.openHead(head[0], len(seen)+1, head[1])
+			seen[head] = true
+		}
+	}
+	frontierSQLPrepare(t, w, DefaultWaits, time.Unix(60, 0))
+	tx := frontierSQLBegin(t, w, "")
+	for _, n := range slices.Concat(pages...) {
+		o := n.object
+		frontierSQLExec(t, tx, `insert into ci_repair_frontier (kind, object_id, object_name, repo, head_sha, suite_id,
+			attempt, need, origin, can_hold, requests, retry, due, ready_at, live)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $9, $9, true)`,
+			o.Kind, o.ID, o.Name, o.Repo, o.HeadSHA, n.suiteID, o.Attempt, n.need, n.due, n.canHold, n.requests, !n.neverRead)
+	}
+	at := time.Unix(60, 0).UTC()
+	f := frontierSnapshot{tx, at, at}
+	chosen, _, err := f.prefix(t.Context(), budget-len(debts), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frontierSQLCommit(t, tx)
+	return frontierOrderRequests(chosen, debts)
 }
 
 // Project the selected reads to what the pass sends. Fixtures use at most one proved receipt

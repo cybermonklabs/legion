@@ -148,11 +148,11 @@ const dueReceiptDebts = `select repo, head_sha, kind, object_id, context, attemp
 	order by repo, head_sha, kind, object_id, context, attempt, stream_epoch, received_at, raw_seq) named
 	order by received_at, raw_seq limit $2`
 
-func (s *RepairStep) expiredReceiptNeeds(ctx context.Context, cutoff, now time.Time) (map[lanerepair.Object]receiptDebt, int64, error) {
+func (s *RepairStep) expiredReceiptNeeds(ctx context.Context, q store.Queryer, cutoff, now time.Time) (map[lanerepair.Object]receiptDebt, int64, error) {
 	if !cutoff.Equal(now) {
 		return nil, 0, nil
 	}
-	debts, err := collect(ctx, s.Pool, dueReceiptDebts, func(d *receiptDebt) []any {
+	debts, err := collect(ctx, q, dueReceiptDebts, func(d *receiptDebt) []any {
 		return []any{&d.object.Repo, &d.object.HeadSHA, &d.object.Kind, &d.object.ID, &d.object.Name, &d.object.Attempt, &d.epoch, &d.rawSeq, &d.delivery}
 	}, cutoff.Add(-contracts.GitHubCICopyTTL), s.readsPerPass())
 	if err != nil || len(debts) == 0 {

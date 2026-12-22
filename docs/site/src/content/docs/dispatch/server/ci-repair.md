@@ -4,11 +4,11 @@ title: CI repair
 
 Dispatch's CI repair reads from GitHub the one CI object that a later event proves the record owes, and publishes GitHub's answer on the CI lane, where the [CI intake](/legion/dispatch/server/ci-intake/) applies it.
 It runs in each pass of the delivery reconcile, before the pass reads the delivery settings, so it runs where no delivery is configured.
-It writes none of the record: the view `ci_repair_needs` works out what is owed from the record's rows each pass, and the step keeps no queue, timer or row of its own. Its one write is the check-state mark (`check_states_owed`) of each pull request whose head or former head a need gave up at, since a give-up changes what that head reads (the `repair_gave_up` gap) and no message writes it.
+It writes no CI facts. Fact and pull request writes mark their affected heads in the same database transaction. A pass refreshes a bounded set of those heads, then pages the indexed repair reasons in that snapshot. A head with any visible mark left unconsumed is not read from stale rows.
 
 ## What it reads
 
-Each row of `ci_repair_needs` is one object a need owes, with the time the need began (its origin):
+Each reason owes one object and has a time it began (its origin). The `ci_repair_needs` view computes these reasons directly for a head's record; the scheduler reads their materialized form.
 
 1. a check run still open after its suite's current completion, or its suite's newest workflow-run attempt, was stored completed;
 2. a GitHub Actions suite a held run names that the record lacks or holds open, once its newest attempt's workflow run is stored completed;
@@ -32,6 +32,7 @@ After a read, the need is due again at the read plus the larger of 10 minutes an
 A completion's proof time is its newest delivery or newest read that held the object, 200 with a whole body (`ok_read_at`); a failed read moves only the read time the next wait counts from, so it never moves an origin back.
 
 A pass reads only needs due by the intake's cutoff: the oldest message the intake has not committed, or now when it holds none.
+The scheduler checks head membership and receipt coverage in its read snapshot. A receipt can suppress a reason that it covers without suppressing a newer reason for the same object.
 It reads nothing while `dispatch-ci` holds messages and the intake has committed nothing for 2 minutes.
 A pass reads each object once, under its earliest due need, and at most one need-9 object a head, an object that can hold the listener's settlement (GitHub Actions' or of no App) first.
 It spends at most 100 GitHub requests, one an object and one a listing page, never-read needs first; the GitHub client counts every request it sends, a token mint and a redirect included, and refuses each past the budget, so a read it cuts waits for the next pass.
@@ -42,11 +43,14 @@ Every request carries `User-Agent: envoy-dispatch-ci-repair`, and Dispatch's rat
 
 - `envoy_dispatch_ci_repair_answers_total{need, result}`: each repair answer the intake applied, `changed`, `nothing_new` or `failed`; a listing counts `listed` for each run and its result once, on its last message.
 - `envoy_dispatch_ci_repair_gave_up_objects{can_hold, head_open}`: the objects whose need gave up.
-- `dispatch ci repair: gave up`, once an object at a head, with its need and origin; `dispatch ci repair: pass`, each pass, with its cutoff, due count, reads and requests. A process finds a new give-up against the give-ups its previous successful pass found, so a need first read more than a day after its origin, which gives up the moment it is read, is logged too. The set is the process's own: when the reconcile lease moves to another Dispatch process, or the process restarts, its first pass logs and owes the give-ups of the last 24 hours again, a duplicate line and mark and nothing more.
+- `dispatch ci repair: gave up`, once an object at a head, with its need and origin. Give-up rows are kept outside the active indexes. A new give-up owes the check states (`check_states_owed`) of every pull request whose head or former head that is. On restart or lease change, the first pass logs and owes the previous 24 hours' give-ups again.
+- `dispatch ci repair: frontier selected`, with refresh and selection times, marks consumed and marks still visible; `dispatch ci repair: pass`, with selected objects, read attempts and estimated requests. The selected count is not the full due backlog.
 
 The test build (`testhooks`) shortens every wait to `DISPATCH_TEST_CI_OVERDUE_AFTER` where it is set; the production build has no such setting.
 
 ## Rollback
+
+A build that uses the `ci_repair_needs` view for scheduling can run with the frontier schema present. The frontier rollback drops only derived rows, indexes and their writers; it leaves the CI facts and the view intact.
 
 A repair answer with no body about an object the record lacks leaves a stub row.
 A build before the repair reads a stub as a whole row and refuses its nulls, so before the image moves back past the release that brings the repair, delete the stub rows:

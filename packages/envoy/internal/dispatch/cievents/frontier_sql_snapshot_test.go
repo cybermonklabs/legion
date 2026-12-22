@@ -64,7 +64,11 @@ func TestFrontierSQLMembershipCanExpireWithoutAWrite(t *testing.T) {
 	w.statusMarker(merged, "merged", mins(0))
 	w.attempt(attemptSeed{run: 302, attempt: 1, suite: 302, sha: push,
 		status: "completed", event: "push", onDefault: true, updatedAt: mins(0), firstStored: mins(0)})
-	w.exec(`create schema frontier_sql_control`)
+	var control *RepairStep
+	if frontierSQLRed("membership") {
+		w.exec(`create schema frontier_sql_control`)
+		control = frontierSQLCached(t, w)
+	}
 
 	// now() is the PostgreSQL transaction start. Set both membership timestamps one
 	// microsecond inside the window in this transaction, materialize, and read again
@@ -74,20 +78,23 @@ func TestFrontierSQLMembershipCanExpireWithoutAWrite(t *testing.T) {
 		values ($1, 1, $2, 'merged', now() - interval '30 days' + interval '1 microsecond')`, testRepo, merged)
 	frontierSQLExec(t, refresh, `update ci_workflow_runs set first_stored_at = now() - interval '30 days' + interval '1 microsecond'
 		where run_id = 302`)
-	frontierSQLExec(t, refresh, `create table frontier_sql_control.ci_repair_needs as table public.ci_repair_needs`)
+	relation := "ci_repair_frontier"
+	if control != nil {
+		relation = "frontier_sql_control.ci_repair_needs"
+		frontierSQLExec(t, refresh, `create table frontier_sql_control.ci_repair_needs as table public.ci_repair_needs`)
+	} else {
+		frontierSQLRefresh(t, refresh, DefaultWaits, mins(40))
+	}
 	frontierSQLCommit(t, refresh)
 
 	first := frontierSQLRows[string](t, w.pool, `select kind || ':' || object_id || ':' || need
-		from frontier_sql_control.ci_repair_needs order by 1`)
+		from `+relation+` order by 1`)
 	if want := []string{"check_run:101:9", "check_run:102:9", "check_run:103:9", "status:0:5"}; !slices.Equal(first, want) {
 		t.Fatalf("membership at refresh: got %v, want %v", first, want)
 	}
-	if !frontierSQLRed("membership") {
-		frontierSQLRefreshCache(w)
-	}
 	at := mins(40)
 	ref := frontierSQLDue(t, w.step(), at, at)
-	got := frontierSQLDue(t, frontierSQLCached(t, w), at, at)
+	got := frontierSQLCandidateDue(t, w, control, DefaultWaits, at, at)
 	for _, step := range []struct {
 		label string
 		rows  []owed
@@ -110,16 +117,14 @@ func TestFrontierSQLConsumesOnlySnapshotIDs(t *testing.T) {
 			for _, name := range []string{"low", "high", "unselected"} {
 				w.statusMarker(sha, name, mins(0))
 			}
-			// Test-only IDs model marks made inside the fact transaction. The product
-			// adapter should use the real mark writers and real bounded refresh here.
-			w.exec(`create table frontier_sql_marks (id bigint generated always as identity primary key, head_sha text not null)`)
+			frontierSQLPrepare(t, w, DefaultWaits, mins(40))
 			mark := func(name string, minute int) (pgx.Tx, int64) {
 				t.Helper()
 				tx := frontierSQLBegin(t, w, pgx.ReadCommitted)
 				frontierSQLExec(t, tx, `update ci_commit_statuses set last_delivery_at = $2, last_message_at = $2
 					where context = $1`, name, mins(minute))
 				var id int64
-				if err := tx.QueryRow(t.Context(), `insert into frontier_sql_marks (head_sha) values ($1) returning id`, sha).Scan(&id); err != nil {
+				if err := tx.QueryRow(t.Context(), `select id from ci_repair_dirty where xact = pg_current_xact_id() and head_sha = $1`, sha).Scan(&id); err != nil {
 					t.Fatal(err)
 				}
 				return tx, id
@@ -133,12 +138,12 @@ func TestFrontierSQLConsumesOnlySnapshotIDs(t *testing.T) {
 				t.Fatalf("fixture IDs did not allocate in order: %d, %d, %d", low, high, extra)
 			}
 			pass := frontierSQLBegin(t, w, pgx.RepeatableRead)
-			ids := frontierSQLRows[int64](t, pass, `select id from frontier_sql_marks order by id limit 1`)
+			ids := frontierSQLRows[int64](t, pass, `select id from ci_repair_dirty order by id limit 1`)
 			if !slices.Equal(ids, []int64{high}) {
 				t.Fatalf("exact ID visible at the bounded selection: got %v, want [%d]", ids, high)
 			}
 			frontierSQLCommit(t, lowTx)
-			if visible := frontierSQLRows[int64](t, pass, `select id from frontier_sql_marks order by id`); !slices.Equal(visible, []int64{high, extra}) {
+			if visible := frontierSQLRows[int64](t, pass, `select id from ci_repair_dirty order by id`); !slices.Equal(visible, []int64{high, extra}) {
 				t.Fatalf("late lower ID invisible to the pass: got %v, want [%d %d]", visible, high, extra)
 			}
 			const origins = `select object_name || ':' || extract(epoch from (origin - $1::timestamptz))::integer
@@ -148,33 +153,68 @@ func TestFrontierSQLConsumesOnlySnapshotIDs(t *testing.T) {
 			if !slices.Equal(reference, want) {
 				t.Fatalf("view literal for pass snapshot: got %v, want %v", reference, want)
 			}
-			var refresh frontierSQLQuerier = pass
+			const cachedOrigins = `select object_name || ':' || extract(epoch from (origin - $1::timestamptz))::integer
+				from ci_repair_frontier where kind = 'status' order by object_name`
 			if mode == "split-snapshot" && frontierSQLRed(mode) {
-				refresh = w.pool
-			}
-			if got := frontierSQLRows[string](t, refresh, origins, mins(0)); !slices.Equal(got, reference) {
-				t.Errorf("refresh sees the selected-ID snapshot: got %v, want %v", got, reference)
+				if got := frontierSQLRows[string](t, w.pool, origins, mins(0)); !slices.Equal(got, reference) {
+					t.Errorf("refresh sees the selected-ID snapshot: got %v, want %v", got, reference)
+				}
 			}
 
 			switch {
 			case mode == "watermark" && frontierSQLRed(mode):
 				// A fresh snapshot can see the lower ID, so a watermark erases it.
 				frontierSQLCommit(t, pass)
-				w.exec(`delete from frontier_sql_marks where id <= $1`, high)
+				w.exec(`delete from ci_repair_dirty where id <= $1`, high)
 			case mode == "delete-head" && frontierSQLRed(mode):
 				// Even the old snapshot has another visible mark of the same head.
-				frontierSQLExec(t, pass, `delete from frontier_sql_marks where head_sha = $1`, sha)
+				frontierSQLExec(t, pass, `delete from ci_repair_dirty where head_sha = $1`, sha)
 				frontierSQLCommit(t, pass)
 			default:
-				frontierSQLExec(t, pass, `delete from frontier_sql_marks where id = any($1::bigint[])`, ids)
+				n, err := refreshFrontier(t.Context(), pass, 1, mins(40))
+				if err != nil || n != 1 {
+					t.Fatalf("bounded refresh consumed %d marks, want 1 (error %v)", n, err)
+				}
+				if got := frontierSQLRows[string](t, pass, cachedOrigins, mins(0)); !slices.Equal(got, reference) {
+					t.Errorf("refresh sees the selected-ID snapshot: got %v, want %v", got, reference)
+				}
+				f := frontierSnapshot{pass, mins(40), mins(40)}
+				if page, err := f.page(t.Context(), nil, 10, false); err != nil || len(page) != 0 {
+					t.Errorf("unconsumed visible mark withholds the cached head: got %v (error %v)", page, err)
+				}
 				frontierSQLCommit(t, pass)
 			}
-			if got := frontierSQLRows[int64](t, w.pool, `select id from frontier_sql_marks order by id`); !slices.Equal(got, []int64{low, extra}) {
+			if got := frontierSQLRows[int64](t, w.pool, `select id from ci_repair_dirty order by id`); !slices.Equal(got, []int64{low, extra}) {
 				t.Errorf("only the selected ID is consumed: got %v, want late and unselected IDs [%d %d]", got, low, extra)
 			}
 			if got, want := frontierSQLRows[string](t, w.pool, origins, mins(0)), []string{"high:1200", "low:600", "unselected:1800"}; !slices.Equal(got, want) {
 				t.Errorf("next snapshot sees the committed fact: got %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+func TestFrontierSQLMarksOldNewAndFormerHeadsInWriter(t *testing.T) {
+	w := newWorld(t)
+	old, next, former := headSHA(1), headSHA(2), headSHA(3)
+	w.openHead(testRepo, 1, old)
+	w.formerHead(testRepo, 1, former)
+	w.openRun(101, 201, old, otherApp, mins(0))
+	frontierSQLPrepare(t, w, DefaultWaits, mins(40))
+	tx := frontierSQLBegin(t, w, pgx.ReadCommitted)
+	frontierSQLExec(t, tx, `update pull_request_heads set head_sha = $1, state = 'closed' where number = 1`, next)
+	frontierSQLExec(t, tx, `update ci_check_runs set head_sha = $1 where check_run_id = 101`, next)
+	const heads = `select head_sha from ci_repair_dirty order by head_sha`
+	if got, want := frontierSQLRows[string](t, tx, heads), []string{old, next, former}; !slices.Equal(got, want) {
+		t.Errorf("writer marks old, new and former heads once: got %v, want %v", got, want)
+	}
+	if got := frontierSQLRows[string](t, w.pool, heads); len(got) != 0 {
+		t.Errorf("uncommitted marks visible outside writer: %v", got)
+	}
+	if err := tx.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := frontierSQLRows[string](t, w.pool, heads); len(got) != 0 {
+		t.Errorf("rolled-back writer left marks: %v", got)
 	}
 }
