@@ -156,29 +156,23 @@ func listingStandIn(t *testing.T) (*httptest.Server, func() []string) {
 	}
 }
 
-// A missing pull request is the completing task's own. CAPTURE-1's task a stands at its review
-// with its pull request #86 open on legion/CAPTURE-1; its task b's implementer completed at
-// handoff-b, and GitHub lists no open pull request on b's branch legion/CAPTURE-1.b. The read of
-// b's pull request lists b's branch alone and tells the architect pull-request-missing naming
-// legion/CAPTURE-1.b and handoff-b.
-//
-// The fault it catches is a's open pull request read as b's, so b stays in implementing and
-// nobody is told: the read of the issue's branch, and the workflow's read of the row of the
-// issue's branch, a's #86, which lets the implementation move.
-func TestAMissingPullRequestIsOfTheCompletingTask(t *testing.T) {
+// The read after a completion must not use an open pull request from another task of the same
+// issue. Task a has #86, but task b's completed report has no recorded pull request.
+func TestAnUnnumberedCompletionDoesNotReadAnotherTasksPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	seedTasks(t, pool, []string{"a", "b"}, "a", openOn(86, "legion/CAPTURE-1", "code"))
 	server, listed := listingStandIn(t)
 	w := readRuntime(pool, server.URL, quietLogger())
 
-	_, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1", "b")
-	if got := listed(); err != nil || len(got) != 1 || got[0] != "acme:legion/CAPTURE-1.b" {
-		t.Fatalf("the read listed the open pull requests on %v, %v; want b's branch alone, no error", got, err)
+	if err := w.readCompletedTaskPullRequest(context.Background(), taskRead{issue: "CAPTURE-1", task: "b"}); err != nil {
+		t.Fatalf("the read after b's completion = %v; want no read of either task's pull request", err)
 	}
-	reasons := noticeReasons(t, pool, "pull-request-missing")
-	if len(reasons) != 1 || !strings.Contains(reasons[0], "legion/CAPTURE-1.b") || !strings.Contains(reasons[0], "handoff-b") {
-		t.Fatalf("the read told pull-request-missing %q, want one naming b's branch legion/CAPTURE-1.b and its handoff commit", reasons)
+	if got := listed(); len(got) != 0 {
+		t.Fatalf("the read after b's completion listed %v, want no branch read", got)
+	}
+	if reasons := noticeReasons(t, pool, "pull-request-missing"); len(reasons) != 0 {
+		t.Fatalf("the read after b's completion told the architect %q, want no legacy notice", reasons)
 	}
 }
 

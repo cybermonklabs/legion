@@ -2461,6 +2461,46 @@ func TestOutboxRoleMessageToAReleasedRoleEndsWithoutAWake(t *testing.T) {
 	}
 }
 
+func TestHeldReportRoleMessageWaitsForTheSameClaimWithoutWakingIt(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const issue = "LEGION-208"
+	const body = "Your report waits until the daemon records its pull request. If you have not opened it, open it now."
+	publisher := &outboxPublisher{}
+	runner, sup, pool := hookRunner(t, publisher)
+	implementer := releasedClaim(t, sup, claim.RoleImplementer)
+	token := implementer.Claim().Token
+	var message record.RoleMessage
+	// An older reader ignores the mark here and exercises the ordinary role message path.
+	if err := json.Unmarshal(fmt.Appendf(nil, `{"role":%q,"body":%q,"waitForClaim":true}`, token, body), &message); err != nil {
+		t.Fatal(err)
+	}
+	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, issue, message, time.Now().Add(-time.Minute)))
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if left, sent, wakes := outboxRows(t, pool), len(publisher.publishes()), podResumes(t, pool, issue); left != 1 || sent != 0 || wakes != 0 || !implementer.Claim().Released() {
+		t.Fatalf("released claim: %d queued, %d sent, %d wakes, released=%t; want the notice kept without a wake",
+			left, sent, wakes, implementer.Claim().Released())
+	}
+
+	next, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	if claim := startedClaim(t, next, claim.RoleImplementer).Claim(); claim.Token != token {
+		t.Fatalf("the next launch is of %s, want the reporting claim %s", claim.Token, token)
+	}
+	runner.supervisor = next
+	runner.now = func() time.Time { return time.Now().Add(time.Hour) }
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if sent := publisher.publishes(); len(sent) != 1 || sent[0].topic != notify.RoleTopicPrefix+string(token) || sent[0].message != body {
+		t.Fatalf("the next launch received %+v; want the one waiting notice to %s", sent, token)
+	}
+	if left := outboxRows(t, pool); left != 0 {
+		t.Fatalf("the delivered notice left %d rows, want none", left)
+	}
+}
+
 // startedClaim creates role's claim on LEGION-208 as a launch that has not registered yet, so a
 // start queued for it finds it and hands it its task: what the claim then holds is what the start
 // delivered.

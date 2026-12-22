@@ -685,9 +685,7 @@ export function legionToolDescription(host: {
     `its work until its architect registers a new version, and nothing was recorded; ${PLAN_SINKS_HELD_INSTRUCTION}), ` +
     "HANDOFF_NOT_CURRENT_STEP (this completion is not of your task's own current run at the step it stands at: a run of another " +
     "of its steps, a role its line has no step for, or a step whose start waits for its agent, and no completion fact " +
-    `was recorded; ${NOT_CURRENT_STEP_INSTRUCTION}), the implementer's completion of implementing with no open ` +
-    "pull request on its task's branch (`legion/<issue>` for the task that holds the issue's own branch) and none recorded " +
-    "merged, or with the open one at another head than its commit (HANDOFF_NO_PULL_REQUEST: for an open one at another head, which " +
+    `was recorded; ${NOT_CURRENT_STEP_INSTRUCTION}), and a refusal about a numbered pull request (HANDOFF_NO_PULL_REQUEST: for one open at another head, which ` +
     "the refusal names, with `<copy>` your task's working copy (the directory the `Working copy:` line of your task names, " +
     '`"$LEGION_WORKSPACE"` for the task that holds the issue\'s own branch) and `<branch>` its branch: when that head holds your ' +
     'commit, `jj -R <copy> git fetch`, then, if it succeeds, `jj -R <copy> new \'exactly(remote_bookmarks(exact:"<branch>", exact:"origin"), 1)\'`, and complete again with your report\'s `head` set to it; ' +
@@ -695,7 +693,9 @@ export function legionToolDescription(host: {
     "commit of your own (`jj -R <copy> new --no-edit --insert-after @- -m '<issue>: carry the pull request to the pushed commit'`), " +
     "push it and complete at that new `@-` with a report that names it; one naming a closed pull request is the architect's to " +
     "decide). " +
-    "For repository work with no own open or eligible merged pull request, open a new one and complete there. " +
+    "If the daemon has no pull request number when it accepts your implementation report, it queues one notice for you and holds your report until it records the pull request. Open it if you have not done so. " +
+    "If the refusal says GitHub shows the numbered pull request merged, wait for the merge event before completing again. Do not open another pull request for that merge. " +
+    "If the refusal says the daemon has not recorded a reopen that GitHub shows, wait for the opened or reopened event before completing again. " +
     "For a next change after a retained predecessor merge, with no own pull request and only an external record corrected, " +
     "send the architect the exact changed record, its version and evidence. Stop without an empty commit, empty pull request or completion claim. " +
     "The refusal's message names that route's steps, the independent results included. " +

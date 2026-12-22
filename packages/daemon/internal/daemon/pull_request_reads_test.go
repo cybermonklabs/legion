@@ -174,7 +174,7 @@ func TestFollowHeadComparesWithTheRecordAsItStandsNow(t *testing.T) {
 // A pull request GitHub shows open on an issue's branch that the workflow does not record - here an
 // opened older than the closed record's clock - is found again by every read of the issue, applied
 // and declined again, and the issue stays where it is. Once the record changes (a new generation
-// removes the closed pull request), the same read records it and the issue moves on.
+// removes the closed pull request), the same read records it for the unheld task.
 func TestAnOpenedTheWorkflowDoesNotRecordIsAppliedAgainByEveryRead(t *testing.T) {
 	t.Parallel()
 	opened := time.Date(2026, 10, 26, 19, 30, 0, 0, time.UTC)
@@ -200,20 +200,20 @@ func TestAnOpenedTheWorkflowDoesNotRecordIsAppliedAgainByEveryRead(t *testing.T)
 		t.Fatalf("remove the closed pull request as a new generation would: %v", err)
 	}
 	readCapture(t, w)
-	if got, pr := capturePhase(t, pool); got != phase.Testing || pr == nil || pr.Number != 86 {
-		t.Fatalf("after the record changed the issue is in %s with %+v, want testing on #86", got, pr)
+	if got, pr := capturePhase(t, pool); got != phase.Implementing || pr == nil || pr.Number != 86 || pr.State != record.PullRequestOpen {
+		t.Fatalf("after the record changed the issue is in %s with %+v, want implementing with #86 recorded open", got, pr)
 	}
 	if got := headReads(t, pool, "opened-read"); got != 4 {
 		t.Fatalf("the read applied %d opened facts in all, want 4", got)
 	}
 }
 
-// seedDeclinedOpened records CAPTURE-1 in implementing with its implementer's handoff and its pull
-// request 86 closed at a clock an hour after opened, so an opened of 86 at opened is late and the
+// seedDeclinedOpened records an unheld CAPTURE-1 in implementing with pull request 86
+// closed at a clock an hour after opened, so an opened of 86 at opened is late and the
 // workflow declines it.
 func seedDeclinedOpened(t *testing.T, pool *store.Pool, opened time.Time) {
 	t.Helper()
-	seedUnrecorded(t, pool, "handoff")
+	seedUnrecorded(t, pool, "")
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{State: record.PullRequestClosed, Issue: "CAPTURE-1", Repo: "acme/widgets",
 			Number: 86, Branch: "legion/CAPTURE-1", HeadSHA: "handoff", HeadUpdatedAt: opened.Add(time.Hour), Failing: []string{}})
@@ -228,17 +228,22 @@ func seedDeclinedOpened(t *testing.T, pool *store.Pool, opened time.Time) {
 func TestTheReadTakesOnlyAPullRequestOnTheIssuesBranch(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
-	seedUnrecorded(t, pool, "handoff")
+	seedUnrecorded(t, pool, "")
+	var listed atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/acme/widgets/pulls" {
 			http.NotFound(w, r)
 			return
 		}
+		listed.Add(1)
 		w.Write([]byte(`[{"number":91,"state":"open","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},` +
 			`"head":{"ref":"it/IT-1","sha":"other","repo":{"full_name":"acme/widgets"}},"updated_at":"2026-10-26T19:30:00Z"}]`))
 	}))
 	t.Cleanup(server.Close)
 	readCapture(t, readRuntime(pool, server.URL, quietLogger()))
+	if listed.Load() != 1 {
+		t.Fatalf("startup listed the branch %d times, want one GitHub request", listed.Load())
+	}
 	if got, pr := capturePhase(t, pool); got != phase.Implementing || pr != nil {
 		t.Fatalf("after the read the issue is in %s with %+v, want implementing with no pull request", got, pr)
 	}
@@ -255,17 +260,22 @@ func TestTheReadTakesOnlyAPullRequestOnTheIssuesBranch(t *testing.T) {
 func TestTheReadTakesNoPullRequestOfAFork(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
-	seedUnrecorded(t, pool, "handoff")
+	seedUnrecorded(t, pool, "")
+	var listed atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/acme/widgets/pulls" {
 			http.NotFound(w, r)
 			return
 		}
+		listed.Add(1)
 		w.Write([]byte(`[{"number":91,"state":"open","base":{"ref":"main","repo":{"full_name":"acme/widgets"}},` +
 			`"head":{"ref":"legion/CAPTURE-1","sha":"forked","repo":{"full_name":"acme/widgets-fork"}},"updated_at":"2026-10-26T19:40:00Z"}]`))
 	}))
 	t.Cleanup(server.Close)
 	readCapture(t, readRuntime(pool, server.URL, quietLogger()))
+	if listed.Load() != 1 {
+		t.Fatalf("startup listed the branch %d times, want one GitHub request", listed.Load())
+	}
 	if got, pr := capturePhase(t, pool); got != phase.Implementing || pr != nil {
 		t.Fatalf("after the read the issue is in %s with %+v, want implementing with no pull request", got, pr)
 	}

@@ -3565,6 +3565,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 // A row waits while an older role message of its issue to the same role is in the outbox, so a
 // role reads its messages in the order they were made, the owed rows above included.
 //
+// A held report's notice waits for its exact claim without waking it.
 // A conflict notice instead waits for the assigned owner's session and can wake its released
 // claim while the conflict still applies (conflictRoleMessage and deliverHeld), and is not ordered
 // with the other role messages.
@@ -3601,6 +3602,9 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		held, err := r.heldClaim(ctx, nil, claim.Token(payload.Role))
 		if err != nil {
 			return err
+		}
+		if payload.WaitForClaim && held.Released() {
+			return wait.Routine(wait.Errorf("%s's role message waits for released claim %s to run again", row.Issue, payload.Role))
 		}
 		if err := r.awaitsBootStart(ctx, held, row.Issue+"'s role message for "+payload.Role); err != nil {
 			return err
@@ -3653,7 +3657,7 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		return wait.Errorf("%s's role message for %s waits for its holder, whose session the listener reports %s: %w",
 			row.Issue, payload.Role, notify.StateUnresponsive, err)
 	}
-	if (stopped != 0 || woken) && errors.Is(err, notify.ErrNoHolder) {
+	if (payload.WaitForClaim || stopped != 0 || woken) && errors.Is(err, notify.ErrNoHolder) {
 		// A wait as well: the role is coming back for the row, the listener reporting its wake
 		// beside this answer, or its session is up and has not claimed the role's topic yet. It is
 		// routine (wait.Routine): the role's return ends it, or one of the debt's end events

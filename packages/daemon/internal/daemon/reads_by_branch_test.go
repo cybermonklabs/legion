@@ -138,15 +138,15 @@ func assertOpenOnItsBase(t *testing.T, pool *store.Pool, after string, number in
 // Every read of the daemon that has only a branch takes each open pull request on it
 // (dispatch://INFRA-5910/spec#b-d1: "A push, which carries a branch and no number, applies to each
 // open pull request on that branch, and so does each read that has only a branch"). This is the
-// daemon's part of the inventory of those reads, rows b6 to b9 of the plan's decision 20; the
-// workflow's (b1 to b5) and the API's (b10) hold a test of this name in their own packages. In each
-// row CAPTURE-1, an issue with no plan rows, has two open pull requests on its branch
+// daemon's part of the inventory of those reads, rows b6 to b9 of the plan's decision 20.
+// The workflow's cases b1 to b5 have a test of this name in its package. The handoff API
+// reads by number instead. In each row CAPTURE-1 has two open pull requests on its branch
 // legion/CAPTURE-1 (twoOnTheBranch): #86 onto main and #87, opened after it, onto
 // legion/CAPTURE-1-ci-base, as INFRA-1276's branch in the deployment repository held #3654 onto
 // main and the draft #3955 onto legion/INFRA-1276-ci-base. Both are read, and neither takes the
 // place of the other.
-//   - b6, the per-issue read's list of the branch (issuePullRequest, openPullRequestsOn): with no
-//     pull request recorded, the read records each open pull request GitHub lists on the branch,
+//   - b6, startup's list of the branch (issuePullRequest, openPullRequestsOn): for an unheld
+//     task with no pull request recorded, the read records each open pull request on its branch,
 //     and the pull request of the issue's work is #86, the first opened (the plan's decision 5),
 //     though GitHub lists #87 first.
 //   - b7, the per-issue read's pull request of the task (issueRecords.pullRequest): with both
@@ -167,9 +167,9 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 	read := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
 	lostPush := activityEntry("legion/CAPTURE-1", "push", "code", "pushed", implementerLogin, read.Add(-time.Minute))
 
-	t.Run("b6 the per-issue read's list of the branch", func(t *testing.T) {
+	t.Run("b6 startup lists the unheld task's branch", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
-		seedUnrecorded(t, pool, "handoff")
+		seedUnrecorded(t, pool, "")
 		github := &twoOnTheBranch{head: "handoff", updated: read}
 		readCapture(t, readRuntime(pool, github.serve(t).URL, quietLogger()))
 		assertOpenOnItsBase(t, pool, "the read of the branch", 86, "main", "handoff")

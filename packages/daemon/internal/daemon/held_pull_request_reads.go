@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -127,7 +128,7 @@ func (w *workflowRuntime) enqueueHeldStartRead(ctx context.Context, key, task st
 		if err != nil || issue == nil {
 			return err
 		}
-		payload, held, err := w.engine.HeldPullRequestReadAt(ctx, tx, *issue, task)
+		payload, _, held, err := w.engine.HeldPullRequestReadAt(ctx, tx, *issue, task)
 		if err != nil || !held {
 			return err
 		}
@@ -178,13 +179,35 @@ func (w *workflowRuntime) heldPullRequestReadForTask(ctx context.Context, tx pgx
 // A hold on one numbered pull request must not change the read of another pull request.
 func (w *workflowRuntime) startReadIsHeld(ctx context.Context, read startRead) (held bool, err error) {
 	err = store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := w.records.Issue(ctx, tx, read.issue)
-		if err != nil || issue == nil {
-			return err
-		}
-		_, pr, eligible, err := w.heldPullRequestReadForTask(ctx, tx, *issue, read.task)
+		pr, eligible, err := w.heldStartupTask(ctx, tx, read.issue, read.task)
 		held = eligible && (read.pull.number == 0 || pr != nil && pullReadOf(pr.Repo, pr.Number) == read.pull)
 		return err
 	})
 	return held, err
+}
+
+func (w *workflowRuntime) heldStartupTask(ctx context.Context, tx pgx.Tx, key, task string) (*record.PullRequest, bool, error) {
+	issue, err := w.records.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return nil, false, err
+	}
+	_, pr, held, err := w.heldPullRequestReadForTask(ctx, tx, *issue, task)
+	return pr, held, err
+}
+
+var errStartupReportNowHeld = errors.New("the startup read's task now holds a report")
+
+// A report can become held while GitHub answers. Check under the same transaction barrier as a
+// completion before taking any action on the legacy list answer.
+type startupReportGuard struct {
+	runtime     *workflowRuntime
+	issue, task string
+}
+
+func (g startupReportGuard) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
+	_, held, err := g.runtime.heldStartupTask(ctx, tx, g.issue, g.task)
+	if err == nil && held {
+		err = errStartupReportNowHeld
+	}
+	return intake.Result{}, err
 }

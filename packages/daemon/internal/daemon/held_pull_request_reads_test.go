@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -204,6 +205,185 @@ func TestTheUnnumberedStartupReadWaitsWhenAReportArrivesAfterInventory(t *testin
 	}
 	if count := outboxRowsOfKind(t, pool, issue, heldReadTestKind); count != 1 {
 		t.Fatalf("startup left %d queued reads; want the original held read", count)
+	}
+}
+
+func TestAnInFlightStartupBranchReadCannotOpenForAHeldReport(t *testing.T) {
+	testInFlightStartupListLeavesTheHeldReportAlone(t, true)
+}
+
+func TestAnInFlightEmptyStartupListCannotTellTheArchitectOfAHeldReport(t *testing.T) {
+	testInFlightStartupListLeavesTheHeldReportAlone(t, false)
+}
+
+func testInFlightStartupListLeavesTheHeldReportAlone(t *testing.T, open bool) {
+	t.Helper()
+	t.Parallel()
+	const issue, task = "CAPTURE-1", "default"
+	const commit = "2222222222222222222222222222222222222222"
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	pool := isolatedOutboxPool(t)
+	seedUnrecorded(t, pool, "")
+	answer := currentAnswer
+	answer.head = commit
+	updated := captureHeadUpdated.Add(time.Second)
+	body := answer.json(86, issue, updated)
+	list := "[]"
+	if open {
+		list = "[" + body + "]"
+	}
+	listed, releaseList := make(chan struct{}, 1), make(chan struct{})
+	var detailReads atomic.Int32
+	github := githubtest.Serve(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/acme/widgets/pulls":
+			if r.Method != http.MethodGet || r.URL.Query().Get("head") != "acme:legion/"+issue {
+				githubtest.Unexpected(t, w, r)
+				return
+			}
+			listed <- struct{}{}
+			select {
+			case <-releaseList:
+				fmt.Fprint(w, list)
+			case <-r.Context().Done():
+			}
+		case "/repos/acme/widgets/pulls/86":
+			detailReads.Add(1)
+			fmt.Fprint(w, body)
+		default:
+			githubtest.Unexpected(t, w, r)
+		}
+	}})
+	w := readRuntime(pool, github.URL, quietLogger())
+	reads, err := w.issuesInWorkflow(ctx)
+	if err != nil || len(reads) != 1 || reads[0].task != task || reads[0].held || reads[0].pull.number != 0 {
+		t.Fatalf("startup inventoried %+v, %v; want one unnumbered, unheld task", reads, err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := w.readStartRead(ctx, reads[0])
+		done <- err
+	}()
+	testwait.Receive(t, "the startup branch request before handoff", listed)
+	result, err := complete(t, ctx, pool, "held-during-branch-list", intake.HandoffComplete{
+		Issue: issue, Task: task, Generation: 1, Role: claim.RoleImplementer, Claim: captureClaim(t, issue, claim.RoleImplementer),
+		Commit: commit, Summary: "implemented", HandoffRecord: "implement-during-branch-list", HandoffVersion: 1,
+		RequireRecordedHead: true, Received: time.Now().UTC(),
+	}, w.handlers...)
+	if err != nil || result.Refusal != nil || result.Duplicate || !result.HeldPullRequestReadQueued {
+		t.Fatalf("complete while the branch request is in flight = %+v, %v; want an accepted, held report", result, err)
+	}
+	close(releaseList)
+	if err := testwait.Receive(t, "the held startup branch answer", done); err != nil {
+		t.Fatalf("startup branch read = %v; want it to leave the held report alone", err)
+	}
+	if at, pr := capturePhase(t, pool); at != phase.Implementing || pr != nil || detailReads.Load() != 0 {
+		t.Fatalf("the branch answer left phase %s, PR %+v and %d detail reads; want implementing, no PR and no detail read",
+			at, pr, detailReads.Load())
+	}
+	if reasons := noticeReasons(t, pool, "pull-request-missing"); len(reasons) != 0 {
+		t.Fatalf("the branch answer told the architect %d times, want no legacy notice after the report became held: %q", len(reasons), reasons)
+	}
+	if count := outboxRowsOfKind(t, pool, issue, record.OutboxKindRoleMessage); count != 1 {
+		t.Fatalf("the held report queued %d worker notices, want one", count)
+	}
+	applyFact(t, pool, "github", "actual-open-after-branch-list", intake.PullRequestOpened{
+		Repo: "acme/widgets", Number: 86, Branch: "legion/" + issue, Base: "main", HeadSHA: commit, UpdatedAt: updated,
+	}, w.handlers...)
+	if at, pr := capturePhase(t, pool); at != phase.Testing || pr == nil || pr.Number != 86 || pr.HeadSHA != commit {
+		t.Fatalf("the actual opened event left phase %s and PR %+v; want testing on #86 at %s", at, pr, commit)
+	}
+}
+
+func TestALegacyEmptyStartupListStillTellsTheArchitectForANonOwnMerge(t *testing.T) {
+	t.Parallel()
+	const issue, task = "CAPTURE-1", "default"
+	pool := isolatedOutboxPool(t)
+	seedUnrecorded(t, pool, "handoff")
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{
+			Issue: issue, Task: task, Repo: "acme/widgets", Number: 86,
+			Branch: "legion/" + issue, Base: "legion/CAPTURE-2", HeadSHA: "handoff",
+			State: record.PullRequestMerged, MergedIntoIssueBase: true,
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	server, listed := listingStandIn(t)
+	w := readRuntime(pool, server.URL, quietLogger())
+	if held, err := w.startReadIsHeld(t.Context(), startRead{issue: issue, task: task}); err != nil || held {
+		t.Fatalf("the task holds a report eligible for a durable read: %t, %v; want the legacy path", held, err)
+	}
+	if _, err := w.readStartRead(t.Context(), startRead{issue: issue, task: task}); err != nil {
+		t.Fatal(err)
+	}
+	if branches := listed(); len(branches) != 1 || branches[0] != "acme:legion/"+issue {
+		t.Fatalf("startup listed %v; want the legacy branch list once", branches)
+	}
+	if reasons := noticeReasons(t, pool, "pull-request-missing"); len(reasons) != 1 || !strings.Contains(reasons[0], "GitHub shows no open pull request") {
+		t.Fatalf("the empty legacy answer told the architect %q; want the existing missing-pull-request notice", reasons)
+	}
+}
+
+func TestAQueuedHeldReportNoticeKeepsOnlyItsLiveClaimPod(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, otherClaim string
+		waitForClaim     bool
+		mark             bool
+	}{
+		{name: "reporting claim's notice", waitForClaim: true},
+		{name: "ordinary role message", mark: true},
+		{name: "notice for a claim that has no pod here", otherClaim: "another-claim", waitForClaim: true, mark: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			rig := newIdleRig(t)
+			issue := rig.issue.Key
+			rig.rt.ScriptIssuePod(issue, releasedPodUID)
+			to := string(rig.token)
+			if tc.otherClaim != "" {
+				to = tc.otherClaim
+			}
+			enqueueOutbox(t, rig.pool, rig.issues, mustOutboxRow(t, issue,
+				record.RoleMessage{Role: to, Body: "Your report waits for its pull request."}, time.Now()))
+			if tc.waitForClaim {
+				// The old release can store the marked row without knowing what the mark means.
+				tag, err := rig.pool.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{waitForClaim}', 'true')
+					where issue = $1 and kind = $2`, issue, record.OutboxKindRoleMessage)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("mark one held report notice: %v, %v", tag, err)
+				}
+			}
+			rig.w.releaseIdlePod(ctx, issue)
+			if marked := rig.marked(t); marked != tc.mark {
+				t.Fatalf("release marked = %t, want %t with %s pending", marked, tc.mark, tc.name)
+			}
+			if tc.mark {
+				return
+			}
+			rig.runner.runs = func(lane record.OutboxLane) bool { return lane == record.LaneBoard }
+			if err := rig.runner.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			published := rig.runner.notices.(*outboxPublisher).publishes()
+			if len(published) != 1 || published[0].topic != notify.RoleTopicPrefix+to ||
+				outboxRowsOfKind(t, rig.pool, issue, record.OutboxKindRoleMessage) != 0 {
+				t.Fatalf("the Board lane sent %+v; want one delivered notice to %s with no row left", published, to)
+			}
+			rig.w.releaseIdlePod(ctx, issue)
+			if !rig.marked(t) {
+				t.Fatal("the delivered notice still holds the pod")
+			}
+			rig.runner.runs = func(lane record.OutboxLane) bool { return lane == record.LaneLifecycle }
+			rig.drain(t)
+			if got := rig.machine.Claim(); !got.Released() || len(rig.records(t).Releases) != 1 || rig.marked(t) {
+				t.Fatalf("after delivery, claim %s by %s and marked %t; want a completed, recorded idle release",
+					got.State, got.SuspendedBy, rig.marked(t))
+			}
+		})
 	}
 }
 

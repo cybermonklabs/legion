@@ -25,6 +25,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// Drive the real startup reader for a task. Fixtures written before task keys were stored can
+// omit the task and let the issue's current plan name it.
+func (w *workflowRuntime) readIssuePullRequest(ctx context.Context, key, task string) (bool, error) {
+	if task == "" {
+		recorded, err := issueRecord(ctx, w.pool, w.records, key, task)
+		if err != nil || recorded.issue == nil || !recorded.judged {
+			return false, err
+		}
+		task = recorded.task
+	}
+	answer, err := w.readStartRead(ctx, startRead{issue: key, task: task})
+	return answer.computing, err
+}
+
 // A webhook GitHub never delivers leaves the record at a head GitHub has moved past, and every
 // decision after it - a review, READY, a CI verdict - judged against that head. The per-issue read
 // is the backstop: it reads the issue's own pull request and applies the synchronize the webhook
@@ -58,24 +72,21 @@ func TestThePerIssueReadFollowsAStaleRecordedHead(t *testing.T) {
 	}
 }
 
-// An issue's pull request is recorded only by its opened webhook, so one lost leaves the issue in
-// implementing with its pull request open on GitHub and its implementer waiting. The per-issue read
-// of an issue whose record holds no pull request looks up the open one on the issue's branch and
-// applies the opened that webhook would have carried, which records it and moves the issue on; it
-// then reads that pull request, as it reads a recorded one.
-func TestThePerIssueReadFindsThePullRequestOfTheIssuesBranch(t *testing.T) {
+// Startup can recover an opened event for a task that has not handed off. It records the pull
+// request without advancing the task before its implementer completes.
+func TestStartupFindsAnOpenPullRequestForAnUnheldTask(t *testing.T) {
 	t.Parallel()
 	opened := time.Date(2026, 10, 26, 19, 30, 0, 0, time.UTC)
 	pool := isolatedOutboxPool(t)
-	seedUnrecorded(t, pool, "handoff")
+	seedUnrecorded(t, pool, "")
 	var listed atomic.Int32
 	w := readRuntime(pool, pullRequestStandIn(t, "handoff", opened, &listed).URL, quietLogger())
 	if _, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1", ""); err != nil {
 		t.Fatalf("read the issue's pull request: %v", err)
 	}
 	got, pr := capturePhase(t, pool)
-	if got != phase.Testing {
-		t.Fatalf("after the read the issue is in %s, want testing: the opened the read applied moves it on", got)
+	if got != phase.Implementing {
+		t.Fatalf("after the read the issue is in %s, want implementing until the implementer completes", got)
 	}
 	if pr == nil || pr.State != record.PullRequestOpen || pr.Number != 86 || pr.Branch != "legion/CAPTURE-1" || pr.HeadSHA != "handoff" || !pr.HeadUpdatedAt.Equal(opened) {
 		t.Fatalf("after the read the record is %+v, want #86 open on legion/CAPTURE-1 at handoff, clock %v", pr, opened)
@@ -85,19 +96,15 @@ func TestThePerIssueReadFindsThePullRequestOfTheIssuesBranch(t *testing.T) {
 	}
 }
 
-// An implementer that completed with no pull request open on its branch leaves its issue waiting in
-// implementing with nobody told. The per-issue read, the one its completion queues, finds no open
-// pull request there and tells the issue's architect - once per handoff commit, however often the
-// read runs.
-func TestThePerIssueReadTellsTheArchitectOfAMissingPullRequest(t *testing.T) {
+// A held report from a prior boot waits for an opened event. Startup must not list the branch
+// or apply the legacy missing-pull-request notice on its account.
+func TestStartupDoesNotListTheBranchForAnAlreadyHeldReport(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	seedUnrecorded(t, pool, "handoff")
+	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/pulls") {
-			_, _ = w.Write([]byte("[]"))
-			return
-		}
+		requests.Add(1)
 		http.Error(w, "unexpected "+r.URL.Path, http.StatusNotFound)
 	}))
 	t.Cleanup(server.Close)
@@ -107,9 +114,11 @@ func TestThePerIssueReadTellsTheArchitectOfAMissingPullRequest(t *testing.T) {
 			t.Fatalf("read the issue's pull request: %v", err)
 		}
 	}
-	reasons := noticeReasons(t, pool, "pull-request-missing")
-	if len(reasons) != 1 || !strings.Contains(reasons[0], "legion/CAPTURE-1") || !strings.Contains(reasons[0], "handoff") {
-		t.Fatalf("two reads told pull-request-missing %q, want one naming the branch and the handoff commit", reasons)
+	if requests.Load() != 0 {
+		t.Fatalf("two startup reads made %d GitHub requests while the report was held, want none", requests.Load())
+	}
+	if reasons := noticeReasons(t, pool, "pull-request-missing"); len(reasons) != 0 {
+		t.Fatalf("startup told the architect %q for a held report, want no legacy notice", reasons)
 	}
 }
 

@@ -834,14 +834,13 @@ Legion uses GitHub's own review mechanisms rather than labels:
   refused `HANDOFF_NOT_CURRENT_STEP`: no task moves and no completion fact is recorded, its key
   stays unspent, and the worker ends its turn without completing. The daemon tells the claim of a
   plan's task it owes nothing.
-- **An implementer's completion without an eligible own pull request** is refused (`HANDOFF_NO_PULL_REQUEST`).
-  For an open pull request, the head must match the completion's commit.
-  An eligible recorded merge of the change's own pull request can permit completion.
-  A completion held while GitHub was unread still needs an eligible recorded pull request.
-  The daemon tells its
-  architect `pull-request-missing`, once per handoff commit while GitHub lists no open pull
-  request, and each time the pull request opens or reopens, or its head moves, at a head other
-  than the completion's commit, so an issue never waits in `implementing` unnoticed.
+- **An implementer's report without a recorded pull request number waits.** The daemon accepts
+  the report without calling GitHub. It queues one message to the reporting implementer: open the
+  pull request if it is not already open. The report waits until the daemon records its pull request.
+  For an open pull request, the recorded head must match the report's commit before the task moves.
+  A numbered read that shows a closed pull request or a different head refuses the completion
+  (`HANDOFF_NO_PULL_REQUEST`). If GitHub shows a merge the daemon has not recorded, wait for the
+  merge event and try again. An eligible recorded merge can permit completion.
   For a next change limited to an external record, use the
   [independent-result route](#a-next-change-without-a-pull-request).
   That route resolves the change's reasons through recorded results, not through this completion.

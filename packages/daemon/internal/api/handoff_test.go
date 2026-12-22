@@ -889,6 +889,55 @@ func TestHandoffCompleteWaitsForAnOpenedEventWhenTheNumberIsUnknown(t *testing.T
 	}
 }
 
+func TestAReportWaitingForItsPullRequestTellsOnlyItsImplementerOnce(t *testing.T) {
+	const key = "LEGION-208"
+	for _, numbered := range []bool{false, true} {
+		t.Run(map[bool]string{false: "unnumbered", true: "numbered"}[numbered], func(t *testing.T) {
+			github := newHandoffGitHub(t)
+			h := newWorkflowHandoffHarness(t, github, io.Discard)
+			seedIssueAt(t, h, key, phase.Implementing)
+			commit := headSHA
+			if numbered {
+				recordPullRequest(t, h, record.PullRequestOpen)
+				github.set(func(g *handoffGitHub) { g.fail["pulls/42"] = http.StatusBadGateway })
+				commit = pushedSHA
+			}
+			implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
+			req := HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented",
+				Commit: commit, Report: implementer.report("implement", 1)}
+			completion(t, h.complete(req))
+			if at, row, pr := handoffRecord(t, h, key); at != phase.Implementing || row == nil ||
+				row.HandoffCommit != commit || (pr != nil) != numbered {
+				t.Fatalf("completion left %s, report %+v and PR %+v; want the accepted report to wait", at, row, pr)
+			}
+			if !numbered {
+				refused(t, h.complete(req), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+				if served := github.serves(); len(served) != 0 {
+					t.Fatalf("the unnumbered completion and retry read GitHub: %v", served)
+				}
+			}
+			var count int
+			var to, body, waitForClaim string
+			if err := h.store.Pool().QueryRow(t.Context(), `select count(*), coalesce(max(payload->>'role'), ''),
+				coalesce(max(payload->>'body'), ''), coalesce(max(payload->>'waitForClaim'), '')
+				from outbox where issue = $1 and kind = $2`,
+				key, record.OutboxKindRoleMessage).Scan(&count, &to, &body, &waitForClaim); err != nil {
+				t.Fatal(err)
+			}
+			if numbered {
+				if count != 0 {
+					t.Fatalf("the numbered held report queued %d role messages, want none", count)
+				}
+				return
+			}
+			const want = "Your report waits until the daemon records its pull request. If you have not opened it, open it now."
+			if count != 1 || to != string(implementer.token) || body != want || waitForClaim != "true" {
+				t.Fatalf("queued %d role messages, last to %q: %q (waitForClaim %q); want one kept message to %q: %q", count, to, body, waitForClaim, implementer.token, want)
+			}
+		})
+	}
+}
+
 // When GitHub fails to read a known pull request, the completion is judged on the recorded
 // head. A report at that head still moves the issue to testing.
 func TestHandoffCompleteAppliesTheCompletionWhenGitHubFailsTheRead(t *testing.T) {
@@ -1198,6 +1247,29 @@ func TestHandoffCompleteOnAMergedPullRequestMovesTheIssueToTesting(t *testing.T)
 	}
 	if served := github.serves(); len(served) != 0 {
 		t.Errorf("GitHub served %v, want no read after a recorded merge", served)
+	}
+}
+
+func TestHandoffCompleteNamesAMergeGitHubReportsBeforeTheEvent(t *testing.T) {
+	const key = "LEGION-208"
+	github := newHandoffGitHub(t)
+	github.set(func(g *handoffGitHub) { g.pullState, g.merged = "closed", true })
+	h := newWorkflowHandoffHarness(t, github, io.Discard)
+	seedIssueAt(t, h, key, phase.Implementing)
+	recordPullRequest(t, h, record.PullRequestOpen)
+	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
+
+	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented",
+		Commit: headSHA, Report: implementer.report("implement", 1)}), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
+	if !strings.Contains(message, "GitHub shows pull request acme/widgets#42 merged.") ||
+		!strings.Contains(message, "Wait for the merge event") || strings.Contains(message, "Open the pull request") {
+		t.Fatalf("refusal = %q; want the recorded number and a wait for the merge event, not a new pull request", message)
+	}
+	if at, row, pr := handoffRecord(t, h, key); at != phase.Implementing || row != nil || pr == nil || pr.State != record.PullRequestOpen {
+		t.Fatalf("numbered read alone changed %s to phase %s, report %+v, PR %+v", key, at, row, pr)
+	}
+	if served := github.serves(); !slices.Equal(served, []string{"pulls/42"}) {
+		t.Fatalf("GitHub served %v, want only the recorded number", served)
 	}
 }
 

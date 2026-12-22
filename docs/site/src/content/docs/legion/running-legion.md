@@ -317,9 +317,9 @@ webhook or a separate read:
   A held completion's read does not apply a mergeability answer or read base rules.
 - **A review.** A deciding review whose webhook never arrived is applied, whatever phase the issue
   is in.
-- **A missing pull request.** A report that waits for its pull request is told to the architect
-  as `pull-request-missing`, once per handoff commit
-  ([Troubleshooting](/legion/legion/troubleshooting/#an-architect-is-told-pull-request-missing)).
+- **A report with no recorded pull request number.** When the daemon accepts it, it queues one
+  message to the reporting implementer. Open the pull request if it is not already open. The report
+  waits for a recorded pull request, without a branch lookup or an architect relay.
 
 Each read's facts have event ids of their own.
 Replaying an id applies nothing twice, and the workflow deduplicates a merge observed by another
@@ -330,8 +330,8 @@ Held reports keep their queued reads and retry independently. The implementer's 
 reads a recorded pull request by repository and number with the implement App. With no known
 number the report waits for an opened or reopened event, without looking up the branch. If the
 numbered read finds the pull request closed or at another head, the completion is refused with
-`HANDOFF_NO_PULL_REQUEST`. If GitHub shows the pull request open but the daemon still records
-it closed, complete again after the reopened event reaches the daemon.
+`HANDOFF_NO_PULL_REQUEST`. If GitHub's state is ahead of the record, wait for the reopened or
+merged event before completing again.
 For a next change after a retained merge, with no own pull request and only an external record corrected,
 the remedy is [independent recorded results](/legion/legion/concepts/#a-next-change-without-a-pull-request).
 The implementer sends the architect the exact record, version and evidence, then stops without an empty pull request or completion claim.

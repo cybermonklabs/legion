@@ -457,7 +457,7 @@ func TestADuplicatedMergeEventRecordsOneMerge(t *testing.T) {
 				t.Fatal(err)
 			}
 			if webhookFirst {
-				if _, err := rig.w.readRecordedPullRequest(context.Background(), *open, false); err != nil {
+				if _, err := rig.w.readRecordedPullRequest(context.Background(), *open); err != nil {
 					t.Fatal(err)
 				}
 			} else {

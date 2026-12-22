@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -28,14 +27,13 @@ func (r phaseRowsRecords) Phases(context.Context, pgx.Tx, string) ([]record.Phas
 	return r.rows, nil
 }
 
-// The upgraded default task's missing pull request is told at its own implementer step's commit,
-// not a different step's row or a stale row of no step, in either input order.
-func TestAMissingPullRequestOfTheDefaultTaskIgnoresOtherImplementerRows(t *testing.T) {
+// The legacy missing-pull-request observation reads the default task's own report, not a
+// different step's report or a stale row of no step.
+func TestTheStartupMissingObservationReadsItsOwnImplementerReport(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	seedUnrecorded(t, pool, "row-now-head")
-	collector := &factCollector{}
-	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{collector}, dispatchProject: "CAPTURE", log: quietLogger(),
+	w := &workflowRuntime{pool: pool,
 		records: phaseRowsRecords{Store: record.NewStore(), rows: []record.PhaseRow{
 			{Issue: "CAPTURE-1", Role: claim.RoleImplementer, StepTask: "a", StepPlace: 1, HandoffCommit: "step-1-head"},
 			{Issue: "CAPTURE-1", Role: claim.RoleImplementer, StepTask: "default", StepPlace: 2, HandoffCommit: "row-now-head"},
@@ -45,28 +43,20 @@ func TestAMissingPullRequestOfTheDefaultTaskIgnoresOtherImplementerRows(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.tellMissing(context.Background(), recorded, nil)
-	if len(collector.facts) != 1 {
-		t.Fatalf("the read applied %d facts, want one: %+v", len(collector.facts), collector.facts)
+	step, implementing := recorded.implementing()
+	if !implementing {
+		t.Fatal("the task does not stand in implementing")
 	}
-	if missing, ok := collector.facts[0].(intake.PullRequestMissing); !ok || missing.HandoffCommit != "row-now-head" {
-		t.Fatalf("the read applied %+v, want the default task's missing pull request told at its own step's commit", collector.facts[0])
+	row, err := w.implementationReport(t.Context(), "CAPTURE-1", step)
+	if err != nil || row.HandoffCommit != "row-now-head" {
+		t.Fatalf("the report is %+v, %v; want the default task's own implementer report", row, err)
 	}
 }
 
-// Of a plan of several tasks, the missing pull request of a task is told at the commit of that
-// task's own implementer's step (record.StepRowOf, on the step tellMissing's implementing found),
-// the row the workflow compares the fact's commit with (workflow's pullRequestMissing), whatever
-// row of the role stands above it. CAPTURE-1's tasks a and b stand at their implementer's steps:
-// b's implementer completed at handoff-b with no pull request recorded on b's branch
-// legion/CAPTURE-1.b, where GitHub lists none either, and a's implementer started since, raising
-// its entry on the run of a's step. A's newer row holds no commit (record.RoleRowNowRun).
-// The legacy direct read of b's pull request lists b's branch and tells the architect once.
-// Startup lists only a's branch and queues the held report from b's own step, which waits
-// for opened without listing b's branch or telling the architect.
-//
-// Selecting the newer row from a would suppress either the notice or the queued read of b's report.
-func TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIsNewer(t *testing.T) {
+// Task b's implementer completed with no pull request recorded. A newer implementer row belongs
+// to task a. Startup discovers only a's pull request and restores b's own held report for the
+// outbox, without mistaking a's newer implementer row for b's.
+func TestStartupQueuesItsOwnTasksReportDespiteAnotherTasksNewerRow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
@@ -74,9 +64,8 @@ func TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIs
 		listed []string
 	}{
 		{"the read after b's completion", func(w *workflowRuntime) error {
-			_, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1", "b")
-			return err
-		}, []string{"acme:legion/CAPTURE-1.b"}},
+			return w.readCompletedTaskPullRequest(context.Background(), taskRead{issue: "CAPTURE-1", task: "b"})
+		}, nil},
 		{"the start read", func(w *workflowRuntime) error {
 			w.readIssuesAtStart(context.Background())
 			return nil
@@ -113,15 +102,8 @@ func TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIs
 			if got := listed(); err != nil || strings.Join(got, " ") != strings.Join(tc.listed, " ") {
 				t.Fatalf("the read listed the open pull requests on %v, %v; want %v, no error", got, err, tc.listed)
 			}
-			reasons := noticeReasons(t, pool, "pull-request-missing")
-			if tc.name == "the start read" {
-				if len(reasons) != 0 {
-					t.Fatalf("startup told pull-request-missing %q; want no notice before opened", reasons)
-				}
-				return
-			}
-			if len(reasons) != 1 || !strings.Contains(reasons[0], "legion/CAPTURE-1.b") || !strings.Contains(reasons[0], "handoff-b") {
-				t.Fatalf("the read told pull-request-missing %q, want one naming b's branch legion/CAPTURE-1.b and b's handoff commit handoff-b", reasons)
+			if reasons := noticeReasons(t, pool, "pull-request-missing"); len(reasons) != 0 {
+				t.Fatalf("%s told the architect %q; want no legacy notice for b's held report", tc.name, reasons)
 			}
 		})
 	}

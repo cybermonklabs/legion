@@ -2329,20 +2329,16 @@ These arrive as messages on the Dispatch issue:
   The issue still runs its ordinary remaining task steps before `verifying`, then waits for
   [the close conditions](/legion/legion/concepts/#the-close).
 - **An implementer's completion refused `HANDOFF_NO_PULL_REQUEST`.** The implementer's completion
-  of implementing reads GitHub, as the implement App, for the open pull request on the issue's
-  branch, `legion/<KEY>`. For ordinary PR-based task work, a completion moves the issue on only
-  on a pull request open at the completion's commit, or its own pull request recorded merged.
-  One the daemon has not recorded yet (its opened webhook lost or still waiting) is recorded there
-  and the completion moves the issue on. An own pull request merged before `merging` keeps the
-  ordinary remaining task steps. With no eligible own pull request, the completion is refused
-  and nothing is recorded. Use the matching remedy:
+  reads GitHub only for a recorded pull request, by repository and number. If GitHub reports it
+  merged before the daemon records the merge, wait for the merge event, then complete again.
+  Do not open another pull request for work already merged. If the recorded pull request is closed
+  without merging, follow the refusal's remedy.
 
-  - For repository work, open a new pull request and complete on it.
   - For a next change after a retained predecessor merge, with no own pull request and only an
     external record corrected, send the architect the exact changed record, version and evidence,
     then stop. Create no empty commit or pull request and claim no completion.
     Follow the [independent-result procedure](/legion/legion/concepts/#a-next-change-without-a-pull-request).
-    This route does not accept `handoff_complete` without a pull request.
+    Do not call `handoff_complete` for that external-record route.
 
   With the open pull request at another head, the completion is refused too, and nothing
   is recorded; the refusal names that head and the completion's commit, and the way on for each of
@@ -2357,15 +2353,10 @@ These arrive as messages on the Dispatch issue:
   without merging, the refusal adds
   `pull request #<n> is closed; your architect was told and decides this issue's phase.`: the
   close already told the architect, and a pull request closed without merging never moves an
-  issue on. When
-  GitHub cannot be read (the token mint or the read fails), the completion is applied unread and
-  the daemon logs a warning, `api: read the open pull request on a completing implementer's
-  branch; …`; the issue moves on once a pull request is recorded open at the completion's commit,
-  by its opened, a reopen or a push of that commit. A merge recorded after such a completion moves
-  nothing: it tells the architect `pr-merged`, and the implementer's next completion moves the
-  issue on it. A pull request recorded open at another head tells the architect, and when the
-  daemon's next read of the issue finds none open on the branch the architect is told too
-  ([An architect is told `pull-request-missing`](#an-architect-is-told-pull-request-missing)).
+  issue on. If GitHub cannot be read, the daemon accepts the report and checks the recorded head.
+  If the record does not yet let the task move, the report waits. With no recorded pull request
+  number, the daemon does not call GitHub: it accepts the report and queues one
+  [message to the reporting implementer](#an-implementation-report-waits-for-its-pull-request).
 - **A worker's completion refused `HANDOFF_STALE_ENTRY`.** The phase the completing turn was
   working ended under that turn, and the role has since been handed the phase's work again: the
   issue left the phase and came back, as when a request for changes ended a review round the
@@ -3013,28 +3004,23 @@ An event the daemon cannot decode fails each attempt that still includes it, bec
 The line comes back at each attempt, every 10 minutes once the interval reaches its cap.
 A person can end the repeated line with an edit or move that writes the issue's next event: once the daemon applies that event at or past the omitted summary's sequence, the retry owes no further read.
 
+## An implementation report waits for its pull request
+
+If the daemon accepts an implementation report with no recorded pull request number, it queues
+one message to the implementer who sent the report. Open the pull request if it is not already open.
+The daemon waits until it records the pull request. It does not list the branch, claim that GitHub
+has no pull request, or ask the architect to pass the message on.
+The queued message keeps the implementer's pod while the claim is live there and the message has
+not been delivered. If the pod was already released, the message waits until the same claim
+runs again. It does not wake the claim.
+
+For a next change limited to an external record, do not open an empty pull request or claim a
+completion. Use the [independent-result procedure](/legion/legion/concepts/#a-next-change-without-a-pull-request).
+
 ## An architect is told `pull-request-missing`
 
-The notice's reason names the issue, the repository, the branch and the handoff commit: `<KEY>'s
-implementer completed at <commit>, and GitHub shows no open pull request on <owner>/<repo>
-legion/<KEY>, so <KEY> stays in implementing.` The daemon's read of that issue — made at its own start and after
-every handoff — found an issue in `implementing` whose implementer recorded its handoff, with no
-open or merged pull request recorded and none GitHub lists open on its branch. That happens
-when the implementer's completion was applied without GitHub's answer (the read failed), or when
-the pull request was closed without merging since. An own pull request merged since tells the architect
-`pr-merged` instead, and the implementer's completion moves the issue on it.
-
-For a next change after a retained predecessor merge, with no own pull request and only an external record corrected,
-the architect uses the [independent-result procedure](/legion/legion/concepts/#a-next-change-without-a-pull-request).
-Do not open an empty pull request or claim a completion for that route.
-
-For ordinary PR-based work, the issue stays in `implementing` until a pull request is open on the branch at the handoff commit.
-The implementer opens it, and the daemon records it from its webhook or its next read of the issue.
-The daemon then moves the issue to its task's next step, or to its merge and its retro where implementing is the last step.
-When the work should not go on, the architect decides the issue's phase as for a pull request closed without merging.
-The notice comes once per handoff commit, from whichever read finds it first.
-
-The same notice tells of a completion that waits on a pull request open at another head:
+A separate notice can tell the architect that a held report waits on a recorded pull request open
+at another head:
 `<KEY>'s implementer completed at <commit>, and its pull request #<n> on <owner>/<repo>
 legion/<KEY> is open at <head> as the daemon records it, so <KEY> stays in implementing: …`. The
 daemon moves an issue on only on a pull request at the commit its implementer's completion
@@ -3095,11 +3081,9 @@ same request decides the issue.
   Every event that consumer has not reached waits: on the GitHub consumer a pull request's opened
   or push, on the Dispatch consumer a status change. `legion state`'s `consumer` lines
   (`consumers` in `--json`) show how many wait and how old the oldest is now, and whether the
-  consumer has stalled ([GitHub events wait](#github-events-wait)). The daemon's read of an
-  issue's pull request, at its start and after every handoff, still records the pull request
-  GitHub lists, applies a lost head, review or approval-carrying push, and tells an architect
-  `pull-request-missing`, so an issue whose next handoff lands does not wait for the backlog to
-  drain.
+  consumer has stalled ([GitHub events wait](#github-events-wait)). A held report with no recorded
+  pull request number waits for the opened or reopened event; it does not look up the branch to
+  recover a delayed event.
 - **`admission: pass`** (an info line with `fact`, `owed`, `began`, `duration`, `paid`, `reads`, `paused`, `admitted` and `released`).
   One admission pass committed: the read of the project's live records that releases the slots no issue needs any more, admits the waiting line while slots are free and judges the admission block.
   A pass holds the fact lock that every fact takes, so while passes are long and close together every consumer waits behind them.

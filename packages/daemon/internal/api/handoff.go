@@ -981,8 +981,15 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		return goesOnUnread(fmt.Errorf("GitHub answered pull request #%d for pull request #%d", pull.Number, recorded.Number))
 	}
 
+	merged := pull.IsMerged()
+	if merged && recorded.State != record.PullRequestMerged {
+		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST", fmt.Sprintf(
+			"GitHub shows pull request %s#%d merged. Wait for the merge event to reach the daemon, then complete again.",
+			recorded.Repo, recorded.Number))
+		return false, false
+	}
 	branch := position.branch
-	if pull.State != "open" || pull.IsMerged() {
+	if pull.State != "open" || merged {
 		var message string
 		if record.OnNextChange(*issue) && issue.Merge.Merged() {
 			message = fmt.Sprintf("no open pull request on %s %s. Nothing was recorded. "+

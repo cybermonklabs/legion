@@ -35,10 +35,12 @@ import (
 // A conflict notice (Conflict set) describes an ongoing conflict, not a past event. Its row waits
 // for the recipient's session, wakes a released role, and is checked against the current issue,
 // pull request and the notice's owner on the record (PullRequest.ConflictNotice) at each attempt.
+// WaitForClaim keeps a held report's notice while its claim is released, without waking the claim.
 type RoleMessage struct {
-	Role     string            `json:"role"`
-	Body     string            `json:"body"`
-	Conflict *ConflictDelivery `json:"conflict,omitempty"`
+	Role         string            `json:"role"`
+	Body         string            `json:"body"`
+	Conflict     *ConflictDelivery `json:"conflict,omitempty"`
+	WaitForClaim bool              `json:"waitForClaim,omitempty"`
 }
 
 func (RoleMessage) OutboxKind() OutboxKind { return OutboxKindRoleMessage }
