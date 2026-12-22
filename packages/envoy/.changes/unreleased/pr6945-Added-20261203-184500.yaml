@@ -1,9 +1,10 @@
 kind: Added
 body: |-
   Every answer to a Dispatch request whose credential resolved carries `Dispatch-Caller`, an RFC
-  9651 Dictionary holding the non-null members `GET /api/v2/me` answers for the same credential
-  (`kind`, `person`, `session`, `service`, `project`, `project_scope`, `scopes`, `cut` and
-  `sign_in_required`). It is set on both API versions' routes, on `GET /auth/whoami`, `POST
+  9651 Dictionary holding the non-null identity and cut members `GET /api/v2/me` answers for the
+  same credential (`kind`, `person`, `session`, `service`, `project`, `project_scope`, `scopes`,
+  `cut` and `sign_in_required`; not `member_kind`, the person's membership). It is set on both API
+  versions' routes, on `GET /auth/whoami`, `POST
   /auth/logout`, the RUM forward, the GitHub link's start and completion and
   `/api/github/rest/...`, and on the `101` upgrade answer of `/ws/live` and
   `/ws/doc/{room}`, on `2xx`, `304`, post-auth refusals and keyed replays alike. It is read from
