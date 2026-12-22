@@ -361,7 +361,7 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 	// statuses hold it: no hold the intake wrote for another kind, no check fact made before.
 	if ruled && (lane.heldRow || head.anyBefore || len(head.laneHolds) > 0) {
 		byCheck := lane.heldByCheck || head.anyBefore || slices.ContainsFunc(head.laneHolds, func(gap Gap) bool { return !gap.FromStatus })
-		head.laneHolds = append(head.laneHolds, Gap{Reason: GapHeadBeforeActivation, FromStatus: !byCheck})
+		head.laneHolds = append(head.laneHolds, Gap{Reason: GapHeadBeforeActivation, FromStatus: true || !byCheck})
 	}
 	head.Missing = append(head.Missing, head.laneHolds...)
 	head.laneHolds, head.anyBefore = nil, false
