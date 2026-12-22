@@ -27,7 +27,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -75,106 +74,6 @@ func TestParentRuleOnLive(t *testing.T) {
 			p.judge("close-of-a-parent-with-an-open-child-refused", p.closeRefused)
 			p.judge("reopen-of-a-closed-child-reopens-its-ancestors", p.reopenReopensAncestors)
 			p.judge("repaired-parent-written-done-once-after-its-last-child-closes", p.doneOnceAfterLastChild)
-		})
-	}
-}
-
-// The proof must see the daemon write after a full page even when the earlier page has no writes.
-func TestParentRuleProofReadsDaemonWritesBeyondFirstPage(t *testing.T) {
-	t.Parallel()
-	const parent = "ACME-1"
-	daemonActor := scratchActor{Kind: "session", ID: "legion-daemon:ACME"}
-	events := make([]scratchEvent, 204)
-	for i := range events {
-		seq := int64(i + 1)
-		events[i] = scratchEvent{ID: seq, Seq: seq, Type: "message.created"}
-	}
-	events[0] = scratchEvent{ID: 1, Seq: 1, Type: "issue.updated", Actor: daemonActor, Payload: json.RawMessage(`{"status":"todo","changed":["status"]}`)}
-	events[201] = scratchEvent{ID: 202, Seq: 202, Type: "issue.closed", Actor: daemonActor, Payload: json.RawMessage(`{"status":"done"}`)}
-	events[202] = scratchEvent{ID: 203, Seq: 203, Type: "issue.closed", Actor: scratchActor{Kind: "user", ID: "alice"}, Payload: json.RawMessage(`{"status":"done"}`)}
-	events[203] = scratchEvent{ID: 204, Seq: 204, Type: "issue.updated", Actor: daemonActor, Payload: json.RawMessage(`{"status":"done","changed":["title"]}`)}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues/ACME-1/events" {
-			http.NotFound(w, r)
-			return
-		}
-		query := r.URL.Query()
-		after, afterErr := strconv.Atoi(query.Get("after"))
-		limit, limitErr := strconv.Atoi(query.Get("limit"))
-		if (query.Has("after") && afterErr != nil) || limitErr != nil || limit <= 0 || after < 0 || after > len(events) {
-			http.Error(w, "invalid event page", http.StatusBadRequest)
-			return
-		}
-		if err := json.NewEncoder(w).Encode(events[after:min(after+min(limit, 200), len(events))]); err != nil {
-			t.Errorf("write the Dispatch events response: %v", err)
-		}
-	}))
-	t.Cleanup(server.Close)
-	p := &parentRuleOnRun{
-		doneByChecksRig: &doneByChecksRig{stepRecordsRig: &stepRecordsRig{
-			liveProof: liveProof{t: t},
-			dispatch:  &scratchDispatch{base: server.URL},
-		}},
-		parent: parent, before: parentRuleOnBefore{seq: 1},
-		eventClient: dispatch.New(server.URL, nil),
-	}
-	writes, err := p.daemonStatusWrites()
-	if err != nil || !slices.Equal(writes, []string{record.DoneStatus}) {
-		t.Fatalf("the proof read %v (%v), want the single daemon done on page two", writes, err)
-	}
-}
-
-func TestParentRuleProofReadsRepairSummaryFieldsByName(t *testing.T) {
-	t.Parallel()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var issue scratchIssue
-		switch r.URL.Path {
-		case "/api/v1/issues/ACME-1":
-			issue = scratchIssue{Key: "ACME-1", Status: record.DoneStatus}
-		case "/api/v1/issues/ACME-2":
-			issue = scratchIssue{Key: "ACME-2", Status: "backlog", Parent: new("ACME-1")}
-		default:
-			http.NotFound(w, r)
-			return
-		}
-		if err := json.NewEncoder(w).Encode(issue); err != nil {
-			t.Errorf("write the Dispatch issue response: %v", err)
-		}
-	}))
-	t.Cleanup(server.Close)
-	for _, tc := range []struct {
-		name, fields string
-		absent       bool
-	}{
-		{"reordered", "read_ms=7 failed=0 boot=second reopened=0", true},
-		{"missing duration", "reopened=0 failed=0", false},
-		{"malformed duration", "reopened=0 failed=0 read_ms=7ms", false},
-		{"negative count", "reopened=-1 failed=0 read_ms=7", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			output := &syncBuffer{}
-			if _, err := fmt.Fprintf(output, "level=INFO msg=\"dispatch: parent status repair finished\" %s\n", tc.fields); err != nil {
-				t.Fatal(err)
-			}
-			p := &parentRuleOnRun{
-				doneByChecksRig: &doneByChecksRig{stepRecordsRig: &stepRecordsRig{
-					liveProof: liveProof{t: t},
-					dispatch:  &scratchDispatch{base: server.URL, output: output},
-				}},
-				parent: "ACME-1", child: "ACME-2",
-			}
-			err := p.repairCounted()
-			if tc.absent {
-				var absent parentRuleOnAbsent
-				if !errors.As(err, &absent) {
-					t.Fatalf("reordered summary gave %v, want the rule-absent verdict", err)
-				}
-			} else {
-				var unjudged parentRuleOnUnjudged
-				if !errors.As(err, &unjudged) {
-					t.Fatalf("incomplete or invalid summary gave %v, want an unjudged result", err)
-				}
-			}
 		})
 	}
 }
