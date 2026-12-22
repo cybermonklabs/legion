@@ -265,8 +265,8 @@ daemon_go_main() {
     export LEGION_TEST_NATS_MONITOR_URL="http://127.0.0.1:$port"
     # The tests of a nats-server release itself (testnats.StartContainer) start it through the
     # image helper. This pod has no Docker, so the runner builds the tested tree's helper and names
-    # it the release binary above, which the helper then runs as a process: the release tarball's
-    # nats-server, the bytes that release's image carries.
+    # it the nats-server above, which the helper then runs as a process: the build of the module
+    # packages/envoy/go.mod links, as the Bazel tests' TESTNATS_SERVER_2_15_4 is.
     if [ -d packages/envoy/internal/testnats/cmd/natsimage ]; then
       local release
       release=$("$scratch/bin/nats-server" --version)
