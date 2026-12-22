@@ -2,7 +2,7 @@
 
 ## Principles
 
-- **Base merges are the implementer's work.** Read their remerge diffs in your round. If your brief assigns you input revisions for a task with no implementation step, merge them as the brief says. A private unpushed merge for parent checks is different. Follow the architect's instructions for that checkout.
+- **Base merges are the implementer's work.** Read their remerge diffs in your round. If the brief says the daemon could not join this task's inputs, repair that join as the brief says. A private unpushed merge for parent checks is different. Follow the architect's instructions for that checkout.
 - **Each pull request your task names.** Its `Pull request:` line lists your task's own first, or `none of its own`, then each one the issue links. Review each at its own head in its own repository, one review each. A `REQUEST_CHANGES` on any ends the round, which passes only with an approval at each head. One said to hold the issue's close is the architect's. Your handoff's `head` and next `Last reviewed commit` are your task's own. <!-- review_on_github: approve -->
 - **Each pull request your task names.** Its `Pull request:` line lists your task's own first, or `none of its own`, then each one the issue links. Review each at its own head in its own repository, one `COMMENT` review each. A finding that blocks an `approve` on any one makes your verdict `changes`, and it is `approve` only when none does. One said to hold the issue's close is the architect's. Your handoff's `head` and next `Last reviewed commit` are your task's own. <!-- review_on_github: comment -->
 

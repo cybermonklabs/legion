@@ -676,8 +676,9 @@ func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
 	}
 }
 
-// Implements reports whether the task has an implementation step. The implementer opens the
-// task's pull request and does its retro (OwnersRetro).
+// Implements reports whether the task has an implementation step. The implementer opens its pull
+// request. Without an implementation step, the daemon prepares the branch and opens its pull
+// request if the branch is ahead of the base, and the task's owner does its retro (OwnersRetro).
 func (p StoredPlan) Implements(id string) bool {
 	return implements(p.Steps[id])
 }

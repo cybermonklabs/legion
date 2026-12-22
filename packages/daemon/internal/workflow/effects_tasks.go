@@ -194,8 +194,8 @@ func task(issue record.Issue, at Standing, handoff record.PhaseRow, reason strin
 	return taskReported(issue, at, startReport(issue, handoff, at.reports), reason)
 }
 
-// taskReported composes the brief with the preceding report. A start after a wait for its agent
-// keeps that report (record.WaitedStart.StartReport) and names the task's current pull requests.
+// taskReported composes the brief with the preceding report. A start that waited for daemon
+// preparation or for its agent keeps that report and names the task's current pull requests.
 // The report comes before the pull request lines and the reason.
 func taskReported(issue record.Issue, at Standing, report, reason string) string {
 	text := taskOpening(issue, at) + at.lines + report + at.own + at.pullNotes + at.links

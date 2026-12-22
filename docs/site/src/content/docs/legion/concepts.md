@@ -33,10 +33,10 @@ section can use the words without stopping to explain them.
   role Apps are installed there ([The project's repositories](/legion/legion/running-legion/#the-projects-repositories)),
   and a configured rename's pass writes the new name (`repository_renames`) over the old one.
   Legion acts there through two GitHub Apps, so the account that reviews a change is never the one
-  that wrote it. The agent runs `legion working-copy --branch X --from <revision>` with the branch
-  and start revision in its brief. If the branch is missing, the command creates it through the
-  GitHub REST API, which avoids a ref-creating push that GitHub can refuse. A task with no needs
-  starts at the default branch tip. A task with needs starts at the first input revision.
+  that wrote it. For a task with an implementation step, the worker runs
+  `legion working-copy --branch X --from <revision>` using the branch and revision in its brief.
+  The command creates a missing branch through the GitHub REST API. A task with no needs starts
+  at the default branch tip. Otherwise it starts at the first input revision.
   A pull request or push on the issue's branch counts only in the issue's repository, which under
   `repository_renames` is either name of a configured pair. A pull request's head branch must live in the repository
   its event names, as GitHub names both at the time. So a fork's pull request on a branch named as
@@ -262,10 +262,12 @@ The shared key records identity, but does not implement arbitrary cross-role ses
 This release refuses every join written with `+`, through the same plan check used by the
 project loader for `default_steps`. The grammar and stored plans retain their join marks.
 A plan can name several tasks and their `needs`. A task starts after its inputs pass their own
-steps. Its brief lists the commits to use. The first worker creates the task's branch if needed,
-merges the inputs into it and pushes the result. The task can then test or review that work.
-The implementer opens the pull request using the repository's default branch unless the task
-text names another base.
+steps. For a task with an implementation step, its brief lists the input commits. The first
+worker merges them into the task's branch and pushes the result. The implementer opens the
+pull request using the repository's default branch unless the task text names another base.
+For a task with no implementation step, the daemon still joins the inputs and opens a pull
+request if its branch contains commits the base lacks. The brief lists the recorded inputs
+and tells the first worker which join conflicts, if any, to repair.
 
 The owner writes the plan as the issue's `plan.md` document, with a `plan_task` block for each task,
 such as `:::plan_task{#a steps="implementer reviewer"}`, whose text says what the task must deliver, and
@@ -1099,8 +1101,9 @@ from GitHub when the record has none.
 Where neither the record nor GitHub gives that head, the start waits: Legion starts no role and queues no task, and the owning architect is told once, by a `next-change-workspace` notice, which head is missing.
 The start runs again on its backoff, logging `outbox row waits` at INFO on its first attempt and at DEBUG after, and starts the role once the issue's merge is recorded with its head or GitHub answers one.
 `legion state --json` shows the wait in the issue's `why`, as `waiting`, until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot).
-A task on its own branch uses `legion working-copy --branch legion/<KEY>.<part> --from <revision>`
-instead. It starts at its first input revision, or at the default branch tip if it has no inputs.
+An implementing task on its own branch uses
+`legion working-copy --branch legion/<KEY>.<part> --from <revision>` instead. It starts at
+its first input revision, or at the default branch tip if it has no inputs.
 
 #### A next change without a pull request
 
