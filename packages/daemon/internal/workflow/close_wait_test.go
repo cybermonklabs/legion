@@ -1043,6 +1043,39 @@ func TestAStaleRepairFlagDoesNotHideTheNextChangesProductionWait(t *testing.T) {
 	}
 }
 
+func TestARepairedCloseKeepsAnOpenVerificationCheckDefect(t *testing.T) {
+	t.Parallel()
+	const checkID = "c-after"
+	rig := newWaitRig(t, claim.RoleTester)
+	mergedRoot(t, rig)
+	rig.seedCheck(waitRoot, waitGeneration, waitRootMerge, record.CheckRecorded)
+	rig.read(waitRoot, answerOf(waitRoot, nil, passing(checkID, waitRootMerge)))
+	closedOnChecks(t, rig, waitRoot)
+	closed := rig.issue(waitRoot)
+	closed.DispatchStatus = record.DoneStatus
+	seedIssue(t, rig.pool, closed)
+	rig.fact(intake.DispatchIssue{Key: waitRoot, ResolvedRepo: waitRepo, Seq: closed.LastDispatchSeq + 1,
+		Type: "issue.updated", Status: "in_progress", Title: closed.Title, ParentReopened: true, StatusChanged: true})
+	rig.stands(waitRoot, phase.Done, "in_progress")
+
+	var defectID int64
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		var err error
+		defectID, err = record.NewStore().PutDefect(t.Context(), tx, record.Defect{Issue: waitRoot, Generation: waitGeneration,
+			Kind: record.DefectKindCheck, Check: checkID, Result: "result-" + checkID, Text: "The Verification check failed",
+			Head: waitRootMerge, ReportedAt: rig.now})
+		return err
+	})
+	children := []dispatch.IssueChild{{Key: waitChild, Status: record.DoneStatus, SubtreeDone: 1, SubtreeTotal: 1}}
+	rig.read(waitRoot, answerOf(waitRoot, children, check(checkID, waitRootMerge, dispatch.PassStandsNo, dispatch.PassStandsReasonFail)))
+	rig.stands(waitRoot, phase.Done, "in_progress")
+	if wait := rig.stored(waitRoot); !slices.ContainsFunc(wait.Defects, func(d record.WaitReason) bool {
+		return d.ID == defectID && d.Kind == record.DefectKindCheck
+	}) {
+		t.Fatalf("the repaired parent lost open Verification defect %d from its wait: %+v", defectID, wait.Defects)
+	}
+}
+
 // A claim that fails while its issue waits in verifying holds nothing: no role works the phase.
 func TestAClaimFailureInVerifyingHoldsNothing(t *testing.T) {
 	t.Parallel()
