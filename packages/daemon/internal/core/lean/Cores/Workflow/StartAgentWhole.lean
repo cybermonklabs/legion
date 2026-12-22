@@ -94,9 +94,9 @@ theorem fixed_keepLost (st : Stepping) (l : Option LostWorker) : StartAgentMove.
 
 /-- What a retry's or a lost worker's decision does keeps the per-agent invariant: a start held again is held as a
 hand-off of a busy agent's start holds it (`AwaitAgentRepeat.held`, `held_keeps`), a step entered is entered as a
-move's entry enters it (`StartAgentSettle.enter_keeps`), a start held for the children is no live start
-(`StartAgentSettle.awaitChildren_calm`), an owe or a re-send is of a task that waits for nothing, a start already live,
-and the notice of a stop writes nothing the invariant reads. -/
+move's entry enters it (`StartAgentSettle.enter_keeps`), a start held for the children takes no agent, an owe or a
+re-send is of a task that waits for nothing, a start already live, and the notice of a stop writes nothing the
+invariant reads. -/
 theorem restartOut_keeps (s : State) (at_ : Core.Time) (j : Restart) (h : AgentInv s)
     (hrh : ∀ ti start since, j = .rehold ti start since →
       AwaitAgentRepeat.Takes s start ti (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1)
@@ -151,7 +151,57 @@ theorem restartOut_keeps (s : State) (at_ : Core.Time) (j : Restart) (h : AgentI
       ((fixed_keepLost { s, effects := [], «at» := at_ } (some lost)).keeps h)
   | awaitChildren ti reason =>
     rw [S6Judge.restartOut_awaitChildren_eq]
-    exact calm_keeps (StartAgentSettle.awaitChildren_calm _ ti _ false default _ reason rfl) h
+    let B : Stepping := { s, effects := [], «at» := at_ }
+    let T := s.tasks.getD ti default
+    let Q := forgetRunningAgent B T.id
+    let Y := (awaitChildren Q ti T false default (S6Judge.childrenNotice s ti reason) reason).s
+    change AgentInv Y
+    obtain ⟨hT, hK⟩ := StartAgentRelease.awaitChildren_fields Q ti T false default (S6Judge.childrenNotice s ti reason) reason
+    obtain ⟨ra, hQ⟩ := forgetRunningAgent_eq B T.id
+    have ht : Y.tasks = s.tasks.set ti { T with state := TaskAwaitingChildren } := hT.trans (by
+      show Q.s.tasks.set ti _ = s.tasks.set ti _
+      rw [show Q = _ from hQ])
+    have hk : Y.runningAgentsKnown = s.runningAgentsKnown := hK.known.trans (by
+      show Q.s.runningAgentsKnown = _
+      rw [show Q = _ from hQ])
+    have ha : Y.ownArchitect = s.ownArchitect := hK.arch.trans (by
+      show Q.s.ownArchitect = _
+      rw [show Q = _ from hQ])
+    have ho : Y.owed = s.owed := hK.owed.trans (by
+      show Q.s.owed = _
+      rw [show Q = _ from hQ])
+    have hr : Y.runningAgents = forgotten s.runningAgents T.id :=
+      hK.agents.trans (forget_runningAgents B T.id h.1.1)
+    let X := { Y with runningAgents := s.runningAgents }
+    have hX : AgentInv X := calm_keeps (StartAgentMove.calm_set ht rfl hk ha rfl
+      (fun o hmem => by rw [ho] at hmem; exact hmem)
+      (fun _ hl _ => absurd hl.1 awaitingChildren_ne_running)) h
+    have hne : ∀ u ∈ Y.tasks, LiveTask Y u → Reserves Y u → u.id ≠ T.id := by
+      intro u hu hlu hru he
+      by_cases hi : ti < s.tasks.length
+      · rw [ht] at hu
+        rcases set_cases h.2.2 hi hu with rfl | ⟨_, hnot⟩
+        · exact awaitingChildren_ne_running hlu.1
+        · exact hnot he
+      · have hd : T = default := by
+          simp only [T, List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hi), Option.getD_none]
+        exact hru.1 (he.trans (congrArg Task.id hd))
+    refine ⟨⟨hX.1.1, by rw [hr]; exact h.1.2.1.sublist (forgotten_sublist _ _), ?_⟩, ?_, hX.2.2⟩
+    · intro u hu hlu hru
+      have hn := hne u hu hlu hru
+      obtain ⟨a, ham, hat, hac, hao⟩ := hX.1.2.2 u hu hlu hru
+      refine ⟨a, by rw [hr]; exact mem_forgotten_of_ne ham (by rw [hat]; exact hn), hat, hac, ?_⟩
+      have hag : agentOf Y u = agentOf X u := by
+        unfold agentOf
+        rw [claimOf_frame (s := Y) (s' := X) rfl u u.«at»]
+        unfold startIdentity
+        dsimp only [X]
+        rw [hr, find?_forgotten (fun y hy => by simp [hy, Ne.symm hn])]
+      rw [hag]
+      exact hao
+    · intro a ham b hbm hab hac hbc hla hlb
+      rw [hr] at ham hbm
+      exact hX.2.1 a (mem_forgotten ham) b (mem_forgotten hbm) hab hac hbc hla hlb
 
 /-- A retry keeps the per-agent invariant. -/
 theorem retry_keeps (s : State) (at_ : Core.Time) (r : Retry) (h : AgentInv s) : AgentInv (retry s at_ r).1 := by

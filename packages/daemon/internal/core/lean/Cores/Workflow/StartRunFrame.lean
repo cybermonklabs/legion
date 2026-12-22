@@ -786,7 +786,7 @@ theorem restartOut_runsKept (s : State) (t : Core.Time) (j : Restart) : RunsKept
     exact runsKept_of (rf_emit (Rf.keepLost h0))
   | awaitChildren ti reason =>
     rw [S6Judge.restartOut_awaitChildren_eq]
-    exact runsKept_of (Rf.awaitChildren h0)
+    exact runsKept_of (Rf.awaitChildren (Rf.forgetRunningAgent h0))
 
 /-- The core's step opens no run: every event leaves a sublist of the input's open runs, at the input's generation.
 The one write of `OpenRuns` is the run end's, which drops the runs it finds over. -/

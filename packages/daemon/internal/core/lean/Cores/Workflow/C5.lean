@@ -4143,7 +4143,8 @@ theorem good_retry {t : Core.Time} (he : e.kind = EventRetry) : Good s e (retry 
     exact (ok_emit' (ok_keepLost h0) rfl).good
   | awaitChildren ti reason =>
     rw [S6Judge.restartOut_awaitChildren_eq]
-    exact (Ok.awaitChildren h0 (C5Frames.linked_getD (C5Frames.lines_refl s) ti)).good
+    exact (Ok.awaitChildren (Ok.forgetRunningAgent h0)
+      (C5Frames.linked_getD (C5Frames.lines_refl s) ti)).good
 
 /-- A lost worker's effects: nothing, the step's current entry owed with its open, or, at its bound, the notice that
 its restarts stopped. -/
