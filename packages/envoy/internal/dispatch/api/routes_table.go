@@ -423,8 +423,8 @@ type routeDecl struct {
 	// is in the answer. The creates are not among them: each commits a recovery point (Replay).
 	Reread keyedReread
 	// AnswerHoldsSecret is a route whose answer carries a credential, which an Idempotency-Key never
-	// keeps (keyedWrites): request_keys would hold the plaintext for a day where the route's own
-	// table holds only its hash.
+	// keeps (keyedWrites): request_keys would hold the plaintext for contracts.IdempotencyKeyTTL
+	// where the route's own table holds only its hash.
 	AnswerHoldsSecret bool
 
 	// StatusChangeForm is a route whose refusals name what changed (addChangedToRefusals).

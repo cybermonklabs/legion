@@ -136,12 +136,19 @@ var RuntimeTableSites = []RuntimeTableSite{
 	// records each migration it applies and fills the identity of a row an earlier runner wrote;
 	// its test helper package, which every runner's tests share, writes rows of that table to
 	// drive the refusals. Neither reaches a projected table.
+	{Function: Function{"internal/pgmigrate/baseline.go", "pgmigrate.RecordBaseline"}, Verb: "insert into", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/pgmigrate/identity.go", "pgmigrate.writeFixes"}, Verb: "update", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/pgmigrate/identity.go", "pgmigrate.Record"}, Verb: "insert into", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/pgmigrate/pgmigratetest/identity.go", "pgmigratetest.RunIdentityChecks"}, Verb: "insert into", Table: "table"},
 	{Function: Function{"internal/pgmigrate/pgmigratetest/identity.go", "pgmigratetest.RunIdentityChecks"}, Verb: "update", Table: "table"},
 	{Function: Function{"internal/pgmigrate/pgmigratetest/identity.go", "pgmigratetest.CheckVersionsOfAnEarlierRunner"}, Verb: "update", Table: "table"},
 	{Function: Function{"internal/pgmigrate/pgmigratetest/identity.go", "pgmigratetest.CheckVersionsOfAnEarlierRunner"}, Verb: "insert into", Table: "table"},
+	// The baseline cut's writes of a replay-varying cell (internal/dispatch/store/cmd/baseline),
+	// over a table a migration seeds such a cell into, which it names from the catalog: its
+	// freeze of the cell to its kind's literal in a scratch database of its own, and the text of
+	// the baseline's statement that computes it again. No such table is projected.
+	{Function: Function{"internal/dispatch/store/cmd/baseline/cut.go", "main.freezeVarying"}, Verb: "update", Table: "table.sql"},
+	{Function: Function{"internal/dispatch/store/cmd/baseline/cut.go", "main.recomputeVarying"}, Verb: "update", Table: "table.sql"},
 	// A consumer-name family's selection records and sentinel (consumernames/pgstore's put, the
 	// store of Dispatch's and the daemons' families): intake_consumers
 	// (consumernames.IntakeConsumersTable), which is not projected.
