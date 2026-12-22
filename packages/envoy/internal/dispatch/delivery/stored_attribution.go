@@ -132,14 +132,10 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 	return writes.changed, nil
 }
 
-// moveHeadRow is the walk's move of head row $1#$2 to issue $3 by source $4. The walk judges only a
-// delivery row whose inputs a whole read stored (attributionInputsUnread), so the move writes a
-// fresh marker, a moment past the row's own. It keeps the row's stored completeness: the walk
-// moves a merged head row whether or not a read of every source completed it, and the inputs it
-// judges are the delivery row's, read at no head it compares with the head row's, so a row no
-// whole read completed at its head stays one that does not read proven. Its credit is judged from
-// the stored inputs, not from a history read at the row's head, so it is not history decided, and
-// a row with no keys stays one the check constraint holds.
+// moveHeadRow is the walk's move of head row $1#$2 to issue $3 by source $4, with a fresh marker, a
+// moment past the row's own. It keeps the row's stored completeness, and its credit, judged from
+// the delivery row's stored inputs rather than from a history read at the row's head, is not
+// history decided.
 const moveHeadRow = `
 	update pull_request_heads set issue_key = $3, attribution_source = $4,
 		attribution_whole_read_at = greatest(clock_timestamp(), attribution_whole_read_at + interval '1 microsecond'),

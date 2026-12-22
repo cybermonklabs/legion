@@ -973,10 +973,10 @@ func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *te
 }
 
 // TestEveryCallerTakesTheIssueOfTheWholeHistory: a pull request of 300 commits whose commit list
-// GitHub cuts at its newest 250, through each caller that reads a history: the record-time
+// GitHub cuts at its newest 250, through four callers that read a history: the record-time
 // read-through (ReadThroughCommitPulls, whose commit's pull requests carry no count, so its history
 // read reads the pull request), the intake's head write (recordPullRequestHead, which reads it
-// too), the reconcile's refresh (RefreshPullRequestHead) and the backfill (readAttributionInputs,
+// too), a refresh (RefreshPullRequestHead) and the backfill (readAttributionInputs,
 // whose inputs the stored rows' walk then credits). Each reads the whole history and credits the
 // issue the first commit trailer of a held issue names, in commit order, so all four credit the
 // same issue: an older commit's trailer above a newer one's, an older trailer where the newer names

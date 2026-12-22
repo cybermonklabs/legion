@@ -400,10 +400,9 @@ func (c *Branches) RepositoryFacts(carry *BranchCarry, repoFull string) Reposito
 // the call then read the stored row and that read failed, the stored row's error is joined to it.
 // Where a hold answered, it is errBranchHeldUnseen, as an EarlierReadError naming the refused read
 // where this process holds the pair. Otherwise it is the error of the compare read, this call's or
-// the prefetch's (fetched): GitHub's refusal alone, and any other failure (GitHub's, the token
-// mint's, a name GitHub's names do not allow, the GitHub deadline's or the caller's end) joined
-// with the stored row's read where that read failed. The results read names it as the cause of a
-// result it leaves not known.
+// the prefetch's (fetched): alone where the read cannot see the repository and the answer is
+// BranchUnseen (cannotSeeRepository), and joined with the stored row's read where that read failed
+// where the answer is BranchUnknown.
 func (c *Branches) ApplyCommitOnBranch(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, answers HeadAnswers,
 	carry *BranchCarry, repoFull, branch, sha string, now time.Time, fetched *BranchComparison,
@@ -861,9 +860,8 @@ func cannotSeeRepository(err error) bool {
 // The branch is not lowercased with it. Git's branch names are case-sensitive, so `Release`
 // and `release` are two branches and a compare read of one says nothing about the other.
 //
-// A results read reads each row once (ReadScope, which ctx carries): its prefetch of a default
-// branch's answers and its walk ask about the same commits, and only a write of the row in the
-// read (writeBranchCommit) makes it read the row again. A read that fails is kept by nothing.
+// On a context that carries a ReadScope it reads each row once, and again only after a write of
+// the row under that context (writeBranchCommit). A read that fails is kept by nothing.
 func readBranchCommit(ctx context.Context, pool *store.Pool, repoFull, branch, sha string) (BranchCommit, bool, error) {
 	scope, key := readScopeOf(ctx), branchCommitKeyOf(repoFull, branch, sha)
 	if read, held := scope.branchCommit(key); held {
@@ -911,10 +909,8 @@ func writeBranchCommit(ctx context.Context, db refs.Execer, repoFull, branch, sh
 // commit_held.go and in pull_request_heads.go's ReadThroughCommitPulls: it splits repoFull
 // into the owner and repo GitHub's paths take and mints that repository's installation token
 // (mintToken). A name GitHub's names do not allow comes back as refs.SplitGitHubRepo's own error,
-// before any GitHub call, and a refused mint as that error wrapped under ErrTokenMint:
-// cannotSeeRepository and RepositoryUnreadable classify the mint's own error, and the results route
-// reads ErrTokenMint to name the mint as the read that failed (api/results_linked.go,
-// linkedReadRefusal).
+// before any GitHub call, and a refused mint as that error wrapped under ErrTokenMint, so
+// cannotSeeRepository and RepositoryUnreadable classify the mint's own error.
 func repositoryRead(ctx context.Context, client *githubapp.Client, repoFull string) (owner, repo, token string, err error) {
 	owner, repo, err = refs.SplitGitHubRepo(repoFull)
 	if err != nil {
@@ -928,12 +924,8 @@ func repositoryRead(ctx context.Context, client *githubapp.Client, repoFull stri
 }
 
 // mintToken is owner/repo's installation token (githubapp.Client.RepositoryToken), asked under the
-// GitHub deadline ctx carries, where it carries one (GitHubCall): at that deadline the mint's own
-// POST is cut, and the read stops waiting on the installation lookup and the grant read, which the
-// client shares, so those go on for its other callers (packages/envoy/ARCHITECTURE.md states the
-// deadline whole). With no GitHub deadline it is bounded by ctx and the client's own deadlines: a
-// try's githubapp.RequestTimeout for the POST, and the shared fetches' own bound
-// (githubapp's ttlCache.get).
+// GitHub deadline ctx carries, where it carries one (GitHubCall), and else bounded by ctx and the
+// client's own deadlines.
 func mintToken(ctx context.Context, client *githubapp.Client, owner, repo string) (string, error) {
 	call, done := GitHubCall(ctx)
 	token, err := client.RepositoryToken(call, owner, repo)

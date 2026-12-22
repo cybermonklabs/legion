@@ -424,14 +424,15 @@ func TestARefusedReadNamesItselfOnTheIncompleteRowItStamps(t *testing.T) {
 
 // TestEachStampThatNamesAReadWritesItsLine: each write that stamps a pull request head with a read
 // GitHub refused, or with the read that left its attribution incomplete, writes one line at Info
-// through its caller's logger naming that read (read_id) and why (cause), so a later read that
-// names the read (api's earlier_log_id) finds the line. A results read's refresh of a pull request
-// GitHub answers 404 for writes it under the request's log_id, through the writer's stamp
-// (MarkPullRequestHeadChecked), a merge window repository's stamp (stampRefusedWindowHead) and a
-// read-only caller's stamp, which its request lays; an intake writes it for an envelope whose body
-// the listener cut and for one that names no head repository. A stamp that names no read writes
-// none: of a complete row, by a read whose context names none, and an envelope's write the
-// event-time guard refuses.
+// through its caller's logger naming that read (read_id) and why (cause). A results read's refresh
+// of a pull request GitHub answers 404 for writes it under the request's log_id, through the
+// writer's stamp (MarkPullRequestHeadChecked), a merge window repository's stamp
+// (stampRefusedWindowHead) and a read-only caller's stamp; a reconcile pass's refresh writes it
+// through the reconcile's logger, and a merge window refresh's owed read through the window's, each
+// under the id its pass or refresh mints; an intake writes it for an envelope whose body the
+// listener cut and for one that names no head repository. A stamp that names no read writes none:
+// of a complete row, by a read whose context names none, and an envelope's write the event-time
+// guard refuses.
 func TestEachStampThatNamesAReadWritesItsLine(t *testing.T) {
 	t.Parallel()
 	wantLine := func(t *testing.T, lines []map[string]any, named bool, number int, readID, cause, logID string) {
@@ -557,6 +558,76 @@ func TestEachStampThatNamesAReadWritesItsLine(t *testing.T) {
 			wantLine(t, lines(), !row.newer, 193, "the delivery", row.cause.Error(), "")
 		})
 	}
+	// stored is an incomplete head row of pull request number, as an intake whose envelope's body
+	// was cut left it, unread.
+	stored := func(t *testing.T, ctx context.Context, pool *store.Pool, number int) PullRequestHead {
+		t.Helper()
+		head := attributedHeadRow(number, nil, sourceNone)
+		head.AttributionComplete = false
+		head.incomplete = EarlierRead{By: "the intake's delivery", At: time.Date(2026, 3, 3, 0, 0, 0, 0, time.UTC), Cause: errEnvelopeBodyCut.Error()}
+		if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+			t.Fatalf("store #%d: %v", number, err)
+		}
+		return head
+	}
+	// mintedStamp is the id of the read the stamp of pool's row of pull request number names, which
+	// must be one a pass or refresh minted.
+	mintedStamp := func(t *testing.T, ctx context.Context, pool *store.Pool, number int) string {
+		t.Helper()
+		stamp := readIncompleteStamp(t, ctx, pool, number)
+		if _, err := uuid.Parse(stamp.By); err != nil {
+			t.Fatalf("the stamp of #%d names the read %q, want the id its pass or refresh mints: %v", number, stamp.By, err)
+		}
+		return stamp.By
+	}
+	t.Run("a reconcile pass's refresh", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		stored(t, ctx, pool, 194)
+		fake := newFakeGitHub(t)
+		fake.handle("GET /repos/acme/widgets/pulls/194", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"message":"Not Found"}`)
+		})
+		logged := &logtest.Buffer{}
+		reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+		reconcile.log = slog.New(slog.NewJSONHandler(logged, nil))
+		reconcile.runOnce(ctx)
+		wantLine(t, logtest.JSONLines(t, logged.String()), true, 194, mintedStamp(t, ctx, pool, 194), "Not Found", "")
+	})
+	t.Run("a merge window refresh's owed read", func(t *testing.T) {
+		t.Parallel()
+		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+		ctx := t.Context()
+		logged := &logtest.Buffer{}
+		r.logger = slog.New(slog.NewJSONHandler(logged, nil))
+		seedWindowRepository(t, ctx, r.pool)
+		seedLinkIssues(t, ctx, r.pool, 1)
+		// The fake holds no pull request #20, so GitHub answers 404 for it.
+		head := stored(t, ctx, r.pool, 20)
+		linkPull(t, ctx, r.pool, "LINK-1", head.URL)
+		if err := r.Refresh(ctx); err != nil {
+			t.Fatalf("the refresh that owes #20 its read: %v", err)
+		}
+		if got := windowRESTReads(fake)["acme/widgets#20"]; got != 1 {
+			t.Fatalf("the refresh read #20 over REST %d times, want once", got)
+		}
+		id := mintedStamp(t, ctx, r.pool, 20)
+		lines := logtest.JSONLines(t, logged.String())
+		wantLine(t, lines, true, 20, id, "Not Found", "")
+		refreshed := 0
+		for _, line := range lines {
+			if line["msg"] == "dispatch: merge window refresh" {
+				refreshed++
+				if line["read_id"] != id {
+					t.Errorf("the refresh's line is %v, want it to name read_id %q, as the stamp does", line, id)
+				}
+			}
+		}
+		if refreshed != 1 {
+			t.Errorf("the refresh wrote %d lines of its own, want one; it wrote %v", refreshed, lines)
+		}
+	})
 }
 
 // TestAFailedHistoryReadNamesItselfOnTheRowItLeavesIncomplete: a history read GitHub fails, past

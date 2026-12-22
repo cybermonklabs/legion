@@ -8,18 +8,16 @@ import (
 	"time"
 )
 
-// ReadScope is what one results read keeps of its own database work, so that it does not send
-// again a statement whose outcome it already holds: the facts of the row it last wrote for each
-// pull request (StoreCommitPulls), the candidates each attribution of its commit-pulls reads
-// resolved (headAttribution), and each branch_commits row it read (readBranchCommit). The results
-// read makes one beside its memo of history reads (CommitMessageReads), carries it on its context
-// (WithReadScope) and drops it with the read, so nothing it holds reaches another request: the
-// next read reads every row again. Its fetches and its default-branch workers run side by side,
-// so a lock guards it, and a caller of candidates another caller is reading waits for that
-// read's answer, as a caller of a history read does; a read that failed is kept by nothing, so a
-// later caller reads again. A branch_commits write made under the read's context drops that row's
-// key (writeBranchCommit), so the read reads a row it wrote. A nil scope keeps nothing and sends
-// every statement, which every caller but the results read has.
+// ReadScope is what one read keeps of its own database work, so that it does not send again a
+// statement whose outcome it already holds: the facts of the row it last wrote for each pull
+// request (StoreCommitPulls), the candidates each attribution of its commit-pulls reads resolved
+// (headAttribution), and each branch_commits row it read (readBranchCommit). Its holder carries it
+// on the read's context (WithReadScope) and drops it with the read. A lock guards it, since the
+// reads on one context may run side by side, and a caller of candidates another caller is reading
+// waits for that read's answer; a read that failed is kept by nothing, so a later caller reads
+// again. A branch_commits write made under the read's context drops that row's key
+// (writeBranchCommit), so the read reads a row it wrote. A nil scope keeps nothing and sends every
+// statement.
 type ReadScope struct {
 	mu         sync.Mutex
 	written    map[pullRequestKey]writtenHead

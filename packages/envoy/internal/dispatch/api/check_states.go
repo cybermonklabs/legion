@@ -716,8 +716,7 @@ type checkStateExpiry struct {
 // (repo, lower-cased, so two spellings of one repository that differ in case alone are one
 // subject), with each open pull request of the issue at it now (isFormer false) or that was at it
 // (isFormer true), in number order. current is whether an open pull request is at it now, and
-// unproven whether one of those pull requests is one whose credit no whole read proved
-// (delivery.AttributedHead.Proven).
+// unproven whether one of those pull requests is unproven (delivery.AttributedHead.Proven).
 type checkStateSubject struct {
 	repo, head   string
 	pullRequests []checkStatePullRequest
@@ -815,11 +814,8 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 // (proved), and the result its run derived counting at the subject's commit. A pass and a fail
 // meet at the commit (passAndFailCommits) over every result that stands there, the results each
 // subject's run at the commit derived (derivedThere) among them, and a commit where they meet is
-// unknown for pass_and_fail naming the newest of each, whichever subject's run derived it. A
-// subject whose credit no whole read proved (checkStateSubject.unproven) is unknown for
-// read_failed, as the results route reads it (eachSubjectStands), until a read proves the row:
-// the settler reads nothing of GitHub, and the write that left the row unproven owed its issue
-// this settle (check_states_owe_head_insert, check_states_owe_head_update).
+// unknown for pass_and_fail naming the newest of each, whichever subject's run derived it. An
+// unproven subject (checkStateSubject.unproven) is unknown for read_failed.
 func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, read checkStateCI, proved bool, derivedThere []displaymodel.CheckResult) checkStateAt {
 	met := check
 	met.Results = append(slices.Clone(check.Results), derivedThere...)
@@ -1043,10 +1039,8 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 }
 
 // checkStateBasis is one stored open or merged pull request head of an issue as a placement
-// basis: its repository, lower-cased, its commit, and whether its credit is unproven
-// (delivery.AttributedHead.Proven). For the subjects open pull requests are at, a result at an
-// unproven basis reads unknown for read_failed unless a proven basis holds it too (place); the
-// placement for a former head reads no basis's proof.
+// basis: its repository, lower-cased, its commit, and whether it is unproven
+// (delivery.AttributedHead.Proven).
 type checkStateBasis struct {
 	repo, head string
 	unproven   bool
@@ -1060,7 +1054,8 @@ type checkStateBasis struct {
 //
 // For the subjects an open pull request is at now, a result stands at a basis where an open or a
 // merged head is at its commit, in its repository where ownRepo is known: a merged head is a basis
-// and never a subject, and a former head is neither. For a former head no open pull request is at
+// and never a subject, and a former head is neither. Where every such head is unproven, the
+// result's commit is unknown for read_failed. For a former head no open pull request is at
 // now, a result stands there where its commit is the head's, in the head's repository where
 // ownRepo is known. Every other result stands at another commit, and still counts where a pass and
 // a fail meet at its commit (passAndFailCommits).

@@ -331,9 +331,7 @@ func TestAHeadRepairThatDoesNotAnswerLeavesTheStateUnread(t *testing.T) {
 
 // TestARefusedHeadRepairNamesItsWindowPass: a pass whose repair of an incomplete head row GitHub
 // refuses stamps the row with the read that left it so (stampRefusedWindowHead): the id the pass
-// minted for itself, which its own line names as read_id, and GitHub's refusal. So a results read
-// that meets the row names the window pass as earlier_log_id, as it names a delivery reconcile
-// pass (Reconcile.runOnce).
+// minted for itself, which its own line names as read_id, and GitHub's refusal.
 func TestARefusedHeadRepairNamesItsWindowPass(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})

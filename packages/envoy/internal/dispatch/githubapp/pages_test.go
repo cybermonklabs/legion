@@ -696,31 +696,47 @@ func TestAComparePageThatFailsEndsTheWalk(t *testing.T) {
 }
 
 // TestAWidthUnder1ReadsEveryPageOneAtATime: readPagesSideBySide given a width under 1 still reads
-// every page, first to last, one at a time. It runs in a synctest bubble, so each read's wait holds
-// it under way until every other reader the walk started is under way too or done.
+// every page, first to last, one at a time. It runs in a synctest bubble: each read blocks on a
+// gate, and the test counts the reads under way each time every goroutine of the walk is blocked
+// (synctest.Wait) before it lets one read go on.
 func TestAWidthUnder1ReadsEveryPageOneAtATime(t *testing.T) {
 	t.Parallel()
 	for _, width := range []int{0, -1} {
 		t.Run(fmt.Sprintf("width %d", width), func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
+				gate := make(chan struct{})
+				done := make(chan error, 1)
 				var mu sync.Mutex
 				var read []int
 				var underWay, most int
-				err := readPagesSideBySide(t.Context(), 2, 6, width, func(_ context.Context, page int) error {
+				go func() {
+					done <- readPagesSideBySide(t.Context(), 2, 6, width, func(_ context.Context, page int) error {
+						mu.Lock()
+						read = append(read, page)
+						underWay++
+						mu.Unlock()
+						<-gate
+						mu.Lock()
+						underWay--
+						mu.Unlock()
+						return nil
+					})
+				}()
+				for {
+					synctest.Wait()
+					select {
+					case err := <-done:
+						if err != nil || !slices.Equal(read, []int{2, 3, 4, 5, 6}) || most != 1 {
+							t.Fatalf("the walk read pages %v, %d under way at most, and answered %v; want pages 2 to 6 in order, one at a time, and no error", read, most, err)
+						}
+						return
+					default:
+					}
 					mu.Lock()
-					read = append(read, page)
-					underWay++
 					most = max(most, underWay)
 					mu.Unlock()
-					time.Sleep(time.Second)
-					mu.Lock()
-					underWay--
-					mu.Unlock()
-					return nil
-				})
-				if err != nil || !slices.Equal(read, []int{2, 3, 4, 5, 6}) || most != 1 {
-					t.Fatalf("the walk read pages %v, %d under way at most, and answered %v; want pages 2 to 6 in order, one at a time, and no error", read, most, err)
+					gate <- struct{}{}
 				}
 			})
 		})

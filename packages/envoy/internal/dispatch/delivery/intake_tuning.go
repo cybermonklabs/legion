@@ -168,8 +168,7 @@ func addDurable(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts 
 // calls: its commit list's 3 pages, the pull request and its comparison's page 1, one after
 // another, and then 27 pages two at a time (intakeHistoryWidth), 19 rounds of calls in all, about
 // 26 s at 1.37 s a page, so it fits it, as the longest history a read takes does
-// (intakeHistoryWidth), and the head write that follows keeps the rest. A read past it leaves the
-// head row incomplete and unread, for the reconcile, which has no such deadline, to read whole.
+// (intakeHistoryWidth), and the head write that follows keeps the rest.
 func (t *intakeTuning) historyTimeout() time.Duration {
 	return t.messageTimeout * 2 / 3
 }

@@ -93,10 +93,9 @@ func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string)
 // and so a subject, or a head on its branches, so the comparison is unread for
 // model.ReasonReadFailed: beside the bases where there are any, each keeping its state, and beside
 // the reason where there are none, since a head the discovery missed would have been one. An open
-// part among the heads it did read still makes a whole-issue check not yet due. A head whose
-// credit no whole read proved, as it stands after the read's own read of it where it made one
-// (results_unproven.go), stays a basis, and its subject and each result resultBasisAt places at it
-// read not known (comparison.unproven).
+// part among the heads it did read still makes a whole-issue check not yet due. An unproven head
+// (delivery.AttributedHead.Proven) stays a basis, and the comparison keys it as unproven
+// (comparison.unproven, unprovenBases).
 func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.CheckBlock, scope string) comparison {
 	issueKey := check.IssueKey
 	heads, err := c.attributedHeads(ctx, issueKey)
@@ -141,11 +140,11 @@ func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.Che
 	issueRepo, _ := c.repositoryOf(ctx, issueKey)
 	open := slices.ContainsFunc(heads, func(head delivery.AttributedHead) bool { return head.Open })
 	ordered := open || c.mergedInOrder(ctx, heads)
-	bases, subjects := pullRequestBases(heads, issueRepo, open, ordered)
+	bases, repos, subjects := pullRequestBases(heads, issueRepo, open, ordered)
 	if len(bases) == 0 {
 		return c.noHeadBases(ctx, issueKey, unread)
 	}
-	return comparison{bases: bases, unread: unread, subjects: subjects, unordered: !ordered, unproven: c.unprovenBases(heads, issueRepo)}
+	return comparison{bases: bases, headRepos: repos, unread: unread, subjects: subjects, unordered: !ordered, unproven: c.unprovenBases(heads)}
 }
 
 // noHeadBases is the comparison of a check that compares with no pull request head: unread for
@@ -257,15 +256,18 @@ func newestMergedHead(heads []delivery.AttributedHead) int {
 }
 
 // pullRequestBases is the basis of each of heads, the pull request heads of one issue in the order
-// delivery.Attributor.HeadsAttributedTo lists them (headBasis), and among them the subjects, each
-// with the repository of its row: where open, some pull request of heads is open, the head of each
-// open one; otherwise, where ordered, the merged head with the lowest merge rank (newestMergedHead).
-func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, ordered bool) ([]model.CheckBasis, []headSubject) {
+// delivery.Attributor.HeadsAttributedTo lists them (headBasis), the repository of each one's row at
+// the same index, and among them the subjects, each with the repository of its row: where open,
+// some pull request of heads is open, the head of each open one; otherwise, where ordered, the
+// merged head with the lowest merge rank (newestMergedHead).
+func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, ordered bool) ([]model.CheckBasis, []string, []headSubject) {
 	bases := make([]model.CheckBasis, 0, len(heads))
+	repos := make([]string, 0, len(heads))
 	var subjects []headSubject
 	for _, head := range heads {
 		basis := headBasis(head, issueRepo)
 		bases = append(bases, basis)
+		repos = append(repos, head.Repo)
 		if open && head.Open {
 			subjects = append(subjects, headSubject{basis: basis, repo: head.Repo})
 		}
@@ -275,7 +277,7 @@ func pullRequestBases(heads []delivery.AttributedHead, issueRepo *string, open, 
 			subjects = append(subjects, headSubject{basis: bases[newest], repo: heads[newest].Repo})
 		}
 	}
-	return bases, subjects
+	return bases, repos, subjects
 }
 
 // headBasis is one stored pull request head as the surface names it: the commit, the pull

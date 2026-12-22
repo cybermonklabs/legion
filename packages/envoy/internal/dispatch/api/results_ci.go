@@ -40,10 +40,10 @@ import (
 // reads no check run. The same comparisonReader judges where derived and recorded results stand.
 
 // ciReadDeadline bounds the whole read of the check runs of every head of one results read, the
-// token mints and every page together, inside the results read's GitHub deadline (readCIRuns): the
-// route is read inside a role's turn and inside the reviewer's gate, and a read that runs out is a
-// failed read the next one repairs. githubapp.RequestTimeout bounds one call at twice this, so the
-// bound is the context's (ciReadBound), which runs on the server's clock.
+// token mints and every page together: the route is read inside a role's turn and inside the
+// reviewer's gate, and a read that runs out is a failed read the next one repairs.
+// githubapp.RequestTimeout bounds one call at twice this, so the bound is the context's
+// (ciReadBound), which runs on the server's clock.
 const ciReadDeadline = 10 * time.Second
 
 // ciReadBound is ctx bounded by ciReadDeadline on s's clock (s.clock(): Deps.Clock, the real
@@ -60,9 +60,7 @@ func (s *server) ciReadBound(ctx context.Context) (context.Context, context.Canc
 
 // ciHeadReadConcurrency is how many heads' check runs one results read reads at one time: the
 // number the reconcile reads pull requests with (delivery's reconcilePartialConcurrency), so an
-// issue with eleven open pull requests takes two rounds within the one ciReadDeadline. Each head's
-// read takes one of the process's results calls besides once its installation token is minted, for
-// the rest of that head's read (readCIRunPages); a head whose mint fails takes none.
+// issue with eleven open pull requests takes two rounds within the one ciReadDeadline.
 const ciHeadReadConcurrency = 8
 
 // ciCheckRunPages bounds the pages of one head's check runs, a hundred runs a page, as
@@ -165,8 +163,8 @@ type ciRun struct {
 // A pass or fail at a head adds a derived result to the check's results, newest first. The
 // returned reads are keyed by block ID, then repository and commit, so each subject gets its
 // own read and a pass in one repository cannot hide a fail at the same commit in another. In a
-// read that names no commit, a head whose credit no whole read proved (results_unproven.go) is
-// unread for read_failed, whatever its runs say: it may be no head of the issue at all.
+// read that names no commit, an unproven head (unprovenCIHeads) is unread for read_failed, whatever
+// its runs say: it may be no head of the issue at all.
 func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock, snapshot *ciSnapshotEvidence) (map[string]map[ciHeadKey]*model.CheckCI, int, error) {
 	if githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, resultsCaller)
@@ -267,13 +265,14 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		for _, head := range p.heads {
 			key := ciHeadKeyOf(head.Repo, head.HeadSHA)
 			read := reads[headIndex[key]]
+			stamp, unprovenHead := unproven[key]
 			switch detail, unread := read.unread[p.name]; {
 			case read.skipped:
 				continue
-			case unproven[key]:
+			case unprovenHead:
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
 					fmt.Sprintf("Dispatch could not read the whole history of %s#%d, so it cannot tell whether it is %s's.", head.Repo, head.Number, issueKey), words)
-				reader.ciCauses[p.check.BlockID] = append(reader.ciCauses[p.check.BlockID], reader.unprovenCause(head.Repo, head.Number))
+				reader.ciCauses[p.check.BlockID] = append(reader.ciCauses[p.check.BlockID], reader.unprovenCause(head.Repo, head.Number, stamp))
 				continue
 			case read.err != nil:
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseUnreadable,

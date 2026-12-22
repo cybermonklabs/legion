@@ -482,13 +482,15 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		pair.record(t, issue, "k1", headCommit)
 		// GitHub names two pull requests: 61 at the result's commit, with the issue in its title,
 		// and 62 with no keys. The reader checks 61's commits before accepting its title.
-		// Its empty page keeps 61 attributed. GitHub refuses 62's commit read for a rate limit.
-		// The read-through returns 61 with that refusal, and the writer stores its row.
+		// Its one commit, at the head and naming no issue, keeps 61 attributed. GitHub refuses 62's
+		// commit read for a rate limit, and only after it served 61's: a refusal answered first would
+		// hold 61's read off GitHub. The read-through returns 61 with that refusal, and the writer
+		// stores its row.
 		pair.github.answersPulls(func(string) string {
 			return "[" + parityOpenPullTitled(61, headCommit, issue+" the work") + "," +
 				parityOpenPullTitled(62, newHeadCommit, "Tidy the build") + "]"
 		})
-		pair.github.limitsCommitsOf(62)
+		pair.github.limitsCommitsOfAfter(62, 61)
 
 		read := pair.read(t, issue, "the first read")
 		read.calls(t, parityPulls, 1)
@@ -543,6 +545,10 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 			}
 			return "[" + parityOpenPullUpdated(5, newHeadCommit, issue+" the work", "2026-11-05T07:15:08Z") + "]"
 		})
+		// GitHub holds 5 at headCommit, the head the newer answer names, and lists its commits up to
+		// it, so the history read of the older answer's view of 5 is the one that reads short,
+		// whichever of the two read-throughs asks for its history first.
+		pair.github.headsAt(5, headCommit)
 
 		read := pair.read(t, issue, "the first read")
 		// The guard refuses the older answer laid on after the newer one, so pull request 5 is
@@ -1091,7 +1097,8 @@ func (c *parityClock) set(at time.Time) {
 // parityRepo, the pull requests GitHub names for a commit of it (none until the test sets any), a
 // compare read's HTTP status and status field, or for a status other than 200 the body GitHub sends
 // with it (200 and diverged until the test sets them), the pull requests of it whose commits GitHub
-// refuses to list for a rate limit (limitsCommitsOf), the check runs it lists at each of its commits
+// refuses to list for a rate limit (limitsCommitsOf), each held until another one's list was served
+// where the row orders the two (limitsCommitsOfAfter), the check runs it lists at each of its commits
 // (listsRuns), parityLinkedRepo, which the stand-in holds only once the test gives it one
 // (linksTo), and a test's own intercept, which answers a request in the script's place where it
 // takes one (intercepts). A pull request's commit list ends at the head GitHub holds for it now: the
@@ -1103,6 +1110,8 @@ type parityGitHub struct {
 	pulls      func(sha string) string
 	compare    func(base, head string) (int, string)
 	limited    map[int]bool
+	waits      map[int]chan struct{}
+	served     map[int]chan struct{}
 	runs       map[string][]map[string]any
 	details    map[int]string
 	heads      map[int]string
@@ -1157,6 +1166,25 @@ func (g *parityGitHub) limitsCommitsOf(number int) {
 		g.limited = map[int]bool{}
 	}
 	g.limited[number] = true
+}
+
+// limitsCommitsOfAfter is limitsCommitsOf for number, whose refusal GitHub answers only once it has
+// served the commit list of pull request after: a reader that reads the two side by side records
+// the refusal's rate-limit hold only after it sent after's read, which the hold would refuse.
+func (g *parityGitHub) limitsCommitsOfAfter(number, after int) {
+	g.limitsCommitsOf(number)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.served == nil {
+		g.served = map[int]chan struct{}{}
+	}
+	if g.served[after] == nil {
+		g.served[after] = make(chan struct{})
+	}
+	if g.waits == nil {
+		g.waits = map[int]chan struct{}{}
+	}
+	g.waits[number] = g.served[after]
 }
 
 // listsRuns makes GitHub list runs as the check runs of parityRepo's commit sha from now on, on
@@ -1233,8 +1261,8 @@ func (s parityScript) answersCompare(compare func(base, head string) (int, strin
 	s.pair.each(func(stack *parityStack) { stack.github.answersCompare(compare) })
 }
 
-func (s parityScript) limitsCommitsOf(number int) {
-	s.pair.each(func(stack *parityStack) { stack.github.limitsCommitsOf(number) })
+func (s parityScript) limitsCommitsOfAfter(number, after int) {
+	s.pair.each(func(stack *parityStack) { stack.github.limitsCommitsOfAfter(number, after) })
 }
 
 func (s parityScript) listsRuns(sha string, runs ...map[string]any) {
@@ -1414,12 +1442,28 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) strin
 		number, _ := strconv.Atoi(r.PathValue("number"))
 		script.mu.Lock()
 		limited := repoOf(r) == parityRepo && script.limited[number]
+		wait := script.waits[number]
 		pinned := ""
+		var served chan struct{}
 		if repoOf(r) == parityRepo {
 			pinned = script.heads[number]
+			if !limited {
+				served = script.served[number]
+				delete(script.served, number)
+			}
 		}
 		script.mu.Unlock()
+		if served != nil {
+			defer close(served)
+		}
 		if limited {
+			if wait != nil {
+				select {
+				case <-wait:
+				case <-r.Context().Done():
+					return
+				}
+			}
 			w.Header().Set("X-RateLimit-Remaining", "0")
 			w.Header().Set("Retry-After", "60")
 			w.WriteHeader(http.StatusForbidden)

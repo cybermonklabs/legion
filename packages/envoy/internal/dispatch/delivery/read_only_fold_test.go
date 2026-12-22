@@ -218,8 +218,8 @@ func (q foldQuestion) String() string {
 // answer to every question (foldQuestions). The request must hold at most three answers for each
 // run of equal answers (foldAnswerRuns, plan D33). Where a history names the answers HeadStoredAt
 // must give (foldStoredAtWants), the stamp of the read that left a row's attribution incomplete
-// (foldStampWants), or whether a head's stamp records a read GitHub refused (foldRefusedWants),
-// both paths must give them.
+// (foldStampWants), or whether a head reads refused, its stamp made at its read time
+// (foldRefusedWants), both paths must give them.
 //
 // The negative control for the histories "an answer of a merge's own second that says the merged
 // pull request is open" and "an answer of the row's own second at another head" is the read-only
@@ -364,7 +364,7 @@ func foldStampWants() map[string][]foldStamp {
 }
 
 // foldRefused is whether a history's head of deliveryRepo's pull request number, among foldIssue's
-// (headsAttributedQuery), must read as one whose stamp records a read GitHub refused, on both paths.
+// (headsAttributedQuery), must read refused, its stamp made at its read time, on both paths.
 type foldRefused struct {
 	number int
 	want   bool

@@ -448,38 +448,79 @@ func TestAnAnswerStoredAsTheCallerLeavesIsRecordedForEveryProcess(t *testing.T) 
 
 // TestACommitPullsAskCutByTheReadsDeadlineReleasesTheClaim: a writer's read whose own GitHub
 // deadline cuts its ask of a result commit's pull requests, the ask itself or the read of the commit
-// list of a pull request GitHub names for the commit, past it, reads the result not known for the
-// deadline's cause and leaves no failed claim, so a second read on the same server asks GitHub for
-// the commit at once. GitHub's own failure of the ask, 502 at every try, still fails the claim, and
-// the second read asks GitHub nothing about the commit.
+// list of a pull request GitHub names for the commit, headed past it or at it, reads the result not
+// known for the deadline's cause, records nothing for other processes and leaves no failed claim, so
+// a second read on the same server asks GitHub for the commit at once; so does a read whose store of
+// GitHub's answer fails beside the cut. GitHub's own failure, of the ask, 502 at every try, or of the
+// commit list of a pull request named past the commit beside a cut one, headed past the commit or at
+// it, 500, fails the claim, and the second read asks GitHub nothing about the commit.
 func TestACommitPullsAskCutByTheReadsDeadlineReleasesTheClaim(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
 	pulls := pullsKey(parityRepo, unheadedCommit)
+	pastDeadline := causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(62)}, githubDeadlineCause}
 	for _, row := range []struct {
 		name, project string
 		// plant makes GitHub answer the first read, and answers the key of the request GitHub holds
 		// until the read's deadline cuts it, "" where GitHub fails the ask itself.
 		plant func(rig *diagnosticsRig) string
-		want  causeWant
+		// before waits, once the held request arrived, for what the first read must have done
+		// before its deadline passes; nil where it waits for nothing more.
+		before func(t *testing.T, rig *diagnosticsRig, mark int)
+		// refused is the pull request whose head row the database refuses to write during the first
+		// read, 0 for none.
+		refused int
+		wants   []causeWant
 		// failed is whether a failed claim holds the commit after the first read.
 		failed bool
 	}{
 		{name: "the commit's pull requests held past the deadline", project: "CPA",
 			plant: func(*diagnosticsRig) string { return pulls },
-			want:  causeWant{dependencyCommitPulls, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, githubDeadlineCause}},
-		{name: "the commit list of the pull request GitHub names held past the deadline", project: "CPB",
+			wants: []causeWant{{dependencyCommitPulls, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, githubDeadlineCause}}},
+		{name: "the commit list of the pull request GitHub names past the commit held past the deadline", project: "CPB",
 			plant: func(rig *diagnosticsRig) string {
 				rig.namesPullPast()
 				return messagesKey(parityRepo, 62)
 			},
-			want: causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(62)}, githubDeadlineCause}},
+			wants: []causeWant{pastDeadline}},
+		{name: "the commit list of the pull request GitHub names past the commit held past the deadline, and the store of the answer failing", project: "CPD",
+			plant: func(rig *diagnosticsRig) string {
+				rig.namesPullPast()
+				return messagesKey(parityRepo, 62)
+			},
+			refused: 62,
+			wants: []causeWant{pastDeadline,
+				{dependencyStore, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, "this test refuses the write of pull request 62"}}},
+		{name: "the commit list of the pull request GitHub names at the commit held past the deadline", project: "CPE",
+			plant: func(rig *diagnosticsRig) string {
+				rig.namesUnattributedPull()
+				return messagesKey(parityRepo, 62)
+			},
+			wants: []causeWant{pastDeadline}},
+		{name: "the commit list of one pull request GitHub names past the commit held past the deadline, and another's answering 500", project: "CPF",
+			plant: func(rig *diagnosticsRig) string {
+				rig.github.answer(pulls, discoveryAnswered("["+parityOpenPullTitled(63, pastHeadCommit, "Tidy the docs")+","+
+					parityOpenPullTitled(62, pastHeadCommit, "Tidy the build")+"]"))
+				rig.github.answer(messagesKey(parityRepo, 63), discoveryServerError)
+				return messagesKey(parityRepo, 62)
+			},
+			before: failedHistoryLine(63),
+			wants:  []causeWant{pastDeadline, {dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(63)}, "500"}}, failed: true},
+		{name: "the commit list of the pull request GitHub names at the commit held past the deadline, and that of one it names past it answering 500", project: "CPG",
+			plant: func(rig *diagnosticsRig) string {
+				rig.github.answer(pulls, discoveryAnswered("["+parityOpenPullTitled(63, pastHeadCommit, "Tidy the docs")+","+
+					parityOpenPullTitled(62, unheadedCommit, "Tidy the build")+"]"))
+				rig.github.answer(messagesKey(parityRepo, 63), discoveryServerError)
+				return messagesKey(parityRepo, 62)
+			},
+			before: failedHistoryLine(63),
+			wants:  []causeWant{{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(63)}, "500"}}, failed: true},
 		{name: "the commit's pull requests answering 502 at every try", project: "CPC",
 			plant: func(rig *diagnosticsRig) string {
 				rig.github.answer(pulls, discoveryBadGateway)
 				return ""
 			},
-			want: causeWant{dependencyCommitPulls, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, "502"}, failed: true},
+			wants: []causeWant{{dependencyCommitPulls, map[string]any{"repo": parityRepo, "commit": unheadedCommit}, "502"}}, failed: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -488,6 +529,9 @@ func TestACommitPullsAskCutByTheReadsDeadlineReleasesTheClaim(t *testing.T) {
 			rig.upload(t, parityBeforeMergeCheck)
 			rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
 			cut := row.plant(rig)
+			if row.refused != 0 {
+				refuseHeadWrites(t, rig.stack.rig.database, row.refused)
+			}
 			arrived := make(chan struct{}, 1)
 			if cut != "" {
 				rig.github.holds(func(_ http.ResponseWriter, r *http.Request, key string) bool {
@@ -509,15 +553,30 @@ func TestACommitPullsAskCutByTheReadsDeadlineReleasesTheClaim(t *testing.T) {
 			response := rig.start(t, t.Context(), discoveryWriter)
 			if cut != "" {
 				testwait.Receive(t, "the first read's ask to be held at GitHub", arrived)
+				if row.before != nil {
+					row.before(t, rig, mark)
+				}
 				awaitArmedAt(t, clock, "the results read's GitHub deadline", historyClockStart.Add(testHistoryDeadline))
 				clock.Advance(testHistoryDeadline)
 			}
 			read := rig.finish(t, testwait.Receive(t, "the first read's answer", response), discoveryWriter, "the first read")
+			if row.refused != 0 {
+				allowHeadWrites(t, rig.stack.rig.database)
+			}
 			lines := logtest.JSONLines(t, rig.logged.String()[mark:])
 			rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
-			wantCause(t, lines, rig.logID(t, lines), row.want)
+			for _, want := range row.wants {
+				wantCause(t, lines, rig.logID(t, lines), want)
+			}
 			if held := rig.served.commitPulls.Held(parityRepo, unheadedCommit, rig.clock.now()); (held == delivery.CommitPullFailed) != row.failed {
 				t.Errorf("after the first read %v holds %s, want a failed claim %v", held, unheadedCommit, row.failed)
+			}
+			answered, err := delivery.AnsweredCommitPulls(t.Context(), rig.stack.rig.database.Pool, []string{unheadedCommit}, rig.clock.now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(answered) != 0 {
+				t.Errorf("the first read recorded %v answered for every process, want nothing recorded", answered)
 			}
 			rig.github.holds(nil)
 			rig.github.answer(pulls, discoveryAnswered("[]"))
@@ -527,6 +586,20 @@ func TestACommitPullsAskCutByTheReadsDeadlineReleasesTheClaim(t *testing.T) {
 			}
 			_, asked := rig.read(t, discoveryWriter, "the second read")
 			wantAsked(t, asked, pulls, want)
+		})
+	}
+}
+
+// failedHistoryLine waits, from mark, for the read's line of pull request number of parityRepo
+// attributed without the history GitHub failed to answer: GitHub names number first, so the read
+// writes that line before it waits on the history of the pull request it names after it.
+func failedHistoryLine(number int) func(t *testing.T, rig *diagnosticsRig, mark int) {
+	return func(t *testing.T, rig *diagnosticsRig, mark int) {
+		testwait.Eventually(t, fmt.Sprintf("the line of #%d's history the first read could not read", number), func() bool {
+			_, found := logtest.LineWhere(logtest.JSONLines(t, rig.logged.String()[mark:]), func(line map[string]any) bool {
+				return line["msg"] == "dispatch delivery: a pull request head is attributed without its commit messages" && line["number"] == float64(number)
+			})
+			return found
 		})
 	}
 }

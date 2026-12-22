@@ -23,15 +23,10 @@ import (
 //
 // The claims live in one process's memory (CommitPullReads). What a writer's Complete and Settle
 // hold, its read also records for every process on the database (RecordCommitPullAnswered, the
-// table commit_pull_reads), and a results read where Dispatch holds a GitHub App reads those
-// records of its before_merge result commits before it reads any heads (AnsweredCommitPulls, api's
-// comparisonReader.learn): Dispatch runs several processes behind one load balancer, and a
-// caller's asks land on any of them, so an answer one process stored holds the others off GitHub
-// too. Only a record that holds the marker this build writes counts (answered_whole_at): no credit
-// this build stores rests on a commit list GitHub cut (CommitHistories says why), while a record
-// an earlier release wrote, which holds no marker, may rest on one, so it holds no read off
-// GitHub. Only a read that recorded answers drops, once and after its last record, the records
-// whose hold has ended (SweepCommitPullReads).
+// table commit_pull_reads), which AnsweredCommitPulls reads: Dispatch runs several processes
+// behind one load balancer, and a caller's asks land on any of them. Only a record that holds the
+// marker this build writes (answered_whole_at) is an answer; one an earlier release wrote holds
+// none. SweepCommitPullReads drops the records whose hold has ended.
 //
 // A writer's answer that names no pull request headed at the commit is held longer, for every
 // process, where Dispatch hears the changes that can move it (api/results_comparison.go,
@@ -45,15 +40,8 @@ import (
 
 // CommitPullReadStaleAfter is how long one commit's read-through stands before another may be
 // claimed for that commit. Each read costs one GET /repos/{owner}/{repo}/commits/{sha}/pulls for
-// each page GitHub lists, at most commitPullPages, and the whole history of each pull request
-// GitHub names whose head is in the pull request's own repository and whose links, cited GitHub
-// issue, branch and body `Dispatch:` trailer name no issue Dispatch holds, whatever its title or
-// body mentions (attributeHead, fetchCommitMessagesWithToken): a page of its commit list per 100
-// commits, which GitHub cuts at 250; from 250 listed commits on, a read of the pull request; and
-// past 250, the pages of its comparison, 250 commits a page where GitHub serves 250. The process's
-// memo of whole histories (CommitHistories) or the stored row of a whole read at its head and base
-// branch (storedHistoryKeys) can stand in for the history. Each page is asked up to
-// githubPageAttempts times (readGitHubPage). The
+// each page GitHub lists, at most commitPullPages, and the history read of each pull request
+// GitHub names whose commits can still decide its credit (attributeHead). The
 // Verification tab refetches an issue's results on every result.recorded, so without a bound
 // every refetch would spend those calls again for every result at a commit heading no pull
 // request Dispatch knows — for ever, since nothing about such a commit is stored. Five minutes
@@ -133,11 +121,10 @@ func (h CommitPullHold) String() string {
 // Claim grants one writer permission to ask GitHub and apply the answer, and later claims are
 // refused until the span ends. The holder ends its claim with one terminal call: Complete or
 // Settle once GitHub's answer is stored, Fail where its read failed the commit's discovery, and
-// Release where it leaves no hold, which drops the entry so the next read is granted at once;
-// which one a results read makes is api's storeClaimed's rule. Held and Refuses let speculative
-// planners and read-only callers observe the hold without changing it. Reads that plan before any
-// claim can each fetch the same pair from GitHub (api/results_comparison.go,
-// comparisonReader.prefetchCommitPulls).
+// Release where it leaves no hold, which drops the entry so the next read is granted at once. Held
+// and Refuses let speculative planners and read-only callers observe the hold without changing it.
+// Reads that plan before any claim can each fetch the same pair from GitHub
+// (api/results_comparison.go, comparisonReader.prefetchCommitPulls).
 // Its zero value is an empty cache. The server shares one across requests (api.server.commitPulls).
 //
 // Only the read-time read-through records here, and the one a recorded result makes
@@ -201,10 +188,9 @@ type commitPullKey struct {
 // CommitPullReadStaleAfter long, when it answers yes, under the one lock that read the hold. The
 // holder passes now to its terminal call (Complete, Settle, Fail, Release).
 //
-// The failed mark (Fail) is what holds a pair whose read failed off GitHub, for the span of the
-// claim that asked, so a later read inside it answers the discovery failed without asking again.
-// One read of one issue's results asks about a
-// commit once whatever this answers (api/results_comparison.go, comparisonReader's own memo).
+// The failed mark (Fail) holds the pair for the span of the claim that asked, so Claim refuses a
+// later read inside it. One read of one issue's results asks about a commit once whatever this
+// answers (api/results_comparison.go, comparisonReader's own memo).
 func (c *CommitPullReads) Claim(repoFull, sha string, now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -256,9 +242,7 @@ func (c *CommitPullReads) heldLocked(key commitPullKey, now time.Time) CommitPul
 }
 
 // FailedBy is the read whose failed claim holds sha's pull requests in repoFull at now (Fail): its
-// id, the moment its claim was granted and its error, which a read refused by the failed mark
-// names as the read its failed discovery rests on (api/results_comparison.go, discover); false
-// where no failed mark holds the pair.
+// id, the moment its claim was granted and its error; false where no failed mark holds the pair.
 func (c *CommitPullReads) FailedBy(repoFull, sha string, now time.Time) (EarlierRead, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -301,18 +285,14 @@ func (c *CommitPullReads) Complete(repoFull, sha string, claimed time.Time) (tim
 // Fail ends the claim on sha's pull requests in repoFull granted at claimed where its holder's read
 // failed the commit's discovery, so a read inside the claim's span answers the commit's discovery
 // failed and asks GitHub nothing, and names the holder's read: by, the id it carried (ReadIDOf),
-// and cause, why its discovery failed (FailedBy). Which failures fail a claim, and which release it
-// instead, is api's storeClaimed's rule. The span stays the claim's, and the sweep drops the mark
-// after it as it drops any other.
+// and cause, why its discovery failed (FailedBy). The span stays the claim's, and the sweep drops
+// the mark after it as it drops any other.
 func (c *CommitPullReads) Fail(repoFull, sha string, claimed time.Time, by string, cause error) {
 	c.end(repoFull, sha, claimed, CommitPullFailed, EarlierRead{By: by, Cause: causeText(cause)})
 }
 
 // Release drops the claim on sha's pull requests in repoFull granted at claimed and leaves no
-// claim, failed mark or settle, so the next read is granted at once. A results read releases where
-// how its read ended is no answer to hold the pair by (api's storeClaimed): its request ended, its
-// store failed and nothing failed its discovery, or every cause of its discovery is the end of its
-// own GitHub deadline (WithGitHubDeadline).
+// claim, failed mark or settle, so the next read is granted at once.
 func (c *CommitPullReads) Release(repoFull, sha string, claimed time.Time) {
 	c.end(repoFull, sha, claimed, CommitPullUnheld, EarlierRead{})
 }
@@ -397,12 +377,10 @@ func (c *CommitPullReads) Settle(repoFull, sha string, now time.Time) (time.Time
 // record replaces it, and every process shares the short record, as for any renamed repository.
 // The later moment is kept only between records made under one name.
 //
-// It writes the answer's marker (answered_whole_at), a moment past the row's own: no credit this
-// build stores rests on a commit list GitHub cut (CommitHistories). The trigger
+// It writes the answer's marker (answered_whole_at), a moment past the row's own. The trigger
 // commit_pull_reads_whole_answer takes the marker away on any update that leaves it as it was,
-// such as an earlier release's record of an answer, which may rest on cut lists. It writes the
-// pair's row alone; a read that recorded answers drops the rows whose moment has passed once,
-// after its records (SweepCommitPullReads).
+// such as an earlier release's record of an answer. It writes the pair's row alone; the rows whose
+// moment has passed are SweepCommitPullReads' to drop.
 func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, sha string, notBefore, now time.Time, renamed bool) error {
 	if _, err := pool.Exec(ctx, `
 		insert into commit_pull_reads (repo, sha, not_before, answered, answered_whole_at) values ($1, $2, $3, true, clock_timestamp())
@@ -477,10 +455,8 @@ func endCommitPullReads(ctx context.Context, tx pgx.Tx, repoFull, sha string) er
 // under the spelling its own read resolved, so two rows can hold one pair, and the earliest of
 // their moments decides. An answer standing more than CommitPullSettledFor past now is held
 // (CommitPullHeldUntil), since a claim's span and a settle end within it; a held answer in its
-// last CommitPullSettledFor reads as a settle. A results read reads it before it reads any heads
-// (api's comparisonReader.learn), so every store such a row stands for is in the heads it reads
-// after. An answer an earlier release recorded counts for nothing, its moment among the earliest
-// too: it may rest on a commit list GitHub cut at 250, so it holds no read off GitHub.
+// last CommitPullSettledFor reads as a settle. An answer an earlier release recorded, which holds
+// no marker, counts for nothing, its moment among the earliest too.
 func AnsweredCommitPulls(ctx context.Context, q store.Queryer, shas []string, now time.Time) (map[[2]string]bool, error) {
 	rows, err := q.Query(ctx, `
 		select repo, sha, not_before from commit_pull_reads

@@ -180,20 +180,18 @@ type Deps struct {
 	// fetches one project twice at once. The source row, not this sharing, orders every process's
 	// writes (architecture.Importer).
 	Architecture *architecture.Importer
-	// resultsCalls is the process's pool of results calls (resultsCallPool), which NewDeps makes
-	// once, as it makes Architecture: every results computation and check-run read of a server on
-	// these Deps takes its GitHub calls from it, but for its token mints, installation lookups and
-	// grant reads, which take none, the results server's and the merge bot's gate reader's
-	// (NewGateReader) alike, since both are given copies of the one Deps. Deps built otherwise hold
-	// none, and each server on them makes its own (server.resultsCalls).
+	// resultsCalls is the pool of results calls (resultsCallPool) that NewDeps makes once, as it
+	// makes Architecture, so every server given a copy of these Deps takes its results calls from
+	// the one pool. Deps built otherwise hold none, and each server on them makes its own
+	// (server.resultsCalls).
 	resultsCalls *resultsCallPool
 	// Attributor attributes the pull requests a results read or a recorded result reads through
 	// for (delivery.Attributor.ReadThroughCommitPulls), owes the merge window the reads of the
 	// pull requests whose links an issue write changes (delivery.Attributor.QueueLinkedReads), and
 	// marks their head rows after the write (delivery.Attributor.LeaveLinkedHeadsUnread). NewDeps
 	// builds it of MergeWindowRepos, so it owes the merge window the reads the process's own
-	// Attributor does, and of CommitHistories, so its history reads share the process's memo of
-	// whole histories with that Attributor's.
+	// Attributor does, and of DepsInput.CommitHistories, the memo of whole histories its history
+	// reads use.
 	Attributor *delivery.Attributor
 	// MergeWindowRepos is the repositories the merge window runs for in this process, as DepsInput
 	// names them, and none where it does not run; MergeWindowQueueCaps is each one's configured cap
@@ -533,12 +531,9 @@ type DepsInput struct {
 	// issue write changes (delivery.Attributor.WithMergeWindow), and the tail route serves these
 	// alone (Deps.MergeWindowRepos). None is the window off.
 	MergeWindowRepos []string
-	// CommitHistories is the process's memo of whole histories (delivery.CommitHistories), which
-	// cmd/dispatch makes once and gives the delivery reconcile's, the intakes' and the merge
-	// window's Attributor too: Deps.Attributor's history reads read it, and their whole reads but a
-	// read-only caller's fill it, each only with a history validated through a comparison
-	// (delivery.Attributor.WithCommitHistories; delivery.CommitHistories says which reads fill it
-	// and when it answers). Nil reads every history from GitHub.
+	// CommitHistories is the process's memo of whole histories (delivery.CommitHistories, whose
+	// conditions packages/envoy/ARCHITECTURE.md states), which NewDeps gives Deps.Attributor
+	// (delivery.Attributor.WithCommitHistories). Nil gives it none.
 	CommitHistories *delivery.CommitHistories
 	// MergeWindowQueueCaps is each repository's merge queue cap, as the boot reads
 	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS (cmd/dispatch's main); a repository it does not name has
@@ -562,9 +557,9 @@ type DepsInput struct {
 	// /metrics record (RegisterGitHubCalls, which cmd/dispatch calls); nil counts none.
 	GitHubRate *githubrate.Counter
 	// GitHubRequestTimeout bounds each call of the GitHub client (githubapp.WithRequestTimeout);
-	// zero, which every deployment leaves it, keeps githubapp.RequestTimeout. Only a test sets it
-	// (testServerOptions' githubRequestTimeout), so a call its stand-in holds times out as a call
-	// GitHub never answers does, without waiting the production bound.
+	// zero keeps githubapp.RequestTimeout. A test sets it (testServerOptions' githubRequestTimeout),
+	// so a call its stand-in holds times out as a call GitHub never answers does, without waiting
+	// the production bound.
 	GitHubRequestTimeout time.Duration
 	// BrokerTokens decides a broker-issued DPoP token; nil where no broker is configured. See
 	// Deps.BrokerTokens; cmd/dispatch builds it (brokerTokenVerifier).

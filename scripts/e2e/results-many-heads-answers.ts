@@ -859,8 +859,7 @@ export const historyRateLimitMessage =
  *  cause line it writes (api's resultsCauseMessage) carry the request's id as `log_id`. A cause
  *  line names the checks it served as `checks`, and a cause that rests on an earlier read names
  *  that read's id, moment and error. Delivery's line of a failed history read (its two
- *  `failedReadMessages`) names that read as `read_id`: an intake's GitHub delivery id, a
- *  reconcile pass's own id, or a results read's log_id, which that line also carries. */
+ *  `failedReadMessages`) names the read it is part of as `read_id`. */
 export const diagnosticFields = {
   causeMessage: "dispatch: a results read answers not known for a read that failed",
   checks: "checks",
@@ -899,16 +898,21 @@ function causeChecksOf(line: LogFields): string[] {
 }
 
 /** The checks of an answer that rest on a not-known read, as the server's restsOnNotKnownRead
- *  counts them: the pass, a result's commit or a subject of the pass reads unknown, or the CI
- *  reads unread, a check whose pass reads no beside such a subject among them. */
+ *  counts them: the pass or a result's commit reads unknown, the CI or a subject's CI reads
+ *  unread, or a subject of the pass reads unknown for read_failed, a check whose pass reads no
+ *  beside such a subject among them. */
 export function notKnownChecks(answer: JsonValue): string[] {
   return checksOfAnswer(answer)
     .filter(
       (check) =>
         passOf(check).startsWith("unknown") ||
         objectsOf(check.results).some((result) => standsOf(result).startsWith("unknown")) ||
-        subjectsOf(check).some((subject) => subject.answer === "unknown") ||
-        objectOf(check.ci).state === "unread"
+        objectOf(check.ci).state === "unread" ||
+        subjectsOf(check).some(
+          (subject) =>
+            objectOf(subject.ci).state === "unread" ||
+            (subject.answer === "unknown" && subject.reason === "read_failed")
+        )
     )
     .map((check) => textOf(check.block_id));
 }
@@ -1417,15 +1421,40 @@ export function intakeWidthProblems(evidence: IntakeWidthEvidence): string[] {
   return problems;
 }
 
-/** The control of the intake-width cell: the build before, which asks the compare pages one at a
- *  time, must leave the row without a whole read at the intake's history deadline from the
- *  envelope, so a row read whole inside it shows nothing the head repairs. */
+/** The control of the intake-width cell, the build before, must show the defect the head repairs:
+ *  it asks the compare pages one at a time (a compare_history peak of 1, so a build that asked none
+ *  or two at once shows nothing), its history read meets the intake's history deadline from the
+ *  envelope (its last history call ends at or past it, or it asks fewer compare pages than a whole
+ *  read walks), and the row has no whole read inside that deadline. */
 export function intakeWidthControlProblems(evidence: IntakeWidthEvidence): string[] {
-  const { announced_ms: announced, complete, number, whole_read_ms: whole } = evidence;
-  if (!complete || whole === null || whole - announced >= intakeHistoryDeadlineMs) return [];
-  return [
-    `#${number}'s head row was read whole ${whole - announced} ms after the envelope, inside the intake's ${intakeHistoryDeadlineMs} ms history deadline, where the build before must leave it incomplete`,
-  ];
+  const {
+    announced_ms: announced,
+    complete,
+    last_history_ms: last,
+    number,
+    whole_read_ms: whole,
+  } = evidence;
+  const problems: string[] = [];
+  if (complete && whole !== null && whole - announced < intakeHistoryDeadlineMs) {
+    problems.push(
+      `#${number}'s head row was read whole ${whole - announced} ms after the envelope, inside the intake's ${intakeHistoryDeadlineMs} ms history deadline, where the build before must leave it incomplete`
+    );
+  }
+  if (evidence.compare_peak !== 1) {
+    problems.push(
+      `compare_history peaked at ${evidence.compare_peak} in flight, where the build before asks #${number}'s compare pages one at a time`
+    );
+  }
+  if (last !== null && last - announced >= intakeHistoryDeadlineMs) return problems;
+  if (evidence.compare_pages < evidence.want_pages) return problems;
+  const ended =
+    last === null
+      ? "no history call of it ended"
+      : `its last history call ended ${last - announced} ms after the envelope, inside the intake's ${intakeHistoryDeadlineMs} ms history deadline`;
+  problems.push(
+    `#${number}: ${ended}, and the intake asked all ${evidence.want_pages} compare pages, so nothing shows that deadline stopped its history read`
+  );
+  return problems;
 }
 
 /** The rate reading's message (githubrate.Msg). */

@@ -2279,9 +2279,9 @@ const storedKeysRead = "left join history_keys k on k.repo = h.repo"
 // open and headed at unheadedCommit, where k1 holds a pass, and Dispatch's read of the stored rows
 // that pull request is judged by fails, as a statement the database does not answer fails. k1 reads
 // not known for a cause that names that read of Dispatch's own (dependencyAttributionRows), and the
-// read's line of the failed read names the database, not GitHub. The control is a rate limit
-// GitHub answers for 62's commit list inside the same read, which stays GitHub's not answering the
-// commit's pull requests.
+// read's line of the failed read names the database. The control is a rate limit GitHub answers
+// for 62's commit list inside the same read, whose line is that of a read of the commit's pull
+// requests that failed (discoveryGitHubMessage).
 func TestADatabaseFailureInsideACommitPullsReadIsNamedAsTheDatabase(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)

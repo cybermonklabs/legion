@@ -180,7 +180,8 @@ func offered(t *testing.T, ctx context.Context, pool *store.Pool, number int) bo
 // an at-risk source reads incomplete at rule 14, which this build's reconcile offers;
 // one of a safe source stays complete; an upsert that changes no attribution fact keeps a proven
 // row's marker; the walk's move takes it away; the delivery row's copies of the inputs go unread; a
-// stamp at rule 14 is offered once more; and a settle of cut lists holds no read off GitHub.
+// stamp at rule 14 is offered once more; and its record of an answered read is no answer
+// (AnsweredCommitPulls).
 func TestAWriteOfTheReleaseBeforeLeavesAnAtRiskRowUntrusted(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -474,17 +475,15 @@ func answerTokenRateLimited(w http.ResponseWriter) {
 }
 
 // TestAFailedHistoryReadIsJudgedFromTheStoredKeys: a writer whose history read fails at the
-// comparison, a refusal for good among the failures, judges the pull request from the commit keys
-// of its stored whole read where they stand in, at its head and base under this build's rule
-// (storedHistory.keysFor), ranked with the write's own links, cited issue, branch, title and body,
-// as a commit-pulls read judges with them, and its recheck judges with them too. The intake's edit
-// and the reconcile's refresh then store the row complete, with a fresh marker, and read, owing the
-// merge window no read, after a rate limit at the intake too, and a title that now names another
-// issue wins over the commit mention that decided the stored credit. A refresh that meets a rate
-// limit still returns it and writes nothing. Where no keys stand in (a whole read under an older
-// rule), the edit leaves the row incomplete, stamped and unread, and a refresh GitHub refused for
-// good leaves it incomplete, stamped and read. An edit whose recheck under the row's lock a link
-// overtook leaves the row incomplete and unread, and owes the merge window its read.
+// comparison judges the pull request from the commit keys of its stored whole read at its head and
+// base under this build's rule, ranked with the write's own title. The intake's edit after a 500
+// or a rate limit, and the reconcile's refresh after a 500 or a 422, store the row complete, with a
+// fresh marker, and read, owing the merge window no read; a title that now names another issue wins
+// over the commit mention that decided the stored credit. A refresh that meets a rate limit returns
+// it and writes nothing. Where no keys stand in (a whole read under an older rule), the edit leaves
+// the row incomplete, stamped and unread, and a refresh GitHub refused for good leaves it
+// incomplete, stamped and read. An edit whose recheck under the row's lock a link overtook leaves
+// the row incomplete and unread, and owes the merge window its read.
 func TestAFailedHistoryReadIsJudgedFromTheStoredKeys(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -577,6 +576,13 @@ func TestAFailedHistoryReadIsJudgedFromTheStoredKeys(t *testing.T) {
 			t.Fatalf("refresh #982: %v", err)
 		}
 		judged(t, h, other, sourceTitleBody)
+	})
+	t.Run("a refresh GitHub refused for good, with stored keys of a commit trailer", func(t *testing.T) {
+		h := historyWhoseComparisonFails(991, "The work", answerValidationFailed)
+		if err := refresh(t, served(t, h, trailerKeys), h, time.Now()); err != nil {
+			t.Fatalf("refresh #991: %v", err)
+		}
+		judged(t, h, issue, sourceCommitMessage)
 	})
 	t.Run("an edit with stored keys of a commit trailer, after a rate limit", func(t *testing.T) {
 		h := historyWhoseComparisonFails(983, "The work", answerTokenRateLimited)
@@ -690,11 +696,10 @@ func TestAFailedHistoryReadIsJudgedFromTheStoredKeys(t *testing.T) {
 }
 
 // TestAReadOnlyRefreshTakesTheStoredKeysAsTheWritersDoes: a read-only caller's refresh of a pull
-// request whose history read fails at the comparison (ReadPullRequestHead, a read-only results
-// read's merge-time refresh) judges it from the commit keys of its stored whole read, as the
-// writer's refresh does (RefreshPullRequestHead): the read-only answer credits what the writer's
-// write stores, complete and read, the writer owes the merge window no read, and the issue's heads
-// read lays the answer as it reads the writer's row.
+// request whose history read fails at the comparison (ReadPullRequestHead) judges it from the
+// commit keys of its stored whole read, as the writer's refresh does (RefreshPullRequestHead): the
+// read-only answer credits what the writer's write stores, complete and read, the writer owes the
+// merge window no read, and the issue's heads read lays the answer as it reads the writer's row.
 func TestAReadOnlyRefreshTakesTheStoredKeysAsTheWritersDoes(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -746,7 +751,7 @@ func TestAReadOnlyRefreshTakesTheStoredKeysAsTheWritersDoes(t *testing.T) {
 // TestACutBodyOverAHistoryDecidedRowLeavesItIncomplete: an `edited` envelope of a head in the pull
 // request's own repository, at the head and base a whole history read decided a row's credit at,
 // whose body the listener cut, leaves the row incomplete, with no marker, not history decided,
-// stamped with the cut and unread, for the reconcile to read whole: a body trailer past the cut
+// stamped with the cut and unread: a body trailer past the cut
 // outranks the commit trailer that decided the stored credit (a fork's cut body stays complete:
 // TestACutEnvelopeOfAForksPullRequestIsComplete). So does an envelope that names no head repository.
 // The control is GitHub's answer that names none, a deleted fork's, which every source of the pull

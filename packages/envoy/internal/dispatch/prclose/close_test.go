@@ -749,7 +749,10 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		r.assertCloseCounts(1, key, 1, 1, 0)
 
 		// The title alone credits the pull request to key, so its attribution reads the commits,
-		// and a 503 there leaves the fresh head incomplete, with no issue.
+		// and a 503 there leaves the fresh head incomplete, with no issue: the stored row holds no
+		// whole read's marker, as an older build's write leaves it, so no stored keys stand in for
+		// the history.
+		r.exec(`update pull_request_heads set attribution_whole_read_at = null where repo = $1 and number = 1`, testRepo)
 		r.github.amendPull(1, func(p *rulesPull) { p.commitStatus = http.StatusServiceUnavailable })
 		r.pass()
 		r.assertGitHubState(1, "open")
@@ -765,6 +768,25 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		r.pass()
 		r.assertGitHubState(1, "closed")
 		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodGet, http.MethodGet, http.MethodPatch)
+		r.assertCloseCounts(1, key, 1, 1, 1)
+	})
+
+	t.Run("a commit read GitHub fails to answer after the comment, over a whole read at that head: the next pass closes", func(t *testing.T) {
+		t.Parallel()
+		r, key := done(t)
+		r.github.mu.Lock()
+		r.github.patchRefusal = http.StatusForbidden
+		r.github.mu.Unlock()
+		r.pass()
+		r.assertGitHubState(1, "open")
+		r.assertCloseCounts(1, key, 1, 1, 0)
+
+		// The first pass read the history whole at this head and base, so the row's stored keys
+		// stand in for the history the 503 leaves unread, and the credit stays key's.
+		r.github.amendPull(1, func(p *rulesPull) { p.commitStatus = http.StatusServiceUnavailable })
+		r.pass()
+		r.assertGitHubState(1, "closed")
+		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodGet, http.MethodPatch)
 		r.assertCloseCounts(1, key, 1, 1, 1)
 	})
 

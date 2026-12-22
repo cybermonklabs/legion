@@ -232,10 +232,7 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 // recorded on the context the lease handed the pass, so a pass this process's shutdown cut short
 // records nothing. Begin also names the read as the caller kind its calls to GitHub are counted
 // under, for the rate reading. The pass carries an id of its own (WithReadID), which the stamps its
-// writes leave on an incomplete row name (attribution_incomplete_by), its close step's among them,
-// so a results read that meets such a row names the pass. Which of the pass's lines carry that id
-// as read_id, the line a head refresh's failed history read writes among them, is
-// docs/site/src/content/docs/dispatch/server/access-log.md's; the rest carry no id.
+// writes leave on an incomplete row name (attribution_incomplete_by), its close step's among them.
 func (r *Reconcile) runOnce(ctx context.Context) {
 	caller := ctx
 	ctx, attempt := githubreads.Begin(WithReadID(ctx, uuid.NewString()), githubreads.DeliveryReconcile)
@@ -622,8 +619,7 @@ func boundedFanOut[T any](ctx context.Context, concurrency int, items []T, fn fu
 // attribution backfill (reconcileAttributionInputs) each read at once. Each row makes its GitHub
 // calls one after another: its read of the pull request, then its history read, whose comparison's
 // pages a context with no call slots and no width asks one at a time (comparePagesWide). A pass
-// runs its steps in turn, so the reconcile's share of the process's GitHub calls
-// (packages/envoy/ARCHITECTURE.md) is 8. Run one at a time, a 3,500-PR backfill (CONTRACT.md's own
+// runs its steps in turn. Run one at a time, a 3,500-PR backfill (CONTRACT.md's own
 // measured population size) serializes thousands of round trips end to end. GitHub documents only
 // a 100-concurrent-request secondary-rate-limit ceiling and advises against running many requests
 // concurrently at all, not a specific safe number below it -- 8 is this package's own
@@ -706,8 +702,7 @@ func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time
 // them, under a third of an installation's 5,000, and the rest of each pass (the merged-PR search,
 // partial rows, the workflow runs and their jobs) keeps the remainder. How many passes a backlog
 // takes depends on its pull requests' commit counts: about 58 rows a pass while nearly all are
-// under 100 commits (~4,000 rows in about 70 passes, six hours), down to three histories of 6,829
-// commits a pass.
+// under 100 commits (~4,000 rows in about 70 passes, six hours), and fewer as they grow.
 const attributionBackfillCalls = 120
 
 // maxAttributionCalls is the first step of one row's reservation: the most pages its read can ask
@@ -842,9 +837,7 @@ func (r *Reconcile) reconcileAttributionInputs(ctx context.Context) error {
 // head row credits nobody and its own where that row credits an issue, or where it has no head
 // row. Without a stored value the row would stay unread, and the backfill, newest merge first,
 // would spend its calls on it at every pass for good. A row whose inputs are stale, or hold no
-// whole read's marker, stores nothing and backs off: stale inputs are older than an edit or a
-// newer read, and the issue that newer write gave stands until a read of GitHub answers again, and
-// unmarked ones may be the keys of a commit list GitHub cut.
+// whole read's marker, stores nothing and backs off (StoreGoneAttributionInputs).
 func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRequest, budget *callBudget) error {
 	owner, repo, err := refs.SplitGitHubRepo(pr.Repo)
 	if err != nil {

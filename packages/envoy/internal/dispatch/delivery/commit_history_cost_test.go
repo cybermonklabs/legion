@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -23,16 +24,16 @@ import (
 
 // commit_history_cost_test.go holds what a whole history costs: the process's memo of validated
 // histories (CommitHistories), the stored keys of a whole read that stand in for a history
-// (attributionFacts.historyKeys), the call slots a results computation puts on its context
-// (WithCallSlots), the histories one commit-pulls read reads side by side, the history deadline
-// a results read arms (WithHistoryDeadline), and the line a Delivery read writes of its calls.
+// (attributionFacts.historyKeys), the call slots a context carries (WithCallSlots), the histories
+// one commit-pulls read reads side by side, the history deadline a context carries
+// (WithHistoryDeadline), and the line a Delivery read writes of its calls.
 
 // testCallPool is the size of the pool of calls a test's call slots take from beside their cap
-// (withCallSlots): the process's 64 results calls, which a cap of one read never reaches.
+// (withCallSlots), larger than any cap a test gives one read.
 const testCallPool = 64
 
-// withCallSlots is ctx carrying a cap of limit calls over a pool of testCallPool of its own, as a
-// results computation's context carries its cap over the process's pool (WithCallSlots).
+// withCallSlots is ctx carrying a cap of limit calls over a pool of testCallPool of its own
+// (WithCallSlots).
 func withCallSlots(ctx context.Context, limit int) context.Context {
 	return WithCallSlots(ctx, make(chan struct{}, testCallPool), limit)
 }
@@ -143,8 +144,7 @@ func TestTheHistoryMemoDropsItsOldestHistoryPastItsBound(t *testing.T) {
 }
 
 // TestAHistoryPastThePerReadBoundIsNotKept: a history whose messages pass the memo's bound on one
-// history is not kept, as headCommitMessages keeps no read past headCommitMemoReadBytes, and the
-// histories the memo held stay.
+// history is not kept, and the histories the memo held stay.
 func TestAHistoryPastThePerReadBoundIsNotKept(t *testing.T) {
 	t.Parallel()
 	memo := newCommitHistories(1<<20, 4096)
@@ -831,10 +831,9 @@ func historyReadEnded(reads *CommitMessageReads, repo string, number int) bool {
 	return false
 }
 
-// TestAReadWithNoRequestMemoReadsItsHistoriesInTurn: a commit-pulls read with no request memo,
-// which the record-time read-through makes, or on a context that carries no call slots, which every
-// Delivery caller's is, starts no goroutine: it reads each history in turn, in GitHub's order, one
-// request at a time.
+// TestAReadWithNoRequestMemoReadsItsHistoriesInTurn: a commit-pulls read with no request memo, or
+// on a context that carries no call slots, starts no goroutine: it reads each history in turn, in
+// GitHub's order, one request at a time.
 func TestAReadWithNoRequestMemoReadsItsHistoriesInTurn(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -873,11 +872,10 @@ func TestAReadWithNoRequestMemoReadsItsHistoriesInTurn(t *testing.T) {
 
 // TestAHistoryReadAsksTheWidthItsCallerGives: a history read asks its comparison's pages after
 // page 1 as many at a time as its context gives (comparePagesWide): a results read as many as its
-// call slots' cap, an intake's head write intakeHistoryWidth, and a read whose context carries
-// neither, as the reconcile's and a recorded result's read-through's do, one at a time, as it does
-// for a width under 1. Each row's comparison has 10 pages after page 1, and the fake holds each of
-// them it is asked until the row's width of them are under way, so a read that asks one more is
-// seen.
+// call slots' cap, an intake's head write intakeHistoryWidth, a reconcile pass's refresh, whose
+// context carries neither, one at a time, and one at a time for a width under 1. Each row's
+// comparison has 10 pages after page 1, and the fake holds each of them it is asked until the
+// row's width of them are under way, so a read that asks one more is seen.
 func TestAHistoryReadAsksTheWidthItsCallerGives(t *testing.T) {
 	t.Parallel()
 	pool, _ := deliveryTestPool(t)
@@ -895,6 +893,18 @@ func TestAHistoryReadAsksTheWidthItsCallerGives(t *testing.T) {
 				return err
 			}
 		}
+	}
+	// writtenComplete fails unless pool holds h's head row complete, as a write from its whole
+	// history stores it.
+	writtenComplete := func(ctx context.Context, pool *store.Pool, h *servedHistory) error {
+		var complete bool
+		if err := pool.QueryRow(ctx, `select attribution_complete from pull_request_heads where repo = $1 and number = $2`, h.repo, h.number).Scan(&complete); err != nil {
+			return fmt.Errorf("read the head of #%d: %w", h.number, err)
+		}
+		if !complete {
+			return fmt.Errorf("the head of #%d is incomplete, want it written from its whole history", h.number)
+		}
+		return nil
 	}
 	for i, row := range []struct {
 		name  string
@@ -914,17 +924,25 @@ func TestAHistoryReadAsksTheWidthItsCallerGives(t *testing.T) {
 				if _, err := intake.handlePullRequestEnvelope(ctx, nil, envelope); err != nil {
 					return err
 				}
-				var complete bool
-				if err := pool.QueryRow(ctx, `select attribution_complete from pull_request_heads where repo = $1 and number = $2`, h.repo, h.number).Scan(&complete); err != nil {
-					return fmt.Errorf("read the head of #%d: %w", h.number, err)
-				}
-				if !complete {
-					return fmt.Errorf("the head of #%d is incomplete, want it written from its whole history", h.number)
-				}
-				return nil
+				return writtenComplete(ctx, pool, h)
 			}
 		}},
-		{name: "no call slots and no width", width: 1, start: direct(func(ctx context.Context) context.Context { return ctx })},
+		{name: "a reconcile pass's refresh", width: 1, start: func(t *testing.T, fake *fakeGitHub, h *servedHistory) func() error {
+			// A pool of the row's own, since the pass reads every unread row its pool holds.
+			pool, ctx := deliveryTestPool(t)
+			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+				Repo: h.repo, Number: h.number, HeadSHA: h.headSHA(), HeadRef: h.branch, BaseRef: "main", State: "open",
+			}); err != nil {
+				t.Fatalf("store #%d unread: %v", h.number, err)
+			}
+			reconcile := NewReconcile(pool, fake.newHoldingClient(), nil, NewAttributor())
+			return func() error {
+				if err := reconcile.reconcilePullRequestHeads(ctx, time.Now()); err != nil {
+					return err
+				}
+				return writtenComplete(ctx, pool, h)
+			}
+		}},
 		{name: "a width under 1", width: 1, start: direct(func(ctx context.Context) context.Context { return withHistoryWidth(ctx, 0) })},
 	} {
 		t.Run(row.name, func(t *testing.T) {

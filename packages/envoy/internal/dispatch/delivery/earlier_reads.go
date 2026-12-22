@@ -12,11 +12,8 @@ import (
 // refusal held from an earlier read (Branches), and a stored attribution an incomplete write left
 // (attribution_incomplete_by, _cause and _at on pull_request_heads). A read names itself by the id
 // its context carries (WithReadID, ReadIDOf), which the failed claims, the holds of a failed or
-// refused read and the incomplete-read stamps it leaves keep, so a not-known answer that rests on
-// one names that read, in another request, another process or the intake. A read-only read's
-// carried hold of a pair it was refused names none, and neither does a read whose context carries
-// no id. Which lines carry that id, as log_id or read_id, is
-// docs/site/src/content/docs/dispatch/server/access-log.md's.
+// refused read and the incomplete-read stamps it leaves keep. A read-only read's carried hold of a
+// pair it was refused names none, and neither does a read whose context carries no id.
 
 // EarlierRead is a read an answer believes, made before the read that answers: the id it carried
 // (By, ReadIDOf, "" where it carried none), when it was made (At), and why it failed (Cause, cut
@@ -65,12 +62,10 @@ func (e *EarlierReadError) Unwrap() error { return e.Err }
 
 type readIDKey struct{}
 
-// WithReadID is ctx carrying id, the id of the read whose work ctx carries: a results read's
-// log_id (its request's, or for the merge bot's gate read, which has no request, the one it makes:
-// api's resultsLog), a recorded result's read-through's log_id, or a delivery reconcile pass's or a
-// merge window refresh's or pass's own. The failed claims, the holds of a failed or refused read
-// and the incomplete-read stamps the read leaves name it (ReadIDOf); a read-only read's carried
-// hold of a pair it was refused names none (BranchCarry). An empty id leaves ctx as it is.
+// WithReadID is ctx carrying id, the id of the read whose work ctx carries. The failed claims, the
+// holds of a failed or refused read and the incomplete-read stamps the read leaves name it
+// (ReadIDOf); a read-only read's carried hold of a pair it was refused names none (BranchCarry). An
+// empty id leaves ctx as it is.
 func WithReadID(ctx context.Context, id string) context.Context {
 	if id == "" {
 		return ctx
@@ -88,8 +83,8 @@ func ReadIDOf(ctx context.Context) string {
 }
 
 // readIDAttrs is read_id, the attribute that names the read ctx carries (ReadIDOf) on a line of
-// it, and none where ctx carries no id. attributeWithHistory adds it to its lines of a failed or
-// rate-limited history read.
+// it, and none where ctx carries no id: attributeWithHistory's lines of a failed or rate-limited
+// history read and logHeadStamp's line carry it.
 func readIDAttrs(ctx context.Context) []any {
 	if id := ReadIDOf(ctx); id != "" {
 		return []any{"read_id", id}

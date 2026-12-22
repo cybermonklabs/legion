@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -124,8 +125,9 @@ func TestMergeRefreshReattributionChangesBothSubjectsAndCI(t *testing.T) {
 // The read reads 62 again, and GitHub answers that read 502 at every try, so the read cannot tell
 // which of the two merged last. m1, an after_merge check, compares with the branch its issue's one
 // merge, 51, merged into, which holds no merge commit, and GitHub answers 51's refresh 502 at every
-// try. And where the request ends before the read again of 62 starts, the read records no refresh
-// of 62, and the order it reads after names no errNoMergeTime.
+// try; where the read of 51's row after the refresh fails too, m1 names both. And where the request
+// ends before the read again of 62 starts, the read records no refresh of 62, so the order a later
+// read of the merges takes reads 62 again and names that read's failure.
 func TestAFailedMergeTimeRefillNamesThePullRequestsCause(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
@@ -152,21 +154,42 @@ func TestAFailedMergeTimeRefillNamesThePullRequestsCause(t *testing.T) {
 			noReadAnswered(t, lines, logID)
 		})
 	})
-	t.Run("an after_merge check whose merge holds no merge commit", func(t *testing.T) {
-		t.Parallel()
-		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig := newDiagnosticsRig(t, appKey, "MRG", nil)
-			rig.upload(t, parityAfterMergeCheck)
-			rig.stack.github.answersCompare(func(string, string) (int, string) { return http.StatusOK, "behind" })
-			rig.record(t, "m1's pass on main", "m1", "pass", diagnosticsOnMain)
-			writeKnownMergeOnBase(t, rig.stack.rig.database, parityRepo, 51, headCommit, rig.issue, "main", "")
-			rig.github.answer(parityPull+" of "+parityRepo, discoveryBadGateway)
-			read, logID, lines := rig.readLogged(t, caller, "the read whose refresh of #51 answers 502")
-			wantNotKnown(t, read, "m1")
-			wantCause(t, lines, logID, causeWant{dependencyPull, map[string]any{"repo": parityRepo, "number": float64(51)}, "502"})
-			noReadAnswered(t, lines, logID)
+	merged := map[string]any{"repo": parityRepo, "number": float64(51)}
+	for _, row := range []struct {
+		name, project string
+		// readBack is whether the read of 51's row after the refresh fails.
+		readBack bool
+	}{
+		{name: "an after_merge check whose merge holds no merge commit", project: "MRG"},
+		{name: "an after_merge check whose merge holds no merge commit, and the read of its row after the refresh failing", project: "MRJ", readBack: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+				failing := &failingStatement{marker: mergedReadBack}
+				var configure func(*testServerOptions)
+				if row.readBack {
+					configure = func(options *testServerOptions) { options.tracer = failing }
+				}
+				rig := newDiagnosticsRig(t, appKey, row.project, configure)
+				rig.upload(t, parityAfterMergeCheck)
+				rig.stack.github.answersCompare(func(string, string) (int, string) { return http.StatusOK, "behind" })
+				rig.record(t, "m1's pass on main", "m1", "pass", diagnosticsOnMain)
+				writeKnownMergeOnBase(t, rig.stack.rig.database, parityRepo, 51, headCommit, rig.issue, "main", "")
+				rig.github.answer(parityPull+" of "+parityRepo, discoveryBadGateway)
+				read, logID, lines := rig.readLogged(t, caller, "the read whose refresh of #51 answers 502")
+				wantNotKnown(t, read, "m1")
+				wantCause(t, lines, logID, causeWant{dependencyPull, merged, "502"})
+				noReadAnswered(t, lines, logID)
+				if row.readBack {
+					if failing.failed.Load() == 0 {
+						t.Fatal("setup: no read of #51 after its refresh failed")
+					}
+					wantCause(t, lines, logID, causeWant{dependencyMergedPull, merged, "canceled"})
+				}
+			})
 		})
-	})
+	}
 	t.Run("a read again the request's end passed over", func(t *testing.T) {
 		t.Parallel()
 		rig := newDiagnosticsRig(t, appKey, "MRH", nil)
@@ -195,9 +218,16 @@ func TestAFailedMergeTimeRefillNamesThePullRequestsCause(t *testing.T) {
 		for index, head := range heads {
 			rows[index] = head.MergeTime()
 		}
+		before := rig.github.snapshot()
 		ordered, causes := rig.served.fillMergeTimes(t.Context(), reader.fills, rows)
+		wantAsked(t, rig.github.since(before), parityPull+" of "+parityRepo, 1)
 		if ordered {
 			t.Errorf("the merges %+v are ordered, want them not, since #62 holds no time", rows)
+		}
+		if !slices.ContainsFunc(causes, func(cause readCause) bool {
+			return cause.key == causeKey{dependency: dependencyPull, repo: parityRepo, number: 62} && strings.Contains(cause.err.Error(), "500")
+		}) {
+			t.Errorf("the order names %v, want the failed read again of #62 among them", causes)
 		}
 		for _, cause := range causes {
 			if errors.Is(cause.err, errNoMergeTime) {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -292,12 +293,14 @@ func (g *claimGate) open() {
 }
 
 // TestLearnReadsTheAnsweredRecordsBeforeTheHeads: k1 holds a pass at unheadedCommit, for which
-// GitHub names pull request 61 of the issue, open and headed past it at pastHeadCommit. Another
-// process stores pull request 61 and records GitHub's answer for the commit as stored for every
-// process, between the read's read of the issue's heads and its read of the answered records,
-// whichever of the two comes first (storeBesideTheHeadsRead). The read then either compares k1
-// with pull request 61 or asks GitHub for the commit: it never holds the commit off GitHub while
-// pull request 61 is missing from its bases.
+// GitHub names pull request 61 of the issue, open and headed past it at pastHeadCommit. At the
+// read's first read of the issue's heads, another process begins to store pull request 61 and
+// record GitHub's answer for the commit as stored for every process (storeBesideTheHeadsRead),
+// which commits once a statement of the read waits on it, or once the read has ended. A read that
+// read the answered records after the heads would wait on that store and take the record without
+// pull request 61 among its bases. The read then either compares k1 with pull request 61 or asks
+// GitHub for the commit: it never holds the commit off GitHub while pull request 61 is missing from
+// its bases. The other process's store lands in both cases.
 func TestLearnReadsTheAnsweredRecordsBeforeTheHeads(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
@@ -308,7 +311,9 @@ func TestLearnReadsTheAnsweredRecordsBeforeTheHeads(t *testing.T) {
 		rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryAnswered(parityOpenPull(61, pastHeadCommit, rig.issue)))
 		end := storeBesideTheHeadsRead(t, rig, 61, pastHeadCommit, unheadedCommit)
 		read, asked := rig.read(t, caller, "the read beside another process's store")
-		end()
+		if !end() {
+			t.Error("the other process's store of pull request 61 and its record did not land: the read's first read of the heads began none")
+		}
 		bases := parityBases(checkOf(t, read, "k1"))
 		if asked[pullsKey(parityRepo, unheadedCommit)] == 0 && !slices.Contains(bases, learned) {
 			t.Errorf("the read held %s off GitHub while k1 compares with %v, without %s", unheadedCommit, bases, learned)
@@ -318,20 +323,21 @@ func TestLearnReadsTheAnsweredRecordsBeforeTheHeads(t *testing.T) {
 
 // storeBesideTheHeadsRead lands another process's write of pull request number of parityRepo, open
 // at head and attributed to the rig's issue with a whole read's marker, and its record that GitHub's
-// answer for sha is stored (delivery.RecordCommitPullAnswered), between the rig's next read's first
-// read of the issue's heads and its read of the answered records, whichever of the two comes first.
-// At that read of the heads (server.resultsReadContext) a transaction of the test's takes
-// commit_pull_reads, so a read of the records waits on it, and writes the pull request, which no
-// other transaction sees before the commit. It runs on a connection of its own (store.Pool.Dedicated),
-// so it holds none of the connections the read takes from the server's pool. Once a backend waits on
-// the transaction (pg_blocking_pids), it writes the record and commits. end rolls the transaction
-// back where no backend waited on it, and returns once it has ended.
-func storeBesideTheHeadsRead(t *testing.T, rig *discoveryRig, number int, head, sha string) (end func()) {
+// answer for sha is stored (delivery.RecordCommitPullAnswered), from the rig's next read's first read
+// of the issue's heads (server.resultsReadContext). There a transaction of the test's takes
+// commit_pull_reads, so a read or a write of the records waits on it, and writes the pull request,
+// which no other transaction sees before the commit. It runs on a connection of its own
+// (store.Pool.Dedicated), so it holds none of the connections the read takes from the server's
+// pool. Once a backend waits on the transaction (pg_blocking_pids), or once end is called, it writes
+// the record and commits. end returns once the transaction has ended, and answers whether it
+// committed.
+func storeBesideTheHeadsRead(t *testing.T, rig *discoveryRig, number int, head, sha string) (end func() bool) {
 	t.Helper()
 	pool := rig.stack.rig.database.Pool
 	notBefore, learnedAt := rig.clock.now().Add(delivery.CommitPullSettledFor), rig.clock.now().Add(-time.Minute)
 	done, ended := make(chan struct{}), make(chan struct{})
 	var begun, stopped sync.Once
+	var committed atomic.Bool
 	hold := func() {
 		ctx := context.Background()
 		conn, err := pool.Dedicated(ctx, "the other process")
@@ -376,8 +382,7 @@ func storeBesideTheHeadsRead(t *testing.T, rig *discoveryRig, number int, head, 
 		}
 		go func() {
 			defer finish()
-			for {
-				var waiting bool
+			for waiting := false; !waiting; {
 				if err := tx.QueryRow(ctx, `select exists (select 1 from pg_stat_activity
 					where datname = current_database() and $1::integer = any(pg_blocking_pids(pid)))`, pid).Scan(&waiting); err != nil {
 					t.Errorf("read what waits on the other process's transaction: %v", err)
@@ -385,24 +390,25 @@ func storeBesideTheHeadsRead(t *testing.T, rig *discoveryRig, number int, head, 
 					return
 				}
 				if waiting {
-					if _, err := tx.Exec(ctx, `insert into commit_pull_reads (repo, sha, not_before, answered, answered_whole_at)
-						values ($1, $2, $3, true, clock_timestamp())`, parityRepo, sha, notBefore); err != nil {
-						t.Errorf("record the other process's answer: %v", err)
-						_ = tx.Rollback(ctx)
-						return
-					}
-					if err := tx.Commit(ctx); err != nil {
-						t.Errorf("commit the other process's store: %v", err)
-					}
-					return
+					break
 				}
 				select {
 				case <-done:
-					_ = tx.Rollback(ctx)
-					return
+					waiting = true
 				case <-time.After(10 * time.Millisecond):
 				}
 			}
+			if _, err := tx.Exec(ctx, `insert into commit_pull_reads (repo, sha, not_before, answered, answered_whole_at)
+				values ($1, $2, $3, true, clock_timestamp())`, parityRepo, sha, notBefore); err != nil {
+				t.Errorf("record the other process's answer: %v", err)
+				_ = tx.Rollback(ctx)
+				return
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Errorf("commit the other process's store: %v", err)
+				return
+			}
+			committed.Store(true)
 		}()
 	}
 	rig.served.resultsReadContext = func(ctx context.Context, dependency string) context.Context {
@@ -411,11 +417,12 @@ func storeBesideTheHeadsRead(t *testing.T, rig *discoveryRig, number int, head, 
 		}
 		return ctx
 	}
-	end = func() {
+	end = func() bool {
 		begun.Do(func() { close(ended) })
 		stopped.Do(func() { close(done) })
 		<-ended
+		return committed.Load()
 	}
-	testcleanup.Add(t, end)
+	testcleanup.Add(t, func() { end() })
 	return end
 }

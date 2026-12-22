@@ -470,8 +470,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 // read leaves the other reads to run. Every call it makes to GitHub is counted under the window's
 // caller (mergewindow.GitHubCaller). Run calls it under the lease; a caller that runs no Run, a
 // test harness, may call it directly. The refresh carries an id of its own (WithReadID), which its
-// line names as read_id and the incomplete-read stamps its head writes leave name, so a results
-// read that meets such a row names this refresh.
+// line names as read_id and the incomplete-read stamps its head writes leave name.
 func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
@@ -718,8 +717,7 @@ func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, cost *windowP
 // while file reads their end left undone are none. Each repository logs its result and failed
 // stage; the pass's line counts the repositories read completely (complete); every call is counted
 // under the window caller. The pass carries an id of its own (WithReadID), which its line names as
-// read_id and the incomplete-read stamps its head writes leave name, so a results read that meets
-// such a row names this pass.
+// read_id and the incomplete-read stamps its head writes leave name.
 func (r *WindowReconcile) Pass(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil

@@ -982,7 +982,10 @@ const unreadRunsCommit = "cbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcb"
 // 500, so 41 reads unknown with its CI unread: the line names 41's check runs. k1, a check no CI
 // proves, reads no from its fail at 42, and pull request 62, open at unheadedCommit, where k1 holds
 // no result, is credited by a commit trailer no whole read proved and its read again answers 500, so
-// 62 reads unknown for read_failed: the line names the read again of 62.
+// 62 reads unknown for read_failed: the line names the read again of 62. The control is a subject
+// that reads unknown for pass_and_fail, which rests on no read that failed: where k1 holds a pass
+// and a fail at 62's head beside its fail at 42 and the issue's resolve fails, a cause k1 meets, k1
+// reads no and the read writes no cause line.
 func TestANotKnownSubjectsCheckRunFailureWritesItsCause(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
@@ -1018,6 +1021,25 @@ func TestANotKnownSubjectsCheckRunFailureWritesItsCause(t *testing.T) {
 		wantPass(t, read, "k1", model.PassStandsNo, failed+": no (fail)",
 			fmt.Sprintf("pull request 62 at %.7s: unknown (read_failed)", unheadedCommit))
 		wantCause(t, lines, logID, causeWant{dependencyPull, map[string]any{"repo": parityRepo, "number": float64(62)}, "500"})
+	})
+	t.Run("control: a subject unknown for pass_and_fail", func(t *testing.T) {
+		t.Parallel()
+		rig := newDiagnosticsRig(t, appKey, "NSC", nil)
+		rig.upload(t, parityBeforeMergeCheck)
+		storeParityHead(t, rig.stack.rig.database, 42, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
+		storeParityHead(t, rig.stack.rig.database, 62, unheadedCommit, rig.issue, rig.clock.now().Add(-time.Hour))
+		rig.record(t, "k1's fail at 42's head", "k1", "fail", headCommit)
+		rig.record(t, "k1's pass at 62's head", "k1", "pass", unheadedCommit)
+		rig.record(t, "k1's fail at 62's head", "k1", "fail", unheadedCommit)
+		failRead(rig, dependencyIssueRepository)
+		read, logID, lines := rig.readLogged(t, discoveryWriter, "the read whose second subject holds a pass and a fail")
+		wantPass(t, read, "k1", model.PassStandsNo, failed+": no (fail)",
+			fmt.Sprintf("pull request 62 at %.7s: unknown (%s)", unheadedCommit, model.PassStandsReasonPassAndFail))
+		for _, line := range lines {
+			if line["msg"] == resultsCauseMessage && line["log_id"] == logID {
+				t.Errorf("the read writes a cause line though no answer of k1 rests on a read that failed: %v", line)
+			}
+		}
 	})
 }
 

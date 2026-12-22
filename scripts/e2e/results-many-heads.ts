@@ -4300,17 +4300,33 @@ function negativeControls(
       (problem) => problem.includes("no diagnostic line of its request names")
     );
   }
+  type WidthPlant = readonly [
+    string,
+    (evidence: IntakeWidthEvidence) => IntakeWidthEvidence,
+    (problem: string) => boolean,
+  ];
+  const plantWidth = (
+    cell: string,
+    judged: (evidence: IntakeWidthEvidence) => string[],
+    plants: readonly WidthPlant[]
+  ) => {
+    const intake = loadCell(cell)?.history?.intake_width ?? null;
+    for (const [moved, move, names] of plants) {
+      const planted = intake === null ? undefined : move(intake);
+      plant(
+        `${cell}'s evidence with ${moved}`,
+        [cell],
+        planted === undefined ? undefined : { ...planted },
+        () => (planted === undefined ? [] : judged(planted)),
+        names
+      );
+    }
+  };
   // The intake-width judge, fed its cell's own evidence with one thing moved: one compare page more
   // in flight than the intake's width, the row read whole only past the intake's history deadline,
   // and the row stored incomplete, as the history deadline leaves it where the pages are asked one
   // at a time.
-  const widthCell = "c9q-intake-width-head";
-  const intake = loadCell(widthCell)?.history?.intake_width ?? null;
-  const widthPlants: readonly [
-    string,
-    (evidence: IntakeWidthEvidence) => IntakeWidthEvidence,
-    (problem: string) => boolean,
-  ][] = [
+  plantWidth("c9q-intake-width-head", intakeWidthProblems, [
     [
       `its compare_history peak moved to ${intakeHistoryWidth + 1}`,
       (evidence) => ({ ...evidence, compare_peak: intakeHistoryWidth + 1 }),
@@ -4330,17 +4346,27 @@ function negativeControls(
       (evidence) => ({ ...evidence, complete: false, whole_read_ms: null }),
       (problem) => problem.includes("head row is stored incomplete"),
     ],
-  ];
-  for (const [moved, move, names] of widthPlants) {
-    const planted = intake === null ? undefined : move(intake);
-    plant(
-      `${widthCell}'s evidence with ${moved}`,
-      [widthCell],
-      planted === undefined ? undefined : { ...planted },
-      () => (planted === undefined ? [] : intakeWidthProblems(planted)),
-      names
-    );
-  }
+  ]);
+  // The control's judge, fed the build before's own evidence with one thing moved: its compare
+  // pages asked as many at once as the head asks them, and its history read ended inside the
+  // deadline with every compare page asked, as a read that deadline never stopped.
+  plantWidth("c9q-intake-width-before", intakeWidthControlProblems, [
+    [
+      `its compare_history peak moved to ${intakeHistoryWidth}`,
+      (evidence) => ({ ...evidence, compare_peak: intakeHistoryWidth }),
+      (problem) =>
+        problem.startsWith(`compare_history peaked at ${intakeHistoryWidth} in flight, where`),
+    ],
+    [
+      `its last history call ending ${intakeHistoryDeadlineMs - 1} ms after the envelope and every compare page asked`,
+      (evidence) => ({
+        ...evidence,
+        compare_pages: evidence.want_pages,
+        last_history_ms: evidence.announced_ms + intakeHistoryDeadlineMs - 1,
+      }),
+      (problem) => problem.includes("nothing shows that deadline stopped its history read"),
+    ],
+  ]);
   // 5i's full text with h-selectors' words replaced by the bare tally a released client prints.
   const formsCell = "c5i-head-full";
   const formsRead = firstReadOf(formsCell);

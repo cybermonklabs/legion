@@ -3,9 +3,12 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,9 +16,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -577,42 +583,73 @@ func storeUnprovenHead(t *testing.T, database *store.Store, repo string, number 
 	}
 }
 
-// TestAnUnprovenHeadInALinkedRepositoryLeavesTheOwnRepositorysHeadProven: the issue's pull request
-// 7 of its own repository is open at headCommit with a whole read's marker, where k1 holds a pass,
-// and pull request 7 of parityLinkedRepo, open at the same commit, is credited to the issue by a
-// commit trailer no whole read proved. The read's read again of the linked one finds the App cannot
-// read that repository, so it stays unproven. The two are two heads: the pass stands at the issue's
-// own pull request 7, which is a subject whose pass stands, and only the linked one reads not known.
+// TestAnUnprovenHeadInALinkedRepositoryLeavesTheOwnRepositorysHeadProven: two pull requests 7, one
+// of the issue's own repository and one of parityLinkedRepo, are open at one commit, where k1 holds
+// a pass, and only one is proven. The two are two heads: the pass stands at the proven one, which is
+// a subject whose pass stands, and only the other reads not known.
+//   - The issue's own pull request 7 has a whole read's marker, and the other repository's is
+//     credited to the issue by a commit trailer no whole read proved; the read's read again of it
+//     finds the App cannot read that repository, so it stays unproven.
+//   - The issue links parityLinkedRepo's pull request 7, which the link proves, and a result of that
+//     repository is recorded at the commit; the issue's own pull request 7 is credited by a commit
+//     trailer no whole read proved, and GitHub answers its read again 500.
 func TestAnUnprovenHeadInALinkedRepositoryLeavesTheOwnRepositorysHeadProven(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
-	own := fmt.Sprintf("pull request 7 at %.7s", headCommit)
-	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-		rig := newDiscoveryRig(t, appKey, "UPL")
-		rig.upload(t, parityBeforeMergeCheck)
-		rig.record(t, passAtHead, "k1", "pass", headCommit)
-		storeParityHead(t, rig.stack.rig.database, 7, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
-		storeUnprovenHead(t, rig.stack.rig.database, parityLinkedRepo, 7, "open", headCommit, rig.issue)
-		read, _ := rig.read(t, caller, "the read of the two pull requests 7")
-		rig.wantStands(t, read, "k1", passAtHead, model.CommitAtBasis+" "+own)
-		wantPass(t, read, "k1", model.PassStandsUnknown, own+": yes", own+" of "+parityLinkedRepo+": unknown (read_failed)")
+	t.Run("a pull request of another repository credited by a commit trailer", func(t *testing.T) {
+		t.Parallel()
+		own := fmt.Sprintf("pull request 7 at %.7s", headCommit)
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig := newDiscoveryRig(t, appKey, "UPL")
+			rig.upload(t, parityBeforeMergeCheck)
+			rig.record(t, passAtHead, "k1", "pass", headCommit)
+			storeParityHead(t, rig.stack.rig.database, 7, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
+			storeUnprovenHead(t, rig.stack.rig.database, parityLinkedRepo, 7, "open", headCommit, rig.issue)
+			read, _ := rig.read(t, caller, "the read of the two pull requests 7")
+			rig.wantStands(t, read, "k1", passAtHead, model.CommitAtBasis+" "+own)
+			wantPass(t, read, "k1", model.PassStandsUnknown, own+": yes", own+" of "+parityLinkedRepo+": unknown (read_failed)")
+		})
+	})
+	t.Run("a pull request the issue links", func(t *testing.T) {
+		t.Parallel()
+		own := fmt.Sprintf("pull request 7 at %.7s", unheadedCommit)
+		linked := own + " of " + parityLinkedRepo
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig := newDiscoveryRig(t, appKey, "UPK")
+			rig.upload(t, parityBeforeMergeCheck)
+			rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+			rig.stack.github.linksTo(parityLinked{held: []string{unheadedCommit}, states: map[int]string{7: "open"}})
+			linkPullRequests(t, rig.stack.rig.handler, rig.issue, "https://github.com/"+parityLinkedRepo+"/pull/7")
+			rig.storeHead(t, parityLinkedRepo, 7, "", true)
+			storeUnprovenHead(t, rig.stack.rig.database, parityRepo, 7, "open", unheadedCommit, rig.issue)
+			rig.spellCommitRepo(t, passAtUnheaded, parityLinkedRepo)
+			rig.github.answer(parityPull+" of "+parityRepo, discoveryServerError)
+			read, _ := rig.read(t, caller, "the read of the two pull requests 7")
+			rig.wantStands(t, read, "k1", passAtUnheaded, model.CommitAtBasis+" "+linked)
+			wantPass(t, read, "k1", model.PassStandsUnknown, linked+": yes", own+": unknown (read_failed)")
+		})
 	})
 }
 
 // TestARefusedUnprovenRowNamesWhatGitHubRefused: pull request 7 of parityLinkedRepo, open at
 // headCommit, is credited to the issue by a commit trailer no whole read proved, and the App is not
 // installed on that repository. The read's read again of the pull request is refused, so k1, whose
-// pass is at that head alone, reads not known, and its cause names the refusal and the read GitHub
-// refused: its log_id, its moment and its error. A writer's read stamps the row with that read, so
-// its read a minute later asks GitHub nothing for the row and names the first read; a read-only
-// caller's read stores nothing, so its read a minute later reads the row again and names itself.
+// pass is at that head alone, reads not known, and its cause is the refusal and names the read
+// GitHub refused: its log_id, its moment and its error. A writer's read stamps the row with that
+// read, so its read a minute later asks GitHub nothing for the row and names the first read; a
+// read-only caller's read stores nothing, so its read a minute later reads the row again, is refused
+// again and names itself.
 func TestARefusedUnprovenRowNamesWhatGitHubRefused(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
-	const refusal = "not installed"
+	// The stamp keeps the refusal's text, which holds that of the error the App's client refuses with.
+	refusal := githubapp.ErrNoInstallation.Error()
 	linked := map[string]any{"repo": parityLinkedRepo, "number": float64(7)}
 	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-		rig := newDiagnosticsRig(t, appKey, "UPR", nil)
+		var recorded logtest.Recorder
+		rig := newDiagnosticsRig(t, appKey, "UPR", func(options *testServerOptions) {
+			options.logger = slog.New(slog.NewMultiHandler(options.logger.Handler(), &recorded))
+		})
 		rig.upload(t, parityBeforeMergeCheck)
 		rig.record(t, passAtHead, "k1", "pass", headCommit)
 		storeUnprovenHead(t, rig.stack.rig.database, parityLinkedRepo, 7, "open", headCommit, rig.issue)
@@ -620,7 +657,8 @@ func TestARefusedUnprovenRowNamesWhatGitHubRefused(t *testing.T) {
 		firstAt := rig.clock.now()
 		read, firstID, lines := rig.readLogged(t, caller, "the read whose read again GitHub refuses")
 		wantNotKnown(t, read, "k1")
-		wantEarlier(t, lines, firstID, causeWant{dependencyPull, linked, refusal}, earlierAt(firstID, firstAt, refusal))
+		wantEarlier(t, lines, firstID, causeWant{dependencyPull, linked, ""}, earlierAt(firstID, firstAt, refusal))
+		wantCauseIs(t, recorded.Records(), firstID, dependencyPull, githubapp.ErrNoInstallation)
 
 		rig.clock.advance(time.Minute)
 		secondAt := rig.clock.now()
@@ -629,7 +667,103 @@ func TestARefusedUnprovenRowNamesWhatGitHubRefused(t *testing.T) {
 		if caller == discoveryWriter {
 			wantEarlier(t, lines, secondID, causeWant{dependencyPull, linked, ""}, earlierAt(firstID, firstAt, refusal))
 		} else {
-			wantEarlier(t, lines, secondID, causeWant{dependencyPull, linked, refusal}, earlierAt(secondID, secondAt, refusal))
+			wantEarlier(t, lines, secondID, causeWant{dependencyPull, linked, ""}, earlierAt(secondID, secondAt, refusal))
+			wantCauseIs(t, recorded.Records(), secondID, dependencyPull, githubapp.ErrNoInstallation)
+		}
+	})
+}
+
+// wantCauseIs asserts that records hold a cause line of the read logID names whose dependency is
+// dependency and whose error is target (errors.Is).
+func wantCauseIs(t *testing.T, records []slog.Record, logID, dependency string, target error) {
+	t.Helper()
+	var errs []error
+	for _, record := range records {
+		if record.Message != resultsCauseMessage {
+			continue
+		}
+		attrs := map[string]any{}
+		record.Attrs(func(attr slog.Attr) bool {
+			attrs[attr.Key] = attr.Value.Any()
+			return true
+		})
+		if attrs["log_id"] != logID || attrs["dependency"] != dependency {
+			continue
+		}
+		err, _ := attrs["error"].(error)
+		if errors.Is(err, target) {
+			return
+		}
+		errs = append(errs, err)
+	}
+	t.Errorf("no cause line of log_id %s and the dependency %q has an error that is %v; its lines of that dependency have %v", logID, dependency, target, errs)
+}
+
+// TestAnUnprovenRowThisReadDoesNotReadAgainNamesItsStamp: pull request 62, open at unheadedCommit,
+// where k1 holds a pass, is credited to the issue by a commit trailer no whole read proved and holds
+// the stamp of the read that left it so. Where this read does not read it again, its cause names
+// that read: its id, its moment and its error.
+//   - Dispatch holds no GitHub App, so no read reads it again: k1 reads not known, and the cause
+//     line of 62's history names that read.
+//   - The request ends before the read again begins: 62's cause names that read.
+func TestAnUnprovenRowThisReadDoesNotReadAgainNamesItsStamp(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	const by, cause = "the read that left #62 unproven", "the history read stopped"
+	stamped := func(t *testing.T, rig *diagnosticsRig) time.Time {
+		t.Helper()
+		rig.upload(t, parityBeforeMergeCheck)
+		rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+		database := rig.stack.rig.database
+		storeUnprovenHead(t, database, parityRepo, 62, "open", unheadedCommit, rig.issue)
+		at := rig.clock.now().Add(-10 * time.Minute).Truncate(time.Microsecond)
+		if _, err := database.Pool.Exec(t.Context(), `
+			update pull_request_heads set attribution_incomplete_by = $2, attribution_incomplete_cause = $3,
+				attribution_incomplete_at = $4
+			where repo = $1 and number = 62`, parityRepo, by, cause, at); err != nil {
+			t.Fatalf("stamp #62 with the read that left it unproven: %v", err)
+		}
+		return at
+	}
+	t.Run("no GitHub App", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig := newDiagnosticsRig(t, appKey, "UPS", func(options *testServerOptions) { options.app = nil })
+			if rig.served.deps.GitHub != nil {
+				t.Fatal("the fixture holds a GitHub client, want a Dispatch with no GitHub App")
+			}
+			at := stamped(t, rig)
+			read, id, lines := rig.readLogged(t, caller, "the read of the unproven row")
+			wantNotKnown(t, read, "k1")
+			wantEarlier(t, lines, id, causeWant{dependencyHistory, map[string]any{"repo": parityRepo, "number": float64(62)}, errStillUnproven.Error()},
+				earlierAt(by, at, cause))
+		})
+	})
+	t.Run("a request that ends before the read again", func(t *testing.T) {
+		t.Parallel()
+		rig := newDiagnosticsRig(t, appKey, "UPT", nil)
+		at := stamped(t, rig)
+		// The read of the heads answers after the request ended, as one under way at its end does.
+		rig.served.resultsReadContext = func(ctx context.Context, dependency string) context.Context {
+			if dependency == dependencyIssueHeads {
+				return context.WithoutCancel(ctx)
+			}
+			return ctx
+		}
+		ended, end := context.WithCancel(t.Context())
+		end()
+		reader := newComparisonReader(ended, rig.served, noCommitNamed, slog.New(slog.DiscardHandler))
+		reader.resolveUnproven(ended, []displaymodel.CheckBlock{{IssueKey: rig.issue}})
+		heads, err := reader.attributedHeads(t.Context(), rig.issue)
+		if err != nil {
+			t.Fatalf("read the issue's heads: %v", err)
+		}
+		causes := reader.capture(func() { reader.unprovenBases(heads) })
+		var earlier *delivery.EarlierReadError
+		if len(causes) != 1 || causes[0].key != (causeKey{dependency: dependencyHistory, repo: parityRepo, number: 62}) ||
+			!errors.Is(causes[0].err, errStillUnproven) || !errors.As(causes[0].err, &earlier) ||
+			earlier.Read.By != by || !earlier.Read.At.Equal(at) || earlier.Read.Cause != cause {
+			t.Errorf("the unproven heads met %+v, want #62's history still unproven, naming the read %q made at %v whose error is %q", causes, by, at, cause)
 		}
 	})
 }
@@ -637,33 +771,28 @@ func TestARefusedUnprovenRowNamesWhatGitHubRefused(t *testing.T) {
 // TestAProvenBasisAtACommitWinsOverAnUnprovenOne: k1 holds a pass at unheadedCommit, which heads
 // two open pull requests of the issue's repository: 62, credited by a commit trailer no whole read
 // proved, whose read again GitHub answers 500, and 41, with a whole read's marker, learned before
-// 62, so 62 is the first basis at the commit. The pass stands at 41, the proven basis, whether the
-// issue's repository resolves or its resolve fails, where no basis can be told by its repository.
+// 62, so 62 is the first basis at the commit, as the check names its bases. The pass stands at 41,
+// the proven basis, whether the issue's repository resolves or its resolve fails, where no basis can
+// be told by its repository.
 func TestAProvenBasisAtACommitWinsOverAnUnprovenOne(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
+	unproven := fmt.Sprintf("pull request 62 at %.7s", unheadedCommit)
 	proven := fmt.Sprintf("pull request 41 at %.7s", unheadedCommit)
 	for _, row := range []struct {
 		name    string
 		project string
-		resolve func(rig *discoveryRig)
+		resolve func(rig *diagnosticsRig)
 	}{
-		{name: "the issue resolves to its repository", project: "UPW", resolve: func(*discoveryRig) {}},
-		{name: "the resolve of the issue's repository fails", project: "UPV", resolve: func(rig *discoveryRig) {
-			rig.served.resultsReadContext = func(ctx context.Context, dependency string) context.Context {
-				if dependency != dependencyIssueRepository {
-					return ctx
-				}
-				failing, cancel := context.WithCancel(ctx)
-				cancel()
-				return failing
-			}
+		{name: "the issue resolves to its repository", project: "UPW", resolve: func(*diagnosticsRig) {}},
+		{name: "the resolve of the issue's repository fails", project: "UPV", resolve: func(rig *diagnosticsRig) {
+			failRead(rig, dependencyIssueRepository)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-				rig := newDiscoveryRig(t, appKey, row.project)
+				rig := newDiagnosticsRig(t, appKey, row.project, nil)
 				rig.upload(t, parityBeforeMergeCheck)
 				rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
 				storeUnprovenHead(t, rig.stack.rig.database, parityRepo, 62, "open", unheadedCommit, rig.issue)
@@ -671,10 +800,36 @@ func TestAProvenBasisAtACommitWinsOverAnUnprovenOne(t *testing.T) {
 				rig.github.answer(parityPull+" of "+parityRepo, discoveryServerError)
 				row.resolve(rig)
 				read, _ := rig.read(t, caller, "the read of the two pull requests at one commit")
+				wantComparedWith(t, read, "k1", unproven, proven)
 				rig.wantStands(t, read, "k1", passAtUnheaded, model.CommitAtBasis+" "+proven)
 			})
 		})
 	}
+}
+
+// TestAnIssueWithNoRepositoryKeepsTwoRepositoriesHeadsApart: the resolve of the issue's repository
+// fails, so no basis names a repository, and k1 holds a pass at unheadedCommit, which heads two open
+// pull requests 62 credited to the issue, neither through a link: the issue's repository's, with a
+// whole read's marker, and parityLinkedRepo's, credited by a commit trailer no whole read proved,
+// which the App cannot read again. The two are two heads: the pass stands at the proven one, which
+// is a subject whose pass stands, and only the other's subject reads not known.
+func TestAnIssueWithNoRepositoryKeepsTwoRepositoriesHeadsApart(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	head := fmt.Sprintf("pull request 62 at %.7s", unheadedCommit)
+	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+		rig := newDiagnosticsRig(t, appKey, "UPN", nil)
+		rig.upload(t, parityBeforeMergeCheck)
+		rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+		storeParityHead(t, rig.stack.rig.database, 62, unheadedCommit, rig.issue, rig.clock.now().Add(-time.Hour))
+		storeUnprovenHead(t, rig.stack.rig.database, parityLinkedRepo, 62, "open", unheadedCommit, rig.issue)
+		failRead(rig, dependencyIssueRepository)
+		read, _ := rig.read(t, caller, "the read of the two pull requests 62")
+		rig.wantStands(t, read, "k1", passAtUnheaded, model.CommitAtBasis+" "+head)
+		if got, want := subjectTexts(checkOf(t, read, "k1").PassStands), []string{head + ": unknown (read_failed)", head + ": yes"}; !slices.Equal(got, want) {
+			t.Errorf("k1 names the subjects %q, want %q", got, want)
+		}
+	})
 }
 
 // TestACutBodyCopyOfTheRowsOwnSecondIsReadAgain: pull request 62, open at unheadedCommit, was read
@@ -683,25 +838,33 @@ func TestAProvenBasisAtACommitWinsOverAnUnprovenOne(t *testing.T) {
 // then leaves the row incomplete, unproven and stamped with the copy's own read, keeping the read
 // time and the rule of the read before it (delivery's headLaidRules). No read of the pull request
 // was refused, so the next read that names no commit reads it again, rather than answer it refused
-// within the hour. The control is a row whose read again GitHub answers 404: the writer's read
-// stamps it, so its read a minute later asks GitHub nothing for it; a read-only caller's read
-// stores no stamp, so its read a minute later asks again.
+// within the hour. Two controls read again a row credited the same way that no whole read proved:
+//   - GitHub answers the read again 404. The writer's read leaves the row incomplete, stamped with
+//     the refusal, so its read a minute later asks GitHub nothing for it and names the first read
+//     as the one GitHub refused; a read-only caller's read stores no stamp, so its read a minute
+//     later asks again and names itself.
+//   - GitHub answers the pull request and 502 at every try of its history. The writer's read leaves
+//     the row incomplete with its own stamp, which records no refusal, so its read a minute later
+//     reads the row again, as a read-only caller's does.
 func TestACutBodyCopyOfTheRowsOwnSecondIsReadAgain(t *testing.T) {
 	t.Parallel()
 	appKey := fixtureAppPEM(t)
 	pull := parityPull + " of " + parityRepo
-	newRig := func(t *testing.T, project string) *discoveryRig {
+	row := map[string]any{"repo": parityRepo, "number": float64(62)}
+	newRig := func(t *testing.T, project string) (*diagnosticsRig, *logtest.Recorder) {
 		t.Helper()
-		rig := newDiscoveryRig(t, appKey, project)
+		recorded := &logtest.Recorder{}
+		rig := newDiagnosticsRig(t, appKey, project, func(options *testServerOptions) {
+			options.logger = slog.New(slog.NewMultiHandler(options.logger.Handler(), recorded))
+		})
 		rig.upload(t, parityBeforeMergeCheck)
 		rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
-		return rig
+		return rig, recorded
 	}
-
 	t.Run("a cut body's copy of the row's own second", func(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig := newRig(t, "UPX")
+			rig, _ := newRig(t, "UPX")
 			database := rig.stack.rig.database
 			ctx := context.Background()
 			eventAt := time.Date(2026, time.November, 1, 9, 0, 0, 0, time.UTC)
@@ -751,18 +914,82 @@ func TestACutBodyCopyOfTheRowsOwnSecondIsReadAgain(t *testing.T) {
 	t.Run("control: a row whose read again GitHub answers 404", func(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
-			rig := newRig(t, "UPY")
-			storeUnprovenHead(t, rig.stack.rig.database, parityRepo, 62, "open", unheadedCommit, rig.issue)
-			_, asked := rig.read(t, caller, "the read whose read again GitHub answers 404")
-			wantAsked(t, asked, pull, 1)
-			rig.clock.advance(time.Minute)
-			read, asked := rig.read(t, caller, "the read a minute later")
-			again := 0
-			if caller == discoveryReadOnly {
-				again = 1
+			rig, recorded := newRig(t, "UPY")
+			database := rig.stack.rig.database
+			storeUnprovenHead(t, database, parityRepo, 62, "open", unheadedCommit, rig.issue)
+			firstAt, before := rig.clock.now(), rig.github.snapshot()
+			_, firstID, _ := rig.readLogged(t, caller, "the read whose read again GitHub answers 404")
+			wantAsked(t, rig.github.since(before), pull, 1)
+			wantCauseIs(t, recorded.Records(), firstID, dependencyPull, delivery.ErrPullRequestNotFound)
+			wantStamp := headStamp{}
+			if caller == discoveryWriter {
+				wantStamp = headStamp{by: firstID, refused: true}
 			}
-			wantAsked(t, asked, pull, again)
+			if got := storedStamp(t, database, 62); got != wantStamp {
+				t.Errorf("#62 after the first read holds %+v, want %+v", got, wantStamp)
+			}
+			rig.clock.advance(time.Minute)
+			secondAt, before := rig.clock.now(), rig.github.snapshot()
+			read, secondID, lines := rig.readLogged(t, caller, "the read a minute later")
+			if caller == discoveryWriter {
+				wantAsked(t, rig.github.since(before), pull, 0)
+				wantEarlier(t, lines, secondID, causeWant{dependencyPull, row, ""}, earlierAt(firstID, firstAt, delivery.ErrPullRequestNotFound.Error()))
+			} else {
+				wantAsked(t, rig.github.since(before), pull, 1)
+				wantEarlier(t, lines, secondID, causeWant{dependencyPull, row, ""}, earlierAt(secondID, secondAt, delivery.ErrPullRequestNotFound.Error()))
+			}
 			rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
 		})
 	})
+
+	t.Run("control: a row whose history GitHub answers 502 at every try", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, _ := newRig(t, "UPZ")
+			database := rig.stack.rig.database
+			storeUnprovenHead(t, database, parityRepo, 62, "open", unheadedCommit, rig.issue)
+			rig.answersOneCommit("Tidy the build\n\nDispatch: "+rig.issue, rig.clock.now().Add(time.Minute))
+			rig.github.answer(messagesKey(parityRepo, 62), discoveryBadGateway)
+			before := rig.github.snapshot()
+			_, firstID, _ := rig.readLogged(t, caller, "the read whose read again of the history GitHub answers 502")
+			asked := rig.github.since(before)
+			wantAsked(t, asked, pull, 1)
+			if asked[messagesKey(parityRepo, 62)] == 0 {
+				t.Errorf("the first read asked GitHub nothing of #62's history, want its tries (all it asked: %v)", asked)
+			}
+			wantStamp := headStamp{}
+			if caller == discoveryWriter {
+				wantStamp = headStamp{by: firstID}
+			}
+			if got := storedStamp(t, database, 62); got != wantStamp {
+				t.Errorf("#62 after the first read holds %+v, want %+v", got, wantStamp)
+			}
+			rig.clock.advance(time.Minute)
+			read, asked := rig.read(t, caller, "the read a minute later")
+			wantAsked(t, asked, pull, 1)
+			rig.wantStands(t, read, "k1", passAtUnheaded, notKnownResult)
+		})
+	})
+}
+
+// headStamp is what the row of a pull request of parityRepo holds of the read that last left it
+// incomplete (storedStamp): the read its stamp names, "" for none, and whether the stamp records a
+// refusal, its moment the row's read time (delivery.AttributedHead.Refused). complete is whether
+// its attribution is complete.
+type headStamp struct {
+	complete bool
+	by       string
+	refused  bool
+}
+
+// storedStamp is the headStamp of parityRepo's pull request number.
+func storedStamp(t *testing.T, database *store.Store, number int) headStamp {
+	t.Helper()
+	var stamp headStamp
+	if err := database.Pool.QueryRow(context.Background(), `
+		select attribution_complete, coalesce(attribution_incomplete_by, ''), coalesce(attribution_incomplete_at = checked_at, false)
+		from pull_request_heads where repo = $1 and number = $2`, parityRepo, number).Scan(&stamp.complete, &stamp.by, &stamp.refused); err != nil {
+		t.Fatalf("read the stamp of %s#%d: %v", parityRepo, number, err)
+	}
+	return stamp
 }

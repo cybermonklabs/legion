@@ -18,7 +18,7 @@ import (
 // reason reservationHeldWhy gives. Its pages are the pull request, its commit list's and its
 // comparison's, as many as the two steps of its reservation take, which is at most the pass's
 // whole allowance (attributionBackfillCalls), and githubapp.RequestTimeout is the client's own
-// bound on a call, which cmd/dispatch leaves at that.
+// bound on a call.
 var reservationHeld = attributionTokenCalls*githubapp.RequestTimeout + attributionBackfillCalls*pageHeld() + githubapp.LimitRecordTimeout
 
 // pageHeld is the longest readGitHubPage takes on one page: githubPageAttempts attempts of up to

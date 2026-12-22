@@ -15,7 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -472,10 +474,10 @@ func TestHeadsStoredAtAnswersAsHeadStoredAtForEachCommit(t *testing.T) {
 
 // Within one read a pull request's row is written once for each set of its facts: an answer with
 // the facts the read last wrote for it, other than the read time the walk stamps, is no write
-// and counts as written, since the read's settle and what it learned rest on that count. An
-// answer whose head, base, state, updated_at, attribution or completeness differs from the read's
-// last write writes again, and so does one that returns to facts an earlier write held after
-// another write changed them. Another read's memo writes the row again.
+// and counts as written. An answer whose head, base, state, updated_at, attribution or
+// completeness differs from the read's last write writes again, and so does one that returns to
+// facts an earlier write held after another write changed them. Another read's memo writes the row
+// again.
 func TestAReadWritesEachHeadRowOnce(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1052,6 +1054,37 @@ func TestReadCommitPullsTellsAPullRequestOfAnotherRepository(t *testing.T) {
 		if pulls.OtherBase != row.other {
 			t.Fatalf("OtherBase of an answer with %s = %v, want %v", row.name, pulls.OtherBase, row.other)
 		}
+	}
+}
+
+// TestAFailedReadOfTheCandidatesIssuesIsTheDatabases: a commit-pulls read whose attribution's read
+// of the issues a pull request's candidates name fails in the database answers that failure as a
+// StoreReadError, which its caller tells from GitHub's. The control is the same read with the
+// statement NewAttributor builds, which answers the pull request.
+func TestAFailedReadOfTheCandidatesIssuesIsTheDatabases(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `[{"number":3,"title":"the work","body":"","html_url":"https://github.com/acme/widgets/pull/3",
+			"state":"open","merged":false,"updated_at":"2026-12-18T07:15:08Z",
+			"head":{"ref":"topic","sha":"7777777777777777777777777777777777777777","repo":null},
+			"base":{"ref":"main","repo":{"full_name":"acme/widgets"}}}]`)
+	})
+	read := func(attributor *Attributor) (CommitPulls, error) {
+		return attributor.ReadCommitPulls(ctx, pool, fake.newTestClient(), nil, HeadAnswers{}, "acme/widgets", sha("6"), time.Now())
+	}
+	if pulls, err := read(NewAttributor()); err != nil || len(pulls.Heads) != 1 {
+		t.Fatalf("the control read answered %+v and %v, want #3", pulls.Heads, err)
+	}
+	failing := NewAttributor()
+	// Postgres refuses to divide by zero, so each run of the statement fails in the database.
+	failing.candidatesQuery += " limit 1/0"
+	_, err := read(failing)
+	var stored *StoreReadError
+	var refused *pgconn.PgError
+	if !errors.As(err, &stored) || !errors.As(stored.Err, &refused) || refused.Code != pgerrcode.DivisionByZero {
+		t.Fatalf("the read whose read of the candidates' issues fails in the database answered %v, want a StoreReadError holding Postgres's refusal", err)
 	}
 }
 

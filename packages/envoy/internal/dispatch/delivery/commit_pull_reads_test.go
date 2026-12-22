@@ -156,8 +156,8 @@ func TestASettledCommitIsRefusedUntilItsSpanEndsAndTheSweepKeepsItUntilThen(t *t
 // that asked, while the mark holds the pair, and nothing for a pair no failed mark holds: a claim
 // in flight, a completed one, a mark whose span has passed, or a late Fail of a claim that lapsed
 // and was granted again. The sweep keeps the mark inside that span and drops it after. A claim its
-// holder released (Release), because its store failed or its request ended, leaves nothing: no
-// claim, no failed mark and no settle, so the next claim is granted at once.
+// holder released (Release) leaves nothing: no claim, no failed mark and no settle, so the next
+// claim is granted at once.
 func TestAFailedCommitPullReadAnswersFailedUntilItsSpanEnds(t *testing.T) {
 	t.Parallel()
 	var reads CommitPullReads
@@ -520,8 +520,7 @@ func TestAnAnsweredReadIsCommittedBeforeSweepingAnUnrelatedPair(t *testing.T) {
 
 // One sweep after a read's records drops every record whose hold has ended at the caller's clock,
 // whatever pair it is of, and keeps every record still standing. A record drops no row of another
-// pair (RecordCommitPullAnswered), so each record stands until the sweep, which a read runs once
-// for all of its records (SweepCommitPullReads).
+// pair (RecordCommitPullAnswered), so each record stands until a sweep (SweepCommitPullReads).
 func TestOneSweepDropsEveryExpiredRecord(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

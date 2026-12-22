@@ -481,8 +481,7 @@ func (c *Client) ListCommitPullRequests(ctx context.Context, owner, repo, sha st
 // <the decoder's error>", or "decode commits of the comparison of <o>/<r> <base>...<head> page
 // <p>: <the decoder's error>" for a comparison). A comparison's page 1 that holds no commit of a
 // total above 0 is one too, whose text says so in place of a decoder's error. The same read meets
-// the same body again, so the delivery attribution counts it among the commit reads GitHub refuses
-// for good.
+// the same body again.
 var ErrCommitPageUndecodable = errors.New("decode commits")
 
 // Commit is one commit of a pull request's history: its sha and its message.

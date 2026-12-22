@@ -965,9 +965,8 @@ func newStandInRow(t *testing.T, project string, row provenHistory, title, body 
 // caller; the writer's row stays complete and read, decided by its history, owes the merge window
 // no link read, and keeps its keys, so a second read makes no history call either. A row whose
 // title mention decides through the stand-in, its history naming no issue, makes no history call,
-// and stores that its history decided; a later incomplete write at the same head and base leaves it
-// incomplete, with no marker and not history decided, keeping its issue and its keys. A row at
-// another head, whose keys were read there, on another base, or of an older rule reads the history.
+// and stores that its history decided. A row at another head, whose keys were read there, on
+// another base, or of an older rule reads the history.
 func TestAProvenRowStandsInForTheHistory(t *testing.T) {
 	t.Parallel()
 	proven := func() provenHistory {
@@ -1015,18 +1014,6 @@ func TestAProvenRowStandsInForTheHistory(t *testing.T) {
 		wantStoodIn(t, rig.histories.since(before), unheadedCommit)
 		if stored := readStoredHistoryRow(t, database, 62); !stored.complete || !stored.historyDecided() || stored.source != "title_body" {
 			t.Errorf("the writer stored #62 %s, want it credited by its title, complete and decided by its history", stored)
-		}
-		later := time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)
-		if err := delivery.UpsertPullRequestHead(context.Background(), database.Pool, nil, delivery.PullRequestHead{
-			Repo: parityRepo, Number: 62, HeadSHA: pastHeadCommit, HeadRef: "legion/x", BaseRef: "main", State: "open",
-			AttributionSource: "none", Title: rig.issue + " the work", URL: "https://github.com/" + parityRepo + "/pull/62",
-			EventAt: &later,
-		}); err != nil {
-			t.Fatalf("write #62 incomplete at its head and base: %v", err)
-		}
-		if stored := readStoredHistoryRow(t, database, 62); stored.complete || stored.marked || stored.historyDecided() || stored.issue != rig.issue ||
-			!stored.keysAt(pastHeadCommit) {
-			t.Errorf("the incomplete write left #62 %s, want it incomplete, with no marker, not decided by its history, credited to %s and its keys kept", stored, rig.issue)
 		}
 	})
 	for _, row := range []struct {

@@ -553,9 +553,7 @@ const intakeMaxAckPending = 4
 // write's history deadline (intakeTuning.historyTimeout, 40 s). That holds where GitHub serves a
 // comparison 250 commits a page (comparePageSize); 1.37 s is the slowest page #10241's reads
 // measured, not a figure GitHub states. Each message's read has its own two, so what the intake's
-// other messages read takes none of them. The intake's share of the process's GitHub calls
-// (packages/envoy/ARCHITECTURE.md) is 8: intakeMaxAckPending messages at once, at most 2 calls
-// each.
+// other messages read takes none of them.
 const intakeHistoryWidth = 2
 
 // ackWait is how long NATS waits for an acknowledgement before redelivering. Derived from the

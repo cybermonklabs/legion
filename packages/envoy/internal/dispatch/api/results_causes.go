@@ -9,21 +9,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// results_causes.go holds what a results read says of each read of its own that failed: the cause
-// (readCause) a check it answers not known rests on. Each place a read fails keeps its cause beside
-// the answer it gives, in the memo entry the answer is kept in, and hands it to the read's open
-// capture frames (met); answer captures what its check met, and where the check's answer rests on a
-// read that did not answer, its pass unknown, a result unknown, its CI unread or a subject not
-// known (restsOnNotKnownRead), it serves each cause it met. Once every check is answered the read
-// writes one line per cause it served (writeCauses), at Info, through its own logger, which names
-// the read's log_id (resultsLog: its request's, or an id a merge bot gate read mints, having no
-// request), with the checks the cause served. So the answer of each such check names the causes it
-// met, and a cause is named once per read, whatever the number of checks it serves: two reads at
-// once write two sets of lines, each under its own log_id. A cause that rests on an earlier read's
-// failure, another request's, a merge bot gate read's, the intake's, or a pass of the delivery
-// reconcile or the merge window's, in this process or another, also names that read where the
-// claim, the hold or the row it believes holds that read's stamp (delivery.EarlierReadError): its
-// moment and its error, and its id where that read named one.
+// results_causes.go holds the causes (readCause) a results read keeps of the reads behind its
+// checks' answers. Each place a read fails, or an answer it believes leaves nothing to answer with,
+// hands its cause to the read's open capture frames (met); answer captures what its check met and
+// serves it where restsOnNotKnownRead holds for the check. Once every check is answered the read
+// writes one line per cause it served (writeCauses), at Info, through its own logger (resultsLog),
+// with the checks the cause served. A cause that rests on an earlier read names that read where the
+// claim, the hold or the row it believes holds that read's stamp (earlierReadErr): its moment and
+// its error, and its id where that read named one.
 
 // resultsCauseMessage is the line a results read writes of a cause it served (writeCauses).
 const resultsCauseMessage = "dispatch: a results read answers not known for a read that failed"
@@ -58,7 +51,7 @@ var (
 	errClaimFailed           = errors.New("another read of the commit's pull requests failed its claim within the claim's span")
 	errStoredHeadIncomplete  = errors.New("a pull request head stored at the commit holds an attribution that is incomplete or that no whole read proved")
 	errAttributionIncomplete = errors.New("the pull request's attribution is incomplete")
-	errRefusedRecently       = errors.New("GitHub refused the read of the pull request, its repository or its history within the span a refusal is believed")
+	errRefusedRecently       = errors.New("the pull request's row records a read refused within the span a refusal is believed")
 	errStillUnproven         = errors.New("no read of the pull request in this request proved its credit")
 	errNoMergeTime           = errors.New("the merged pull request holds no time of merge, and the current rule already read it")
 	errNoBaseBranch          = errors.New("the merged pull request names no base branch")
@@ -80,9 +73,9 @@ func storedHeadsCause(repo, sha string, err error) readCause {
 }
 
 // unattributedCauses is the cause of each of heads, the rows stored at sha of repo, that is
-// unattributed for the asking issue (delivery.StoredHead.Unattributed), by its number: a row whose
-// attribution is incomplete, an unproven row among them, naming the read whose write left it so
-// where the row holds that read's stamp. None means no row stored there is unattributed.
+// unattributed for the asking issue (delivery.StoredHead.Unattributed), by its number, naming the
+// read whose write left its attribution incomplete where the row holds that read's stamp. None
+// means no row stored there is unattributed.
 func unattributedCauses(repo, sha string, heads []delivery.StoredHead) []readCause {
 	var causes []readCause
 	for _, head := range heads {
@@ -105,10 +98,9 @@ func earlierReadErr(err error, read delivery.EarlierRead) error {
 	return &delivery.EarlierReadError{Err: err, Read: read}
 }
 
-// restsOnNotKnownRead is whether a read's answer of check rests on a read that did not answer: its
-// pass unknown, a result's commit unknown, its CI unread, or a subject unknown with its CI unread or
-// for read_failed, as a head whose credit no whole read proved reads with no result at it, though
-// the pass reads no from another subject.
+// restsOnNotKnownRead is whether the answer of check reads not known somewhere: its pass unknown,
+// for any reason, its CI unread, a subject unknown for read_failed or with its CI unread, or a
+// result's commit unknown.
 func restsOnNotKnownRead(check displaymodel.CheckBlock) bool {
 	unread := func(ci *model.CheckCI) bool { return ci != nil && ci.State == model.CIStateUnread }
 	if check.PassStands.Answer == model.PassStandsUnknown || unread(check.CI) {
@@ -149,10 +141,15 @@ func causesErr(causes []readCause) error {
 }
 
 // cutByTheDeadline is whether the read's own GitHub deadline cut every read behind causes
-// (errResultsGitHubDeadline): a cut that is no answer of GitHub's, so it holds no later read off
-// GitHub (storeClaimed).
+// (cutByItsDeadline), true for none.
 func cutByTheDeadline(causes []readCause) bool {
-	return !slices.ContainsFunc(causes, func(cause readCause) bool { return !errors.Is(cause.err, errResultsGitHubDeadline) })
+	return !slices.ContainsFunc(causes, func(cause readCause) bool { return !cutByItsDeadline(cause) })
+}
+
+// cutByItsDeadline is whether the read's own GitHub deadline cut the read behind cause
+// (errResultsGitHubDeadline).
+func cutByItsDeadline(cause readCause) bool {
+	return errors.Is(cause.err, errResultsGitHubDeadline)
 }
 
 // attrs is the cause's line's fields after the log_id its logger names: the dependency, each key

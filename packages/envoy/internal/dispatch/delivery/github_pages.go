@@ -59,9 +59,9 @@ type pageClock interface {
 // (tokenExpirySlack) before it expires, and one page can take githubPageAttempts attempts of
 // githubapp.RequestTimeout (20 s) and the waits between them, about 63 s, so five slow pages can
 // outlast what a cached token has left; a walk whose visit reconciles between its pages, or a
-// history of many pages, can outlast a fresh token's hour too. An ask the cache answers costs no
-// GitHub call. A read of one or two requests (FetchWorkflowRun, FetchPullRequest) takes one token,
-// which lasts it: two requests take at most about two minutes.
+// history of many pages, can outlast a fresh token's hour too. A read of one or two requests
+// (FetchWorkflowRun, FetchPullRequest) takes one token, which lasts it: two requests take at most
+// about two minutes.
 //
 // Each try runs in a held scope of the pass's attempt (askGitHubPage), and the wait before each
 // try asked again is on waits, the caller's clock (pageClock).
@@ -104,20 +104,18 @@ type callSlots struct {
 	pool, limit chan struct{}
 }
 
-// WithCallSlots is ctx carrying call slots, a delivery value the api's results computation
-// installs: pool, the process's shared calls, and a cap of limit calls of the computation's own.
-// Each GitHub call a delivery read on ctx makes for the computation through askGitHubPage or
-// askGitHub takes one of each for the length of that call alone (takeCallSlot): each try of a
-// page, and each one-call read: a branch compare (askGitHubCommitOnBranch), a holds compare
-// (Branches.CommitHolds) and a read of a repository's default branch (readRepository).
-// The installation-token mints, installation lookups and grant reads its reads wait on take none,
-// nor does RepositoryHoldsCommit's read. So the delivery reads of one computation, side by side or
-// not, keep at most limit page tries and one-call reads in flight to GitHub; those of every
-// computation on pool, with what else takes of pool (api's check-run read of each head), no more
-// than pool holds; and the connections the client takes for its rate-limit ledger before each of
-// those calls with them. No call is held across a wait between tries or another goroutine's work,
-// and a wait for one ends when its context does. The process's whole bound is the call-allowance
-// bullet of packages/envoy/ARCHITECTURE.md.
+// WithCallSlots is ctx carrying call slots, a delivery value: pool, the process's shared calls,
+// and a cap of limit calls of the computation's own. Each GitHub call a delivery read on ctx makes
+// for the computation through askGitHubPage or askGitHub takes one of each for the length of that
+// call alone (takeCallSlot): each try of a page, and each one-call read: a branch compare
+// (askGitHubCommitOnBranch), a holds compare (Branches.CommitHolds) and a read of a repository
+// (readRepository). The installation-token mints, installation lookups and grant reads its reads
+// wait on take none, nor does RepositoryHoldsCommit's read. So the delivery reads of one
+// computation, side by side or not, keep at most limit page tries and one-call reads in flight to
+// GitHub; those of every computation on pool, with what else takes of pool, no more than pool
+// holds; and the connections the client takes for its rate-limit ledger before each of those calls
+// with them. No call is held across a wait between tries or another goroutine's work, and a wait
+// for one ends when its context does.
 func WithCallSlots(ctx context.Context, pool chan struct{}, limit int) context.Context {
 	return context.WithValue(ctx, callSlotsKey{}, callSlots{pool: pool, limit: make(chan struct{}, limit)})
 }
@@ -191,17 +189,14 @@ func askGitHub[Answer any](ctx context.Context, ask func(context.Context) (Answe
 type gitHubDeadlineKey struct{}
 
 // WithGitHubDeadline is ctx carrying stop as the deadline of its GitHub calls, a delivery value as
-// the call slots are (WithCallSlots), which the api's results computation and a recorded result's
-// read-through install. Once stop ends, a page's try in flight is cut, the wait before its retry
-// ends and no try starts after it (askGitHubPage); a one-call read (askGitHub) and a wait for a
-// call slot end too; and so does a read's wait for an installation token, the mint's own POST
-// among it (mintToken, readCommitPulls), while the installation lookup and the grant read a mint
-// waits on, which the client shares, go on for its other callers. Each ends with an error naming
-// stop's cause (GitHubCall), but for a page whose last try GitHub answered with a status before
-// the retry wait stop ended, which answers that status (askGitHubPage). The whole deadline is the
-// results-deadline bullet of packages/envoy/ARCHITECTURE.md. ctx itself goes on, so the read's
-// database reads and writes run after stop, and the read takes each call stop ended for a GitHub
-// read that failed now: none of them is refused for good, and a later read asks again.
+// the call slots are (WithCallSlots). Once stop ends, a page's try in flight is cut, the wait
+// before its retry ends and no try starts after it (askGitHubPage); a one-call read (askGitHub)
+// and a wait for a call slot end too; and so does a read's wait for an installation token
+// (mintToken, readCommitPulls). Each ends with an error naming stop's cause (GitHubCall), but for a
+// page whose last try GitHub answered with a status before the retry wait stop ended, which
+// answers that status (askGitHubPage). ctx itself goes on, so the read's database reads and writes
+// run after stop, and no call stop ended is a history read refused for good
+// (commitReadRefusedForGood).
 func WithGitHubDeadline(ctx, stop context.Context) context.Context {
 	return context.WithValue(ctx, gitHubDeadlineKey{}, stop)
 }

@@ -14,37 +14,30 @@ It records the caller and request timing without logging token or cookie values,
 See “Field names in the order write emits them” in [`accesslog.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/accesslog/accesslog.go) for the meaning of each field.
 From `packages/envoy`, run `go doc ./internal/dispatch/accesslog` for the full coverage rules.
 
-A request that sent GitHub any call of a pull request's history read (its commit list's pages, its read of the pull request and its comparison's pages, all of caller kind `commit_history`) also writes `github_history_calls`, the number of those calls among `github_calls`, right after `github_calls`.
-The line of a request that sent none leaves the field out.
-Both fields count the requests Dispatch's GitHub clients sent for the request, whatever GitHub answered, each try of a page among them: a call a client answered from its cache, or one a rate limit held before it was sent, counts on no line, and a lookup a client runs once for all its callers counts on the line of the request that started it, if on any, and on no other.
+A request that sent GitHub any call of a pull request's history read (its commit list's pages, its read of the pull request and its comparison's pages, all of caller kind `commit_history`) also writes `github_history_calls`, the number of those calls among `github_calls`, right after `github_calls`; the line of a request that sent none leaves the field out.
 
-A results read at the present time (`GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks`) writes `log_id`, an id the request makes for the lines of its own work, among the optional fields.
-So does a result's record (`POST /api/v1/issues/{key}/results`, `POST /api/v2/issues/{key}/results`) that reads through to GitHub for the pull requests of its commit, which it does in a deployment with a GitHub App, where the commit is taken to be of a repository and the record's read of the stored heads answers that the commit heads no open or merged pull request attributed to or linked from the check's issue.
-A results read of an issue with no Verification document compares nothing and writes no `log_id`, nor does one that fails before it has read the document's checks and their results.
-A read at a cut (`as_of`) reads nothing from GitHub and writes no `log_id` and none of the lines below.
-The merge bot's gate read, which has no request, makes an id of its own in the request's place.
+A results read at the present time (`GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks`) writes `log_id`, an id the request makes for the lines of its own work, among the optional fields, once it has read the checks of the issue's Verification document and their results.
+A read of an issue with no Verification document, a read that fails before then and a read at a cut (`as_of`) write none.
+A result's record (`POST /api/v1/issues/{key}/results`, `POST /api/v2/issues/{key}/results`) writes one where it reads its commit's pull requests through from GitHub.
+A merge bot gate read, which has no request, makes an id of its own where a request's read would write `log_id`.
 
-`log_id` is on the lines of a logger made with it, and on the request line, which adds it itself where its request made one; other lines carry none.
-A results read at the present time writes its own lines through such a logger, at any level, so `log_id` finds the read each such line was written for and never another.
-Its own lines include `dispatch: a results read answers not known for a read that failed`, at INFO, one line for each failed read behind a check the read counts as not known (next sentence), with the checks it served and the error, which holds `the results read's GitHub deadline passed` where the read's GitHub deadline cut that read.
-The read counts a check as not known where its pass, a result's commit or a subject of its pass reads unknown, or its CI reads unread, a check whose pass reads no beside such a subject among them.
-Its own lines also include `dispatch: a results read's history read stopped at the results history deadline`, which a history read that deadline stopped writes.
-Delivery's attribution lines on that read go through the read's logger too: a head attributed without its commit messages, a history read that met a rate limit, a pull request that names an issue of another repository or whose head is in another repository, and a read's stamp of a pull request head it could not complete (below).
-Lines written through slog's default logger carry no `log_id`, such as Delivery's branch and merge lines (`delivery/branch.go`, `delivery/merges.go`), the delivery reconcile's lines and its close step's, the GitHub client's rate-limit lines, and the warning of a failed read of a check's issue's repository.
-A result's record writes every line of its read through to GitHub through slog's default logger, so none of them carries `log_id`, and Delivery's two history lines below name the record's `log_id` as `read_id`.
+`log_id` is on the request line and on the lines a results read writes through its own logger, and on no other line.
+A result's record writes its lines through slog's default logger, so none of them carries it.
+A results read's own lines include `dispatch: a results read's history read stopped at the results history deadline`, at INFO, which names a history read the read's GitHub deadline stopped: its `dependency`, `issue`, `repo`, `number` and `head`, the `calls` it made, `pages_left`, its comparison's pages it had not read (`-1` where the comparison's first page had not answered), `github_wait_ms`, the time its calls waited on GitHub, `results_slot_wait_ms`, the time the read waited for its results slot, and `error`.
+Delivery's lines of the attributions a results read makes go through the read's logger too, the first three `read_id` lines below among them.
 
-`read_id` is on the lines that add it, and on no others.
-Delivery's line of a pull request attributed without its whole history, its line of a history read that met a rate limit, and its line `dispatch delivery: a read stamps a pull request head it could not complete` name the read they are part of as `read_id`, where that read has an id: a request's `log_id` (a results read's or a result's record's), the id a merge-bot gate read makes, an intake's GitHub delivery id, or the id of a delivery reconcile pass, its close step's included, or of a merge window refresh or reconcile pass.
-So each of these lines on a results read carries the read's id twice, as `log_id` and as `read_id`.
-Of the lines the merge window's reconcile writes itself (`delivery/window_reconcile.go`), only its summary lines (`dispatch: merge window refresh`, `dispatch: merge window reconcile pass`) carry `read_id`, their pass's id.
-A writer's write that a failed history read leaves incomplete stores its read's id (one of the ids above) as `attribution_incomplete_by`, beside the read's time and cause, until a later write of the row replaces or clears it, and a writer's stamp of an incomplete row as read stores its own the same way.
-A complete write stores none, a write judged from the stored keys of a whole history read after its own history read failed among them, and neither does a write its guard refuses (an event older than the row's, or a write that says a merged row is not merged) or a read-only caller's read.
-A write left incomplete for a body the listener cut or for an envelope that names no head repository stores its read's id too; a write that a recheck under the row's lock found overtaken stores none, since its attempt was complete when its read's stamp was taken.
-Delivery writes its stamp line, at INFO, with the repository, the number and the cause, wherever a stamp names its read: where the intake's write, once applied, leaves a row incomplete for a cut body or an envelope that names no head repository, and where a refresh of the reconcile, its close step, the merge window or a results read, a read-only caller's included, stamps an incomplete row for a pull request or repository GitHub refused or a name GitHub does not allow.
-A stamp of a complete row, a stamp whose read has no id, and an overtaken recheck write no such line.
-A not-known line whose failure is an earlier read's, where the claim, the hold or the stored row it believes keeps that read's stamp, also names that read: its id as `earlier_log_id` (one of the ids above, left out where that read named none), its time as `earlier_at` and its error as `earlier_error`.
-Migration `20261220230601`'s one-time update stamps no row it left incomplete, and the release before's incomplete write of a row clears the row's stamp where it changes its completeness, event time, head or state, so a line that rests on either names no earlier read.
-A row the release before wrote complete and the database then judged incomplete, for want of a whole read's marker, takes a stamp that names no id, only that judgement (`judged before the whole commit-history read`) and its moment.
+A results read at the present time writes `dispatch: a results read answers not known for a read that failed`, at INFO, for each check whose pass or a result's commit reads `unknown`, whose CI reads `unread`, or a subject of whose pass reads `unknown` for `read_failed` or has its CI `unread`:
+one line for each cause the read met reading that check, written once however many checks it serves.
+The line's fields are `dependency`, what the read was of (such as `a commit's pull requests` or `a pull request's history`); `issue`, `repo`, `commit`, `branch`, `merge` and `number`, those that name that read; `checks`, the block ids of the checks the cause served; and `error`.
+`earlier_at` and `earlier_error`, with `earlier_log_id` where that read had an id, name the earlier read whose failure the cause rests on, as a failed claim, a hold or a stored row's stamp records it: when it was made, its error and its id.
+The stamp the database gives a row it judges incomplete for want of a whole read's marker names no id, so a line resting on it has no `earlier_log_id`, and its `earlier_error` is `judged before the whole commit-history read`.
+
+`read_id` names the read a line is part of, and only these lines carry it:
+Delivery's `dispatch delivery: a pull request head is attributed without its commit messages` and `dispatch delivery: a pull request's history read met a rate limit`, where that read has an id;
+Delivery's `dispatch delivery: a read stamps a pull request head it could not complete`, with the `repo`, the `number` and the `cause`, which a read writes where it stamps a pull request's head row incomplete with its own id for a cause other than its history read;
+and the merge window reconcile's summary lines, `dispatch: merge window refresh` and `dispatch: merge window reconcile pass`, with their pass's id.
+The id is a results read's `log_id`, the id a merge bot gate read makes, a result's record's `log_id`, an intake's GitHub delivery id, or the id of a delivery reconcile pass, which its close step shares, or of a merge window refresh or reconcile pass.
+An `earlier_log_id` is one of these ids, so the lines that carry it as `log_id` or `read_id` are that earlier read's.
 
 A member of a read of several records (`GET /api/v1/reference-reads`, `GET /api/v2/reference-reads`) whose single read answers a server fault (`5xx`) writes a line of its own beside that request's line; the doc comment of `accesslog.Member` says which fields it carries and when it writes none.
 A member whose single read panics ends the read of several as a panicking handler ends its request: that request's line reads `500`, marked `aborted=true`.

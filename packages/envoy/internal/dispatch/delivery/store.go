@@ -309,9 +309,8 @@ func UpsertPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullReq
 }
 
 // upsertPullRequestRow is UpsertPullRequest's one statement, on q, and also marks the row's stored
-// inputs stale where stale is set (storeCompletedPullRequest). A write that carries inputs read
-// GitHub, so it ends any back-off of the row's read (attributionGoneBackOff), and read the commits
-// whole (completePullRequest, fetchCommitMessagesWithToken), so it writes a fresh marker
+// inputs stale where stale is set (storeCompletedPullRequest). A write that carries inputs ends any
+// back-off of the row's read (attributionGoneBackOff) and writes a fresh marker
 // (attribution_whole_read_at), a moment past the row's own; one that carries none keeps the row's.
 func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullRequest, stale bool) error {
 	sessions := pr.Sessions
@@ -393,10 +392,10 @@ func nonNil(list []string) []string {
 // head repository its read named (AttributionInputs.HeadRepo, the stored one kept where it carries
 // none) and the session trailers its commits name, leaving every other fact the row holds alone,
 // its issue included, and ends the row's stale mark (ForgetAttributionInputs). It is the one write
-// that ends that mark. The backfill read the commits whole (readAttributionInputs), so it writes a
-// fresh marker (attribution_whole_read_at). It leaves the row unchecked (attribution_checked_at
-// null), so the walk of the stored rows judges the new inputs at its next pass
-// (AttributePullRequests), which records any move they make: the backfill moves no issue itself.
+// that ends that mark. It writes a fresh marker (attribution_whole_read_at). It leaves the row
+// unchecked (attribution_checked_at null), so the walk of the stored rows judges the new inputs at
+// its next pass (AttributePullRequests), which records any move they make: the backfill moves no
+// issue itself.
 //
 // listed is the row's updated_at as the backfill listed it, before its read of GitHub began, and
 // the write applies only while the row still holds it. The writes this guard orders a store
@@ -425,15 +424,13 @@ func StoreAttributionInputs(ctx context.Context, pool *store.Pool, repo string, 
 // the head row otherwise, and storing them back would end the mark and let the walk move the head
 // row back to the issue that older text names. Such a row stays unread, the walk writes nothing of
 // it, and the issue the newer read gave stands until a read of GitHub answers again. Nor does it
-// write a row with no marker (attribution_whole_read_at): its inputs may not be of a whole read (a
-// row stored before 20261220230601, or one whose inputs the release before wrote, may hold the
-// keys of a commit list GitHub cut), stored back they would read as read, and the walk could judge
-// cut keys. It backs either row off instead (attributionGoneBackOff), so a row GitHub keeps
-// answering gone does not take one of the backfill's newest-first slots at every pass. A row it
-// stores back holds a whole read's inputs, so the store writes a fresh marker with them: the head
-// repository it may add is an input column, whose change without a marker the trigger
-// delivery_pull_requests_whole_read would take as a write of the release before and unmark the
-// row, leaving it unread again.
+// write a row with no marker (attribution_whole_read_at), whose inputs may not be of a whole read:
+// stored back they would read as read. It backs either row off instead (attributionGoneBackOff),
+// so a row GitHub keeps answering gone does not take one of the backfill's newest-first slots at
+// every pass. A row it stores back takes a fresh marker with its inputs: the head repository it may
+// add is an input column, whose change without a marker the trigger
+// delivery_pull_requests_whole_read would take as an older build's write and unmark the row,
+// leaving it unread again.
 func StoreGoneAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string) error {
 	if err := storeAttributionInputs(ctx, pool, repo, number, listed, inputs, sessions,
 		" and not attribution_inputs_stale and attribution_whole_read_at is not null"); err != nil {
@@ -443,8 +440,8 @@ func StoreGoneAttributionInputs(ctx context.Context, pool *store.Pool, repo stri
 }
 
 // attributionGoneBackOff backs off the unread row $1#$2 the backfill listed at updated_at $3, which
-// GitHub answered gone (StoreGoneAttributionInputs) or whose whole history read GitHub refuses for
-// good (backOffAttributionRead): the backfill lists it again (ListUnreadAttributionPullRequests)
+// GitHub answered gone (StoreGoneAttributionInputs) or whose whole history read is refused for good
+// (backOffAttributionRead): the backfill lists it again (ListUnreadAttributionPullRequests)
 // only after a wait as long as the time it has been so, at least 15 minutes and at most a day, so
 // the waits double from 15 minutes. It leaves updated_at alone, so the walk and a concurrent store
 // are unaffected, and writes nothing of a row a store, an edit or a head write changed since the
@@ -458,7 +455,7 @@ const attributionGoneBackOff = `
 
 // backOffAttributionRead backs the read of repo#number off (attributionGoneBackOff), which the
 // backfill listed at updated_at listed and which GitHub answered gone (StoreGoneAttributionInputs)
-// or whose whole history read GitHub refuses for good (readAttributionInputs): the same read meets
+// or whose whole history read is refused for good (readAttributionInputs): the same read meets
 // the same answer, so the row takes no slot of the backfill's newest-first list at every pass. A
 // store of inputs read from GitHub, an edit's forget or a head write that credits another issue
 // ends the back-off.
@@ -654,25 +651,22 @@ func ListPartialPullRequests(ctx context.Context, pool *store.Pool) ([]DeliveryP
 // was not (a row stored before 20261215043907, or by the release before it), or an edit after the
 // merge marked them stale (ForgetAttributionInputs), or a complete head write that credited
 // another issue than the row held did (followHeadIssue), which only a backfill read that began
-// after the mark ends (StoreAttributionInputs), or no whole read stored them
-// (attribution_whole_read_at null: a row stored before 20261220230601, whose commit keys may be of
-// a commit list GitHub cut at 250, or one whose inputs the release before wrote, which the
-// trigger delivery_pull_requests_whole_read unmarks). The batch reads a null trailer column as no
+// after the mark ends (StoreAttributionInputs), or they hold no whole-read marker
+// (attribution_whole_read_at null). The batch reads a null trailer column as no
 // trailer, so such a row read no further would be judged by its mentions alone for good, while
 // its head row is judged by its trailer; and it cannot tell a fork's head without the head
 // repository. So the walk of the stored rows writes nothing but its checked stamp of a row while
 // this holds (AttributePullRequests), and judges it after the read. Every write of this build
-// stores all six inputs or none, so the body's trailer keys stand for both, and every read of this
-// build stores a head repository (readAttributionInputs stores one for a pull request GitHub
-// answers gone). delivery_pull_requests_attribution_unread is partial on it. Only the first term may lead
+// stores all six inputs or none, so the body's trailer keys stand for both.
+// delivery_pull_requests_attribution_unread is partial on it. Only the first term may lead
 // to MarkPullRequestUnfetchable: a row with stored inputs keeps them (readAttributionInputs).
 const attributionInputsUnread = `(attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_head_repo is null or attribution_inputs_stale or attribution_whole_read_at is null)`
 
 // ListUnreadAttributionPullRequests lists up to limit complete rows whose attribution inputs
 // the backfill reads (attributionInputsUnread), newest merge first: the reconcile's backfill of
 // them, through delivery_pull_requests_attribution_unread. A row a gone answer or a history read
-// GitHub refuses for good backed off (attributionGoneBackOff) waits out its retry time, so it holds
-// no slot meanwhile.
+// refused for good backed off (attributionGoneBackOff) waits out its retry time, so it holds no
+// slot meanwhile.
 func ListUnreadAttributionPullRequests(ctx context.Context, pool *store.Pool, limit int) ([]DeliveryPullRequest, error) {
 	return listPullRequests(ctx, pool, `
 		select `+PullRequestColumns+`
