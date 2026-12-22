@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -20,6 +21,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -119,7 +123,6 @@ func TestRegisterPlanRefusesToMakeTheTesterAnImplementationRole(t *testing.T) {
 		t.Fatalf("the refused plan recorded versions %+v and tasks %v", versions, tasks)
 	}
 
-	// A reviewer attests the implementer's work: the workflow refuses a lone implementer.
 	w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", "implementer reviewer"))
 	answer = registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 2)
 	if answer.Code != http.StatusOK {
@@ -916,6 +919,265 @@ func TestARegisteredPlanStoresItsNeedsAsTaskIds(t *testing.T) {
 	if !slices.Equal(needs, []string{"a", "c"}) {
 		t.Fatalf("plan_tasks.needs of d = %q, want {a,c}: each need stored as the id of the task it names", needs)
 	}
+}
+
+func TestRegisterPlanStoresAndUsesOnlySelectedAttestationTargets(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		steps     string
+		attribute *string
+		targets   [][]string
+		explicit  []string
+	}{
+		{name: "explicit", attribute: new(childRef("a") + "@v2 a"), targets: [][]string{{"a"}, {"a"}}, explicit: []string{"a"}},
+		{name: "absent", targets: [][]string{nil, nil}},
+		{name: "empty", attribute: new(""), targets: [][]string{{}, {}}, explicit: []string{}},
+		{name: "missing entry", attribute: new("missing a"), targets: [][]string{{"a"}, {"a"}}, explicit: []string{"a"}},
+		{name: "foreign document", attribute: new("dispatch://LEGION-209/spec#b-a"), targets: [][]string{{}, {}}, explicit: []string{}},
+		{name: "not a direct need", attribute: new("c a"), targets: [][]string{{"c", "a"}, {"c", "a"}}, explicit: []string{"c", "a"}},
+		{name: "implements", steps: "implementer tester", attribute: new("a"), targets: [][]string{nil, {"integration", "a"}}, explicit: []string{"a"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newPlanWorld(t, true)
+			w.givesWithSlug()
+			steps := tc.steps
+			if steps == "" {
+				steps = "tester reviewer"
+			}
+			integration := needing(taskBlock("integration", steps), childRef("a")+" "+childRef("b"))
+			if tc.attribute != nil {
+				integration.Attributes["attests"] = *tc.attribute
+			}
+			w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer reviewer"),
+				needing(taskBlock("b", "implementer reviewer"), "c"), taskBlock("c", "implementer reviewer"), integration)
+			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
+			if answer.Code != http.StatusOK {
+				t.Fatalf("register plan = %d: %s", answer.Code, answer.Body)
+			}
+			var p *record.StoredPlan
+			var coreState coreworkflow.State
+			err := store.Transact(t.Context(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				const issue = "LEGION-209"
+				records := record.NewStore()
+				if err := records.MarkRunStarted(ctx, tx, issue, 1, "LEGION-208", time.Now(), true); err != nil {
+					return err
+				}
+				var err error
+				p, err = records.Plan(ctx, tx, issue, 1)
+				if err != nil {
+					return err
+				}
+				coreState, err = workflowcore.New(records, w.engine).Load(ctx, tx, issue, coreworkflow.Event{}, corerun.Kept[coreworkflow.Effect]{})
+				return err
+			})
+			if err != nil || p == nil {
+				t.Fatalf("read registered plan: %v, err %v", p, err)
+			}
+			if !p.TaskAttestations || !coreState.Attests {
+				t.Fatal("the stored run did not enable attestation")
+			}
+			at := slices.IndexFunc(coreState.Tasks, func(task coreworkflow.Task) bool { return task.ID == "integration" })
+			if at < 0 || !reflect.DeepEqual(coreState.Tasks[at].AttestationTargets, tc.explicit) {
+				t.Errorf("workflow core did not load %q as explicit targets: %+v", tc.explicit, coreState.Tasks)
+			}
+			for i, want := range tc.targets {
+				if got := p.AttestedInputs("integration", i+1); !slices.Equal(got, want) {
+					t.Errorf("step %d attests %q, want %q", i+1, got, want)
+				}
+			}
+			var response PlanRegisterResponse
+			decodeInto(t, answer, &response)
+			i := slices.IndexFunc(response.Plan.Tasks, func(task RegisteredTask) bool { return task.ID == "integration" })
+			wantNeeds := []string{"a", "b"}
+			var wantTargets *[]string
+			if tc.explicit != nil {
+				wantTargets = &tc.explicit
+			}
+			if i < 0 || !reflect.DeepEqual(response.Plan.Tasks[i].Needs, &wantNeeds) || !reflect.DeepEqual(response.Plan.Tasks[i].Attests, wantTargets) {
+				t.Errorf("expected integration to need %q and explicitly attest %q, got %+v", wantNeeds, tc.explicit, response)
+			}
+		})
+	}
+}
+
+func TestRegisterPlanIgnoresAnAttestsEntryOfATaskWithNoImplementation(t *testing.T) {
+	w := newPlanWorld(t, true)
+	w.givesWithSlug()
+	a := taskBlock("a", "implementer reviewer")
+	b := needing(taskBlock("b", "tester"), "a")
+	review := needing(taskBlock("review", "reviewer"), "b")
+	review.Attributes["attests"] = "b"
+	w.h.handoffs.givePlan(childDoc, 1, a, b, review)
+	if answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1); answer.Code != http.StatusOK {
+		t.Fatalf("register plan = %d: %s", answer.Code, answer.Body)
+	}
+	w.firstStep(t)
+	stored := w.storedPlan(t)
+	if !stored.TaskAttestations {
+		t.Fatal("the run did not start with task attestations")
+	}
+	if row, _ := stored.TaskOf("review"); !slices.Equal(row.Attests, []string{"b"}) {
+		t.Errorf("review stored attests %q, want [b]", row.Attests)
+	}
+	if got := stored.AttestedInputs("review", 1); len(got) != 0 {
+		t.Errorf("review attests %q, want nothing: b has no implementation step", got)
+	}
+}
+
+func TestRegisterPlanChecksOnlyTargetsTheTaskWouldAttest(t *testing.T) {
+	for _, tc := range []struct{ name, steps, needs string }{
+		{"not a direct need", "reviewer", "through"},
+		{"no attesting step", "planner", "b through"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newPlanWorld(t, true)
+			w.givesWithSlug()
+			a := taskBlock("a", "implementer reviewer")
+			b := needing(taskBlock("b", "tester"), "a")
+			through := needing(taskBlock("through", "planner"), "b")
+			last := needing(taskBlock("last", tc.steps), tc.needs)
+			last.Attributes["attests"] = "b"
+			w.h.handoffs.givePlan(childDoc, 1, a, b, through, last)
+			if answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1); answer.Code != http.StatusOK {
+				t.Fatalf("register plan = %d: %s", answer.Code, answer.Body)
+			}
+		})
+	}
+}
+
+func TestRegisterPlanTakesAVersionThatLeavesAnAttestedTaskNoImplementation(t *testing.T) {
+	w := newPlanWorld(t, true)
+	w.givesWithSlug()
+	work := taskBlock("work", "implementer reviewer")
+	input := needing(taskBlock("input", "implementer reviewer"), "work")
+	review := needing(taskBlock("review", "tester"), "input")
+	review.Attributes["attests"] = "input"
+	w.h.handoffs.givePlan(childDoc, 1, work, input, review)
+	grant := w.root.grant(t)
+	if answer := registerPlan(w.h, grant, "LEGION-209", childDoc, 1); answer.Code != http.StatusOK {
+		t.Fatalf("register first plan = %d: %s", answer.Code, answer.Body)
+	}
+	w.firstStep(t)
+	if err := store.Transact(t.Context(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		stored, err := records.Plan(ctx, tx, "LEGION-209", 1)
+		if err != nil {
+			return err
+		}
+		for _, state := range []struct {
+			id       string
+			position int
+			state    record.TaskState
+		}{{"work", 2, record.TaskDone}, {"input", 2, record.TaskPassed}, {"review", 1, record.TaskRunning}} {
+			task, _ := stored.TaskOf(state.id)
+			if err := records.MoveTask(ctx, tx, task.ID, record.TaskPlace{Kind: record.PlaceStep, Position: state.position}, state.state); err != nil {
+				return err
+			}
+		}
+		task, _ := stored.TaskOf("input")
+		return records.StopTask(ctx, tx, task.ID, "Change task input.")
+	}); err != nil {
+		t.Fatalf("move the plan to the stopped input and running attester: %v", err)
+	}
+	input.Attributes["steps"] = "planner"
+	w.h.handoffs.givePlan(childDoc, 2, work, input, review)
+	if answer := registerPlan(w.h, grant, "LEGION-209", childDoc, 2); answer.Code != http.StatusOK {
+		t.Fatalf("register version 2 = %d: %s", answer.Code, answer.Body)
+	}
+	if got := w.storedPlan(t).AttestedInputs("review", 1); len(got) != 0 {
+		t.Errorf("review attests %q, want nothing: input has no implementation step", got)
+	}
+}
+
+func TestRegisterPlanStoresAttestsWithoutChangingItsStartedRunMode(t *testing.T) {
+	for _, mode := range []string{"legacy", "legacy without a run row", "current"} {
+		t.Run(mode, func(t *testing.T) {
+			legacy := mode != "current"
+			w := newPlanWorld(t, true)
+			w.givesWithSlug()
+			a, b := taskBlock("a", "implementer reviewer"), taskBlock("b", "implementer reviewer")
+			precheck := needing(taskBlock("precheck", "reviewer"), "a b")
+			integration := needing(taskBlock("integration", "tester"), "a b precheck")
+			w.h.handoffs.givePlan(childDoc, 1, a, b, precheck, integration)
+			grant := w.root.grant(t)
+			if answer := registerPlan(w.h, grant, "LEGION-209", childDoc, 1); answer.Code != http.StatusOK {
+				t.Fatalf("register first plan = %d: %s", answer.Code, answer.Body)
+			}
+			if legacy {
+				if _, err := w.h.store.Pool().Exec(t.Context(), "alter table run_retros alter column task_attestations set default false"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			w.firstStep(t)
+			if mode == "legacy without a run row" {
+				result, err := w.h.store.Pool().Exec(t.Context(), "delete from run_retros where issue = 'LEGION-209' and generation = 1")
+				if err != nil || result.RowsAffected() != 1 {
+					t.Fatalf("remove only the fixture's run row: %v, %v", result, err)
+				}
+			}
+			read := func() *record.StoredPlan {
+				t.Helper()
+				var stored *record.StoredPlan
+				if err := store.Transact(t.Context(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					stored, err = record.NewStore().Plan(ctx, tx, "LEGION-209", 1)
+					return err
+				}); err != nil || stored == nil {
+					t.Fatalf("read plan after the run started: %v", err)
+				}
+				return stored
+			}
+			before := read()
+			target, _ := before.TaskOf("a")
+			attester, _ := before.TaskOf("integration")
+			if before.TaskAttestations == legacy || target.State != record.TaskRunning || attester.State != record.TaskWaiting {
+				t.Fatalf("wrong run for the control: mode=%t, a=%s, integration=%s", before.TaskAttestations, target.State, attester.State)
+			}
+			precheck.Attributes["attests"] = "b"
+			integration.Attributes["attests"] = "a"
+			a.Attributes["attests"] = "b"
+			w.h.handoffs.givePlan(childDoc, 2, a, b, precheck, integration)
+			answer := registerPlan(w.h, grant, "LEGION-209", childDoc, 2)
+			if answer.Code != http.StatusOK {
+				t.Fatalf("register later plan = %d: %s", answer.Code, answer.Body)
+			}
+			after := read()
+			if after.TaskAttestations != before.TaskAttestations {
+				t.Fatal("giving a plan version changed the run's attestation mode")
+			}
+			for _, tc := range []struct{ task, target string }{{"precheck", "b"}, {"integration", "a"}} {
+				row, ok := after.TaskOf(tc.task)
+				want := []string{tc.target}
+				if !ok || !slices.Equal(row.Attests, want) {
+					t.Errorf("later plan's %s stored %q, want %q", tc.task, row.Attests, want)
+				}
+				if legacy {
+					want = nil
+				}
+				if got := after.AttestedInputs(tc.task, 1); !slices.Equal(got, want) {
+					t.Errorf("later plan's %s attests %q, want %q", tc.task, got, want)
+				}
+			}
+			implementing, _ := after.TaskOf("a")
+			if !slices.Equal(implementing.Attests, []string{"b"}) {
+				t.Errorf("the running implementer's plan row stored %q, want [b]", implementing.Attests)
+			}
+		})
+	}
+}
+
+// storedPlan is the plan of LEGION-209 at generation 1 as the store holds it.
+func (w planWorld) storedPlan(t *testing.T) *record.StoredPlan {
+	t.Helper()
+	var stored *record.StoredPlan
+	if err := store.Transact(t.Context(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		stored, err = record.NewStore().Plan(ctx, tx, "LEGION-209", 1)
+		return err
+	}); err != nil || stored == nil {
+		t.Fatalf("read the plan of LEGION-209: %v", err)
+	}
+	return stored
 }
 
 // registeredAdded is the `added` of register_plan's answer to giver's give of version of childDoc

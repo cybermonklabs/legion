@@ -38,6 +38,7 @@ def w0 : Task := { (default : Task) with
 /-- `u` tests `w`, waits for its attestation, its own pull request merged at `joined`. -/
 def u0 (joined : String) : Task := { (default : Task) with
   id := "u", line := [testStep], «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["w"],
+  attestationTargets := some ["w"],
   passedHead := "hu", joinedHead := joined, joinedInputs := [{ key := "w", head := "hw" }],
   pullState := PullRequestMerged, pullHead := joined }
 
@@ -79,7 +80,7 @@ def tA : Task := { (default : Task) with
   readCompared := [{ key := "u", head := "hu" }, { key := "w", head := "hw" }], readComparedKnown := true }
 
 /-- `t` a tester that implements nothing, passed; `u`'s join answered at `hj`. -/
-def tB : Task := { tA with line := [testStep] }
+def tB : Task := { tA with line := [testStep], needs := ["u", "w"], attestationTargets := some ["w"] }
 
 def tPasses : Attestation := { (default : Attestation) with
   task := "w", attester := "t", position := 1, entry := 3, sourceHead := "hw", readHead := "rt",
@@ -87,7 +88,8 @@ def tPasses : Attestation := { (default : Attestation) with
 
 /-- `t` a tester that implements nothing, waiting for its attestation, its own test failed. -/
 def tC : Task := { (default : Task) with
-  id := "t", line := [testStep], «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["u"],
+  id := "t", line := [testStep], «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["u", "w"],
+  attestationTargets := some ["w"],
   passedHead := "h", joinedHead := "h",
   joinedInputs := [{ key := "head:t", head := "h" }, { key := "u", head := "hu" }, { key := "w", head := "hw" }] }
 

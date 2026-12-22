@@ -53,11 +53,12 @@ func useTestBlockSchema(t testing.TB, value BlockSchema) {
 
 // A block[] attribute's name is the kind of the links it makes, so it is one `?kind=` can name and
 // never a structural edge kind; its targets are types whose blocks the link graph holds; only it
-// carries targets. The shipped schema declares four: a plan task's serves, needs and parent, the
-// first of which a check shares, and the shaped a decision and an ask share.
+// carries targets. The shipped schema declares five: a plan task's serves, needs, attests and parent,
+// the first of which a check shares, and the shaped a decision and an ask share.
 func TestABlockPointerSchemaDeclaresANameAndTargets(t *testing.T) {
-	if kinds := LinkKinds(); !slices.Equal(kinds, []string{"needs", "parent", "serves", "shaped"}) {
-		t.Fatalf("the shipped schema's link kinds = %v, want needs, parent, serves and shaped", kinds)
+	wantKinds := []string{"attests", "needs", "parent", "serves", "shaped"}
+	if kinds := LinkKinds(); !slices.Equal(kinds, wantKinds) {
+		t.Fatalf("the shipped schema's link kinds = %v, want %v", kinds, wantKinds)
 	}
 	if err := validateBlockSchema(blockPointerTestSchema(nil)); err != nil {
 		t.Fatalf("validate the test schema: %v", err)
@@ -97,8 +98,8 @@ func TestABlockPointerSchemaDeclaresANameAndTargets(t *testing.T) {
 		{Name: "note", BlockAttributeSchema: BlockAttributeSchema{Kind: BlockAttributeString}},
 	}})
 	useTestBlockSchema(t, twice)
-	if kinds := LinkKinds(); !slices.Equal(kinds, []string{"needs", "parent", "serves", "shaped"}) {
-		t.Fatalf("link kinds of the types declaring serves = %v, want [needs parent serves shaped], serves once", kinds)
+	if kinds := LinkKinds(); !slices.Equal(kinds, wantKinds) {
+		t.Fatalf("the link kinds after adding another serves = %v, want %v with serves once", kinds, wantKinds)
 	}
 	var served BlockSchema
 	if err := json.Unmarshal(SchemaJSON(), &served); err != nil || len(served.Types) != len(twice.Types) {

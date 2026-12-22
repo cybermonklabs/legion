@@ -79,6 +79,7 @@ def aTask : Task :=
 def cTask : Task :=
   { (default : Task) with
     id := "c", line := [reviewStep, mergeStep], «at» := 1, state := TaskRunning, needs := ["a"], joinedHead := "c1",
+    attestationTargets := some ["a"],
     joinedInputs := [{ key := "a", head := "a1" }], joinAttempt := 1, pullState := PullRequestOpen, pullHead := "c1" }
 
 def linkedRejected : PullRequest :=
