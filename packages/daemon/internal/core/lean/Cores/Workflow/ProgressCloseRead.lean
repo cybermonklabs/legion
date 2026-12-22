@@ -213,6 +213,12 @@ theorem reads_agree {a b : List Task} (h : ViewsAgree a b) («from» «to» : St
     rw [hv.2.2.1]
   rw [this, visitReads_agree h]
 
+theorem attestationNamed_agree {a b : List Task} (h : ViewsAgree a b) (e : Attestation) :
+    attestationNamed b e = attestationNamed a e := by
+  obtain ⟨hfound, hv⟩ := h.find e.attester
+  apply attestationNamed_congr e hfound hv.1 hv.2.1
+  rw [implementationInputs_agree h, implementationInputs_congr_needs hv.2.2.1]
+
 /-- `containsAttestationHeads` reads of the tasks only their views. -/
 theorem containsAttestationHeads_agree {a b : State} (h : ViewsAgree a.tasks b.tasks) (he : b.evidence = a.evidence)
     (t : Task) : containsAttestationHeads b t = containsAttestationHeads a t := by
@@ -222,7 +228,7 @@ theorem containsAttestationHeads_agree {a b : State} (h : ViewsAgree a.tasks b.t
   have hph : ∀ id, (Workflow.taskOf b.tasks id).1.passedHead = (Workflow.taskOf a.tasks id).1.passedHead :=
     fun id => (h.find id).2.2.2.2.1
   unfold containsAttestationHeads heldAttestationHeads
-  simp only [Id.run, hI, hR, hok, hph, he]
+  simp only [Id.run, hI, hR, hok, hph, he, attestationNamed_agree h]
 
 /-- `neededAttestationHeads` reads of the tasks only their views. -/
 theorem neededAttestationHeads_agree {a b : State} (h : ViewsAgree a.tasks b.tasks) (he : b.evidence = a.evidence)
@@ -233,7 +239,7 @@ theorem neededAttestationHeads_agree {a b : State} (h : ViewsAgree a.tasks b.tas
   have hph : ∀ id, (Workflow.taskOf b.tasks id).1.passedHead = (Workflow.taskOf a.tasks id).1.passedHead :=
     fun id => (h.find id).2.2.2.2.1
   unfold neededAttestationHeads
-  simp only [Id.run, hI, hR, hok, hph, he]
+  simp only [Id.run, hI, hR, hok, hph, he, attestationNamed_agree h]
 
 /-- `readInputs` reads the join and the heads at which the inputs were attested. -/
 theorem readInputs_congr {a b : State} {t : Task} (hj : joinInputs b.tasks t = joinInputs a.tasks t)

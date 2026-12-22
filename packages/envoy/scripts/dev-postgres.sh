@@ -2,9 +2,9 @@
 # packages/envoy/scripts/dev-postgres.sh
 #
 # The local dev Postgres, `dispatch-pg` on 127.0.0.1:55432: created from the pinned image when
-# absent, started when stopped, and reused where it preloads both pg_stat_statements and
-# pg_textsearch, allows at least 10 prepared transactions and runs with
-# pg_textsearch.compress_segments off. Prints the DATABASE_URL it serves.
+# absent, started when stopped, and reused where it has at least 1 GiB of /dev/shm, preloads
+# both pg_stat_statements and pg_textsearch, allows at least 10 prepared transactions and runs
+# with pg_textsearch.compress_segments off. Prints the DATABASE_URL it serves.
 #
 # The pinned image is pgvector on PostgreSQL 18 with pg_textsearch 1.5.1 preloaded
 # (.github/ci-images.yaml's pgvector-textsearch row). Dispatch's migrations create `vector` from
@@ -14,10 +14,10 @@
 # postgres:16, then from pgvector on PostgreSQL 16) is refused, naming both images and the commands
 # that dump every database in it, check the dump finished, and restore them into a new container
 # on the pinned image, which works from any image or major and needs no volume. A `dispatch-pg` on
-# the pinned image whose server does not preload both extensions, allows fewer than 10 prepared
-# transactions, or runs with pg_textsearch's segment compression on, is refused with the same
-# commands. A stopped container created without the compression-off argument is refused before it
-# starts; a running one is checked live.
+# the pinned image with less than 1 GiB of /dev/shm, without both preloaded extensions, with
+# fewer than 10 prepared transactions allowed, or with segment compression on is refused with
+# the same commands. A stopped container created without the compression-off argument is refused
+# before it starts; a running one is checked live.
 # This script never stops, renames, removes or recreates a stale container: it can hold other
 # work's databases, and moving it is its owner's call.
 set -euo pipefail
@@ -29,7 +29,7 @@ container="dispatch-pg"
 image="ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442"
 # Two CPUs and 2 GiB, as every container on a shared devbox carries limits; a dev database's
 # working set fits, and its data stays on the volume, outside that memory.
-run_flags=(-d --name "$container" --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432)
+run_flags=(-d --name "$container" --cpus 2 --memory 2g --shm-size 1g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432)
 # The priorities read's bound test reads statement times from pg_stat_statements
 # (prioritiesReadQueryIDs in api/priority_read_harness_test.go). Setting shared_preload_libraries
 # replaces the image's list, so name pg_textsearch too. Refuse reuse if either library is missing.
@@ -77,39 +77,43 @@ container_image_id="$(docker container inspect -f '{{.Image}}' "$container")"
 pinned_image_id="$(docker image inspect -f '{{.Id}}' "$image" 2>/dev/null || true)"
 running="$(docker container inspect -f '{{.State.Running}}' "$container")"
 wait_ready=(docker exec "$container" pg_isready -h 127.0.0.1 -U postgres)
-if [ "$container_image_id" = "$pinned_image_id" ] && [ "$running" != "true" ] &&
-   ! pg_container_compression_off "$container"; then
-  reason="$container was created without pg_textsearch.compress_segments=off, so starting it would enable compression. The server takes the setting from the arguments passed at container creation, so $container must be created again."
-elif [ "$container_image_id" = "$pinned_image_id" ]; then
-  if [ "$running" != "true" ]; then
-    docker start "$container" >/dev/null
-    running=true
-  fi
-  # Read the server's settings once it accepts TCP connections.
-  for _ in $(seq 1 30); do
-    if "${wait_ready[@]}" >/dev/null; then
-      break
-    fi
-    sleep 1
-  done
-  preload="$(docker exec "$container" psql -h 127.0.0.1 -U postgres -Atc 'show shared_preload_libraries')"
-  max_prepared="$(docker exec "$container" psql -h 127.0.0.1 -U postgres -Atc 'show max_prepared_transactions')"
-  if ! [[ "$max_prepared" =~ ^[0-9]+$ ]] || [ "$max_prepared" -lt 10 ]; then
-    reason="$container runs the pinned $image, but its server reports max_prepared_transactions as '$max_prepared'; at least 10 is required. The event horizon's tests prepare transactions. Where the container's arguments do not set it, the setting can be changed in place, keeping the container and its data: \`$(quote docker exec "$container" psql -h 127.0.0.1 -U postgres -c 'alter system set max_prepared_transactions = 10')\`, then \`$(quote docker restart "$container")\`. A setting the arguments passed at container creation outranks ALTER SYSTEM, so a container created with one must be created again."
-  elif [[ "$preload" =~ (^|,)[[:space:]]*pg_stat_statements[[:space:]]*(,|$) \
-     && "$preload" =~ (^|,)[[:space:]]*pg_textsearch[[:space:]]*(,|$) ]]; then
-    compression="$(docker exec "$container" psql -h 127.0.0.1 -U postgres -Atc 'show pg_textsearch.compress_segments')"
-    if [ "$compression" = off ]; then
-      printf '%s\n' "DATABASE_URL=$database_url"
-      exit 0
-    fi
-    reason="$container runs the pinned $image, but its server runs with pg_textsearch.compress_segments '$compression', not off, and pg_textsearch 1.5.1 cannot read a compressed posting block near a segment's end. The server takes the setting from the arguments passed at container creation, so $container must be created again."
-  else
-    reason="$container runs the pinned $image, but its server does not preload both pg_stat_statements and pg_textsearch (shared_preload_libraries is '$preload'). The priorities read's bound test needs pg_stat_statements, and Dispatch needs pg_textsearch. The server loads these libraries at startup from the arguments passed at container creation, so $container must be created again."
-  fi
-else
+if [ "$container_image_id" != "$pinned_image_id" ]; then
   container_image="$(docker container inspect -f '{{.Config.Image}}' "$container")"
   reason="$container runs $container_image (image $container_image_id), not the pinned $image, which is pgvector on PostgreSQL 18 with pg_textsearch 1.5.1 preloaded."
+else
+  shm_size="$(docker container inspect -f '{{.HostConfig.ShmSize}}' "$container")"
+  if [ "$shm_size" -lt 1073741824 ]; then
+    reason="$container runs the pinned $image, but its /dev/shm is $shm_size bytes, not 1 GiB. Docker sets /dev/shm only when it creates a container, so $container must be created again."
+  elif [ "$running" != "true" ] && ! pg_container_compression_off "$container"; then
+    reason="$container was created without pg_textsearch.compress_segments=off, so starting it would enable compression. The server takes the setting from the arguments passed at container creation, so $container must be created again."
+  else
+    if [ "$running" != "true" ]; then
+      docker start "$container" >/dev/null
+      running=true
+    fi
+    # Read the server's settings once it accepts TCP connections.
+    for _ in $(seq 1 30); do
+      if "${wait_ready[@]}" >/dev/null; then
+        break
+      fi
+      sleep 1
+    done
+    preload="$(docker exec "$container" psql -h 127.0.0.1 -U postgres -Atc 'show shared_preload_libraries')"
+    max_prepared="$(docker exec "$container" psql -h 127.0.0.1 -U postgres -Atc 'show max_prepared_transactions')"
+    if ! [[ "$max_prepared" =~ ^[0-9]+$ ]] || [ "$max_prepared" -lt 10 ]; then
+      reason="$container runs the pinned $image, but its server reports max_prepared_transactions as '$max_prepared'; at least 10 is required. The event horizon's tests prepare transactions. Where the container's arguments do not set it, the setting can be changed in place, keeping the container and its data: \`$(quote docker exec "$container" psql -h 127.0.0.1 -U postgres -c 'alter system set max_prepared_transactions = 10')\`, then \`$(quote docker restart "$container")\`. A setting the arguments passed at container creation outranks ALTER SYSTEM, so a container created with one must be created again."
+    elif [[ "$preload" =~ (^|,)[[:space:]]*pg_stat_statements[[:space:]]*(,|$) \
+       && "$preload" =~ (^|,)[[:space:]]*pg_textsearch[[:space:]]*(,|$) ]]; then
+      compression="$(docker exec "$container" psql -h 127.0.0.1 -U postgres -Atc 'show pg_textsearch.compress_segments')"
+      if [ "$compression" = off ]; then
+        printf '%s\n' "DATABASE_URL=$database_url"
+        exit 0
+      fi
+      reason="$container runs the pinned $image, but its server runs with pg_textsearch.compress_segments '$compression', not off, and pg_textsearch 1.5.1 cannot read a compressed posting block near a segment's end. The server takes the setting from the arguments passed at container creation, so $container must be created again."
+    else
+      reason="$container runs the pinned $image, but its server does not preload both pg_stat_statements and pg_textsearch (shared_preload_libraries is '$preload'). The priorities read's bound test needs pg_stat_statements, and Dispatch needs pg_textsearch. The server loads these libraries at startup from the arguments passed at container creation, so $container must be created again."
+    fi
+  fi
 fi
 
 backup="$container-$(printf '%s' "${container_image_id#sha256:}" | cut -c1-12)"
