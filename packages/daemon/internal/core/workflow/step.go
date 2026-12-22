@@ -499,6 +499,9 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 		st.tellEnded(ended)
 		return
 	}
+	if step.Phase == Merging {
+		t = st.prepareDeferredApprovalRerun(ti, t)
+	}
 	st.enterReady(t, step, claim, movedBack, carried, reason, ended, false, FailedInput{})
 	st.afterEntry(t, step)
 }

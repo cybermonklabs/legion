@@ -126,7 +126,10 @@ func (st *stepping) oweRerun(ti int, why string) {
 	st.s.Tasks = tasks
 }
 
-const approvalRerunUnavailable = "no reviewer step can run again before this merge"
+const (
+	approvalRerunUnavailable = "no reviewer step can run again before this merge"
+	missingPriorApproval     = "no recorded approval names the prior head"
+)
 
 // An approval can be missing without ever having been reset, so the reason is optional.
 func holdWhy(pr PullRequest, t Task) string {
@@ -204,6 +207,26 @@ func (st *stepping) tellMergerApproval(ti int) {
 	if merger != "" {
 		st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: merger, Role: Merger, Body: words}})
 	}
+}
+
+func (st *stepping) prepareDeferredApprovalRerun(ti int, t Task) Task {
+	pr := st.s.PullRequest
+	if t.State != TaskRunning || standing(t) != Merging || len(t.Reruns) != 0 ||
+		pr.Task != t.ID || pr.Approval.Yes || pr.ResetWhy != missingPriorApproval ||
+		(pr.State != PullRequestOpen && pr.State != PullRequestMerged) {
+		return t
+	}
+	place, eligible := legacyReviewPlace(t, mergePlace(t))
+	if place == 0 {
+		return t
+	}
+	if !eligible {
+		st.markApprovalRerunUnavailable()
+		return t
+	}
+	t.Reruns = []int64{place}
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	return t
 }
 
 // A pass can go stale before a task enters its merge.
@@ -406,21 +429,34 @@ func (st *stepping) changeOn(ti int, p PullRequestEvent) {
 	st.s.Linked[li] = pr
 }
 
+func legacyReviewPlace(t Task, merge int64) (int64, bool) {
+	place := rolePlace(t, Reviewer)
+	if !isStepPlace(t, place) || place >= t.At {
+		return 0, false
+	}
+	return place, place < merge && typedStaleStep(t.Line[place-1], false)
+}
+
+func (st *stepping) markApprovalRerunUnavailable() {
+	if st.s.PullRequest.ResetWhy != approvalRerunUnavailable {
+		st.s.PullRequest.ResetWhy = approvalRerunUnavailable
+		// An earlier hold at this head may have given a different reason.
+		st.s.PullRequest.MergerTold = ""
+	}
+}
+
 func (st *stepping) carryLegacyApproval(ti int, preMergeHead string, discarded bool) {
 	t, pr := st.s.Tasks[ti], st.s.PullRequest
 	if pr.Task != t.ID || pr.State != PullRequestOpen || pr.Approval.Yes {
 		return
 	}
-	place, atMerge, merge := rolePlace(t, Reviewer), standing(t) == Merging, mergePlace(t)
-	if !isStepPlace(t, place) || place >= t.At || !atMerge && (!discarded || t.At >= merge) {
+	atMerge, merge := standing(t) == Merging, mergePlace(t)
+	place, eligible := legacyReviewPlace(t, merge)
+	if place == 0 || !atMerge && (!discarded || t.At >= merge) {
 		return
 	}
-	if place >= merge || !typedStaleStep(t.Line[place-1], false) {
-		if pr.ResetWhy != approvalRerunUnavailable {
-			st.s.PullRequest.ResetWhy = approvalRerunUnavailable
-			// An earlier hold at this head may have given a different reason.
-			st.s.PullRequest.MergerTold = ""
-		}
+	if !eligible {
+		st.markApprovalRerunUnavailable()
 		return
 	}
 	if !discarded && (pr.ResetWhy != "" || len(t.Reruns) != 0) {
@@ -433,13 +469,9 @@ func (st *stepping) carryLegacyApproval(ti int, preMergeHead string, discarded b
 	if slices.Contains(t.Reruns, place) {
 		return
 	}
-	const why = "no recorded approval names the prior head"
-	st.s.PullRequest.ResetWhy = why
+	st.s.PullRequest.ResetWhy = missingPriorApproval
 	if atMerge {
-		st.rerunAgain(ti, why, []int64{place}, false)
-	} else {
-		t.Reruns = joinReruns(t, []int64{place})
-		st.s.Tasks = putTask(st.s.Tasks, ti, t)
+		st.rerunAgain(ti, missingPriorApproval, []int64{place}, false)
 	}
 }
 
