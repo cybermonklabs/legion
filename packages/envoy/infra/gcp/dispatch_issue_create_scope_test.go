@@ -20,17 +20,17 @@ func TestTheIssueCreateScopeInputRendersTheSetting(t *testing.T) {
 		} {
 			t.Run(mode.name+" "+existing.name, func(t *testing.T) {
 				args := mode.args()
-				args.ParentStatusRule = existing.enabled
+				args.ParentStatusRuleProjects = parentStatusRuleProjectsOf(existing.enabled)
 				unset, err := runDispatch(t, args, true)
 				require.NoError(t, err)
 				unsetEnv := appEnv(t, unset)
 				require.NotContains(t, unsetEnv, "DISPATCH_ISSUE_CREATE_SCOPE")
 				if existing.enabled {
-					require.Equal(t, "on", unsetEnv["DISPATCH_PARENT_STATUS_RULE"])
+					require.Equal(t, "ACME", unsetEnv["DISPATCH_PARENT_STATUS_RULE_PROJECTS"])
 				}
 
 				args = mode.args()
-				args.ParentStatusRule = existing.enabled
+				args.ParentStatusRuleProjects = parentStatusRuleProjectsOf(existing.enabled)
 				args.IssueCreateScope = true
 				m, err := runDispatch(t, args, true)
 				require.NoError(t, err)
@@ -39,4 +39,13 @@ func TestTheIssueCreateScopeInputRendersTheSetting(t *testing.T) {
 			})
 		}
 	}
+}
+
+// parentStatusRuleProjectsOf is the parent-status rule's projects with the rule beside another
+// input (enabled), and none without it.
+func parentStatusRuleProjectsOf(enabled bool) []string {
+	if enabled {
+		return []string{"ACME"}
+	}
+	return nil
 }

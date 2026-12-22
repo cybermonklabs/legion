@@ -12,5 +12,5 @@
     "daemon dispatch.PlanDocument"
   ],
   "reader_schema": 19,
-  "writer": "the production binary under test, which creates the issue scalar"
+  "writer": "the testhooks server binary, which creates the issue scalar without a test hook"
 }

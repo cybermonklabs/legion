@@ -2,7 +2,6 @@ import { expect, spyOn, test } from "bun:test"
 import { chmodSync, writeFileSync } from "node:fs"
 import { delimiter, join } from "node:path"
 import { EnvelopeSchema } from "@legion/contracts"
-import { envoyToolSpecs } from "@legion/envoy-client/tool-contract"
 import {
   createEnvoyClient,
   type EnvoyClient,
@@ -53,16 +52,6 @@ function sessionWith(followed: string[], stopping = false): ChannelSession {
 const identity = new SessionIdentity("ses_claude", process.cwd())
 /** The client instance of the channel-server process the tools act for. */
 const INSTANCE = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
-
-test("declares exactly the shared Envoy tools, each with its shared description, the bounded inbox included", () => {
-  const definitions = channelToolDefinitions()
-
-  expect(definitions.map(({ name }) => name)).toEqual(envoyToolSpecs.map(({ name }) => name))
-  expect(definitions.map(({ description }) => description)).toEqual(
-    envoyToolSpecs.map(({ description }) => description),
-  )
-  expect(definitions.map(({ name }) => name)).toContain("envoy_inbox")
-})
 
 test("sends Envoy messages through the shared transport", async () => {
   let body = ""

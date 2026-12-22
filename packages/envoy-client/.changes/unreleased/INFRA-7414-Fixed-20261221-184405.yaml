@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch reviews that use the airlock send the broker's proxy password to the proxy and the application placeholder to Dispatch. Reviews still work with brokers that return the same value for both fields.
+time: 2026-12-21T18:44:05Z
+custom:
+    Issue: INFRA-7414

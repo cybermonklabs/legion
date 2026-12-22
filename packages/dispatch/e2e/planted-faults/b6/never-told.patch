@@ -1,0 +1,101 @@
+diff --git a/packages/dispatch/e2e/load-settled-expected.ts b/packages/dispatch/e2e/load-settled-expected.ts
+index 109cf25652847..9bca0ec0b9bab 100644
+--- a/packages/dispatch/e2e/load-settled-expected.ts
++++ b/packages/dispatch/e2e/load-settled-expected.ts
+@@ -36,7 +36,11 @@ export const LOAD_SETTLED_EXPECTED: Record<
+ > = {
+   notification: {
+     loaded: "[data-testid=issue-column]",
+-    requests: PAGE_LOAD,
++    // Planted fault (planted-faults/b6/late-notification.patch): one more read of the issue.
++    requests: [
++      { count: 2, route: "/api/v1/issues/:id" },
++      ...PAGE_LOAD.filter((one) => one.route !== "/api/v1/issues/:id"),
++    ],
+   },
+   query: {
+     loaded: "[data-testid=issue-column]",
+diff --git a/packages/dispatch/web/src/api/notify-scheduler.ts b/packages/dispatch/web/src/api/notify-scheduler.ts
+index 24d79663da81b..f4b9b41fd3c77 100644
+--- a/packages/dispatch/web/src/api/notify-scheduler.ts
++++ b/packages/dispatch/web/src/api/notify-scheduler.ts
+@@ -1,5 +1,12 @@
+ import { defaultScheduler } from "@tanstack/react-query";
+ 
++/** Planted fault (e2e/planted-faults/b6): the next run never tells, so every notification
++ *  queued for it stays queued, and counted, for good. */
++let putOff = false;
++export function putOffNextRun(_ms: number): void {
++  putOff = true;
++}
++
+ /**
+  * A scheduler for TanStack Query's notify manager (`notifyManager.setScheduler`) that tells the
+  * notifications queued in one task together, in one later task. The first notification queued
+@@ -40,9 +47,13 @@ export function oneTaskNotifications(
+       }
+     }
+   };
++  const run = () => {
++    if (putOff) return;
++    tellWaiting();
++  };
+   const schedule = (notify: () => void) => {
+     waiting.push(notify);
+-    if (waiting.length === 1) later(tellWaiting);
++    if (waiting.length === 1) later(run);
+   };
+   return Object.assign(schedule, { queued: () => waiting.length });
+ }
+diff --git a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
+index ac17a84081855..7c1ef84b45751 100644
+--- a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
++++ b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
+@@ -1,7 +1,8 @@
+-import { useQuery } from "@tanstack/react-query";
+-import type { ReactNode } from "react";
++import { useQuery, useQueryClient } from "@tanstack/react-query";
++import { type ReactNode, useEffect } from "react";
+ import { useLocation } from "react-router-dom";
+ 
++import { putOffNextRun } from "../../api/notify-scheduler";
+ import { issueQuery } from "../../api/queries";
+ import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
+ import { textMutedOnCanvas } from "../../theme/classes";
+@@ -59,6 +60,36 @@ export function IssueOutlinePage(): ReactNode {
+  */
+ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
+   const issue = useQuery(issueQuery(route.key));
++  // Planted fault (e2e/planted-faults/b6): once the page's reads have all answered, a planted
++  // query's data is set, whose observer's notification the notify scheduler queues, and the run
++  // that tells it puts itself off by 300 ms; told, the observer starts one more read. So for
++  // 300 ms nothing is in flight and nothing is owed, and only the scheduler's own queue of
++  // notifications not yet told shows that read to come.
++  const client = useQueryClient();
++  const answered = issue.data !== undefined;
++  const trigger = useQuery({
++    enabled: false,
++    queryFn: () => true,
++    queryKey: ["planted-late-trigger", route.key],
++  });
++  useEffect(() => {
++    if (!answered) return;
++    let queued = false;
++    const queueWhenIdle = () => {
++      if (queued || client.isFetching() > 0) return;
++      queued = true;
++      putOffNextRun(300);
++      client.setQueryData(["planted-late-trigger", route.key], true);
++    };
++    const unsubscribe = client.getQueryCache().subscribe(queueWhenIdle);
++    queueWhenIdle();
++    return unsubscribe;
++  }, [answered, client, route.key]);
++  useQuery({
++    enabled: trigger.data === true,
++    queryFn: () => fetch(`/api/v1/issues/${route.key}`).then((answer) => answer.text()),
++    queryKey: ["planted-late-read", route.key],
++  });
+   // While the page is mounted, the shell's Details drawer draws its head in the page's words and
+   // lands an address on its cards by the page's rule.
+   useDrawerPage(issue.data);

@@ -36,9 +36,9 @@ type termBucketWrites struct {
 
 // observeTermBucketWrites counts each write of writerCheckedBuckets on the test's server; writer
 // is the connection the rig's stores send those writes on.
-func observeTermBucketWrites(t *testing.T, writer *nats.Conn) *termBucketWrites {
+func observeTermBucketWrites(t *testing.T, writer *nats.Conn, natsURL string) *termBucketWrites {
 	t.Helper()
-	writes := &termBucketWrites{conn: testnats.Connect(t, testnats.URL(t)), writer: writer, mark: "termbucketwrites.mark." + id.New(), marks: make(chan *nats.Msg, 1)}
+	writes := &termBucketWrites{conn: testnats.Connect(t, natsURL), writer: writer, mark: "termbucketwrites.mark." + id.New(), marks: make(chan *nats.Msg, 1)}
 	if _, err := writes.conn.ChanSubscribe(writes.mark, writes.marks); err != nil {
 		t.Fatal(err)
 	}
@@ -125,16 +125,17 @@ type termWeightRig struct {
 	writes *termBucketWrites
 }
 
-func newTermWeightRig(t *testing.T, owns bool) *termWeightRig {
+func newTermWeightRig(t *testing.T, owns, chunked bool) *termWeightRig {
 	t.Helper()
-	r := &termWeightRig{productionCounterRig: newProductionCounterRig(t, nil)}
+	natsURL := counterFixtureURL(t, chunked)
+	r := &termWeightRig{productionCounterRig: newProductionCounterRig(t, setupPublishTestClientOn(t, natsURL))}
 	r.deps = r.registrationDeps(t)
 	r.routes = http.NewServeMux()
 	registerV1Routes(r.routes, r.deps, "test-machine", logging.NewWithWriter("test", io.Discard))
 	if owns {
 		ownTermWeightRig(t, r)
 	}
-	r.writes = observeTermBucketWrites(t, r.client.Conn)
+	r.writes = observeTermBucketWrites(t, r.client.Conn, natsURL)
 	return r
 }
 

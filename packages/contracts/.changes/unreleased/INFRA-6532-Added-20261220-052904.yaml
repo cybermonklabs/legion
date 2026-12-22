@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `LEGION_HELD_REASONS` names `root_merge_read`, first: an issue of a tree whose root's request for
+  new work waits for the daemon's read of its earlier merge. A row of `admission.blocked` carries an
+  optional `cycle`, the issue above it on its own Dispatch parent chain that one of its own
+  blocked_by links names while that issue waits for it. A caller below the daemon API contract
+  entry 20261220050804 (blocked-cycle-and-merge-read) is served no `cycle`, and `tree_closed` in
+  place of `root_merge_read`.
+time: 2026-12-20T05:29:04Z
+custom:
+  Issue: INFRA-6532
