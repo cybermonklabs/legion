@@ -149,9 +149,11 @@ func (w *writesWalk) judgeStatement(statement writeStatement, at reading) {
 			w.items[at.fn.name+" writes copy"]++
 			return
 		}
-		if !at.onTx {
-			w.report(at.fn, at.at, "it copies rows into a table off the check's read-only transaction: the capability route writes nothing, so move the copy out of the judge's path")
+		where := "off the check's read-only transaction"
+		if at.onTx {
+			where = "on the check's read-only transaction, which still lets it copy into a temporary table, and the census does not read the table it names"
 		}
+		w.report(at.fn, at.at, "it copies rows into a table "+where+": the capability route writes nothing, so move the copy out of the judge's path")
 		return
 	}
 	switch {
@@ -200,23 +202,30 @@ func (w *writesWalk) judgeText(statement writeStatement, at reading, text string
 				"on any transaction: send SQL the scanner reads, with block comments alone")
 		}
 	case at.onTx:
+		if !read.readOnly && !w.admits(statement, at, "", nil) {
+			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", which is neither a read nor a write a read-only transaction refuses, so the check's transaction runs it, "+
+				"and it can change what the check's later statements read or outlive the check on its connection: send only reads there")
+		}
 	case keyedwrite.Writes(text) || slices.ContainsFunc(read.calls, writingFunctionName):
 		table, columns := writeColumns(text)
 		if runtimeTable(at.fn, text) || !w.admits(statement, at, table, columns) {
 			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", a write off the check's read-only transaction: the capability route writes nothing, so read on the check's "+
 				"transaction, or move the write out of the judge's path; only the caller resolution's writes Census.Resolution names pass, reached from the handler alone")
 		}
-	case isRead(text):
+	case read.reads:
 	default:
 		w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", which is neither a read nor a write the census reads: the capability route reads alone")
 	}
 }
 
 // sqlRead is what Postgres's scanner reads of a statement's text: the name of each function the
-// text calls (calledName), and why the census cannot read those, "" where it can.
+// text calls (calledName), and why the census cannot read those, "" where it can; and whether each
+// statement of the text only reads (reads), and whether a read-only transaction runs each as a
+// read or refuses it (readOnly), as statementReads reads them.
 type sqlRead struct {
-	calls  []string
-	unread string
+	calls           []string
+	unread          string
+	reads, readOnly bool
 }
 
 // readSQL reads text, a statement's collapsed text, with Postgres's scanner, once for each text.
@@ -255,40 +264,135 @@ func scanSQL(text string) (read sqlRead) {
 		case pg_query.Token_SQL_COMMENT:
 			return sqlRead{unread: "which holds a line comment whose end its collapsed text no longer holds"}
 		case pg_query.Token_ASCII_40:
-			if name := calledName(text, tokens[:index]); name != "" {
+			name, unread := calledName(text, tokens[:index])
+			if unread != "" {
+				return sqlRead{unread: "which holds " + strconv.Quote(unread) + " before a parenthesis, a token the census reads neither as a function's name nor as no name"}
+			}
+			if name != "" {
 				read.calls = append(read.calls, name)
 			}
 		}
 	}
+	read.reads, read.readOnly = true, true
+	start := 0
+	for index := 0; index <= len(tokens); index++ {
+		if index < len(tokens) && tokens[index].GetToken() != pg_query.Token_ASCII_59 {
+			continue
+		}
+		reads, readOnly := statementReads(text, tokens[start:index])
+		read.reads, read.readOnly = read.reads && reads, read.readOnly && readOnly
+		start = index + 1
+	}
 	return read
+}
+
+// The first keyword of a statement that only reads, of one that writes a table, and of DDL; a
+// statement that holds a write's keyword anywhere writes.
+var (
+	readKeywords  = []pg_query.Token{pg_query.Token_SELECT, pg_query.Token_WITH, pg_query.Token_VALUES, pg_query.Token_TABLE}
+	writeKeywords = []pg_query.Token{pg_query.Token_INSERT, pg_query.Token_UPDATE, pg_query.Token_DELETE_P, pg_query.Token_MERGE, pg_query.Token_COPY}
+	ddlKeywords   = []pg_query.Token{pg_query.Token_CREATE, pg_query.Token_ALTER, pg_query.Token_DROP, pg_query.Token_COMMENT, pg_query.Token_GRANT, pg_query.Token_REVOKE,
+		pg_query.Token_TRUNCATE}
+)
+
+// statementReads reads one statement of text, its tokens, past the block comments and the
+// parentheses it starts with: reads is whether it only reads, a select, a with, a values or a
+// table that holds no write; readOnly is whether a read-only transaction runs it as a read or
+// refuses it. Postgres refuses there DDL, and a write of a table that is not temporary: an insert,
+// an update, a delete, a merge, a copy into its table, or such a write within a read. It runs any
+// other statement, such as a set, a prepare or a listen, and a write of a temporary table, whose
+// schema is pg_temp; a Unicode-escaped name, whose escapes the census does not decode, may name
+// that schema.
+func statementReads(text string, tokens []*pg_query.ScanToken) (reads, readOnly bool) {
+	first := pg_query.Token_NUL
+	writes, temporary := false, false
+	for _, token := range tokens {
+		kind := token.GetToken()
+		if first == pg_query.Token_NUL && kind != pg_query.Token_C_COMMENT && kind != pg_query.Token_ASCII_40 {
+			first = kind
+		}
+		writes = writes || slices.Contains(writeKeywords, kind)
+		temporary = temporary || kind == pg_query.Token_UIDENT || kind == pg_query.Token_IDENT && strings.HasPrefix(tokenName(text, token), "pg_temp")
+	}
+	switch {
+	case first == pg_query.Token_NUL:
+		return true, true
+	case slices.Contains(readKeywords, first):
+		return !writes, !writes || !temporary
+	case slices.Contains(writeKeywords, first):
+		return false, !temporary && (first != pg_query.Token_COPY || copiesIn(tokens))
+	case slices.Contains(ddlKeywords, first):
+		return false, true
+	}
+	return false, false
+}
+
+// copiesIn reports whether tokens, a copy's, copy into its table: a from outside parentheses
+// comes before any to.
+func copiesIn(tokens []*pg_query.ScanToken) bool {
+	depth := 0
+	for _, token := range tokens {
+		switch token.GetToken() {
+		case pg_query.Token_ASCII_40:
+			depth++
+		case pg_query.Token_ASCII_41:
+			depth--
+		case pg_query.Token_FROM:
+			if depth == 0 {
+				return true
+			}
+		case pg_query.Token_TO:
+			if depth == 0 {
+				return false
+			}
+		}
+	}
+	return false
 }
 
 // calledName is the name of the function a parenthesis after tokens, tokens of text, calls, as
 // Postgres reads a call: the identifier, quoted or not, or the keyword before it, with only block
-// comments between, any schema's name coming before that one; "" where no name stands there.
-func calledName(text string, tokens []*pg_query.ScanToken) string {
+// comments between, any schema's name coming before that one. It is "" where nothing stands there,
+// or a token that names no function (callsNothing); unread is the text of any other token there,
+// which the census reads neither as a name nor as no name, such as a Unicode-escaped identifier,
+// whose escapes it does not decode.
+func calledName(text string, tokens []*pg_query.ScanToken) (name, unread string) {
 	last := len(tokens) - 1
 	for last >= 0 && tokens[last].GetToken() == pg_query.Token_C_COMMENT {
 		last--
 	}
-	if last < 0 {
-		return ""
+	switch {
+	case last < 0 || slices.Contains(callsNothing, tokens[last].GetToken()):
+		return "", ""
+	case tokens[last].GetToken() == pg_query.Token_IDENT || tokens[last].GetKeywordKind() != pg_query.KeywordKind_NO_KEYWORD:
+		return tokenName(text, tokens[last]), ""
 	}
-	name := tokens[last]
-	if name.GetToken() != pg_query.Token_IDENT && name.GetKeywordKind() == pg_query.KeywordKind_NO_KEYWORD {
-		return ""
-	}
-	word := text[name.GetStart():name.GetEnd()]
+	return "", text[tokens[last].GetStart():tokens[last].GetEnd()]
+}
+
+// callsNothing are the tokens that name no function where a parenthesis follows them: a constant,
+// an operator, a parenthesis and a comma.
+var callsNothing = []pg_query.Token{
+	pg_query.Token_ICONST, pg_query.Token_FCONST, pg_query.Token_SCONST, pg_query.Token_USCONST, pg_query.Token_BCONST, pg_query.Token_XCONST,
+	pg_query.Token_Op, pg_query.Token_TYPECAST, pg_query.Token_DOT_DOT, pg_query.Token_COLON_EQUALS, pg_query.Token_EQUALS_GREATER, pg_query.Token_LESS_EQUALS,
+	pg_query.Token_GREATER_EQUALS, pg_query.Token_NOT_EQUALS, pg_query.Token_ASCII_37, pg_query.Token_ASCII_42, pg_query.Token_ASCII_43, pg_query.Token_ASCII_45,
+	pg_query.Token_ASCII_47, pg_query.Token_ASCII_60, pg_query.Token_ASCII_61, pg_query.Token_ASCII_62, pg_query.Token_ASCII_94,
+	pg_query.Token_ASCII_40, pg_query.Token_ASCII_41, pg_query.Token_ASCII_44,
+}
+
+// tokenName is the name token, an identifier or a keyword of text, names: a quoted identifier's
+// within its quotes.
+func tokenName(text string, token *pg_query.ScanToken) string {
+	word := text[token.GetStart():token.GetEnd()]
 	if unquoted, quoted := strings.CutPrefix(word, `"`); quoted {
 		return strings.ReplaceAll(strings.TrimSuffix(unquoted, `"`), `""`, `"`)
 	}
 	return word
 }
 
-// lockingFunction reports whether name is a function a read-only transaction still runs that
-// takes a lock, notifies, moves a sequence or sets the session, as writeLock matches its call.
+// lockingFunction reports whether name is a function of lockingFunctions.
 func lockingFunction(name string) bool {
-	return strings.HasPrefix(name, "pg_advisory") || strings.HasPrefix(name, "pg_try_advisory") || slices.Contains([]string{"pg_notify", "nextval", "setval", "set_config"}, name)
+	return slices.Contains(lockingFunctions, name)
 }
 
 // writingFunctionName reports whether name is a function of keyedwrite.WritingSQLFunctions.
@@ -507,16 +611,6 @@ func commentEnd(text string) int {
 		}
 	}
 	return -1
-}
-
-// isRead reports whether each statement of text only reads.
-func isRead(text string) bool {
-	for part := range strings.SplitSeq(text, ";") {
-		if part = strings.TrimSpace(part); part != "" && !readStatement.MatchString(part) {
-			return false
-		}
-	}
-	return true
 }
 
 // writeColumns is the table a single-table insert or update of text writes and the columns it

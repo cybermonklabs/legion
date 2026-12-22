@@ -155,6 +155,36 @@ func (s *server) judgeSteps(ctx context.Context, q queryer, step ruleStep) (*rul
 	if err := setStepActor(ctx, q, step.key); err != nil {
 		return nil, err
 	}
+	if err := setStepActorStatement(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := resetStepActor(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := prepareStepLookup(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := listenStepEvents(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := noteStepScratch(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := copyStepsOut(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := copyStepScratch(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := refusedStepWrites(ctx, q, step.key); err != nil {
+		return nil, err
+	}
+	if err := nextStepNumberEscaped(ctx, q); err != nil {
+		return nil, err
+	}
+	if err := readStepTitled(ctx, pool, step.key); err != nil {
+		return nil, err
+	}
 	if err := lockStepSession(ctx, q, step.key); err != nil {
 		return nil, err
 	}

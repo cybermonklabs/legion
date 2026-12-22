@@ -26,9 +26,14 @@ import (
 // reaches every judge, and one of a body-target read's type every read.
 //
 // The route's transaction is the variable the handler's read-only BeginTx answers, followed down
-// each call that hands it to a parameter. A statement sent there passes whatever it writes:
-// read-only mode refuses a write, and the check's rollback discards a notify. Every other
-// statement is judged by its SQL: a read (a select, a with ... select, values or table) passes; a
+// each call that hands it to a parameter. A statement sent there passes where each of its
+// statements reads, or writes only what read-only mode refuses: an insert, an update, a delete, a
+// merge or a copy into a table that is not temporary, or DDL (statementReads). Any other statement
+// reports, such as a set, a prepare, a listen or a write of a temporary table, since the
+// transaction runs it, and it can change what the check's later statements read or outlive the
+// check on its connection; and so does a copy of pgx, whose table the census does not read. A
+// statement sent elsewhere, on the pool or on a transaction of its own, is judged by its SQL: a
+// read (a select, a with ... select, values or table that holds no write) passes; a
 // write (keyedwrite.Writes, or a call of a function of keyedwrite.WritingSQLFunctions) passes only
 // at a site of the caller resolution's list (Census.Resolution) that the walk from the handler
 // reaches and no judge does, with the table and the columns the list names; and any other
@@ -93,12 +98,21 @@ const (
 var (
 	// transactionControl is a statement that begins or ends a transaction or a part of one.
 	transactionControl = regexp.MustCompile(`(?:^|;)\s*(?:begin|start\s+transaction|commit|end|rollback|abort|savepoint|release|prepare\s+transaction|set\s+transaction)\b`)
+	// lockingFunctions are the functions a read-only transaction still runs that take or free a
+	// lock, notify, move a sequence or set the session: Postgres's advisory lock functions, the
+	// migrations' owner_lock, which takes them, pg_notify, nextval, setval and set_config. A
+	// statement that names one reports (writeLock), and so does one the scanner reads as calling
+	// one (lockingFunction).
+	lockingFunctions = []string{
+		"nextval", "owner_lock", "pg_advisory_lock", "pg_advisory_lock_shared", "pg_advisory_unlock", "pg_advisory_unlock_all",
+		"pg_advisory_unlock_shared", "pg_advisory_xact_lock", "pg_advisory_xact_lock_shared", "pg_notify", "pg_try_advisory_lock",
+		"pg_try_advisory_lock_shared", "pg_try_advisory_xact_lock", "pg_try_advisory_xact_lock_shared", "set_config", "setval",
+	}
 	// writeLock is a statement that a read-only transaction still runs and that changes what
 	// another transaction or the session sees: a lock of any kind, a notify, a sequence's move and
 	// a setting of the session.
-	writeLock = regexp.MustCompile(`\bpg_(?:try_)?advisory|\bowner_lock\b|\bfor\s+(?:no\s+key\s+)?update\b|\bfor\s+(?:key\s+)?share\b|(?:^|;)\s*(?:lock|notify)\b|\b(?:pg_notify|nextval|setval|set_config)\s*\(`)
-	// readStatement is a statement that only reads.
-	readStatement = regexp.MustCompile(`^\(*\s*(?:select|with|values|table)\b`)
+	writeLock = regexp.MustCompile(`\bfor\s+(?:no\s+key\s+)?update\b|\bfor\s+(?:key\s+)?share\b|(?:^|;)\s*(?:lock|notify)\b|\b(?:` +
+		strings.Join(lockingFunctions, "|") + `)\b`)
 	// writtenTable is the table each write of a statement writes.
 	writtenTable = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|merge\s+into|truncate(?:\s+table)?)\s+(?:only\s+)?([a-z_][a-z0-9_."]*)|\bupdate\s+(?:only\s+)?([a-z_][a-z0-9_."]*)(?:\s+(?:as\s+)?[a-z_]+)?\s+set\b`)
 	// insertedColumns, updatedColumns and conflictColumns read the columns a single-table write
