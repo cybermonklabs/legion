@@ -74,8 +74,11 @@ func msImplementing(pull string, line []LineStep, place int64, role, claim strin
 	s := msBase()
 	s.Attests = attests
 	s.PullRequest = msOwnPull(pull, "m", "m1")
+	// The loader names the task's own pull request beside its state (PullRepo, PullNumber); a take
+	// reads it (S5's selected pull request).
 	s.Tasks = []Task{{ID: "m", Line: line, At: 2, State: TaskRunning, PassedHead: "m1", JoinedHead: "m1",
-		JoinedInputs: []Input{{Key: "head:m", Head: "m1"}}, ReadComparedKnown: true, PullState: pull, PullHead: "m1"}}
+		JoinedInputs: []Input{{Key: "head:m", Head: "m1"}}, ReadComparedKnown: true, PullState: pull, PullHead: "m1",
+		PullRepo: s.PullRequest.Repo, PullNumber: s.PullRequest.Number}}
 	s.Runs = []Run{{Task: "m", Place: 1, Role: Implementer, Claim: "i", Entry: 1, Given: true},
 		{Task: "m", Place: place, Role: role, Claim: claim, Entry: 1, Given: true}}
 	s.Rows = []Row{{Task: "m", Place: 1, Role: Implementer, Commit: "m1", Completed: 50},
@@ -210,7 +213,7 @@ func msWaitingAt(id string, line []LineStep, at int64, pullHead string, row Row)
 	s := msBase()
 	s.PullRequest = msOwnPull(PullRequestMerged, id, pullHead)
 	s.Tasks = []Task{{ID: id, Line: line, At: at, State: TaskRunning, Wait: WaitAttestation, PassedHead: "x1", JoinedHead: "x1",
-		PullState: PullRequestMerged, PullHead: pullHead}}
+		PullState: PullRequestMerged, PullHead: pullHead, PullRepo: s.PullRequest.Repo, PullNumber: s.PullRequest.Number}}
 	s.Runs = []Run{{Task: id, Place: at, Role: row.Role, Claim: row.Claim, Entry: 1, Given: true}}
 	s.Rows = []Row{row}
 	return s

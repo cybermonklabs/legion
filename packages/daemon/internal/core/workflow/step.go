@@ -578,16 +578,18 @@ func startBusy(s State, t Task, step LineStep, claim string) bool {
 	return agentBusyUnder(s, t, step, claim, startIdentity(s, t, step, claim))
 }
 
-// takesMergeAtMove says whether t's move into merging takes a merge already made (the engine's
+// takesMergeAtMove says whether t's merge takes a merge already made (the engine's
 // mergeClosesAtMove): the pull request t's run selected (selectedPull: its departing run's at the
 // move into merging, its merge run's where it stands at its merge, else its branch-ranked row) is
 // named and merged to main, so the merge taken is t's own, never that of the pull request the loader
-// gives the state for the event's task, and no link of the issue's set holds its close (CloseHeld),
-// where the engine starts the merger and the issue waits in merging. It reads neither onMain nor
-// TakenMerge (S5, INFRA-3570). A merge into another issue's branch starts no merger and takes
-// nothing (the engine's startStandingStep): the task stands at its merge, as enter leaves it.
+// gives the state for the event's task. A link of the issue's set that holds its close (CloseHeld)
+// holds only the take that would enter verifying (lastToFinish), where the engine starts the merger
+// and the issue waits in merging; an earlier take ends only its task (s5-plan.md:58-60,66). It reads
+// neither onMain nor TakenMerge (S5, INFRA-3570). A merge into another issue's branch starts no
+// merger and takes nothing (the engine's startStandingStep): the task stands at its merge, as enter
+// leaves it.
 func takesMergeAtMove(s State, t Task) bool {
-	return selectedPull(t).mergedToMain() && !s.CloseHeld
+	return selectedPull(t).mergedToMain() && (!s.CloseHeld || !lastToFinish(s.Tasks, t.ID))
 }
 
 // takeMerge takes, as t's own, the merge GitHub already made of merge, the pull request t's run

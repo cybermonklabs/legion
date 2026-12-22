@@ -554,7 +554,8 @@ func retroOwesMerger(start State) State {
 
 func retroOwesMergerEffects() []Effect {
 	return []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cMerger, Role: Merger, Task: "a", Place: 6, Phase: Merging, Entry: 1,
-		Report: Handoff{Role: Implementer, Head: "h2", Summary: "retro"}}}, openStep(2, "LEG-7/a/6/merger/1", 1),
+		Report: Handoff{Role: Implementer, Head: "h2", Summary: "retro"}}, Merge: PullRequestKey{Repo: "acme/widgets", Number: 12}},
+		openStep(2, "LEG-7/a/6/merger/1", 1),
 		finished(3, "a", 5, Implementer, Retro, "retro", ""),
 		{ID: 4, Kind: EffectTellCloseHolds, Merge: PullRequestKey{Repo: "acme/widgets", Number: 12}},
 		stepEnd(5, StepRecord{Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 2, Result: ResultPassed, Commit: "h2"}),
@@ -1584,6 +1585,7 @@ func sequences() []sequence {
 						Completed: 300, Rating: 4, Reason: "fit"})
 					s.MovedAt = 300
 					s.Tasks[0].At, s.Tasks[0].State = 6, TaskVerifying
+					s.Tasks[0].TakenMerge = PullRequestKey{Repo: "acme/widgets", Number: 12}
 					s.LastEffect = 4
 				}), []Effect{finished(1, "a", 5, Implementer, Retro, "retro", ""),
 					{ID: 2, Kind: EffectTakeMerge, Step: StepRecord{Task: "a", Place: 6, Role: Merger, Claim: cMerger}, Merge: PullRequestKey{Repo: "acme/widgets", Number: 12}},
@@ -1604,6 +1606,7 @@ func sequences() []sequence {
 						Completed: 300, Rating: 4, Reason: "fit"})
 					s.MovedAt = 300
 					s.Tasks[0].At, s.Tasks[0].State = 6, TaskVerifying
+					s.Tasks[0].TakenMerge = PullRequestKey{Repo: "acme/widgets", Number: 12}
 					s.MergerOwed = []MergerDebt{{Task: "a", Entry: 1}}
 					s.LastEffect = 4
 				}), []Effect{finished(1, "a", 5, Implementer, Retro, "retro", ""),
