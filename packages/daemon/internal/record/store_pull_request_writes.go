@@ -230,12 +230,25 @@ func (s *Postgres) SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo 
 		`update pull_requests set base_moved = $3 where lower(repo) = lower($1) and number = $2 returning issue`, repo, number, after)
 }
 
-const unreadMergeState = `merge_state = '', mergeability = '', state_read_at = default`
+// Stamp the invalidation on the daemon's clock, which also dates incoming merge answers.
+const unreadMergeState = `merge_state = '', mergeability = '', reviews_requested = default,
+	head_checks = default, null_mergeable_reads = default, null_mergeable_since = default, evidence_read_at = default,
+	state_read_at = greatest(state_read_at, $1)`
 
 func (s *Postgres) MarkPullRequestMergeStateUnread(ctx context.Context, tx pgx.Tx, repo string, number int) error {
 	return writePullRequestOf(ctx, tx, fmt.Sprintf("mark the merge state of pull request %s#%d unread", repo, number),
-		`update pull_requests set `+unreadMergeState+` where lower(repo) = lower($1) and number = $2 and state = $3 returning issue`,
-		repo, number, PullRequestOpen)
+		`update pull_requests set `+unreadMergeState+` where lower(repo) = lower($2) and number = $3 and state = $4 returning issue`,
+		time.Now().UTC(), repo, number, PullRequestOpen)
+}
+
+func (s *Postgres) MarkProjectPullRequestMergeStatesUnread(ctx context.Context, tx pgx.Tx, project string) error {
+	tag, err := tx.Exec(ctx, `update pull_requests set `+unreadMergeState+`
+		where state = $2 and issue in (select key from issues where project = $3)`, time.Now().UTC(), PullRequestOpen, project)
+	if err != nil {
+		return fmt.Errorf("mark %s's open pull requests unread after a GitHub consumer gap: %w", project, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
 }
 
 // MovePullRequest writes to as the repository of the pull request number of repo, repo compared
@@ -310,11 +323,8 @@ func (s *Postgres) MarkPullRequestEndedWhileLeft(ctx context.Context, tx pgx.Tx,
 	return nil
 }
 
-// ReopenPullRequestsEndedWhileLeft is Store.ReopenPullRequestsEndedWhileLeft: each row of issue's
-// pull requests in repo that the issue does not link and that carries the mark
-// (MarkPullRequestEndedWhileLeft) stands open again, its merge taken back and its mark cleared, and
-// their numbers are answered in order (reopened), with the numbers of every row of issue's pull
-// requests in repo that the issue does not link and that stands open after it (open).
+// Reopening and invalidating the open merge answers in one transaction preserves the reads
+// that a repository return queues in memory, even if a restart stops them.
 func (s *Postgres) ReopenPullRequestsEndedWhileLeft(ctx context.Context, tx pgx.Tx, issue, repo string) (reopened, open []int, err error) {
 	describe := fmt.Sprintf("set open again the pull requests of %s on %s that ended while it worked on another repository", issue, repo)
 	rows, err := tx.Query(ctx, `update pull_requests set state = $3, merge_sha = '', merged_at = null, ended_while_left = false
@@ -331,7 +341,7 @@ func (s *Postgres) ReopenPullRequestsEndedWhileLeft(ctx context.Context, tx pgx.
 	// A repository return queues a read in memory. Invalidate the old answer before the
 	// transaction commits so the next start can recover the read if the daemon stops first.
 	rows, err = tx.Query(ctx, `update pull_requests set `+unreadMergeState+`
-		where issue = $1 and lower(repo) = lower($2) and state = $3 and not `+pullRequestLinked+` returning number`, issue, repo, PullRequestOpen)
+		where issue = $2 and lower(repo) = lower($3) and state = $4 and not `+pullRequestLinked+` returning number`, time.Now().UTC(), issue, repo, PullRequestOpen)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the open pull requests of %s on %s: %w", issue, repo, err)
 	}

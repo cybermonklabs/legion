@@ -339,6 +339,8 @@ func TestTheStartReadReadsOnlyARecordThatOwesItARead(t *testing.T) {
 		unreadable86  bool
 		hold87        string
 		cut87         bool
+		fail87Once    bool
+		limit86       bool
 		read86        int
 		read87        int
 		owed, skipped float64
@@ -351,6 +353,8 @@ func TestTheStartReadReadsOnlyARecordThatOwesItARead(t *testing.T) {
 		{name: "a record whose round an approval waits on", approved86: true, hold87: "merge_state = 'clean', mergeability = 'MERGEABLE'", read86: 1, owed: 1, skipped: 1},
 		{name: "a record whose debt cannot be worked out", unreadable86: true, hold87: "merge_state = 'clean', mergeability = 'MERGEABLE'", read86: 1, owed: 1, skipped: 1},
 		{name: "a read the daemon's stop cuts short", hold87: "merge_state = '', mergeability = ''", cut87: true, read87: 1, owed: 1, skipped: 1},
+		{name: "a failed read remains owed at the next start", hold87: "merge_state = 'unknown', mergeability = 'UNKNOWN'", fail87Once: true, read87: 1, owed: 1, skipped: 1},
+		{name: "a rate limit leaves both owed reads failed", hold87: "merge_state = 'unknown', mergeability = 'UNKNOWN'", limit86: true, read86: 1, owed: 2},
 		{name: "every record current", hold87: "merge_state = 'clean', mergeability = 'MERGEABLE'", owed: 0, skipped: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -366,6 +370,11 @@ func TestTheStartReadReadsOnlyARecordThatOwesItARead(t *testing.T) {
 			if _, err := pool.Exec(context.Background(), "update pull_requests set base = 'main'"); err != nil {
 				t.Fatalf("record the base: %v", err)
 			}
+			if tc.limit86 {
+				if _, err := pool.Exec(context.Background(), `update pull_requests set merge_state = 'unknown', mergeability = 'UNKNOWN' where number = 86`); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if _, err := pool.Exec(context.Background(), "update pull_requests set "+tc.hold87+" where number = 87"); err != nil {
 				t.Fatalf("record #87's answer: %v", err)
 			}
@@ -378,10 +387,22 @@ func TestTheStartReadReadsOnlyARecordThatOwesItARead(t *testing.T) {
 				defer mu.Unlock()
 				reads[r.URL.Path]++
 			}, Handle: func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				first := reads[r.URL.Path] == 1
+				mu.Unlock()
 				switch r.URL.Path {
 				case "/repos/acme/widgets/pulls/86":
+					if tc.limit86 && first {
+						w.Header().Set("X-Ratelimit-Remaining", "0")
+						http.Error(w, `{"message":"API rate limit exceeded for installation ID 1."}`, http.StatusForbidden)
+						return
+					}
 					w.Write([]byte(currentAnswer.json(86, "CAPTURE-1", updated)))
 				case "/repos/acme/widgets/pulls/87":
+					if tc.fail87Once && first {
+						http.NotFound(w, r)
+						return
+					}
 					if tc.cut87 {
 						cancel()
 						select {
@@ -406,14 +427,36 @@ func TestTheStartReadReadsOnlyARecordThatOwesItARead(t *testing.T) {
 			w.readIssuesAtStart(ctx)
 
 			mu.Lock()
-			defer mu.Unlock()
 			read86, read87 := reads["/repos/acme/widgets/pulls/86"], reads["/repos/acme/widgets/pulls/87"]
+			mu.Unlock()
 			if read86 != tc.read86 || read87 != tc.read87 {
 				t.Fatalf("the start read #86 %d times and #87 %d times, want %d and %d: GitHub was asked %v", read86, read87, tc.read86, tc.read87, reads)
 			}
 			summaries := loggedMessages(t, logs.String(), "boot_read_summary")
-			if len(summaries) != 1 || summaries[0]["owed"] != tc.owed || summaries[0]["skipped"] != tc.skipped || summaries[0]["failed"] != float64(0) {
-				t.Fatalf("the start read logged %v, want one boot_read_summary line counting %v owed, %v skipped and none failed", summaries, tc.owed, tc.skipped)
+			failed := float64(0)
+			if tc.fail87Once {
+				failed = 1
+			} else if tc.limit86 {
+				failed = 2
+			}
+			if len(summaries) != 1 || summaries[0]["owed"] != tc.owed || summaries[0]["skipped"] != tc.skipped || summaries[0]["failed"] != failed {
+				t.Fatalf("the start read logged %v, want one summary counting %v owed, %v skipped and %v failed", summaries, tc.owed, tc.skipped, failed)
+			}
+			if tc.fail87Once || tc.limit86 {
+				restarted := readRuntime(pool, api.URL, slog.New(slog.NewJSONHandler(logs, nil)))
+				restarted.readIssuesAtStart(ctx)
+				mu.Lock()
+				total86, total87 := reads["/repos/acme/widgets/pulls/86"], reads["/repos/acme/widgets/pulls/87"]
+				mu.Unlock()
+				want86, want87 := 0, 2
+				if tc.limit86 {
+					want86, want87 = 2, 1
+				}
+				summaries := loggedMessages(t, logs.String(), "boot_read_summary")
+				if total86 != want86 || total87 != want87 || len(summaries) != 2 || summaries[1]["failed"] != float64(0) {
+					t.Fatalf("after two starts: #86 read %d times, #87 read %d times, summaries %v; want %d, %d and no failed retry",
+						total86, total87, summaries, want86, want87)
+				}
 			}
 		})
 	}

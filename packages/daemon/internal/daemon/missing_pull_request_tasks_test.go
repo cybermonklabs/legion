@@ -218,11 +218,8 @@ func TestTheReadAfterACompletionJudgesTheCompletingTasksPullRequest(t *testing.T
 	}
 }
 
-// The daemon's start reads the open pull request of each task of an issue (readIssuesAtStart), not
-// one pull request of the issue: GitHub can lose the deliveries of either task's pull request while
-// the daemon is down. CAPTURE-1's task a has its pull request #86 open on legion/CAPTURE-1, and its
-// task b its #87 open on legion/CAPTURE-1.b; the start reads each of them once, and the record each
-// read follows its head on is that pull request's own row (openRecord, by its repository and number).
+// The tasks each have an open pull request without a merge answer. Startup must read each
+// pull request by its own number, not use the issue's branch for both.
 //
 // The fault it catches is a start read queued by the issue alone, which reads one pull request of
 // the issue and leaves the other as its lost webhooks left it, and a head followed on the row of

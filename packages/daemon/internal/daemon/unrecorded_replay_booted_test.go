@@ -397,6 +397,32 @@ func (b *replayBoot) boot(tune func(*overrides)) {
 	b.t.Logf("booted the daemon of %d rows in %s", len(b.rows), took.Round(time.Millisecond))
 }
 
+// Only startup after a detected GitHub consumer gap recovers a previously current record.
+func TestAStartupPastTheGitHubConsumerGapReadsACurrentPullRequest(t *testing.T) {
+	t.Parallel()
+	b := newReplayBoot(t)
+	r := b.row(replayRowSpec{name: "github-gap", at: phase.Testing})
+	if err := store.Transact(t.Context(), b.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{Issue: r.key, Repo: r.repo, Number: r.number,
+			Branch: r.branch, Base: "main", HeadSHA: r.head, State: record.PullRequestOpen,
+			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean, Failing: []string{}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.pull.open()
+	r.pull.moveTold(r.moved)
+	b.boot(nil)
+	if got := r.record(); got.Head != "moved" {
+		t.Fatalf("a new GitHub durable left #%d at %q, want the head the startup read found", r.number, got.Head)
+	}
+	b.stop()
+	r.pull.moveTold(r.live)
+	b.boot(nil)
+	if got := r.record(); got.Head != "moved" {
+		t.Fatalf("normal restart with the existing durable read #%d at %q, want it left at moved", r.number, got.Head)
+	}
+}
+
 // bootUnwaited starts the daemon as boot does and waits only until it serves HTTP: a test that
 // holds the boot's own reads or fact waits for what it holds.
 func (b *replayBoot) bootUnwaited(tune func(*overrides)) {

@@ -74,6 +74,11 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		ReviewPermission:  w.reviewerCanWrite,
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox, DispatchGivenUp: w.wakeIssueReconcile, DispatchGap: w.wakeIssueRelist,
+		GitHubGap: func(ctx context.Context) error {
+			return serializedTx(ctx, w.pool, "record owed reads before recreating the GitHub consumer", func(ctx context.Context, tx pgx.Tx) error {
+				return w.records.MarkProjectPullRequestMergeStatesUnread(ctx, tx, cfg.Project)
+			})
+		},
 		RankWatch: w.admission.RankWatch,
 		Names:     cfg.ConsumerNames,
 		Connect: func(_ context.Context, name string) (*nats.Conn, error) {

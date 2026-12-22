@@ -690,18 +690,8 @@ func (w *workflowRuntime) ladderAtStart(ctx context.Context, issue string, pull 
 	}
 }
 
-// issuesInWorkflow is every read the start makes (startRead), in the order of their issues, tasks
-// and pull requests, and how many current records it skips: open pull requests that owe
-// a read in the listing transaction, and tasks whose implementer completed with none open or
-// merged recorded on their branch, though another task's may be open
-// (record.Store.HandedOffWithoutOpenOrMergedPullRequest), whose pull request GitHub may hold open
-// with its opened lost, named by the task of its stored run; and each task of an issue in the
-// workflow that has begun and whose branch the record holds no open or merged pull request on
-// (taskBranchesUnrecorded), named by its stored task, whose branch GitHub may hold an open pull
-// request on with its opened lost. The stored task supplies the task's
-// identity for one-task, default and multi-task plans alike, so the two lists name a task the same
-// way and one read reads it. An issue with none of these - one still being planned - has no pull
-// request to read, and costs no GitHub call.
+// issuesInWorkflow lists the reads owed at startup, including branch discovery where a
+// task has no recorded pull request. It counts current open records separately as skipped.
 //
 // An open row left on another repository is read for its close or merge while its issue
 // is in the workflow. A row whose issue has not resolved its repository yet cannot apply
@@ -730,11 +720,9 @@ func (w *workflowRuntime) issuesInWorkflow(ctx context.Context) ([]startRead, in
 				unnamed++
 				continue
 			}
-			read := startRead{issue: pr.Issue, pull: pullReadOf(pr.Repo, pr.Number)}
 			if w.engine.LeftBehind(issue, pr) {
 				if record.InWorkflow(*issue) {
-					read.left = true
-					reads = append(reads, read)
+					reads = append(reads, startRead{issue: pr.Issue, pull: pullReadOf(pr.Repo, pr.Number), left: true})
 				} else {
 					passedOver++
 				}
@@ -745,7 +733,7 @@ func (w *workflowRuntime) issuesInWorkflow(ctx context.Context) ([]startRead, in
 				return err
 			}
 			if owed {
-				reads = append(reads, read)
+				reads = append(reads, startRead{issue: pr.Issue, pull: pullReadOf(pr.Repo, pr.Number)})
 			} else {
 				skipped++
 			}
@@ -763,7 +751,7 @@ func (w *workflowRuntime) issuesInWorkflow(ctx context.Context) ([]startRead, in
 			"pullRequests", passedOver)
 	}
 	if unnamed > 0 {
-		w.log.Info("the start reads no open pull request whose issue's record names no GitHub repository yet; the first start after the record names one reads them",
+		w.log.Info("the start reads no open pull request whose issue's record names no GitHub repository yet",
 			"pullRequests", unnamed)
 	}
 	for _, handedOff := range waiting {
@@ -918,12 +906,8 @@ func (w *workflowRuntime) handoffCompleted(issue, task string) {
 	w.handedOff.add(taskRead{issue: issue, task: task})
 }
 
-// readHandedOff makes each read handoffCompleted queued, until ctx ends: each wake takes every read
-// queued since the last one, in the order of their issues and tasks, and makes each once
-// (readIssuePullRequest). A read that fails is logged and nothing is queued again: the task's next
-// handoff, and the daemon's next start, read it again. Unlike the start read, a read that finds
-// GitHub still computing the head's merge queues no ladder of its own. The workflow
-// decides separately whether a head or base move or a review round needs a read.
+// readHandedOff takes each completion's queued read once. A failed read waits for another
+// handoff or event; startup can retry it if the recorded pull request still owes a read.
 func (w *workflowRuntime) readHandedOff(ctx context.Context) {
 	for {
 		reads, ok := w.handedOff.take(ctx)

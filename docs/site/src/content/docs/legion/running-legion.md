@@ -335,7 +335,12 @@ The implementer sends the architect the exact record, version and evidence, then
 A record owes the start a read if it has no usable merge answer, if its base has moved, or
 if the review round would ask for another read. An unreadable record also gets one read.
 These reads replace work that the restart stopped.
-Events keep other records current, and Dispatch asks GitHub to deliver failed webhooks again.
+If the daemon detects that its GitHub consumer starts past a gap, it records that the
+project's open pull requests need a read. On a normal start it asks GitHub only where a read is owed.
+Otherwise, the next webhook, Dispatch's retry of a failed GitHub delivery within 72 hours,
+or the next handoff read can bring a skipped record up to date.
+Startup does not repair a webhook GitHub never sent, a redelivery that stopped retrying,
+or a message the daemon gave up. Operators can replay given-up messages.
 
 When the record moves an issue to the repository Dispatch now resolves it to, the issue's open pull
 requests in the repository it left stay in the record, and so do those of a record that came to
@@ -352,9 +357,8 @@ none of them, and each start writes one INFO line,
 with their count in `pullRequests`. Nor does it read a pull request whose issue's record names no
 GitHub repository yet, since nothing applies to it until the record names one; it counts those in
 the INFO line
-`the start reads no open pull request whose issue's record names no GitHub repository yet; the first start after the record names one reads them`.
-A record the boot names is read at that start; one the refresher's backfill names later is read
-at the next start.
+`the start reads no open pull request whose issue's record names no GitHub repository yet`.
+Naming the repository makes the issue's open pull requests due for a read.
 When a correction brings the issue back to a repository it worked on before, under either name of
 a configured rename, or the issue links one of these pull requests, each whose close or merge was
 written to the row alone stands open again, and the daemon reads it at once, so the close or

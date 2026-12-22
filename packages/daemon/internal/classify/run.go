@@ -102,7 +102,7 @@ func replayRun(pr record.PullRequest) record.PullRequest {
 	// they arrived and the answer is of the head above them. A replay that takes the record to a
 	// new head judges the move to it like any other (advance), from the verdict the run was
 	// anchored with.
-	if pr.MergeState != record.MergeStateUnread && at.HeadSHA == pr.HeadSHA {
+	if at.HeadSHA == pr.HeadSHA && (pr.MergeState != record.MergeStateUnread || !pr.StateReadAt.IsZero()) {
 		at.Mergeability, at.MergeState, at.StateReadAt = pr.Mergeability, pr.MergeState, pr.StateReadAt
 		at.ReviewsRequested, at.HeadChecks, at.EvidenceReadAt = pr.ReviewsRequested, pr.HeadChecks, pr.EvidenceReadAt
 		at.NullMergeableReads, at.NullMergeableSince = pr.NullMergeableReads, pr.NullMergeableSince
@@ -276,11 +276,12 @@ func judgementOf(pr record.PullRequest) record.Judgement {
 // pair together and never pairs one read's state with another read's time; a pair written without
 // a time stays without one (record.PullRequest.StateReadAt says when that is).
 func withJudgement(pr record.PullRequest, j record.Judgement) record.PullRequest {
+	keepReadFence := pr.HeadSHA == j.HeadSHA && !pr.StateReadAt.IsZero()
 	pr.HeadSHA = j.HeadSHA
 	pr.CheckedHead, pr.Failing, pr.Cancelled, pr.CheckRuns = j.CheckedHead, clone(j.Failing), clone(j.Cancelled), clone(j.CheckRuns)
 	pr.Generation, pr.Snapshot, pr.Statuses = j.Generation, j.Snapshot, clone(j.Statuses)
 	pr.Moves = clone(j.Moves)
-	if pr.MergeState == record.MergeStateUnread {
+	if pr.MergeState == record.MergeStateUnread && !keepReadFence {
 		pr.Mergeability, pr.MergeState, pr.StateReadAt = j.Mergeability, j.MergeState, j.StateReadAt
 		pr.ReviewsRequested, pr.HeadChecks, pr.EvidenceReadAt = j.ReviewsRequested, j.HeadChecks, j.EvidenceReadAt
 		pr.NullMergeableReads, pr.NullMergeableSince = j.NullMergeableReads, j.NullMergeableSince

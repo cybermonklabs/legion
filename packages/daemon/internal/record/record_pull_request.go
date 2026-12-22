@@ -36,14 +36,12 @@ type PullRequest struct {
 	// push to this branch is what tells the daemon the head may have gone behind or dirty, since
 	// GitHub sends no event for the pull request when its base moves (workflow's basePush).
 	Base string
-	// BaseMoved is the commit the latest push onto Base left that branch at, "" when no such push
-	// is recorded. It says which base the mergeability and merge state recorded below were read
-	// against: while it is set, GitHub may have recomputed both, so the next read of the pull
-	// request is known to be needed rather than waited for.
+	// BaseMoved is the commit the last applied push onto Base reported. It marks the
+	// merge state due for a read, and applying a read clears it.
 	BaseMoved string
 	HeadSHA   string
 	// HeadUpdatedAt is the latest updated_at among the lifecycle observations applied (opened,
-	// reopened, synchronize or closed; one with no clock never lowers it): an older one is a late
+	// reopened, synchronize, a same-head edit or closed; one with no clock never lowers it): an older one is a late
 	// redelivery and changes nothing (classify.LateLifecycle). A close stores its updated_at here,
 	// not its closed_at.
 	HeadUpdatedAt time.Time
@@ -211,10 +209,9 @@ type PullRequest struct {
 	// leaves them where they stood, so after a rollback and a roll-forward they can be an older
 	// read's. The zero time means no read wrote them.
 	EvidenceReadAt time.Time
-	// StateReadAt is the moment the daemon last got GitHub's answer about the merge state of the
-	// head this record stands at, taken from the reader's own clock when that answer was in hand.
-	// This is the one full account of the stamp; every other comment that needs part of it points
-	// here.
+	// StateReadAt fences stale merge-state answers. For a recorded answer it is when the
+	// daemon received it. Invalidating a same-head answer for an owed read advances the
+	// fence without claiming that GitHub answered; MergeState then remains unread.
 	//
 	// Who stamps it: both readers of the pull request, the per-issue read (daemon's
 	// readIssuePullRequest) and the merge-state ladder (daemon's readMergeState), each through the
@@ -222,12 +219,9 @@ type PullRequest struct {
 	// is dropped with its time, and so is an answer read before the one the record holds: the
 	// readers run apart, and the per-issue read dates its answer before it waits on the fact lock,
 	// so an older answer can be applied after a newer one, and it would put back what GitHub has
-	// answered otherwise since. So the stamp is the moment of the newest read the record holds of
-	// its head. A read that only confirms what is recorded moves the stamp exactly as one that
-	// changes something does: it is the age of the knowledge, not of the last change to it, and
-	// that is what tells a head read a minute ago from one nothing has read for a day. No webhook
-	// stamps it, and a fact with no read time behind it writes none, erases none and is never
-	// dropped for its time.
+	// answered otherwise since. A confirming read advances the timestamp too; it records
+	// when the answer arrived, not when its contents last changed. A fact with no read time
+	// does not change this stamp and is not dropped for its time.
 	//
 	// What clears it, always with MergeState and Mergeability: any fact that moves the head
 	// (classify's advance: a synchronize, a reopen or a close at another head), because the stamp
@@ -235,19 +229,13 @@ type PullRequest struct {
 	// builds the record afresh (workflow's pullRequestOpened).
 	//
 	// What carries it: a replay of the head run moves it with MergeState and Mergeability
-	// (classify's replayRun and withJudgement), so a replay never pairs one read's state with
-	// another read's time. withJudgement decides on MergeState and not on the stamp: wherever the
-	// record holds no state, a replay puts in place of the record's pair the one the replayed run
-	// ends with, which is the anchor's pair as the run's steps leave it, a head step among them
-	// clearing it (advance). So a stamp held beside no state can go with no head move of the record
-	// and no reopen. A run anchored before migration 20261112070503 holds a state with no stamp,
-	// and a replay gives that pair back as it is.
+	// (classify's replayRun and withJudgement). Replaying the same head preserves an unread
+	// state's fence; an older anchor must not make it look read again.
 	//
 	// What the zero time means, after any of those: the record holds no read time for its head.
 	// Beside a recorded MergeState it is a state whose read time the record does not hold, a row
 	// written before migration 20261112070503 or a pair a replay gave back from an anchor that
-	// predates it; beside MergeState's "" the record holds no read of its head at all. Neither says
-	// when GitHub was last asked.
+	// predates it; beside MergeState's "" the record holds no answer for its head.
 	StateReadAt time.Time
 	// ConflictingHead is the head the daemon last judged conflicting with its base, written only
 	// when a conflict is confirmed: a second CONFLICTING read of this head and the same base branch,

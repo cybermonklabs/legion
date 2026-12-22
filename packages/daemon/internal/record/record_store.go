@@ -175,6 +175,8 @@ type Store interface {
 	// MarkPullRequestMergeStateUnread invalidates an open row's merge answer when its issue
 	// regains ownership, so a restart can recover a queued read.
 	MarkPullRequestMergeStateUnread(ctx context.Context, tx pgx.Tx, repo string, number int) error
+	// MarkProjectPullRequestMergeStatesUnread restores the reads a known consumer gap owes.
+	MarkProjectPullRequestMergeStatesUnread(ctx context.Context, tx pgx.Tx, project string) error
 	// NoteIssueRepositoryChange records change, the repository Dispatch names for the issue that
 	// the daemon has not applied and why it has not, as Issue.RepoChange; it writes that and
 	// nothing else, and nil clears it. So what the record holds here is always a change still to

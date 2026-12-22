@@ -719,10 +719,8 @@ func TestAOneReadSurvivesAFailedPullRequestRecordRead(t *testing.T) {
 	}
 }
 
-// A pull request can move to another base with its head unchanged, which the record learns of from
-// no event it reads. The query asks GitHub for each pull request's base by number, so the answer
-// names the base GitHub holds it on: the record takes it, and GitHub's `unknown` there is followed
-// by the batch of that base, with no REST read, until GitHub answers a state.
+// A GitHub read can recover a retarget whose edit event was never applied. Its unknown
+// result is followed on the new base without an extra REST request.
 func TestARetargetedPullRequestIsFollowedOnTheBaseGitHubNames(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

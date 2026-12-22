@@ -1409,6 +1409,9 @@ type PullRequestSynchronized struct {
 	Base      string
 	Body      string
 	UpdatedAt time.Time
+	// BaseOnly identifies a pull_request.edited observation. Its head is evidence for
+	// ordering the base observation, not a notification that a push moved the head.
+	BaseOnly bool
 	// ReadHeadSHA and ReadHeadUpdatedAt fence a read-origin synchronize against the record it
 	// looked up. When ReadHeadSHA is set, both must still match in the apply transaction.
 	// Webhooks leave them empty and keep the lifecycle-clock rule alone.
@@ -1549,10 +1552,8 @@ func (PullRequestChecks) namedIssue() (string, bool) { return "", false }
 //
 // BaseSHA is the base commit GitHub's answer names: the same answer's `base.sha` on a GET
 // /pulls/{number}, and `baseRefOid` on a base's batch query, empty where GitHub names none. It
-// decides nothing and is recorded nowhere; the engine logs it with the read (workflow's
-// MergeStateReadLine), so the log names the base of each read. It is the
-// commit the answer names and no more: GitHub does not say it is the base commit its
-// mergeability was computed against (record.ConflictRead).
+// is the pull request's base snapshot, not necessarily the tip of its base branch or the
+// commit GitHub compared the head against. The engine logs it with the answer.
 //
 // ReadAt is the moment the reader had GitHub's answer in hand, taken from the reader's own clock
 // rather than from the clock of whoever applies the fact: the engine takes no clock of its own, so

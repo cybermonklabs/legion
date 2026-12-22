@@ -581,6 +581,9 @@ func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, pr recor
 // head as the merge's, and the phase's worker is told. It is recorded before the phase's own
 // handling below, which goes on as it would for any move.
 func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact intake.PullRequestSynchronized) (intake.Result, error) {
+	if fact.BaseOnly {
+		return intake.Result{}, e.pullRequestBaseObserved(ctx, tx, fact)
+	}
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil || pr == nil || pr.State == record.PullRequestMerged {
 		return intake.Result{}, err
@@ -650,6 +653,38 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		return intake.Result{}, e.ownPullRequestReady(ctx, tx, s, "synchronize", *pr, moved, fact.UpdatedAt)
 	}
 	return intake.Result{}, nil
+}
+
+func (e *Engine) pullRequestBaseObserved(ctx context.Context, tx pgx.Tx, fact intake.PullRequestSynchronized) error {
+	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
+	if err != nil || pr == nil || pr.State != record.PullRequestOpen || classify.LateLifecycle(fact.UpdatedAt, pr.HeadUpdatedAt) {
+		return err
+	}
+	changed := fact.Base != pr.Base
+	if pr.HeadSHA == fact.HeadSHA {
+		if !changed && !fact.UpdatedAt.After(pr.HeadUpdatedAt) {
+			return nil
+		}
+		e.holdPrior(ctx, *pr)
+		pr.HeadUpdatedAt = classify.LatestClock(pr.HeadUpdatedAt, fact.UpdatedAt)
+		if changed {
+			pr.Base, pr.BaseMoved = fact.Base, ""
+			pr.ConflictingHead, pr.ConflictRead, pr.ConflictNotice = "", nil, nil
+		}
+		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+			return err
+		}
+	}
+	if !changed {
+		return nil
+	}
+	// If the edit observes a different head, let the read follow it rather than invent a
+	// push or fence out its synchronize. The unread mark survives a restart in either case.
+	if err := e.store.MarkPullRequestMergeStateUnread(ctx, tx, pr.Repo, pr.Number); err != nil {
+		return err
+	}
+	e.ReadMergeStateOnCommit(ctx, pr.Repo, pr.Number)
+	return nil
 }
 
 // push records a push to the pull request's branch (classify.ApplyPushDropping) and re-asks the

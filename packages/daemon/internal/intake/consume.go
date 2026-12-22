@@ -177,6 +177,9 @@ type ConsumerSpec struct {
 	// unknown, so the daemon reads every issue of its project from Dispatch (its issue reconcile).
 	// None (a test) tells nobody.
 	DispatchGap func()
+	// GitHubGap persists the reads owed after a GitHub delivery gap, before creating the consumer
+	// that would skip the missing events. Failure leaves the create retryable.
+	GitHubGap func(context.Context) error
 	// HandlerLimit is how long one message's handling may run before it is cut. A caller that
 	// sets none gets HandlerLimitFor(AckWait), which gives one AckWait to each bounded read a
 	// fact may make (boundedReadsPerFact names them) and one window more for the part nothing
@@ -733,6 +736,9 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 		return nil, err
 	}
 	if !stored {
+		if err := spec.beforeGitHubGap(ctx, config.Durable); err != nil {
+			return nil, err
+		}
 		config.DeliverPolicy = jetstream.DeliverNewPolicy
 		consumer, err := stream.CreateConsumer(ctx, config)
 		if err == nil {
@@ -748,6 +754,14 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 		return nil, fmt.Errorf("read %s info: %w", notificationStream, err)
 	}
 	info := fresh.CachedInfo()
+	// A stored timestamp has microsecond precision; equality with the first message is not a gap.
+	first := info.State.FirstTime
+	gap := start.Before(first.Truncate(time.Microsecond))
+	if gap {
+		if err := spec.beforeGitHubGap(ctx, config.Durable); err != nil {
+			return nil, err
+		}
+	}
 	config.DeliverPolicy, config.OptStartTime = jetstream.DeliverByStartTimePolicy, &start
 	consumer, err := stream.CreateConsumer(ctx, config)
 	if err != nil {
@@ -755,9 +769,7 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 	}
 	logger.Info("intake: a missing durable consumer is created at the last message it applied",
 		"consumer", config.Durable, "start", start.UTC().Format(time.RFC3339Nano))
-	// The stored time keeps microseconds; the stream's, nanoseconds. A start at the stream's first
-	// message itself is not before it.
-	if first := info.State.FirstTime; start.Before(first.Truncate(time.Microsecond)) {
+	if gap {
 		logger.Warn("intake: a missing durable consumer's last applied message is older than the stream's first message; events published between may have been missed: the daemon applied none of them, and nothing replays them, so an issue one of them would have moved waits for its next event",
 			"consumer", config.Durable, "start", start.UTC().Format(time.RFC3339Nano), "stream_first", first.UTC().Format(time.RFC3339Nano))
 		spec.toldOfGap(config.Durable)
@@ -772,6 +784,13 @@ func (spec ConsumerSpec) toldOfGap(durable string) {
 	if spec.DispatchGap != nil && durable == dispatchConsumerName(spec.Project) {
 		spec.DispatchGap()
 	}
+}
+
+func (spec ConsumerSpec) beforeGitHubGap(ctx context.Context, durable string) error {
+	if spec.GitHubGap != nil && durable == githubConsumerName(spec.Project) {
+		return spec.GitHubGap(ctx)
+	}
+	return nil
 }
 
 // DispatchTarget is the notification stream's own current last sequence, read fresh from

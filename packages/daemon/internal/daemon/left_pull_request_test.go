@@ -184,7 +184,9 @@ func TestAPullRequestAnIssueLeftTakesItsEndAndTheStartReadsItOnlyForThat(t *test
 			pool := isolatedOutboxPool(t)
 			seedCapture(t, pool, phase.Testing, "testing", record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleTester, Claim: "test-claim"})
 			seedSecondIssue(t, pool)
-			if _, err := pool.Exec(ctx, `update pull_requests set merge_state = 'clean', mergeability = 'MERGEABLE' where number = 86`); err != nil {
+			if _, err := pool.Exec(ctx, `update pull_requests set merge_state = 'clean', mergeability = 'MERGEABLE',
+				state_read_at = $1, evidence_read_at = $1, reviews_requested = 2, head_checks = 'concluded',
+				null_mergeable_reads = 2, null_mergeable_since = $1 where number = 86`, now.Add(-2*time.Second)); err != nil {
 				t.Fatalf("record #86's last merge answer before the issue moves: %v", err)
 			}
 			if _, err := pool.Exec(ctx, `update pull_requests set merge_state = 'clean', mergeability = 'MERGEABLE' where number = 87`); err != nil {
@@ -283,6 +285,15 @@ func TestAPullRequestAnIssueLeftTakesItsEndAndTheStartReadsItOnlyForThat(t *test
 				if row == nil || row.State != tc.back86 || queued != tc.queued86 {
 					t.Fatalf("after CAPTURE-1 came back to acme/widgets or linked #86, its row is %+v and a merge-state read of it is queued: %t; want it %q and %t",
 						row, queued, tc.back86, tc.queued86)
+				}
+				if tc.queued86 {
+					apply([]intake.Fact{intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, HeadSHA: "code",
+						Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, ReadAt: now.Add(-time.Second)}}, record.PullRequestOpen, "older-answer")
+					pr := row86(t, pool)
+					if pr.MergeState != record.MergeStateUnread || pr.StateReadAt.Before(now) ||
+						pr.ReviewsRequested != nil || pr.HeadChecks != record.HeadChecksUnread || pr.NullMergeableReads != 0 {
+						t.Fatalf("an older answer obscured the read owed after a return or link: %+v", pr)
+					}
 				}
 			}
 			if tc.readQueued {
