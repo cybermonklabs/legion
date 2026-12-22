@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -36,13 +37,24 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.getArtifactBlockReadinessV2,
 		Resource: "readiness", Kind: kindReport,
 		Query: blockReadinessV2Query{},
-		Shape: routeShape{Status: http.StatusOK, Response: model.BlockReadiness{}},
+		Shape: routeShape{Status: http.StatusOK, Response: blockReadinessRead{}},
 		IDs: &idRoute{
 			Kind: "artifact", Blocks: true, NotFound: apicode.ArtifactNotFound, BlockNotFound: apicode.BlockNotFound,
 		},
 		Refusals: documentRefusals(undeclaredKeyRefusal, documentMissingRefusal, documentDeletedRefusal, blockMissingRefusal, artifactNotDocumentRefusal),
 	}
 })
+
+// blockReadinessRead is what GET /api/v2/artifacts/{id}/blocks/{block_id}/readiness answers:
+// model.BlockReadiness' fields in its own order, its ask the entry the text routes answer
+// (displaymodel.TextAskWithTrees), whose answer and chosen labels carry their trees as theirs do
+// (shapeTextAsks).
+type blockReadinessRead struct {
+	Node      model.BlockNode                `json:"node"`
+	Ask       *displaymodel.TextAskWithTrees `json:"ask"`
+	Document  string                         `json:"document"`
+	Admission model.BlockAdmission           `json:"admission"`
+}
 
 // blockReadinessV2Query is the schema a page presents on its document socket, as raw text the
 // document service reads as the socket reads them, so a value the socket admits read-only is
@@ -81,5 +93,13 @@ func (s *server) getArtifactBlockReadinessV2(w http.ResponseWriter, r *http.Requ
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, readiness)
+	read := blockReadinessRead{Node: readiness.Node, Document: readiness.Document, Admission: readiness.Admission}
+	if readiness.Ask != nil {
+		asks := displaymodel.TextAsksWithTrees([]model.TextAsk{*readiness.Ask})
+		reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+		shapeTextAsks(reader, asks)
+		reader.resolve()
+		read.Ask = &asks[0]
+	}
+	WriteJSON(w, http.StatusOK, read)
 }
