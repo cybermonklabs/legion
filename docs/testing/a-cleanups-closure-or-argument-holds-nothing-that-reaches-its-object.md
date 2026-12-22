@@ -26,7 +26,8 @@ CI runs it in the document package's race tests, `docs_test` and its numbered sh
 `GODEBUG=checkfinalizers=1` is in the `env` of the package's `go_test`, `docs_test` (`packages/envoy/internal/dispatch/docs/BUILD.bazel`), each `go_test_part` of the package takes that `env` unless it gives its own (`bazel/go/defs.bzl`), and `docs_alone_test`, which gives its own, writes the variable again, so one run of the package's tests serves both detectors.
 The same `env` reaches the package's plain targets, which the test legs run as Bazel targets on every route whose selection holds them (`.github/scripts/ci-targets/targets.py`):
 `docs_norace_test` covers what the race build leaves out or shrinks: memory bounds, render storms, upload and insert placement past the decode cap, and settlement past ygo's default queue.
-`docs_edit_rebuild_test` checks edits past the decode cap. `docs_alone_test` checks the xid window and runs alone when Bazel executes it locally (`exclusive-if-local`).
+`docs_edit_rebuild_test` checks edits past the decode cap.
+`docs_alone_test` checks the xid window and runs alone when Bazel executes it locally (`exclusive-if-local`).
 `docs_bench_test` runs each benchmark once without the cleanup detector, as the performance gates measure them.
 
 Each run of the package's tests carries a second check Go's detector does not make, in the binary's own output (the target's `test.log`):
