@@ -873,13 +873,4 @@ def NoGroupedTaskAgentWait (s : State) : Prop :=
 
 instance (s : State) : Decidable (NoGroupedTaskAgentWait s) := by unfold NoGroupedTaskAgentWait; infer_instance
 
-/-- A task-wide wait at a join holds back starts for the entire group. -/
-def WaitingGroupHasNoMemberOwes (s : State) : Prop :=
-  ∀ t ∈ s.tasks, grouped t = true → t.wait ≠ "" →
-    ∀ o ∈ s.owed, o.task = t.id → o.place ∉ groupOf t
-
-instance (s : State) : Decidable (WaitingGroupHasNoMemberOwes s) := by
-  unfold WaitingGroupHasNoMemberOwes
-  infer_instance
-
 end Workflow.HeldRelease
