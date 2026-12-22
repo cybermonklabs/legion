@@ -1,0 +1,48 @@
+package workflow
+
+import (
+	"context"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+// The workflow core handles a phase worker's failure (worker_lost) once per claim attempt.
+// A repeated report has its own fact ID but names the same start row, as when boot replays a
+// failure. It changes nothing and sends no second notice. A failure of the next attempt sends
+// a new notice.
+func TestARepeatReportOfOneFailedAttemptTellsNoOneAgain(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	fail := func(id string, startRow int64) {
+		t.Helper()
+		if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "supervise", id,
+			intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleImplementer, Reason: budgetRanOut, StartRow: startRow},
+			engine, admissionStub{}); err != nil {
+			t.Fatalf("ApplyFact the implementer's failed claim %s: %v", id, err)
+		}
+	}
+	fail("implementer-failed", 41)
+	if got := len(noticesOfKind(t, pool, "LEGION-208", "worker-died")); got != 1 {
+		t.Fatalf("the first failure told %d worker-died notices, want one", got)
+	}
+	fail("implementer-failed-replayed", 41)
+	if got := len(noticesOfKind(t, pool, "LEGION-208", "worker-died")); got != 1 {
+		t.Fatalf("a report again of the same attempt's failure left %d worker-died notices, want still one", got)
+	}
+	fail("implementer-failed-next-attempt", 42)
+	if got := len(noticesOfKind(t, pool, "LEGION-208", "worker-died")); got != 2 {
+		t.Fatalf("the next attempt's failure left %d worker-died notices, want two", got)
+	}
+	var at phase.Phase
+	if err := pool.QueryRow(context.Background(), "select phase from issues where key = 'LEGION-208'").Scan(&at); err != nil || at != phase.Implementing {
+		t.Fatalf("the issue stands at %q (%v), want implementing: no failure holds it", at, err)
+	}
+}

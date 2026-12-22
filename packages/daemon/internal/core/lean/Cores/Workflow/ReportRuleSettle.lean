@@ -30,6 +30,49 @@ namespace Workflow
 
 open SettleAttest
 
+/-- `settle_moves`' conclusion, one pass of the settle, with the stepping `A` in place of the copy's `settlePass st`. -/
+def SettleMovesTo (st A : Stepping) : Prop :=
+  ((st.s.attests = false ∨ st.s.lingers = true) → A = st) ∧
+  A.s.applied = st.s.applied ∧ A.s.movedAt = st.s.movedAt ∧ A.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
+  ∃ m, A.effects = st.effects ++ m ∧
+    (∀ j, A.s.tasks.getD j default = st.s.tasks.getD j default ∨
+         A.s.tasks.getD j default = { st.s.tasks.getD j default with state := TaskDone, wait := "" } ∨
+         (((st.s.tasks.getD j default).wait = WaitAttestation ∨ implements (st.s.tasks.getD j default) = false) ∧
+          ((A.s.tasks.getD j default).wait = WaitAttestation ∨
+           ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
+                    (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) ∨
+         (holdable (st.s.tasks.getD j default) = true ∧
+          A.s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying })) ∧
+    (st.s.attests = true → st.s.lingers = false →
+      (∀ j, j < st.s.tasks.length → AttestRule st j (A.s.tasks.getD j default) m) ∧
+      SettleChain st A)
+
+/-- A chain of passes alone from `st`: each the pass of the one before it (`SettleMovesTo`) and each changing
+something, at most one more than the tasks, ending at `A`, where one more pass changes nothing. Passes alone do not
+reach the settle of the attestations, whose round runs the owner's sign-off pass first (`passes_alone_miss`), so
+`SettlesRule` reads the round rule. -/
+def SettleRepeatsTo (st A : Stepping) : Prop :=
+  ∃ (k : Nat) (X : Nat → Stepping), k ≤ st.s.tasks.length + 1 ∧ X 0 = st ∧ X k = A ∧
+    (∀ i, i < k → SettleMovesTo (X i) (X (i + 1)) ∧ X (i + 1) ≠ X i) ∧ SettleMovesTo A A
+
+/-- Where the tasks' ids are distinct, `SettleMovesTo` holds of the copy's pass and of nothing else: its chain fixes
+the pass (`SettleAttest.chain_determines`). -/
+theorem settleMovesTo_iff {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) :
+    SettleMovesTo st A ↔ A = settlePass st := by
+  refine ⟨fun h => ?_, fun h => by subst h; exact settle_moves st hN⟩
+  by_cases hi : st.s.attests = false ∨ st.s.lingers = true
+  · exact (h.1 hi).trans ((settle_moves st hN).1 hi).symm
+  · have ha : st.s.attests = true := by
+      cases hx : st.s.attests
+      · exact absurd (Or.inl hx) hi
+      · rfl
+    have hl : st.s.lingers = false := by
+      cases hx : st.s.lingers
+      · rfl
+      · exact absurd (Or.inr hx) hi
+    obtain ⟨-, -, -, -, _m, -, -, hr⟩ := h
+    exact chain_is_the_copy hN ha hl (hr ha hl).2
+
 /-- The settle of the attestations as doc.go's "To settle the attestations" states it, the round repeated until a round
 changes nothing:
 `out` is the state and effects of a stepping `A` that, where the tasks' ids are distinct, the settle reaches
@@ -123,6 +166,11 @@ theorem ReturnsInputsWith.mono (hS : ∀ st o, S st o → S' st o) (h : ReturnsI
   obtain ⟨pre, h1, h2⟩ := h
   exact ⟨pre, hS _ _ h1, h2⟩
 
+theorem HoldsInputsWith.mono (hS : ∀ st o, S st o → S' st o) (h : HoldsInputsWith S s t r out) :
+    HoldsInputsWith S' s t r out := by
+  obtain ⟨pre, h1, h2⟩ := h
+  exact ⟨pre, hS _ _ h1, h2⟩
+
 theorem NormalReturnOutcomeWith.mono (hS : ∀ st o, S st o → S' st o) (h : NormalReturnOutcomeWith S s t r out) :
     NormalReturnOutcomeWith S' s t r out := by
   obtain ⟨pre, h1, h2⟩ := h
@@ -151,14 +199,16 @@ theorem ValidReportAdvancesRuleWithOn.mono (hS : ∀ st o, S st o → S' st o)
     fun h1 h2 h3 => ex (c26 h1 h2 h3), fun h1 h2 h3 h4 => (c27 h1 h2 h3 h4).mono hS,
     fun h1 h2 h3 h4 => (c28 h1 h2 h3 h4).mono hS, fun h1 h2 h3 h4 h5 => (c29 h1 h2 h3 h4 h5).mono hS,
     fun h1 h2 h3 h4 => (c30 h1 h2 h3 h4).mono hS, fun h1 h2 h3 h4 h5 => (c31 h1 h2 h3 h4 h5).mono hS,
-    fun h1 h2 h3 h4 h5 h6 h7 => (c32 h1 h2 h3 h4 h5 h6 h7).mono hS,
+    fun h1 h2 h3 h4 h5 h6 h7 => ⟨fun hv => ((c32 h1 h2 h3 h4 h5 h6 h7).1 hv).mono hS,
+      fun hv => ((c32 h1 h2 h3 h4 h5 h6 h7).2 hv).mono hS⟩,
     fun h1 h2 h3 h4 h5 => (c33 h1 h2 h3 h4 h5).mono hS, fun h1 h2 h3 h4 h5 => (c34 h1 h2 h3 h4 h5).mono hS,
     fun h1 h2 h3 h4 => (c35 h1 h2 h3 h4).mono hS, fun h1 h2 h3 h4 => (c36 h1 h2 h3 h4).mono hS, fun h1 h2 => ?_,
     c38⟩
   · exact (c13 h1 h2).mono fun h => h.imp (LateReviewOutcomeWith.mono hS)
       (Or.imp (AttestAdvancesWith.mono hS) (Or.imp (HeldAnyOutcomeWith.mono hS) (StaysAttestWith.mono hS)))
   · exact (c14 h1 h2).mono fun h => h.imp (LateReviewOutcomeWith.mono hS)
-      (Or.imp (NormalReturnOutcomeWith.mono hS) (Or.imp (ReturnsInputsWith.mono hS) (StaysToldAttestWith.mono hS)))
+      (Or.imp (NormalReturnOutcomeWith.mono hS)
+        (Or.imp (Or.imp (ReturnsInputsWith.mono hS) (HoldsInputsWith.mono hS)) (StaysToldAttestWith.mono hS)))
   · exact (c15 h1 h2).mono fun h => h.imp (LateReviewOutcomeWith.mono hS) (StaysAttestWith.mono hS)
   · exact (c16 h1 h2).mono fun h => h.imp (LateReviewOutcomeWith.mono hS) (StaysAttestWith.mono hS)
   · exact (c19 h1 h2).mono fun h => h.imp (LateReviewOutcomeWith.mono hS) (StuckAttestWith.mono hS)
@@ -221,6 +271,8 @@ end Workflow
 #guard_msgs in #print axioms Workflow.StuckAttestWith.mono
 /-- info: 'Workflow.ReturnsInputsWith.mono' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.ReturnsInputsWith.mono
+/-- info: 'Workflow.HoldsInputsWith.mono' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.HoldsInputsWith.mono
 /-- info: 'Workflow.NormalReturnOutcomeWith.mono' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.NormalReturnOutcomeWith.mono
 /-- info: 'Workflow.HeldAnyOutcomeWith.mono' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -233,3 +285,5 @@ end Workflow
 #guard_msgs in #print axioms Workflow.validReportAdvancesRuleSettle_of
 /-- info: 'Workflow.valid_report_advances_rule_settle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.valid_report_advances_rule_settle
+/-- info: 'Workflow.settleMovesTo_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.settleMovesTo_iff

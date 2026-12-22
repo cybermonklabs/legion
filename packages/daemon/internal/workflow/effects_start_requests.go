@@ -163,6 +163,11 @@ type startMarks struct {
 	// a level-entry resume. The latter uses that entry to fence its start row and queues its
 	// delivery at entry zero. An owed-entry send needs no mark: its claim is behind the entry.
 	resend bool
+	// retryReason is the reason of a retry of the step that owes its entry again (the workflow
+	// core's retry, Owe.Reason): the entry's work is sent naming it last ("Reason: …."), as the
+	// engine's restart of a held phase named its reason (task), so the restarted worker reads why it
+	// runs again. A lost worker's re-owe names none.
+	retryReason string
 	// resumeTask says the task is the phase's resume task (ResumeTask), so a claim that
 	// already holds a task of this generation and phase is given it once it is ready and the
 	// start delivers none (record.SuperviseRequest.ResumeTask). The promotion's start of a

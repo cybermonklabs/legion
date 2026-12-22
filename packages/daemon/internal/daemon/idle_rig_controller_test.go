@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -23,6 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -46,14 +49,15 @@ import (
 // session's consumer reads that topic from the stream's end.
 
 // idleRigControllerListenerEnv is the listener's session windows for the controller cases: a
-// session is live for ten seconds after its last registration and gone ten seconds after that,
+// session is live for ten seconds after its last registration and gone two seconds after that,
 // and both reapers run every second, so a session that stops registering has its role claim freed
-// about 21 s later. The rig's implementer is the issue's pod, which registers again every
+// about 13 s later. The rig's implementer is the issue's pod, which registers again every
 // idleRigRegistrationRefresh (ExitsAsReleasedInProduction), inside the live window, so only the
-// controller stand-in goes away.
+// controller stand-in goes away. The cases wait for that claim to be freed, so the horizon sits
+// just past the live window.
 var idleRigControllerListenerEnv = []string{
 	"ENVOY_SESSION_LIVE_WINDOW=10s",
-	"ENVOY_SESSION_GONE_HORIZON=20s",
+	"ENVOY_SESSION_GONE_HORIZON=12s",
 	"ENVOY_ROLE_CLAIM_REAP_INTERVAL=1s",
 	"ENVOY_SESSION_REAP_INTERVAL=1s",
 }
@@ -184,26 +188,31 @@ func (r *idleWakeRig) controllerNoticeTopic() string {
 	return "notifications.legion." + r.project + ".controller"
 }
 
-// holdIssue holds the issue and hands the hold to the controller, as the daemon's workflow does
-// when its implementer's claim fails and the issue's architect escalates the hold: the workflow's
-// own engine applies the failure in the daemon's store, which holds the issue and tells its
-// architect alone, and then the architect's escalation (retry_or_escalate, decision escalate),
-// which records the hold's reason `escalated` and writes the controller's notice row of its own
-// (workflow's retryOrEscalate and noticeWithController), "held on <issue>", which the daemon's
-// outbox runs from its next sweep.
+// holdIssue seeds a stored failure hold with recordtest.SeedAt because a failed claim does not
+// create one. The architect's escalation (retry_or_escalate, decision escalate) records the
+// reason `escalated` and queues "held on <issue>" for the controller (workflow's retryOrEscalate
+// and noticeWithController). The daemon delivers it on its next outbox sweep.
 func (r *idleWakeRig) holdIssue(issue idleRigIssue) {
 	r.t.Helper()
+	ctx := context.Background()
 	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
-	result, err := intake.ApplyFact(context.Background(), r.pool, "supervise", "controller-rig-held-"+issue.key,
-		intake.ClaimFailed{Issue: issue.key, Role: issue.role, Reason: "the controller rig's failure"}, engine)
-	if err != nil || result.Refusal != nil {
-		r.t.Fatalf("hold %s = %+v, %v; want the failure applied", issue.key, result.Refusal, err)
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		stored, err := records.Issue(ctx, tx, issue.key)
+		if err != nil || stored == nil {
+			return fmt.Errorf("read %s: %+v, %w", issue.key, stored, err)
+		}
+		stored.Hold = &record.Hold{From: stored.Phase}
+		_, err = recordtest.SeedAt(ctx, tx, records, *stored, phase.Held)
+		return err
+	}); err != nil {
+		r.t.Fatalf("hold %s as an earlier release's failed claim held it: %v", issue.key, err)
 	}
 	var held string
-	if err := r.pool.QueryRow(context.Background(), "select phase from issues where key = $1", issue.key).Scan(&held); err != nil || held != string(phase.Held) {
-		r.t.Fatalf("%s stands in %q after its implementer's failure (%v), want held", issue.key, held, err)
+	if err := r.pool.QueryRow(ctx, "select phase from issues where key = $1", issue.key).Scan(&held); err != nil || held != string(phase.Held) {
+		r.t.Fatalf("%s stands in %q after the seeded hold (%v), want held", issue.key, held, err)
 	}
-	result, err = intake.ApplyFact(context.Background(), r.pool, "api", "controller-rig-escalated-"+issue.key,
+	result, err := intake.ApplyFact(ctx, r.pool, "api", "controller-rig-escalated-"+issue.key,
 		intake.RetryOrEscalate{Issue: issue.key, Decision: intake.EscalateDecision, Reason: "the controller rig's architect hands the hold on"}, engine)
 	if err != nil || result.Refusal != nil {
 		r.t.Fatalf("escalate the hold of %s = %+v, %v; want the escalation applied", issue.key, result.Refusal, err)

@@ -15,7 +15,7 @@ open Workflow SettleRules SettleKeeps SettlePasses
 
 /-- `settle` with the release before the run end. -/
 def settle (s : State) (at_ : Core.Time) : State × List Effect :=
-  let st : Stepping := { s, effects := [], «at» := at_ }
+  let st : Stepping := releaseVerifying { s, effects := [], «at» := at_ }
   let st := returnLacking (joinCarried (endOverRuns (releaseHeldRetro (settleAttestations st)) none))
   (st.s, st.effects)
 
@@ -30,16 +30,19 @@ theorem joinedAgain_attests {C D : Stepping} (h : JoinedAgain C D) : D.s.attests
   · rw [h.1 hl]
 
 /-- Every `Settle` the passes of `settle_passes` give, in the rule's order, of `settleState` writes the stopped
-`end_step` of `a`'s retro run: the attestation settle leaves `settleState`, whose plan does not attest and where no task
-stands signed off, and the return pass leaves what the carried joins left, as the plan does not attest. The fault
-writes none. -/
+`end_step` of `a`'s retro run: the release of the waits for a verifying leaves `settleState`, where no task waits for
+one, the attestation settle leaves it too, as its plan does not attest and no task stands signed off, and the return
+pass leaves what the carried joins left, as the plan does not attest. The fault writes none. -/
 theorem refutes :
     ¬ ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
-      ∃ A B C D : Stepping,
-        AttestationsRepeated { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
+      ∃ R A B C D : Stepping,
+        VerifyingReleased { s, effects := [], «at» := t } R ∧
+        AttestationsRepeated R A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
           JoinedAgain C D ∧ settle s t = ((returnLacking D).s, (returnLacking D).effects) := by
   intro h
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h settleState 300 (by decide)
+  obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hS⟩ := h settleState 300 (by decide)
+  rw [show R = releaseVerifying { s := settleState, effects := [], «at» := 300 } from hR0,
+    releaseVerifying_of_none _ (by decide +kernel)] at hA
   have hA0 := hA.idle (Or.inr ⟨rfl, by decide +kernel⟩)
   subst hA0
   have hDa : D.s.attests = false := by

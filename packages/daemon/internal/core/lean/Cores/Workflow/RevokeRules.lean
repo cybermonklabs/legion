@@ -7,10 +7,10 @@ import Cores.Workflow.Rows.Inputs
 
 LEGION's decision of 2026-12-16 16:46Z (INFRA-3570), refined at 16:49Z, on the owner's comment
 dispatch://INFRA-3570/comment/55f56ed3-548c-4b43-b08d-b4ed7da355a1: a failure of a task that implements nothing, at a
-step that attests inputs, changes statuses, and the existing start rule (`enter`) does the rest. Each failed input whose
-steps passed (passed, verifying or done) and whose work is not on main by its own pull request (`revocable`) goes back to
-its last implementation step and is entered there; the attester waits for attestation at its place; an input is done
-again only as any task is, through `finishAttested`. A failure every failed input of which is on main by its own pull
+step that attests inputs, changes statuses, and the existing start rule (`enter`) does the rest. When no task verifies,
+each revocable failed input with an implementation step goes back to its last such step and is entered there. While a
+task verifies, those inputs stay at their places. The attester waits for attestation at its place in both cases. An input
+is done again only as any task is, through `finishAttested`. A failure every failed input of which is on main by its own pull
 request (`onMain`) is main's: the report is refused (FAILED_INPUTS_ON_MAIN) and nothing changes.
 
 The theorems, each over every state the statement reads:
@@ -24,11 +24,9 @@ The theorems, each over every state the statement reads:
 - `returnAttested_claims`: wherever some input failed, `returnAttested` claims the failure, so `returnWork` never takes
   the `returnPlace` branch that ran the attester again at the same failing head.
 - `no_rerun_at_failing_head`: in a valid report's answer, such a failure leaves the attester waiting for attestation at
-  its own place before the settle, and each revocable failed input with an implementation step at that step. Two
-  conjuncts state where the revoke meets the attestation wait, for states whose tasks meet the rows' contract
-  (`Rows.Contract`): the attester, entering the wait, keeps no start owed at its place and role (`OwedAt`, the starts
-  `waitAttestation` withdraws, LEGION 2026-12-16 17:05Z); and each revoked input stands at its last implementation step
-  with its start owed there or held, waiting for its agent or its children (`Started`).
+  its own place before the settle. Where the tasks meet `Rows.Contract`, entering that wait leaves no start owed at
+  its place and role (`OwedAt`). When no task verifies, each revocable failed input with an implementation step
+  stands at that step, with its start owed or held there (`Started`) under the same rows' contract.
 - `revoke_meets_wait`: the same two facts of `returnAttested` alone, over every stepping (`RevokeMeetsWait`);
   `Faults/RevokeWaitKeepsOwed.lean` refutes them for the revoke with the attestation wait before 17:05Z, which keeps
   the attester's owed start.
@@ -87,8 +85,8 @@ def EntryKeeps (T' X : Task) : Prop :=
   X.pass = T'.pass ∧ X.line = T'.line ∧ (X.wait = T'.wait ∨ X.wait = WaitAgent)
 
 theorem entry_keeps {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
-    {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
-    (h : Entry B i T' mb c reason ended suffix s' effs) (hi : i < B.s.tasks.length) :
+    {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect} {startFresh : Bool}
+    (h : Entry B i T' mb c reason ended suffix s' effs startFresh) (hi : i < B.s.tasks.length) :
     EntryKeeps T' (s'.tasks.getD i default) := by
   have hw : ∀ X : Task, EntryKeeps T' X → EntryKeeps T' ((B.s.tasks.set i X).getD i default) := fun X hX => by
     rw [Workflow.getD_set_self hi]; exact hX
@@ -122,8 +120,8 @@ theorem entry_keeps {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handof
 
 /-- An entry writes no task but the entered one. -/
 theorem entry_others {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
-    {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
-    (h : Entry B i T' mb c reason ended suffix s' effs) {j : Nat} (hj : i ≠ j) :
+    {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect} {startFresh : Bool}
+    (h : Entry B i T' mb c reason ended suffix s' effs startFresh) {j : Nat} (hj : i ≠ j) :
     s'.tasks.getD j default = B.s.tasks.getD j default := by
   have hw : ∀ X : Task, (B.s.tasks.set i X).getD j default = B.s.tasks.getD j default := fun _ =>
     Workflow.getD_set_ne hj
@@ -293,12 +291,19 @@ theorem PassLine.acceptedMove {a x : Stepping} (h : PassLine a x) (p : Phase) (t
   rw [acceptedMove_s]
   exact h j hi
 
-/-- A rejoin writes only a task that implements nothing, so it keeps `PassLine`. -/
-theorem PassLine.rejoin {a x : Stepping} (h : PassLine a x) (ti : Nat) : PassLine a (rejoinAttester x ti) := by
+/-- A rejoin, carried or not, writes only a task that implements nothing, or holds the task waiting for a verifying,
+which writes only its wait, so it keeps `PassLine`. -/
+theorem PassLine.rejoin {a x : Stepping} (h : PassLine a x) (ti : Nat) (c : Bool := false) :
+    PassLine a (rejoinAttester x ti c) := by
   intro j hi
-  have hfr := SettleFrame.rejoin_frame x ti
-  rcases hfr.2 with heq | ⟨himp, -⟩
+  have hfr := SettleFrame.rejoin_frame x ti c
+  rcases hfr.2 with heq | ⟨-, -, -, -, hwv⟩ | ⟨himp, -⟩
   · rw [heq]; exact h j hi
+  · by_cases hj : j = ti
+    · subst hj
+      rw [hwv]
+      exact h j hi
+    · rcases hfr.1.2 j hj with e | ⟨-, e⟩ <;> rw [e] <;> exact h j hi
   by_cases hj : j = ti
   · subst hj
     exfalso
@@ -311,7 +316,8 @@ theorem PassLine.rejoin {a x : Stepping} (h : PassLine a x) (ti : Nat) : PassLin
 
 /-- The settle of the attestations keeps the count of returns of a task that implements, whether it waits for its
 attestation or not: every round's moves keep it (`moveOn_pass_line`), its finish makes tasks done, and its rejoins
-write only tasks that implement nothing. -/
+write only tasks that implement nothing or hold a task waiting for a verifying, writing only its wait. It sets a task
+waiting for a verifying, too, through that hold (`settle_moves_frame`'s `RepeatedHold`). -/
 theorem settle_keeps_passLine (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     PassLine st (settleAttestations st) :=
   SettleRepeat.settle_from_of (fun x => (x.s.tasks.map (·.id)).Nodup)
@@ -320,7 +326,7 @@ theorem settle_keeps_passLine (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nod
     PassLine
     (fun a x hx hr => SignOffRest.settlePass_of (PassLine a)
       (fun y hy => hy.of_done (SettleFrame.whole_finishAttested y).2)
-      (fun y ti hy _ => hy.rejoin ti)
+      (fun y ti c hy _ => hy.rejoin ti c)
       (fun y ti c n w hy hti hNy _ _ _ => hy.moveOn c n w hti hNy)
       (fun y p t k hy => hy.acceptedMove p t k) x hx hr)
     (fun a x hx hr => SignOffRest.settleSignOffs_signed (PassLine a)
@@ -683,9 +689,8 @@ theorem revokeInv_step {st W q : Stepping} {T : Task} {ti : Nat} {done : List St
       exact hdist ti _ (hlq ▸ hti) hlt (Ne.symm hkti)
     exact hT0 hw ((hLo T hTid).1 ((hOw T hTid).1 ho))
 
-/-- The revoke at `returnAttested`, from a stepping whose tasks meet the rows' contract: the attester, where it did
-not wait for its attestation already, is owed no start at its place and role, and each revocable failed input with an
-implementation step started there (`Started`). -/
+/-- Entering the attestation wait leaves no start owed at the attester's place and role. When no task verifies,
+each revocable failed input with an implementation step starts there (`Started`). -/
 theorem returnAttested_meets (st : Stepping) (ti : Nat) (c : Handoff) (hC : Rows.Contract st.s)
     (hti : ti < st.s.tasks.length) (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)
@@ -693,10 +698,19 @@ theorem returnAttested_meets (st : Stepping) (ti : Nat) (c : Handoff) (hC : Rows
     (hf : failedFor st ti ≠ []) :
     ((st.s.tasks.getD ti default).wait ≠ WaitAttestation →
       ¬ OwedAt (returnAttested st ti c).2.s (st.s.tasks.getD ti default)) ∧
-    ∀ id ∈ failedFor st ti, revocable (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) = true →
+    (aTaskVerifies st.s.tasks = false → ∀ id ∈ failedFor st ti,
+      revocable (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) = true →
       lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) ≠ 0 →
       Started (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) (returnAttested st ti c).2.s
-        ((returnAttested st ti c).2.s.tasks.getD (taskIndex st.s.tasks id).1 default) := by
+        ((returnAttested st ti c).2.s.tasks.getD (taskIndex st.s.tasks id).1 default)) := by
+  by_cases hv : aTaskVerifies st.s.tasks = true
+  · refine ⟨fun hw => ?_, fun hn => by simp [hv] at hn⟩
+    rw [returnAttested_held_trace st ti c ha himp hin hf hv]
+    refine holdInputs_inv (fun q => ¬ OwedAt q.s (st.s.tasks.getD ti default)) ?_ _ _
+      ((revokeInv_base st ti (toldFor st ti)).2.2.2 hw)
+    intro q j hq
+    rcases waitVerifying_cases q j with he | ⟨-, he⟩ <;> rw [he] <;> exact hq
+  have hv := Bool.of_not_eq_true hv
   obtain ⟨hN, hsteps, hlen⟩ := hC
   obtain ⟨-, -, -, -, hWt, -⟩ := waitAttestation_withdraws st ti
   have hfound := failedInputs_found (s := st.s) (place := (st.s.tasks.getD ti default).«at»)
@@ -711,8 +725,8 @@ theorem returnAttested_meets (st : Stepping) (ti : Nat) (c : Handoff) (hC : Rows
     (fun done a rest b hl hb => ⟨_, rfl, revokeInv_step hN hsteps hlen hti rfl himp hWt
       (hfound a (show a ∈ failedFor st ti by rw [hl]; simp))
       (fun id hid => hfound id (show id ∈ failedFor st ti by rw [hl]; simp [hid])) hb⟩)
-  rw [returnAttested_input_trace st ti c ha himp hin hf, returnInputTrace_loop]
-  refine ⟨key.2.2.2, fun id hid hr hl => ?_⟩
+  rw [returnAttested_input_trace st ti c ha himp hin hf hv, returnInputTrace_loop]
+  refine ⟨key.2.2.2, fun _ id hid hr hl => ?_⟩
   have hne : (taskIndex st.s.tasks id).1 ≠ ti := by
     intro he
     rw [he, lastImplementation_of_implements himp] at hl
@@ -727,22 +741,24 @@ theorem returnAttested_meets (st : Stepping) (ti : Nat) (c : Handoff) (hC : Rows
 
 /-- The revoke's meeting with the attestation wait, over a return function `ret`: from every stepping whose tasks meet
 the rows' contract, where the task at `ti` implements nothing on an attesting plan, attests inputs, failed some of them
-and did not wait for its attestation already, `ret` leaves it owed no start at its place and role, and each revocable
-failed input with an implementation step started there. -/
+and did not wait for its attestation already, `ret` leaves it owed no start at its place and role. When no task
+verifies, each revocable failed input with an implementation step starts there. -/
 def RevokeMeetsWait (ret : Stepping → Nat → Handoff → Bool × Stepping) : Prop :=
   ∀ st ti c, Rows.Contract st.s → ti < st.s.tasks.length → st.s.attests = true →
     implements (st.s.tasks.getD ti default) = false →
     attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [] →
     failedFor st ti ≠ [] → (st.s.tasks.getD ti default).wait ≠ WaitAttestation →
     ¬ OwedAt (ret st ti c).2.s (st.s.tasks.getD ti default) ∧
-    ∀ id ∈ failedFor st ti, revocable (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) = true →
+    (aTaskVerifies st.s.tasks = false → ∀ id ∈ failedFor st ti,
+      revocable (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) = true →
       lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) ≠ 0 →
       Started (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) (ret st ti c).2.s
-        ((ret st ti c).2.s.tasks.getD (taskIndex st.s.tasks id).1 default)
+        ((ret st ti c).2.s.tasks.getD (taskIndex st.s.tasks id).1 default))
 
 /-- The copy's `returnAttested` meets the attestation wait. -/
 theorem revoke_meets_wait : RevokeMeetsWait returnAttested := fun st ti c hC hti ha himp hin hf hw =>
-  ⟨(returnAttested_meets st ti c hC hti ha himp hin hf).1 hw, (returnAttested_meets st ti c hC hti ha himp hin hf).2⟩
+  let h := returnAttested_meets st ti c hC hti ha himp hin hf
+  ⟨h.1 hw, h.2⟩
 
 /-- The rows' contract reads only the tasks. -/
 theorem contract_of_eq {S S' : State} (h : S'.tasks = S.tasks) (hC : Rows.Contract S) : Rows.Contract S' := by
@@ -795,11 +811,10 @@ theorem contract_failBase {s : State} {t : Core.Time} {r : Report} (hc : Case.cu
   · exact contract_of_eq rfl hC
   · exact contract_of_set rfl hC rfl rfl
 
-/-- A valid report's failure of inputs, by a task that implements nothing on an attesting plan: before the settle, the
-attester waits for its attestation at its own place, and each revocable failed input with an implementation step
-stands at that step. Where the state's tasks meet the rows' contract (`Rows.Contract`), the attester, entering the
-wait, is owed no start at its place and role (`OwedAt`, the withdrawal of `waitAttestation`), and each such input's
-start is owed at its implementation step or held there (`Started`). -/
+/-- Before the settle of a failed attestation report, the attester waits at its own place. Where the tasks meet
+`Rows.Contract`, entering that wait leaves no start owed at that place and role. When no task verifies, each revocable
+failed input with an implementation step stands at that step, with its start owed or held there under `Rows.Contract`.
+-/
 theorem no_rerun_at_failing_head {s : State} {t : Core.Time} {r : Report} (hv : Valid s r) (ha : s.attests = true)
     (hnl : ¬ LateReviewed s r) (hf : FailedAttest s t r) (himp : implements (failTask s t r) = false)
     (hin : attestedInputs (failBase s t r).s (failTask s t r) (failTask s t r).«at» ≠ [])
@@ -807,17 +822,19 @@ theorem no_rerun_at_failing_head {s : State} {t : Core.Time} {r : Report} (hv : 
     ∃ pre : Stepping, Settles pre (report s t r) ∧
       (pre.s.tasks.getD (Case.index s r) default).wait = WaitAttestation ∧
       (pre.s.tasks.getD (Case.index s r) default).«at» = (s.tasks.getD (Case.index s r) default).«at» ∧
-      (∀ id ∈ failedOf (failBase s t r) (Case.index s r),
-        revocable ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default) = true →
-        lastImplementation ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default) ≠ 0 →
-        (pre.s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default).«at» =
-          lastImplementation ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default)) ∧
+      (aTaskVerifies (failBase s t r).s.tasks = false →
+        ∀ id ∈ failedOf (failBase s t r) (Case.index s r),
+          revocable ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default) = true →
+          lastImplementation ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default) ≠ 0 →
+          (pre.s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default).«at» =
+            lastImplementation ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default)) ∧
       (Rows.Contract s → (failTask s t r).wait ≠ WaitAttestation → ¬ OwedAt pre.s (failTask s t r)) ∧
-      (Rows.Contract s → ∀ id ∈ failedOf (failBase s t r) (Case.index s r),
-        revocable ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default) = true →
-        lastImplementation ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default) ≠ 0 →
-        Started ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default) pre.s
-          (pre.s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default)) := by
+      (Rows.Contract s → aTaskVerifies (failBase s t r).s.tasks = false →
+        ∀ id ∈ failedOf (failBase s t r) (Case.index s r),
+          revocable ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default) = true →
+          lastImplementation ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default) ≠ 0 →
+          Started ((failBase s t r).s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default) pre.s
+            (pre.s.tasks.getD (taskIndex (failBase s t r).s.tasks id).1 default)) := by
   have hc : Case.current s r = true := hv.2
   obtain ⟨-, -, -, -, -, k6, katt⟩ := failBase_frame (t := t) hc ha
   obtain ⟨hi, -⟩ := hv.found
@@ -828,7 +845,6 @@ theorem no_rerun_at_failing_head {s : State} {t : Core.Time} {r : Report} (hv : 
     exact hi
   obtain ⟨hr, -, -, -, hw, hat, -, -⟩ := returnAttested_returns (failBase s t r) (Case.index s r) (carried s t r)
     hlen katt himp hin hfailed
-  have hP := returnAttested_places (failBase s t r) (Case.index s r) (carried s t r) hlen katt himp hin hfailed
   have heq : returnAttested (failBase s t r) (Case.index s r) (carried s t r) =
       (true, (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2) := Prod.ext hr rfl
   obtain ⟨last, hYS, -⟩ := returnWork_returned_shape (rt := failRt s r) (reason := failReason s t r)
@@ -838,17 +854,19 @@ theorem no_rerun_at_failing_head {s : State} {t : Core.Time} {r : Report} (hv : 
   have hpre : (afterTaken s t r).s =
       { (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2.s with lastEffect := L } := by
     rw [afterTaken_failAttest hv ha hnl hf, hL, hYS]
-  refine ⟨afterTaken s t r, by rw [report_afterTaken hv.1]; rfl, ?_, ?_, fun id hid hp hn => ?_, fun hC hw' => ?_,
-    fun hC id hid hp hn => ?_⟩
+  refine ⟨afterTaken s t r, by rw [report_afterTaken hv.1]; rfl, ?_, ?_, fun hvf id hid hp hn => ?_,
+    fun hC hw' => ?_, fun hC hvf id hid hp hn => ?_⟩
   · rw [hpre]; exact hw
   · rw [hpre]; exact hat.trans (getD_at_of_noTaskMoves_base k6 _)
-  · rw [hpre]; exact hP id hid hp hn
+  · rw [hpre]
+    exact returnAttested_places (failBase s t r) (Case.index s r) (carried s t r)
+      hlen katt himp hin hfailed hvf id hid hp hn
   · rw [hpre]
     exact (returnAttested_meets (failBase s t r) (Case.index s r) (carried s t r) (contract_failBase hc ha hC) hlen
       katt himp hin hfailed).1 hw'
   · rw [hpre]
     exact (returnAttested_meets (failBase s t r) (Case.index s r) (carried s t r) (contract_failBase hc ha hC) hlen
-      katt himp hin hfailed).2 id hid hp hn
+      katt himp hin hfailed).2 hvf id hid hp hn
 
 /-- info: 'Workflow.RevokeRules.revocable_iff' depends on axioms: [propext] -/
 #guard_msgs in #print axioms revocable_iff

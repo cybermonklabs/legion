@@ -169,13 +169,16 @@ place, where `a` is at no place after an acceptance (INFRA-6532 S4: a report's s
 theorem not_entered (s : State) (ha : s.attests = false) (hb : (Case.task s auditEvent.report).id ≠ "a")
     (place : Int64 := 1) (hso : ¬ C5Frames.SignOffEntry s "a" place) :
     ¬ C5Frames.EnteredByEvent s auditEvent "a" place := by
-  rintro (⟨-, -, ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ | h⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
+  rintro (⟨-, -, ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ | h⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ |
+    ⟨hk, -⟩)
   · exact hb h.symm
   · rw [ha] at h; contradiction
   · rw [ha] at h; contradiction
   · exact hso h
   · exact absurd hk (by decide)
   · rcases hk with hk | ⟨hk, -⟩ <;> exact absurd hk (by decide)
+  · exact absurd hk (by decide)
+  · exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
@@ -283,7 +286,7 @@ theorem settlement_entry_coverage :
 
 theorem settlement_waiting_candidate :
     C5Frames.WaitingAttestationPlaceCandidate settleState "b" 2 := by
-  refine ⟨by decide, by decide, settleWaiting, by decide, by decide, by decide, by decide, by decide⟩
+  refine ⟨by decide, by decide, settleWaiting, by decide, by decide, by decide, Or.inl (by decide), by decide⟩
 
 /-- info: 'Workflow.Faults.MootUnentered.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes

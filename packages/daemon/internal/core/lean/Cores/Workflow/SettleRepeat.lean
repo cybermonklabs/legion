@@ -10,7 +10,8 @@ of the attestation settle, `settlePass`) until a round changes nothing, bounded 
 - `rounds n st`: `n` rounds from `st`, every one of them run; `passes n st`: `n` passes of the attestation settle
   alone (`settlePass`), which `SettleFixpoint` counts within the rounds, and `PassQuiet`, the stop test read of one pass.
 - `settleRounds_stop`: the loop ran every round its fuel allows, or it stopped at the first round that emitted no
-  effect and made no task done (`RoundQuiet`), and returned that round's output.
+  effect, made no task done and left the count of tasks waiting for a verifying (`RoundQuiet`), and returned that
+  round's output.
 - `settleRounds_inv`, `settle_inv`: a property each round keeps, the settle keeps; `settle_inv_of`: a property the
   pass and the sign-off pass each keep, the settle keeps.
 - `settleRounds_rel`, `settle_rel`, `settle_rel_of`: a reflexive and transitive relation that each round's (or each
@@ -39,9 +40,12 @@ theorem rounds_succ' : ∀ (n : Nat) (st : Stepping), rounds (n + 1) st = attest
     show rounds (n + 1) (attestRound st) = attestRound (rounds n (attestRound st))
     exact rounds_succ' n (attestRound st)
 
-/-- The loop's stop test (`settleRounds`): the round from `x` emitted no effect and made no task done. -/
+/-- The loop's stop test (`settleRounds`): the round from `x` emitted no effect, made no task done, and left the count
+of tasks waiting for a verifying as it was (`verifyingWaits`: a rejoin held while a task verifies writes only that wait,
+`waitVerifying`, and emits nothing). -/
 def RoundQuiet (x : Stepping) : Prop :=
-  (attestRound x).effects.length = x.effects.length ∧ doneTasks (attestRound x).s.tasks = doneTasks x.s.tasks
+  (attestRound x).effects.length = x.effects.length ∧ doneTasks (attestRound x).s.tasks = doneTasks x.s.tasks ∧
+    verifyingWaits (attestRound x).s.tasks = verifyingWaits x.s.tasks
 
 instance (x : Stepping) : Decidable (RoundQuiet x) := by unfold RoundQuiet; infer_instance
 
@@ -56,9 +60,11 @@ theorem passes_succ' : ∀ (n : Nat) (st : Stepping), passes (n + 1) st = settle
     show passes (n + 1) (settlePass st) = settlePass (passes n (settlePass st))
     exact passes_succ' n (settlePass st)
 
-/-- The pass from `x` emitted no effect and made no task done. -/
+/-- The pass from `x` emitted no effect, made no task done, and left the count of tasks waiting for a verifying as it was
+(`verifyingWaits`: a rejoin held while a task verifies writes only that wait, `waitVerifying`, and emits nothing). -/
 def PassQuiet (x : Stepping) : Prop :=
-  (settlePass x).effects.length = x.effects.length ∧ doneTasks (settlePass x).s.tasks = doneTasks x.s.tasks
+  (settlePass x).effects.length = x.effects.length ∧ doneTasks (settlePass x).s.tasks = doneTasks x.s.tasks ∧
+    verifyingWaits (settlePass x).s.tasks = verifyingWaits x.s.tasks
 
 instance (x : Stepping) : Decidable (PassQuiet x) := by unfold PassQuiet; infer_instance
 
@@ -74,14 +80,16 @@ theorem settleRounds_stop : ∀ (f : Nat) (st : Stepping),
     dsimp only
     by_cases hq : RoundQuiet st
     · have hb : ((attestRound st).effects.length == st.effects.length &&
-          doneTasks (attestRound st).s.tasks == doneTasks st.s.tasks) = true := by
-        simp only [Bool.and_eq_true, beq_iff_eq]
+          doneTasks (attestRound st).s.tasks == doneTasks st.s.tasks &&
+          verifyingWaits (attestRound st).s.tasks == verifyingWaits st.s.tasks) = true := by
+        simp only [Bool.and_eq_true, beq_iff_eq, and_assoc]
         exact hq
       rw [if_pos hb]
       exact Or.inr ⟨0, Nat.zero_lt_succ f, hq, fun i hi => absurd hi (Nat.not_lt_zero i), rfl⟩
     · have hb : ¬ ((attestRound st).effects.length == st.effects.length &&
-          doneTasks (attestRound st).s.tasks == doneTasks st.s.tasks) = true := by
-        simp only [Bool.and_eq_true, beq_iff_eq]
+          doneTasks (attestRound st).s.tasks == doneTasks st.s.tasks &&
+          verifyingWaits (attestRound st).s.tasks == verifyingWaits st.s.tasks) = true := by
+        simp only [Bool.and_eq_true, beq_iff_eq, and_assoc]
         exact hq
       rw [if_neg hb]
       rcases settleRounds_stop f (attestRound st) with ⟨hnq, h⟩ | ⟨k, hk, hqk, hfirst, h⟩
