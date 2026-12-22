@@ -215,9 +215,9 @@ func TestAStackedChildClosesOnlyOnACarrierThatContainsItsMerge(t *testing.T) {
 				carrierMerged()
 				childMerged("child-merged")
 				stands("at its merge after its carrier's", phase.Verifying)
+				noDoneWritten("before the read of its checks")
 				read("after both merges")
 				stands("after a merge that contains its merge commit", phase.Done)
-				noDoneWritten("before its close on its checks")
 				return
 			}
 			childMerged("child-merged")

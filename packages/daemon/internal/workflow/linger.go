@@ -986,7 +986,7 @@ func (e *Engine) judgeMergeWait(ctx context.Context, tx pgx.Tx, key string, appl
 	if issue.Phase == phase.Verifying {
 		return e.judgeVerifyingSet(ctx, tx, *issue, applied, why)
 	}
-	if !awaitsMerge(*issue) && !stoppedChild(*issue) {
+	if !takesMergeInHand(*issue) {
 		return judgedMerge{}, nil
 	}
 	return e.closeAwaitingMerge(ctx, tx, *issue, applied, why)
@@ -1085,7 +1085,7 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 	if err != nil {
 		return judgedMerge{}, err
 	}
-	holds, err := e.closeMerged(ctx, tx, s, pr, applied)
+	holds, _, err := e.closeMerged(ctx, tx, s, pr, applied)
 	if err != nil || len(holds) > 0 {
 		return judgedMerge{holds: holds}, err
 	}
@@ -1093,7 +1093,7 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 	if err != nil {
 		return judgedMerge{}, err
 	}
-	if now == nil || !awaitsMerge(*now) && !stoppedChild(*now) {
+	if now == nil || !takesMergeInHand(*now) {
 		e.logOnCommit(ctx, "workflow: a merge in hand moves its issue on where the wait of its merge is judged again",
 			"issue", merged.Key, "pullRequest", prName(pr.Repo, pr.Number), "why", why)
 		return judgedMerge{moved: true}, nil
@@ -1113,6 +1113,13 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 // one task reads that task's own standing in its place (TaskScope.awaitsMerge).
 func awaitsMerge(issue record.Issue) bool {
 	return record.StandsIn(issue, phase.Merging)
+}
+
+// takesMergeInHand says whether a merged pull request of issue's task that merges is a merge still
+// to be taken (closeMerged): issue awaits its merge (awaitsMerge), or it is a child held with its
+// task stopped (stoppedChild), whose merge takes it where its task stands.
+func takesMergeInHand(issue record.Issue) bool {
+	return awaitsMerge(issue) || stoppedChild(issue)
 }
 
 // awaitsMerge reads the same merge wait for one task, rather than the aggregate issue.

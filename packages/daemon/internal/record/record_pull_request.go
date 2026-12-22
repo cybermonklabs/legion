@@ -455,11 +455,11 @@ func IssueMerged(pr *PullRequest) bool {
 }
 
 // MergedIntoIssueBranch reports whether pr records a merge into another Legion issue's branch
-// (MergedIntoIssueBase): merged, but no merge of the issue (IssueMerged). It is nil-safe: no pull
-// request recorded is no such merge. A retro of such an issue sends its findings to the tree's
-// root architect, since the issue never reaches a next change, and the two readers that say so
-// ask it: the task of the retro beside the merge (workflow's handRetroTask) and the report of a
-// start in retro (workflow's startReport).
+// (MergedIntoIssueBase): merged, but not to the issue's base (IssueMerged). It is nil-safe: no pull
+// request recorded is no such merge. The workflow takes a child's own such merge as its merge
+// (workflow's ownMergeTakes), whose close then waits for a carrier (PullRequestHoldUncarried); a
+// root's is no merge of the root, and the retro of a root after one sends its findings to the
+// tree's root architect (workflow's handRetroTask and pullRequestNotes).
 func MergedIntoIssueBranch(pr *PullRequest) bool {
 	return pr != nil && pr.State == PullRequestMerged && pr.MergedIntoIssueBase
 }
@@ -467,8 +467,8 @@ func MergedIntoIssueBranch(pr *PullRequest) bool {
 // MergedInMerging is whether the issue stands in merging (at) with pr, its pull request, merged:
 // the fact that finishes merging, by the rule workflow.PhaseFinished applies, since the merger
 // merges and the merge then moves the issue on to verifying (workflow's closeMerged), where its
-// close waits for its checks and for the issues beneath it; a merge into another issue's branch
-// (PullRequest.MergedIntoIssueBase) moves nothing, and still leaves the merger nothing to merge. A
+// close waits for its checks and for the issues beneath it; a root's merge into another issue's
+// branch (PullRequest.MergedIntoIssueBase) moves nothing, and still leaves the merger nothing to merge. A
 // merger in merging owes nothing once it holds (PhaseOwed), and owes the merge while the pull
 // request is not merged. A pull request the record does not hold (nil) is not merged.
 func MergedInMerging(pr *PullRequest, at phase.Phase) bool {

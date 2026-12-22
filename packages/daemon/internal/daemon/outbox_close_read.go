@@ -454,7 +454,7 @@ func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHea
 		if !issue.Merge.Merged() {
 			return nil
 		}
-		stacked, err := r.records.PullRequestByNumber(ctx, tx, cmp.Or(issue.Merge.Repo, issue.Repo), issue.Merge.Number)
+		stacked, err := r.records.PullRequestByNumber(ctx, tx, cmp.Or(issue.Merge.Repo, issue.GitHubRepo, issue.Repo), issue.Merge.Number)
 		if err != nil || stacked == nil || stacked.Issue != issue.Key || !record.MergedIntoIssueBranch(stacked) {
 			return err
 		}

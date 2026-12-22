@@ -513,8 +513,8 @@ func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue
 // row that is not open (record.Store.ClearChangeGeneration) but a row whose end was written while
 // its issue worked elsewhere (record's notOpen), and its opened and its merge delivered again write
 // it back, so such a row is no pull request of the change. It is the one rule of an open
-// change's end with no pull request (changeOpenedNoPullRequest) and of a held child's move on its
-// owning architect's done (stoppedMergeVerifies).
+// change's end with no pull request (changeOpenedNoPullRequest) and of a held child's take of its
+// merge where its task stands (takeStoppedMerge).
 func (e *Engine) followedMerge(issue record.Issue, pr *record.PullRequest) bool {
 	return pr.State == record.PullRequestMerged && pr.Number == issue.NextChangeFollows &&
 		e.sameRepository(pr.Repo, issue.NextChangeFollowsRepo)

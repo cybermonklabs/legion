@@ -46,7 +46,8 @@ type CloseFacts struct {
 	OpenChildren []string
 	// PullRequests is each pull request of the issue's set that holds its close (workflow's
 	// setHolds, dispatch://INFRA-5910 D4): one the issue links that is open, one whose read is
-	// still owed, and one whose link is refused as unserved or unreadable.
+	// still owed, and one whose link is refused as unserved or unreadable; and a child's own merge
+	// into another issue's branch that no read proved carried on (PullRequestHoldUncarried).
 	PullRequests []HeldPullRequest
 	// Read is the issue's newest read of Dispatch's states, nil before its first read.
 	Read *CheckRead

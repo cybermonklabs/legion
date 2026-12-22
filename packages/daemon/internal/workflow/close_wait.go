@@ -129,7 +129,7 @@ func (e *Engine) carrierOf(ctx context.Context, tx pgx.Tx, issue record.Issue, a
 	if !issue.Merge.Merged() {
 		return record.Merge{}, nil, nil
 	}
-	pr, err := e.pullRequest(ctx, tx, cmp.Or(issue.Merge.Repo, issue.Repo), issue.Merge.Number)
+	pr, err := e.pullRequest(ctx, tx, cmp.Or(issue.Merge.Repo, issue.GitHubRepo, issue.Repo), issue.Merge.Number)
 	if err != nil || pr == nil || pr.Issue != issue.Key || !record.MergedIntoIssueBranch(pr) {
 		return record.Merge{}, nil, err
 	}
@@ -1198,13 +1198,9 @@ func (e *Engine) newestAnswer(ctx context.Context, tx pgx.Tx, issue string) (*re
 }
 
 func (e *Engine) newestReadChecks(ctx context.Context, tx pgx.Tx, issue string) ([]dispatch.CheckBlock, error) {
-	read, err := e.store.NewestCheckRead(ctx, tx, issue)
-	if err != nil || read == nil || read.Failure != "" || len(read.Answer) == 0 {
+	answer, err := e.newestAnswer(ctx, tx, issue)
+	if err != nil || answer == nil {
 		return nil, err
-	}
-	var answer record.CheckReadAnswer
-	if json.Unmarshal(read.Answer, &answer) != nil {
-		return nil, nil
 	}
 	return answer.Results.Checks, nil
 }

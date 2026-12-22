@@ -1180,12 +1180,8 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	// The task that merges awaits its merge where it stands in merging, held from it included
 	// (TaskScope.awaitsMerge), and a child whose owner stopped its task takes it where it stands.
 	switch {
-	case s.awaitsMerge():
-		if _, err := e.closeMerged(ctx, tx, s, pr, pr); err != nil {
-			return intake.Result{}, err
-		}
-	case s.walk.Merges && stoppedChild(*issue):
-		_, stays, err := e.takeStoppedMerge(ctx, tx, s, pr, pr)
+	case s.awaitsMerge() || s.walk.Merges && stoppedChild(*issue):
+		_, stays, err := e.closeMerged(ctx, tx, s, pr, pr)
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -1794,21 +1790,22 @@ func (e *Engine) strandedNotice(ctx context.Context, tx pgx.Tx, issue record.Iss
 // It takes only a merge that takes (ownMergeTakes): a root's merge into another issue's branch is
 // no merge of the root, which stays where it stands. A child held with its task stopped before its
 // merge takes its merge where it stands (takeStoppedMerge): no worker brings that task to its merge,
-// and no actor's done stands merged work in verifying.
-func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) ([]heldLink, error) {
+// and no actor's done stands merged work in verifying. It answers the holds of the issue's set that
+// hold the take, and why such a child stays held where it does ("" where nothing holds it).
+func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) ([]heldLink, string, error) {
 	if !ownMergeTakes(s.issue, pr) {
-		return nil, nil
+		return nil, "", nil
 	}
 	// A task held from merging still awaits its merge (TaskScope.awaitsMerge), and the move goes
 	// on from merging itself, so every row takeMerge writes reads one shape.
 	if s.awaitsMerge() {
-		return e.takeMerge(ctx, tx, s, pr, applied)
+		holds, err := e.takeMerge(ctx, tx, s, pr, applied)
+		return holds, "", err
 	}
 	if !s.walk.Merges || !stoppedChild(s.issue) {
-		return nil, nil
+		return nil, "", nil
 	}
-	holds, _, err := e.takeStoppedMerge(ctx, tx, s, pr, applied)
-	return holds, err
+	return e.takeStoppedMerge(ctx, tx, s, pr, applied)
 }
 
 // stoppedChild says whether issue is a child of its tree held with its task stopped
@@ -1873,22 +1870,22 @@ func (e *Engine) takeStoppedMerge(ctx context.Context, tx pgx.Tx, s TaskScope, p
 		return nil, "this daemon's boot has still to take the links of the running issues", nil
 	}
 	// The copy shows the status Dispatch shows where the record keeps its own (keepStatus), so the
-	// status write of the move observes it and lands over it.
-	key, heldFrom := s.issue.Key, s.issue.Hold.From
+	// status write of the move observes it and lands over it. s is a copy, so its issue still names
+	// the hold after the take.
 	s.walk.Place, s.issue.Status = merge, s.issue.DispatchStatus
 	holds, err := e.takeMerge(ctx, tx, s, pr, applied)
 	if err != nil || len(holds) > 0 {
 		return holds, "", err
 	}
-	moved, err := e.store.Issue(ctx, tx, key)
+	moved, err := e.store.Issue(ctx, tx, s.issue.Key)
 	if err != nil {
 		return nil, "", err
 	}
 	if moved == nil || moved.Phase != phase.Verifying {
-		return nil, "", fmt.Errorf("stand %s in verifying at the merge of %s: the take of the merge left it elsewhere", key, prName(pr.Repo, pr.Number))
+		return nil, "", fmt.Errorf("stand %s in verifying at the merge of %s: the take of the merge left it elsewhere", s.issue.Key, prName(pr.Repo, pr.Number))
 	}
-	e.logOnCommit(ctx, "workflow: the merge of a child held with its task stopped stands it in verifying", "issue", key,
-		"tree", moved.Tree, "pullRequest", prName(pr.Repo, pr.Number), "heldFrom", heldFrom)
+	e.logOnCommit(ctx, "workflow: the merge of a child held with its task stopped stands it in verifying", "issue", s.issue.Key,
+		"tree", moved.Tree, "pullRequest", prName(pr.Repo, pr.Number), "heldFrom", s.issue.Hold.From)
 	return nil, "", nil
 }
 
