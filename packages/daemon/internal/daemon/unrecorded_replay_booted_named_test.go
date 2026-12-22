@@ -144,10 +144,10 @@ func replayNamedSubtests(t *testing.T) {
 	// head and a person's review of it, stored after the link read's point while the read is held,
 	// and a newer live synchronize stored after them, held at the start of its apply. The apply hook
 	// releases it once the recorder's handlers have recorded the pull request, inside the recorder's
-	// transaction, before it applies its kept facts and commits. The row's facts skip the
-	// fact lock, so the test waits for the live synchronize's backend to queue on the pull
-	// request's identity lock. The kept facts apply first, and the final record holds the
-	// live synchronize's head.
+	// transaction, before it applies its kept facts and commits. The row's facts take no project
+	// barrier and no fact gate (testpg.TransactUnserialized), so the test can see the live
+	// synchronize's backend queue on the pull request's identity lock. The kept facts apply first,
+	// and the final record holds the live synchronize's head.
 	// Further GitHub reads of this pull request by number are held until after the
 	// assertions, so a background merge-state write cannot interfere with this order.
 	//

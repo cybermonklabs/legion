@@ -85,7 +85,7 @@ var RenameTables = []RenameTable{RenameTableIssues, RenameTablePullRequests, Ren
 // name: a row of a kind of the release before names none, and means its issue's repository.
 var renamedPayloadKinds = builtSQL("'" + strings.Join([]string{string(OutboxKindMergeQueueRead), string(OutboxKindMergeQueueRemoval),
 	string(OutboxKindConflictConfirm), string(OutboxKindMergeForward),
-	string(OutboxKindPullRequestLinkRead), string(OutboxKindPullRequestBranchRead)}, "', '") + "'")
+	string(OutboxKindPullRequestLinkRead), string(OutboxKindPullRequestBranchRead), string(OutboxKindStackedCarryRead)}, "', '") + "'")
 
 // RenameCandidate is one issue whose stored rows name a rename's old name: Rows is how many rows
 // of each table (RenameTables) do, which is what its write changes, and Spellings each spelling
@@ -283,6 +283,11 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 	if _, err := tx.Exec(ctx, `update step_starts s set pr_repo = $3 where s.issue = $1 and lower(s.pr_repo) = lower($2)
 		and exists (select 1 from pull_requests p where p.issue = $1 and p.repo = $3 and p.number = s.pr_number)`, issue, from, to); err != nil {
 		return RenameWrite{}, fmt.Errorf("write %s over %s on the pull requests the runs of %s name: %w", to, from, issue, err)
+	}
+	// A saved selection follows its pull request only if that row survived the rename.
+	if _, err := tx.Exec(ctx, `update step_starts s set given_pull_repo = $3 where s.issue = $1 and s.given_pull_known and lower(s.given_pull_repo) = lower($2)
+		and exists (select 1 from pull_requests p where p.issue = $1 and p.repo = $3 and p.number = s.given_pull_number)`, issue, from, to); err != nil {
+		return RenameWrite{}, fmt.Errorf("write %s over %s on the saved pull requests of the runs of %s: %w", to, from, issue, err)
 	}
 	var cleared int
 	if err := tx.QueryRow(ctx, `with moved as (

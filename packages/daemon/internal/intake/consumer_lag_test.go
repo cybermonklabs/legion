@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -34,7 +35,7 @@ func TestConsumerLagCountsWhatWaitsAndCallsAConsumerStalledWhenNoneIsHandledFor6
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Clock = clock
 	github, dispatch := githubConsumerName(spec.Project), dispatchConsumerName(spec.Project)
-	consumers, err := OpenConsumers(ctx, js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -120,7 +121,7 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Clock = clock
 	github := githubConsumerName(spec.Project)
-	consumers, err := OpenConsumers(ctx, standIn, countedFixturePool(migratedPool(t)), spec)
+	consumers, err := OpenConsumers(ctx, standIn, testpg.ForProject(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -183,15 +184,15 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 // and nothing is unavailable, though the first read of a filter that holds nothing waits out
 // consumerOldestBound. Read one filter after another, the read of the consumer's first filter,
 // which holds nothing, spent the whole bound and the oldest was unavailable.
+//
+//nolint:paralleltest // its reading holds only while the answering filter's read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
 func TestConsumerLagKnowsTheOldestWhileAFilterThatHoldsNothingDoesNotAnswer(t *testing.T) {
-	// Not parallel: its reading holds only while the answering filter's read beats
-	// consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
 	ctx := context.Background()
 	served, stream := testJetStream(t)
 	standIn := &lagStandIn{JetStream: served}
 	spec := consumerSpec(&lockedBuffer{})
 	github := githubConsumerName(spec.Project)
-	consumers, err := OpenConsumers(ctx, standIn, countedFixturePool(migratedPool(t)), spec)
+	consumers, err := OpenConsumers(ctx, standIn, testpg.ForProject(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -237,7 +238,7 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 	clock := clocktest.New(time.Now())
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Clock = clock
-	consumers, err := OpenConsumers(ctx, jetStreamAs(t, uri, daemonSeed, "the daemon's user"), countedFixturePool(migratedPool(t)), spec)
+	consumers, err := OpenConsumers(ctx, jetStreamAs(t, uri, daemonSeed, "the daemon's user"), testpg.ForProject(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers as the daemon's user: %v", err)
 	}
@@ -291,8 +292,8 @@ func jetStreamAs(t *testing.T, uri, seed, who string) jetstream.JetStream {
 // are want, earliest first as Armed reads them, moves clock to the earliest of them, and returns
 // call's answer; name names the call and armed says what want is, in each failure. An answer that
 // comes before want is armed fails t at once with that answer: a call that answers without arming
-// its bounds on clock would otherwise hold the wait until the test binary's deadline less 30 s,
-// and the failure would name the arm rather than what the call answered.
+// its bounds on clock would otherwise hold the wait until testwait.Until gives up, and the failure
+// would name the arm rather than what the call answered.
 func answerOnceArmed[T any](t *testing.T, clock *clocktest.Fake, name, armed string, want []time.Time, call func() T) T {
 	t.Helper()
 	answered := make(chan T, 1)
@@ -403,10 +404,10 @@ func publishStored(t *testing.T, js jetstream.JetStream, stream jetstream.Stream
 // in a goroutine of its own (drain_test.go's wait for its backlog says how), so a Lag read the
 // moment the publish returns can find nothing waiting yet: merge-group run 44087318326 and run
 // 45387283087 read the wake consumer Waiting 0. The wait, and each read in it, is bounded by the
-// row's hang guard alone (testwait.Remaining), never by a span of its own; its failure names the
-// last count read. A count past n is a message from outside the row, and fails at once, and so
-// does a read that fails. internal/daemon's nats_permissions_test.go holds a copy of it, which
-// that package's tests need and cannot import: keep the two in step.
+// row's hang guard alone (testwait.Remaining). Its failure names the last count read. A count past
+// n is a message from outside the row, and fails at once, and so does a read that fails.
+// internal/daemon's nats_permissions_test.go holds a copy of it, which that package's tests need
+// and cannot import: keep the two in step.
 func awaitWaiting(t *testing.T, stream jetstream.Stream, name string, n uint64) {
 	t.Helper()
 	requests, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
