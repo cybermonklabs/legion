@@ -986,11 +986,8 @@ func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runt
 	}, nil
 }
 
-// ControllerPromptPaths is the controller's role text for its launch, headless the daemon's own
-// and otherwise the operator's in a terminal, as its repository role file's mode says: Legion's
-// whole text under prompts.Overlay, and under prompts.Replace the parts the controller shares, the
-// common part and the part that says how it runs (prompts.Composer.ControllerReplacedPromptPaths),
-// the file taking the place of the controller's own part. `legion controller start` reads it too.
+// ControllerPromptPaths selects the text for a headless or terminal launch. A repository
+// replacement keeps only the corresponding launch part. `legion controller start` reads it too.
 func ControllerPromptPaths(composer *prompts.Composer, headless bool, mode prompts.RepositoryRoleMode) ([]string, error) {
 	if mode == prompts.Replace {
 		return composer.ControllerReplacedPromptPaths(headless)

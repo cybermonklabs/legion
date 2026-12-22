@@ -54,12 +54,8 @@ func TestARepositoryRoleFilesFrontMatterSaysHowItApplies(t *testing.T) {
 	}
 }
 
-// Under a role file's `mode: replace`, the file takes the place of the role's own parts, and a
-// launch keeps of Legion's text the parts its role shares, which tell it its task, its handoff and
-// its `legion` operations, each whole: for every role Compose takes, the pod part then the common
-// part, and none of its own parts; for each controller launch, the common part then the part of
-// how it was launched (its row of controllerRows after the controller's own part), and not the
-// controller's own part.
+// Replace keeps the pod and common parts for issue roles, and only the launch part for the
+// controller. It drops each role's own text.
 func TestAReplacedLaunchKeepsOnlyTheSharedParts(t *testing.T) {
 	t.Parallel()
 	composer, source := syntheticComposer(t)

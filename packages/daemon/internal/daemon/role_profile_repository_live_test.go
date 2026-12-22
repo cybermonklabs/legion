@@ -460,7 +460,7 @@ func (l *roleProfileLeg) replaces(w *roleProfileClaim) bool {
 // run launches is the daemon's, so its part of how it runs is the headless one.
 func roleProfileSharedParts(role claim.Role) []string {
 	if role == claim.RoleController {
-		return []string{"common.md", "controller-headless.md"}
+		return []string{"controller-headless.md"}
 	}
 	return []string{"pod.md", "common.md"}
 }

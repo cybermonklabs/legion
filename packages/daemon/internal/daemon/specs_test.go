@@ -1024,19 +1024,16 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 		}
 		composed(t, spec, strings.TrimSpace(files[claim.RoleReviewer].Text))
 	})
-	t.Run("the controller's file whose mode is replace keeps only the parts the controller shares", func(t *testing.T) {
+	t.Run("a replaced controller keeps only its headless part", func(t *testing.T) {
 		controllerFile.Mode = prompts.Replace
 		defer func() { controllerFile.Mode = prompts.Overlay }()
 		_, spec, err := launch(t, specsOf(t), "", claim.RoleController)
 		if err != nil {
 			t.Fatalf("SpawnSpec: %v", err)
 		}
-		want, err := composer.ControllerReplacedPromptPaths(true)
-		if err != nil {
-			t.Fatal(err)
-		}
+		want := []string{filepath.Join(filepath.Dir(composer.Part("controller-headless.md")), "composed", "controller-headless.md")}
 		if !slices.Equal(spec.Prompt.RolePromptPaths, want) || spec.Prompt.RepositoryRole != controllerFile.Text {
-			t.Fatalf("role text %q and repository role %q; want %q, the common part and the headless part in place of the controller's whole text, and the controller's file",
+			t.Fatalf("role text %q and repository role %q; want only the headless part %q and the controller's file",
 				spec.Prompt.RolePromptPaths, spec.Prompt.RepositoryRole, want)
 		}
 		composed(t, spec, "the controller's file")
