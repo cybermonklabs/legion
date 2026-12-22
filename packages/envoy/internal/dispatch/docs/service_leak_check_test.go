@@ -56,7 +56,13 @@ func TestTheLeakCheckWaitsForAShutDownServiceAndFailsOneNeverShutDown(t *testing
 	// plus 30 s of wall clock; beside the package's parallel tests those children would share the
 	// runner's 4 vCPU and its memory with them.
 	if os.Getenv("DISPATCH_TEST_DATABASE_URL") == "" {
-		t.Skip("DISPATCH_TEST_DATABASE_URL is unset, so the child builds no service and nothing here is tested")
+		// docs_test starts its own Postgres, so on GitHub Actions a missing one fails, as
+		// testdb.SkipOutsideCI does, rather than passing with nothing tested.
+		const missing = "DISPATCH_TEST_DATABASE_URL is unset, so the child builds no service and nothing here is tested"
+		if os.Getenv("GITHUB_ACTIONS") == "true" {
+			t.Fatal(missing)
+		}
+		t.Skip(missing)
 	}
 	for _, test := range []struct {
 		child    string
@@ -91,7 +97,9 @@ func TestTheLeakCheckWaitsForAShutDownServiceAndFailsOneNeverShutDown(t *testing
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 			defer cancel()
 			child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLeakCheckChild$", "-test.timeout="+test.timeout)
-			child.Env = append(os.Environ(), leakCheckChildEnv+"="+test.child, leakCheckDatabaseEnv+"="+database.Pool.Config().ConnString())
+			// The child test can belong to a different shard from this caller.
+			child.Env = append(withoutEnvKeys(os.Environ(), "TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "TEST_SHARD_STATUS_FILE"),
+				leakCheckChildEnv+"="+test.child, leakCheckDatabaseEnv+"="+database.Pool.Config().ConnString())
 			output, err := child.CombinedOutput()
 			exit := 0
 			if err != nil {

@@ -382,7 +382,7 @@ func TestQueueCapAppliesAfterEveryOtherRule(t *testing.T) {
 func TestQueueCapGivesAPullRequestThatIsNotReadyOnlyAPlaceNoReadyOneTakes(t *testing.T) {
 	t.Parallel()
 	notReady := func(n, place int) mergewindow.PullRequest {
-		return pull(n, issueAt("ACME", place), approvedEarlier)
+		return pull(n, issueAt("ACME", place), changesRequested)
 	}
 	full := evaluate(capped(3, inQueue(1, 2, 3), append(queuedPulls(1, 2, 3), notReady(60, 15), pull(61, issueAt("ACME", 35)))...)).Heads
 	requireWait(t, full, 61, 3, 3, 0)
@@ -400,6 +400,65 @@ func TestQueueCapGivesAPullRequestThatIsNotReadyOnlyAPlaceNoReadyOneTakes(t *tes
 	room := evaluate(capped(5, inQueue(1, 2), append(queuedPulls(1, 2), notReady(60, 15), pull(61, issueAt("ACME", 35)))...)).Heads
 	requireKind(t, room, 60, mergewindow.Free, freeTitle(60))
 	requireKind(t, room, 61, mergewindow.Free, freeTitle(61))
+}
+
+func TestQueueCapDoesNotGiveBacklogOrOldApprovalPriority(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		setup func(*mergewindow.PullRequest)
+		first int
+		next  int
+	}{
+		{"current approval", func(*mergewindow.PullRequest) {}, 60, 61},
+		{"backlog", func(p *mergewindow.PullRequest) { p.IssueBacklog = true }, 61, 60},
+		{"older approval", func(p *mergewindow.PullRequest) { p.Approvals[0].Commit = "older" }, 61, 60},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			high := pull(60, issueAt("ACME", 15), row.setup)
+			low := pull(61, issueAt("ACME", 35))
+			got := evaluate(capped(1, nil, high, low)).Heads
+			requireKind(t, got, row.first, mergewindow.Free, freeTitle(row.first))
+			requireWait(t, got, row.next, 0, 1, 0)
+		})
+	}
+}
+
+func TestIneligibleHolderKeepsTheRankOfItsOwnCheck(t *testing.T) {
+	t.Parallel()
+	olderApproval := func(p *mergewindow.PullRequest) { p.Approvals[0].Commit = "older" }
+	t.Run("shared head", func(t *testing.T) {
+		high := pull(1, issueAt("ACME", 10), olderApproval)
+		shared := pull(2, issueAt("ACME", 50), atHead(high.Head))
+		middle := pull(3, issueAt("ACME", 30))
+		got := evaluate(window(high, shared, middle), conflictEdges(high.Head, middle.Head)...).Heads
+		requireKind(t, got, 1, mergewindow.Free, "")
+		requireKind(t, got, 2, mergewindow.Free, "")
+		requireKind(t, got, 3, mergewindow.Free, "")
+	})
+	for _, bottomConflict := range []bool{false, true} {
+		name := "conflict with upper layer"
+		if bottomConflict {
+			name = "conflict with lower layer"
+		}
+		t.Run(name, func(t *testing.T) {
+			bottom := pull(1, issueAt("ACME", 90), layerOf(7, "main"))
+			top := pull(2, issueAt("ACME", 10), layerOf(7, "b1"), olderApproval)
+			middle := pull(3, issueAt("ACME", 30))
+			conflicted := top.Head
+			if bottomConflict {
+				conflicted = bottom.Head
+			}
+			s := window(bottom, top, middle)
+			got := evaluate(s, conflictEdges(conflicted, middle.Head)...).Heads
+			requireKind(t, got, 1, mergewindow.Free, "")
+			requireKind(t, got, 2, mergewindow.Free, "")
+			requireKind(t, got, 3, mergewindow.Free, "")
+			if lending := mergewindow.StackLendingOf(s); len(lending) != 0 {
+				t.Fatalf("the ineligible upper layer lent rank for holds: %+v", lending)
+			}
+		})
+	}
 }
 
 // Two ready pull requests at one head share its check, so the head takes a place for each, and
@@ -732,7 +791,7 @@ func TestQueueCapNeverFreesAnUpperLayerWhoseLowerLayerCannotEnter(t *testing.T) 
 // the bottom waits, the top's wait names the bottom, so the log shows why a ready top waits.
 func TestQueueCapPlacesAStackWhoseBottomIsNotReadyAfterEveryReadyPullRequest(t *testing.T) {
 	t.Parallel()
-	bottom := pull(30, issueAt("ACME", 35), layerOf(7, "main"), approvedEarlier)
+	bottom := pull(30, issueAt("ACME", 35), layerOf(7, "main"), changesRequested)
 	top := pull(31, issueAt("ACME", 35), layerOf(7, "b30"))
 	other := pull(40, issueAt("ACME", 45))
 	prs := append(queuedPulls(1, 2), bottom, top, other)

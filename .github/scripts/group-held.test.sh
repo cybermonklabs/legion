@@ -19,6 +19,9 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
+# python3 by its own path, read under the caller's HOME: a version manager's shim of it finds its
+# tool through HOME, which the next line replaces.
+python3_bin=$(python3 -I -c 'import sys; print(sys.executable)')
 export GIT_CONFIG_NOSYSTEM=1 HOME="$work/home"
 mkdir -p "$HOME" "$work/bin"
 git config --global user.email ci@example.com
@@ -302,7 +305,7 @@ check "it prints the usage" "$(contains "$out" '^::error::usage: group-held.sh \
 # after a stop.
 # wiring prints one fault a line, nothing when every step is in place.
 wiring() {
-  python3 - "$1" <<'PY'
+  "$python3_bin" - "$1" <<'PY'
 import re, sys, yaml
 
 ci = yaml.safe_load(open(sys.argv[1]))
@@ -333,7 +336,7 @@ def runs_after_stop(job, step):
         faults.append(f"{job}'s step '{step.get('name')}' runs after group-held.sh stopped the leg")
 
 jobs = ci["jobs"]
-before("targets", jobs["targets"]["steps"], held, lambda s: "targets.py select" in str(s.get("run", "")), "before its selection")
+before("targets", jobs["targets"]["steps"], held, lambda s: "ci-targets/select.sh" in str(s.get("run", "")), "before its selection")
 before("pr-title", jobs["pr-title"]["steps"], held, lambda s: "pr-title-check.sh" in str(s.get("run", "")), "before its text check")
 before("private-names", jobs["private-names"]["steps"], held, lambda s: "check-private-names.sh" in str(s.get("run", "")), "before its scan")
 for job in ("targets", "pr-title", "private-names"):
@@ -380,13 +383,13 @@ PY
 workflows="$repo_root/.github/workflows"
 copy() {
   mkdir -p "$work/wf"
-  cp "$workflows/ci.yaml" "$work/wf/"
+  cp "$workflows/ci.yaml" "$work/wf/" && chmod u+w "$work/wf/ci.yaml"
 }
 run_wiring() { out=$(wiring "$work/wf/ci.yaml"); }
 
 # mutate <file> <python statement over document d>: rewrites the copy with the statement applied.
 mutate() {
-  python3 - "$work/wf/$1" "$2" <<'PY'
+  "$python3_bin" - "$work/wf/$1" "$2" <<'PY'
 import sys, yaml
 path, statement = sys.argv[1], sys.argv[2]
 d = yaml.safe_load(open(path))

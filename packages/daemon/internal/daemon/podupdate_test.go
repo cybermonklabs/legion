@@ -518,7 +518,7 @@ func (r *podUpdateRig) worker() context.Context {
 // sees the sweep's path and not the list it is handed.
 func (r *podUpdateRig) tick() {
 	r.t.Helper()
-	claims, err := r.st.EveryClaimOfProject(r.ctx, r.sup.project)
+	claims, err := snapshotClaims(r.ctx, r.st, r.sup.project)
 	if err != nil {
 		r.t.Fatalf("read the claims for the sweep: %v", err)
 	}
@@ -3011,8 +3011,7 @@ func TestPodUpdateReadsAClaimMidRelaunchWithoutWaitingAndCountsItUnanswered(t *t
 	}()
 
 	// The read is the answer of a call the test started: a read that waited on the decision would
-	// give none, and the wait gives up by name at the test binary's deadline (testwait.Receive),
-	// letting the held Resume go first.
+	// give none, and testwait.Receive gives up by name, letting the held Resume go first.
 	release := sync.OnceFunc(func() { close(released) })
 	defer release()
 	live := testwait.Receive(t, "the live read while a claim's machine is inside a Resume; a read that waits on the decision gives none", read)

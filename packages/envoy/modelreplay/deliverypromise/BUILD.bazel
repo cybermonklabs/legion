@@ -22,7 +22,7 @@ go_test(
 # this package, and each fault patch, which must break its property, in a copy of the tree. Its
 # data are deliverypromise_test, this package's files, the code path the manifest lists
 # (listenerwire/native), the manifest and models under tests/models and the models command;
-# exclusive, so it runs alone, with a 25-minute deadline.
+# exclusive-if-local, so it runs alone, with a 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_delivery_promise",
@@ -45,7 +45,8 @@ step_test(
     ],
     deadline = 1500,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "no-sandbox",
         "requires-network",
     ],
@@ -56,7 +57,7 @@ step_test(
 # alone, with the restore before N's registration, with copies that expire, as
 # tests/models/matrix-leg.sh runs it: its Quint simulation and exhaustive check, and each of its
 # fault patches, which must break its property, in a copy of the tree; the data of
-# formal_model_delivery_promise, exclusive, with a 25-minute deadline.
+# formal_model_delivery_promise, exclusive-if-local, with a 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_delivery_promise_restore_streams_direct_unregistered",
@@ -79,7 +80,8 @@ step_test(
     ],
     deadline = 1500,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "no-sandbox",
         "requires-network",
     ],
@@ -90,7 +92,7 @@ step_test(
 # alone, with the restore after N's registration, with copies that expire, as
 # tests/models/matrix-leg.sh runs it: its Quint simulation and exhaustive check, and each of its
 # fault patches, which must break its property, in a copy of the tree; the data of
-# formal_model_delivery_promise, exclusive, with a 25-minute deadline.
+# formal_model_delivery_promise, exclusive-if-local, with a 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_delivery_promise_restore_streams_direct_registered",
@@ -113,7 +115,8 @@ step_test(
     ],
     deadline = 1500,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "no-sandbox",
         "requires-network",
     ],
@@ -123,7 +126,7 @@ step_test(
 # model over its profile that restores both streams, publishing a B message alone, with copies that
 # expire, as tests/models/matrix-leg.sh runs it: its Quint simulation and exhaustive check, and each
 # of its fault patches, which must break its property, in a copy of the tree; the data of
-# formal_model_delivery_promise, exclusive, with a 25-minute deadline.
+# formal_model_delivery_promise, exclusive-if-local, with a 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_delivery_promise_restore_streams_topic",
@@ -146,7 +149,8 @@ step_test(
     ],
     deadline = 1500,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "no-sandbox",
         "requires-network",
     ],
@@ -156,7 +160,7 @@ step_test(
 # its profile that restores envoy_fanout, publishing a direct or B message, with copies that expire,
 # as tests/models/matrix-leg.sh runs it: its Quint simulation and exhaustive check, and each of its
 # fault patches, which must break its property, in a copy of the tree; the data of
-# formal_model_delivery_promise, exclusive, with a 25-minute deadline.
+# formal_model_delivery_promise, exclusive-if-local, with a 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_delivery_promise_restore_fanout",
@@ -179,7 +183,8 @@ step_test(
     ],
     deadline = 1500,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "no-sandbox",
         "requires-network",
     ],
@@ -189,8 +194,8 @@ step_test(
 # delivery-promise model over its profile that restores ENVOY_NOTIFICATIONS alone, publishing a
 # direct message alone, with copies that expire, as tests/models/matrix-leg.sh runs it: its Quint
 # simulation and exhaustive check, and each of its fault patches, which must break its property, in
-# a copy of the tree; the data of formal_model_delivery_promise, exclusive, with a 25-minute
-# deadline.
+# a copy of the tree; the data of formal_model_delivery_promise, exclusive-if-local, with a
+# 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_delivery_promise_notifications_restore_direct",
@@ -213,7 +218,8 @@ step_test(
     ],
     deadline = 1500,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "no-sandbox",
         "requires-network",
     ],
@@ -223,8 +229,8 @@ step_test(
 # delivery-promise model over its profile that restores ENVOY_NOTIFICATIONS alone, publishing a B
 # message alone, with copies that expire, as tests/models/matrix-leg.sh runs it: its Quint
 # simulation and exhaustive check, and each of its fault patches, which must break its property, in
-# a copy of the tree; the data of formal_model_delivery_promise, exclusive, with a 25-minute
-# deadline.
+# a copy of the tree; the data of formal_model_delivery_promise, exclusive-if-local, with a
+# 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_delivery_promise_notifications_restore_topic",
@@ -247,7 +253,8 @@ step_test(
     ],
     deadline = 1500,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "no-sandbox",
         "requires-network",
     ],
@@ -258,7 +265,7 @@ step_test(
 # streams, publishing a direct message alone, with a snapshot that keeps the owner's mailbox fence
 # in force, with copies that expire, as tests/models/matrix-leg.sh runs it: its Quint simulation and
 # exhaustive check, and each of its fault patches, which must break its property, in a copy of the
-# tree; the data of formal_model_delivery_promise, exclusive, with a 25-minute deadline.
+# tree; the data of formal_model_delivery_promise, exclusive-if-local, with a 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_delivery_promise_restart_restore_direct_kept",
@@ -281,7 +288,8 @@ step_test(
     ],
     deadline = 1500,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "no-sandbox",
         "requires-network",
     ],
@@ -292,8 +300,8 @@ step_test(
 # streams, publishing a direct message alone, with a snapshot that puts an older mailbox fence back,
 # before N's registration, with copies that expire, as tests/models/matrix-leg.sh runs it: its Quint
 # simulation and exhaustive check, and each of its fault patches, which must break its property, in
-# a copy of the tree; the data of formal_model_delivery_promise, exclusive, with a 25-minute
-# deadline.
+# a copy of the tree; the data of formal_model_delivery_promise, exclusive-if-local, with a
+# 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_delivery_promise_restart_restore_direct_older_unregistered",
@@ -316,7 +324,8 @@ step_test(
     ],
     deadline = 1500,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "no-sandbox",
         "requires-network",
     ],
@@ -329,7 +338,7 @@ step_test(
 # older mailbox fence back and a snapshot of ENVOY_NOTIFICATIONS that loses the restart's copy
 # fence, with copies that expire, as tests/models/matrix-leg.sh runs it: its Quint simulation and
 # exhaustive check, and each of its fault patches, which must break its property, in a copy of the
-# tree; the data of formal_model_delivery_promise, exclusive, with a 25-minute deadline.
+# tree; the data of formal_model_delivery_promise, exclusive-if-local, with a 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_delivery_promise_restart_restore_direct_older_registered_copy_lost",
@@ -352,7 +361,8 @@ step_test(
     ],
     deadline = 1500,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "no-sandbox",
         "requires-network",
     ],
@@ -365,8 +375,8 @@ step_test(
 # older mailbox fence back and keeps no message, and a snapshot of ENVOY_NOTIFICATIONS that keeps
 # the restart's copy fence, with copies that expire, as tests/models/matrix-leg.sh runs it: its
 # Quint simulation and exhaustive check, and each of its fault patches, which must break its
-# property, in a copy of the tree; the data of formal_model_delivery_promise, exclusive, with a
-# 25-minute deadline.
+# property, in a copy of the tree; the data of formal_model_delivery_promise,
+# exclusive-if-local, with a 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_delivery_promise_restart_restore_direct_older_registered_copy_kept_k0",
@@ -389,7 +399,8 @@ step_test(
     ],
     deadline = 1500,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "no-sandbox",
         "requires-network",
     ],
@@ -402,8 +413,8 @@ step_test(
 # older mailbox fence back and keeps one message, and a snapshot of ENVOY_NOTIFICATIONS that keeps
 # the restart's copy fence, with copies that expire, as tests/models/matrix-leg.sh runs it: its
 # Quint simulation and exhaustive check, and each of its fault patches, which must break its
-# property, in a copy of the tree; the data of formal_model_delivery_promise, exclusive, with a
-# 25-minute deadline.
+# property, in a copy of the tree; the data of formal_model_delivery_promise,
+# exclusive-if-local, with a 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_delivery_promise_restart_restore_direct_older_registered_copy_kept_k1",
@@ -426,7 +437,8 @@ step_test(
     ],
     deadline = 1500,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "no-sandbox",
         "requires-network",
     ],
@@ -439,8 +451,8 @@ step_test(
 # older mailbox fence back and keeps two messages or more, and a snapshot of ENVOY_NOTIFICATIONS
 # that keeps the restart's copy fence, with copies that expire, as tests/models/matrix-leg.sh runs
 # it: its Quint simulation and exhaustive check, and each of its fault patches, which must break its
-# property, in a copy of the tree; the data of formal_model_delivery_promise, exclusive, with a
-# 25-minute deadline.
+# property, in a copy of the tree; the data of formal_model_delivery_promise,
+# exclusive-if-local, with a 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_delivery_promise_restart_restore_direct_older_registered_copy_kept_k2_up",
@@ -463,7 +475,8 @@ step_test(
     ],
     deadline = 1500,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "no-sandbox",
         "requires-network",
     ],
@@ -474,7 +487,7 @@ step_test(
 # publishing a B message alone, with a snapshot that keeps the owner's mailbox fence in force, with
 # copies that expire, as tests/models/matrix-leg.sh runs it: its Quint simulation and exhaustive
 # check, and each of its fault patches, which must break its property, in a copy of the tree; the
-# data of formal_model_delivery_promise, exclusive, with a 25-minute deadline.
+# data of formal_model_delivery_promise, exclusive-if-local, with a 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_delivery_promise_restart_restore_topic_kept",
@@ -497,7 +510,8 @@ step_test(
     ],
     deadline = 1500,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "no-sandbox",
         "requires-network",
     ],
@@ -509,7 +523,7 @@ step_test(
 # mailbox fence back and a snapshot of ENVOY_NOTIFICATIONS that loses the restart's copy fence, with
 # copies that expire, as tests/models/matrix-leg.sh runs it: its Quint simulation and exhaustive
 # check, and each of its fault patches, which must break its property, in a copy of the tree; the
-# data of formal_model_delivery_promise, exclusive, with a 25-minute deadline.
+# data of formal_model_delivery_promise, exclusive-if-local, with a 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_delivery_promise_restart_restore_topic_older_copy_lost",
@@ -532,7 +546,8 @@ step_test(
     ],
     deadline = 1500,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "no-sandbox",
         "requires-network",
     ],
@@ -544,8 +559,8 @@ step_test(
 # mailbox fence back and keeps no message, and a snapshot of ENVOY_NOTIFICATIONS that keeps the
 # restart's copy fence, with copies that expire, as tests/models/matrix-leg.sh runs it: its Quint
 # simulation and exhaustive check, and each of its fault patches, which must break its property, in
-# a copy of the tree; the data of formal_model_delivery_promise, exclusive, with a 25-minute
-# deadline.
+# a copy of the tree; the data of formal_model_delivery_promise, exclusive-if-local, with a
+# 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_delivery_promise_restart_restore_topic_older_copy_kept_k0",
@@ -568,7 +583,8 @@ step_test(
     ],
     deadline = 1500,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "no-sandbox",
         "requires-network",
     ],
@@ -580,8 +596,8 @@ step_test(
 # mailbox fence back and keeps one message or more, and a snapshot of ENVOY_NOTIFICATIONS that keeps
 # the restart's copy fence, with copies that expire, as tests/models/matrix-leg.sh runs it: its
 # Quint simulation and exhaustive check, and each of its fault patches, which must break its
-# property, in a copy of the tree; the data of formal_model_delivery_promise, exclusive, with a
-# 25-minute deadline.
+# property, in a copy of the tree; the data of formal_model_delivery_promise,
+# exclusive-if-local, with a 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_delivery_promise_restart_restore_topic_older_copy_kept_k1_up",
@@ -604,7 +620,8 @@ step_test(
     ],
     deadline = 1500,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "no-sandbox",
         "requires-network",
     ],
@@ -615,7 +632,7 @@ step_test(
 # envoy_fanout, publishing a direct message alone, with copies that expire, as
 # tests/models/matrix-leg.sh runs it: its Quint simulation and exhaustive check, and each of its
 # fault patches, which must break its property, in a copy of the tree; the data of
-# formal_model_delivery_promise, exclusive, with a 25-minute deadline.
+# formal_model_delivery_promise, exclusive-if-local, with a 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_delivery_promise_restart_fanout_restore_direct",
@@ -638,7 +655,8 @@ step_test(
     ],
     deadline = 1500,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "no-sandbox",
         "requires-network",
     ],
@@ -648,8 +666,8 @@ step_test(
 # delivery-promise model over its profile that restarts the owner's process and then restores
 # envoy_fanout, publishing a B message alone, with copies that expire, as tests/models/matrix-leg.sh
 # runs it: its Quint simulation and exhaustive check, and each of its fault patches, which must
-# break its property, in a copy of the tree; the data of formal_model_delivery_promise, exclusive,
-# with a 25-minute deadline.
+# break its property, in a copy of the tree; the data of formal_model_delivery_promise,
+# exclusive-if-local, with a 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_delivery_promise_restart_fanout_restore_topic",
@@ -672,7 +690,8 @@ step_test(
     ],
     deadline = 1500,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "no-sandbox",
         "requires-network",
     ],

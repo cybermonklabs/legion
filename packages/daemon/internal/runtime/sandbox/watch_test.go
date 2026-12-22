@@ -18,9 +18,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// next is the next observation, failing the test when none arrives before the test binary's
-// deadline (testwait.Context): Observe evaluates on a goroutine of its own, which a loaded machine
-// may take longer than any fixed span to run.
+// next is the next observation, failing the test when none arrives before its testwait.Context
+// ends: Observe evaluates on a goroutine of its own, which a loaded machine may take longer than a
+// short fixed span to run.
 func next(t *testing.T, observations <-chan runtime.Observation) runtime.Observation {
 	t.Helper()
 	select {
@@ -30,7 +30,7 @@ func next(t *testing.T, observations <-chan runtime.Observation) runtime.Observa
 		}
 		return obs
 	case <-testwait.Context(t).Done():
-		t.Fatal("no observation before the test binary's deadline")
+		t.Fatal("no observation before its testwait bound expired")
 	}
 	return runtime.Observation{}
 }
@@ -219,9 +219,9 @@ func TestAPodKilledWhileNoRuntimeRanIsGoneAtReadoption(t *testing.T) {
 }
 
 // A re-adopted claim whose issue pod lived through the restart but whose role launcher has not
-// yet reconnected (every real launcher redials every second, internal/launcher/launcher.go's
-// reconnectDelay; a fresh listener's first sweep can run before that) is Uncertain, never Gone or
-// NotRecordedProcess, at its unchanged recorded locator, exactly as evaluate() is written
+// yet reconnected is Uncertain, never Gone or NotRecordedProcess, at its unchanged recorded
+// locator. The launcher retries with backoff, so a fresh listener's first sweep can run before
+// the next hello, exactly as evaluate() is written
 // (observe.go: "!connected" is Uncertain) and as the supervisor's judge() is written
 // (supervise/machine.go: Uncertain only counts a streak and re-arms the same probe timer — it
 // starts no deadline, suspends nothing, and relaunches nothing). Once the launcher reports in,
@@ -366,7 +366,7 @@ func TestAVerdictEvaluatedAcrossSuspendIsNotDelivered(t *testing.T) {
 				t.Fatalf("%s at %+v (open %t) before Observe began evaluating the ended pod, want only a repeat of the first Alive", obs.Kind, obs.Locator, ok)
 			}
 		case <-ended.Done():
-			t.Fatal("Observe never began evaluating the ended pod before the test binary's deadline")
+			t.Fatal("Observe never began evaluating the ended pod before its testwait bound expired")
 		}
 	}
 	if err := g.r.Suspend(g.ctx, loc); err != nil {
@@ -480,8 +480,7 @@ func TestTheBootReconciliationWarnsOfEachPodRunningAnotherImage(t *testing.T) {
 	if recorded, ok := r2.recorded(workerToken); !ok || recorded != issue {
 		t.Errorf("the watch holds %+v for the drifted pod's claim, want it adopted at %s", recorded, issue.Incarnation)
 	}
-	// The repository cache the first launch made has a lifecycle of its own, which the same sweep
-	// runs (repocache_test.go); nothing of the issue and controller pods is written.
+	// This comparison covers the issue and controller pods, not repository cache maintenance.
 	cache := CacheSandboxName(testProject, spec.Repository)
 	var writes []action
 	for _, w := range g.writes() {

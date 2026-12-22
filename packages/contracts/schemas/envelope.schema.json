@@ -21,6 +21,11 @@
     },
     "source_event_id": { "type": "string", "minLength": 1 },
     "source_session": { "type": "string" },
+    "source_dedupe_key": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The dedupe key the sender gave the message this one reports on. Envoy sets it only on its reports to a sender that asked for receipts, a Legion daemon's role publish under its own session: the dead letter of a kept copy of the message that no session took, and the receipt that a holder's session took it. Both go on the daemon's report subject, notifications.legion.<project>.reports, where the daemon's notice core maps each report to its notice by this key without reading the report's text; source_event_id names the same message by the event id the listener assigned."
+    },
     "topic": { "type": "string", "minLength": 1 },
     "dedupe_key": { "type": "string", "minLength": 1 },
     "issued_at": { "type": "integer" },

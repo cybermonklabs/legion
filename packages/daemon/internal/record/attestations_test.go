@@ -2,7 +2,10 @@ package record
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -64,6 +67,22 @@ func TestAttestationsSurvivePhaseClearsAndCarriedRuns(t *testing.T) {
 		if len(got) != 0 {
 			t.Fatalf("fresh run inherited evidence: %+v", got)
 		}
+		rows, err := tx.Query(ctx, `select payload from outbox where kind = $1 and issue = $2 order by id`,
+			string(OutboxKindAttestationRecord), planIssue)
+		must(t, err)
+		var generations []uint64
+		for rows.Next() {
+			var payload []byte
+			must(t, rows.Scan(&payload))
+			var queued AttestationRecord
+			must(t, json.Unmarshal(payload, &queued))
+			generations = append(generations, queued.Generation)
+		}
+		must(t, rows.Err())
+		if !slices.Equal(generations, []uint64{gen, gen + 1}) {
+			t.Fatalf("the attestation rows queued are of generations %v, want %v: the write, then the carried copy, and none for the run not carried",
+				generations, []uint64{gen, gen + 1})
+		}
 		stale := a
 		stale.Attempt, stale.Entry, stale.Verdict = 2, 99, "fail"
 		must(t, records.PutAttestation(ctx, tx, stale))
@@ -71,6 +90,89 @@ func TestAttestationsSurvivePhaseClearsAndCarriedRuns(t *testing.T) {
 		must(t, err)
 		if !reflect.DeepEqual(got, []Attestation{a}) {
 			t.Fatalf("old attempt replaced passing evidence: %+v", got)
+		}
+	})
+}
+
+// The boot queues the write onto Dispatch of each attestation an open issue of the project holds at
+// its current generation that no queued row already writes: an attestation an earlier release
+// wrote, which queued no row, reaches Dispatch without its step running again. An attestation of an
+// earlier generation, of a done issue or of another project's issue is not queued, and a second
+// boot while the first boot's row is still queued queues nothing more. Once that row has gone, a
+// later boot queues it again, which Dispatch takes as the fact it holds.
+func TestTheBootQueuesTheAttestationsOfOpenRuns(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx, records := context.Background(), NewStore()
+	open, done, other := issueFixture(planIssue), issueFixture("LEGION-301"), issueFixture("OTHER-9")
+	other.Project = "OTHER"
+	earlier := func(issue Issue, generation uint64) Attestation {
+		return Attestation{Issue: issue.Key, Generation: generation, Task: "a", Attester: "c", Position: 1, Entry: 2, Attempt: 1,
+			SourceHead: "implementation-a", ReadHead: "joined-a", Verdict: "pass"}
+	}
+	// Each attestation's issue and generation holds a plan of tasks a and c, c's tester at place 1,
+	// as an attestation's row requires (task_attestations' foreign key to its plan's tasks).
+	seedPlan := func(tx pgx.Tx, key string, generation uint64) {
+		v, tasks, steps := ownersPlan(key, generation, 1, planOwner, planGivenAt)
+		tasks[0].Needs = nil
+		tasks = append(tasks, PlanTask{Issue: key, Generation: generation, Task: "c", PlanVersion: 1, Needs: []string{"a"},
+			State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}})
+		steps = append(steps, PlanStep{Issue: key, Generation: generation, Task: "c", Position: 1, Role: "tester", Type: "testing"})
+		putPlan(t, tx, v, tasks, steps)
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, issue := range []Issue{open, done, other} {
+			must(t, writeIssue(ctx, tx, records, issue))
+		}
+		_, err := tx.Exec(ctx, `update issues set phase = 'done' where key = $1`, done.Key)
+		must(t, err)
+		for _, plan := range []struct {
+			key        string
+			generation uint64
+		}{{open.Key, open.Generation}, {open.Key, open.Generation - 1}, {done.Key, done.Generation}, {other.Key, other.Generation}} {
+			seedPlan(tx, plan.key, plan.generation)
+		}
+		// What an earlier release wrote: the rows, and no outbox row for any of them.
+		for _, a := range []Attestation{earlier(open, open.Generation), earlier(open, open.Generation-1), earlier(done, done.Generation), earlier(other, other.Generation)} {
+			_, err := tx.Exec(ctx, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report)
+				values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'')`, a.Issue, int64(a.Generation), a.Task, a.Attester, a.Position, a.Entry, a.Attempt, a.SourceHead, a.ReadHead, a.Verdict)
+			must(t, err)
+		}
+	})
+	queuedKeys := func(tx pgx.Tx) []string {
+		t.Helper()
+		rows, err := tx.Query(ctx, `select issue, payload from outbox where kind = $1 order by id`, string(OutboxKindAttestationRecord))
+		must(t, err)
+		var keys []string
+		for rows.Next() {
+			var issue string
+			var payload []byte
+			must(t, rows.Scan(&issue, &payload))
+			var queued AttestationRecord
+			must(t, json.Unmarshal(payload, &queued))
+			keys = append(keys, fmt.Sprintf("%s/%d/%s/%s/%d %s", issue, queued.Generation, queued.Task, queued.Attester, queued.Place, queued.Verdict))
+		}
+		must(t, rows.Err())
+		return keys
+	}
+	want := []string{fmt.Sprintf("%s/%d/a/c/1 pass", open.Key, open.Generation)}
+	inTx(t, st, func(tx pgx.Tx) {
+		queued, err := records.QueueOpenAttestations(ctx, tx, open.Project)
+		must(t, err)
+		if got := queuedKeys(tx); queued != 1 || !slices.Equal(got, want) {
+			t.Fatalf("the boot queued %d rows, %v, want the one attestation of the open issue's run, %v", queued, got, want)
+		}
+		again, err := records.QueueOpenAttestations(ctx, tx, open.Project)
+		must(t, err)
+		if got := queuedKeys(tx); again != 0 || !slices.Equal(got, want) {
+			t.Fatalf("a second boot with the first boot's row still queued queued %d rows, %v, want none more", again, got)
+		}
+		_, err = tx.Exec(ctx, `delete from outbox where kind = $1`, string(OutboxKindAttestationRecord))
+		must(t, err)
+		later, err := records.QueueOpenAttestations(ctx, tx, open.Project)
+		must(t, err)
+		if got := queuedKeys(tx); later != 1 || !slices.Equal(got, want) {
+			t.Fatalf("a later boot, once the row had gone, queued %d rows, %v, want %v again", later, got, want)
 		}
 	})
 }
@@ -208,6 +310,52 @@ func TestTheAncestryFenceHoldsNoHeadOfAnAttesterThatReadsTheTask(t *testing.T) {
 	want := map[string]string{"attestation:a:c:1": "c2", "attestation:b:c:1": "c2", "attestation:d:d:2": "d1"}
 	if got := p.NeededAttestationHeads("e", evidence); !reflect.DeepEqual(got, want) {
 		t.Fatalf("e's fence = %v, want %v: c's passes and d's own review, never e's own", got, want)
+	}
+}
+
+// The engine writes beside a read's digest the inputs the read compared (ReadComparedKey), and
+// ReadCompared reads them back only while their digest is the one that stands beside them. A
+// digest-only read names the inputs its answer found, beside its own head, where their digest is the
+// read's; a later read's digest, a digest-only read whose found inputs have another digest, or a
+// value that names no inputs gives none. A daemon that reads only the digest reads the row the engine
+// writes as it reads a digest-only one: the read stands by its digest (ReadStands), and the new key,
+// under the read's prefix, is no input of the implementer's completion (CompletionInputs).
+func TestAReadNamesTheInputsItComparedBesideTheirDigest(t *testing.T) {
+	t.Parallel()
+	compared := map[string]string{"a": "ha"}
+	written := map[string]string{"head:b": "hb", "a": "ha",
+		ReadInputsKey("b"): ReadInputsDigest(compared), ReadComparedKey("b"): ReadComparedValue(compared)}
+	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{
+		{Task: "a", State: TaskPassed, PassedHead: "ha"},
+		{Task: "b", Needs: []string{"a"}, PassedHead: "hb", JoinedHead: "hb", JoinedInputs: written},
+	}, Steps: map[string][]PlanStep{
+		"a": {{Position: 1, Role: "implementer", Type: "implementation"}},
+		"b": {{Position: 1, Role: "implementer", Type: "implementation"}},
+	}}
+	if got, ok := ReadCompared(written, "b"); !ok || !reflect.DeepEqual(got, compared) {
+		t.Fatalf("ReadCompared of the row the engine writes = %v, %t; want %v", got, ok, compared)
+	}
+	b, _ := p.TaskOf("b")
+	if !p.ReadStands(b, nil) {
+		t.Fatalf("the read of b does not stand by its digest on the row the engine writes, as a daemon that reads only the digest reads it")
+	}
+	if got, ok := p.CompletionInputs("b", 1); !ok || !reflect.DeepEqual(got, compared) {
+		t.Fatalf("b's completion inputs = %v, %t; want %v: the inputs a read compared are no input of the completion", got, ok, compared)
+	}
+	digestOnly := map[string]string{"head:b": "hb", "a": "ha", ReadInputsKey("b"): ReadInputsDigest(compared)}
+	if got, ok := ReadCompared(digestOnly, "b"); !ok || !reflect.DeepEqual(got, compared) {
+		t.Fatalf("ReadCompared of a digest-only read that found every input = %v, %t; want %v", got, ok, compared)
+	}
+	for name, joined := range map[string]map[string]string{
+		"another read's digest":                        {ReadInputsKey("b"): ReadInputsDigest(map[string]string{"a": "h0"}), ReadComparedKey("b"): ReadComparedValue(compared)},
+		"a digest alone whose found inputs are others": {"head:b": "hb", "a": "h0", ReadInputsKey("b"): ReadInputsDigest(compared)},
+		"a digest alone that found no input":           {ReadInputsKey("b"): ReadInputsDigest(compared)},
+		"no inputs named":                              {ReadInputsKey("b"): ReadInputsDigest(compared), ReadComparedKey("b"): ReadInputsDigest(compared)},
+		"no digest":                                    {"head:b": "hb", "a": "ha", ReadComparedKey("b"): ReadComparedValue(compared)},
+	} {
+		if got, ok := ReadCompared(joined, "b"); ok {
+			t.Errorf("ReadCompared beside %s = %v, want none", name, got)
+		}
 	}
 }
 

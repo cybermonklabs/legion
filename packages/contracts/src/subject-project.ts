@@ -1,4 +1,4 @@
-import { PROJECT_KEY_PATTERN } from "./dispatch-tools";
+import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
 import {
   AGENT_INPUT_CUT_SUBJECT,
   ENVOY_AUTHORITY_INDEX_SUBJECT,

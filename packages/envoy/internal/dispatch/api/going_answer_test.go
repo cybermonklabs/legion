@@ -231,12 +231,13 @@ func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing
 	t.Parallel()
 	const project = "GOA"
 	// The project's first issue, as seedGoingProject creates it: the reply the fake model is built
-	// with has to name the href before the row exists, and the seeded key is checked against it
-	// below rather than assumed.
+	// with has to name the hit before the row exists, and the seeded key is checked against it
+	// below rather than assumed. The model links a hit by the reference number the call gave it,
+	// its rank in the seed, and search ranks the issue first (below), so the reply links reference 1.
 	const issueKey = project + "-1"
 	const href = "/issues/" + issueKey
 	const linkText = "The pelican migration"
-	link := "[" + linkText + "](" + href + ")"
+	link := "[" + linkText + "](1)"
 	// held holds the model after the frames that write the answer's first words until the test
 	// has read those words from the stream (release), so no clock decides whether they came
 	// before the end.
@@ -331,19 +332,20 @@ func TestGoingAnswersFromWhatDispatchHoldsWhileTheModelIsStillWriting(t *testing
 			asked = message.Content
 		}
 	}
-	if !strings.Contains(asked, words) || !strings.Contains(asked, "href: "+href) {
-		t.Fatalf("the model was asked %q, want the question and the hit's href", asked)
+	if frame := "\nid: " + issueKey + "\ntitle: " + issueTitle + "\nref: 1\n"; !strings.Contains(asked, words) ||
+		!strings.Contains(asked, frame) || strings.Contains(asked, href) {
+		t.Fatalf("the model was asked %q, want the question and the issue named as reference 1 (%q), with no href", asked, frame)
 	}
 	stored, err := goingItemText(context.Background(),
 		rig.database.Pool, []going.Hit{{Kind: "issue", ID: issueKey}}, contracts.GoingHitRuneMax)
 	if err != nil {
 		t.Fatalf("read the issue's stored text: %v", err)
 	}
-	text := stored["issue:"+issueKey]
-	if strings.TrimSpace(text) == "" {
+	body := stored["issue:"+issueKey]
+	if strings.TrimSpace(body.Passage+body.Fields) == "" {
 		t.Fatalf("the seeded issue holds no stored text, so there is nothing to have shown the model")
 	}
-	if !strings.Contains(asked, text) {
+	if text := body.Passage + "\n" + body.Fields; !strings.Contains(asked, text) {
 		t.Errorf("the model was given %q, want the issue's own stored text %q within it", asked, text)
 	}
 }
@@ -456,5 +458,101 @@ func TestGoingAnswerWritesOneBarCardRecord(t *testing.T) {
 	}
 	if rewrites := runRecords(t, logged, "rewrite"); len(rewrites) != 0 {
 		t.Errorf("this server ran no Rewrite, but the log holds its records %v", rewrites)
+	}
+}
+
+// TestTheBarCardRecordCountsThinkingTokens: the bar-card record counts the reasoning tokens the
+// provider reported, and carries the card's own observations: its model calls and searches, its
+// first call's prompt tokens with those served from the cache, and each seed body's characters. A
+// provider that reports no reasoning gives a record with no thinking_tokens at all, never a 0.
+func TestTheBarCardRecordCountsThinkingTokens(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, usage, thinking string
+	}{
+		{"reported", `{"prompt_tokens":1200,"completion_tokens":130,"total_tokens":1330,"prompt_tokens_details":{"cached_tokens":800},"completion_tokens_details":{"reasoning_tokens":90}}`, "90"},
+		{"not reported", `{"prompt_tokens":1200,"completion_tokens":40,"total_tokens":1240,"prompt_tokens_details":{"cached_tokens":800}}`, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			logged, logger := serverLog()
+			answerer, _ := newGoingModelAnswerer(t, goingtest.Reply{
+				Final: &goingtest.Final{Answer: "The pelicans arrive in spring: [ARZ-1](/issues/ARZ-1)."},
+				Usage: json.RawMessage(c.usage),
+			})
+			handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
+				answerer: answerer, clock: clocktest.Held(), logger: logger, buildCommit: "3482759d",
+			})
+			rig := goingRoutesRig{handler: handler, server: directServer(deps), database: database}
+			seedGoingProject(t, handler, "ARZ")
+			response := rig.ask(t, "alice", map[string]any{"words": "what is the pelican migration?", "project": "ARZ"})
+			if response.Code != http.StatusCreated {
+				t.Fatalf("ask: status=%d body=%s", response.Code, response.Body.String())
+			}
+			run := decodeBody[askedRun](t, response)
+			rig.awaitTerminal(t, run.ID)
+			served.detached.Wait()
+			records := runRecords(t, logged, "bar-card")
+			if len(records) != 1 {
+				t.Fatalf("the run logged the bar-card records %v, want one", records)
+			}
+			record := records[0]
+			if got, logged := record["thinking_tokens"]; got != c.thinking || logged != (c.thinking != "") {
+				t.Errorf("the record's thinking_tokens is %q (logged %t), want %q: %v", got, logged, c.thinking, record)
+			}
+			for field, value := range map[string]string{
+				"model_calls": "1", "searches": "1", "first_call_input_tokens": "400", "first_call_cache_read_tokens": "800",
+				"first_call_cache_write_tokens": "0",
+			} {
+				if record[field] != value {
+					t.Errorf("the record's %s is %q, want %q: %v", field, record[field], value, record)
+				}
+			}
+			if record["seed_body_chars"] == "" {
+				t.Errorf("the record names no seed body sizes: %v", record)
+			}
+		})
+	}
+}
+
+// TestGoingAnswerEndedUnderItsAnswerKeepsItsTokens: a run that a reader ends under its answer, as
+// one past ends_at by goingRunEndingGrace does, stores none of the answer's frames, so the
+// answerer returns on the failed write and tells the route no outcome. Its one bar-card record is
+// failed, and it still carries the tokens the provider reported for the model call the run made:
+// the record counts the run's model calls on every path, as Rewrite's and Define's records do
+// (modelAidRecord).
+func TestGoingAnswerEndedUnderItsAnswerKeepsItsTokens(t *testing.T) {
+	t.Parallel()
+	logged, logger := serverLog()
+	hold := make(chan struct{})
+	// In a project the search finds nothing in, a no-answer reply is the answer the run accepts,
+	// which the answerer holds back until its model call has ended: so the run's first frame is
+	// written only after the call reported its tokens.
+	answerer, model := newGoingModelAnswerer(t, goingtest.Reply{
+		Final: &goingtest.Final{Answer: "Dispatch holds no answer to that question."},
+		Usage: json.RawMessage(`{"prompt_tokens":1200,"completion_tokens":40,"total_tokens":1240}`),
+		Chunk: 100_000, Hold: hold, HoldAfter: 1,
+	})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{
+		answerer: answerer, clock: clocktest.Held(), logger: logger, buildCommit: "3482759d",
+	})
+	rig := goingRoutesRig{handler: handler, server: directServer(deps), database: database}
+	if created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "ZQD", "name": "ZQD project"}, "alice"); created.Code != http.StatusCreated {
+		t.Fatalf("create project ZQD: status=%d body=%s", created.Code, created.Body.String())
+	}
+	response := rig.ask(t, "alice", map[string]any{"words": "zzqx frobnicate quuxle", "project": "ZQD"})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("ask: status=%d body=%s", response.Code, response.Body.String())
+	}
+	run := decodeBody[askedRun](t, response)
+	testwait.Eventually(t, "the model call to be out", func() bool { return model.Calls() >= 1 })
+	if _, err := endGoingRun(context.Background(), database.Pool, run.ID, going.Fault(contracts.GoingErrorAnswerDidNotArrive)); err != nil {
+		t.Fatalf("end the run under its answer: %v", err)
+	}
+	close(hold)
+	testwait.Returns(t, "the detached run to return", served.detached.Wait)
+	records := runRecords(t, logged, "bar-card")
+	if len(records) != 1 || records[0]["outcome"] != "failed" || records[0]["input_tokens"] != "1200" || records[0]["output_tokens"] != "40" {
+		t.Fatalf("the run ended under its answer logged the bar-card records %v, want one failed record with the call's 1200 input and 40 output tokens", records)
 	}
 }

@@ -8,17 +8,17 @@ import (
 
 // The one door to a resident room. A room instance takes part in what this process reads, joins or
 // forks only while its count of the document's deletes (roomCursor.deletes, the count of
-// artifact_deletions.delete_count its load read) is the row's, and while it has dropped no update the gate
-// refused (roomCursor.refusalDropped): an instance that loaded before a delete the document has
-// had since holds what its browsers typed while the document was deleted, a restore clears the
-// mark that said so, and what such a room holds is never the document's. Such an instance is stale,
-// and every reader of ygo's room map that takes document state from a room - a read of the text, a
-// fork for a write, the loss check of an edit, a peer process's query, a socket's join - asks this
-// door rather than the map (Server.GetDoc), which answers a stale instance as absent and closes it
-// as a writer that finds it outlived does (dropOutlivedInstance). A reader that needs no count
-// reads the map directly: one that only closes, counts or compares rooms, or tests whether one is
-// resident, and takes no document state from it. A new reader of the map that takes state from a
-// room goes through here.
+// artifact_deletions.delete_count its load read) is the row's, and while it holds no update the
+// store never will, one the gate refused or one ygo logged unobserved (roomCursor.refusalDropped):
+// an instance that loaded before a delete the document has had since holds what its browsers typed
+// while the document was deleted, a restore clears the mark that said so, and what such a room
+// holds is never the document's. Such an instance is stale, and every reader of ygo's room map
+// that takes document state from a room - a read of the text, a fork for a write, the loss check
+// of an edit, a peer process's query, a socket's join - asks this door rather than the map
+// (Server.GetDoc), which answers a stale instance as absent and closes it as a writer that finds
+// it outlived does (dropOutlivedInstance). A reader that needs no count reads the map directly:
+// one that only closes, counts or compares rooms, or tests whether one is resident, and takes no
+// document state from it. A new reader of the map that takes state from a room goes through here.
 //
 // The row's count is read with the document's head in one statement where the reader reads the
 // head too (readStoredHeadAndDeletes), through the caller's transaction when there is one, and by
@@ -29,9 +29,10 @@ import (
 
 // staleRoom reports whether instance, a room instance a reader is about to take document state
 // from or a socket is about to join, is stale against deletes, the document's own count of
-// deletes: it was loaded at a lower count (roomCursor.outlivedDelete), or it has dropped an update
-// the gate refused and has not closed yet (roomCursor.refusalDropped), whose close whoever marked
-// it starts (refuseDeletedDocumentAppend, refuseClosedIssueAppend). A nil instance is not stale.
+// deletes: it was loaded at a lower count (roomCursor.outlivedDelete), or it holds an update the
+// store never will and has not closed yet (roomCursor.refusalDropped), whose close whoever marked
+// it starts (refuseDeletedDocumentAppend, refuseClosedIssueAppend, or failRoom for a commit ygo
+// logged unobserved, classifyDrained). A nil instance is not stale.
 func staleRoom(instance *roomInstance, deletes int64) bool {
 	return instance != nil && (instance.cursor.outlivedDelete(deletes) || instance.cursor.droppedRefusal())
 }
@@ -77,8 +78,8 @@ func (s *Service) residentRoomAt(room string, deletes int64) *crdt.Doc {
 
 // residentRoom is residentRoomAt for a reader that has not read the count: it reads it, in the
 // caller's transaction or on the pool that owns loads (readStoredHeadAndDeletes' querier), and
-// only for a room that is resident and has dropped no update, since a room that has dropped one is
-// stale whatever the count is and a document no room holds costs the reader no query.
+// only for a room that is resident and holds no update the store never will, since a room that
+// holds one is stale whatever the count is and a document no room holds costs the reader no query.
 func (s *Service) residentRoom(ctx context.Context, room string) (*crdt.Doc, error) {
 	live := s.srv.GetDoc(room)
 	if live == nil {

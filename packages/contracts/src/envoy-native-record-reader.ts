@@ -12,8 +12,8 @@ import { isWellFormedText, isWholeNumber, readNativeJson, wireText } from "./env
  * text holds: a lenient decoder writes U+FFFD for bytes that are not UTF-8, a text the wire never
  * held, where Go refuses them. A record is one JSON object, read as `readNativeJson` reads it; a
  * field outside the ones its record names, a missing field and a value past its bound are refused,
- * each with an Error whose message is `<what>: <why>`. `src/index.ts` does not re-export this
- * module: its names are the codecs' building blocks, not a contract.
+ * each with an Error whose message is `<what>: <why>`. `src/envoy-native.ts` does not re-export
+ * this module: its names are the codecs' building blocks, not a contract.
  */
 
 type Fields = Record<string, unknown>;

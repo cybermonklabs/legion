@@ -1024,8 +1024,8 @@ func idleRigDeliveredOnce(t *testing.T, rig *idleWakeRig, issue idleRigIssue, me
 	// A woken pod that goes quiet is released afresh within the rig's idle period, so the
 	// session may have gone again since the message reached it. Such a send is stored and
 	// answered stopped, and raises the wake its pod comes back for, so its record waits for a
-	// pod as well as for the delivery: the wait sets no span of its own (idleRigWaiting). The
-	// send's answer is still read, so an answer that does not decode fails the row.
+	// pod as well as for the delivery: the wait's bound is testwait.Remaining's (idleRigWaiting).
+	// The send's answer is still read, so an answer that does not decode fails the row.
 	idleRigSendAnswerOf(t, body)
 	idleRigEventually(t, "the message sent to "+issue.key+" after the one its wake was for", func() bool {
 		return recorded(after) >= 1
@@ -1037,8 +1037,8 @@ func idleRigDeliveredOnce(t *testing.T, rig *idleWakeRig, issue idleRigIssue, me
 }
 
 // idleRigUntil is idleRigEventually at a sender's pace: a second between attempts, so a retry
-// loop that is itself a wake does not send a hundred of them a second. Its one bound is the test
-// binary's deadline, as idleRigEventually's is (idleRigWaiting).
+// loop that is itself a wake does not send a hundred of them a second. Its bound is
+// testwait.Remaining's, as idleRigEventually's is (idleRigWaiting).
 func idleRigUntil(t *testing.T, what string, attempt func() bool) {
 	t.Helper()
 	idleRigWaiting(t, what, time.Second, attempt)
@@ -1054,12 +1054,11 @@ func (r *idleWakeRig) awaitTask(issue idleRigIssue, want string) {
 
 // idleRigSettle runs check now and again for the whole of within, so a test that must see
 // nothing happen watches for it rather than reading once and moving on. Its span is the watch
-// itself, where every other wait of the row has no span of its own: it has one caller, the
-// backstop of an issue that waits on another issue, whose claim is that nothing was woken. Each
-// wake tick of the span reads that backstop due and passes over it, and a pass that wakes
-// nothing leaves nothing positive to wait for. Every other wait of the row is for something that
-// does happen, and gives up only at the test binary's deadline less testwait's margin
-// (idleRigWaiting).
+// itself, where every other wait of the row takes testwait.Remaining's bound: it has one caller,
+// the backstop of an issue that waits on another issue, whose claim is that nothing was woken. Each
+// wake tick of the span reads that backstop due and passes over it, and a pass that wakes nothing
+// leaves nothing positive to wait for. Every other wait of the row is for something that does
+// happen, and gives up only at the end of that bound (idleRigWaiting).
 func idleRigSettle(t *testing.T, within time.Duration, check func()) {
 	t.Helper()
 	deadline := time.Now().Add(within)
@@ -1379,12 +1378,20 @@ func idleRigExpiredTreesArchitectRelaunched(t *testing.T, rig *idleWakeRig) {
 // retiring it. A message published to the root architect's role topic, which no live session holds,
 // is kept and its wake reported: the daemon starts the architect again in the session it kept, and
 // the woken process gets the message once, through the real listener.
+//
+// The exit is posted once the daemon has applied the launch's ready and the outbox holds nothing
+// for the architect (idleRigAwaitNothingHeld). That ready queues a catch-up (workflow's
+// claimReady), and a notice still queued for a root architect its own exit suspended resumes it at
+// the notice's next attempt (the outbox's exitWake). An exit posted before that attempt can be
+// followed by the resume before the exit's answer reaches the rig, so that no read finds the claim
+// suspended and the wait for it runs to the end of testwait.Remaining's bound.
 func idleRigExitedArchitectWoken(t *testing.T, rig *idleWakeRig) {
 	t.Helper()
 	issue := rig.issue(idleRigExitedArchitect)
 	architect := rig.startArchitect(issue)
 	token := rig.token(architect)
 	held := rig.api.claim(token)
+	idleRigAwaitNothingHeld(t, rig, architect, held.Generation)
 	process := rig.agents.role(architect.key, string(claim.RoleArchitect))
 	exit := claim.ExitRequest{ClaimToken: token, SessionID: process.Session, Secret: process.Secret,
 		Generation: held.Generation, Reason: "the agent ended its session"}
@@ -1413,6 +1420,32 @@ func idleRigExitedArchitectWoken(t *testing.T, rig *idleWakeRig) {
 		t.Errorf("the woken root architect of %s runs session %q, want the session it kept, %q", issue.key, got, held.Session)
 	}
 	idleRigDeliveredOnce(t, rig, architect, message)
+}
+
+// idleRigAwaitNothingHeld waits until the daemon has applied the ready of architect's launch, a
+// tree root's architect, and the outbox holds nothing that starts it again by rule once its own
+// exit has suspended it (supervise.Claim.ExitSuspended): no notice queued on its issue, since a
+// notice's attempt resumes such a claim (the outbox's exitWake), and no start of its role, since
+// the start resumes it when it runs. The ready's fact queues the launch's catch-up in the
+// transaction that marks the fact processed, and the claim reads ready before that fact is
+// applied (supervise's durableWrite publishes the claim, then reports the ready), so one statement
+// reads the mark and the rows: a read that finds the mark finds the catch-up too.
+func idleRigAwaitNothingHeld(t *testing.T, rig *idleWakeRig, architect idleRigIssue, launch uint64) {
+	t.Helper()
+	ready := terminalEventID(supervise.Claim{Token: rig.token(architect), Generation: launch}, supervise.StateReady)
+	idleRigEventually(t, fmt.Sprintf("the ready of launch %d of the root architect of %s applied, and no notice or start of it queued", launch, architect.key), func() bool {
+		var applied bool
+		var held int
+		if err := rig.pool.QueryRow(context.Background(), `select
+			exists(select 1 from processed_events where source = $1 and event_id = $2),
+			(select count(*) from outbox where issue = $3
+				and (kind = $4 or (kind = $5 and payload->>'op' = 'start' and payload->>'role' = $6)))`,
+			terminalSource, ready, architect.key, string(record.OutboxKindNotice), string(record.OutboxKindSupervise),
+			string(claim.RoleArchitect)).Scan(&applied, &held); err != nil {
+			t.Fatalf("read the ready of %s and the outbox rows held for its root architect: %v", architect.key, err)
+		}
+		return applied && held == 0
+	})
 }
 
 // markRunStarted records the run issue stands on as started, as the workflow records it when an
