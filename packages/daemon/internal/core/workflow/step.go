@@ -608,7 +608,7 @@ func takesMergeAtMove(s State, t Task) bool {
 
 // takeMerge takes, as t's own, the merge GitHub already made of merge, the pull request t's run
 // selected, at the merge step t moves into or stands at, or at the hand-off of the start of the
-// merger of t already at its merge (awaitAgent), rec naming that step's run: no merger is owed, the
+// merger of t already at its merge (awaitAgent), rec naming that step: no merger is owed, the
 // merger's completion is owed for t's merge alone and only where a run of the merger given its task
 // stands there (the engine's mergedEntry), t keeps merge as taken (TakenMerge) unless it holds a
 // witness already (an early merge of its own pull request to main or a hold that ended on main

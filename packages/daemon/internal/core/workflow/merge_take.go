@@ -48,20 +48,6 @@ func mergePlaceOf(t Task) (LineStep, bool) {
 	return step, ok && step.Phase == Merging && (t.State == TaskRunning || t.State == TaskHeld)
 }
 
-// openRunAt is the run of task's step at place for role that the record holds open, the newest by
-// generation and then entry.
-func openRunAt(s State, task string, place int64, role string) (OpenRun, bool) {
-	var found OpenRun
-	open := false
-	for _, r := range s.OpenRuns {
-		if r.Task == task && r.Place == place && r.Role == role &&
-			(!open || r.Generation > found.Generation || r.Generation == found.Generation && r.Entry > found.Entry) {
-			found, open = r, true
-		}
-	}
-	return found, open
-}
-
 // standAtMerge decides, for the task at ti standing at its merge step, the merge its run selected:
 // takeStanding where takesMergeAtMove; else, where CloseHeld holds the close of a selected merge to
 // main, tell_close_holds has the runner tell the owner what holds it, and the task keeps that merge
@@ -81,16 +67,14 @@ func (st *stepping) standAtMerge(ti int, step LineStep) {
 
 // takeStanding takes, at the merge step where the task at ti already stands, the merge its run
 // selected: the merger's task still owed there is withdrawn as its run's end, and take_merge names
-// the merge run the record holds open there (its claim, entry and generation), else the step's
-// claim. It raises no entry and starts nothing; the runner writes the run's end.
+// the step (its task, place, role and the claim the line gives it), as the take at the move into
+// the merge does; the runner ends the run that stands there itself. It raises no entry and starts
+// nothing.
 func (st *stepping) takeStanding(ti int, step LineStep) {
 	t := st.s.Tasks[ti]
-	rec := StepRecord{Task: t.ID, Place: t.At, Role: step.Role, Claim: claimOf(st.s, t, t.At)}
-	if run, open := openRunAt(st.s, t.ID, t.At, step.Role); open {
-		rec.Claim, rec.Entry, rec.Generation = run.Claim, run.Entry, run.Generation
-	}
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.RunEnd)
-	st.takeMerge(st.s.Tasks[ti], step, rec, selectedPull(t).Key, Notice{})
+	st.takeMerge(st.s.Tasks[ti], step, StepRecord{Task: t.ID, Place: t.At, Role: step.Role, Claim: claimOf(st.s, t, t.At)}, selectedPull(t).Key,
+		Notice{})
 }
 
 // mergeObserved is Step at the engine's observation of a merge: merge outside a batch, merge_batch at
