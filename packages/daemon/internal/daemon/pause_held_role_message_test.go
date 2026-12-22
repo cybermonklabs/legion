@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 // R4 of dispatch://INFRA-3759: a resume launches each session the pause held something for,

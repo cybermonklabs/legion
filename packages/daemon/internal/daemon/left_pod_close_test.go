@@ -474,7 +474,8 @@ func TestALeftPodWithALiveRoleIsReadBeforeItsClose(t *testing.T) {
 	if held := holdsOf(t, rig, workflow.IdleHoldUnpushedWork); len(held) != 1 {
 		t.Fatalf("holds = %+v, want one %s", rig.records(t).Holds, workflow.IdleHoldUnpushedWork)
 	}
-	if messages := roleMessages(publisher, string(rig.token)); len(messages) != 1 || !strings.Contains(messages[0], idleRigUnpushed.Commits[0]) {
+	messages := roleMessages(publisher, string(rig.token))
+	if len(messages) != 1 || !strings.Contains(messages[0], idleRigUnpushed.Commits[0]) {
 		t.Fatalf("messages to %s = %q, want the live planner to get the decline once, naming the commit %s", rig.token, messages, idleRigUnpushed.Commits[0])
 	}
 	sessionsTakeDelivered(t, rig.runner, publisher.delivered(), rig.runner.now())

@@ -215,7 +215,7 @@ func TestAnUnheardTellingIsToldOnceMoreAfterTheBound(t *testing.T) {
 			t.Fatalf("the listener saw %d attempts and stored %+v, want owner-step row %d for session ses-owner under %s once",
 				attempts, delivered, row, r.token)
 		}
-		if told, _ := r.told(); told != 1 {
+		if told := r.told(); told != 1 {
 			t.Fatalf("a stored publish without a take left %d owner-steps queued, want the original", told)
 		}
 		if ended := noticeEndedOf(t, r.pool, r.issue.Key, 1); !ended.IsZero() {
