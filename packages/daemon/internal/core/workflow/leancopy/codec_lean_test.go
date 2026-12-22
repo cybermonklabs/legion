@@ -184,7 +184,8 @@ func (g *codecGen) task() workflow.Task {
 		ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(),
 		PullRepo: g.text(), PullNumber: g.num(), Forward: g.forward(),
 		AttestationTargets: codecList(g, (*codecGen).text), EndedUnmerged: g.flag(),
-		WaitingForNeeds: g.flag(), RecordLeft: g.flag(), FirstStepAvailability: g.text(), OnIssueBranch: g.flag()}
+		WaitingForNeeds: g.flag(), RecordLeft: g.flag(), FirstStepAvailability: g.text(),
+		OnIssueBranch: g.flag(), MergeMoved: g.flag()}
 }
 
 func (g *codecGen) forward() workflow.Forward {
@@ -534,6 +535,16 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			{ID: "t", EndedUnmerged: true, Forward: forward},
 			{ID: "t", EndedUnmerged: true, AttestationTargets: []string{}, Forward: forward},
 			{ID: "t", EndedUnmerged: true, AttestationTargets: []string{"b", "c"}, Forward: forward},
+		}
+		if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindTask, values,
+			leancopy.PutTask, leancopy.GetTask, leancopy.MarkTask); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("MergeMoved", func(t *testing.T) {
+		values := []workflow.Task{
+			{ID: "moved", MergeMoved: true},
+			{ID: "retained", OnIssueBranch: true},
 		}
 		if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindTask, values,
 			leancopy.PutTask, leancopy.GetTask, leancopy.MarkTask); err != nil {

@@ -434,10 +434,46 @@ func seedRuns(seed uint64) []seedRun {
 		runs[i].start = pullDraws(runs[i].start, rand.New(rand.NewPCG(seed, 6539+uint64(i))))
 	}
 	runs = append(runs, seedRun{"requests", requestStart, requestEvents}, seedRun{"merged gate", gateStart, gateEvents})
+	runs = append(runs, generateReadyMovedMerge(seed))
 	for _, run := range runs[1:] {
 		distinctTaskIDs(run.family, run.start)
 	}
 	return runs
+}
+
+// Both variants keep a merge on the completed need's line and no work on main.
+// Only the later plan's move of that merge makes the ordinary dependent ready.
+func generateReadyMovedMerge(seed uint64) seedRun {
+	moved := seed%2 == 0
+	need := workflow.Task{
+		ID: "a", At: 2, State: workflow.TaskDone, MergeMoved: moved,
+		Line: []workflow.LineStep{
+			{Phase: workflow.Implementing, Role: workflow.Implementer, Implements: true},
+			{Phase: workflow.Merging, Role: workflow.Merger},
+		},
+	}
+	dependent := workflow.Task{
+		ID: "b", State: workflow.TaskRunning, WaitingForNeeds: true, Needs: []string{"a"},
+		Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Implements: true}},
+	}
+	s := workflow.State{Issue: genIssue, Generation: 3, LastEffect: core.EffectID(seed%39 + 1), Tasks: []workflow.Task{need, dependent}}
+	name := "ready retained merge"
+	if moved {
+		name = "ready moved merge"
+	}
+	if seed%4 >= 2 {
+		// The loader has already recorded this merge. A third task waiting
+		// without needs distinguishes an unwanted selection from no selection.
+		pr := workflow.PullRequest{Repo: "o/r", Number: 12, Head: "a1", State: workflow.PullRequestMerged, Task: need.ID}
+		need.At, need.State = 1, workflow.TaskRunning
+		need.PullRepo, need.PullNumber, need.PullState, need.PullHead = pr.Repo, pr.Number, pr.State, pr.Head
+		independent := workflow.Task{ID: "z", State: workflow.TaskRunning, WaitingForNeeds: true, Line: dependent.Line}
+		s.Tasks, s.PullRequest = []workflow.Task{need, dependent, independent}, pr
+		return seedRun{name + " pull request", s, []workflow.Event{
+			workflow.NewPullRequest(200, workflow.PullRequestEvent{Task: need.ID, PullRequest: pr}),
+		}}
+	}
+	return seedRun{name, s, []workflow.Event{workflow.NewReady(200, workflow.Ready{Generation: 3, Source: workflow.ReadyVersion})}}
 }
 
 // generateRequests draws, on a stream of its own, task a on the default line at a place, each step
