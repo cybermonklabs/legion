@@ -19,10 +19,6 @@
 -- TestTheWorkspaceMigrationsWayBackLeavesTheSchemaAsTheNeedsMigrationLeftIt holds the result.
 
 update graph_nodes
-set state = 'gone'
-where kind = 'attribute' and id = 'plan_task/workspace';
-
-update graph_nodes
 set attributes = jsonb_set(attributes, '{creatable_since}', '22'::jsonb)
 where kind = 'attribute' and id in ('plan_task/pull_request', 'plan_task/attests');
 
@@ -37,7 +33,6 @@ where kind = 'supertag' and attributes->>'block_type' = 'true'
 
 insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
 values ('attribute','plan_task/workspace','state','value','gone',now(),'{"kind":"system","id":"block-schema-plan-task-workspace"}'::jsonb,0,null,true),
-       ('attribute','plan_task/workspace','attribute_of','supertag','plan_task',now(),'{"kind":"system","id":"block-schema-plan-task-workspace"}'::jsonb,0,null,false),
        ('attribute','plan_task/pull_request','creatable_since','value','22',now(),'{"kind":"system","id":"block-schema-plan-task-workspace"}'::jsonb,0,null,true),
        ('attribute','plan_task/attests','creatable_since','value','22',now(),'{"kind":"system","id":"block-schema-plan-task-workspace"}'::jsonb,0,null,true),
        ('attribute','plan_task/needs','issue_tree_creatable_since','value','22',now(),'{"kind":"system","id":"block-schema-plan-task-workspace"}'::jsonb,0,null,true),
