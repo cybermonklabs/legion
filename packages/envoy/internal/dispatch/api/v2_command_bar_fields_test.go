@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -69,38 +71,59 @@ func TestProjectIssueListHidesPrivateProjectBeforeValidatingFilters(t *testing.T
 	}
 }
 
-func TestIssueReadsKeepPrivateProjectTitlesFromNonmembers(t *testing.T) {
+func TestV1ReferencesRefuseBeforeReadingIssueDetails(t *testing.T) {
+	t.Parallel()
+	trace := &speedTrace{}
+	handler, db, _ := newTestServer(t, testServerOptions{tracer: trace})
+	issue := createInteractionIssue(t, handler, "VAULT", "Private issue", "Private notes")
+	seedExec(t, db, "restrict VAULT", `update projects set owner='alice', visibility='private' where key='VAULT'`)
+	read := func(key, login string, status int) []speedStatement {
+		t.Helper()
+		ctx := context.WithValue(t.Context(), countedRead{}, true)
+		request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/issues/"+key+"/references", nil)
+		request.Header.Set("X-Dispatch-User", login)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != status {
+			t.Fatalf("%s reading %s returned %d: %s", login, key, response.Code, response.Body.String())
+		}
+		statements, _ := trace.take()
+		return statements
+	}
+	owner := read(issue.Key, "alice", http.StatusOK)
+	if !slices.ContainsFunc(owner, func(s speedStatement) bool { return strings.Contains(s.sql, "select exists (select 1 from issues") }) {
+		t.Fatal("owner control did not read the keyed issue")
+	}
+	hidden := read(issue.Key, "bob", http.StatusNotFound)
+	missing := read("VAULT-999", "bob", http.StatusNotFound)
+	if len(hidden) == 0 || !slices.EqualFunc(hidden, missing, func(a, b speedStatement) bool { return a.sql == b.sql }) {
+		t.Errorf("hidden/missing queries: %d/%d, want identical statements", len(hidden), len(missing))
+	}
+	if slices.ContainsFunc(hidden, func(s speedStatement) bool { return s.sql == issueExternalLinksStatement }) {
+		t.Error("the reference read consulted the hidden issue's external links")
+	}
+}
+
+// Collection and public related reads are not all keyed by the private issue itself.
+func TestIssueProjectionVisibilityAndRevocation(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	seedMember(t, database, deps, "bob", "full", "")
 	const title = "Vault sextant calibration"
 	issue := createInteractionIssue(t, handler, "VAULT", title, "Private issue notes")
-	public := createInteractionIssue(t, handler, "OPEN", "Public parent", "Public issue notes")
-	seedExec(t, database, "attach private child", `update issues set parent_key=$1 where key=$2`, public.Key, issue.Key)
-	createReferenceAPIComment(t, handler, public.Key, "See dispatch://"+issue.Key)
+	createInteractionIssue(t, handler, "OPEN", "Public parent", "Public issue notes")
 	seedExec(t, database, "make VAULT private", `update projects set owner='alice', visibility='private' where key='VAULT'`)
 	issuePath := "/api/v2/issues/" + issue.Key
-	publicPath := "/api/v2/issues/" + public.Key
 
 	for _, row := range []struct {
 		name, path string
 		direct     bool
 	}{
-		{"v1 direct", "/api/v1/issues/" + issue.Key, true},
-		{"v1 summary", "/api/v1/issues/" + issue.Key + "/summary", true},
-		{"v2 direct", issuePath, true},
 		{"v2 direct without artifacts", issuePath + "?exclude=artifacts", true},
-		{"v2 event log", issuePath + "/events", true},
-		{"v1 event log", "/api/v1/issues/" + issue.Key + "/events", false},
 		{"v2 issue list", "/api/v2/issues", false},
 		{"v2 list by project", "/api/v2/issues?project=VAULT", false},
-		{"v2 list by key", "/api/v2/issues?ref=" + issue.Key, false},
 		{"v2 project issue list", "/api/v2/projects/VAULT/issues", false},
-		{"v2 child list", "/api/v2/issues?parent=" + public.Key, false},
-		{"v2 included children", publicPath + "?exclude=artifacts&include=children", false},
-		{"v2 issue map", publicPath + "/map", false},
 		{"v2 reference targets", "/api/v2/reference-targets?ref=" + url.QueryEscape("dispatch://"+issue.Key), false},
-		{"v2 issue references", publicPath + "/references?relation=links", false},
 		{"v2 search", "/api/v2/search-results?q=sextant&kind=issue", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -139,17 +162,12 @@ func TestIssueReadsKeepPrivateProjectTitlesFromNonmembers(t *testing.T) {
 		})
 	}
 
-	t.Run("v1 references hide issue existence", func(t *testing.T) {
-		path := "/api/v1/issues/" + issue.Key + "/references"
-		alice := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-		hidden := dispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
-		missing := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/VAULT-999/references", nil, "bob")
-		if alice.Code != http.StatusOK || hidden.Code != http.StatusNotFound ||
-			hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() {
-			t.Errorf("references: owner=%d, hidden=%d %s, missing=%d %s",
-				alice.Code, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+	for _, path := range []string{"/api/v1/issues/" + issue.Key, "/api/v1/issues/" + issue.Key + "/summary", issuePath, issuePath + "/events"} {
+		response := dispatchRequest(t, handler, http.MethodGet, path, nil, "")
+		if response.Code != http.StatusUnauthorized || strings.Contains(response.Body.String(), title) {
+			t.Errorf("anonymous GET %s: %d %s", path, response.Code, response.Body.String())
 		}
-	})
+	}
 
 	t.Run("v1 read after access is revoked", func(t *testing.T) {
 		const bob, carol = "bob@example.test", "carol@example.test"

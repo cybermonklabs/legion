@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -211,15 +212,16 @@ func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string
 // listHandoffs is every handoff of one issue without its body, newest first: GET
 // /api/v1/issues/{key}/handoffs. A closed issue's handoffs read as an open one's.
 func (s *server) listHandoffs(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
 		select `+handoffColumns+`
 		from handoffs
-		where issue_key = $1
+		where issue_key = $1 and `+access.IssueProjectClause("$1", "$2")+`
 		order by created_at desc, phase, version desc
-	`, r.PathValue("key"))
+	`, r.PathValue("key"), access.VisibilityArgument(viewer))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -245,13 +247,17 @@ func (s *server) getLatestHandoff(w http.ResponseWriter, r *http.Request) {
 		writeHandoffPhaseError(w, r, phase)
 		return
 	}
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
+		return
+	}
 	s.writeHandoff(w, r, fmt.Sprintf("issue %s has no %s handoff", issueKey, phase), `
 		select `+handoffColumns+`, body
 		from handoffs
-		where issue_key = $1 and phase = $2
+		where issue_key = $1 and phase = $2 and `+access.IssueProjectClause("$1", "$3")+`
 		order by version desc
 		limit 1
-	`, issueKey, phase)
+	`, issueKey, phase, access.VisibilityArgument(viewer))
 }
 
 // getHandoff is one handoff by id, with its body: GET /api/v1/handoffs/{id}.

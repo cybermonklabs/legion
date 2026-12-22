@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -44,12 +43,11 @@ type deliverySubscription struct {
 	caller model.Actor
 }
 
-// Subscribe answers one subscribe frame on conn, and reports whether conn's sub now follows the
-// frame's view. The socket has refused a frame with no sub (subscribeLive). A view the matching GET
-// route would refuse is an error frame naming the sub and carrying the code that route answers; a
-// malformed view, or a resume seq that is not a decimal change position, is INVALID_FRAME; and a
-// sub id conn already holds is then left as it was. Otherwise conn's sub follows the view from now
-// on: it is answered a snapshot, or, on a resume, the delta against the revisions the page holds
+// Subscribe reports whether the hub took the frame's subscription. A malformed view or resume
+// is refused without replacing the existing sub. Otherwise the view's read can answer an error
+// with the matching GET route's code. Views that require fresh sight wait for a worker read
+// started after the sub joined, even if that view already has a body or is reading one.
+// A successful read answers a snapshot, or, on a resume, the delta against the revisions the page holds
 // (a snapshot when the page applied nothing since before the oldest kept change,
 // OldestChangeSeq() - 1), and later only the deltas.
 // Right after that first answer, or where it would be for a resume with nothing to catch up, conn
@@ -70,20 +68,10 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 		conn.Send(*refusal)
 		return false
 	}
-	if spec.kind == legionIssueView {
-		reads, err := h.admitLegionIssue(frame.caller, spec.issue)
-		if err == nil && !reads {
-			conn.Send(liveRefusal(frame.Sub, apicode.IssueNotFound.V1Name(), "no issue "+spec.issue))
-			return false
-		}
+	freshSight := spec.classes().freshSight
+	if freshSight {
 		spec.caller = frame.caller
 		spec.key += "\x00" + access.ResolutionKey(frame.caller)
-		if err != nil {
-			// No resume or cached answer is usable without proven sight. The worker
-			// checks current access again, then either refuses or sends a fresh snapshot.
-			spec.admissionPending = true
-			frame.Resume = nil
-		}
 	}
 	var held *DeliveryLiveRevs
 	if frame.Resume != nil {
@@ -116,10 +104,6 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 			return false
 		}
 	}
-	if spec.admissionPending {
-		g.nextPendingIssue++
-		spec.key += "\x00pending:" + strconv.FormatUint(g.nextPendingIssue, 10)
-	}
 	subs := g.conns[conn]
 	if subs == nil {
 		subs = map[string]*deliverySub{}
@@ -141,6 +125,9 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 	view.subs[sub] = struct{}{}
 	subs[frame.Sub] = sub
 	switch {
+	case freshSight:
+		sub.firstSightRead = view.sightRead + 1
+		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
 	case view.body != nil && !view.dirty && !view.computing:
 		h.answerLocked(g, sub)
 	case view.computing || view.dirty:
@@ -149,21 +136,6 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 		h.markDirtyLocked(g, view, now, deliveryCauseSubscribe)
 	}
 	return true
-}
-
-// admitLegionIssue resolves sight before looking up the key, even for a missing issue.
-// An error proves neither sight nor absence, so Subscribe leaves it for a fresh worker read.
-func (h *deliveryHub) admitLegionIssue(caller model.Actor, key string) (bool, error) {
-	if caller.Credential == nil {
-		return false, nil
-	}
-	ctx := poolguard.WithTransactionTracking(h.lifetime)
-	viewer, err := h.server.viewerOf(ctx, caller)
-	if err != nil {
-		return false, err
-	}
-	project, _, err := issueProject(ctx, h.server.deps.Store.Pool, key)
-	return err == nil && project != "" && viewerReads(viewer, project), err
 }
 
 // Unsubscribe drops conn's sub; a view's last sub drops the view, and the hub's last its generation.
@@ -302,9 +274,8 @@ type hubGeneration struct {
 	// would keep its generation, its LISTEN connection and its reads of the event log for it.
 	feeds chan hubEventFeed
 
-	views            map[string]*deliveryView // by canonical view key
-	conns            map[deliveryLiveConn]map[string]*deliverySub
-	nextPendingIssue uint64
+	views map[string]*deliveryView // by canonical view key
+	conns map[deliveryLiveConn]map[string]*deliverySub
 
 	// change is where the hub stands in the delivery change log (delivery.ChangeCursor): the last
 	// change read and its at, to tell a reset log, and its ReadAt the hub's last read of the log to
@@ -372,6 +343,8 @@ type deliveryView struct {
 	notBefore             time.Time
 	cause                 string
 	computing             bool
+	// sightRead counts the starts of sight-checked reads of this view.
+	sightRead uint64
 	// marks counts every mark of the view since a recompute's read last took them over, by what
 	// made it (countMark), for that recompute's line to name (finishRecompute); nil while none.
 	marks map[string]int
@@ -412,6 +385,9 @@ type deliverySub struct {
 	id   string
 	conn deliveryLiveConn
 	view *deliveryView
+	// firstSightRead is the earliest sight-checked read allowed to answer a new sub, or zero
+	// when the sub does not need a fresh sight check.
+	firstSightRead uint64
 	// revs is what the page holds; needsSnapshot is set until its first answer; needsVerdict is set
 	// until its first answer too, which the verdict the hub knows follows; told is set once it was
 	// told delivery is not configured, so it is told once.
@@ -439,8 +415,6 @@ type deliveryLiveSpec struct {
 	issue  string
 	key    string
 	caller model.Actor
-	// An unverified subscription has a private view and can never reuse a cached body.
-	admissionPending bool
 }
 
 // deliveryFreshnessHeard is the freshness row as the hub last heard it, and the population's

@@ -558,31 +558,21 @@ func (s *server) lockRecordedIssue(w http.ResponseWriter, r *http.Request, tx pg
 // where the node recorded none), the steps the plan gives it and every run of them ([] where none
 // ran); then every other task with a run, in the order of each such task's first run. It reads the
 // plan nodes and the runs alone, and no document. A closed issue's runs read as an open one's, and a
-// key no issue carries answers as GET /api/v1/issues/{key} does, 404 ISSUE_NOT_FOUND, so a mistyped key
-// never reads as an issue Legion never ran. Only a read that finds no run looks for the issue: the
-// write reads the issue before it records a run (404 ISSUE_NOT_FOUND), and no issue is ever
-// deleted, so a read that finds a run has found its issue.
+// key no visible issue carries answers 404 ISSUE_NOT_FOUND, even when the issue has runs.
 func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	key := r.PathValue("key")
-	steps, err := workflowstore.IssueSteps(r.Context(), s.deps.Store.Pool, key)
+	steps, found, err := workflowstore.VisibleIssueSteps(r.Context(), s.deps.Store.Pool, key, viewer)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if len(steps) == 0 {
-		var held bool
-		if err := s.deps.Store.Pool.QueryRow(r.Context(),
-			`select exists(select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if !held {
-			s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
-			return
-		}
+	if !found {
+		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
+		return
 	}
 	plans, err := workflowstore.IssuesPlans(r.Context(), s.deps.Store.Pool, []string{key})
 	if err != nil {

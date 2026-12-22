@@ -64,6 +64,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -576,18 +577,18 @@ var issueProposedQuery = `
 	where held.state = '` + graphstore.StateProposed + `'
 	  and ` + refs.StandingIssueSQL(`held.kind`, `held.id`) + ` = $1
 	  and ` + refs.VisibleRow("held", "$2") + `
+	  and ` + access.IssueProjectClause("$1", "$3") + `
 	order by held.kind, held.id`
 
 // listIssueProposed is GET /api/v1/issues/{key}/proposed: each node under the issue whose state is
 // proposed and that the caller may see (issueProposedQuery), each answered through the read
 // registry's loader of its kind (refs.ExcerptedNodes), which binds that kind's predicate again and
-// answers the node whole with its excerpt. It takes no parameter but the issue. An issue nobody
-// holds is 404 NOT_FOUND; an issue that holds a proposed node exists, so only an empty list asks
-// whether the issue does. For a caller that sent `Dispatch-Trees: 1`, the footnotes of the
+// answers the node whole with its excerpt. A missing or hidden issue is 404 NOT_FOUND. For a
+// caller that sent `Dispatch-Trees: 1`, the footnotes of the
 // excerpts cut from documents' blocks are read (proposedFootnotes) before each excerpt's tree is
 // registered; a caller given no trees reads no document.
 func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
-	reader, ok := s.actingReader(w, r)
+	reader, viewer, ok := s.actingViewer(w, r)
 	if !ok {
 		return
 	}
@@ -597,7 +598,7 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	rows, err := pool.Query(ctx, issueProposedQuery, key, refs.VisibilityArg(reader))
+	rows, err := pool.Query(ctx, issueProposedQuery, key, refs.VisibilityArg(reader), access.VisibilityArgument(viewer))
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the proposed nodes of %s: %w", key, err))
 		return
@@ -617,11 +618,8 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, fmt.Errorf("read the proposed nodes of %s: %w", key, err))
 		return
 	}
-	if len(targets) == 0 {
-		if err := s.requireIssueExists(ctx, key); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
+	if len(targets) == 0 && !s.requireIssueInView(w, r, key, viewer, errorf(apicode.NotFound, "issue not found")) {
+		return
 	}
 	// The store keys a document by its ref_key, which is the id its loader reads it by.
 	resolved, err := refs.ExcerptedNodes(ctx, pool, reader, targets, s.deps.Origins)

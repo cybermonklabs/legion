@@ -1095,12 +1095,13 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	who, ok := s.actingReader(w, r)
+	who, viewer, ok := s.actingViewer(w, r)
 	if !ok {
 		return
 	}
+	key := r.PathValue("key")
 	if page != nil {
-		result, err := s.readAskThreadPage(r.Context(), who, r.PathValue("key"), state, *page, withThread, wantsDisplayTrees(r))
+		result, err := s.readAskThreadPage(r.Context(), who, key, state, *page, withThread, wantsDisplayTrees(r), viewer)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1108,7 +1109,14 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, result)
 		return
 	}
-	asks, lastReplies, err := s.queryOwnerAsks(r.Context(), s.deps.Store.Pool, who, issueOwner(r.PathValue("key")), state)
+	statement := listSeenIssueAsksQueryAll
+	switch state {
+	case "open":
+		statement = listSeenIssueAsksQueryOpen
+	case "answered":
+		statement = listSeenIssueAsksQueryAnswered
+	}
+	asks, lastReplies, err := queryAskReads(r.Context(), s.deps.Store.Pool, who, statement, key, access.VisibilityArgument(viewer))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1416,6 +1424,8 @@ func (s *server) loadAsk(ctx context.Context, q queryer, id string) (model.Ask, 
 	return ask, nil
 }
 
+const issueAsksOrder = ` order by a.created_at, a.id`
+
 // pgx caches prepared plans by query text. State and ownership each have a fixed query, with the
 // state written in as a literal. A state is the ask's node's (asks.NodeStateOf), which every row
 // these read shows (scanAskRead), so a list by state is picked by the state it shows (R3); no
@@ -1429,12 +1439,19 @@ func (s *server) loadAsk(ctx context.Context, q queryer, id string) (model.Ask, 
 // because askReadFrom builds its anchor join from store.CastableUUID and asks.NodeStateOf its read
 // of the node from graphstore.CurrentTupleRead.
 var (
-	listIssueAsksQueryAll = `select ` + askReadColumns + ` ` + askReadFrom + `
-		where a.issue_key = $1 order by a.created_at, a.id`
-	listIssueAsksQueryOpen = `select ` + askReadColumns + ` ` + askReadFrom + `
-		where a.issue_key = $1 and ` + asks.NodeStateOf("a") + ` = 'open' order by a.created_at, a.id`
-	listIssueAsksQueryAnswered = `select ` + askReadColumns + ` ` + askReadFrom + `
-		where a.issue_key = $1 and ` + asks.NodeStateOf("a") + ` = 'answered' order by a.created_at, a.id`
+	issueAsksSelect   = `select ` + askReadColumns + ` ` + askReadFrom + ` where a.issue_key = $1`
+	issueAsksSight    = ` and ` + access.IssueProjectClause("$1", "$2")
+	issueAsksOpen     = ` and ` + asks.NodeStateOf("a") + ` = 'open'`
+	issueAsksAnswered = ` and ` + asks.NodeStateOf("a") + ` = 'answered'`
+
+	listIssueAsksQueryAll      = issueAsksSelect + issueAsksOrder
+	listIssueAsksQueryOpen     = issueAsksSelect + issueAsksOpen + issueAsksOrder
+	listIssueAsksQueryAnswered = issueAsksSelect + issueAsksAnswered + issueAsksOrder
+
+	listSeenIssueAsksQueryAll      = issueAsksSelect + issueAsksSight + issueAsksOrder
+	listSeenIssueAsksQueryOpen     = issueAsksSelect + issueAsksSight + issueAsksOpen + issueAsksOrder
+	listSeenIssueAsksQueryAnswered = issueAsksSelect + issueAsksSight + issueAsksAnswered + issueAsksOrder
+
 	listArtifactAsksQueryAll = `select ` + askReadColumns + ` ` + askReadFrom + `
 		where a.artifact_id = $1 order by a.created_at, a.id`
 	listArtifactAsksQueryOpen = `select ` + askReadColumns + ` ` + askReadFrom + `
@@ -1447,8 +1464,7 @@ var (
 // "open", or "answered"), each with its opening event id, its block document, the part ids of its
 // options and answer with its part revision (applyAskPartIDs), its rewrite (queueAskRewrites)
 // and WaitingOn when open. The newest reply in each ask's thread is returned keyed by ask id; an
-// ask nobody has replied to has no entry. The issue detail's `open_asks` and the issue's own ask
-// list read through it.
+// ask nobody has replied to has no entry.
 func (s *server) queryOwnerAsks(ctx context.Context, q queryer, who model.Actor, owner owner, state string) ([]model.Ask, map[string]model.AskLastReply, error) {
 	var query, value string
 	switch {

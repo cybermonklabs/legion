@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -251,15 +252,15 @@ var issueConstraintsQuery = `
 		` + refs.CurrentFarEndSQL(`held.kind`, `held.id`, graphstore.TupleAuthoredBy) + `
 	) author on true
 	where placed.asserted and held.state <> $2 and ` + refs.VisibleKindRow(graphstore.KindConstraint, "held", "$3") + `
+	  and ` + access.IssueProjectClause("$1", "$4") + `
 	order by placed.seq`
 
 // listIssueConstraints is GET /api/v1/issues/{key}/constraints: the constraints under the issue
 // the caller may see, in the order they were written there, each with its fields, its author, its
 // state and its visibility. A constraint reserved for its author is in its author's list alone,
-// and an issue nobody holds is 404 NOT_FOUND. An issue that holds a constraint exists, so only an
-// empty list asks whether the issue does.
+// and a missing or hidden issue is 404 NOT_FOUND.
 func (s *server) listIssueConstraints(w http.ResponseWriter, r *http.Request) {
-	reader, ok := s.actingReader(w, r)
+	reader, viewer, ok := s.actingViewer(w, r)
 	if !ok {
 		return
 	}
@@ -269,7 +270,7 @@ func (s *server) listIssueConstraints(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	rows, err := pool.Query(ctx, issueConstraintsQuery, key, graphstore.StateGone, refs.VisibilityArg(reader))
+	rows, err := pool.Query(ctx, issueConstraintsQuery, key, graphstore.StateGone, refs.VisibilityArg(reader), access.VisibilityArgument(viewer))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -296,11 +297,8 @@ func (s *server) listIssueConstraints(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, fmt.Errorf("read the constraints of %s: %w", key, err))
 		return
 	}
-	if len(read.Constraints) == 0 {
-		if err := s.requireIssueExists(ctx, key); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
+	if len(read.Constraints) == 0 && !s.requireIssueInView(w, r, key, viewer, errorf(apicode.NotFound, "issue not found")) {
+		return
 	}
 	// The list is whole, so each constraint's texts are registered where they stand when the
 	// request's reader resolves, which fills their trees before the answer is written.

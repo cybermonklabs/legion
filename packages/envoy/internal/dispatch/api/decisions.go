@@ -53,17 +53,27 @@ type issueDecisions struct {
 }
 
 func (s *server) getIssueDecisions(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	who, viewer, ok := s.actingViewer(w, r)
 	if !ok {
 		return
 	}
 	key := r.PathValue("key")
+	held, err := issueInView(r.Context(), s.deps.Store.Pool, key, viewer)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !held {
+		WriteJSON(w, http.StatusOK, issueDecisions{
+			Entries: []decisionEntry{}, OpenQuestions: []issueAskRow{}, Decisions: []displaymodel.Decision{},
+		})
+		return
+	}
 	// One reader for the whole answer: the open questions are the same ask rows the ask list
 	// answers, so a caller that asked for the trees is given each question's here too. The
 	// reader is nil for a caller that did not ask, and every call on it then does nothing.
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	answer := issueDecisions{OpenQuestions: []issueAskRow{}}
-	var err error
 	if answer.Entries, answer.Decisions, err = s.decisionEntries(r.Context(), who, key, reader); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

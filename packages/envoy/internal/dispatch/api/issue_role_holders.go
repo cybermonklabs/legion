@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -323,10 +324,9 @@ func heldRole(ctx context.Context, q queryer, issueKey, session string) (string,
 	return role, err
 }
 
-// readIssueRoleHolders answers the v1 fold (foldRoleHolders) of issueKey's by-session set
-// (readIssueRoleHolderSet), and false when no issue carries the key.
-func readIssueRoleHolders(ctx context.Context, q queryer, issueKey string) (issueRoleHolders, bool, error) {
-	set, found, err := readIssueRoleHolderSet(ctx, q, issueKey)
+// readIssueRoleHolders folds the visible issue's by-session set to one holder per role.
+func readIssueRoleHolders(ctx context.Context, q queryer, issueKey string, viewer model.Viewer) (issueRoleHolders, bool, error) {
+	set, found, err := readSeenIssueRoleHolderSet(ctx, q, issueKey, viewer)
 	if err != nil {
 		return issueRoleHolders{}, false, err
 	}
@@ -350,23 +350,36 @@ func readLegacyRoleHolders(ctx context.Context, q queryer, issueKey string) ([]i
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[issueRoleHolderRecord])
 }
 
-// issueRoleHolderSetStatement reads an issue and its stored by-session set for /api/v2, $1 the
-// issue's key and $2 Legion's roles in the order of the default steps, every other role after them
-// by name, then session, each compared by bytes (collate "C"): the order of the v1 set, with the
-// session as the tie-break where two sessions hold one role. The left join answers one row with no
-// holder for an issue where no session holds a role, and no row for a key that no issue carries.
-const issueRoleHolderSetStatement = `
+// issueRoleHolderSetSelect reads an issue ($1) and its stored by-session set. The left join
+// answers one row with no holder for an issue where no session holds a role.
+const issueRoleHolderSetSelect = `
 	select i.key, h.role, h.session, h.claim, h.works_step, h.recorded_at
 	from issues i
 	left join issue_role_session_holders h on h.issue_key = i.key
 	where i.key = $1
+`
+
+// Order by Legion's roles ($2), then by name for all other roles. Session breaks ties between
+// holders of one role. Names and sessions are compared by bytes, as in the v1 fold.
+const issueRoleHolderSetOrder = `
 	order by array_position($2::text[], h.role) nulls last, h.role collate "C", h.session collate "C"
 `
+
+var seenIssueRoleHolderSetStatement = issueRoleHolderSetSelect + ` and ` +
+	access.ProjectClause("i.project_key", "$3") + issueRoleHolderSetOrder
 
 // readIssueRoleHolderSet answers the stored by-session set of issueKey, and false when no issue
 // carries the key.
 func readIssueRoleHolderSet(ctx context.Context, q queryer, issueKey string) (issueRoleHolderSet, bool, error) {
-	rows, err := q.Query(ctx, issueRoleHolderSetStatement, issueKey, legionclaim.Roles)
+	return queryIssueRoleHolderSet(ctx, q, issueRoleHolderSetSelect+issueRoleHolderSetOrder, issueKey, legionclaim.Roles)
+}
+
+func readSeenIssueRoleHolderSet(ctx context.Context, q queryer, issueKey string, viewer model.Viewer) (issueRoleHolderSet, bool, error) {
+	return queryIssueRoleHolderSet(ctx, q, seenIssueRoleHolderSetStatement, issueKey, legionclaim.Roles, access.VisibilityArgument(viewer))
+}
+
+func queryIssueRoleHolderSet(ctx context.Context, q queryer, statement string, args ...any) (issueRoleHolderSet, bool, error) {
+	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
 		return issueRoleHolderSet{}, false, err
 	}
@@ -779,17 +792,18 @@ func (s *server) getIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
 // /api/v2/issues/{key}/role-holder-session-set, each session that holds a role with its claim and
 // works_step. A closed issue reads as an open one does.
 func (s *server) getIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Request) {
-	getRoleHolders(s, w, r, readIssueRoleHolderSet)
+	getRoleHolders(s, w, r, readSeenIssueRoleHolderSet)
 }
 
 // getRoleHolders is the shared body of the role-holder GET handlers: it reads the stored set that
-// read answers and writes it, 404 ISSUE_NOT_FOUND for a key no issue carries.
-func getRoleHolders[A any](s *server, w http.ResponseWriter, r *http.Request, read func(ctx context.Context, q queryer, key string) (A, bool, error)) {
-	if !s.requireAuthenticated(w, r) {
+// read answers and writes it, 404 ISSUE_NOT_FOUND for a key no visible issue carries.
+func getRoleHolders[A any](s *server, w http.ResponseWriter, r *http.Request, read func(ctx context.Context, q queryer, key string, viewer model.Viewer) (A, bool, error)) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	key := r.PathValue("key")
-	set, found, err := read(r.Context(), s.deps.Store.Pool, key)
+	set, found, err := read(r.Context(), s.deps.Store.Pool, key, viewer)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

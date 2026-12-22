@@ -611,7 +611,7 @@ func (s *server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 	}
 	var keys []string
 	if query.Ref != nil {
-		named, err := s.issueRefKeys(r.Context(), *query.Ref)
+		named, err := s.issueRefKeys(r.Context(), *query.Ref, viewer)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -952,7 +952,7 @@ func (s *server) listIssueCollaboratorsV2(w http.ResponseWriter, r *http.Request
 		return
 	}
 	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	if !s.requireSeenIssueV2(w, r, key) {
 		return
 	}
 	collaborators, err := s.issueCollaboratorsOf(r.Context(), key)
@@ -985,7 +985,7 @@ func (s *server) getIssueCoverageV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	if !s.requireSeenIssueV2(w, r, key) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
@@ -1009,7 +1009,7 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	if !s.requireSeenIssueV2(w, r, key) {
 		return
 	}
 	query := v2Query[issueDecisionsV2Query](r)
@@ -1121,12 +1121,12 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	project, _, err := issueProject(r.Context(), s.deps.Store.Pool, key)
+	held, err := issueInView(r.Context(), s.deps.Store.Pool, key, viewer)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if project == "" || !viewerReads(viewer, project) {
+	if !held {
 		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
 		return
 	}
@@ -1163,7 +1163,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	if !s.requireSeenIssueV2(w, r, key) {
 		return
 	}
 	query := v2Query[issueChecksV2Query](r)
@@ -1341,7 +1341,7 @@ func (s *server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (t
 		return nil, false
 	}
 	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	if !s.requireSeenIssueV2(w, r, key) {
 		return nil, false
 	}
 	steps, err := workflowstore.IssueSteps(r.Context(), s.deps.Store.Pool, key)

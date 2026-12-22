@@ -4865,7 +4865,7 @@ type PlannedStep struct {
 // /api/v2/issues/{key}/steps its runs, task after task. Its Tasks are the tasks of the issue's
 // newest plan, in the plan's order, each with its needs, its planned steps and every run of them;
 // then every other task with a run, in the order of each such task's first run. An issue with no
-// plan and no run answers no task; a key no issue carries answers 404 NOT_FOUND on /api/v1, and no
+// plan and no run answers no task. A missing or hidden issue answers 404 ISSUE_NOT_FOUND and no
 // IssueSteps.
 type IssueSteps struct {
 	Issue string     `json:"issue"`

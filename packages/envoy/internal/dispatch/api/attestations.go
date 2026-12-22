@@ -128,7 +128,7 @@ func (s *server) putIssueAttestation(w http.ResponseWriter, r *http.Request) {
 // ISSUE_NOT_FOUND for a key no issue carries.
 func (s *server) listIssueAttestations(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, key) {
+	if !s.requireSeenIssueV2(w, r, key) {
 		return
 	}
 	attestations, err := workflowstore.IssueAttestations(r.Context(), s.deps.Store.Pool, key)

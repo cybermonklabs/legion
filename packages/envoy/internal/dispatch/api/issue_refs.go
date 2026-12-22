@@ -9,7 +9,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -20,10 +22,11 @@ type issueRefResolved struct {
 }
 
 func (s *server) resolveIssue(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
-	key, err := s.resolveIssueRef(r.Context(), r.URL.Query().Get("ref"))
+	key, err := s.resolveIssueRef(r.Context(), r.URL.Query().Get("ref"), viewer)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -33,8 +36,8 @@ func (s *server) resolveIssue(w http.ResponseWriter, r *http.Request) {
 
 // resolveIssueRef resolves an existing native key or external GitHub link.
 // Creating a missing external issue is the responsibility of POST /issues.
-func (s *server) resolveIssueRef(ctx context.Context, ref string) (string, error) {
-	keys, err := s.issueRefKeys(ctx, ref)
+func (s *server) resolveIssueRef(ctx context.Context, ref string, viewer model.Viewer) (string, error) {
+	keys, err := s.issueRefKeys(ctx, ref, viewer)
 	if err != nil {
 		return "", err
 	}
@@ -53,16 +56,18 @@ func (s *server) resolveIssueRef(ctx context.Context, ref string) (string, error
 	}
 }
 
-// issueRefKeys is every issue an issue reference names, in key order: the issue a native key
-// names, and each issue that links the GitHub issue or pull request an owner/repo#n names. A
+// issueRefKeys is every visible issue an issue reference names, in key order: the issue a native
+// key names, and each issue that links the GitHub issue or pull request an owner/repo#n names. A
 // reference that names none answers none, and one that is neither is 400 INVALID_ISSUE_REF. GET
 // /api/v1/issues/resolve answers the one key it names (resolveIssueRef), and GET
 // /api/v2/issues?ref= lists each of them.
-func (s *server) issueRefKeys(ctx context.Context, ref string) ([]string, error) {
+func (s *server) issueRefKeys(ctx context.Context, ref string, viewer model.Viewer) ([]string, error) {
 	ref = strings.TrimSpace(ref)
+	sight := access.VisibilityArgument(viewer)
 	if text.IsIssueKey(ref) {
 		var key string
-		err := s.deps.Store.Pool.QueryRow(ctx, `select key from issues where key = $1`, ref).Scan(&key)
+		err := s.deps.Store.Pool.QueryRow(ctx, `select key from issues where key = $1 and `+
+			access.ProjectClause("project_key", "$2"), ref, sight).Scan(&key)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return []string{}, nil
 		}
@@ -75,9 +80,8 @@ func (s *server) issueRefKeys(ctx context.Context, ref string) ([]string, error)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select distinct issue_key from issue_external_links where url = any($1) order by issue_key
-	`, externalURLs(repo, number))
+	rows, err := s.deps.Store.Pool.Query(ctx, `select distinct issue_key from issue_external_links
+		where url = any($1) and `+access.IssueProjectClause("issue_key", "$2")+` order by issue_key`, externalURLs(repo, number), sight)
 	if err != nil {
 		return nil, err
 	}

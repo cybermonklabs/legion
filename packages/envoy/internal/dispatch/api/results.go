@@ -755,7 +755,8 @@ type issueCheckResults struct {
 // At a cut the read reads the checks of the Verification document's version then, makes no read
 // of GitHub and writes nothing (results_as_of.go), and refuses ?at=.
 func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	if refuseResultsCommitAtCut(w, r) {
@@ -768,8 +769,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	issueKey := r.PathValue("key")
-	if err := s.requireIssueExists(r.Context(), issueKey); err != nil {
-		s.writeHandlerError(w, r, err)
+	if !s.requireIssueInView(w, r, issueKey, viewer, errorf(apicode.NotFound, "issue not found")) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))

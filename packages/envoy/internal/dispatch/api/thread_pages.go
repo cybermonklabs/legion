@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -314,7 +315,7 @@ var messageThreadPageQuery = `
  with recursive roots as (
   select id, author, created_at, target
   from messages
-  where issue_key = $1 and in_reply_to is null
+  where issue_key = $1 and in_reply_to is null and ` + access.IssueProjectClause("$1", "$8") + `
    and ($6 = '' or not (author->>'kind' = 'session' and author->>'id' = $7))
  ), entries as (
   select id as root_id, id, author, created_at from roots
@@ -334,9 +335,9 @@ var messageThreadPageQuery = `
 
 // readMessageThreadPage selects roots first, then uses hydrateMessageThreads as the list
 // does. This limits body and display tree work to the chosen threads.
-func (s *server) readMessageThreadPage(ctx context.Context, who model.Actor, key string, page threadPage, trees bool) (messageThreadPage, error) {
+func (s *server) readMessageThreadPage(ctx context.Context, who model.Actor, key string, page threadPage, trees bool, viewer model.Viewer) (messageThreadPage, error) {
 	pool := s.deps.Store.Pool
-	selected, err := selectThreads(ctx, pool, messageThreadPageQuery, append(page.args(key), page.person, legionDaemonSessionOf(key))...)
+	selected, err := selectThreads(ctx, pool, messageThreadPageQuery, append(page.args(key), page.person, legionDaemonSessionOf(key), access.VisibilityArgument(viewer))...)
 	if err != nil {
 		return messageThreadPage{}, err
 	}
@@ -415,7 +416,7 @@ func askThreadPageStatement(stateFilter string) string {
    regexp_replace(` + resolution + `->>'at', '(\.\d{6})\d+', '\1')::timestamptz
   ) as last_activity_at
   from asks a left join comments c on c.ask_id = a.id
-  where a.issue_key = $1` + stateFilter + `
+  where a.issue_key = $1 and ` + access.IssueProjectClause("$1", "$6") + stateFilter + `
   group by a.id
   having $2 = '' or ` + threadAuthorMatches("a.author") + `
    or bool_or(` + threadAuthorMatches("c.author") + `)
@@ -426,7 +427,7 @@ func askThreadPageStatement(stateFilter string) string {
 
 // readAskThreadPage selects the asks before loading their details and uses the list's row
 // builder, so thread=1 costs one set of batched reads over the page, not a fetch per ask.
-func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, state string, page threadPage, withThread, trees bool) (askThreadPage, error) {
+func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, state string, page threadPage, withThread, trees bool, viewer model.Viewer) (askThreadPage, error) {
 	var statement string
 	switch state {
 	case "open":
@@ -437,7 +438,7 @@ func (s *server) readAskThreadPage(ctx context.Context, who model.Actor, key, st
 		statement = askThreadPageQueryAll
 	}
 	pool := s.deps.Store.Pool
-	selected, err := selectThreads(ctx, pool, statement, page.args(key)...)
+	selected, err := selectThreads(ctx, pool, statement, append(page.args(key), access.VisibilityArgument(viewer))...)
 	if err != nil {
 		return askThreadPage{}, err
 	}

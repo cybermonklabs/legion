@@ -152,8 +152,8 @@ type deliveryViewRead struct {
 // it and marks the view again; then, for a view that shows the unowned P0 list, the open P0
 // issues, which it installs as the generation's set with what the events heard since the
 // position decided applied over them (installP0Locked); then the GET route's population read, the
-// ancestors of the issues it names, and the pure compute. It sends each sub the delta against
-// what it holds (a snapshot to a sub with none), or the refusal its read answered
+// ancestors of the issues it names, and the pure compute. It sends eligible subs a delta against
+// what they hold (a snapshot to a sub with none), or the refusal its read answered
 // (viewReads.refusal) to a sub not yet told.
 func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause string) {
 	started := time.Now()
@@ -184,13 +184,17 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 	case refused:
 		view.body, view.expiry, view.seq = nil, time.Time{}, read.seq
 		for sub := range view.subs {
+			if sub.firstSightRead > view.sightRead {
+				continue
+			}
 			if !sub.told {
 				sub.conn.Send(liveRefusal(sub.id, code, message))
 				sub.told = true
 				sent++
 			}
-			if spec.admissionPending {
-				h.dropLocked(sub.conn, sub.id)
+			if classes.freshSight {
+				// A later authorized read starts from a snapshot, not the refused resume.
+				sub.revs, sub.needsSnapshot = DeliveryLiveRevs{}, true
 			}
 		}
 	case err != nil:
@@ -205,7 +209,6 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		view.lastDirty, view.notBefore = now, now.Add(deliveryLiveRetry)
 		view.countMark(deliveryMarkRetry)
 	default:
-		view.spec.admissionPending = false
 		if g.epoch != epoch {
 			// The change log was reset while it read, so its position names nothing in the new
 			// one, and no change of the new log was recorded at it.
@@ -216,7 +219,7 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		view.from, view.at, view.expiry = read.from, read.at, read.expiry
 		view.issues, view.ancestors, view.sessions = read.issues, read.ancestors, read.sessions
 		sending := time.Now()
-		sent = h.sendLocked(g, view)
+		sent = h.sendLocked(g, view, view.sightRead)
 		read.times.diff = time.Since(sending)
 		if classes.reads != viewReadsDelivery {
 			// A view that reads no delivery row holds no delivery settings, so it judges no
@@ -295,6 +298,11 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	}
 	if classes.unownedP0 {
 		g.p0Heard = map[string]bool{}
+	}
+	if classes.freshSight {
+		// This is the boundary before the authorized read. A sub that joins after it
+		// waits for the next read and marks the view again.
+		view.sightRead++
 	}
 	h.mu.Unlock()
 	if classes.unownedP0 {
@@ -498,7 +506,7 @@ func (h *deliveryHub) expire(g *hubGeneration, view *deliveryView) {
 	default:
 		view.body, view.from, view.at, view.expiry = &encoded, from, at, expiry
 		sending := time.Now()
-		sent = h.sendLocked(g, view)
+		sent = h.sendLocked(g, view, 0)
 		times.diff = time.Since(sending)
 	}
 	subscribers := len(view.subs)
@@ -592,10 +600,15 @@ func deliveryLiveCompute(kind string, settings delivery.DeliverySettings, pop de
 	return deliveryMeasuresCompute(settings, pop, from, to, now)
 }
 
-// sendLocked answers every sub of view from its body, and counts the frames it sent.
-func (h *deliveryHub) sendLocked(g *hubGeneration, view *deliveryView) int {
+// sendLocked answers the subs of view that this read can serve, and counts the frames sent.
+// A compute without a read passes zero, so it cannot answer a sub waiting for fresh sight.
+func (h *deliveryHub) sendLocked(g *hubGeneration, view *deliveryView, sightRead uint64) int {
 	sent := 0
 	for sub := range view.subs {
+		if sub.firstSightRead > sightRead {
+			continue
+		}
+		sub.firstSightRead = 0
 		if h.answerLocked(g, sub) {
 			sent++
 		}

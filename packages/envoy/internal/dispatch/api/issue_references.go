@@ -47,7 +47,7 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	_, members, read, err := s.issueReferenceMembers(r.Context(), who, viewer, r.PathValue("key"), latestOnly)
+	members, read, err := s.issueReferenceMembers(r.Context(), who, viewer, r.PathValue("key"), latestOnly)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -82,21 +82,21 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 // its row's via, every version of each or with latestOnly its latest alone (/api/v2 pages its own
 // lists, issueReferenceRowsV2). Each member carries the kind and the address its read answered:
 // artifact and the document's own, or lens and the lens's where a link names the address of a
-// document the pre-mortem conversion moved to a lens. A key no issue carries answers loadIssue's
-// refusal.
+// document the pre-mortem conversion moved to a lens. The issue row must be visible before
+// reading its references.
 func (s *server) issueReferenceMembers(
 	ctx context.Context, who model.Actor, viewer model.Viewer, key string, latestOnly bool,
-) (model.Issue, []model.ReferenceMember, refs.References, error) {
-	issue, err := s.loadIssue(ctx, s.deps.Store.Pool, key)
+) ([]model.ReferenceMember, refs.References, error) {
+	held, err := issueInView(ctx, s.deps.Store.Pool, key, viewer)
 	if err != nil {
-		return model.Issue{}, nil, refs.References{}, err
+		return nil, refs.References{}, err
 	}
-	if !viewerReads(viewer, issue.Project) {
-		return model.Issue{}, nil, refs.References{}, pgx.ErrNoRows
+	if !held {
+		return nil, refs.References{}, pgx.ErrNoRows
 	}
-	closure, err := s.issueClosure(ctx, who, viewer, issue.Key)
+	closure, err := s.issueClosure(ctx, who, viewer, key)
 	if err != nil {
-		return model.Issue{}, nil, refs.References{}, err
+		return nil, refs.References{}, err
 	}
 	refKeys := make([]string, len(closure.Members))
 	for index, member := range closure.Members {
@@ -104,13 +104,13 @@ func (s *server) issueReferenceMembers(
 	}
 	artifacts, err := s.loadArtifactsByRefKey(ctx, s.deps.Store.Pool, refKeys, latestOnly)
 	if err != nil {
-		return model.Issue{}, nil, refs.References{}, err
+		return nil, refs.References{}, err
 	}
 	members := make([]model.ReferenceMember, 0, len(closure.Members))
 	for _, closureMember := range closure.Members {
 		artifact, ok := artifacts[closureMember.RefKey]
 		if !ok {
-			return model.Issue{}, nil, refs.References{}, fmt.Errorf("reference target %q disappeared while loading closure", closureMember.RefKey)
+			return nil, refs.References{}, fmt.Errorf("reference target %q disappeared while loading closure", closureMember.RefKey)
 		}
 		members = append(members, model.ReferenceMember{
 			Artifact: *artifact,
@@ -120,7 +120,7 @@ func (s *server) issueReferenceMembers(
 			Via:      closureMember.Via,
 		})
 	}
-	return issue, members, closure, nil
+	return members, closure, nil
 }
 
 // issueClosure is the issue's references read, one hop in each direction, as who reads it, that

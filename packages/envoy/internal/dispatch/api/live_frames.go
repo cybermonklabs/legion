@@ -230,7 +230,7 @@ func liveEnded(sub, reason string) LiveEnded {
 
 // LiveError refuses a frame or a subscription, by the code the matching GET route would answer
 // (INVALID_QUERY, DELIVERY_NOT_CONFIGURED, the board's INVALID_PROJECT, PROJECT_NOT_FOUND and
-// LEGION_NOT_CONFIGURED, and one issue's NOT_FOUND), the socket's own (INVALID_FRAME,
+// LEGION_NOT_CONFIGURED, and one issue's ISSUE_NOT_FOUND), the socket's own (INVALID_FRAME,
 // TOO_MANY_SUBSCRIPTIONS) or an agent view's (OAUTH_SCOPE_REQUIRED, SESSION_ID_INPUT,
 // STREAM_UNAVAILABLE). Sub names the subscription it refuses, and is empty for a frame Dispatch
 // could not read a sub from.
@@ -280,7 +280,7 @@ const (
 // delivery view, and LEGION_NOT_CONFIGURED only to a Legion board, the one Legion view whose read
 // answers legion.ErrNoSettings. An *apiError is refused as the matching GET route answers it: a
 // Legion board of a project that does not exist is loadProject's 404 PROJECT_NOT_FOUND, and a
-// legion_issue view of a key Dispatch holds no issue of is readLegionIssue's 404 ISSUE_NOT_FOUND. The
+// legion_issue view of a missing or hidden issue is readLegionIssue's 404 ISSUE_NOT_FOUND. The
 // socket is no /api route, so each code is named as /api/v1 names it (liveRefusal).
 func (r viewReads) refusal(err error) (code, message string, refused bool) {
 	var answered *apiError
@@ -328,6 +328,9 @@ type deliveryLiveClasses struct {
 	// unownedP0 is whether the view shows the unowned P0 list, so a write of a P0 issue moves it
 	// even where its own population does not name the issue.
 	unownedP0 bool
+	// freshSight partitions views by credential and gives each new sub a worker read of
+	// current sight before sending it any view data.
+	freshSight bool
 	// parse reads a subscribed view's own fields into its spec, or refuses it: what the matching
 	// GET route reads of a query, including the key one view of this kind is held under.
 	parse func(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveError
@@ -434,9 +437,10 @@ var deliveryLiveKinds = map[string]deliveryLiveClasses{
 		whole: map[string][]string{
 			"issue": nil, "project": nil, "configured": nil, "state": nil, "read": nil, "runs_revision": nil,
 		},
-		reads: viewReadsLegion,
-		parse: parseLegionIssueLiveView,
-		read:  (*deliveryHub).readLegionIssueView,
+		reads:      viewReadsLegion,
+		freshSight: true,
+		parse:      parseLegionIssueLiveView,
+		read:       (*deliveryHub).readLegionIssueView,
 	},
 }
 

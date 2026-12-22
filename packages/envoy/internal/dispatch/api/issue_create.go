@@ -208,7 +208,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 	}
 	if input.External != "" {
-		existingKey, err := s.resolveIssueRef(r.Context(), input.External)
+		existingKey, err := s.resolveIssueRef(r.Context(), input.External, *model.ServerViewer)
 		if err == nil {
 			var existingProject string
 			if err := s.deps.Store.Pool.QueryRow(r.Context(), `
@@ -652,7 +652,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			existingKey, err := s.resolveIssueRef(r.Context(), input.External)
+			existingKey, err := s.resolveIssueRef(r.Context(), input.External, *model.ServerViewer)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return

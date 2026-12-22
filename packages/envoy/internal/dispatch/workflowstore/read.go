@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -29,6 +30,30 @@ func IssueSteps(ctx context.Context, q store.Queryer, issue string) ([]StepRead,
 	return reads[issue], nil
 }
 
+var visibleIssueStepsStatement = `
+	select i.key, run.id, run.attributes, run.made_by, 0::bigint
+	from issues i
+	left join lateral (
+		select n.id, n.attributes, n.made_by
+		from workflow_tuples t ` + stepRunNodeJoin + `
+		where t.to_id = i.key and ` + stepRunTuples + `
+	) run on true
+	where i.key = $1 and ` + access.ProjectClause("i.project_key", "$2")
+
+// VisibleIssueSteps reads an issue's runs in the same statement that checks project sight.
+// A visible issue with no runs still returns found; a hidden issue returns the same as a missing issue.
+func VisibleIssueSteps(ctx context.Context, q store.Queryer, issue string, viewer model.Viewer) ([]StepRead, bool, error) {
+	runs, err := queryStepRuns(ctx, q, 1, visibleIssueStepsStatement, issue, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, false, err
+	}
+	held, found := runs[issue]
+	if !found {
+		return nil, false, nil
+	}
+	return stepReads(held.Steps), true, nil
+}
+
 // IssuesStepReads answers, by issue, each issue of keys as IssueSteps answers one, an issue Legion
 // never ran with an empty list. It reads every issue's runs in one statement, as IssuesSteps reads
 // them, and counts none of their tuples, which its readers do not read.
@@ -37,22 +62,26 @@ func IssuesStepReads(ctx context.Context, q store.Queryer, keys []string) (map[s
 	if err != nil {
 		return nil, err
 	}
+	reads := make(map[string][]StepRead, len(keys))
+	for _, issue := range keys {
+		reads[issue] = stepReads(runs[issue].Steps)
+	}
+	return reads, nil
+}
+
+func stepReads(runs []Step) []StepRead {
 	type place struct {
 		task, kind string
 		step       int
 	}
-	reads := make(map[string][]StepRead, len(keys))
-	for _, issue := range keys {
-		steps := make([]StepRead, 0, len(runs[issue].Steps))
-		attempts := map[place]int{}
-		for _, step := range runs[issue].Steps {
-			key := place{step.Task, step.Kind, step.Place}
-			attempts[key]++
-			steps = append(steps, StepRead{Step: step, Attempt: attempts[key]})
-		}
-		reads[issue] = steps
+	steps := make([]StepRead, 0, len(runs))
+	attempts := map[place]int{}
+	for _, step := range runs {
+		key := place{step.Task, step.Kind, step.Place}
+		attempts[key]++
+		steps = append(steps, StepRead{Step: step, Attempt: attempts[key]})
 	}
-	return reads, nil
+	return steps
 }
 
 // Record is the run as every reader outside Dispatch is given it, by the step routes and by
@@ -132,6 +161,10 @@ func StepWrittenSince(issueKey, since string) string {
 				and t.from_kind = '` + KindStep + `' and t.asserted)`
 }
 
+const stepRunNodeJoin = `join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id`
+
+const stepRunTuples = `t.to_kind = '` + KindIssue + `' and t.kind = '` + RelationPartOf + `' and t.from_kind = '` + KindStep + `' and t.asserted`
+
 // readSteps reads the runs of each issue of keys as IssuesSteps answers them and, where counted,
 // the count of the tuples of each run in the same statement, so the count sees the snapshot the
 // runs are read in: a run write that commits while the statement runs is in both or in neither.
@@ -143,26 +176,33 @@ func readSteps(ctx context.Context, q store.Queryer, keys []string, counted bool
 	if counted {
 		count = `(select count(*) from (` + nodeTuples("n.kind", "n.id") + `) own)`
 	}
-	rows, err := q.Query(ctx, `
+	return queryStepRuns(ctx, q, len(keys), `
 		select t.to_id, n.id, n.attributes, n.made_by, `+count+`
-		from workflow_tuples t
-		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-		where t.to_kind = '`+KindIssue+`' and t.to_id = any($1) and t.kind = '`+RelationPartOf+`'
-			and t.from_kind = '`+KindStep+`' and t.asserted
-	`, keys)
+		from workflow_tuples t `+stepRunNodeJoin+`
+		where t.to_id = any($1) and `+stepRunTuples, keys)
+}
+
+func queryStepRuns(ctx context.Context, q store.Queryer, issueCount int, statement string, args ...any) (map[string]IssueRuns, error) {
+	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
-		return nil, fmt.Errorf("read the steps of %d issues: %w", len(keys), err)
+		return nil, fmt.Errorf("read the steps of %d issues: %w", issueCount, err)
 	}
 	defer rows.Close()
 	runs := map[string]IssueRuns{}
 	for rows.Next() {
-		var issue, id string
+		var issue string
+		var id pgtype.Text
 		var attributes, madeBy []byte
 		var tuples int64
 		if err := rows.Scan(&issue, &id, &attributes, &madeBy, &tuples); err != nil {
-			return nil, fmt.Errorf("read the steps of %d issues: %w", len(keys), err)
+			return nil, fmt.Errorf("read the steps of %d issues: %w", issueCount, err)
 		}
-		step, err := stepFrom(id, attributes, madeBy)
+		if !id.Valid {
+			// The visible issue had no runs, so its left join still returned the issue key.
+			runs[issue] = IssueRuns{}
+			continue
+		}
+		step, err := stepFrom(id.String, attributes, madeBy)
 		if err != nil {
 			return nil, err
 		}
@@ -172,7 +212,7 @@ func readSteps(ctx context.Context, q store.Queryer, keys []string, counted bool
 		runs[issue] = held
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the steps of %d issues: %w", len(keys), err)
+		return nil, fmt.Errorf("read the steps of %d issues: %w", issueCount, err)
 	}
 	for _, held := range runs {
 		slices.SortFunc(held.Steps, compareRuns)

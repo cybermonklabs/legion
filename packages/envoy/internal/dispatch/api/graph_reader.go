@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -163,6 +164,39 @@ func projectPathKey(_ context.Context, _ queryer, r *http.Request) (string, bool
 
 func viewerReads(viewer model.Viewer, project string) bool {
 	return viewer.All || slices.Contains(viewer.Sees, project)
+}
+
+// issueInView checks the keyed issue row under the request's cut, if any. The viewer is
+// already resolved against current project access.
+func issueInView(ctx context.Context, q queryer, key string, viewer model.Viewer) (bool, error) {
+	if hidesIssue(ctx, key) {
+		return false, nil
+	}
+	var held bool
+	err := q.QueryRow(ctx, `select exists (select 1 from issues where key = $1 and `+
+		access.ProjectClause("project_key", "$2")+`)`, key, access.VisibilityArgument(viewer)).Scan(&held)
+	return held, err
+}
+
+func (s *server) requireIssueInView(w http.ResponseWriter, r *http.Request, key string, viewer model.Viewer, missing error) bool {
+	pool, err := s.readyPool()
+	if err == nil {
+		var held bool
+		held, err = issueInView(r.Context(), pool, key, viewer)
+		if err == nil && !held {
+			err = missing
+		}
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	return true
+}
+
+func (s *server) requireSeenIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {
+	_, viewer, ok := s.actingViewer(w, r)
+	return ok && s.requireIssueInView(w, r, key, viewer, errorf(apicode.IssueNotFound, "no issue %s", key))
 }
 
 func needsProjectFilter(viewer model.Viewer) bool {

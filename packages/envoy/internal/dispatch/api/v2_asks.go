@@ -1086,7 +1086,7 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	if !s.requireSeenIssueV2(w, r, key) {
 		return
 	}
 	query := v2Query[issueAsksV2Query](r)

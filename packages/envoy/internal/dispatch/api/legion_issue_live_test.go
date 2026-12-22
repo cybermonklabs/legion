@@ -655,36 +655,6 @@ func legionLiveViewRows(t *testing.T, lane benchtime.Lane) {
 	pages[0].step(t, heard, body, "state")
 }
 
-// TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsTheRouteRefusesIt: a view of a key
-// Dispatch holds no issue of is told what GET /api/v1/issues/{key}/legion answers it, ISSUE_NOT_FOUND in
-// its words, once, without starting a hub generation or sending another frame.
-func TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsTheRouteRefusesIt(t *testing.T) {
-	t.Parallel()
-	rig := newHubRig(t, nil)
-	seedLegionProjects(t, rig.handler, "LIVE")
-	nameLegionDaemon(t, rig.handler, "LIVE", "http://legion-live.internal:13370")
-	conn := newFakeLiveConn()
-	if rig.hub.Subscribe(conn, subscribeFrame(legionIssueSub, legionIssueSubscription("LIVE-999"))) {
-		t.Fatal("the missing issue took a subscription")
-	}
-	refusal := conn.refusal(t, legionIssueSub, "ISSUE_NOT_FOUND")
-	rig.hub.mu.Lock()
-	started := rig.hub.generation != nil
-	rig.hub.mu.Unlock()
-	if started {
-		t.Fatal("refusing the missing issue started a hub generation")
-	}
-	conn.empty(t, "the refusal of a key Dispatch does not hold")
-	routed := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/LIVE-999/legion", nil, "alice")
-	var answer refusalAnswer
-	if err := json.Unmarshal(routed.Body.Bytes(), &answer); err != nil || routed.Code != http.StatusNotFound || answer.Code != "ISSUE_NOT_FOUND" {
-		t.Fatalf("GET /api/v1/issues/LIVE-999/legion: status=%d body=%s, want 404 ISSUE_NOT_FOUND", routed.Code, routed.Body.String())
-	}
-	if refusal.Message != answer.Error {
-		t.Errorf("the refusal's message = %q, want the route's %q", refusal.Message, answer.Error)
-	}
-}
-
 func TestLegionIssueHTTPAndLiveHidePrivateIssue(t *testing.T) {
 	t.Parallel()
 	rig := newHubRig(t, nil)
@@ -709,60 +679,69 @@ func TestLegionIssueHTTPAndLiveHidePrivateIssue(t *testing.T) {
 	}
 }
 
-func TestLegionIssueLiveRefusesMissingAndHiddenBeforeResume(t *testing.T) {
+func TestLegionIssueLiveHiddenAndMissingResumeParity(t *testing.T) {
 	t.Parallel()
 	rig := newHubRig(t, nil)
 	issue := createInteractionIssue(t, rig.handler, "VAULT", "Private issue", "Private issue notes")
 	seedExec(t, rig.database, "make Legion issue private", `update projects set owner='alice', visibility='private' where key='VAULT'`)
+	owner := newFakeLiveConn()
+	frame := subscribeFrame(legionIssueSub, legionIssueSubscription(issue.Key))
+	if !rig.hub.Subscribe(owner, frame) {
+		t.Fatal("owner could not subscribe")
+	}
+	held := owner.snapshot(t, legionIssueSub)
+	// Empty revisions make an authorized resume send a delta, so a refusal cannot be confused
+	// with a successful resume that sent nothing because the revisions matched.
+	resume := &DeliveryLiveResume{Seq: held.Seq}
+	frame.Resume = resume
+	if !rig.hub.Subscribe(owner, frame) {
+		t.Fatal("owner could not resume")
+	}
+	owner.delta(t, legionIssueSub)
 	for _, key := range []string{issue.Key, "VAULT-999"} {
 		for _, probe := range []struct {
-			name   string
-			resume *DeliveryLiveResume
+			name       string
+			resume     *DeliveryLiveResume
+			wantCode   string
+			wantText   string
+			wantQueued bool
 		}{
-			{"valid frame", nil},
-			{"bad resume", &DeliveryLiveResume{Seq: "not a sequence"}},
+			{"no resume", nil, "ISSUE_NOT_FOUND", "no issue " + key, true},
+			{"valid resume", resume, "ISSUE_NOT_FOUND", "no issue " + key, true},
+			{"bad resume", &DeliveryLiveResume{Seq: "not a sequence"}, "INVALID_FRAME", "resume.seq must be a decimal change position", false},
 		} {
 			t.Run(key+"/"+probe.name, func(t *testing.T) {
 				conn := newFakeLiveConn()
+				defer rig.hub.Close(conn)
 				frame := subscribeFrame(legionIssueSub, legionIssueSubscription(key))
 				frame.caller = model.BrowserActor("bob")
 				frame.Resume = probe.resume
-				if rig.hub.Subscribe(conn, frame) {
-					t.Error("the hub admitted an unseen issue")
+				if got := rig.hub.Subscribe(conn, frame); got != probe.wantQueued {
+					t.Errorf("Subscribe = %t, want %t", got, probe.wantQueued)
 				}
-				refusal := conn.refusal(t, legionIssueSub, "ISSUE_NOT_FOUND")
-				if want := "no issue " + key; refusal.Message != want {
-					t.Errorf("refusal was %q, want %q", refusal.Message, want)
+				refusal := conn.refusal(t, legionIssueSub, probe.wantCode)
+				if refusal.Message != probe.wantText {
+					t.Errorf("refusal was %q, want %q", refusal.Message, probe.wantText)
 				}
-				rig.hub.mu.Lock()
-				var retained bool
-				if generation := rig.hub.generation; generation != nil {
-					retained = generation.conns[conn][legionIssueSub] != nil
-				}
-				rig.hub.mu.Unlock()
-				if retained {
-					t.Error("the hub retained a subscription for an unseen issue")
-				}
+				conn.empty(t, "the refusal")
 			})
 		}
 	}
 }
 
-type legionAdmissionProbe struct {
-	resolutions atomic.Int32
-	issueReads  atomic.Int32
-	failNext    atomic.Bool
-	failed      atomic.Bool
+type legionSightProbe struct {
+	issueReads atomic.Int32
+	failNext   atomic.Bool
+	failed     atomic.Bool
 }
 
-func (p *legionAdmissionProbe) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+func (p *legionSightProbe) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if strings.Contains(data.SQL, "select project_key from issues where key = $1 and") {
 		p.issueReads.Add(1)
 	}
 	if data.SQL != access.VisibleProjectsSQL {
 		return ctx
 	}
-	p.resolutions.Add(1)
 	if p.failNext.CompareAndSwap(true, false) {
 		p.failed.Store(true)
 		canceled, cancel := context.WithCancel(ctx)
@@ -772,64 +751,48 @@ func (p *legionAdmissionProbe) TraceQueryStart(ctx context.Context, _ *pgx.Conn,
 	return ctx
 }
 
-func (*legionAdmissionProbe) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (*legionSightProbe) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func TestLegionIssueAdmissionResolvesSightForMissingAndHiddenKeys(t *testing.T) {
+func TestLegionIssueLiveRetriesFailedSightRead(t *testing.T) {
 	t.Parallel()
-	probe := &legionAdmissionProbe{}
+	probe := &legionSightProbe{}
 	handler, database, deps := newTestServer(t, testServerOptions{tracer: probe})
-	rig := hubOn(t, handler, database, deps, newNoonHubClock(), nil)
+	rig := hubOn(t, handler, database, deps, newStillHubClock(), nil)
 	issue := createInteractionIssue(t, handler, "VAULT", "Private issue", "Private issue notes")
 	seedExec(t, database, "make Legion issue private", `update projects set owner='alice', visibility='private' where key='VAULT'`)
-	for _, key := range []string{issue.Key, "VAULT-999"} {
-		conn := newFakeLiveConn()
-		frame := subscribeFrame(legionIssueSub, legionIssueSubscription(key))
-		frame.caller = model.BrowserActor("bob")
-		before := probe.resolutions.Load()
-		if rig.hub.Subscribe(conn, frame) {
-			t.Fatalf("%s took a subscription", key)
-		}
-		conn.refusal(t, legionIssueSub, "ISSUE_NOT_FOUND")
-		if reads := probe.resolutions.Load() - before; reads != 1 {
-			t.Errorf("%s resolved access %d times, want once", key, reads)
-		}
-	}
-}
 
-func TestLegionIssueReconnectRecoversFromAdmissionFailure(t *testing.T) {
-	t.Parallel()
-	probe := &legionAdmissionProbe{}
-	handler, database, deps := newTestServer(t, testServerOptions{tracer: probe})
-	rig := hubOn(t, handler, database, deps, newNoonHubClock(), nil)
-	issue := createInteractionIssue(t, handler, "VAULT", "Private issue", "Private issue notes")
-	seedExec(t, database, "make Legion issue private", `update projects set owner='alice', visibility='private' where key='VAULT'`)
-	first := newFakeLiveConn()
 	frame := subscribeFrame(legionIssueSub, legionIssueSubscription(issue.Key))
+	first := newFakeLiveConn()
 	if !rig.hub.Subscribe(first, frame) {
-		t.Fatal("owner could not subscribe before reconnect")
+		t.Fatal("owner could not subscribe before the retry test")
 	}
 	held := first.snapshot(t, legionIssueSub)
-	rig.hub.Close(first)
-	frame.Resume = &DeliveryLiveResume{Seq: held.Seq, Revs: held.Revs}
+	// Hold no revisions so a successful resume must send the issue, not silently catch up.
+	frame.Resume = &DeliveryLiveResume{Seq: held.Seq}
 	probe.failNext.Store(true)
-	reconnected := newFakeLiveConn()
-	accepted := rig.hub.Subscribe(reconnected, frame)
+	conn := newFakeLiveConn()
+	retryAt := rig.clock.Now().Add(deliveryLiveRetry)
+	if !rig.hub.Subscribe(conn, frame) {
+		t.Fatal("owner could not subscribe")
+	}
+	rig.clock.AwaitArmedAt(t, "the worker's sight retry", retryAt)
 	if !probe.failed.Load() {
-		t.Fatal("control did not fail the reconnect's access read")
+		t.Fatal("control did not fail the worker's access read")
 	}
-	if !accepted {
-		t.Fatal("one failed access read ended the reconnect subscription")
+	conn.empty(t, "the transient sight failure")
+	rig.clock.Set(retryAt)
+	recovered := conn.delta(t, legionIssueSub)
+	var got string
+	if err := json.Unmarshal(recovered.Set["issue"], &got); err != nil || got != issue.Key {
+		t.Fatalf("recovered Legion delta named issue %q (decode %v), want %q", got, err, issue.Key)
 	}
-	recovered := reconnected.snapshot(t, legionIssueSub)
-	requireSameBody(t, "recovered Legion snapshot", recovered.Body,
-		getBody(t, handler, "/api/v1/issues/"+issue.Key+"/legion"))
 }
 
 func TestLegionIssueNewTabDoesNotUseCachedSight(t *testing.T) {
 	t.Parallel()
-	probe := &legionAdmissionProbe{}
+	probe := &legionSightProbe{}
 	handler, database, deps := newTestServer(t, testServerOptions{tracer: probe})
-	rig := hubOn(t, handler, database, deps, newNoonHubClock(), nil)
+	rig := hubOn(t, handler, database, deps, newStillHubClock(), nil)
 	issue := createInteractionIssue(t, handler, "VAULT", "Private issue", "Private issue notes")
 	seedExec(t, database, "restrict issue access", `update projects set owner='alice', visibility='private' where key='VAULT'`)
 	first := newFakeLiveConn()
@@ -850,6 +813,56 @@ func TestLegionIssueNewTabDoesNotUseCachedSight(t *testing.T) {
 	if probe.issueReads.Load() <= before {
 		t.Error("the second tab got a cached body without a new sight-checked issue read")
 	}
+}
+
+func TestLegionIssueNewTabDoesNotUseInFlightSight(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	read, release := make(chan struct{}), make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var hold atomic.Bool
+	hold.Store(true)
+	rig := hubOn(t, handler, database, deps, newStillHubClock(), func(h *deliveryHub) {
+		observe := h.observe
+		h.observe = func(note deliveryHubNote) {
+			observe(note)
+			if note.what == "recompute read" && hold.CompareAndSwap(true, false) {
+				close(read)
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			}
+		}
+	})
+	issue := createInteractionIssue(t, handler, "VAULT", "Private issue", "Private issue notes")
+	frame := subscribeFrame(legionIssueSub, legionIssueSubscription(issue.Key))
+	frame.caller = model.BrowserActor("bob")
+	first := newFakeLiveConn()
+	if !rig.hub.Subscribe(first, frame) {
+		t.Fatal("Bob could not subscribe while the issue was public")
+	}
+	testwait.Receive(t, "the first worker read to finish before publishing", read)
+	seedExec(t, database, "revoke Bob's sight", `update projects set owner='alice', visibility='private' where key='VAULT'`)
+	second := newFakeLiveConn()
+	frame.Resume = &DeliveryLiveResume{Seq: "0"}
+	if !rig.hub.Subscribe(second, frame) {
+		t.Fatal("the second tab's valid frame did not reach the worker")
+	}
+	close(release)
+	first.snapshot(t, legionIssueSub)
+	second.refusal(t, legionIssueSub, "ISSUE_NOT_FOUND")
+	first.refusal(t, legionIssueSub, "ISSUE_NOT_FOUND")
+
+	// A refused resume cannot supply the revisions of a future delta. Once sight returns,
+	// both tabs must receive snapshots, even though the second tab sent a valid resume.
+	seedExec(t, database, "restore Bob's sight", `update projects set visibility='public' where key='VAULT'`)
+	from := rig.mark()
+	announce(t, rig, "VAULT")
+	passLegionQuietWindow(t, rig, "access", from, legion.StateChannel, "VAULT")
+	first.snapshot(t, legionIssueSub)
+	second.snapshot(t, legionIssueSub)
 }
 
 // TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenItsState: a view of an

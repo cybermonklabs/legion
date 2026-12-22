@@ -1056,12 +1056,18 @@ func (s *server) getMessage(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return
 	}
-	who, ok := s.actingReader(w, r)
+	who, viewer, ok := s.actingViewer(w, r)
 	if !ok {
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	read, err := s.readMessage(r.Context(), who, r.PathValue("key"), r.PathValue("id"), trees)
+	message, err := scanMessage(s.deps.Store.Pool.QueryRow(r.Context(), seenIssueMessageByIDSQL,
+		r.PathValue("id"), r.PathValue("key"), access.VisibilityArgument(viewer)))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	read, err := s.shapeMessageThread(r.Context(), who, message, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1113,7 +1119,12 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 		s.writeHandlerError(w, r, err)
 		return messageRead{}, false
 	}
-	read, err := s.readMessage(r.Context(), s.requestReader(r), "", rootID, wantsDisplayTrees(r))
+	message, err := s.loadMessage(r.Context(), s.deps.Store.Pool, "", rootID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return messageRead{}, false
+	}
+	read, err := s.shapeMessageThread(r.Context(), s.requestReader(r), message, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return messageRead{}, false
@@ -1180,13 +1191,8 @@ func (read messageRead) hasSession(session string) bool {
 	return false
 }
 
-// readMessage is one message, on issueKey when it is not empty, with its deliveries and every
-// message transitively replying to it, read for who.
-func (s *server) readMessage(ctx context.Context, who model.Actor, issueKey, id string, trees bool) (messageRead, error) {
-	message, err := s.loadMessage(ctx, s.deps.Store.Pool, issueKey, id)
-	if err != nil {
-		return messageRead{}, err
-	}
+// shapeMessageThread reads the message's deliveries and every reply for who.
+func (s *server) shapeMessageThread(ctx context.Context, who model.Actor, message model.Message, trees bool) (messageRead, error) {
 	reads, err := s.hydrateMessageThreads(ctx, who, []model.Message{message}, trees)
 	if err != nil {
 		return messageRead{}, err
@@ -1234,17 +1240,20 @@ func (s *server) hydrateMessageThreads(ctx context.Context, who model.Actor, roo
 	return reads, nil
 }
 
-// listIssueRootMessagesQuery is every root message of one issue, oldest first. It is named
-// rather than written into its handler so that the plan test and the equality test read the
-// statement the route runs, not a copy of it: messages_issue_roots (20261101182433) is keyed on
-// exactly this predicate and this order, and a test that held a copy would keep passing after
-// an edit that took the statement off the index.
-var listIssueRootMessagesQuery = `
+// issueRootMessagesSelect is the base of both versions' oldest-first root queries. Its
+// predicate and order match messages_issue_roots (20261101182433).
+const issueRootMessagesSelect = `
 		select ` + messageColumns + `
 		from messages
 		where issue_key = $1 and in_reply_to is null
-		order by created_at, id
 	`
+
+const issueRootMessagesOrder = ` order by created_at, id`
+
+var (
+	listIssueRootMessagesQuery     = issueRootMessagesSelect + issueRootMessagesOrder
+	listSeenIssueRootMessagesQuery = issueRootMessagesSelect + " and " + access.IssueProjectClause("$1", "$2") + issueRootMessagesOrder
+)
 
 // listIssueMessages answers every root message of one issue, oldest first, with its deliveries
 // and every message replying to it: one row per thread. Without order the list is unpaged,
@@ -1252,7 +1261,7 @@ var listIssueRootMessagesQuery = `
 // any other. An activity page limits the roots before building their threads. At a cut the list
 // answers no page (refuseThreadPageAtCut), and its threads leave out what messagesAtTheCut names.
 func (s *server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	who, viewer, ok := s.actingViewer(w, r)
 	if !ok || refuseThreadPageAtCut(w, r) {
 		return
 	}
@@ -1262,8 +1271,9 @@ func (s *server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := wantsDisplayTrees(r)
+	key := r.PathValue("key")
 	if page != nil {
-		result, err := s.readMessageThreadPage(r.Context(), who, r.PathValue("key"), *page, trees)
+		result, err := s.readMessageThreadPage(r.Context(), who, key, *page, trees, viewer)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1271,7 +1281,7 @@ func (s *server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, result)
 		return
 	}
-	roots, err := s.issueRootMessages(r.Context(), r.PathValue("key"))
+	roots, err := s.queryIssueRootMessages(r.Context(), listSeenIssueRootMessagesQuery, key, access.VisibilityArgument(viewer))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1285,11 +1295,9 @@ func (s *server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, result)
 }
 
-// issueRootMessages is every root message of the issue key, oldest first
-// (listIssueRootMessagesQuery), unhydrated: the rows both versions' lists of an issue's threads
-// read.
-func (s *server) issueRootMessages(ctx context.Context, key string) ([]model.Message, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, listIssueRootMessagesQuery, key)
+// queryIssueRootMessages reads the selected root rows, oldest first, without hydrating threads.
+func (s *server) queryIssueRootMessages(ctx context.Context, statement string, args ...any) ([]model.Message, error) {
+	rows, err := s.deps.Store.Pool.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1550,6 +1558,8 @@ const (
 		from messages where id = $1`
 	issueMessageByIDSQL = messageByIDSQL + " and issue_key = $2"
 )
+
+var seenIssueMessageByIDSQL = issueMessageByIDSQL + " and " + access.IssueProjectClause("$2", "$3")
 
 func (s *server) loadMessage(ctx context.Context, q queryer, issueKey, id string) (model.Message, error) {
 	if issueKey != "" {

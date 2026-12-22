@@ -23,22 +23,24 @@ type auditedRead struct {
 	literals   []string
 }
 
+const auditedReadViewer = `'{"all":true}'`
+
 var auditedReads = []auditedRead{
 	{
 		name:       "an issue's asks, every state",
-		query:      listIssueAsksQueryAll,
+		query:      listSeenIssueAsksQueryAll,
 		relation:   "asks",
 		index:      "asks_issue_key",
-		parameters: []string{"text"},
-		literals:   []string{"'TEST-1'"},
+		parameters: []string{"text", "jsonb"},
+		literals:   []string{"'TEST-1'", auditedReadViewer},
 	},
 	{
 		name:       "an issue's root messages",
-		query:      listIssueRootMessagesQuery,
+		query:      listSeenIssueRootMessagesQuery,
 		relation:   "messages",
 		index:      "messages_issue_roots",
-		parameters: []string{"text"},
-		literals:   []string{"'TEST-1'"},
+		parameters: []string{"text", "jsonb"},
+		literals:   []string{"'TEST-1'", auditedReadViewer},
 	},
 	{
 		name:       "a document's open asks",
@@ -61,24 +63,24 @@ var auditedReads = []auditedRead{
 		query:      messageThreadPageQuery,
 		relation:   "messages",
 		index:      "messages_issue_roots",
-		parameters: []string{"text", "text", "timestamptz", "uuid", "integer", "text", "text"},
-		literals:   []string{"'TEST-1'", "''", "null", "null", "20", "'in'", "'legion-daemon:TEST'"},
+		parameters: []string{"text", "text", "timestamptz", "uuid", "integer", "text", "text", "jsonb"},
+		literals:   []string{"'TEST-1'", "''", "null", "null", "20", "'in'", "'legion-daemon:TEST'", auditedReadViewer},
 	},
 	{
 		name:       "an issue's ask thread page, every state",
 		query:      askThreadPageQueryAll,
 		relation:   "asks",
 		index:      "asks_issue_key",
-		parameters: []string{"text", "text", "timestamptz", "uuid", "integer"},
-		literals:   []string{"'TEST-1'", "''", "null", "null", "20"},
+		parameters: []string{"text", "text", "timestamptz", "uuid", "integer", "jsonb"},
+		literals:   []string{"'TEST-1'", "''", "null", "null", "20", auditedReadViewer},
 	},
 	{
 		name:       "an issue's open ask thread page",
 		query:      askThreadPageQueryOpen,
 		relation:   "asks",
 		index:      "asks_issue_key",
-		parameters: []string{"text", "text", "timestamptz", "uuid", "integer"},
-		literals:   []string{"'TEST-1'", "''", "null", "null", "20"},
+		parameters: []string{"text", "text", "timestamptz", "uuid", "integer", "jsonb"},
+		literals:   []string{"'TEST-1'", "''", "null", "null", "20", auditedReadViewer},
 	},
 }
 

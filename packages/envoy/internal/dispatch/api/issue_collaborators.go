@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -164,10 +165,12 @@ func tallyOf(tallies map[string]*collaboratorTally, id string) *collaboratorTall
 // The cost is fixed: the assignee, one events read by issue_key and type (the (issue_key, seq)
 // index), the role-holder read and one title read.
 func (s *server) getIssueCollaborators(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
-	collaborators, err := s.issueCollaboratorsOf(r.Context(), r.PathValue("key"))
+	key := r.PathValue("key")
+	collaborators, err := s.issueCollaboratorsFrom(r.Context(), key, seenIssueCollaboratorAssignee, key, access.VisibilityArgument(viewer))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -175,9 +178,18 @@ func (s *server) getIssueCollaborators(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, collaborators)
 }
 
-// issueCollaboratorsOf is everyone who worked the issue key, as both versions of GET
-// collaborators read them: the people, newest first, and the agent sessions, those that hold or
-// held a role of the issue first. A key no issue carries is pgx.ErrNoRows.
+const issueCollaboratorAssignee = `select assignee from issues where key = $1`
+
+var seenIssueCollaboratorAssignee = issueCollaboratorAssignee + ` and ` + access.ProjectClause("project_key", "$2")
+
+// issueCollaboratorsOf reads the collaborators of an issue already held visible by the v2 guard.
+func (s *server) issueCollaboratorsOf(ctx context.Context, key string) (issueCollaborators, error) {
+	return s.issueCollaboratorsFrom(ctx, key, issueCollaboratorAssignee, key)
+}
+
+// issueCollaboratorsFrom is everyone who worked the issue key: the people, newest first, and the
+// agent sessions, those that hold or held a role of the issue first. If the assignee query finds
+// no issue, it returns pgx.ErrNoRows before the events or role holders are read.
 //
 // The issue's Legion agents are Dispatch's own records: the stored set of its role holders by
 // session (readIssueRoleHolderSet), which names every session that holds a role, two sessions of
@@ -188,14 +200,14 @@ func (s *server) getIssueCollaborators(w http.ResponseWriter, r *http.Request) {
 // else the newest). The assignee, the events read and the role-holder read run in one read-only,
 // repeatable-read transaction, so the events and the stored set answer one moment: a publication
 // that commits between the two reads is in neither. The titles are read after it.
-func (s *server) issueCollaboratorsOf(ctx context.Context, key string) (issueCollaborators, error) {
+func (s *server) issueCollaboratorsFrom(ctx context.Context, key, assigneeSQL string, args ...any) (issueCollaborators, error) {
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return issueCollaborators{}, err
 	}
 	defer tx.Rollback(ctx)
 	var assignee *string
-	if err := tx.QueryRow(ctx, `select assignee from issues where key = $1`, key).Scan(&assignee); err != nil {
+	if err := tx.QueryRow(ctx, assigneeSQL, args...).Scan(&assignee); err != nil {
 		return issueCollaborators{}, err
 	}
 	people := map[string]*collaboratorTally{}

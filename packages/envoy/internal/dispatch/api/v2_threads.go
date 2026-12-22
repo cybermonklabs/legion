@@ -652,11 +652,16 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
+	credential, err := s.requestCredentialArgument(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	key := r.PathValue("key")
 	query := v2Query[issueCommentsV2Query](r)
 	artifact := strings.TrimSpace(query.Artifact)
 	owner := issueOwner(key)
-	basis, err := s.readCommentListBasis(r.Context(), owner)
+	basis, err := s.readCommentListBasisFor(r.Context(), owner, credential)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -898,11 +903,11 @@ func (s *server) listIssueMessagesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	if !s.requireSeenIssueV2(w, r, key) {
 		return
 	}
 	query := v2Query[issueMessagesV2Query](r).pageQuery
-	roots, err := s.issueRootMessages(r.Context(), key)
+	roots, err := s.queryIssueRootMessages(r.Context(), listIssueRootMessagesQuery, key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1055,7 +1060,7 @@ func (s *server) listIssueHandoffsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	query := v2Query[issueHandoffsV2Query](r)
 	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	if !s.requireSeenIssueV2(w, r, key) {
 		return
 	}
 	if query.Phase != "" && !handoffPhasePattern.MatchString(query.Phase) {

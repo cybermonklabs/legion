@@ -66,10 +66,10 @@ const (
 //     is measured. The newest event and the backlog move are gated on their top plan node's shared
 //     buffers too, for the reason given where each is measured.
 //
-//   - Protocol 2, one side alone: listIssueAsksQueryAll, listIssueRootMessagesQuery and
-//     listArtifactAsksQueryOpen. This release edits the two ask statements only to read each
-//     ask's answer state off its node (asks.NodeAnswerColumn), and listArtifactAsksQueryOpen also to
-//     pick its open asks by that state (asks.NodeStateOf); their gain is
+//   - Protocol 2, one side alone: listSeenIssueAsksQueryAll, listSeenIssueRootMessagesQuery and
+//     listArtifactAsksQueryOpen. The two issue statements bind a viewer that sees all projects.
+//     Both ask statements read the answer state off the ask's node (asks.NodeAnswerColumn);
+//     listArtifactAsksQueryOpen also picks open asks by that state (asks.NodeStateOf). Their gain is
 //     asks_issue_key (20261101182426) and messages_issue_roots (20261101182433), and for the
 //     artifact list the drop of asks_open_artifact (20261101182440), whose before side needs
 //     that index present. No one schema holds both sides of those, so each is measured alone,
@@ -136,9 +136,9 @@ func TestStatementTimings(t *testing.T) {
 		oneSide = runner.Before
 	}
 	oneSide(t, "listIssueAsksQueryAll",
-		benchtime.Statement{SQL: listIssueAsksQueryAll, Args: []any{subjects.Issue}})
+		benchtime.Statement{SQL: listSeenIssueAsksQueryAll, Args: []any{subjects.Issue, access.VisibilityArgument(*model.ServerViewer)}})
 	oneSide(t, "listIssueRootMessagesQuery",
-		benchtime.Statement{SQL: listIssueRootMessagesQuery, Args: []any{subjects.Issue}})
+		benchtime.Statement{SQL: listSeenIssueRootMessagesQuery, Args: []any{subjects.Issue, access.VisibilityArgument(*model.ServerViewer)}})
 	oneSide(t, "listArtifactAsksQueryOpen",
 		benchtime.Statement{SQL: listArtifactAsksQueryOpen, Args: []any{subjects.AnchoredDocument}})
 

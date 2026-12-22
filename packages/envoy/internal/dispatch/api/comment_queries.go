@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -96,6 +97,7 @@ func (s *server) listComments(w http.ResponseWriter, r *http.Request) {
 // (refuseThreadPageAtCut).
 func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner owner, artifactFilter, name string) {
 	var page *threadPage
+	var credential []byte
 	if owner.IssueKey != nil {
 		// Only the issue route accepts paging parameters, and only at the present.
 		if refuseThreadPageAtCut(w, r) {
@@ -107,6 +109,11 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		credential, err = s.requestCredentialArgument(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	trees := wantsDisplayTrees(r)
 	cut, atCut := asof.CutFrom(r.Context())
@@ -114,7 +121,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 	var basis commentListBasis
 	if !atCut {
 		var err error
-		basis, err = s.readCommentListBasis(r.Context(), owner)
+		basis, err = s.readCommentListBasisFor(r.Context(), owner, credential)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -124,10 +131,10 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 			return
 		}
 		key = listAnswerKeyFor(r, commentListRoute, name, etag)
-		if s.listAnswers.answer(w, key) {
+		if (basis.ownerHeld || owner.IssueKey == nil) && s.listAnswers.answer(w, key) {
 			return
 		}
-		if page == nil {
+		if page == nil && (basis.ownerHeld || owner.IssueKey == nil) {
 			answer, err := s.commentListAnswer(r.Context(), owner, artifactFilter, name, trees, basis)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
@@ -144,9 +151,25 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 	// present shows every reader.
 	var reads any
 	var err error
-	if page == nil {
+	switch {
+	case !atCut && owner.IssueKey != nil && !basis.ownerHeld:
+		if page == nil {
+			reads = []shapedComment{}
+		} else {
+			reads = commentThreadPage{Threads: []commentThreadRow{}}
+		}
+	case page == nil:
+		ctx, q := r.Context(), s.deps.Store.Pool
 		var comments []model.Comment
-		comments, err = s.loadOwnerComments(r.Context(), s.deps.Store.Pool, everyReader, owner, artifactFilter)
+		if owner.IssueKey == nil {
+			comments, err = s.loadOwnerComments(ctx, q, everyReader, owner, artifactFilter)
+		} else {
+			comments, err = queryOwnerComments(ctx, q, owner, artifactFilter,
+				" and "+access.IssueProjectClause("$1", access.ResolveArgumentSQL("$3")), credential)
+			if err == nil {
+				comments, err = s.hydrateCommentSideTables(ctx, q, everyReader, comments)
+			}
+		}
 		if err == nil {
 			_, err = s.commentsAtTheCut(r.Context(), comments, elementsOf(""), trees)
 		}
@@ -155,7 +178,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 			reads = shapedComments(comments, reader)
 			reader.resolve()
 		}
-	} else {
+	default:
 		reads, err = s.readCommentThreadPage(r.Context(), *owner.IssueKey, artifactFilter, *page, trees)
 	}
 	if err != nil {
@@ -201,31 +224,46 @@ func (b commentListBasis) keeps() bool {
 // path the caller spelled (writeKeptListAnswer). The issue's row and the watermark's are each read
 // once, joined to a one-row table so that a key no row holds still answers a row.
 func (s *server) readCommentListBasis(ctx context.Context, owner owner) (commentListBasis, error) {
-	var query, value string
+	return s.readCommentListBasisFor(ctx, owner, nil)
+}
+
+// readCommentListBasisFor checks issue sight before reading the watermark or consulting the
+// cache. Only the server's cache warmer reads an issue basis without a credential.
+func (s *server) readCommentListBasisFor(ctx context.Context, owner owner, credential []byte) (commentListBasis, error) {
+	var query string
+	var args []any
 	switch {
 	case owner.IssueKey != nil:
-		query, value = `
-			select `+commentListStampSQL+`,
+		args = []any{*owner.IssueKey}
+		scope, visible := "", ""
+		if credential != nil {
+			scope = `with comment_visibility as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)`
+			visible = " and " + access.ProjectClause("i.project_key", "(select arg from comment_visibility)")
+			args = append(args, credential)
+		}
+		query = scope + `
+			select ` + commentListStampSQL + `,
 			       coalesce(i.last_seq, 0), i.created_at, i.key is not null
 			from (values (1)) as one(x)
-			left join issues i on i.key = $1
-			left join (select seq, xmin from comment_watermarks where issue_key = $1) w on true
-		`, *owner.IssueKey
+			left join issues i on i.key = $1` + visible + `
+			left join (select seq, xmin from comment_watermarks where issue_key = $1) w on i.key is not null
+		`
 	case owner.ArtifactID != nil:
-		query, value = `
-			select `+commentListStampSQL+`,
+		query = `
+			select ` + commentListStampSQL + `,
 			       coalesce((select max(seq) from events where artifact_id = $1), 0),
 			       null::timestamptz,
 			       exists(select 1 from artifacts where id = $1)
 			from (values (1)) as one(x)
 			left join (select seq, xmin from comment_watermarks where artifact_id = $1) w on true
-		`, *owner.ArtifactID
+		`
+		args = []any{*owner.ArtifactID}
 	default:
 		return commentListBasis{}, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
 	var basis commentListBasis
 	var createdAt *time.Time
-	if err := s.deps.Store.Pool.QueryRow(ctx, query, value).Scan(&basis.watermark, &basis.raisedBy, &basis.epoch, &basis.storage,
+	if err := s.deps.Store.Pool.QueryRow(ctx, query, args...).Scan(&basis.watermark, &basis.raisedBy, &basis.epoch, &basis.storage,
 		&basis.lastSeq, &createdAt, &basis.ownerHeld); err != nil {
 		return commentListBasis{}, fmt.Errorf("read the comment list's watermark: %w", err)
 	}
