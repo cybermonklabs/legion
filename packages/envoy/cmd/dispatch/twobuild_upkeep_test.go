@@ -52,7 +52,7 @@ const releaseBeforeProcesses = `server_processes
 func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *testing.T) {
 	previous := openPreviousBuild(t)
 	db := storetest.OpenFrom(t, "upkeep previous schema "+previous.dir, func(url string) error {
-		migrateInOrder(t, url, previous.executable())
+		migrateInOrder(t, url, laneStep{previous.executable(), "boot"})
 		return nil
 	})
 	if upkeepSQLBool(t, db, `select to_regclass('embedding_queue') is not null`) {

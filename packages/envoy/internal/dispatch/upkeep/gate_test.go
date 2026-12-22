@@ -33,7 +33,7 @@ import (
 func TestSearchUpkeepGate(t *testing.T) {
 	t.Run("all live processes support upkeep and the state is activated", func(t *testing.T) {
 		f := openFixture(t, false)
-		registration, err := processes.Register(t.Context(), f.Pool, processes.Instance{SigningKeys: []string{"key"}})
+		registration, err := processes.Register(t.Context(), f.Pool, processes.Instance{SigningKeys: []string{"key"}}, nil)
 		must(t, err)
 		t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
 		w, _ := f.worker(t)
@@ -362,7 +362,7 @@ func TestTheRegistrationTriggerReadsTheRowOfItsOwnStatement(t *testing.T) {
 	}
 
 	activate()
-	registration, err := processes.Register(t.Context(), f.Pool, processes.Instance{SigningKeys: []string{"key"}})
+	registration, err := processes.Register(t.Context(), f.Pool, processes.Instance{SigningKeys: []string{"key"}}, nil)
 	must(t, err)
 	t.Cleanup(func() { _ = registration.Deregister(context.Background()) })
 	requireOn("(a) this build's registration", f.Pool)

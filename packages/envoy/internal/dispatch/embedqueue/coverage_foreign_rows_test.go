@@ -256,17 +256,21 @@ func TestForeignRowsReadsEmbeddingsThroughTheModelIndexes(t *testing.T) {
 		from unnest($1::text[]) k(kind), generate_series(1, $3::int) g,
 		     lateral (select 'A text of the plan fixture ' || k.kind || ' ' || g as text) t,
 		     lateral (select t.text, ` + contentHash("t.text") + ` as hash) s`
-	mustExec(t, database.Pool, `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
-		select k.kind, k.kind || '-' || g, s.text, s.hash, s.hash, $2::text, $4::vector, now()`+items+`
-		where g % 100 >= 2`,
-		coverageKinds, configuredIdentity, foreignRowsPlanRowsPerKind, zeroVector)
-	mustExec(t, database.Pool, `
-		insert into embedding_queue (kind, id, text_snapshot, content_hash, dead, dead_model, confirmed_failures)
-		select k.kind, k.kind || '-' || g, s.text, s.hash,
-		       g % 100 = 1, case when g % 100 = 1 then $2::text end, case when g % 100 = 1 then 10 else 0 end`+items+`
-		where g % 100 < 2`,
-		coverageKinds, configuredIdentity, foreignRowsPlanRowsPerKind)
+	// The planner fixture reads only these two tables. Their triggers stay off while seeding so
+	// the inserts do not also do the upkeep of 8,000 synthetic items of each kind.
+	withTablesTriggersOff(t, database, []string{"embeddings", "embedding_queue"}, func(q querier) {
+		mustExec(t, q, `
+			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
+			select k.kind, k.kind || '-' || g, s.text, s.hash, s.hash, $2::text, $4::vector, now()`+items+`
+			where g % 100 >= 2`,
+			coverageKinds, configuredIdentity, foreignRowsPlanRowsPerKind, zeroVector)
+		mustExec(t, q, `
+			insert into embedding_queue (kind, id, text_snapshot, content_hash, dead, dead_model, confirmed_failures)
+			select k.kind, k.kind || '-' || g, s.text, s.hash,
+			       g % 100 = 1, case when g % 100 = 1 then $2::text end, case when g % 100 = 1 then 10 else 0 end`+items+`
+			where g % 100 < 2`,
+			coverageKinds, configuredIdentity, foreignRowsPlanRowsPerKind)
+	})
 	// A plan is chosen on the tables' statistics, which a table just filled has none of until it
 	// is analyzed; the vacuum marks their pages all-visible, as autovacuum has production's.
 	mustExec(t, database.Pool, `vacuum analyze embeddings, embedding_queue`)
