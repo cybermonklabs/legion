@@ -67,7 +67,6 @@ const (
 // as blocked by.
 type cutReadForm struct {
 	children, row, blocks string
-	childScoped           bool
 }
 
 // at is each of the form's statements bound to cut.
@@ -75,19 +74,19 @@ func (f cutReadForm) at(t testing.TB, cut asof.Cut) cutReadForm {
 	t.Helper()
 	return cutReadForm{
 		children: boundAtCut(t, f.children, cut), row: boundAtCut(t, f.row, cut),
-		blocks: boundAtCut(t, f.blocks, cut), childScoped: f.childScoped,
+		blocks: boundAtCut(t, f.blocks, cut),
 	}
 }
 
-// The unscoped oracle starts at the parent in the issue shadow, not the candidate-key index.
+// The oracle starts at the parent in the issue shadow, not the candidate-key index.
 var mainCutIssueChildren = issueChildrenSelect(
 	`issues where parent_key = $1`,
 	`subtree s join lateral (select key, status, updated_at from issues where parent_key = s.key offset 0) i on true`,
-	`issues i join rollup r on r.root = i.key`, `where i.parent_key = $1 `, false)
+	`issues i join rollup r on r.root = i.key`, `where i.parent_key = $1 `)
 
 var (
 	mainCutReads      = cutReadForm{children: mainCutIssueChildren, row: mainIssueRowStatementAtCut, blocks: issueBlocksStatement}
-	candidateCutReads = cutReadForm{children: issueChildrenForViewerAtCut, row: issueRowWithProgressStatementAtCut, blocks: issueBlocksStatementAtCut, childScoped: true}
+	candidateCutReads = cutReadForm{children: issueChildrenForViewerAtCut, row: issueRowWithProgressStatementAtCut, blocks: issueBlocksStatementAtCut}
 )
 
 // issueBlocksStatementAtCutKeepingLaterMatches is the wrong variant of ao-bounded:
@@ -440,17 +439,17 @@ func TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered(t *testing.T) {
 		answered := map[string]map[string][][]any{}
 		for _, read := range []struct {
 			name, main, candidate string
-			scope                 bool
 		}{
-			{cutRowRead, mains.row, candidates.row, false},
-			{cutChildrenRead, mains.children, candidates.children, true},
-			{cutBlockedRead, mains.blocks, candidates.blocks, false},
+			{cutRowRead, mains.row, candidates.row},
+			{cutChildrenRead, mains.children, candidates.children},
+			{cutBlockedRead, mains.blocks, candidates.blocks},
 		} {
 			answered[read.name] = map[string][][]any{}
 			for _, key := range w.keys() {
-				rows := cutRows(t, database, read.candidate, cutReadArgs(key, read.scope)...)
+				args := cutReadArgs(key, read.name)
+				rows := cutRows(t, database, read.candidate, args...)
 				answered[read.name][key] = rows
-				mainRows := rowTexts(cutRows(t, database, read.main, key))
+				mainRows := rowTexts(cutRows(t, database, read.main, args...))
 				requireSameAnswers(t, fmt.Sprintf("the %s read of %s at %s", read.name, key, name), rowTexts(rows), mainRows)
 				if read.name == cutBlockedRead {
 					requireSameAnswers(t, fmt.Sprintf("the blocked-by read whose candidates keep the matches after the cut, of %s at %s", key, name),
@@ -502,7 +501,7 @@ func TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered(t *testing.T) {
 	}
 
 	first := w.cuts[0]
-	uncut := cutRows(t, database, issueChildrenForViewerAtCut, cutReadArgs(w.subject, true)...)
+	uncut := cutRows(t, database, issueChildrenForViewerAtCut, cutReadArgs(w.subject, cutChildrenRead)...)
 	if keys := firstColumn(uncut); !slices.Contains(keys, w.added) || slices.Contains(expected[0].children[w.subject], w.added) {
 		t.Errorf("the children read with the cut taken off answers %v: want it to answer %s, the child added after the first cut", keys, w.added)
 	}
@@ -694,7 +693,6 @@ var boundedStepNames = [boundedSteps]string{
 // read at each step and the plan it read them by, whose outline a broken bound prints.
 type boundedRead struct {
 	name, text string
-	scope      bool
 	blocks     [boundedSteps]float64
 	plans      [boundedSteps]json.RawMessage
 }
@@ -709,14 +707,14 @@ type boundedForm struct {
 // newBoundedForm is the three statements of form, bound to the cut, measured under name.
 func newBoundedForm(name string, form cutReadForm) *boundedForm {
 	return &boundedForm{name: name, reads: []*boundedRead{
-		{name: cutChildrenRead, text: form.children, scope: form.childScoped},
+		{name: cutChildrenRead, text: form.children},
 		{name: cutRowRead, text: form.row},
 		{name: cutBlockedRead, text: form.blocks},
 	}}
 }
 
-func cutReadArgs(key string, scoped bool) []any {
-	if scoped {
+func cutReadArgs(key, read string) []any {
+	if read == cutChildrenRead {
 		return []any{key, access.VisibilityArgument(*model.ServerViewer)}
 	}
 	return []any{key}
@@ -952,7 +950,7 @@ func (r *boundedRig) measure(step boundedStep) {
 	used := []string{}
 	for _, form := range r.forms() {
 		for _, read := range form.reads {
-			blocks, plan := sharedBlocks(t, r.database, read.text, cutReadArgs(r.subject, read.scope)...)
+			blocks, plan := sharedBlocks(t, r.database, read.text, cutReadArgs(r.subject, read.name)...)
 			read.blocks[step], read.plans[step] = blocks, plan
 			t.Logf("%s: %s %s read %.0f shared blocks", boundedStepNames[step], form.name, read.name, blocks)
 			for _, node := range explaintest.Nodes(t, plan) {
@@ -966,7 +964,7 @@ func (r *boundedRig) measure(step boundedStep) {
 	for _, form := range r.forms() {
 		answered[form] = map[string][][]any{}
 		for _, read := range form.reads {
-			answered[form][read.name] = cutRows(t, r.database, read.text, cutReadArgs(r.subject, read.scope)...)
+			answered[form][read.name] = cutRows(t, r.database, read.text, cutReadArgs(r.subject, read.name)...)
 		}
 	}
 	for _, form := range []*boundedForm{r.candidates, r.wrong} {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -69,8 +70,20 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 		conn.Send(*refusal)
 		return false
 	}
-	if spec.kind == legionIssueView && !h.admitLegionIssue(conn, frame, &spec) {
-		return false
+	if spec.kind == legionIssueView {
+		reads, err := h.admitLegionIssue(frame.caller, spec.issue)
+		if err == nil && !reads {
+			conn.Send(liveRefusal(frame.Sub, apicode.IssueNotFound.V1Name(), "no issue "+spec.issue))
+			return false
+		}
+		spec.caller = frame.caller
+		spec.key += "\x00" + access.ResolutionKey(frame.caller)
+		if err != nil {
+			// No resume or cached answer is usable without proven sight. The worker
+			// checks current access again, then either refuses or sends a fresh snapshot.
+			spec.admissionPending = true
+			frame.Resume = nil
+		}
 	}
 	var held *DeliveryLiveRevs
 	if frame.Resume != nil {
@@ -103,6 +116,10 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 			return false
 		}
 	}
+	if spec.admissionPending {
+		g.nextPendingIssue++
+		spec.key += "\x00pending:" + strconv.FormatUint(g.nextPendingIssue, 10)
+	}
 	subs := g.conns[conn]
 	if subs == nil {
 		subs = map[string]*deliverySub{}
@@ -134,29 +151,19 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 	return true
 }
 
-// admitLegionIssue requires an existing visible issue before Subscribe reads resume or reuses a cached answer.
-func (h *deliveryHub) admitLegionIssue(conn deliveryLiveConn, frame deliverySubscription, spec *deliveryLiveSpec) bool {
-	reads := false
-	if frame.caller.Credential != nil {
-		ctx := poolguard.WithTransactionTracking(h.lifetime)
-		project, _, err := issueProject(ctx, h.server.deps.Store.Pool, spec.issue)
-		if err == nil && project != "" {
-			var viewer model.Viewer
-			viewer, err = h.server.viewerOf(ctx, frame.caller)
-			reads = err == nil && viewerReads(viewer, project)
-		}
-		if err != nil {
-			conn.Send(liveRefusal(frame.Sub, "INTERNAL", "could not read the issue"))
-			return false
-		}
+// admitLegionIssue resolves sight before looking up the key, even for a missing issue.
+// An error proves neither sight nor absence, so Subscribe leaves it for a fresh worker read.
+func (h *deliveryHub) admitLegionIssue(caller model.Actor, key string) (bool, error) {
+	if caller.Credential == nil {
+		return false, nil
 	}
-	if !reads {
-		conn.Send(liveRefusal(frame.Sub, "ISSUE_NOT_FOUND", "no issue "+spec.issue))
-		return false
+	ctx := poolguard.WithTransactionTracking(h.lifetime)
+	viewer, err := h.server.viewerOf(ctx, caller)
+	if err != nil {
+		return false, err
 	}
-	spec.caller = frame.caller
-	spec.key += "\x00" + access.ResolutionKey(frame.caller)
-	return true
+	project, _, err := issueProject(ctx, h.server.deps.Store.Pool, key)
+	return err == nil && project != "" && viewerReads(viewer, project), err
 }
 
 // Unsubscribe drops conn's sub; a view's last sub drops the view, and the hub's last its generation.
@@ -295,8 +302,9 @@ type hubGeneration struct {
 	// would keep its generation, its LISTEN connection and its reads of the event log for it.
 	feeds chan hubEventFeed
 
-	views map[string]*deliveryView // by canonical view key
-	conns map[deliveryLiveConn]map[string]*deliverySub
+	views            map[string]*deliveryView // by canonical view key
+	conns            map[deliveryLiveConn]map[string]*deliverySub
+	nextPendingIssue uint64
 
 	// change is where the hub stands in the delivery change log (delivery.ChangeCursor): the last
 	// change read and its at, to tell a reset log, and its ReadAt the hub's last read of the log to
@@ -431,6 +439,8 @@ type deliveryLiveSpec struct {
 	issue  string
 	key    string
 	caller model.Actor
+	// An unverified subscription has a private view and can never reuse a cached body.
+	admissionPending bool
 }
 
 // deliveryFreshnessHeard is the freshness row as the hub last heard it, and the population's

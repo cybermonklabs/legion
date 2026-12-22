@@ -189,6 +189,9 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 				sub.told = true
 				sent++
 			}
+			if spec.admissionPending {
+				h.dropLocked(sub.conn, sub.id)
+			}
 		}
 	case err != nil:
 		if g.ctx.Err() == nil {
@@ -202,6 +205,7 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		view.lastDirty, view.notBefore = now, now.Add(deliveryLiveRetry)
 		view.countMark(deliveryMarkRetry)
 	default:
+		view.spec.admissionPending = false
 		if g.epoch != epoch {
 			// The change log was reset while it read, so its position names nothing in the new
 			// one, and no change of the new log was recorded at it.

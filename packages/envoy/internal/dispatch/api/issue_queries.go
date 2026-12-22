@@ -3002,7 +3002,7 @@ var issueChildrenForViewer = issueChildrenSelect(
 		select c.key, c.status, c.updated_at from issues c
 		where c.parent_key = s.key and `+issueChildrenViewerClause+` offset 0
 	) i`,
-	`issues i join rollup r on r.root = i.key`, `where i.parent_key = $1 `, true)
+	`issues i join rollup r on r.root = i.key`, `where i.parent_key = $1 `)
 
 var issueChildrenForViewerAtCut = issueChildrenSelect(
 	issueCandidateVisibleChildren(`$1`, `c`),
@@ -3010,7 +3010,7 @@ var issueChildrenForViewerAtCut = issueChildrenSelect(
 	`rollup r cross join lateral (
 		select c.key, c.title, c.status, c.claimed_by, c.claimed_at
 		from issues c where c.key = r.root and c.parent_key = $1 offset 0
-	) i`, ``, true)
+	) i`, ``)
 
 func issueCandidateVisibleChildren(parent, alias string) string {
 	return issueCandidateChildrenWhere(parent, `c.key, c.status, c.updated_at`, alias, ` and `+issueChildrenViewerClause)
@@ -3031,11 +3031,7 @@ func issueChildrenForViewerAt(ctx context.Context) string {
 // the statement's where clause with a space after it ("" for none). The blocker lookup reads
 // issues, which is shadowed at a cut. It filters details by project sight without dropping
 // dependency keys from issue_links. The lateral fences each blocker lookup.
-func issueChildrenSelect(children, step, answers, answered string, scoped bool) string {
-	blockerSight := ""
-	if scoped {
-		blockerSight = " and " + access.ProjectClause("b.project_key", "$2")
-	}
+func issueChildrenSelect(children, step, answers, answered string) string {
 	return `
 		with recursive subtree as (
 			select key as root, key, 1 as depth, status, updated_at from ` + children + `
@@ -3063,7 +3059,7 @@ func issueChildrenSelect(children, step, answers, answered string, scoped bool) 
 			from issue_links l
 			left join lateral (
 				select b.key, b.title, b.status from issues b
-				where b.key = l.target_key` + blockerSight + ` offset 0
+				where b.key = l.target_key and ` + access.ProjectClause("b.project_key", "$2") + ` offset 0
 			) b on true
 			where l.issue_key = i.key and l.kind = 'blocked_by'
 		) blockers on true

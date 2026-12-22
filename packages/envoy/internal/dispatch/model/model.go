@@ -1509,7 +1509,7 @@ type NearCopyChecksPage struct {
 // ActiveAt is the newest updated_at anywhere in the child's subtree. Needs and Claim are the
 // child's own, each left out when it has none: Needs the sorted keys of the issues it waits on,
 // the elements of Issue's blocked_by, and Claim the claim holding it, in Issue's shape.
-// Blockers describes those issues in key order, or [] when there are none.
+// Blockers describes only visible issues, in key order, or [] when none are visible.
 type IssueChild struct {
 	Key           string         `json:"key"`
 	Title         string         `json:"title"`
