@@ -184,12 +184,24 @@ func (st *stepping) tellMerger(ti int) {
 	st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: merger, Role: Merger, Body: words}})
 }
 
-// A pass can go stale before a task enters its merge.
+// A pass can go stale before a task enters its merge: reruns a reset bound at the merge, or a reset
+// recorded before the merge (an approval that reads no with its reason, resetOn) whose stale steps
+// run again here, as a reset at the merge runs them (rerunAgain), or the merger holds with nothing to
+// lift it: no round stands at the merge to set the approval yes again. The core keeps no cause of an
+// earlier reset, so the testing steps run again too, as for a new commit.
 func (st *stepping) afterEntry(t Task, step LineStep) {
-	if step.Phase != Merging || len(t.Reruns) == 0 {
+	if step.Phase != Merging {
 		return
 	}
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
+	if len(t.Reruns) == 0 {
+		pr := st.s.PullRequest
+		if rolePlace(t, Reviewer) == 0 || pr.State != PullRequestOpen || pr.Approval.Yes || pr.ResetWhy == "" {
+			return
+		}
+		st.rerunAgain(ti, pr.ResetWhy, stalePlaces(st.s, t, true), true)
+		return
+	}
 	st.oweRerun(ti)
 	st.tellMerger(ti)
 }
@@ -403,14 +415,18 @@ func (st *stepping) supersedeReruns(t Task) {
 // already lack an approval. A dismissal without an approval has nothing to reset.
 // Each reset that applies names its own cause: the approval's reason and the reruns it owes are
 // told why this reset happened, never an earlier reset's reason (a dismissal's where a head move
-// now makes the testing passes stale too).
+// now makes the testing passes stale too). A task held at its merge (a hold keeps the task's place)
+// stands at it again once released, so its reruns are bound here too; their first start waits for
+// the release (oweRerun owes none while it is held, and the release's settle starts it,
+// oweCarriedReruns).
 func (st *stepping) resetOn(ti int, e ownEvent) {
 	why, testing, ok := resetBy(e)
 	if !ok {
 		return
 	}
 	t := st.s.Tasks[ti]
-	atMerge := standing(t) == Merging
+	step, _ := stepAt(t, t.At)
+	atMerge := standing(t) == Merging || t.State == TaskHeld && step.Phase == Merging
 	if st.s.PullRequest.Approval.Yes {
 		st.s.PullRequest.Approval = Approval{}
 	} else if !testing || !atMerge {

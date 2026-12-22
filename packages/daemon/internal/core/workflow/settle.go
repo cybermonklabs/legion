@@ -51,9 +51,10 @@ func settle(s State, at core.Time) (State, []Effect) {
 // its held and owed starts (endOverRuns, the agent wait's withdrawal) leaves none of the rerun's own
 // starts standing, so without this the task stays idle at its merge with its merger told to hold
 // (CHECK's S3OnMain finding of 2026-12-20 18:16Z); and in the issue's own generation a stale step
-// whose start nothing owes or holds, and whose run is not open, is started again the same way. It
-// owes the start as the merge's entry does (oweRerun), told why the task's reruns are owed
-// (Task.RerunWhy). A task whose merge stood on a pull request a replacement since
+// whose start nothing owes or holds, and whose run is not open, is started again the same way, as
+// the first rerun a reset bound while the task was held at its merge is at the first settle after its
+// release (resetOn). It owes the start as the merge's entry does (oweRerun), told why the task's
+// reruns are owed (Task.RerunWhy). A task whose merge stood on a pull request a replacement since
 // took the place of (ReplacedAtMerge) owes what the replacement owes instead (resetForReplacement),
 // whether or not something starts its old first rerun.
 func (st *stepping) oweCarriedReruns() {

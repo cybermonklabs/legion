@@ -270,6 +270,99 @@ func TestARerunsHeldStartOutlivesAHoldOfItsTaskAtItsMerge(t *testing.T) {
 	})
 }
 
+// A reset before a task stands at its merge leaves its approval no with the reset's reason, and no
+// round stands at the merge to set it yes again (final review of #11469 at 08819779, M1): the
+// merger was told to hold at the first fact at the merge (tellMerger) and nothing could lift it. The
+// stale steps now run again in place when the task enters its merge, or, for a task held at its
+// merge, once it is released:
+//   - (a) a new commit that is no merge of main while task a stands at its retro; the retro's
+//     completion moves it into its merge;
+//   - (c) a dismissal of another review (99) on the task's own pull request while the reviewer's
+//     approval (review 21) of the head stands: the round still passes on that approval, so the
+//     task moves on with its approval no;
+//   - (b) a new commit while the task is held at its merge: the hold keeps its place, so the reset
+//     binds the reruns, and the settle after the release starts the first.
+//
+// Each owes the tester's step at place 3 first, then the reviewer's (the core keeps no cause of an
+// earlier reset, so a new commit's stale steps), and the merger holds told why. The control: a merge
+// of main at the retro keeps the approval yes, so the entry owes nothing again and tells no hold.
+func TestAResetBeforeTheMergeRunsItsStaleStepsAgainThere(t *testing.T) {
+	t.Parallel()
+	atRetroApproved := with(atRetro(), func(s *State) {
+		s.PullRequest = abYes("h2")
+		s.PullRequest.MergerTold = ""
+	})
+	retroAt := func(commit string) Event {
+		r := retroReport(4, "fit")
+		r.Commit = commit
+		return NewReport(320, r)
+	}
+	push := func(newWork bool) Event {
+		e := abChange(abGitHub("h3"), "synchronize", newWork)
+		e.At = 250
+		return e
+	}
+	stale := func(t *testing.T, s State, effects []Effect, why, head string) {
+		t.Helper()
+		a := s.Tasks[0]
+		if a.At != 6 || !slices.Equal(a.Reruns, []int64{3, 4}) || a.RerunWhy != why || rrOwed(effects, Tester, 3) == 0 ||
+			s.PullRequest.Approval.Yes || s.PullRequest.MergerTold != "hold@"+head {
+			t.Fatalf("task a at %d owes reruns %v for %q (tester's start at place 3 owed %v), the approval yes %v, the merger's mark %q; want it at its merge 6 owing [3 4] for %q, the tester's start owed, the approval no and hold@%s: %v",
+				a.At, a.Reruns, a.RerunWhy, rrOwed(effects, Tester, 3) != 0, s.PullRequest.Approval.Yes, s.PullRequest.MergerTold, why, head,
+				effectKinds(effects))
+		}
+	}
+	t.Run("(a) a new commit at the retro", func(t *testing.T) {
+		t.Parallel()
+		s, _ := rrStep(t, atRetroApproved, push(true))
+		if s.PullRequest.Approval.Yes || s.PullRequest.ResetWhy != abWhyNewWork || len(s.Tasks[0].Reruns) != 0 {
+			t.Fatalf("the new commit at the retro left the approval yes %v for %q, reruns %v; want no for %q and none bound before the merge",
+				s.PullRequest.Approval.Yes, s.PullRequest.ResetWhy, s.Tasks[0].Reruns, abWhyNewWork)
+		}
+		s, effects := rrStep(t, s, retroAt("h3"))
+		stale(t, s, effects, abWhyNewWork, "h3")
+		if told := rpMerger(effects); !slices.Equal(told, []string{abReadsNo(abWhyNewWork)}) {
+			t.Fatalf("the entry told the merger %q, want once to hold: %q", told, abReadsNo(abWhyNewWork))
+		}
+	})
+	t.Run("(c) a dismissal of another review at the review step", func(t *testing.T) {
+		t.Parallel()
+		start := reviewing(ReviewDecision{State: DecisionApproved, Head: "h2", Review: 21}, abGitHub("h2"))
+		start.PullRequest.Approval = Approval{Yes: true, Head: "h2"}
+		s, effects := rrStep(t, start, abReview(start, abPerson(99, ReviewDismissed, "h2")))
+		if s.Tasks[0].At != 5 || s.PullRequest.Approval.Yes || s.PullRequest.ResetWhy != abWhyDismissed {
+			t.Fatalf("the dismissal left task a at %d, the approval yes %v for %q; want it moved on to its retro on the standing approval of review 21, the approval no for %q: %v",
+				s.Tasks[0].At, s.PullRequest.Approval.Yes, s.PullRequest.ResetWhy, abWhyDismissed, effectKinds(effects))
+		}
+		s, effects = rrStep(t, s, retroAt("h2"))
+		stale(t, s, effects, abWhyDismissed, "h2")
+	})
+	t.Run("(b) a new commit while the task is held at its merge", func(t *testing.T) {
+		t.Parallel()
+		start := with(abAtMerge(abYes("h2")), func(s *State) { s.Tasks[0].State = TaskHeld })
+		s, effects := rrStep(t, start, push(true))
+		if a := s.Tasks[0]; !slices.Equal(a.Reruns, []int64{3, 4}) || a.RerunWhy != abWhyNewWork || rrOwed(effects, Tester, 3) != 0 || s.PullRequest.Approval.Yes {
+			t.Fatalf("the new commit to the held task bound reruns %v for %q (tester's start owed %v), the approval yes %v; want [3 4] bound for %q, no start while held, the approval no: %v",
+				a.Reruns, a.RerunWhy, rrOwed(effects, Tester, 3) != 0, s.PullRequest.Approval.Yes, abWhyNewWork, effectKinds(effects))
+		}
+		s = with(s, func(s *State) { s.Tasks[0].State = TaskRunning })
+		s, effects = rrStep(t, s, NewSettle(300))
+		if a := s.Tasks[0]; rrOwed(effects, Tester, 3) == 0 || !slices.Equal(a.Reruns, []int64{3, 4}) {
+			t.Fatalf("the settle after the release owed the tester's start at place 3 %v with reruns %v; want it owed with [3 4]: %v",
+				rrOwed(effects, Tester, 3) != 0, a.Reruns, effectKinds(effects))
+		}
+	})
+	t.Run("control: a merge of main at the retro", func(t *testing.T) {
+		t.Parallel()
+		s, _ := rrStep(t, atRetroApproved, push(false))
+		s, effects := rrStep(t, s, retroAt("h3"))
+		if a := s.Tasks[0]; a.At != 6 || len(a.Reruns) != 0 || rrOwed(effects, Tester, 3) != 0 || !s.PullRequest.Approval.Yes || len(rpMerger(effects)) != 0 {
+			t.Fatalf("task a at %d owes reruns %v (tester owed %v), the approval yes %v, the merger told %q; want it at its merge 6 owing nothing, the approval yes, no hold: %v",
+				a.At, a.Reruns, rrOwed(effects, Tester, 3) != 0, s.PullRequest.Approval.Yes, rpMerger(effects), effectKinds(effects))
+		}
+	})
+}
+
 // A reset withdraws a held rerun start using the same rule as a task start: a wait with no
 // episode emits no moot; a wait from an earlier generation ends with the run.
 func TestAResetWithdrawsAHeldRerunStartAsTheTaskWithdrawsIt(t *testing.T) {
