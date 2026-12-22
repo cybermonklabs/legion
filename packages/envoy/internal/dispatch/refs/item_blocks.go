@@ -1615,7 +1615,7 @@ func ReadItemWindows(ctx context.Context, q store.Queryer, kind ItemKind, itemID
 	if err != nil || !aligned {
 		return nil, true, false, err
 	}
-	return itemblocks.Windows(windowContext, itemWindowBlocks(blocks, ids)), true, true, nil
+	return ItemWindows(windowContext, blocks, ids), true, true, nil
 }
 
 // ItemWindowSource is the stored input token for a split window write. The item row version
