@@ -1527,8 +1527,8 @@ interface Box {
 const LINE_ITEMS = {
   copy: COPY_REF_SELECTOR,
   mark: "[data-inbox-approval]",
-  priority: "[data-inbox-priority]",
-  urgency: "[data-inbox-urgency]",
+  priority: "[data-inbox-priority], [data-ask-head-priority]",
+  urgency: "[data-inbox-urgency], [data-ask-head-urgency]",
 } as const;
 
 /** A box as a failure prints it, to a tenth of a pixel. */
@@ -1540,9 +1540,9 @@ function boxWords(box: Box): string {
 /** Reads the boxes of row `row`'s own items on the line its approval mark stands on and on the
  *  line its owner stands on - the mark, the priority tag, the urgency mark, the issue key and the
  *  copy-reference button - and requires that no two of them overlap by more than half a pixel
- *  each way and that each stands inside the row's box. The key is the span of the owner's link
- *  that reads it, since a thread row's owner link carries no marker of its own. The two lines are
- *  the band from the top of the mark or the key, whichever is higher, to the bottom of the lower:
+ *  each way and that each stands inside the row's box. The key comes from the shared head
+ *  or the short row's owner link. The two lines are the band from the top of the mark or the
+ *  key, whichever is higher, to the bottom of the lower:
  *  what a card draws under them stands on neither. A failure prints the row and every box. */
 async function expectLineItemsApart(page: Page, row: PlacedMark): Promise<void> {
   // Every caller reads each row's mark words with a waiting `expect` before this, so the list has
@@ -1553,7 +1553,7 @@ async function expectLineItemsApart(page: Page, row: PlacedMark): Promise<void> 
         const { bottom, left, right, top } = part.getBoundingClientRect();
         return { bottom, left, right, top };
       };
-      const keySpan = [...element.querySelectorAll("a > span")].find(
+      const keySpan = [...element.querySelectorAll("[data-ask-issue-key], a > span")].find(
         (span) => span.textContent?.trim() === key
       );
       const mark = element.querySelector(selectors.mark);
@@ -1769,7 +1769,10 @@ async function expectMarkAndKeyInCard(scope: Page | Locator, rowId: string): Pro
     };
     return {
       card: across(row),
-      key: across(row.querySelector("[data-inbox-owner] > span")),
+      key: across(
+        row.querySelector("[data-ask-issue-key]") ??
+          row.querySelector("[data-inbox-owner] > span")
+      ),
       mark: across(row.querySelector("[data-inbox-approval]")),
     };
   });

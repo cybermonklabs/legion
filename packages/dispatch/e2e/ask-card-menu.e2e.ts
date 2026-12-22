@@ -164,14 +164,16 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
   await expectMenu(page, card, GROUPS, false);
   await clearSelection(page);
 
-  // The urgency is the card's edge alone, but a decision block keeps the header the design
-  // draws, and the issue page's two views keep the word beside the kind.
-  if (surface === "decision block") {
-    await expect(hand.frame).toContainText("High");
-  } else if (ISSUE_PAGE_SURFACES.includes(surface)) {
+  // Migrated cards display one readable urgency in the shared head. The upper stack owns the
+  // Dashboard and Threads hosts, which still draw their existing urgency word here.
+  if (ISSUE_PAGE_SURFACES.includes(surface)) {
     await expect(card.getByText("High", { exact: true })).toHaveCount(1);
   } else {
-    await expect(card.getByText("High", { exact: true })).toHaveCount(0);
+    const urgency = hand.frame.locator("[data-ask-head-urgency]");
+    await expect(urgency).toHaveCount(1);
+    await expect(urgency).toHaveText("High");
+    await expect(urgency).toBeVisible();
+    await expect(urgency).toHaveAccessibleName("Urgency: High");
     await expect(card).toHaveAttribute("aria-label", "Urgency: High");
   }
   // Whose turn it is, only where it is not the reader's: the reply thread's question waits on bob.
