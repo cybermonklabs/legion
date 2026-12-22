@@ -587,6 +587,10 @@ var storedTextReads = map[string]storedTextRead{
 	}, why: "the drive names a thread root, which answers no reply_block, and a comment that carries no footer"},
 	"GET /api/v1/issues/{key}/messages/{id}": {also: []string{"/api/v1/issues/$issue/messages/$blockReplyMessage"},
 		why: "the drive names a thread root, which answers no reply_block"},
+	// A read of one conversation by its root answers it by a statement of its own
+	// (agentConversationOfRoot), and the drive reads the window, which names no root.
+	"GET /api/v1/agents/{session_id}/messages": {also: []string{"/api/v1/agents/$session/messages?root=$message"},
+		why: "the drive reads the window, and a read by root answers its one conversation by a statement of its own"},
 	// The blocks and the kept bodies of the comment whose body ends with an agent's footer
 	// (agentFooter), which a body draws as nothing and a document keeps: the drive names a
 	// comment holding none, whose every block and kept body reads the same in either mode. The
