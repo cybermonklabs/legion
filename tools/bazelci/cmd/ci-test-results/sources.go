@@ -42,10 +42,17 @@ func observeRun(r *gh.Run) runObservation {
 	return runObservation{r.ID, r.RunAttempt, r.Path, r.Event, r.CreatedAt, r.HeadSHA, r.Status, r.Conclusion, r.Repository.ID}
 }
 
-func observeJob(j *gh.Job) jobObservation {
-	return jobObservation{j.ID, j.RunID, j.RunAttempt, j.HeadSHA, j.Name, j.Status, j.Conclusion, j.StartedAt, j.CompletedAt}
+// observeJob keeps a job's steps for the Bun profile alone, whose reader finds a job's wrapper
+// artifact by its step that uploads it.
+func observeJob(j *gh.Job, profile string) jobObservation {
+	o := jobObservation{j.ID, j.RunID, j.RunAttempt, j.HeadSHA, j.Name, j.Status, j.Conclusion, j.StartedAt, j.CompletedAt, nil}
+	if profile == "kept-bun-v1" {
+		o.Steps = j.Steps
+	}
+	return o
 }
 
+// A job's steps are kept by name and conclusion; step names are the public workflow files' own.
 type jobObservation struct {
 	ID          int64     `json:"id"`
 	RunID       int64     `json:"run_id"`
@@ -56,6 +63,7 @@ type jobObservation struct {
 	Conclusion  string    `json:"conclusion"`
 	StartedAt   time.Time `json:"started_at"`
 	CompletedAt time.Time `json:"completed_at"`
+	Steps       []gh.Step `json:"steps,omitempty"`
 }
 
 // artifactObservation is an artifact as GitHub lists it, less its run's branch name.
@@ -109,6 +117,9 @@ type runKey struct {
 type sourceFiles struct {
 	paths map[inputRef]string
 	specs map[string]sourceInput
+	// archived names every entry of each artifact archive but its directories, declared or not;
+	// directories names each directory entry.
+	archived, directories map[string][]string
 	// runs and jobs are the live API's attempt and its job listing; a diagnostic has neither.
 	runs map[runKey]runObservation
 	jobs map[runKey][]jobObservation
@@ -154,7 +165,7 @@ func (r *invocation) inventory(kind, source, member, name string) error {
 
 // Live reads use the existing repository client. Diagnostics never construct a network client.
 func acquireSources(ctx context.Context, m *proofManifest, scratch string, captures map[string]string, record *invocation) (*sourceFiles, error) {
-	files := &sourceFiles{paths: make(map[inputRef]string), specs: make(map[string]sourceInput), runs: make(map[runKey]runObservation), jobs: make(map[runKey][]jobObservation)}
+	files := &sourceFiles{paths: make(map[inputRef]string), specs: make(map[string]sourceInput), archived: make(map[string][]string), directories: make(map[string][]string), runs: make(map[runKey]runObservation), jobs: make(map[runKey][]jobObservation)}
 	var client *gh.Client
 	if captures == nil {
 		client = gh.NewClient(gh.DefaultAPI(), m.Repository, os.Getenv("GITHUB_TOKEN"))
@@ -172,7 +183,7 @@ func acquireSources(ctx context.Context, m *proofManifest, scratch string, captu
 		if err := record.save(); err != nil {
 			return nil, err
 		}
-		err := acquireSource(ctx, client, s, i, scratch, captures, files, observed, record)
+		err := acquireSource(ctx, client, s, i, scratch, captures, files, observed, m.Profile, record)
 		if err != nil {
 			observed.Status, observed.Error = "incomplete", err.Error()
 			return nil, errors.Join(fmt.Errorf("source %s: %w", s.Key, err), record.save())
@@ -185,7 +196,7 @@ func acquireSources(ctx context.Context, m *proofManifest, scratch string, captu
 	return files, nil
 }
 
-func acquireSource(ctx context.Context, client *gh.Client, s sourceInput, index int, scratch string, captures map[string]string, files *sourceFiles, observed *sourceObservation, record *invocation) error {
+func acquireSource(ctx context.Context, client *gh.Client, s sourceInput, index int, scratch string, captures map[string]string, files *sourceFiles, observed *sourceObservation, profile string, record *invocation) error {
 	local := filepath.Join(scratch, "source-"+strconv.Itoa(index))
 	if client != nil {
 		run, err := client.Run(ctx, s.RunID)
@@ -220,12 +231,12 @@ func acquireSource(ctx context.Context, client *gh.Client, s sourceInput, index 
 		if j == nil || j.RunID != s.RunID || j.RunAttempt != s.Attempt || j.HeadSHA != s.HeadSHA || j.Name != s.JobName || j.Status != "completed" || j.StartedAt.IsZero() || j.CompletedAt.IsZero() {
 			return fmt.Errorf("job is absent, incomplete or does not match run/attempt/head/name")
 		}
-		observed.Job = new(observeJob(j))
+		observed.Job = new(observeJob(j, profile))
 		key := runKey{s.RunID, s.Attempt}
 		files.runs[key] = observed.Attempt
 		if files.jobs[key] == nil {
 			for i := range jobs {
-				files.jobs[key] = append(files.jobs[key], observeJob(&jobs[i]))
+				files.jobs[key] = append(files.jobs[key], observeJob(&jobs[i], profile))
 			}
 		}
 		if err := record.save(); err != nil {
@@ -297,6 +308,11 @@ func extractMembers(z *zip.Reader, s sourceInput, index int, scratch string, fil
 			return fmt.Errorf("duplicate archive member %q", f.Name)
 		}
 		members[f.Name] = f
+		if f.Mode().IsDir() {
+			files.directories[s.Key] = append(files.directories[s.Key], f.Name)
+		} else {
+			files.archived[s.Key] = append(files.archived[s.Key], f.Name)
+		}
 	}
 	for i, expected := range s.Artifact.Members {
 		f := members[expected.Path]
