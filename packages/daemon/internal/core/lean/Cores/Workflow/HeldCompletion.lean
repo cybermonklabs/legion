@@ -67,7 +67,7 @@ report's commit. -/
 def SettledRefusalRule
     (att : State → Task → Row → Run → Report → Bool → Bool → List Attestation × String × String) : Prop :=
   ∀ s t row entry r current late, (att s t row entry r current late).2.1 = "HANDOFF_NO_PULL_REQUEST" ↔
-    current = true ∧ standing t = Implementing ∧ AttestRules.Settled s.pullRequest r
+    current = true ∧ implementationCompletion t (standing t) r.verdict = true ∧ AttestRules.Settled s.pullRequest r
 
 /-- A task at implementing has no report that would send it back, so `OwnOnMain` never refuses its report. -/
 theorem own_off {t : Task} {row : Row} {r : Report} {current : Bool} (hI : standing t = Implementing) :
@@ -84,14 +84,14 @@ theorem namedCode_ne (inputs : List String) (row : Row) (r : Report) :
 /-- Rule 14c's code is HANDOFF_NO_PULL_REQUEST exactly at a current implementation on a settled pull request. -/
 theorem attestCode_settled_iff (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
     AttestRules.attestCode s t row entry r current late = "HANDOFF_NO_PULL_REQUEST" ↔
-      current = true ∧ standing t = Implementing ∧ AttestRules.Settled s.pullRequest r := by
+      current = true ∧ implementationCompletion t (standing t) r.verdict = true ∧ AttestRules.Settled s.pullRequest r := by
   constructor
   · intro h
     by_cases hO : current = true ∧ AttestRules.OwnOnMain t row r
     · unfold AttestRules.attestCode at h
       rw [RoundRules.ite_t hO] at h
       exact absurd h (by decide)
-    by_cases hP : current = true ∧ standing t = Implementing ∧ AttestRules.Settled s.pullRequest r
+    by_cases hP : current = true ∧ implementationCompletion t (standing t) r.verdict = true ∧ AttestRules.Settled s.pullRequest r
     · exact hP
     exfalso
     unfold AttestRules.attestCode at h
@@ -101,8 +101,14 @@ theorem attestCode_settled_iff (s : State) (t : Task) (row : Row) (entry : Run) 
     all_goals first | decide | exact namedCode_ne _ _ _
   · rintro ⟨hc, hI, hp⟩
     unfold AttestRules.attestCode
-    have hO : ¬ (current = true ∧ AttestRules.OwnOnMain t row r) := own_off hI
-    have hP : current = true ∧ standing t = Implementing ∧ AttestRules.Settled s.pullRequest r := ⟨hc, hI, hp⟩
+    have hO : ¬ (current = true ∧ AttestRules.OwnOnMain t row r) := by
+      by_cases hphase : standing t = Implementing
+      · exact own_off hphase
+      · have hcustom : standing t = StepPhase ∧ r.verdict = VerdictPass ∧ (stepAt t t.«at»).1.implements = true := by
+          simpa [implementationCompletion, hphase, Bool.and_eq_true, and_assoc] using hI
+        simp [AttestRules.OwnOnMain, hcustom.1, hcustom.2.1, Testing, Reviewing, StepPhase, VerdictPass, VerdictFail]
+    have hP : current = true ∧ implementationCompletion t (standing t) r.verdict = true ∧
+        AttestRules.Settled s.pullRequest r := ⟨hc, hI, hp⟩
     rw [RoundRules.ite_f hO, RoundRules.ite_t hP]
 
 /-- The copy's rule 14c meets `SettledRefusalRule`. -/
@@ -561,7 +567,7 @@ theorem settled_refused_rule : SettledRefusedRule step := by
   intro s t r hJ hC hl hR hF hI hp
   have hcode : AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r (Case.current s r)
       (Case.late s r) = "HANDOFF_NO_PULL_REQUEST" :=
-    (attestCode_settled_iff _ _ _ _ _ _ _).mpr ⟨hC, hI, hp⟩
+    (attestCode_settled_iff _ _ _ _ _ _ _).mpr ⟨hC, by simp [implementationCompletion, hI], hp⟩
   have hst := stands_step hI (by decide) (by decide) (by decide) (by decide) (by decide)
   have hnw := not_writesAcceptance hJ hC hst.1 (by rw [hst.2]; decide)
   have hA : AttestRefused s r := by

@@ -6995,6 +6995,12 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 
 	noCustomPull := ordered(3)
 	noCustomPull.PullRequest = workflow.PullRequest{}
+	closedCustomPull, otherHeadCustomPull := ordered(3), ordered(3)
+	closedCustomPull.PullRequest = workflow.PullRequest{State: workflow.PullRequestClosed, Repo: "o/r", Number: 7}
+	otherHeadCustomPull.PullRequest = workflow.PullRequest{State: workflow.PullRequestMerged, Head: "old", Repo: "o/r", Number: 7}
+	customNonImplementation := ordered(3)
+	customNonImplementation.Tasks[0].Line[2].Implements = false
+	customNonImplementation.PullRequest = closedCustomPull.PullRequest
 	stale := ordered(1)
 	stale.PullRequest = workflow.PullRequest{State: workflow.PullRequestOpen, Head: "another-head", Repo: "o/r", Number: 7}
 	stale.Linked = []workflow.PullRequest{{State: workflow.PullRequestOpen, Head: "h2", Repo: "o/r", Number: 9}}
@@ -7055,7 +7061,10 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 		}},
 		{"place zero accepts a target before the run", placeZero, zeroReport, 0, "", "", nil},
 		{"place zero rejects a target at the run", placeZero, zeroSelf, 0, "RETURN_REFUSED", "", nil},
-		{"pre-fix custom implementation passes without an own pull request", noCustomPull, custom, 4, "", "", nil},
+		{"custom implementation waits without an own pull request", noCustomPull, custom, 3, "", "", nil},
+		{"custom implementation refuses its closed pull request", closedCustomPull, custom, 3, "HANDOFF_NO_PULL_REQUEST", "", nil},
+		{"custom implementation refuses its merged pull request at another head", otherHeadCustomPull, custom, 3, "HANDOFF_NO_PULL_REQUEST", "", nil},
+		{"custom non-implementation passes without a pull request", customNonImplementation, custom, 4, "", "", nil},
 		{"built-in implementation takes the matching own head", ordered(1), builtIn, 2, "", "", nil},
 		{"built-in implementation waits for its own head despite a matching linked head", stale, builtIn, 1, "", "", func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
 			own := s.PullRequest
