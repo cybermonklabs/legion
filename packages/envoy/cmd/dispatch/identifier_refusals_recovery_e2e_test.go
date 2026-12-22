@@ -5416,14 +5416,14 @@ const recoveryPruneOwedWork = "server_processes rows the prune comes due for"
 // exercise holds and come due on a clock or on a later wake, so one of them could write inside a
 // window, or at the target's startup, for work no request of that window or startup did. Before H
 // stops and before each window opens, the exercise waits until none is owed. The loops, the same
-// code and the same lines at R and H:
+// code and the same lines at R and H where a bullet names no build apart:
 //   - the suggestion outcome sweep (startup_late_background.go:29 at R and H, no lease) judges each
 //     event past its cursor and each suggestion not swept, once each is a minute old, in passes at
 //     least a minute apart (api/suggestion_outcomes.go:52, :246-279): every such row is owed,
 //     whatever its age, since the image's startup check refuses any change to
 //     suggestion_outcome_cursor or write_suggestions;
 //   - the edit notices sweep (startup_store_loops.go:224 at R and H) sends each notice once its
-//     document has been quiet 30 s (docs/edit_notices.go:21 and :141-156 at R and H), appending
+//     document has been quiet 30 s (docs/edit_notices.go:21 and :139-157 at R and H), appending
 //     an event;
 //   - the registry's prune (registry.go:85 at R and H) deletes each row recoveryStartupPruneAge
 //     stale, with its rows of server_process_keyword_spec_vectors and the other per-process
@@ -5455,9 +5455,9 @@ const recoveryPruneOwedWork = "server_processes rows the prune comes due for"
 //   - the kept backlink counts' worker (refs.KeptCounts, startup_late_background.go:64-68 at B
 //     da72fb0f and H, every process, no lease), woken at each commit that marks an ask, counts each
 //     marked ask, expands each pending row and, at its start among other times, fills each ask with
-//     no count (refs/kept_counts_worker.go:140-164 and :273-298 at B; identifierKeptCountsOwed):
-//     owed for every mark, every pending row and every ask with no count, which R's startup would
-//     otherwise write.
+//     no count (refs/kept_counts_worker.go:140-164 and :273-298 at B and R, :141-165 and :274-299
+//     at H; identifierKeptCountsOwed): owed for every mark, every pending row and every ask with no
+//     count, which R's startup would otherwise write.
 var recoveryOwedWork = []struct{ work, count string }{
 	{"events past the suggestion outcome cursor", `SELECT count(*) FROM events WHERE id > coalesce((SELECT event_id FROM suggestion_outcome_cursor), 0)`},
 	{"write_suggestions not swept", `SELECT count(*) FROM write_suggestions WHERE NOT swept`},
