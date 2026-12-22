@@ -701,6 +701,7 @@ filegroup(
         "//packages/daemon/internal/prompts:all_files",
         "//packages/daemon/internal/record:all_files",
         "//packages/daemon/internal/record/recordtest:all_files",
+        "//packages/daemon/internal/record/runfence:all_files",
         "//packages/daemon/internal/redact:all_files",
         "//packages/daemon/internal/registry:all_files",
         "//packages/daemon/internal/registrywrite:all_files",
