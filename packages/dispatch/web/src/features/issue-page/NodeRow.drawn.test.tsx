@@ -2499,7 +2499,6 @@ test("the read's names are named as chips once per answer, not once per row", as
           <ReferenceNamesProvider>
             <Named published={published}>
               {Array.from({ length: 20 }, (_unused, at) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: twenty rows of one text.
                 <RowText key={at} markdown={text} tree={readingOf(text)} />
               ))}
             </Named>
@@ -3412,10 +3411,10 @@ function focusedActs(drawn: TreeNode, withWriter: boolean, ownAnswer = false): s
 // Answer on an open question; a statement of the issue's documents draws Reply too, for a comment
 // anchored to it (part L's R11, which reads it by its node id `<slug>#b-<block id>`); a check and
 // a decision draw none, since today's model holds no reply to them; and with no writer above it
-// the row draws no act at all.
+// the row draws no act at all. A message is the comment with its id, so its row is that comment's.
 test("Reply is drawn on each node that takes one, Answer on an open question, and no action without a writer", () => {
   const by = { id: "bob", kind: "user" };
-  const turn = (type: "ask" | "comment" | "message", id: string, state?: TreeNode["state"]) =>
+  const turn = (type: "ask" | "comment", id: string, state?: TreeNode["state"]) =>
     node({
       author: by,
       id,
@@ -3424,7 +3423,7 @@ test("Reply is drawn on each node that takes one, Answer on an open question, an
       type,
     });
   expect(focusedActs(turn("comment", "comment-1"), true)).toEqual(["reply"]);
-  expect(focusedActs(turn("message", "message-1"), true)).toEqual(["reply"]);
+  expect(focusedActs(turn("comment", "message-1"), true)).toEqual(["reply"]);
   expect(focusedActs(turn("ask", "ask-1", "answered"), true)).toEqual(["reply"]);
   expect(focusedActs(turn("ask", "ask-2", "resolved"), true)).toEqual(["reply"]);
   expect(focusedActs(turn("ask", "ask-3", "open"), true)).toEqual(["answer", "reply"]);

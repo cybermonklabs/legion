@@ -13,6 +13,8 @@
  */
 export const TREE_PAIRS: readonly string[] = [
   "AcceptSuggestionResponse.body",
+  "AgentComment.body",
+  "AgentCommentRow.body",
   "AgentConversationMessage.body",
   "ArchitectureComponentRead.prose",
   "ArchitectureTreeNoneRead.reason",

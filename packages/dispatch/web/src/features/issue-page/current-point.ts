@@ -70,11 +70,13 @@ function aimedAt(aim: PointAim): ((node: TreeNode) => boolean) | undefined {
   // again over a refused comment on a statement still points at that statement's row.
   if (statement !== undefined) return (node) => node.id === statement.row;
   // The entry by its own id and kind, which is all a reply carries of its row: a reply taken up
-  // from a held send names no node id, and a comment and a message may share an id.
+  // from a held send names no node id, and a question and a comment may share an id. A reply an
+  // older page kept to a message answers the comment with the message's id.
   if (reply !== null) {
+    const kind = reply.parentKind === "message" ? "comment" : reply.parentKind;
     return (node) => {
       const item = conversationItem(node);
-      return item !== undefined && item.id === reply.id && item.kind === reply.parentKind;
+      return item !== undefined && item.id === reply.id && item.kind === kind;
     };
   }
   return undefined;
