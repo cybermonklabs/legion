@@ -81,8 +81,8 @@ func TestAfterARestartTheMarkingPromptsRefusalStillClearsTheMark(t *testing.T) {
 	h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
 	first := h.wantPrompts(base + 1)[base]
 	h.advance(2 * testRPC)
-	if p := h.pending(); p.DeliveredAt.IsZero() || p.ID == first.DeliveryID {
-		t.Fatalf("pending after the wait ran out = %+v, want it marked under a new id", p)
+	if p := h.pending(); p.DeliveredAt.IsZero() || p.ID != first.DeliveryID {
+		t.Fatalf("pending after the wait ran out = %+v, want it marked under its id %s", p, first.DeliveryID)
 	}
 
 	h.restart()
@@ -162,35 +162,6 @@ func TestAReplayedCopyOfAnAnsweredRefusalChargesNothing(t *testing.T) {
 
 	if got := h.claim().Budgets; got != charged {
 		t.Fatalf("budgets after the replayed copy = %+v, want %+v: one refusal is one charge", got, charged)
-	}
-}
-
-// A replayed refusal is judged only against the prompt that set the mark, never against the
-// pending id: the wait for a turn re-queued the task under a new id, keeping the mark the first
-// prompt's acknowledgement set, and the new id's first send was lost in transit. A refusal of that
-// lost send, replayed on the next connection, says nothing about the first prompt, so the mark
-// stands.
-func TestAReplayedRefusalOfTheReSentDeliveryLeavesTheEarlierMark(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
-	first := h.wantPrompts(1)[0]
-	h.advance(2 * testRPC)
-	h.conn.FailPrompt(errBoom)
-	h.observe(runtime.Alive)
-	resent := h.wantPrompts(2)[1]
-	if p := h.pending(); p.ID != resent.DeliveryID || p.MarkedBy != first.DeliveryID {
-		t.Fatalf("pending after the lost re-send = %+v, want %s pending under %s's mark", p, resent.DeliveryID, first.DeliveryID)
-	}
-
-	next := fake.NewConn()
-	h.conns.Register(testToken, next)
-	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: resent.DeliveryID, Error: "Agent is busy", Replayed: true,
-		ConnSequence: next.Sequence()})
-
-	if p := h.pending(); p.DeliveredAt.IsZero() || p.MarkedBy != first.DeliveryID {
-		t.Fatalf("pending after the replayed refusal = %+v, want the first prompt's mark standing", p)
 	}
 }
 
@@ -346,7 +317,9 @@ func TestARefusalOfATaskRetiredUnderItHasNothingToDo(t *testing.T) {
 
 // While a send is in flight, a turn that starts may be that send's own, and a replayed refusal
 // naming the same delivery answers an earlier connection's prompt of it. It must not take the task
-// from under the turn working it, and it clears only a mark its own prompt set.
+// from under the turn working it. It names the prompt that set the mark (the task keeps one id, and
+// the refusal carries that prompt's request), so it clears the mark: that prompt never ran, and the
+// send in flight marks the task anew when it is acknowledged.
 func TestAReplayedRefusalWhileTheSendIsInFlightLeavesTheConfirmedTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -366,7 +339,7 @@ func TestAReplayedRefusalWhileTheSendIsInFlightLeavesTheConfirmedTask(t *testing
 			}
 			return gated, first
 		}},
-		{name: "a re-send under a new id, the first prompt's mark kept", start: func(t *testing.T, h *harness) (*gatedConn, string) {
+		{name: "the sweep's re-send after the wait for the turn ran out, the first prompt's mark kept", start: func(t *testing.T, h *harness) (*gatedConn, string) {
 			h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
 			first := h.wantPrompts(1)[0].DeliveryID
 			h.advance(2 * testRPC)
@@ -386,12 +359,13 @@ func TestAReplayedRefusalWhileTheSendIsInFlightLeavesTheConfirmedTask(t *testing
 			if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
 				t.Fatal(err)
 			}
-			if p := h.pending(); p.ID != resent || p.ConfirmedAt.IsZero() || p.MarkedBy != marking {
-				t.Fatalf("pending once the turn started = %+v, want %s confirmed under %s's mark", p, resent, marking)
+			marked := h.prompts()[0].Request
+			if p := h.pending(); p.ID != resent || p.ConfirmedAt.IsZero() || p.MarkedBy != marked {
+				t.Fatalf("pending once the turn started = %+v, want %s confirmed under the mark of %s's request %s", p, resent, marking, marked)
 			}
 
 			if err := h.m.Handle(h.ctx, StreamLateRefusal{Claim: testToken, DeliveryID: resent, Error: "Agent is busy", Replayed: true,
-				ConnSequence: gated.Sequence()}); err != nil {
+				ConnSequence: gated.Sequence(), Request: marked}); err != nil {
 				t.Fatal(err)
 			}
 
@@ -399,8 +373,8 @@ func TestAReplayedRefusalWhileTheSendIsInFlightLeavesTheConfirmedTask(t *testing
 			if p.ID != resent || p.ConfirmedAt.IsZero() {
 				t.Fatalf("pending after the replayed refusal = %+v, want %s still confirmed by the turn working it", p, resent)
 			}
-			if named := resent == marking; !named && p.MarkedBy != marking {
-				t.Fatalf("pending after the replayed refusal = %+v, want %s's mark kept: the refusal names another prompt", p, marking)
+			if !p.DeliveredAt.IsZero() || p.MarkedBy != "" {
+				t.Fatalf("pending after the replayed refusal = %+v, want %s's mark cleared: the refusal names the prompt that set it", p, marking)
 			}
 			gated.release <- struct{}{}
 			h.m.Wait()

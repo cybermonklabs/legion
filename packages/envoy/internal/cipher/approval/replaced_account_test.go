@@ -177,9 +177,11 @@ func TestARevokeAndAPageDecisionOfTheReplacedAccountNeverLeaveADecisionAfterIt(t
 			t.Fatalf("round %d: sign the replaced account in to the page: %v", i, err)
 		}
 		expires := time.Now().Add(time.Hour).Unix()
+		scopes := []string{p.recordID + "=" + shownScope(t, r.machine, p.recordID)}
 		form := url.Values{
 			"decision": {"approve"}, "record": {p.recordID}, "printed": {p.recordID},
-			"expires": {strconv.FormatInt(expires, 10)}, "token": {approval.PageToken(secret, expires, []string{p.recordID})},
+			"expires": {strconv.FormatInt(expires, 10)}, "token": {approval.PageToken(secret, expires, []string{p.recordID}, scopes)},
+			"scope_digest": scopes,
 		}
 		post := httptest.NewRequest(http.MethodPost, r.url+"/approve", strings.NewReader(form.Encode()))
 		post.Header.Set("Content-Type", "application/x-www-form-urlencoded")

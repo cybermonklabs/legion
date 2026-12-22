@@ -8,8 +8,15 @@
 
 import * as Y from "yjs";
 
-import { openPendingEdits, type PendingEdits, type PendingKey } from "../src/pending-edits";
+import {
+  newFormKey,
+  openPendingEdits,
+  type PendingEdits,
+  type PendingKey,
+  type RowWriter,
+} from "../src/pending-edits";
 import { type PendingState, type PendingSync, startPendingSync } from "../src/pending-sync";
+import { putOldFormRow, storedRowsOf } from "./pending-raw";
 
 // The frames a Hocuspocus peer exchanges: the document name, a message tag, then the message.
 // Built by hand here so the expected bytes never come from the code under test.
@@ -40,6 +47,9 @@ export const authenticatedFrame = (scope: string, name: string) =>
   frame(name, [2, 2], varBytes(new TextEncoder().encode(scope)));
 /** An awareness frame naming no client, as a room no other peer is in sends it. */
 export const awarenessFrame = (name: string) => frame(name, [1], varBytes(Uint8Array.of(0)));
+/** The Stateless frame a document server sends: the document name, Stateless (5), then `payload`. */
+export const statelessFrame = (payload: string, name: string) =>
+  frame(name, [5], varBytes(new TextEncoder().encode(payload)));
 
 let next = 0;
 export function artifactId(): string {
@@ -59,9 +69,10 @@ export function closeStores(): void {
 export async function storeFor(
   artifact: string,
   clientId: number,
-  deleteCount?: number
+  deleteCount?: number,
+  writer?: RowWriter
 ): Promise<PendingEdits> {
-  const store = await openPendingEdits(artifact, clientId, deleteCount);
+  const store = await openPendingEdits(artifact, clientId, deleteCount, writer);
   if (store === undefined) {
     throw new Error("fake-indexeddb refused to open");
   }
@@ -69,9 +80,30 @@ export async function storeFor(
   return store;
 }
 
-/** The keys a document's rows hold, read through a store of a client that wrote none. */
+/** The key of every row a document's rows hold, in either form and whatever its state, as stored,
+ *  in key order: read below the store, so a row the store keeps but never restores counts too. */
 export async function rowsOf(artifact: string): Promise<PendingKey[]> {
-  return (await (await storeFor(artifact, -1)).restoreRows()).map((row) => row.key);
+  return (await storedRowsOf(artifact)).map(
+    (row) => [row.artifactId, row.clientId, row.seq] as PendingKey
+  );
+}
+
+/** Stores `update` as the next row of `clientId`, as that client's page does, and returns its key. */
+export async function storedRow(
+  artifact: string,
+  clientId: number,
+  update: Uint8Array
+): Promise<PendingKey> {
+  const row = (await storeFor(artifact, clientId)).record(update);
+  await row.written;
+  return newFormKey(artifact, clientId, row.seq);
+}
+
+/** Sorts keys as IndexedDB orders one document's keys, so two lists of keys compare as sets. */
+export function sortedKeys(keys: readonly (PendingKey | undefined)[]): (PendingKey | undefined)[] {
+  return [...keys].sort(
+    (left, right) => (left?.[1] ?? 0) - (right?.[1] ?? 0) || (left?.[2] ?? 0) - (right?.[2] ?? 0)
+  );
 }
 
 /** Stands in for the provider: updates it applies from the server carry it as their origin. */
@@ -89,6 +121,8 @@ export function destroySyncs(): void {
 export interface Scripted {
   artifact: string;
   doc: Y.Doc;
+  /** Each update the sync sent through its `send`, in order: the bytes of each restored row. */
+  sent: Uint8Array[];
   states: PendingState[];
   sync: PendingSync;
   /** Types `text` at the end of the document's paragraph, as a local edit, and returns its update. */
@@ -109,17 +143,21 @@ export async function scripted(
     Y.applyUpdate(doc, seed, SERVER);
   }
   const store = wrapStore(await storeFor(artifact, doc.clientID));
+  const sent: Uint8Array[] = [];
   const states: PendingState[] = [];
   const sync = startPendingSync({
+    artifactId: artifact,
     doc,
     onChange: (state) => states.push(state),
     remoteOrigin: SERVER,
+    send: (update) => sent.push(update),
     store: Promise.resolve(store),
   });
   startedSyncs.push(sync);
   return {
     artifact,
     doc,
+    sent,
     states,
     sync,
     type(text) {
@@ -138,22 +176,14 @@ export async function scripted(
   };
 }
 
-/**
- * A browser of an earlier page load: it applied `server`, made each of `changes` in turn, and kept
- * each as a row of its own, as the edits of one page load are kept. The rows name `deleteCount`,
- * the count of the document's deletes that page load's connection carried, and none when it is
- * undefined.
- */
-export async function savedChangesAt(
-  deleteCount: number | undefined,
-  artifact: string,
+/** The updates a browser that applied `server` emits for each of `changes`, made in turn. */
+function changesOf(
   server: Y.Doc,
-  ...changes: ((browser: Y.Doc) => void)[]
-): Promise<{ key: PendingKey; update: Uint8Array }[]> {
+  changes: readonly ((browser: Y.Doc) => void)[]
+): { clientId: number; updates: Uint8Array[] } {
   const browser = new Y.Doc();
   Y.applyUpdate(browser, Y.encodeStateAsUpdate(server));
-  const store = await storeFor(artifact, browser.clientID, deleteCount);
-  const saved: { key: PendingKey; update: Uint8Array }[] = [];
+  const updates: Uint8Array[] = [];
   for (const change of changes) {
     let update: Uint8Array | undefined;
     const capture = (emitted: Uint8Array) => {
@@ -165,9 +195,41 @@ export async function savedChangesAt(
     if (update === undefined) {
       throw new Error("a local edit emits an update");
     }
+    updates.push(update);
+  }
+  return { clientId: browser.clientID, updates };
+}
+
+/**
+ * A browser of an earlier page load: it applied `server`, made each of `changes` in turn, and kept
+ * each as a row of its own, as the edits of one page load are kept. The rows name `deleteCount`,
+ * the count of the document's deletes that page load's connection carried, and none when it is
+ * undefined, and what `writer` records.
+ */
+export async function savedChangesAt(
+  deleteCount: number | undefined,
+  artifact: string,
+  server: Y.Doc,
+  ...changes: ((browser: Y.Doc) => void)[]
+): Promise<{ key: PendingKey; update: Uint8Array }[]> {
+  return savedChangesBy(deleteCount, undefined, artifact, server, ...changes);
+}
+
+/** `savedChangesAt` for a page load that recorded what `writer` names on each row. */
+export async function savedChangesBy(
+  deleteCount: number | undefined,
+  writer: RowWriter | undefined,
+  artifact: string,
+  server: Y.Doc,
+  ...changes: ((browser: Y.Doc) => void)[]
+): Promise<{ key: PendingKey; update: Uint8Array }[]> {
+  const { clientId, updates } = changesOf(server, changes);
+  const store = await storeFor(artifact, clientId, deleteCount, writer);
+  const saved: { key: PendingKey; update: Uint8Array }[] = [];
+  for (const update of updates) {
     const row = store.record(update);
     await row.written;
-    saved.push({ key: [artifact, browser.clientID, row.seq], update });
+    saved.push({ key: newFormKey(artifact, clientId, row.seq), update });
   }
   return saved;
 }
@@ -198,6 +260,26 @@ export async function savedEdit(
     throw new Error("one change saves one row");
   }
   return saved.update;
+}
+
+/**
+ * A tab of legion-envoy-v36.7.0 that applied `server`, made each of `changes` in turn, and kept
+ * each as a row of its own in that build's form: keyed by the document's id, with no count, no
+ * login and no name (`./pending-raw.ts`).
+ */
+export async function savedOldFormChanges(
+  artifact: string,
+  server: Y.Doc,
+  ...changes: ((browser: Y.Doc) => void)[]
+): Promise<{ key: PendingKey; update: Uint8Array }[]> {
+  const { clientId, updates } = changesOf(server, changes);
+  const saved: { key: PendingKey; update: Uint8Array }[] = [];
+  for (const [index, update] of updates.entries()) {
+    const seq = index + 1;
+    await putOldFormRow({ artifactId: artifact, at: Date.now(), clientId, seq, update });
+    saved.push({ key: [artifact, clientId, seq], update });
+  }
+  return saved;
 }
 
 /** A server document holding one heading whose `id` is empty, as the server writes a heading. */
@@ -256,4 +338,45 @@ export function serverWith(text: string, clientId: number): Y.Doc {
   server.clientID = clientId;
   typeInto(server, text);
   return server;
+}
+
+/** A browser document of Yjs client `clientId` that holds what `base` holds. */
+export function browserDoc(clientId: number, base: Y.Doc): Y.Doc {
+  const doc = new Y.Doc();
+  doc.clientID = clientId;
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(base), SERVER);
+  return doc;
+}
+
+/** The update `change` makes to `doc` as one local transaction. */
+export function changeOf(doc: Y.Doc, change: (doc: Y.Doc) => void): Uint8Array {
+  let update: Uint8Array | undefined;
+  const capture = (emitted: Uint8Array) => {
+    update = emitted;
+  };
+  doc.on("update", capture);
+  doc.transact(() => change(doc));
+  doc.off("update", capture);
+  if (update === undefined) {
+    throw new Error("a local change emits an update");
+  }
+  return update;
+}
+
+/** Appends a paragraph of `text`: the block a refused update inserts in the refusal rows. */
+export function appendParagraph(doc: Y.Doc, text: string): void {
+  const fragment = doc.getXmlFragment("prosemirror");
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.insert(0, [new Y.XmlText(text)]);
+  fragment.insert(fragment.length, [paragraph]);
+}
+
+/** Whether `update` carries a struct of `client` at `clock` or past it. */
+export function carries(update: Uint8Array, client: number, clock = 0): boolean {
+  return Y.decodeUpdate(update).structs.some(
+    (struct) =>
+      !(struct instanceof Y.Skip) &&
+      struct.id.client === client &&
+      struct.id.clock + struct.length > clock
+  );
 }

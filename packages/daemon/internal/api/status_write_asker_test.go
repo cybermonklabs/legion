@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -331,6 +332,81 @@ func TestAnUnsettledWriteIsSentAgainUnderItsOwnKey(t *testing.T) {
 	if len(remote.fences) != 1 || len(statuses.taken) != 0 {
 		t.Fatalf("the fences tried = %q and Dispatch took %q, want only the competing request's failed fence: the same write's retries post none",
 			remote.fences, statuses.taken)
+	}
+}
+
+// Two set_status calls of one write at one reading are one write, however their rows meet in
+// PostgreSQL: the second call takes the first's row (record.OwnWriteAsker.SameWrite), sends the
+// write under the first's key and answers 200, where the first's row committed before the second
+// call began and where it committed while the second call's insert waited on it
+// (record.Store.RecordOwnWriteAsker). An insert that waits on another transaction's row yields to it
+// once that row commits, after the statement's own read of the reading began, so a store that
+// answers what that one statement read answers no row, and the route refuses the second call 409
+// ISSUE_CHANGED and sends nothing.
+func TestASameWriteWhoseRowCommitsWhileTheRoutesInsertWaitsIsSentUnderItsKey(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		waits bool
+	}{
+		{"the first call's row committed before the second call", false},
+		{"the first call's row committed while the second call's insert waits on it", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, statuses := statusHarness(t)
+			controller := h.controllerSession()
+			first := record.OwnWriteAsker{Issue: statusChild, ReadingSeq: 4, Status: "todo", Requester: claim.RoleController,
+				Operation: "legion:set_status:" + statusChild + ":first"}
+			ctx := testwait.Context(t)
+			tx, err := h.store.Pool().BeginTx(ctx, pgx.TxOptions{})
+			if err != nil {
+				t.Fatalf("begin the first call's record of its row: %v", err)
+			}
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			var holder int32
+			if err := tx.QueryRow(ctx, "select pg_backend_pid()").Scan(&holder); err != nil {
+				t.Fatalf("read the first call's backend: %v", err)
+			}
+			if _, recorded, err := record.NewStore().RecordOwnWriteAsker(ctx, tx, first); err != nil || !recorded {
+				t.Fatalf("record the first call's row = %t, %v; want it recorded", recorded, err)
+			}
+			commit := func() {
+				if err := tx.Commit(ctx); err != nil {
+					t.Fatalf("commit the first call's row: %v", err)
+				}
+			}
+			if !tc.waits {
+				commit()
+			}
+			// The call runs the route alone (requestUnsettled): the harness's work after a request
+			// may stop the test, which in this goroutine would end it with no answer sent.
+			answered := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				answered <- h.requestUnsettled(http.MethodPost, "/legion/v1/issues/status", map[string]any{
+					"grantId": controller, "issue": statusChild, "status": "todo", "expectedSequence": 4,
+				}, nil)
+			}()
+			if tc.waits {
+				testwait.Eventually(t, "the second call's insert to wait on the first call's uncommitted row", func() bool {
+					var waiting bool
+					err := h.store.Pool().QueryRow(ctx, `select exists (select 1 from pg_stat_activity where $1::int = any(pg_blocking_pids(pid)))`,
+						holder).Scan(&waiting)
+					return err == nil && waiting
+				})
+				commit()
+			}
+			if answer := testwait.Receive(t, "the second call's answer", answered); answer.Code != http.StatusOK {
+				t.Fatalf("the second set_status = %d %s, want 200: the row at its reading is the first call's, of the same write", answer.Code, answer.Body)
+			}
+			if want := []string{first.Operation}; !slices.Equal(statuses.statusKeys, want) {
+				t.Fatalf("Dispatch was sent the keys %v, want the first call's key alone, %v", statuses.statusKeys, want)
+			}
+			if want := []statusWrite{{issue: statusChild, status: "todo", seq: 4}}; !slices.Equal(statuses.writes, want) {
+				t.Fatalf("Dispatch took the writes %+v, want the one todo at sequence 4", statuses.writes)
+			}
+			if left := askerRows(t, h, statusChild); len(left) != 0 {
+				t.Fatalf("the askers of %s after the write landed = %q, want none: the route's own fact took the row", statusChild, left)
+			}
+		})
 	}
 }
 

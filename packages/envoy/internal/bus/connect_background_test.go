@@ -26,8 +26,7 @@ func stoppedNATS(t *testing.T) (*testnats.Server, string) {
 }
 
 // An owning client made while its server is down is returned at once, not connected, and
-// reconciles the stream on its first connection: before WithConnectInBackground the constructor
-// failed, which ended envoy-dispatch's boot.
+// reconciles the stream on its first connection.
 func TestAnOwningClientMadeWhileTheServerIsDownCreatesTheStreamOnItsFirstConnection(t *testing.T) {
 	t.Parallel()
 	srv, uri := stoppedNATS(t)
@@ -275,8 +274,9 @@ func TestConfigurationErrorsStillFailTheConstructorInTheBackground(t *testing.T)
 // A server that refuses the client's credential does not fail the constructor with
 // WithConnectInBackground: the client keeps trying, never gives the connection up as nats.go
 // otherwise does on a second refusal, and logs the refusal at ERROR once a minute, not once an
-// attempt. nats.go reports no refusal before a connection has first connected, so without the
-// client's own report the process would sit refused with nothing in its log.
+// attempt. Before a connection has first connected, nats.go v1.55.0 reported no refusal, and
+// since v1.56.0 it hands each to ReconnectErrCB, which the bus logs at WARN among the failed
+// reconnect attempts; the client's own report is what logs the refusal at ERROR.
 func TestARefusedCredentialIsLoggedOnceAMinuteAndRetried(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv (the two
 	// seed variables, in unsetNkeyEnvironment).

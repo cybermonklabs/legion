@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"reflect"
 	"runtime"
 	"testing"
@@ -10,7 +9,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // ReconnectRecheck is reconnectRecheck, the longest a send waiting for a reconnect
@@ -142,21 +140,13 @@ func WithBeforeRequestWait(before func(loss <-chan struct{})) ConnectOption {
 }
 
 // BeforeReportEndsLife runs before on the drain of conn's lives (connLife) each time it has taken a
-// report of nats.go's, and before it ends the life at that report; the life ends only once before
-// returns. It follows conn from now on when nothing follows it yet (lifeOf). A test outside the
-// package holds the end of a lost connection's life with it, so the client hears of the loss
-// first. It is compiled into the package's tests only.
+// report of nats.go's that it reads for the life (reconnecting, disconnected or closed), and before
+// it ends the life at that report, or keeps it at a failed handshake's reconnecting
+// (reportReading); the life ends only once before returns. It follows conn from now on when nothing
+// follows it yet (lifeOf). A test outside the package holds the end of a lost connection's life
+// with it, so the client hears of the loss first. It is compiled into the package's tests only.
 func BeforeReportEndsLife(conn *nats.Conn, before func()) {
 	lifeOf(conn).reportTaken.Store(&before)
-}
-
-// RequireLostWithTheConnection is requireLostWithTheConnection (request_lost_test.go) for a test
-// outside the package: call's request on conn is dropped by relay, the link is then cut, and call
-// must answer ErrRequestLostWithConnection no later than lostRequestAfterReconnect after the
-// reconnect: at the drop.
-func RequireLostWithTheConnection(t *testing.T, relay *testnats.UnansweredRelay, conn *nats.Conn, what string, call func(context.Context) error) {
-	t.Helper()
-	requireLostWithTheConnection(t, relay, conn, what, call)
 }
 
 // WithBeforeCoreSendFlush runs before on the goroutine of a send of the core subscription
@@ -224,4 +214,11 @@ func HookCoverage(c *Client) (events, covered uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.connEvents, c.hookedEvents
+}
+
+// HoldsSeedWork is HoldsSeed's answer for text, and the work it did: the steps of its scans,
+// their checksums and its decodings (holdsSeed), counted for this call alone.
+func HoldsSeedWork(text string) (found bool, work uint64) {
+	found = holdsSeed(text, &work)
+	return found, work
 }

@@ -1,6 +1,6 @@
 // Package lockwaittest spells the read a Go test of this repository makes to learn that a
 // PostgreSQL backend waits on a lock: Waiting, a condition on a row of pg_stat_activity, and
-// WaitingOn, the same for one kind of lock. docs/testing.md, "A test reads a lock wait from
+// WaitingOn, the same for one kind of lock. docs/testing/a-test-reads-a-lock-wait-from-pg_locks.md, "A test reads a lock wait from
 // pg_locks", states the rule; this documentation gives its reason and what was measured.
 //
 // # Why pg_locks

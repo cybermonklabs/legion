@@ -24,6 +24,26 @@ import (
 // publisher sent.
 var publishRefusal = regexp.MustCompile(`Publish to ("(?:[^"\\]|\\.)*")`)
 
+// unloggedPublishRefusals lets a caller report publish refusals from the request's answer without
+// also logging them through options' async error callback. That callback normally logs tracked
+// bucket refusals once per bucket and request kind at WARN, and other publish refusals at ERROR.
+// Every refusal still goes to record, and every other async error keeps the normal callback.
+func unloggedPublishRefusals(record func(*nats.Conn, error)) nats.Option {
+	return func(o *nats.Options) error {
+		logged := o.AsyncErrorCB
+		o.AsyncErrorCB = func(nc *nats.Conn, sub *nats.Subscription, err error) {
+			if sub == nil && errors.Is(err, nats.ErrPermissionViolation) && publishRefusal.MatchString(err.Error()) {
+				record(nc, err)
+				return
+			}
+			if logged != nil {
+				logged(nc, sub, err)
+			}
+		}
+		return nil
+	}
+}
+
 // RefusedPublishSubject is the subject err names the server's refusal of a publish to, unquoted
 // (publishRefusal), and whether err is such a refusal: the violation a connection reports, or an
 // error that carries its text, as ErrPublishDenied does (deniedPublishError). A refusal whose

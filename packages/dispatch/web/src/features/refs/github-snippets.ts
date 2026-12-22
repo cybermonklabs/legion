@@ -61,8 +61,8 @@ export interface GitHubLineLink {
 
 /** A line anchor: `#L10` or `#L10-L20`, each a line number counted from 1. */
 const LINE_ANCHOR = /^#L([1-9][0-9]{0,8})(?:-L([1-9][0-9]{0,8}))?$/;
-/** A whole commit id, which names its commit for good. */
-const COMMIT = /^[0-9a-fA-F]{40}$/;
+/** A whole commit id, 40 hex digits or a SHA-256 repository's 64, which names its commit for good. */
+const COMMIT = /^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/;
 /** The one query a line link may carry, GitHub's own, which shows a file's source rather than its
  *  rendering, built as `URL` writes a query so that it compares with `url.search` as it stands. */
 const PLAIN_SOURCE_QUERY = `?${new URLSearchParams({ plain: "1" })}`;

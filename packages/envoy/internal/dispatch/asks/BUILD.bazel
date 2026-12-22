@@ -6,6 +6,7 @@ go_library(
         "followers.go",
         "invalid.go",
         "node_answer.go",
+        "order_answers.go",
         "settle.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/asks",
@@ -28,15 +29,11 @@ go_test(
         "followers_lock_steps_test.go",
         "main_test.go",
         "node_answer_test.go",
+        "order_answers_test.go",
     ],
     embed = [":asks"],
-    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = [
-        "external",
-        "native-envoy-go",
-        "requires-network",
-    ],  # keep
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
@@ -45,6 +42,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/testwait",
+        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

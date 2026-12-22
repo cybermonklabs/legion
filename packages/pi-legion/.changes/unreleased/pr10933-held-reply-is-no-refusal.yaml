@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A turn that ended on the reply of a model call one of Oh My Pi's own model-call guards held is
+  no longer read as a content filter, so the model fallback records no failure for it. Oh My Pi
+  sends no request for such a call, and the reply's error is the guard's reason: the cooldown
+  guard's names the failure its route cools for, which can be a `cyber_policy` refusal or another
+  content filter. The plugin read that text as a new refusal and recorded one more failure of a
+  route that was already cooling, so each held call renewed the cooldown. From Oh My Pi
+  `18.18.6-sami.20261219-064046` the reply carries `heldByModelCallGuard: true`, which the plugin
+  now reads before any text, as Oh My Pi's own classifiers do. An older build marks no reply, and
+  its held replies read as before.
+time: 2026-12-19T18:46:58Z
+custom:
+  Issue: pr10933

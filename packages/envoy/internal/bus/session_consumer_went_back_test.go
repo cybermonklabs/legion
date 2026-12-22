@@ -1,13 +1,15 @@
 package bus
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 	"testing"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // restartPath is one path that keeps or restarts a session's consumer, run on the consumer of
@@ -34,12 +36,20 @@ type restartPath func(t *testing.T, consumers *SessionConsumers, session string,
 // clamp's one WARN line naming the start asked N + 1, the stream's last sequence 2, the stream's
 // identity and the start 1 (create); and the consumer must then hand over both messages in stream
 // order.
+//
+// Each call on the session consumers is made under the shared wait's context (testwait.Context),
+// not under the bound the code under it arms for a caller with no deadline, and a call that sent
+// nothing because the session consumers' client read its connection down (connForRequest) is made
+// again once the connection is back (madeAgainOnceBack), as the listener makes it: the client
+// reads its connection within ConnLockWait before each request, which a loaded runner can read
+// down for a connection that is up, the more so right after the cut's reconnect. The calls path
+// makes are its row's own, made in that row's body.
 func restartAfterAWholeLossLeftItUnreconciled(t *testing.T, session string, path restartPath) {
 	t.Helper()
 	srv, uri := testnats.Start(t)
 	logs := &capturedLogs{}
 	owner, consumers := cutClients(t, uri, slog.New(slog.NewJSONHandler(logs, nil)))
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	// before is how many messages the stream holds when the consumer is created (N).
 	const before = 20
 	agent := contracts.LegacyAgentSubject(session)
@@ -49,8 +59,11 @@ func restartAfterAWholeLossLeftItUnreconciled(t *testing.T, session string, path
 		publishStored(t, owner, contracts.LegacyAgentSubject(session+"_bystander"), fmt.Sprintf("before %02d", i))
 	}
 	id := streamIDOf(t, consumers)
-	start, err := consumers.Ensure(ctx, session, filters, 0)
-	if err != nil {
+	var start SessionConsumerStart
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		start, err = consumers.Ensure(ctx, session, filters, 0)
+		return err
+	}); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
 	if !start.Created || start.StartSeq != before+1 {
@@ -76,8 +89,11 @@ func restartAfterAWholeLossLeftItUnreconciled(t *testing.T, session string, path
 	if held[0] != 1 || held[1] != 2 {
 		t.Fatalf("the messages stored after the cut took sequences %v, want 1 and 2", held)
 	}
-	info, err := consumers.Info(ctx, session)
-	if err != nil {
+	var info *jetstream.ConsumerInfo
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		info, err = consumers.Info(ctx, session)
+		return err
+	}); err != nil {
 		t.Fatalf("info after the cut: %v", err)
 	}
 	t.Logf("after the cut, with the stream's last sequence at %d, the server reports the ack floor as stream %d consumer %d, the last delivery as %d, %d awaiting an ack and the start sequence as %d",
@@ -89,7 +105,7 @@ func restartAfterAWholeLossLeftItUnreconciled(t *testing.T, session string, path
 	// The reconcile the restarted server made of the consumer kicked its state file's write.
 	waitForStoredState(t, owner, session)
 	restarted := path(t, consumers, session, filters)
-	if want := (SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: 1, StreamID: id, AckFloor: 0}); restarted != want {
+	if want := (SessionConsumerStart{Name: fixedName(t, session), CreatedAt: consumerCreatedAt(t, consumers, session), Created: true, StartSeq: 1, Clamped: true, StreamID: id, AckFloor: 0}); restarted != want {
 		t.Errorf("the restart of a consumer whose ack floor %d is above the stream's last sequence %d = %+v; want %+v, the consumer created again at the stream's first sequence", info.AckFloor.Stream, held[1], restarted, want)
 	}
 	requireConsumerStart(t, consumers, session, 1, "the stream's first sequence, where the restart created it again")
@@ -114,8 +130,12 @@ func TestRestartAtFloorRestartsAConsumerAWholeLossLeftUnreconciledAtTheStreamsFi
 	t.Parallel()
 	restartAfterAWholeLossLeftItUnreconciled(t, "ses_went_back_restarted", func(t *testing.T, consumers *SessionConsumers, session string, filters []string) SessionConsumerStart {
 		t.Helper()
-		start, err := consumers.RestartAtFloor(context.Background(), session, filters)
-		if err != nil {
+		ctx := testwait.Context(t)
+		var start SessionConsumerStart
+		if err := madeAgainOnceBack(ctx, func() (err error) {
+			start, err = consumers.RestartAtFloor(ctx, session, filters)
+			return err
+		}); err != nil {
 			t.Fatalf("restart at floor: %v", err)
 		}
 		return start
@@ -130,20 +150,31 @@ func TestKeepListedLeavesAConsumerAWholeLossLeftUnreconciledToARestartAtTheStrea
 	t.Parallel()
 	restartAfterAWholeLossLeftItUnreconciled(t, "ses_went_back_listed", func(t *testing.T, consumers *SessionConsumers, session string, filters []string) SessionConsumerStart {
 		t.Helper()
-		ctx := context.Background()
-		listed, err := consumers.ListSessionConsumers(ctx)
-		if err != nil {
+		ctx := testwait.Context(t)
+		var listed map[string]*jetstream.ConsumerInfo
+		if err := madeAgainOnceBack(ctx, func() (err error) {
+			listed, err = consumers.ListSessionConsumers(ctx)
+			return err
+		}); err != nil {
 			t.Fatalf("list: %v", err)
 		}
 		if listed[session] == nil {
 			t.Fatalf("the list holds no consumer for %s", session)
 		}
 		// The relay pulls a consumer KeepListed kept, and restarts one it did not.
-		if start, kept, err := consumers.KeepListed(ctx, session, filters, listed[session]); err != nil || kept {
-			t.Fatalf("KeepListed of a consumer whose ack floor %d is above the stream's last sequence = %+v, kept %t, %v; want it not kept, so the relay restarts it", listed[session].AckFloor.Stream, start, kept, err)
+		var kept SessionConsumerStart
+		var isKept bool
+		if err := madeAgainOnceBack(ctx, func() (err error) {
+			kept, isKept, err = consumers.KeepListed(ctx, session, filters, listed[session])
+			return err
+		}); err != nil || isKept {
+			t.Fatalf("KeepListed of a consumer whose ack floor %d is above the stream's last sequence = %+v, kept %t, %v; want it not kept, so the relay restarts it", listed[session].AckFloor.Stream, kept, isKept, err)
 		}
-		start, err := consumers.RestartAtFloor(ctx, session, filters)
-		if err != nil {
+		var start SessionConsumerStart
+		if err := madeAgainOnceBack(ctx, func() (err error) {
+			start, err = consumers.RestartAtFloor(ctx, session, filters)
+			return err
+		}); err != nil {
 			t.Fatalf("restart at floor: %v", err)
 		}
 		return start

@@ -206,7 +206,9 @@ func countedBucket(t *testing.T, bucket string) (KeyValue, *countedLegacy, nats.
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
+	// The bucket's create is the fixture's setup, before any fault a row injects, so it waits to
+	// the shared wait's give-up; the bound a row asserts is the one its own call carries.
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}

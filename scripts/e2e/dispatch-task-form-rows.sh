@@ -4,7 +4,7 @@
 # Needs a Linux build Job or Linux host with go, bun/bunx, git, jq, tar, GNU coreutils/findutils,
 # PostgreSQL 18 binaries with vector and pg_textsearch, Chromium's system libraries, network
 # access to the public origin and package/browser downloads, and disk for the checkout, caches
-# and pinned builds; --rows writers or all requires --writers-base: main at the pull request's
+# and builds; --rows writers or all requires --writers-base: main at the pull request's
 # merge base for a pull request run, the merge's first parent for a production rerun.
 # The Job only checks out the tested commit and invokes this driver; deployment values stay
 # outside this repository. See docs/dispatch-task-form-rows.md for inputs and evidence.
@@ -13,7 +13,7 @@ set -euo pipefail
 dispatch_task_form_usage() {
   cat <<'EOF'
 Usage: dispatch-task-form-rows.sh --out <dir> [--rows task-form|drawing|writers|go-excerpts|all]
-       [--pinned <commit>] [--writers-base <commit>] [--grep <pattern>] [--pg-bin <dir>]
+       [--writers-base <commit>] [--grep <pattern>] [--pg-bin <dir>]
        [--allow-dirty]
 --rows writers and --rows all require --writers-base: main at the pull request's merge base,
 or the merge's first parent for a production rerun.
@@ -26,14 +26,14 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
 . "$root/scripts/e2e/lib/dispatch-driver.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/go-tests-passed.sh
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
-out= rows=all pinned=f6e969538d9747d457ad3cf40e39593b7e7e07c6 writers_base= pattern=
+out= rows=all writers_base= pattern=
 pg_bin=${DISPATCH_E2E_PG_BIN:-} allow_dirty=0
 while (($#)); do
   case "$1" in
-    --out|--rows|--pinned|--writers-base|--grep|--pg-bin)
+    --out|--rows|--writers-base|--grep|--pg-bin)
       (($# >= 2)) || dispatch_driver_refuse dispatch-task-form-rows "$1 needs a value"
       case "$1" in
-        --out) out=$2 ;; --rows) rows=$2 ;; --pinned) pinned=$2 ;;
+        --out) out=$2 ;; --rows) rows=$2 ;;
         --writers-base) writers_base=$2 ;; --grep) pattern=$2 ;; --pg-bin) pg_bin=$2 ;;
       esac
       shift 2 ;;
@@ -53,8 +53,8 @@ dispatch_driver_isolate_work
 unset DISPATCH_E2E_WITNESS
 export DISPATCH_TASK_FORM_JOB=${DISPATCH_TASK_FORM_JOB:-$(basename -- "$out")}
 export DISPATCH_TASK_FORM_COMMIT="$commit"
-printf 'rows=%s\npinned=%s\nwriters_base=%s\ngrep=%s\ntask_form_job=%s\ntask_form_commit=%s\n' \
-  "$rows" "$pinned" "$writers_base" "$pattern" "$DISPATCH_TASK_FORM_JOB" "$commit" > "$out/inputs.txt"
+printf 'rows=%s\nwriters_base=%s\ngrep=%s\ntask_form_job=%s\ntask_form_commit=%s\n' \
+  "$rows" "$writers_base" "$pattern" "$DISPATCH_TASK_FORM_JOB" "$commit" > "$out/inputs.txt"
 failed=0
 : > "$out/statuses"
 dispatch_task_form_check() {
@@ -139,20 +139,24 @@ if dispatch_task_form_selected drawing; then
     'task drawing/inbox-question'
   dispatch_task_form_check results-drawing-iphone dispatch_task_form_keep_results drawing-iphone
 fi
-if dispatch_task_form_selected drawing || dispatch_task_form_selected writers; then dispatch_task_form_check history dispatch_driver_fetch_history; fi
+if dispatch_task_form_selected writers; then dispatch_task_form_check history dispatch_driver_fetch_history; fi
 if dispatch_task_form_selected drawing; then
-  dispatch_task_form_check build-pinned bash "$root/packages/envoy/scripts/build-dispatch-build.sh" --commit "$pinned" --out "$work/pinned"
-  export DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_BINARY_B="$work/pinned/envoy-dispatch" DISPATCH_E2E_WEB_DIST_B="$work/pinned/web"
+  # Both processes serve this tree: the multiprocess file holds the head to itself.
+  unset DISPATCH_E2E_BINARY_B DISPATCH_E2E_WEB_DIST_B
+  export DISPATCH_E2E_PROCESSES=2
   dispatch_task_form_check drawing-two dispatch_task_form_playwright drawing-two chromium e2e/task-comment-drawing.multiprocess.e2e.ts
   dispatch_task_form_check results-drawing-two dispatch_task_form_keep_results drawing-two
-  unset DISPATCH_E2E_PROCESSES DISPATCH_E2E_BINARY_B DISPATCH_E2E_WEB_DIST_B
-  # A run that --grep narrows may select no excerpt row; a whole run's rows owe events.
-  whole_run=()
-  if [[ -z $pattern ]]; then whole_run=(--require-events); fi
+  unset DISPATCH_E2E_PROCESSES
+  # A --grep-narrowed run may select no excerpt row, so it requires none. Of the whole-run
+  # reports, drawing-one's rows owe server events; drawing-two does not: it is the multiprocess
+  # run (#10993) in which both processes serve the head tree, and its excerpt-owing rows belong to
+  # the one-process run, so it reads its server log without requiring events.
   for report in drawing-one drawing-two; do
+    require_events=()
+    if [[ -z $pattern && $report == drawing-one ]]; then require_events=(--require-events); fi
     dispatch_task_form_check "slow-rows-$report" dispatch_driver_in_dir "$root/packages/dispatch" bun e2e/tools/check-slow-rows.ts "$out/$report-report.json"
     dispatch_task_form_check "server-log-$report" dispatch_driver_in_dir "$root/packages/dispatch" bun e2e/tools/excerpt-log-lines.ts \
-      --report "$out/$report-report.json" --log "$out/$report.log" --out "$out/$report-server-log.json" "${whole_run[@]}"
+      --report "$out/$report-report.json" --log "$out/$report.log" --out "$out/$report-server-log.json" "${require_events[@]}"
   done
 fi
 if dispatch_task_form_selected writers; then
@@ -172,8 +176,7 @@ if dispatch_task_form_selected task-form || dispatch_task_form_selected go-excer
   if dispatch_task_form_selected task-form; then
     dispatch_task_form_go_rows progress-rules ./internal/dispatch/docs \
       TestTaskProgressRecountsAnAlreadyCountedVersion \
-      TestTaskProgressMaintenanceFindsALateOldCount \
-      TestTaskProgressMaintenanceFindsAnEventlessOldCount \
+      TestTaskProgressRunsNoRoundAfterItsBootRound \
       TestTaskProgressCountsAndRuleCommitTogether \
       TestTaskProgressCancellationReleasesItsWait \
       TestTaskProgressParsingHoldsNoTransaction \

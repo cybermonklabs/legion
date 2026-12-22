@@ -17,7 +17,8 @@ import (
 // its sessions' comments (ghKeyedWrites) in the role's state
 // home, $XDG_STATE_HOME where the pane holds an absolute one and $HOME/.local/state where it does
 // not (xdgstate.StateHome), its copies of gh's help (ghHelpKeep) in the role's own state volume (or
-// the state home where there is none), and its sealed REST answers (ghRelayCache) in the user's
+// the state home where there is none), and its sealed REST answers and its record of the finished
+// objects its pod read (ghRelayCache) in the user's
 // cache directory, make their directories, open their files and write them through these helpers,
 // so all of them hold one rule: a directory that is no link, and a file that is no link, each owned
 // by this process's user with no permission for its group or for others (ghPrivate), and a file

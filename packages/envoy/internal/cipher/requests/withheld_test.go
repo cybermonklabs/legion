@@ -945,7 +945,7 @@ func TestTheJudgeSettlesNoProfileOfAWithheldSource(t *testing.T) {
 		t.Fatalf("RevokeByApprover: %v", err)
 	}
 	req := pendingJudgeable(t, m, enr, key, "ACME-1353 wants it", 600, "APP_KEY_ADA")
-	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"})
+	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))
 	if !errors.Is(err, record.ErrNotApprover) {
 		t.Fatalf("the judge's approval of a profile of a withheld source = %+v, %v; want record.ErrNotApprover", dec, err)
 	}

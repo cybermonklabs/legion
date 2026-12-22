@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"slices"
+	"strings"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -90,6 +91,15 @@ func keptConfig(deployed *natsgo.ConsumerInfo, wanted natsgo.ConsumerConfig) (na
 		config.MaxWaiting == was.MaxWaiting && config.MemoryStorage == was.MemoryStorage &&
 		config.DeliverGroup == was.DeliverGroup && config.FilterSubject == was.FilterSubject &&
 		slices.Equal(config.FilterSubjects, was.FilterSubjects)
+}
+
+// filterOf is config's filter as a take-over's log lines name it: its one filter subject, or its
+// filter subjects joined by commas.
+func filterOf(config natsgo.ConsumerConfig) string {
+	if len(config.FilterSubjects) == 0 {
+		return config.FilterSubject
+	}
+	return strings.Join(config.FilterSubjects, ",")
 }
 
 // takeOverStart is where a take-over starts the durable deployed, ends being the stream's, and

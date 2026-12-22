@@ -12,12 +12,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
+// stagingPassedAtSQL is when staging s's run passed: tested_at, or ended_at for a passing
+// staging that ended before tested_at was recorded. It is null for a staging that never passed.
+const stagingPassedAtSQL = `coalesce(s.tested_at,case when s.verdict in ('passed','lands') then s.ended_at end)`
+
+// stagingAuthoritySQL holds while staging s's passing run may still prove what it tested.
+// A revoked staging keeps its passing verdict, so its discard alone withdraws that proof.
+const stagingAuthoritySQL = `s.verdict in ('passed','lands') and s.discarded_at is null and ` + stagingPassedAtSQL + ` is not null`
+
 // Every read returns the database clock in the statement that reads its state.
 // Pushes and cancellation counts are read in the same snapshot as their parent.
 const stagingSelect = `select now(), s.repo, s.id, s.group_id,
  coalesce(s.half_of, '00000000-0000-0000-0000-000000000000'::uuid), s.base_sha, s.members,
  coalesce(s.sha,''), coalesce(s.tree,''), s.commits, s.retried, s.first_failure,
- coalesce(s.verdict,''), s.halves, s.started_at, s.ended_at, s.refs_deleted_at, s.consumed_halves,
+ coalesce(s.verdict,''), s.halves, s.started_at, coalesce(s.started_mode,''), s.ended_at, coalesce(s.ended_mode,''), ` + stagingPassedAtSQL + `, s.refs_deleted_at, s.consumed_halves,
  coalesce((select jsonb_agg(jsonb_build_object('N',p.n,'Ref',p.ref,'Reason',p.reason,
  'IntendedAt',p.intended_at,'SentAt',p.sent_at,'CompletedAt',p.completed_at,'Run',coalesce(p.run,0),'Retry',p.retry) order by p.n)
  from merge_bot_staging_pushes p where p.repo=s.repo and p.staging=s.id),'[]'::jsonb),
@@ -33,16 +41,19 @@ type stagingRead struct {
 func scanStaging(row pgx.CollectableRow) (stagingRead, error) {
 	var r stagingRead
 	var first *mergebot.FailureContext
-	var ended, deleted *time.Time
+	var ended, tested, deleted *time.Time
 	var members []memberRow
 	s := &r.staging
-	err := row.Scan(&r.now, &s.Repo, &s.ID, &s.Group, &s.HalfOf, &s.BaseSHA, &members, &s.SHA, &s.Tree, &s.Commits, &s.Retried, &first, &s.Verdict, &s.Halves, &s.StartedAt, &ended, &deleted, &s.ConsumedHalves, &s.Pushes, &s.Cancels)
+	err := row.Scan(&r.now, &s.Repo, &s.ID, &s.Group, &s.HalfOf, &s.BaseSHA, &members, &s.SHA, &s.Tree, &s.Commits, &s.Retried, &first, &s.Verdict, &s.Halves, &s.StartedAt, &s.StartedMode, &ended, &s.EndedMode, &tested, &deleted, &s.ConsumedHalves, &s.Pushes, &s.Cancels)
 	s.Members = membersOf(members)
 	if first != nil {
 		s.FirstFailure = *first
 	}
 	if ended != nil {
 		s.EndedAt = *ended
+	}
+	if tested != nil {
+		s.TestedAt = *tested
 	}
 	if deleted != nil {
 		s.RefsDeletedAt = *deleted
@@ -117,12 +128,15 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging) (boo
 		return false, nil
 	}
 	members := memberRowsOf(staging.Members)
-	tag, err := tx.Exec(ctx, `insert into merge_bot_stagings(repo,id,group_id,half_of,base_sha,members,commits)
- select $1,$2,$3,$4,$5,$6,'[]'::jsonb where not exists (
- select 1 from (select base_sha,members from merge_bot_stagings where repo=$1 and ended_at is not null and verdict in ('passed','lands','leaves','splits','conflict') order by ended_at desc,id desc limit 1) e
- where e.base_sha=$5 and (select jsonb_agg(jsonb_build_array(m->'number',m->'head') order by ord) from jsonb_array_elements(e.members) with ordinality x(m,ord))=
+	// The latest staging that ended on a result stands for the same contents at the same base,
+	// except for land, which lands only a staging it started and that ended in land: land tests
+	// again what another mode tested, and what passed in drain, which landed nothing.
+	tag, err := tx.Exec(ctx, `insert into merge_bot_stagings(repo,id,group_id,half_of,base_sha,members,commits,started_mode)
+ select $1,$2,$3,$4,$5,$6,'[]'::jsonb,nullif($7,'') where not exists (
+ select 1 from (select base_sha,members,started_mode,ended_mode from merge_bot_stagings where repo=$1 and ended_at is not null and verdict in ('passed','lands','leaves','splits','conflict') order by ended_at desc,id desc limit 1) e
+ where e.base_sha=$5 and ($7<>'land' or (e.started_mode='land' and e.ended_mode='land')) and (select jsonb_agg(jsonb_build_array(m->'number',m->'head') order by ord) from jsonb_array_elements(e.members) with ordinality x(m,ord))=
  (select jsonb_agg(jsonb_build_array(m->'number',m->'head') order by ord) from jsonb_array_elements($6::jsonb) with ordinality x(m,ord)))
- on conflict do nothing`, staging.Repo, staging.ID, staging.Group, half, staging.BaseSHA, members)
+ on conflict do nothing`, staging.Repo, staging.ID, staging.Group, half, staging.BaseSHA, members, staging.StartedMode)
 	if err != nil {
 		return false, err
 	}
@@ -237,46 +251,6 @@ func (s *Store) MarkPushSent(ctx context.Context, repo string, id uuid.UUID, n i
 		return tag.RowsAffected() == 1, err
 	})
 }
-
-// ClaimStagingDispatch persists the send time and one UUIDv7 intent before the request. A
-// definite refusal releases the send time but leaves the intent for the next claim.
-func (s *Store) ClaimStagingDispatch(ctx context.Context, repo string, id uuid.UUID, n int, proposed uuid.UUID) (bool, time.Time, uuid.UUID, error) {
-	if proposed.Version() != 7 {
-		return false, time.Time{}, uuid.Nil, errors.New("dispatch intent must be UUIDv7")
-	}
-	var started time.Time
-	var intent uuid.UUID
-	claimed, err := s.transition(ctx, repo, id, n, 0, func(tx pgx.Tx) (bool, error) {
-		err := tx.QueryRow(ctx, `update merge_bot_staging_pushes set dispatch_started_at=now(),dispatch_intent=coalesce(dispatch_intent,$4)
- where repo=$1 and staging=$2 and n=$3 and sent_at is not null and dispatch_started_at is null returning dispatch_started_at,dispatch_intent`, repo, id, n, proposed).Scan(&started, &intent)
-		if errors.Is(err, pgx.ErrNoRows) {
-			err = tx.QueryRow(ctx, `select dispatch_started_at,dispatch_intent from merge_bot_staging_pushes
- where repo=$1 and staging=$2 and n=$3 and dispatch_started_at is not null`, repo, id, n).Scan(&started, &intent)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return false, nil
-			}
-			return false, err
-		}
-		return err == nil, err
-	})
-	return claimed, started, intent, err
-}
-
-// RefuseStagingDispatch releases push n's dispatch claim after GitHub definitely refused the
-// dispatch, so no run exists, and counts the refusal with its text. It answers the refusals the
-// push now has, or 0 when the claim was no longer held.
-func (s *Store) RefuseStagingDispatch(ctx context.Context, repo string, id uuid.UUID, n int, refusal string) (int, error) {
-	var refusals int
-	_, err := s.transition(ctx, repo, id, n, 0, func(tx pgx.Tx) (bool, error) {
-		err := tx.QueryRow(ctx, `update merge_bot_staging_pushes set dispatch_started_at=null,dispatch_refusals=dispatch_refusals+1,dispatch_refusal=$4
- where repo=$1 and staging=$2 and n=$3 and dispatch_started_at is not null and run is null returning dispatch_refusals`, repo, id, n, refusal).Scan(&refusals)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, nil
-		}
-		return err == nil, err
-	})
-	return refusals, err
-}
 func (s *Store) RecordStagingRun(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error) {
 	if run <= 0 {
 		return false, errors.New("staging run has no identity")
@@ -310,6 +284,11 @@ func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n
 	})
 	return counts, ok, err
 }
+
+// EndStaging ends staging id with verdict, its departures and its halves, in mode. A passing
+// verdict keeps the staging in flight to land only when it ends in land and land started it: a
+// staging another mode started was built at that mode's group size, so it ends with no landing,
+// and its members are staged again.
 func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, verdict mergebot.StagingVerdict, left []mergebot.StagingLeft, halves [][]int, mode string) (bool, error) {
 	return s.transition(ctx, repo, id, expectPush, expectRun, func(tx pgx.Tx) (bool, error) {
 		count := 0
@@ -320,11 +299,14 @@ func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expec
 				return false, err
 			}
 		}
-		if _, err := tx.Exec(ctx, `update merge_bot_stagings set verdict=$3,halves=$4,hold_count=0,cooldown_count=$5,ended_at=now(),ended_mode=$6 where repo=$1 and id=$2`, repo, id, verdict, halves, count, mode); err != nil {
+		tag, err := tx.Exec(ctx, `update merge_bot_stagings set verdict=$3,halves=$4,hold_count=0,cooldown_count=$5,
+			ended_at=case when $6='land' and started_mode='land' and $3 in ('passed','lands') then null else now() end,
+			tested_at=case when $3 in ('passed','lands') then now() else tested_at end,ended_mode=$6 where repo=$1 and id=$2 and verdict is null`, repo, id, verdict, halves, count, mode)
+		if err != nil || tag.RowsAffected() != 1 {
 			return false, err
 		}
 		for _, l := range left {
-			if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test) values($1,$2,$3,$4,$5,$6,$7,$8)`, repo, id, l.Number, l.Head, l.IssueKey, l.Reason, l.Run, l.Test); err != nil {
+			if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log) values($1,$2,$3,$4,$5,$6,$7,$8,$9)`, repo, id, l.Number, l.Head, l.IssueKey, l.Reason, l.Run, l.Test, l.Log); err != nil {
 				return false, err
 			}
 		}

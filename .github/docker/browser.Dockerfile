@@ -42,8 +42,8 @@ ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e
 
 # A named stage, and never `COPY --from=<a registry reference>`:
 # .github/scripts/check-ci-images.sh reads a FROM argument and does not read a COPY --from, so
-# the second form would take this digest past the gate that holds every CI image to a row of
-# .github/ci-images.yaml.
+# the second form would take this digest past the gate that holds every image a CI job fetches to
+# ghcr.io/cybermonklabs/legion/ci and a digest.
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e AS weed
 
 # pg_textsearch is built from source in a stage of its own, so the final image carries only its
@@ -56,7 +56,7 @@ ARG PGDG_KEY_SHA256
 # hadolint ignore=DL3008
 RUN set -eu; \
     install -d /usr/share/postgresql-common/pgdg; \
-    curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    curl --retry 1 --retry-all-errors -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
       -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc; \
     printf '%s  %s\n' "$PGDG_KEY_SHA256" \
       /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc > /tmp/pgdg-key.sha256; \
@@ -71,8 +71,11 @@ RUN set -eu; \
 WORKDIR /src/pg_textsearch
 # v1.5.1, packages/daemon/docker/worker.Dockerfile's ARG PG_TEXTSEARCH_COMMIT copied across. Fetch
 # the commit, not a movable tag, and skip PGXS's LLVM bitcode.
+# git does not retry a dropped connection, so the fetch is made once more when it fails, as
+# packages/daemon/docker/retry-fetch.sh does for the worker image.
 RUN git init \
-    && git fetch --depth 1 https://github.com/timescale/pg_textsearch.git fa142d049d08eac45a263f5abc250c8877ae076e \
+    && fetch() { git fetch --depth 1 https://github.com/timescale/pg_textsearch.git fa142d049d08eac45a263f5abc250c8877ae076e; } \
+    && { fetch || { echo 'git fetch of pg_textsearch failed; the build fetches once more.' >&2; fetch; }; } \
     && git checkout --detach FETCH_HEAD \
     && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
     && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no install DESTDIR=/install
@@ -126,7 +129,7 @@ RUN set -eux; \
     install -d /etc/postgresql-common; \
     echo 'create_main_cluster = false' > /etc/postgresql-common/createcluster.conf; \
     install -d /usr/share/postgresql-common/pgdg; \
-    curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    curl --retry 1 --retry-all-errors -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
       -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc; \
     # The key is checked before the source that trusts it is written, so no index signed by an
     # unexpected key is ever read. The ARG above says what the value is and where it came from.

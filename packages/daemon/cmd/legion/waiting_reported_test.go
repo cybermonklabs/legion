@@ -62,7 +62,6 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 	defer server.Close()
 	t.Chdir(t.TempDir())
 	t.Setenv("LEGION_DAEMON_URL", server.URL)
-	t.Setenv("LEGION_ISSUE", "")
 
 	var out, errb bytes.Buffer
 	if code := run(context.Background(), []string{"legion", "state"}, &out, &errb); code != 0 {

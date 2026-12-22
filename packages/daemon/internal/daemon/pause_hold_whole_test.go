@@ -149,7 +149,7 @@ func TestTheWholeDaemonKeepsPauseHoldsAndOwedLaunches(t *testing.T) {
 
 func pauseProofRecord(t *testing.T, r *pauseDaemonRig, issue string, roles ...claim.Role) api.Issue {
 	t.Helper()
-	status, body := r.d.request(http.MethodGet, "/legion/v1/issues/"+issue+"/record", nil, false)
+	status, body := r.d.request(http.MethodGet, "/legion/v1/issues/"+issue+"/record", nil, true)
 	var got api.Issue
 	if status != http.StatusOK || json.Unmarshal(body, &got) != nil || got.Key != issue || got.Tree != issue || got.Generation != 1 {
 		t.Fatalf("record route for %s = %d %s, want its root record at generation 1", issue, status, body)

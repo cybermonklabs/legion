@@ -1,12 +1,16 @@
 name: Workflow files
 
-# why: .github/ci-notes/workflow-files.md#why-the-check-has-a-workflow-of-its-own-and-when-it-runs
+# A home for the workflow-file check in a file small enough that GitHub can always read it:
+# GitHub starts no run of an oversized workflow file and says nothing, so a check inside ci.yaml
+# cannot report the change that makes ci.yaml too large. It runs on drafts too, since that is
+# where such a ci.yaml is written, and no ruleset requires it.
 on:
   pull_request:
     paths:
       - '.github/workflows/**'
 
-# why: .github/ci-notes/workflow-files.md#what-a-newer-push-cancels
+# Required by nothing, so a newer head cancels the older run: only the verdict on the head as it
+# now is is worth a runner.
 concurrency:
   group: workflow-files-${{ github.event.pull_request.number }}
   cancel-in-progress: true
@@ -18,7 +22,7 @@ jobs:
     runs-on: ubuntu-24.04
     # Bounds the checkout and workflow checks on a hung runner.
     timeout-minutes: 10
-    # why: .github/ci-notes/workflow-files.md#why-the-job-holds-no-scope
+    # A public repository's checkout needs no scope, and the check writes nothing.
     permissions: {}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -26,10 +30,10 @@ jobs:
           sparse-checkout: |
             .github
             bazel
-            .dispatch
           persist-credentials: false
 
-      # why: .github/ci-notes/workflow-files.md#what-the-check-step-measures-and-with-which-copy-of-the-check
+      # The merge ref is the checkout, so a pull request that changes the check runs its own copy;
+      # the check also reads bazel/'s cache-fill helper, which the sparse checkout holds.
       - name: Check every workflow file GitHub can read and its size
         run: .github/scripts/check-workflow-files.sh
 

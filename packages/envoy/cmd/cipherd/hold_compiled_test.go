@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -138,7 +139,8 @@ type holdUpstream struct {
 // holdRig is the broker binary on one database behind one public URL, booted again whenever a row
 // needs another setting, with a Dispatch stand-in, a sign-in provider, the service behind the
 // airlock, and the clients every probe reaches it through. requireDeadline is whether the boots
-// with the hold on set BROKER_HOLD_REQUIRES_DEADLINE, as an IAP deployment's broker does.
+// with the hold on set BROKER_HOLD_REQUIRES_DEADLINE, as an IAP deployment's broker does. profiles
+// is the profiles file every boot serves, at generation; booted is the last boot's other settings.
 type holdRig struct {
 	f               approvalFixture
 	databaseURL     string
@@ -147,6 +149,9 @@ type holdRig struct {
 	dispatch        *projectaccesstest.Server
 	accessFile      string
 	airlock         []string
+	profiles        string
+	generation      int64
+	booted          []string
 	upstream        *holdUpstream
 	client          *ciphertest.Client
 	pods            podclient.Pods
@@ -195,13 +200,11 @@ func newHoldRig(t *testing.T) *holdRig {
 	// proxy, and the request the probe makes goes to the service on loopback, which no name of the
 	// grant is bound to, so the proxy carries it as it comes, after the hold. The proxy dials no
 	// loopback address but the one BROKER_AIRLOCK_TEST_DIAL_ALLOW names, the service's.
-	profiles := profilesFile(t, `{"kinds": [
+	r.profiles = `{"kinds": [
 		{"name": "adaairlock", "hosts": ["ada.hold.airlock.test"], "headers": ["authorization"], "ways": ["swap"]},
 		{"name": "bobairlock", "hosts": ["bob.hold.airlock.test"], "headers": ["authorization"], "ways": ["swap"]}
-	], "profiles": []}`)
-	r.airlock = append(airlockEnv(t),
-		"BROKER_PROFILES_FILE="+profiles,
-		"BROKER_AIRLOCK_TEST_DIAL_ALLOW="+strings.TrimPrefix(r.upstream.URL, "http://"))
+	], "profiles": []}`
+	r.airlock = append(airlockEnv(t), "BROKER_AIRLOCK_TEST_DIAL_ALLOW="+strings.TrimPrefix(r.upstream.URL, "http://"))
 
 	r.client = ciphertest.NewClient(t, r.public.URL, r.frontAddr)
 	r.client.DPoP = cipherclient.NewDPoPTransport
@@ -235,9 +238,12 @@ func (r *holdRig) env(holdOn bool) []string {
 
 // boot stops the broker serving now, if there is one, and starts the binary again on the same
 // database behind the same public URL, so every credential, record and sign-in an earlier boot
-// made is one this boot reads. It fails t unless the boot log says whether the hold is on: with
-// BROKER_PROJECT_ACCESS_URL unset, the line saying the hold is off and why; with it set, the
-// project access check on and no line saying the hold is off.
+// made is one this boot reads. A boot whose settings differ from the last one's, the hold turned
+// on or off or its deadline rule set, changes the policy configuration the committed head holds, so
+// it serves the rig's profiles at the next profile generation, as a deployment's must; a boot of the
+// same settings serves them at the last one's. It fails t unless the boot log says whether the hold
+// is on: with BROKER_PROJECT_ACCESS_URL unset, the line saying the hold is off and why; with it set,
+// the project access check on and no line saying the hold is off.
 func (r *holdRig) boot(t *testing.T, holdOn bool) {
 	t.Helper()
 	if r.broker != nil {
@@ -246,7 +252,13 @@ func (r *holdRig) boot(t *testing.T, holdOn bool) {
 			t.Fatalf("the broker at %s exited %v when stopped:\n%s", r.broker.Addr, err, r.broker.Log())
 		}
 	}
-	r.broker = startBroker(t, brokerOptions{Binary: r.f.binary, Env: r.env(holdOn)})
+	env := r.env(holdOn)
+	if r.booted != nil && !slices.Equal(env, r.booted) {
+		r.generation++
+	}
+	r.booted = env
+	profiles := "BROKER_PROFILES_FILE=" + profilesFile(t, atGeneration(t, r.profiles, r.generation))
+	r.broker = startBroker(t, brokerOptions{Binary: r.f.binary, Env: append(slices.Clone(env), profiles)})
 	r.public.route(t, r.broker)
 	r.proxyAddr = airlockProxyAddr(t, r.broker)
 	r.client.UIToken = r.f.dispatchToken(t)

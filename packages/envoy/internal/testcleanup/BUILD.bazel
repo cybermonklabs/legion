@@ -14,10 +14,11 @@ go_test(
         "testcleanup_test.go",
     ],
     data = [
+        "//packages/envoy/internal/ciphertoken/ciphertokentest:all_files",  # keep
         "//packages/envoy/internal/dispatch/api:tree",  # keep
         "//packages/envoy/internal/dispatch/docs:tree",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:tree",  # keep
+        "//packages/envoy/internal/dispatch/xidwindowtest:all_files",  # keep
     ],
     embed = [":testcleanup"],
-    tags = ["native-envoy-go"],
 )

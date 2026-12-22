@@ -1,0 +1,36 @@
+kind: Added
+body: |-
+  With `ENVOY_GITHUB_CI_COPIES=on`, the webhook listener publishes a copy of each CI delivery on
+  GitHub's lane, with GitHub's body byte for byte as its payload: `workflow_job`, `workflow_run`, `check_run`, `check_suite`,
+  `merge_group`, `status` and a pull request's `enqueued` and `dequeued`, on
+  `notifications.github.<owner>.<repo>.ci.<event>.<action>` (a status's state in place of the
+  action). A status's copy is published only when the merge window's App (`ENVOY_MERGE_WINDOW_APP_ID`)
+  delivered it through its webhook; the start line of `ENVOY_GITHUB_CI_COPIES=on` names that App as
+  `status_app_id`, or says no status is copied while it is unset.
+  A body past the hub's maximum payload is published as a marker
+  that names the delivery, its object and, for a status, its context. A check run or check suite is
+  recorded in the CI record first, and the delivery is answered 503 when its copy is not stored.
+  A copy's `github published` line names the delivery's `object_id` and `change_key` beside the
+  App's `target_id`; a `workflow_job`'s identity is its job id and its status and conclusion.
+  Every other envelope of the delivery is published as before, and so is the CI lane while
+  `ENVOY_CI_LANE` is on. Dispatch's delivery intake filters for webhook and settlement kinds
+  (consumer generation 3), and Dispatch's NATS grant allows creating that durable with no filter
+  in its subject. The daemon, the retention durable and sessions on a GitHub wildcard still
+  receive cipher's Event Streams subjects. A session receives a CI copy or marker only through a
+  GitHub topic that names the `ci` kind, such as `notifications.github.<owner>.<repo>.ci.>`.
+  An edge session must also hold the repository through one of its projects.
+
+  Dispatch at this release creates its delivery durable `delivery-events` with several filter
+  subjects, on `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events`. Grant Dispatch that
+  subject before Dispatch runs this release, to get the narrowed filter: move the hub's
+  `envoy-infra` pin (the static `dispatch` user) and the NATS auth service's image to a release
+  that holds this change, and apply both, before Dispatch's image moves. Under an older grant, the
+  create is refused: Dispatch logs one WARN per refused try, naming the refused subject, and the
+  NATS client's error handler logs one ERROR line naming the denied subject too. Dispatch then
+  creates `delivery-events` with generation 2's config (one filter, `notifications.github.>`) at
+  the start it read, so it misses no event, and tries this release's config again every 15 minutes
+  and at each start. Until then the durable also takes the CI copies, which Dispatch acknowledges
+  unread. A Dispatch rollback below this release keeps the new durable, so keep the grant.
+time: 2026-12-19T20:43:32Z
+custom:
+  Issue: INFRA-3663

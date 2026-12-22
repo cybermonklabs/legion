@@ -5,7 +5,7 @@ description: |
   approval request. It reports gaps, false or unsupported claims, and build detail written as a
   requirement, each with its evidence.
 # @oracle is the deployment's `oracle` model role. The daemon starts only when the operator's
-# settings give this agent a model (docs/kubernetes.md, "Operator configuration").
+# settings give this agent a model (docs/kubernetes/operator-configuration.md, "Operator configuration").
 model: ["@oracle"]
 # bash lets the agent check a claim about live state. Its text holds it to commands that read,
 # because Oh My Pi has no command limit for one agent.
@@ -156,6 +156,14 @@ Style, edge cases that the plan can settle in passing, and the design you would 
   While it prints the path, make no codegraph call: read the source.
   Where its index is absent, stale or no help, search the source and read it.
   Never build or sync the index.
+
+- **CI read once.**
+  If your assignment needs CI status, read the assigned head's checks once.
+  Report running checks as running.
+  Do not wait for or poll CI.
+  Never run `gh run watch` or `gh pr checks --watch`.
+  Do not loop or `sleep` around a CI read.
+  Your caller waits for CI on Envoy events.
 
 - **Nothing through Dispatch or Envoy:** no issue, comment, ask, message, suggestion or document edit.
   Your answer to your caller is your whole output.

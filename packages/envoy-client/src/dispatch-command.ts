@@ -6,6 +6,11 @@ import {
 } from "@legion/contracts";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { z } from "zod";
+import {
+  ENVOY_CREDENTIAL_COMMAND,
+  ENVOY_CREDENTIAL_SENTENCE,
+  envoyCredentialHelp,
+} from "./dispatch-envoy-credential-command";
 import { NotUtf8Error } from "./dispatch-file-text";
 import { LOGIN_COMMAND, LOGIN_SENTENCE, loginHelp } from "./dispatch-login-command";
 import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-command";
@@ -16,9 +21,11 @@ import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
  * The `dispatch` command surface: one command per Dispatch tool spec and one flag per field,
  * derived from each spec's JSON schema. A new field or one-word command needs no edit here.
  * A command whose name has more than one word takes its words from `MULTI_WORD_COMMANDS`.
- * The commands that no spec defines, `dispatch proxy` and `dispatch login`, are `COMMANDS_OUTSIDE_THE_SPECS`:
- * each one's help is its own module's (`dispatch-proxy-command.ts`, `dispatch-login-command.ts`),
- * and `commandsHelp`, the refusal of an unknown command and the docs generator read them here.
+ * The commands that no spec defines, `dispatch proxy`, `dispatch login` and
+ * `dispatch envoy-credential`, are `COMMANDS_OUTSIDE_THE_SPECS`: each one's help is its own
+ * module's (`dispatch-proxy-command.ts`, `dispatch-login-command.ts`,
+ * `dispatch-envoy-credential-command.ts`), and `commandsHelp`, the refusal of an unknown command
+ * and the docs generator read them here.
  *
  * A field's kind decides its flags:
  * - string or enum: `--<field> <value>`, and `--<field>-file <path>` (`-`, `/dev/stdin`,
@@ -51,7 +58,8 @@ import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
  * A flag of `PREFIXED_FLAGS` adds an item to an array of text behind a prefix, in argv order with
  * the field's own flag (`--mention-role <name>` is `--mention role:<name>`).
  * Every spec command also takes `--help` and `--dry-run`. Of the commands outside the specs, each
- * takes `--help`, `dispatch proxy` takes `--dry-run` as well, and `dispatch login` does not.
+ * takes `--help`, `dispatch proxy` takes `--dry-run` as well, and `dispatch login` and
+ * `dispatch envoy-credential` do not.
  */
 
 /** A command of the `dispatch` command line that no Dispatch tool spec defines. */
@@ -69,6 +77,11 @@ export interface CommandOutsideTheSpecs {
 export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
   { name: PROXY_COMMAND, sentence: PROXY_SENTENCE, help: proxyHelp },
   { name: LOGIN_COMMAND, sentence: LOGIN_SENTENCE, help: loginHelp },
+  {
+    name: ENVOY_CREDENTIAL_COMMAND,
+    sentence: ENVOY_CREDENTIAL_SENTENCE,
+    help: envoyCredentialHelp,
+  },
 ];
 
 type ScalarArray = "string" | "number" | "number-or-null";
@@ -1012,8 +1025,12 @@ export function commandHelp(tool: string): string {
 }
 
 /** Every command, each spec's and then each of `COMMANDS_OUTSIDE_THE_SPECS`, with the first
- *  sentence of what it does. */
-export function commandsHelp(): string {
+ *  sentence of what it does, and the commands of `hostless`, the tools that also run where no host
+ *  is found (`hostlessTools` of the command table, which this module cannot import). */
+export function commandsHelp(hostless: readonly string[]): string {
+  const names = hostless.map(commandName).sort();
+  const listed =
+    names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
   const rows = [
     ...dispatchToolSpecs.map((spec) => ({
       name: commandName(spec.name),
@@ -1026,9 +1043,11 @@ export function commandsHelp(): string {
     "Usage: dispatch <command> [flags]",
     ...rows.map(({ name, sentence }) => `  ${name.padEnd(width)}  ${sentence}`),
     "",
-    "Run dispatch <command> --help for its flags and an example. Every command but dispatch login takes --dry-run, which checks its arguments as the call would and prints them as given. It stores nothing. A command whose dry run asks Dispatch something past that check (dispatch artifact: how Dispatch would store its text; dispatch result: the pull-request body line the record would print) says so in its --help. dispatch proxy's dry run also checks its environment and prints the Dispatch server, the session and the socket it would use, and starts nothing.",
+    "Run dispatch <command> --help for its flags and an example. Every command but dispatch login and dispatch envoy-credential takes --dry-run, which checks its arguments as the call would and prints them as given. It stores nothing. A command whose dry run asks Dispatch something past that check (dispatch artifact: how Dispatch would store its text; dispatch result: the pull-request body line the record would print) says so in its --help. dispatch proxy's dry run also checks its environment and prints the Dispatch server, the session and the socket it would use, and starts nothing.",
     "",
     "dispatch login --device is no Dispatch call: it needs no host or session.",
+    "",
+    `dispatch ${listed} also run with no host, as in a CI job or a program that a timer starts: each reads DISPATCH_URL and a credential from the environment only (DISPATCH_TOKEN, or the broker's AGENT_SECRETS_URL and AGENT_SECRETS_MACHINE_IDENTITY, a device login among them), acts as the session DISPATCH_SESSION_ID names, and keeps no session's state. Every other command needs a host.`,
     "",
   ].join("\n");
 }

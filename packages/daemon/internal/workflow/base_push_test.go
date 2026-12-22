@@ -128,11 +128,35 @@ func TestAPushToABaseNothingIsRecordedOnChangesNothing(t *testing.T) {
 	assertPhasesLeftAsThey(t, pool)
 }
 
+// Each push basePush applies is told, once its fact commits, to Config.BasePushed: the repository
+// GitHub sent it in, its branch and the commits it moved the branch from and to, for a branch pull
+// requests sit on and a branch no pull request is recorded on alike, since the daemon learns from
+// it the commit a repository's default branch stands at, which no pull request decides.
+func TestEachBasePushIsToldWithTheCommitsItMovedItsBranchBetween(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedBasePushTree(t, pool)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	var told []string
+	engine.cfg.BasePushed = func(repo, branch, before, after string) {
+		told = append(told, repo+" "+branch+" "+before+".."+after)
+	}
+
+	applyRefusingNothing(t, pool, engine,
+		intake.BasePush{Repo: "sjawhar/legion", Branch: "main", Before: "main-before", After: "main-moved"},
+		intake.BasePush{Repo: "sjawhar/legion", Branch: "bot/nightly-sweep-7", Before: "sweep-before", After: "sweep-head"})
+
+	if want := []string{"sjawhar/legion main main-before..main-moved", "sjawhar/legion bot/nightly-sweep-7 sweep-before..sweep-head"}; !slices.Equal(told, want) {
+		t.Fatalf("the base pushes told %q, want %q", told, want)
+	}
+}
+
 // A pull request an issue links can have its head on a branch other pull requests sit on:
 // LEGION-208 links sjawhar/legion#7000, from main onto release/1.0, and its own #42 is open onto
 // main. A push to main is then the head push of #7000 and a move of #42's base at once: it records
 // the push on #7000, records the commit it left main at on #42 and asks for #42's merge state in
-// main's batch (basePush), and leaves #7000's own base, release/1.0, as it was.
+// main's batch (basePush), and leaves #7000's own base, release/1.0, as it was. Its base push tells
+// Config.BasePushed the two commits the push moved main between.
 //
 // The fault it catches is the push of a linked head applied as that head's push alone (workflow's
 // push with no base push), which left #42's base unmoved and its recorded merge state standing
@@ -145,6 +169,10 @@ func TestAPushOfALinkedHeadMovesTheBaseOfEachPullRequestOnIt(t *testing.T) {
 		for _, read := range owed {
 			reads = append(reads, base+": "+prName(read.Repo, read.Number))
 		}
+	}
+	var told []string
+	engine.cfg.BasePushed = func(repo, branch, before, after string) {
+		told = append(told, repo+" "+branch+" "+before+".."+after)
 	}
 	root := stepRoot(t, pool, phase.Implementing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
@@ -171,6 +199,10 @@ func TestAPushOfALinkedHeadMovesTheBaseOfEachPullRequestOnIt(t *testing.T) {
 	}
 	if want := []string{"main: sjawhar/legion#42"}; !slices.Equal(reads, want) {
 		t.Fatalf("the push onto main asked for the base reads %q, want %q", reads, want)
+	}
+	pushed := "sjawhar/legion main " + read.HeadSHA + "..main-2"
+	if len(told) == 0 || slices.ContainsFunc(told, func(base string) bool { return base != pushed }) {
+		t.Fatalf("the push onto main told the base pushes %q, want each told as %q", told, pushed)
 	}
 }
 

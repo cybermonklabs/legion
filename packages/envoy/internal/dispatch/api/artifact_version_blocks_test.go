@@ -169,22 +169,18 @@ func TestAVersionsBlocksIndexTheMarkdownItsAnswerCarries(t *testing.T) {
 // A plan document can define a role with a plan_role block, and a version read lists it beside the
 // plan's tasks: the role's name as the block's id, its type and model as its attributes, and a
 // byte range whose markdown holds its body, the role's prompt, headings and lists included. This
-// build reads plan_role from version 13 and creates it only from the version after its own
-// (pmdoc/schema/blocks.json), so the upload is first refused as this release refuses it:
-// 400 INVALID_MARKDOWN, saying this build reads the block but cannot write it yet. The same server
-// then takes the upload once the process creates what its manifest stages for the next version
-// (pmdoc.CreateStagedForTest), as the release that creates plan_role would, and the read is proved
-// on the version it wrote.
+// build reads plan_role from version 13 and creates it (pmdoc/schema/blocks.json), so it takes the
+// upload and the read is proved on the version it wrote. The build before the one that creates it
+// reads the same block and refuses that upload: 400 INVALID_MARKDOWN, saying it cannot write it
+// yet.
 func TestAVersionReadListsAPlanRoleWithItsAttributes(t *testing.T) {
-	// Not parallel: the hook that lets the second upload create plan_role is process-wide.
+	// Not parallel: the build before the raise installs a process-wide manifest.
 	const role = ":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n\n- one\n- two\n:::\n"
 	const planText = role + "\n:::plan_task{#a steps=\"implementer prober\"}\nDo it.\n:::\n"
-	handler := newTestHandler(t)
+	database := storetest.Open(t)
+	seedPeople(t, database, "alice")
+	handler, stop := versionBlocksProcess(t, database)
 	issue := createArtifactIssue(t, handler)
-	refused := postUpload(t, handler, issue.Key, map[string]any{"name": "plan.md", "content": planText})
-	expectRefusal(t, "the upload of a plan that defines a role, at this build", refused, http.StatusBadRequest, "INVALID_MARKDOWN", `this Dispatch build reads typed block "plan_role" but cannot write it yet`)
-
-	testcleanup.Add(t, pmdoc.CreateStagedForTest())
 	plan := createIssueDocument(t, handler, issue.Key, "plan.md", planText)
 	answer := readVersionBlocks(t, handler, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true")
 	assertPlanTask(t, answer, "a", "implementer prober", "Do it.")
@@ -202,6 +198,12 @@ func TestAVersionReadListsAPlanRoleWithItsAttributes(t *testing.T) {
 	if !strings.HasPrefix(rendering, ":::plan_role{") || !strings.Contains(rendering, "# Prober") || !strings.Contains(rendering, "- two") || !strings.HasSuffix(rendering, ":::") {
 		t.Fatalf("the plan_role prober spans %q, want its opening line, its prompt with its heading and its list, and its closing fence", rendering)
 	}
+	stop()
+
+	before := theBuildBefore(t, database, pmdoc.Element{Kind: pmdoc.TypedBlockElement, Name: "plan_role"})
+	refused := postUpload(t, before, issue.Key, map[string]any{"name": "role.md", "content": planText})
+	expectRefusal(t, "the upload of a plan that defines a role, at the build before the one that creates it", refused,
+		http.StatusBadRequest, "INVALID_MARKDOWN", `this Dispatch build reads typed block "plan_role" but cannot write it yet`)
 }
 
 // createIssueDocument uploads a markdown document onto an issue as version 1.
@@ -350,6 +352,28 @@ func manifestAsOf(t *testing.T, version int) []byte {
 		t.Fatal(err)
 	}
 	return manifest
+}
+
+// theBuildBefore is one Dispatch process on database whose manifest is this build's as of the
+// version before the one that creates element (pmdoc.ManifestAsOfForTest): the build that reads
+// element and creates it not yet, so it refuses a write that brings it into a document holding none
+// of it, or, for a `minutes` attribute, writes it as the version-16 build that stored its `m` form
+// does. The manifest is the process's, so a test that calls it is not parallel, and it stops the
+// process it had (versionBlocksProcess's stop) first, since nothing may read the manifest while
+// another is installed.
+func theBuildBefore(t *testing.T, database *store.Store, element pmdoc.Element) http.Handler {
+	t.Helper()
+	versions, declared := element.Versions()
+	if !declared {
+		t.Fatalf("this build's manifest does not declare %s", element)
+	}
+	restore, err := pmdoc.UseManifestForTest(manifestAsOf(t, versions.CreatableSince-1))
+	if err != nil {
+		t.Fatalf("install the manifest of the build at version %d: %v", versions.CreatableSince-1, err)
+	}
+	testcleanup.Add(t, restore)
+	handler, _ := versionBlocksProcess(t, database)
+	return handler
 }
 
 // A plan's task blocks stand under their task by parent, which one release reads and the next one
@@ -664,57 +688,73 @@ func sizedPlanText(size string) string {
 // Each read that lists a typed block's attributes gives a task's size as the JSON number of whole
 // minutes the plan document spells (size="90"), and every other attribute as a JSON string: GET
 // /api/v1/artifacts/{id}/blocks, GET /api/v1/artifacts/{id}/versions/{n}?blocks=true, and /api/v2's
-// version and document reads with include=blocks. This build, at block schema version 17, reads
-// size from version 16 and creates it only from 19 (pmdoc/schema/blocks.json), so the upload is
-// first refused, 400 INVALID_MARKDOWN, saying this build reads the attribute but cannot write it
-// yet. The same server then takes the upload once the process creates what its manifest stages
-// (pmdoc.CreateStagedForTest), as the build that creates size would, and still refuses a size that
-// is no whole number of minutes from 1 to contracts.MinutesAttributeMax, the unit form among them.
+// version and document reads with include=blocks. This build reads size from version 16 and
+// creates it (pmdoc/schema/blocks.json), so it takes the upload of a task sized as a base-10
+// integer from 1 to contracts.MinutesAttributeMax, 90 and the most among them, each read as its
+// count, and refuses, naming size, every other size: a unit (90m, 1h30m, 2d), a fraction, a sign,
+// zero and more than the most. The build before the one that creates size takes an upload of a
+// size as the version-16 build of the release before does, 1h30m among them, and writes it as that
+// build does (size="90m").
 func TestAVersionReadListsTaskSizeSkillsAndDocs(t *testing.T) {
-	// Not parallel: the hook that lets the second upload create size is process-wide.
-	handler := newTestHandler(t)
+	// Not parallel: the build before the raise installs a process-wide manifest.
+	database := storetest.Open(t)
+	seedPeople(t, database, "alice")
+	handler, stop := versionBlocksProcess(t, database)
 	issue := createArtifactIssue(t, handler)
-	refused := postUpload(t, handler, issue.Key, map[string]any{"name": "plan.md", "content": sizedPlanText("90")})
-	expectRefusal(t, "the upload of a plan whose task carries a size, at this build", refused, http.StatusBadRequest, "INVALID_MARKDOWN", `this Dispatch build reads attribute "size" of typed block "plan_task" but cannot write it yet`)
-
-	testcleanup.Add(t, pmdoc.CreateStagedForTest())
-	for _, size := range []string{"90m", "1h30m", "30s", "1.5", "-1", "+5", "0", fmt.Sprint(contracts.MinutesAttributeMax + 1)} {
+	for _, size := range []string{"90m", "1h30m", "2d", "1.5", "+5", "-5", "0", fmt.Sprint(contracts.MinutesAttributeMax + 1), "30s", "-1", "0m"} {
 		refused := postUpload(t, handler, issue.Key, map[string]any{"name": "plan.md", "content": sizedPlanText(size)})
-		expectRefusal(t, "the upload of a task of size "+size, refused, http.StatusBadRequest, "INVALID_MARKDOWN", fmt.Sprintf("must be a whole number of minutes from 1 to %d", contracts.MinutesAttributeMax))
+		expectRefusal(t, "the upload of a task of size "+size, refused, http.StatusBadRequest, "INVALID_MARKDOWN", fmt.Sprintf(`attribute "size" must be a whole number of minutes from 1 to %d`, contracts.MinutesAttributeMax))
 	}
-	plan := createIssueDocument(t, handler, issue.Key, "plan.md", sizedPlanText("90"))
-	want := map[string]string{"size": `90`, "skills": `"[\"developing-ci\"]"`, "docs": `"[\"README.md\"]"`}
+	sized := func(size string) map[string]string {
+		return map[string]string{"size": size, "skills": `"[\"developing-ci\"]"`, "docs": `"[\"README.md\"]"`}
+	}
+	for name, size := range map[string]string{"plan.md": "90", "most.md": fmt.Sprint(contracts.MinutesAttributeMax)} {
+		plan := createIssueDocument(t, handler, issue.Key, name, sizedPlanText(size))
+		for _, target := range []string{
+			"/api/v1/artifacts/" + plan.ID + "/blocks",
+			"/api/v1/artifacts/" + plan.ID + "/versions/1?blocks=true",
+			"/api/v2/artifacts/" + plan.ID + "/versions/1?include=blocks",
+			"/api/v2/artifacts/" + plan.ID + "?include=blocks",
+		} {
+			if got, want := servedTaskAttributes(t, handler, target), sized(size); !maps.Equal(got, want) {
+				t.Errorf("GET %s of the plan written with size=%q lists the task's attributes %v, want %v", target, size, got, want)
+			}
+		}
+	}
+	want := sized("90")
+	stop()
+
+	before := theBuildBefore(t, database, pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "size"})
+	bridged := createIssueDocument(t, before, issue.Key, "plan-before-the-raise.md", sizedPlanText("1h30m"))
+	if live, _ := documentTexts(t, before, bridged.ID); !strings.Contains(live, ` size="90m" `) {
+		t.Errorf("the text read, at the build before the raise, of the plan uploaded with size=\"1h30m\" answers:\n%s\nwant the size written as size=\"90m\"", live)
+	}
 	for _, target := range []string{
-		"/api/v1/artifacts/" + plan.ID + "/blocks",
-		"/api/v1/artifacts/" + plan.ID + "/versions/1?blocks=true",
-		"/api/v2/artifacts/" + plan.ID + "/versions/1?include=blocks",
-		"/api/v2/artifacts/" + plan.ID + "?include=blocks",
+		"/api/v1/artifacts/" + bridged.ID + "/blocks",
+		"/api/v1/artifacts/" + bridged.ID + "/versions/1?blocks=true",
 	} {
-		if got := servedTaskAttributes(t, handler, target); !maps.Equal(got, want) {
-			t.Errorf("GET %s lists the task's attributes %v, want %v", target, got, want)
+		if got := servedTaskAttributes(t, before, target); !maps.Equal(got, want) {
+			t.Errorf("GET %s, at the build before the raise, lists the task's attributes %v, want %v", target, got, want)
 		}
 	}
 }
 
-// A plan a build of block schema version 16 of the release before stored, at renderer version 9,
+// A plan a build of block schema version 16 to 18 stored, at that build's renderer version, 10,
 // holds its task's size as the total minutes followed by one `m` (size="90m"), any whole count
 // (pmdoc's parseStoredTypedAttributeValue). Each read of that version lists the size as the JSON
 // number of the count it spells, a count outside 1 to contracts.MinutesAttributeMax among them: GET
 // /api/v1/artifacts/{id}/versions/{n}?blocks=true and /api/v2's version read with include=blocks.
-// This build cannot create size yet, so it writes a size the document holds back in that stored
-// form, and the document's text read spells it so, whether it serves the stored text or renders
-// the document.
+// The text read is no part of this: it answers the document's live room where one is open, which
+// this test's write left holding the size it wrote, so what it spells depends on the room's life
+// (docs' TestStoredTextReadRendersAStoredUnitFormSizeAsThePlainInteger holds the text read).
 func TestAStoredUnitFormSizeReadsAsTheCountItSpells(t *testing.T) {
-	// Not parallel: the hook that lets the upload create size is process-wide.
+	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := createArtifactIssue(t, handler)
-	stamp := pmdoc.RendererVersion
+	// The renderer version the shipped builds of block schema 16 to 18 stamp.
+	stamp := 10
 	for _, count := range []string{"90", "0", "12000"} {
-		// Only a build that creates size writes one; the reads below are this build's.
-		restore := pmdoc.CreateStagedForTest()
-		testcleanup.Add(t, restore)
 		plan := createIssueDocument(t, handler, issue.Key, "plan-"+count+".md", sizedPlanText("90"))
-		restore()
 		written := versionText(t, database, plan.ID, 1)
 		stored := strings.Replace(written, `size="90"`, `size="`+count+`m"`, 1)
 		if stored == written {
@@ -730,11 +770,30 @@ func TestAStoredUnitFormSizeReadsAsTheCountItSpells(t *testing.T) {
 				t.Errorf("GET %s of the version stored with size=\"%sm\" lists the task's attributes %v, want %v", target, count, got, want)
 			}
 		}
-		if count != "90" {
-			continue
+	}
+}
+
+// A stored version holds a task's size as the plain count this build's rendering writes
+// (size="90"), or as the total minutes followed by one `m` that the version-16 build and
+// legion-envoy-v37.0.0 wrote (size="90m"). A version read lists either spelling as the one JSON
+// number of minutes it counts: GET /api/v1/artifacts/{id}/versions/{n}?blocks=true answers 90 for
+// both. This build creates size, so it writes each plan itself.
+func TestAStoredSizeInEitherSpellingReadsAsOneNumber(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := createArtifactIssue(t, handler)
+	stamp := pmdoc.RendererVersion
+	want := map[string]string{"size": `90`, "skills": `"[\"developing-ci\"]"`, "docs": `"[\"README.md\"]"`}
+	for _, spelling := range []string{"90", "90m"} {
+		plan := createIssueDocument(t, handler, issue.Key, "plan-"+spelling+".md", sizedPlanText("90"))
+		stored := strings.Replace(versionText(t, database, plan.ID, 1), `size="90"`, `size="`+spelling+`"`, 1)
+		if !strings.Contains(stored, ` size="`+spelling+`" `) {
+			t.Fatalf("version 1 of the plan holds no size to store as %q:\n%s", spelling, stored)
 		}
-		if live, _ := documentTexts(t, handler, plan.ID); !strings.Contains(live, ` size="90m" `) {
-			t.Errorf("the text read of the plan stored with size=\"90m\" answers:\n%s\nwant the size written back as size=\"90m\"", live)
+		storeVersionAs(t, database, plan.ID, 1, stored, &stamp)
+		target := "/api/v1/artifacts/" + plan.ID + "/versions/1?blocks=true"
+		if got := servedTaskAttributes(t, handler, target); !maps.Equal(got, want) {
+			t.Errorf("GET %s of the version stored with size=%q lists the task's attributes %v, want %v", target, spelling, got, want)
 		}
 	}
 }

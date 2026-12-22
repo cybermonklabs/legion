@@ -29,7 +29,7 @@ A package that comes to run its tests beside each other adds only its own rule t
 It calls `Require` for the whole package or `RequireTag` for one tag's files.
 
 `cmd/dispatch`'s `TestEveryMemoryTestCallsParallelOrSaysWhyNot` (`parallel_rule_memory_test.go`) calls `RequireTag` with the tag `memory`.
-That test is one of those files, so the plan's filter for the tag puts it in the memory Go step of `dispatch-memory`.
+That test is one of those files, so it runs in the tag's Bazel target, `//packages/envoy/cmd/dispatch:dispatch_memory_test`.
 Three top-level tests run alone:
 `TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound` and `TestTableRowsOfSpannedTablesShareOneSpanBudget` read the test process's `TotalAlloc`, which other tests would add to, and `TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound` builds the stored copies the parallel tests clone.
 A memory row opens every template another test can build before it reserves slots (`dispatchSlots.reserve`), so it waits for no other test to build a template while holding slots.

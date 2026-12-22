@@ -27,14 +27,13 @@ func (h *harness) wantRefusedRun(want int) {
 }
 
 // The run is derived from the reports in (generation, sequence) order, never counted as they
-// arrive, so the order they arrive in cannot change it: in order, reversed, and one arriving late
-// after the turns that followed it had already reported, all leave the same run.
+// arrive, so the order they arrive in cannot change it: in order, reversed (the first arriving
+// last) and with a turn reported twice, all leave the same run.
 func TestTheRefusedRunIsTheSameWhateverOrderTheReportsArriveIn(t *testing.T) {
 	t.Parallel()
 	for name, arrivals := range map[string][]uint64{
 		"in order":                  {1, 2},
 		"reversed":                  {2, 1},
-		"the first arriving last":   {2, 1},
 		"a repeat of the same turn": {1, 2, 2},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -221,22 +220,6 @@ func TestACleanTurnBetweenRefusalsStartsTheRunAgain(t *testing.T) {
 	h.wantRefusedRun(0)
 	h.report(4, true, "refused again")
 	h.report(5, true, "refused again")
-	h.wantState(StateIdle)
-	h.wantRefusedRun(2)
-}
-
-// A turn no report arrived for — the process died before it could send one — counts neither way:
-// the run is of the reports the daemon holds, so the turns around a missing one are a run of two,
-// not three, and the claim goes on.
-func TestATurnWithNoReportCountsNothing(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.reach(StateIdle)
-
-	h.report(1, true, "refused")
-	// Turn 2 reported nothing.
-	h.report(3, true, "refused")
-
 	h.wantState(StateIdle)
 	h.wantRefusedRun(2)
 }

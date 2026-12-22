@@ -9,24 +9,22 @@
  * every block is read, task blocks whose parents make a cycle (`Places`). The answer is the first
  * cause FromBlocks meets, as its error names that one alone.
  *
- * packages/contracts/fixtures/whole-plan-refusals.json holds this copy to the Go it copies: each of
- * its plans names the cause FromBlocks refuses it for, or none, which
- * TestFromBlocksHoldsTheRigsPlanRefusals (packages/daemon/internal/plan/rig_refusals_test.go) holds
- * FromBlocks to, and plan-refusal.test.ts holds this copy to. That Go test also counts the refusing
- * returns of FromBlocks's own body against the causes the table names, so a refusing return that
- * body gains fails it until the table and this copy name its cause. A refusal gained inside a
- * function FromBlocks calls, ParentOf, taskOf (in its own body, or in ParseSteps, which it calls)
- * or Places, leaves FromBlocks through a return the count already holds, and fails the Go test
- * only where a plan of the table holds it. This file copies ParentOf, ParseSteps and Places as
- * parentOf, parseSteps and standInCycle. taskOf's own body refuses only what ParseSteps refuses,
- * so it has no copy of its own.
+ * packages/contracts/fixtures/whole-plan-refusals.json holds plans, each with the cause FromBlocks
+ * refuses it for, or none, which TestFromBlocksHoldsTheRigsPlanRefusals
+ * (packages/daemon/internal/plan/rig_refusals_test.go) holds FromBlocks to. That Go test also
+ * counts the refusing returns of FromBlocks's own body against the causes the table names, so a
+ * refusing return that body gains fails it until the table names its cause, which this copy must
+ * check too. A refusal gained inside a function FromBlocks calls, ParentOf, taskOf (in its own
+ * body, or in ParseSteps, which it calls) or Places, leaves FromBlocks through a return the count
+ * already holds, and fails the Go test only where a plan of the table holds it. This file copies
+ * ParentOf, ParseSteps and Places as parentOf, parseSteps and standInCycle. taskOf's own body
+ * refuses only what ParseSteps refuses, so it has no copy of its own.
  *
  * The step grammar has its one home here: STEP_WORD and parseSteps read a task's `steps` for
  * `malformed-steps`, both scorers' role credit (owner-walk.ts planTaskBlocks) and attestRule's
  * keys. Each caller passes one recorded joinedSteps value to both credit and refusal accounting.
- * The shared table holds the grammar of current Go, whose FromBlocks parses a `+`-joined word
- * (plan.Supported, not FromBlocks, refuses the join at registration), so its test reads the
- * table with joinedSteps true; the unjoined grammar is held by that test's own cases.
+ * Current Go's FromBlocks parses a `+`-joined word (plan.Supported, not FromBlocks, refuses the
+ * join at registration): the grammar of joinedSteps true.
  */
 import { STEP_TASK_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import type { StoredText } from "./plan-tasks";
@@ -161,7 +159,7 @@ function standInCycle(tasks: readonly string[], parents: ReadonlyMap<string, str
  * that reference names a block of the plan's document is unknown, so it throws an error that
  * names `named`, the block and its parent, rather than guess.
  */
-export function planRefusal(
+function planRefusal(
   blocks: readonly PlanBlock[],
   document: string | null,
   named: string,

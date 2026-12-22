@@ -257,7 +257,7 @@ func TestIntegrationShellCheck(t *testing.T) {
 	}
 }
 
-// TestIntegrationShellCheckAtErrorSeverityFindsTheErrorAlone: the replay of the lint job's error
+// TestIntegrationShellCheckAtErrorSeverityFindsTheErrorAlone: the replay of the error
 // gate runs ShellCheck at error severity, which leaves a warning out.
 func TestIntegrationShellCheckAtErrorSeverityFindsTheErrorAlone(t *testing.T) {
 	shellcheckRequire(t)

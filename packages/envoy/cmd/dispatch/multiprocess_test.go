@@ -5,8 +5,9 @@
 // - HTTP, the processes' own logs, NATS's own ConsumerInfo and stream reads - because these
 // mechanisms must work across processes, which one process cannot show on its own.
 //
-// Its own build tag, and its own CI job (dispatch-multiprocess), for the reason the memory tests
-// have theirs: a row here waits for a durable hand-over or for a maintenance loop's tick, tens of
+// Its own build tag, and its own CI target
+// (//packages/envoy/cmd/dispatch:dispatch_multiprocess_test), for the reason the memory tests have
+// theirs: a row here waits for a durable hand-over or for a maintenance loop's tick, tens of
 // seconds each, and go test's default ten-minute deadline is one package's whole run.
 //
 // Rows normally run beside the others: they call t.Parallel first and reserve the Dispatch processes
@@ -33,9 +34,11 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/http/httputil"
 	"net/url"
 	"os"
@@ -60,6 +63,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -83,7 +87,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/serverwait"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -263,6 +266,20 @@ func (p *dispatchProcess) holdPersistence(t *testing.T, artifactID string, durat
 	t.Helper()
 	p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/_test/hold-persistence",
 		fmt.Sprintf(`{"duration":%q}`, duration.String()), http.StatusNoContent)
+}
+
+// holdPersistenceUntilFlush holds every append of a browser update the process's rooms of the
+// document make until another process's flush query for the document reaches it (the same hook
+// with until_flush), bounded by the test's give-up, or for a binary with no deadline by the
+// longest span a duration holds.
+func (p *dispatchProcess) holdPersistenceUntilFlush(t *testing.T, artifactID string) {
+	t.Helper()
+	bound := time.Duration(math.MaxInt64)
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		bound = time.Until(end)
+	}
+	p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/_test/hold-persistence",
+		fmt.Sprintf(`{"duration":%q,"until_flush":true}`, bound.String()), http.StatusNoContent)
 }
 
 // liveWritePausePath is the test hook route of the pause of the document's live writes at point.
@@ -3021,7 +3038,7 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 	// stand-by wait below. A `go build` of envoy-dispatch took 14 s on an idle two-core host and
 	// over 30 s on a loaded one, so the three starts share one binary built here, before the refusal,
 	// and the standby's own boot is all that budget spends.
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	peer := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Binary: binary})
 	peer.waitHealthy(t)
 
@@ -3438,6 +3455,9 @@ func (f *mergedPullRequestFake) handled() map[int][]pullRequestHandling {
 func publishMergedPullRequests(t *testing.T, js natsgo.JetStreamContext, run string, first, count int, every time.Duration) []int {
 	t.Helper()
 	numbers := make([]int, 0, count)
+	// Each publish waits for its acknowledgement under the test's give-up, not nats.go's 5 s
+	// MaxWait, which a loaded machine's acknowledgement can pass (connectEventPublisher).
+	acknowledged := natsgo.Context(testwait.Context(t))
 	for index := range count {
 		if index > 0 && every > 0 {
 			time.Sleep(every)
@@ -3469,7 +3489,7 @@ func publishMergedPullRequests(t *testing.T, js natsgo.JetStreamContext, run str
 		if err != nil {
 			t.Fatalf("encode the envelope of pull request %d: %v", number, err)
 		}
-		if _, err := js.Publish(envelope.Topic, data, natsgo.MsgId(id)); err != nil {
+		if _, err := js.Publish(envelope.Topic, data, natsgo.MsgId(id), acknowledged); err != nil {
 			t.Fatalf("publish %s: %v", envelope.Topic, err)
 		}
 		numbers = append(numbers, number)
@@ -3686,7 +3706,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 		t.Fatalf("encode the merged pull request's envelope: %v", err)
 	}
 	publishedAt := time.Now()
-	if _, err := js.Publish(subject, envelope); err != nil {
+	if _, err := js.Publish(subject, envelope, natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatalf("publish the merged pull request on %s: %v", subject, err)
 	}
 
@@ -4423,7 +4443,7 @@ const (
 // by a table lock this test takes, or by the GitHub listing the fake holds - which is the only way
 // two processes' passes are made to overlap on purpose rather than by luck.
 //
-// Five of the fifteen leases are observable here inside a window a test can wait out, and they
+// Five of the sixteen leases are observable here inside a window a test can wait out, and they
 // keep different rules once the hold lets go. webhook-redelivery, block-index and
 // search-term-stats are timer loops whose first pass is immediate, and what this row holds them
 // to is per period: at least one pass across the two processes, and no period served twice.
@@ -4435,7 +4455,7 @@ const (
 // pglisten.Hub wake after its first LISTEN: the process that found the lease held retries (every
 // two seconds, its MinGap) until it runs a pass of its own, because the other's pass may have
 // read before whatever woke it, so after the release each process runs at least one pass and no
-// count is held to one. The other ten are not observable, and this row says so rather than
+// count is held to one. The other eleven are not observable, and this row says so rather than
 // pretending: refs-forms-result is a timer loop whose passes, on a database owing nothing, are
 // a read of each of its four live queues and a count of each, and one pass of its bootstrap queue,
 // which it then stops reading, so whether the two processes' passes meet is luck;
@@ -4461,9 +4481,11 @@ const (
 // stored texts, walks each by keyset over its primary key, storing the tree of each row written
 // before the pass began with a rest after each batch, and records its version done,
 // which a later pass reads, running only a retention that finds nothing, so on this row's few
-// stored texts the passes take milliseconds and whether two of them meet is luck; and
-// parent-status-fix is taken only at a boot with DISPATCH_PARENT_STATUS_RULE on, which this row
-// does not set
+// stored texts the passes take milliseconds and whether two of them meet is luck; hnsw-freeze's
+// first pass is at each process's start, and on a database whose HNSW tables are below the freeze
+// threshold it reads the catalog and runs no vacuum
+// (TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses holds its lease); and parent-status-fix is
+// taken only at a boot with DISPATCH_PARENT_STATUS_RULE on, which this row does not set
 // (api.TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess holds what its lease is for).
 func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	t.Parallel()
@@ -4572,6 +4594,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 		{"settlement-resumption", "its period is SettlementResumeInterval (1 min), so the window holds several periods, each served once"},
 		{"server-processes", "its pass is one delete on server_processes, which every process's heartbeat writes, so holding it would hold the heartbeats too"},
 		{"text-tree-fill", "its first pass is at each process's start; it counts the source kinds that hold stored texts, walks each by keyset over its primary key with a rest after each batch, and records its version done, which a later pass reads, running only a retention that finds nothing, so on this row's few stored texts whether two passes meet is luck"},
+		{"hnsw-freeze", "its first pass is at each process's start, and on a database whose HNSW tables are below the freeze threshold it reads the catalog and runs no vacuum; TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses holds its lease"},
 		{"parent-status-fix", "it is taken only at a boot with DISPATCH_PARENT_STATUS_RULE on, which this row does not set; api.TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess holds its lease"},
 	} {
 		if ran := countLease(pair.a, leaseRan, unobserved.lease) + countLease(pair.b, leaseRan, unobserved.lease); ran > 0 {
@@ -5181,7 +5204,7 @@ func TestAStagedKeyRotationAcrossThreeAppliesKeepsPeopleSignedIn(t *testing.T) {
 	pair := newPair(t)
 	// Every process of the walk runs the same unstamped build, and only its DISPATCH_SIGNING_KEY
 	// differs, so the binary is built once rather than once per start.
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	start := func(setting string) *dispatchProcess {
 		t.Helper()
 		process := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
@@ -5260,9 +5283,9 @@ func TestAStagedKeyRotationAcrossThreeAppliesKeepsPeopleSignedIn(t *testing.T) {
 
 	// The cookies signed under generation 0's key are what the drop signs out: no process holds
 	// the key that verifies them any more, so each answers 401 rather than the person's name.
-	// This is the loss the README's 30 days prevent - waited out, no such cookie is left to
-	// refuse - and never something the component's inputs can guarantee, so the row asserts the
-	// refusal rather than pretending the drop is free.
+	// The 30-day wait in docs/site/src/content/docs/dispatch/server/identity.md ("Identity")
+	// lets those cookies expire before the drop. The component inputs cannot guarantee that
+	// wait, so this test expects the refusal.
 	for _, signedOut := range []struct {
 		what    string
 		session *http.Cookie
@@ -5304,8 +5327,8 @@ func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
-	c1 := cmdtest.BuildStamped(t, "envoy-dispatch-c1", fleetBuildC1)
-	c2 := cmdtest.BuildStamped(t, "envoy-dispatch-c2", fleetBuildC2)
+	c1 := cmdtest.BuildStamped(t, "envoy-dispatch-c1", fleetBuildC1, serverTag)
+	c2 := cmdtest.BuildStamped(t, "envoy-dispatch-c2", fleetBuildC2, serverTag)
 	start := func(binary string) *dispatchProcess {
 		t.Helper()
 		process := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
@@ -6830,7 +6853,11 @@ func decodeLostEdit(t *testing.T, answer httpAnswer) lostEditAnswer {
 func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	pair := startPair(t, nil)
+	// Each process waits for the other's answer to a room query until the test gives up, not for
+	// the 500 ms budget a deployment keeps: B answers A's flush only once it has stored bob's
+	// delete, and a loaded machine can take longer than that budget to store it.
+	// TestAMemberThatNeverAnswersCostsTheWaitAndAWarn holds the budget itself.
+	pair := startPair(t, map[string]string{"DISPATCH_TEST_ROOM_QUERY_DEADLINE": clock.DeadlineAt(testwait.GiveUpAt(t)).String()})
 	project := uniqueProjectKey(t, "AGNT")
 	pair.b.createProject(t, project, "Agent writes across processes")
 
@@ -6860,14 +6887,18 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 
 	t.Run("before the fork: an edit into a paragraph deleted on the other process is refused", func(t *testing.T) {
 		artifactID, bob, bobsOtherTab := open(t, "Deleted before the agent forks")
-		// B applies and broadcasts bob's delete at once and stores it 300 ms later.
-		pair.b.holdPersistence(t, artifactID, 300*time.Millisecond)
+		// B applies and broadcasts bob's delete at once and stores it only once A's flush has read
+		// B's not-yet-stored updates, so the delete is still in flight when A asks for it.
+		pair.b.holdPersistenceUntilFlush(t, artifactID)
 		deleted := time.Now()
 		deleteP(t, artifactID, bob, bobsOtherTab, agentRowWithoutP)
 		answer := pair.a.send(t, http.MethodPost, editPath(artifactID), editBody(t, "pear", "plum", "", true), asAgent())
 		t.Logf("the agent's edit through A answered %v after bob's delete", time.Since(deleted))
+		if released := pair.b.roomCounters(t, artifactID).FlushReleasedHolds; released != 1 {
+			t.Errorf("A's flush ended B's hold of bob's delete %d times, want once: the delete was not still unstored when A asked B for its updates, so this case checked no edit in flight", released)
+		}
 		if answer.status == http.StatusOK {
-			t.Fatalf("the agent's edit through A of a paragraph bob had already deleted on B answered 200: A forked the document from a store that did not hold the delete B's room had applied (its append was held 300 ms), so the write landed in a deleted paragraph; want 404 TARGET_NOT_FOUND. Answer: %v", answer)
+			t.Fatalf("the agent's edit through A of a paragraph bob had already deleted on B answered 200: A forked the document from a store that did not hold the delete B's room had applied (its append was held until A's flush asked for it), so the write landed in a deleted paragraph; want 404 TARGET_NOT_FOUND. Answer: %v", answer)
 		}
 		if answer.status != http.StatusNotFound || answer.code() != "TARGET_NOT_FOUND" {
 			t.Fatalf("the agent's edit of a paragraph bob had deleted on B answered %v, want 404 TARGET_NOT_FOUND", answer)
@@ -7382,6 +7413,8 @@ func requireAbandoned(t *testing.T, held ...heldRequest) {
 // listener does, for its third the registry read is answered with the session's record while the
 // send still meets that 503, and for its fourth it holds no session yet - the registry read and
 // the send answer "no live session", the live list is empty - and after that it answers as before.
+// A row may hold the third phase open past its span until a send under each key it names has met
+// that 503 (holdStartingGate), so that the row covers such a send whatever pace the senders keep.
 type fakeListener struct {
 	server *httptest.Server
 
@@ -7402,6 +7435,12 @@ type fakeListener struct {
 	// gatedSends counts, by idempotency key, the sends a take-over answered 503 "service
 	// starting".
 	gatedSends map[string]int
+	// gateArmed holds the take-over's send-only phase past its span until a send under each of
+	// gateKeys has been answered 503 there; gateOpened is when the last of them was, zero until
+	// then (holdStartingGate, openGateOnceAnswered).
+	gateArmed  bool
+	gateKeys   []string
+	gateOpened time.Time
 }
 
 // startFakeListener serves the sessions on loopback until the test ends.
@@ -7504,7 +7543,8 @@ const (
 
 // takeOver begins a take-over now: the listener refuses connections for refuse, then answers 503
 // on every route for starting, then on the send alone for handingOver, then holds no session for
-// unknown.
+// unknown. A starting gate the row armed (holdStartingGate) keeps the send alone answered 503 past
+// handingOver until it opens, and unknown then runs from the later of the two ends.
 //
 // The handing-over phase is a replacement in which both listeners take requests behind the one
 // address: the registry read reaches the outgoing listener, which still holds the session, and
@@ -7525,6 +7565,39 @@ func (f *fakeListener) endTakeOver() {
 	f.takeOverFrom = time.Time{}
 }
 
+// holdStartingGate holds the send-only phase of the take-over the row begins next past its span,
+// until openGateOnceAnswered has named the keys and a send under each has been answered 503
+// "service starting" in that phase. A row arms it before the take-over begins, since the keys are
+// those of what it sends during the take-over.
+func (f *fakeListener) holdStartingGate() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.gateArmed = true
+}
+
+// openGateOnceAnswered names the keys the starting gate waits for, and opens it at once when a send
+// under each has met the 503 already.
+func (f *fakeListener) openGateOnceAnswered(keys ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.gateKeys = keys
+	f.openGateLocked()
+}
+
+// openGateLocked opens an armed starting gate once its keys are named and a send under each has
+// been answered 503 "service starting".
+func (f *fakeListener) openGateLocked() {
+	if !f.gateArmed || !f.gateOpened.IsZero() || len(f.gateKeys) == 0 {
+		return
+	}
+	for _, key := range f.gateKeys {
+		if f.gatedSends[key] == 0 {
+			return
+		}
+	}
+	f.gateOpened = time.Now()
+}
+
 // takeOverPhase is the phase the take-over is in now.
 func (f *fakeListener) takeOverPhase() listenerTakeOverPhase {
 	f.mu.Lock()
@@ -7536,6 +7609,14 @@ func (f *fakeListener) takeOverPhase() listenerTakeOverPhase {
 	for index, phase := range []listenerTakeOverPhase{takeOverRefusing, takeOverStarting, takeOverHandingOver, takeOverUnknown} {
 		if elapsed -= f.takeOverPhases[index]; elapsed < 0 {
 			return phase
+		}
+		if phase == takeOverHandingOver && f.gateArmed {
+			if f.gateOpened.IsZero() {
+				return takeOverHandingOver
+			}
+			// The phase after a gate that opened past the send-only span runs its own span from
+			// the opening.
+			elapsed = min(elapsed, time.Since(f.gateOpened))
 		}
 	}
 	return takeOverOver
@@ -7598,6 +7679,7 @@ func (f *fakeListener) serve(w http.ResponseWriter, r *http.Request) {
 			_ = json.Unmarshal(body, &send)
 			f.mu.Lock()
 			f.gatedSends[send.IdempotencyKey]++
+			f.openGateLocked()
 			f.mu.Unlock()
 			answerStarting(w)
 			return
@@ -7756,10 +7838,13 @@ func (d deliveryUnderTest) receipts(t *testing.T, database *store.Store) int {
 // requireDeliveredOnce waits up to within for every delivery to settle and requires each to have
 // reached its session exactly once under its own key: attempt 1 alone, sent, with one receipt,
 // and one send the listener answered as new. A delivery still unsettled at the deadline is
-// reported, and so is every one after it, with the processes' output once.
+// reported, and so is every one after it, with the processes' output once. Each delivery that
+// settled sent is logged with the time it took against within, so a passing run shows how much
+// of its bound the row left.
 func requireDeliveredOnce(t *testing.T, pair *dispatchPair, listener *fakeListener, within time.Duration, deliveries ...deliveryUnderTest) {
 	t.Helper()
-	deadline := time.Now().Add(within)
+	began := time.Now()
+	deadline := began.Add(within)
 	unsettled := false
 	for _, delivery := range deliveries {
 		states := delivery.attempts(t, pair.database)
@@ -7772,11 +7857,14 @@ func requireDeliveredOnce(t *testing.T, pair *dispatchPair, listener *fakeListen
 			time.Sleep(100 * time.Millisecond)
 			states = delivery.attempts(t, pair.database)
 		}
+		waited := time.Since(began)
 		if !slices.Equal(states, []string{"1:sent"}) {
 			t.Errorf("%s reads %v %v after the row began waiting; want attempt 1 alone, sent", delivery.what, states, within)
 			unsettled = true
 			continue
 		}
+		t.Logf("%s read sent %v after the row began waiting, %v inside its %v bound",
+			delivery.what, waited.Round(time.Millisecond), (within - waited).Round(time.Millisecond), within)
 		if sends := listener.sendsUnder(delivery.key); len(sends) != 1 || sends[0].Duplicate || sends[0].Recipient != resumeSession.SessionID {
 			t.Errorf("%s: the listener answered %+v under %s; want one new send to %s",
 				delivery.what, sends, delivery.key, resumeSession.SessionID)
@@ -7867,61 +7955,142 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 	})
 }
 
-// cancelGrace is how long cancelOnceHeld gives Dispatch to act on a cancelled request before the
-// listener answers the send that request made, when Dispatch does not abandon that send itself:
-// well inside the listener client's five-second window, so the answer is still awaited.
-const cancelGrace = 2 * time.Second
+// contextEndedLine is the line Dispatch writes under DISPATCH_TEST_HOOKS when a request's context
+// ends while its route's handler still runs (api's reportsContextEnd). It names each listener send
+// the handler had in flight as sends.<idempotency key>=live, =ended for one whose context was
+// cancelled, or its context's error for one whose context ended another way.
+const contextEndedLine = `msg="dispatch: test hook: a request's context ended while its handler ran"`
 
 // cancelOnceHeld sends body to path on p with a request the test cancels as soon as the listener
 // holds the send it made, which is after its commit, and waits for the client to return. The send
-// is then answered once Dispatch has had the cancellation: at once if Dispatch gave up on the send
-// with its request, after cancelGrace if it did not. It answers the send's idempotency key.
-func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, path, body string) string {
+// is answered only once Dispatch has had the request's cancellation, so the answer reaches only a
+// send that outlives its request: for a POST answered before the cut, once the client has read the
+// answer to its end, which follows the end of the request's context; for a POST the cut stopped,
+// once p logs that its context ended while its handler ran (contextEndedLine, for the connection
+// the POST went out on); and for a POST whose handler had returned and whose answer was still on
+// the way, once p writes its access-log line, which that handler's return writes just before
+// net/http ends the context, the one of the three that comes before the context's end.
+//
+// underRequest says the held send is the request's own, made while its handler runs and holding
+// it, as the direct message's is, so the cut ends its context while that handler runs: for such a
+// send the test waits for that line alone and requires it to name the held send live. A send its
+// process makes on a context of its own, as the mention sender does, is named on no line, so for
+// it the release comes on whichever of the three comes first. It answers the send's idempotency
+// key.
+func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, path, body string, underRequest bool) string {
 	t.Helper()
 	sends := listener.hold(listenerSend)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	// Dispatch names the request by the address of its peer, which is this connection's own.
+	local := make(chan string, 1)
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(got httptrace.GotConnInfo) {
+		select {
+		case local <- got.Conn.LocalAddr().String():
+		default:
+		}
+	}})
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, p.url(path), strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("build POST %s: %v", path, err)
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Dispatch-User", dispatchTestLogin)
-	returned := make(chan struct{})
+	served := []string{`msg="dispatch: request"`, "method=POST", "path=" + path + " "}
+	servedBefore := len(p.logLines(served...))
+	answered := make(chan bool, 1)
 	go func() {
-		defer close(returned)
-		if response, err := http.DefaultClient.Do(request); err == nil {
+		response, err := http.DefaultClient.Do(request)
+		if err == nil {
+			_, err = io.Copy(io.Discard, response.Body)
 			_ = response.Body.Close()
 		}
+		answered <- err == nil
 	}()
+	remote := testwait.Receive(t, "the connection of POST "+path, local)
 	held := sends.next(t, "the send of POST "+path)
 	cancel()
-	testwait.Receive(t, "POST "+path+" to return after its cancellation", returned)
-	select {
-	case <-held.gone:
-	case <-time.After(cancelGrace):
+	ended := []string{contextEndedLine, "method=POST", "path=" + path + " ", "remote=" + remote}
+	// Go's HTTP/1.1 server, which Dispatch is to this http:// client, ends a request's context before
+	// it writes the end of the response (conn.serve: cancelCtx, then finishRequest), so the client's
+	// EOF follows the context's end. That holds while finishRequest writes that end: the
+	// Content-Length of an answer the server buffered, or the last chunk of a chunked one, which a
+	// flush leaves to finishRequest as well. A layer that set a Content-Length and put the whole body
+	// on the wire before its handler returned would let the EOF come first.
+	switch {
+	case testwait.Receive(t, "POST "+path+" to return after its cancellation", answered):
+		if underRequest {
+			t.Fatalf("POST %s was answered while the listener held its send under %s", path, held.subject)
+		}
+	case underRequest:
+		line := testwait.Until(t, fmt.Sprintf("Dispatch to end the context of POST %s from %s while its handler ran", path, remote), func() (string, bool) {
+			lines := p.logLines(ended...)
+			if len(lines) == 0 {
+				return "", false
+			}
+			return lines[len(lines)-1], true
+		})
+		switch named := groupCancelLogFields(line)["sends."+held.subject]; named {
+		case "live":
+		case "ended":
+			t.Fatalf("Dispatch's listener call for %s ended with its request's context (POST %s from %s): %s", held.subject, path, remote, line)
+		case "":
+			t.Fatalf("Dispatch's line that the context of POST %s from %s ended names no send under %s, which the listener holds: its recorder missed the send: %s", path, remote, held.subject, line)
+		default:
+			t.Fatalf("Dispatch's listener call for %s ended with its own context's error %q, which is not its request's end (POST %s from %s): %s", held.subject, named, path, remote, line)
+		}
+	default:
+		testwait.Until(t, fmt.Sprintf("Dispatch to end the context of POST %s from %s", path, remote), func() (bool, bool) {
+			logged := p.logged(ended...) || len(p.logLines(served...)) > servedBefore
+			return logged, logged
+		})
 	}
 	sends.Release()
 	return held.subject
 }
 
+// sweepPastGiveUp is the maintenance loop's period (DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL) for
+// a row whose premise is that the delivery sweep sends nothing while the row runs: what is left
+// until the row's waits give up (testwait.GiveUpAt). A process started after this reading makes
+// its first pass one period after its loop starts (api.RunMaintenanceSweep), which is past that
+// moment. Under -timeout 0 the waits never give up, and the period is the longest a time.Duration
+// holds. The pass's other sweeps - the Idempotency-Keys, the spent DPoP proofs, the answer runs,
+// the meaning-vector owners and the search records - touch nothing such a row reads.
+func sweepPastGiveUp(t *testing.T) time.Duration {
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return math.MaxInt64
+	}
+	return time.Until(end)
+}
+
 // A request cut off after its commit - a closed tab, a front door's pod roll - must not take the
 // send it was making with it: the direct message and the mention each reach their session once
-// and read sent, with no Retry. No attempt here is a minute old, and nothing back-dates one, so
-// the delivery sweep owes none of them: only the request's own send can deliver them.
+// and read sent, with no Retry. Only the request's own send can deliver them. Nothing back-dates
+// an attempt, and the one timer that sends an attempt whose claim has lapsed
+// (model.DeliveryClaimLapse, a minute), the delivery sweep, makes no pass in these processes before
+// the row gives up. The direct message's claim can lapse while its send is held: nothing renews it
+// during the one try, and Dispatch can take longer than the lease to have the cancellation.
 func TestASendWhoseRequestIsCancelledAfterItsCommitReachesItsRecipient(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	listener := startFakeListener(t, resumeSession)
-	pair := startPair(t, listener.processEnv())
+	// cancelOnceHeld holds each send at the listener until Dispatch has had its request's
+	// cancellation, which a loaded machine can delay past the listener client's window
+	// (envoy.CallWindow) and past the claim's lease. This row measures neither, so its sends end at
+	// the test's own give-up instead, and so does the wait before the delivery sweep's first pass.
+	env := listener.processEnv()
+	env["DISPATCH_TEST_ENVOY_CALL_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
+	env["DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL"] = sweepPastGiveUp(t).String()
+	pair := startPair(t, env)
 	project := uniqueProjectKey(t, "CNL")
 	pair.a.createProject(t, project, "Cancelled requests")
 	issue, _ := pair.a.createIssueIn(t, project, "Mentioned, then cut off", "spec")
 
 	direct := cancelOnceHeld(t, pair.a, listener, "/api/v1/agents/"+resumeSession.SessionID+"/messages",
-		`{"body":"Cut off after its commit","delivery":"steer"}`)
+		`{"body":"Cut off after its commit","delivery":"steer"}`, true)
 	mention := cancelOnceHeld(t, pair.a, listener, "/api/v1/issues/"+issue+"/comments",
-		fmt.Sprintf(`{"body":"A mention cut off after its commit","mentions":[{"target":"session:%s"}]}`, resumeSession.SessionID))
+		fmt.Sprintf(`{"body":"A mention cut off after its commit","mentions":[{"target":"session:%s"}]}`, resumeSession.SessionID), false)
 	requireDeliveredOnce(t, pair, listener, 15*time.Second,
 		messageDelivery("the direct message", direct),
 		mentionDelivery("the mention", mention),
@@ -8034,12 +8203,20 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 		issue, _ := pair.a.createIssueIn(t, project, "Mentioned during a take-over", "spec")
 
 		// A sender tries at once, then 0.25, 0.75, 1.75, 3.75, 5.75 and 7.75 s after its first try
-		// (takeoverRetry): from 1.75 s on its tries are two seconds apart plus each try's own time.
-		// The send-only 503 lasts 2.5 s, longer than that spacing, so at least one try of each
-		// sender meets it however late a loaded machine starts the tries; the take-over ends at
-		// 6 s, so the try that lands comes before the row's 10 s bound.
+		// (takeoverRetry), and each try sends only once its own registry read found the session, so a
+		// try meets the send-only 503 only when its read and its send both fall in that phase. From
+		// 1.75 s on two reads are two seconds and a try apart, which a 2.5 s span holds only while
+		// every try is quick. So the starting gate holds that phase until a send under each
+		// delivery's key has met the 503, with 2.5 s as its least span. A sender's first try after
+		// 2 s meets it, at most two seconds and a try after its last; the listener then holds no
+		// session for 1.5 s from the later of 4.5 s and the gate's opening, and a sender's next try
+		// lands at most two seconds and a try after that. That is about 8 s after the take-over
+		// began, later by as much as the gate opened past 4.5 s, against the row's 10 s bound, which
+		// begins once both deliveries are stored.
+		listener.holdStartingGate()
 		listener.takeOver(time.Second, time.Second, 2500*time.Millisecond, 1500*time.Millisecond)
 		direct, mention := sendDuringTakeOver(t, pair.a, pair.database, issue, "sent during a take-over")
+		listener.openGateOnceAnswered(direct.key, mention.key)
 		requireDeliveredOnce(t, pair, listener, 10*time.Second, direct, mention)
 		for _, delivery := range []deliveryUnderTest{direct, mention} {
 			if gated := listener.sendsGatedUnder(delivery.key); gated == 0 {
@@ -8248,7 +8425,7 @@ func TestAWebhookRedeliveryWhoseProcessDiedAfterItsClaimIsRequestedAgain(t *test
 	env["DISPATCH_APP_PEM_B64"] = base64.StdEncoding.EncodeToString([]byte(pemText))
 	env["NATS_URLS"] = natsURL
 	env["DATABASE_URL"] = databaseURLOf(t, storetest.Open(t))
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 
 	first := startRedeliverWebhooks(t, binary, env)
 	select {
@@ -8385,12 +8562,12 @@ func TestARateLimitOneProcessMetStopsTheOtherFromCallingGitHub(t *testing.T) {
 }
 
 // rateLimitRetryAfterSeconds is the Retry-After, in seconds, the GitHub stand-in answers an
-// exhausted limit with: the longest wait the processes honour (serverwait.MaxWait, an hour, past
-// which they hold GitHub's to it), staged state they judge against their own clocks, not a wait.
+// exhausted limit with. It is staged state the processes judge against their own clocks, not
+// a wait in the test.
 // It is longer than the multiprocess job's go test -timeout (20 minutes), the one lane this row
 // runs in, so B's read, however late a loaded machine makes it after A's, comes inside the limit A
 // met.
-const rateLimitRetryAfterSeconds = int(serverwait.MaxWait / time.Second)
+const rateLimitRetryAfterSeconds = 3600
 
 // ───── the database's clock ────────────────────────────────────────────────
 
@@ -8490,7 +8667,7 @@ func TestAConfigurationWarningIsLoggedOnceAcrossTheProcesses(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed the run: %v", err)
 	}
-	if err := delivery.UpsertRunJobs(ctx, pair.database.Pool, "acme/deploy", misconfiguredRun, []delivery.DeliveryRunJob{{
+	if err := delivery.UpsertRunJobs(ctx, pair.database.Pool, "acme/deploy", misconfiguredRun, nil, []delivery.DeliveryRunJob{{
 		Repo: "acme/deploy", RunID: misconfiguredRun, Name: "prod-apply / prod-apply",
 		Conclusion: new(delivery.DeliveryJobConclusionSuccess), CompletedAt: new(start.Add(10 * time.Minute)),
 	}}, true); err != nil {
@@ -9194,8 +9371,7 @@ func TestDashboardBuildsAnswersTheBuildsTheLiveProcessesServe(t *testing.T) {
 	// serves this tree's binary, so its row carries this build's schema numbers and owner lock
 	// protocol, as processes.Register writes them: a row without the schema numbers reads as a
 	// build that predates the fleet columns, which every document socket's admission and the ask
-	// attributes' fleet guard read as another build, and one at owner lock protocol 0 as a build
-	// before that protocol, which holds every owner lock in the legacy mode.
+	// attributes' fleet guard read as another build.
 	var instance string
 	if err := pair.database.Pool.QueryRow(ctx, `
 		insert into server_processes (instance, dashboard_build, signing_keys, schema_version, schema_creatable, owner_lock_protocol)

@@ -11,5 +11,4 @@ go_test(
     name = "fileerr_test",
     srcs = ["fileerr_test.go"],
     embed = [":fileerr"],
-    tags = ["native-envoy-go"],
 )

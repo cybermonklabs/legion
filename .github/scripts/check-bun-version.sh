@@ -53,7 +53,9 @@
 #      published into, named by digest — whose digest no row of `.github/ci-images.yaml` holds,
 #      or whose row copies another Bun release (a row is a copy of an upstream image or a build
 #      of a recipe in this repository), an `ARG BUN_VERSION` default that disagrees with the
-#      pin, or a `RUN` of a Dockerfile (backslash continuations joined) that installs Bun,
+#      pin, or a `RUN` of a Dockerfile (backslash continuations joined) that installs Bun. The
+#      row is the one place that says which Bun a base image carries, so a Bun raise keeps the
+#      `oven/bun` row its FROMs leave, and a kept row may go once no pin or FROM names it,
 #  11. a tool-manager manifest (any mise file, `.tool-versions`) naming bun,
 #  12. a `MODULE.bazel` that does not call `bun_toolchain`, the rule bazel/bun/repositories.bzl
 #      defines, exactly once with `version_file = "//:.bun-version"`, or that names a Bun archive
@@ -68,7 +70,8 @@
 # is printed with its file and line; the only non-zero exit is a named problem.
 #
 # Run from anywhere: .github/scripts/check-bun-version.sh
-# CI runs it in ci.yaml's lint job, and its tests in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_bun_version, and its tests as
+# //.github/scripts:check_bun_version_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -76,8 +79,9 @@ cd "$(dirname "$0")/../.."
 # The reference grammar is .github/scripts/ci_images.py's, beside this script in the repository
 # it checks, which PYTHONPATH names: a reference this gate reads is the reference the image gate
 # reads, so a row one of them counts as an oven/bun row is a row the other counts as one too.
-# PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree.
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 <<'PY'
+# PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree. The caller's
+# PYTHONPATH stays after it: a Bazel target's declared PyYAML is there (bazel/tools/defs.bzl).
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import re
 import sys
 from pathlib import Path
@@ -123,7 +127,7 @@ LineLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapp
 
 PIN_FILE = ".bun-version"
 SETUP_ACTION = Path(".github/actions/setup-bun/action.yml")
-# Every image a CI job fetches is published in this package, named by digest (ci.yaml's
+# Every image a CI job fetches is published in this package, named by digest (image-publish.yaml's
 # ci-images job publishes it from CI_IMAGES). A row is a copy of an upstream image or a build
 # of a recipe in this repository. A Dockerfile's Bun base names a digest and no version;
 # the row that digest belongs to is what says which Bun it is.
@@ -233,6 +237,11 @@ def walk() -> list[Path]:
     return found
 
 
+# The Bazel target //.github/scripts:check_bun_version holds only the files these three lists
+# keep, and the files this gate opens by path (PIN_FILE, CI_IMAGES, MISE_PATHS, MODULE.bazel), as
+# written in _WALK_CHECKS of .github/scripts/families/tree_checks.bzl. A change to what this gate
+# reads changes that entry too, or the target never sees the new files and passes without reading
+# them.
 files = walk()
 workflows = [
     path
@@ -357,7 +366,7 @@ for workflow in workflows:
     try:
         document = yaml.load(content, Loader=LineLoader)
     except yaml.YAMLError as error:
-        # One named line, never a traceback: this gate runs on every pull request, and a file
+        # One named line, never a traceback: this gate runs in every merge group, and a file
         # it cannot parse is that file's problem to report, not a crash for everyone.
         problems.append(f"::error file={workflow}::{workflow} is not valid YAML: {one_line(error)}")
         continue
@@ -585,8 +594,9 @@ for dockerfile in dockerfiles:
             if row is None:
                 problems.append(
                     f"{dockerfile}:{number}: {one_line(image)} names a digest no row of "
-                    f"{CI_IMAGES} holds — a FROM on {MIRROR_REGISTRY} names the digest of one of "
-                    f"its rows, which ci.yaml's ci-images job publishes"
+                    f"{CI_IMAGES} holds — the row is the one place that says which Bun a base "
+                    f"image carries, so a FROM on {MIRROR_REGISTRY} names the digest of one of "
+                    f"its rows, which image-publish.yaml's ci-images job copies"
                 )
                 continue
             kind, upstream = row
@@ -599,8 +609,9 @@ for dockerfile in dockerfiles:
             ):
                 problems.append(
                     f"{dockerfile}:{number}: {one_line(image)} is the copy of "
-                    f"{one_line(upstream)}, but {PIN_FILE} locks {pinned} — raise both together: "
-                    f"edit that row of {CI_IMAGES} to oven/bun:{pinned} and name its digest here"
+                    f"{one_line(upstream)}, but {PIN_FILE} locks {pinned} — add a row for "
+                    f"oven/bun:{pinned} to {CI_IMAGES} and name its digest here, and keep the row "
+                    f"this FROM names: a kept row may go once no pin or FROM names it"
                 )
         elif upper.startswith("RUN ") and installs_bun(stripped, pinned):
             problems.append(

@@ -22,5 +22,5 @@ An earlier completion does not show why the job ended; the annotation identifies
 
 Those three causes are what GitHub can say, and none of them is a reading of your job.
 A job that carries `.github/scripts/disk_watch.py` through its steps prints the free disk, the memory the kernel reports available and the one-minute load of every second it watched, which can show resource pressure on the next run that stores a log.
-`tool-fallback` and `tool-fallback-arm` carry it from before their first faulted install to after their last, and `envoy-smoke` carries it around its live-tests step alone.
+`tool-fallback` and `tool-fallback-arm` of `.github/workflows/tool-fallback.yaml` carry it from before their first faulted install to after their last.
 It says nothing about the run that was lost: the series goes to the log, and that run has none (dispatch://INFRA-2605).

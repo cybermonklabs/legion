@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -239,7 +240,7 @@ func TestADueBackstopWakesItsPodsLifecycleLaneOnce(t *testing.T) {
 			logs := &syncBuffer{}
 			records := projectRecords{Store: record.NewStore(), project: "LEGION", wake: w.wakeOutbox, log: quietLogger()}
 			w.handlers = []intake.Handler{workflow.New(records, workflow.Config{Project: "LEGION", Pods: podRecords, Linger: time.Hour},
-				slog.New(slog.NewTextHandler(logs, nil)))}
+				slog.New(slog.NewTextHandler(logs, nil)), workflowtest.Core)}
 			wakes := recordLaneWakes(w, pauseIssue)
 			starts := func() int {
 				t.Helper()
@@ -354,7 +355,7 @@ func TestTheDaemonsOneDurableStateCallbackCarriesTheFactsAndTheResumeStamps(t *t
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	sup := newSupervisor(ctx, w.idleStore, "legion", t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, w.idleStore, "legion", "LEGION", t.TempDir(), quietLogger())
 	w.attach(&supervision{supervisor: sup, log: quietLogger(), refreshGate: supervise.NewRefreshGate(0)})
 	hook := sup.durableState
 	if hook == nil {

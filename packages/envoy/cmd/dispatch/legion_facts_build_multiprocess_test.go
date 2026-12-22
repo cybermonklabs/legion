@@ -14,8 +14,9 @@
 // real binaries of given builds (multiprocess_test.go, cmdtest.BuildStamped). The row builds the
 // server twice, once per stamped commit, because go build relinks the whole binary into each -o
 // path (cmdtest.BuildCommand), and it waits out two process boots and two consumer passes. The
-// untagged tests of this package share go test's ten-minute package deadline, and the
-// dispatch-multiprocess job exists so a row of this shape need not.
+// untagged tests of this package share go test's ten-minute package deadline, and the tag's own
+// target, //packages/envoy/cmd/dispatch:dispatch_multiprocess_test, exists so a row of this shape
+// need not.
 
 package main
 
@@ -70,8 +71,8 @@ func TestASecondReleaseReadsTheProjectWholeAndRecordsItsOwnCommit(t *testing.T) 
 		t.Fatal("the seeded project holds no issue with Legion phase work, so a whole read of it writes no row: this test examined nothing")
 	}
 	databaseURL := databaseURLOf(t, database)
-	c1 := cmdtest.BuildStamped(t, "envoy-dispatch-facts-c1", factsReleaseC1)
-	c2 := cmdtest.BuildStamped(t, "envoy-dispatch-facts-c2", factsReleaseC2)
+	c1 := cmdtest.BuildStamped(t, "envoy-dispatch-facts-c1", factsReleaseC1, serverTag)
+	c2 := cmdtest.BuildStamped(t, "envoy-dispatch-facts-c2", factsReleaseC2, serverTag)
 
 	first := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: c1})
 	first.waitHealthy(t)

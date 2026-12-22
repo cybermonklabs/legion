@@ -963,11 +963,15 @@ func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.
 // the document's room, which stays resident for at least a minute: so when the versions it takes
 // reach the cap again, the room is open and the upload is refused, 413 CAP_EXCEEDED with the
 // refusal's next step, leaving the versions and the stored history as they were.
+//
+// The test reads no memory, so both servers start as writers (startWriter), at Go's default
+// GOGC=100, as production runs. At a measured server's GOGC=25 the collector took about half of
+// the first server's CPU (INFRA-6469).
 func TestVersionsPastTheDecodeCapRebuildTheDocument(t *testing.T) {
 	t.Parallel()
 	memory := newMemoryHarness(t)
 	memory.env = []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_SETTLE_DELAY=1h"}
-	server := memory.start(t)
+	server := memory.startWriter(t)
 	numbered := func(format string) string {
 		var markdown strings.Builder
 		for index := range 16_000 {
@@ -1019,7 +1023,7 @@ func TestVersionsPastTheDecodeCapRebuildTheDocument(t *testing.T) {
 	server.stop(t)
 
 	memory.env = nil
-	server = memory.start(t)
+	server = memory.startWriter(t)
 	for upload := versions; upload < 2*versions; upload++ {
 		markdown, _ := version(upload)
 		saved, stored := count("artifact_versions", artifactID), count("doc_updates", artifactID)

@@ -1,5 +1,14 @@
 {
   "properties": {
+    "attesters": {
+      "items": {
+        "$ref": "#/components/schemas/PlanAttester"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    },
     "id": {
       "type": "string"
     },
@@ -25,7 +34,8 @@
   "required": [
     "id",
     "steps",
-    "needs"
+    "needs",
+    "attesters"
   ],
   "type": "object"
 }

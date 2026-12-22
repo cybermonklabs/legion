@@ -1,0 +1,246 @@
+go_test(
+    name = "own_test",
+    srcs = ["own_test.go"],
+    deadline = 900,  # keep
+    env_inherit = [
+        "HOME",
+    ],
+    services = ["postgres"],
+    tags = [
+        "x86_64",
+    ],  # keep
+)
+
+go_test_part(
+    name = "own_part_test",
+    of = "own_test",
+    args = ["-test.run=A"],
+)
+
+go_test_part(
+    name = "own_unselected_part_test",
+    of = "own_test",
+    args = ["-test.run=A2"],
+    services = [],
+    tags = ["x86_64"],
+)
+
+go_test_part(
+    name = "own_unselected_tags_part_test",
+    of = "own_test",
+    args = ["-test.run=A3"],
+    services = [],
+    tags = [
+        "external",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
+go_test_part(
+    name = "own_no_services_part_test",
+    of = "own_test",
+    args = ["-test.run=A4"],
+    tags = [
+        "no-test-services",
+        "x86_64",
+    ],
+)
+
+go_test(
+    name = "late_of_test",
+    srcs = ["late_of_test.go"],
+    services = ["postgres"],
+)
+
+go_test_part(
+    name = "late_env_part_test",
+    of = "late_of_test",
+    args = ["-test.run=L1"],
+    env = {"LEGION_TEST_PG_DSN": ""},
+    services = [],
+    tags = ["x86_64"],
+)
+
+go_test_part(
+    name = "late_inherit_part_test",
+    of = "late_of_test",
+    args = ["-test.run=L2"],
+    env_inherit = SOME_VARIABLES + ["HOME"],
+    services = [],
+    tags = [
+        "external",
+        "requires-network",
+    ],
+)
+
+go_test(
+    name = "bad_tags_of_test",
+    srcs = ["bad_tags_of_test.go"],
+    tags = [
+        "external",
+        "requires-network",
+    ],
+)
+
+go_test_part(
+    name = "bad_tags_part_test",
+    of = "bad_tags_of_test",
+    args = ["-test.run=T1"],
+    tags = BASE_TAGS + ["x86_64"],
+)
+
+go_test(
+    name = "owner_test",
+    srcs = ["owner_test.go"],
+    services = ["nats_jetstream"],
+    tags = [
+        "exclusive",
+        "x86_64",
+    ],
+)
+
+go_test_part(
+    name = "owner_part_test",
+    of = "owner_test",
+    args = ["-test.run=B"],
+    race = "on",
+    services = [
+        "nats_jetstream",
+        "postgres",
+    ],
+    tags = [
+        "exclusive",
+        "x86_64",
+    ],
+)
+
+go_test_part(
+    name = "explicit_job_part_test",
+    of = "owner_test",
+    args = ["-test.run=C"],
+    services = [
+        "nats_jetstream",
+        "postgres",
+    ],
+    tags = ["x86_64"],
+)
+
+go_test_part(
+    name = "job_only_empty_part_test",
+    of = "owner_test",
+    args = ["-test.run=C2"],
+    services = [
+        "nats_jetstream",
+        "postgres",
+    ],
+    tags = ["x86_64"],
+)
+
+go_test_part(
+    name = "job_only_postgres_part_test",
+    of = "owner_test",
+    args = ["-test.run=C3"],
+    services = [
+        "nats_jetstream",
+        "postgres",
+    ],
+    tags = ["x86_64"],
+)
+
+go_test(
+    name = "svc_of_test",
+    srcs = ["svc_of_test.go"],
+    services = [
+        "nats_jetstream",
+        "postgres",
+    ],
+    tags = ["x86_64"],
+)
+
+go_test_part(
+    name = "svc_of_unselected_part_test",
+    of = "svc_of_test",
+    args = ["-test.run=C4"],
+    services = ["nats_jetstream"],
+    tags = ["x86_64"],
+)
+
+go_test(
+    name = "external_of_test",
+    srcs = ["external_of_test.go"],
+    tags = ["external"],
+)
+
+go_test_part(
+    name = "external_part_test",
+    of = "external_of_test",
+    args = ["-test.run=D"],
+    services = ["postgres"],
+    tags = [],
+)
+
+go_test(
+    name = "env_test",
+    srcs = ["env_test.go"],
+    env = {"LEGION_TEST_PG_DSN": ""},
+    tags = [
+        "external",
+        "requires-network",
+    ],
+)
+
+go_test_part(
+    name = "env_part_test",
+    of = "env_test",
+    args = ["-test.run=E"],
+)
+
+go_test(
+    name = "two_services_test",
+    srcs = ["two_services_test.go"],
+    services = [
+        "nats",
+        "postgres_pg_stat",
+        "postgres",
+    ],
+    tags = ["x86_64"],
+)
+
+go_test(
+    name = "concat_of_test",
+    srcs = ["concat_of_test.go"],
+    tags = ["external"] + ["x86_64"],
+)
+
+go_test_part(
+    name = "concat_part_test",
+    of = "concat_of_test",
+    args = ["-test.run=F"],
+)
+
+go_test(
+    name = "triple_test",
+    srcs = ["triple_test.go"],
+    env = {"NOTE": """a [ bracket
+in a string"""},
+    services = ["postgres"],
+)
+
+go_test(
+    name = "skipped_test",
+    srcs = ["skipped_test.go"],
+    tags = ["external", "requires-network"],
+)
+
+go_test(
+    name = "docker_test",
+    srcs = ["docker_test.go"],
+    tags = ["external", "requires-network"],
+)
+
+sh_test(
+    name = "sh_postgres_test",
+    srcs = ["sh_postgres_test.sh"],
+    tags = ["external", "requires-network"],
+)

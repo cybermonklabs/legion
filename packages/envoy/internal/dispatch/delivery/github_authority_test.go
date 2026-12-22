@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -31,17 +33,74 @@ func seedAuthorityGeneration(t *testing.T, ctx context.Context, pool *store.Pool
 	}
 }
 
+// authorityApplicationState is the generation of acme/widgets, how many deliveries the
+// github_authority effect recorded, and how many github_repository.invalidated events the log holds.
 func authorityApplicationState(t *testing.T, ctx context.Context, pool *store.Pool) (generation, effects, notices int) {
 	t.Helper()
 	if err := pool.QueryRow(ctx, `select generation,
 		(select count(*) from applied_deliveries where effect = 'github_authority'),
-		(select count(*) from events where type = 'github_repository.invalidated')
-		from github_repository_generations where repository = 'acme/widgets'`).Scan(&generation, &effects, &notices); err != nil {
+		(select count(*) from events where type = $1)
+		from github_repository_generations where repository = 'acme/widgets'`, model.GitHubRepositoryInvalidatedEvent).Scan(&generation, &effects, &notices); err != nil {
 		t.Fatal(err)
 	}
 	return
 }
 
+// invalidatedEvent is one github_repository.invalidated in the log: its payload, its actor,
+// whether it notifies anyone, and its seq (0 for an event of no owner).
+type invalidatedEvent struct {
+	payload model.GitHubRepositoryInvalidatedEventPayload
+	actor   model.Actor
+	notify  bool
+	seq     int
+}
+
+// invalidatedEvents is every github_repository.invalidated the log holds, oldest first.
+func invalidatedEvents(t *testing.T, ctx context.Context, pool *store.Pool) []invalidatedEvent {
+	t.Helper()
+	rows, err := pool.Query(ctx, `select payload, actor, notify, seq from events where type = $1 order by id`,
+		model.GitHubRepositoryInvalidatedEvent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var logged []invalidatedEvent
+	for rows.Next() {
+		var payload, actor []byte
+		var event invalidatedEvent
+		if err := rows.Scan(&payload, &actor, &event.notify, &event.seq); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(payload, &event.payload); err != nil {
+			t.Fatalf("payload %s: %v", payload, err)
+		}
+		if err := json.Unmarshal(actor, &event.actor); err != nil {
+			t.Fatalf("actor %s: %v", actor, err)
+		}
+		logged = append(logged, event)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return logged
+}
+
+// requireInvalidatedEvent fails unless event is a github_repository.invalidated that the system
+// actor github-events appended with no owner, that notifies no one, and that names ids, or every
+// repository with no ids.
+func requireInvalidatedEvent(t *testing.T, what string, event invalidatedEvent, every bool, ids ...string) {
+	t.Helper()
+	if !slices.Equal(event.payload.RepositoryIDs, ids) || event.payload.RepositoryIDs == nil || event.payload.EveryRepository != every ||
+		event.actor != (model.Actor{Kind: "system", ID: "github-events"}) || event.notify || event.seq != 0 {
+		t.Fatalf("%s: %+v, want repository_ids %q and every_repository %t from the system actor github-events, notifying no one, at seq 0",
+			what, event, ids, every)
+	}
+}
+
+// A repository event moves the repository's generation once, however often it is delivered, and
+// appends one github_repository.invalidated naming the repository's numeric id, which tells each
+// open page to drop its snippet copies of it; a later event moves the generation again and appends
+// another.
 func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -54,30 +113,22 @@ func TestGitHubAuthorityEventDuplicateAndLateEventsOnlyInvalidate(t *testing.T) 
 			t.Fatalf("route delivery %d: handled=%t error=%v", index, handled, err)
 		}
 		if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 1 || effects != 1 || notices != 1 {
-			t.Fatalf("after delivery %d: generation=%d effects=%d browser events=%d", index, generation, effects, notices)
+			t.Fatalf("after delivery %d: generation=%d effects=%d browser events=%d, want 1, 1 and 1", index, generation, effects, notices)
 		}
 	}
 	if _, err := in.route(ctx, nil, authorityTestEnvelope(t, "late", "publicized")); err != nil {
 		t.Fatal(err)
 	}
 	if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 2 || effects != 2 || notices != 2 {
-		t.Fatalf("late event: generation=%d effects=%d browser events=%d", generation, effects, notices)
+		t.Fatalf("late event: generation=%d effects=%d browser events=%d, want 2, 2 and 2", generation, effects, notices)
 	}
 	var grants int
 	if err := pool.QueryRow(ctx, `select (select count(*) from github_repository_visibility) +
 		(select count(*) from github_reader_proofs)`).Scan(&grants); err != nil || grants != 0 {
 		t.Fatalf("event created %d grant records: %v", grants, err)
 	}
-	var raw []byte
-	var notify bool
-	var seq int
-	if err := pool.QueryRow(ctx, `select payload, notify, seq from events where type = $1 order by id limit 1`,
-		model.GitHubRepositoryInvalidatedEvent).Scan(&raw, &notify, &seq); err != nil {
-		t.Fatal(err)
-	}
-	var payload model.GitHubRepositoryInvalidatedEventPayload
-	if err := json.Unmarshal(raw, &payload); err != nil || len(payload.RepositoryIDs) != 1 || payload.RepositoryIDs[0] != "3130" || payload.EveryRepository || notify || seq != 0 {
-		t.Fatalf("browser event payload=%s notify=%t seq=%d error=%v", raw, notify, seq, err)
+	for index, event := range invalidatedEvents(t, ctx, pool) {
+		requireInvalidatedEvent(t, fmt.Sprintf("browser event %d", index), event, false, "3130")
 	}
 }
 
@@ -143,6 +194,78 @@ func TestGitHubAuthorityEventFailedWriteIsRetriedWithoutAcknowledgement(t *testi
 	}
 	awaitAcknowledged(t, client)
 	if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 1 || effects != 1 || notices != 1 {
-		t.Fatalf("retried application: generation=%d effects=%d browser events=%d", generation, effects, notices)
+		t.Fatalf("retried application: generation=%d effects=%d browser events=%d, want 1, 1 and 1", generation, effects, notices)
+	}
+}
+
+// An installation event appends one github_repository.invalidated naming the repositories it
+// lists, or every repository where the listener could not carry its list whole, with no ids even
+// where a payload lists some beside that mark; an installation event that lists none, such as a
+// suspension, and an authorization revocation, which names a person and no repository, append
+// none. Each delivery is still recorded once, so a row that appends none cannot pass by never
+// reaching the application.
+func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedAuthorityGeneration(t, ctx, pool)
+	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+	installation := map[string]any{"id": float64(2), "account": map[string]any{"login": "acme"}}
+	var past []any
+	for index := range 400 {
+		past = append(past, map[string]any{"id": float64(1_000_000_000 + index), "full_name": "acme/r" + strconv.Itoa(index)})
+	}
+	// recorded is how many deliveries the github_authority effect holds.
+	recorded := func() (count int) {
+		if err := pool.QueryRow(ctx, `select count(*) from applied_deliveries where effect = 'github_authority'`).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	for _, row := range []struct {
+		name, event string
+		body        map[string]any
+		// payload, where set, is the envelope's payload as is, in place of the listener's
+		// envelope of body.
+		payload string
+		every   bool
+		ids     []string
+	}{
+		{name: "removed repositories", event: "installation_repositories", body: map[string]any{"action": "removed", "installation": installation,
+			"repositories_removed": []any{map[string]any{"id": float64(3130), "full_name": "acme/widgets"}, map[string]any{"id": float64(7), "full_name": "acme/other"}}},
+			ids: []string{"3130", "7"}},
+		{name: "a deletion past the field bound", event: "installation", body: map[string]any{"action": "deleted", "installation": installation, "repositories": past},
+			every: true},
+		{name: "a list beside the truncation mark", payload: `{"kind":"installation","action":"deleted","installation_id":"2",` +
+			`"repositories_truncated":"true","repository_ids":"3130"}`, every: true},
+		{name: "a suspension", event: "installation", body: map[string]any{"action": "suspend", "installation": installation}},
+		{name: "a revocation", event: "github_app_authorization", body: map[string]any{"action": "revoked",
+			"sender": map[string]any{"id": float64(1), "login": "octocat", "type": "User"}}},
+	} {
+		before, deliveries := len(invalidatedEvents(t, ctx, pool)), recorded()
+		items := []contracts.Envelope{{Source: "github", SourceEventID: row.name, Payload: row.payload}}
+		if row.payload == "" {
+			items = contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: row.event, Delivery: row.name,
+				EventID: "event-" + row.name, TraceID: "trace-" + row.name, Body: row.body}, "@legion")
+		}
+		if len(items) != 1 {
+			t.Fatalf("%s: normalizer published %d authority envelopes", row.name, len(items))
+		}
+		if handled, err := in.route(ctx, nil, &items[0]); handled || err != nil {
+			t.Fatalf("%s: route: handled=%t error=%v", row.name, handled, err)
+		}
+		if now := recorded(); now != deliveries+1 {
+			t.Fatalf("%s: the github_authority effect holds %d deliveries, want %d: the delivery was not applied once", row.name, now, deliveries+1)
+		}
+		logged := invalidatedEvents(t, ctx, pool)[before:]
+		if row.ids == nil && !row.every {
+			if len(logged) != 0 {
+				t.Fatalf("%s appended %+v, want no browser event", row.name, logged)
+			}
+			continue
+		}
+		if len(logged) != 1 {
+			t.Fatalf("%s appended %+v, want one browser event", row.name, logged)
+		}
+		requireInvalidatedEvent(t, row.name, logged[0], row.every, row.ids...)
 	}
 }

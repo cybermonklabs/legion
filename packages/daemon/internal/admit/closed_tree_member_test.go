@@ -31,9 +31,10 @@ const closedTreeRepo, closedTreeBranch = "acme/tools", "release/v7.1"
 // members another tree may take.
 //
 // The deadline is set rather than left nil because that is the shape every closed root has: the
-// close arms it (workflow's beginLinger) and nothing but a re-admission clears it, so a root
-// carrying none is one no close ever made. The route reads whether that linger is still running
-// (record.Lingering) rather than whether one was ever armed, and this is the case that proves it.
+// close arms it (workflow's beginLinger) and nothing but a re-admission or a request on the root
+// clears it (record.Issue.Lingers), so a root carrying none is one no close ever made. The route
+// reads whether that linger is still running (record.Lingering) rather than whether one was ever
+// armed, and this is the case that proves it.
 func closedRoot(key string, generation uint64) record.Issue {
 	ran := fixedNow.Add(-time.Hour)
 	return record.Issue{Key: key, Repo: closedTreeRepo, DefaultBranch: closedTreeBranch, GitHubRepo: closedTreeRepo,
@@ -160,10 +161,11 @@ func seedClosedTreeAndItsTaker(t *testing.T, pool *pgxpool.Pool) string {
 // with the word tree_closed.
 //
 // The refusals the route keeps are read beside it: a member of a tree that is live is another
-// architect's work, a member of a parked tree and one of a tree still in its linger are their own
-// trees' to answer, a member that already started a phase is not covered, a member the linger's
-// hand-over made a root of its own stays one, and a member holding an admission slot is work the
-// daemon started. Each refuses the whole wave it stands in, which writes nothing at all.
+// architect's work, in any phase, a member of a tree still in its linger, parked or closed, is its
+// own tree's to answer, a member that already started a phase is not covered, a member the
+// linger's hand-over made a root of its own stays one, and a member holding an admission slot is
+// work the daemon started, as is a parked tree's member with a record beneath it that holds one.
+// Each refuses the whole wave it stands in, which writes nothing at all.
 func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 	t.Parallel()
 	t.Run("the release takes the members the architect named", func(t *testing.T) {
@@ -291,12 +293,35 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 					seedSlotted(t, pool, "LEGION-600", "E")
 					putIssue(t, pool, treeMember(refused, "LEGION-600", "LEGION-600", "E1", 1))
 				}},
-			{name: "a member of a parked tree", code: "CHILD_IN_OTHER_TREE", reason: "runs in the tree of LEGION-600, not " + liveTree,
+			{name: "a member of a tree that is live, past admitted", code: "CHILD_IN_OTHER_TREE", reason: "runs in the tree of LEGION-600, not " + liveTree,
+				seed: func(t *testing.T, pool *pgxpool.Pool) {
+					seedSlotted(t, pool, "LEGION-600", "E")
+					working := treeMember(refused, "LEGION-600", "LEGION-600", "E1", 2)
+					working.Phase, working.Status, working.DispatchStatus = phase.Implementing, "in_progress", "in_progress"
+					putIssue(t, pool, working)
+				}},
+			{name: "a member of a parked tree still in its linger", code: "CHILD_IN_OTHER_TREE", reason: "runs in the tree of LEGION-600, not " + liveTree,
+				pass: true,
+				seed: func(t *testing.T, pool *pgxpool.Pool) {
+					until := fixedNow.Add(time.Hour)
+					parked := closedRoot("LEGION-600", 2)
+					parked.Status, parked.DispatchStatus, parked.LingerUntil = "backlog", "backlog", &until
+					putIssue(t, pool, parked)
+					putIssue(t, pool, treeMember(refused, "LEGION-600", "LEGION-600", "E1", 1))
+				}},
+			{name: "a parked tree's member with a record beneath it that holds an admission slot", code: "CHILD_NOT_ADOPTABLE",
+				reason: "LEGION-602, beneath it, holds admission slot 1 in the tree of LEGION-600",
 				seed: func(t *testing.T, pool *pgxpool.Pool) {
 					parked := closedRoot("LEGION-600", 2)
 					parked.Status, parked.DispatchStatus = "backlog", "backlog"
 					putIssue(t, pool, parked)
 					putIssue(t, pool, treeMember(refused, "LEGION-600", "LEGION-600", "E1", 1))
+					putIssue(t, pool, treeMember("LEGION-602", "LEGION-600", refused, "E2", 1))
+					inTx(t, pool, func(tx pgx.Tx) {
+						if err := record.NewStore().PutSlot(context.Background(), tx, record.Slot{Issue: "LEGION-602", Index: 1, AdmittedAt: fixedNow}); err != nil {
+							t.Fatalf("seed the slot beneath the member: %v", err)
+						}
+					})
 				}},
 			{name: "a member of a tree still in its linger", code: "CHILD_IN_OTHER_TREE", reason: "runs in the tree of LEGION-600, not " + liveTree,
 				pass: true,
@@ -369,4 +394,80 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 			})
 		}
 	})
+}
+
+// A tree a person parked, its root in backlog with no linger left to run, gives up to another
+// tree's release the member the architect released, in any phase, with every record of the parked
+// tree beneath it, and keeps the rest of its records where they stand. Each record moved takes the
+// generation it had raised by one in the taking tree: one that is not todo stands parked at done,
+// which a todo runs again (the release writes that todo, past this fact), and a todo one enters
+// admitted. Each keeps the parent its own record carries, but the released member, which takes the
+// parent the release read. Nothing but the release moves them: until it comes, a pass leaves each
+// where it stands, held with the word tree_parked, and writes nothing to Dispatch.
+func TestAParkedTreesMemberIsAdoptedWithTheRecordsBeneathIt(t *testing.T) {
+	t.Parallel()
+	const parkedTree, member, child, grandchild, sibling = "LEGION-700", "LEGION-701", "LEGION-702", "LEGION-703", "LEGION-704"
+	pool := migratedPool(t)
+	admission := quiet(t, 1)
+	seedClosedTreeAndItsTaker(t, pool)
+	root := closedRoot(parkedTree, 3)
+	root.Status, root.DispatchStatus = "backlog", "backlog"
+	putIssue(t, pool, root)
+	// The member ran: it was implementing at the generation its root was parked at.
+	working := treeMember(member, parkedTree, parkedTree, "F", 4)
+	working.Phase, working.Status, working.DispatchStatus = phase.Implementing, "in_progress", "in_progress"
+	putIssue(t, pool, working)
+	finished := treeMember(child, parkedTree, member, "F1", 2)
+	finished.Phase, finished.Status, finished.DispatchStatus = phase.Done, "backlog", "backlog"
+	putIssue(t, pool, finished)
+	putIssue(t, pool, treeMember(grandchild, parkedTree, child, "F2", 1))
+	putIssue(t, pool, treeMember(sibling, parkedTree, parkedTree, "G", 1))
+	keys := []string{member, child, grandchild, sibling}
+	before := snapshot(t, pool, keys...)
+
+	for _, id := range []string{"tick-1", "tick-2"} {
+		applyFact(t, pool, admission, id, intake.ControllerTick{})
+		if got := snapshot(t, pool, keys...); !reflect.DeepEqual(got, before) {
+			t.Fatalf("the records after %s = %#v, want them as they stood, %#v: only an architect's release adopts a member", id, got, before)
+		}
+		assertHeld(t, pool, admission, record.HeldTreeParked, member, grandchild, sibling)
+	}
+
+	if refusal := releaseInto(t, pool, admission, "release-parked", liveTree,
+		intake.AdoptedChild{Issue: member, Parent: liveTreeChild, Status: "in_progress"}); refusal != nil {
+		t.Fatalf("the release of %s = %#v, want it accepted", member, refusal)
+	}
+
+	for _, want := range []struct {
+		key, parent string
+		at          phase.Phase
+	}{
+		{key: member, parent: liveTreeChild, at: phase.Done},
+		{key: child, parent: member, at: phase.Done},
+		{key: grandchild, parent: child, at: phase.Admitted},
+	} {
+		got, was := issue(t, pool, want.key), before[want.key]
+		if got.Tree != liveTree || got.Phase != want.at || got.Generation != was.Generation+1 {
+			t.Fatalf("%s = %#v, want it at %s in the tree of %s at generation %d", want.key, got, want.at, liveTree, was.Generation+1)
+		}
+		if got.Parent == nil || *got.Parent != want.parent {
+			t.Fatalf("%s's parent = %v, want %s", want.key, got.Parent, want.parent)
+		}
+		if got.Repo != closedTreeRepo || got.DefaultBranch != closedTreeBranch {
+			t.Fatalf("%s = %#v, want it on the repository it was recorded with, %s at %s", want.key, got, closedTreeRepo, closedTreeBranch)
+		}
+		if lifecycleRows(t, pool, want.key) != 0 {
+			t.Fatalf("%s has a tree lifecycle of its own, want none: the release made a root of none of them", want.key)
+		}
+	}
+	if got := issue(t, pool, sibling); !reflect.DeepEqual(got, before[sibling]) {
+		t.Fatalf("%s after the release = %#v, want it as it stood, %#v: the release takes the records beneath the member alone", sibling, got, before[sibling])
+	}
+	if want := []string{member + " joined the tree of " + liveTree + " from the parked tree of " + parkedTree}; !reflect.DeepEqual(joinedNotices(t, pool, member), want) {
+		t.Fatalf("child-status notices of %s = %q, want %q", member, joinedNotices(t, pool, member), want)
+	}
+	if writes := dispatchWrites(t, pool); writes != 0 {
+		t.Fatalf("Dispatch writes after the release = %d, want none: the adoption writes the record alone", writes)
+	}
+	assertHeld(t, pool, admission, record.HeldTreeParked, sibling)
 }

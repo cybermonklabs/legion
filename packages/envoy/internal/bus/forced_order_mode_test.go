@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The steps of the forced-order rows that name the consumer naming mode: everything else in the
@@ -20,28 +21,27 @@ import (
 
 // forcedSessionConsumers is SessionConsumers in the fresh mode on urls, over a selection bucket at
 // replicas copies conn makes as the operator's create-bucket does, its sentinel saying the cutover
-// is done. The create is bounded by forcedLed, not by a request's default 5 s: the server picks a
-// new stream's preferred leader at random among the online members, and a preferred member that
-// has not applied the stream's assignment never campaigns, so the stream is led, and its create
-// answered, only after an election timeout (nats-server v2.15.1 jetstream_cluster.go:11096-11097,
-// setPreferredMember :3945-3985); TestForcedOrderASelectionBucketIsReadOnlyOnceTheMetaLeaderHasAppliedIt
-// parks the meta leader so, and failed its create with "context deadline exceeded" when that member
-// was picked.
+// is done. The create is made under the shared wait's context (testwait.Context), not under a
+// request's default 5 s or a span of the row's own: the server picks a new stream's preferred
+// leader at random among the online members, and a preferred member that has not applied the
+// stream's assignment never campaigns, so the stream is led, and its create answered, only after
+// an election timeout (nats-server v2.15.1 jetstream_cluster.go:11096-11097, setPreferredMember
+// :3945-3985), and a loaded machine makes the election later still.
 func forcedSessionConsumers(t *testing.T, urls []string, conn *natsgo.Conn, replicas int) *SessionConsumers {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), forcedLed)
-	defer cancel()
-	if _, err := consumernames.CreateSessionBucket(ctx, conn, ConnRequester{Conn: conn}, replicas, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, ConnRequester{Conn: conn}, replicas, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatalf("create the selection bucket: %v", err)
 	}
 	return forcedProcess(t, urls)
 }
 
 // forcedProcess is another process's SessionConsumers on uri, in the build's mode, over the bucket
-// the rig made.
+// the rig made. It is built through answered, so, while the test's give-up is still ahead, its
+// request wait (WithRequestWait) and start hang guard are the time left to that give-up, not the
+// bus's ten seconds and 36 s.
 func forcedProcess(t *testing.T, urls []string) *SessionConsumers {
 	t.Helper()
-	consumers, err := ConnectSessionConsumers(urls, 0, nil, WithConsumerNames(consumernames.ModeFresh))
+	consumers, err := ConnectSessionConsumers(urls, 0, nil, answered(t, WithConsumerNames(consumernames.ModeFresh))...)
 	if err != nil {
 		t.Fatalf("connect session consumers in the fresh mode: %v", err)
 	}
@@ -54,7 +54,12 @@ func forcedName(start SessionConsumerStart, _ string) string { return start.Name
 
 // forcedPull pulls the consumer a call answered as start, for sessionID, once the consumer is ready
 // for a pull on the session consumers' connection (awaitPullReady), or answers ctx's end, or
-// forcedLed's when ctx has no deadline.
+// forcedLed's where ctx holds no deadline, which is a row's context under -timeout 0: a read makes
+// its own deadline and keeps the whole read inside the consumers' ack wait (deliveredAfter).
+// A pull started while the session consumers' client reads its connection down sends nothing and
+// answers the loss at once (Pull), which a loaded runner can read for a connection that is up
+// (connForRequest), so it is started again once the connection is back within ctx
+// (madeAgainOnceBack).
 func forcedPull(t *testing.T, ctx context.Context, consumers *SessionConsumers, start SessionConsumerStart, sessionID string) (*SessionPull, error) {
 	t.Helper()
 	if _, ok := ctx.Deadline(); !ok {
@@ -66,25 +71,38 @@ func forcedPull(t *testing.T, ctx context.Context, consumers *SessionConsumers, 
 	if err := awaitPullReady(t, ctx, consumers.client.Connection, start.Name, read); err != nil {
 		return nil, err
 	}
-	return consumers.Pull(ctx, sessionID, start.Name)
+	var pull *SessionPull
+	err := madeAgainOnceBack(ctx, func() (err error) {
+		pull, err = consumers.Pull(ctx, sessionID, start.Name)
+		return err
+	})
+	return pull, err
 }
 
 // forcedLostState reports whether err refuses a call for lost selection state.
 func forcedLostState(err error) bool { return consumernames.IsSelectionStateLost(err) }
 
-// forcedCleanup deletes sessionID's retired consumers, as the listener's sweep does.
+// forcedCleanup deletes sessionID's retired consumers, as the listener's sweep does, under the
+// shared wait's context (testwait.Context), made again once the connection is back where it sent
+// nothing (madeAgainOnceBack).
 func forcedCleanup(t *testing.T, consumers *SessionConsumers, sessionID string) {
 	t.Helper()
-	if _, err := consumers.CleanRetired(context.Background(), sessionID); err != nil {
+	ctx := testwait.Context(t)
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := consumers.CleanRetired(ctx, sessionID)
+		return err
+	}); err != nil {
 		t.Fatalf("delete the retired consumers of %s: %v", sessionID, err)
 	}
 }
 
 // forcedSelection is sessionID's selection record as the bucket holds it, read on conn: its
-// current, its open operation's candidate ("" with none open) and its retired names.
+// current, its open operation's candidate ("" with none open) and its retired names. The read is
+// made under the shared wait's context (testwait.Context), not the five seconds the store gives a
+// read whose context has no deadline.
 func forcedSelection(t *testing.T, conn *natsgo.Conn, sessionID string) (current, candidate string, retired []string) {
 	t.Helper()
-	record, _, err := consumernames.NewKVStore(ConnRequester{Conn: conn}).Read(context.Background(), sessionID)
+	record, _, err := consumernames.NewKVStore(ConnRequester{Conn: conn}).Read(testwait.Context(t), sessionID)
 	if err != nil {
 		t.Fatalf("read the selection record of %s: %v", sessionID, err)
 	}
@@ -95,11 +113,17 @@ func forcedSelection(t *testing.T, conn *natsgo.Conn, sessionID string) (current
 }
 
 // forcedSessionNames is every consumer the stream holds for sessionID, current and retired alike,
-// sorted, as the listener's sweep lists them (SessionConsumerSets).
+// sorted, as the listener's sweep lists them (SessionConsumerSets). The list is read under the
+// shared wait's context (testwait.Context), and read again once the connection is back where the
+// read sent nothing (madeAgainOnceBack).
 func forcedSessionNames(t *testing.T, consumers *SessionConsumers, sessionID string) []string {
 	t.Helper()
-	sets, err := consumers.SessionConsumerSets(context.Background())
-	if err != nil {
+	ctx := testwait.Context(t)
+	var sets map[string][]*jetstream.ConsumerInfo
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		sets, err = consumers.SessionConsumerSets(ctx)
+		return err
+	}); err != nil {
 		t.Fatalf("list the session consumers: %v", err)
 	}
 	var names []string

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/go-github/v93/github"
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // IssueComment is a comment on a GitHub issue or pull request.
@@ -106,6 +107,89 @@ func (c *Client) ClosePullRequest(ctx context.Context, token, owner, repo string
 			State string `json:"state"`
 		}{"closed"})
 	return err
+}
+
+// SquashMergePullRequest squash-merges pull request number at its head sha
+// (`PUT /repos/{owner}/{repo}/pulls/{number}/merge`, merge_method squash) and answers the commit
+// GitHub made on the base branch. GitHub merges nothing and answers 405, 409 or 422 where the pull
+// request cannot merge at sha: a rule that does not pass, another head, a conflict. Each is a
+// *StatusError, and a rate limit a *RateLimitError.
+func (c *Client) SquashMergePullRequest(ctx context.Context, token, owner, repo string, number int, sha string) (string, error) {
+	if c == nil {
+		return "", ErrNoAppKey
+	}
+	body, err := c.writeRepositoryJSON(ctx, token, http.MethodPut, RepoPath(owner, repo)+"/pulls/"+strconv.Itoa(number)+"/merge", http.StatusOK,
+		struct {
+			MergeMethod string `json:"merge_method"`
+			SHA         string `json:"sha"`
+		}{"squash", sha})
+	if err != nil {
+		return "", err
+	}
+	var answer struct {
+		SHA    string `json:"sha"`
+		Merged bool   `json:"merged"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil || !answer.Merged || !commitid.Valid(answer.SHA) {
+		return "", fmt.Errorf("merge of %s/%s#%d: GitHub answered 200 with no merge commit (%v)", owner, repo, number, err)
+	}
+	return answer.SHA, nil
+}
+
+// MergeRequest is an asynchronous merge request's state as GitHub answers it: pending, enqueued,
+// merged with SHA the base branch's commit, or failed with GitHub's Message.
+type MergeRequest struct {
+	Status, Message, SHA string
+}
+
+// MergePullRequestAsync asks GitHub to squash-merge pull request number at its head sha in the
+// background, and with it each open pull request below it in its GitHub stack, one squash commit
+// each in stack order (`PUT /repos/{owner}/{repo}/pulls/{number}/merge-async`, merge_method
+// squash), and answers the request's id. It sends no merge_action: the merge_queue action refuses
+// a GitHub App ("Enqueuer is not authorized to merge"). Its 202 merges nothing yet
+// (MergeRequestStatus reads the result). Errors are SquashMergePullRequest's.
+func (c *Client) MergePullRequestAsync(ctx context.Context, token, owner, repo string, number int, sha string) (string, error) {
+	if c == nil {
+		return "", ErrNoAppKey
+	}
+	body, err := c.writeRepositoryJSON(ctx, token, http.MethodPut, RepoPath(owner, repo)+"/pulls/"+strconv.Itoa(number)+"/merge-async", http.StatusAccepted,
+		struct {
+			MergeMethod string `json:"merge_method"`
+			SHA         string `json:"sha"`
+		}{"squash", sha})
+	if err != nil {
+		return "", err
+	}
+	var answer struct {
+		UUID string `json:"uuid"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil || answer.UUID == "" {
+		return "", fmt.Errorf("asynchronous merge of %s/%s#%d: GitHub answered 202 with no request id (%v)", owner, repo, number, err)
+	}
+	return answer.UUID, nil
+}
+
+// MergeRequestStatus reads the asynchronous merge request id of pull request number
+// (`GET /repos/{owner}/{repo}/pulls/{number}/merge-async/{id}`).
+func (c *Client) MergeRequestStatus(ctx context.Context, token, owner, repo string, number int, id string) (MergeRequest, error) {
+	if c == nil {
+		return MergeRequest{}, ErrNoAppKey
+	}
+	body, _, err := c.readRepositoryJSON(ctx, token, RepoPath(owner, repo)+"/pulls/"+strconv.Itoa(number)+"/merge-async/"+url.PathEscape(id), owner+"/"+repo)
+	if err != nil {
+		return MergeRequest{}, err
+	}
+	var answer struct {
+		Status  string `json:"status"`
+		Details struct {
+			Message string `json:"message"`
+			SHA     string `json:"sha"`
+		} `json:"details"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil || answer.Status == "" {
+		return MergeRequest{}, fmt.Errorf("asynchronous merge %s of %s/%s#%d: GitHub answered no status (%v)", id, owner, repo, number, err)
+	}
+	return MergeRequest{Status: answer.Status, Message: answer.Details.Message, SHA: answer.Details.SHA}, nil
 }
 
 func (c *Client) writeRepositoryJSON(ctx context.Context, token, method, path string, want int, payload any) ([]byte, error) {

@@ -88,7 +88,7 @@ select count(*) from public.issues where phase = 'awaiting_children';
 
 Once it reads 0, block D of this release's way back is not needed, while blocks A and B still are, and block C on a rollback below `20261111225552_phase_entry`.
 
-The way back in the header of `20261122154643_outbox_kinds_with_the_basis_seeds.up.sql` runs with every daemon of the database stopped, in its place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs), before the earlier image is pinned.
+The way back in the header of `20261122154643_outbox_kinds_with_the_basis_seeds.up.sql` runs with every daemon of the database stopped, in its place among [the ways back of the rollback](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), before the earlier image is pinned.
 Its inner comments mark four blocks: A deletes the rows an earlier release refuses, B clears `phases.entry_from`, C clears the three given columns only on a rollback below the phase entry, and D moves each issue out of `awaiting_children` where the rollback cannot wait.
 
 What each costs: an architect is not told of one move into the wait, one end of a basis wait, one changes request on an ancestor or one root resting on its ancestor; a root's pending basis is read again by nobody, which the earlier release reads as a step registered and not approved; a re-parented root and its new parent's architect are not told of the move; a stopped worker keeps the task its claim held for the stopped phase and is not told that the phase ended; the role a merge forward was asked of (the implementer, or the merger for an ask made in merging) is not told that a move into the wait dropped it; and a catch-up tells its architect a step's state without the basis it rests on.
@@ -104,7 +104,7 @@ What it costs: a member of a tree whose root the earlier release re-admitted kee
 
 **Block C clears the three given columns on a rollback below `20261111225552_phase_entry`.**
 
-It is owed there because that rollback runs the phase entry's way back to contract 87 ([Pinning a release that drops what a running pod still uses](../kubernetes.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)), which drops `phases.entry`, and the roll forward runs `20261111225552_phase_entry` again, which puts every role the earlier release handed work at entry 1 again and leaves each issue's generation as the earlier release left it.
+It is owed there because that rollback runs the phase entry's way back to contract 87 ([Pinning a release that drops what a running pod still uses](../kubernetes/pinning-a-release-that-drops-what-a-running-pod-still-uses.md#pinning-a-release-that-drops-what-a-running-pod-still-uses)), which drops `phases.entry`, and the roll forward runs `20261111225552_phase_entry` again, which puts every role the earlier release handed work at entry 1 again and leaves each issue's generation as the earlier release left it.
 A given task of entry 1 from before the rollback, in a generation its issue still stands in, would then match its row again, so the first admission pass that stops its parent would hold that task, and a return that goes back to the held start, as one of `planning` or `implementing` does, would give it back to the worker.
 A role the earlier release handed no work stays at entry 0 after the roll forward, so a given task of entry 0, which a restart of a row that stands at entry 0 writes, would match its row the same way, which is why the statement clears every row whose given columns are not at their defaults.
 On that path the clear does no harm: the phase entry's way back drops `phases.entry_task`, and the roll forward fills it again from the start rows the earlier release still owes, which carry no base-merge sentence.
@@ -153,7 +153,7 @@ So tell it on its role topic, or in a comment on the issue, that the issue is ba
 Where the list shows no claim of that role, the role has never run on the issue, and its architect decides how its work goes on.
 
 **Every daemon sharing the database moves together.**
-Several projects' daemons can share one database ([Daemon-launched controller](../kubernetes.md#daemon-launched-controller), step 3), and `issues` and `outbox` are one table each for all of them, so that header's way back acts on every project's rows.
+Several projects' daemons can share one database ([Daemon-launched controller](../kubernetes/daemon-launched-controller.md#daemon-launched-controller), step 3), and `issues` and `outbox` are one table each for all of them, so that header's way back acts on every project's rows.
 Run it only when every daemon of the database is stopped, and roll back every daemon of one database in the same change.
 
 **Each project's daemon image moves first, and its worker image with it or after it.**

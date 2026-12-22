@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // DocumentSearchFillBatch is how many documents one transaction of FillDocumentSearch takes.
@@ -118,7 +120,7 @@ func (s *Store) FillDocumentSearch(ctx context.Context) (int64, error) {
 func (s *Store) fillDocumentSearchBatch(ctx context.Context) (int64, bool, error) {
 	// A batch is a transaction like any other, so it is marked like any other: nothing it runs
 	// may take a second pooled connection while it is open.
-	ctx = WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return 0, false, fmt.Errorf("begin a document_search fill batch: %w", err)

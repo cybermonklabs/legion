@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // StartKeptPod is a role's start in the pod of podUID of issue, whose Sandbox owns the issue's kept
@@ -39,10 +40,8 @@ import (
 // (above). A later start in a recorded pod writes nothing, so no write changes a mark or clears
 // one.
 //
-// It refuses an empty project, an empty podUID and a zero keptSince: the record could say neither
-// whose pod it is, nor which pod, nor which volume. It writes through transactUntilCommitted, which
-// runs the insert again only after a run that did not commit: a run whose failure passes
-// (retryable), or a run whose commit reply was lost and that the store then says did not commit.
+// It refuses an empty project, an empty podUID and a zero keptSince.
+// pg.UntilCommitted retries only a failure that the daemon-store retry class permits.
 func (s *Store) StartKeptPod(ctx context.Context, project, issue, podUID string, keptSince time.Time) error {
 	switch {
 	case project == "":
@@ -52,13 +51,15 @@ func (s *Store) StartKeptPod(ctx context.Context, project, issue, podUID string,
 	case keptSince.IsZero():
 		return fmt.Errorf("the record of a pod of the kept volume of %s needs when the Sandbox of the pod %s was created", issue, podUID)
 	}
-	err := transactUntilCommitted(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `insert into issue_pod_disks (issue, pod_uid, kept_since, holds_earlier_work)
-			select $1, $2, $3, exists (select 1 from issue_pod_disks where issue = $1 and pod_uid <> $2 and kept_since = $3)
-			where `+projectRecordsIssue+`
-			on conflict (issue, pod_uid) do nothing`,
-			issue, podUID, keptSince, project)
-		return err
+	err := pg.UntilCommitted(ctx, pg.RetryDaemonStore, s.pool, func(ctx context.Context, _ int) error {
+		return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `insert into issue_pod_disks (issue, pod_uid, kept_since, holds_earlier_work)
+				select $1, $2, $3, exists (select 1 from issue_pod_disks where issue = $1 and pod_uid <> $2 and kept_since = $3)
+				where `+projectRecordsIssue+`
+				on conflict (issue, pod_uid) do nothing`,
+				issue, podUID, keptSince, project)
+			return err
+		})
 	})
 	if err != nil {
 		return fmt.Errorf("record the pod %s of %s with its kept volume: %w", podUID, issue, err)

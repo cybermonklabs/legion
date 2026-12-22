@@ -65,7 +65,7 @@ func edgeListeners(t *testing.T, services string) []api.EdgeListener {
 }
 
 // newRepositoriesServer is a broker reading Dispatch's answers from dispatch, nil for a broker
-// with no BROKER_PROJECT_ACCESS_URL, whose edge listeners are edgeServices' and which lists the
+// with no BROKER_PROJECT_REPOSITORIES_URL, whose edge listeners are edgeServices' and which lists the
 // Envoy listener in BROKER_API_ACCOUNTS too, as a deployment does.
 func newRepositoriesServer(t *testing.T, dispatch *projectaccesstest.Server) *testServer {
 	t.Helper()

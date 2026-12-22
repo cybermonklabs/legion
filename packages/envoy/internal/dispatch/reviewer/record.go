@@ -183,7 +183,7 @@ const (
 // acting for one; and "Dispatch" for the system.
 func Author(actor model.Actor, writer string) string {
 	switch {
-	case writer != "" && ((actor.Kind == "session" && actor.ID == writer) || (actor.Act != nil && actor.Act.Session == writer)):
+	case writer != "" && writerOf(actor) == writer:
 		return authorWriter
 	case actor.Kind == "user" && actor.Act == nil:
 		return "person " + actor.ID
@@ -307,11 +307,11 @@ func AskSubject(ctx context.Context, database *store.Store, id string) (Subject,
 // writerOf is the session that wrote as actor: the session itself, or the one a person's
 // credential acted for; "" for a person's own write and for the system.
 func writerOf(actor model.Actor) string {
-	if actor.Act != nil && actor.Act.Session != "" {
-		return actor.Act.Session
-	}
 	if actor.Kind == "session" {
 		return actor.ID
+	}
+	if actor.Kind == "user" && actor.Act != nil {
+		return actor.Act.Session
 	}
 	return ""
 }
@@ -553,7 +553,8 @@ func writerTexts(ctx context.Context, q store.Queryer, key string, subject Subje
 			union all
 			select 'message', m.id, m.author, m.body, m.created_at from messages m where m.issue_key = $1
 		) texts
-		where ((author->>'kind' = 'session' and author->>'id' = $2) or author->'act'->>'session' = $2)
+		where ((author->>'kind' = 'session' and author->>'id' = $2) or
+		       (author->>'kind' = 'user' and author->'act'->>'session' = $2))
 			and id::text <> $3 and ($4::timestamptz is null or created_at < $4)
 		order by created_at desc limit $5`, key, subject.Writer, subject.ID, at, writerTextsLimit)
 	if err != nil {

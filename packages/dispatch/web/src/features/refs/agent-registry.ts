@@ -1,5 +1,6 @@
 import {
   type QueryClient,
+  QueryObserver,
   type RefetchOptions,
   useQueries,
   useQuery,
@@ -25,15 +26,17 @@ import {
   EMPTY_AGENTS,
   namesValues,
   type RegistryNames,
-  registeredTitle,
   registryLookup,
   sameValues,
+  titleIn,
 } from "./agent-registry-data";
 import {
   listRegistry,
   listSettled,
   type RegistryPage,
   registryOf,
+  type StatesLedger,
+  type StatesSnapshot,
   statesRegistry,
   TextNames,
 } from "./agent-registry-store";
@@ -149,26 +152,56 @@ function useRegistryPolling(
  *  refetches on mount or retries a failed read on mount - the shell's poller refreshes them, and
  *  a page draws an agent's name in many places, each of which would otherwise ask a failed chunk
  *  again. What they answer is read from the client's `StatesLedger`, not from these observers, so
- *  they draw nothing themselves. A `held` reader's observers stay unsubscribed and ask nothing;
- *  they subscribe as the hold ends, which asks what a mount asks. */
+ *  they draw nothing, and the reader keeps them outside its render: each card a long page draws
+ *  brings names that cut the page's chunks again, which would otherwise draw every name reader
+ *  of the page at each cut. The first chunks are taken on a microtask, after every reader of the
+ *  commit has named its values, so they share one read. A `held` reader keeps no observer and
+ *  asks nothing; it takes them as the hold ends, which asks what a mount asks. */
 function useStatesReads(
   page: RegistryPage,
   values: readonly string[],
   enabled: boolean,
   held: boolean
 ): void {
-  const chunksOf = () => page.chunksOf(values);
-  const chunks = useSyncExternalStore(held ? followNothing : page.subscribe, chunksOf, chunksOf);
-  useQueries({
-    queries: chunks.map((chunk) => ({
-      ...agentStatesQuery(chunk),
-      enabled,
-      notifyOnChangeProps: [],
-      refetchOnMount: false,
-      retryOnMount: false,
-    })),
-    subscribed: !held,
-  });
+  const client = useQueryClient();
+  useEffect(() => {
+    if (held) return;
+    // Each chunk's observer, by the chunk the page cut: a cut keeps an unchanged chunk's array.
+    const reads = new Map<readonly string[], () => void>();
+    let following = true;
+    const follow = () => {
+      if (!following) return;
+      const chunks = page.chunksOf(values);
+      for (const [chunk, stop] of reads) {
+        if (chunks.includes(chunk)) continue;
+        stop();
+        reads.delete(chunk);
+      }
+      for (const chunk of chunks) {
+        if (reads.has(chunk)) continue;
+        // A full-list reader counted in this commit tells the page before this reader draws
+        // again with `enabled` off, so the page is asked here too: no page sends both reads.
+        const observer = new QueryObserver(client, {
+          ...agentStatesQuery(chunk),
+          enabled: enabled && !page.full.any(),
+          notifyOnChangeProps: [],
+          refetchOnMount: false,
+          retryOnMount: false,
+        });
+        reads.set(
+          chunk,
+          observer.subscribe(() => {})
+        );
+      }
+    };
+    const unfollow = page.subscribe(follow);
+    queueMicrotask(follow);
+    return () => {
+      following = false;
+      unfollow();
+      for (const stop of reads.values()) stop();
+    };
+  }, [client, enabled, held, page, values]);
 }
 
 /** A draft's naming generation, stable until its references change. Changing it recollects text
@@ -229,11 +262,8 @@ export function useAgentRegistry(
     retryOnMount: false,
     subscribed: !held,
   });
-  const states = useSyncExternalStore(
-    held ? followNothing : ledger.subscribe,
-    ledger.snapshot,
-    ledger.snapshot
-  );
+  const statesOf = useMemo(() => readerStates(ledger, values), [ledger, values]);
+  const states = useSyncExternalStore(held ? followNothing : ledger.subscribe, statesOf, statesOf);
   const settled = listSettled(client, { error, errorUpdateCount, status });
   const fromList = full && (data !== undefined || settled.isError);
   const { current, failure, isError, refilling } = settled;
@@ -244,6 +274,25 @@ export function useAgentRegistry(
         : statesRegistry(states, values),
     [current, data, failure, fromList, isError, refilling, states, values]
   );
+}
+
+/**
+ * The ledger's snapshots as a reader of `values` follows them: the snapshot it gave last, while
+ * the entries of `values` stay as they were in it. A reader draws its own sessions' and roles'
+ * states, rows and titles, each read from those entries, so a states read that changes another
+ * session's entry, or names a session for the first time, draws it again no more than it draws a
+ * name that names none of them. Its `state`, `title` and `lastSeen` of a session it does not name
+ * answer from that snapshot: a reader names every session it draws.
+ */
+function readerStates(ledger: StatesLedger, values: readonly string[]): () => StatesSnapshot {
+  let kept: StatesSnapshot | undefined;
+  return () => {
+    const next = ledger.snapshot();
+    if (kept === undefined || values.some((value) => kept?.entry(value) !== next.entry(value))) {
+      kept = next;
+    }
+    return kept;
+  };
 }
 
 /** One of the registry's lists as a view takes it: the rows of the last successful read through a
@@ -357,6 +406,11 @@ export function useAgentRows(
  * and holds no name, so a title it gives stays current only while another reader holds that
  * session in the page's set. Under a hold (`ReferenceReadsHeld`) it reads that source as it
  * renders and follows none of its changes until the hold ends.
+ *
+ * From the states reads, a reader is drawn again only when a title it looked up changes, or any
+ * title once it went through all of them (`TitlesFollow`): every body on a page reads titles, so
+ * renaming one agent, or the first answer for agents the page names now, draws only the bodies
+ * that name them. From the full list it is drawn again at each answer of the list.
  */
 export function useRegistryTitles(): Pick<AgentRegistry, "title" | "titles"> {
   const client = useQueryClient();
@@ -368,25 +422,101 @@ export function useRegistryTitles(): Pick<AgentRegistry, "title" | "titles"> {
     page.full.any
   );
   const listed = useQuery({ ...agentsQuery(), enabled: false, subscribed: !held }).data;
-  const states = useSyncExternalStore(
+  const follow = useMemo(() => new TitlesFollow(ledger.titles), [ledger]);
+  const version = useSyncExternalStore(
     held ? followNothing : ledger.subscribe,
-    ledger.snapshot,
-    ledger.snapshot
+    follow.version,
+    follow.version
   );
+  const fromStates = follow.viewAt(version);
   return useMemo(
-    () =>
-      full && listed !== undefined
-        ? {
-            title: (sessionId: string) => registeredTitle(listed, sessionId),
-            titles: registryLookup(listed).titles,
-          }
-        : {
-            title: (sessionId: string) =>
-              registeredTitle(states.session(sessionId)?.rows, sessionId),
-            titles: states.titles(),
-          },
-    [full, listed, states]
+    () => (full && listed !== undefined ? sourceTitles(registryLookup(listed).titles) : fromStates),
+    [fromStates, full, listed]
   );
+}
+
+/**
+ * What one reader of titles has drawn from the states reads, and so what it follows: each session
+ * whose title it looked up, and every title once it went through them all (`size`, `keys`, a
+ * walk), as a reader that shows every agent does. Each lookup reads the titles as the ledger holds
+ * them then, so a render for any reason draws current titles; `version` moves only when a title
+ * the reader looked up changed, which is when React draws it again.
+ */
+class TitlesFollow {
+  readonly #source: () => ReadonlyMap<string, string>;
+  readonly #looked = new Set<string>();
+  #every = false;
+  #seen: ReadonlyMap<string, string> | undefined;
+  #version = 0;
+  #view:
+    | { readonly at: number; readonly titles: Pick<AgentRegistry, "title" | "titles"> }
+    | undefined;
+
+  constructor(source: () => ReadonlyMap<string, string>) {
+    this.#source = source;
+  }
+
+  readonly version = (): number => {
+    const now = this.#source();
+    const seen = this.#seen;
+    if (seen === now) return this.#version;
+    if (
+      seen !== undefined &&
+      (this.#every ||
+        [...this.#looked].some((sessionId) => seen.get(sessionId) !== now.get(sessionId)))
+    ) {
+      this.#version += 1;
+    }
+    this.#seen = now;
+    return this.#version;
+  };
+
+  /** The titles as the reader takes them at `version`: one object per version, so what a reader
+   *  builds from them is built again exactly when it is drawn again. */
+  viewAt(version: number): Pick<AgentRegistry, "title" | "titles"> {
+    if (this.#view?.at === version) return this.#view.titles;
+    const looked = (sessionId: string): string | undefined => {
+      this.#looked.add(sessionId);
+      return this.#source().get(sessionId);
+    };
+    const every = (): ReadonlyMap<string, string> => {
+      this.#every = true;
+      return this.#source();
+    };
+    const titles: ReadonlyMap<string, string> = {
+      entries: () => every().entries(),
+      forEach: (each, thisArg) => every().forEach(each, thisArg),
+      get: looked,
+      has: (sessionId) => looked(sessionId) !== undefined,
+      keys: () => every().keys(),
+      get size() {
+        return every().size;
+      },
+      values: () => every().values(),
+      [Symbol.iterator]: () => every()[Symbol.iterator](),
+    };
+    const view = sourceTitles(titles);
+    this.#view = { at: version, titles: view };
+    return view;
+  }
+}
+
+/** The registry's titles over `titles`, the title of a session by `registeredTitle`'s rule. */
+function sourceTitles(
+  titles: ReadonlyMap<string, string>
+): Pick<AgentRegistry, "title" | "titles"> {
+  return { title: (sessionId: string) => titleIn(titles, sessionId), titles };
+}
+
+/** The titles `useRegistryTitles` gives, as the client holds them at the call: for a caller that
+ *  names a session once, as a press is made, and draws no name. It follows none of their changes,
+ *  so a title that changes draws nothing of its caller again. */
+export function registryTitlesNow(client: QueryClient): Pick<AgentRegistry, "title" | "titles"> {
+  const { ledger, page } = registryOf(client);
+  const listed = page.full.any()
+    ? client.getQueryData<readonly Agent[]>(agentsQuery().queryKey)
+    : undefined;
+  return sourceTitles(listed === undefined ? ledger.titles() : registryLookup(listed).titles);
 }
 
 /**

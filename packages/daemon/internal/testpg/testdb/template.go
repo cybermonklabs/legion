@@ -32,45 +32,102 @@ type Template struct {
 	admin    *pgxpool.Pool
 	template string
 
+	spare      chan spareClone
+	stopSpares chan struct{}
+	spares     sync.WaitGroup
+
 	drops     sync.WaitGroup
 	dropMu    sync.Mutex
 	dropFails []string
 }
 
-// Clone returns an isolated database carrying the initial schema, with JIT disabled and the
-// test DSN's pool bounds. Main must enclose the package's test run so all cleanup is awaited.
+// spareClone is a clone a spare maker made ahead of the test that takes it, or why it made none.
+type spareClone struct {
+	name string
+	err  error
+}
+
+// spareMakers is how many clones of Main's prefix a Template makes ahead of the tests that ask for
+// them, each on an admin connection that no drop holds (dropSlots). A clone copies the template's
+// files between two checkpoints, which a test would otherwise wait for at its start.
+const spareMakers = templateAdminConns / 2
+
+// Clone returns an isolated database carrying the initial schema, with JIT disabled, generic plans
+// (GenericPlans) and the test DSN's pool bounds. A clone of Main's prefix is one the spare makers
+// made ahead of the test (makeSpares). Main must enclose the package's test run so all cleanup is
+// awaited.
 func (s *Template) Clone(t testing.TB, prefix string) string {
 	t.Helper()
 	if s.migrate == nil {
 		t.Fatal("enclose the package's test run with testdb.Template.Main or testpg.Main before cloning a database")
 	}
-	dsn := os.Getenv("LEGION_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip(SkipMessage)
-	}
-	s.once.Do(func() { s.err = s.prepare(dsn) })
+	dsn := ServerDSN(t)
+	s.once.Do(func() {
+		if s.err = s.prepare(dsn); s.err == nil {
+			for range spareMakers {
+				s.spares.Go(s.makeSpares)
+			}
+		}
+	})
 	if s.err != nil {
 		t.Fatal(s.err)
 	}
-	name, err := RandomName(prefix)
-	if err != nil {
-		t.Fatal(err)
+	var made spareClone
+	if prefix == s.prefix {
+		made = <-s.spare
+	} else {
+		made.name, made.err = s.newClone(prefix)
 	}
-	clone, err := DatabaseURL(s.server, name)
+	if made.err != nil {
+		t.Fatal(made.err)
+	}
+	t.Cleanup(func() { s.dropInBackground(made.name) })
+	clone, err := DatabaseURL(s.server, made.name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if clone, err = PoolBounded(s.server, clone); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.admin.Exec(context.Background(), "create database "+name+" template "+s.template+" strategy file_copy"); err != nil {
-		t.Fatalf("clone %s from the template: %v", name, err)
-	}
-	t.Cleanup(func() { s.dropInBackground(name) })
-	if _, err := s.admin.Exec(context.Background(), WithoutJIT(name)); err != nil {
-		t.Fatalf("turn JIT off on the clone %s: %v", name, err)
-	}
 	return clone
+}
+
+// newClone makes a clone of the template named after prefix, with JIT off and generic plans.
+func (s *Template) newClone(prefix string) (string, error) {
+	name, err := RandomName(prefix)
+	if err != nil {
+		return "", err
+	}
+	ctx := context.Background()
+	if _, err := s.admin.Exec(ctx, "create database "+name+" template "+s.template+" strategy file_copy"); err != nil {
+		return "", fmt.Errorf("clone %s from the template: %w", name, err)
+	}
+	if _, err := s.admin.Exec(ctx, WithoutJIT(name)); err != nil {
+		s.dropInBackground(name)
+		return "", fmt.Errorf("turn JIT off on the clone %s: %w", name, err)
+	}
+	if _, err := s.admin.Exec(ctx, GenericPlans(name)); err != nil {
+		s.dropInBackground(name)
+		return "", fmt.Errorf("plan generically on the clone %s: %w", name, err)
+	}
+	return name, nil
+}
+
+// makeSpares makes clones of Main's prefix one after another and hands each to the next Clone of
+// that prefix, until Main's run ends; it drops the clone it holds then.
+func (s *Template) makeSpares() {
+	for {
+		var made spareClone
+		made.name, made.err = s.newClone(s.prefix)
+		select {
+		case s.spare <- made:
+		case <-s.stopSpares:
+			if made.err == nil {
+				s.dropInBackground(made.name)
+			}
+			return
+		}
+	}
 }
 
 // Main runs the tests, waits for their clone drops, then drops the initial schema. A failed
@@ -83,7 +140,10 @@ func (s *Template) Clone(t testing.TB, prefix string) string {
 func (s *Template) Main(prefix string, migrate func(context.Context, string) error, run func() int) int {
 	s.prefix, s.migrate = prefix, migrate
 	s.dropSlots = make(chan struct{}, templateAdminConns/2)
+	s.spare, s.stopSpares = make(chan spareClone), make(chan struct{})
 	code := run()
+	close(s.stopSpares)
+	s.spares.Wait()
 	if s.admin == nil {
 		return code
 	}

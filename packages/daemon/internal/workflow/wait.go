@@ -11,9 +11,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -42,7 +42,7 @@ func endRunWait(ctx context.Context, tx pgx.Tx, records record.Store, run record
 	if err != nil || !ended {
 		return ended, err
 	}
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		slog.Info("wait: ended", "issue", run.Ref.Issue(), "task", run.Ref.Task().String(),
 			"attempt", run.Ref.Starts(), "claim", run.Claim, "wait", run.Wait.ID, "cause", cause, "ended_by", by)
 	})

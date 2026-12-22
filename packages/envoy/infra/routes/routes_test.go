@@ -413,6 +413,12 @@ func TestCheckJudgesEachRouteAndLog(t *testing.T) {
 		{"an IPv6 route connection since authorization", func(h *fakeHub) {
 			h.logs["envoy-nats-0"] += created("[fd00::9]:6222") + "\n" + formed("[fd00::9]:6222", "9") + "\n"
 		}, routes.PasswordRead, "envoy-nats-0", `with "fd00::9"`},
+		// nats-server 2.15.3 and later name the URL a server dialed after a route connection it
+		// solicited, and the URL's host after the peer's name when a route closes.
+		{"a route the server solicited since authorization, as 2.15.3 and later log it", func(h *fakeHub) {
+			h.logs["envoy-nats-2"] += logLine("INF", "10.9.9.4:6222 - rid:9 - Route connection created (10.9.9.4:6222)") + "\n" +
+				closedAs("10.9.9.4:6222", "9", "Client Closed - Remote: rogue, Host: 10.9.9.4:6222") + "\n"
+		}, routes.PasswordRead, "envoy-nats-2", `1 route connection(s) with "10.9.9.4" since it loaded authorization, and`},
 		{"a route connection whose address is no host and port", func(h *fakeHub) {
 			h.logs["envoy-nats-0"] += createdAs("10.9.9.9", "31") + "\n"
 		}, routes.Unknown, "envoy-nats-0", `its log names a route connection with "10.9.9.9", which is no host and port`},

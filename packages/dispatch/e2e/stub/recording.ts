@@ -24,6 +24,8 @@
  *  status is.
  */
 
+import { REFERENCE_TARGETS_MAX } from "@legion/contracts/dispatch-api-constants";
+
 import { recordedOrigin } from "./origin";
 
 /** As much of a HAR as this module reads. Playwright writes more, and what it writes is kept
@@ -317,9 +319,10 @@ export function statusesByRoute(har: Har): Map<string, string> {
  *
  *  Four guards divide the work, and this is the third of them. The generated contract holds the
  *  client and the server to one shape at compile time (dispatch://INFRA-1406). The contract
- *  test holds every committed recording's **body** to that shape on every pull request
+ *  test holds every committed recording's **body** to that shape in every merge group
  *  (`e2e/__tests__/stub-recordings.test.ts`), which is where a renamed, removed or retyped
- *  field fails, on the commit that causes it. This watches the **status of each route**, which
+ *  field fails, before the commit that causes it merges. This watches the **status of each
+ *  route**, which
  *  no schema sees and which does not vary with the data: a row whose recording holds a 200
  *  where the server now answers 404 or 403 is stale, and a stubbed row would keep passing on
  *  the old answer until someone looked. And the rows that stayed on the real stack hold the
@@ -347,6 +350,101 @@ export function statusDrift(committed: Har, fresh: Har): string[] {
  *  unusable until this is done. */
 export function retargeted(text: string, origin: string): string {
   return text.replaceAll(recordedOrigin, origin);
+}
+
+/** The route of a read of several records, which the replay answers however the page batched its
+ *  reads (`readsBatchedAnotherWay`). */
+export const READS_ROUTE = "/api/v1/reference-reads";
+
+/** An answer to a GET of `url`, a read of several records the recording holds under another
+ *  batch: each member the recording answered for a read `url` names, in the order `url` names
+ *  them, in the page the server would write for these reads. Undefined for every other request,
+ *  which `routeFromHAR` answers or aborts itself: the recording's own URL, another method or
+ *  origin, a parameter beside the reads, a read named twice, a read the recording never answered,
+ *  or one it answered two ways.
+ *
+ *  A page batches the reads its surfaces ask within one tick into one request, in the order they
+ *  asked (`ReadsTogether` in `web/src/features/refs/reference-reads-together.ts`), and two
+ *  surfaces of one page can ask in either order or in separate ticks: the margin's ask card asks
+ *  once it is on screen, a document's link titles once its text has built. The server answers
+ *  each read alone, so only the batching depends on that race, and a member stands for its read in
+ *  any batch. */
+export function readsBatchedAnotherWay(
+  har: Har,
+  method: string,
+  url: string
+): { readonly body: string; readonly headers: HarHeader[]; readonly status: number } | undefined {
+  const asked = new URL(url);
+  if (method !== "GET" || asked.pathname !== READS_ROUTE) return undefined;
+  if ([...asked.searchParams.keys()].some((name) => name !== "read")) return undefined;
+  const reads = asked.searchParams.getAll("read");
+  if (reads.length === 0 || new Set(reads).size !== reads.length) return undefined;
+  // The server refuses more reads than this with `400 CAP_EXCEEDED`; a regrouped answer must not
+  // turn that refusal into a page.
+  if (reads.length > REFERENCE_TARGETS_MAX) return undefined;
+  const answered = new Map<string, Set<string>>();
+  let page: { readonly entry: HarEntry; readonly limit: unknown } | undefined;
+  for (const entry of har.log.entries) {
+    const address = new URL(entry.request.url);
+    if (entry.request.method !== "GET" || address.origin !== asked.origin) continue;
+    if (address.pathname !== READS_ROUTE) continue;
+    if ([...address.searchParams.keys()].some((name) => name !== "read")) continue;
+    const held = address.searchParams.getAll("read");
+    if (held.join("\n") === reads.join("\n")) return undefined;
+    const answer = wholeReadsPage(entry, held);
+    if (answer === undefined) continue;
+    page ??= { entry, limit: answer.limit };
+    for (const member of answer.items) {
+      const read = String(member.read);
+      answered.set(read, (answered.get(read) ?? new Set()).add(JSON.stringify(member)));
+    }
+  }
+  if (page === undefined) return undefined;
+  const items = reads.map((read) => answered.get(read));
+  if (items.some((members) => members?.size !== 1)) return undefined;
+  return {
+    body: JSON.stringify({
+      items: items.map((members) => JSON.parse([...(members ?? [])][0] ?? "null")),
+      limit: page.limit,
+      offset: 0,
+      total: reads.length,
+    }),
+    // The body is written here, so the recorded body's length and encoding do not describe it.
+    headers: page.entry.response.headers.filter(
+      ({ name }) => !["content-encoding", "content-length"].includes(name.toLowerCase())
+    ),
+    status: page.entry.response.status,
+  };
+}
+
+/** The page a recorded read of several records answered, when it holds a member for each of its
+ *  reads and each read once: a page that pages, a read named twice that the server answered
+ *  occurrence by occurrence, or a body the recording did not keep, stands for no other batch. */
+function wholeReadsPage(
+  entry: HarEntry,
+  reads: readonly string[]
+): { readonly items: readonly Record<string, unknown>[]; readonly limit: unknown } | undefined {
+  if (entry.response.status !== 200 || new Set(reads).size !== reads.length) return undefined;
+  const { content } = entry.response;
+  if (content.text === undefined || content.text === "") return undefined;
+  const text =
+    content.encoding === "base64"
+      ? Buffer.from(content.text, "base64").toString("utf8")
+      : content.text;
+  let answer: unknown;
+  try {
+    answer = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (answer === null || typeof answer !== "object" || !("items" in answer)) return undefined;
+  if (!Array.isArray(answer.items) || answer.items.length !== reads.length) return undefined;
+  const items = answer.items.filter(
+    (member: unknown): member is Record<string, unknown> =>
+      member !== null && typeof member === "object" && "read" in member
+  );
+  if (items.map((member) => String(member.read)).join("\n") !== reads.join("\n")) return undefined;
+  return { items, limit: "limit" in answer ? answer.limit : undefined };
 }
 
 /** A recording as it is written to disk: two spaces and a trailing newline, so a diff reads. */

@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"strconv"
 	"strings"
 	"testing"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // LEGION-271. A Dispatch publish carries a JetStream MsgId built from the envelope's dedupe key,
@@ -103,7 +103,7 @@ func TestPublishRetainedKeepsOneCopyPerMsgID(t *testing.T) {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	const subject = "notifications.legion.infra.agents.ses_handoff"
 
 	// The duplicate's acknowledgement names the copy the stream already holds, by its sequence.

@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -17,41 +16,42 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // deleteCloses are the closes of a room a delete makes, each after the delete's commit: the
-// deleting process's own (CloseDeletedRoom, which api.deleteArtifactAs calls once it has
-// committed), the close the delete's announcement makes on every process (documentRemoved, the
-// removal lane's handler) and the lane's pass after a LISTEN (recheckRemovedRooms). Each runs on a
-// context the pool tracks, as each of theirs is (the request's, the lane's), so a second pooled
-// connection one took while its transaction is open would be refused (store.ErrNestedAcquire).
+// deleting process's own (CloseDeletedRoom, which an earlier build's marked delete called once it
+// had committed; no route of this build marks a document), the close the delete's announcement
+// makes on every process (documentRemoved, the removal lane's handler) and the lane's pass after a
+// LISTEN (recheckRemovedRooms). Each runs on a context the pool tracks, as each of theirs is (the
+// request's, the lane's), so a second pooled connection one took while its transaction is open
+// would be refused (poolguard.ErrNestedAcquire).
 var deleteCloses = []struct {
 	name  string
 	close func(t *testing.T, service *Service, artifactID string)
 }{
 	{name: "the deleting process's own close", close: func(t *testing.T, service *Service, artifactID string) {
-		if err := service.CloseDeletedRoom(store.WithTransactionTracking(context.Background()), artifactID); err != nil {
+		if err := service.CloseDeletedRoom(poolguard.WithTransactionTracking(context.Background()), artifactID); err != nil {
 			t.Fatalf("close the room of %s for its delete: %v", artifactID, err)
 		}
 	}},
 	{name: "the delete's announcement", close: func(_ *testing.T, service *Service, artifactID string) {
-		service.documentRemoved(store.WithTransactionTracking(context.Background()), artifactID)
+		service.documentRemoved(poolguard.WithTransactionTracking(context.Background()), artifactID)
 	}},
 	{name: "the pass after a LISTEN", close: func(_ *testing.T, service *Service, _ string) {
-		service.recheckRemovedRooms(store.WithTransactionTracking(context.Background()))
+		service.recheckRemovedRooms(poolguard.WithTransactionTracking(context.Background()))
 	}},
 }
 
-// markDocumentDeleted commits what the delete of artifactID, a document of issueKey, writes of it
-// in the order api.deleteArtifactAs takes its locks: the issue's owner lock, the room's lock
-// (LockDocumentRoom), then the mark and the one it adds to the document's count of deletes. It
-// announces nothing and closes nothing, so every close the delete owes is the test's to make, as
-// late as it likes.
+// markDocumentDeleted commits what an earlier build's marked delete of artifactID, a document of
+// issueKey, wrote of it, in the order that delete took its locks: the issue's owner lock, the
+// room's lock (LockDocumentRoom), then the mark and the one it adds to the document's count of
+// deletes. No route of this build writes the mark. It announces nothing and closes nothing, so
+// every close the delete owes is the test's to make, as late as it likes.
 func markDocumentDeleted(t *testing.T, database *store.Store, issueKey, artifactID string) {
 	t.Helper()
 	if err := deleteDocument(context.Background(), database, issueKey, artifactID); err != nil {
@@ -86,10 +86,10 @@ func deleteDocument(ctx context.Context, database *store.Store, issueKey, artifa
 	return nil
 }
 
-// restoreDocument commits the restore's clear of artifactID's mark in the order
-// api.restoreArtifact takes its locks: the owner lock of issueKey, the document's issue, then the
-// clear and the room's lock. It answers rather than failing the test, so a test runs it on a
-// goroutine of its own.
+// restoreDocument commits an earlier build's restore's clear of artifactID's mark, in the order
+// that restore took its locks: the owner lock of issueKey, the document's issue, then the clear and
+// the room's lock. No route of this build clears a mark: restoreArtifact refuses every restore. It
+// answers rather than failing the test, so a test runs it on a goroutine of its own.
 func restoreDocument(ctx context.Context, database *store.Store, issueKey, artifactID string) error {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -102,8 +102,8 @@ func restoreDocument(ctx context.Context, database *store.Store, issueKey, artif
 	return tx.Commit(ctx)
 }
 
-// restoreDocumentIn is restoreDocument's statements in tx, a transaction the caller commits: the
-// restore's own writes follow them in it (api.restoreArtifact).
+// restoreDocumentIn is restoreDocument's statements in tx, a transaction the caller commits: that
+// restore's own writes followed them in it.
 func restoreDocumentIn(ctx context.Context, tx pgx.Tx, issueKey, artifactID string) error {
 	if err := store.LockOwner(ctx, tx, store.IssueOwner(issueKey)); err != nil {
 		return fmt.Errorf("take %s's owner lock for the restore: %w", issueKey, err)
@@ -285,7 +285,7 @@ func TestARestoreWaitsForTheCloseOfItsDeletedDocumentsRoom(t *testing.T) {
 	}
 	closed := make(chan error, 1)
 	go func() {
-		closed <- service.CloseDeletedRoom(store.WithTransactionTracking(context.Background()), artifactID)
+		closed <- service.CloseDeletedRoom(poolguard.WithTransactionTracking(context.Background()), artifactID)
 	}()
 	testwait.Receive(t, "the close for the delete to reach the room once it read the mark", parked)
 
@@ -493,7 +493,7 @@ func TestTheCloseOfARefusedAppendLeavesTheRoomLoadedAfterTheRestoreOpen(t *testi
 	t.Parallel()
 	refusal := parkRefusal(t, deletedDocumentRefusal)
 	service, artifactID := refusal.service, refusal.artifactID
-	service.documentRemoved(store.WithTransactionTracking(context.Background()), artifactID)
+	service.documentRemoved(poolguard.WithTransactionTracking(context.Background()), artifactID)
 	requireEnds(t, refusal.alice, "the delete's announcement left alice's browser on the deleted document's room")
 	refusal.lift(t)
 	bob := connectWithScope(t, refusal.serverURL, artifactID, "bob", "read-write", "before\n")
@@ -540,24 +540,14 @@ const outlivedRoomHold = 3 * time.Second
 // openRoomAcrossDelete opens a document of issue DOC-1 in alice's browser, commits the delete
 // with none of its closes (markDocumentDeleted), holds the room's persistence and has alice type
 // over the document's first paragraph, and returns once her keystroke is handed to the room's
-// persistence and held there. asks seeds an ask block into the document, indexed and written
-// into it with the fleet serving two builds, so a restore has an ask state to write
-// (WriteDocumentAskStates).
-func openRoomAcrossDelete(t *testing.T, asks bool) outlivedRoom {
+// persistence and held there.
+func openRoomAcrossDelete(t *testing.T) outlivedRoom {
 	t.Helper()
 	database := storetest.Open(t)
-	seed, first := "before", "before"
-	if asks {
-		serveTwoBuilds(t, database)
-		seed, first = "Context\n\n"+regionBlock, "Context"
-	}
 	artifactID := createDocument(t, database, "before")
 	service, server := newTestServiceInstance(t, database)
 	service.hooks = newTestHooks()
-	seedServiceText(t, service, artifactID, seed)
-	if asks {
-		settleCurrentGeneration(t, service, artifactID)
-	}
+	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
 	text := storedMarkdown(t, database, artifactID)
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", text)
@@ -577,7 +567,7 @@ func openRoomAcrossDelete(t *testing.T, asks bool) outlivedRoom {
 	if err := service.HoldRoomPersistence(artifactID, outlivedRoomHold); err != nil {
 		t.Fatalf("hold the room's appends: %v", err)
 	}
-	typeOver(t, alice, first, refusedKeystrokeText)
+	typeOver(t, alice, "before", refusedKeystrokeText)
 	testwait.Until(t, "alice's keystroke to be handed to the room's persistence and held there", func() (int, bool) {
 		return 0, !service.hasPendingUpdates(artifactID) && service.hasDurableAppend(artifactID)
 	})
@@ -634,93 +624,11 @@ func (r outlivedRoom) requireNothingStored(t *testing.T) {
 // and the instance closes, as it does when the gate refuses its append for the mark.
 func TestARoomOpenAcrossADeleteStoresNothingAfterTheRestoreCommits(t *testing.T) {
 	t.Parallel()
-	room := openRoomAcrossDelete(t, false)
+	room := openRoomAcrossDelete(t)
 	if err := restoreDocument(context.Background(), room.database, "DOC-1", room.artifactID); err != nil {
 		t.Fatal(err)
 	}
 	room.requireHeldAcrossTheRestore(t)
 
-	room.requireNothingStored(t)
-}
-
-// writeAskRowIn writes ask's state and resolution into its row in tx, as the restore route changes
-// the rows of the asks its delete withdrew (api.restoreDocumentAsks) in the transaction that
-// writes their blocks (WriteDocumentAskStates). A test that writes an ask's state into the
-// document's block without it leaves the row and the block disagreeing, and the next settlement of
-// the document, which keeps each block in step with its ask's row, writes the row's state back
-// into the block: a settlement the departure of the room's last browser arms runs on its own
-// schedule, so a row that read the document after the restore would read it before or after that
-// write.
-func writeAskRowIn(ctx context.Context, tx pgx.Tx, ask model.Ask) error {
-	resolution, err := json.Marshal(ask.Resolution)
-	if err != nil {
-		return fmt.Errorf("encode the resolution of the ask %s: %w", ask.ID, err)
-	}
-	if _, err := tx.Exec(ctx, `update asks set state = $2, resolution = $3 where id = $1`, ask.ID, ask.State, resolution); err != nil {
-		return fmt.Errorf("write the row of the ask %s: %w", ask.ID, err)
-	}
-	return nil
-}
-
-// restoreInRouteOrder commits the restore as api.restoreArtifact orders it, with the write into
-// the document that route makes (WriteDocumentAskStates): the owner's lock, the clear of the mark
-// queued on the transaction's write phase, so that it runs at the commit and the row still reads
-// deleted until then, the ask's row, and then the ask's state written through the document's room.
-// It answers rather than failing the test, as restoreDocument does.
-func restoreInRouteOrder(service *Service, issueKey, artifactID string, ask model.Ask, restorer model.Actor) error {
-	ctx := context.Background()
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin the restore of %s: %w", artifactID, err)
-	}
-	defer tx.Rollback(ctx)
-	joined, ledger := service.Join(ctx, tx)
-	defer ledger.Discard()
-	if err := store.LockOwner(ctx, tx, store.IssueOwner(issueKey)); err != nil {
-		return fmt.Errorf("take %s's owner lock for the restore: %w", issueKey, err)
-	}
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		b.Queue("", `update artifact_deletions set deleted_at = null, deleted_by = null where artifact_id = $1`, artifactID)
-		return nil
-	}); err != nil {
-		return fmt.Errorf("queue the clear of the mark of %s: %w", artifactID, err)
-	}
-	if err := writeAskRowIn(ctx, tx, ask); err != nil {
-		return err
-	}
-	if err := service.WriteDocumentAskStates(joined, artifactID, []model.Ask{ask}, restorer); err != nil {
-		return err
-	}
-	return ledger.Commit(ctx)
-}
-
-// The restore of a document whose room stayed open across the delete writes the document's ask
-// states through that room (WriteDocumentAskStates), and queues the clear of the mark on its
-// write phase ahead of them, so the document still reads deleted when the write reads it
-// (api.restoreArtifact). A write that forks the room warm stores the room's queued updates ahead
-// of its own, and the gate refuses that flush for the room's keystroke, which would answer the
-// restore 500. The room is behind the document's count of deletes, so the write forks the stored
-// document instead and stores nothing of the room: the restore answers, writes the ask's state,
-// and nothing alice typed after the delete is stored once the hold has passed.
-func TestARestoreInItsOwnOrderDoesNotFailOnARoomOpenAcrossTheDelete(t *testing.T) {
-	t.Parallel()
-	room := openRoomAcrossDelete(t, true)
-	region := blockAskOn(t, room.service, room.artifactID, "region")
-
-	restorer := model.Actor{Kind: "user", ID: "alice"}
-	if err := restoreInRouteOrder(room.service, "DOC-1", room.artifactID, withdrawnAsk(region, restorer), restorer); err != nil {
-		t.Fatalf("restore the document, writing its ask states through a room that was open across the delete: %v", err)
-	}
-	room.requireHeldAcrossTheRestore(t)
-
-	stored := storedMarkdown(t, room.database, room.artifactID)
-	if !strings.Contains(stored, `state="resolved"`) {
-		t.Fatalf("the store renders %q, without the withdrawn ask's state, so the restore wrote nothing and nothing here is tested", stored)
-	}
-	text, _, _ := strings.Cut(stored, ":::ask")
-	want, _, _ := strings.Cut(room.text, ":::ask")
-	if text != want {
-		t.Fatalf("the store renders %q before the ask's block, want %q, the text at the delete", text, want)
-	}
 	room.requireNothingStored(t)
 }

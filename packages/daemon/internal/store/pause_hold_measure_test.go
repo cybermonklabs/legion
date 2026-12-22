@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg/claimseed"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
@@ -115,7 +116,7 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 	dsn := migratedStoreTemplate.Clone(t, "legion_pause_measure")
 	trace := &pauseTracer{}
 	st := meteredStore(t, dsn, trace)
-	if _, err := st.Pool().Exec(ctx, withoutAutovacuum); err != nil {
+	if _, err := st.Pool().Exec(ctx, claimseed.WithoutAutovacuum); err != nil {
 		t.Fatalf("disable autovacuum: %v", err)
 	}
 	// The measurement reads index levels (pageinspect) and, for the deep growth, page identities

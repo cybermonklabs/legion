@@ -21,18 +21,18 @@ import {
   checkoutFrom,
   fetchPublic,
   MainAtRefusal,
-  mainAt,
+  mainAtWith,
   REPOSITORY,
 } from "./case-patch";
 import {
   type ActWrite,
-  CatchUpRefusal,
   caseMoment,
   catchUpRecord,
   issueRead,
   PresentReadFailure,
   recordedTree,
 } from "./catch-up-capture";
+import { CatchUpRefusal } from "./catch-up-refusal";
 import {
   type CredentialScan,
   type ScanResult,
@@ -265,7 +265,7 @@ const WHOAMI = "/api/v1/whoami";
  * reference graph, coverage, the agents' liveness), which no capture at a cut can read. No write
  * command reads whoami, so sending a write does not depend on that read.
  */
-function cutWhoami(at: string): CapturedRead {
+export function cutWhoami(at: string): CapturedRead {
   return {
     path: WHOAMI,
     status: 200,
@@ -339,26 +339,8 @@ export async function rebuild(
         : await capturing(() => recordedTree(owner, input.at, present));
     const memberReads = [...(tree?.members.keys() ?? [])].map(issueRead);
     const served = servedCommit(input.world);
-    if (input.world.writes === "answered") {
-      const commit = served ?? input.commit;
-      const parser = await deps.parser(commit);
-      if (!parser.built) {
-        const reason = parser.firstError;
-        await record({ event: "parser", result: "refused", commit, reason });
-        throw new Error(`case ${input.id} parser does not build at ${commit}: ${reason}`);
-      }
-    }
-    // The case's commit, the pull's base and the commit Dispatch served, each where the world names
-    // it and each once.
-    const commits = [
-      ...new Set([
-        input.commit,
-        ...(input.world.moment === "planning" ? [] : [input.world.pull.baseCommit]),
-        ...(served === undefined ? [] : [served]),
-      ]),
-    ];
-    const repository = path.join(scratch, "repository");
-    await deps.fetchCommits(commits, repository);
+    // A catch-up case's commit must be main's tip at its moment: the read of GitHub's record of
+    // main comes before the parser build, so a case GitHub's record refuses pays no Go build.
     if (catchUpActs !== undefined) {
       const main = await deps.mainAt(input.at).catch(async (error: unknown) => {
         const reason = error instanceof Error ? error.message : String(error);
@@ -386,6 +368,26 @@ export async function rebuild(
         );
       }
     }
+    if (input.world.writes === "answered") {
+      const commit = served ?? input.commit;
+      const parser = await deps.parser(commit);
+      if (!parser.built) {
+        const reason = parser.firstError;
+        await record({ event: "parser", result: "refused", commit, reason });
+        throw new Error(`case ${input.id} parser does not build at ${commit}: ${reason}`);
+      }
+    }
+    // The case's commit, the pull's base and the commit Dispatch served, each where the world names
+    // it and each once.
+    const commits = [
+      ...new Set([
+        input.commit,
+        ...(input.world.moment === "planning" ? [] : [input.world.pull.baseCommit]),
+        ...(served === undefined ? [] : [served]),
+      ]),
+    ];
+    const repository = path.join(scratch, "repository");
+    await deps.fetchCommits(commits, repository);
     // An issue the turn filed stood at no time the cut reads: the owner's issue names the
     // repository then (RebuildCase requires one).
     const checked = filedPlans(input).has(input.issue.key) ? owner : input.issue.key;
@@ -600,9 +602,6 @@ async function* sessionStoreRead(sessionPath: string, env: Environment): AsyncGe
   // The lines psql would print for a row of this text: its text and a newline.
   if (archived !== null) yield* archived.split("\n");
 }
-
-// rebuild-session-archive.test.ts reads the session store through it, as the staging command does.
-export { sessionStoreRead };
 
 /**
  * One statement, given on standard input, in a read-only transaction over the rebuild service,
@@ -1088,7 +1087,7 @@ async function main(): Promise<void> {
   };
   await rebuild(kase, directory, process.env, {
     fetchCommits: fetchPublic,
-    mainAt,
+    mainAt: mainAtWith(process.env),
     parser: checkParserBuild,
     blockSchema: (commit, repository) =>
       caseGit(repository, ["show", `${commit}:${BLOCK_SCHEMA_FILE}`]),

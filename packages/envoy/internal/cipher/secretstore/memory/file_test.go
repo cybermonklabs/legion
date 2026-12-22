@@ -11,6 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
+const prefix = "example/agent-secrets/"
+
 // writeFile writes content to a memory secrets file of t's own and answers its path.
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()

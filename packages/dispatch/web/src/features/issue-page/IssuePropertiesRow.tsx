@@ -32,8 +32,9 @@ import { UnreachableRouteMarker } from "../issue/RouteReach";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { issueStatuses, openIssueStatuses, statusLabel } from "../project/board-model";
 import { PullRequestLink } from "./PullRequestLink";
-import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
+import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
+import { PROPERTY_LABELS } from "./property-labels";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 import { useWaitingPress, WaitingPressHold } from "./waiting";
 
@@ -384,8 +385,11 @@ function ChildrenProgress({ childIssues }: { childIssues: readonly IssueChild[] 
  * A break in that reading's frame removes chips until all remaining chips fit.
  * The count includes every chip removed, and no reading follows. This ends the chain when only
  * the drawn fit narrows the box, as when it brings in a classic scrollbar.
+ *
+ * Exported for the label grid of `IssueHeader.test.tsx`, which draws it alone in the line's box
+ * for each of its states.
  */
-function HeaderLabels({
+export function HeaderLabels({
   labels,
   onOpenAll,
 }: {

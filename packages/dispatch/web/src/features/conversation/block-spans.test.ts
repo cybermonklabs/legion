@@ -40,7 +40,7 @@ function edit(
 }
 
 function carried(state: { spans: BlockSpans; value: string }) {
-  return carriedBlocks(state.spans, state.value, state.value);
+  return carriedBlocks(state.spans, state.value, state.value.trim());
 }
 
 const twoBlocks = "Alpha\n\nBeta";
@@ -205,8 +205,8 @@ test("a block dragged elsewhere keeps its id, and one deleted otherwise is not h
   state = edit(state.spans, state.value, { end: 6, start: 6 }, "\n\nAlpha", "insertFromDrop");
   expect(state.value).toBe("\n\nBeta\n\nAlpha");
   expect(carried(state)).toEqual([
-    { from: 2, id: "b2" },
-    { from: 8, id: "b1" },
+    { from: 0, id: "b2" },
+    { from: 6, id: "b1" },
   ]);
 
   const typedAway = edit(
@@ -223,7 +223,7 @@ test("a block dragged elsewhere keeps its id, and one deleted otherwise is not h
     "Alpha",
     "insertFromPaste"
   );
-  expect(carried(typedBack)).toEqual([{ from: 2, id: "b2" }]);
+  expect(carried(typedBack)).toEqual([{ from: 0, id: "b2" }]);
 });
 
 test("a CR LF body's offsets move into the textarea's LF value", () => {
@@ -255,7 +255,10 @@ test("a CR LF body's offsets move into the textarea's LF value", () => {
   ).toBeUndefined();
 });
 
-test("the carried starts are offsets into the body as written, its leading whitespace included", () => {
+// Save sends the edit trimmed, as the build before this one does, so each carried start moves
+// back by the whitespace before the first block: that build makes a save this page kept again
+// from its record, trimmed, with the ids the record keeps.
+test("the carried starts move back by the whitespace the save trims", () => {
   const typed = edit(
     spansOf(twoBlocks, ["b1", "Alpha"], ["b2", "Beta"]),
     twoBlocks,
@@ -267,23 +270,23 @@ test("the carried starts are offsets into the body as written, its leading white
   expect(value).toBe("  \nAlpha\n\nBeta \n\n");
   const spans = mapSpans(typed.spans, typed.value, value, { end: 14, start: 14 }, "insertText");
 
-  expect(carriedBlocks(spans, value, value)).toEqual([
-    { from: 3, id: "b1" },
-    { from: 10, id: "b2" },
+  expect(carriedBlocks(spans, value, "Alpha\n\nBeta")).toEqual([
+    { from: 0, id: "b1" },
+    { from: 7, id: "b2" },
   ]);
-  // A start outside the body is dropped.
+  // A start outside the trimmed body is dropped.
   expect(
     carriedBlocks(
-      { held: [], live: [...spans.live, { end: 17, id: "b3", start: 17 }] },
+      { held: [], live: [...spans.live, { end: 16, id: "b3", start: 15 }] },
       value,
-      value
+      "Alpha\n\nBeta"
     )
   ).toEqual([
-    { from: 3, id: "b1" },
-    { from: 10, id: "b2" },
+    { from: 0, id: "b1" },
+    { from: 7, id: "b2" },
   ]);
-  // Spans that are not offsets into the body sent carry nothing: the value trimmed is not it.
-  expect(carriedBlocks(spans, value, value.trim())).toBeUndefined();
+  // Spans that are not offsets into the body sent carry nothing.
+  expect(carriedBlocks(spans, value, "Alpha\n\nBeta and more")).toBeUndefined();
 });
 
 test("an emoji before a block counts as two UTF-16 units", () => {
@@ -345,10 +348,10 @@ test("a save carries the ids followed from the read its If-Match names, and none
   });
 });
 
-// Save sends the edit as written, so the ids it carries start where their blocks' words start in
-// that text, behind the indented code and the blank line the reader put before them: a trim
-// would leave the spans offsets into no body sent, and the server would give the words new ids.
-test("a save carries ids at offsets into the edit as written, whitespace before its words included", () => {
+// Save sends the edit trimmed, as the build before this one does, so the ids it carries start
+// where their blocks' words start in the trimmed text: the indented code and the blank line the
+// reader put before them lose the whitespace that opens them, and the starts move back by it.
+test("a save carries ids at offsets into the edit trimmed, the whitespace before its words left out", () => {
   const pasted = edit(
     spansOf(twoBlocks, ["b1", "Alpha"], ["b2", "Beta"]),
     twoBlocks,
@@ -357,8 +360,8 @@ test("a save carries ids at offsets into the edit as written, whitespace before 
     "insertFromPaste"
   );
   expect(pasted.value).toBe("\n    code\n1) b  \n\nAlpha\n\nBeta");
-  expect(editBlocks('"4"', { etag: '"4"', ...pasted }, pasted.value)).toEqual([
-    { from: 18, id: "b1" },
-    { from: 25, id: "b2" },
+  expect(editBlocks('"4"', { etag: '"4"', ...pasted }, pasted.value.trim())).toEqual([
+    { from: 13, id: "b1" },
+    { from: 20, id: "b2" },
   ]);
 });

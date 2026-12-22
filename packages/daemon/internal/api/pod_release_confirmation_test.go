@@ -227,7 +227,7 @@ func TestPodReleaseConfirmationRequiresAnAuthorizedCallerAndCurrentUnreadPod(t *
 		operator.Confirmations[0].Source != "" || operator.Confirmations[1].ID != firstRecord.ID {
 		t.Fatalf("the operator's confirmation after a turn answered %+v, want a record of its own, the operator's, before the first", operator.Confirmations)
 	}
-	read := h.request(http.MethodGet, podReleaseRecordsRoute+"?issue="+issue, nil, nil)
+	read := h.operator(http.MethodGet, podReleaseRecordsRoute+"?issue="+issue, nil)
 	if got := confirmed(t, read); len(got.Confirmations) != 2 || got.Confirmations[0].ID != operator.Confirmations[0].ID {
 		t.Fatalf("the read of %s's records = %+v, want both confirmations, newest first", issue, got.Confirmations)
 	}

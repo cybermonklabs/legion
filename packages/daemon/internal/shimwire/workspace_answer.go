@@ -51,7 +51,7 @@ func AnswerWorkspaceWork(request WorkspaceWork, read func() (head string, change
 		result.OK, result.Error = false, CutAnswerError(err.Error())
 		return result, nil
 	}
-	result.Head, result.Changed, result.Count = head, changed, len(work)
+	result.Head, result.Changed, result.Count, result.SideHeads = head, changed, len(work), true
 	result.Commits = work[:min(len(work), MaxWorkspaceWorkCommits)]
 	return result, nil
 }

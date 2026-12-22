@@ -13,8 +13,7 @@ import { asUser } from "./users";
 const PROBE = { intervals: [50, 50, 100, 200, 500] };
 
 // @firefox: native editing over what follows a block's last line break.
-// @pr: The code-block editing family's one row on the lane: typing over a block's last line must replace that line and nothing else.
-test("typing over the whole last line of a code block replaces that line @firefox @pr", async ({
+test("typing over the whole last line of a code block replaces that line @firefox", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });

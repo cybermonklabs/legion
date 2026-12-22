@@ -37,7 +37,7 @@ func clonedSpecFormTree(t *testing.T, key string, options testServerOptions, ext
 		t.Fatalf("a cloned spec form tree's server names the roots %q, want %s, the template's", options.specRoots, root)
 	}
 	options.store = storetest.OpenFilled(t, storetest.Filled{Key: key, Fill: func(_ context.Context, database *store.Store) error {
-		handler, deps, stop := newStoppableTestServer(t, testServerOptions{specRoots: root, store: database})
+		handler, deps, _, stop := newStoppableTestServer(t, testServerOptions{specRoots: root, store: database})
 		defer stop()
 		tree := seedSpecFormTree(t, handler, database, deps)
 		if tree.outside != outside {

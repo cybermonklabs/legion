@@ -82,7 +82,7 @@ mkdir -p "$COMPLETION_ROLLBACK_EVIDENCE_DIR"
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
 # A broker below 2.15.3 can race the stream delete/create between isolated traces.
-nats_version=v2.15.3
+nats_version=v2.15.4
 require_test_pg_dsn go awk python3
 input=$(two_tree_prepare "$root" "$support_ref" '' "$backend" "$COMPLETION_ROLLBACK_EVIDENCE_DIR") || exit $?
 export LEGION_E2E_TWO_TREE_INPUT="$COMPLETION_ROLLBACK_EVIDENCE_DIR/rollback-input.json"

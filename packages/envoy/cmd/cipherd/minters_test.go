@@ -133,7 +133,7 @@ func TestRequestMachineReleasesAzureLoginFromTheConfiguredFile(t *testing.T) {
 	if err := os.WriteFile(file, []byte(token), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	machine := newRequestMachine(config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), AzureTokenFile: file, AzureLoginSecret: "AZURE_LOGIN"}, nil, nil, nil, nil, nil, nil, nil, nil)
+	machine := newRequestMachine(config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), AzureTokenFile: file, PolicyConfiguration: policy.Configuration{AzureLoginSecret: "AZURE_LOGIN"}}, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	for _, secretType := range policy.Types {
 		if machine.Minters[secretType] == nil {
 			t.Fatalf("request machine has no minter for %s", secretType)
@@ -170,11 +170,13 @@ func TestRequestMachineMintsAnAzureLoginAtTheLocalStacksStandInCluster(t *testin
 	)
 	cluster := secretstest.NewKubernetes(t, secretstest.KubernetesOptions{Issuer: issuer})
 	machine := newRequestMachine(config.Config{
-		Secrets: awsSecretsConfig(t, policytest.Prefix), AzureLoginSecret: "AZURE_LOGIN", AzureIssuer: issuer,
+		Secrets:                        awsSecretsConfig(t, policytest.Prefix),
+		PolicyConfiguration:            policy.Configuration{AzureLoginSecret: "AZURE_LOGIN"},
+		AzureIssuer:                    issuer,
 		AirlockTestKubernetesAddress:   cluster.Address,
 		AirlockTestKubernetesTokenFile: cluster.TokenFile,
 		AirlockTestKubernetesCAFile:    cluster.CAFile,
-	}, nil, nil, nil, nil, nil, nil, nil, nil)
+	}, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	minted, err := machine.Minters[policy.TypeAzureLogin](t.Context(), secrets.MintRequest{
 		Name: secret, Source: secret, Type: policy.TypeAzureLogin, Value: `{"tenant_id":"tenant","client_id":"client"}`,
 	})
@@ -216,7 +218,7 @@ func TestTypeMintersShareOneRetryBudget(t *testing.T) {
 	retry := secrets.NewRetry(metrics.New())
 	retry.Now = func() time.Time { return now }
 	retry.Sleep = func(context.Context, time.Duration) error { return nil }
-	minters := newRequestMachine(config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: github.URL, AirlockTestGoogleTokenURL: google.URL}, nil, nil, nil, nil, nil, retry, nil, nil).Minters
+	minters := newRequestMachine(config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: github.URL, AirlockTestGoogleTokenURL: google.URL}, nil, nil, nil, nil, nil, retry, nil, nil, nil).Minters
 	app := secrets.MintRequest{Type: policy.TypeGitHubApp, Value: policytest.TypeValue(policy.TypeGitHubApp), GitHub: appScope("acme-org")}
 	login := secrets.MintRequest{Type: policy.TypeGoogleLogin, Value: policytest.TypeValue(policy.TypeGoogleLogin)}
 
@@ -255,7 +257,7 @@ func TestRequestMachineCountsEachMintAttemptOnItsRegistry(t *testing.T) {
 	// The second attempt's jittered wait is the retry's own, which this row does not test, so the
 	// row takes it from the test: the attempt starts at once.
 	retry.Sleep = func(context.Context, time.Duration) error { return nil }
-	machine := newRequestMachine(config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: service.URL()}, nil, nil, nil, nil, nil, retry, nil, nil)
+	machine := newRequestMachine(config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: service.URL()}, nil, nil, nil, nil, nil, retry, nil, nil, nil)
 
 	minted, err := machine.Minters[policy.TypeGitHubApp](t.Context(), secrets.MintRequest{
 		Type: policy.TypeGitHubApp, Value: policytest.TypeValue(policy.TypeGitHubApp), GitHub: appScope("acme-org"),
@@ -276,8 +278,11 @@ func TestRequestMachineCountsEachMintAttemptOnItsRegistry(t *testing.T) {
 }
 
 // TestRequestMachineGivesBackAGitHubAppTokenAtTheMintersGitHub: newRequestMachine gives a release
-// that fails after a github-app mint the GiveBack of the same GitHub its minter mints at, so the
-// token that release minted is revoked there: a read made with it afterwards is refused.
+// that fails after a github-app or github-app-kms mint the GiveBack of the same GitHub its minter
+// mints at, so the token that release minted is revoked there: a read made with it afterwards is
+// refused. Each type's give-back counts its revoke under its own type in broker_mint_attempts_total.
+// Named revert: register github-app's GiveBack for github-app-kms too, and the github-app-kms
+// sample is missing.
 func TestRequestMachineGivesBackAGitHubAppTokenAtTheMintersGitHub(t *testing.T) {
 	t.Parallel()
 	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
@@ -287,43 +292,52 @@ func TestRequestMachineGivesBackAGitHubAppTokenAtTheMintersGitHub(t *testing.T) 
 	defer service.Close()
 	stand := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: map[string]int64{"acme-org": 7}})
 	service.AnswerWith(stand.Answer)
-	machine := newRequestMachine(config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: service.URL()}, nil, nil, nil, nil, nil, secrets.NewRetry(metrics.New()), nil, nil)
-	giveBack := machine.GiveBacks[policy.TypeGitHubApp]
-	if giveBack == nil || len(machine.GiveBacks) != 1 {
-		t.Fatalf("the machine's GiveBacks hold %d types, github-app's %t; want github-app's alone", len(machine.GiveBacks), giveBack != nil)
+	registry := metrics.New()
+	machine := newRequestMachine(config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: service.URL()}, nil, nil, nil, nil, nil, secrets.NewRetry(registry), nil, nil, nil)
+	if len(machine.GiveBacks) != 2 || machine.GiveBacks[policy.TypeGitHubApp] == nil || machine.GiveBacks[policy.TypeGitHubAppKMS] == nil {
+		t.Fatalf("the machine's GiveBacks hold %d types; want the two GitHub App types' alone, github-app and github-app-kms", len(machine.GiveBacks))
 	}
-	minted, err := machine.Minters[policy.TypeGitHubApp](t.Context(), secrets.MintRequest{
-		Type: policy.TypeGitHubApp, Value: policytest.TypeValue(policy.TypeGitHubApp), GitHub: appScope("acme-org"),
-	})
-	if err != nil {
-		t.Fatalf("a github-app mint: %v", err)
-	}
-	var installations struct {
-		Installations map[string]struct {
-			Token string `json:"token"`
-		} `json:"installations"`
-	}
-	if err := json.Unmarshal([]byte(minted.Value), &installations); err != nil || installations.Installations["acme-org"].Token == "" {
-		t.Fatalf("the minted value holds no token for acme-org: %v", err)
-	}
-	reads := func() int {
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, service.URL()+"/repos/acme-org/proofs", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		request.Header.Set("Authorization", "Bearer "+installations.Installations["acme-org"].Token)
-		response, err := brokerHTTP.Do(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = response.Body.Close()
-		return response.StatusCode
-	}
-	if status := reads(); status != http.StatusOK {
-		t.Fatalf("a read with the minted token answered %d, want 200", status)
-	}
-	giveBack(t.Context(), "APP_KEY", minted.Value, githubname.ValueInstallations)
-	if status := reads(); status != http.StatusUnauthorized {
-		t.Fatalf("a read with the given-back token answered %d, want 401", status)
+	for _, secretType := range []string{policy.TypeGitHubApp, policy.TypeGitHubAppKMS} {
+		t.Run(secretType, func(t *testing.T) {
+			minted, err := machine.Minters[policy.TypeGitHubApp](t.Context(), secrets.MintRequest{
+				Type: policy.TypeGitHubApp, Value: policytest.TypeValue(policy.TypeGitHubApp), GitHub: appScope("acme-org"),
+			})
+			if err != nil {
+				t.Fatalf("a github-app mint: %v", err)
+			}
+			var installations struct {
+				Installations map[string]struct {
+					Token string `json:"token"`
+				} `json:"installations"`
+			}
+			if err := json.Unmarshal([]byte(minted.Value), &installations); err != nil || installations.Installations["acme-org"].Token == "" {
+				t.Fatalf("the minted value holds no token for acme-org: %v", err)
+			}
+			reads := func() int {
+				request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, service.URL()+"/repos/acme-org/proofs", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				request.Header.Set("Authorization", "Bearer "+installations.Installations["acme-org"].Token)
+				response, err := brokerHTTP.Do(request)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = response.Body.Close()
+				return response.StatusCode
+			}
+			if status := reads(); status != http.StatusOK {
+				t.Fatalf("a read with the minted token answered %d, want 200", status)
+			}
+			machine.GiveBacks[secretType](t.Context(), "APP_KEY", minted.Value, githubname.ValueInstallations)
+			if status := reads(); status != http.StatusUnauthorized {
+				t.Fatalf("a read with the given-back token answered %d, want 401", status)
+			}
+			recorder := httptest.NewRecorder()
+			registry.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+			if sample := `broker_mint_attempts_total{type="` + secretType + `",outcome="ok",attempt="1"}`; !strings.Contains(recorder.Body.String(), sample+" ") {
+				t.Fatalf("the registry serves\n%s\nwant the give-back's revoke counted as %s", recorder.Body.String(), sample)
+			}
+		})
 	}
 }

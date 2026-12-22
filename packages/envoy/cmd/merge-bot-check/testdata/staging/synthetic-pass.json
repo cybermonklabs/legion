@@ -5,191 +5,108 @@
   "run": {
     "id": 101,
     "event": "push",
+    "path": ".github/workflows/ci.yaml",
+    "actor": { "login": "legion-implementer[bot]", "id": 343353655 },
+    "triggering_actor": { "login": "legion-implementer[bot]", "id": 343353655 },
+    "display_title": "merge bot staging",
     "head_branch": "automation/merge-bot/019b0234-1234-7000-8000-000000000001/1",
     "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "run_attempt": 1,
     "status": "completed",
     "conclusion": "success"
   },
+  "latest_attempt": 1,
   "jobs": [
-    { "id": 1, "name": "targets", "status": "completed", "conclusion": "success" },
-    { "id": 2, "name": "pr-title (staging)", "status": "completed", "conclusion": "success" },
-    { "id": 3, "name": "private-names (staging)", "status": "completed", "conclusion": "success" },
-    { "id": 4, "name": "ci-ok (staging)", "status": "completed", "conclusion": "success" },
+    {
+      "id": 1,
+      "name": "targets",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/101"
+    },
+    {
+      "id": 3,
+      "name": "private-names",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/103"
+    },
+    {
+      "id": 4,
+      "name": "ci-ok",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/104"
+    },
     {
       "id": 5,
-      "name": "envoy-go-legs / envoy-go (leg 1)",
+      "name": "envoy-go / envoy-go (leg 1)",
       "status": "completed",
-      "conclusion": "success"
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/105"
     },
     {
       "id": 6,
-      "name": "envoy-go-legs / envoy-go (leg 2)",
-      "status": "completed",
-      "conclusion": "success"
-    },
-    {
-      "id": 7,
-      "name": "envoy-go-legs / envoy-go (leg 3)",
-      "status": "completed",
-      "conclusion": "success"
-    },
-    {
-      "id": 8,
-      "name": "envoy-go-legs / envoy-go (leg 4)",
-      "status": "completed",
-      "conclusion": "success"
-    },
-    {
-      "id": 9,
-      "name": "envoy-go-legs / envoy-go (leg 5)",
-      "status": "completed",
-      "conclusion": "success"
-    },
-    {
-      "id": 10,
-      "name": "envoy-go-race-docs / envoy-go-race-docs (leg 1)",
-      "status": "completed",
-      "conclusion": "success"
-    },
-    {
-      "id": 11,
-      "name": "envoy-go-race-docs / envoy-go-race-docs (leg 2)",
-      "status": "completed",
-      "conclusion": "success"
-    },
-    {
-      "id": 12,
-      "name": "envoy-go-race-docs / envoy-go-race-docs (leg 3)",
-      "status": "completed",
-      "conclusion": "success"
-    },
-    {
-      "id": 13,
       "name": "test-arm64 (1)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/113"
+      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/106"
     },
-    { "id": 14, "name": "test-arm64 (2)", "status": "completed", "conclusion": "success" },
-    { "id": 15, "name": "test-arm64 (3)", "status": "completed", "conclusion": "success" },
-    { "id": 16, "name": "test-x86_64 (1)", "status": "completed", "conclusion": "success" },
     {
-      "id": 17,
-      "name": "test-x86_64 (2)",
+      "id": 7,
+      "name": "test-arm64 (2)",
       "status": "completed",
       "conclusion": "success",
-      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/117"
+      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/107"
     },
-    { "id": 18, "name": "test-browser (1)", "status": "completed", "conclusion": "success" },
-    { "id": 19, "name": "test-browser (2)", "status": "completed", "conclusion": "success" }
+    {
+      "id": 8,
+      "name": "test-x86_64 (1)",
+      "status": "completed",
+      "conclusion": "success",
+      "check_run_url": "https://api.github.com/repos/acme/widgets/check-runs/108"
+    }
   ],
-  "selection": {
-    "run_id": "101",
-    "run_attempt": "1",
-    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "route": "group",
-    "complete": true,
-    "legs": {
-      "test-arm64": {
-        "1": {
-          "labels": ["//example:arm_test"],
-          "bun_checkout": false,
-          "playwright": false,
-          "machine_watch": false,
-          "daily": []
-        },
-        "2": {
-          "labels": [],
-          "bun_checkout": false,
-          "playwright": false,
-          "machine_watch": false,
-          "daily": []
-        },
-        "3": {
-          "labels": [],
-          "bun_checkout": false,
-          "playwright": false,
-          "machine_watch": false,
-          "daily": []
-        }
+  "caches": {
+    "bazel-bep-test-arm64-1": {
+      "identity": {
+        "run_id": 101,
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
       },
-      "test-x86_64": {
-        "1": {
-          "labels": [],
-          "bun_checkout": false,
-          "playwright": false,
-          "machine_watch": false,
-          "daily": []
-        },
-        "2": {
-          "labels": ["//example:x86_test"],
-          "bun_checkout": false,
-          "playwright": false,
-          "machine_watch": false,
-          "daily": []
+      "invocations": [
+        {
+          "id": "arm64-invocation",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:19092",
+            "remote_upload_local_results": "true"
+          }
         }
-      },
-      "test-browser": {
-        "1": {
-          "labels": [],
-          "bun_checkout": false,
-          "playwright": false,
-          "machine_watch": false,
-          "daily": []
-        },
-        "2": {
-          "labels": [],
-          "bun_checkout": false,
-          "playwright": false,
-          "machine_watch": false,
-          "daily": []
-        }
-      }
-    }
-  },
-  "job_logs": {
-    "13": "setup-bazel: remote cache bazel-remote",
-    "17": "setup-bazel: remote cache bazel-remote"
-  },
-  "leg_attempts": {
-    "test-arm64-1": {
-      "run_id": "101",
-      "run_attempt": "1",
-      "job": "test-arm64",
-      "leg": "1",
-      "check_run_id": "113",
-      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ]
     },
-    "test-x86_64-2": {
-      "run_id": "101",
-      "run_attempt": "1",
-      "job": "test-x86_64",
-      "leg": "2",
-      "check_run_id": "117",
-      "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    "bazel-bep-test-arm64-2": {
+      "identity": {
+        "run_id": 101,
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "empty_part": true,
+      "invocations": []
+    },
+    "bazel-bep-test-x86_64-1": {
+      "identity": {
+        "run_id": 101,
+        "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "invocations": [
+        {
+          "id": "x86-invocation",
+          "command": "test",
+          "options": {
+            "remote_cache": "grpc://127.0.0.1:19092",
+            "remote_upload_local_results": "true"
+          }
+        }
+      ]
     }
-  },
-  "job_invocations": {
-    "13": [
-      {
-        "id": "arm-invocation",
-        "command": "test",
-        "options": {
-          "remote_cache": "grpc://127.0.0.1:19092",
-          "remote_upload_local_results": "true"
-        }
-      }
-    ],
-    "17": [
-      {
-        "id": "x86-invocation",
-        "command": "test",
-        "options": {
-          "remote_cache": "grpc://127.0.0.1:19092",
-          "remote_upload_local_results": "true"
-        }
-      }
-    ]
   }
 }

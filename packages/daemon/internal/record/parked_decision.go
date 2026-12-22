@@ -70,6 +70,26 @@ func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps
 	return !slices.ContainsFunc(slots, func(slot Slot) bool { return slot.Issue == root.Key }), nil
 }
 
+// ParkedTree says whether root is a tree Legion is not running that a person parked: it lingers
+// past the close of its generation and its status has left the workflow (OutOfWorkflow). It is
+// the one predicate that says a person's decision on an ask of that tree is the parked-decision
+// relay's to send to the project's controller (RelayParkedDecision answers RelaySent for it,
+// workflow's dispatchAskReply and dispatchAskClosed), and so the one the answer loop reads to send
+// no second notice of its own for the same decision.
+// A lingering root someone has moved back into the workflow is no parked tree, and the relay
+// sends nothing for it (RelayNotParked).
+func ParkedTree(root Issue) bool { return root.Lingers() && OutOfWorkflow(root.Status) }
+
+// RelaysAskAnswer says whether the parked-decision relay sends a person's answer or resolution of
+// an ask of kind, as the ask's own event names that kind: an ordinary question's and no other
+// (workflow's dispatchAskClosed). An approval request's answer reaches the tree again as its
+// document's review, which the design gate relays; an ask of a kind this daemon does not know —
+// a legacy `action` ask (intake's askKind), or an event naming none — is relayed by nothing, so
+// the answer loop passes that decision on itself, to the tree's architect or to the controller.
+// A reply on an ask's thread is relayed whatever the ask's kind (workflow's dispatchAskReply), so
+// no reply asks this.
+func RelaysAskAnswer(kind string) bool { return kind == AskQuestion }
+
 // RelayParkedDecision is the one rule for a decision made where nobody in its tree hears it, which
 // both paths that find one follow: the workflow's answer, resolution or reply on an ask of a tree
 // nobody runs (workflow's ask_mirror.go), and the outbox's spec decision whose notice no architect
@@ -105,27 +125,16 @@ func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps
 // controllerNotice), and asks it of that mark and that document.
 //
 // Every write is in the caller's transaction, which the caller keys so that a replay writes none of
-// them again.
+// them again. What it makes of a decision before any write is RelayDecisionOutcome, which is the
+// rule itself: a reader that must know whether the relay carries a decision asks that and writes
+// nothing (workflow.RelaysDecision).
 func RelayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue string, root Issue, nobodyHears bool,
 	decision ParkedDecision, spec Notice, steps []DesignStep) (RelayOutcome, error) {
-	waiting, err := WaitsForSlot(ctx, tx, store, root, steps)
-	if err != nil {
-		return RelayNone, err
+	outcome, err := RelayDecisionOutcome(ctx, tx, store, root, nobodyHears, decision.Actor, steps)
+	if err != nil || (outcome != RelayKept && outcome != RelaySent) {
+		return outcome, err
 	}
-	if !waiting {
-		if !nobodyHears {
-			return RelayNone, nil
-		}
-		if root.Lingers() && !OutOfWorkflow(root.Status) {
-			return RelayNotParked, nil
-		}
-	}
-	if !PersonActor(decision.Actor) {
-		if waiting {
-			return RelayNoPersonWaiting, nil
-		}
-		return RelayNoPerson, nil
-	}
+	waiting := outcome == RelayKept
 	decision.Issue = issue
 	if err := store.AddParkedDecision(ctx, tx, decision); err != nil {
 		return RelayNone, err
@@ -142,6 +151,38 @@ func RelayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue stri
 	}
 	if err := store.Enqueue(ctx, tx, row); err != nil {
 		return RelayNone, err
+	}
+	return RelaySent, nil
+}
+
+// RelayDecisionOutcome is what RelayParkedDecision makes of a decision by actor on root, decided
+// before any write and from the record alone: the outcome's first three rules, in their order
+// (WaitsForSlot, nobodyHears, ParkedTree, PersonActor). RelayKept and RelaySent are the two
+// outcomes that carry the decision somewhere — kept for the root's next architect start, and
+// kept and relayed to the controller — so they are what a reader asks for: the answer loop passes
+// a decision on itself when this answers neither (workflow.RelaysDecision).
+func RelayDecisionOutcome(ctx context.Context, tx pgx.Tx, store Store, root Issue, nobodyHears bool, actor string,
+	steps []DesignStep) (RelayOutcome, error) {
+	waiting, err := WaitsForSlot(ctx, tx, store, root, steps)
+	if err != nil {
+		return RelayNone, err
+	}
+	if !waiting {
+		if !nobodyHears {
+			return RelayNone, nil
+		}
+		if root.Lingers() && !ParkedTree(root) {
+			return RelayNotParked, nil
+		}
+	}
+	if !PersonActor(actor) {
+		if waiting {
+			return RelayNoPersonWaiting, nil
+		}
+		return RelayNoPerson, nil
+	}
+	if waiting {
+		return RelayKept, nil
 	}
 	return RelaySent, nil
 }
@@ -234,22 +275,22 @@ type KeptDecisions struct {
 	KeptApproval
 }
 
-// KeptToldSource is the processed-event source a catch-up marks, under the dedupe key its publish
-// went out on (Notice.Published, which a re-held copy shares with the row it copies, since one key
-// is one telling however many rows publish it), once that publish has told the architect what it
-// named — before it forgets those rows, in a transaction of its own. Only that mark says the
-// architect was told when the forget fails or the daemon dies before its commit: the row's next run
-// then forgets what it named rather than hand it over, and no drop of the root's queued catch-ups
-// takes the row away before it does (Store.DropCatchUps, whose SQL computes that same key from the
-// row it names, its original for a copy). A start needs none: its claim records the row with the
-// delivery (supervise.Claim.DeliveredRows).
+// KeptToldSource is the processed-event source a catch-up marks, under the key of the row its
+// publish names (OutboxKey, as Notice.Published gives it, which a re-held copy shares with the row
+// it copies, since one key is one telling however many rows publish it), once that publish has
+// told the architect what it named — before it forgets those rows, in a transaction of its own.
+// Only that mark says the architect was told when the forget fails or the daemon dies before its
+// commit: the row's next run then forgets what it named rather than hand it over, and no drop of
+// the root's queued catch-ups takes the row away before it does (Store.DropCatchUps, whose SQL
+// computes that same key from the row it names, its original for a copy). A start needs none: its
+// claim records the row with the delivery (supervise.Claim.DeliveredRows).
 const KeptToldSource = "kept-told"
 
-// KeptApprovalWithheldSource is the processed-event source a catch-up marks under the dedupe key
-// its publish goes out on (Notice.Published, which a re-held copy shares with the row it copies),
-// before that publish and in a transaction of its own, when the text of that publish leaves out
-// the kept approval its row claims because the told standing alone withholds it
-// (workflow.KeptApprovalWithheld) and the key has no KeptToldSource mark yet (the daemon's
+// KeptApprovalWithheldSource is the processed-event source a catch-up marks under the key of the
+// row its publish names (OutboxKey, as Notice.Published gives it, which a re-held copy shares with
+// the row it copies), before that publish and in a transaction of its own, when the text of that
+// publish leaves out the kept approval its row claims because the told standing alone withholds
+// it (workflow.KeptApprovalWithheld) and the key has no KeptToldSource mark yet (the daemon's
 // withheldKept). The mark cannot wait for the publish's answer: each attempt of the row, and each
 // re-held copy, writes the text again from the gates as they stand then, and the listener answers
 // a repeat of a key from the forward it stored for the first attempt that reached it, so the text

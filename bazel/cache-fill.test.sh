@@ -22,7 +22,7 @@ X86_PART='(attr(tags, "\bx86_64\b", $t) except attr(tags, "\bbrowser\b", $t))'
 BROWSER_PART='attr(tags, "\bbrowser\b", $t)'
 
 # make_fixture <name> <ci.yaml jobs>: a checkout holding cache-fill.sh, a ci.yaml whose jobs are
-# the text given, a called workflow with one retained legs job, and the stand-in Bazel.
+# the text given, a called workflow with one job, and the stand-in Bazel.
 make_fixture() {
   local name=$1 jobs=$2
   local root="$work/$name"
@@ -32,13 +32,16 @@ make_fixture() {
 name: legs
 on: [workflow_call]
 jobs:
-  envoy-go-legs:
+  legs:
     runs-on: ubuntu-22.04
     steps:
       - uses: ./.github/actions/setup-bazel
 YAML
   cp "$script_dir/cache-fill.sh" "$root/bazel/cache-fill.sh"
   chmod +x "$root/bazel/cache-fill.sh"
+  # The checkout's own targets.py, whose HELD_TAGS the fill's class population leaves out.
+  mkdir -p "$root/.github/scripts/ci-targets"
+  cp "$repo_root/.github/scripts/ci-targets/targets.py" "$root/.github/scripts/ci-targets/targets.py"
   cat > "$root/stub-bazel" <<SH
 #!/usr/bin/env bash
 set -euo pipefail
@@ -108,7 +111,7 @@ FIXTURE_JOBS='  targets:
       - uses: ./.github/actions/setup-bazel
         with:
           restore-cache: "false"
-  envoy-go-legs:
+  legs:
     uses: ./.github/workflows/ci-job-legs.yaml'
 
 echo "case: platforms emits one entry per (os, arch) of the jobs that restore the repository cache"
@@ -142,13 +145,14 @@ repository_case() {
 
 echo "case: repository on ARM64 analyses //... and the arm64 class population"
 repository_case arm Linux ARM64
-check "analyses //... with --nobuild" "$(contains "$calls" '^ARGS: build --config=ci --keep_going --nobuild //\.\.\.$')"
+check "analyses //... with --nobuild" "$(contains "$calls" '^ARGS: build --config=ci --keep_going --nobuild --skip_incompatible_explicit_targets //\.\.\.$')"
 check "fetches the module graph bazel-diff reads, since targets runs here" "$(contains "$calls" '^ARGS: mod graph --output=json$')"
-check "queries tests(//...) less the ci-inner tests" \
-  "$(contains "$calls" 'let t = tests(//\.\.\.) except attr(tags, "\\bci-inner\\b", //\.\.\.) in ')"
+check "queries tests(//...) less the tests of each tag targets.py holds back, ci-service-inner among them" \
+  "$(contains "$calls" 'let t = tests(//\.\.\.) except attr(tags, "\\bci-inner\\b", //\.\.\.) except attr(tags, "\\bci-service-inner\\b", //\.\.\.) in ')"
 check "queries the arm64 class" "$(is "$(grep -cF "$ARM64_PART" <<<"$calls")" 1)"
 check "queries no x86_64 class" "$(is "$(grep -cF "$X86_PART" <<<"$calls" || true)" 0)"
 check "analyses the arm64 population with --nobuild" "$(contains "$calls" '^PATTERNS: //a:arm_test$')"
+check "skips incompatible explicit targets in the arm64 population" "$(contains "$calls" '^ARGS: build --config=ci --keep_going --nobuild --skip_incompatible_explicit_targets --target_pattern_file=')"
 check "builds nothing" "$(is "$(grep '^ARGS: build' <<<"$calls" | grep -vc -- '--nobuild' || true)" 0)"
 check "prunes stale repository cache entry" "$(is "$(test -e "$repo_cache/content_addressable/sha256/stale111" && echo yes || echo no)" no)"
 check "keeps repository cache entry touched by the fill" "$(is "$(test -e "$repo_cache/content_addressable/sha256/fresh222/file" && echo yes || echo no)" yes)"
@@ -156,7 +160,7 @@ check "writes step summary" "$(contains "$(cat "$summary_file")" 'cache-fill: re
 
 echo "case: repository on X64 analyses the x86_64 and the browser class populations"
 repository_case x64 Linux X64
-check "analyses //... with --nobuild" "$(contains "$calls" '^ARGS: build --config=ci --keep_going --nobuild //\.\.\.$')"
+check "analyses //... with --nobuild" "$(contains "$calls" '^ARGS: build --config=ci --keep_going --nobuild --skip_incompatible_explicit_targets //\.\.\.$')"
 check "fetches no module graph, since targets, which runs bazel-diff, does not run here" \
   "$(is "$(contains "$calls" '^ARGS: mod graph')" false)"
 check "queries the browser class" "$(contains "$calls" " in attr(tags, \"\\\\bbrowser\\\\b\", \$t) + ")"
@@ -164,6 +168,7 @@ check "queries the x86_64 class" "$(is "$(grep -cF "$X86_PART" <<<"$calls")" 1)"
 check "queries no arm64 class" "$(is "$(grep -cF "$ARM64_PART" <<<"$calls" || true)" 0)"
 check "analyses the browser and x86_64 populations with --nobuild" \
   "$(contains "$calls" '^PATTERNS: //b:e2e_test //x:x86_test$')"
+check "skips incompatible explicit targets in the x86_64 population" "$(contains "$calls" '^ARGS: build --config=ci --keep_going --nobuild --skip_incompatible_explicit_targets --target_pattern_file=')"
 check "writes step summary" "$(contains "$(cat "$summary_file")" 'cache-fill: repository on Linux/X64:')"
 
 echo "case: repository on a platform whose jobs run no test job fills //... alone"
@@ -172,7 +177,7 @@ root=$(make_fixture targets-only '  targets:
     steps:
       - uses: ./.github/actions/setup-bazel')
 repository_case targets-only Linux ARM64
-check "analyses //... with --nobuild" "$(contains "$calls" '^ARGS: build --config=ci --keep_going --nobuild //\.\.\.$')"
+check "analyses //... with --nobuild" "$(contains "$calls" '^ARGS: build --config=ci --keep_going --nobuild --skip_incompatible_explicit_targets //\.\.\.$')"
 check "runs no class query" "$(is "$(contains "$calls" '^ARGS: query')" false)"
 check "makes two Bazel calls, the analysis and the module graph" "$(is "$(grep -c '^ARGS:' <<<"$calls")" 2)"
 
@@ -203,6 +208,13 @@ err=$(cd "$root" && BAZEL="$root/stub-bazel" STUB_LOG="$log" STUB_MOD_FAIL=1 REP
   bazel/cache-fill.sh repository Linux ARM64 2>&1) || status=$?
 check "failing module graph exits 1" "$(is "$status" 1)"
 check "names the module graph" "$(contains "$err" 'module graph: bazel mod graph --output=json failed')"
+
+status=0
+printf 'HELD = ("ci-inner",)\n' > "$root/.github/scripts/ci-targets/targets.py"
+err=$(cd "$root" && BAZEL="$root/stub-bazel" STUB_LOG="$log" REPOSITORY_CACHE="$work/held-fail-repo" \
+  bazel/cache-fill.sh repository Linux ARM64 2>&1) || status=$?
+check "a targets.py that assigns no HELD_TAGS exits 1" "$(is "$status" 1)"
+check "names the file" "$(contains "$err" '\.github/scripts/ci-targets/targets\.py assigns no HELD_TAGS')"
 
 echo "case: a restoring job on a runner label of unknown shape is refused"
 bad_root=$(make_fixture bad-runner '  test-arm64:

@@ -182,6 +182,8 @@ HELD_PORT="$REPO_ROOT/scripts/e2e/lib/held-port.py"
 # environment, never through a process's arguments (start_with_only, below).
 # shellcheck source-path=SCRIPTDIR source=lib/exec-env.sh
 . "$SCRIPT_DIR/lib/exec-env.sh"
+# shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/host-tools.sh
+. "$REPO_ROOT/scripts/e2e/lib/host-tools.sh"
 
 # The stop's grace and a readiness request's bound when the caller sets neither
 # DEV_STACK_STOP_GRACE_SECONDS nor DEV_STACK_READINESS_REQUEST_SECONDS (usage, below).
@@ -425,6 +427,9 @@ for tool in "${required_tools[@]}"; do
     exit 1
   }
 done
+# The listener and Dispatch start under held-port.py with their settings alone, which give them a
+# HOME of their own or none, so it runs on python3 by its own path (host_tool).
+PYTHON3_BIN="$(host_tool python3)" || exit 1
 
 # --- This run's own directory: every binary, log, token and socket lives under it, so a walk
 # through the stack leaves nothing in the caller's directory. TMPDIR, where a pod keeps the disk
@@ -1117,7 +1122,7 @@ start_listener() {
     listener_passed+=(--pass "${setting%%=*}")
   done
   start_with_only "$LISTENER_LOG" "${listener_settings[@]}" -- \
-    python3 "$HELD_PORT" exec --from "$LISTENER_KEEPER_SOCKET" --fd-env ENVOY_LISTEN_FD \
+    "$PYTHON3_BIN" "$HELD_PORT" exec --from "$LISTENER_KEEPER_SOCKET" --fd-env ENVOY_LISTEN_FD \
     --env 'ENVOY_PUBLIC_URL=http://127.0.0.1:{port}' "${listener_passed[@]}" -- "$BIN_DIR/listener"
   LISTENER_PID=$started_pid
   await listener "$LISTENER_PID" "$LISTENER_LOG" "$LISTENER_LOG" 'its address' listener_addr_in
@@ -1170,7 +1175,7 @@ for setting in "${dispatch_settings[@]}"; do
   dispatch_passed+=(--pass "${setting%%=*}")
 done
 start_with_only "$DISPATCH_LOG" "${dispatch_settings[@]}" -- \
-  python3 "$HELD_PORT" exec --from "$KEEPER_SOCKET" --fd-env DISPATCH_LISTEN_FD "${dispatch_passed[@]}" -- "$BIN_DIR/dispatch"
+  "$PYTHON3_BIN" "$HELD_PORT" exec --from "$KEEPER_SOCKET" --fd-env DISPATCH_LISTEN_FD "${dispatch_passed[@]}" -- "$BIN_DIR/dispatch"
 DISPATCH_PID=$started_pid
 await dispatch "$DISPATCH_PID" "$DISPATCH_LOG" "$DISPATCH_LOG" 'the address it serves on' dispatch_addr_in
 DISPATCH_URL="http://$awaited"

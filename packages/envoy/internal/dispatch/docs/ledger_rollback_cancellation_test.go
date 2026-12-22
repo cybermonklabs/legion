@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // TestLedgerRollbackHonorsCallerCancellation ends a route's context at the entry of the rollback
@@ -29,7 +30,7 @@ func TestLedgerRollbackHonorsCallerCancellation(t *testing.T) {
 			queueProbe(t, service)
 			// The context a route's transaction is opened on, which the route table marks for the
 			// pool's nested-acquire check.
-			ctx := store.WithTransactionTracking(caller)
+			ctx := poolguard.WithTransactionTracking(caller)
 			tx, err := through.Pool.Begin(ctx)
 			if err != nil {
 				t.Fatalf("begin: %v", err)

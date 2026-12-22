@@ -45,7 +45,7 @@
 # localhost or ::1 with exit 2, before it builds or starts anything; with --base-commit the same
 # guard runs first, before the base tree is taken, and a refusal of the base run is this script's
 # exit 2 as well. This script starts no database. The broker is the run's own: a nats-server from
-# LEGION_E2E_NATS_BIN, or the pinned one installed with `go install`. LEFT_SESSION_CLAIMS_EVIDENCE_DIR
+# LEGION_E2E_NATS_BIN, or the one built at packages/envoy's pin. LEFT_SESSION_CLAIMS_EVIDENCE_DIR
 # (default a fresh directory under TMPDIR, or /tmp when it is unset, kept and printed) keeps the
 # transcript, the nats-server's log, the daemon's own (daemon.log, its JSON log at debug),
 # Dispatch's (dispatch.log), the listener's (listener.log) and the driver's output. Nothing reaches

@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // generationBoundsVersion is the version of the migration this file tests, which replaces the
@@ -16,6 +19,23 @@ const generationBoundsVersion = 20261215102522
 // generationBoundsRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
 const generationBoundsRelease = "the release that bounds the generation of a run and of a plan"
+
+// migrateGenerationBounds is Migrate over the embedded migrations through this one alone
+// (Store.migrate), the set the release that ships it deploys, and answers how many it applied. A
+// migration a later release adds is never applied here, so the upgrade's count is of this
+// migration alone, whatever lands above it.
+func migrateGenerationBounds(t *testing.T, store *Store) (int, error) {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	through := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version > generationBoundsVersion })
+	if through < 0 {
+		through = len(all)
+	}
+	return store.migrate(context.Background(), all[:through])
+}
 
 // 20261215102522 bounds the generation of a run and of a plan. A run belongs to a generation the
 // issue was admitted at, which is 1 or more, so step_starts refuses generation 0
@@ -175,7 +195,6 @@ func TestTheGenerationBoundsWayBackRestoresTheReleaseBeforeAndRunsTwice(t *testi
 // of no issue, with no agent; and a check left unvalidated or missing.
 func TestTheGenerationBoundsUpgradeMovesEachRunOffGenerationZero(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, generationBoundsVersion-1)
 	execAll(t, store,
@@ -198,7 +217,7 @@ func TestTheGenerationBoundsUpgradeMovesEachRunOffGenerationZero(t *testing.T) {
 		`insert into plan_steps (issue, generation, task, position, role, type)
 			values ('LEGION-304', 0, 'a', 1, 'implementer', 'implementation')`)
 
-	if applied, err := store.Migrate(ctx); err != nil || applied != 1 {
+	if applied, err := migrateGenerationBounds(t, store); err != nil || applied != 1 {
 		t.Fatalf("the upgrade applied %d migrations, %v; want the generation bounds over these rows", applied, err)
 	}
 	const runs = `select concat_ws(' ', issue, generation, task, place, starts, run, entry) from step_starts order by issue, task, generation`

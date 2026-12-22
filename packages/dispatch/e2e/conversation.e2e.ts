@@ -33,9 +33,19 @@ import {
   resolveComment,
 } from "./api";
 import { conversationFilter, holdFirstRequest } from "./editor";
+import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
+import { resizeTo } from "./frames";
 import { openIssueDetails } from "./issue-details";
 import { expectNoneOf } from "./none-of";
+import {
+  BESIDE_THE_PAGE,
+  COLUMN_WIDTHS,
+  type ColumnAsk,
+  columnProblems,
+  PHONE_SIZE,
+} from "./page-column";
 import { navigateInApp } from "./sends";
+import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -74,8 +84,7 @@ const planner: FakeSession = {
   title: "planner",
 };
 
-// @pr: The Conversation tab's own row: it owns the route, lists one card per message newest first, and resolves live agent names.
-test("Conversation owns the route, lists one card per message newest first, and resolves live agent names @pr", async ({
+test("Conversation owns the route, lists one card per message newest first, and resolves live agent names", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -274,6 +283,155 @@ test("a deep link to an old unanchored comment scrolls its Conversation turn int
       .locator('li[aria-current="true"]');
     await expect(target).toContainText("Deep linked comment");
     await expect(target).toBeInViewport();
+  } finally {
+    await alice.close();
+  }
+});
+
+// The turn list is a column flexbox that the Conversation gives a definite height, which its cards'
+// own heights can overrun by a fraction of a pixel. A card that may shrink is then one the browser
+// measures for its smallest height at every layout that changes it: for the open thread, with a
+// reply being typed in its box, a layout of the whole thread at each keystroke. So, read in the
+// browser under the built stylesheet, no card of the list may shrink.
+test("no card of the Conversation's turn list may shrink, the open thread with its reply box among them", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Cards that keep their height" });
+  const root = await createComment(issue.key, { body: "Root of the open thread" }, agent);
+  await createComment(issue.key, { body: "A reply in the open thread", reply_to: root.id }, bob);
+  await createComment(issue.key, { body: "A comment of its own" }, agent);
+  await createMessage(issue.key, { body: "A message of its own" }, agent);
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/comments/${root.id}`);
+    const turns = page.getByRole("list", { name: "Conversation turns" });
+    const open = turns.locator('li[aria-current="true"]');
+    await expect(open).toContainText("A reply in the open thread");
+    await expect(open.getByRole("textbox", { name: "Reply" })).toBeVisible();
+    const read = await turns.evaluate((list) => ({
+      cards: [...list.children].map((card) => ({
+        open: card.getAttribute("aria-current") === "true",
+        shrink: getComputedStyle(card).flexShrink,
+        turn: card.getAttribute("data-turn") ?? card.tagName,
+      })),
+      layout: [getComputedStyle(list).display, getComputedStyle(list).flexDirection],
+    }));
+    expect(read.layout).toEqual(["flex", "column"]);
+    expect(read.cards.filter((card) => card.open)).toHaveLength(1);
+    expectNoneOf(read.cards, {
+      amongAtLeast: 3,
+      are: (card) => card.shrink !== "0",
+      matched: "cards the list may shrink",
+      measured: "cards of the turn list, by their computed flex-shrink",
+    });
+  } finally {
+    await alice.close();
+  }
+});
+
+// The open thread's reply box is fitted again when its own width changes - the window narrowed and
+// widened, the turn list narrowed - and the fit changes the size of the box whose change its
+// observer is handling, which the browser can report on the window as an observer loop. Each
+// width ends with the box exactly as tall as its text - neither cut off nor with room to spare,
+// against the text's own height read on a mirror of the box - and no error reaches the window.
+test("the open thread's reply box is fitted again when its width changes, with no error on the window", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Reply box widths" });
+  const root = await createComment(issue.key, { body: "Root of the open thread" }, agent);
+  await createComment(issue.key, { body: "A reply in the open thread", reply_to: root.id }, bob);
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(`/issues/${issue.key}/comments/${root.id}`);
+    const turns = page.getByRole("list", { name: "Conversation turns" });
+    const box = turns.locator('li[aria-current="true"]').getByRole("textbox", { name: "Reply" });
+    await expect(box).toBeVisible();
+    await box.fill("word ".repeat(80));
+    const frames = (count: number) =>
+      page.evaluate((n) => {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        let left = n;
+        const step = () => {
+          left -= 1;
+          if (left <= 0) resolve();
+          else requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+        return promise;
+      }, count);
+    await frames(5);
+    await page.evaluate(() => {
+      const errors: string[] = [];
+      (window as unknown as { widthErrors: string[] }).widthErrors = errors;
+      window.addEventListener("error", (event) => errors.push(event.message));
+    });
+    const read = async (step: string) => ({
+      step,
+      ...(await box.evaluate((node) => {
+        const field = node as HTMLTextAreaElement;
+        // The text's own height at the box's width: a mirror of the box (its attributes, so its
+        // rules), out of the flow, hidden, with no height or floor of its own, read and removed.
+        const mirror = field.cloneNode(false) as HTMLTextAreaElement;
+        mirror.removeAttribute("id");
+        mirror.value = field.value;
+        Object.assign(mirror.style, {
+          height: "0",
+          minHeight: "0",
+          overflowY: "hidden",
+          position: "absolute",
+          visibility: "hidden",
+          width: `${field.offsetWidth}px`,
+        });
+        field.after(mirror);
+        const style = getComputedStyle(field);
+        const borders =
+          Number.parseFloat(style.borderTopWidth) + Number.parseFloat(style.borderBottomWidth);
+        const text = Math.max(
+          Number.parseFloat(style.minHeight) || 0,
+          mirror.scrollHeight + borders
+        );
+        mirror.remove();
+        return {
+          height: field.offsetHeight,
+          overflow: field.scrollHeight - field.clientHeight,
+          text,
+          width: field.offsetWidth,
+        };
+      })),
+    });
+    const reads = [await read("at 1440")];
+    await page.setViewportSize({ height: 900, width: 1100 });
+    await frames(10);
+    reads.push(await read("window at 1100"));
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await frames(10);
+    reads.push(await read("window back at 1440"));
+    await turns.evaluate((list) => {
+      (list as HTMLElement).style.width = "60%";
+    });
+    await frames(10);
+    reads.push(await read("turn list at 60%"));
+
+    expect(new Set(reads.map((each) => each.width)).size, JSON.stringify(reads)).toBeGreaterThan(1);
+    expect(new Set(reads.map((each) => each.height)).size, JSON.stringify(reads)).toBeGreaterThan(
+      1
+    );
+    expectNoneOf(reads, {
+      amongAtLeast: 4,
+      are: (each) => each.height !== each.text || each.overflow !== 0,
+      matched: "widths at which the box is taller or shorter than its text",
+      measured: "widths of the reply box",
+    });
+    expect(
+      await page.evaluate(() => (window as unknown as { widthErrors: string[] }).widthErrors)
+    ).toEqual([]);
   } finally {
     await alice.close();
   }
@@ -519,8 +677,7 @@ test("a retracted ask takes a reply in its thread, drawn under the ask", async (
   }
 });
 
-// @pr: Create through answer to close: the ask is answered where the reader is, with no event row and the cards left mounted.
-test("Conversation answers an ask in place, draws no event row, and keeps its cards mounted across the filter @pr", async ({
+test("Conversation answers an ask in place, draws no event row, and keeps its cards mounted across the filter", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -712,6 +869,366 @@ test("Conversation marks unread conversations, sends with Ctrl+Enter, and jumps 
       contentType: "image/png",
       path: screenshot,
     });
+  } finally {
+    await alice.close();
+  }
+});
+
+/** How many messages the rows of the Conversation's floats seed: forty run the tab thousands of
+ *  pixels past a desktop window, so a reader at its end is away from the newest card, and Jump to
+ *  latest shows. Answers the issue's key. */
+async function seedLongConversation(): Promise<string> {
+  const issue = await createIssue({ project: "CORE", title: "A long conversation" });
+  // One at a time, so the tab lists them in the order they were written.
+  for (let index = 1; index <= 40; index += 1) {
+    await createMessage(issue.key, { body: `Long conversation message ${index}` }, agent);
+  }
+  return issue.key;
+}
+
+/** Scrolls the document to the end of the Conversation, where Jump to latest shows. */
+async function toConversationEnd(page: Page): Promise<void> {
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(page.getByTestId("jump-to-latest")).toBeVisible();
+}
+
+// Jump to latest stands at the right edge of the Conversation's column at every width, whichever
+// way the margin is drawn: beside the margin's column or its collapsed rail from `xl`, over
+// neither and over none of the rail's Show margin; and under the Review sheet opened below `xl`.
+// SLOW(>=2s): forty messages seeded one at a time, and the tab read at five widths and a phone's
+// with the margin shown and hidden, and with the Review sheet open.
+test("Jump to latest stands inside the Conversation's column, clear of the margin and its collapsed rail, at every width", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const key = await seedLongConversation();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1600 });
+    await page.goto(`/issues/${key}/conversation`);
+    await expect(turn(page, "Long conversation message 40")).toBeVisible();
+    const pill: ColumnAsk = {
+      beside: BESIDE_THE_PAGE,
+      column: "#main-content",
+      float: '[data-testid="jump-to-latest"]',
+    };
+    const problems: string[] = [];
+    for (const margin of ["shown", "hidden"] as const) {
+      if (margin === "hidden") {
+        await resizeTo(page, { height: 900, width: 1600 });
+        await page.getByRole("button", { name: "Hide margin" }).click();
+        await expect(page.getByTestId("margin-rail")).toBeVisible();
+      }
+      for (const size of [...COLUMN_WIDTHS.map((width) => ({ height: 900, width })), PHONE_SIZE]) {
+        await resizeTo(page, size);
+        await toConversationEnd(page);
+        const beside = margin === "shown" ? "the margin" : "the margin's rail";
+        problems.push(
+          ...(await columnProblems(
+            page,
+            `${size.width}x${size.height}, margin ${margin}`,
+            pill,
+            size.width >= 1280 ? [beside] : []
+          ))
+        );
+      }
+    }
+    await resizeTo(page, { height: 900, width: 1024 });
+    await toConversationEnd(page);
+    await page.locator("aside#review-margin button[aria-expanded]").first().click();
+    problems.push(
+      ...(await columnProblems(
+        page,
+        "1024x900, Review sheet open",
+        { ...pill, beside: {}, under: { "the Review sheet": "aside#review-margin" } },
+        ["the Review sheet"]
+      ))
+    );
+    expect(problems).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
+// The shell's status corner keeps off what stands beside the page too: Pending changes, holding a
+// change Dispatch refused, with the update banner up, stands inside `<main>`, beside the margin's
+// column or its collapsed rail from `xl`, over neither, and never meeting Jump to latest, which
+// stands above it.
+// SLOW(>=2s): forty messages seeded one at a time, a change refused on the issues table, and the
+// Conversation read at five widths and a phone's with the margin shown and hidden.
+test("Pending changes stands inside the page, clear of the margin, its collapsed rail and Jump to latest, at every width", async ({
+  browser,
+}) => {
+  const refused = await seedRefusedMove();
+  const key = await seedLongConversation();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1600 });
+    await routeFloats(page, refused.key);
+    await openWithFloats(page, refused.key, `/issues/${key}/conversation`);
+    await expect(turn(page, "Long conversation message 40")).toBeVisible();
+    const corner: ColumnAsk = {
+      beside: {
+        ...BESIDE_THE_PAGE,
+        "Jump to latest": '[data-testid="jump-to-latest"]',
+        "the update banner": '[role="status"][aria-label="A new version is available"]',
+      },
+      box: "border",
+      column: "#main-content",
+      float: '[data-testid="pending-writes"]',
+    };
+    const problems: string[] = [];
+    for (const margin of ["shown", "hidden"] as const) {
+      if (margin === "hidden") {
+        await resizeTo(page, { height: 900, width: 1600 });
+        await page.getByRole("button", { name: "Hide margin" }).click();
+        await expect(page.getByTestId("margin-rail")).toBeVisible();
+      }
+      for (const size of [...COLUMN_WIDTHS.map((width) => ({ height: 900, width })), PHONE_SIZE]) {
+        await resizeTo(page, size);
+        await toConversationEnd(page);
+        const beside = margin === "shown" ? "the margin" : "the margin's rail";
+        problems.push(
+          ...(await columnProblems(page, `${size.width}x${size.height}, margin ${margin}`, corner, [
+            "Jump to latest",
+            "the update banner",
+            ...(size.width >= 1280 ? [beside] : []),
+          ]))
+        );
+      }
+    }
+    expect(problems).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
+// The chord indicator, shown while a chord is half typed, keeps off what stands beside the page
+// too: it stands inside `<main>`, beside the margin's column or its collapsed rail from `xl`, over
+// neither, and over none of the rail's Show margin. The chord times out in a second, so each
+// reading's two reads are 50 ms apart, and the chord is ended by a key bound to nothing (`F2`)
+// before the next width.
+// SLOW(>=2s): an issue page read at five widths with the margin shown and hidden.
+test("the chord indicator stands inside the page, clear of the margin and its collapsed rail, at every width", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "A half-typed chord" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1600 });
+    await page.goto(`/issues/${issue.key}`);
+    await expect(page.getByRole("heading", { name: "A half-typed chord" })).toBeVisible();
+    const chord = page.getByTestId("chord-indicator");
+    const indicator: ColumnAsk = {
+      beside: BESIDE_THE_PAGE,
+      box: "border",
+      column: "#main-content",
+      float: '[data-testid="chord-indicator"]',
+    };
+    const problems: string[] = [];
+    for (const margin of ["shown", "hidden"] as const) {
+      if (margin === "hidden") {
+        await resizeTo(page, { height: 900, width: 1600 });
+        await page.getByRole("button", { name: "Hide margin" }).click();
+        await expect(page.getByTestId("margin-rail")).toBeVisible();
+      }
+      for (const width of COLUMN_WIDTHS) {
+        await resizeTo(page, { height: 900, width });
+        await page.keyboard.press("g");
+        await expect(chord).toBeVisible();
+        const beside = margin === "shown" ? "the margin" : "the margin's rail";
+        problems.push(
+          ...(await columnProblems(
+            page,
+            `${width}x900, margin ${margin}`,
+            indicator,
+            width >= 1280 ? [beside] : [],
+            { intervals: [50], timeout: 800 }
+          ))
+        );
+        await page.keyboard.press("F2");
+        await expect(chord).toHaveCount(0);
+      }
+    }
+    expect(problems).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
+// The chord indicator and Jump to latest both keep to the right edge of the page, so the chord
+// indicator stands above the pill while both show, and meets it nowhere, at every width: the
+// reader at the Conversation's end, where the pill shows, half types a chord. The chord times out
+// in a second, so each reading's two reads are 50 ms apart, and the chord is ended by a key bound
+// to nothing (`F2`) before the next width.
+// SLOW(>=2s): forty messages seeded one at a time, and the Conversation read at five widths and a
+// phone's.
+test("the chord indicator stands above Jump to latest while both show, at every width", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const key = await seedLongConversation();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1600 });
+    await page.goto(`/issues/${key}/conversation`);
+    await expect(turn(page, "Long conversation message 40")).toBeVisible();
+    const chord = page.getByTestId("chord-indicator");
+    const indicator: ColumnAsk = {
+      beside: { "Jump to latest": '[data-testid="jump-to-latest"]' },
+      box: "border",
+      column: "#main-content",
+      float: '[data-testid="chord-indicator"]',
+    };
+    const problems: string[] = [];
+    for (const size of [...COLUMN_WIDTHS.map((width) => ({ height: 900, width })), PHONE_SIZE]) {
+      await resizeTo(page, size);
+      await toConversationEnd(page);
+      // The chord's keys go to the page, not to a field that holds the focus.
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await page.keyboard.press("g");
+      await expect(chord).toBeVisible();
+      problems.push(
+        ...(await columnProblems(
+          page,
+          `${size.width}x${size.height}`,
+          indicator,
+          ["Jump to latest"],
+          { intervals: [50], timeout: 800 }
+        ))
+      );
+      await page.keyboard.press("F2");
+      await expect(chord).toHaveCount(0);
+    }
+    expect(problems).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
+/** What the chord indicator must leave as it was: the document's scroll, `<main>`'s bottom padding
+ *  (the document's end room) and the top of each turn on the screen. */
+function footState(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const main = document.querySelector("#main-content");
+    const turns = [...document.querySelectorAll("[data-turn]")]
+      .map((element) => element.getBoundingClientRect())
+      .filter((box) => box.bottom > 0 && box.top < innerHeight)
+      .map((box) => Math.round(box.top));
+    return `scroll ${Math.round(document.documentElement.scrollTop)}, room ${
+      main === null ? "none" : getComputedStyle(main).paddingBottom
+    }, turns at ${turns.join(",")}`;
+  });
+}
+
+// The chord indicator shows for a second, between two keys, so it moves nothing and leaves nothing:
+// at the Conversation's end, with Jump to latest up, a half-typed chord leaves the document's
+// scroll, its end room and every turn on the screen where they were while it shows and once it
+// goes, at five widths and a phone's. Room that came and went with it would move the turns under
+// the reader wherever the browser's scroll anchoring holds the reader at the end, as at 1024.
+// SLOW(>=2s): forty messages seeded one at a time, and the Conversation read at five widths and a
+// phone's, each before, during and after a chord.
+test("a half-typed chord moves nothing at the Conversation's end and leaves no end room, at every width", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const key = await seedLongConversation();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1600 });
+    await page.goto(`/issues/${key}/conversation`);
+    await expect(turn(page, "Long conversation message 40")).toBeVisible();
+    const chord = page.getByTestId("chord-indicator");
+    const problems: string[] = [];
+    for (const size of [
+      { height: 768, width: 1024 },
+      ...COLUMN_WIDTHS.map((width) => ({ height: 900, width })),
+      PHONE_SIZE,
+    ]) {
+      await resizeTo(page, size);
+      await toConversationEnd(page);
+      const at = `${size.width}x${size.height}`;
+      const before = await settledValue(`${at}: before the chord`, () => footState(page));
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      await page.keyboard.press("g");
+      await expect(chord).toBeVisible();
+      const during = await settledValue(`${at}: with the chord up`, () => footState(page), {
+        intervals: [50],
+        timeout: 800,
+      });
+      await page.keyboard.press("F2");
+      await expect(chord).toHaveCount(0);
+      const after = await settledValue(`${at}: after the chord`, () => footState(page));
+      if (during !== before) problems.push(`${at}: with the chord up, ${before} became ${during}`);
+      if (after !== before) problems.push(`${at}: after the chord, ${before} became ${after}`);
+    }
+    expect(problems).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
+// A drag of the Review margin's handle moves the page's column at each frame, and with it the
+// floats placed against the column's edges. The edges are written on each float, so a frame of
+// the drag restyles the floats and not the page: on a 40-message Conversation, a 40-step drag both
+// ways restyles, in all, fewer elements than the page holds, and no one style recalculation visits
+// a tenth of them. Read from a Chromium trace as the elements each recalculation visited
+// (UpdateLayoutTree's elementCount), which no load on the box changes.
+// SLOW(>=2s): forty messages seeded one at a time, and two traced drags.
+test("a drag of the margin's handle restyles the floats, not the page", async ({ browser }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const key = await seedLongConversation();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1600 });
+    await page.goto(`/issues/${key}/conversation`);
+    await expect(turn(page, "Long conversation message 40")).toBeVisible();
+    // Away from the end, so Jump to latest shows beside the status corner.
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight / 2));
+    await expect(page.getByTestId("jump-to-latest")).toBeVisible();
+    const elements = await settledValue("the page's element count", () =>
+      page.evaluate(() => document.querySelectorAll("*").length)
+    );
+    const handle = page.getByRole("separator", { name: "Resize margin" }).first();
+    const problems: string[] = [];
+    for (const dx of [-200, 200]) {
+      const box = await settledValue("the margin handle's box", () => handle.boundingBox());
+      if (box === null) throw new Error("no margin handle");
+      const x = box.x + box.width / 2;
+      const y = Math.max(box.y, 0) + 200;
+      const before = await handle.getAttribute("aria-valuenow");
+      await browser.startTracing(page, {
+        categories: ["devtools.timeline", "disabled-by-default-devtools.timeline"],
+      });
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + dx, y, { steps: 40 });
+      await page.mouse.up();
+      const trace = JSON.parse((await browser.stopTracing()).toString()) as {
+        traceEvents: { name: string; args?: Record<string, unknown> }[];
+      };
+      await expect(handle).not.toHaveAttribute("aria-valuenow", before ?? "");
+      let restyled = 0;
+      let largest = 0;
+      for (const event of trace.traceEvents) {
+        if (event.name !== "UpdateLayoutTree") continue;
+        const count = event.args?.elementCount;
+        if (typeof count !== "number") continue;
+        restyled += count;
+        largest = Math.max(largest, count);
+      }
+      const drag = `a drag of ${dx}px on a page of ${elements} elements`;
+      if (restyled >= elements) problems.push(`${drag} restyled ${restyled} elements in all`);
+      if (largest >= elements / 10) problems.push(`${drag}: one recalculation visited ${largest}`);
+    }
+    expect(problems).toEqual([]);
   } finally {
     await alice.close();
   }

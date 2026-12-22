@@ -15,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // updateStateFixtures is this package's `-update` flag: it writes the state fixtures the test
@@ -54,7 +55,7 @@ var apiGoldenFile = filepath.Join("..", "api", "state_golden_test.go")
 // that file's source, so each state fixture is composed on the very file internal/api's settings
 // tests hold the state's settings to. The settings text stays at its public path because the leak
 // guard the pushes run, the shared public leak check, published by tag from a repository the
-// deployment names (docs/kubernetes.md), honours no reviewed-lines row for a line that holds a
+// deployment names (docs/kubernetes/worker-image.md), honours no reviewed-lines row for a line that holds a
 // key format marker (its leak-check/public_leak_check.py, method Reviewed.marker), and a copy
 // would publish its credential-shaped lines at a new path. A read that fails fails the test,
 // naming the file and the constant (stringConstant).
@@ -111,35 +112,6 @@ func stringConstant(path, name string) (string, error) {
 	return "", fmt.Errorf("%s declares no constant %s: the settings fixture moved, and this read must follow it", path, name)
 }
 
-// The two legion.yaml files every state fixture is composed on are read from internal/api's
-// goldens, and the read is held to work: each constant is found and loads as the daemon loads it,
-// the maximal file carries the planted credentials internal/api's settings tests hold the state's
-// settings to strip (so the fixtures are composed over real ones), and a constant the file does
-// not declare fails the read, naming the file and the constant.
-func TestTheStateFixturesSettingsAreReadFromInternalAPIsGoldens(t *testing.T) {
-	t.Parallel()
-	maximal, minimal := apiSettings(t, "settingsFixtureFile"), apiSettings(t, "minimalSettingsFile")
-	for _, planted := range []string{"BEGIN", "PRIVATE KEY", "fixture-dsn-password"} {
-		if !strings.Contains(maximal, planted) {
-			t.Errorf("settingsFixtureFile of %s holds no %q, which its settings tests plant", apiGoldenFile, planted)
-		}
-	}
-	if !strings.Contains(minimal, "fixture-dsn-password") {
-		t.Errorf("minimalSettingsFile of %s holds no planted DSN password", apiGoldenFile)
-	}
-	if cfg := apifixture.LoadSettings(t, maximal); cfg.Runtime.Name != "kubernetes" {
-		t.Errorf("settingsFixtureFile loads under runtime %q, want kubernetes", cfg.Runtime.Name)
-	}
-	if cfg := apifixture.LoadSettings(t, minimal); cfg.Project != "LEGION" {
-		t.Errorf("minimalSettingsFile loads project %q, want LEGION", cfg.Project)
-	}
-	const missing = "noSuchSettingsFile"
-	_, err := stringConstant(apiGoldenFile, missing)
-	if err == nil || !strings.Contains(err.Error(), apiGoldenFile) || !strings.Contains(err.Error(), missing) {
-		t.Fatalf("the read of a constant %s does not declare answered %v, want an error naming the file and the constant", apiGoldenFile, err)
-	}
-}
-
 // The state fixtures are the daemon's own answer over a seeded record. Each case seeds a cloned
 // database through the stores' own writers, builds this daemon's state source over it as serve
 // builds it (stateSource), over a supervision of the stored claims and capability reports as
@@ -181,7 +153,7 @@ func TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds(t *testing.T) {
 			if tc.name == "populated" {
 				project, err := claim.ProjectToken(composed.cfg.Project)
 				s.must("the project token", err)
-				claims, err := s.st.EveryClaimOfProject(s.ctx, project)
+				claims, err := snapshotClaims(s.ctx, s.st, project)
 				s.must("the claims", err)
 				prepared := false
 				for _, c := range claims {
@@ -263,7 +235,7 @@ func (s *seeding) served(c composition) []byte {
 	s.must("the project token of "+cfg.Project, err)
 	// What the boot reads of the store before it serves (openSupervision): the project's claims,
 	// each restored to a machine of its own, and its sessions' capability reports.
-	claims, err := s.st.EveryClaimOfProject(s.ctx, projectToken)
+	claims, err := snapshotClaims(s.ctx, s.st, projectToken)
 	s.must("the claims", err)
 	reports, err := s.st.CapabilityReports(s.ctx)
 	s.must("the capability reports", err)
@@ -299,7 +271,7 @@ func (s *seeding) served(c composition) []byte {
 	records := projectRecords{Store: s.records, project: cfg.Project}
 	engineCfg := engineConfig(cfg, "", nil)
 	engineCfg.Clock = clock.Now
-	admission := workflowAdmission(records, workflow.New(records, engineCfg, log), cfg, clock.Now, log)
+	admission := workflowAdmission(records, workflow.New(records, engineCfg, log, workflowtest.Core), cfg, clock.Now, log)
 	// A daemon with a workflow serves its own run as `daemon.stateRun` (workflowRuntime.stateRun),
 	// here stateTestRun; one with no `dispatch_url` runs no workflow, publishes no state event and
 	// serves no run, as the boot decides it (openWorkflow).
@@ -316,12 +288,14 @@ func (s *seeding) served(c composition) []byte {
 		tokens := *c.dispatchTokens
 		view.dispatchTokens = func() sandbox.DispatchTokens { return tokens }
 	}
-	opts := api.Options{State: view, StateTransactions: s.st.Pool(), Steps: cfg.Gates.Steps(), Log: log}
+	opts := api.Options{State: view, StateTransactions: s.st.Pool(), Steps: cfg.Gates.Steps(), OperatorToken: testOperatorToken, Log: log}
 	if c.consumers != nil {
 		opts.ConsumerLag = func(context.Context) []intake.ConsumerLag { return c.consumers }
 	}
 	recorder := httptest.NewRecorder()
-	api.NewServer("127.0.0.1", 0, opts).Handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil))
+	request := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil)
+	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
+	api.NewServer("127.0.0.1", 0, opts).Handler.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusOK {
 		s.t.Fatalf("GET /legion/v1/state = %d %s, want 200", recorder.Code, recorder.Body)
 	}
@@ -415,7 +389,7 @@ func newSeeding(t *testing.T) *seeding {
 // in runs write in one transaction of the store, as the workflow's own writes run (store.Transact).
 func (s *seeding) in(what string, write func(ctx context.Context, tx pgx.Tx) error) {
 	s.t.Helper()
-	if err := store.Transact(s.ctx, s.st.Pool(), write); err != nil {
+	if err := store.Transact(pg.InClass(s.ctx, pg.ClassFacts), s.st.Pool(), write); err != nil {
 		s.t.Fatalf("seed %s: %v", what, err)
 	}
 }

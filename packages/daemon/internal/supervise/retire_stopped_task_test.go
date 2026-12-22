@@ -70,14 +70,15 @@ func TestRetiringAStoppedPhasesTaskLeavesNothingOfItToSend(t *testing.T) {
 }
 
 // A task the daemon holds for its pod (Deps.DeliveryWaits) is held under the machine's one hold
-// source, and its retirement ends that same hold (Deps.DeliveryHoldEnds), though a take-back gave
-// the task a new id while it was held (takeBackPending): the hold lasts the task's life, so the
-// daemon's record of what waits keeps no hold the machine no longer has.
+// source, and its retirement ends that same hold (Deps.DeliveryHoldEnds), though a take-back took
+// the task back while it was held (takeBackPending): the hold lasts the task's life, so the
+// daemon's record of what waits keeps no hold the machine no longer has. The take-back keeps the
+// task's id (Delivery), so the hold's source never followed the id.
 //
-// The fault it guards: the machine named its hold by the task's id, so a take-back while the task
-// was held left a hold under the old id that no retirement ended, and it dated the claim's later
-// held messages from the old task's moment.
-func TestAHeldTaskEndsTheHoldItTookThoughATakeBackRenamedIt(t *testing.T) {
+// The fault it guards: the machine named its hold by the task's id, so a take-back that gave the
+// task a new id while it was held left a hold under the old id that no retirement ended, and it
+// dated the claim's later held messages from the old task's moment.
+func TestAHeldTaskEndsTheHoldItTookThoughATakeBackTookItBack(t *testing.T) {
 	t.Parallel()
 	restored := fixture(StateReady)
 	restored.Pending.Phase, restored.Pending.Generation, restored.Pending.Entry = phase.Implementing, restored.Generation, 3
@@ -104,8 +105,8 @@ func TestAHeldTaskEndsTheHoldItTookThoughATakeBackRenamedIt(t *testing.T) {
 	h.m.mu.Lock()
 	err := h.m.takeBackPending(h.ctx, taskRead)
 	h.m.mu.Unlock()
-	if after := h.m.Claim().Pending.ID; err != nil || after == before {
-		t.Fatalf("the take-back = %v and left the task as %s, want it under a new id", err, after)
+	if after := h.m.Claim().Pending.ID; err != nil || after != before {
+		t.Fatalf("the take-back = %v and left the task as %s, want it under its own id %s", err, after, before)
 	}
 	retired, err := h.m.RetireStoppedTask(h.ctx, phase.Implementing, restored.Generation, 3)
 	if err != nil || !retired {

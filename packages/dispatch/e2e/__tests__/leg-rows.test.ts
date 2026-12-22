@@ -57,7 +57,6 @@ test("spec groups with their own selections are each held to theirs, and pass wh
       leg("full-shard-2", ["c"], ["c"]),
       leg("full-shard-301", ["x"], ["x", "y"]),
       leg("full-shard-302", ["y"], ["x", "y"]),
-      leg("pull-request-shard-3", [], []),
     ])
   ).toEqual([]);
 });

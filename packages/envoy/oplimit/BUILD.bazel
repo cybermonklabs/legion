@@ -11,5 +11,4 @@ go_test(
     name = "oplimit_test",
     srcs = ["oplimit_test.go"],
     embed = [":oplimit"],
-    tags = ["native-envoy-go"],
 )

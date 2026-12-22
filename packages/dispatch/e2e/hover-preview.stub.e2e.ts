@@ -52,7 +52,7 @@ async function centreInBoard(page: Page, key: string): Promise<void> {
   }, key);
 }
 
-test("hovering a dispatch:// reference in a comment previews the target issue; Escape closes it @pr", async ({
+test("hovering a dispatch:// reference in a comment previews the target issue; Escape closes it", async ({
   page,
   scene,
 }, testInfo) => {
@@ -93,7 +93,7 @@ test("hovering a dispatch:// reference in a comment previews the target issue; E
   await expect(card).toHaveCount(0);
 });
 
-test("hovering a board card previews the issue and moving onto the card keeps it open @pr", async ({
+test("hovering a board card previews the issue and moving onto the card keeps it open", async ({
   page,
   scene,
 }, testInfo) => {
@@ -163,7 +163,7 @@ test("hovering a board card previews the issue and moving onto the card keeps it
   await expect(page.getByRole("tooltip")).toHaveCount(0);
 });
 
-test("a card survives a held-button drag that leaves its reference and comes back @pr", async ({
+test("a card survives a held-button drag that leaves its reference and comes back", async ({
   page,
   scene,
 }) => {
@@ -225,7 +225,7 @@ test("a card survives a held-button drag that leaves its reference and comes bac
   await page.mouse.up();
 });
 
-test("a card survives a held-button move from the card back onto its reference @pr", async ({
+test("a card survives a held-button move from the card back onto its reference", async ({
   page,
   scene,
 }) => {

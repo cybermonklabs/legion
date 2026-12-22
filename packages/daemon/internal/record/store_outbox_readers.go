@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 )
@@ -236,6 +235,23 @@ func (s *Postgres) OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, ki
 	return queued, nil
 }
 
+// OlderRoleMessageQueued says whether the outbox still holds a role_message row of issue for role,
+// other than a conflict notice, older than row id, due, running or backing off. Role messages reach
+// a role in the order they were made (internal/daemon's roleMessage): each retries on its own
+// backoff, so a newer one can come due first. A conflict notice keeps its own lane of rules
+// (internal/daemon's conflictRoleMessage) and is not ordered with them. An issue's rows all have
+// its project, and outbox_issue serves the read.
+func (s *Postgres) OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue, role string, id int64) (bool, error) {
+	var queued bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox
+		where issue = $1 and id < $3 and kind = `+sqlText(string(OutboxKindRoleMessage))+`
+			and payload->>'role' = $2 and payload->'conflict' is null)`,
+		issue, role, id).Scan(&queued); err != nil {
+		return false, fmt.Errorf("read whether an older role message of %s for %s is still queued: %w", issue, role, err)
+	}
+	return queued, nil
+}
+
 // TaskBranchQueued says whether the outbox still holds a task_branch row (TaskBranch) of task of
 // issue at generation that serves the join of attempt — due, running or backing off — so that join
 // has not ended: a row finishes when its join ends, or when it serves a generation the issue has
@@ -248,6 +264,25 @@ func (s *Postgres) TaskBranchQueued(ctx context.Context, tx pgx.Tx, issue string
 		return false, fmt.Errorf("read whether the branch row of task %s of %s at generation %d, attempt %d, is still queued: %w", task, issue, generation, attempt, err)
 	}
 	return queued, nil
+}
+
+// OldestRoleMessage is the oldest role_message row of issue for role, other than a conflict
+// notice and row except, the outbox still holds, and whether it holds one: the one the order of
+// role messages lets run once except, a role message that finishes, is gone
+// (OlderRoleMessageQueued). except is read past because a finish may write before its delete.
+// outbox_issue serves the read.
+func (s *Postgres) OldestRoleMessage(ctx context.Context, tx pgx.Tx, issue, role string, except int64) (OutboxRow, bool, error) {
+	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
+		where issue = $1 and id <> $3 and kind = `+sqlText(string(OutboxKindRoleMessage))+`
+			and payload->>'role' = $2 and payload->'conflict' is null
+		order by id limit 1`, issue, role, except))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return OutboxRow{}, false, nil
+	}
+	if err != nil {
+		return OutboxRow{}, false, fmt.Errorf("read the oldest role message of %s for %s: %w", issue, role, err)
+	}
+	return row, true, nil
 }
 
 // StepStopQueued says whether the outbox still holds a supervise row of issue whose op is
@@ -340,8 +375,10 @@ func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project strin
 // it then waits on no running row, as it did before the lanes. A start fenced behind an
 // issue_release row of its issue — an older one, or the teardown of a committed release whatever
 // the start's age (outboxInOrder) — is held and listed the same way: on the release's teardown
-// while it runs, and by nothing while the teardown waits for its retry. Board rows are never held: their lane
-// runs them as they come due. A row the lane rule holds fails the claim, so the claim's negation
+// while it runs, and by nothing while the teardown waits for its retry. Board rows are never held by
+// the lane rule: their lane runs them as they come due. A role message that an older role message to
+// the same role precedes is not held here either: it runs, and its executor answers it with a wait
+// (OlderRoleMessageQueued, internal/daemon's roleMessage). A row the lane rule holds fails the claim, so the claim's negation
 // adds no row to the lane rule's; it is written out because Postgres types a parameter by its uses
 // and refuses a statement with one it never uses, and the ordering rules' kinds are among the
 // parameters every fragment shares.
@@ -478,14 +515,15 @@ func pauseHeldRows(ctx context.Context, tx pgx.Tx, statement, project string, no
 // `claim`. A start, a phase-ended message, a hook's words, an update ask and a merge forward's
 // message are for the claim they name, which their writer names wherever it is not the role's own
 // token, and otherwise for the role's own claim on the row's own issue, as the executors read it
-// (ClaimOrOwn, SuperviseRequest.ClaimOf); the merge-queue message goes to the issue's merger, whose
-// token its executor builds (the daemon's mergeQueueRemoval); a role message names the claim's
-// token itself (record.RoleMessage.Role); and a kept prompt to an agent of a task names the claim
-// it carries, the worker on that agent's step, which can be another role's claim
+// (ClaimOrOwn, SuperviseRequest.ClaimOf); a message for a released agent names that role too.
+// The merge-queue message goes to the issue's merger, whose token its executor builds (the
+// daemon's mergeQueueRemoval); a role message names the claim's token itself
+// (record.RoleMessage.Role); and a kept prompt to an agent of a task names the claim it carries,
+// the worker on that agent's step, which can be another role's claim
 // (record.CapPrompt.Claim, the daemon's capPrompt).
 func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Token) claim.Token {
 	switch row.Kind {
-	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward:
+	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward, OutboxKindAgentMessage:
 		if named != "" {
 			return named
 		}

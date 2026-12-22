@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"fmt"
 	"sync"
 	"testing"
@@ -41,7 +40,7 @@ import (
 // attempt ends; with nats.go's, the forward does.
 func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *testing.T) {
 	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
-	client, hold := heldHandshakeClient(t)
+	client, hold := heldHandshakeClient(t, answered(t)...)
 	conn := client.Connection()
 	responder := testnats.Connect(t, testnats.URL(t))
 	subject := fmt.Sprintf("held-handshake.answer.%d", time.Now().UnixNano())
@@ -53,7 +52,7 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 	}); err != nil {
 		t.Fatalf("subscribe the responder: %v", err)
 	}
-	if err := responder.Flush(); err != nil {
+	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the responder: %v", err)
 	}
 	stored := contracts.LegacyAgentSubject(fmt.Sprintf("ses_held_handshake_client_answer_%d", time.Now().UnixNano()))
@@ -77,8 +76,11 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 		err   error
 	}
 	answers := make(chan answer, 3)
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
+	// The requests' bounds are the shared wait's (testwait.Context, and testnats.Context for the
+	// forward, whose window must report a deadline), not a minute of the row's own: the row waits
+	// for a step the machine can delay before it lets them go, and a request whose bound ended first
+	// would answer that end rather than the reply in its inbox.
+	ctx := testwait.Context(t)
 	go func() {
 		reply, err := client.RequestCore(ctx, subject, conn.NewInbox(), nats.Header{"Envoy-Probe": []string{"held-handshake"}})
 		answers <- answer{what: "RequestCore", reply: reply, err: err}
@@ -87,7 +89,7 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 		reply, err := client.requestConfirmed(ctx, subject, []byte("{}"))
 		answers <- answer{what: "requestConfirmed", reply: reply, err: err}
 	}()
-	forward, err := client.StartRequestStoredTo(stored, contracts.Envelope{EventID: "evt-held-handshake-client-answer", Topic: stored}, "held-handshake-client-answer", time.Minute, Keep{})
+	forward, err := client.StartRequestStoredWithin(testnats.Context(t), stored, contracts.Envelope{EventID: "evt-held-handshake-client-answer", Topic: stored}, "held-handshake-client-answer", Keep{})
 	if err != nil {
 		t.Fatalf("control: the forward's send answered %v, want it sent", err)
 	}
@@ -113,17 +115,13 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 	}
 	// The server takes the responder's answers before it answers the responder's flush, and sends
 	// them to the client before it answers the client's own flush.
-	if err := responder.Flush(); err != nil {
+	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("control: flush the responder: %v", err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("control: flush the client's connection: %v", err)
 	}
-	testwait.WithinPolling(t, 30*time.Second, time.Millisecond, "the stream's acknowledgement to reach the forward's inbox",
-		func() bool {
-			pending, _, _ := forward.replies.Pending()
-			return pending > 0
-		})
+	untilPending(t, forward.replies, "the stream's acknowledgement to reach the forward's inbox")
 	if subscribed := conn.NumSubscriptions() - before; subscribed < 3 {
 		t.Fatalf("control: the requests hold %d subscriptions on the connection, want their three inboxes", subscribed)
 	}
@@ -166,6 +164,5 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 	}
 
 	releaseUntilConnected(t, hold, conn)
-	testwait.WithinPolling(t, 30*time.Second, 10*time.Millisecond, "every request's inbox to be gone once the hold was released",
-		func() bool { return conn.NumSubscriptions() == before })
+	untilSubscriptions(t, conn, before, "every request's inbox to be gone once the hold was released")
 }

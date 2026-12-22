@@ -120,7 +120,7 @@ type tasksRig struct {
 	attestationCompareControl string
 
 	// What the walk saw.
-	// queue holds the prompts nextPrompt took while waiting for others (takeStarts).
+	// queue holds the prompts nextPrompt took while waiting for others (takeStarts, stepWhere).
 	queue []takenPrompt
 	// prompts is a line for each prompt an agent was given, in order.
 	prompts []string
@@ -964,7 +964,7 @@ func (r *tasksRig) agentOf(spec runtime.SpawnSpec) *stepClaimant {
 	address := r.built.address
 	r.built.mu.Unlock()
 	_, name, _ := spec.Claim.Cut()
-	session := "ses_" + string(name) + "_" + randomSuffix(t)[:6]
+	session := r.newSession(string(name))
 	if resumed := resumedSession(spec); resumed != "" {
 		session = resumed
 	}
@@ -1198,19 +1198,37 @@ func (r *tasksRig) walkOn(until func() bool) {
 	}
 }
 
-// nextStep is the next prompt any agent of the issue is given that tells a step of a task
-// (nextPrompt), passing over each that tells none (passOver), taken (take), with its agent.
+// nextStep is the next prompt any agent of the issue is given that tells a step of a task, taken,
+// with its agent: stepWhere of every step.
 func (r *tasksRig) nextStep(what string) (*stepClaimant, taskStep) {
 	r.t.Helper()
+	return r.stepWhere(what, func(taskStep) bool { return true })
+}
+
+// stepWhere is the first prompt any agent of the issue is given (nextPrompt) that tells a step of a
+// task that want holds of, taken (take), with its agent. It passes over each prompt that tells no
+// step (passOver), and holds back each step that want does not hold of (queue), in the order given,
+// for the walk to take after it. The daemon gives some steps to two agents in one move and promises
+// no order between their prompts: the pass of the last step of the task that merges starts its
+// merger and gives its retro beside it (workflow's giveRetroBesideMerge). A test that waits for one
+// such step names it here, so either order of arrival passes, and a step that never comes still
+// fails the wait.
+func (r *tasksRig) stepWhere(what string, want func(taskStep) bool) (*stepClaimant, taskStep) {
+	r.t.Helper()
+	var held []takenPrompt
 	for {
 		c, prompt := r.nextPrompt(what)
 		step, ok := taskStepOf(prompt)
-		if !ok {
+		switch {
+		case !ok:
 			r.passOver(c, prompt)
-			continue
+		case want(step):
+			r.queue = append(held, r.queue...)
+			r.take(c, prompt, step)
+			return c, step
+		default:
+			held = append(held, takenPrompt{agent: c, prompt: prompt})
 		}
-		r.take(c, prompt, step)
-		return c, step
 	}
 }
 
@@ -1304,7 +1322,7 @@ func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
 			"head": step.branch, "base": base, "body": "Dispatch: " + r.key}, http.StatusCreated, nil)
 	}
 	req := api.HandoffCompleteRequest{Summary: "implemented task " + step.task, Commit: last}
-	req.HandoffID, req.HandoffVersion = r.writeHandoff(c.session, "implement")
+	req.Report = r.report(c.session, "implement")
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the completion of the implementer of task %s = %d %s, want 200", step.task, status, body)
 	}
@@ -1358,7 +1376,7 @@ func (r *tasksRig) review(c *stepClaimant, step taskStep) {
 	head := r.repo.Head(t, step.branch)
 	r.waitProcessed(r.personReviews(number, "APPROVED", head))
 	req := api.HandoffCompleteRequest{Summary: "approved task " + step.task, Commit: head}
-	req.HandoffID, req.HandoffVersion = r.writeHandoff(c.session, "review")
+	req.Report = r.report(c.session, "review")
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the completion of the reviewer of task %s = %d %s, want 200", step.task, status, body)
 	}
@@ -1412,7 +1430,7 @@ func (r *tasksRig) test(c *stepClaimant, step taskStep) {
 		r.tested[path] = string(content)
 	}
 	req := api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass", Commit: r.inPod(step.dir, "rev-parse", "HEAD")}
-	req.HandoffID, req.HandoffVersion = r.writeHandoff(c.session, "test")
+	req.Report = r.report(c.session, "test")
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the tester's completion of task %s = %d %s, want 200", step.task, status, body)
 	}

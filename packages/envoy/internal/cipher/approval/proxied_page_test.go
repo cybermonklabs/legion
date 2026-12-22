@@ -52,7 +52,7 @@ func TestTheApprovalPagePrintsTheKindOfASecretWithNoProfile(t *testing.T) {
 			r := newRig(t)
 			local := r.machine.Secrets.(*memory.Store)
 			local.Put(proxiedSecret(c.kind))
-			r.machine.Policy = policytest.ProfiledCurrent(t, local, policytest.KindsFileOf(proxiedKinds))
+			r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, policytest.KindsFileOf(proxiedKinds))
 			served := r.machine.Policy.Get().Secrets["DEEL_TOKEN"]
 			if served.Proxy != c.kind || served.Profile != nil || served.ProfileDigest == "" {
 				t.Fatalf("DEEL_TOKEN is served behind %q with profile %v and fingerprint %q; want behind %s by its tag alone, with a fingerprint", served.Proxy, served.Profile, served.ProfileDigest, c.kind)
@@ -78,8 +78,8 @@ func TestTheApprovalPagePrintsTheKindOfASecretWithNoProfile(t *testing.T) {
 			if form == nil {
 				t.Fatalf("the page for %s offers no decision", p.recordID)
 			}
-			if want := p.recordID + " DEEL_TOKEN " + served.ProfileDigest; len(form["profile_digest"]) != 1 || form["profile_digest"][0] != want {
-				t.Fatalf("the decision form carries the fingerprints %q; want [%q], the one the page printed", form["profile_digest"], want)
+			if want := p.recordID + "=" + shownScope(t, r.machine, p.recordID); len(form["scope_digest"]) != 1 || form["scope_digest"][0] != want {
+				t.Fatalf("the decision form carries scope digests %q; want [%q]", form["scope_digest"], want)
 			}
 		})
 	}
@@ -88,7 +88,7 @@ func TestTheApprovalPagePrintsTheKindOfASecretWithNoProfile(t *testing.T) {
 // TestAnApprovalIsBoundToTheKindOfASecretWithNoProfile: an approval of a stored secret behind a
 // kind is bound to the kind its page printed, as an approval of a profile is bound to its profile:
 // once the secret's proxy tag names another kind, or is taken off, after the page was made, the
-// approval is refused, 403 Profile changed with nothing decided, since what it would grant is not
+// approval is refused for that record with SCOPE_CHANGED, since what it grants is not
 // what the person read; and so is the approval of a page that printed the secret behind no kind
 // once a tag puts it behind one. The page opened again prints the secret as it is now, and that
 // page's approval grants. The control: the same flow with no retag grants from the first page.
@@ -106,7 +106,7 @@ func TestAnApprovalIsBoundToTheKindOfASecretWithNoProfile(t *testing.T) {
 			r := newRig(t)
 			local := r.machine.Secrets.(*memory.Store)
 			local.Put(proxiedSecret(c.printed))
-			r.machine.Policy = policytest.ProfiledCurrent(t, local, policytest.KindsFileOf(proxiedKinds))
+			r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, policytest.KindsFileOf(proxiedKinds))
 			enrollmentID, key := r.benSession(t, "ben-box")
 			p := r.request(t, enrollmentID, key, "export the payroll", nil, "", "DEEL_TOKEN")
 
@@ -133,8 +133,8 @@ func TestAnApprovalIsBoundToTheKindOfASecretWithNoProfile(t *testing.T) {
 				}
 				return
 			}
-			if res.Status != http.StatusForbidden || !strings.Contains(pageText(t, res.Body), "Profile changed") {
-				t.Fatalf("an approval from the page printed before the retag = %d, want 403 Profile changed:\n%s", res.Status, res.Body)
+			if res.Status != http.StatusSeeOther || !strings.Contains(res.Header.Get("Location"), p.recordID+":SCOPE_CHANGED") {
+				t.Fatalf("approval before the retag = %d to %q; want 303 SCOPE_CHANGED", res.Status, res.Header.Get("Location"))
 			}
 			r.requirePending(t, p.recordID)
 

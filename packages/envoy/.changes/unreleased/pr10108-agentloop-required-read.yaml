@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  agentloop's `Request.Check` can refuse a reply with `agentloop.CallOneOf`, which names the tools
+  the call answering the refusal must call one of. That call sends the provider's tool choice that
+  requires one: for one tool, the choice that names it, with every tool still offered; for several,
+  `"required"`, with those tools offered alone. A model that answers a forced tool choice with a 400
+  (Claude Opus 5.5, Sonnet 5.5, Fable 5.1 and 5.2, and Mythos 5.1 and 5.2) is offered those tools
+  alone with an `auto` choice, and a structured reply that calls none of them is asked again with
+  the same sentence. A cut answering call that is made again still requires those tools. A run with
+  no `Check` sends what it sent before.

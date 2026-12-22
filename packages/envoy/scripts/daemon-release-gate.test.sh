@@ -18,7 +18,8 @@
 # Print npm's node and CLI paths for all groups to share: bash scripts/daemon-release-gate.test.sh --real-npm
 # Run every group, one at a time:
 #   failed=0; for g in $(bash scripts/daemon-release-gate.test.sh --groups); do bash scripts/daemon-release-gate.test.sh "$g" || failed=1; done; [ "$failed" = 0 ]
-# CI queues one pool entry per group. The group runner gives each run its own temporary directory,
+# CI runs each group as a part of //packages/envoy/scripts:daemon_release_gate_test, in a process of
+# its own (bazel/sh/harness.sh). The group runner gives each run its own temporary directory,
 # fakes and case roots.
 set -euo pipefail
 

@@ -356,8 +356,9 @@ func TestTheHubReportsALostConnectionAndItsReturn(t *testing.T) {
 	// the redial's wait.
 	testwait.Receive(t, "OnDisconnected after the backend was killed", probe.disconnected)
 	// The first timer the hub arms once its connection is lost is that backoff, and it dials nothing
-	// before the backoff ends. A hub that redialed without one has dialed again before it arms any
-	// timer (its LISTEN's deadline is the first), so the count read here shows it.
+	// before the backoff ends. A hub that redialed without one arms its dial's deadline first and
+	// dials at once, so the count read here can show it, and it never arms the backoff awaited
+	// below, whose wait fails it.
 	fake.AwaitArmed(t, "a timer armed after the first hub's backend was killed", 1)
 	if dialed := probe.dialed(); dialed != 1 {
 		t.Fatalf("the first hub dialed %d connections before its backoff ended, want 1: it redialed without backing off", dialed)

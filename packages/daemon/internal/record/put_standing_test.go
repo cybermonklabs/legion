@@ -62,3 +62,43 @@ func TestOnlyPutStandingWritesWhereAnIssueStands(t *testing.T) {
 	}
 	stands(phase.Testing, "a refused PutStanding")
 }
+
+// Both public issue writers refuse a standing that names no phase and every generation that cannot
+// fit a bigint before touching the transaction. A nil transaction makes a missing guard fail at its
+// first use.
+func TestBothIssueWritersRefuseNoPhaseAndGenerationOverflow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	records := NewStore()
+	writers := map[string]func(Issue, PhaseCopy) (string, error){
+		"PutStanding": func(issue Issue, stands PhaseCopy) (string, error) {
+			return "", records.PutStanding(ctx, nil, issue, stands)
+		},
+		"PutStandingNotingGatewayClass": func(issue Issue, stands PhaseCopy) (string, error) {
+			return records.PutStandingNotingGatewayClass(ctx, nil, issue, stands)
+		},
+	}
+	for writer, write := range writers {
+		t.Run(writer, func(t *testing.T) {
+			for name, tc := range map[string]struct {
+				edit   func(*Issue)
+				stands PhaseCopy
+				want   string
+			}{
+				"no phase":        {func(*Issue) {}, PhaseCopy{}, "names no phase"},
+				"generation":      {func(issue *Issue) { issue.Generation = 1 << 63 }, PhaseCopy{Phase: phase.Admitted}, "generation"},
+				"next change":     {func(issue *Issue) { issue.NextChange = 1 << 63 }, PhaseCopy{Phase: phase.Admitted}, "next change"},
+				"tree generation": {func(issue *Issue) { issue.TreeGeneration = 1 << 63 }, PhaseCopy{Phase: phase.Admitted}, "tree generation"},
+			} {
+				t.Run(name, func(t *testing.T) {
+					issue := issueFixture("LEGION-208")
+					tc.edit(&issue)
+					key, err := write(issue, tc.stands)
+					if key != "" || err == nil || !strings.Contains(err.Error(), issue.Key) || !strings.Contains(err.Error(), tc.want) {
+						t.Fatalf("%s with %s = (%q, %v), want no queued key and an error naming %s and %q", writer, name, key, err, issue.Key, tc.want)
+					}
+				})
+			}
+		})
+	}
+}

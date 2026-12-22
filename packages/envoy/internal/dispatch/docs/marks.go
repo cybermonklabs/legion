@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
@@ -392,15 +393,15 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 			return nil
 		}
 
-		// An accept is one implicit operation, so every run its own update inserts is its own and
-		// no tree diff tells them apart: recordInsertedText reads the blocks it inserted into and
-		// this hands them straight back (editBatch.writes, LEGION-269). It stamps no block ids -
-		// a replacement's blocks are minted by pmdoc.Parse already, and EnsureBlockIDs would also
-		// repair a repeat the live document carries, which is settlement's to repair and a
-		// write's to leave as it found it (TestWritesBesideALiveRepeatedBlockIDAreTaken). Text
-		// left in a block with no id at all - the far half of a split, which no caller can
-		// address either - is simply not tracked, so the check under-reports there rather than
-		// naming a block nobody can name.
+		// An accept or a reject is one implicit operation, so every run its own update inserts is
+		// its own and no tree diff tells them apart: recordInsertedText reads the blocks it
+		// inserted into and this hands them straight back (editBatch.writes). It
+		// stamps no block ids - a replacement's blocks are minted by pmdoc.Parse already, and
+		// EnsureBlockIDs would also repair a repeat the live document carries, which is
+		// settlement's to repair and a write's to leave as it found it
+		// (TestWritesBesideALiveRepeatedBlockIDAreTaken). Text left in a block with no id at all -
+		// the far half of a split, which no caller can address either - is simply not tracked, so
+		// the check under-reports there rather than naming a block nobody can name.
 		//
 		// The write judges next against tree, which is what the fork holds until it writes
 		// (pmdoc.UpdateDocument). next is validated first, and a tree Validate refuses is refused
@@ -413,7 +414,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 				return err
 			}
 			written := editBatch{tree: next, operations: 1}
-			return recordInsertedText(ctx, artifactID, id, fragment, since, written.writes, func() error {
+			return recordInsertedText(ctx, artifactID, id, !accept, fragment, since, written.writes, func() error {
 				var updateErr error
 				transact(func(txn *crdt.Transaction) {
 					updateErr = pmdoc.UpdateDocument(txn, fragment, valid, tree)
@@ -424,8 +425,11 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 				return updateErr
 			})
 		}
-		// A reject is not checked: it removes the text a browser insert added, which gives back
-		// the document the insert started from.
+		// A reject removes the marked insert and skips the accept-only checks below. Its update
+		// can still reinsert kept text under this write's client ID: a block join keeps one
+		// element and rewrites the other's kept text, and a single text diff can rewrite text
+		// between separate marked runs within one block. A concurrent deletion can take that
+		// reinserted text, so the loss check protects it as it protects an accept's text.
 		if !accept {
 			next, err := rejectedInsert(tree, id)
 			if err != nil {
@@ -673,15 +677,21 @@ func (t anchorTarget) anchoredOn() string {
 	return `anchor is not null and anchor->>'artifact_id' = $1 and ` + t.artifactID + ` = $1::uuid`
 }
 
-// recordedMarksQuery is the statement that lists the anchor and mark type of every row of
-// target's table whose anchor names the artifact $1.
-func recordedMarksQuery(target anchorTarget) string {
-	return fmt.Sprintf(`
-		select anchor, %s
-		from %s
-		where %s
-	`, commentMarkType(target.table), target.table, target.anchoredOn())
-}
+// recordedAskMarksQuery and recordedCommentMarksQuery list the anchor and mark type of every row of
+// asks and of comments whose anchor names the artifact $1 (anchorTarget.anchoredOn). Each is named
+// so the static guards read its text where recordedMarkRefs sends it.
+var (
+	recordedAskMarksQuery = `
+		select anchor, ` + commentMarkType(asksAnchorTarget.table) + `
+		from ` + asksAnchorTarget.table + `
+		where ` + asksAnchorTarget.anchoredOn() + `
+	`
+	recordedCommentMarksQuery = `
+		select anchor, ` + commentMarkType(commentsAnchorTarget.table) + `
+		from ` + commentsAnchorTarget.table + `
+		where ` + commentsAnchorTarget.anchoredOn() + `
+	`
+)
 
 // recordedMarkRefs is every mark an ask or comment row anchored on artifactID records, read by the
 // anchor's artifact alone whatever an ask's block_artifact_id holds: an ask that also names an ask
@@ -689,34 +699,41 @@ func recordedMarksQuery(target anchorTarget) string {
 // other anchor readers read it.
 func (s *Service) recordedMarkRefs(ctx context.Context, artifactID string) (map[pmdoc.MarkRef]struct{}, error) {
 	recorded := make(map[pmdoc.MarkRef]struct{})
-	for _, target := range anchorTargets {
-		rows, err := s.queryFrom(ctx).Query(ctx, recordedMarksQuery(target), artifactID)
-		if err != nil {
-			return nil, fmt.Errorf("list recorded %s marks: %w", target.table, err)
-		}
-		for rows.Next() {
-			var encoded []byte
-			var markType string
-			if err := rows.Scan(&encoded, &markType); err != nil {
-				rows.Close()
-				return nil, fmt.Errorf("scan recorded %s mark: %w", target.table, err)
-			}
-			var anchor model.Anchor
-			if err := model.DecodeAnchor(encoded, &anchor); err != nil {
-				rows.Close()
-				return nil, fmt.Errorf("decode recorded %s mark: %w", target.table, err)
-			}
-			if anchor.MarkID != "" {
-				recorded[pmdoc.MarkRef{Type: markType, ID: anchor.MarkID}] = struct{}{}
-			}
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("list recorded %s marks: %w", target.table, err)
-		}
-		rows.Close()
+	q := s.queryFrom(ctx)
+	asks, err := q.Query(ctx, recordedAskMarksQuery, artifactID)
+	if err := collectRecordedMarks(recorded, asksAnchorTarget.table, asks, err); err != nil {
+		return nil, err
+	}
+	comments, err := q.Query(ctx, recordedCommentMarksQuery, artifactID)
+	if err := collectRecordedMarks(recorded, commentsAnchorTarget.table, comments, err); err != nil {
+		return nil, err
 	}
 	return recorded, nil
+}
+
+func collectRecordedMarks(recorded map[pmdoc.MarkRef]struct{}, table string, rows pgx.Rows, err error) error {
+	if err != nil {
+		return fmt.Errorf("list recorded %s marks: %w", table, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var encoded []byte
+		var markType string
+		if err := rows.Scan(&encoded, &markType); err != nil {
+			return fmt.Errorf("scan recorded %s mark: %w", table, err)
+		}
+		var anchor model.Anchor
+		if err := model.DecodeAnchor(encoded, &anchor); err != nil {
+			return fmt.Errorf("decode recorded %s mark: %w", table, err)
+		}
+		if anchor.MarkID != "" {
+			recorded[pmdoc.MarkRef{Type: markType, ID: anchor.MarkID}] = struct{}{}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("list recorded %s marks: %w", table, err)
+	}
+	return nil
 }
 
 // sweepUnrecordedMarks removes every ask, comment or suggestion mark of this tree that no row

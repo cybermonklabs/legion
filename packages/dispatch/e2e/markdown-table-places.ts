@@ -52,7 +52,7 @@ import {
 } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { setModelRules } from "./fake-model-helpers";
-import { askCard, inboxPane, selectRow } from "./inbox-pane";
+import { answerEntries, askCard, inboxPane, openAnswered, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
 import { openIssueDetails } from "./issue-details";
 import { openDetails } from "./issue-page";
@@ -192,6 +192,14 @@ const READING_MOUNTS: Partial<
     ),
     "features/activity/EventBody.tsx EventBody": body("activity-event-body"),
   },
+  "agent-event-words": {
+    "features/agent-view/AgentThread.tsx EventPart #1": inline(
+      "EventPart's source heading, under the diff host, which paints plain text"
+    ),
+    "features/agent-view/AgentThread.tsx EventPart #2": inline(
+      "EventPart's event words, under the diff host, which paints plain text"
+    ),
+  },
   "agent-held-send": {
     "features/conversation/PendingSendTurn.tsx PendingSendTurn": body("agent-held-send"),
   },
@@ -212,21 +220,21 @@ const READING_MOUNTS: Partial<
     "features/ask-body/AskCompletionCard.tsx AnsweredAsk #2": body("answered-ask (Other answer)"),
     "features/ask-body/AskCompletionCard.tsx AnsweredAsk #3": body("answered-ask (answer text)"),
   },
-  "answers-answer": { "features/answers/AnswersPage.tsx AnswerRow": body("answers-answer") },
+  "answers-answer": { "features/inbox/DonePane.tsx RecordEntry": body("answers-answer") },
   "answers-chosen-options": {
-    "features/answers/AnswersPage.tsx AnswerRow": inline("AnswerRow's chosen option, in its pill"),
+    "features/inbox/DonePane.tsx RecordEntry": inline("RecordEntry's chosen option, in its pill"),
     "features/issue-page/NodeRow.tsx AnswerChoices": inline(
       "AnswerChoices' chosen option in an outline row"
     ),
   },
   "answers-reply": {
-    "features/answers/AnswersPage.tsx AnswerRow": preview(
-      "AnswerRow's reply, clamped to three lines"
+    "features/inbox/DonePane.tsx RecordEntry": preview(
+      "RecordEntry's reply, clamped to three lines"
     ),
   },
   "answers-subject": {
-    "features/answers/AnswersPage.tsx AnswerRow": preview(
-      "AnswerRow's question, clamped to two lines"
+    "features/inbox/Inbox.tsx AnsweredShortRow": preview(
+      "AnsweredShortRow's question in Done's list, one or two lines"
     ),
   },
   "approval-ask-question": {
@@ -745,7 +753,10 @@ export async function visitBlockPlaces(
           { text: markdown, type: "reasoning" },
           { text: "The release checks are ready.", type: "text" },
         ]);
-        return view.getByTestId("agent-reasoning");
+        const reasoning = view.getByTestId("agent-reasoning");
+        // A settled turn's reasoning is folded away until a press opens it.
+        await reasoning.getByTestId("agent-reasoning-toggle").click();
+        return reasoning;
       }),
       "agent-held-send": agents(async () => {
         const lead = "Ready for the next check.";
@@ -792,8 +803,8 @@ export async function visitBlockPlaces(
       "answers-answer": inbox(async () => {
         const asked = await ask();
         await answer(asked.id, markdown);
-        await page.goto("/answers");
-        return page.locator(`[data-answer-row="${asked.id}"]`);
+        await openAnswered(page, asked.id);
+        return answerEntries(page, asked.id, "answer");
       }),
       "approval-ask-question": inbox(async () => {
         const { artifact } = await createIssueArtifact(

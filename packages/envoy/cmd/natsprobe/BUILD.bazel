@@ -7,7 +7,6 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/cipheraddr",
-        "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/clock",
         "//packages/envoy/natsconn",
@@ -25,9 +24,11 @@ go_binary(
 
 go_test(
     name = "natsprobe_test",
-    srcs = ["main_test.go"],
+    srcs = [
+        "machine_key_test.go",
+        "main_test.go",
+    ],
     embed = [":natsprobe_lib"],
-    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/identity",

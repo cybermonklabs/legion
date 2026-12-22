@@ -1,0 +1,7 @@
+on: pull_request
+jobs:
+  lint:
+    uses: ./.github/workflows/called.yaml
+    with:
+      k: x
+      x: 'true'

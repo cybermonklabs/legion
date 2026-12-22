@@ -227,6 +227,9 @@ type CIObservation struct {
 	// ObservedAt orders observations of one run: completed_at, else started_at
 	// (check runs) or updated_at (suites).
 	ObservedAt string
+	// StartedAt is a check run's started_at, "" for a suite and for a run GitHub gave none: when
+	// the run began, which decides whether a run of ci-ok's proves a check (CIOKRunProves).
+	StartedAt string
 }
 
 // GithubCIObservations extracts one CI observation per associated PR. Both
@@ -367,6 +370,7 @@ func GithubCIObservation(event string, object map[string]any, owner, repo, numbe
 		obs.CheckName = stringValue(object["name"])
 		obs.URL = stringValue(object["html_url"])
 		obs.ObservedAt = cmp.Or(stringValue(object["completed_at"]), stringValue(object["started_at"]))
+		obs.StartedAt = stringValue(object["started_at"])
 	} else {
 		obs.SuiteID = nestedNumberString(object, "id")
 		if listed, ok := object["pull_requests"].([]any); ok {
@@ -388,6 +392,7 @@ func NormalizeCIObservation(obs CIObservation, run bool) (CIObservation, bool) {
 	obs.Conclusion = truncateWithEllipsis(obs.Conclusion, maxEnvelopeTextRunes)
 	obs.URL = truncateWithEllipsis(obs.URL, maxEnvelopeTextRunes)
 	obs.ObservedAt = truncateWithEllipsis(obs.ObservedAt, maxEnvelopeTextRunes)
+	obs.StartedAt = truncateWithEllipsis(obs.StartedAt, maxEnvelopeTextRunes)
 	return obs, true
 }
 
@@ -450,7 +455,8 @@ func TerminalStatusState(state string) bool {
 //
 // Its caller is the CI reconcile's githubRepoStatusObservation, for each status of
 // GET /repos/{owner}/{repo}/commits/{sha}/status. No webhook maps a status: GitHub's status event
-// carries no pull request, and the listener drops it.
+// carries no pull request, and the listener records none; it publishes a status's copy alone
+// (GithubCICopy).
 func NormalizeStatusObservation(obs StatusObservation) (StatusObservation, bool) {
 	obs.Context = checkName(obs.Context)
 	obs.State = strings.ToLower(obs.State)
@@ -470,6 +476,20 @@ const LegionVerdictCheck = "legion-verdict"
 // verdict (mergewindow.CheckRunName). The listener's CI store (cistore) names it too, to tell the
 // window's own run, posted by the window's App, from the CI runs of the head.
 const MergeWindowCheck = "merge-window"
+
+// MergeBotCheck is the check run Dispatch's merge bot posts on a head (mergewindow.BotCheckRunName).
+// The listener's CI store names it too, to tell the bot's own run, posted by the bot's App, from
+// the CI runs of the head.
+const MergeBotCheck = "merge-bot"
+
+// SelfDependentCheck reports whether name is the merge bot's run (MergeBotCheck) or the merge
+// window's (MergeWindowCheck), which Dispatch posts about a head's CI, never as a part of it. A
+// Verification check cannot take either as its CI proof (docs.CICheckRule): the bot's run passes
+// only after the head's group passed, and a group takes only approved heads, so a reviewer who
+// waited for it would never approve. Names compare exactly, as GitHub's check runs are named.
+func SelfDependentCheck(name string) bool {
+	return name == MergeBotCheck || name == MergeWindowCheck
+}
 
 // ReviewerVerdict is what the shared rule says about one check run's name and the App that
 // created it, against the verdict App's id.
@@ -736,8 +756,8 @@ var githubEventKinds = map[string]string{
 	"issues":                        "issue",
 	"sub_issues":                    "sub_issue",
 	"push":                          "push",
-	"check_run":                     "ci",
-	"check_suite":                   "ci",
+	"check_run":                     GithubCIKind,
+	"check_suite":                   GithubCIKind,
 	"workflow_run":                  "workflow",
 	"issue_comment":                 "comment",
 	"pull_request_review":           "review",
@@ -761,14 +781,14 @@ const githubMentionKind = "mention"
 // repository (GithubDefaultBranchWorkflowSubject, githubDefaultBranchWorkflowCopy).
 const githubDefaultBranchKind = "default_branch"
 
-// GithubTopicKinds are the tokens that follow a GitHub topic's owner and name, sorted: every kind
-// and parent kind the two tables name, githubMentionKind, githubJobKind and githubDefaultBranchKind
-// (the push, workflow and checks topics begin `push`, `workflow` and `pr`). A token there that is
-// none of these is not a GitHub topic kind.
+// GithubEventStreamsKind separates cipher's Event Streams from webhook deliveries.
+const GithubEventStreamsKind = "stream"
+
+// GithubTopicKinds lists the kinds after a GitHub topic's owner and repository, in sorted order.
 var GithubTopicKinds = githubTopicKinds()
 
 func githubTopicKinds() []string {
-	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind}
+	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind, GithubEventStreamsKind}
 	for _, kind := range githubEventKinds {
 		kinds = append(kinds, kind)
 	}
@@ -777,6 +797,33 @@ func githubTopicKinds() []string {
 	}
 	slices.Sort(kinds)
 	return slices.Compact(kinds)
+}
+
+// GithubFiltersWithoutCI keeps normal GitHub events, including Event Streams, without the raw CI
+// copies. prefix ends at the repository token, without a trailing dot.
+func GithubFiltersWithoutCI(prefix string) []string {
+	return githubFiltersWithoutCI(prefix, true)
+}
+
+// GithubWebhookFiltersWithoutCI is for consumers that read only the listener's webhook events
+// and settlement topics, not cipher's Event Streams.
+func GithubWebhookFiltersWithoutCI(prefix string) []string {
+	return githubFiltersWithoutCI(prefix, false)
+}
+
+func githubFiltersWithoutCI(prefix string, streams bool) []string {
+	count := len(GithubTopicKinds) - 1
+	if !streams {
+		count--
+	}
+	filters := make([]string, 0, 2*count)
+	for _, kind := range GithubTopicKinds {
+		if kind != GithubCIKind && (streams || kind != GithubEventStreamsKind) {
+			filter := prefix + "." + kind
+			filters = append(filters, filter, filter+".>")
+		}
+	}
+	return filters
 }
 
 // GithubPRNumber returns a non-negative integer encoded as a JSON number or decimal-digit string.
@@ -1058,16 +1105,12 @@ func githubSummary(event string, body map[string]any) string {
 			nestedString(body, "pusher", "name"),
 		)
 	case "workflow_run":
-		status := nestedString(body, "workflow_run", "status")
-		if conclusion := nestedString(body, "workflow_run", "conclusion"); conclusion != "" {
-			status += "/" + conclusion
-		}
 		summary = fmt.Sprintf(
 			"workflow %s %s run %s %s",
 			nestedString(body, "workflow_run", "name"),
 			nestedString(body, "workflow_run", "head_branch"),
 			nestedNumberString(body, "workflow_run", "id"),
-			status,
+			githubCIStatus(body, "workflow_run"),
 		)
 	case "check_run":
 		runID, _, ok := githubActionsJob(event, body)
@@ -1075,11 +1118,7 @@ func githubSummary(event string, body map[string]any) string {
 			summary = fmt.Sprintf("%s %s", event, action)
 			break
 		}
-		status := nestedString(body, "check_run", "status")
-		if conclusion := nestedString(body, "check_run", "conclusion"); conclusion != "" {
-			status += "/" + conclusion
-		}
-		summary = fmt.Sprintf("job %s run %s %s", first(nestedString(body, "check_run", "name"), 90), runID, status)
+		summary = fmt.Sprintf("job %s run %s %s", first(nestedString(body, "check_run", "name"), 90), runID, githubCIStatus(body, "check_run"))
 	case GitHubAuthorityKindRepository, GitHubAuthorityKindInstallation, GitHubAuthorityKindInstallationRepositories, GitHubAuthorityKindAuthorization:
 		summary = githubAuthoritySummary(event, repository, action, body)
 	default:
@@ -1290,6 +1329,9 @@ func githubPayload(event string, body map[string]any) string {
 			"head_subject": FirstNonEmptyLine(nestedString(body, "head_commit", "message")),
 			"commit_count": strconv.Itoa(len(sliceValue(body["commits"]))),
 			"compare_url":  stringValue(body["compare"]),
+			// pushed_at is GitHub's time of the push, which the merge window's decision journal
+			// takes as the time of a push to the default branch.
+			"pushed_at": githubTime(nested(body, "repository", "pushed_at")),
 		}
 	case "workflow_run":
 		headBranch := nestedString(body, "workflow_run", "head_branch")
@@ -1880,6 +1922,18 @@ func stringValue(value any) string {
 	default:
 		return ""
 	}
+}
+
+// githubTime is a time GitHub gives as RFC 3339 text or, as a push event gives repository.pushed_at,
+// as Unix seconds, in RFC 3339 and UTC; "" for neither.
+func githubTime(value any) string {
+	switch t := value.(type) {
+	case string:
+		return t
+	case float64:
+		return time.Unix(int64(t), 0).UTC().Format(time.RFC3339)
+	}
+	return ""
 }
 
 func first(s string, maxRunes int) string {

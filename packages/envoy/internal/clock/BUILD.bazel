@@ -18,7 +18,6 @@ go_test(
         "deadline_test.go",
         "ticker_test.go",
     ],
-    tags = ["native-envoy-go"],
     deps = [
         ":clock",
         "//packages/envoy/internal/clock/clocktest",

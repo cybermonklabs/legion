@@ -16,7 +16,7 @@ go_library(
 go_test(
     name = "awssdk_test",
     srcs = ["awssdk_test.go"],
-    tags = ["native-envoy-go"],
+    check = "//packages/envoy/scripts:database_skips_check",
     deps = [
         ":awssdk",
         "//packages/envoy/internal/logtest",

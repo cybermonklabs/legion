@@ -18,13 +18,13 @@ import (
 // pgTestDatabase is an empty database of this test's own, holding the intake_consumers table as
 // the families' migrations create it, on the Postgres server DISPATCH_TEST_DATABASE_URL names: the
 // variable the envoy module's Postgres-backed tests read (internal/dispatch/store,
-// internal/pgmigrate), which CI's envoy-go job sets for the step that tests this package. A test
-// that calls it skips when the variable is unset.
+// internal/pgmigrate), which pgstore_test's postgres service sets (services, BUILD.bazel). A test
+// that calls it skips when the variable is unset, and fails so on GitHub Actions (testdb.SkipOutsideCI).
 func pgTestDatabase(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	server := os.Getenv("DISPATCH_TEST_DATABASE_URL")
 	if server == "" {
-		t.Skip("DISPATCH_TEST_DATABASE_URL must be set to run the Postgres store rows")
+		testdb.SkipOutsideCI(t, "DISPATCH_TEST_DATABASE_URL must be set to run the Postgres store rows")
 	}
 	ctx := context.Background()
 	pool, err := pgxpool.New(ctx, testdb.DatabaseOn(t, server, "", "consumernames"))

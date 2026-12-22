@@ -114,11 +114,13 @@ var ghFormattedValues = map[string]string{
 	"ghRunError: %s gh":                                             "LEGION_GH_PATH, a configured path",
 	"ghKeyedWrites.prepare: %v err":                                 "an error of the session's write journal, a file under the state home, or of the random source of an attempt's id",
 	"ghKeyedWrites.update: %v err (2 places)":                       "an error of removing the journal of a session that has ended, or the lock file of an attempt no call holds, files under the state home",
-	"ghKeyedWrite.answered: %v err":                                 "an error of the session's write journal, a file under the state home",
+	"ghKeyedWrites.update: %s filepath.Join(w.dir, name)":           "the session's own journal file, a path under the state home that legion gh makes from the session id",
+	"ghKeyedWrite.settle: %v err":                                   "an error of the session's write journal, a file under the state home",
 	"ghKeyedWrite.resending: %v err":                                "an error of the session's write journal, a file under the state home",
 	"ghKeyedWrite.recover: %v err":                                  "errGhKeyedRead, errGhKeyedRefused or the HTTP status GitHub answered a keyed write's read with, which name no path, subject or body",
 	"ghKeyedWrite.readDispatch: %v err":                             "an error of the session's write journal, errGhKeyedRead, or the HTTP status GitHub answered the read of a workflow's file with, which name no path, ref or input",
 	"ghUnknownDispatch: fmt.Sprintf format ghUnknownDispatchText":   "GitHub's own message in its 422 to the dispatch, which gh is handed in GitHub's place as any answer of GitHub's is, and the relay's own words for what became of its send again; the workflow is named by its place, <w>",
+	"ghUnfoundDispatch: fmt.Sprintf format ghUnfoundDispatchText":   "the attempt's id, 16 random hex digits the relay made, which the run's title would hold; the workflow is named by its place, <w>",
 	"ghKeyedWrite.staleKey: %v err (2 places)":                      "an error of the session's write journal, errGhKeyedRead, or the HTTP status GitHub answered the read of a workflow's file with, which name no path, ref or input",
 }
 

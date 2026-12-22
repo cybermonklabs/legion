@@ -26,6 +26,12 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 - A host answers the relay `done` only once it wrote, skipped or refused a frame, or told someone it failed; otherwise it answers `nak` and the frame stays on the stream.
   The consumer redelivers what is not acknowledged, so the delivery ledger records what the host wrote and keeps a frame from showing twice.
 
+- A refusal's class (`refused:<class>`) goes just before the `nak` it explains, and a refusal episode's summary goes on a frame's reply subject while the relay still awaits that frame: at the frame's placement, or before the first `nak` of the close, since the listener forgets a reply subject once its frame is answered.
+  Neither is an answer: the client's answers, their order and its give-up after a frame's third failure are the same without them.
+  The class goes with each `nak` because an episode the client closes with no frame held reaches the listener as no summary, and the listener still records each refusal of a stored message.
+  The episode ends at the placement rather than at a later `done` because a host that writes a frame long after it placed it was able to take frames all that while.
+  The client measures the episode because only it knows why the host refused, and only it sees past that give-up, which ends what the listener can time of one frame.
+
 - `roleHeldBy` and `mayActOnRoleRecord` are the one role rule of every client: a lookup confirms a hold only for this session and for this process, or for a claim that names no process, and a record another process wrote is acted on only while this process holds no role.
   The listener frees on a release only the claims of the process that sent it, so a second client on a live session's id can neither renew nor release the first one's claim.
 
@@ -41,7 +47,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 It has no release of its own: the plugins inline it in their bundles (`README.md`).
 `scripts/build-dispatch-cli.sh` bundles the `dispatch` command for pi-envoy and Envoy's Dispatch builds; claude-envoy bundles it in its own build.
-Run the suite through the package's `test` script, which sets the guard and the row-deadline preload.
+Run the suite through the package's `test` script, which sets the guard; the package's `bunfig.toml` loads the row-deadline preload for every `bun test` here.
 
 ## Where to start
 

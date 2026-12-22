@@ -280,7 +280,7 @@ func TestRepositoryCorrectionNamesNoPullRequestForAnIssueNoCorrectionHasReached(
 	if strings.Contains(task, "The pull request") || strings.Contains(task, "changed your issue's repository") {
 		t.Fatalf("the task of an issue no correction has reached = %q, want neither the correction's sentences nor the pull request's", task)
 	}
-	if !strings.HasSuffix(task, "your role's GitHub App is installed on the owners acme, zeta, and its token reaches every repository of those owners.") {
+	if !strings.HasSuffix(task, RepositoriesClause([]string{"acme", "zeta"})) {
 		t.Fatalf("the task = %q, want it to end with the reach clause", task)
 	}
 }

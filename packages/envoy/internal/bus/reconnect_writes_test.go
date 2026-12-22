@@ -10,8 +10,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A write while the client's connection is reconnecting fails by name, and is never sent: the
@@ -38,12 +40,12 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 	)
 	bufferRefusal := natsgo.ErrReconnectBufExceeded.Error()
 	srv, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri})
+	client, err := bus.ConnectOwningStream([]string{uri}, bustest.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: "reconnect-writes"})
+	kv, err := bus.EnsureKeyValue(testwait.Context(t), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: "reconnect-writes"})
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
 	}
@@ -107,7 +109,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 		time.Sleep(2 * time.Second)
 		observer := testnats.Connect(t, uri)
 		t.Cleanup(observer.Close)
-		js, err := observer.JetStream()
+		js, err := observer.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatalf("open JetStream: %v", err)
 		}
@@ -126,8 +128,9 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 		if _, err := kv.Put(key, []byte("sent once the server is back")); err != nil {
 			t.Fatalf("control: the KV write once the server is back: %v", err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
+		// The shared wait's context, not a span of the row's own; the publish still ends at the bus's
+		// own publishBound (PublishWithin).
+		ctx := testwait.Context(t)
 		if err := client.PublishWithin(ctx, item); err != nil {
 			t.Fatalf("control: the publish once the server is back: %v", err)
 		}

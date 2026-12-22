@@ -172,11 +172,11 @@ func TestTheWakeConsumerNamesItsProjectOnItsOwnSubject(t *testing.T) {
 	if legionWakeSubject != "notifications.legion.wake" {
 		t.Fatalf("the wake subject is %q, want notifications.legion.wake", legionWakeSubject)
 	}
-	if got := wakeConsumerName("CAPTURE"); got != "legion-go-CAPTURE-wake" {
+	if got := WakeConsumerName("CAPTURE"); got != "legion-go-CAPTURE-wake" {
 		t.Fatalf("the wake durable is %q, want legion-go-CAPTURE-wake", got)
 	}
 	for _, other := range []string{dispatchConsumerName("CAPTURE"), githubConsumerName("CAPTURE")} {
-		if other == wakeConsumerName("CAPTURE") {
+		if other == WakeConsumerName("CAPTURE") {
 			t.Fatalf("the wake durable shares the name %q with another consumer", other)
 		}
 	}

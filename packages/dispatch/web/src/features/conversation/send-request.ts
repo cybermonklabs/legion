@@ -192,12 +192,27 @@ export interface SentRequest {
    *  (`StatementAnchor`); absent from every other send. A send that carries one carries no
    *  `anchor` of its own. */
   readonly statement?: StatementAnchor;
-  /** Set on a send the build before this one kept, which sent an edit's body and an ask's
-   *  question trimmed: every attempt of it sends and compares them trimmed, as that build did, so
-   *  the block offsets it kept still point into the body it saves (`sentBody`, `readsAsSent`). A
-   *  send this build makes has none, and its kept record says so (`HeldSends`, `asWritten`). */
+  /** Set on an edit, which this build sends trimmed, as the build before it does
+   *  (`composeRequest`), and on any send the build before kept, which sent an ask's question
+   *  trimmed too: every attempt of it sends and compares them trimmed, so the block offsets it
+   *  keeps point into the body it saves (`sentBody`, `readsAsSent`). Any other send has none,
+   *  and its kept record says so (`HeldSends`, `asWritten`); so has an edit a later build kept
+   *  marked as written, which goes as written. */
   readonly trimsBody?: true;
 }
+
+/** The trim rule of every edit this build makes (`SentRequest.trimsBody`): an edit goes trimmed,
+ *  its blocks measured in the trimmed text, as the build before this one sends it, since that
+ *  build makes a save this page kept again from its record after a reload in the same tab - a
+ *  rollback, or a page of it served during the roll - trimmed, with the ids the record keeps. An
+ *  ask goes as written: that build sends an ask that went out again as the request it went out
+ *  as. A release may send edits as written again once its rollback target resumes a held edit
+ *  marked as written without trimming it, as this build does (`HeldSends`, `asWritten`): so a
+ *  release whose rollback target is this build may. Read by the composer's request
+ *  (`composeRequest`) and by the kept drafts that weigh an edit's text against the comment
+ *  (`useKeptDrafts`); the block offsets `carriedBlocks` measures assume the trimmed text, so a
+ *  release that sends edits as written measures them in that text too. */
+export const EDIT_TRIMS_BODY = true;
 
 /** The mentions the issue page's box wrote for the reply `request` answers (`SentRequest.seeds`),
  *  which a box over that held send takes out when the reply ends or moves; none where it holds no
@@ -269,7 +284,7 @@ export function commandWithoutTextRefusal(
 /** The message a send to a session puts on the wire: its body with any delivery command stripped,
  *  the mode it names or the reply's thread or the session takes, and the reply it answers - or, in
  *  a mode the reader picked outright, the body as written in that mode. */
-function agentMessage({
+export function agentMessage({
   draft,
   pickedDelivery,
   plainDelivery,
@@ -562,21 +577,21 @@ function attempt(
     : api.createArtifactComment(owner.artifactId, input, bounds);
 }
 
-/** Whether `body`, a comment's body as Dispatch holds it, reads as `text`, an edit's text: a save
- *  sends the field as written, and the field reads each CR LF as LF, so a comment that reads as
- *  the edit would save it holds that edit, and leaves nothing to offer beside it. */
+/** Whether `body`, a comment's body as Dispatch holds it, reads as `text`, an edit's text, as a
+ *  save that sends it as written saves it: the field reads each CR LF as LF, so a comment that
+ *  reads as the edit would save it holds that edit, and leaves nothing to offer beside it. */
 export function readsAs(body: string, text: string): boolean {
   return textareaValue(body) === textareaValue(text);
 }
 
-/** The body an attempt of `sent` carries: its draft as written, or, for a send the build before
- *  this one kept (`trimsBody`), its draft trimmed, as that build sent it. */
+/** The body an attempt of `sent` carries: its draft trimmed where it trims its body
+ *  (`trimsBody`), and as written otherwise. */
 export function sentBody(sent: Pick<SentRequest, "draft" | "trimsBody">): string {
   return sent.trimsBody === true ? sent.draft.body.trim() : sent.draft.body;
 }
 
 /** Whether `body`, a comment's body as Dispatch holds it, reads as what a save of `sent` saves
- *  (`readsAs`): for a send the build before this one kept, trimmed, as that build read it. */
+ *  (`readsAs`): trimmed, for a save that trims its body. */
 export function readsAsSent(body: string, sent: Pick<SentRequest, "draft" | "trimsBody">): boolean {
   return sent.trimsBody === true
     ? textareaValue(body).trim() === textareaValue(sent.draft.body).trim()

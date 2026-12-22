@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // Closing or reopening an issue changes every process's rooms of its documents (plan
@@ -99,7 +100,7 @@ func waitPastCloseMargin(t *testing.T, database *store.Store, issueKey string) {
 func setIssueClosedHere(t *testing.T, service *Service, issueKey string, closed bool) {
 	t.Helper()
 	writeIssueClosed(t, service.store, issueKey, closed)
-	service.issueOpenChanged(store.WithTransactionTracking(context.Background()), issueKey)
+	service.issueOpenChanged(poolguard.WithTransactionTracking(context.Background()), issueKey)
 }
 
 // connectWithScope connects login's browser to artifactID's room through the document server at
@@ -370,7 +371,7 @@ func foldHistoryPastRoom(t *testing.T, holder pgx.Tx, artifactID string, head in
 	t.Helper()
 	ctx := context.Background()
 	through := persistence.Version(head)
-	stored, err := documentThrough(nil, artifactID, through, storedUpdates(ctx, holder, artifactID, through), maxUpdateItems)
+	stored, err := documentThrough(nil, artifactID, through, storedUpdates(ctx, holder, artifactID, through, nil), maxUpdateItems)
 	if err != nil {
 		t.Fatalf("read the stored document: %v", err)
 	}
@@ -385,7 +386,7 @@ func foldHistoryPastRoom(t *testing.T, holder pgx.Tx, artifactID string, head in
 		t.Fatalf("write the document as task B: %v", err)
 	}
 	folding := persistence.Version(writtenAt)
-	state, _, misread, err := fold(storedUpdates(ctx, holder, artifactID, folding), maxUpdateItems)
+	state, _, misread, err := fold(storedUpdates(ctx, holder, artifactID, folding, nil), maxUpdateItems)
 	if err != nil {
 		t.Fatalf("fold the document's history: %v", err)
 	}
@@ -829,7 +830,7 @@ func TestAnIssuesCloseClosesARoomWhoseRecordAlreadyReadsItsIssueClosed(t *testin
 	alicesRoom := service.srv.GetDoc(artifactID)
 	requireRecordClosed(t, service, artifactID)
 
-	service.issueOpenChanged(store.WithTransactionTracking(context.Background()), "DOC-1")
+	service.issueOpenChanged(poolguard.WithTransactionTracking(context.Background()), "DOC-1")
 	waitForRoomGone(t, service, artifactID, "DOC-1", alicesRoom)
 	requireEnds(t, alice, "the close of issue DOC-1 left alice's browser on the room of "+artifactID+" connected")
 }
@@ -2253,7 +2254,7 @@ func closeIssueOnItsOwnGoroutine(t *testing.T, service *Service, issueKey string
 	handled := make(chan struct{})
 	go func() {
 		defer close(handled)
-		service.issueOpenChanged(store.WithTransactionTracking(context.Background()), issueKey)
+		service.issueOpenChanged(poolguard.WithTransactionTracking(context.Background()), issueKey)
 	}()
 	return handled
 }
@@ -2374,7 +2375,7 @@ func closeIssueBehindAParkedClose(t *testing.T, service *Service, issueKey, arti
 	handled := make(chan struct{})
 	go func() {
 		defer close(handled)
-		service.issueOpenChanged(store.WithTransactionTracking(context.Background()), issueKey)
+		service.issueOpenChanged(poolguard.WithTransactionTracking(context.Background()), issueKey)
 	}()
 	waitFor(t, roomWait(t), "the notified close of "+issueKey+" to mark the record of "+artifactID+" closed", func() bool {
 		return recordReadsClosed(service, artifactID)

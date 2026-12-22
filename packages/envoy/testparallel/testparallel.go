@@ -1,5 +1,5 @@
 // Package testparallel holds the rule of a package whose tests run beside each other, in this Go
-// module or in any module of the repository that requires it (docs/testing.md, "A test in a
+// module or in any module of the repository that requires it (docs/testing/a-test-in-a-package-whose-tests-run-beside-each-other.md, "A test in a
 // package whose tests run beside each other"): each top-level test of the package calls
 // t.Parallel() as its first statement, or gives the reason it cannot in a `// Not parallel:`
 // comment on its first line. The reason names the call or the bound that makes the test serial,
@@ -126,7 +126,7 @@ func report(t testing.TB, where string, read int, broken, marked []foundTest, er
 	}
 	if len(broken) > 0 {
 		t.Errorf("%d of the %d tests in %s break the rule of a package whose tests run beside each other:\n\t%s\n"+
-			"call t.Parallel() first, or write on the test's first line `// Not parallel:` and the call or bound that keeps it from running beside the others, never a line (docs/testing.md)",
+			"call t.Parallel() first, or write on the test's first line `// Not parallel:` and the call or bound that keeps it from running beside the others, never a line (docs/testing/a-test-in-a-package-whose-tests-run-beside-each-other.md)",
 			len(broken), read, where, joined(broken, func(f foundTest) string { return f.at() + " " + f.note }))
 	}
 }

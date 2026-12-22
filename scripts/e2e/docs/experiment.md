@@ -34,7 +34,7 @@ The driver starts Dispatch from this checkout (`startScratchDispatchOn`), on a d
 It boots the whole daemon through `run`, the function `legion start` calls, with `dispatch_url` at that server and an admission cap of three, its project declaring the experiment `planning` at mode `on` and unit `issue`, with the arm `a` (`plan: owner`) and the arm `b` (`plan: default`); the daemon consumes Dispatch's events from the broker, so it records and draws each issue when the person hands it over.
 Each issue is created by a session with the `legion` label and handed to Legion as the person's `todo` through Dispatch's API, and its gate is registered by its architect and approved by the person.
 Its owner writes `plan.md` with the real `dispatch` CLI (`bun packages/envoy-client/bin/dispatch.ts artifact --issue <KEY> --name plan.md --content …`), run as a session with the server's agent token, and gives it with `POST /legion/v1/plans/register`, as the architect's plugin does.
-The operator reads the groups with the `legion` this checkout builds (`legion state`, with `LEGION_DAEMON_URL` at the daemon).
+The operator reads the groups with the `legion` this checkout builds (`legion state --operator-token-file <the daemon's operator_token_file>`, with `LEGION_DAEMON_URL` at the daemon), since the daemon serves its state only to a caller that presents its credential.
 
 | step | driven by | read back as |
 | :--- | :--- | :--- |

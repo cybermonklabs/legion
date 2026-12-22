@@ -8,12 +8,12 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -445,7 +445,7 @@ func podImageDrift(s *sandbox, want string) bool {
 // the stored template records, against the shape the runtime holds for an issue pod in that
 // issue's sandbox (r.podShapes, storedShapeKey), all strings of the object this call already
 // holds. The Sandbox itself is decoded only where the two shapes differ.
-func (r *Runtime) PodDrift(_ context.Context, k runtime.Known) (runtime.DriftReasons, error) {
+func (r *Runtime) PodDrift(ctx context.Context, k runtime.Known) (runtime.DriftReasons, error) {
 	if err := k.Validate(); err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod drift: %w", err)
 	}
@@ -468,25 +468,31 @@ func (r *Runtime) PodDrift(_ context.Context, k runtime.Known) (runtime.DriftRea
 	if base, ok := claim.NumberedAgentRole(string(slot), r.issueRoles); ok {
 		roles = append(roles, base)
 	}
-	return r.drift(k.Locator.Sandbox.Name, k.Locator.Sandbox.PodUID, roles, string(k.Claim))
+	return r.drift(ctx, k.Locator.Sandbox.Name, k.Locator.Sandbox.PodUID, roles, string(k.Claim))
 }
 
 // IssuePodDrift satisfies runtime.IssuePodDriftReader: PodDrift's reading of the pod podUID of
 // issue's Sandbox, asked by the issue alone, with the facets driftedFacets reads for each of
 // roles. It answers runtime.ErrPodGone as PodDrift does, and an error for an issue key no Sandbox
 // name can be built from.
-func (r *Runtime) IssuePodDrift(_ context.Context, issue, podUID string, roles []claim.Role) (runtime.DriftReasons, error) {
+func (r *Runtime) IssuePodDrift(ctx context.Context, issue, podUID string, roles []claim.Role) (runtime.DriftReasons, error) {
 	name, err := issueSandboxName(r.project, issue)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod drift of %s: %w", issue, err)
 	}
-	return r.drift(name, podUID, roles, issue)
+	return r.drift(ctx, name, podUID, roles, issue)
 }
 
 // drift is PodDrift's reading of the issue pod podUID of the Sandbox named name, the facets
 // driftedFacets reads for each of roles, each reason once. of names what the caller reads it for, a
 // claim or an issue, in an error.
-func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (runtime.DriftReasons, error) {
+//
+// A pod made under the narrowed-github-credentials window (Contracts.NarrowedGitHub) is also read
+// for each role's own App's owners (narrowedGhOwners), which reads the slot's Secret, the stored
+// claims of the pod's issue once, and a plan where the role is one; a slot that lacks one of them
+// gives that kind, which breaks, in place of the owner kind its facets read. Every other pod costs
+// no read beyond the stored objects, as before.
+func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.Role, of string) (runtime.DriftReasons, error) {
 	u, err := r.storedObject(name)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
@@ -542,14 +548,40 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 	if account, accountDrifted := accountDrift(pod, r.pod.ServiceAccount); accountDrifted {
 		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftAccount, Text: "account " + account + ", now " + serviceAccountOr(r.pod.ServiceAccount)})
 	}
+	contract := templateContract(annotations)
+	narrowed := r.contracts.NarrowedGitHub(contract)
+	var holders map[slotKey]slotHolder
+	readHolders := func() (map[slotKey]slotHolder, error) {
+		if holders != nil {
+			return holders, nil
+		}
+		var issues []string
+		if issue, provisioned := provisionedIssue(pod.Spec); provisioned {
+			issues = []string{issue}
+		}
+		read, err := r.slotHolders(ctx, issues)
+		holders = read
+		return read, err
+	}
 	// The facets of the pod for each role, lacked where the live pod was built without it
 	// (driftedFacets).
 	for _, role := range roles {
-		for _, facet := range r.driftedFacets(pod, role, slices.Contains(lacking, role)) {
+		lacked := slices.Contains(lacking, role)
+		facets := r.driftedFacets(pod, role, lacked)
+		if narrowed && !lacked {
+			dirs, lacks, err := r.narrowedGhOwners(ctx, pod, u.GetUID(), role, readHolders)
+			if err != nil {
+				return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
+			}
+			if lacks {
+				facets = slices.DeleteFunc(facets, func(f driftedFacet) bool { return f.kind == runtime.DriftGhOwner })
+				facets = append(facets, driftedFacet{runtime.DriftGhNarrowedOwner, dirs})
+			}
+		}
+		for _, facet := range facets {
 			drifted = drifted.Union(runtime.DriftReason{Kind: facet.kind, Text: facet.moved.String()})
 		}
 	}
-	contract := templateContract(annotations)
 	if floor, below := r.contracts.Below(contract); below {
 		drifted = append(drifted, floor)
 	}
@@ -746,7 +778,7 @@ func podTaken(s *sandbox, pod *corev1.Pod, uid string) bool {
 // apiPod is the pod named name as the API server holds it now, nil where it holds none.
 func (r *Runtime) apiPod(ctx context.Context, name string) (*corev1.Pod, error) {
 	pod, err := r.kube.CoreV1().Pods(r.namespace).Get(ctx, name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
+	if fault.Kubernetes(fault.KubePodGet, err).Class == fault.Gone {
 		return nil, nil
 	}
 	if err != nil {

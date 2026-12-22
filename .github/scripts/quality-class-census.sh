@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The census of file classes, the lint job's step "Check every tracked path has a quality class",
-# as a script its Bazel target runs (//.github/scripts:quality_class_census): every path git
-# tracks has a quality-class value in the root .gitattributes
+# The census of file classes, the check "Check every tracked path has a quality class", as a script
+# its Bazel target runs (//.github/scripts:quality_class_census, in a test leg of ci.yaml): every
+# path git tracks has a quality-class value in the root .gitattributes
 # (tools/quality/internal/census/classes.go lists the classes), and no other .gitattributes file
 # is tracked, since the census lives in the root one alone.
 #

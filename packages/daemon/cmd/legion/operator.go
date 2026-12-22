@@ -119,7 +119,8 @@ func (c *operatorCall) check(required ...string) (code int, ok bool) {
 // connect reads the bearer --operator-token-file names, when the command was given one, by
 // config.ReadPrivateSecretPointer's rules — a file that cannot be read, holds nothing, or that its
 // group or others can read is refused, never naming its contents, and naming its path only once it
-// was opened — and finds the daemon the way `legion state` does (daemonAddress).
+// was opened — and finds the daemon the way `legion state` does (daemonAddress), keeping the
+// operator_token_file of the legion.yaml that named it (operator.configuredTokenFile).
 func (c *operatorCall) connect() (operator, bool) {
 	var bearer string
 	if *c.tokenFile != "" {
@@ -131,12 +132,16 @@ func (c *operatorCall) connect() (operator, bool) {
 		bearer = read
 	}
 	// The loader's refusal, through the URL rule as every command's (printRefusal).
-	address, err := daemonAddress(*c.configPath, *c.port)
+	address, cfg, err := daemonAddress(*c.configPath, *c.port)
 	if err != nil {
 		printRefusal(c.stderr, c.name(), err)
 		return operator{}, false
 	}
-	return operator{base: address, bearer: bearer}, true
+	op := operator{base: address, bearer: bearer}
+	if cfg != nil {
+		op.configuredTokenFile = cfg.OperatorTokenFile
+	}
+	return op, true
 }
 
 // send makes one request of the daemon and reports its answer: a 2xx is handed to print, and
@@ -193,6 +198,9 @@ func (c *operatorCall) printAnswer(op operator, path string, answer []byte, prin
 type operator struct {
 	base   string
 	bearer string
+	// configuredTokenFile is the operator_token_file of the legion.yaml the command read base from
+	// (stateAddress): "" when it read none (a pane, or --port alone) or that file names none.
+	configuredTokenFile string
 }
 
 // do is one request to the daemon: body as JSON when it is not nil, the bearer as its
@@ -251,18 +259,19 @@ var daemonClient = sync.OnceValue(func() *http.Client {
 	})}
 })
 
-// daemonAddress is the API root of the daemon a command reaches: the one LEGION_DAEMON_URL names —
-// the daemon names it on every pane, and a pane has no legion.yaml — unless --config or --port
-// says otherwise, and otherwise the configured bind and port (stateAddress).
-func daemonAddress(configPath string, port int) (string, error) {
+// daemonAddress is the API root of the daemon a command reaches, and the legion.yaml it read to
+// find it (nil when it read none): the one LEGION_DAEMON_URL names — the daemon names it on every
+// pane, and a pane has no legion.yaml — unless --config or --port says otherwise, and otherwise the
+// configured bind and port (stateAddress).
+func daemonAddress(configPath string, port int) (string, *config.Config, error) {
 	if _, pane := os.LookupEnv("LEGION_DAEMON_URL"); pane && configPath == "" && port == 0 {
-		return daemonURL(), nil
+		return daemonURL(), nil, nil
 	}
-	address, err := stateAddress(configPath, port)
+	address, cfg, err := stateAddress(configPath, port)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return "http://" + address, nil
+	return "http://" + address, cfg, nil
 }
 
 // daemonURL is the API root LEGION_DAEMON_URL names, without a trailing slash, or loopback on

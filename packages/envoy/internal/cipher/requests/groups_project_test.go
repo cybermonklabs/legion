@@ -20,14 +20,18 @@ import (
 )
 
 // withGroupApprovers gives this fixture's policy, decisions, lists and chain verifier the same
-// directory. It is used by fixtures with no proxy profiles; project checks follow the fixture's
-// configured reader.
-func withGroupApprovers(t *testing.T, m *Machine, members ...string) *groupstest.Directory {
+// directory, retaining the fixture's profiles file (empty means no file) so the committed
+// policy identity does not change. Project checks follow the fixture's configured reader.
+func withGroupApprovers(t *testing.T, m *Machine, file string, members ...string) *groupstest.Directory {
 	t.Helper()
 	directory := groupstest.New()
 	directory.Set(approversGroup, members...)
 	loader := policytest.Loader(fixtureStore(m), fixtureService)
-	loader.ProjectChecks, loader.Groups = m.Projects != nil, directory
+	loader.Configuration.ProjectChecks, loader.Groups = m.Projects != nil, directory
+	if file != "" {
+		loader.Profiles = policytest.Profiles(t, file, fixtureService)
+	}
+	loader = policytest.Bind(loader, m.Store)
 	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatalf("policy.NewCurrent: %v", err)
@@ -48,7 +52,7 @@ func TestAGroupsSecretOfAPrivateProject(t *testing.T) {
 	ctx := context.Background()
 	m, enrollmentID, key, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 	retag(t, m, taggedSecret("PRIV_GROUP_KEY", approversForm, policy.TierHuman, privProject, "priv-group-v1"))
-	withGroupApprovers(t, m, insider, outsider)
+	withGroupApprovers(t, m, rulesProfiles(t, proxyrules.Rules{}), insider, outsider)
 	nameProjects(t, m, enrollmentID, privProject)
 
 	req, err := m.Create(ctx, enrollmentID, signRequest(t, m, key, "PRIV work", "PRIV_GROUP_KEY"), "")

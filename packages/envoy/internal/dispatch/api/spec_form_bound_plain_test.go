@@ -4,8 +4,7 @@
 // build must not compile: the detector's shadow memory and instrumentation change the heap
 // allocation and the CPU time of the judging thread, whose ratio the bound reads, and the judgment
 // runs on the caller's goroutine alone, so the detector has nothing in it to find.
-// envoy-go-race-impossible's step "Test what the race build cannot run at all or at full size"
-// runs it at full size.
+// //packages/envoy/internal/dispatch/api:api_norace_test runs it at full size.
 
 package api
 

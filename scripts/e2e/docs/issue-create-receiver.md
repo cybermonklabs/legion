@@ -38,8 +38,8 @@ For prebuilt binaries, the build commands are:
 ```sh
 cd /path/to/checkout
 # The producer tree is an archive of BASE_COMMIT, not a checkout changed by the proof.
-go -C /path/to/producer/packages/envoy build -buildvcs=false -o /path/to/bin/dispatch-base ./cmd/dispatch
-go -C packages/envoy build -buildvcs=false -o /path/to/bin/dispatch-head ./cmd/dispatch
+go -C /path/to/producer/packages/envoy build -buildvcs=false -tags testhooks -o /path/to/bin/dispatch-base ./cmd/dispatch
+go -C packages/envoy build -buildvcs=false -tags testhooks -o /path/to/bin/dispatch-head ./cmd/dispatch
 go -C packages/envoy build -buildvcs=false -o /path/to/bin/broker ./cmd/cipherd
 BASE_BIN=/path/to/bin/dispatch-base DISPATCH_BIN=/path/to/bin/dispatch-head BROKER_BIN=/path/to/bin/broker \
   bash scripts/e2e/issue-create-receiver.sh
@@ -90,6 +90,7 @@ Each patch under `scripts/e2e/testdata/issue-create-receiver-*.patch` changes on
 The script restores that copy before applying the next patch.
 A control must fail the actual real-process test at its named assertion and retain the unrelated public-project read.
 A build failure, missing assertion, skip or harness error does not count.
+A pull request that changes a patch, this driver or the code a patch applies to applies and builds that patch in the build graph, with no run ([control patches](control-patches.md)).
 
 | Patch | Required failed assertion |
 | --- | --- |

@@ -114,7 +114,8 @@
 # so a site under it is bare.
 #
 # Run from anywhere: .github/scripts/check-readers-place.sh
-# CI runs it in ci.yaml's lint job.
+# CI runs it as //.github/scripts:check_readers_place, and its tests as
+# //.github/scripts:check_readers_place_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

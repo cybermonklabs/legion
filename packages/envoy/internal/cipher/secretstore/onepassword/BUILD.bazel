@@ -1,5 +1,7 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+
+# gazelle:build_tags onepasswordlive
 
 go_library(
     name = "onepassword",
@@ -69,21 +71,22 @@ go_test(
         "outage_test.go",
         "reread_budget_test.go",
         "retry_test.go",
+        "revision_hold_test.go",
         "steady_budget_test.go",
         "store_test.go",
         "writer_test.go",
     ],
-    data = glob(["testdata/**"]) + [
-        ":build_go_srcs",  # keep
-        "//:go_work",  # keep
-    ],
-    embed = [":onepassword"],
-    # build_test.go runs the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "native-envoy-go",
-        "no-sandbox",
-        "requires-network",
+    # TestTheOnePasswordPackageBuildsForEachClientTarget runs in onepassword_build_test below.
+    args = [
+        "-test.skip",
+        anchored(["TestTheOnePasswordPackageBuildsForEachClientTarget"]),
     ],  # keep
+    # After its tests pass, the database-skip count over this run's log.
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = glob(["testdata/**"]),
+    embed = [":onepassword"],
+    # Its budget tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
+    services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/policy",
@@ -124,7 +127,31 @@ go_test(
     }),
 )
 
-# The package build_test.go builds with the host go for each client target, as its sources
+# build_test.go builds the package with the declared go and module proxy for each client GOOS and
+# GOARCH, in the tree of the files declared here (source_tree, testcheckout): in the sandbox, in a
+# part of its own that reads no database.
+# keep
+go_test_part(
+    name = "onepassword_build_test",
+    of = "onepassword_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheOnePasswordPackageBuildsForEachClientTarget"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    data = [
+        ":build_go_srcs",
+        "//:go_work",
+    ],
+    services = [],
+    tags = [],
+    tools = [
+        "go",
+        "source_tree",
+    ],
+)
+
+# The package onepassword_build_test builds with the host go for each client target, as its sources
 # (bazel/go:srcs.bzl), so a change to it or to a package it imports reaches the test.
 # keep
 go_srcs(

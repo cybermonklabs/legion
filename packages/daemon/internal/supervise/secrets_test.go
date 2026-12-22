@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
@@ -42,7 +43,9 @@ func TestAFreshLaunchEnrollsAtRegistrationWithTheSession(t *testing.T) {
 
 // In an issue pod every role process shares one pod uid, so the broker tells their enrollments
 // apart by slot: the pod's real uid stays the identity the broker verifies against the projected
-// token, and the slot is the daemon's own `<role>-g<generation>`, never the composed incarnation.
+// token, and the slot is the daemon's own `<agent>-g<generation>`, never the composed incarnation.
+// The role's own claim (`…-implementer`) runs in its role's slot, so a pod of one claim per role
+// enrolls as it did when the slot named the role.
 func TestAnIssuePodProcessEnrollsWithItsPodUIDAndRoleSlot(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -61,6 +64,49 @@ func TestAnIssuePodProcessEnrollsWithItsPodUIDAndRoleSlot(t *testing.T) {
 	}
 	if stored := h.store.load(testToken); stored.Enrollment == nil || stored.Enrollment.Incarnation != "pod-uid-9/1" {
 		t.Fatalf("stored enrollment %+v, want it bound to the process incarnation", stored.Enrollment)
+	}
+}
+
+// Several claims of one role run side by side in one issue pod (`…-implementer`, `…-implementer-2`,
+// `…-implementer-3`), each at its own claim generation, which is 1 for each fresh claim. The
+// broker keeps one live key per launcher credential, pod uid and slot (409 ALREADY_ENROLLED for a
+// second key there), so each claim enrolls in a slot of its own: its agent's name and its
+// generation (claim.Token.Slot), never its role, which every one of them shares. A claim whose
+// agent now runs another role keeps its agent's slot, since its role changes as it re-roles and
+// its slot does not.
+func TestEachClaimOfOneRoleInAPodEnrollsInASlotOfItsOwn(t *testing.T) {
+	t.Parallel()
+	const issuePart = "legion-legion-legion-209"
+	slots := map[string]claim.Token{}
+	for _, tc := range []struct {
+		token claim.Token
+		role  claim.Role
+		slot  string
+	}{
+		{issuePart + "-implementer", claim.RoleImplementer, "implementer-g1"},
+		{issuePart + "-implementer-2", claim.RoleImplementer, "implementer-2-g1"},
+		{issuePart + "-implementer-3", claim.RoleImplementer, "implementer-3-g1"},
+		{issuePart + "-checker", claim.RoleReviewer, "checker-g1"},
+	} {
+		c := queuedClaim()
+		c.Token, c.Role = tc.token, tc.role
+		h := newHarnessOf(t, c)
+		broker := h.withSecrets()
+		h.rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{
+			Runtime: runtime.RuntimeSandbox, Claim: tc.token, Incarnation: runtime.SandboxIncarnation("pod-uid-9", 1),
+			Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-209", PodUID: "pod-uid-9", Container: "roles", Generation: 1},
+		}})
+		h.launch()
+		h.helloWithIdentity()
+		h.register()
+		enrollments := broker.enrolled()
+		if len(enrollments) != 1 || enrollments[0].PodUID != "pod-uid-9" || enrollments[0].Slot != tc.slot || enrollments[0].Claim != string(tc.token) {
+			t.Fatalf("%s (role %s) enrolled %+v, want one enrollment of pod-uid-9 in slot %s under its own claim", tc.token, tc.role, enrollments, tc.slot)
+		}
+		if other, taken := slots[enrollments[0].Slot]; taken {
+			t.Fatalf("%s and %s both enrolled pod-uid-9 in slot %s, which the broker refuses the second of", other, tc.token, enrollments[0].Slot)
+		}
+		slots[enrollments[0].Slot] = tc.token
 	}
 }
 
