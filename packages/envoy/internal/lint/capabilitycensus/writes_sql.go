@@ -202,8 +202,13 @@ func (w *writesWalk) judgeText(statement writeStatement, at reading, text string
 				"on any transaction: send SQL the scanner reads, with block comments alone")
 		}
 	case at.onTx:
-		if (!read.readOnly || slices.ContainsFunc(read.calls, writingFunctionName)) && !w.admits(statement, at, "", nil) {
-			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", which is neither a read nor DDL, so the check's read-only transaction can run it: a write reaches "+
+		writing := slices.ContainsFunc(read.calls, writingFunctionName)
+		if (!read.readOnly || writing) && !w.admits(statement, at, "", nil) {
+			what := "which is neither a read nor DDL"
+			if writing {
+				what = "which calls a function that writes"
+			}
+			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", "+what+", so the check's read-only transaction can run it: a write reaches "+
 				"a temporary table, which a name with no schema can be, and a set, a prepare or a listen changes what the check's later statements read or outlives "+
 				"the check on its connection: send only reads there")
 		}
