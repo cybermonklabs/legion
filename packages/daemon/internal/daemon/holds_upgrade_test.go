@@ -1629,9 +1629,8 @@ func planSinksHoldThroughMigration(t *testing.T, reason record.HoldReason, taskH
 }
 
 // planSinksVersionAfterMigration registers, after the migration released task a of key beneath its
-// issue's hold for the plan's unrecorded needs, version 2 of the plan of two sinks: b needs a and
-// gets a tester, and a keeps its text and steps, so the version ends the hold. The issue then
-// stands at implementing. Where a's run ended, the version starts a's step once (endSinksHold);
+// issue's hold for the plan's unrecorded needs, the version that records the plan's needs
+// (givePlanSinksVersion). Where a's run ended, the version starts a's step once (endSinksHold);
 // where it stays open under the failed claim, the version starts nothing, and the operator's retry
 // of the implementer resends a's entry once under that claim.
 func planSinksVersionAfterMigration(t *testing.T, pool *store.Pool, key, task string, role claim.Role, token claim.Token,
@@ -1639,17 +1638,7 @@ func planSinksVersionAfterMigration(t *testing.T, pool *store.Pool, key, task st
 ) {
 	t.Helper()
 	engine := entryEngine(t)
-	implementThenTest := []planmodel.Step{{Role: string(role)}, {Role: string(claim.RoleTester)}}
-	applyFact(t, pool, "api", "plan-v2:"+key, intake.PlanGiven{Issue: key, Generation: 1, GivenBy: mustClaimToken(t, key, claim.RoleArchitect),
-		Plan: planmodel.Plan{ArtifactID: "two-sinks-plan", Version: 2, Tasks: []planmodel.Task{
-			{ID: task, Text: "Implement task a.", Steps: implementThenTest},
-			{ID: "b", Text: "Implement task b.", Needs: []string{task}, Steps: implementThenTest},
-		}},
-		Held: intake.HeldPlan{ArtifactID: "two-sinks-plan", Version: 1}}, engine)
-	issue := readIssue(t, pool, key)
-	if issue == nil || issue.Phase != phase.Implementing || issue.Hold != nil {
-		t.Fatalf("after the version that records the needs, issue = %+v; want %s at implementing with no hold", issue, key)
-	}
+	givePlanSinksVersion(t, pool, engine, key, task, role)
 	starts := entryStartRows(t, pool, key)
 	if ended {
 		if len(starts) != 1 {
@@ -1673,6 +1662,25 @@ func planSinksVersionAfterMigration(t *testing.T, pool *store.Pool, key, task st
 	if err != nil || got != token || start.PlanTask != task || start.Role != role || start.Entry != entry || start.Phase != phase.Implementing {
 		t.Fatalf("after the operator's retry, queued start = %+v for %s (%v); want the %s's entry %d of task %s under %s at implementing",
 			start, got, err, role, entry, task, token)
+	}
+}
+
+// givePlanSinksVersion registers through engine version 2 of the plan of two sinks over key, its
+// issue held for the plan's unrecorded needs: b needs task and gets a tester, since the workflow
+// refuses a task no step attests whose needs a version changes, and task keeps its text and steps.
+// The version ends the hold, so the issue then stands at implementing.
+func givePlanSinksVersion(t *testing.T, pool *store.Pool, engine *workflow.Engine, key, task string, role claim.Role) {
+	t.Helper()
+	implementThenTest := []planmodel.Step{{Role: string(role)}, {Role: string(claim.RoleTester)}}
+	applyFact(t, pool, "api", "plan-v2:"+key, intake.PlanGiven{Issue: key, Generation: 1, GivenBy: mustClaimToken(t, key, claim.RoleArchitect),
+		Plan: planmodel.Plan{ArtifactID: "two-sinks-plan", Version: 2, Tasks: []planmodel.Task{
+			{ID: task, Text: "Implement task a.", Steps: implementThenTest},
+			{ID: "b", Text: "Implement task b.", Needs: []string{task}, Steps: implementThenTest},
+		}},
+		Held: intake.HeldPlan{ArtifactID: "two-sinks-plan", Version: 1}}, engine)
+	issue := readIssue(t, pool, key)
+	if issue == nil || issue.Phase != phase.Implementing || issue.Hold != nil {
+		t.Fatalf("after the version that records the needs, issue = %+v; want %s at implementing with no hold", issue, key)
 	}
 }
 
@@ -1777,6 +1785,197 @@ func TestATaskHeldForItsChildrenUnderAPlanSinksHoldWaitsForThemThroughTheMigrati
 	}
 	if starts := entryStartRows(t, pool, key); len(starts) != 0 || runs != 0 || obligations != 0 || points != 0 {
 		t.Fatalf("after the migration, %s has %d starts, %d runs, %d obligations and %d points; want none beneath the hold", key, len(starts), runs, obligations, points)
+	}
+}
+
+// An earlier release held task a beneath its issue's hold for its plan's unrecorded needs while a's
+// step waited for its agent (plan_tasks.step_wait 'agent'): the plan of two sinks, a at its
+// implementer's step 1 with no run there, held for a failed claim, and the issue's copy held from
+// implementing for that reason. Migration 20261218200127_legacy_agent_waits gave the core's held
+// start only to running tasks, so such a wait can reach this migration with none behind it
+// (agent_wait_effect 0), and this migration writes no start, obligation or point beneath that hold.
+// The version that records the plan's needs ends the hold, and after the boot, with each point due
+// by then delivered, task a has one start of its step.
+//
+//   - no_held_start: the wait has no held start behind it. The migration releases task a and clears
+//     the wait, so the version starts a's step (workflow's endSinksHold), where it stands with no
+//     open run.
+//   - held_start_behind, the control: the same wait with the core's held start behind it (its mark,
+//     the open start obligation <issue>/a/1/implementer/agent-wait and its three points), which the
+//     migration keeps: its work point starts a's step.
+//
+// Before, the migration released task a with no held start behind its kept wait: the workflow
+// core's loader builds no waiter for such a row, and the version's starts pass over a task whose
+// step waits (startDeferredSteps), so a's step never started.
+func TestAHeldAgentWaitUnderAPlanSinksHoldStartsOnceThroughTheMigration(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		heldStart bool
+	}{
+		{name: "no_held_start"},
+		{name: "held_start_behind", heldStart: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			heldAgentWaitUnderPlanSinks(t, tc.heldStart)
+		})
+	}
+}
+
+// heldAgentWaitUnderPlanSinks seeds the plan of two sinks with the issue's copy held from
+// implementing for its plan's unrecorded needs and task a held for a failed claim at its
+// implementer's step 1, with no run there, while that step waits for its agent, with the core's
+// held start behind the wait where heldStart says so. It migrates once, registers the version that
+// records the plan's needs, boots, delivers each point due by then, and reads the starts queued.
+func heldAgentWaitUnderPlanSinks(t *testing.T, heldStart bool) {
+	t.Helper()
+	const key, task, role = "LEGION-423", "a", claim.RoleImplementer
+	const generation, place = 1, 1
+	ctx := t.Context()
+	st := openHeldUpgradePredecessor(t)
+	pool, records := st.Pool(), record.NewStore()
+	owner := mustClaimToken(t, key, claim.RoleArchitect)
+	now := time.Now().UTC()
+	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, Source: record.PlanSourceOwner,
+		ArtifactID: "two-sinks-plan", GivenBy: owner, GivenAt: now}
+	tasks := []record.PlanTask{
+		{Issue: key, Generation: generation, Task: task, PlanVersion: 1, BlockText: "Implement task a.", State: record.TaskWaiting},
+		{Issue: key, Generation: generation, Task: "b", PlanVersion: 1, BlockText: "Implement task b.", State: record.TaskWaiting},
+	}
+	steps := []record.PlanStep{
+		{Issue: key, Generation: generation, Task: task, Position: place, Role: string(role), Type: "implementation"},
+		{Issue: key, Generation: generation, Task: task, Position: 2, Role: "tester", Type: "testing"},
+		{Issue: key, Generation: generation, Task: "b", Position: 1, Role: string(role), Type: "implementation"},
+	}
+	subject := fmt.Sprintf("%s/%s/%d/%s/agent-wait", key, task, place, role)
+	var mark int64
+	status := workflow.PhaseStatus(phase.Implementing)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "two sinks",
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
+			Status: status, DispatchStatus: status, HandedOver: true}, phase.Admitted); err != nil {
+			return err
+		}
+		if err := seedRunningPlan(ctx, tx, records, version, tasks, steps, nil, nil); err != nil {
+			return err
+		}
+		id, err := recordtest.TaskOf(ctx, tx, records, key, generation, task)
+		if err != nil {
+			return err
+		}
+		if err := records.MoveTask(ctx, tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: place}, record.TaskRunning); err != nil {
+			return err
+		}
+		if _, err := records.AssignTaskBranch(ctx, tx, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update plan_tasks set state='held', hold_reason='', step_wait='agent', step_wait_since=$4
+			where issue=$1 and generation=$2 and task=$3`, key, generation, task, now); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update issues set phase='held', held_from='implementing', hold_reason='plan-sinks'
+			where key=$1 and generation=$2`, key, generation); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into issue_holds(issue,held_at) values ($1,$2)`, key, now); err != nil {
+			return err
+		}
+		if !heldStart {
+			return nil
+		}
+		// The core's held start as 20261218200127_legacy_agent_waits writes one: the wait's mark, the
+		// open start obligation of that episode, its work point the start bound after the wait, and
+		// its three points.
+		mark = 1
+		at := now.UnixMilli()
+		if _, err := tx.Exec(ctx, `insert into core_obligation_tables(core,project,now,state)
+			select 'workflow','LEGION',$3,jsonb_build_object('Issues',null,'Table',jsonb_build_object(
+				'Entries',jsonb_build_array(jsonb_build_object('ID',ref,'Owner',$4::text,'Created',$3::bigint,
+					'WorkPoint',$3+900000,'AlertPoint',$3+2780000,'OutagePoint',$3+2790000,'Deadline',$3+2800000,
+					'WorkDue',false,'OwnerTold',false,'Alerted',false,'Outage',0)),
+				'Highest',jsonb_build_array(ref),'LastEffect',3))
+			from (select jsonb_build_object('Kind','start','Subject',$1::text,'Episode',$2::bigint) as ref) id`,
+			subject, mark, at, string(owner)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into core_subjects(core,subject,now,minted) values ('workflow',$1,$2,$3)`,
+			key, at, mark+1); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into core_live_obligations(core,project,issue,generation,kind,subject,episode)
+			values ('workflow','LEGION',$1,$2,'start',$3,$4)`, key, generation, subject, mark); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into outbox(kind,issue,payload,attempts,next_at,last_error)
+			select 'core_point',$1,jsonb_build_object('core','workflow','project','LEGION','id',p.id,
+				'due',$4::bigint+p.delay,'point',p.name,
+				'obligation',jsonb_build_object('kind','start','subject',$2::text,'episode',$3::bigint)),
+				0,to_timestamp(($4+p.delay)/1000.0),''
+			from (values (1,900000,'work'),(2,2780000,'alert'),(3,2790000,'outage')) p(id,delay,name)`,
+			key, subject, mark, at); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `update plan_tasks set agent_wait_effect=$4 where issue=$1 and generation=$2 and task=$3`,
+			key, generation, task, mark)
+		return err
+	}); err != nil {
+		t.Fatalf("load the predecessor's agent wait beneath the hold of the plan's needs: %v", err)
+	}
+	wantHeld, wantPoints := 0, 0
+	if heldStart {
+		wantHeld, wantPoints = 1, 3
+	}
+	read := func() (issuePhase, from, hold, a, aHold, wait string, effect int64, held, obligations, points, runs int) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `select i.phase, coalesce(i.held_from, ''), coalesce(i.hold_reason, ''), t.state, t.hold_reason,
+			t.step_wait, t.agent_wait_effect,
+			(select count(*) from core_live_obligations l where l.core='workflow' and l.issue=i.key
+				and l.kind='start' and l.subject=$3 and l.episode=t.agent_wait_effect),
+			(select count(*) from core_live_obligations l where l.core='workflow' and l.issue=i.key),
+			(select count(*) from outbox o where o.kind='core_point' and o.issue=i.key),
+			(select count(*) from step_starts s where s.issue=i.key)
+			from issues i join plan_tasks t on (t.issue, t.generation) = (i.key, i.generation)
+			where i.key=$1 and t.task=$2`, key, task, subject).
+			Scan(&issuePhase, &from, &hold, &a, &aHold, &wait, &effect, &held, &obligations, &points, &runs); err != nil {
+			t.Fatalf("read %s, task %s and its wait: %v", key, task, err)
+		}
+		return
+	}
+	issuePhase, from, hold, a, aHold, wait, effect, held, obligations, points, runs := read()
+	if issuePhase != "held" || from != "implementing" || hold != string(record.HoldPlanSinks) || a != "held" || aHold != "" ||
+		wait != "agent" || effect != mark || held != wantHeld || obligations != wantHeld || points != wantPoints || runs != 0 {
+		t.Fatalf("predecessor issue %s from %s for %q, task a %s for %q waiting for %q with mark %d, %d held starts of it, %d obligations, %d points, %d runs; want held from implementing for the plan's needs, task a held for a failed claim waiting for its agent with mark %d, %d held starts, as many obligations, %d points and no run",
+			issuePhase, from, hold, a, aHold, wait, effect, held, obligations, points, runs, mark, wantHeld, wantPoints)
+	}
+
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	issuePhase, from, hold, a, aHold, wait, effect, held, obligations, points, runs = read()
+	if issuePhase != "held" || from != "implementing" || hold != string(record.HoldPlanSinks) || a != "running" || aHold != "" {
+		t.Fatalf("after the migration, issue %s from %s for %q, task a %s for %q; want the hold for the plan's unrecorded needs kept from implementing and task a released to running",
+			issuePhase, from, hold, a, aHold)
+	}
+	if starts := entryStartRows(t, pool, key); len(starts) != 0 || obligations != wantHeld || points != wantPoints || runs != 0 {
+		t.Fatalf("after the migration, %s has %d starts, %d obligations, %d points and %d runs; want no start or run, and %d obligations and %d points as before: none is written beneath the hold",
+			key, len(starts), obligations, points, runs, wantHeld, wantPoints)
+	}
+	if heldStart && (wait != "agent" || effect != mark || held != 1) {
+		t.Fatalf("after the migration, task a waits for %q with mark %d and %d held starts of it; want the wait for its agent kept on its held start %d",
+			wait, effect, held, mark)
+	}
+
+	givePlanSinksVersion(t, pool, entryEngine(t), key, task, role)
+	later := time.Now().Add(20 * time.Minute).UTC()
+	due := bootAndDeliverPointsDueBy(t, pool, key, later)
+	starts := entryStartRows(t, pool, key)
+	if len(starts) != 1 {
+		t.Fatalf("after the version that ends the hold, the boot and the %d points due by %v, %s has %d ordinary queued starts; want one start of task %s's step %d",
+			due, later, key, len(starts), task, place)
+	}
+	if start := starts[0].request; start.PlanTask != task || start.Role != role || start.Phase != phase.Implementing || start.Entry < 1 {
+		t.Fatalf("the queued start is %+v; want task %s's %s start of step %d at implementing", start, task, role, place)
 	}
 }
 
@@ -2060,6 +2259,23 @@ func TestAHeldAgentWaitAfterACompletedVisitGetsItsHeldStartThroughTheMigration(t
 	// The held start's work point is the migration's moment and the start bound; an engine whose
 	// clock stands past it delivers it at the boot's first sweep.
 	later := time.Now().Add(20 * time.Minute).UTC()
+	due := bootAndDeliverPointsDueBy(t, pool, key, later)
+	starts := entryStartRows(t, pool, key)
+	if len(starts) != 1 {
+		t.Fatalf("after the boot and the %d points due by %v, %s has %d ordinary queued starts; want one start of the %s's step %d",
+			due, later, key, len(starts), role, place)
+	}
+	if start := starts[0].request; start.Role != role || start.PlanTask != task || start.Phase != phase.Testing || start.Entry < 1 {
+		t.Fatalf("the queued start is %+v; want the %s's start of step %d of task %s", start, role, place, task)
+	}
+}
+
+// bootAndDeliverPointsDueBy boots the daemon's workflow runtime over pool with an engine whose clock
+// stands at later, and delivers each obligation point of key due by then, as the outbox's first
+// sweep after that boot delivers them. It answers how many points it delivered.
+func bootAndDeliverPointsDueBy(t *testing.T, pool *store.Pool, key string, later time.Time) int {
+	t.Helper()
+	ctx := t.Context()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return later }}, quietLogger(), workflowtest.Core)
 	w := coreRuntime(t, pool, engine)
@@ -2092,14 +2308,7 @@ func TestAHeldAgentWaitAfterACompletedVisitGetsItsHeldStartThroughTheMigration(t
 			t.Fatalf("deliver the %s point %d of %s: %v", p.Point, p.ID, key, err)
 		}
 	}
-	starts := entryStartRows(t, pool, key)
-	if len(starts) != 1 {
-		t.Fatalf("after the boot and the %d points due by %v, %s has %d ordinary queued starts; want one start of the %s's step %d",
-			len(due), later, key, len(starts), role, place)
-	}
-	if start := starts[0].request; start.Role != role || start.PlanTask != task || start.Phase != phase.Testing || start.Entry < 1 {
-		t.Fatalf("the queued start is %+v; want the %s's start of step %d of task %s", start, role, place, task)
-	}
+	return len(due)
 }
 
 // An earlier release left an issue at awaiting_children: task a's start at its implementer's step
