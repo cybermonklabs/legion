@@ -18,7 +18,6 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/cedarpolicy",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/cipher/ghreqtype",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/cipher/record",

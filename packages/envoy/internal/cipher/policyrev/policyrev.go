@@ -104,11 +104,12 @@ type CredentialAttributes struct {
 }
 
 type ProfileRow struct {
-	Name       string          `json:"name"`
-	Credential string          `json:"credential"`
-	GitHub     json.RawMessage `json:"github"` // encoded policy.GitHubBlock, without importing policy
-	Allow      json.RawMessage `json:"allow"`  // null if the profile leaves the kind's rules unchanged
-	ProxyKind  string          `json:"proxy_kind"`
+	Name         string          `json:"name"`
+	Credential   string          `json:"credential"`
+	GitHub       json.RawMessage `json:"github"` // encoded policy.GitHubBlock, without importing policy
+	Allow        json.RawMessage `json:"allow"`  // null if the profile leaves the kind's rules unchanged
+	ProxyKind    string          `json:"proxy_kind"`
+	BindingAppID string          `json:"binding_app_id,omitempty"`
 }
 
 type PolicyRow struct {

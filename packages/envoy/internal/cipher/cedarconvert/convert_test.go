@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
@@ -47,6 +46,9 @@ func converted(t *testing.T, in Inputs) policyrev.Rows {
 		t.Fatalf("bad conversion metadata: %+v", change)
 	}
 	for _, row := range change.Put.Policies {
+		if convertedUseHasTarget(row) {
+			t.Errorf("converted use permit has a target condition: %s", row.Text)
+		}
 		p, err := cedarpolicy.ParsePolicy(row.ID, row.Text)
 		if err != nil {
 			t.Fatalf("%s: %v", row.ID, err)
@@ -366,18 +368,6 @@ func TestProductionNamesConvert(t *testing.T) {
 	}
 }
 
-func TestAppValueProfileGetsNoSelectionPermit(t *testing.T) {
-	in := fixture("ada@example.com")
-	in.Set.Secrets["EXAMPLE_READ"].Profile.GitHub.Value = "app"
-	rows := converted(t, in)
-	for _, p := range rows.Policies {
-		if strings.Contains(p.ID, "/select/") {
-			t.Fatal(p)
-		}
-	}
-	textFor(t, rows, "converted/EXAMPLE_APP/use/EXAMPLE_READ/1")
-}
-
 func accessWordsFixture(t *testing.T) Inputs {
 	t.Helper()
 	const app = "github.example"
@@ -409,32 +399,6 @@ func TestAccessWordsBecomeProfileRows(t *testing.T) {
 	}
 }
 
-func TestEveryConvertedAnnotationValid(t *testing.T) {
-	rows := converted(t, accessWordsFixture(t))
-	snap, err := cedarpolicy.NewSnapshot(1, rows)
-	if err != nil {
-		t.Fatal(err)
-	}
-	answer := snap.Compiled().Authorize(cedarpolicy.Request{
-		Action: policy.ActionUse, Name: "github.example", ResourceType: "Credential",
-		Requester: policy.Requester{Operator: "ada@example.com", Holder: "fixture"},
-		Target:    cedarpolicy.Target{Repository: "acme/widgets", Method: "POST", Path: "/graphql", GraphQLType: "query"},
-		Decision:  "automatic",
-	})
-	if answer.Kind != "automatic" || len(answer.Policies) != 5 || answer.Err != nil || len(answer.Errors) != 0 {
-		t.Fatalf("GraphQL should match all five access words: %+v", answer)
-	}
-	for _, id := range answer.Policies {
-		got, ok := snap.Compiled().GitHubPermissions(id)
-		if !ok || got == "" {
-			t.Fatalf("%s lost its GitHub permission annotation", id)
-		}
-		if strings.Contains(id, ".admin-read/") && !strings.Contains(got, "packages:read") {
-			t.Fatalf("admin-read lost its packages permission: %s", got)
-		}
-	}
-}
-
 func operationsFixture(appID string) Inputs {
 	in := fixture("ada@example.com")
 	in.Legacy.AppOperations = map[string]config.AppOperationBinding{"dispatch": {Source: testApp, AppID: appID}}
@@ -443,14 +407,120 @@ func operationsFixture(appID string) Inputs {
 	return in
 }
 
-func TestAppOperationEntryOfAnotherAppGetsNoPermit(t *testing.T) {
+func TestConvertedUseTestsNoTarget(t *testing.T) {
+	rows := converted(t, fixture("ada@example.com"))
+	for _, row := range rows.Policies {
+		if row.Effect == "permit" && strings.Contains(row.Text, `Action::"use"`) {
+			row.Text = strings.TrimSuffix(row.Text, ";") + ` when { context.target has repository };`
+			if !convertedUseHasTarget(row) {
+				t.Fatal("target-condition control did not fire")
+			}
+			return
+		}
+	}
+	t.Fatal("converted no use permits")
+}
+
+func convertedUseHasTarget(row policyrev.PolicyRow) bool {
+	return row.Effect == "permit" && strings.Contains(row.Text, `Action::"use"`) &&
+		strings.Contains(row.Text, "context.target")
+}
+
+func TestAppOperationPatternsGuardedOnProfile(t *testing.T) {
+	in := operationsFixture("321")
+	in.Legacy.Repositories["google:scoped@example.com"] = []string{"acme/widgets", "tools/*"}
+	rows := converted(t, in)
+	const profile = testApp + ".app-operations.dispatch"
+	found := false
+	for _, row := range rows.Profiles {
+		if row.Name != profile {
+			continue
+		}
+		data, err := json.Marshal(row)
+		if err != nil || !strings.Contains(string(data), `"binding_app_id":"321"`) {
+			t.Errorf("binding not preserved in profile: %s (%v)", data, err)
+		}
+		found = true
+	}
+	if !found {
+		t.Fatal("conversion did not write the binding profile")
+	}
+	for _, row := range rows.Policies {
+		if strings.Contains(row.Text, `Action::"app-operation"`) && !strings.Contains(row.Text, `resource == Profile::"`+profile+`"`) {
+			t.Errorf("app operation escaped the binding profile: %s", row.Text)
+		}
+	}
+	snap, err := cedarpolicy.NewSnapshot(1, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		repo, operation string
+		allowed         bool
+	}{
+		{"acme/widgets", "getRepositoryInstallation", true},
+		{"tools/x", "getRepositoryInstallation", true},
+		{"acme/other", "getRepositoryInstallation", false},
+		{"", "getApp", true},
+	} {
+		answer := snap.Compiled().Authorize(cedarpolicy.Request{
+			Action: policy.ActionAppOperation, Name: profile, ResourceType: "Profile",
+			Requester: policy.Requester{Holder: "google:scoped@example.com"}, Decision: "automatic",
+			Target: cedarpolicy.Target{Repository: tc.repo, Operation: tc.operation},
+		})
+		if answer.Err != nil || len(answer.Errors) != 0 || (answer.Kind == "automatic") != tc.allowed {
+			t.Errorf("%+v: %+v", tc, answer)
+		}
+	}
+
+	// Reuse the converted row and replace only its repository guard.
+	const scopedID = "converted/" + testApp + "/app-operation/dispatch/1"
+	term := `(context.target.repository == GitHubRepository::"acme/widgets" || context.target.repository in GitHubAccount::"tools")`
+	for _, tc := range []struct {
+		guard string
+		valid bool
+	}{
+		{"context.target has repository && " + term, true},
+		{"!(context.target has repository) || " + term, false},
+	} {
+		changed := rows
+		changed.Policies = slices.Clone(rows.Policies)
+		i := slices.IndexFunc(changed.Policies, func(row policyrev.PolicyRow) bool { return row.ID == scopedID })
+		if i < 0 {
+			t.Fatal("missing scoped binding permit")
+		}
+		before := changed.Policies[i].Text
+		prefix, _, ok := strings.Cut(before, " when { (if context.target has repository then ")
+		if !ok {
+			t.Fatalf("control could not replace the guard: %s", before)
+		}
+		changed.Policies[i].Text = prefix + " when { " + tc.guard + " };"
+		control, err := cedarpolicy.NewSnapshot(1, changed)
+		if (err == nil) != tc.valid {
+			t.Fatalf("guard %q: validation error %v, want valid %t", tc.guard, err, tc.valid)
+		}
+		if tc.valid {
+			answer := control.Compiled().Authorize(cedarpolicy.Request{
+				Action: policy.ActionAppOperation, Name: profile, ResourceType: "Profile",
+				Requester: policy.Requester{Holder: "google:scoped@example.com"}, Decision: "automatic",
+				Target: cedarpolicy.Target{Operation: "getApp"},
+			})
+			if answer.Err != nil || len(answer.Errors) != 0 || answer.Kind != "" {
+				t.Fatalf("former guard did not refuse the owner-only operation: %+v", answer)
+			}
+		}
+	}
+}
+
+func TestAppOperationEntryOfAnotherAppKeepsPermits(t *testing.T) {
 	rows := converted(t, operationsFixture("123"))
-	if len(rows.Profiles) != 2 || rows.Profiles[0].Name != testApp+".app-operations.dispatch.mismatch" {
+	const profile = testApp + ".app-operations.dispatch"
+	if len(rows.Profiles) != 2 || rows.Profiles[0].Name != profile || rows.Profiles[0].BindingAppID != "123" {
 		t.Fatalf("mismatched binding profiles: %+v", rows.Profiles)
 	}
-	for _, p := range rows.Policies {
-		if strings.Contains(p.Text, `Action::"app-operation"`) {
-			t.Fatal(p)
+	for _, n := range []string{"1", "2"} {
+		if text := textFor(t, rows, "converted/"+testApp+"/app-operation/dispatch/"+n); !strings.Contains(text, `resource == Profile::"`+profile+`"`) {
+			t.Fatalf("binding permit has wrong resource: %s", text)
 		}
 	}
 }
@@ -468,12 +538,12 @@ func TestUnscopedAccountHasNoRepositoryCondition(t *testing.T) {
 		account, repo, resource string
 		allow                   bool
 	}{
-		{"google:unscoped@example.com", "outside/example", testApp, true},
-		{"google:scoped@example.com", "acme/widgets", testApp, true},
-		{"google:scoped@example.com", "other/another", testApp, true},
-		{"ada@example.com", "acme/widgets", testApp, false},
-		{"google:scoped@example.com", "acme/another", testApp, false},
-		{"google:scoped@example.com", "", testApp, false},
+		{"google:unscoped@example.com", "outside/example", testApp + ".app-operations.dispatch", true},
+		{"google:scoped@example.com", "acme/widgets", testApp + ".app-operations.dispatch", true},
+		{"google:scoped@example.com", "other/another", testApp + ".app-operations.dispatch", true},
+		{"ada@example.com", "acme/widgets", testApp + ".app-operations.dispatch", false},
+		{"google:scoped@example.com", "acme/another", testApp + ".app-operations.dispatch", false},
+		{"google:scoped@example.com", "acme/widgets", testApp, false},
 		{"google:scoped@example.com", "", testApp + ".app-operations.dispatch", true},
 		{"not-bound", "", testApp + ".app-operations.dispatch", false},
 	} {
@@ -567,71 +637,24 @@ func TestLongLegacyNamesGetDistinctValidPolicyIDs(t *testing.T) {
 	}
 	seen := make(map[string]bool, 10)
 	wantPrefix := ("converted/" + first)[:190]
-	for _, name := range []string{first, second} {
+	for _, row := range rows.Profiles {
 		answer := snap.Compiled().Authorize(cedarpolicy.Request{
-			Action: policy.ActionUse, Name: name, ResourceType: "Credential",
+			Action: policy.ActionUse, Name: row.Name, ResourceType: "Profile",
 			Requester: policy.Requester{Operator: "ada@example.com", Holder: "fixture"},
-			Target:    cedarpolicy.Target{Repository: "acme/widgets", GraphQLType: "query"},
 			Decision:  "automatic",
 		})
-		if answer.Kind != "automatic" || len(answer.Policies) != 5 || answer.Err != nil || len(answer.Errors) != 0 {
-			t.Fatalf("which policies decided for %s: %+v", name, answer)
+		if answer.Kind != "automatic" || len(answer.Policies) != 1 || answer.Err != nil || len(answer.Errors) != 0 {
+			t.Fatalf("which policies decided for %s: %+v", row.Name, answer)
 		}
-		for _, id := range answer.Policies {
-			if len(id) != 255 || id[:190] != wantPrefix || id[190] != ':' || seen[id] {
-				t.Fatalf("Cedar reported a malformed or repeated long ID: %q", id)
-			}
-			seen[id] = true
-			text := textFor(t, rows, id)
-			if !strings.Contains(text, `resource == Credential::"`+name+`"`) {
-				t.Fatalf("deciding ID %s did not round-trip to the credential's policy", id)
-			}
+		id := answer.Policies[0]
+		if len(id) != 255 || id[:190] != wantPrefix || id[190] != ':' || seen[id] {
+			t.Fatalf("Cedar reported a malformed or repeated long ID: %q", id)
+		}
+		seen[id] = true
+		if text := textFor(t, rows, id); !strings.Contains(text, `resource == Profile::"`+row.Name+`"`) {
+			t.Fatalf("deciding ID %s did not round-trip to the profile policy", id)
 		}
 	}
-}
-
-func TestSelectionProxyAndPermissionBoundaries(t *testing.T) {
-	in := fixture("ada@example.com")
-	s := in.Set.Secrets["EXAMPLE_READ"]
-	s.Proxy = "github"
-	s.Profile.ProxyKind = "github"
-	s.Profile.Allow = []proxyrules.Allow{{Method: "GET", PathPrefix: "/repos/acme/widgets/pulls", Host: "api.github.com"}, {Method: "POST", PathPrefix: "/graphql"}}
-	in.Set.Secrets[s.Name] = s
-	in.Profiles = profilesWithProxy(t)
-	snap, err := cedarpolicy.NewSnapshot(1, converted(t, in))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		repo, host, method, path, permission string
-		allow                                bool
-	}{
-		{"acme/widgets", "api.github.com", "GET", "/repos/acme/widgets/pulls", "pull_requests:read", true},
-		{"acme/widgets", "api.github.com", "GET", "/repos/acme/widgets/pulls/1", "pull_requests:write", true},
-		{"acme/widgets", "api.github.com", "GET", "/repos/acme/widgets/pulls-extra", "pull_requests:read", false},
-		{"acme/widgets", "api.github.com", "GET", "/repos/acme/widgets/issues", "pull_requests:read", false},
-		{"acme/widgets", "api.github.com", "POST", "/repos/acme/widgets/pulls", "pull_requests:write", false},
-		{"acme/widgets", "github.com", "GET", "/repos/acme/widgets/pulls", "pull_requests:read", false},
-		{"acme/widgets", "api.github.com", "GET", "/repos/acme/widgets/pulls", "pull_requests:admin", false},
-		{"acme/elsewhere", "api.github.com", "GET", "/repos/acme/widgets/pulls", "pull_requests:read", false},
-		{"acme/widgets", "api.github.com", "POST", "/graphql", "", true},
-	} {
-		target := cedarpolicy.Target{Repository: tc.repo, Host: tc.host, Method: tc.method, Path: tc.path}
-		if tc.permission != "" {
-			target.RequestType = []string{tc.permission}
-		} else {
-			target.GraphQLType = "query"
-		}
-		ans := snap.Compiled().Authorize(cedarpolicy.Request{Action: policy.ActionUse, Name: testApp, ResourceType: "Credential", Requester: policy.Requester{Operator: "ada@example.com", Holder: "fixture"}, Target: target, Decision: "automatic"})
-		if ans.Err != nil || len(ans.Errors) != 0 || (ans.Kind == "automatic") != tc.allow {
-			t.Fatalf("%+v: %+v", tc, ans)
-		}
-	}
-}
-
-func profilesWithProxy(t *testing.T) policy.Profiles {
-	t.Helper()
-	return policytest.Profiles(t, policytest.KindsFileOf(`[{"name":"github","hosts":["api.github.com","github.com"],"ways":["mint"],"allow":[{"method":"GET","pathPrefix":"/repos/"},{"method":"POST","pathPrefix":"/graphql"}]}]`))
 }
 
 func TestConvertedUseAgreesWithLegacyPolicy(t *testing.T) {
@@ -707,38 +730,6 @@ func TestConvertedUseAgreesWithLegacyPolicy(t *testing.T) {
 				}
 				if err != nil || got.Outcome != old.Outcome || got.Approver != wantApprover || got.Source != old.Source {
 					t.Fatalf("%s: legacy = %+v, Cedar = %+v (%v); want approver %q", name, old, got, err, wantApprover)
-				}
-				target := cedarpolicy.Target{Repository: "acme/widgets", RequestType: []string{"pull_requests:read"}}
-				if name == "EXAMPLE_REVIEW" {
-					target.Repository = "acme/other"
-					target.RequestType = []string{"pull_requests:write"}
-				}
-				request := cedarpolicy.Request{Action: policy.ActionUse, Name: testApp, ResourceType: "Credential", Requester: r, Target: target, Decision: "automatic", Withheld: set.Withholds(r, name)}
-				auto := snap.Compiled().Authorize(request)
-				if auto.Err != nil || len(auto.Errors) != 0 || (auto.Kind == "automatic") != (old.Outcome == policy.Automatic) {
-					t.Fatalf("%s: legacy = %+v, selection = %+v", name, old, auto)
-				}
-				request.Decision = "judge"
-				judge := snap.Compiled().Authorize(request)
-				wantJudge := old.Outcome == policy.Approval && !tc.admin
-				if judge.Err != nil || len(judge.Errors) != 0 || (judge.Kind == "judge") != wantJudge {
-					t.Fatalf("%s: legacy = %+v, selection judge = %+v (want %t)", name, old, judge, wantJudge)
-				}
-				if wantJudge {
-					t.Run("TestSelectionJudgePermitKeepsJudgeCap/"+name, func(t *testing.T) {
-						text := textFor(t, rows, "converted/EXAMPLE_APP/select/"+name+"/2")
-						if strings.Contains(text, "@maxGrant") || !strings.Contains(text, `@judgeSeconds("900")`) || !strings.Contains(text, `context.lifetime <= duration("900s")`) {
-							t.Fatalf("selection judge cap: %s", text)
-						}
-					})
-					request.Lifetime.Seconds = 900
-					atCap := snap.Compiled().Authorize(request)
-					request.Lifetime.Seconds++
-					aboveCap := snap.Compiled().Authorize(request)
-					if atCap.Err != nil || len(atCap.Errors) != 0 || atCap.Kind != "judge" ||
-						aboveCap.Err != nil || len(aboveCap.Errors) != 0 || aboveCap.Kind != "" {
-						t.Fatalf("%s: selection judge at 900s = %+v, at 901s = %+v", name, atCap, aboveCap)
-					}
 				}
 			}
 		})

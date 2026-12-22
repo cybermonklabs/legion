@@ -168,9 +168,7 @@ func Convert(in Inputs) (policyrev.PolicyChange, error) {
 		if err := c.addProfile(p, served.Proxy); err != nil {
 			return policyrev.PolicyChange{}, err
 		}
-		if err := c.addUse(row, served, in.Set.ProxyRules(), in.Profiles.FileRules()); err != nil {
-			return policyrev.PolicyChange{}, err
-		}
+		c.addUse(row, served)
 	}
 	for _, name := range in.Profiles.Names() {
 		// Only the applied set can confer access. Keep the file entry's row
@@ -259,7 +257,7 @@ func credentialRow(name string, s policy.Secret, owner, raw string, unserved boo
 
 func (c *conversion) addProfile(p *policy.Profile, proxy string) error {
 	if _, exists := c.profiles[p.Name]; exists {
-		return fmt.Errorf("profile %q would replace another converted profile", p.Name)
+		return duplicateProfile(p.Name)
 	}
 	github, err := json.Marshal(p.GitHub)
 	if err != nil {
@@ -271,6 +269,10 @@ func (c *conversion) addProfile(p *policy.Profile, proxy string) error {
 	}
 	c.profiles[p.Name] = policyrev.ProfileRow{Name: p.Name, Credential: p.Source, GitHub: github, Allow: allow, ProxyKind: proxy}
 	return nil
+}
+
+func duplicateProfile(name string) error {
+	return fmt.Errorf("profile %q would replace another converted profile", name)
 }
 
 func (c *conversion) addWithholdingFloor() {

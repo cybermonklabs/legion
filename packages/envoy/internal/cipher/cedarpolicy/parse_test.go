@@ -82,10 +82,7 @@ func TestAnnotationConditions(t *testing.T) {
 		{`@judgeSeconds("90") @maxGrant("60s")`, `context.decision == "judge" && context.lifetime <= duration("90s") && (!context.session && context.lifetime <= duration("60s"))`, true},
 		{``, `context.lifetime <= duration("60s")`, false},
 		{`@maxGrant("60s")`, `context.lifetime <= duration("30s") || context.decision == "person"`, false},
-		{`@githubPermissions("contents:read,pull_requests:write") @note("Read and update pulls")`, `true`, true},
-		{`@githubPermissions("pull_requests:write,contents:read")`, `true`, false},
-		{`@githubPermissions("not_a_permission:read")`, `true`, false},
-		{`@githubPermissions("contents:delete")`, `true`, false},
+		{`@note("Read and update pulls")`, `true`, true},
 		{`@extra("x")`, `true`, false},
 	} {
 		text := tc.annotations + ` permit(principal, action == Action::"use", resource) when {` + tc.condition + `};`

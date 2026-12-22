@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestVendoredPermissionTableMatchesRecordedDigest(t *testing.T) {
@@ -74,55 +73,6 @@ func TestRequestTypeCanonicalPathForms(t *testing.T) {
 	}
 }
 
-func TestKeysAndReadAt(t *testing.T) {
-	keys := Keys()
-	for _, key := range []string{"contents", "metadata", "pull_requests", "workflows"} {
-		if _, ok := slices.BinarySearch(keys, key); !ok {
-			t.Errorf("sorted permission keys lack %q", key)
-		}
-	}
-	if !slices.IsSorted(keys) || len(slices.Compact(slices.Clone(keys))) != len(keys) {
-		t.Fatal("permission keys must be sorted and unique")
-	}
-	if _, err := time.Parse(time.DateOnly, ReadAt()); err != nil {
-		t.Errorf("ReadAt() is not a calendar date: %v", err)
-	}
-}
-
-func TestValidPermission(t *testing.T) {
-	var data map[string]json.RawMessage
-	if err := json.Unmarshal(permissionsJSON, &data); err != nil {
-		t.Fatal(err)
-	}
-	if len(data) == 0 {
-		t.Fatal("no permission keys read")
-	}
-	for key := range data {
-		for _, access := range []string{"read", "write", "admin"} {
-			if entry := key + ":" + access; !ValidPermission(entry) {
-				t.Errorf("ValidPermission(%q) = false for a table key with a valid access level", entry)
-			}
-		}
-	}
-	for _, entry := range []string{"packages:read", "packages:write", "packages:admin"} {
-		if !ValidPermission(entry) {
-			t.Errorf("ValidPermission(%q) rejects a package scope", entry)
-		}
-	}
-	for _, endpoint := range Endpoints() {
-		for _, entry := range endpoint.RequestType {
-			if strings.HasPrefix(entry, "packages:") {
-				t.Errorf("annotation validation added a package scope to %s %s", endpoint.Method, endpoint.Template)
-			}
-		}
-	}
-	for _, entry := range []string{"nosuch:read", "pull_requests:delete", "pull_requests", "pull_requests:read,", "pull_requests:read:write", "Pull_requests:read", "pull_requests:READ"} {
-		if ValidPermission(entry) {
-			t.Errorf("ValidPermission(%q) = true for an invalid permission", entry)
-		}
-	}
-}
-
 func TestLookupResultsDoNotChangeLaterDecisions(t *testing.T) {
 	got, ok := Of("GET", "/repos/acme/widgets/pulls")
 	if !ok || len(got) != 1 {
@@ -131,12 +81,6 @@ func TestLookupResultsDoNotChangeLaterDecisions(t *testing.T) {
 	got[0] = "contents:write"
 	if next, _ := Of("GET", "/repos/acme/widgets/pulls"); !slices.Equal(next, RequestType{"pull_requests:read"}) {
 		t.Errorf("modifying the result changed the next request type: %v", next)
-	}
-	keys := Keys()
-	first := keys[0]
-	keys[0] = "not_a_permission"
-	if next := Keys()[0]; next != first {
-		t.Errorf("modifying Keys changed the next call: %q", next)
 	}
 }
 
@@ -180,9 +124,6 @@ func TestEndpointsEnumerateInstallationRows(t *testing.T) {
 			t.Errorf("%v: unexpected permissions %v, want sorted keys of %v", id, e.RequestType, want[id])
 		}
 		for _, permission := range e.RequestType {
-			if !ValidPermission(permission) {
-				t.Errorf("%v: %q is not valid in a policy annotation", id, permission)
-			}
 			if !want[id][permission] {
 				t.Errorf("%v: unexpected or duplicate permission %s", id, permission)
 			}

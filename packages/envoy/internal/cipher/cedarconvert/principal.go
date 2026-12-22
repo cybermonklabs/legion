@@ -1,14 +1,12 @@
 package cedarconvert
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
-	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
@@ -109,7 +107,7 @@ func decisions(s policy.Secret) []decisionCondition {
 	return []decisionCondition{auto, judge, person}
 }
 
-func useCondition(d decisionCondition, s policy.Secret, row policyrev.CredentialRow, selection bool) (term, annotations string) {
+func useCondition(d decisionCondition, s policy.Secret, row policyrev.CredentialRow) (term, annotations string) {
 	terms := []string{d.condition}
 	if list := requesters(strings.Fields(s.Requesters)); list != "" {
 		terms = append(terms, list)
@@ -121,7 +119,7 @@ func useCondition(d decisionCondition, s policy.Secret, row policyrev.Credential
 	case s.Proxy == "":
 		terms = append(terms, `!(resource.projectChannels != "" && principal.listsPrivate)`)
 	}
-	if !selection && s.MaxGrant != 0 {
+	if s.MaxGrant != 0 {
 		cap := strconv.FormatInt(int64(s.MaxGrant/time.Second), 10) + "s"
 		terms = append(terms, `(!context.session && context.lifetime <= duration(`+strconv.Quote(cap)+`))`)
 		annotations = `@maxGrant(` + strconv.Quote(cap) + ")\n"
@@ -134,7 +132,7 @@ func useCondition(d decisionCondition, s policy.Secret, row policyrev.Credential
 	return strings.Join(terms, " && "), annotations
 }
 
-func (c *conversion) addUse(row policyrev.CredentialRow, s policy.Secret, rules, fallback proxyrules.Rules) error {
+func (c *conversion) addUse(row policyrev.CredentialRow, s policy.Secret) {
 	profile := s.Profile
 	prefix := "converted/" + row.Name
 	form := "resource == " + entity("Profile", profile.Name)
@@ -144,19 +142,8 @@ func (c *conversion) addUse(row policyrev.CredentialRow, s policy.Secret, rules,
 	if ownFloor {
 		c.addPolicy(prefix+"/floor/"+profile.Name, "forbid", row.Name, statement("forbid", "principal", "use", form, "", "", profileFloor))
 	}
-	target, permissions, err := selectionTarget(s, rules, fallback)
-	if err != nil {
-		return fmt.Errorf("profile %s: %w", profile.Name, err)
-	}
 	for _, d := range decisions(s) {
-		condition, annotations := useCondition(d, s, row, false)
+		condition, annotations := useCondition(d, s, row)
 		c.addPolicy(prefix+"/use/"+profile.Name+"/"+d.index, "permit", row.Name, annotations+statement("permit", "principal", "use", form, condition, "", ""))
-		if target == "" || (profileFloor != "" && !isService(s.Owner) && d.index == automaticDecisionIndex) {
-			continue
-		}
-		condition, annotations = useCondition(d, s, row, true)
-		annotations += `@githubPermissions(` + strconv.Quote(permissions) + ")\n"
-		c.addPolicy(prefix+"/select/"+profile.Name+"/"+d.index, "permit", row.Name, annotations+statement("permit", "principal", "use", "resource == "+entity("Credential", row.Name), condition, target, ""))
 	}
-	return nil
 }

@@ -30,6 +30,9 @@ func TestRowsRoundTrip(t *testing.T) {
 			GitHub:     json.RawMessage(`{"accounts":["acme"]}`),
 			Allow:      json.RawMessage(`[{"host":"api.github.com"}]`),
 			ProxyKind:  "github",
+		}, {
+			Name: "github.acme.widgets.app-operations.dispatch", Credential: "github.acme.widgets", BindingAppID: "456",
+			GitHub: json.RawMessage("null"), Allow: json.RawMessage("null"),
 		}},
 		Policies: []PolicyRow{{
 			ID:          "acme/widgets-read",
@@ -49,6 +52,9 @@ func TestRowsRoundTrip(t *testing.T) {
 		"profiles":[{
 			"name":"github.acme.widgets.read", "credential":"github.acme.widgets",
 			"github":{"accounts":["acme"]}, "allow":[{"host":"api.github.com"}], "proxy_kind":"github"
+		},{
+			"name":"github.acme.widgets.app-operations.dispatch", "credential":"github.acme.widgets",
+			"github":null, "allow":null, "proxy_kind":"", "binding_app_id":"456"
 		}],
 		"policies":[{
 			"id":"acme/widgets-read", "effect":"permit", "credentials":["github.acme.widgets"],

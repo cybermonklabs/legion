@@ -10,7 +10,6 @@ import (
 
 	"github.com/cedar-policy/cedar-go/types"
 	xast "github.com/cedar-policy/cedar-go/x/exp/ast"
-	"github.com/sjawhar/envoy/internal/cipher/ghreqtype"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 )
 
@@ -55,15 +54,6 @@ func annotations(p Policy) (policyAnnotations, error) {
 			}
 			result.grant = dur
 			grantText = value
-		case "githubPermissions":
-			prev := ""
-			for entry := range strings.SplitSeq(value, ",") {
-				if entry <= prev || !ghreqtype.ValidPermission(entry) {
-					return invalid("githubPermissions", "must list known permission:access entries in strictly increasing order")
-				}
-				prev = entry
-			}
-			result.permissions = value
 		default:
 			return invalid(string(a.Key), "is not a Cipher annotation")
 		}
@@ -74,9 +64,6 @@ func annotations(p Policy) (policyAnnotations, error) {
 		}
 		if grantText != "" {
 			return invalid("maxGrant", "is only allowed on a permit")
-		}
-		if result.permissions != "" {
-			return invalid("githubPermissions", "is only allowed on a permit")
 		}
 		return result, nil
 	}

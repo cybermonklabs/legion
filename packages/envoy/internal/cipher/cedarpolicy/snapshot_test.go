@@ -160,19 +160,6 @@ func TestSnapshotOwnsRowsAndBounds(t *testing.T) {
 	}
 }
 
-func TestGitHubPermissionsOfDecidingPolicy(t *testing.T) {
-	c := compiledFor(t, appRows(permit("graphql", `@githubPermissions("contents:read,pull_requests:write") permit(principal,action == Action::"use",resource) when { context.target has graphqlType && context.target.graphqlType == "query" };`)))
-	r := Request{Action: policy.ActionUse, Name: "github.a", Requester: policy.Requester{Holder: "account:example"}, Target: Target{GraphQLType: "query"}}
-	checkAnswer(t, c, r, "automatic", "graphql")
-	a := c.Authorize(r)
-	if p, ok := c.GitHubPermissions(a.Policies[0]); !ok || p != "contents:read,pull_requests:write" {
-		t.Fatalf("permissions = %q,%v", p, ok)
-	}
-	if p, ok := c.GitHubPermissions("other"); ok || p != "" {
-		t.Fatalf("permissions for unknown policy = %q,%v", p, ok)
-	}
-}
-
 func TestSnapshotDistinguishesJudgeFromPerson(t *testing.T) {
 	s, err := NewSnapshot(12, appRows(
 		permit("judge", `@judgeSeconds("60") permit(principal == Person::"bob@example.com", action == Action::"use", resource) when { context.decision == "judge" && context.lifetime <= duration("60s") };`),
