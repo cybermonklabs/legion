@@ -5,13 +5,15 @@
 --
 -- A farm stage's `Stage started: <stage> <launch>` comment carries the commit its launcher rendered
 -- the stage's role file from on a line `Role files: <commit>`, and the worker's resolved base for
--- the issue-type files on a line `Base: <commit>` (empty where the launcher resolved none);
--- events.issue_facts keeps such a comment's whole body. A visit that such a comment starts takes
--- both; a comment with no `Role files:` line, or an empty one, gives its visit no version, with
--- that reason. A Legion daemon records no role-file commit for its steps (step.recorded, the
--- state and worker lanes name none), and the store holds no list of the commits that changed the
--- role files on the default branch, so a visit a step record, a phase or a hand-off starts reads
--- no version, with that reason, never one guessed from the time.
+-- the issue-type files on a line `Base: <commit>`; events.issue_facts keeps such a comment's whole
+-- body. The version is both commits: a visit that such a comment starts reads role_files where the
+-- comment gives both, and missing otherwise, with the reason naming each line that is absent or
+-- empty, while it still gives whichever commit the comment does name. The body is the one the
+-- comment was created with: an edit of the comment changes nothing here (events.issue_facts keeps
+-- comment.created's body alone). A Legion daemon records no role-file commit for its steps
+-- (step.recorded, the state and worker lanes name none), and Legion's store holds no list of the
+-- commits that changed the role files on the default branch, so a visit a step record, a phase or
+-- a hand-off starts reads missing, with that reason, never a version guessed from the time.
 --
 -- The view reads each issue's visits from its stored row (events.issue_timeline_rows), as the
 -- window views of 20261222030000_issue_timeline do, so a read of a project's every visit reads one
@@ -25,8 +27,8 @@ CREATE OR REPLACE VIEW events.stage_visit_versions
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
     'Tuple(stage String, visit UInt16, vid String, started_at Nullable(DateTime64(3, \'UTC\')), start_record String)' AS visit_row,
-    'Tuple(vid String, has_line Bool, role_files String, base String)' AS start_row
-SELECT * EXCEPT (s) FROM (
+    'Tuple(vid String, has_role_line Bool, has_base_line Bool, role_files String, base String)' AS start_row
+SELECT * EXCEPT (s, role_gap, base_gap) FROM (
     SELECT project, issue_key, v.stage AS stage, v.visit AS visit, v.vid AS vid, v.started_at AS started_at,
         v.start_record AS start_record,
         -- The `Stage started` comment that starts the visit; the empty tuple for a visit no such
@@ -34,11 +36,12 @@ SELECT * EXCEPT (s) FROM (
         arrayFirst(c -> c.vid = v.vid, starts) AS s,
         if(s.vid = '', '', s.role_files) AS workflow_version,
         if(s.vid = '', '', s.base) AS base,
-        toLowCardinality(if(workflow_version = '', 'missing', 'role_files')) AS version_source,
-        multiIf(workflow_version != '', '',
-            s.vid = '', 'no record of the visit names the role files',
-            s.has_line, 'its Stage started comment gives an empty Role files line',
-            'its Stage started comment has no Role files line') AS missing_reason
+        multiIf(NOT s.has_role_line, 'no Role files line', s.role_files = '', 'an empty Role files line', '') AS role_gap,
+        multiIf(NOT s.has_base_line, 'no Base line', s.base = '', 'an empty Base line', '') AS base_gap,
+        toLowCardinality(if(s.vid != '' AND role_gap = '' AND base_gap = '', 'role_files', 'missing')) AS version_source,
+        multiIf(s.vid = '', 'no record of the visit names the role files',
+            version_source = 'role_files', '',
+            concat('its Stage started comment has ', arrayStringConcat(arrayFilter(g -> g != '', [role_gap, base_gap]), ' and '))) AS missing_reason
     FROM (
         SELECT project, issue_key, groupArrayArray(visits) AS visits, groupArrayArray(starts) AS starts
         FROM (
@@ -49,7 +52,7 @@ SELECT * EXCEPT (s) FROM (
             UNION ALL
             SELECT project, issue_key,
                 CAST([], concat('Array(', visit_row, ')')),
-                groupArray(CAST((concat('comment/', record_id), match(body, '(?m)^Role files:'),
+                groupArray(CAST((concat('comment/', record_id), match(body, '(?m)^Role files:'), match(body, '(?m)^Base:'),
                     extract(body, '(?m)^Role files:[ \\t]*(\\S*)'), extract(body, '(?m)^Base:[ \\t]*(\\S*)')), start_row))
             FROM events.issue_facts FINAL
             WHERE issue_key != '' AND type = 'comment.created' AND startsWith(body, 'Stage started: ')
