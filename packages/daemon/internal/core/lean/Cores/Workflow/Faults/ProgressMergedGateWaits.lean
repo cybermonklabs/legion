@@ -9,18 +9,12 @@ own head's read lacks an input, waited at the gate forever: the gate needed its 
 input never gives, and the settle's last pass does not return a task whose work is on main
 (`Faults/MergedGateWaits.lean`, `todayGate`, `:27-35`).
 
-The plant puts that gate back as a whole step. The gate (`mergeAttested`, `Attest.lean:892-900`) is called only by
-`passAttested` (`Attest.lean:941`), which is called only by `moveOn` (`Step.lean:289`), which `settleRound` (`:462`),
-`settlePass`, `applyOnMain` (`:545`), `pullRequestEvent` (`:587`) and `report` (`:740`, `:745`, `:750`) call;
-`pullRequestEvent` calls `applyOnMain` (`:575`), `report` calls `settleRound` (`:754`), `settleRounds` repeats
-`settlePass` for `settleAttestations`, `report`'s `settleStep` (`:766`) and `settle` (`:1015`) call
-`settleAttestations`, and `step` calls `report`, `pullRequestEvent` and `settle` (`Step.lean:1024-1035`). The engine's
-review handler (`EngineWrite.reviewHandler`, `ReviewHandler.lean`) reads the engine's own gate (`engineMergeAttested`),
-not the core's, so no copy of it reads this gate. So this module copies each of these functions over a gate `gate`
-(`passAttestedGate`, `moveOnGate`, `settleRoundGate`, `settlePassGate`, `settleRoundsGate`, `settleAttestationsGate`,
-`applyOnMainGate`, `pullRequestEventGate`, `reportGate`, `settleGate`, `stepGate`); over the copy's gate they are the
-copy's step (`stepGate_copy`), and the plant `stepWith` is `stepGate todayGate`: the copy's step with `mergeAttested`
-replaced by `todayGate` and nothing else.
+The plant puts that gate back as a whole step. The gate (`mergeAttested`, `Attest.lean`) is called by `passAttested`,
+which is called by `moveOn`. The plant copies each caller up to `step`, including `settlePass`, `settleRounds` and
+`settleAttestations`, so it repeats the settle's pass as the core does. The engine's review handler
+(`EngineWrite.reviewHandler`, `ReviewHandler.lean`) reads the engine's own gate (`engineMergeAttested`), not the core's.
+`stepGate_copy` proves this step agrees with the core when it uses `mergeAttested`. The plant `stepWith` substitutes
+`todayGate` for that gate and changes nothing else.
 
 The fact, on `Witnesses/MergedGate.lean`'s `mergedLacking` before the read's answer (copied here with the running steps
 known): `a` done at `head-a`; `m` implements, needs `a`, merges, waits for attestation at its merge's gate at place 1,
@@ -34,7 +28,7 @@ compared (`answeredTask`, `Fact.lean:213-215`): the read stands and lacks `a`; t
   the fact leaves `m` open with no next move (`stuck`): the planted gate stays shut, the settle's last pass does not
   return `m` (its work is on main), its read is answered, and every other task is done.
 - `control`: the copy's `step` on the same fact lets `m` through the gate, which #10082 opens on a task on main once
-  every other task is done (`Attest.lean:896-900`): `m` is verifying at its merge, finished, and every open task of the
+  every other task is done (`Attest.lean:909-913`): `m` is verifying at its merge, finished, and every open task of the
   state it leaves has a next move (there is none).
 -/
 
@@ -56,7 +50,7 @@ def todayGate (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   return (passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t && taskAttested st.s t.id &&
     attesterCovered st.s t && containsAttestationHeads st.s t, st)
 
-/-- `passAttested` (`Attest.lean:919-950`) over the gate `gate`. -/
+/-- `passAttested` (`Attest.lean:932-963`) over the gate `gate`. -/
 def passAttestedGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (ti : Nat) : Bool × Stepping :=
     Id.run do
   let mut st := st
@@ -320,10 +314,6 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
   if !takes && r.body != "" then
     return refuse st 400 "HANDOFF_REPORT_UNEXPECTED" (reportUnexpectedWords r.role reported s.issue)
   let endsRetro := current && stands == Retro
-  if endsRetro && r.rating == 0 && r.mustRate then
-    return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
-  if !endsRetro && r.rating != 0 then
-    return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
 
   let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }

@@ -1,0 +1,5 @@
+kind: Added
+body: '`LegionStateResponse`''s `dispatchCredential` reads an optional boolean `liveLaunchesComplete` (contract entry 20261221143320): whether `liveLaunchesWithDispatchToken` counts the current generation of every claim. It can be true while a process that a claim has let go still holds a token, as the daemon''s `sandbox.DispatchTokens` says. The fixture `fixtures/daemon-api/contracts/20261221143320_live-launches-complete.json` records the key path, and the state goldens carry it.'
+time: 2026-12-21T14:41:54.811615411Z
+custom:
+    Issue: live-launches-complete
