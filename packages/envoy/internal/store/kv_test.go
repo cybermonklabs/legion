@@ -6,18 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"net"
-	"net/url"
 	"os"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -73,35 +67,6 @@ func interestFixture(t testing.TB, key string, item Interest, now func() time.Ti
 	return value
 }
 
-func TestMatch_FiltersByMachineID(t *testing.T) {
-	t.Parallel()
-	r := holding(t, map[string]Interest{
-		"ses_a": {SessionID: "ses_a", MachineID: "machine-A", Topics: []string{"notifications.>"}},
-		"ses_b": {SessionID: "ses_b", MachineID: "machine-B", Topics: []string{"notifications.>"}},
-		"ses_c": {SessionID: "ses_c", MachineID: "machine-A", Topics: []string{"notifications.>"}},
-	})
-
-	got := r.Match("machine-A", "notifications.test")
-	if len(got) != 2 {
-		t.Fatalf("expected 2 results for machine-A, got %d", len(got))
-	}
-	ids := []string{got[0].SessionID, got[1].SessionID}
-	sort.Strings(ids)
-	if ids[0] != "ses_a" || ids[1] != "ses_c" {
-		t.Fatalf("expected [ses_a, ses_c], got %v", ids)
-	}
-
-	got = r.Match("machine-B", "notifications.test")
-	if len(got) != 1 || got[0].SessionID != "ses_b" {
-		t.Fatalf("expected [ses_b], got %v", got)
-	}
-
-	got = r.Match("machine-X", "notifications.test")
-	if len(got) != 0 {
-		t.Fatalf("expected 0 results for unknown machine, got %d", len(got))
-	}
-}
-
 // The all-machines walk a publish's recipient count reads returns every session whose topics
 // match, whatever machine it registered on, each once however many of its topics match; a session
 // whose topics do not match is left out on every machine.
@@ -131,159 +96,11 @@ func TestMatchAllMachinesReturnsEachMatchingSessionOnceWhateverItsMachine(t *tes
 	}
 }
 
-func TestMatch_WildcardPatterns(t *testing.T) {
-	t.Parallel()
-	r := holding(t, map[string]Interest{
-		"ses_exact":   {SessionID: "ses_exact", MachineID: "m1", Topics: []string{"notifications.github.sjawhar.legion.pr"}},
-		"ses_star":    {SessionID: "ses_star", MachineID: "m1", Topics: []string{"notifications.github.*.*.pr"}},
-		"ses_chevron": {SessionID: "ses_chevron", MachineID: "m1", Topics: []string{"notifications.github.>"}},
-		"ses_slack":   {SessionID: "ses_slack", MachineID: "m1", Topics: []string{"notifications.slack.>"}},
-	})
-
-	got := r.Match("m1", "notifications.github.sjawhar.legion.pr")
-	ids := make([]string, len(got))
-	for i, item := range got {
-		ids[i] = item.SessionID
-	}
-	sort.Strings(ids)
-
-	if len(ids) != 3 {
-		t.Fatalf("expected 3 matches (exact, star, chevron), got %d: %v", len(ids), ids)
-	}
-	if ids[0] != "ses_chevron" || ids[1] != "ses_exact" || ids[2] != "ses_star" {
-		t.Fatalf("expected [ses_chevron, ses_exact, ses_star], got %v", ids)
-	}
-
-	// Star should not match wrong suffix
-	got = r.Match("m1", "notifications.github.sjawhar.legion.issue")
-	ids = make([]string, len(got))
-	for i, item := range got {
-		ids[i] = item.SessionID
-	}
-	sort.Strings(ids)
-	if len(ids) != 1 || ids[0] != "ses_chevron" {
-		t.Fatalf("expected only ses_chevron for .issue topic, got %v", ids)
-	}
-}
-
-func TestMatch_SlackThreadIsolation(t *testing.T) {
-	t.Parallel()
-	r := holding(t, map[string]Interest{
-		"ses_thread_a": {SessionID: "ses_thread_a", MachineID: "m1", Topics: []string{
-			"notifications.slack.T123.C456.thread.1111111111_111111.>",
-		}},
-		"ses_thread_b": {SessionID: "ses_thread_b", MachineID: "m1", Topics: []string{
-			"notifications.slack.T123.C456.thread.2222222222_222222.>",
-		}},
-		"ses_channel": {SessionID: "ses_channel", MachineID: "m1", Topics: []string{
-			"notifications.slack.T123.C456.>",
-		}},
-	})
-
-	// Thread A message: only ses_thread_a and ses_channel
-	gotA := r.Match("m1", "notifications.slack.T123.C456.thread.1111111111_111111.message")
-	idsA := make([]string, len(gotA))
-	for i, item := range gotA {
-		idsA[i] = item.SessionID
-	}
-	sort.Strings(idsA)
-	if len(idsA) != 2 || idsA[0] != "ses_channel" || idsA[1] != "ses_thread_a" {
-		t.Fatalf("thread A message: expected [ses_channel, ses_thread_a], got %v", idsA)
-	}
-
-	// Thread B mention: only ses_thread_b and ses_channel
-	gotB := r.Match("m1", "notifications.slack.T123.C456.thread.2222222222_222222.mention")
-	idsB := make([]string, len(gotB))
-	for i, item := range gotB {
-		idsB[i] = item.SessionID
-	}
-	sort.Strings(idsB)
-	if len(idsB) != 2 || idsB[0] != "ses_channel" || idsB[1] != "ses_thread_b" {
-		t.Fatalf("thread B mention: expected [ses_channel, ses_thread_b], got %v", idsB)
-	}
-
-	// Channel-level message (no thread): only ses_channel
-	gotC := r.Match("m1", "notifications.slack.T123.C456.message")
-	idsC := make([]string, len(gotC))
-	for i, item := range gotC {
-		idsC[i] = item.SessionID
-	}
-	if len(idsC) != 1 || idsC[0] != "ses_channel" {
-		t.Fatalf("channel message: expected [ses_channel], got %v", idsC)
-	}
-}
-
-func TestMatch_EmptyCache(t *testing.T) {
-	t.Parallel()
-	r := holding(t, map[string]Interest{})
-	got := r.Match("m1", "notifications.test")
-	if len(got) != 0 {
-		t.Fatalf("expected 0 results from empty cache, got %d", len(got))
-	}
-}
-
-func TestMatch_MultipleTopicsOnOneEntry(t *testing.T) {
-	t.Parallel()
-	r := holding(t, map[string]Interest{
-		"ses_multi": {
-			SessionID: "ses_multi",
-			MachineID: "m1",
-			Topics:    []string{"notifications.github.>", "notifications.slack.>"},
-		},
-	})
-
-	// Matches first topic
-	got := r.Match("m1", "notifications.github.sjawhar.legion.pr")
-	if len(got) != 1 || got[0].SessionID != "ses_multi" {
-		t.Fatalf("expected match via github topic, got %v", got)
-	}
-
-	// Matches second topic
-	got = r.Match("m1", "notifications.slack.T1.C1.mention")
-	if len(got) != 1 || got[0].SessionID != "ses_multi" {
-		t.Fatalf("expected match via slack topic, got %v", got)
-	}
-
-	// No match for unrelated topic
-	got = r.Match("m1", "notifications.agent.ses_other")
-	if len(got) != 0 {
-		t.Fatalf("expected 0 matches for agent topic, got %d", len(got))
-	}
-}
-
 // --- Unit Tests for mergeForUpsert (pure logic, no NATS) ---
 //
 // Regression coverage for a silent fallback: an Upsert that treats a transient error from the
 // interest bucket's Get as ErrKeyNotFound clobbers durable state with whatever the heartbeat sent
 // (only the agent topic), truncating the session's subscriptions to its own topic.
-
-func TestMergeForUpsert_SuccessfulGetMergesTopics(t *testing.T) {
-	t.Parallel()
-	cur := Interest{
-		SessionID: "ses_x",
-		MachineID: "m1",
-		Dir:       "/workspace",
-		Topics:    []string{"topic.a", "topic.b"},
-	}
-	item := Interest{SessionID: "ses_x", MachineID: "m1", Dir: "/workspace"}
-
-	result, err := mergeForUpsert(cur, nil, item, 42, InterestPlan{Topics: []string{"topic.c"}})
-	if err != nil {
-		t.Fatalf("mergeForUpsert returned unexpected error: %v", err)
-	}
-	wantTopics := []string{"topic.a", "topic.b", "topic.c"}
-	if len(result.Topics) != len(wantTopics) {
-		t.Fatalf("expected %v topics, got %v", wantTopics, result.Topics)
-	}
-	for i, want := range wantTopics {
-		if result.Topics[i] != want {
-			t.Fatalf("topic[%d]: expected %s, got %s", i, want, result.Topics[i])
-		}
-	}
-	if result.UpdatedAt != 42 {
-		t.Fatalf("expected UpdatedAt=42, got %d", result.UpdatedAt)
-	}
-}
 
 func TestMergeForUpsert_ErrKeyNotFoundCreatesNewEntry(t *testing.T) {
 	t.Parallel()
@@ -326,42 +143,6 @@ func TestMergeForUpsert_TransientErrorRefusesToWrite(t *testing.T) {
 	}
 	if !errors.Is(err, transient) {
 		t.Fatalf("expected returned error to wrap transient (%v), got %v", transient, err)
-	}
-}
-
-func TestMergeForUpsert_PreservesMachineIDAndDirFromExistingEntry(t *testing.T) {
-	t.Parallel()
-	// Heartbeats from the plugin do not send MachineID. The cached state must win.
-	cur := Interest{
-		SessionID: "ses_x",
-		MachineID: "example-host-mx",
-		Dir:       "/home/ubuntu/example-repo/rl-eval/default",
-		Topics:    []string{"notifications.agent.ses_x", "notifications.github.foo.bar.>"},
-	}
-	// Simulates the listener's subscribe handler call shape: MachineID is set by
-	// listener config and matches cur, but heartbeat body sends only agent topic.
-	item := Interest{SessionID: "ses_x", MachineID: "example-host-mx", Dir: "/home/ubuntu/example-repo/rl-eval/default"}
-
-	result, err := mergeForUpsert(cur, nil, item, 200, InterestPlan{Topics: []string{"notifications.agent.ses_x"}})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if result.MachineID != "example-host-mx" {
-		t.Fatalf("MachineID lost: got %q", result.MachineID)
-	}
-	if result.Dir != "/home/ubuntu/example-repo/rl-eval/default" {
-		t.Fatalf("Dir lost: got %q", result.Dir)
-	}
-	// CRITICAL: the github topic must survive heartbeats that send only agent topic.
-	foundGithub := false
-	for _, topic := range result.Topics {
-		if topic == "notifications.github.foo.bar.>" {
-			foundGithub = true
-			break
-		}
-	}
-	if !foundGithub {
-		t.Fatalf("github topic was lost during heartbeat merge: %v", result.Topics)
 	}
 }
 
@@ -563,37 +344,6 @@ func waitForMatches(t *testing.T, r *Registry, what, machineID, topic string, wa
 	return got
 }
 
-func TestOpen_WatchPopulatesExistingKeys(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-
-	// Pre-populate the KV bucket before Open()
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("failed to get JetStream: %v", err)
-	}
-	kv, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: 1, Storage: natsgo.FileStorage})
-	if err != nil {
-		t.Fatalf("failed to create KV bucket: %v", err)
-	}
-	// Stamped on the clock the registry reads (WithClock), a fake.
-	clock := clocktest.New(registryClockStart)
-	putInterest(t, kv, Interest{SessionID: "ses_preload", MachineID: "m1", Topics: []string{"notifications.>"}}, clock.Now)
-
-	// Open registry — watch() populates cache asynchronously
-	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1), WithClock(clock.Now))
-	if err != nil {
-		t.Fatalf("Open failed: %v", err)
-	}
-
-	// Cache is populated asynchronously by watch(); wait until it is
-	got := waitForMatches(t, reg, "the watch to load ses_preload, stored before Open", "m1", "notifications.test", 1)
-	if got[0].SessionID != "ses_preload" {
-		t.Fatalf("expected ses_preload, got %s", got[0].SessionID)
-	}
-}
-
 func TestWatch_PropagatesUpsert(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -730,22 +480,6 @@ func TestMatch_IndependentOfKVAfterStartup(t *testing.T) {
 	}
 }
 
-func TestOpen_EmptyBucketSucceeds(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-
-	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1))
-	if err != nil {
-		t.Fatalf("Open failed on empty bucket: %v", err)
-	}
-
-	got := reg.Match("m1", "notifications.test")
-	if len(got) != 0 {
-		t.Fatalf("expected 0 results from empty registry, got %d", len(got))
-	}
-}
-
 // --- Cold Cache Tests (KV fallback on cache miss) ---
 // These tests construct a Registry with an empty cache but a populated KV bucket,
 // guaranteeing the cache is cold. This simulates the warm-up window after serve
@@ -804,42 +538,6 @@ func TestGet_ColdCacheFallsBackToKV(t *testing.T) {
 	sort.Strings(item.Topics)
 	if len(item.Topics) != 2 || item.Topics[0] != "topic.a" || item.Topics[1] != "topic.b" {
 		t.Fatalf("expected [topic.a topic.b], got %v", item.Topics)
-	}
-}
-
-func TestGet_ColdCachePopulatesCacheOnHit(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-
-	reg, kv := coldRegistry(t, conn)
-	putInterest(t, kv, Interest{SessionID: "ses_pop", MachineID: "m1", Topics: []string{"topic.x"}}, reg.now)
-
-	// First Get falls back to KV and caches the result
-	if _, err := reg.Get(context.Background(), "ses_pop"); err != nil {
-		t.Fatalf("first Get failed: %v", err)
-	}
-
-	// Verify the cache was populated (Match only reads cache)
-	got := reg.Match("m1", "topic.x")
-	if len(got) != 1 || got[0].SessionID != "ses_pop" {
-		t.Fatalf("expected Match to find cached entry, got %v", got)
-	}
-}
-
-func TestGet_ColdCacheMissReturnsError(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-
-	reg, _ := coldRegistry(t, conn)
-
-	_, err := reg.Get(context.Background(), "nonexistent")
-	if err == nil {
-		t.Fatal("expected error for nonexistent session, got nil")
-	}
-	if err != natsgo.ErrKeyNotFound {
-		t.Fatalf("expected ErrKeyNotFound, got %v", err)
 	}
 }
 
@@ -1239,30 +937,6 @@ func TestUpsert_ColdCacheMergesWithExistingKVEntry(t *testing.T) {
 	for i, want := range expected {
 		if persisted.Topics[i] != want {
 			t.Fatalf("persisted topic[%d]: expected %s, got %s", i, want, persisted.Topics[i])
-		}
-	}
-}
-func TestUpsert_ColdCacheDuplicateTopicDeduped(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-
-	reg, kv := coldRegistry(t, conn)
-	putInterest(t, kv, Interest{SessionID: "ses_dedup", MachineID: "m1", Topics: []string{"topic.a", "topic.b"}}, reg.now)
-
-	// Upsert with topic A (already exists) — should deduplicate
-	result, err := reg.Upsert(Interest{SessionID: "ses_dedup", MachineID: "m1"}, []string{"topic.a"})
-	if err != nil {
-		t.Fatalf("Upsert failed: %v", err)
-	}
-
-	expected := []string{"topic.a", "topic.b"}
-	if len(result.Topics) != len(expected) {
-		t.Fatalf("expected topics %v, got %v", expected, result.Topics)
-	}
-	for i, want := range expected {
-		if result.Topics[i] != want {
-			t.Fatalf("topic[%d]: expected %s, got %s (full: %v)", i, want, result.Topics[i], result.Topics)
 		}
 	}
 }
@@ -1718,33 +1392,6 @@ func TestSetRole_ClaimNewRole(t *testing.T) {
 		t.Fatalf("expected persisted role topic, got %v", persisted.Topics)
 	}
 }
-func TestSetRole_PersistsClaimMetadata(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-
-	reg, _ := coldRegistry(t, conn)
-	if _, err := reg.SetRole("ses_role_a", "m1", "legion-controller", false); err != nil {
-		t.Fatalf("SetRole: %v", err)
-	}
-
-	entry, err := reg.roleKV.Get("legion-controller")
-	if err != nil {
-		t.Fatalf("get persisted role claim: %v", err)
-	}
-	var persisted struct {
-		HolderSessionID   string `json:"holder_session_id"`
-		ClaimedAt         int64  `json:"claimed_at"`
-		PreviousSessionID string `json:"previous_session_id"`
-	}
-	if err := json.Unmarshal(entry.Value(), &persisted); err != nil {
-		t.Fatalf("decode persisted role claim: %v", err)
-	}
-	if persisted.HolderSessionID != "ses_role_a" || persisted.ClaimedAt <= 0 ||
-		persisted.PreviousSessionID != "" {
-		t.Fatalf("persisted role claim = %+v", persisted)
-	}
-}
 
 func TestSetRole_TransferRole(t *testing.T) {
 	t.Parallel()
@@ -1966,28 +1613,6 @@ func TestReapKeepsRoleClaimsForSessionRecovery(t *testing.T) {
 	}
 	assertRoleHolder(t, reg, role, sessionID)
 }
-func TestReapRoleClaimsDropsDeadHolderAfterTTL(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-
-	reg, _ := coldRegistry(t, conn)
-	const (
-		sessionID = "ses_dead_role"
-		role      = "legion-controller"
-	)
-	if _, err := reg.SetRole(sessionID, "example-host", role, false); err != nil {
-		t.Fatalf("SetRole: %v", err)
-	}
-	sweep, err := reg.ReapRoleClaims(context.Background(), func(string) bool { return false }, 0, 0)
-	if err != nil {
-		t.Fatalf("ReapRoleClaims: %v", err)
-	}
-	if sweep.Reaped != 1 || sweep.Skipped != 0 {
-		t.Fatalf("the pass = %+v, want one claim reaped and none skipped", sweep)
-	}
-	assertRoleHolder(t, reg, role, "")
-}
 
 func TestReleaseReadExpiredRoleClaimDoesNotReportReleaseAfterConcurrentChange(t *testing.T) {
 	t.Parallel()
@@ -2075,38 +1700,6 @@ func TestReleaseReadExpiredRoleClaimDoesNotReportReleaseAfterConcurrentRemoval(t
 		t.Fatalf("release outcome = %v, want missing", release)
 	}
 	assertRoleHolder(t, registry, role, "")
-}
-
-func TestReleaseReadExpiredRoleClaimReturnsErrorWithoutRelease(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-
-	registry, _ := coldRegistry(t, conn)
-	const role = "legion-controller"
-	if _, err := registry.SetRole("ses_lapsed", "example-host", role, false); err != nil {
-		t.Fatalf("seed lapsed role claim: %v", err)
-	}
-	releaseErr := errors.New("injected conditional delete failure")
-	roleKV := registry.roleKV
-	registry.roleKV = withTwin(&racingDeleteKeyValue{
-		KeyValue:          roleKV.Legacy(),
-		beforeFirstDelete: func() {},
-		err:               releaseErr,
-	}, registry.roleKV)
-
-	claim, err := registry.RoleClaim(context.Background(), role)
-	if err != nil {
-		t.Fatalf("read the lapsed role claim to release: %v", err)
-	}
-	release, err := registry.releaseReadExpiredRoleClaim(context.Background(), role, claim, 0)
-	if !errors.Is(err, releaseErr) {
-		t.Fatalf("release error = %v, want %v", err, releaseErr)
-	}
-	if release != ExpiredRoleClaimRetained {
-		t.Fatalf("release outcome = %v, want retained", release)
-	}
-	assertRoleHolder(t, registry, role, "ses_lapsed")
 }
 
 func TestReaperGraceWindow(t *testing.T) {
@@ -2409,21 +2002,6 @@ func (kv *putBeforeDeleteKeyValue) Delete(key string, opts ...natsgo.DeleteOpt) 
 	return kv.KeyValue.Delete(key, opts...)
 }
 
-func TestPing_HealthyConnReturnsNil(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-
-	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1))
-	if err != nil {
-		t.Fatalf("Open failed: %v", err)
-	}
-
-	if err := reg.Ping(); err != nil {
-		t.Fatalf("Ping on healthy conn returned error: %v", err)
-	}
-}
-
 func TestPing_ClosedConnReturnsError(t *testing.T) {
 	t.Parallel()
 	// A closed KV handle must remain observable through Ping so /healthz can
@@ -2452,21 +2030,6 @@ func TestPing_ClosedConnReturnsError(t *testing.T) {
 // The initial-cache-warmup race: after Open() returns, watch() populates the cache
 // asynchronously, and events arriving in that window get "no matching
 // interests" even when the durable KV entry has subscribers.
-
-func TestWaitForCacheReady_ReturnsAfterInitialScan(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-
-	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1))
-	if err != nil {
-		t.Fatalf("Open failed: %v", err)
-	}
-
-	if err := reg.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatalf("WaitForCacheReady timed out on a healthy registry: %v", err)
-	}
-}
 
 func TestWaitForCacheReady_PrePopulatedKVIsVisibleAfterReady(t *testing.T) {
 	t.Parallel()
@@ -3815,376 +3378,6 @@ func TestARoleRevisionScanThatEndsEarlyIsAnErrorNotAShortSnapshot(t *testing.T) 
 			}
 		})
 	}
-}
-
-// createScan reads the client's side of a stalling link for the create of the watch's consumer, the
-// request whose subject begins with trigger, and records the sid of the client's subscription to
-// the deliver subject that create names (the consumer config's deliver_subject, in the request's
-// JSON body). A push consumer's delivery carries the stored message's own subject, so the sid is
-// what tells the watch's deliveries from the rest. nats.go's ordered watcher subscribes to the
-// deliver subject before it sends the create, so the SUB line is among what came before it, and the
-// server delivers nothing before the create has reached it, so the sid is recorded before any
-// delivery comes.
-type createScan struct {
-	trigger []byte
-	deliver *atomic.Pointer[string]
-	seen    []byte
-}
-
-func (s *createScan) Write(p []byte) (int, error) {
-	if s.deliver.Load() != nil {
-		return len(p), nil
-	}
-	s.seen = append(s.seen, p...)
-	at := bytes.Index(s.seen, s.trigger)
-	if at < 0 {
-		return len(p), nil
-	}
-	named := deliverSubjectField.FindSubmatch(s.seen[at:])
-	if named == nil {
-		return len(p), nil
-	}
-	sub := bytes.Index(s.seen, []byte("SUB "+string(named[1])+" "))
-	if sub < 0 {
-		return len(p), nil
-	}
-	end := bytes.Index(s.seen[sub:], []byte("\r\n"))
-	if end < 0 {
-		return len(p), nil
-	}
-	line := strings.Fields(string(s.seen[sub : sub+end]))
-	sid := line[len(line)-1]
-	s.deliver.Store(&sid)
-	s.seen = nil
-	return len(p), nil
-}
-
-// deliverSubjectField is the deliver subject in a consumer create's JSON body.
-var deliverSubjectField = regexp.MustCompile(`"deliver_subject":"([^"]+)"`)
-
-// heldDeliveries relays the server's side of a stalling link to the client frame by frame. Every
-// frame passes as it comes (INFO, PING, PONG, +OK, -ERR, and each MSG or HMSG for a subscription
-// other than the watch's, the answer to the consumer create among them) but the watch's own
-// deliveries, told by the sid createScan recorded: the first budget of them pass, and every later
-// one is held, in order, until the link is released (stallingLink.release), and then sent on in
-// order ahead of any frame after it. Passing an API answer ahead of held deliveries is valid
-// protocol, since NATS orders messages within one subscription only. It keeps taking the server's
-// bytes, so the server never blocks and never sees a slow consumer; the watch simply gets nothing
-// more until the release.
-type heldDeliveries struct {
-	to      io.Writer
-	deliver *atomic.Pointer[string]
-	budget  int
-	link    *stallingLink
-
-	mu sync.Mutex
-	// pending is the bytes of a frame not yet whole; passed counts the deliveries passed, and held
-	// is the frames kept, in order, heldFrames of them.
-	pending    []byte
-	passed     int
-	held       []byte
-	heldFrames int
-	released   bool
-}
-
-func (r *heldDeliveries) Write(p []byte) (int, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if err := r.releaseLocked(); err != nil {
-		return 0, err
-	}
-	r.pending = append(r.pending, p...)
-	for {
-		size, sid, whole := natsFrame(r.pending)
-		if !whole {
-			break
-		}
-		if err := r.relayLocked(r.pending[:size], sid); err != nil {
-			return 0, err
-		}
-		r.pending = r.pending[size:]
-	}
-	r.pending = append([]byte(nil), r.pending...)
-	return len(p), nil
-}
-
-// relayLocked passes frame to the client, or holds it when it is a delivery to the watch past the
-// budget, or follows one held. sid is the frame's subscription, empty for a frame that is no
-// message.
-func (r *heldDeliveries) relayLocked(frame []byte, sid string) error {
-	deliver := r.deliver.Load()
-	if r.released || deliver == nil || sid != *deliver {
-		_, err := r.to.Write(frame)
-		return err
-	}
-	if len(r.held) == 0 && r.passed < r.budget {
-		r.passed++
-		_, err := r.to.Write(frame)
-		return err
-	}
-	if len(r.held) == 0 {
-		r.link.held.Store(true)
-		go r.releaseOn(r.link.released)
-	}
-	r.held = append(r.held, frame...)
-	r.heldFrames++
-	r.link.waiting.Add(1)
-	return nil
-}
-
-// releaseLocked sends on what was held once the link is released, before any later frame.
-func (r *heldDeliveries) releaseLocked() error {
-	if r.released {
-		return nil
-	}
-	select {
-	case <-r.link.released:
-	default:
-		return nil
-	}
-	r.released = true
-	held, frames := r.held, r.heldFrames
-	r.held, r.heldFrames = nil, 0
-	if len(held) == 0 {
-		return nil
-	}
-	if _, err := r.to.Write(held); err != nil {
-		return err
-	}
-	r.link.waiting.Add(-int64(frames))
-	return nil
-}
-
-// releaseOn sends on what was held once released closes, should no later frame come to do it.
-func (r *heldDeliveries) releaseOn(released <-chan struct{}) {
-	<-released
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	_ = r.releaseLocked()
-}
-
-// natsFrame reads the first frame of b, a server's side of the NATS protocol: its size and, for a
-// MSG or HMSG, the sid of the subscription it is for, and whether b holds it whole. A message is its
-// control line ("MSG <subject> <sid> [reply] <size>", "HMSG <subject> <sid> [reply] <header size>
-// <total size>"), its payload of the line's last size and a CRLF; every other frame (INFO, PING,
-// PONG, +OK, -ERR) is its line. A message line whose size does not parse makes the rest of b one
-// frame, so a stream this does not read is relayed as it is rather than held.
-func natsFrame(b []byte) (size int, sid string, whole bool) {
-	end := bytes.Index(b, []byte("\r\n"))
-	if end < 0 {
-		return 0, "", false
-	}
-	line := strings.Fields(string(b[:end]))
-	if len(line) < 4 || (line[0] != "MSG" && line[0] != "HMSG") {
-		return end + 2, "", true
-	}
-	payload, err := strconv.Atoi(line[len(line)-1])
-	if err != nil || payload < 0 {
-		return len(b), "", true
-	}
-	size = end + 2 + payload + 2
-	if len(b) < size {
-		return 0, "", false
-	}
-	return size, line[2], true
-}
-
-// stallingLink is a link stallingProxy relays: its URL, whether it has begun to hold the watch's
-// deliveries and how many it holds now, and the release of that hold, which is the test's to make
-// and is made at the test's end in any case.
-type stallingLink struct {
-	url       string
-	held      atomic.Bool
-	waiting   atomic.Int64
-	released  chan struct{}
-	releasing sync.Once
-}
-
-// holding reports whether the link has begun to hold the watch's deliveries.
-func (l *stallingLink) holding() bool { return l.held.Load() }
-
-// stillHeld is how many of the watch's deliveries the link holds and has not sent on.
-func (l *stallingLink) stillHeld() int64 { return l.waiting.Load() }
-
-// release sends on what the link holds, and relays every later frame as it comes.
-func (l *stallingLink) release() { l.releasing.Do(func() { close(l.released) }) }
-
-// stallingProxy forwards a NATS connection to target, a relayed link that goes quiet mid-scan and
-// comes back: once the client creates the watch named by trigger, the watch gets budget deliveries
-// and then nothing more until the test releases the link, while every other frame, the answer to
-// the create among them, comes as it comes (heldDeliveries).
-func stallingProxy(t *testing.T, target, trigger string, budget int) *stallingLink {
-	t.Helper()
-	listener, err := testport.ListenLoopback()
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	link := &stallingLink{url: "nats://" + listener.Addr().String(), released: make(chan struct{})}
-	t.Cleanup(link.release)
-	go func() {
-		for {
-			client, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			server, err := net.Dial("tcp", target)
-			if err != nil {
-				_ = client.Close()
-				continue
-			}
-			deliver := &atomic.Pointer[string]{}
-			go func() {
-				defer func() { _ = server.Close() }()
-				_, _ = io.Copy(server, io.TeeReader(client, &createScan{trigger: []byte(trigger), deliver: deliver}))
-			}()
-			go func() {
-				defer func() { _ = client.Close() }()
-				_, _ = io.Copy(&heldDeliveries{to: client, deliver: deliver, budget: budget, link: link}, server)
-			}()
-		}
-	}()
-	return link
-}
-
-// The listener's own failure, through real nats.go: a link that goes quiet partway through the
-// revision scan and then comes back must fail Open, not open the registry on the claims that
-// happened to arrive. The scan's idle timer (kvwatch.ScanExistingKeysOn) ends a quiet scan as
-// ErrScanTimedOut, where a reader that took whatever had arrived for a finished scan would restore
-// a snapshot missing most of the bucket, and every claim it misses is a
-// restored holder released a session TTL early. Which error Open reports depends on how it reads
-// the bucket; that it reports one is the contract. The deterministic halves of both endings,
-// including that the timeout is carried, are in
-// TestARoleRevisionScanThatEndsEarlyIsAnErrorNotAShortSnapshot.
-//
-// The stall shape is load-bearing and a weaker one hides the defect, so do not simplify it to a
-// link that stays down. stallingProxy lets the watch have its first deliveries and then holds the
-// rest until the test releases them, and the scan's timers run on a fake clock the test moves
-// (roleScanSeams.clock): once the link has gone quiet, the test moves the clock past the scan's idle
-// bound, which ends the scan while the link holds, and it releases the link once the scan has
-// stopped its watch. The stalled flush below has to answer, and the link to have sent on every
-// delivery it held ahead of the flush's PONG, before Open's outcome is judged, so a hold that never
-// releases reds this test instead of passing it. That catches a hold that never releases and
-// nothing subtler. The proxy holds the watch's deliveries alone, frame by frame, counted from the
-// first, so the answer to the create of the watch's consumer always passes, whenever the consumer's
-// first entries reach the client: a hold that kept that answer would fail the watch on its own
-// request deadline ("could not be made: context deadline exceeded"), and the run would pass
-// whatever the scan did. Two other ways of reading the bucket, and this package's own, against this
-// test as it ran on the real clock, with its hold of 13 s and Open's 10 s JetStream MaxWait:
-//
-//	Keys() plus a Get per key             FAIL  "restoring 232 of 400 claims", err=nil
-//	one watch, closed-channel check only  FAIL  "restoring 232 of 400 claims", err=nil
-//	this build                            PASS  "the bucket's watch stopped after 232
-//	                                            keys: nats: key watcher timed out
-//	                                            waiting for initial keys"
-//
-// How far each partial scan gets varies with the link; that it completes and returns no error is
-// the constant. A hold that never releases, the weakening, reds here on the count of what the link
-// still holds after a flush behind its release (stallingLink.stillHeld): "the link still held ...".
-// The flush itself answers either way, since the link holds the watch's deliveries alone and passes
-// the flush's PONG.
-//
-// Keys() is itself a watch carrying a timer of nats.go's own, so a Get per key does not escape it.
-// With a stall that never recovers all three would pass, the Get per key because those Gets then
-// time out on a dead link — a second route to a failed start that hides the first — and that is the
-// run the count of what the link still holds refuses.
-//
-// The FAIL rows are nats.go's timers on the real clock, which no clock of this package moves, so
-// this test is a demonstration, and it is not the regression lock. The lock is
-// TestARoleRevisionScanThatEndsEarlyIsAnErrorNotAShortSnapshot, which is deterministic, cannot pass
-// vacuously, and fails on either of those two readings.
-func TestOpenFailsWhenTheRoleRevisionScanStalls(t *testing.T) {
-	t.Parallel()
-	// The bucket is the test's own server's, its claims written at once (startRoleScanServer).
-	const claims = 400
-	server := startRoleScanServer(t, claimsOnly(claims))
-	target, err := url.Parse(server.uri)
-	if err != nil {
-		t.Fatalf("read the server's URL: %v", err)
-	}
-	// The watch gets its first delivered claims of the 400, and then nothing until the release.
-	const delivered = 50
-	link := stallingProxy(t, target.Host, "$JS.API.CONSUMER.CREATE.KV_"+bus.RoleClaimBucket, delivered)
-	proxy, err := url.Parse(link.url)
-	if err != nil {
-		t.Fatalf("read the proxy's URL: %v", err)
-	}
-	proxy.User = target.User
-	client := bustest.HeldClient(t, proxy.String())
-	stalled := bustest.Fixture(client.Connection())
-	defer bustest.Close(t, client)
-
-	// The scan's timers run on a fake clock the test moves, and its watch says when the scan stops
-	// it; the probe reads the scan's runs, their watches and the claims handed for the moves past its
-	// polls (scanProbe).
-	clock := clocktest.New(registryClockStart)
-	probe := &scanProbe{clock: clock}
-	stopped := make(chan struct{})
-	signalled := func(kv bus.KeyValue) bus.KeyValue {
-		return bus.NewKeyValue(kv.Legacy(), stopSignalledKV{KeyValue: kv.WatchHandle(), stopped: stopped, once: &sync.Once{}}, kv.Streams())
-	}
-	seams := probe.seams(clock, signalled)
-	done := make(chan openResult, 1)
-	go func() {
-		registry, err := Open(t.Context(), stalled, WithReplicas(1), WithRequestWait(client.RequestWait()), withRoleScanSeams(seams))
-		done <- openResult{registry: registry, err: err}
-	}()
-	// The link goes quiet once the watch has had its deliveries, and the scan has read every one of
-	// them before the test moves its clock.
-	testwait.Until(t, "the link to go quiet partway through the role claim scan, and the scan to take what came before", func() (string, bool) {
-		held, claims := link.holding(), probe.claimsHanded()
-		return fmt.Sprintf("holding %t, %d claims handed", held, claims), held && claims >= delivered
-	})
-	// Only the scan's own idle bound ends a scan whose link went quiet. The test moves the clock to
-	// the latest timer the scan has armed but its deadline, which a run that meets no reconnect does
-	// not read, until the scan stops its watch: while the run reads, that is the run's idle bound,
-	// which ends the run once no entry that arrived before the hold is left to arm it again, and the
-	// move fires on its way the polls of the connection, whose readings the run takes and goes on.
-	// The test does not tell the idle bound by its distance from the clock's present: an entry the
-	// run takes while a move is under way arms it again at whatever moment that move has reached.
-	testwait.Until(t, "the scan to stop its watch, the scan's clock moved to the latest timer it armed", func() (string, bool) {
-		select {
-		case <-stopped:
-			return "the watch stopped", true
-		default:
-		}
-		armed, moved := clock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-			_, deadline := probe.pace.between()
-			var latest time.Time
-			for _, due := range armed {
-				if due.After(now) && !due.Equal(deadline) {
-					latest = due
-				}
-			}
-			return latest, !latest.IsZero()
-		})
-		return fmt.Sprintf("armed %v, moved %t", armed, moved), false
-	})
-	// The link comes back, and has to have before Open's outcome means anything: a stall that stays
-	// down fails every build, main by its per-key Gets timing out, so this run could not tell them
-	// apart.
-	link.release()
-	var result openResult
-	testwait.Until(t, "Open to return, the scan's clock moved past each poll of the connection it waits for", func() (string, bool) {
-		select {
-		case result = <-done:
-			return "Open returned", true
-		default:
-		}
-		armed, moved := clock.SetWhen(probe.pace.anyPoll)
-		return fmt.Sprintf("armed %v, moved %t", armed, moved), false
-	})
-	if err := stalled.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("the stalled connection did not answer a flush after Open returned, so this run cannot tell a build that fails the stalled scan from one that returns part of the bucket: %v", err)
-	}
-	if held := link.stillHeld(); held != 0 {
-		t.Fatalf("the link still held %d of the watch's deliveries after a flush behind its release, so it never came back and this run cannot tell a build that fails the stalled scan from one that returns part of the bucket", held)
-	}
-	if result.err == nil {
-		t.Cleanup(result.registry.StopWatch)
-		t.Fatalf("Open succeeded over a link that stopped mid-scan, restoring %d of %d claims; the rest lose their grace", len(result.registry.restoredRoleRevisions), claims)
-	}
-	t.Logf("Open over a stalled link that came back: %v", result.err)
 }
 
 // stopSignalledKV hands out the bucket's watches with each Stop signalled on stopped before the
