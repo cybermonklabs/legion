@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/fold"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -211,8 +210,7 @@ func anotherAsker(read record.MergeRead, req Request) bool {
 	if read.Requester != record.RequesterPerson {
 		return false
 	}
-	person := fold.Login(req.Person)
-	return person == "" || person != fold.Login(read.Person)
+	return req.Person == "" || req.Person != read.Person
 }
 
 // waitForRead queues the merge read of a request that waits for it (record.MergeRead), where none
@@ -336,9 +334,8 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 	if err != nil {
 		return nil, err
 	}
-	person := fold.Login(request.Person)
 	kept := slices.IndexFunc(open, func(d record.Defect) bool {
-		return d.Kind == record.DefectKindRequest && d.Role == request.Requester && d.Text == request.Text && fold.Login(d.Person) == person
+		return d.Kind == record.DefectKindRequest && d.Role == request.Requester && d.Text == request.Text && d.Person == request.Person
 	})
 	hasKept := kept >= 0
 	if hasKept {

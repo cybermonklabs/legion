@@ -48,10 +48,7 @@
       "protocol": "The Cipher airlock model covers when the broker proxy forwards a secret and how it rewrites the request.",
       "owner": "INFRA-6551",
       "dir": "packages/envoy/internal/cipher/proxyrules/lean",
-      "code": [
-        "packages/envoy/fold",
-        "packages/envoy/internal/cipher/proxyrules/airlock.go"
-      ],
+      "code": ["packages/envoy/fold", "packages/envoy/internal/cipher/proxyrules/airlock.go"],
       "lean": {
         "exe": "airlock-model",
         "proofs": "Airlock/Proofs.lean",

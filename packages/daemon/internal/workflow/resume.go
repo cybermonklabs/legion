@@ -575,7 +575,7 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	for _, listed := range issues {
-		if !awaitsMerge(listed) && !stoppedChild(listed) {
+		if listed.Phase != phase.Merging && listed.Phase != phase.Held {
 			continue
 		}
 		issue, err := e.store.Issue(ctx, tx, listed.Key)
@@ -585,27 +585,7 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		if issue == nil {
 			continue
 		}
-		if stoppedChild(*issue) {
-			if _, err := e.stoppedMergeVerifies(ctx, tx, *issue, nil); err != nil {
-				return err
-			}
-			continue
-		}
-		if !awaitsMerge(*issue) {
-			continue
-		}
-		pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
-		if err != nil {
-			return err
-		}
-		if !e.ownMergeTakes(*issue, pr) {
-			continue
-		}
-		s, err := pullRequestScope(ctx, e.store, tx, *issue, *pr)
-		if err != nil {
-			return err
-		}
-		outcome, err := e.closeMerged(ctx, tx, s, pr, nil)
+		outcome, err := e.takeRecordedMerge(ctx, tx, *issue, nil)
 		if err != nil {
 			return err
 		}
@@ -613,7 +593,7 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 			continue
 		}
 		e.logOnCommit(ctx, "workflow: the boot takes the merge of an issue whose pull request merged before the upgrade", "issue", issue.Key,
-			"tree", issue.Tree, "pullRequest", pr.Number, "phase", issue.Phase)
+			"tree", issue.Tree, "phase", issue.Phase)
 	}
 	issues, err = e.store.Issues(ctx, tx)
 	if err != nil {

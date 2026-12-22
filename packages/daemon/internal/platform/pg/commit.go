@@ -214,6 +214,7 @@ type commitScope struct {
 	unknown           []func()
 	beforeRelease     []func()
 	releasing         bool
+	warnedNoObserver  bool
 	tx                pgx.Tx
 	pool              BeginPool
 	options           pgx.TxOptions
@@ -340,11 +341,18 @@ func ObserveIssueWrites(ctx context.Context, observe IssueWriteObserver) {
 	writingScope(ctx, "pg.ObserveIssueWrites").observeIssue = observe
 }
 
-// TouchIssue names an issue whose stored inputs a write changed. It does nothing without a scoped
-// observer. A failed savepoint drops its new keys, not keys an earlier write already named.
+// TouchIssue names an issue whose stored inputs a write changed. In an open write transaction
+// without an observer, it warns once instead. A failed savepoint drops only its new keys.
 func TouchIssue(ctx context.Context, key string) {
 	scope := scopeOf(ctx)
-	if scope == nil || scope.observeIssue == nil || !scope.writing.Load() {
+	if scope == nil || !scope.writing.Load() {
+		return
+	}
+	if scope.observeIssue == nil {
+		if !scope.warnedNoObserver && scope.options.AccessMode != pgx.ReadOnly {
+			scope.warnedNoObserver = true
+			LoggerOf(ctx).WarnContext(ctx, "store: no issue write observer is installed", "issue", key)
+		}
 		return
 	}
 	if _, seen := scope.touched[key]; seen {

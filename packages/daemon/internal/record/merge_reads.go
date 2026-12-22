@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/fold"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
@@ -22,21 +23,20 @@ type PendingMergeRead struct {
 // PendingMergeRead is issue's standing merge_read row, locked until the transaction ends, and nil
 // where none stands. One stands for an issue at a time (QueueMergeRead).
 func (s *Postgres) PendingMergeRead(ctx context.Context, tx pgx.Tx, issue string) (*PendingMergeRead, error) {
-	var id int64
+	var pending PendingMergeRead
 	var payload []byte
 	err := tx.QueryRow(ctx, `select id, payload from outbox where issue = $1 and kind = $2 order by id limit 1 for update`,
-		issue, string(OutboxKindMergeRead)).Scan(&id, &payload)
+		issue, string(OutboxKindMergeRead)).Scan(&pending.ID, &payload)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read the merge read of %s: %w", issue, err)
 	}
-	var read MergeRead
-	if err := json.Unmarshal(payload, &read); err != nil {
+	if err := decodeStoredMergeRead(payload, &pending.Read); err != nil {
 		return nil, fmt.Errorf("decode the merge read of %s: %w", issue, err)
 	}
-	return &PendingMergeRead{ID: id, Read: read}, nil
+	return &pending, nil
 }
 
 // QueueMergeRead queues read as its issue's one merge_read row, due at now, where none stands, and
@@ -114,7 +114,7 @@ func (s *Postgres) UnreadMergeReads(ctx context.Context, tx pgx.Tx, project stri
 		if err := rows.Scan(&pending.ID, &payload); err != nil {
 			return nil, fmt.Errorf("read the unread merge reads of %s: %w", project, err)
 		}
-		if err := json.Unmarshal(payload, &pending.Read); err != nil {
+		if err := decodeStoredMergeRead(payload, &pending.Read); err != nil {
 			return nil, fmt.Errorf("decode merge read row %d: %w", pending.ID, err)
 		}
 		reads = append(reads, pending)
@@ -123,6 +123,14 @@ func (s *Postgres) UnreadMergeReads(ctx context.Context, tx pgx.Tx, project stri
 		return nil, fmt.Errorf("read the unread merge reads of %s: %w", project, err)
 	}
 	return reads, nil
+}
+
+func decodeStoredMergeRead(payload []byte, read *MergeRead) error {
+	if err := json.Unmarshal(payload, read); err != nil {
+		return err
+	}
+	read.Person = fold.Login(read.Person)
+	return nil
 }
 
 // MarkMergeUnreadTold records at as the moment the controller was last told of merge_read row

@@ -1,6 +1,10 @@
 # held-merge-close.sh
 
-The proof boots the whole daemon over PostgreSQL and NATS. GitHub's own-merge event moves a child held because its task stopped into `verifying`, without an architect's `done`. Passing checks close the child. A missing pass keeps it waiting. A child parked on the board keeps its park status when it enters verification.
+The proof boots the whole daemon over PostgreSQL and NATS.
+GitHub's own-merge event moves a child held because its task stopped into `verifying`, without an architect's `done`.
+Passing checks close the child.
+A missing pass keeps it waiting.
+A child parked on the board stays out of the workflow in `backlog` at generation 1 after its merge.
 
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
@@ -23,13 +27,15 @@ The four checks below are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.m
 | `proof` | the seven scenarios below, each a subtest of its own on a child of its own, printing what it drove and what it read back between its own `== <subtest>` and `ok <subtest>`, or `FAIL <subtest> at <assertion>`, after which the next scenario still runs |
 
 The driver boots the whole daemon through `run`, the function `legion start` calls, over that PostgreSQL and that broker, and seeds one root R implementing on an open pull request with base `main`, holding its tree's slot, its design gate approved, its implementer's claim and its architect's claim mid-launch, both of which the boot relaunches.
-R's architect registers after relaunch for the scenarios that drive a status write. The driver waits for the daemon to read the running issues' pull request links before it sends merges.
+R's architect registers after relaunch for the scenarios that drive a status write.
+The driver waits for the daemon to read the running issues' pull request links before it sends merges.
 Seven children of R are recorded, one for each scenario, each handed to Legion at generation 1 with a plan of one task, `a`, whose steps are the implementer's and the reviewer's, on the child's own issue branch:
 the six held ones stand held from `admitted` for their stopped task at the status `todo`, holding no slot, task `a` stopped before its first step;
 f's child stands `implementing` at `in_progress` with a slot of its own, task `a` running at its implementer's step and its implementer's claim mid-launch.
 No child has a pull request at the boot: each one's opens and merges as GitHub's envelopes say, the merge carrying its merge commit and GitHub's `merged_at`.
 The project's `production_check` is off, so a merged child's close waits for the checks of its Verification document alone, as the workflow's own tests of these scenarios set it.
-The Dispatch stand-in answers a verification read with a check compared with `main` at the child's merge commit. It gives b a pass and the other waiting cases no result.
+The Dispatch stand-in answers a verification read with a check compared with `main` at the child's merge commit.
+It gives b a pass and the other waiting cases no result.
 Where a scenario tests echoes, the driver sends the next issue events under the daemon's session in the order the stand-in took the writes.
 Facts enter only as production's do:
 each done and each echo as a `notifications.dispatch.issue.…` envelope on the `ENVOY_NOTIFICATIONS` stream, and the opening and the merge of each child's pull request as `notifications.github.….pr.<n>` envelopes on the same stream;
@@ -44,7 +50,7 @@ Every wait of a scenario is bounded, so a scenario that fails fails alone.
 | `c-a-check-with-no-pass-keeps-it-in-verifying-and-close-wait-md-names-it` | the same, on the child whose check has no result | the child stays in `verifying`, and `close-wait.md` names the check |
 | `e-the-echoes-of-the-daemons-status-writes-leave-it-in-verifying` | the merge, then Dispatch's echo of the daemon's status writes | the child stays in `verifying` at generation 1, without a new run |
 | `g-a-refused-first-status-write-still-leaves-dispatch-at-testing` | after the merge and counted read put the child in `verifying` at `testing`, the architect writes `done`; Dispatch refuses the first set-back with `409 ISSUE_CHANGED` | the daemon retries, the stand-in shows `testing`, and the child stays in `verifying` at generation 1 |
-| `d-a-board-parked-child-stays-parked-at-its-merge` | a person parks the child in `backlog`, then GitHub merges its pull request | the child enters `verifying` without changing its park status |
+| `d-a-board-parked-child-stays-parked-at-its-merge` | a person parks the child in `backlog`, then GitHub merges its pull request | the child stays out of the workflow in `backlog` at generation 1, without a status write |
 | `f-the-done-on-a-merged-running-child-is-set-back` | GitHub's events of the opening and the merge of the running child's pull request while it implements, then Dispatch's `issue.closed` event of the child at done, its actor R's architect's session; then Dispatch's echoes | the child still `implementing` after its merge; the first status write the stand-in takes of it after the done is `in_progress`, its earlier status; it stays `implementing` at generation 1, and after the echoes, over three seconds, it still does, never in `verifying` |
 
 What the proof stands in for lies outside the change:
@@ -54,4 +60,7 @@ R, its pull request, its slot, its design gate and its two claims, and each chil
 The configuration, the store and its migrations, the HTTP API, the claim supervision, `openWorkflow`, the JetStream consumers, the admission pass and the outbox lanes, which make each status write, each read of a child's checks and each upload of its `close-wait.md`, are the real ones.
 `HELD_MERGE_CLOSE_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, which the driver writes through `LEGION_E2E_DAEMON_LOG`, and the driver's output.
 
-The verification case rejects a daemon that leaves a child held after its own merge. The park case rejects a daemon that replaces the person's park status when it enters verification. The retry case rejects a daemon that gives up after `ISSUE_CHANGED`, and the running-child case rejects a daemon that accepts the architect's `done`.
+The verification case rejects a daemon that leaves a child held after its own merge.
+The park case rejects a daemon that moves a parked child into the workflow, changes its `backlog` status or generation 1, or writes a status for it.
+The retry case rejects a daemon that gives up after `ISSUE_CHANGED`.
+The running-child case rejects a daemon that accepts the architect's `done`.

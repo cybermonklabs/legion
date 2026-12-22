@@ -1,10 +1,13 @@
 package record
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -119,7 +122,7 @@ func TestIssueWriteObserverCoalescesDirectWritesWithoutRequiringSettlement(t *te
 		}
 		return nil
 	}))
-	if !slices.Equal(observed, []string{standingIssue, requestIssue}) {
+	if !slices.Equal(observed, []string{standingIssue, handoverIssue, requestIssue}) {
 		t.Fatalf("observer ran for %v; want the committed issues once each in key order", observed)
 	}
 	observed = nil
@@ -129,6 +132,134 @@ func TestIssueWriteObserverCoalescesDirectWritesWithoutRequiringSettlement(t *te
 	})
 	if !errors.Is(err, errRolledBack) || len(observed) != 0 {
 		t.Fatalf("rolled-back transaction returned %v, observed %v; want the rollback error and no observation", err, observed)
+	}
+}
+
+func TestStoredRequesterReadsFoldLegacyLogins(t *testing.T) {
+	st := migratedStore(t)
+	records := NewStore()
+	const key, login = "LEGION-315", "mixed"
+	issue := issueFixture(key)
+	at := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) {
+		ctx := t.Context()
+		must(t, writeIssue(ctx, tx, records, issue))
+		id, err := records.PutDefect(ctx, tx, Defect{Issue: key, Generation: issue.Generation, Kind: DefectKindRequest,
+			Role: RequesterPerson, Text: "Please revise the change.", Person: login, ReportedAt: at, CarriedBy: issue.Generation})
+		must(t, err)
+		queued, err := records.QueueMergeRead(ctx, tx, MergeRead{Issue: key, Generation: issue.Generation,
+			Requester: RequesterPerson, Request: "Please revise the change.", Person: login,
+			Progress: MergeReadProgress{State: MergeReadStateUnread}}, at)
+		must(t, err)
+		if !queued {
+			t.Fatal("no merge read was queued")
+		}
+
+		// Write the legacy spelling directly. PutDefect would fold it before storing it.
+		_, err = tx.Exec(ctx, `update defects set person = chr(160) || 'MiXeD' || chr(160) where id = $1`, id)
+		must(t, err)
+		_, err = tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{person}', to_jsonb(chr(160) || 'MiXeD' || chr(160)))
+			where issue = $1 and kind = 'merge_read'`, key)
+		must(t, err)
+
+		request, err := records.OpenCarriedPersonRequest(ctx, tx, key, issue.Generation, id)
+		must(t, err)
+		if request == nil || request.ID != id || request.Person != login {
+			t.Errorf("carried request = %+v, want request %d by %q", request, id, login)
+		}
+		pending, err := records.PendingMergeRead(ctx, tx, key)
+		must(t, err)
+		if pending == nil || pending.Read.Person != login {
+			t.Errorf("pending merge read = %+v, want requester %q", pending, login)
+		}
+		unread, err := records.UnreadMergeReads(ctx, tx, issue.Project)
+		must(t, err)
+		if len(unread) != 1 || unread[0].Read.Issue != key || unread[0].Read.Person != login {
+			t.Errorf("unread merge reads = %+v, want one for %s by %q", unread, key, login)
+		}
+
+		ended, left, err := records.CloseDefectsByPerson(ctx, tx, key, login, at.Add(time.Second))
+		must(t, err)
+		if !slices.Equal(ended, []int64{id}) || len(left) != 0 {
+			t.Errorf("closing the legacy request ended %v and left %+v, want only %d ended", ended, left, id)
+		}
+	})
+}
+
+func TestCloseWaitBackfillReadsPreviouslyObservedIssues(t *testing.T) {
+	st := migratedStore(t)
+	records := NewStore()
+	const observed, unobserved = "LEGION-316", "LEGION-317"
+	inTx(t, st, func(tx pgx.Tx) {
+		ctx := t.Context()
+		for _, key := range []string{observed, unobserved} {
+			must(t, writeIssue(ctx, tx, records, issueFixture(key)))
+		}
+		other := issueFixture("OTHER-316")
+		other.Project, other.Parent = "OTHER", nil
+		must(t, writeIssue(ctx, tx, records, other))
+		must(t, records.SetObservedCloseWaits(ctx, tx, observed, true, "requester"))
+
+		inputs, err := records.IssuesForCloseWaitBackfill(ctx, tx, "LEGION")
+		must(t, err)
+		if len(inputs) != 2 || inputs[0].Key != observed || inputs[1].Key != unobserved {
+			t.Errorf("backfill inputs = %+v, want [%s %s] and no other project", inputs, observed, unobserved)
+		}
+
+		rowVersion := func() string {
+			var version string
+			must(t, tx.QueryRow(ctx, `select ctid::text from issues where key = $1`, observed).Scan(&version))
+			return version
+		}
+		before := rowVersion()
+		must(t, records.SetObservedCloseWaits(ctx, tx, observed, true, "requester"))
+		if after := rowVersion(); after != before {
+			t.Errorf("an unchanged decision rewrote %s: row version %s -> %s", observed, before, after)
+		}
+		must(t, records.SetObservedCloseWaits(ctx, tx, observed, false, ""))
+		if after := rowVersion(); after == before {
+			t.Errorf("a changed decision did not rewrite %s: row version %s", observed, after)
+		}
+	})
+}
+
+func TestMissingIssueWriteObserverWarnsOncePerOpenTransaction(t *testing.T) {
+	st := migratedStore(t)
+	var logs bytes.Buffer
+	ctx := pg.InClass(t.Context(), pg.ClassFacts)
+	pool, err := pg.Open(ctx, st.Pool().Config().ConnString(), pg.WithLog(slog.New(slog.NewTextHandler(&logs, nil))))
+	must(t, err)
+	t.Cleanup(pool.Close)
+
+	// Touch different issues, and repeat one, to distinguish one warning per transaction
+	// from one per key. The typed pool has no configured project or observer.
+	for range 2 {
+		var finished context.Context
+		must(t, pool.Write(ctx, func(ctx context.Context, _ pg.Tx) error {
+			finished = ctx
+			pg.TouchIssue(ctx, "LEGION-318")
+			pg.TouchIssue(ctx, "LEGION-319")
+			pg.TouchIssue(ctx, "LEGION-318")
+			return nil
+		}))
+		pg.TouchIssue(finished, "LEGION-320")
+	}
+	must(t, pool.Write(ctx, func(ctx context.Context, _ pg.Tx) error {
+		pg.ObserveIssueWrites(ctx, func(context.Context, pgx.Tx, string) error { return nil })
+		pg.TouchIssue(ctx, "LEGION-321")
+		return nil
+	}))
+	warnings := 0
+	for line := range strings.SplitSeq(logs.String(), "\n") {
+		if strings.Contains(line, "level=WARN") && strings.Contains(line, "issue write observer") {
+			warnings++
+			if !strings.Contains(line, "issue=LEGION-318") {
+				t.Errorf("warning did not name the transaction's first touched issue: %s", line)
+			}
+		}
+	}
+	if warnings != 2 {
+		t.Errorf("got %d missing observer warnings, want one in each of two transactions:\n%s", warnings, &logs)
 	}
 }
 

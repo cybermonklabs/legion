@@ -150,7 +150,6 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 	if err != nil {
 		return "", fmt.Errorf("put issue %s: %w", issue.Key, err)
 	}
-	pg.TouchIssue(ctx, issue.Key)
 	var gatewayKey string
 	if (!before.existed && writtenHigh) || raiseGatewaySeq {
 		target := GatewayClass{Issue: issue.Key}
@@ -301,9 +300,11 @@ func (s *Postgres) CloseWaitInput(ctx context.Context, tx pgx.Tx, key string) (*
 	return &input, nil
 }
 
-func (s *Postgres) IssuesWithoutCloseWaits(ctx context.Context, tx pgx.Tx, project string) ([]CloseWaitInput, error) {
+// IssuesForCloseWaitBackfill includes already observed issues: writes before the observer was
+// installed can leave their stored decisions stale.
+func (s *Postgres) IssuesForCloseWaitBackfill(ctx context.Context, tx pgx.Tx, project string) ([]CloseWaitInput, error) {
 	rows, err := tx.Query(ctx, "select "+closeWaitInputColumns+
-		" from issues where project = $1 and observed_close_waits is null order by key", project)
+		" from issues where project = $1 order by key", project)
 	if err != nil {
 		return nil, fmt.Errorf("read close decision inputs for project %s: %w", project, err)
 	}

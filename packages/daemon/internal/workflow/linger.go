@@ -977,13 +977,12 @@ func (e *Engine) judgeMergeWait(ctx context.Context, tx pgx.Tx, key string, appl
 	if issue.Phase == phase.Verifying {
 		return e.judgeVerifyingSet(ctx, tx, *issue, applied, why)
 	}
-	if stoppedChild(*issue) {
-		return e.stoppedMergeVerifies(ctx, tx, *issue, applied)
+	outcome, err := e.takeRecordedMerge(ctx, tx, *issue, applied)
+	if err == nil && outcome.moved {
+		e.logOnCommit(ctx, "workflow: a recorded merge moves its issue on after the wait is judged again",
+			"issue", issue.Key, "why", why)
 	}
-	if !awaitsMerge(*issue) {
-		return judgedMerge{}, nil
-	}
-	return e.closeAwaitingMerge(ctx, tx, *issue, applied, why)
+	return judgedMerge{moved: outcome.moved, holds: outcome.holds, waits: outcome.waitsForBoot}, err
 }
 
 // judgeVerifyingSet judges again the set of issue, which waits in verifying, at a fact of that set.
@@ -1067,24 +1066,6 @@ func (e *Engine) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.I
 		return err
 	}
 	return e.waitEntered(ctx, tx, issue, view, nil)
-}
-
-// closeAwaitingMerge takes the merge of merged, which waited on a pull request of its set.
-func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
-	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, merged.Key)
-	if err != nil || !e.ownMergeTakes(merged, pr) {
-		return judgedMerge{}, err
-	}
-	s, err := pullRequestScope(ctx, e.store, tx, merged, *pr)
-	if err != nil {
-		return judgedMerge{}, err
-	}
-	outcome, err := e.closeMerged(ctx, tx, s, pr, applied)
-	if err == nil && outcome.moved {
-		e.logOnCommit(ctx, "workflow: a merge in hand moves its issue on where the wait of its merge is judged again",
-			"issue", merged.Key, "pullRequest", prName(pr.Repo, pr.Number), "why", why)
-	}
-	return judgedMerge{moved: outcome.moved, holds: outcome.holds, waits: outcome.stays == stoppedMergeWaitsForBoot}, err
 }
 
 // awaitsMerge says whether issue awaits its merge: it stands in merging (record.StandsIn), held

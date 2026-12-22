@@ -149,7 +149,6 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		return fmt.Errorf("%s: %w", describe, err)
 	}
 	noteIssueWrite(ctx, issue)
-	pg.TouchIssue(ctx, issue)
 	if err := putSettledHeads(ctx, tx, pr); err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
@@ -265,7 +264,6 @@ func writePullRequestOf(ctx context.Context, tx pgx.Tx, describe, statement stri
 		return fmt.Errorf("%s: %w", describe, err)
 	}
 	noteIssueWrite(ctx, issue)
-	pg.TouchIssue(ctx, issue)
 	return nil
 }
 

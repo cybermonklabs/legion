@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -499,6 +500,47 @@ func TestAMergeStandsAStoppedChildInVerifyingUntilItsChecksPass(t *testing.T) {
 	closedOnChecks(t, rig, waitChild)
 }
 
+func TestBothMergeWaitJudgesReportBootDeferral(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, key, head, sha string
+		number               int
+		phase                phase.Phase
+		setup                func(*testing.T) *waitRig
+	}{
+		{"stopped child", waitChild, headTwo, waitChildMerge, waitChildNumber, phase.Held,
+			func(t *testing.T) *waitRig { return heldChild(t, stoppedBeforeItsFirstStep) }},
+		{"ordinary merge", waitRoot, headOne, waitRootMerge, waitRootNumber, phase.Merging,
+			func(t *testing.T) *waitRig {
+				rig := newWaitRig(t, "")
+				rig.seedRoot(phase.Merging, "retro")
+				return rig
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := tc.setup(t)
+			seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestMerged, Issue: tc.key, Repo: waitRepo, Number: tc.number,
+				Branch: claim.IssueBranch(tc.key), Base: "main", HeadSHA: tc.head, MergeSHA: tc.sha, MergedAt: waitMergedAt,
+				Failing: []string{}})
+			rig.engine.AwaitBoot("api", "boot-not-yet-applied")
+			factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+				got, err := rig.engine.judgeMergeWait(ctx, tx, tc.key, nil, "check the recorded merge before boot")
+				if err != nil {
+					return err
+				}
+				if !got.waits || got.moved || len(got.holds) != 0 {
+					t.Fatalf("merge judge before boot = %+v, want a boot wait without a move or a link hold", got)
+				}
+				return nil
+			})
+			if got := rig.issue(tc.key).Phase; got != tc.phase {
+				t.Fatalf("phase before boot = %s, want %s", got, tc.phase)
+			}
+		})
+	}
+}
+
 func TestBootStandsAStoppedChildInVerifyingAtItsRecordedMerge(t *testing.T) {
 	t.Parallel()
 	rig := heldChild(t, stoppedBeforeItsFirstStep)
@@ -639,6 +681,10 @@ func TestAStoppedChildWaitsAtItsMergeWhileAnotherTaskIsStopped(t *testing.T) {
 	tasks := tasksOf(t, rig.pool, rig.engine, waitChild)
 	assertTask(t, tasks, "a", record.TaskStopped, record.TaskPlace{})
 	assertTask(t, tasks, "b", record.TaskStopped, stepPlace(1))
+	told := noticesOf(t, rig.pool, waitChild, "pr-merged")
+	if len(told) != 1 || !strings.Contains(told[0].Reason, `task "b" is not done`) || strings.Contains(told[0].Reason, "not merging") {
+		t.Fatalf("the merge notices = %+v, want one naming b as the task that holds verification", told)
+	}
 }
 
 // A passed input whose own pull request already merged does not block the stopped child's merge.

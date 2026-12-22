@@ -1,6 +1,7 @@
 {
   "//packages/daemon/internal/workflow:workflow_test": [
     "TestAMergeStandsAStoppedChildInVerifyingUntilItsChecksPass",
+    "TestBothMergeWaitJudgesReportBootDeferral",
     "TestBootStandsAStoppedChildInVerifyingAtItsRecordedMerge",
     "TestFinishingTheOtherTaskStandsAStoppedChildInVerifyingAtItsMerge",
     "TestClosingTheLinkedPullRequestResumesAStoppedChildsVerification",

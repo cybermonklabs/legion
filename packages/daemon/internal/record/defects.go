@@ -435,6 +435,7 @@ func scanDefect(row scanner) (Defect, error) {
 	}
 	defect.Generation, defect.CarriedBy = uint64(generation), uint64(carriedBy)
 	defect.Kind, defect.Role = DefectKind(kind), claim.Role(role)
+	defect.Person = fold.Login(defect.Person)
 	defect.ReportedAt = defect.ReportedAt.UTC()
 	inUTC(defect.MergedAt)
 	inUTC(defect.WithdrawnAt)

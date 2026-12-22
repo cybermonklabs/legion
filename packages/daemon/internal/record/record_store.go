@@ -86,9 +86,9 @@ type Store interface {
 	// PutNextChangeStart and FillNextChangeStartHead.
 	PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) error
 	SetObservedCloseWaits(ctx context.Context, tx pgx.Tx, key string, waits bool, requester string) error
-	// CloseWaitInput and IssuesWithoutCloseWaits read no running steps or claims.
+	// CloseWaitInput and IssuesForCloseWaitBackfill read no running steps or claims.
 	CloseWaitInput(ctx context.Context, tx pgx.Tx, key string) (*CloseWaitInput, error)
-	IssuesWithoutCloseWaits(ctx context.Context, tx pgx.Tx, project string) ([]CloseWaitInput, error)
+	IssuesForCloseWaitBackfill(ctx context.Context, tx pgx.Tx, project string) ([]CloseWaitInput, error)
 	// PutStandingNotingGatewayClass writes issue as PutStanding does, and answers the outbox key
 	// (OutboxRow.Issue) of the gateway_class row the write queued, where it is a first write of an
 	// issue that starts now (Issue.StartsNow) or a write that moves the issue's gateway class, or ""

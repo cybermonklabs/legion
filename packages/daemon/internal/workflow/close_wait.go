@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/fold"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -2034,7 +2033,7 @@ func (e *Engine) closeWaits(ctx context.Context, tx pgx.Tx, issue record.CloseWa
 		// Only the request that started the change can name one.
 		return true, "", nil
 	}
-	return true, fold.Login(request.Person), nil
+	return true, request.Person, nil
 }
 
 func (e *Engine) RefreshCloseWaits(ctx context.Context, tx pgx.Tx, key string) error {
@@ -2046,7 +2045,7 @@ func (e *Engine) RefreshCloseWaits(ctx context.Context, tx pgx.Tx, key string) e
 }
 
 func (e *Engine) BackfillCloseWaits(ctx context.Context, tx pgx.Tx, project string) error {
-	inputs, err := e.store.IssuesWithoutCloseWaits(ctx, tx, project)
+	inputs, err := e.store.IssuesForCloseWaitBackfill(ctx, tx, project)
 	if err != nil {
 		return err
 	}
@@ -2136,33 +2135,6 @@ func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fac
 		return err
 	}
 	return e.judgeClose(ctx, tx, *issue)
-}
-
-// stoppedMergeVerifies reads the stopped child's current own merge for a merge fact, boot,
-// task completion or link release. takeStoppedMerge applies it through the standard merge path.
-func (e *Engine) stoppedMergeVerifies(ctx context.Context, tx pgx.Tx, issue record.Issue, applied *record.PullRequest) (judgedMerge, error) {
-	if !stoppedChild(issue) {
-		return judgedMerge{}, nil
-	}
-	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
-	if err == nil && record.IssueMerged(pr) && record.OnNextChange(issue) &&
-		e.followedMerge(pr, issue.NextChangeFollowsRepo, issue.NextChangeFollows) {
-		// A replay retained as the old own merge can hide the new generation's merge.
-		// The issue still records which merge the change follows after discarding its row.
-		if err := e.dropEarlierPullRequest(ctx, tx, issue.Key, *pr); err != nil {
-			return judgedMerge{}, err
-		}
-		pr, err = e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
-	}
-	if err != nil || !record.IssueMerged(pr) {
-		return judgedMerge{}, err
-	}
-	s, err := pullRequestScope(ctx, e.store, tx, issue, *pr)
-	if err != nil {
-		return judgedMerge{}, err
-	}
-	outcome, err := e.takeStoppedMerge(ctx, tx, s, pr, applied)
-	return judgedMerge{holds: outcome.holds, waits: outcome.stays == stoppedMergeWaitsForBoot, moved: outcome.moved}, err
 }
 
 // verificationChanged is a version or an approval of an issue's document (intake.DispatchArtifact)

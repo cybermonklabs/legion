@@ -5,6 +5,8 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // issueWritesKey is the context key of the issues one transaction's writes touched.
@@ -66,8 +68,9 @@ func noteRowsWritten(ctx context.Context, tag pgconn.CommandTag) {
 	}
 }
 
-// noteIssueWrite names an issue for the core to settle.
+// noteIssueWrite names an issue for observation and, if the fact keeps writes, for settlement.
 func noteIssueWrite(ctx context.Context, key string) {
+	pg.TouchIssue(ctx, key)
 	writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
 	if !ok {
 		return

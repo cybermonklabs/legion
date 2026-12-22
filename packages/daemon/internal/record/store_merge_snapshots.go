@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 // PutMergeSnapshot writes merge on issue's row where no snapshot stands or merge is the later one,
@@ -82,7 +81,6 @@ func (s *Postgres) putMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string
 	}
 	if tag.RowsAffected() == 1 {
 		noteIssueWrite(ctx, issue)
-		pg.TouchIssue(ctx, issue)
 		return true, nil
 	}
 	var recorded bool
@@ -205,7 +203,6 @@ func (s *Postgres) CompleteMergeSnapshot(ctx context.Context, tx pgx.Tx, issue s
 		return Merge{}, false, fmt.Errorf("complete the merge snapshot of %s from pull request #%d: %w", issue, merge.Number, err)
 	}
 	noteIssueWrite(ctx, issue)
-	pg.TouchIssue(ctx, issue)
 	return stored, true, nil
 }
 
