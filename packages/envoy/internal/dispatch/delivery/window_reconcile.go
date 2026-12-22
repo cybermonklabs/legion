@@ -923,11 +923,6 @@ func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query stri
 		}
 		if err != nil {
 			err = fmt.Errorf("POST /graphql: %w", err)
-			if !times.Sent {
-				// A local slot failure is not a GitHub timeout. Do not renew its deadline.
-				localErr = err
-				return nil, 0, nil, nil
-			}
 		}
 		return body, status, header, err
 	})
