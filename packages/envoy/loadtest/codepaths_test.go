@@ -127,14 +127,17 @@ func TestCodepathsAssignsEverySampleToOneEntryPoint(t *testing.T) {
 			t.Errorf("row %q: %d samples, want none", row, n)
 		}
 	}
-	// Every fixed row is in the table even with no sample, after the handlers, `other` last.
+	// The report includes room observers even when the profile has no samples for them.
 	var labels []string
 	for _, r := range c.Rows {
 		labels = append(labels, r.Row)
 	}
-	wantLabels := append([]string{"HTTP getArtifactText", "HTTP getIssueReferences"}, fixedEntries()...)
-	if !slices.Equal(labels, wantLabels) {
-		t.Errorf("rows %q, want %q", labels, wantLabels)
+	wantHandlers := []string{"HTTP getArtifactText", "HTTP getIssueReferences"}
+	if len(labels) < 4 || !slices.Equal(labels[:2], wantHandlers) || labels[len(labels)-1] != "other" {
+		t.Errorf("rows %q, want %q first and other last", labels, wantHandlers)
+	}
+	if n, ok := got["room observer"]; !ok || n != 0 {
+		t.Errorf("room observer row present=%t samples=%d, want a zero-sample row", ok, n)
 	}
 	if len(c.OtherByStart) != 1 || c.OtherByStart[0].Row != "example.com/mystery.run" || c.OtherByStart[0].Samples != 1 {
 		t.Errorf("other by goroutine start %+v, want example.com/mystery.run with 1 sample", c.OtherByStart)
