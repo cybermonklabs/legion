@@ -192,8 +192,8 @@ func (r *outbox) Run(ctx context.Context) {
 		r.lanes = map[record.LaneKey]*outboxLane{}
 	}
 	r.mu.Unlock()
-	if r.book != nil && r.runsLane(record.LaneBoard) && r.runsLane(record.LaneRoleMessage) {
-		r.book.SetWake(func(issue, kind string) { r.wake(issue, record.OutboxKind(kind)) })
+	if book := r.raiseBook(); book != nil && r.runsLane(record.LaneBoard) && r.runsLane(record.LaneRoleMessage) {
+		book.SetWake(func(issue, kind string) { r.wake(issue, record.OutboxKind(kind)) })
 	}
 	clock := r.timers()
 	poke := make(chan struct{}, 1)
@@ -526,7 +526,7 @@ func (r *outbox) nextDue(ctx context.Context, issue string, kinds []record.Outbo
 // queue a second read (workflow's askCloseRead). The hold's retry fences on the listed token,
 // empty or a lapsed lease's, so a lease another runner took since the list is not cleared.
 func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
-	if r.book != nil && raises.IsMessage(string(listed.Kind)) {
+	if r.raiseBook() != nil && raises.IsMessage(string(listed.Kind)) {
 		return r.runRaise(ctx, listed)
 	}
 	if r.hold != nil && r.hold(listed) {

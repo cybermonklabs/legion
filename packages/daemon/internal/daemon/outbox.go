@@ -346,8 +346,10 @@ type outbox struct {
 	runs func(record.OutboxLane) bool
 	// book is the carrier's memory of the raises of the outbox's database (internal/store/raises):
 	// their words and their lanes' state, which the lanes run beside their rows (outbox_raises.go).
-	// nil, in an outbox a test builds by hand with no pool, runs no raise.
-	book *raises.Book
+	// Every reader takes it through raiseBook, which gives an outbox a test builds by hand with a
+	// pool and no book its pool's database's book, so only an outbox with no pool runs no raise.
+	book     *raises.Book
+	bookOnce sync.Once
 	// drainFor is how long a signal's stop gives the carrier's drain (drainRaises) from the moment
 	// the lanes' context ends: the API's own drain's share of the stop's budget (drainOf), set by the
 	// daemon's attach. Zero, in every outbox a test builds by hand, drains nothing: the carrier's

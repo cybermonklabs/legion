@@ -41,6 +41,19 @@ func rowOfRaise(e raises.Entry) record.OutboxRow {
 		NextAt: e.NextAt, LastError: e.LastError, CreatedAt: e.CreatedAt, HeldByPause: e.HeldByPause}
 }
 
+// raiseBook is the book the outbox runs its raises from: the one newOutbox gave it, or, for an
+// outbox built by hand with a pool and no book, its pool's database's book, which it keeps from
+// then on, since every transaction on that database hands its raises to that book. An outbox with
+// no pool has none, and runs no raise.
+func (r *outbox) raiseBook() *raises.Book {
+	r.bookOnce.Do(func() {
+		if r.book == nil && r.pool != nil {
+			r.book = raises.BookOf(r.pool)
+		}
+	})
+	return r.book
+}
+
 // ownsRaise is whether e is a raise of this daemon's project, of issue ("" for every issue) and of
 // one of kinds (nil for every kind).
 func (r *outbox) ownsRaise(e raises.Entry, issue string, kinds []record.OutboxKind) bool {
@@ -57,10 +70,11 @@ func (r *outbox) ownsRaise(e raises.Entry, issue string, kinds []record.OutboxKi
 // run holds, and the project's pause does not hold (record.PauseHoldsKind), the pause read in the
 // lane's own read, as a row's claim reads it.
 func (r *outbox) raisesDue(ctx context.Context, issue string, kinds []record.OutboxKind, now time.Time) ([]record.OutboxRow, error) {
-	if r.book == nil {
+	book := r.raiseBook()
+	if book == nil {
 		return nil, nil
 	}
-	due := r.book.Entries(func(e raises.Entry) bool {
+	due := book.Entries(func(e raises.Entry) bool {
 		return !e.Running && !e.NextAt.After(now) && r.ownsRaise(e, issue, kinds)
 	})
 	if len(due) == 0 {
@@ -90,10 +104,11 @@ func (r *outbox) raisesDue(ctx context.Context, issue string, kinds []record.Out
 // raiseNextDue is the earliest moment after now one of issue's raises of kinds comes due that no
 // run holds, and whether there is one (the lane's timer, as record.Store.NextDue is a row's).
 func (r *outbox) raiseNextDue(issue string, kinds []record.OutboxKind, now time.Time) (time.Time, bool) {
-	if r.book == nil {
+	book := r.raiseBook()
+	if book == nil {
 		return time.Time{}, false
 	}
-	later := r.book.Entries(func(e raises.Entry) bool {
+	later := book.Entries(func(e raises.Entry) bool {
 		return !e.Running && e.NextAt.After(now) && r.ownsRaise(e, issue, kinds)
 	})
 	if len(later) == 0 {
@@ -121,11 +136,12 @@ func mergeDue(rows, raised []record.OutboxRow) []record.OutboxRow {
 // raiseLanes is the lane of each raise of the project the book holds, which the sweep wakes as it
 // wakes the lanes of the outbox's rows.
 func (r *outbox) raiseLanes() []record.LaneKey {
-	if r.book == nil {
+	book := r.raiseBook()
+	if book == nil {
 		return nil
 	}
 	var lanes []record.LaneKey
-	for _, e := range r.book.Entries(func(e raises.Entry) bool { return r.ownsRaise(e, "", nil) }) {
+	for _, e := range book.Entries(func(e raises.Entry) bool { return r.ownsRaise(e, "", nil) }) {
 		key := record.LaneKey{Issue: e.Issue, Lane: record.LaneOf(record.OutboxKind(e.Kind))}
 		if !slices.Contains(lanes, key) {
 			lanes = append(lanes, key)
@@ -141,7 +157,7 @@ func (r *outbox) raiseLanes() []record.LaneKey {
 // in the book on its backoff, as a row's lapsed lease would run it again.
 func (r *outbox) runRaise(ctx context.Context, listed record.OutboxRow) error {
 	if r.hold != nil && r.hold(listed) {
-		r.book.Retry(listed.ID, r.nowFor(listed.Kind).Add(outboxHoldRecheck), errOutboxRowHeld.Error())
+		r.raiseBook().Retry(listed.ID, r.nowFor(listed.Kind).Add(outboxHoldRecheck), errOutboxRowHeld.Error())
 		return nil
 	}
 	row, claimed, err := r.claimRaise(ctx, listed.ID)
@@ -166,8 +182,10 @@ func (r *outbox) carryRaise(ctx context.Context, row record.OutboxRow) {
 	settling, cancel := settleContext(carrying)
 	defer cancel()
 	r.settle(settling, row, err)
-	if e, ok := r.book.Get(row.ID); ok && e.Running {
-		r.book.Retry(row.ID, r.nowFor(row.Kind).Add(fault.Backoff(row.Attempts)), "the run's finish or retry was not recorded")
+	if book := r.raiseBook(); book != nil {
+		if e, ok := book.Get(row.ID); ok && e.Running {
+			book.Retry(row.ID, r.nowFor(row.Kind).Add(fault.Backoff(row.Attempts)), "the run's finish or retry was not recorded")
+		}
 	}
 }
 
@@ -179,11 +197,12 @@ func (r *outbox) carryRaise(ctx context.Context, row record.OutboxRow) {
 func (r *outbox) claimRaise(ctx context.Context, id int64) (record.OutboxRow, bool, error) {
 	var row record.OutboxRow
 	var claimed bool
+	book := r.raiseBook()
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var issue, kind, subKind string
 		err := tx.QueryRow(ctx, `select issue, kind, sub_kind from message_raises where id = $1`, id).Scan(&issue, &kind, &subKind)
 		if errors.Is(err, pgx.ErrNoRows) {
-			r.book.Forget(id)
+			book.Forget(id)
 			return nil
 		}
 		if err != nil {
@@ -197,7 +216,7 @@ func (r *outbox) claimRaise(ctx context.Context, id int64) (record.OutboxRow, bo
 		var standing int
 		err = tx.QueryRow(ctx, `select 1 from message_raises where id = $1 for update`, id).Scan(&standing)
 		if errors.Is(err, pgx.ErrNoRows) {
-			r.book.Forget(id)
+			book.Forget(id)
 			return nil
 		}
 		if err != nil {
@@ -209,7 +228,7 @@ func (r *outbox) claimRaise(ctx context.Context, id int64) (record.OutboxRow, bo
 				return err
 			}
 		}
-		entry, ok := r.book.Claim(id)
+		entry, ok := book.Claim(id)
 		if !ok {
 			return nil
 		}
@@ -217,7 +236,7 @@ func (r *outbox) claimRaise(ctx context.Context, id int64) (record.OutboxRow, bo
 		return nil
 	})
 	if err != nil && claimed {
-		r.book.Unclaim(id)
+		book.Unclaim(id)
 		claimed = false
 	}
 	return row, claimed, err
@@ -382,14 +401,15 @@ func (r *outbox) releaseLostClaims(ctx context.Context, row record.OutboxRow) er
 //     (carryLostRaise);
 //   - each kept decision whose claim names neither an outbox row nor a raise is released.
 func (r *outbox) recoverRaises(ctx context.Context) error {
-	if r.book == nil {
+	book := r.raiseBook()
+	if book == nil {
 		return nil
 	}
-	boundary, err := r.book.Boundary(ctx, r.pool)
+	boundary, err := book.Boundary(ctx, r.pool)
 	if err != nil {
 		return err
 	}
-	if err := r.carryLegacyMessages(ctx); err != nil {
+	if err := r.carryLegacyMessages(ctx, book); err != nil {
 		return err
 	}
 	var lost []raiseRow
@@ -414,7 +434,7 @@ func (r *outbox) recoverRaises(ctx context.Context) error {
 	}
 	now := r.now().UTC()
 	for _, raise := range lost {
-		if r.book.Has(raise.id) {
+		if book.Has(raise.id) {
 			continue
 		}
 		entry := raises.Entry{ID: raise.id, Kind: raise.kind, Issue: raise.issue, CreatedAt: raise.createdAt.UTC(), NextAt: now}
@@ -431,7 +451,7 @@ func (r *outbox) recoverRaises(ctx context.Context) error {
 		if !rebuilt {
 			entry.Lost = true
 		}
-		r.book.Put(entry)
+		book.Put(entry)
 	}
 	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, table := range []string{"parked_decisions", "readmitted_approvals"} {
@@ -459,9 +479,9 @@ type raiseRow struct {
 var legacyMessageKinds = append(raises.Kinds(), "agent_message")
 
 // carryLegacyMessages carries each outbox row of a message kind the release before queued
-// (recoverRaises), in one transaction: once it commits the rows are raises and their words are the
+// (recoverRaises), in one transaction: once it commits the rows are raises and their words are
 // book's.
-func (r *outbox) carryLegacyMessages(ctx context.Context) error {
+func (r *outbox) carryLegacyMessages(ctx context.Context, book *raises.Book) error {
 	var carried []raises.Entry
 	var dropped int64
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -512,7 +532,7 @@ func (r *outbox) carryLegacyMessages(ctx context.Context) error {
 		r.log.Info("outbox boot deleted the agent_message rows the release before queued: no release runs the kind any more", "rows", dropped)
 	}
 	for _, e := range carried {
-		r.book.Put(e)
+		book.Put(e)
 	}
 	if len(carried) != 0 {
 		r.log.Info("outbox boot carried the message rows the release before queued as raises", "rows", len(carried))
@@ -598,7 +618,8 @@ func (r *outbox) rebuildRaise(ctx context.Context, raise raiseRow, entry *raises
 // time in due order and the lanes side by side, until each has run or the carrier's context ends.
 // A raise that remains stays for the next boot (recoverRaises).
 func (r *outbox) drainRaises(carrying context.Context) {
-	if r.book == nil || carrying.Err() != nil {
+	book := r.raiseBook()
+	if book == nil || carrying.Err() != nil {
 		return
 	}
 	waiting, err := r.raisesWaitingOnEnvoy(carrying)
@@ -618,7 +639,7 @@ func (r *outbox) drainRaises(carrying context.Context) {
 	}
 	lanes := map[record.LaneKey][]record.OutboxRow{}
 	var order []record.LaneKey
-	for _, e := range r.book.Entries(func(e raises.Entry) bool { return !e.Lost && !e.Running && r.ownsRaise(e, "", nil) }) {
+	for _, e := range book.Entries(func(e raises.Entry) bool { return !e.Lost && !e.Running && r.ownsRaise(e, "", nil) }) {
 		row := rowOfRaise(e)
 		switch {
 		case e.NextAt.Equal(record.CatchUpHeldAt), e.NextAt.Equal(record.TodoHeldAt):
