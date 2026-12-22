@@ -233,7 +233,10 @@ func TestARootReadmittedAfterARelayedDecisionStartsItsArchitectNamingIt(t *testi
 
 // A re-admitted root that waits for its slot has no architect yet, so a person's answer or reply on
 // its asks is kept for its start, not sent to the controller: the tree already runs again. A
-// session's reply there keeps nothing. When the slot frees, the architect's start task names it.
+// session's reply there keeps nothing. When the slot frees, the architect's start task names it:
+// a person moves the issue that holds the one slot to icebox, out of the workflow, which gives its
+// slot back at once (a Dispatch backlog would keep the slot until its stop had ended the issue's
+// writers).
 func TestADecisionWhileARootWaitsForItsSlotIsNamedAtItsStart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -261,8 +264,8 @@ func TestADecisionWhileARootWaitsForItsSlotIsNamedAtItsStart(t *testing.T) {
 		`msg="workflow: a person's decision on a tree waiting for its slot is kept for its architect's start"`) != 1 {
 		t.Fatalf("log %q; want the person's reply logged as kept once and no parked-tree line", logged.String())
 	}
-	apply(t, pool, admission, "busy-parked", intake.DispatchIssue{Key: "LEGION-751", ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated",
-		Status: "backlog", Title: "LEGION-751", Rank: "A", HandedOver: true}, admission.engine)
+	apply(t, pool, admission, "busy-iceboxed", intake.DispatchIssue{Key: "LEGION-751", ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated",
+		Status: "icebox", Title: "LEGION-751", Rank: "A", HandedOver: true}, admission.engine)
 	tasks := architectStartTasks(t, pool)
 	if len(tasks) != 1 || tasks[0] != architectStart(t, pool, admission, "LEGION-ROOT",
 		"While nobody in LEGION-ROOT's tree could hear it, a person decided on the tree: "+
