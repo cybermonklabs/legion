@@ -381,7 +381,7 @@ func TestEachGiveUpIsCountedInExactlyOneNotice(t *testing.T) {
 	})
 	must(t, first.Commit(ctx))
 	if !returned {
-		got = <-second
+		got = testwait.Receive(t, "the second give-up to return", second)
 	}
 	must(t, got.err)
 	given = append(given, gave, got.failure)

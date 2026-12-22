@@ -526,6 +526,45 @@ A call that runs longer writes a line every 50 seconds while gh runs, with `fina
 Each line counts only what no earlier successful line carried, so their sum counts each request once.
 `unwritten` counts earlier lines the log did not take within two seconds.
 
+The direct child relay writes quota receipts for GitHub's actual responses, not cache or
+keyed-write answers. `msg: "legion_gh_quota_response"` carries
+`source: "response"`, `resource`, `status` and `observed_timestamp_seconds`, with the measured
+`used`, `remaining`, `limit` and `reset_timestamp_seconds` together. A refusal uses
+`msg: "github_quota_refusal"` instead, adds `class` (`primary` or `secondary`) and may carry
+GitHub's request ID as `request_id`. A refusal with incomplete budget headers omits the whole tuple.
+An ordinary permission denial is not a rate-limit refusal. For an HTTP 200 GraphQL response,
+the relay checks the top-level `errors` array for GitHub's `RATE_LIMITED` type or its explicit
+secondary-limit wording. A served reply does not count as a refusal even when GitHub sends
+`Retry-After` or reports no remaining points. The relay checks the response as it is read,
+without a second request or a replay copy, and passes identity and gzip bodies on unchanged.
+The free `/rate_limit` endpoint supplies no budget tuple. Neither GitHub's 304 nor the cached
+200 served in its place supplies a receipt.
+
+The `installation` field comes from the lease in the selected `hosts.yml` under the worker shim's
+launch-time bundle root. It is omitted if the actual authorization does not match that lease, gh
+was given a caller's token, or Legion cannot read the binding or the shim's root. The receipt does
+not carry the credential, body, path, repository, or arbitrary headers. The secrets broker's
+airlock path does not use these direct-relay receipts.
+
+The pod's `roles` container log is the collection point. A collector strips the role prefix
+before parsing these JSON objects. To publish response quota gauges, group receipts with a tuple by
+installation, resource and exact reset value; keep the highest `used / limit` with its original
+tuple and observation time, and track the latest observation separately. Keep a bounded slot for
+each retained reset; do not use the reset, request ID or command's process ID as a metric label.
+Count each `github_quota_refusal` entry separately from gauge samples. Leave unidentified calls
+and missing periods unknown. Legion neither sends these logs to a metrics service nor serves a
+scrape from this short-lived command.
+
+The relay inspects bodies as it forwards them. It does not wait for the rest of a refusal before
+forwarding the bytes already received. If a body cannot be inspected, the relay reports any
+valid budget or refusal evidence from the headers and emits `msg: "legion_gh_quota_gap"` with
+`source: "response"` and `uninspected: 1`. The gap includes response status, resource,
+observation time, and the installation when known. A gap by itself does not prove a refusal.
+The relay does not wait for log space. A gap with `unwritten` counts receipts the pipe did not
+take, if the log is reachable when the command ends. A killed command or unavailable log can
+leave no gap record. Host panes have no shim pipe; neither plain `gh`, the guard's curl fallback,
+nor the permanent daemon's own GitHub client is covered here.
+
 Under a set `GH_TOKEN` or `GITHUB_TOKEN`, `legion gh` runs these calls and refuses every other one:
 the leak guard's own two visibility reads, each exactly for the repository `PUBLIC_LEAK_CHECK_VISIBILITY_READ` names, with that token;
 the shared check's own visibility read, which `legion gh` answers itself with the guard's read;
@@ -1597,21 +1636,30 @@ A name in no row of this table is the pane's as the daemon holds it.
   (`experiments: {plan-length: {mode: random, unit: issue, variants: [{name: long, config_files: [/etc/legion-experiments/plan-length.yml]}, {name: control}]}}`).
   An experiment's name is 1 to 32 characters of `a-z`, `0-9` and `-`, and the project names it
   once.
-  `mode` is `off`, `on` or `random`, and `off` is the default.
+  `mode` is `off`, `on`, `random` or `hash`, and `off` is the default.
   `off` gives every new unit no arm, and the daemon records that unit at the empty arm, with the
   mode `off` and the instant.
   The record keeps that arm as `""`, and `legion state --json` shows `""` too.
   The plain `legion state` line prints it as `none`.
   `on` gives every new unit the arm `on_variant` names, and `random` draws among the arms by their
   weights.
+  `hash` requires `unit: issue` and assigns each issue to an arm by its exact issue key.
+  It uses the GrowthBook v2 hash with the experiment name as the seed and compares its bucket to exact cumulative weight ratios.
+  Set `starts_at` to a future UTC timestamp with whole seconds.
+  Confirm both the daemon and any independent client use the same declaration before that time.
+  Do not backdate the cutoff: the daemon does not redraw already recorded issues.
+  Issues created in Dispatch before that time keep the ordinary text and are outside the trial.
+  Load both declarations before the handoff, with primary `ends_at` equal to holdback `starts_at`.
+  End the holdback after two weeks and start the dated `mode: on` shipment declaration at that end.
+  Before applying the configuration, deploy a daemon that accepts both hash mode and a dated `mode: on` with one variant.
+  Remove the hash declarations and the dated shipment declaration before rolling back to an older daemon.
   `unit` is `tree`, the default, which draws once for a whole tree and gives every issue of it the
   same arm, or `issue`, which draws for each issue on its own.
   `roles` lists the issue roles whose launches load the experiment's arms, each once, and it may
   name only Legion's six. Where the block names none, every issue role loads them, each role of
   `roles` included. A pane of a role the list leaves out loads none of this experiment's overlays
   or instructions while its unit keeps the arm it drew.
-  `variants` are the arms it compares, and a mode other than `off` needs at least two of them,
-  since a draw among one arm measures nothing.
+  List at least two variants unless the declaration is `off` or is a dated `mode: on` rollout.
   Each arm takes a `name` (the same characters, named once in its experiment), a `weight` (a whole
   number above zero, `1` where the arm names none), `config_files`, the Oh My Pi overlays a pane
   of a unit drawn into it names, `instructions`, one markdown file the daemon reads at boot, and
@@ -1634,8 +1682,8 @@ A name in no row of this table is the pane's as the daemon holds it.
   while the project's file still names the arm, whatever the mode is now, and taking the files
   away is taking the arm out of the file.
   The controller runs in no tree and no issue, so it is in no experiment and gets no arm's files.
-  The loader refuses a `mode` that is no word of the three, a `unit` that is neither word, a block
-  that lists no variant, a mode other than `off` over one variant, a `mode: on` that names no
+  The loader refuses an unknown `mode` or `unit`, hash mode without `unit: issue`, and a block
+  that lists no variant, a single variant outside the exceptions above, a `mode: on` that names no
   `on_variant`, an `on_variant` that is no arm of its experiment, a name or an arm name outside
   those characters, a name or an arm name written twice, a `weight` that is not a whole number
   above zero, and an arm that names `config_files` while `worker_backends` puts an issue role on

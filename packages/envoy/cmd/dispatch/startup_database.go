@@ -61,7 +61,7 @@ func (startup *startupState) openDatabase() {
 		os.Exit(1)
 	}
 	// Boot pass.
-	if err := database.Migrate(ctx); err != nil {
+	if err := database.MigrateForServing(ctx); err != nil {
 		slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
 		os.Exit(1)
 	}

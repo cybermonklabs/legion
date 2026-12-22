@@ -485,7 +485,7 @@ func TestPutClearingGapKeepsAWritersGapMarkThatLandsOnALostRace(t *testing.T) {
 		raced = true
 	}}
 	useKV(t, r, seam)
-	prior, own, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"})
+	prior, own, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true)
 	if err != nil {
 		t.Fatalf("PutClearingGap(%s): %v", sessionID, err)
 	}
@@ -552,7 +552,7 @@ func TestPutClearingGapKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp(t *t
 		return err == nil && cached.RepositoryGap == mark && cached.Epoch == "e2"
 	})
 	// The refresh's write, as roleSetHandler makes it.
-	prior, own, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"})
+	prior, own, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true)
 	if err != nil {
 		t.Fatalf("PutClearingGap(%s): %v", sessionID, err)
 	}
@@ -572,20 +572,24 @@ func TestPutClearingGapKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp(t *t
 	want.SelfSubscribed = true
 	// The whole written entry is compared (as the H1 row does), so a display field dropped, or a new
 	// SessionEntry field added later, fails the row: only the machine, the self-subscription, the
-	// port and the time (updated_at and its written_at stamp) change; the projects, the gap mark,
-	// the whole delivery set and the client instance, capabilities and
-	// display fields are kept.
+	// port, the claim token's credential and the time (updated_at, its written_at stamp and the
+	// credential's credential_at) change; the projects, here the claim token's own, the gap mark,
+	// the whole delivery set and the client instance, capabilities and display fields are kept.
 	if after.WrittenAt != after.UpdatedAt || prior.WrittenAt != prior.UpdatedAt {
 		t.Errorf("a write of this build stamped written_at %d beside updated_at %d (read before it: %d beside %d)",
 			after.WrittenAt, after.UpdatedAt, prior.WrittenAt, prior.UpdatedAt)
 	}
+	if !after.CredentialRecorded() || !prior.CredentialRecorded() {
+		t.Errorf("the refresh left credential_at %d beside updated_at %d (read before it: %d beside %d), want each recorded at its write",
+			after.CredentialAt, after.UpdatedAt, prior.CredentialAt, prior.UpdatedAt)
+	}
 	got := after
-	got.UpdatedAt, got.WrittenAt = 0, 0
+	got.UpdatedAt, got.WrittenAt, got.CredentialAt = 0, 0, 0
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("PutClearingGap over the standing writer's record wrote %+v, want %+v", got, want)
 	}
 	read := prior
-	read.UpdatedAt, read.WrittenAt = 0, 0
+	read.UpdatedAt, read.WrittenAt, read.CredentialAt = 0, 0, 0
 	if !own || !reflect.DeepEqual(read, wantRead) {
 		t.Errorf("PutClearingGap answered %+v (own %t), want the writer's record it read before its write, %+v, and true", read, own, wantRead)
 	}
@@ -619,7 +623,7 @@ func TestPutClearingGapKeepsNothingFromAWritersRecordNamingAnotherSession(t *tes
 	foreign := SessionEntry{SessionID: "ses_someone_else", MachineID: "edge-a", Projects: []string{"PRIV"},
 		Delivery: DeliveryConsumer, Epoch: "e9", ConsumerStart: 99, ClientInstanceID: "foreign", Capabilities: []string{"forged"}, RepositoryGap: "foreign-mark"}
 	restore := r.SetStoredByWriterSeamForTest(sessionID, foreign, true, nil)
-	prior, own, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"})
+	prior, own, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true)
 	restore()
 	if err != nil {
 		t.Fatalf("PutClearingGap(%s): %v", sessionID, err)
@@ -662,7 +666,7 @@ func TestPutClearingGapDecidesFromEachPassRecord(t *testing.T) {
 		raced = true
 	}}
 	useKV(t, r, seam)
-	prior, own, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"})
+	prior, own, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true)
 	if err != nil {
 		t.Fatalf("PutClearingGap(%s): %v", sessionID, err)
 	}
@@ -693,7 +697,7 @@ func TestPutClearingGapAnswersNoRecordOverNoneAndOverOneNamingNoKey(t *testing.T
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	const none, noKey = "ses_clear_none", "ses_clear_no_key"
-	prior, own, _, err := r.PutClearingGap(ctx, none, "edge-a", true, []string{"PRIV"})
+	prior, own, _, err := r.PutClearingGap(ctx, none, "edge-a", true)
 	if err != nil {
 		t.Fatalf("PutClearingGap(%s): %v", none, err)
 	}
@@ -704,7 +708,7 @@ func TestPutClearingGapAnswersNoRecordOverNoneAndOverOneNamingNoKey(t *testing.T
 	}
 	restore := r.SetStoredByWriterSeamForTest(noKey, SessionEntry{MachineID: "edge-a", Projects: []string{"PUB"}, ClientInstanceID: "instance-no-key",
 		unknown: map[string]json.RawMessage{"forged_key": json.RawMessage(`"forged"`)}}, true, nil)
-	prior, own, _, err = r.PutClearingGap(ctx, noKey, "edge-a", true, []string{"PRIV"})
+	prior, own, _, err = r.PutClearingGap(ctx, noKey, "edge-a", true)
 	restore()
 	if err != nil {
 		t.Fatalf("PutClearingGap(%s): %v", noKey, err)
@@ -766,13 +770,13 @@ func TestPutClearingGapThatLosesEveryWriteAnswersTheOwnRecordCarryingTheChange(t
 			}
 			var updates atomic.Int64
 			useKV(t, r, advancingLossKV{losingUpdateKV{KeyValue: r.watcher.KV().Legacy(), updates: &updates, stop: 1000, cancel: cancel}, now})
-			prior, own, answered, err := r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"})
+			prior, own, answered, err := r.PutClearingGap(ctx, sessionID, "edge-a", true)
 			if updates.Load() != entryWriteLosses {
 				t.Fatalf("PutClearingGap(%s) sent %d updates, want %d: the case needs every write lost", sessionID, updates.Load(), entryWriteLosses)
 			}
 			if stale {
-				if !errors.Is(err, ErrWriteConflict) || own || answered != 0 {
-					t.Fatalf("PutClearingGap over a record stamped at %d, before the call at %d, answered own %t, time %d, error %v; want ErrWriteConflict: nothing refreshed it",
+				if !errors.Is(err, ErrWriteConflict) || own || answered != (ClaimRegistration{}) {
+					t.Fatalf("PutClearingGap over a record stamped at %d, before the call at %d, answered own %t, registration %+v, error %v; want ErrWriteConflict: nothing refreshed it",
 						registered, registered+time.Second.Milliseconds(), own, answered, err)
 				}
 				return
@@ -783,9 +787,9 @@ func TestPutClearingGapThatLosesEveryWriteAnswersTheOwnRecordCarryingTheChange(t
 			if !own || prior.SessionID != sessionID || prior.ClientInstanceID != "instance-kept" {
 				t.Errorf("PutClearingGap answered %+v (own %t), want the session's own record its last read found, instance-kept, and true", prior, own)
 			}
-			if answered != registered || answered != prior.UpdatedAt {
-				t.Errorf("PutClearingGap whose every update lost answered the registration time %d, want %d, the time of the record its last read found (the clock reads %d)",
-					answered, registered, now.Now().UnixMilli())
+			if answered.UpdatedAt != registered || answered.UpdatedAt != prior.UpdatedAt || answered.AdmissionToken != prior.AdmissionToken {
+				t.Errorf("PutClearingGap whose every update lost answered the registration %+v, want time %d and the admission token %q of the record its last read found (the clock reads %d)",
+					answered, registered, prior.AdmissionToken, now.Now().UnixMilli())
 			}
 		})
 	}

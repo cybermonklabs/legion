@@ -97,9 +97,21 @@ The pod has no Docker, so where the tested tree holds `packages/envoy/internal/t
 The helper runs the release binary as a process and waits for the server to publish its listener URLs.
 The 2.15.4 tarball's nats-server is byte for byte the one the `nats:2.15.4` image of `.github/ci-images.yaml` carries.
 The client runs on x86_64 Linux, as the build nodes do, and needs `go`, and PyYAML for `python3`, with which `.github/scripts/ci-tools.sh` reads the jj row and, unless `--no-nats` is set, the nats-server row.
-Each copy the bucket shares records its SHA-256, and the Job checks each copy it fetches against it.
-Many Jobs read the snapshot, the module cache and nats-server, so `lib/daemon-go-job-shared.sh` reads each from the bucket of the Job's own cluster's region, `gs://$BUILD_IO_BUCKET`, which the cluster sets in each build pod, at the object's name followed by `.sha256-<digest>`, so two contents of one name never compete for one copy.
-Where that copy is missing or holds other bytes, the Job reads the client's object and writes it there for the next Job.
+Each copy the bucket shares records its SHA-256, and the Job checks each copy it fetches against the digest the client selected.
+The client sets Cloud Storage Custom-Time when it uploads or reuses a snapshot or Go module archive, so the bucket can expire objects by last use instead of creation.
+The cluster gives the build pod its regional bucket in `BUILD_IO_BUCKET`.
+The snapshot and module copies in that bucket use `daemon-go-cache/<project>/` and a `.sha256-<digest>` suffix.
+A regional upload sets Custom-Time.
+Before downloading a regional snapshot or module archive, the pod tries to renew that generation's Custom-Time, then downloads the same generation.
+A failed upload or renewal does not prevent the pod from using verified bytes.
+The NATS server and jj regional copies use their source object names followed by `.sha256-<digest>`.
+On a regional miss or digest mismatch, the pod reads the submitted generation from the source bucket.
+After a regional snapshot or module digest mismatch, the pod uses verified source bytes to replace the corrupt generation only if it is still live.
+If the submitted snapshot or module generation's download fails, the pod pins the current generation, verifies its bytes against the digest in the Job, and tries to renew that generation.
+The pod stops without a cache-miss marker if either source download succeeds but its digest differs.
+If neither source generation is readable before tests start, the pod writes a cache-miss marker.
+The client submits at most one replacement Job within the original wait limit, and only when the marker matches the Job's sole failed pod and Kubernetes reports that pod's cache-miss exit.
+If the client cannot pin the replacement inputs, it exits 3 without a verdict.
 The run's own inputs (its pack, tools, configuration and patch) and its outputs stay in the settings' bucket.
 
 `--race` enables the Go race detector; it is off by default.
@@ -116,6 +128,11 @@ Tests may write files to `LEGION_GO_JOB_ARTIFACTS` for collection.
 `--deadline` sets the Job deadline in seconds (default `7200`).
 The client waits at most the Job deadline plus `LEGION_DAEMON_GO_JOB_WAIT_SLACK` seconds, including queue time.
 The slack defaults to 3600 seconds.
+The client polls Kubernetes for the Job's state and downloads `verdict.tsv` only when the state is `Complete`.
+Each client `gcloud` call has a 120-second limit, or 20 minutes for uploads of the run pack, tools, snapshot and Go module cache and for the artifact archive download.
+The client sends `TERM` at the limit and sends `KILL` 10 seconds later if the call has not stopped.
+`LEGION_DAEMON_GO_JOB_GCLOUD_TIMEOUT` can lower the 120-second limit to a whole number of seconds from 1 to 120.
+The client does not forward this setting to the Job.
 `--cpu`, `--memory` and `--disk` set the test container's requests and limits.
 The defaults are `8`, `32Gi` and `20Gi`.
 `--disk` is the container's ephemeral storage, in whole GiB from `3Gi` to `9999Gi`; the `/scratch` volume gets it less 2 GiB.
@@ -154,7 +171,8 @@ The client waits for the Job to complete before it reports the final failed-pod 
 The client prints the final failed-pod count and records it in `run.json`.
 The Job counts disruptions and retries them within its backoff limit.
 A nonzero test-container exit that is not a disruption fails the Job without retry.
-The client prints the failed Job's reason and message and exits 3.
+The client prints the failed Job's reason and message.
+It exits 3 unless the Job meets the cache-miss replay conditions above.
 The client checks the artifact archive's stored size before download and its local size before extraction.
 It refuses an archive larger than 1 GiB.
-The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input or a refusal before it uploads the run's inputs (the prepush strace recorder refusals above among them), 3 when the Job cannot provide evidence, and 4 for a skip verdict.
+The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input or an input it refuses before it creates the first Job, 3 when it cannot obtain evidence, which includes a failed upload of the run's own pack, patch, tools or configuration and a failed render or server check of the first Job, and 4 for a skip verdict.

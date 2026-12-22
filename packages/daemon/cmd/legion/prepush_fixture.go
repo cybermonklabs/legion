@@ -47,7 +47,13 @@ func configurePrepushFixture(invoked string) error {
 		if err != nil {
 			return err
 		}
-		programbound.SetPrepushFixtureDeadline(deadline)
+		within, err := time.ParseDuration(config.Span)
+		if err != nil || within <= 0 {
+			return fmt.Errorf("the span %q beside the deadline %q is no positive duration", config.Span, config.Deadline)
+		}
+		programbound.SetPrepushFixtureDeadline(deadline, within)
+	} else if config.Span != "" {
+		return fmt.Errorf("the span %q is given with no deadline", config.Span)
 	}
 	dir := filepath.Dir(invoked)
 	ghRoleStateBase = filepath.Join(dir, "role-state")

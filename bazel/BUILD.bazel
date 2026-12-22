@@ -21,9 +21,11 @@ exports_files([
     "webkit-runtime.lock.json",
 ])
 
-# Job test-arm64: test-inventory.sh over a scratch checkout and a stand-in Bazel, which it calls
-# once, for one query of every rule with each select() flattened. The wrappers' inner tests (tag
-# ci-inner): a wrapper and its inner pass; an inner without manual, one tagged manual alone that a
+# A pinned Bazel query supplies the fixture's positive and negative file-membership graphs. The
+# sandbox has no network, so that Bazel reads its own default module graph from the pinned registry
+# (@downloader_config_registry, as //.github/actions/setup-bazel:downloader_config_test does).
+# The remaining cases exercise the inventory reader's checks of wrappers and lock inputs:
+# a wrapper and its ci-inner test pass; an inner without manual, one tagged manual alone that a
 # wrapper holds, one no test holds in its data, one only another inner holds, and one that sets an
 # attribute its wrapper lacks (each of tags, target_compatible_with, env, env_inherit, args, data,
 # size and timeout) each fail by name; of two wrappers of one inner, only the one without its env
@@ -36,14 +38,20 @@ exports_files([
 # The lock checks: a Bun test target without each lock input, no Bun test target, and a lock file's
 # bazel-diff answer that lost a test or whose changed file is gone each fail by name; a target that
 # holds the inputs through a filegroup and a rule's output passes.
-harness_test(
+tool_harness_test(
     name = "test_inventory_test",
     src = "test-inventory.test.sh",
     data = [
         "bazel_patterns.py",
         "test-inventory.sh",
         "//.github/scripts:test-lib.sh",
+        "@downloader_config_registry//:registry",
+        "@downloader_config_registry//:registry.json",
     ],
+    env = {
+        "INVENTORY_REGISTRY_ANCHOR": "$(rlocationpath @downloader_config_registry//:registry.json)",
+    },
+    tools = ["bazel"],
 )
 
 # Job test-arm64: change-base.sh, the reader of change_base.bzl's repository, over scratch

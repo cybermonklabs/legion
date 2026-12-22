@@ -340,7 +340,7 @@ func TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest(t *testing.T) {
 	standAsRows(t, pool, root.Key)
 	apply := applyFacts(t, pool, engine)
 
-	mustTake(t, "the failure of b's reviewer", apply("reviewer-failed", failedClaim(root.Key, claim.RoleReviewer)))
+	heldByFailure(t, pool, engine, root.Key, claim.RoleReviewer, "")
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertHeld(t, tasks, "b", stepPlace(1), "")
 	assertRuns(t, tasks, "a", stepPlace(1))

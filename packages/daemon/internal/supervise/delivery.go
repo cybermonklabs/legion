@@ -2216,7 +2216,7 @@ func (m *Machine) lookHolds(ctx context.Context, d Delivery) (bool, error) {
 	if d.LookID == "" {
 		return false, nil
 	}
-	holds, err := m.deps.LookHolds(ctx, m.claim.Issue, d.CheckLook, d.LookID)
+	holds, err := m.deps.LookHolds(ctx, m.claim.Issue, m.claim.Role, d.CheckLook, d.LookID)
 	if err != nil {
 		return false, fmt.Errorf("read the production check look of %s: %w", m.claim.Token, err)
 	}

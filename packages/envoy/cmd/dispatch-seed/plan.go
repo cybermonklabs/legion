@@ -39,6 +39,10 @@ type seedPlan struct {
 	// The first open standalone issue asks get long reply threads for the answer trace.
 	hotAskThreads []int
 
+	// reader is where --inbox-reader's rows are in the plan (planInboxReader), the zero value
+	// without the flag.
+	reader readerPlan
+
 	// hub is the issue with HubLinks children and HubLinks blockers, the heavily linked node
 	// sjawhar/legion#2177 measured; chainHead the first document of the longest mention chain;
 	// anchored the document carrying anchored comments and a table-row anchor; deepest an issue
@@ -143,6 +147,8 @@ type commentPlan struct {
 	CreatedAt  time.Time
 	MentionTo  int // the mention kind this comment writes, or -1 for none
 	MentionNth int
+	// MentionsPerson is the login whose person mention the body carries (personMention), or empty.
+	MentionsPerson string
 }
 
 // messagePlan is one message of an issue thread: a root, or a reply to a root, and for some a

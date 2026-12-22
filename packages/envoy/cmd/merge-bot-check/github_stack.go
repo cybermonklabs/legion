@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 )
 
@@ -353,7 +354,7 @@ func (c *apiClient) postMergeBot(ctx context.Context, repo string, number int, h
 	post := mergeBotPost{Number: number, PostedAt: time.Now().UTC()}
 	at := time.Now().UTC()
 	var answer checkRun
-	err := c.send(ctx, http.MethodPost, "/repos/"+repo+"/check-runs", map[string]any{"name": "merge-bot", "head_sha": head, "status": "completed", "conclusion": conclusion, "completed_at": at.Format(time.RFC3339Nano), "output": map[string]string{"title": "merge-bot tested tree", "summary": "The checker's result for a commit whose tree its passing staging run tested."}}, &answer)
+	err := c.send(ctx, http.MethodPost, "/repos/"+repo+"/check-runs", map[string]any{"name": checknames.MergeBotCheck, "head_sha": head, "status": "completed", "conclusion": conclusion, "completed_at": at.Format(time.RFC3339Nano), "output": map[string]string{"title": "merge-bot tested tree", "summary": "The checker's result for a commit whose tree its passing staging run tested."}}, &answer)
 	if err != nil {
 		return post, err
 	}
@@ -812,7 +813,7 @@ func (c *apiClient) mergeCommit(ctx context.Context, repo, sha string) (mergeCom
 func (c *apiClient) awaitRequiredChecks(ctx context.Context, repo string, required []requiredCheck, prs []pullRequest) error {
 	var checks []requiredCheck
 	for _, check := range required {
-		if check.Context != "merge-bot" {
+		if check.Context != checknames.MergeBotCheck {
 			checks = append(checks, check)
 		}
 	}

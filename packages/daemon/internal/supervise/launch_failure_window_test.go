@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // failureLimit is the launch_failure_limit these tests hold a claim to.
@@ -562,16 +563,16 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		go func() {
 			dying <- h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}})
 		}()
-		<-started
+		testwait.Receive(t, "the relaunch at the runtime", started)
 		suspended := make(chan error, 1)
 		go func() {
 			suspended <- h.handle(RequestSuspend{Claim: h.token, Reason: "the operator suspended it", By: SuspendedByOperator})
 		}()
-		if err := <-cut; err == nil {
+		if err := testwait.Receive(t, "the relaunch's cut", cut); err == nil {
 			t.Fatal("the relaunch ran to completion, want it cut short by the suspension")
 		}
-		<-dying
-		if err := <-suspended; err != nil {
+		testwait.Receive(t, "the death's decision", dying)
+		if err := testwait.Receive(t, "the suspension's answer", suspended); err != nil {
 			t.Fatalf("the suspend answered %v, want the claim suspended", err)
 		}
 		h.rt.OnSpawn = nil
@@ -597,12 +598,12 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		go func() {
 			dying <- h.m.Handle(stopping, RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}})
 		}()
-		<-started
+		testwait.Receive(t, "the relaunch at the runtime", started)
 		stop()
-		if err := <-dying; !errors.Is(err, context.Canceled) {
+		if err := testwait.Receive(t, "the cut relaunch's answer", dying); !errors.Is(err, context.Canceled) {
 			t.Fatalf("the relaunch the stop cut short answered %v, want its context's cancellation", err)
 		}
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		h.rt.OnSpawn = nil
 
 		h.wantState(StateLaunching)

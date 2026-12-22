@@ -80,17 +80,17 @@ theorem joinedCurrent_of {tasks : List Task} {t : Task} (hr : (joinInputs tasks 
       · simp [h])]
   rfl
 
-theorem heldAttestationHeads_of {s : State} {t : Task}
+private theorem heldAttestationHeads_of_named {s : State} {t : Task}
     (h : ∀ a ∈ s.evidence, a.task ∈ implementationInputs s.tasks t → a.verdict = VerdictPass →
       reads s.tasks a.attester t.id = false → (taskOf s.tasks a.task).2 = true →
-      (taskOf s.tasks a.task).1.passedHead = a.sourceHead →
+      (taskOf s.tasks a.task).1.passedHead = a.sourceHead → attestationNamed s.tasks a = true →
       t.joinedHead = a.readHead ∨ headOf t.joinedInputs (attestationKey a) = a.readHead) :
     heldAttestationHeads s t = true := by
   unfold heldAttestationHeads
   simp only [Id.run_bind]
   rw [forIn_good s.evidence (fun a (_ : Option Bool × Unit) =>
         if (!(implementationInputs s.tasks t).contains a.task || a.verdict != VerdictPass ||
-            reads s.tasks a.attester t.id) = true then pure (ForInStep.yield (none, ()))
+            reads s.tasks a.attester t.id || !attestationNamed s.tasks a) = true then pure (ForInStep.yield (none, ()))
         else if (!(taskOf s.tasks a.task).2 || (taskOf s.tasks a.task).1.passedHead != a.sourceHead) = true then
           pure (ForInStep.yield (none, ()))
         else if (t.joinedHead != a.readHead &&
@@ -100,12 +100,14 @@ theorem heldAttestationHeads_of {s : State} {t : Task}
       (headBad s t) (fun a _ => by
         unfold headBad attestationKey
         generalize (!(implementationInputs s.tasks t).contains a.task || a.verdict != VerdictPass ||
-          reads s.tasks a.attester t.id) = c1
+          reads s.tasks a.attester t.id || !attestationNamed s.tasks a) = c1
         generalize (!(taskOf s.tasks a.task).2 || (taskOf s.tasks a.task).1.passedHead != a.sourceHead) = c2
         generalize (t.joinedHead != a.readHead &&
           headOf t.joinedInputs s!"attestation:{a.task}:{a.attester}:{a.position}" != a.readHead) = c3
         cases c1 <;> cases c2 <;> cases c3 <;> rfl) (fun a ha => by
         unfold headBad
+        cases hn : attestationNamed s.tasks a
+        · simp [hn]
         cases h1 : (implementationInputs s.tasks t).contains a.task
         · simp
         cases h2 : (a.verdict == VerdictPass)
@@ -115,11 +117,19 @@ theorem heldAttestationHeads_of {s : State} {t : Task}
           · simp [h4]
           cases h5 : ((taskOf s.tasks a.task).1.passedHead == a.sourceHead)
           · simp [bne, h5]
-          rcases h a ha (List.contains_iff_mem.mp h1) (by simpa using h2) h3 h4 (by simpa using h5) with h6 | h6
+          rcases h a ha (List.contains_iff_mem.mp h1) (by simpa using h2) h3 h4 (by simpa using h5) hn with h6 | h6
           · simp [h6]
           · simp [h6]
         · simp [h3])]
   rfl
+
+theorem heldAttestationHeads_of {s : State} {t : Task}
+    (h : ∀ a ∈ s.evidence, a.task ∈ implementationInputs s.tasks t → a.verdict = VerdictPass →
+      reads s.tasks a.attester t.id = false → (taskOf s.tasks a.task).2 = true →
+      (taskOf s.tasks a.task).1.passedHead = a.sourceHead →
+      t.joinedHead = a.readHead ∨ headOf t.joinedInputs (attestationKey a) = a.readHead) :
+    heldAttestationHeads s t = true :=
+  heldAttestationHeads_of_named fun a ha hi hp hr hf hh _ => h a ha hi hp hr hf hh
 
 theorem containsAttestationHeads_of {s : State} {t : Task}
     (h : ∀ a ∈ s.evidence, a.task ∈ implementationInputs s.tasks t → a.verdict = VerdictPass →
@@ -134,12 +144,10 @@ theorem containsAttestationHeads_of {s : State} {t : Task}
 theorem readFound_not_lacking {s : State} {T : Task} (h : ReadFound s T) : readLacksInput s T = false := by
   obtain ⟨-, -, h3, h4, h5⟩ := h
   cases hi : implements T
-  · unfold readLacksInput
-    simp [hi]
+  · simp [readLacksInput, hi]
   · have hj := joinedCurrent_of h3 h4
-    have hc := containsAttestationHeads_of (h5 (by simp [hi]))
-    unfold readLacksInput
-    simp [hj, hc]
+    have hc := heldAttestationHeads_of_named (h5 (by simp [hi]))
+    simp [readLacksInput, hi, hj, containsAttestationHeads, hc]
 
 /-! ## What the finish keeps -/
 

@@ -2456,11 +2456,32 @@ class Verdict(unittest.TestCase):
         self.assertEqual(self.verdict(every).returncode, 0)
         skipped = {**every, "test-browser": "skipped"}
         self.assertEqual(self.verdict(skipped).returncode, 0)
-        # Off a pull request build skips by its own condition, as a test job does on a route that
-        # does not start it.
-        for job in ("build", "test-browser"):
+        # Off a pull request build skips by its own condition. A test job that skips on a merge
+        # group once targets succeeded was kept from running by a cancel (the next test).
+        self.assertEqual(self.verdict({**every, "build": "skipped"}, event="merge_group").returncode, 0)
+
+    def test_a_merge_group_fails_a_test_job_a_cancel_skipped(self):
+        # ci-ok runs on a merge group cancelled by hand too, and there each test job's own `if:`
+        # starts it once targets succeeded unless the run was cancelled, so a skip after targets
+        # succeeded is the cancel's and ci-ok fails it, as does a later attempt's ci-ok whose
+        # needs keep that skip.
+        group = {name: "success" for name in EVERY_JOB - {"ci-ok"}} | {"gate": "skipped", "build": "skipped"}
+        self.assertEqual(self.verdict(group, event="merge_group").returncode, 0)
+        for job in TEST_JOBS:
             with self.subTest(skipped=job):
-                self.assertEqual(self.verdict({**every, job: "skipped"}, event="merge_group").returncode, 0)
+                ran = self.verdict({**group, job: "skipped"}, event="merge_group")
+                self.assertEqual(ran.returncode, 1, ran.stdout + ran.stderr)
+                self.assertIn(f"::error::ci-ok fails: {job} skipped on a merge group whose targets succeeded, "
+                              "so a cancel kept it from running", ran.stdout)
+        # A skip after targets failed is still named as targets' planning fault.
+        ran = self.verdict({**group, "targets": "failure", **{job: "skipped" for job in TEST_JOBS}},
+                           event="merge_group")
+        self.assertEqual(ran.returncode, 1)
+        self.assertRegex(ran.stdout, r"::error::ci-ok fails: (\S+,)*targets(,\S+)* did not succeed")
+        self.assertNotIn("so a cancel kept it from running", ran.stdout)
+        # The control: a judge without the rule passes the merge group whose test-arm64 skipped.
+        broken = self.broken('if [ "${GITHUB_EVENT_NAME:-}" = merge_group ]; then', "if false; then")
+        self.assertEqual(self.verdict({**group, "test-arm64": "skipped"}, broken, event="merge_group").returncode, 0)
 
     def checked(self, results, text=None):
         """The judge (text, or the real one) over a pull request's run whose gate decided check and

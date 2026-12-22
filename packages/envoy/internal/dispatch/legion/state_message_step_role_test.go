@@ -48,3 +48,38 @@ func TestAStateEventsStepRoleIsObservedAsAWholeReadObservesIt(t *testing.T) {
 		t.Errorf("the move out of the step observes %v, want phase \"retro\" and step_role null", left)
 	}
 }
+
+func TestGenerationChangeAndWholeReadRecordTheSameObservation(t *testing.T) {
+	t.Parallel()
+	events, err := decodeEvents(json.RawMessage(`[
+		{"seq": 7, "kind": "change", "issue": "LEGION-240", "changes": [{"field": "generation", "old": 1, "new": 2}]}
+	]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = "LEGION-240"
+	got := events[0].observations
+	if len(got) != 1 || got[0].IssueKey != key || got[0].Field != "generation" || string(got[0].Value) != "2" {
+		t.Fatalf("generation change observed %+v; want generation 2 of %s alone", got, key)
+	}
+	var state State
+	if err := json.Unmarshal([]byte(`{"issues":{
+		"LEGION-240":{"key":"LEGION-240","phase":"admitted","generation":2},
+		"LEGION-241":{"key":"LEGION-241","phase":"planning"}
+	}}`), &state); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, observation := range state.Observations() {
+		if observation.Field != "generation" {
+			continue
+		}
+		if observation.IssueKey != key || string(observation.Value) != "2" {
+			t.Fatalf("whole read observed %+v; want generation 2 of %s alone", observation, key)
+		}
+		n++
+	}
+	if n != 1 {
+		t.Fatalf("whole read recorded %d generations; want 1", n)
+	}
+}

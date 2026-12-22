@@ -63,8 +63,8 @@ type registrationCauseEntry struct {
 var registrationCauses = []registrationCauseEntry{
 	{cause: causeFieldChanged, what: "a request field of the full-path class changed, or plugin or plugin_version changed while delivery.consumer is false, or delivery.resume names a stream other than the kept answer's, which the full path answers a gap",
 		arises: "the request (subscribeFieldClasses, keptRegistration.resumesAnotherStream)", reaches: reachDecision},
-	{cause: causePrincipalChanged, what: "the principal or the token's projects changed",
-		arises: "requestPrincipal, registeringProjects", reaches: reachDecision},
+	{cause: causePrincipalChanged, what: "the principal, the token's projects or its broker mark changed, or the known record's scope is not the token's projects",
+		arises: "requestPrincipal, registeringProjects, brokerCaller, session.Admission.Holds", reaches: reachDecision},
 	{cause: causeAdmissionMoved, what: "the admission does not hold, or the known record's leader no longer stands at the admission's revision: another principal's admission and its clear among them",
 		arises: "session.KnownSessions.AdmitRegistration and LeaderHoldsAdmission, read last", reaches: reachDecision},
 	{cause: causeNothingKept, what: "nothing kept: a first registration, a listener restart, a mark, a 503 after registrationPlanAttempts, any answer but 200",
@@ -169,14 +169,16 @@ func (d *listenerDeps) registrationMemorySize() int {
 }
 
 // keptRegistration is the last complete registration, with the two revisions its heartbeat
-// compares. Its entry carries the stored gap mark and the immutable unknown JSON fields.
+// compares. Its entry carries the stored gap mark and the immutable unknown JSON fields; projects
+// and brokerToken are the credential the registration's token presented, which the entry records.
 type keptRegistration struct {
-	body       listenerwire.SubscribeRequest
-	principal  string
-	projects   []string
-	machineID  string
-	registered registeredSession
-	uncaptured map[string]struct{}
+	body        listenerwire.SubscribeRequest
+	principal   string
+	projects    []string
+	brokerToken bool
+	machineID   string
+	registered  registeredSession
+	uncaptured  map[string]struct{}
 }
 
 type registrationState struct {
