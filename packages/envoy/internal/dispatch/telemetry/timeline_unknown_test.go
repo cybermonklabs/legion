@@ -18,23 +18,29 @@ const unknownHole = "INSERT INTO events.legion_state_events (deployment, project
 	`'{"seq": 7, "from": "2026-12-11T10:40:00+00:00", "kind": "unknown", "cause": "hole", "until": "2026-12-11T11:00:00+00:00", "reason": "gap"}', 'TL', now64(3, 'UTC'))`
 
 const (
-	// unknownSpansQuery is TL-2's state spans that meet 10:30 to 11:30.
-	unknownSpansQuery = "SELECT field, role, value, formatDateTime(started_at, '%H:%i'), ifNull(formatDateTime(ended_at, '%H:%i'), '-') " +
-		"FROM events.issue_state_spans WHERE project = 'TL' AND issue_key = 'TL-2' AND started_at < '2026-12-11 11:30:00' " +
-		"AND ifNull(ended_at, toDateTime64('2200-01-01 00:00:00', 3, 'UTC')) > '2026-12-11 10:30:00' ORDER BY field, role, started_at"
 	// unknownSegmentsQuery is TL-2's segments from 10:30 to 11:30 in a view of the timeline's columns.
 	unknownSegmentsQuery = "SELECT formatDateTime(from_at, '%H:%i'), formatDateTime(to_at, '%H:%i'), kind, segment, state, detail " +
 		"FROM %s WHERE project = 'TL' AND issue_key = 'TL-2' AND from_at >= '2026-12-11 10:30:00' AND to_at <= '2026-12-11 11:30:00' ORDER BY from_at"
+	// unknownClaim is the text of events.issue_intervals' claim of an unknown interval, which the
+	// controls change.
+	unknownClaim = "CAST((h.1, h.2, 0, 'unknown'"
 )
 
+// issueReads answers one issue's state spans, stage visits and segments, each as its rows.
+func issueReads(t *testing.T, store *telemetrytest.Store, issue string) (spans, visits, segments string) {
+	t.Helper()
+	spans = timelineRows(t, store, "SELECT field, role, step, value, started_at, ended_at FROM events.issue_state_spans "+
+		"WHERE project = 'TL' AND issue_key = '"+issue+"' ORDER BY field, role, step, started_at, value")
+	return spans, timelineRows(t, store, on(visitsQuery, issue)), timelineRows(t, store, on(intervalsQuery, issue))
+}
+
 // TestTheTimelineReadsTheHistoryLoadsUnknownIntervals: an unknown interval the history load writes
-// for TL's daemon (a hole, 10:40 to 11:00, inside TL-2's first implementing phase) cuts each of TL-2's
-// state spans that meets it, the part inside reading `unknown` (the phase's with no role, each
-// claim's with its role, the none spans' too; the held slot's part `none`); the live and the stored
-// timeline give the interval as an `unknown` segment, the implementer's visit is two visits around
-// it, and the insert of the row alone makes the stored timeline compute TL-2 again. Controls: the two
-// views as 20261222061856_design_gate_stepless makes them read the hole as the state before it, and
-// without events.timeline_changes_unknown_mv the stored timeline keeps TL-2's segments as they were.
+// for TL's daemon (a hole, 10:40 to 11:00, inside TL-2's first implementing phase) leaves TL-2's
+// state spans and stage visits as they were, and the live and the stored timeline give the hole as
+// an `unknown` segment ahead of the implementer's visit, which reads on either side of it as before;
+// the insert of the row alone makes the stored timeline compute TL-2 again. Controls: with no
+// events.timeline_changes_unknown_mv the stored timeline keeps TL-2's segments as they were, and
+// events.issue_intervals as 20261222061856_design_gate_stepless makes it reads the hole as the work.
 func TestTheTimelineReadsTheHistoryLoadsUnknownIntervals(t *testing.T) {
 	store := fixtureStore(t)
 	admin := store.Client(telemetrytest.Admin)
@@ -44,6 +50,7 @@ func TestTheTimelineReadsTheHistoryLoadsUnknownIntervals(t *testing.T) {
 	// what a later change marks.
 	settleTimeline(t, store)
 	before := timelineRows(t, store, stored)
+	spansBefore, visitsBefore, _ := issueReads(t, store, "TL-2")
 
 	// Control: with no feed of the row's issues, the insert leaves the stored timeline as it was.
 	restoreFeed := changedFeed(t, store, "timeline_changes_unknown_mv")
@@ -56,31 +63,15 @@ func TestTheTimelineReadsTheHistoryLoadsUnknownIntervals(t *testing.T) {
 	}
 	restoreFeed()
 
-	wantSpans := strings.Join([]string{
-		"claim\tarchitect\tunknown\t10:40\t11:00",
-		"claim\timplementer\tqueued\t10:30\t10:32",
-		"claim\timplementer\tworking\t10:32\t10:40",
-		"claim\timplementer\tunknown\t10:40\t11:00",
-		"claim\timplementer\tworking\t11:00\t11:20",
-		"claim\timplementer\tidle\t11:20\t11:30",
-		"claim\tplanner\tunknown\t10:40\t11:00",
-		"phase\t\tunknown\t10:40\t11:00",
-		"phase\timplementer\timplementing\t10:30\t10:40",
-		"phase\timplementer\timplementing\t11:00\t11:30",
-		"slot\t\theld\t09:45\t10:40",
-		"slot\t\tnone\t10:40\t11:00",
-		"slot\t\theld\t11:00\t13:30",
-		"waitingOn\t\tunknown\t10:40\t11:00",
-	}, "\n")
-	if got := timelineRows(t, store, unknownSpansQuery); got != wantSpans {
-		t.Errorf("events.issue_state_spans of TL-2:\n got %s\nwant %s", got, wantSpans)
+	if spans, visits, _ := issueReads(t, store, "TL-2"); spans != spansBefore || visits != visitsBefore {
+		t.Errorf("TL-2's state spans or stage visits changed with the interval:\nspans %s\nwant  %s\nvisits %s\nwant   %s", spans, spansBefore, visits, visitsBefore)
 	}
 	wantSegments := strings.Join([]string{
 		"10:30\t10:32\tstage\timplementer\tqueued\t1",
 		"10:32\t10:40\tstage\timplementer\tworking\t1",
 		"10:40\t11:00\tunknown\tunknown\t\thole",
-		"11:00\t11:20\tstage\timplementer\tworking\t2",
-		"11:20\t11:30\tstage\timplementer\tidle\t2",
+		"11:00\t11:20\tstage\timplementer\tworking\t1",
+		"11:20\t11:30\tstage\timplementer\tidle\t1",
 	}, "\n")
 	if got := timelineRows(t, store, live); got != wantSegments {
 		t.Errorf("events.issue_intervals of TL-2:\n got %s\nwant %s", got, wantSegments)
@@ -95,34 +86,25 @@ func TestTheTimelineReadsTheHistoryLoadsUnknownIntervals(t *testing.T) {
 		t.Errorf("events.issue_timeline of TL-2 after the refresh:\n got %s\nwant %s", got, wantSegments)
 	}
 
-	// Control: the views as the migration before this one makes them read through the hole.
+	// Control: events.issue_intervals as the migration before this one makes it reads through the hole.
 	schema := store.Client(telemetrytest.Schema)
-	for _, view := range []string{"issue_state_spans", "issue_intervals"} {
-		if err := schema.Exec(t.Context(), statementIn(t, "20261222061856_design_gate_stepless.up.sql", "CREATE OR REPLACE VIEW events."+view+"\n")); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := timelineRows(t, store, unknownSpansQuery); strings.Contains(got, "unknown") || !strings.Contains(got, "phase\timplementer\timplementing\t10:30\t11:30") {
-		t.Errorf("control: events.issue_state_spans as 20261222061856 makes it gives TL-2's hole a span of its own:\n%s", got)
+	if err := schema.Exec(t.Context(), statementIn(t, "20261222061856_design_gate_stepless.up.sql", "CREATE OR REPLACE VIEW events.issue_intervals\n")); err != nil {
+		t.Fatal(err)
 	}
 	if got := timelineRows(t, store, live); strings.Contains(got, "unknown") || !strings.Contains(got, "10:32\t11:20\tstage\timplementer\tworking\t1") {
 		t.Errorf("control: events.issue_intervals as 20261222061856 makes it does not read the hole as the implementer's work:\n%s", got)
 	}
-	for _, view := range []string{"issue_state_spans", "issue_intervals"} {
-		if err := schema.Exec(t.Context(), timelineStatement(t, "CREATE OR REPLACE VIEW events."+view+"\n")); err != nil {
-			t.Fatal(err)
-		}
+	if err := schema.Exec(t.Context(), timelineStatement(t, "CREATE OR REPLACE VIEW events.issue_intervals\n")); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// TestAnUnknownIntervalChangesOnlyTheTimeItCovers: TL-9's implementing phase runs 10:00 to 12:00 on
-// 2026-12-13 with no slot (its slot change is null) and ends at done; an unknown interval of TL on
-// the next day, 10:40 to 11:00, meets only TL-9's open done span and its none slot span. Each span
-// that meets no interval reads as before the interval's row, byte for byte; the done span is cut
-// around it, with no slot span inside it; TL-9's visit (the implementer 10:00 to 12:00) and its
-// segments read as before. Control: a cut that gives a none slot span's part inside an interval as
-// a slot span, as aa6c87e5 did (with value `unknown`), drops the visit (events.stage_visits reads
-// every slot span as a slot held), so the implementer's two hours read as a wait.
+// TestAnUnknownIntervalChangesOnlyTheTimeItCovers (Review11943's first case): TL-9's implementing
+// phase runs 10:00 to 12:00 on 2026-12-13 with no slot (its slot change is null) and ends at done; an
+// unknown interval of TL on the next day, 10:40 to 11:00, covers none of TL-9's open time. TL-9's
+// state spans, its visit (the implementer 10:00 to 12:00) and its segments read as before the
+// interval's row. Control: an unknown claim that reaches back before its interval's start reads
+// TL-9's two hours as unknown.
 func TestAnUnknownIntervalChangesOnlyTheTimeItCovers(t *testing.T) {
 	store := fixtureStore(t)
 	f := newTimelineFixture(t)
@@ -134,59 +116,39 @@ func TestAnUnknownIntervalChangesOnlyTheTimeItCovers(t *testing.T) {
 	f.issue("TL-9", "issue.closed", "2026-12-13T12:00:00Z", filed, "done", []string{"type:proof"}, []string{}, "")
 	f.send(store)
 
-	spans := "SELECT field, value, formatDateTime(started_at, '%m-%d %H:%i'), ifNull(formatDateTime(ended_at, '%m-%d %H:%i'), '-') " +
-		"FROM events.issue_state_spans WHERE project = 'TL' AND issue_key = 'TL-9' ORDER BY field, started_at"
-	visits := on(visitsQuery, "TL-9")
-	segments := on(intervalsQuery, "TL-9")
-	beforeSpans := timelineRows(t, store, spans)
-	beforeVisits := timelineRows(t, store, visits)
-	beforeSegments := timelineRows(t, store, segments)
-	if want := "phase\timplementing\t12-13 10:00\t12-13 12:00\nphase\tdone\t12-13 12:00\t-"; beforeSpans != want {
-		t.Fatalf("events.issue_state_spans of TL-9 with no interval:\n got %s\nwant %s", beforeSpans, want)
+	spansBefore, visitsBefore, segmentsBefore := issueReads(t, store, "TL-9")
+	if !strings.HasPrefix(visitsBefore, "implementer\t1\t10:00\tphase\t12:00\tphase\t120") {
+		t.Fatalf("events.stage_visits of TL-9 with no interval: %s", visitsBefore)
 	}
-	if !strings.HasPrefix(beforeVisits, "implementer\t1\t10:00\tphase\t12:00\tphase\t120") {
-		t.Fatalf("events.stage_visits of TL-9 with no interval: %s", beforeVisits)
-	}
-
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), strings.ReplaceAll(unknownHole, "2026-12-11", "2026-12-14")); err != nil {
 		t.Fatal(err)
 	}
-	wantSpans := strings.Join([]string{
-		"phase\timplementing\t12-13 10:00\t12-13 12:00",
-		"phase\tdone\t12-13 12:00\t12-14 10:40",
-		"phase\tunknown\t12-14 10:40\t12-14 11:00",
-		"phase\tdone\t12-14 11:00\t-",
-	}, "\n")
-	if got := timelineRows(t, store, spans); got != wantSpans {
-		t.Errorf("events.issue_state_spans of TL-9 with the interval:\n got %s\nwant %s", got, wantSpans)
+	spans, visits, segments := issueReads(t, store, "TL-9")
+	if spans != spansBefore {
+		t.Errorf("events.issue_state_spans of TL-9 changed with the interval:\n got %s\nwant %s", spans, spansBefore)
 	}
-	if got := timelineRows(t, store, visits); got != beforeVisits {
-		t.Errorf("events.stage_visits of TL-9 changed outside the interval:\n got %s\nwant %s", got, beforeVisits)
+	if visits != visitsBefore {
+		t.Errorf("events.stage_visits of TL-9 changed with the interval:\n got %s\nwant %s", visits, visitsBefore)
 	}
-	if got := timelineRows(t, store, segments); got != beforeSegments {
-		t.Errorf("events.issue_intervals of TL-9 changed outside the interval:\n got %s\nwant %s", got, beforeSegments)
+	if segments != segmentsBefore {
+		t.Errorf("events.issue_intervals of TL-9 changed with the interval:\n got %s\nwant %s", segments, segmentsBefore)
 	}
 
-	restore := changedView(t, store, "issue_state_spans", "arrayFilter(h -> s.1 != 'slot' OR s.4 = 'held', over)", "over")
-	if got := timelineRows(t, store, visits); got == beforeVisits || strings.Contains(got, "implementer") {
-		t.Errorf("control: with a slot span inside the interval for TL-9's none slot, events.stage_visits still gives TL-9's visit:\n%s", got)
-	}
-	if got := timelineRows(t, store, segments); got == beforeSegments {
-		t.Errorf("control: with a slot span inside the interval for TL-9's none slot, events.issue_intervals still gives TL-9's segments:\n%s", got)
+	restore := changedView(t, store, "issue_intervals", unknownClaim, "CAST((toDateTime64(0, 3, 'UTC'), h.2, 0, 'unknown'")
+	if got := timelineRows(t, store, on(intervalsQuery, "TL-9")); got == segmentsBefore || !strings.Contains(got, "\tunknown\tunknown\t") {
+		t.Errorf("control: an unknown claim from before its interval still gives TL-9's segments:\n%s", got)
 	}
 	restore()
 }
 
-// TestAHeldSlotInsideAnIntervalKeepsThePhaseWaitingBeforeIt (Review11943's delta case): TL-10's
-// implementing phase runs 10:00 to 12:00 on 2026-12-15; its slot is null at 10:00, held from 10:40
-// and null again from 11:00, so with no interval its first 40 minutes are a wait for a slot and its
-// visit starts at 10:40. An unknown interval of TL from 10:40 to 11:00 holds the whole held slot: its
-// part inside is a slot span of `none`, so TL-10 still has a slot span and 10:00 to 10:40 is the same
-// wait; 10:40 to 11:00 is `unknown`; and 11:00 to 12:00 is a wait too, as no part of the phase
-// outside the interval meets a held slot (the visit's start, 10:40, is inside it). Control: the cut
-// as 361c1531 made it, with no slot span inside the interval, leaves TL-10 no slot span at all, so
-// its phase's visit starts at its entry and 10:00 to 10:40 reads as the implementer's stage.
-func TestAHeldSlotInsideAnIntervalKeepsThePhaseWaitingBeforeIt(t *testing.T) {
+// TestAStageVisitAcrossAnIntervalReadsUnknownForTheTimeItCoversAlone (Review11943's delta case):
+// TL-10's implementing phase runs 10:00 to 12:00 on 2026-12-15; its slot is null at 10:00, held from
+// 10:40 and null again from 11:00, so its first 40 minutes are a wait for a slot and its visit runs
+// from 10:40 to 12:00. An unknown interval of TL from 10:40 to 11:00 leaves its state spans and its
+// visit as they were; its segments are the same wait to 10:40, `unknown` to 11:00 and the
+// implementer's visit to 12:00. Control: the unknown claim ranked where the state lane's first claim
+// ranks (3), below a stage visit, leaves the visit's time inside the interval as the stage.
+func TestAStageVisitAcrossAnIntervalReadsUnknownForTheTimeItCoversAlone(t *testing.T) {
 	store := fixtureStore(t)
 	f := newTimelineFixture(t)
 	f.event, f.seq, f.outbox = 91000, 950, 950
@@ -201,34 +163,25 @@ func TestAHeldSlotInsideAnIntervalKeepsThePhaseWaitingBeforeIt(t *testing.T) {
 
 	segments := "SELECT formatDateTime(from_at, '%H:%i'), formatDateTime(to_at, '%H:%i'), kind, segment, detail " +
 		"FROM events.issue_intervals WHERE project = 'TL' AND issue_key = 'TL-10' ORDER BY position"
-	spans := "SELECT field, value, formatDateTime(started_at, '%H:%i'), ifNull(formatDateTime(ended_at, '%H:%i'), '-') " +
-		"FROM events.issue_state_spans WHERE project = 'TL' AND issue_key = 'TL-10' ORDER BY field, started_at"
-	waitBefore := "10:00\t10:40\twait\tslot\timplementer"
-	if got, want := timelineRows(t, store, segments), waitBefore+"\n10:40\t12:00\tstage\timplementer\t1"; got != want {
+	spansBefore, visitsBefore, _ := issueReads(t, store, "TL-10")
+	if got, want := timelineRows(t, store, segments), "10:00\t10:40\twait\tslot\timplementer\n10:40\t12:00\tstage\timplementer\t1"; got != want {
 		t.Fatalf("events.issue_intervals of TL-10 with no interval:\n got %s\nwant %s", got, want)
 	}
 
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), strings.ReplaceAll(unknownHole, "2026-12-11", "2026-12-15")); err != nil {
 		t.Fatal(err)
 	}
-	wantSpans := strings.Join([]string{
-		"phase\timplementing\t10:00\t10:40",
-		"phase\tunknown\t10:40\t11:00",
-		"phase\timplementing\t11:00\t12:00",
-		"phase\tdone\t12:00\t-",
-		"slot\tnone\t10:40\t11:00",
-	}, "\n")
-	if got := timelineRows(t, store, spans); got != wantSpans {
-		t.Errorf("events.issue_state_spans of TL-10 with the interval:\n got %s\nwant %s", got, wantSpans)
+	if spans, visits, _ := issueReads(t, store, "TL-10"); spans != spansBefore || visits != visitsBefore {
+		t.Errorf("TL-10's state spans or stage visits changed with the interval:\nspans %s\nwant  %s\nvisits %s\nwant   %s", spans, spansBefore, visits, visitsBefore)
 	}
-	wantSegments := strings.Join([]string{waitBefore, "10:40\t11:00\tunknown\tunknown\thole", "11:00\t12:00\twait\tslot\timplementer"}, "\n")
-	if got := timelineRows(t, store, segments); got != wantSegments {
-		t.Errorf("events.issue_intervals of TL-10 with the interval:\n got %s\nwant %s", got, wantSegments)
+	want := strings.Join([]string{"10:00\t10:40\twait\tslot\timplementer", "10:40\t11:00\tunknown\tunknown\thole", "11:00\t12:00\tstage\timplementer\t1"}, "\n")
+	if got := timelineRows(t, store, segments); got != want {
+		t.Errorf("events.issue_intervals of TL-10 with the interval:\n got %s\nwant %s", got, want)
 	}
 
-	restore := changedView(t, store, "issue_state_spans", "arrayFilter(h -> s.1 != 'slot' OR s.4 = 'held', over)", "arrayFilter(h -> s.1 != 'slot', over)")
-	if got := timelineRows(t, store, segments); strings.HasPrefix(got, waitBefore) {
-		t.Errorf("control: with no slot span inside the interval, TL-10's first 40 minutes still read as a wait:\n%s", got)
+	restore := changedView(t, store, "issue_intervals", unknownClaim, "CAST((h.1, h.2, 3, 'unknown'")
+	if got := timelineRows(t, store, segments); strings.Contains(got, "10:40\t11:00\tunknown") {
+		t.Errorf("control: an unknown claim below a stage visit still reads TL-10's visit inside the interval as unknown:\n%s", got)
 	}
 	restore()
 }
@@ -266,8 +219,8 @@ func TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt(t *testing.T) 
 		"10:30\t10:32\tstage\timplementer\tqueued\t1",
 		"10:32\t10:40\tstage\timplementer\tworking\t1",
 		"10:40\t11:00\tunknown\tunknown\t\thole",
-		"11:00\t11:20\tstage\timplementer\tworking\t2",
-		"11:20\t11:30\tstage\timplementer\tidle\t2",
+		"11:00\t11:20\tstage\timplementer\tworking\t1",
+		"11:20\t11:30\tstage\timplementer\tidle\t1",
 	}, "\n")
 
 	// Control: the migration with no marks.

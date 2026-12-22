@@ -47,7 +47,7 @@ CONTAINER_PARTS = {
         "TestTheTimelineReadsOneIssueInUnderASecond",
     ],
     "telemetry_containers_timeline_unknown_test": [
-        "TestAHeldSlotInsideAnIntervalKeepsThePhaseWaitingBeforeIt",
+        "TestAStageVisitAcrossAnIntervalReadsUnknownForTheTimeItCoversAlone",
         "TestAnUnknownIntervalChangesOnlyTheTimeItCovers",
         "TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt",
         "TestTheTimelineReadsTheHistoryLoadsUnknownIntervals",
