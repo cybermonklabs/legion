@@ -68,7 +68,13 @@ var transactionSources = map[string]connectionSource{
 		what: "the separate pools (Rooms, RoomAppends, Leases, Outbox, Compaction, TextTrees, Horizon, the health probe's, " +
 			"the transaction observer's) and the listener pool that Listener and Dedicated hijack their connections from, " +
 			"each a copy of the shared pool's configuration",
-		bound: callerTransactionBound,
+		bound: transactionBound{text: "none", why: callerTransactionBound.why + ". " +
+			"The TextTrees pool's display tree retention (store.DropTextTreePartitionsBelow), which runs only in the display tree fill's pass under its lease, never on a request path or at the boot, " +
+			"sends two statements the transaction log leaves out as maintenance, each only on a backend whose application_name is store.TextTreeRetentionApplicationName and only as that statement alone (store.textTreeRetentionMaintenance): " +
+			"its DETACH PARTITION ... CONCURRENTLY or FINALIZE, a wait of the concurrent index build's kind, each lock wait of which ends at withDetachTimeouts' lock_timeout (14 s), tried again after a pause with no transaction open; " +
+			"and its DROP TABLE of one partition table that pg_inherits showed detached while it held the partition key every attach takes, sent alone in its implicit transaction under lock_timeout 1 ms, tried again after a pause, whose commit unlinks the table's files (20.9 s for a 136 GB partition). " +
+			"The retention logs each as maintenance, with its length and the DROP's table size. The exemption holds only while that DROP runs after the detach finished, alone in its transaction under that lock timeout, " +
+			"and text_trees holds no foreign key (store.TestTextTreesHoldNoForeignKey): a foreign key, another statement in the DROP's transaction, or a DROP of an attached table makes it a long transaction under the 5 s rule again, which the log reports"},
 	},
 	"internal/dispatch/processes.Register": {
 		watched: "pool.Config()",

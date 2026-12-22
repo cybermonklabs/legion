@@ -272,10 +272,46 @@ func hnswFreezeVacuum(application, sql string) bool {
 	return application == HNSWFreezeApplicationName && hnswFreezeStatement.MatchString(sql)
 }
 
+// The display tree retention's DROP of a detached partition table and its DETACH ... CONCURRENTLY or
+// FINALIZE of a partition, as dropDetachedTextTreeTableOnce and detachTextTreePartitionOn spell
+// them, each with nothing after it.
+var (
+	textTreeDropStatement   = regexp.MustCompile(`^drop table "public"\."text_trees_(?:legacy|v[0-9]+)"$`)
+	textTreeDetachStatement = regexp.MustCompile(`^alter table public\.text_trees detach partition "public"\."text_trees_(?:legacy|v[0-9]+)" (?:concurrently|finalize)$`)
+)
+
+type detachedDropKey struct{}
+
+// withDetachedTextTreeDrop marks ctx for the retention's DROP of a table that pg_inherits showed
+// detached while the retention held TextTreePartitionLockKey, which every attach of a partition
+// takes, so the table is still detached when the DROP runs (dropDetachedTextTreeTable).
+func withDetachedTextTreeDrop(ctx context.Context) context.Context {
+	return context.WithValue(ctx, detachedDropKey{}, true)
+}
+
+// textTreeRetentionMaintenance is whether a call of sql on ctx, on a connection named application,
+// is the display tree retention's maintenance, which the transaction log leaves out as it leaves
+// out a concurrent index build, and which the retention logs itself with its length: its DROP of a
+// detached partition table, alone in its implicit transaction under a lock_timeout of 1 ms, whose
+// commit unlinks the table's files, on a context the retention marked once pg_inherits showed the
+// table detached (withDetachedTextTreeDrop); or its DETACH ... CONCURRENTLY or FINALIZE, each lock
+// wait of which ends at withDetachTimeouts' lock timeout. Each is that only on a backend named
+// TextTreeRetentionApplicationName and only as that statement alone: a transaction any other
+// statement of that connection opens, a DROP of any other table, and the same statement on another
+// connection stay watched. The DROP takes no lock beyond the table's own while text_trees has no
+// foreign key (TestTextTreesHoldNoForeignKey).
+func textTreeRetentionMaintenance(ctx context.Context, application, sql string) bool {
+	if application != TextTreeRetentionApplicationName {
+		return false
+	}
+	return textTreeDetachStatement.MatchString(sql) || (ctx.Value(detachedDropKey{}) != nil && textTreeDropStatement.MatchString(sql))
+}
+
 const transactionWatchKey = "dispatch.store.transactionWatch"
 
 // traced records, before a traced call of sql writes anything, whether the call is exempt, as its
-// context carries withoutTransactionWatch's mark or it is the HNSW freeze's VACUUM, the
+// context carries withoutTransactionWatch's mark or it is the HNSW freeze's VACUUM or the display
+// tree retention's maintenance (textTreeRetentionMaintenance), the
 // connection's application_name, which a candidate the call opens takes, and when the call began:
 // work it starts before its first write, such as a copy's rows, belongs to the candidate too. A
 // batch or a copy passes no sql.
@@ -286,7 +322,8 @@ func (w *transactionWatch) traced(ctx context.Context, conn *pgx.Conn, sql strin
 		return
 	}
 	state.application = pg.ParameterStatus("application_name")
-	state.exempt.Store(ctx.Value(unwatchedKey{}) != nil || hnswFreezeVacuum(state.application, sql))
+	state.exempt.Store(ctx.Value(unwatchedKey{}) != nil || hnswFreezeVacuum(state.application, sql) ||
+		textTreeRetentionMaintenance(ctx, state.application, sql))
 	state.calledAt = time.Now()
 }
 

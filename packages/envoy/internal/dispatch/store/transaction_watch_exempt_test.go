@@ -1,8 +1,12 @@
 package store
 
 import (
+	"context"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/longtx"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -45,5 +49,82 @@ func TestAnExemptCallWithAnArgumentLogsNothingPast5s(t *testing.T) {
 	}
 	if !kinds[longtx.OpenLine] || !kinds[longtx.EndLine] {
 		t.Errorf("the same statement sent unmarked, held %v, has no open and end record:\n%s", hold, watchedLog.text.String())
+	}
+}
+
+// The display tree retention's DROP of a detached partition table, sent alone on a connection named
+// TextTreeRetentionApplicationName on a context the retention marked (withDetachedTextTreeDrop), is
+// left out of the log however long it runs: here it waits past 5 s for a lock another session holds
+// on the table, and its store logs nothing. The same identity's transaction that also takes a lock
+// on another table before the same DROP, past 5 s, is logged open and ended on its own store: the
+// log leaves out that DROP alone (textTreeRetentionMaintenance).
+func TestTheRetentionsDropAloneIsLeftOutOfTheLogAndTheSameIdentityInATransactionIsNot(t *testing.T) {
+	t.Parallel()
+	databaseURL := watchedDatabase(t)
+	ctx := t.Context()
+	alone, aloneLog := openWatched(t, databaseURL, false)
+	inTx, inTxLog := openWatched(t, databaseURL, false)
+	for _, table := range []string{"text_trees_v77", "text_trees_v78", "retention_other"} {
+		if _, err := alone.Pool.Exec(ctx, `create table public.`+table+` (id int)`); err != nil {
+			t.Fatalf("make %s: %v", table, err)
+		}
+	}
+	holder, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close(context.Background())
+	held, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := held.Exec(ctx, `lock table public.text_trees_v77, public.text_trees_v78 in access share mode`); err != nil {
+		t.Fatalf("hold the two tables: %v", err)
+	}
+	named := func(pool *Pool) *pgxpool.Conn {
+		conn, err := pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(ctx, `select set_config('application_name', '`+TextTreeRetentionApplicationName+`', false)`); err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+	aloneConn, inTxConn := named(alone.Pool), named(inTx.Pool)
+	defer aloneConn.Release()
+	defer inTxConn.Release()
+	answered := make(chan error, 2)
+	go func() {
+		_, err := aloneConn.Exec(withDetachedTextTreeDrop(ctx), `drop table "public"."text_trees_v77"`)
+		answered <- err
+	}()
+	go func() {
+		answered <- pgx.BeginFunc(ctx, inTxConn, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `lock table public.retention_other in access exclusive mode`); err != nil {
+				return err
+			}
+			_, err := tx.Exec(withDetachedTextTreeDrop(ctx), `drop table "public"."text_trees_v78"`)
+			return err
+		})
+	}()
+	time.Sleep(longtx.After + time.Second)
+	if err := held.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := testwait.Receive(t, "a drop to answer", answered); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if lines := readLines(t, aloneLog.text.String(), time.Time{}, endOfTime); len(lines) > 0 {
+		t.Errorf("the retention's DROP alone, held past 5 s, logged %d lines:\n%s", len(lines), aloneLog.text.String())
+	}
+	kinds := map[longtx.Kind]bool{}
+	for _, line := range readLines(t, inTxLog.text.String(), time.Time{}, endOfTime) {
+		kinds[line.Kind] = true
+	}
+	if !kinds[longtx.OpenLine] || !kinds[longtx.EndLine] {
+		t.Errorf("the same identity's transaction that also locks another table, held past 5 s, has no open and end record:\n%s", inTxLog.text.String())
 	}
 }

@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The display tree fill's retention tries every lock it takes, outside any transaction: it holds the
+  partition key while it drops a detached partition table, sends the DROP alone under a 1 ms lock
+  timeout, and pauses before it tries again where a lock is held; a detach that waited past its lock
+  timeout is tried again after a pause too. The transaction log leaves out that DROP, whose commit
+  unlinks the table's files, and the DETACH, and the retention logs each as maintenance with its
+  length and the table's size. An ensure at boot or in the fill attaches a standalone table of its
+  version's name again with its rows instead of dropping it.
+time: 2026-12-22T13:15:00Z
+custom:
+    Issue: LINUX-2878

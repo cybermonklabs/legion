@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"regexp"
 	"slices"
@@ -71,23 +72,23 @@ const (
 	// finishes.
 	textTreeDetachStatementTimeout = 55 * time.Second
 	textTreeDetachLockTimeout      = 14 * time.Second
-	// textTreeDropLockTimeout bounds the guarded drop's wait for ACCESS EXCLUSIVE on the table it
-	// drops. A table attached again meanwhile is read by this release's generic plans, which queue
-	// behind that wait for at most this long. A guard that reaches it skips the table, and the next
-	// pass tries again.
-	textTreeDropLockTimeout = time.Second
-	// textTreeDropStandaloneLockTimeout bounds the DROP's wait for the locks it takes beside the
-	// table's, once the guard holds the table and has found it standalone: its TOAST relation and its
-	// indexes, which no reader reaches any more, so only maintenance can hold them. An autovacuum of
-	// the TOAST holds SHARE UPDATE EXCLUSIVE, and Postgres cancels a routine one for a waiter only
-	// after deadlock_timeout (1 s), so this outlasts that. An anti-wraparound autovacuum is never
-	// cancelled: a DROP that waits this long behind one is a skip, and the next pass tries again.
-	textTreeDropStandaloneLockTimeout = 10 * time.Second
-	// textTreeDropStatementTimeout bounds the guarded drop, whose time is the unlink of the table's
-	// files at commit: 20.9 s for a 136 GB partition on a copy of production, whose legacy partition
-	// holds 229.6 GB.
+	// textTreeDropTries and textTreeDropBackoff are how often the retention tries a drop or a detach
+	// whose lock another session holds, and the first pause between two tries, doubled after each:
+	// every try waits for nothing (dropDetachedTextTreeTable) or for one lock timeout of the
+	// detach's (detachTextTreePartition), and the pause holds no transaction open. A drop or a
+	// detach still refused after them is the next pass's.
+	textTreeDropTries   = 5
+	textTreeDropBackoff = time.Second
+	// textTreeDropStatementTimeout bounds the retention's DROP of a detached table, whose time is the
+	// unlink of the table's files at commit: 20.9 s for a 136 GB partition on a copy of production,
+	// whose legacy partition holds 229.6 GB.
 	textTreeDropStatementTimeout = 10 * time.Minute
 )
+
+// TextTreeRetentionApplicationName is the application_name of the connection the display tree
+// fill's retention drops a detached partition table on (dropDetachedTextTreeTable), which the
+// transaction log reads to leave that one DROP out (textTreeRetentionDrop).
+const TextTreeRetentionApplicationName = "dispatch-text-tree-retention"
 
 // ErrTextTreePartitionRepairBusy is what a repair of a detach-pending partition answers when another
 // session holds TextTreePartitionLockKey: another process is repairing it, or changing the
@@ -408,10 +409,11 @@ func ensureTextTreePartitionRepairing(ctx context.Context, pool *Pool, version i
 // used: it takes ACCESS EXCLUSIVE on text_trees.
 //
 // A standalone table of the partition's name - retention detached it and its pass ended before the
-// DROP, and a rollback needs the version again - holds rows that are a cache: where waits holds,
-// the ensure rolls its transaction back, drops that table under the guard
-// (guardedDropTextTreePartition) holding no connection meanwhile, and starts again, at most three
-// tries.
+// DROP, and a rollback needs the version again - holds rows of the version, a cache: where waits
+// holds, the ensure rolls its transaction back and attaches that table again with its rows
+// (attachPendingTextTreePartitionAgain), holding no transaction meanwhile, and starts again, at most
+// three tries. The detach left on it the CHECK constraint of its bound, so the attach reads no row.
+// Only the display tree fill's retention drops a table (dropDetachedTextTreeTable).
 //
 // Without waits - a store's ensure, which runs on the request path - it waits for nothing another
 // session holds, in its transaction or out of it: it tries the key and takes the ATTACH's lock under
@@ -430,8 +432,8 @@ func ensureTextTreePartition(ctx context.Context, pool *Pool, version int, waits
 		case !waits && (errors.Is(err, errTextTreeNameHeld) || errors.Is(err, errTextTreeKeyHeld) || IsLockNotAvailable(err)):
 			return fmt.Errorf("make the partition of display tree version %d: %w: %w", version, err, ErrTextTreeStoreSkipped)
 		case errors.Is(err, errTextTreeNameHeld):
-			if _, err := guardedDropTextTreePartition(ctx, pool, name); err != nil {
-				return fmt.Errorf("make the partition of display tree version %d: drop the standalone table %s that holds its name: %w", version, name, err)
+			if err := attachPendingTextTreePartitionAgain(ctx, pool, TextTreePartition{Name: name, From: version, To: version + 1}); err != nil {
+				return fmt.Errorf("make the partition of display tree version %d: attach again the standalone table %s that holds its name: %w", version, name, err)
 			}
 		default:
 			return fmt.Errorf("make the partition of display tree version %d: %w", version, err)
@@ -665,55 +667,112 @@ func attachPendingTextTreePartitionAgain(ctx context.Context, pool *Pool, p Text
 	})
 }
 
-// errTextTreeAttached rolls a guarded drop back when the table it would drop is a partition.
-var errTextTreeAttached = errors.New("the table is attached to text_trees")
-
-// guardedDropTextTreePartition drops the standalone table name, in one transaction: under a
-// lock_timeout of textTreeDropLockTimeout and a statement_timeout of textTreeDropStatementTimeout it
-// takes ACCESS EXCLUSIVE on the table, and drops it only if pg_inherits does not hold it, which no
-// ensure can change while that lock is held. Dropping by name alone would race an ensure that
-// attaches a new table of the name between the read that found it standalone and the DROP, and a
-// DROP of an attached partition takes ACCESS EXCLUSIVE on text_trees, holding every read and store
-// behind it. It locks text_trees in no mode. The DROP itself waits up to
-// textTreeDropStandaloneLockTimeout for the table's TOAST relation and indexes, which an autovacuum
-// of the detached table can hold.
+// dropDetachedTextTreeTable drops the standalone table name, which a retention pass detached
+// (DETACH ... CONCURRENTLY, FINALIZE), and answers whether it dropped it: false and no error where
+// the table is attached, pending or not, or gone already. It is the display tree fill's retention's
+// alone, under the fill's lease (DropTextTreePartitionsBelow), never a request's or the boot's.
 //
-// It answers whether it dropped the table: false and no error where the table is attached, pending
-// or not, or is gone already; false and the 55P03 error where a lock wait ended, which retention
-// skips and an ensure answers.
-func guardedDropTextTreePartition(ctx context.Context, pool *Pool, name string) (bool, error) {
+// Every lock it takes it tries, outside any transaction it holds open: on one connection named
+// TextTreeRetentionApplicationName it takes TextTreePartitionLockKey at session level with
+// pg_try_advisory_lock, which every attach of a partition takes too, so no attach can make the table
+// a partition between the read that finds it standalone and the DROP; it reads that, and the
+// table's size, in a statement of its own; and it sends the DROP alone, an implicit transaction under
+// a lock_timeout of 1 ms and a statement_timeout of textTreeDropStatementTimeout. A key another
+// session holds, or a lock of the table, its TOAST relation or its indexes another session holds
+// (an autovacuum of the detached table), ends that try having taken nothing, and the drop tries
+// again after textTreeDropBackoff, doubled after each refusal, textTreeDropTries times in all; past
+// that it answers the last refusal, 55P03 or ErrTextTreePartitionRepairBusy, which the pass skips
+// for its next one.
+//
+// The DROP's transaction ends with the unlink of the table's files at its commit: 20.9 s for a
+// 136 GB partition on a copy of production. The transaction log leaves that one transaction out
+// (textTreeRetentionDrop) and this logs it as maintenance, with its length and the table's size
+// (TextTreeRetentionDropLine).
+func dropDetachedTextTreeTable(ctx context.Context, pool *Pool, name string) (bool, error) {
+	backoff := textTreeDropBackoff
+	for try := 1; ; try++ {
+		dropped, err := dropDetachedTextTreeTableOnce(ctx, pool, name)
+		refused := errors.Is(err, ErrTextTreePartitionRepairBusy) || IsLockNotAvailable(err)
+		if !refused || try == textTreeDropTries {
+			return dropped, err
+		}
+		slog.Info(TextTreeRetentionWaitLine, "table", name, "try", try, "error", err)
+		pause := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			pause.Stop()
+			return false, ctx.Err()
+		case <-pause.C:
+		}
+		backoff *= 2
+	}
+}
+
+// dropDetachedTextTreeTableOnce is one try of dropDetachedTextTreeTable.
+func dropDetachedTextTreeTableOnce(ctx context.Context, pool *Pool, name string) (dropped bool, err error) {
 	table := pgx.Identifier{"public", name}.Sanitize()
-	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, fmt.Sprintf(`set local lock_timeout = %d`, textTreeDropLockTimeout.Milliseconds())); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, fmt.Sprintf(`set local statement_timeout = %d`, textTreeDropStatementTimeout.Milliseconds())); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `lock table `+table+` in access exclusive mode`); err != nil {
-			return err
-		}
-		var attached bool
-		if err := tx.QueryRow(ctx, `select exists(select from pg_inherits where inhrelid = to_regclass($1))`, table).Scan(&attached); err != nil {
-			return err
-		}
-		if attached {
-			return errTextTreeAttached
-		}
-		if _, err := tx.Exec(ctx, fmt.Sprintf(`set local lock_timeout = %d`, textTreeDropStandaloneLockTimeout.Milliseconds())); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `drop table `+table)
-		return err
+	err = withTextTreePartitionKeyHeld(ctx, pool, func(conn *pgxpool.Conn) error {
+		return asTextTreeRetention(ctx, conn, func() error {
+			var standalone bool
+			var size int64
+			if err := conn.QueryRow(ctx, `select exists(select from pg_class where oid = to_regclass($1) and relkind = 'r')
+				and not exists(select from pg_inherits where inhrelid = to_regclass($1)),
+				coalesce(pg_total_relation_size(to_regclass($1)), 0)`, table).Scan(&standalone, &size); err != nil {
+				return fmt.Errorf("read whether %s is standalone: %w", name, err)
+			}
+			if !standalone {
+				return nil
+			}
+			began := time.Now()
+			if _, err := conn.Exec(withDetachedTextTreeDrop(ctx), `drop table `+table); err != nil {
+				return err
+			}
+			dropped = true
+			slog.Info(TextTreeRetentionDropLine, "table", name, "bytes", size, "held_ms", time.Since(began).Milliseconds())
+			return nil
+		})
 	})
-	switch {
-	case err == nil:
-		return true, nil
-	case errors.Is(err, errTextTreeAttached), ReadSQLState(err).Is(pgerrcode.UndefinedTable):
-		return false, nil
-	default:
+	if err != nil {
 		return false, fmt.Errorf("drop %s: %w", name, err)
 	}
+	return dropped, nil
+}
+
+// TextTreeRetentionDropLine is the maintenance line of the retention's DROP of a detached partition
+// table, with the table, its size in bytes and the DROP's length to its commit;
+// TextTreeRetentionDetachLine is that of its DETACH ... CONCURRENTLY or FINALIZE, with its length;
+// and TextTreeRetentionWaitLine is that of a try of either that a lock another session holds
+// refused, which the pass tries again after a pause.
+const (
+	TextTreeRetentionDropLine   = "dispatch: display tree retention dropped a detached partition table (maintenance)"
+	TextTreeRetentionDetachLine = "dispatch: display tree retention detached a partition (maintenance)"
+	TextTreeRetentionWaitLine   = "dispatch: display tree retention found a lock held; it tries again after a pause (maintenance)"
+)
+
+// asTextTreeRetention runs fn with conn named TextTreeRetentionApplicationName and under a
+// lock_timeout of 1 ms and a statement_timeout of textTreeDropStatementTimeout, each a session SET,
+// since a DROP sent alone runs in no transaction block of its own, and gives the connection its own
+// name and bounds back after it. A connection whose RESET fails is closed rather than given back.
+func asTextTreeRetention(ctx context.Context, conn *pgxpool.Conn, fn func() error) error {
+	for _, set := range []string{
+		`select set_config('application_name', '` + TextTreeRetentionApplicationName + `', false)`,
+		`set lock_timeout = 1`,
+		fmt.Sprintf(`set statement_timeout = %d`, textTreeDropStatementTimeout.Milliseconds()),
+	} {
+		if _, err := conn.Exec(ctx, set); err != nil {
+			return err
+		}
+	}
+	runErr := fn()
+	resetCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	for _, reset := range []string{`reset application_name`, `reset lock_timeout`, `reset statement_timeout`} {
+		if _, err := conn.Exec(resetCtx, reset); err != nil {
+			_ = conn.Conn().Close(resetCtx)
+			return errors.Join(runErr, fmt.Errorf("reset the connection's name and timeouts: %w", err))
+		}
+	}
+	return runErr
 }
 
 // The ways a detach of a partition of text_trees is written (detachTextTreePartition).
@@ -722,21 +781,76 @@ const (
 	detachFinalize     = "finalize"
 )
 
-// detachTextTreePartition detaches the partition name with how - detachConcurrently, or
-// detachFinalize to finish a detach left pending - on one connection of pool
-// (detachTextTreePartitionOn).
+// detachTextTreePartition is the retention's detach of the partition name with how -
+// detachConcurrently, or detachFinalize to finish a detach left pending - on one connection of pool
+// named TextTreeRetentionApplicationName (detachTextTreePartitionOn). It is maintenance of the
+// concurrent index build's kind: it runs in no transaction block of its own, each of its lock
+// waits ends at withDetachTimeouts' lock timeout, and a wait that ends there (55P03) is tried again
+// after textTreeDropBackoff, doubled each time, textTreeDropTries times in all, with no transaction
+// open in the pause. The transaction log leaves it out on that connection
+// (textTreeRetentionDetach), and it is logged as maintenance with its length
+// (TextTreeRetentionDetachLine), each refused try too (TextTreeRetentionWaitLine). A detach whose
+// first step committed before a wait ended is pending, which the next pass finishes.
 func detachTextTreePartition(ctx context.Context, pool *Pool, name, how string) error {
+	backoff := textTreeDropBackoff
+	for try := 1; ; try++ {
+		began := time.Now()
+		err := detachTextTreePartitionNamed(ctx, pool, name, how)
+		if err == nil {
+			slog.Info(TextTreeRetentionDetachLine, "table", name, "how", how, "held_ms", time.Since(began).Milliseconds())
+			return nil
+		}
+		if !IsLockNotAvailable(err) || try == textTreeDropTries {
+			return err
+		}
+		// A wait that ended after the detach's first step committed left it pending, which a
+		// DETACH ... CONCURRENTLY refuses (55000): the next pass finishes it under the partition key.
+		var pending bool
+		readErr := pool.QueryRow(ctx, `select coalesce((select inhdetachpending from pg_inherits where inhrelid = to_regclass($1)), false)`,
+			pgx.Identifier{"public", name}.Sanitize()).Scan(&pending)
+		if readErr != nil {
+			return errors.Join(err, fmt.Errorf("read whether %s is pending: %w", name, readErr))
+		}
+		if pending {
+			return err
+		}
+		slog.Info(TextTreeRetentionWaitLine, "table", name, "how", how, "try", try, "waited_ms", time.Since(began).Milliseconds(), "error", err)
+		pause := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			pause.Stop()
+			return ctx.Err()
+		case <-pause.C:
+		}
+		backoff *= 2
+	}
+}
+
+// detachTextTreePartitionNamed is one try of detachTextTreePartition, on a connection it names
+// TextTreeRetentionApplicationName for the try and gives its own name back after; a connection whose
+// RESET fails is closed rather than given back.
+func detachTextTreePartitionNamed(ctx context.Context, pool *Pool, name, how string) error {
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
 		return err
 	}
 	defer conn.Release()
-	return detachTextTreePartitionOn(ctx, conn, name, how)
+	if _, err := conn.Exec(ctx, `select set_config('application_name', '`+TextTreeRetentionApplicationName+`', false)`); err != nil {
+		return err
+	}
+	runErr := detachTextTreePartitionOn(ctx, conn, name, how)
+	resetCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if _, err := conn.Exec(resetCtx, `reset application_name`); err != nil {
+		_ = conn.Conn().Close(resetCtx)
+		return errors.Join(runErr, fmt.Errorf("reset the connection's name: %w", err))
+	}
+	return runErr
 }
 
 // detachTextTreePartitionOn detaches the partition name with how on conn, under withDetachTimeouts.
 // A table that is no partition any more (42P01, "is not a partition of relation") was detached by
-// someone else, and is no error: the pass goes on to the guarded drop.
+// someone else, and is no error: the pass goes on to the drop.
 func detachTextTreePartitionOn(ctx context.Context, conn *pgxpool.Conn, name, how string) error {
 	err := withDetachTimeouts(ctx, conn, `alter table public.text_trees detach partition `+pgx.Identifier{"public", name}.Sanitize()+` `+how)
 	if err != nil && !ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
@@ -831,17 +945,19 @@ func standaloneTextTreeTables(ctx context.Context, pool *Pool, bound int) ([]str
 //   - Then each attached partition whose upper bound is at or below bound, detached concurrently
 //     and dropped.
 //
-// Every DROP is guarded (guardedDropTextTreePartition), and every detach and FINALIZE is bounded by
-// textTreeDetachLockTimeout and textTreeDetachStatementTimeout. A detach or FINALIZE that fails ends
-// the pass with its error, the partition left pending for the next pass. Two passes do not run at
-// once: retention runs inside the display tree fill's pass, under its lease.
+// Every DROP is the tried drop of a table pg_inherits shows detached (dropDetachedTextTreeTable),
+// and every detach and FINALIZE is bounded by textTreeDetachLockTimeout and
+// textTreeDetachStatementTimeout and tried again after a pause where a lock wait ended at its
+// timeout (detachTextTreePartition). A detach or FINALIZE that still fails ends the pass with its
+// error, the partition left pending for the next pass. Two passes do not run at once: retention
+// runs inside the display tree fill's pass, under its lease, and nowhere else.
 func DropTextTreePartitionsBelow(ctx context.Context, pool *Pool, bound int) (dropped, skipped []string, err error) {
 	drop := func(name string) error {
-		gone, err := guardedDropTextTreePartition(ctx, pool, name)
+		gone, err := dropDetachedTextTreeTable(ctx, pool, name)
 		switch {
 		case err == nil && gone:
 			dropped = append(dropped, name)
-		case ReadSQLState(err).Is(pgerrcode.LockNotAvailable):
+		case IsLockNotAvailable(err), errors.Is(err, ErrTextTreePartitionRepairBusy):
 			skipped = append(skipped, name)
 		case err != nil:
 			return err

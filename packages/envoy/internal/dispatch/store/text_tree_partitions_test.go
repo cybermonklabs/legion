@@ -365,9 +365,9 @@ func TestAPassThatEndsBetweenTheDetachAndTheDropLeavesATableTheNextPassDrops(t *
 }
 
 // An ensure of a version whose name a standalone table holds - a detach that ended before its
-// DROP, and a rollback that needs the version again - drops that table, whose rows are a cache, and
-// makes the partition afresh.
-func TestAnEnsureOfAVersionAStandaloneTableNamesDropsItAndMakesThePartition(t *testing.T) {
+// DROP, and a rollback that needs the version again - attaches that table again with its rows, a
+// cache of that version, and drops nothing: only the display tree fill's retention drops a table.
+func TestAnEnsureOfAVersionAStandaloneTableNamesAttachesItAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openTestStore(t)
@@ -390,11 +390,11 @@ func TestAnEnsureOfAVersionAStandaloneTableNamesDropsItAndMakesThePartition(t *t
 	if err := store.Pool.QueryRow(ctx, `select 'public.text_trees_v12'::regclass::oid`).Scan(&attached); err != nil {
 		t.Fatal(err)
 	}
-	if attached == standalone {
-		t.Errorf("the ensure attached the standalone table %d again, want a new one", standalone)
+	if attached != standalone {
+		t.Errorf("the ensure attached table %d, want the standalone table %d attached again", attached, standalone)
 	}
-	if got := countAtVersion(t, store, 12); got != 0 {
-		t.Errorf("a read at version 12 answers %d rows after the ensure, want none of the standalone table's", got)
+	if got := countAtVersion(t, store, 12); got != 3 {
+		t.Errorf("a read at version 12 answers %d rows after the ensure, want the standalone table's 3", got)
 	}
 }
 
@@ -845,15 +845,14 @@ func TestRetentionDropsThePartitionsBelowItsBoundAndReadsNoRowOfThem(t *testing.
 	}
 }
 
-// A guarded drop of a standalone table waits out maintenance on the table's TOAST and indexes,
-// which its DROP locks beside the table: an autovacuum of a detached partition's TOAST holds SHARE
-// UPDATE EXCLUSIVE on it, and Postgres cancels a routine one only after deadlock_timeout (1 s), the
-// guard's lock timeout on the table itself. LOCK TABLE refuses a TOAST relation, so here another
-// session holds it with a read of it in a transaction it keeps open until the DROP has waited 2 s
-// for it (holdUntilWaitedFor), past that 1 s; the drop waits for it and drops the table. The drop
-// runs on a goroutine of its own, on the store's pool; the holder's connection stays on the test
-// goroutine, which rolls it back and then reads the drop's result.
-func TestAGuardedDropWaitsOutAMaintenanceLockOnItsTablesTOAST(t *testing.T) {
+// The retention's drop of a standalone table tries the locks its DROP takes beside the table's -
+// its TOAST relation and its indexes - rather than wait for them in its transaction: an autovacuum
+// of a detached partition's TOAST holds SHARE UPDATE EXCLUSIVE on it, which LOCK TABLE cannot take
+// on a TOAST relation, so here another session holds it with a read of it in a transaction it keeps
+// open for 2 s. Every try of the drop is refused at once and the drop pauses with no transaction
+// open (textTreeDropBackoff): no session waits on the DROP for 100 ms at any read, and once the hold
+// ends the next try drops the table.
+func TestTheRetentionsDropTriesTheLocksOfItsTablesTOASTAndPausesOutsideItsTransaction(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openTestStore(t)
@@ -875,7 +874,6 @@ func TestAGuardedDropWaitsOutAMaintenanceLockOnItsTablesTOAST(t *testing.T) {
 	if _, err := maintenance.Exec(ctx, `select count(*) from `+toast); err != nil {
 		t.Fatalf("hold %s: %v", toast, err)
 	}
-
 	type dropResult struct {
 		dropped bool
 		err     error
@@ -884,30 +882,40 @@ func TestAGuardedDropWaitsOutAMaintenanceLockOnItsTablesTOAST(t *testing.T) {
 	result := make(chan dropResult, 1)
 	began := time.Now()
 	go func() {
-		dropped, err := guardedDropTextTreePartition(ctx, store.Pool, "text_trees_v12")
+		dropped, err := dropDetachedTextTreeTable(ctx, store.Pool, "text_trees_v12")
 		result <- dropResult{dropped, err, time.Since(began)}
 	}()
-	holdUntilWaitedFor(t, store, held, `%drop table%`, func() bool { return len(result) > 0 })
+	for time.Since(began) < held {
+		var waiting int
+		if err := store.Pool.QueryRow(ctx, `select count(*) from pg_locks l join pg_stat_activity a using (pid)
+			where not l.granted and a.query ilike 'drop table%' and now() - l.waitstart > interval '100 ms'`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting > 0 {
+			t.Fatalf("a session waited past 100 ms on the drop of text_trees_v12 while %s was held", toast)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	if err := maintenance.Rollback(ctx); err != nil {
 		t.Errorf("end the hold on %s: %v", toast, err)
 	}
 	drop := <-result
 	if drop.err != nil || !drop.dropped {
-		t.Fatalf("the guarded drop beside a %s hold on its TOAST answered dropped=%t, %v; want it dropped", held, drop.dropped, drop.err)
+		t.Fatalf("the drop beside a %s hold on its TOAST answered dropped=%t, %v; want it dropped", held, drop.dropped, drop.err)
 	}
 	if drop.took < held {
-		t.Errorf("the guarded drop returned after %s, before the hold on its TOAST ended at %s", drop.took, held)
+		t.Errorf("the drop returned after %s, before the hold on its TOAST ended at %s", drop.took, held)
 	}
 	if tableExists(t, store, "text_trees_v12") {
 		t.Errorf("text_trees_v12 is still on disk after the drop")
 	}
 }
 
-// A guarded drop that finds its table attached again - an ensure made and attached a table of the
-// name between retention's read and its DROP - skips it, and takes no lock on text_trees while it
+// The retention's drop of a table found attached again - an ensure attached a table of the name
+// after retention's read of the partitions - skips it, and takes no lock on text_trees while it
 // looks: with every lock on text_trees itself held off by another transaction (LOCK TABLE ONLY, so
 // the holder holds no partition), it answers at once.
-func TestAGuardedDropFindsTheNameAttachedAgainAndSkipsItHoldingNoLockOnTheParent(t *testing.T) {
+func TestTheRetentionsDropFindsTheNameAttachedAgainAndSkipsItHoldingNoLockOnTheParent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openTestStore(t)
@@ -929,13 +937,13 @@ func TestAGuardedDropFindsTheNameAttachedAgainAndSkipsItHoldingNoLockOnTheParent
 	_ = probeTx.Rollback(ctx)
 
 	began := time.Now()
-	dropped, err := guardedDropTextTreePartition(ctx, store.Pool, "text_trees_v12")
+	dropped, err := dropDetachedTextTreeTable(ctx, store.Pool, "text_trees_v12")
 	took := time.Since(began)
 	if err != nil || dropped {
-		t.Errorf("the guarded drop of the attached text_trees_v12 answered dropped=%t, %v; want a skip and no error", dropped, err)
+		t.Errorf("the drop of the attached text_trees_v12 answered dropped=%t, %v; want a skip and no error", dropped, err)
 	}
-	if took >= textTreeDropLockTimeout {
-		t.Errorf("the guarded drop took %s, as long as its lock timeout: it waited for a lock", took)
+	if took >= textTreeDropBackoff {
+		t.Errorf("the drop took %s, as long as its first pause: a try was refused", took)
 	}
 	var attached bool
 	if err := store.Pool.QueryRow(ctx, `select exists(select from pg_inherits where inhrelid = 'public.text_trees_v12'::regclass)`).Scan(&attached); err != nil {
@@ -946,5 +954,27 @@ func TestAGuardedDropFindsTheNameAttachedAgainAndSkipsItHoldingNoLockOnTheParent
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("the guarded drop ran past its context")
+	}
+}
+
+// The transaction log leaves the retention's DROP of a detached partition table out on the ground
+// that the DROP locks that table and its own TOAST relation and indexes alone
+// (textTreeRetentionMaintenance): a foreign key from or to text_trees or one of its partitions
+// would make it lock the other table too, so none stands.
+func TestTextTreesHoldNoForeignKey(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	ensure(t, store, 12)
+	var keys []string
+	rows, err := store.Pool.Query(context.Background(), `select c.conname::text from pg_constraint c
+		where c.contype = 'f' and (c.conrelid::regclass::text ~ '^(public\.)?text_trees' or c.confrelid::regclass::text ~ '^(public\.)?text_trees')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) > 0 {
+		t.Errorf("text_trees or a partition of it holds foreign keys %v; the retention's DROP is left out of the transaction log only while it holds none", keys)
 	}
 }
