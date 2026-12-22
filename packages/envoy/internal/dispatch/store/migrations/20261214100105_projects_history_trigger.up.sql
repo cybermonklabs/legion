@@ -65,11 +65,11 @@ create trigger projects_history_capture after insert on public.events for each r
     'issue.created', 'issue.deployed', 'issue.pull_request_attribution_changed',
     'issue.pull_request_closed', 'issue.released', 'issue.role_holders_changed', 'issue.updated',
     'message.accepted', 'message.answered', 'message.created', 'message.deleted',
-    'message.delivery', 'message.edited', 'message.withdrawn', 'priority.updated',
+    'message.delivery', 'message.edited', 'message.withdrawn', 'plan.recorded', 'priority.updated',
     'project.access_changed', 'project.controller_changed', 'project.created', 'project.updated',
     'references.published', 'result.recorded', 'result.retracted', 'role.undelivered',
     'settings.architecture_source.updated', 'settings.project_default_assignee.updated',
-    'settings.repo_project.updated', 'settings.spec_source.updated',
+    'settings.repo_project.updated', 'settings.spec_source.updated', 'step.recorded',
     'subscription.remove_requested', 'subscription.removed', 'suggestion.accepted',
     'suggestion.rejected', 'thread.follower_added', 'thread.follower_removed',
     'user_agent_state.updated', 'user_state.updated', 'user_thread_state.updated')
