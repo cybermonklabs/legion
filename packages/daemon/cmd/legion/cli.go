@@ -50,6 +50,7 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		newStartCommand(own),
 		newStopCommand(stdout, own),
 		newStateCommand(stdout, own),
+		newFaultsCommand(stdout, own),
 		newRankReadersCommand(stdout),
 		newLegionsCommand(stdout, own),
 		newStatusCommand(stdout, own),

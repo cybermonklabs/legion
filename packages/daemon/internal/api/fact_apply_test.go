@@ -319,7 +319,8 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"GET /legion/v1/issues/pod-release-records":                {none: "a read of an issue's pod release records; " + noFact},
 		"POST /legion/v1/operator/issues/pod-release-confirmation": {none: noRequester},
 		"GET /legion/v1/operator/issues/pod-release-records":       {none: noRequester},
-		"/": {none: "the catch-all answers no route; " + noFact},
+		"GET /legion/v1/operator/faults":                           {none: noRequester},
+		"/":                                                        {none: "the catch-all answers no route; " + noFact},
 	}
 
 	served := (&server{}).routes()

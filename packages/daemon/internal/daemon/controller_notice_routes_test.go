@@ -169,9 +169,7 @@ func TestAnAlertWithAnAlertTopicReachesNoController(t *testing.T) {
 			if notice.Role != "" && lines[0]["role"] != string(notice.Role) {
 				t.Errorf("the alert line's role is %v, want %s", lines[0]["role"], notice.Role)
 			}
-			if rows := outboxRows(t, runner.pool); rows != 0 {
-				t.Fatalf("%d outbox rows once the alert was published, want none", rows)
-			}
+			assertAlertRowsSettled(t, runner, id, notice)
 			if failed := loggedMessages(t, logged.String(), alertline.NoRecipientMessage); len(failed) != 0 {
 				t.Fatalf("logged %v, want no line that the alert reached no one: the topic took it", failed)
 			}
@@ -225,10 +223,20 @@ func TestARebuiltProjectsAlertWithNoAlertTopicReachesNoOneAndSaysSo(t *testing.T
 			if len(undelivered) != 1 || undelivered[0]["level"] != "ERROR" || undelivered[0]["kind"] != string(notice.Kind) {
 				t.Fatalf("logged %v, want one line at ERROR that the row finished undelivered, a refused finish and not a delivery", undelivered)
 			}
-			if rows := outboxRows(t, runner.pool); rows != 0 {
-				t.Fatalf("%d outbox rows after the alert reached no one, want the row ended, not held for a retry no topic answers", rows)
-			}
+			assertAlertRowsSettled(t, runner, id, notice)
 		})
+	}
+}
+
+func assertAlertRowsSettled(t *testing.T, runner *outbox, id int64, notice record.ControllerNotice) {
+	t.Helper()
+	want := 1
+	if notice.Kind == "session-store-fault" || notice.Kind == record.CoreObligationAlertNotice {
+		want = 0
+	}
+	if rows := outboxRows(t, runner.pool); rows != want || alertRows(t, runner, id) != 0 ||
+		matchingFaultIssuePosts(t, runner, "LEGION-208", notice.Reason) != want {
+		t.Fatalf("alert %s settled with %d outbox rows, want %d issue posts and no alert row", notice.Kind, rows, want)
 	}
 }
 

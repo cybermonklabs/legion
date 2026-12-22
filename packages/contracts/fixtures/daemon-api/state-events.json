@@ -376,7 +376,8 @@
         "intakeGiveUps": {
           "consumers": [],
           "newest": []
-        }
+        },
+        "operatorFaults": []
       }
     },
     {
@@ -788,7 +789,8 @@
         "intakeGiveUps": {
           "consumers": [],
           "newest": []
-        }
+        },
+        "operatorFaults": []
       }
     },
     {
@@ -1206,7 +1208,8 @@
         "intakeGiveUps": {
           "consumers": [],
           "newest": []
-        }
+        },
+        "operatorFaults": []
       }
     },
     {
@@ -1625,7 +1628,8 @@
         "intakeGiveUps": {
           "consumers": [],
           "newest": []
-        }
+        },
+        "operatorFaults": []
       }
     },
     {
@@ -2045,7 +2049,8 @@
         "intakeGiveUps": {
           "consumers": [],
           "newest": []
-        }
+        },
+        "operatorFaults": []
       }
     },
     {
@@ -2469,7 +2474,8 @@
         "intakeGiveUps": {
           "consumers": [],
           "newest": []
-        }
+        },
+        "operatorFaults": []
       }
     },
     {
@@ -2909,7 +2915,8 @@
         "intakeGiveUps": {
           "consumers": [],
           "newest": []
-        }
+        },
+        "operatorFaults": []
       }
     },
     {
@@ -3349,7 +3356,8 @@
         "intakeGiveUps": {
           "consumers": [],
           "newest": []
-        }
+        },
+        "operatorFaults": []
       }
     },
     {
@@ -3779,7 +3787,8 @@
         "intakeGiveUps": {
           "consumers": [],
           "newest": []
-        }
+        },
+        "operatorFaults": []
       }
     },
     {
@@ -4222,7 +4231,8 @@
         "intakeGiveUps": {
           "consumers": [],
           "newest": []
-        }
+        },
+        "operatorFaults": []
       }
     },
     {
@@ -4666,7 +4676,8 @@
         "intakeGiveUps": {
           "consumers": [],
           "newest": []
-        }
+        },
+        "operatorFaults": []
       }
     },
     {
@@ -5117,7 +5128,8 @@
         "intakeGiveUps": {
           "consumers": [],
           "newest": []
-        }
+        },
+        "operatorFaults": []
       }
     },
     {
@@ -5568,7 +5580,8 @@
         "intakeGiveUps": {
           "consumers": [],
           "newest": []
-        }
+        },
+        "operatorFaults": []
       }
     }
   ]

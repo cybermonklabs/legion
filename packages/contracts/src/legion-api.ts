@@ -2165,6 +2165,15 @@ const legionPaused = z.object({
   held: z.array(legionPauseHeldRow),
 });
 
+const legionOperatorFault = z.object({
+  kind: z.string(),
+  issue: z.string(),
+  dedupe: z.string(),
+  noticeRow: z.number().int().positive().optional(),
+  openedAt: timestamp,
+  evidence: z.record(z.string(), z.unknown()),
+});
+
 /** `api.State`, the body of `GET /legion/v1/state`. `controllerLocator` is absent until a session
  * registers as the project's controller: with the capability `legion controller start` fetched, or,
  * under `controller: daemon`, with the boot token of the daemon's own controller launch;
@@ -2247,6 +2256,7 @@ export const LegionStateResponse = z.object({
   // plugin it knows the contract of.
   lowestPluginContract: z.number().int().positive().optional(),
   intakeGiveUps: legionIntakeGiveUps.optional(),
+  operatorFaults: z.array(legionOperatorFault).optional(),
 });
 
 export type LegionState = z.output<typeof LegionStateResponse>;

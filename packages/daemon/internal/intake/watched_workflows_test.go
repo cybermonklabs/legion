@@ -536,6 +536,7 @@ func assertFolds(t *testing.T, spec ConsumerSpec, steps []foldStep) {
 	t.Helper()
 	for _, step := range steps {
 		alert, alerts := watchedRunAlert(context.Background(), spec, step.run)
+		alert = spec.watched.folds.fold(step.run, alert, spec.Clock.Now)
 		link := step.link
 		if link == "" {
 			link = runLink(step.run)

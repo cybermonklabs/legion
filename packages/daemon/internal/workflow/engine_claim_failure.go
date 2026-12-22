@@ -45,24 +45,8 @@ const phaseHeldLine = "workflow: a phase is held"
 // lingering tree's guard. The row sent to the architect's own role finishes undelivered once its
 // claim has failed (the daemon's notice executor).
 //
-// The hold and the worker-died beside it name the failure the fact carries: the one word for
-// what failed the claim, the sentence written beside it and the four counts the failure left,
-// each against the limit it ran out at (noticeFailure). The worker-died of a role that does not
-// work the issue's phase names it too, since that role's architect decides whether to start it
-// again on the same evidence. The tree architect's own worker-died names it as well, in the
-// controller's copy, which is sent while its root is not done: nobody inside the tree is left to
-// read it, and the controller deciding what to do about that architect is told what killed it,
-// the plain sentence of its last death's cause included (supervise's deathCause,
-// dispatch://INFRA-1117 R9), as the operator who relaunches it reads the claim's own record
-// (api.ClaimFailureView). That copy carries the failure record, whose `detail` is the
-// supervisor's sentence and whose `death` is the runtime's account, opening with the plain
-// sentence where the daemon has one, so its reason is the pod end alone, when the claim holds
-// one. The row to the architect's own role carries no failure record, so its reason carries the
-// supervisor's sentence instead, with the pod end when the claim holds one, or else, for a claim
-// that failed because its process died, the first line of the runtime's account of that death
-// (deathReason). Where the daemon starts a failed root owner again, both rows' reasons end with
-// the sentence that says so (rootRestartSentence). Neither row says the sentence or the account
-// twice.
+// Both copies of a root architect's failure keep the same evidence, so the architect can
+// understand it after recovery without depending on the controller.
 //
 // A child's own architect works no phase but its child's acceptance (accepting), where no worker
 // runs: the daemon starts it with the child's first phase (StartFirstPhase). Its claim failing
@@ -106,11 +90,9 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		}
 	}
 	if claim.IsTreeArchitect(fact.Role, issue.Key, issue.Tree) {
-		// The two rows differ, so this writes them itself rather than through noticeWithController:
-		// the failure record goes to the controller alone, and each row's reason leaves out what
-		// its failure record already says (deathReason's failureCarried). A done root's architect
-		// is told alone: no controller acts on it.
-		died := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Reason: deathReason(fact, false)}
+		failure := noticeFailure(fact)
+		died := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase,
+			Failure: failure, Reason: deathReason(fact, failure != nil)}
 		if issue.Phase == phase.Done {
 			return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
 		}
@@ -122,12 +104,10 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			return intake.Result{}, err
 		}
 		restarted := rootRestartSentence(*issue, restart)
-		died.Reason += restarted
+		died.Reason = strings.TrimPrefix(died.Reason+restarted, " ")
 		if err := e.notice(ctx, tx, issue.Key, died); err != nil {
 			return intake.Result{}, err
 		}
-		failure := noticeFailure(fact)
-		died.Failure, died.Reason = failure, strings.TrimPrefix(deathReason(fact, failure != nil)+restarted, " ")
 		return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(died))
 	}
 	if fact.Role == claim.RoleArchitect {
@@ -381,16 +361,8 @@ func (e *Engine) chargedCheck(ctx context.Context, tx pgx.Tx, issue record.Issue
 // end needs no such test: each launch clears it (supervise's launchNow), so a fact that carries
 // one failed with no launch since the death that wrote it.
 //
-// failureCarried says the notice carries a failure record beside this reason, as the held
-// phase's does whenever the fact names a cause, and as the controller's copy of the tree
-// architect's does (claimFailed). That record's `detail` already carries the sentence and its
-// `death` the runtime's account (noticeFailure), so such a reason is the pod end alone, and empty
-// when there is none, since repeating either would say one thing twice. The row to the tree
-// architect's own role carries no failure record, and neither does a held phase's whose fact
-// names no cause, so their reason carries the sentence and the pod end, and the tree
-// architect's, where there is no pod end and its claim failed because it died, the death: without
-// them the notice would say nothing of why the claim failed. A held phase's fact that names no
-// cause does not name `died` either, so its reason names no death.
+// The reason leaves out the supervisor's detail and runtime's account when the notice
+// carries the structured failure. The pod end stays in the reason.
 //
 // A role that does not work the issue's phase keeps a reason of its own, the daemon's words alone,
 // since what its failure means for that issue is more than this says. A checking role of a closed

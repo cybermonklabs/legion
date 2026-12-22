@@ -323,7 +323,11 @@ func TestEachArchitectWakeArmTellsTheControllerOnceForARootAndRun(t *testing.T) 
 			if arms := architectStallArmsOf(t, pool, admission, root); !slices.Equal(arms, []record.ArchitectStallArm{tc.arm}) {
 				t.Fatalf("the state's reading of %s names the arms %v before any pass, want the one %s: %s", root, arms, tc.arm, tc.why)
 			}
-			for _, pass := range []string{"wake-1", "wake-2", "wake-3"} {
+			applySweep(t, pool, admission, "wake-1")
+			if fixture.state == supervise.StateFailed {
+				ageUnattemptedArchitectStarts(t, pool, root)
+			}
+			for _, pass := range []string{"wake-2", "wake-3"} {
 				applySweep(t, pool, admission, pass)
 			}
 
@@ -349,8 +353,7 @@ func TestEachArchitectWakeArmTellsTheControllerOnceForARootAndRun(t *testing.T) 
 
 // A root two arms read raises both, each once: its architect's claim failed, and that same claim
 // holds the task of its entry queued past the bound with no turn confirming it. The two arms are
-// marked apart (the arm is part of the mark's key), so neither case hides the other, and a
-// second pass adds nothing.
+// marked separately so the original task can be reported while recovery of the claim is pending.
 func TestARootTwoArchitectWakeArmsReadRaisesBothOfThem(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -363,6 +366,8 @@ func TestARootTwoArchitectWakeArmsReadRaisesBothOfThem(t *testing.T) {
 	seedArchitectWakeRoot(t, pool, fixture)
 
 	applySweep(t, pool, admission, "two-arms-1")
+	assertArchitectWakes(t, pool, root, []record.ArchitectStallArm{record.ArchitectTookNothing}, "the failed launch's recheck is still pending")
+	ageUnattemptedArchitectStarts(t, pool, root)
 	applySweep(t, pool, admission, "two-arms-2")
 
 	assertArchitectWakes(t, pool, root, []record.ArchitectStallArm{record.ArchitectTookNothing, record.ArchitectClaimUnreachable},
@@ -872,6 +877,9 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunche
 				}
 				return
 			}
+			if tc.state == supervise.StateFailed && tc.queued == 0 && tc.awaiting == nil {
+				ageUnattemptedArchitectStarts(t, pool, root)
+			}
 			applySweep(t, pool, admission, "unreachable-2")
 			assertArchitectWakes(t, pool, root, []record.ArchitectStallArm{record.ArchitectClaimUnreachable}, tc.why)
 			if reasons := architectWakes(t, pool, root); !strings.Contains(reasons[0], tc.says) {
@@ -1088,14 +1096,7 @@ func TestTheArchitectWakeOpensTheEntrySweepsGateUntilItIsTold(t *testing.T) {
 	}
 }
 
-// An arm read while no controller is registered is marked for nobody and queued for nobody, as
-// every wake of the daemon that keeps a mark is (admit's wakeController, tellStalledTrees). A
-// controller that registers later reads the project's state at its start (`legion state` and
-// Dispatch), so a wake queued before it would wait in the outbox and repeat what it reads, and
-// the mark written beside it would keep the arm from being told again in that run. So the pass
-// leaves the stall as it found it, and the sweep's gate answers no for a stall alone while nobody
-// would hear of it: a gate that answered yes would apply an entry sweep's fact every minute for
-// as long as no controller runs. The first pass after a controller registers tells it, once.
+// The replacement fault opens the gate once, but does not mark a controller wake as sent.
 func TestAnArchitectWakeWaitsForARegisteredController(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1105,12 +1106,14 @@ func TestAnArchitectWakeWaitsForARegisteredController(t *testing.T) {
 	fixture.queuedAt, fixture.confirmed = fixedNow.Add(-pastTheHandshake), false
 	seedArchitectWakeRoot(t, pool, fixture)
 
-	if entrySweepGateOpens(t, pool, admission) {
-		t.Fatalf("the gate over %s answers yes while no controller is registered: the sweep would apply a fact a minute for a "+
-			"stall nobody would hear of", root)
+	if !entrySweepGateOpens(t, pool, admission) {
+		t.Fatal("the sweep owes an operator fault even without a controller")
 	}
 	applySweep(t, pool, admission, "unregistered-1")
 	applySweep(t, pool, admission, "unregistered-2")
+	if entrySweepGateOpens(t, pool, admission) {
+		t.Fatal("the recorded fault no longer justifies a sweep with no controller registered")
+	}
 	if reasons := architectWakes(t, pool, root); len(reasons) != 0 {
 		t.Fatalf("the architect wakes of %s = %q, want none: no controller is registered to read one", root, reasons)
 	}

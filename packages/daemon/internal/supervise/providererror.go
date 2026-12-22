@@ -217,8 +217,15 @@ func (m *Machine) providerErrorRunOver(line string, attrs ...any) bool {
 		return false
 	}
 	m.log.Info(line, append(attrs, "providerErrorRun", m.claim.ProviderErrorRun)...)
-	m.claim.ProviderErrorRun = 0
+	m.claim.resetProviderErrorRun()
 	return true
+}
+
+func (c *Claim) resetProviderErrorRun() {
+	if c.ProviderErrorRun != 0 {
+		c.ProviderErrorRun = 0
+		c.ProviderErrorEpoch++
+	}
 }
 
 // providerErrorClass is one provider error as classifyProviderError decides it: cause, the words
