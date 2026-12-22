@@ -3252,7 +3252,7 @@ func (p identifierWakePublish) acked() bool { return p.Replied && p.Error == "" 
 
 // identifierSendOwesWake reports whether the listener's answer to one of Dispatch's sends (POST
 // /v1/messages/send) owes the target's agent wake. Both builds owe it for a target with no entry
-// within the gone horizon that no Legion daemon took (cmd/listener/api.go:1142-1194 at W 6cece6d2,
+// within the gone horizon that no Legion daemon took (cmd/listener/api.go:1142-1196 at W 6cece6d2,
 // :1222-1275 at B), and answer such a send in one of two shapes: the 404 "no live session" where no
 // known-session record stands (contracts.NoLiveSession; :1194 at W, :1273 at B), and otherwise the
 // 200 that stores the message, with state stopped and recipient_state gone (:1236,1265 at W,
