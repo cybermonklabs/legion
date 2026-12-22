@@ -107,11 +107,26 @@ def passedAt (t : Task) (head : String) : Task :=
 def neverReturns (t : Task) : Bool :=
   onMain t || t.wasOnMain
 
+/-- Updating the passed head keeps the sticky fact once set. -/
+theorem passedAt_keeps_wasOnMain (t : Task) (head : String) (h : t.wasOnMain = true) :
+    (passedAt t head).wasOnMain = true := by
+  simp [passedAt, h]
+
+/-- A different head can drop its ancestry read, but cannot reopen a return. -/
+theorem neverReturns_passedAt (t : Task) (head : String) :
+    neverReturns (passedAt t head) = neverReturns t := by
+  by_cases h : head = t.passedHead <;>
+    simp [neverReturns, passedAt, onMain, onMainByOwnPullRequest, takenOwnMerge, h] <;> ac_rfl
+
 /-- Go's `revocable`: an input a failure sends back to its last implementation step: its steps passed (passed,
 verifying or done) and its work is not on main (`onMain`, LEGION 2026-12-18 00:51Z; a merge into another issue's branch
 leaves it revocable, spec v105). -/
 def revocable (t : Task) : Bool :=
   inputPassed t && !neverReturns t
+
+theorem not_revocable_of_neverReturns (t : Task) (h : neverReturns t = true) :
+    revocable t = false := by
+  simp [revocable, h]
 
 def taskOf (tasks : List Task) (id : String) : Task × Bool :=
   let (i, ok) := taskIndex tasks id
