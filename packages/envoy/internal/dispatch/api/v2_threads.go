@@ -316,7 +316,9 @@ type createHandoffV2Input struct {
 // already read an id written short into the whole one it names (resolveIDPrefixes).
 func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error, more ...any) bool {
 	held := false
-	if _, err := uuid.Parse(id); err == nil {
+	// An id the request's caller does not read (hidesID), an ask's as an ask or as its thread, is
+	// held by nothing, read or not.
+	if _, err := uuid.Parse(id); err == nil && !hidesID(r.Context(), id) {
 		if err := s.deps.Store.Pool.QueryRow(r.Context(), exists, append([]any{id}, more...)...).Scan(&held); err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("read whether the %s exists: %w", what, err))
 			return false
@@ -949,21 +951,7 @@ func (s *server) listAgentMessagesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[agentMessagesV2Query](r)
-	args := append(unreadDirectRepliesArgs(actor.ID, &sessionID), query.Unread)
-	var total int
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), agentConversationRootsCTE+`
-		select count(*) from roots where not $4::boolean or unread
-	`, args...).Scan(&total); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("count the session's conversations: %w", err))
-		return
-	}
-	reads, err := s.readAgentConversations(r.Context(), actor, agentConversationRootsCTE+`
-		select `+messageColumns+`, unread
-		from roots
-		where not $4::boolean or unread
-		order by moved desc, id desc
-		limit $5 offset $6
-	`, append(args, query.Limit, query.Offset), wantsDisplayTrees(r))
+	reads, total, err := s.agentConversations(r.Context(), actor, sessionID, &query, wantsDisplayTrees(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

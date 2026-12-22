@@ -1442,7 +1442,7 @@ func nextRigVersion() string { return fmt.Sprintf("rig-rv-%d", rigVersions.Add(1
 // (k8stesting.ObjectReaction), but answers a JSON patch whose test operation fails as the API
 // server does: 422 Invalid (fenceRefused), not json-patch's ErrTestFailed, which the fake returns
 // as it is and which no apierrors predicate reads. Either way the patch writes nothing. Every other
-// answer, error or not, is the fake's own. docs/testing.md says which reactions apply through it.
+// answer, error or not, is the fake's own. docs/testing/the-sandbox-rigs-fake-refuses-a-failed-patch-test-as-the-api-server-does.md says which reactions apply through it.
 func applySandboxPatches(tracker k8stesting.ObjectTracker) k8stesting.ReactionFunc {
 	apply := k8stesting.ObjectReaction(tracker)
 	return func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
