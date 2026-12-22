@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -201,7 +202,7 @@ func (r *idleWakeRig) awaitReported(token claim.Token, kinds string) {
 func (r *idleWakeRig) awaitReleaseRecords(issue idleRigIssue) store.PodReleaseRecords {
 	r.t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, r.cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, r.cfg.PostgresDSN)
 	if err != nil {
 		r.t.Fatalf("open the store to read the release records: %v", err)
 	}

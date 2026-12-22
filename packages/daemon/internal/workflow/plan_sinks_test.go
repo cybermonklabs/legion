@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The words this file reads are written out, not taken from the record, so the same file runs
@@ -882,7 +883,7 @@ func TestAnAgentsCallOnAPlanOfTwoSinksIsRefusedUpFront(t *testing.T) {
 			})
 			started := startsWritten(t, pool, root.Key)
 			for i, call := range calls {
-				result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", fmt.Sprintf("call-%d", i), call.fact(root, read), engine, admissionStub{})
+				result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", fmt.Sprintf("call-%d", i), call.fact(root, read), engine, admissionStub{})
 				refused := err == nil && result.Refusal != nil && result.Refusal.Code == sinksHeldCode
 				switch {
 				case tc.held && (!refused || !result.Unspent || !strings.Contains(result.Refusal.Message, sinksVersionWords)):

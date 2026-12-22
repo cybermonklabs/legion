@@ -13,12 +13,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -163,7 +164,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	// further down, carrying a time of its own that stands ahead of the record's, which is the
 	// only shape in which it could fail.
 	seedArchitectClaim(t, pool, movedIssue, true)
-	records, err := store.Open(ctx, pool.Config().ConnString())
+	records, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -668,11 +669,11 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		}
 
 		// The control: an ordinary start of the same worker, through the same Engine.started, in a
-		// transaction opened as the daemon opens a fact's (store.Transact), whose commit scope the
-		// start's settle applies its core event in (corerun.Runner.ApplyIn).
+		// transaction opened as the daemon opens a fact's (store.TransactScoped), whose commit scope
+		// the start's settle applies its core event in (corerun.Runner.ApplyIn).
 		started := resent.Add(time.Minute)
 		now = started
-		if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+		if err := store.TransactScoped(ctx, testpg.ForProject(pool), "start the implementer again", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 			fact := engine.OpenFact(ctx)
 			s, err := engine.PromotedScope(fact, tx, issue(t, pool, issueKey), claim.RoleImplementer)
 			if err != nil {
